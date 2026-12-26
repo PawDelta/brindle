@@ -64,8 +64,8 @@ def publish(db: DB, kind: str, **fields) -> int | None:
             (time.time(), kind, *cols.values(), json.dumps(fields, default=str)))
         if kind in ("visual.published", "visual.plan_changed") and fields.get("visual"):
             # Which task the plan is, is worked out later, by the daemon (task_plan_questions.drain).
-            db.conn.execute("INSERT OR REPLACE INTO plan_task_due (plan_id) SELECT id FROM plans WHERE id=?",
-                            (fields["visual"],))
+            db.conn.execute("INSERT OR REPLACE INTO plan_task_queue (plan_id, event) SELECT id, ? FROM plans WHERE id=?",
+                            (cur.lastrowid, fields["visual"]))
         return cur.lastrowid
     except Exception:
         return None

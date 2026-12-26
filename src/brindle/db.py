@@ -1601,23 +1601,24 @@ CREATE TABLE IF NOT EXISTS task_link_answers (
 );
 -- Who had a task before a share of the plan linked to it gave others access, kept until the plan's text is
 -- in the task or that access is taken back (shared_docs._into_task).
-CREATE TABLE IF NOT EXISTS task_access_undo (
+CREATE TABLE IF NOT EXISTS task_share_undo (
     account TEXT NOT NULL,
     task_doc TEXT NOT NULL,
     plan_id TEXT NOT NULL,
     undo TEXT NOT NULL,            -- JSON (shared_docs.Grant.undo)
-    denied INTEGER NOT NULL DEFAULT 0,  -- the Library no longer lets this account take it back; tried again
-                                        -- once the task is theirs again (task_link_mine)
+    held INTEGER NOT NULL DEFAULT 0,    -- the task changed hands since: shown, and the person's to decide on
     PRIMARY KEY (account, task_doc)
 );
 -- What task_plan_questions.drain has to look at. A changed plan is queued with its event (bus.publish), and
 -- leaves when it was answered for. owed: the Library couldn't answer; asked again beside the next new row.
-CREATE TABLE IF NOT EXISTS plan_task_due (
+-- event tells one queueing from the next, so that work on an older one never settles a newer one.
+CREATE TABLE IF NOT EXISTS plan_task_queue (
     plan_id TEXT PRIMARY KEY REFERENCES plans(id) ON DELETE CASCADE,
+    event INTEGER NOT NULL,
     owed INTEGER NOT NULL DEFAULT 0
 );
 -- A task given to the account is queued when the Inbox feed brings it (inbox_team.poll), once for each time
--- it was given, so the row stays.
+-- it was given (given_at, as event above), so the row stays.
 CREATE TABLE IF NOT EXISTS task_link_due (
     account TEXT NOT NULL,
     task_doc TEXT NOT NULL,

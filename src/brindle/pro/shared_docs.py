@@ -74,6 +74,7 @@ import time
 from collections.abc import Callable
 from contextlib import contextmanager, nullcontext
 from dataclasses import dataclass
+from functools import partial
 from typing import Any, Protocol
 from urllib.parse import urlencode
 from uuid import uuid4
@@ -892,7 +893,7 @@ def _linked(db: DB, claim: dict, doc_id: str, remote_rev: int, local_rev: int, *
                 c.execute("UPDATE plan_library_saves SET local_rev=?, remote_rev=?, claimed_at=NULL WHERE plan_id=?",
                           (local_rev, remote_rev, plan_id))
                 # The plan is in: the access given for it stands.
-                c.execute("DELETE FROM task_access_undo WHERE account=? AND task_doc=?", (claim["owner"], doc_id))
+                c.execute("DELETE FROM task_share_undo WHERE account=? AND task_doc=?", (claim["owner"], doc_id))
     if not mine:
         now = link(db, plan_id)
         if now is None or now["owner"] != claim["owner"] or now["doc_id"] != doc_id:
@@ -980,24 +981,72 @@ def _task_live() -> ServiceError:
 
 @dataclass(frozen=True)
 class Grant:
-    """The access a share asks for: ``apply`` gives it on a document. ``scope`` and ``people`` say whose
-    access that can change, so that what they had can be kept first (task_access_undo)."""
+    """The access a share asks for: ``apply`` gives it on a document. ``scope`` gets ``access`` (view when
+    None), each of ``people`` an access level and, where the share decides it, whether they sign off
+    (``signs``: True, or None for not asked)."""
     scope: dict
-    people: tuple[str, ...]
     access: str | None
+    people: dict[str, dict]
     apply: Callable[[str], Any]
 
     def undo(self, doc: dict) -> dict:
-        """What brings back who had ``doc`` (plan_ownership.read_task), as data that outlives this process."""
-        had = next((s for s in doc.get("scopes") or []
-                    if (s.get("kind"), s.get("id")) == (self.scope["kind"], self.scope["id"])), None)
-        scope = None
-        if had is None:
-            scope = {**self.scope, "access": None}
-        elif self.scope["kind"] != "user" and self.access and had.get("access") not in (None, self.access):
-            scope = {**self.scope, "access": had["access"]}
+        """What was given and what ``doc`` (plan_ownership.read_task) had before, as data that outlives this
+        process: enough for _undo_steps to take back this share's part and nobody else's."""
         held, signs = doc["design"].get("permissions") or {}, _signs(doc["design"])
-        return {"title": doc.get("title") or "", "scope": scope, "people": {sub: {"grant": held.get(sub), "signs": signs.get(sub)} for sub in self.people}}
+        return {"title": doc.get("title") or "", "hands": _hands(doc),
+                "scope": {**self.scope, "gave": self.access or "view", "had": _scope_access(doc, self.scope)},
+                "people": {sub: {"gave": gave, "grant": held.get(sub), "signs": signs.get(sub)}
+                           for sub, gave in self.people.items()}}
+
+
+def _hands(doc: dict) -> list:
+    """Who holds a document and since when: it differs once it changed hands, also when it came back."""
+    ownership = doc.get("ownership") or doc["design"].get("ownership") or {}
+    return [(ownership.get("owner") or {}).get("id"), (ownership.get("assigned") or {}).get("at"),
+            (ownership.get("last_release") or {}).get("at")]
+
+
+def _scope_access(doc: dict, scope: dict) -> str | None:
+    """The access ``scope`` has on ``doc``, None when it isn't shared there."""
+    return next((s.get("access") or "view" for s in doc.get("scopes") or []
+                 if (s.get("kind"), s.get("id")) == (scope["kind"], scope["id"])), None)
+
+
+def _undo_steps(call: Callable[..., dict], doc: dict, undo: dict) -> list[Callable[[], Any]]:
+    """The writes that bring back who had ``doc`` before a share (Grant.undo). Only what still is exactly as
+    the share gave it: anything else was chosen since. ``call(method, tail, body)`` asks under the document."""
+    from urllib.parse import quote
+
+    from brindle.pro.share_access import _level
+
+    scope, now = undo["scope"], _scope_access(doc, undo["scope"])
+    held, signs = doc["design"].get("permissions") or {}, _signs(doc["design"])
+    unshare = partial(call, "DELETE", f"/share/{scope['kind']}/{quote(scope['id'], safe='')}")
+    steps: list[Callable[[], Any]] = []
+    if scope["kind"] != "user" and now == scope["gave"] != scope["had"]:
+        steps.append(unshare if scope["had"] is None else partial(
+            call, "POST", "/share", {"scope": {"kind": scope["kind"], "id": scope["id"]}, "access": scope["had"]}))
+    grants: dict[str, dict | None] = {}
+    for sub, was in undo["people"].items():
+        gave = was["gave"]
+        level = _level(held.get(sub)) == gave["access"]
+        if scope["kind"] == "user" and (scope["had"], was["grant"], was["signs"]) == (None, None, None):
+            if now is not None and level and signs.get(sub) == gave["signs"]:
+                steps.append(unshare)               # their share, grant and sign-off go together
+            continue
+        if "signs" in gave and signs.get(sub) == gave["signs"] != was["signs"]:
+            steps.append(partial(call, "DELETE", f"/design/reviewers/{quote(sub, safe='')}") if was["signs"] is None
+                         else partial(ask_to_sign, lambda method, tail, body=None: call(method, f"/design{tail}", body),
+                                      sub, was["signs"]))
+        if level and sub in held and held[sub] != was["grant"]:
+            grants[sub] = was["grant"]
+
+    def put_grants() -> None:
+        current = call("GET", "/design").get("permissions") or {}     # the sign-offs above can change it
+        call("PUT", "/design/permissions", {"permissions": {
+            sub: g for sub, g in {**current, **grants}.items() if g is not None}})
+
+    return [*steps, put_grants] if grants else steps
 
 
 def _signs(view: dict) -> dict[str, bool]:
@@ -1005,64 +1054,61 @@ def _signs(view: dict) -> dict[str, bool]:
     return {r["sub"]: bool(r.get("required", True)) for r in view.get("reviewers") or []}
 
 
-def _restore_access(db: DB, owner: str, doc_id: str, client, store) -> bool:
-    """Take back the access that a share which put no plan in task ``doc_id`` gave there. False when the
-    Library doesn't let this account do it any more (the task changed hands): it is kept, shown with the
-    plan (task_plan_questions.state) and tried again once the task is theirs again. Raises when the Library
-    can't be asked: it stays owed. Safe to run again."""
-    from urllib.parse import quote
+def _restore_access(db: DB, owner: str, doc_id: str, client, store) -> None:
+    """Take back the access that a share which put no plan in task ``doc_id`` gave there. Once the task
+    changed hands, or the Library refuses, what is left there is a person's to decide on: the record is
+    ``held``, shown with the plan (task_plan_questions.state) and never acted on by itself again. Raises
+    when the Library can't be asked: it stays owed. Safe to run again."""
+    from brindle import plan_ownership, task_plan_questions
 
-    from brindle import task_plan_questions, task_plan_suggestions
-
-    row = db.conn.execute("SELECT plan_id, undo, denied FROM task_access_undo WHERE account=? AND task_doc=?",
-                          (owner, doc_id)).fetchone()
+    row = _undo_row(db, owner, doc_id)
     if row is None:
-        return True
+        return
+
+    def call(method: str, tail: str, body: dict | None = None) -> dict:
+        return ad.api(method, ad._doc_path(doc_id, tail), body, client=client, store=store)
+
     undo = json.loads(row["undo"])
     try:
-        if scope := undo["scope"]:
-            who = {"kind": scope["kind"], "id": scope["id"]}
-            if scope["access"] is None:
-                status, resp = ad._call("DELETE", ad._doc_path(
-                    doc_id, f"/share/{who['kind']}/{quote(who['id'], safe='')}"), client=client, store=store)
-                if status == 404:       # the share never got there, unless the task itself can't be seen any more
-                    ad.api("GET", ad._doc_path(doc_id), client=client, store=store)
-                elif status != 200:
-                    raise ad.Refused.from_response(status, resp)
-            else:
-                ad.api("POST", ad._doc_path(doc_id, "/share"), {"scope": who, "access": scope["access"]},
-                       client=client, store=store)
-        if undo["people"]:
-            def call(method: str, tail: str, body: dict | None = None) -> dict:
-                return ad.api(method, _path(doc_id, tail), body, client=client, store=store)
-
-            signs = _signs(call("GET", ""))
-            for sub, was in undo["people"].items():
-                if was["signs"] is None and sub in signs:
-                    call("DELETE", f"/reviewers/{quote(sub, safe='')}")
-                elif was["signs"] is not None and signs.get(sub) != was["signs"]:
-                    ask_to_sign(call, sub, was["signs"])
-            held = call("GET", "").get("permissions") or {}     # after the sign-offs, which can change it
-            grants = {**held, **{sub: was["grant"] for sub, was in undo["people"].items()}}
-            grants = {sub: g for sub, g in grants.items() if g is not None}
-            if grants != held:
-                call("PUT", "/permissions", {"permissions": grants})
-    except ad.Refused as e:
-        if e.status not in (403, 404):
+        doc = plan_ownership.read_task(doc_id, client=client, store=store)
+        steps = _undo_steps(call, doc, undo)
+        hold = bool(steps) and _hands(doc) != undo["hands"]
+        for step in () if hold else steps:
+            step()
+    except (ad.Refused, ServiceError) as e:
+        if (e.status if isinstance(e, ad.Refused) else e.http_status) not in (403, 404):
             raise
+        hold = True
+    if not hold:
+        _undone(db, owner, doc_id, row)
+    elif not row["held"]:
         with db.tx() as c:
-            c.execute("UPDATE task_access_undo SET denied=1 WHERE account=? AND task_doc=?", (owner, doc_id))
-        task_plan_suggestions.forget(db, owner, doc_id)
-        if not row["denied"]:
-            log.warning("brindle: task %s can't be changed from this account any more, so the access a share gave"
-                        " to it stays for now", doc_id)
-            task_plan_questions.changed(db, row["plan_id"])
-        return False
-    with db.tx() as c:
-        c.execute("DELETE FROM task_access_undo WHERE account=? AND task_doc=? AND undo=?", (owner, doc_id, row["undo"]))
-    if row["denied"]:
+            c.execute("UPDATE task_share_undo SET held=1 WHERE account=? AND task_doc=? AND undo=?",
+                      (owner, doc_id, row["undo"]))
+        log.warning("brindle: task %s changed hands, so the access a share gave to it was left as it is", doc_id)
         task_plan_questions.changed(db, row["plan_id"])
-    return True
+
+
+def _undo_row(db: DB, owner: str, doc_id: str):
+    return db.conn.execute("SELECT plan_id, undo, held FROM task_share_undo WHERE account=? AND task_doc=?",
+                           (owner, doc_id)).fetchone()
+
+
+def _undone(db: DB, owner: str, doc_id: str, row) -> None:
+    from brindle import task_plan_questions
+
+    with db.tx() as c:
+        c.execute("DELETE FROM task_share_undo WHERE account=? AND task_doc=? AND undo=?", (owner, doc_id, row["undo"]))
+    if row["held"]:
+        task_plan_questions.changed(db, row["plan_id"])
+
+
+def note_task_access(db: DB, owner: str, doc: dict) -> None:
+    """``doc`` (plan_ownership.read_task) was just read: a held record ends once nothing in it is as the
+    share left it, whoever changed that."""
+    row = _undo_row(db, owner, doc["doc_id"])
+    if row is not None and row["held"] and not _undo_steps(lambda *a: {}, doc, json.loads(row["undo"])):
+        _undone(db, owner, doc["doc_id"], row)
 
 
 def _take_back_access(db: DB, owner: str, doc_id: str, client, store) -> None:
@@ -1074,9 +1120,8 @@ def _take_back_access(db: DB, owner: str, doc_id: str, client, store) -> None:
 
 def _take_back_owed(db: DB, owner: str, client, store) -> None:
     """The access still to take back after shares that ended. One whose share may have reached the task is
-    left to that share's next attempt, and one refused to this account waits until the task is theirs again."""
-    owed = ("SELECT u.plan_id, u.task_doc FROM task_access_undo u WHERE u.account=? AND (u.denied=0 OR EXISTS (SELECT 1"
-            " FROM task_link_mine m WHERE m.account=u.account AND m.doc_id=u.task_doc)) AND NOT EXISTS (SELECT 1 FROM"
+    left to that share's next attempt, and a held one to the person."""
+    owed = ("SELECT u.plan_id, u.task_doc FROM task_share_undo u WHERE u.account=? AND u.held=0 AND NOT EXISTS (SELECT 1 FROM"
             " plan_shares s JOIN plan_task_links l ON l.plan_id=s.plan_id WHERE l.task_doc=u.task_doc)")
     for row in db.conn.execute(owed, (owner,)).fetchall():
         with _creating_lock:
@@ -1126,14 +1171,11 @@ def _into_task(db: DB, p: dict, claim: dict, cur: dict, resumed: bool | None, ta
         if resumed is None:
             raise CreateInFlight("this plan is already being shared: it hasn't reached its task yet")
         # An earlier attempt's: this one starts anew.
-        closed = _restore_access(db, claim["owner"], doc_id, client, store)
+        _restore_access(db, claim["owner"], doc_id, client, store)
         doc = plan_ownership.read_task(doc_id, client=client, store=store)
         plan_ownership.check_task(p, claim["owner"], doc, task["task_version"], client=client, store=store)
         if doc["design"].get("draft"):
             raise _task_live()
-        if not closed:
-            raise plan_ownership._task_refused("access_left", "An earlier share gave others access to this task, and "
-                                               "the Library won't let you take that back. Ask an admin to.")
     except Exception as e:
         # A sign-in refused says nothing about the task, so it doesn't end a claim that may have written.
         refused = isinstance(e, ServiceError) and e.http_status in (403, 404, 409)
@@ -1149,7 +1191,8 @@ def _into_task(db: DB, p: dict, claim: dict, cur: dict, resumed: bool | None, ta
                          (base, cur["rev"], plan_id, claim["owner"], claim["claimed_at"])).rowcount:
             raise RuntimeError("this plan's share changed while it was being saved: share it again")
         if grant is not None:
-            c.execute("INSERT INTO task_access_undo (account, task_doc, plan_id, undo) VALUES (?,?,?,?)",
+            # A held record ends here: the task is theirs and they share again, so who has it now is their choice.
+            c.execute("INSERT OR REPLACE INTO task_share_undo (account, task_doc, plan_id, undo) VALUES (?,?,?,?)",
                       (claim["owner"], doc_id, plan_id, json.dumps(grant.undo(doc))))
     if grant is not None:
         try:
@@ -1634,8 +1677,10 @@ def share(db: DB, plan_id: str, scope: Any, *, reviewers: Any = None, permission
             _grant(db, p, doc_id, [], permissions, client, store)
         offered = True
 
-    doc_id = existing_doc or ensure_doc(db, p, team, folder, client=client, store=store, now=now,
-                                        grant=Grant(scope, tuple(permissions or ()), access, give))
+    from brindle.pro.share_access import _level
+
+    gives = Grant(scope, access, {sub: {"access": _level(g)} for sub, g in (permissions or {}).items()}, give)
+    doc_id = existing_doc or ensure_doc(db, p, team, folder, client=client, store=store, now=now, grant=gives)
     if not offered:
         offer(doc_id)
     if existing_doc is None:

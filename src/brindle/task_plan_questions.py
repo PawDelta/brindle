@@ -52,6 +52,7 @@ def _read(db: DB, account: str, doc_id: str) -> dict | None:
                     changed(db, row["plan_id"])         # it may be on screen
     else:
         suggestions.task_is_mine(db, account, doc)
+        shared_docs.note_task_access(db, account, doc)
     return doc
 
 
@@ -62,7 +63,7 @@ def state(db: DB, plan_id: str) -> PlanTaskStateDTO:
     if not plan:
         return PlanTaskStateDTO()
     found = _linked_or_asked(db, account, plan)
-    left = db.conn.execute("SELECT task_doc, undo FROM task_access_undo WHERE plan_id=? AND account=? AND denied=1",
+    left = db.conn.execute("SELECT task_doc, undo FROM task_share_undo WHERE plan_id=? AND account=? AND held=1",
                            (plan_id, account)).fetchone()
     if left is None:
         return found
@@ -169,38 +170,40 @@ def session_started(db: DB, root_id: str, account: str, task_doc: str, at: float
 
 def drain(db: DB) -> None:
     """Work on the plans and tasks queued for the signed-in account. One the Library couldn't answer for is
-    owed: asked again beside the next new one, never by itself. Another account's plans wait for it."""
+    owed: asked again beside the next new one, never by itself. Another account's plans wait for it.
+
+    A row changes only once its work ended, and only as it was read: one queued again meanwhile stays new,
+    and so does what a stopped daemon left unfinished."""
     account = shared_docs.account()
     if not account:
         return
-    tasks = db.conn.execute("SELECT task_doc, state FROM task_link_due WHERE account=? AND state!='done'",
+    tasks = db.conn.execute("SELECT task_doc, given_at, state FROM task_link_due WHERE account=? AND state!='done'",
                             (account,)).fetchall()
-    due = db.conn.execute("SELECT d.plan_id, d.owed FROM plan_task_due d JOIN plans p ON p.id=d.plan_id"
-                          " WHERE COALESCE(p.owner, '') IN ('', ?)", (account,)).fetchall()
-    if all(t["state"] == "owed" for t in tasks) and all(p["owed"] for p in due):
+    queued = ("SELECT q.plan_id, q.event, q.owed FROM plan_task_queue q JOIN plans p ON p.id=q.plan_id"
+              " WHERE COALESCE(p.owner, '') IN ('', ?)")
+    if (all(t["state"] == "owed" for t in tasks)
+            and all(p["owed"] for p in db.conn.execute(queued, (account,)).fetchall())):
         return
-    # Owed until answered: a row queued again meanwhile is new, and isn't taken off below.
-    with db.tx() as c:
-        c.executemany("UPDATE task_link_due SET state='owed' WHERE account=? AND task_doc=?",
-                      [(account, t["task_doc"]) for t in tasks])
-        c.executemany("UPDATE plan_task_due SET owed=1 WHERE plan_id=?", [(p["plan_id"],) for p in due])
-    plan_ids = dict.fromkeys(p["plan_id"] for p in due)
     for task in tasks:
+        state, matching = "done", []
         try:
             _read(db, account, task["task_doc"])
+            matching = suggestions.plans_matching(db, account, task["task_doc"])
         except Exception:  # noqa: BLE001 - the Library is away
             log.debug("brindle: couldn't read an assigned task yet", exc_info=True)
-            continue
-        plan_ids.update(dict.fromkeys(suggestions.plans_matching(db, account, task["task_doc"])))
+            state = "owed"
         with db.tx() as c:
-            c.execute("UPDATE task_link_due SET state='done' WHERE account=? AND task_doc=? AND state='owed'",
-                      (account, task["task_doc"]))
-    for plan_id in plan_ids:
+            c.executemany("INSERT INTO plan_task_queue (plan_id, event) VALUES (?,0)"
+                          " ON CONFLICT (plan_id) DO UPDATE SET owed=0", [(plan_id,) for plan_id in matching])
+            c.execute("UPDATE task_link_due SET state=? WHERE account=? AND task_doc=? AND given_at=?",
+                      (state, account, task["task_doc"], task["given_at"]))
+    for plan in db.conn.execute(queued, (account,)).fetchall():
         try:
-            answered = work_out(db, plan_id)
+            answered = work_out(db, plan["plan_id"])
         except Exception:  # noqa: BLE001 - one plan never holds up the rest
-            log.debug("brindle: couldn't work out plan %s's task", plan_id, exc_info=True)
+            log.debug("brindle: couldn't work out plan %s's task", plan["plan_id"], exc_info=True)
             answered = False
         with db.tx() as c:
-            c.execute("DELETE FROM plan_task_due WHERE plan_id=? AND owed=1" if answered
-                      else "INSERT OR IGNORE INTO plan_task_due (plan_id, owed) VALUES (?,1)", (plan_id,))
+            c.execute("DELETE FROM plan_task_queue WHERE plan_id=? AND event=?" if answered
+                      else "UPDATE plan_task_queue SET owed=1 WHERE plan_id=? AND event=?",
+                      (plan["plan_id"], plan["event"]))

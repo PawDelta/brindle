@@ -78,7 +78,7 @@ class Tasks(Library):
     def view(self, doc):
         return {**copy.deepcopy(doc["heads"][-1]), "rev": len(doc["heads"]), "author": "david", "draft": doc.get("draft"),
                 "permissions": {"ana": {"can_comment": True}}, "reviewers": [],
-                "ownership": {"owner": {"id": doc.get("owner", "me")}}}
+                "ownership": {"owner": {"id": doc.get("owner", "me")}, "assigned": doc.get("assigned")}}
 
     def writes(self):
         return [c for c in self.calls if c[0] != "GET"]
@@ -205,7 +205,7 @@ def test_a_task_that_changed_stops_the_share_and_keeps_everything(db, plan, task
 @pytest.mark.parametrize("share", [
     pytest.param(lambda db, plan: shared_docs.share(db, plan, TEAM, now=NOW), id="with a team"),
     pytest.param(lambda db, plan: share_access.plan_write(
-        db, plan, lambda call: share_access.invite(call, "zoe", "view", False), first="zoe"), id="with a person"),
+        db, plan, lambda call: share_access.invite(call, "zoe", "view", False), first=("zoe", "view", False)), id="with a person"),
 ])
 def test_a_refused_share_puts_no_plan_text_in_the_task(db, plan, tasks, share):
     plan_ownership.attach_task(db, plan, TASK)
@@ -247,7 +247,11 @@ def test_access_given_for_a_write_that_never_landed_is_taken_back_by_the_next_at
     plan_ownership.detach_task(db, plan)
 
 
-def test_access_left_on_a_task_that_changed_hands_is_shown_and_taken_back_once_it_is_mine_again(db, plan, tasks):
+@pytest.mark.parametrize("meanwhile, left", [
+    pytest.param([dict(TEAM)], TASK, id="as the share left it"),
+    pytest.param([{**TEAM, "access": "edit"}], None, id="changed by its owner"),
+])
+def test_access_on_a_task_that_changed_hands_is_left_to_a_person(db, plan, tasks, meanwhile, left):
     plan_ownership.attach_task(db, plan, TASK)
     tasks.docs[TASK]["scopes"] = []
     tasks.on_share = lambda: setattr(tasks, "down", auth.TransportError("no route"))
@@ -259,14 +263,52 @@ def test_access_left_on_a_task_that_changed_hands_is_shown_and_taken_back_once_i
     refused("not_yours", shared_docs.share, db, plan, TEAM, now=NOW + shared_docs.CLAIM_FOR + 1)
 
     assert task_plan_questions.state(db, plan).access_left.doc == TASK
+    tasks.docs[TASK].update(owner="me", assigned={"at": 9}, scopes=meanwhile)
+    task_plan_questions._read(db, "me", TASK)                   # as its new Inbox row does
     tasks.calls.clear()
     shared_docs.sync_open(db, now=NOW)
-    assert not [c for c in tasks.writes() if TASK in c[1]]      # refused once, it isn't asked for on every pass
 
-    tasks.docs[TASK]["owner"] = "me"
-    task_plan_suggestions.task_is_mine(db, "me", plan_ownership.read_task(TASK))    # as its new Inbox row does
-    shared_docs.sync_open(db, now=NOW)
-    assert tasks.docs[TASK]["scopes"] == [] and task_plan_questions.state(db, plan).access_left is None
+    assert not [c for c in tasks.writes() if TASK in c[1]] and tasks.docs[TASK]["scopes"] == meanwhile
+    assert getattr(task_plan_questions.state(db, plan).access_left, "doc", None) == left
+    tasks.docs[TASK]["scopes"] = []                             # closed in the Library
+    task_plan_questions._read(db, "me", TASK)
+    assert task_plan_questions.state(db, plan).access_left is None
+
+
+ZOE = {"kind": "user", "id": "zoe"}
+EDIT = {"can_edit": True}
+
+
+@pytest.mark.parametrize("scope, gave, before, now, writes", [
+    pytest.param(ZOE, {"access": "comment", "signs": True}, ([], {}, []),
+                 ([ZOE], {"zoe": {"can_comment": True}}, [{"sub": "zoe"}]), [("DELETE", "/share/user/zoe", None)],
+                 id="new here: all of it goes"),
+    pytest.param(ZOE, {"access": "comment", "signs": True}, ([], {}, []),
+                 ([ZOE], {"zoe": EDIT}, [{"sub": "zoe"}]), [], id="raised by someone since"),
+    pytest.param(ZOE, {"access": "comment", "signs": None}, ([ZOE], {"zoe": EDIT}, [{"sub": "zoe"}]),
+                 ([ZOE], {"zoe": {"can_comment": True}}, []),
+                 [("PUT", "/design/permissions/zoe", {"sign_off": "required"}),
+                  ("PUT", "/design/permissions", {"permissions": {"ana": EDIT, "zoe": EDIT}})], id="had more before"),
+    pytest.param(TEAM, {"access": "edit"}, ([TEAM], {}, []), ([TEAM], {"zoe": EDIT}, []),
+                 [("PUT", "/design/permissions", {"permissions": {"ana": EDIT}})], id="named beside a team"),
+])
+def test_undoing_a_share_touches_only_what_it_gave(scope, gave, before, now, writes):
+    def doc(scopes, permissions, reviewers):
+        return {"scopes": scopes, "design": {"permissions": {"ana": EDIT, **permissions}, "reviewers": reviewers}}
+
+    done = []
+
+    def call(method, tail, body=None):
+        if method != "GET":
+            done.append((method, tail, body))
+        return doc(*now)["design"]
+
+    access = gave["access"] if scope is ZOE else None
+    undo = shared_docs.Grant(scope, access, {"zoe": gave}, None).undo(doc(*before))
+    for step in shared_docs._undo_steps(call, doc(*now), undo):
+        step()
+
+    assert done == writes
 
 
 def test_access_that_could_not_be_taken_back_at_once_is_taken_back_in_the_background(db, plan, tasks):

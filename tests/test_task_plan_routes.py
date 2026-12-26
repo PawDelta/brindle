@@ -1,6 +1,7 @@
 """The question which task a plan is (task_plan_questions): worked out by the daemon's background
 pass when a plan or a task is new, read by the app from this machine alone."""
 
+import contextlib
 from types import SimpleNamespace
 
 import pytest
@@ -98,6 +99,31 @@ def test_an_outage_is_waited_out_until_something_new_happens(db, world, daemon):
     bus.publish(db, "visual.published", visual=world.plan(world.session("other"), "Dictation on the phone", number=2))
     task_plan_questions.drain(db)
     assert daemon.asked(plan) == ["snap"]               # owed from the outage
+
+
+@pytest.mark.parametrize("given_again, failure", [
+    pytest.param(True, RuntimeError("no route"), id="given again during an outage"),
+    pytest.param(False, SystemExit(), id="the daemon stopped"),
+])
+def test_unfinished_work_stays_new_without_another_event(
+        db, world, daemon, monkeypatch, given_again, failure):  # noqa: F811
+    plan = world.plan(world.session("boss"))
+    given(db, world, "snap", SNAPSHOT)
+
+    def read_task(doc_id, **kw):
+        if given_again:
+            given(db, world, "snap", SNAPSHOT, at=6)
+        raise failure
+
+    with monkeypatch.context() as m:
+        m.setattr(plan_ownership, "read_task", read_task)
+        with contextlib.suppress(SystemExit):
+            task_plan_questions.drain(db)
+    assert daemon.asked(plan) == []
+
+    task_plan_questions.drain(db)
+
+    assert daemon.asked(plan) == ["snap"]
 
 
 def test_a_task_the_account_lost_is_not_shown_for_any_plan(db, world, daemon):  # noqa: F811

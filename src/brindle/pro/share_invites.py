@@ -422,7 +422,7 @@ def _send(db: DB, row: dict, client, store) -> None:
     signs = bool(row["sign_off"])
     quiet = signs and plans.is_quiet(db, plan_id)
     sa.plan_write(db, plan_id, lambda call: sa.invite(call, sub, row["access"], signs and not quiet),
-                  first=sub, notify=False, client=client, store=store)
+                  first=(sub, row["access"], signs and not quiet), notify=False, client=client, store=store)
     sd.want_reviewer(db, plan_docs._plan(db, plan_id), sub, True if signs else None, notify=False)
     if quiet and not plans.is_quiet(db, plan_id):   # asked meanwhile: ask them now
         sd.set_reviewer(db, plan_id, sub, True, client=client, store=store)
