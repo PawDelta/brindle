@@ -2580,6 +2580,12 @@ def attach_task(db, plan_id: str, task_doc: str, *, plan_rev: int | None = None,
             if not there:
                 suggestions.pair(c, plan_id, account, task_doc, "by_hand", version)
     link = suggestions.link_of(db, plan_id) or {}
+    if there and doc is not None:
+        # Older local links may predate task_version. Refresh only the same
+        # established pair, using the version just read from its task.
+        with db.tx() as c:
+            c.execute("UPDATE plan_task_links SET task_version=? WHERE plan_id=? AND task_doc=? AND account=? "
+                      "AND task_version IS NULL", (version, plan_id, task_doc, account))
     return {"plan_id": plan_id, "task": _task_view(task_doc, title, version, doc), "state": link.get("state", "paired")}
 
 
