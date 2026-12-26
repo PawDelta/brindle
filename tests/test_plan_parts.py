@@ -219,7 +219,7 @@ def test_second_builder_merges_the_first_builders_pushed_part_before_starting(db
 
 
 @pytest.mark.parametrize("remote", [False, pytest.param(True, marks=pytest.mark.variant(
-    "a remote-only worker branch is also reused on retry"))])
+    "a remote-only worker branch is also reused on a later attempt"))])
 def test_existing_worker_branch_must_contain_prerequisite(db, session, library, checkout, tmp_path_factory, remote):
     library.held_by("u_jon", "schema")
     pid = po.take_parts(db, DOC, 3, ["api"])["plan_id"]

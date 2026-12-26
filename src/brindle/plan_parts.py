@@ -290,7 +290,7 @@ def before_start(db: DB, task: Task, ws, start: str | None, branch: str | None =
         except ServiceError as e:
             raise AgentError(f"couldn't bring in part {i}'s code: {e}") from e
     # Existing branches and an explicit start ignore subsequent merges into the caller's checkout.
-    # Check every prerequisite before changing that checkout, including for a remote-only retry.
+    # Check every prerequisite before changing that checkout, including for a remote-only branch.
     for i, code in codes:
         try:
             if code and worker_ref and not git.is_ancestor(ws.path, code["sha"], worker_ref):
