@@ -111,6 +111,7 @@ def test_each_row_kind_carries_its_fields(db, repo, library, daemon):
         "ad_2", "needs_you", "review:ad_2", False)
     assert asked["from_person"] == {"sub": "u_ana", "name": "Ana"}
     assert asked["decision_count"] == 3
+    assert asked["created_at"] == 30
     # A request the feed doesn't carry yet: the queue's author stands in for the sender.
     assert (fallback["doc"], fallback["from_person"]["sub"], fallback["item_key"]) == ("ad_3", "u_sam", None)
     assert fallback["decision_count"] == 0
@@ -120,12 +121,14 @@ def test_each_row_kind_carries_its_fields(db, repo, library, daemon):
     assert (progress["doc"], progress["detail"], progress["item_key"], progress["inbox_group"]) == (
         "ad_1", "Engine plan", "signoffs:ad_1", "from_team")
     assert progress["from_person"] == {"sub": "u_chen", "name": "Chen"}
+    assert progress["created_at"] == 20
     assert progress["signoff"] == {"rev": 2, "signed": 2, "required": 3, "waiting": [{"sub": "u_bo", "name": None}]}
 
     [comment] = _inbox(daemon, "shared_doc_comment")
     assert (comment["item_key"], comment["thread_id"], comment["excerpt"], comment["from_person"]["sub"]) == (
         "thread:ad_1:7", 7, "Does a rented VM count?", "u_chen")
     assert (comment["reason"], comment["read"]) == ("2 comments", False)
+    assert comment["created_at"] == 15
 
 
 def _kept(kind, owner, group):
@@ -464,6 +467,57 @@ def _chat_item(key, kind, *, org="o_acme", waiting=False, **fields):
             "request": None, "session": None, "id": None, **fields}
 
 
+@pytest.mark.parametrize("action", [
+    pytest.param("reject", marks=pytest.mark.variant("settled news from the sender survives a local receipt")),
+    pytest.param("accept", marks=pytest.mark.variant("new activity after an accept survives the local receipt")),
+])
+def test_answered_work_request_only_returns_with_news(db, library, daemon, action):
+    from brindle import plan_outbox
+
+    request = "r_9"
+    doc = "o_acme/c_general"
+    key = f"chat-req:{request}"
+    library.items = [_chat_item(key, "work_request", waiting=True, request=request, request_role="assignee")]
+    lifecycle._poll_review_queue()
+    assert next(i for i in _inbox(daemon) if i["item_key"] == key)["inbox_group"] == "needs_you"
+    last_change = bus.tail(db, kinds=(inbox_team.CHANGED,))[-1]["id"]
+
+    launch = {"request": request} if action == "accept" else None
+    plan_outbox.queue_chat(db, ME, doc, (f"act-{action}-{request}", f"/requests/{request}/act", {"action": action}),
+                           kind="request", launch=launch)
+    state, entry = ("working", "accepted") if launch else ("rejected", "rejected")
+    plan_outbox.deliver_chat(db, ME, doc, lambda tail, body: {
+        "request": {"request": request, "state": state, "conv": "c_general", "to": {"sub": ME},
+                    "exchange": [{"type": entry, "by": {"kind": "person", "sub": ME}, "at": 60}]},
+    })
+    assert bus.tail(db, last_change, kinds=(inbox_team.CHANGED,))
+    assert all(i["item_key"] != key for i in _inbox(daemon))
+
+    library.items[0]["waiting"] = False
+    lifecycle._poll_review_queue()
+    assert all(i["item_key"] != key for i in _inbox(daemon))
+
+    library.items[0].update(waiting=action == "accept", created_at=61 if action == "accept" else 60)
+    lifecycle._poll_review_queue()
+    [news] = [i for i in _inbox(daemon) if i["item_key"] == key]
+    assert (news["inbox_group"], news["read"], news["chat"]["waiting"]) == ("from_team", False, False)
+    assert news["created_at"] == library.items[0]["created_at"]
+
+
+def test_deleting_a_work_request_preserves_the_other_persons_question(db, library, daemon):
+    from brindle import plan_outbox
+
+    key = "chat-req:r_9"
+    library.items = [_chat_item(key, "work_request", request="r_9", request_role="sender", waiting=True)]
+    lifecycle._poll_review_queue()
+    doc = "o_acme/c_general"
+    plan_outbox.queue_chat(db, ME, doc, ("act-delete-r_9", "/requests/r_9/act", {"action": "delete"}), kind="request")
+    plan_outbox.deliver_chat(db, ME, doc, lambda tail, body: {})
+
+    [row] = [i for i in _inbox(daemon) if i["item_key"] == key]
+    assert (row["inbox_group"], row["read"], row["chat"]["waiting"]) == ("from_team", False, False)
+
+
 @pytest.mark.parametrize("bootstrap", [
     pytest.param(False, marks=pytest.mark.variant("a live drop must evict excerpts before any reconnect")),
     pytest.param(True, marks=pytest.mark.variant("a missing conversation on reconnect bypasses the live drop path")),
@@ -643,7 +697,7 @@ def test_read_actor_must_match_the_account_supplying_the_token(db, library, daem
 
 def test_c2_chat_rows_come_through_the_existing_inbox_feed(db, library, daemon):
     library.items = [
-        _chat_item("chat:c_general:4", "mention"),
+        _chat_item("chat:c_general:4", "mention", at=49),
         _chat_item("chat-req:r_9", "work_request", waiting=True, request="r_9", offer="plan"),
         _chat_item("chat-perm:s_1:p_2", "permission", waiting=True, session="s_1", id="p_2"),
         _chat_item("chat:c_general:5", "question", waiting=False, seq=5),   # answered: news, not waiting
@@ -665,6 +719,7 @@ def test_c2_chat_rows_come_through_the_existing_inbox_feed(db, library, daemon):
     assert rows["chat:c_general:6"]["chat"]["via"] == "brindle"
     assert rows["chat:c_general:6"]["chat"]["thread_seq"] == 3
     mention = rows["chat:c_general:4"]
+    assert mention["created_at"] == 49
     assert (mention["kind"], mention["inbox_group"], mention["read"], mention["excerpt"]) == (
         "chat_mention", "from_team", False, "@david can you look?")
     assert {k: mention["chat"][k] for k in ("org", "conv", "seq", "waiting")} == {

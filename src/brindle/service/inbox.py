@@ -403,7 +403,7 @@ def _dismiss_key(item: InboxItemDTO) -> str:
     data = item.to_json()
     for k in ("decision_count", "from_name", "file_count", "checks_state", "access_role", "share_role", "pr_head_sha",
               "visual_kind", "preflight", "plan_version", "plan_writing", "product", "media_stories", "media_offer",
-              "related", "waiting_approval"):
+              "related", "waiting_approval", "created_at"):
         data.pop(k, None)  # enrichment preserves existing dismissal keys
     if item.kind == "visual" and item.reason == "plan is ready":
         data["reason"] = "visual is ready"  # wording used in stored dismissal keys
@@ -1190,7 +1190,7 @@ def _review_items(db: DB, repo_root: str | None, me: str | None = None) -> list[
         out.append(InboxItemDTO(kind="review_requested", reason="Review requested",
                                 decision_count=count,
                                 from_person=fed.get("sender") or inbox_team.person(q.get("author")),
-                                item_key=fed.get("key"), read=fed.get("read"),
+                                item_key=fed.get("key"), read=fed.get("read"), created_at=fed.get("created_at") or None,
                                 detail=link.get("title") or q["title"], **{k: v for k, v in link.items() if k != "title"}))
     return out
 
