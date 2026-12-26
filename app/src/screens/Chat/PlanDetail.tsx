@@ -1,6 +1,5 @@
 import { useContext, useEffect, useMemo, useState } from "react";
 import type { AnalysisDoc, AnalysisDocDetail, DaemonClient, DocHistoryEntry, SharedDesign } from "../../api/client";
-import { DaemonError } from "../../api/errors";
 import type { InboxItemDTO } from "../../api/schema";
 import { ArrowLeftIcon, CloseIcon } from "../../components/icons";
 import { PersonAvatar } from "../../components/PersonAvatar";
@@ -10,7 +9,7 @@ import { useLibraryChanges, useLibraryPlanChanges, useLibrarySignIn } from "../.
 import { itemDecision, itemKey } from "../Inbox/items";
 import { QuestionMenu } from "../Inbox/QuestionMenu";
 import type { InboxActions } from "../Inbox/useInboxActions";
-import { asksTeammate, changedAgo, signOffRows, signOffs, stageOf, taskProgress, versionLine, type DesignRecord } from "../Library/libraryStages";
+import { asksTeammate, changedAgo, signOffRows, signOffs, stageOf, taskProgress, temporaryPlanReadFailure, versionLine, type DesignRecord } from "../Library/libraryStages";
 import { AskTeammate, useAskTeammate } from "../Library/AskTeammate";
 import { OwnershipActions, partsOf, type Ownership } from "../Library/PlanOwnership";
 import { PlanParts } from "../Library/PlanParts";
@@ -27,6 +26,7 @@ interface PlanDetailProps {
   client: DaemonClient;
   plan: AnalysisDoc;
   record: DesignRecord;
+  source: DesignRecord;
   history?: readonly DocHistoryEntry[];
   mine: boolean;
   me: string;
@@ -47,21 +47,24 @@ interface PlanDetailProps {
   onMessage(conv: string): void;
 }
 
-export function PlanDetail({ client, plan, record, mine, me, question, wait, actions, held, history, means, nameOf, related,
+export function PlanDetail({ client, plan, record, source, mine, me, question, wait, actions, held, history, means, nameOf, related,
   building, approved, conversation, onBack, onClose, onOpen, onSelect, onMessage }: PlanDetailProps) {
   const id = plan.id;
   const repo = plan.plan_repo;
-  const [read, setRead] = useState<{ record: DesignRecord; design: SharedDesign | null }>();
-  const design = read?.record === record ? read.design : undefined;
+  const scope = useMemo(() => ({ client, id, repo }), [client, id, repo]);
+  const [read, setRead] = useState<{ scope: typeof scope; design: SharedDesign | null }>();
+  const design = read?.scope === scope ? read.design : undefined;
   const peerIds = JSON.stringify(related.filter((doc) => doc.id !== plan.id && (!repo || !doc.plan_repo || doc.plan_repo === repo)).map((doc) => doc.id).sort());
   const [matches, setMatches] = useState<{ design: SharedDesign; ids: string; files: ReadonlyMap<string, readonly string[]> }>();
   useEffect(() => {
     let live = true;
     void client.sharedDesign(id, repo).then((design) => {
-      if (live) setRead({ record, design });
-    }, () => { if (live) setRead({ record, design: null }); });
+      if (live) setRead({ scope, design });
+    }, (error) => {
+      if (live) setRead((prior) => temporaryPlanReadFailure(error) && prior?.scope === scope ? prior : { scope, design: null });
+    });
     return () => { live = false; };
-  }, [client, id, repo, record]);
+  }, [client, id, repo, scope, source]);
   useEffect(() => {
     if (!design) return;
     const files = new Set(design.split.flatMap((step) => step.files ?? []));
@@ -219,11 +222,6 @@ export function PlanDetail({ client, plan, record, mine, me, question, wait, act
       </div>}
     </article>
   </>;
-}
-
-function temporaryPlanReadFailure(error: unknown): boolean {
-  return error instanceof DaemonError && error.code !== "account_changed" &&
-    (error.status === 0 || error.status === 429 || error.status >= 500);
 }
 
 /* A request can link to a plan outside the channel's board. Read it with the same

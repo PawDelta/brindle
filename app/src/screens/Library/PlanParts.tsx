@@ -7,6 +7,7 @@ import { useEffect, useRef } from "react";
 import type { PlanOwnershipReplyDTO, PlanPartDTO, PlanPartsDTO } from "../../api/schema";
 import { StateMark, stateAppearance } from "../../components/StateMark";
 import { button } from "../../components/ui";
+import { personName, useChatPeople } from "../Chat/people";
 import { AskTeammate, partLink, type AskTeammateProps } from "./AskTeammate";
 import { buildLabel, canBuildParts, nameOf, refusalText, type Action, type Ownership, type Sent } from "./PlanOwnership";
 import { useWho } from "./people";
@@ -42,6 +43,7 @@ export function PlanParts({ docId, title, parts, means, ask, conversation, focus
   className?: string;
 }) {
   const who = useWho();
+  const people = useChatPeople();
   const items = parts.items ?? [];
   const lit = useRef<HTMLLIElement>(null);
   const shown = items.some((part) => part.id === focus);
@@ -49,7 +51,8 @@ export function PlanParts({ docId, title, parts, means, ask, conversation, focus
   const { busy, refused } = means?.request(docId) ?? { busy: null, refused: null };
   const client = means?.client;
   const run = (action: Action, call: () => Promise<PlanOwnershipReplyDTO>, sent?: Sent) => means!.run(docId, action, call, sent);
-  const person = (holder: PlanPartDTO["holder"]) => nameOf(holder, means?.viewer, who);
+  const person = (holder: PlanPartDTO["holder"]) => nameOf(holder, means?.viewer,
+    (id) => personName(people?.rows.get(id)) || who(id));
   const titles = new Map(items.map((part) => [part.id, part.title]));
   const merged = items.filter((part) => part.state === "merged").length;
   const offerable = ask && (!conversation || ask.convs.some((conv) => conv.conv === conversation)) ? ask : null;

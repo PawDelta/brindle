@@ -142,7 +142,8 @@ export function WorkRequest({ request, client, repos: loaded, onDone, compact = 
   // In the channel everyone reads where it stands, the addressee by name too; their Inbox shows only its answers.
   const status = passed && (!mine || (shown && !!named));
   const from = usePerson(request.from?.sub);
-  const sender = (shown && personName(from)) || senderName(request.from);
+  const sender = (shown || (!request.from?.name && !request.from?.handle && request.from?.kind !== "agent"))
+    && personName(from) || senderName(request.from);
   const decision = state === "rejected" ? "rejected" : ["accepted", "working", "completed", "failed"].includes(state) ? "accepted" : null;
   const decidedAt = decision && answered.exchange?.find((e) => e.type === decision)?.at;
   const at = decidedAt ? ` at ${new Date(decidedAt * 1000).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" })}` : "";

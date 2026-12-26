@@ -963,7 +963,7 @@ describe("Chat draft_isolation", () => {
 /* A log whose newest events are not messages (an edit): the daemon's `have` and `head` count events, the
    rows it returns are only the messages. The read marker has to follow the events, not the rows. */
 describe("Chat event_reads", () => {
-  const open = (opts: { head: number; have: number; thread?: number; at?: number; threadPage?: ChatPageDTO; channelPage?: Promise<ChatPageDTO> }) => {
+  const open = (opts: { head: number; have: number; planTail?: boolean; thread?: number; at?: number; threadPage?: ChatPageDTO; channelPage?: Promise<ChatPageDTO> }) => {
     const focus = vi.spyOn(document, "hasFocus").mockReturnValue(true);
     const store = createAppStore();
     store.dispatch({ type: "chat_state", state: { on: true, link: "live", org: "org_a", me: { sub: "usr_me", handle: "me" },
@@ -975,7 +975,10 @@ describe("Chat event_reads", () => {
         messages: [message(1, "first", { replies: 1 })], pending: [], more: false, have: opts.have, head: opts.head, floor: 0,
       },
       chatThread: async (): Promise<ChatPageDTO> => opts.threadPage ?? { messages: [message(1, "its reply", { root: 1 })], pending: [], more: false, have: 2, head: 2 },
-      chatRead: async (conv: string, seq: number, root?: number) => { reads.push({ seq, root }); return { conv, read_seq: seq, mentions: 0 }; },
+      chatRead: async (conv: string, seq: number, root?: number) => {
+        reads.push({ seq, root });
+        return { conv, read_seq: seq, mentions: 0, ...(opts.planTail && { head: opts.head, unread: false }) };
+      },
       onBus: () => () => {},
     } as unknown as DaemonClient;
     render(<StoreContext.Provider value={store}><ChannelView client={client} conv="c_general" thread={opts.thread} at={opts.at} navigate={vi.fn()} /></StoreContext.Provider>);
@@ -1012,6 +1015,12 @@ describe("Chat event_reads", () => {
     Object.defineProperty(list, "scrollHeight", { value: 400 });
     arrive(4);
     expect(list.scrollTop).toBe(400);
+  });
+
+  it("keeps a channel read when only plan notices follow the acknowledged message", async () => {
+    const { store } = open({ head: 3, have: 1, planTail: true });
+    await waitFor(() => expect(store.getState().chat.convs.c_general.read_seq).toBe(1));
+    expect(store.getState().chat.convs.c_general.unread).toBe(false);
   });
 
   it("event_reads message 1 then an edit at 2: opening the channel reads through 2 and clears unread", async () => {
