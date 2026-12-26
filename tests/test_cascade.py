@@ -31,6 +31,7 @@ def boss(db, repo, monkeypatch):
     monkeypatch.setenv("BRINDLE_AGENT_ID", "boss")
     monkeypatch.setattr("brindle.local_setup.memory_problem", lambda profile: None)
     monkeypatch.setattr("shutil.which", lambda cli: f"/usr/bin/{cli}")
+    monkeypatch.setattr(agents, "model_problem", lambda name, ws, **kw: None)   # provisioning: not under test
     # No local model server answering: native candidates are out.
     monkeypatch.setattr(quota, "headroom",
                         lambda provider, cfg=None, repo_root=None: 0.0 if provider == "native" else 100.0)
@@ -51,7 +52,6 @@ def only(monkeypatch, installed: str) -> None:
     monkeypatch.setattr(providers, "unusable", unusable)
     monkeypatch.setattr(agents, "unusable", unusable)
     monkeypatch.setattr(providers, "signed_out", lambda provider, env=None: None)
-    monkeypatch.setattr(agents, "model_problem", lambda name, ws, **kw: None)   # provisioning: not under test
 
 
 @pytest.mark.variant("Coverage can't tell one tmux read per route from one per candidate; this counts them")

@@ -243,6 +243,30 @@ def test_discovered_effort_variant_uses_canonical_price_and_reports_effort(base,
     assert f"{successor}-high" in model_catalog.newer_versions(model)
 
 
+@pytest.mark.parametrize("env, pane, daemon, picked, model", [
+    ({"GEMINI_MODEL": "gemini-3-pro"}, None, None, "Gemini Helium (High)", "gemini-3-pro"),
+    # Set only in tmux: the launch passes the pane's environment in.
+    ({}, {"GEMINI_MODEL": "gemini-3-pro"}, None, "Gemini Helium (High)", "gemini-3-pro"),
+    # Removed since the daemon started: only the daemon still has it.
+    ({}, {}, "gemini-3-pro", "Gemini Helium (High)", "gemini-helium-high"),
+    # agy runs another model without a word when --model names one it doesn't know.
+    ({}, None, None, "Claude Sonnet 4.6 (Thinking)", None),
+])
+@pytest.mark.variant("the Gemini default must not replace a model the person set in the environment or in agy")
+def test_gemini_default_keeps_the_persons_own_model(tmp_path, monkeypatch, env, pane, daemon, picked, model):
+    from brindle import antigravity, providers
+
+    for key in ("GEMINI_MODEL", "MODEL"):
+        monkeypatch.delenv(key, raising=False)
+    if daemon:
+        monkeypatch.setenv("GEMINI_MODEL", daemon)
+    settings = tmp_path / "settings.json"
+    settings.write_text(json.dumps({"model": picked}))
+    monkeypatch.setattr(antigravity, "settings_path", lambda: settings)
+    p = profiles.Profile(name="unpinned", description="", provider="antigravity", prompt="", env=env)
+    assert providers.default_launch_model(p, str(tmp_path), env=pane) == model
+
+
 @pytest.mark.parametrize("name, reviewer", [
     ("review.gpt", True),
     ("reviewer-codex", True),

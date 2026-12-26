@@ -687,6 +687,11 @@ def merged(repo_root: str, branch: str, base: str, known: frozenset[str] | None 
         return True
     if known is None and git.ok(["merge-base", "--is-ancestor", b, h], repo_root):
         return True
+    return applied(repo_root, b, h)
+
+
+def applied(repo_root: str, b: str, h: str) -> bool:
+    """Whether commit ``h`` has every change of commit ``b``, which isn't its ancestor (a squash merge)."""
     proc = git.run(["merge-tree", "--write-tree", h, b], repo_root, check=False)
     if proc.returncode == 0:
         tree = proc.stdout.split("\n", 1)[0].strip()
@@ -714,6 +719,12 @@ def merged_pr(db, ws) -> bool:
 def tip(repo_root: str, branch: str) -> str | None:
     return git.run(["rev-parse", "--verify", "--quiet", f"refs/heads/{branch}"], repo_root,
                    check=False).stdout.strip() or None
+
+
+def kept_tip(repo_root: str, branch: str) -> str | None:
+    """``branch``'s commit, or the one :func:`drop_branch` archived when it deleted it."""
+    return tip(repo_root, branch) or git.run(["rev-parse", "--verify", "--quiet", f"{ARCHIVE_REF}{branch}"], repo_root,
+                                             check=False).stdout.strip() or None
 
 
 def drop_branch(repo_root: str, branch: str, sha: str) -> None:

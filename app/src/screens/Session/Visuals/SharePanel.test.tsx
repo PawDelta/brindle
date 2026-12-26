@@ -112,6 +112,15 @@ it("shows a shared draft's reviewers as not asked yet: a draft has no gate", asy
   expect([row("lena").dataset.signOff, row("lena").dataset.state]).toEqual(["required", "not_asked"]);
 });
 
+it("waits on nobody for a version updated to match the code, and keeps who must approve set", async () => {
+  const lib = library({ people: [{ sub: "lena", name: null, access: "comment", sign_off: "required" }] });
+  const plan: Plan = { ...lib.plan(), version: { version: 2, rev: 2, state: "approved", latest: true, draft: false, as_built: true } };
+  await act(async () => render(<SharePanel plan={plan} target={lib.target} nameOf={(s) => s} onBusy={() => {}} owned
+    signOff={{ sub: "lena", disabled: false, run: () => {} }} teams={teams} writes={{ begin: () => true, end: () => {} }} visible onClose={() => {}} />));
+  expect([row("lena").dataset.signOff, row("lena").dataset.state]).toEqual(["required", "not_asked"]);
+  expect(within(row("lena")).queryByRole("button", { name: "Approve" })).toBeNull();
+});
+
 it("adds a person at the access chosen, and changes sign-off without touching their access", async () => {
   const lib = library({ people: [{ sub: "sam", name: null, access: "comment", sign_off: null }] });
   await act(async () => render(<Reader lib={lib} />));

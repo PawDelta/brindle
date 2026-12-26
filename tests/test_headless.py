@@ -80,7 +80,8 @@ def fake_claude(tmp_path, monkeypatch):
     def calls() -> list[list[str]]:
         if not log.exists():
             return []
-        return [json.loads(line) for line in log.read_text().splitlines()]
+        # A long line reaches the file in several writes: one without its newline is still being written.
+        return [json.loads(line) for line in log.read_text().splitlines(keepends=True) if line.endswith("\n")]
 
     return calls
 

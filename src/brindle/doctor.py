@@ -9,6 +9,7 @@ halfway through a launch.
 from __future__ import annotations
 
 import contextvars
+import json
 import os
 import shutil
 import subprocess
@@ -16,11 +17,16 @@ import sys
 import threading
 import time
 from contextlib import closing, nullcontext
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
+from functools import lru_cache
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 from brindle import pidctl, provider_health, spawn
 from brindle.db import DB
+
+if TYPE_CHECKING:
+    from brindle.service.dto import AgentDoctorFindingDTO, AgentsDoctorDTO
 
 OK, WARN, FAIL = "ok", "warn", "fail"
 
@@ -993,6 +999,204 @@ def routing_checks(cfg, repo_root: str) -> list[Check]:
         if missing:
             detail += f"; no profile {', '.join(missing)} in {source}, skipped"
         out.append(Check(WARN if missing else OK, f"routing {tier}", detail))
+    return out
+
+
+def agent_findings(db: DB, repo: str, *, user_only: bool = False,
+                   keep: AgentDoctorFindingDTO | None = None) -> AgentsDoctorDTO:
+    """Report persistent preference issues and reconcile acknowledgements.
+
+    Pass the displayed finding as ``keep`` to acknowledge it and return the
+    refreshed findings. Raise a 409 conflict if that finding has changed.
+    """
+    from brindle import agents, config, keystore, paths, profiles
+    from brindle.pro import license
+    from brindle.service.dto import AgentsDoctorDTO
+    from brindle.service.errors import ServiceError
+
+    workspace = db.workspace_by_path(repo)
+    repo = workspace.repo_root if workspace else os.path.realpath(repo)
+    repo_match = paths.sql_same("repo")
+    repo_key = paths.sql_arg(repo)
+    scope = "user" if user_only else "repo"
+    saved = {row[0] for row in db.conn.execute(
+        f"SELECT finding FROM agent_doctor_acknowledgements WHERE {repo_match} AND scope=?", (repo_key, scope))}
+
+    def signature(finding):
+        return json.dumps(finding.model_dump(exclude={"acknowledged", "alternatives"}), sort_keys=True)
+
+    # The Agents page asks on every load, so this reads no stored key (keystore.no_prompts).
+    with profiles.reading(), agents.reading_launch_environment(), license.reading(), keystore.no_prompts():
+        cfg = config.load_repo_config(repo, user_only=user_only)
+        findings = _agent_preference_issues(cfg, repo, workspace, user_only=user_only)
+    current = {signature(finding): finding for finding in findings}
+    kept = signature(keep) if keep is not None else None
+    stale = saved - current.keys()
+    save_keep = kept in current and kept not in saved
+    if stale or save_keep:
+        with db.tx() as conn:
+            conn.executemany(f"DELETE FROM agent_doctor_acknowledgements WHERE {repo_match} AND scope=? AND finding=?",
+                             [(repo_key, scope, key) for key in stale])
+            if save_keep:
+                conn.execute("INSERT OR IGNORE INTO agent_doctor_acknowledgements VALUES (?, ?, ?)",
+                             (repo_key, scope, kept))
+    if kept is not None and kept not in current:
+        raise ServiceError("conflict", "This routing finding changed. Refresh the findings and try again.", 409)
+    return AgentsDoctorDTO(findings=[finding.model_copy(update={"acknowledged": key == kept or key in saved})
+                                     for key, finding in current.items()])
+
+
+def preference_reason(reason: str, model: str) -> str:
+    reason = reason.removesuffix(f", skipped {model}")
+    if reason == "The ChatGPT free plan cannot run Codex profiles":
+        return "Codex Free does not include this model for routing"
+    return reason
+
+
+def _agent_preference_issues(cfg, repo, workspace, *, user_only):
+    from brindle import autopilot, cascade, config, profiles, review_scope, routing_rules
+    from brindle.service.dto import AgentDoctorFindingDTO
+    from brindle.service.routing import RoutingPolicy, saved_pins
+
+    rules = {size: rule for size, rule in (cfg.routing_rules or {}).items() if rule}
+    pins = saved_pins(cfg)
+    if not pins and not rules:
+        return []
+
+    library = None if user_only else repo
+    routing_policy = RoutingPolicy.load(repo, user_library=user_only, workspace=workspace)
+    model_fields = routing_policy._model_fields
+    # The unruled pool supplies replacement choices, including models that
+    # can run once an Avoid rule is replaced.
+    automatic = cfg if cfg.routing_rules is False else replace(cfg, routing_rules={})
+
+    @lru_cache(maxsize=None)
+    def availability(name):
+        try:
+            profile = profiles.load_profile(name, library)
+        except (KeyError, profiles.ProfileError):
+            return f"Profile {name} is unavailable"
+        if reason := routing_policy.refusal(profile):
+            return reason
+        reason = autopilot._unavailable(name, cfg, repo, workspace=workspace, user_library=user_only,
+                                        resolved=model_fields(name) if model_fields else None)
+        if not reason or isinstance(reason, autopilot._QuotaWait):
+            return reason
+        return preference_reason(reason, name)
+
+    @lru_cache(maxsize=None)
+    def worker_pool(size):
+        return cascade.worker_pool(automatic, library, size)
+
+    @lru_cache(maxsize=None)
+    def reviewer_pool():
+        preferred = [cfg.reviewer, *cfg.reviewer_fallbacks, *cascade.REVIEWERS,
+                     review_scope.LIGHT_PROFILE, review_scope.CODEX_LIGHT_PROFILE]
+        pool = [name for name in profiles.existing_profiles(preferred, library)
+                if profiles.base_role(name, library) == "reviewer" and profiles.kind_of(name, library) != "agent"]
+        if cfg.routing_rules is False:
+            return pool
+        rule = rules.get("reviewer", {})
+        pool.extend(profiles.existing_profiles(routing_rules.preferences(rule), library))
+        for name in sorted(set(profiles.profile_names(library)).difference(preferred, pool)):
+            try:
+                if profiles.base_role(name, library) == "reviewer" and profiles.kind_of(name, library) != "agent":
+                    pool.append(name)
+            except (KeyError, profiles.ProfileError):
+                continue
+        return pool
+
+    @lru_cache(maxsize=None)
+    def choices(size, *, ignore_quota=False):
+        def status(name):
+            reason = availability(name)
+            return None if ignore_quota and isinstance(reason, autopilot._QuotaWait) else reason
+
+        if size == "reviewer":
+            return cascade.run(size, reviewer_pool(), status, repo_root=library, lead=cfg.reviewer).order
+        if size == "supervisor":
+            return cascade.run(size, cascade.SUPERVISORS, status, repo_root=library).order
+        return cascade.workers(automatic, library, size, full=True, availability=status).order
+
+    def preference_problem(size, model, candidates):
+        reason = availability(model)
+        if size in config.WEIGHTS and (not reason or isinstance(reason, autopilot._QuotaWait)):
+            if model not in candidates:
+                return f"{model} is outside the allowed model pool for {size} tasks"
+            if not cfg.routing_allows(model):
+                return "Fable is reserved for design-heavy tasks"
+        return reason
+
+    @lru_cache(maxsize=None)
+    def eligible(size):
+        pool = choices(size)
+        rule = rules.get(size, {})
+        return routing_rules.apply_rule(size, rule, pool) if rule else pool
+
+    def avoided(size):
+        return rules.get(size, {}).get("avoid") or []
+
+    out = []
+    for agent, by_size in pins.items():
+        affected = {}
+        for tier, order in by_size.items():
+            if not order:
+                continue
+            size = "reviewer" if agent == "reviewer" else tier
+            model, *backups = order
+            pin_pool = (cascade.agent_pool(cfg, library, agent, tier) or []) if size in config.WEIGHTS else order
+            reason = preference_problem(size, model, pin_pool)
+            if (not reason or isinstance(reason, autopilot._QuotaWait)) and model in avoided(size):
+                reason = "Your Avoid rule excludes this model."
+            if not reason or isinstance(reason, autopilot._QuotaWait):
+                continue
+            locked = (size == "supervisor" and cfg.routing_locked.get(size)) or (
+                cfg.routing_rules is False and (agent != "reviewer" or not cfg.review_profile
+                                                or cfg.routing_locked.get(size)))
+            candidates = [name for name in backups if preference_problem(size, name, pin_pool) is None]
+            if not locked:
+                candidates.extend(choices(size))
+            if rule := rules.get(size):
+                candidates = routing_rules.apply_rule(size, rule, candidates, pins=backups)
+            fallback = next(iter(candidates), None)
+            group = affected.setdefault((model, reason), {})
+            group.setdefault(size, fallback)
+        for (model, reason), fallback in affected.items():
+            alternatives = [name for name in choices(next(iter(fallback)))
+                            if all(name in choices(size) and name not in avoided(size) for size in fallback)]
+            out.append(AgentDoctorFindingDTO(agent=agent, sizes=list(fallback), model=model, reason=reason,
+                                             fallback=fallback, alternatives=alternatives, acknowledged=False))
+
+    connected = None
+    for size, rule in rules.items():
+        if size not in (*config.WEIGHTS, "reviewer"):
+            continue
+        pool = choices(size)
+        live = eligible(size)
+        exclusions = avoided(size)
+        if exclusions and not live:
+            otherwise = choices(size, ignore_quota=True)
+            if otherwise and all(name in exclusions for name in otherwise):
+                out.append(AgentDoctorFindingDTO(agent=None, sizes=[size], model=otherwise[0],
+                                                 reason="Your Avoid rule excludes every eligible model.",
+                                                 fallback={size: None}, alternatives=pool, acknowledged=False))
+        for key in ("always", "if_busy"):
+            model = rule.get(key)
+            if not isinstance(model, str):
+                continue
+            candidates = reviewer_pool() if size == "reviewer" else worker_pool(size)
+            if not (reason := preference_problem(size, model, candidates)) or isinstance(reason, autopilot._QuotaWait):
+                continue
+            if key == "if_busy":
+                if connected is None:
+                    connected = {profiles.load_profile(name, library).provider
+                                 for tier in (*config.WEIGHTS, "reviewer", "supervisor")
+                                 for name in choices(tier, ignore_quota=True)}
+                if len(connected) <= 1:
+                    continue
+            out.append(AgentDoctorFindingDTO(agent=None, sizes=[size], model=model, reason=reason,
+                                             fallback={size: next(iter(live), None)}, alternatives=pool,
+                                             acknowledged=False))
     return out
 
 

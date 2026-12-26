@@ -19,6 +19,7 @@ import { startSync } from "../src/store/sync";
 import { usageScenario } from "../src/test/usage";
 import { FakeDaemon, freshProviders } from "../src/test/fakeDaemon";
 import { ORGS, REPO, data } from "./fixtures";
+import { JOURNEY_SESSION, journeyData, startJourney } from "./journeys";
 import { failSession, failedRoutes } from "./failedScenes";
 import { installLibrary, libraryInbox } from "./library";
 import { inboxMain, inboxMany, inboxNews, installThreads, seedDoneToday } from "./inbox";
@@ -77,6 +78,9 @@ if (params.get("renderer") === "dom") {
 }
 
 const SCENES: Record<string, Route> = {
+  "journey-agents": { screen: "agents" },
+  "journey-inbox": { screen: "inbox" },
+  "journey-session": JOURNEY_SESSION,
   new: { screen: "new" },
   "new-first": { screen: "new" },
   // The first run with Clone expanded; the composer with its project or CLI menu open.
@@ -253,7 +257,10 @@ const screenshot = () =>
     canvas.toBlob((blob) => done(new File([blob!], "Screenshot.png", { type: "image/png" })), "image/png");
   });
 
-const daemon = new FakeDaemon(structuredClone(data));
+// The end-to-end journeys (e2e/agents-journeys.e2e.ts): their own daemon, replaying what &scenario= and &transcript= name.
+const journey = scene.startsWith("journey-");
+const daemon = new FakeDaemon(journey ? journeyData() : structuredClone(data));
+if (journey) await startJourney(daemon, { scenario: params.get("scenario"), transcript: params.get("transcript") });
 if (scene === "settings-usage") {
   daemon.data.usage = usageScenario("normal");
   const agy = daemon.data.usage.providers.find((q) => q.provider === "antigravity")!;
