@@ -397,6 +397,8 @@ def _read_by_thread(proc: subprocess.Popen, deadline: float) -> bytearray:
 def _isolated_discovery(request: Request, timeout: float) -> Catalog:
     from brindle import pidctl, spawn
 
+    if request.provider == "antigravity":
+        return _antigravity_catalog(request)
     if sys.platform not in ("darwin", "linux", "win32"):
         raise _DiscoveryError("platform")
     payload = json.dumps({"provider": request.provider, "base_url": request.base_url,
@@ -573,10 +575,20 @@ def _cli_models(binary: str) -> str:
     return output.decode("utf-8")
 
 
-def _antigravity_catalog() -> Catalog:
-    from brindle.antigravity import binary
+def _antigravity_catalog(request: Request) -> Catalog:
+    """The list the sign-in check already read. Never a run of its own (nor a wait for one):
+    a discovery's budget is shorter than agy may take. That check runs in the home folder,
+    so a project whose own agy settings differ gets no answer from it."""
+    from brindle import providers
 
-    return _parse_antigravity(_cli_models(binary()))
+    home = provisioning_context("antigravity", str(Path.home()), request.env)
+    if request.cwd and provisioning_context("antigravity", request.cwd, request.env) != home:
+        raise _DiscoveryError("failed")
+    with providers.no_sign_in_probes():
+        models = providers.agy_account_models(request.env)
+    if not models:
+        raise _DiscoveryError("failed")
+    return Catalog(models, "antigravity", complete=False)
 
 
 def antigravity_model_problem(model: str | None, models: frozenset[str]) -> str | None:
@@ -704,8 +716,6 @@ def _worker() -> None:
             catalog = _claude_catalog(request)
         elif request.provider == "codex":
             catalog = _codex_catalog()
-        elif request.provider == "antigravity":
-            catalog = _antigravity_catalog()
         elif request.provider == "opencode":
             catalog = _opencode_catalog()
         elif request.provider == "native":

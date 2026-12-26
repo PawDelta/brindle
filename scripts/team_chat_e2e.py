@@ -248,6 +248,8 @@ class Daemon:
                     for cli in ("claude", "codex", "opencode")})
         # Before the first sign-in, onboarding uses Claude's own config location.
         env["CLAUDE_CONFIG_DIR"] = env["BRINDLE_CLAUDE_CONFIG_HOME"]
+        # agy has no config folder of its own here: it would use the person's sign-in.
+        env["BRINDLE_AGY_BIN"] = "/nonexistent/agy"
         return env
 
     def sign_in(self) -> None:

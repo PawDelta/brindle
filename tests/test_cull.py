@@ -494,8 +494,14 @@ def test_finished_reviewer_not_open(db, repo, monkeypatch, unavailable):
     assert sorted(stopped) == expected_stops
 
 
-@pytest.mark.parametrize("whole_session", [False, True], ids=["exited", "session"])
-def test_bulk_close_continues_when_one_agent_exit_is_unconfirmed(db, ws, monkeypatch, whole_session):
+@pytest.mark.parametrize("whole_session,failure", [
+    (False, "pane"), (True, "pane"),
+    pytest.param(False, "process", marks=pytest.mark.variant("Process inventory fails after the pane exits")),
+    pytest.param(True, "process", marks=pytest.mark.variant("Session close continues after inventory fails")),
+    pytest.param(True, "live", marks=pytest.mark.variant("Inventory fails before a live owned pane is stopped")),
+])
+def test_bulk_close_continues_when_one_agent_exit_is_unconfirmed(db, ws, monkeypatch, real_process_table,
+                                                               whole_session, failure):
     from brindle import session_terminals
     from brindle.service import sessions
 
@@ -504,17 +510,39 @@ def test_bulk_close_continues_when_one_agent_exit_is_unconfirmed(db, ws, monkeyp
     add(db, ws, "stopped", parent_id="root", status="processing", tmux_window="%2")
     before = db.get_agent("uncertain")
     panes = tmux.PaneSnapshot(tmux.current_server())
+    if failure == "live":
+        panes["%1"] = True
+        monkeypatch.setattr(agents, "owns_pane", lambda db, agent: agent.id == "uncertain")
+        monkeypatch.setattr(tmux, "window_pids", lambda window: [])
+        monkeypatch.setattr(tmux, "kill_window", lambda window: pytest.fail("unconfirmed pane was closed"))
+        monkeypatch.setattr("brindle.sidebar_follow.rescue_sidebar_from_window", lambda *args: None)
     monkeypatch.setattr(tmux, "list_panes", lambda *args, **kwargs: panes)
     monkeypatch.setattr(session_terminals, "end_idle", lambda *args: None)
 
     own_panes = agents.own_panes
 
     def probe(agent):
-        if agent.id == "uncertain":
+        if failure == "pane" and agent.id == "uncertain":
             raise tmux.PanesUnknown("pane listing unavailable", {})
         return own_panes(agent)
 
+    current = []
+    failures = []
+    real_stop = procs.stop
+
+    def stop(ids, *args, **kwargs):
+        current[:] = ids
+        return real_stop(ids, *args, **kwargs)
+
+    def inventory():
+        if failure in ("process", "live") and current == ["uncertain"] and not failures:
+            failures.append(None)
+            raise procs.Unlisted("process listing unavailable")
+        return {}
+
     monkeypatch.setattr(agents, "own_panes", probe)
+    monkeypatch.setattr(procs, "stop", stop)
+    monkeypatch.setattr(procs, "_read_table", inventory)
     if whole_session:
         closed = [a for a, _ in sessions.close_session(db, "root")]
     else:

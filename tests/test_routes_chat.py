@@ -18,6 +18,7 @@ from brindle import chat_cache, plan_outbox
 from brindle.daemon.routes_chat import CHAT_ROUTES
 from brindle.db import DB
 from brindle.pro import chat_link
+from brindle.pro.auth import TransportError
 
 K1, K2 = "1" * 32, "2" * 32       # idempotency keys, as the app makes them
 ME = {"kind": "person", "sub": "usr_me", "device": "d1"}
@@ -699,16 +700,22 @@ def test_delivered_replay_acknowledges_only_the_original_conversation(monkeypatc
 
     assert client.post(other, json=body).status_code == 202
     assert client.post(path, json=body).json() == replay.json()
-    assert client.get(path).json()["pending"] == []
+    assert [row["client_id"] for row in client.get(path).json()["pending"]] == [K1]
     assert [p["client_id"] for p in client.get(other).json()["pending"]] == [K1]
     asyncio.run(link.drain_outbox())
     assert len(api.log["c_general"]) == len(api.log["c_general2"]) == 1
+    assert [row["client_id"] for row in client.get(path).json()["pending"]] == [K1]
+    assert [row["client_id"] for row in client.get(other).json()["pending"]] == [K1]
 
 
 def test_c1_a_posted_message_shows_once_a_reply_is_in_its_thread_and_search_finds_only_synced(monkeypatch):
+    class SendingThreadApi(ThreadApi):
+        def outbox_send(self, conv, tail, body):
+            return {}
+
     first = {"t": "message", "seq": 1, "id": "c_general:1", "at": 1, "by": ME, "text": "the cache is warm",
              "client_id": K1}      # the server echoes the key to the message's sender
-    api = ThreadApi(convs={"c_general": [first]})
+    api = SendingThreadApi(convs={"c_general": [first]})
     api.threads[("c_general", 1)] = [{"t": "message", "seq": 1, "id": "c_general:1:1", "root": 1, "at": 2, "by": ME,
                                       "text": "it is"}]
     signed_in(monkeypatch, api)
@@ -720,6 +727,11 @@ def test_c1_a_posted_message_shows_once_a_reply_is_in_its_thread_and_search_find
     assert sent.json()["state"] == "waiting"
     page = client.get("/v1/chat/conversations/c_general/messages").json()
     assert [p["client_id"] for p in page["pending"]] == [K1] and page["messages"] == []
+
+    asyncio.run(chat_link.active().drain_outbox())
+    page = client.get("/v1/chat/conversations/c_general/messages").json()
+    assert [(p["client_id"], p["text"]) for p in page["pending"]] == [(K1, "the cache is warm")]
+    assert page["messages"] == []
 
     pointer = {"t": "thread", "seq": 2, "at": 2, "by": ME, "root": 1, "thread_seq": 1}
     synced(db, "c_general", [first, pointer])
@@ -736,6 +748,57 @@ def test_c1_a_posted_message_shows_once_a_reply_is_in_its_thread_and_search_find
     hits = client.get("/v1/chat/search", params={"q": "warm"}).json()
     assert hits["source"] == "device"
     assert [h["seq"] for h in hits["hits"]] == [1]                              # the unsent message is not found
+
+    db.conn.execute("DELETE FROM chat_messages WHERE org=? AND conv=? AND thread=0 AND seq=1", (ORG, "c_general"))
+    page = client.get("/v1/chat/conversations/c_general/messages").json()
+    assert page["messages"] == [] and [row["client_id"] for row in page["pending"]] == [K2]
+
+    # Sent, then deleted from another device before this one read the page again: it does not come back as waiting.
+    asyncio.run(chat_link.active().drain_outbox())
+    synced(db, "c_general", [{**first, "seq": 3, "id": "c_general:3", "text": "warm but unsent", "client_id": K2},
+                             {"t": "delete", "seq": 4, "at": 4, "by": ME, "target": 3}])
+    assert client.get("/v1/chat/conversations/c_general/messages").json()["pending"] == []
+
+
+def test_chat_reliability_cache_handoff_uses_one_page_snapshot(monkeypatch):
+    class SendingThreadApi(ThreadApi):
+        def outbox_send(self, conv, tail, body):
+            return {}
+
+    event = {"t": "message", "seq": 1, "id": "c_general:1", "at": 1, "by": ME,
+             "text": "handoff", "client_id": K1}
+    api = SendingThreadApi(convs={"c_general": [event]})
+    signed_in(monkeypatch, api)
+    db = DB()
+    client = TestClient(Starlette(routes=CHAT_ROUTES))
+    path = "/v1/chat/conversations/c_general/messages"
+    assert client.post(path, json={"text": "handoff", "client_id": K1}).status_code == 202
+
+    original = plan_outbox.chat_rows
+    handed_off = False
+
+    def cache_between_outbox_reads(read_db, owner, doc):
+        nonlocal handed_off
+        rows = original(read_db, owner, doc)
+        if not handed_off:
+            handed_off = True
+            writer = DB(read_db.path)
+            writer.conn.execute("UPDATE plan_outbox SET state='sent', sent_at=?, payload=? "
+                                "WHERE owner=? AND doc=? AND client_id=?",
+                                (plan_outbox.time.time(), json.dumps({"text": "handoff"}), owner, doc, K1))
+            synced(writer, "c_general", [event])
+            writer.conn.close()
+        return rows
+
+    monkeypatch.setattr(plan_outbox, "chat_rows", cache_between_outbox_reads)
+    page = client.get(path).json()
+    assert page["messages"] == []
+    assert [(row["client_id"], row["text"]) for row in page["pending"]] == [(K1, "handoff")]
+
+    page = client.get(path).json()
+    assert [message["text"] for message in page["messages"]] == ["handoff"]
+    assert page["pending"] == []
+    assert plan_outbox.chat_row_in_doc(db, api.sub, f"{api.org}/c_general", K1)["body"] == {}
 
 
 @pytest.mark.parametrize(("filters", "found"), [
@@ -1364,16 +1427,29 @@ def test_c2_unread_messages_counts_what_someone_else_said_and_did_not_take_back(
     jon = {"kind": "person", "sub": "usr_jon"}
     client = TestClient(Starlette(routes=CHAT_ROUTES))
 
-    def count() -> int:
-        return client.get("/v1/chat").json()["conversations"][0]["unread_messages"]
+    def row() -> dict:
+        return client.get("/v1/chat").json()["conversations"][0]
 
     # Jon's message, my answer from another computer, and Jon's edit of his: one message is for me.
     synced(db, "d_jon", [{"t": "message", "seq": 1, "id": "d_jon:1", "at": 1, "by": jon, "text": "hi"},
                          {"t": "message", "seq": 2, "id": "d_jon:2", "at": 2, "by": ME, "text": "yes"},
                          {"t": "edit", "seq": 3, "at": 3, "by": jon, "target": 1}])
-    assert count() == 1
+    assert row()["unread_messages"] == 1
+    assert row()["unread"] is True
     synced(db, "d_jon", [{"t": "delete", "seq": 4, "at": 4, "by": jon, "target": 1}])
-    assert count() == 0
+    assert row()["unread_messages"] == 0
+
+    client.put("/v1/chat/conversations/d_jon/read", json={"seq": 4}).raise_for_status()
+    # The same account's message from another device must leave the read conversation clear.
+    synced(db, "d_jon", [{"t": "message", "seq": 5, "id": "d_jon:5", "at": 5, "by": ME, "text": "mine"}])
+    assert row()["unread"] is False
+    synced(db, "d_jon", [{"t": "thread", "seq": 6, "at": 6, "by": ME, "root": 5, "thread_seq": 1}])
+    assert row()["unread"] is False
+    for seq, kind in [(7, "edit"), (8, "delete")]:
+        synced(db, "d_jon", [{"t": kind, "seq": seq, "at": seq, "by": ME, "target": 2}])
+        assert row()["unread"] is False
+    synced(db, "d_jon", [{"t": "thread", "seq": 9, "at": 9, "by": jon, "root": 5, "thread_seq": 2}])
+    assert row()["unread"] is True
 
 
 def test_c2_a_read_marker_and_mute_show_at_once_and_leave_through_the_outbox_while_a_taken_handle_waits(monkeypatch):
@@ -1391,6 +1467,14 @@ def test_c2_a_read_marker_and_mute_show_at_once_and_leave_through_the_outbox_whi
     muted = client.put("/v1/chat/conversations/c_general/prefs", json={"muted": True})
     assert muted.json()["muted"] is True
     assert not [c for c in api.calls if c[0] in ("read", "prefs")]       # nothing has reached the server yet
+
+    def disconnected(*_args):
+        raise TransportError("offline", network="offline")
+
+    with monkeypatch.context() as offline:
+        offline.setattr(api, "set_read", disconnected)
+        asyncio.run(link.deliver("c_general"))
+        assert client.get("/v1/chat").json()["conversations"][0]["unread"] is False
 
     asyncio.run(link.deliver("c_general"))
     # One read row (the one that moved the marker back was never queued), then the mute, without the key.

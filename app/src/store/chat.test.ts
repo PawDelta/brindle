@@ -1,6 +1,6 @@
 import { act, cleanup, renderHook } from "@testing-library/react";
 import { createElement, type ReactNode } from "react";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { useChatSync, useChatWindow } from "../screens/Chat/useChat";
 import { FakeDaemon } from "../test/fakeDaemon";
 import type { ChatPostDTO, ChatStateDTO } from "./chat";
@@ -255,6 +255,19 @@ describe("retention_windows", () => {
 });
 
 describe("the chat slice", () => {
+  it("does not replace a complete direct count with an earlier partial read", () => {
+    vi.useFakeTimers();
+    try {
+      let s: AppState = initialState;
+      const dispatch = (a: Action) => (s = reduce(s, a));
+      dispatch({ type: "chat_state", state: { on: true, org: "org_a", me: { sub: "usr_me" },
+        conversations: [{ conv: "d_jon", type: "dm", head: 10, read_seq: 3, unread: true, unread_messages: 4, behind: false }] } });
+      const before = s.chat.reread;
+      dispatch({ type: "chat_read", conv: "d_jon", read_seq: 6, mentions: 0, head: 10, unread: true, unread_messages: 1, behind: true });
+      expect(s.chat.convs.d_jon.unread_messages).toBeUndefined();
+      expect(s.chat.reread).toBe(before + 1);
+    } finally { vi.useRealTimers(); }
+  });
   it("a read answer from before a refresh does not pass its count off as the refreshed direct conversation's", () => {
     let s: AppState = initialState;
     const dispatch = (a: Action) => (s = reduce(s, a));
@@ -268,6 +281,20 @@ describe("the chat slice", () => {
     expect(s.chat.convs.d_jon).toMatchObject({ read_seq: 10, unread: true });
     expect(s.chat.convs.d_jon.unread_messages).toBeUndefined();
     expect(s.chat.reread).toBe(before + 1);
+  });
+
+  it("keeps a newer read when an older conversation snapshot arrives", () => {
+    const row = { conv: "c_general", type: "channel", head: 3, read_seq: 2, unread: true, mentions: 1 };
+    const state = { on: true, org: "org_a", me: { sub: "usr_me" }, conversations: [row] };
+    let s = reduce(initialState, { type: "chat_state", state });
+    s = reduce(s, { type: "chat_read", conv: row.conv, read_seq: 3, head: 3, mentions: 0, unread: false });
+    const older = { ...row, head: 2, read_seq: 1 };
+    s = reduce(s, { type: "chat_state", state: { ...state, conversations: [older] } });
+    expect(s.chat.convs.c_general).toMatchObject({ head: 3, read_seq: 3, unread: false, mentions: 0 });
+    s = reduce(s, { type: "chat_conv", conv: row.conv, row: older });
+    expect(s.chat.convs.c_general).toMatchObject({ head: 3, read_seq: 3, unread: false, mentions: 0 });
+    s = reduce(s, { type: "chat_read", conv: row.conv, read_seq: 2, head: 3, mentions: 1, unread: true });
+    expect(s.chat.convs.c_general).toMatchObject({ read_seq: 3, unread: false, mentions: 0 });
   });
 
   it("c1 a message arriving by event lands in the open channel once, and an answer for a window since left or moved from is dropped", async () => {
