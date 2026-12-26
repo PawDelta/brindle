@@ -158,9 +158,21 @@ it("waits on the original again when a discard fails and Team chat sends it agai
   thread.unmount();
   expect(row.state).toBe("waiting");
 
+  // The Inbox's own look at the outbox is held open, and a second reminder is tried meanwhile.
+  const lookup = client.chatMessages.bind(client);
+  let answer!: () => void;
+  const held = new Promise<void>((done) => { answer = done; });
+  vi.spyOn(client, "chatMessages").mockImplementation(async (...args) => { await held; return lookup(...args); });
   open();
-  const shelf = await openShelf();
-  await vi.waitFor(() => expect(shelf.getByRole("button", { name: "Remind Ana" }).getAttribute("aria-disabled")).toBe("true"));
+  const { shelf, box } = await write("Second");
+  await press(box);
+  expect(daemon.chatSent).toHaveLength(1);
+  await act(async () => answer());
+
+  expect(daemon.chatSent).toHaveLength(1);
+  expect((box as HTMLTextAreaElement).value).toBe("Second");
+  fireEvent.click(shelf.getByRole("button", { name: "Cancel" }));
+  expect(shelf.getByRole("button", { name: "Remind Ana" }).getAttribute("aria-disabled")).toBe("true");
   expect(rowText(shelf)).not.toContain("reminded");
 });
 

@@ -150,6 +150,16 @@ export function useRemind(client: DaemonClient, session: string | null) {
     };
     check();
     const record = sentKey(to.account, to.item, to.person);
+    // An unsent one may have been sent again from Team chat since: ask before posting another. A failed
+    // question throws, so nothing is posted and the draft stays.
+    const last = readSaved<Sent>(record);
+    if (last?.state === "refused" || last?.state === "discarded") {
+      const now = await outcome(client, to.account, last);
+      check();
+      const current = readSaved<Sent>(record);
+      if (current?.client_id === last.client_id && current.state === last.state) save(record, now);
+      setSaved((n) => n + 1);
+    }
     if (blocking(record)) throw new Error(`You already reminded ${fullName(to.person)}.`);
     const { rejoins } = store.getState().chat;
     const made = await client.chatCreate({ type: "dm", members: [{ kind: "person", id: to.person.sub }] }, to.account);
