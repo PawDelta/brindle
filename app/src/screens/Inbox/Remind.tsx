@@ -37,9 +37,10 @@ interface Writing {
 }
 
 /* The last reminder: saved with its key just before it is posted (`posting`), so a reply lost on the way can be
-   settled after a restart. `at` is when it was saved. `text` is kept until it arrives, with what it was sent with. */
+   settled after a restart. `posting` also stands for any later one whose fate is unknown. `at` is when it was saved.
+   `text` is kept until it arrives, with what it was sent with. */
 interface Sent {
-  at: number; conv: string; client_id: string; state: "posting" | "sending" | "sent" | "refused" | "discarded";
+  at: number; conv: string; client_id: string; state: "posting" | "sending" | "sent" | "refused";
   text?: string; mentions?: ComposerSend["mentions"]; library?: string;
 }
 
@@ -50,21 +51,16 @@ function saveIfCurrent(key: string, expected: Sent | undefined, next: Sent | und
   return true;
 }
 
-/* What became of a posted reminder. The outbox lists every message still waiting or refused, so one it no
-   longer lists was delivered, whether or not its body is still cached (deleted, swept, or further back than
-   this page); a discarded one has no record left to ask about (`discardReminder`). */
+/* What became of a posted reminder: the outbox while it lists it, else the conversation. In neither (delivered
+   and gone from this page, discarded, or never received) nothing is known, and replaying its key delivers at most
+   one message. */
 async function outcome(client: DaemonClient, account: ChatAccount, record: Sent): Promise<Sent> {
   const page = await client.chatMessages(record.conv, {}, account);
   const queued = page.pending?.find((p) => p.client_id === record.client_id);
-  const discarded = record.state === "discarded";
-  if (queued) return { ...record, state: queued.state !== "refused" ? "sending" : discarded ? "discarded" : "refused" };
+  if (queued) return { ...record, state: queued.state === "refused" ? "refused" : "sending" };
   const found = page.messages?.find((m) => m.client_id === record.client_id);
-  // Gone from the outbox is also what a discard looks like, so a discarded one needs the message itself.
-  if (discarded && !found) return record;
-  // A reply lost before the outbox listed it: until the outbox or the conversation shows it, it may never have arrived.
-  if (record.state === "posting" && !found) return record;
-  // Accepted limit (supervisor): delivered a day after posting and gone from this page, it is dated by the post.
-  return { ...record, state: "sent", at: found?.at ? found.at * 1000 : record.at, text: undefined };
+  if (!found) return { ...record, state: "posting" };
+  return { ...record, state: "sent", at: found.at ? found.at * 1000 : record.at, text: undefined };
 }
 
 export const firstName = (name?: string | null) => name?.trim().split(/\s+/)[0] || "teammate";
@@ -180,7 +176,7 @@ export function useRemind(client: DaemonClient, session: string | null) {
     // An unsent one may have been sent again from Team chat since, and a posting one may have arrived with its
     // reply lost: ask before posting another. A failed question throws, so nothing is posted and the draft stays.
     const last = readSaved<Sent>(record);
-    if (last?.state === "refused" || last?.state === "discarded" || last?.state === "posting") {
+    if (last?.state === "refused" || last?.state === "posting") {
       const now = await outcome(client, to.account, last);
       check();
       saveIfCurrent(record, last, now);
@@ -276,7 +272,7 @@ function RemindBox({ writing: to, gone, kept, onSend, onCancel }: {
   // A new note starts with the item linked, and with an unsent one's text; a kept one stays as it was left.
   useEffect(() => {
     if (text) return;
-    if ((kept?.state === "refused" || kept?.state === "discarded" || kept?.state === "posting") && kept.text) setText(kept.text);
+    if ((kept?.state === "refused" || kept?.state === "posting") && kept.text) setText(kept.text);
     // A reminder still posting comes back with the link it was saved with, or none; a new one starts with the item's.
     const doc = kept?.state === "posting" ? kept.library : item.doc;
     if (!linked && doc) setLinked({ id: doc, title: item.detail ?? "" } as AnalysisDoc);
