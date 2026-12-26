@@ -2,6 +2,7 @@
 review dispatch, with a fake reviewer in place of the provider CLI."""
 import json
 import os
+import shlex
 import shutil
 import time
 from dataclasses import replace
@@ -10,7 +11,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from brindle import agents, airgap, git, pr_review, tmux, workspaces
+from brindle import agents, airgap, git, pr_review, providers, tmux, workspaces
 from brindle.db import Agent
 
 SECRET = "ghp_" + "a1B2" * 9
@@ -152,6 +153,45 @@ def test_review_runs_the_configured_reviewer_on_the_pinned_head_and_cleans_up(db
     assert git.head(repo) == local
     assert _left_behind(db, repo, seen) == (None, False, False)
     assert {Path(w["worktree"]) for w in git.list_worktrees(repo)} == {Path(repo), away}
+
+
+def test_large_pr_test_inventory_fits_the_codex_launch(repo, review, tmp_path, monkeypatch):
+    stub = tmp_path / "codex"
+    stub.write_text("")
+    stub.chmod(0o755)
+    monkeypatch.setenv("BRINDLE_CODEX_BIN", str(stub))
+    config = Path(repo) / ".brindle" / "config.local.json"
+    config.parent.mkdir(exist_ok=True)
+    config.write_text(json.dumps({"review_profile": "review.gpt", "review_sizing": True}))
+    for i in range(89):
+        (Path(repo) / f"changed-{i}.txt").write_text("change\n")
+    git.run(["add", "changed-*"], repo)
+    rows = ",\n".join(repr(f"{i:05d}-" + "é" * 46) for i in range(1500))
+    head = _change(repo, "tests/test_bulk.py",
+                   f"import pytest\n@pytest.mark.parametrize('value', [\n{rows}\n])\n"
+                   "def test_bulk(value): pass\n\ndef test_after_all_rows(): pass\n")
+    fake_spawn = agents.spawn
+
+    def build_launch(db, ws, profile, *, prompt, **kw):
+        reviewer = Agent("large-review", ws.id, profile, "codex", None, "review", "starting",
+                         "", None, time.time(), review_sha=head)
+        launch_profile = agents._profile_for(db, reviewer, ws)
+        argv = providers.get_provider("codex").command(
+            providers.LaunchContext(reviewer.id, launch_profile, prompt, cwd=ws.path, mode="review"))
+        _, script = tmux._short(tmux.scrubbed(argv, ["LAUNCHER_ONLY"]), {"REVIEW_ENV": "ready"})
+        command = shlex.split(Path(script).read_text().split("exec ", 1)[1])
+        # The script avoids tmux's command limit but still passes the prompt as
+        # a single argument, subject to OS limits (128 KiB on typical Linux).
+        prompt_bytes = len(os.fsencode(command[-1]))
+        assert prompt_bytes < 128 * 1024
+        assert "tests/test_bulk.py::test_bulk" in command[-1]
+        diff = next(part for part in command[-1].split("`")
+                    if part.startswith("git diff ") and part.endswith(" -- tests"))
+        assert "+def test_after_all_rows()" in git.out(shlex.split(diff)[1:], ws.path)
+        return fake_spawn(db, ws, profile, prompt=prompt, **kw)
+
+    monkeypatch.setattr(agents, "spawn", build_launch)
+    assert review("approve", head=head).approved
 
 
 @pytest.mark.parametrize("mode", ["silent", "edits", pytest.param("crash", marks=pytest.mark.variant(
