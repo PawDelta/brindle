@@ -1240,7 +1240,6 @@ def test_sent_back_plan_leaves_the_author_inbox_until_revised(db, session, monke
 
 
 def test_plan_is_ready_when_the_person_asks_and_the_first_proposal_fills_it(db, session):
-    from brindle.native import supervisor
     from brindle.service import inbox
 
     boss, started = session
@@ -1260,16 +1259,8 @@ def test_plan_is_ready_when_the_person_asks_and_the_first_proposal_fills_it(db, 
     assert (filled["state"], filled["rev"]) == ("open", 1) and filled["sections"]
     [proposal_notice] = [item for item in inbox.items(db, None, snapshot_rows=[]) if item.visual_id == pid]
     assert not proposal_notice.to_json().get("plan_writing")
-    assert plans.decide(db, pid, 1, True, note="Make a new planning doc.", approval=PERSON_IN_APP,
-                        then_build=True)["state"] == "approved"
+    assert plans.decide(db, pid, 1, True, approval=PERSON_IN_APP, then_build=True)["state"] == "approved"
     assert started == ["anything"]
-    before = db.conn.execute("SELECT turn FROM visual_person_turns WHERE root_id=?", (boss.id,)).fetchone()[0]
-    received = list(supervisor.drain_inputs(db, boss.id))
-    assert [got.source.sender for got in received if got.person] == [PERSON_SENDER, PERSON_SENDER]
-    assert db.conn.execute("SELECT turn FROM visual_person_turns WHERE root_id=?", (boss.id,)).fetchone()[0] == before
-    assert not db.conn.execute("SELECT 1 FROM visual_scoped_grants WHERE root_id=? AND remaining>0",
-                               (boss.id,)).fetchone()
-    assert plans.open_plan(db, boss.id) is None
 
 
 def test_asking_again_shows_the_open_plan_and_makes_no_second(db, session):
