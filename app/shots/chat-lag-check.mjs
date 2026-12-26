@@ -84,14 +84,17 @@ async function check() {
     const daemon = window.fake;
     const background = daemon.data.workspaces.slice(2);
     const repo = daemon.data.repos[0].repo_root;
-    const sample = { key: null, click: null, events: 0, frame: 0 };
+    const sample = { key: null, click: null, missingOnSwitch: false, events: 0, frame: 0 };
     window.chatLag = sample;
-    function measure(kind, started, ready) {
+    function measure(kind, started, ready, finish = () => {}) {
       sample[kind] = null;
       function frame() {
         if (ready()) {
           // The previous frame had an opportunity to paint the committed DOM.
-          requestAnimationFrame(() => { sample[kind] = performance.now() - started; });
+          requestAnimationFrame(() => {
+            finish();
+            sample[kind] = performance.now() - started;
+          });
         } else {
           requestAnimationFrame(frame);
         }
@@ -104,9 +107,23 @@ async function check() {
     window.addEventListener("click", (event) => {
       const row = event.target.closest("button[data-tree-session]");
       if (!row) return;
-      measure("click", event.timeStamp, () =>
-        document.querySelector(agentSelector)?.textContent === row.dataset.treeSession
-        && document.querySelector(editor)?.getClientRects().length > 0);
+      sample.missingOnSwitch = false;
+      // A single React commit can replace one editor with another. Record
+      // commits or frames with no editor, including before the new route shows.
+      const observer = new MutationObserver(() => {
+        if (!document.querySelector(editor)) sample.missingOnSwitch = true;
+      });
+      observer.observe(document.getElementById("root"), { childList: true, subtree: true });
+      const visible = () => {
+        if (!document.querySelector(editor)?.getClientRects().length) sample.missingOnSwitch = true;
+      };
+      measure("click", event.timeStamp, () => {
+        visible();
+        return document.querySelector(agentSelector)?.textContent === row.dataset.treeSession;
+      }, () => {
+        visible();
+        observer.disconnect();
+      });
     }, true);
     let last = -Infinity;
     function publish(now) {
@@ -142,6 +159,7 @@ async function check() {
     if (current !== id) {
       await page.locator(`button[data-tree-session="${id}"]`).click();
       switches.push(await painted("click"));
+      assert.equal(await page.evaluate(() => window.chatLag.missingOnSwitch), false, `composer stayed visible while switching to ${id}`);
       assert.equal(await draft.inputValue(), text.get(id), `draft after switching to ${id}`);
       current = id;
     }

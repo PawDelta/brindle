@@ -1,13 +1,20 @@
-import { act, cleanup, render } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
+import App from "../../App";
+import { ONBOARDED_KEY } from "../../api/providers";
 import { useSessions } from "../../store/sessions";
 import { createAppStore, snapshotTicket } from "../../store/store";
-import { connectDaemon, inTestContext } from "../../test/harness";
+import { connectDaemon, inTestContext, renderApp } from "../../test/harness";
 import { FakeDaemon, flush } from "../../test/fakeDaemon";
 import { REPO, root } from "../../test/fixtures";
+import { clearChatDrafts } from "./Chat/Composer";
+
+vi.mock("../../components/PtyTerminal", () => import("../../test/panes"));
 
 afterEach(() => {
   cleanup();
+  clearChatDrafts();
+  localStorage.clear();
   vi.restoreAllMocks();
 });
 
@@ -34,6 +41,37 @@ function fakeSessions(count: number) {
   daemon.data.meta = { ...daemon.data.meta, chat: true };
   return daemon;
 }
+
+it("keeps the destination composer ready while its chat capability is checked again", async () => {
+  localStorage.setItem(ONBOARDED_KEY, "1");
+  const daemon = fakeSessions(2);
+  const { client, store, sync } = connectDaemon(daemon);
+  renderApp(<App client={client} store={store} refresh={sync.refresh} initialRoute={{ screen: "session", root: "lead-0", repo: REPO }} />);
+  await screen.findByTestId("chat-box");
+  await act(async () => { await sync.idle(); });
+  const select = (id: string) =>
+    fireEvent.click(document.querySelector<HTMLButtonElement>(`button[data-tree-session="${id}"]`)!);
+  const box = () => screen.getByTestId("chat-box").querySelector("textarea")!;
+
+  let rejectMeta!: (error: Error) => void;
+  const pending = new Promise<typeof daemon.data.meta>((_, reject) => { rejectMeta = reject; });
+  const meta = vi.spyOn(client, "meta").mockReturnValue(pending);
+  fireEvent.input(box(), { target: { value: "draft A" } });
+  select("lead-1");
+  expect(screen.getByTestId("agent-id").textContent).toBe("lead-1");
+  expect(screen.queryAllByTestId("chat-box")).toHaveLength(1);
+  expect(box().value).toBe("");
+  await act(async () => { rejectMeta(new Error("Metadata unavailable")); });
+  expect(screen.queryAllByTestId("chat-box")).toHaveLength(1);
+
+  let resolveMeta!: (meta: typeof daemon.data.meta) => void;
+  const changed = new Promise<typeof daemon.data.meta>((resolve) => { resolveMeta = resolve; });
+  meta.mockReturnValue(changed);
+  select("lead-0");
+  expect(box().value).toBe("draft A");
+  await act(async () => { resolveMeta({ ...daemon.data.meta, chat: false }); });
+  expect(screen.queryAllByTestId("chat-box")).toHaveLength(0);
+});
 
 it("keeps the sessions feed stable through job progress and an equivalent list read", async () => {
   const daemon = fakeSessions(100);
@@ -63,10 +101,15 @@ it("keeps the sessions feed stable through job progress and an equivalent list r
   snapshots.mockClear();
   inbox.mockClear();
 
+  const progressKinds = [
+    { count: 4, payload: { job: "install", provider: "claude", text: "Working" } },
+    { count: 1, payload: { job: "upgrade", stage: "upgrading" } },
+  ];
   for (let batch = 0; batch < 3; batch++) {
     await act(async () => {
-      for (let i = 0; i < 4; i++) daemon.publish("job.progress", { payload: { job: "install", provider: "claude", text: "Working" } });
-      daemon.publish("job.progress", { payload: { job: "upgrade", stage: "upgrading" } });
+      for (const { count, payload } of progressKinds) {
+        for (let i = 0; i < count; i++) daemon.publish("job.progress", { payload });
+      }
       await Promise.resolve();
       await sync.idle();
     });
