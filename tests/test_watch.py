@@ -370,6 +370,8 @@ def test_nothing_changed_means_no_full_read_until_an_event_or_a_git_change(brind
             return ord("q") if ticks[0] > 185 else -1
 
     def snapshot(*a, **k):
+        # As view.snapshot does: what is known at its time is read, then counted.
+        status_cache.known(repo, "main", now=now[0])
         dirty = len(status_cache.cached_status(repo, "main", now=now[0]).dirty_files)
         reads.append((now[0], dirty))
         return shown
@@ -393,11 +395,14 @@ def test_nothing_changed_means_no_full_read_until_an_event_or_a_git_change(brind
         monkeypatch.setattr(target, value)
     watch._loop(Scr(), None)
     times = [at for at, _ in reads]
-    assert len(reads) == 4                       # the first read, the event, the staged file, the safety look
-    assert times[0] == start and times[1] == marks["event"]          # no read at the first idle check
-    assert 0 <= times[2] - marks["git"] <= watch.IDLE_SECONDS + watch.REFRESH_SECONDS
-    assert status_cache.TTL <= times[3] - times[2] <= status_cache.TTL + watch.IDLE_SECONDS + watch.REFRESH_SECONDS
-    assert reads[3][1] == reads[2][1] + 1        # the unstaged edit is in the count it reads
+    # Reads: the start; an idle check owed to the start (its first read showed no count yet);
+    # the event; the staged file, then the read owed to it (the count it shows lands after);
+    # the safety look, then the read owed to it. Quiet ticks between them read nothing.
+    assert len(reads) == 7
+    assert times[0] == start and times[2] == marks["event"]
+    assert 0 <= times[3] - marks["git"] <= watch.IDLE_SECONDS + watch.REFRESH_SECONDS
+    assert status_cache.TTL <= times[5] - times[3] <= status_cache.TTL + watch.IDLE_SECONDS + watch.REFRESH_SECONDS
+    assert reads[5][1] == reads[4][1] + 1        # the unstaged edit is in the count it reads
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="curses sidebar loop: watch.run refuses on Windows (no curses module to patch or draw with)")
@@ -460,4 +465,46 @@ def test_a_change_between_a_count_and_its_baseline_is_pending(brindle_home, tmp_
     assert len(reads) == 2                       # the staged file reads at the first idle check
     assert reads[1][0] - reads[0][0] <= watch.IDLE_SECONDS + watch.REFRESH_SECONDS
     assert reads[1][1] == reads[0][1] + 1        # the first count had nothing staged; the next read has it
+
+
+def _repo_on_main(tmp_path, monkeypatch):
+    from brindle import git
+    for role in ("AUTHOR", "COMMITTER"):
+        monkeypatch.setenv(f"GIT_{role}_NAME", "t")
+        monkeypatch.setenv(f"GIT_{role}_EMAIL", "t@example.com")
+    repo = tmp_path / "wt"
+    repo.mkdir()
+    git.run(["init", "-q", "-b", "main"], repo)
+    (repo / "a.txt").write_text("a\n")
+    git.run(["add", "-A"], repo)
+    git.run(["commit", "-qm", "init"], repo)
+    return repo
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="git worktree stamps: the test uses a real repo")
+def test_a_deleted_base_baseline_is_the_stamp_the_view_read(brindle_home, tmp_path, monkeypatch):
+    """A worktree whose base names no commit fails without git: the baseline its
+    read showed is the live stamp, so the next idle check (same stamp) stays quiet
+    and a ref move (a new stamp) reads again."""
+    from brindle import git, status_cache
+    repo = _repo_on_main(tmp_path, monkeypatch)
+    try:
+        status_cache.cached_status(repo, "gone")
+    except git.GitError:
+        pass
+    status_cache.known(repo, "gone", now=1_700_000_000.0)
+    assert status_cache.observed(repo) == status_cache.stamp(repo, "gone", now=1_700_000_000.0)
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="git worktree stamps: the test uses a real repo")
+def test_a_safety_look_due_after_the_view_read_is_a_change(brindle_home, tmp_path, monkeypatch):
+    """A count that was fresh when the view read it, and came due before the idle
+    check, differs from that read's baseline: the nested edit is read then."""
+    from brindle import status_cache
+    repo = _repo_on_main(tmp_path, monkeypatch)
+    t0 = 1_700_000_000.0
+    status_cache.cached_status(repo, "main", now=t0)
+    status_cache.known(repo, "main", now=t0 + 1)
+    assert status_cache.observed(repo) == status_cache.stamp(repo, "main", now=t0 + 1)
+    assert status_cache.stamp(repo, "main", now=t0 + status_cache.TTL + 1) != status_cache.observed(repo)
 

@@ -903,6 +903,17 @@ def cached_status(path: str | Path, base: str | None, now: float | None = None) 
 
 
 def known(path: str | Path, base: str | None, now: float | None = None) -> tuple[git.Status | None, bool]:
+    """``_known``, and the stamp it showed is recorded for ``observed`` (the
+    sidebar's baseline), at the same ``now``. A read that showed no count (it
+    doesn't stand) records none: the view still owes a read that shows one."""
+    now = time.time() if now is None else now
+    result = _known(path, base, now)
+    if base:
+        _seen[str(Path(path))] = stamp(path, base, now) if result[1] else None
+    return result
+
+
+def _known(path: str | Path, base: str | None, now: float) -> tuple[git.Status | None, bool]:
     """(the last status this process counted for ``path``, whether it still
     stands), without counting: no git and no walk of the tree, so that a read
     that must answer at once (the app's first after the daemon starts) never
@@ -957,29 +968,30 @@ def commits(path: str | Path, base: str) -> tuple[str, str | None, str | None] |
             _resolve(private, common, f"ref: refs/remotes/origin/{base}"))
 
 
-def stamp(path: str | Path, base: str) -> tuple | None:
+def stamp(path: str | Path, base: str, now: float | None = None) -> tuple | None:
     """What ``cached_status`` would fingerprint for ``path`` against ``base``:
     its git files and its top level, stat'ed, with no git run and no tree walk
-    once the base ref is cached, and whether its safety look is due (TTL since
-    its last count): that look goes below the top level, which the stamp can't
-    see, so it is due with a change nothing else shows. None when its git files
-    can't be read."""
+    once the base ref is cached, and whether its safety look was due at ``now``
+    (TTL since its last count): that look goes below the top level, which the
+    stamp can't see, so it is due with a change nothing else shows. None when
+    its git files can't be read."""
     key = _failure_key(Path(path), base)
     if key is None:
         return None
+    now = time.time() if now is None else now
     hit = _status_cache.get(str(Path(path)))
-    return key, hit is None or time.time() - hit.checked_at >= TTL
+    return key, hit is None or now - hit.checked_at >= TTL
+
+
+_seen: dict[str, tuple] = {}   # path -> the stamp ``known`` last showed the view (None: none)
 
 
 def observed(path: str | Path) -> tuple | None:
-    """The stamp (as ``stamp`` gives it) that this process's last count of
-    ``path`` left in the cache, None when it has counted none. A baseline for
-    the next look: a git file that moved since the count reads as a change."""
-    p = str(Path(path))
-    hit = _status_cache.get(p)
-    if hit is None:
-        return None
-    return (p, hit.fp, hit.refs), time.time() - hit.checked_at >= TTL
+    """The stamp that the last ``known`` read of ``path`` showed the view, as
+    ``stamp`` gives it at the read's own time. A baseline for the next look: a
+    git file that moved since, or a safety look that came due after that read,
+    reads as a change. None when the view has not read it."""
+    return _seen.get(str(Path(path)))
 
 
 def counted(path: str | Path, base: str) -> tuple[tuple[str, str | None, str | None], git.Status] | None:
