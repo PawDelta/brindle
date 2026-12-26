@@ -126,6 +126,25 @@ def listed_reads() -> Iterator[None]:
         _listed_reads.reset(token)
 
 
+_prompts: contextvars.ContextVar[bool] = contextvars.ContextVar("keystore_prompts", default=True)
+
+
+@contextlib.contextmanager
+def no_prompts() -> Iterator[None]:
+    """For background and periodic reads, which must never raise a prompt: within this block
+    callers answer from what's on disk (prompts_allowed) instead of reading a stored model key
+    or running model version discovery, which lists a CLI's models."""
+    token = _prompts.set(False)
+    try:
+        yield
+    finally:
+        _prompts.reset(token)
+
+
+def prompts_allowed() -> bool:
+    return _prompts.get()
+
+
 def _listing() -> _KeychainRead:
     with _keychain_lock:
         return _keychain_reads.setdefault(_LISTING, _KeychainRead())

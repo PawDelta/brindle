@@ -11,6 +11,8 @@ export interface ApiSchema {
   ActionTerminalDTO: ActionTerminalDTO;
   ActivePingStatusDTO: ActivePingStatusDTO;
   AgentDTO: AgentDTO;
+  AgentDoctorFindingDTO: AgentDoctorFindingDTO;
+  AgentsDoctorDTO: AgentsDoctorDTO;
   AllowAllGrantDTO: AllowAllGrantDTO;
   AllowAllPlanDTO: AllowAllPlanDTO;
   AskDTO: AskDTO;
@@ -93,12 +95,22 @@ export interface ApiSchema {
   CloudOptionsDTO: CloudOptionsDTO;
   ConnectionReadyDTO: ConnectionReadyDTO;
   DecisionDTO: DecisionDTO;
+  DefinitionAuditDTO: DefinitionAuditDTO;
+  DefinitionDTO: DefinitionDTO;
+  DefinitionMarkdownDTO: DefinitionMarkdownDTO;
+  DefinitionPreviewDTO: DefinitionPreviewDTO;
+  DefinitionReadDTO: DefinitionReadDTO;
+  DefinitionRemovedDTO: DefinitionRemovedDTO;
+  DefinitionResultDTO: DefinitionResultDTO;
+  DefinitionSuggestionDTO: DefinitionSuggestionDTO;
+  DefinitionSuggestionsDTO: DefinitionSuggestionsDTO;
   DesignAccessRequestDTO: DesignAccessRequestDTO;
   DesignLinkDTO: DesignLinkDTO;
   DesignLinkScopeDTO: DesignLinkScopeDTO;
   DesignShareLinkDTO: DesignShareLinkDTO;
   DesignSignOffDTO: DesignSignOffDTO;
   DesignTaskDTO: DesignTaskDTO;
+  Forecast: Forecast;
   GcloudOptionsDTO: GcloudOptionsDTO;
   GitHubConnectionDTO: GitHubConnectionDTO;
   GoalDTO: GoalDTO;
@@ -153,9 +165,11 @@ export interface ApiSchema {
   PlanAssignedDTO: PlanAssignedDTO;
   PlanBuildDTO: PlanBuildDTO;
   PlanCommentDTO: PlanCommentDTO;
+  PlanComparisonDTO: PlanComparisonDTO;
   PlanDTO: PlanDTO;
   PlanDecisionDTO: PlanDecisionDTO;
   PlanDeliveryItemDTO: PlanDeliveryItemDTO;
+  PlanDifferenceDTO: PlanDifferenceDTO;
   PlanDraftReviewerDTO: PlanDraftReviewerDTO;
   PlanGateDTO: PlanGateDTO;
   PlanGatePolicyDTO: PlanGatePolicyDTO;
@@ -195,12 +209,18 @@ export interface ApiSchema {
   QueuedChatMessageDTO: QueuedChatMessageDTO;
   RepoDTO: RepoDTO;
   RoutingAgentDTO: RoutingAgentDTO;
+  RoutingConvertedDTO: RoutingConvertedDTO;
   RoutingDTO: RoutingDTO;
   RoutingKindDTO: RoutingKindDTO;
   RoutingLockDTO: RoutingLockDTO;
+  RoutingMigrationDTO: RoutingMigrationDTO;
   RoutingModelOrderDTO: RoutingModelOrderDTO;
+  RoutingPickDTO: RoutingPickDTO;
+  RoutingPlanDTO: RoutingPlanDTO;
   RoutingPolicyDTO: RoutingPolicyDTO1;
   RoutingProfileDTO: RoutingProfileDTO;
+  RoutingRule: RoutingRule;
+  RoutingRuleUpdateDTO: RoutingRuleUpdateDTO;
   RoutingSavedOrderDTO: RoutingSavedOrderDTO;
   RoutingSettingDTO: RoutingSettingDTO;
   RoutingSizeOrdersDTO: RoutingSizeOrdersDTO;
@@ -209,17 +229,20 @@ export interface ApiSchema {
   RuleDTO: RuleDTO;
   SavedActionDTO: SavedActionDTO;
   SessionDTO: SessionDTO;
+  SessionTokenSavingDTO: SessionTokenSavingDTO;
   ShareLinkSettingsDTO: ShareLinkSettingsDTO;
   SharePeopleDTO: SharePeopleDTO;
   SharePersonDTO: SharePersonDTO;
   ShareTeamDTO: ShareTeamDTO;
   SharedDesignDTO: SharedDesignDTO;
   SignoffDTO: SignoffDTO;
+  SkippedModelDTO: SkippedModelDTO;
   StoppedAgentDTO: StoppedAgentDTO;
   VisualAnswerDTO: VisualAnswerDTO;
   VisualChoiceDTO: VisualChoiceDTO;
   VisualDTO: VisualDTO;
   VisualOptionDTO: VisualOptionDTO;
+  WindowForecast: WindowForecast;
   WorkspaceDTO: WorkspaceDTO;
 }
 /**
@@ -369,6 +392,28 @@ export interface NativeSubagentDTO {
   ended_at?: number | null;
   id: string;
   started_at: number;
+}
+/**
+ * This interface was referenced by `ApiSchema`'s JSON-Schema
+ * via the `definition` "AgentDoctorFindingDTO".
+ */
+export interface AgentDoctorFindingDTO {
+  acknowledged: boolean;
+  agent: string | null;
+  alternatives: string[];
+  fallback: {
+    [k: string]: string | null;
+  };
+  model: string;
+  reason: string;
+  sizes: string[];
+}
+/**
+ * This interface was referenced by `ApiSchema`'s JSON-Schema
+ * via the `definition` "AgentsDoctorDTO".
+ */
+export interface AgentsDoctorDTO {
+  findings: AgentDoctorFindingDTO[];
 }
 /**
  * This interface was referenced by `ApiSchema`'s JSON-Schema
@@ -1583,6 +1628,97 @@ export interface DecisionDTO {
 }
 /**
  * This interface was referenced by `ApiSchema`'s JSON-Schema
+ * via the `definition` "DefinitionAuditDTO".
+ */
+export interface DefinitionAuditDTO {
+  event: {
+    [k: string]: unknown;
+  };
+  seq: number;
+}
+/**
+ * A personal agent's definition, as its Markdown file says it.
+ *
+ * This interface was referenced by `ApiSchema`'s JSON-Schema
+ * via the `definition` "DefinitionDTO".
+ */
+export interface DefinitionDTO {
+  description: string;
+  instructions: string;
+  model?: string | null;
+  name: string;
+  role: "developer" | "reviewer";
+}
+/**
+ * This interface was referenced by `ApiSchema`'s JSON-Schema
+ * via the `definition` "DefinitionMarkdownDTO".
+ */
+export interface DefinitionMarkdownDTO {
+  markdown: string;
+}
+/**
+ * This interface was referenced by `ApiSchema`'s JSON-Schema
+ * via the `definition` "DefinitionPreviewDTO".
+ */
+export interface DefinitionPreviewDTO {
+  draft: DefinitionDTO;
+}
+/**
+ * This interface was referenced by `ApiSchema`'s JSON-Schema
+ * via the `definition` "DefinitionReadDTO".
+ */
+export interface DefinitionReadDTO {
+  definition: DefinitionDTO;
+  ignored?: string[];
+  protected?: string | null;
+  rules?: string[];
+  version: string;
+}
+/**
+ * This interface was referenced by `ApiSchema`'s JSON-Schema
+ * via the `definition` "DefinitionRemovedDTO".
+ */
+export interface DefinitionRemovedDTO {
+  previous: string;
+}
+/**
+ * What a save did. ``unchecked``: saved with no scanner to review it.
+ *
+ * This interface was referenced by `ApiSchema`'s JSON-Schema
+ * via the `definition` "DefinitionResultDTO".
+ */
+export interface DefinitionResultDTO {
+  asks_review_choice?: boolean;
+  guidance?: string | null;
+  overridable?: boolean;
+  previous?: string | null;
+  record?: number | null;
+  saved: boolean;
+  verdict: "pass" | "warn" | "block" | "unavailable" | "unchecked";
+  version?: string | null;
+}
+/**
+ * This interface was referenced by `ApiSchema`'s JSON-Schema
+ * via the `definition` "DefinitionSuggestionDTO".
+ */
+export interface DefinitionSuggestionDTO {
+  category: string;
+  explanation: string;
+  field: "description" | "instructions";
+  key: string;
+  replacement: string;
+  sentence: string;
+  start: number;
+}
+/**
+ * This interface was referenced by `ApiSchema`'s JSON-Schema
+ * via the `definition` "DefinitionSuggestionsDTO".
+ */
+export interface DefinitionSuggestionsDTO {
+  suggestions: DefinitionSuggestionDTO[];
+}
+/**
+ * This interface was referenced by `ApiSchema`'s JSON-Schema
  * via the `definition` "DesignAccessRequestDTO".
  */
 export interface DesignAccessRequestDTO {
@@ -1641,6 +1777,33 @@ export interface DesignTaskDTO {
   id: string;
   state: string;
   title: string;
+}
+/**
+ * This interface was referenced by `ApiSchema`'s JSON-Schema
+ * via the `definition` "Forecast".
+ */
+export interface Forecast {
+  governing_window: string | null;
+  model: string | null;
+  next_expiry: number | null;
+  provider: string;
+  state: "unknown" | "on_track" | "shortfall" | "limited";
+  windows: WindowForecast[];
+}
+/**
+ * This interface was referenced by `ApiSchema`'s JSON-Schema
+ * via the `definition` "WindowForecast".
+ */
+export interface WindowForecast {
+  confident: boolean;
+  exhausts_at: number | null;
+  observed_at: number;
+  projected_percent: number | null;
+  reason: string | null;
+  remaining_per_day: number | null;
+  resets_at: number | null;
+  scope: string;
+  used: number;
 }
 /**
  * brindle's own GitHub sign-in (brindle.github_connect), as every
@@ -2473,6 +2636,52 @@ export interface PlanCommentDTO {
   text: string;
 }
 /**
+ * The latest version compared with the code (brindle.plan_as_built), and whose turn it is.
+ * ``state``: comparing (the session compares or re-checks), review (the person chooses),
+ * updating (the session writes the as-built text), proposed (that text, ``as_built_rev``,
+ * changes more than the person accepted, so it waits for them) or closed (a new draft ended it;
+ * Compare opens it again). ``turn`` names this screen: every action sends it back, and an older
+ * one is refused (``stale``). ``commit_sha``: the commit last checked, and ``as_built_by``, the
+ * session that wrote the text. ``session_stopped``: the turn is the session's (comparing,
+ * updating) and the plan's session isn't running.
+ *
+ * This interface was referenced by `ApiSchema`'s JSON-Schema
+ * via the `definition` "PlanComparisonDTO".
+ */
+export interface PlanComparisonDTO {
+  as_built_by?: string | null;
+  as_built_rev?: number | null;
+  asked_at: number;
+  commit_sha?: string | null;
+  differences?: PlanDifferenceDTO[];
+  reported_at?: number | null;
+  session_stopped?: boolean;
+  state: "comparing" | "review" | "updating" | "proposed" | "closed";
+  turn: number;
+  version: number;
+}
+/**
+ * One difference between a plan version and the code (brindle.plan_as_built). The plan's
+ * session writes ``kind``, ``plan_says``, ``code_does`` and ``refs`` (``src/a.py:12``); only the
+ * person writes ``choice`` and ``note``. ``section``: the plan section's id, None when the plan
+ * has nothing about it. ``state``: open (the person hasn't chosen), to_fix, accepted or fixed.
+ * ``choice`` on an open one: what they chose before a fix came back unfixed.
+ *
+ * This interface was referenced by `ApiSchema`'s JSON-Schema
+ * via the `definition` "PlanDifferenceDTO".
+ */
+export interface PlanDifferenceDTO {
+  choice?: ("fix" | "accept") | null;
+  code_does: string;
+  id: string;
+  kind: "missing" | "different" | "extra";
+  note?: string | null;
+  plan_says: string;
+  refs?: string[];
+  section?: string | null;
+  state: "open" | "to_fix" | "accepted" | "fixed";
+}
+/**
  * A planning doc (brindle.plans): markdown brindle renders itself, split
  * into its ``##`` sections. ``state``: open (the person hasn't decided),
  * redirected (their comments went back; a new revision is coming) or
@@ -2487,6 +2696,7 @@ export interface PlanDTO {
   alongside?: PlanAlongsideDTO[];
   ask?: string | null;
   can_edit?: boolean;
+  comparison?: PlanComparisonDTO | null;
   created_at: number;
   decisions: PlanDecisionDTO[];
   draft_reviewers?: PlanDraftReviewerDTO[];
@@ -2726,8 +2936,9 @@ export interface PlanPausedDTO {
  * One revision of a plan: the supervisor's proposal, the person's edit
  * or accepted suggestion, a teammate's text from the Library (``author``
  * is teammate:<sub>), a new draft opened from a version (``draft``, the
- * version's text unchanged), or a teammate's approved plan this machine built
- * from the Library board (``import``); ``changed``, the sections it changed.
+ * version's text unchanged), a teammate's approved plan this machine built
+ * from the Library board (``import``), or the plan updated to what the code
+ * does (``as_built``); ``changed``, the sections it changed.
  *
  * This interface was referenced by `ApiSchema`'s JSON-Schema
  * via the `definition` "PlanRevisionDTO".
@@ -2737,7 +2948,7 @@ export interface PlanRevisionDTO {
   author: string;
   changed?: string[];
   rev: number;
-  source: "proposal" | "edit" | "suggestion" | "restore" | "draft" | "import";
+  source: "proposal" | "edit" | "suggestion" | "restore" | "draft" | "import" | "as_built";
   title?: string | null;
 }
 /**
@@ -2839,6 +3050,10 @@ export interface PlanVerdictDTO {
  * open draft is the first entry, ``draft`` true with no ``version`` and ``state`` ``draft``.
  * ``state``: every version but the latest reads ``archived``. ``latest``: the version that
  * approves and builds. ``asked_by`` / ``approved_by``: the person or teammate:<sub>.
+ * ``as_built``: the earlier version updated to what the code does (brindle.plan_as_built),
+ * which is never built again; ``as_built_commit``, the commit it was checked against, and
+ * ``as_built_by``, the session that wrote it. ``approved_by`` and ``approved_at`` are who
+ * approved it as built, and when.
  *
  * This interface was referenced by `ApiSchema`'s JSON-Schema
  * via the `definition` "PlanVersionSummaryDTO".
@@ -2846,6 +3061,9 @@ export interface PlanVerdictDTO {
 export interface PlanVersionSummaryDTO {
   approved_at?: number | null;
   approved_by?: string | null;
+  as_built?: boolean;
+  as_built_by?: string | null;
+  as_built_commit?: string | null;
   asked_at?: number | null;
   asked_by?: string | null;
   built_at?: number | null;
@@ -2966,7 +3184,7 @@ export interface PlanRevisionDetailDTO {
   markdown: string;
   rev: number;
   sections: PlanSectionDTO[];
-  source: "proposal" | "edit" | "suggestion" | "restore" | "draft" | "import";
+  source: "proposal" | "edit" | "suggestion" | "restore" | "draft" | "import" | "as_built";
   split: PlanWorkerDTO[];
   title?: string | null;
 }
@@ -3005,6 +3223,9 @@ export interface PlanVersionActionDTO {
 export interface PlanVersionDTO {
   approved_at?: number | null;
   approved_by?: string | null;
+  as_built?: boolean;
+  as_built_by?: string | null;
+  as_built_commit?: string | null;
   ask?: string | null;
   asked_at?: number | null;
   asked_by?: string | null;
@@ -3133,6 +3354,26 @@ export interface RoutingModelOrderDTO {
   model?: string | null;
 }
 /**
+ * A saved tier list the upgrade replaced. ``rule``: what it became (None: brindle picks now).
+ *
+ * This interface was referenced by `ApiSchema`'s JSON-Schema
+ * via the `definition` "RoutingConvertedDTO".
+ */
+export interface RoutingConvertedDTO {
+  models: string[];
+  rule: RoutingRule | null;
+}
+/**
+ * This interface was referenced by `ApiSchema`'s JSON-Schema
+ * via the `definition` "RoutingRule".
+ */
+export interface RoutingRule {
+  always?: string;
+  avoid?: string[];
+  if_busy?: string;
+  then?: string[];
+}
+/**
  * This interface was referenced by `ApiSchema`'s JSON-Schema
  * via the `definition` "RoutingDTO".
  */
@@ -3141,15 +3382,22 @@ export interface RoutingDTO {
     [k: string]: RoutingAgentDTO;
   };
   exclude_providers: RoutingSettingDTO;
+  forecast?: Forecast[];
   kinds?: {
     [k: string]: RoutingKindDTO;
   };
+  migration?: RoutingMigrationDTO | null;
   orders?: {
     [k: string]: RoutingSizeOrdersDTO;
   };
+  plan_status?: RoutingPlanDTO | null;
   policy?: RoutingPolicyDTO;
   profiles: RoutingProfileDTO[];
   reviewer: RoutingSettingDTO;
+  saving?: string[];
+  sizes?: {
+    [k: string]: RoutingPickDTO;
+  };
   tiers: {
     [k: string]: RoutingTierDTO;
   };
@@ -3177,6 +3425,22 @@ export interface RoutingKindDTO {
   model?: string | null;
 }
 /**
+ * The "What's changed" notice for someone who had tier lists.
+ *
+ * This interface was referenced by `ApiSchema`'s JSON-Schema
+ * via the `definition` "RoutingMigrationDTO".
+ */
+export interface RoutingMigrationDTO {
+  converted: {
+    [k: string]: RoutingConvertedDTO;
+  };
+  pins?: {
+    [k: string]: {
+      [k: string]: string[];
+    };
+  };
+}
+/**
  * This interface was referenced by `ApiSchema`'s JSON-Schema
  * via the `definition` "RoutingSizeOrdersDTO".
  */
@@ -3194,6 +3458,15 @@ export interface RoutingSavedOrderDTO {
   order: string[];
   scope: "user" | "repo" | "local";
   setting: "routing" | "picker" | "agent_models";
+}
+/**
+ * This interface was referenced by `ApiSchema`'s JSON-Schema
+ * via the `definition` "RoutingPlanDTO".
+ */
+export interface RoutingPlanDTO {
+  learned_picks: number;
+  learning_entitled: boolean;
+  plan: "free" | "pro" | "team" | "enterprise";
 }
 /**
  * The org policy routing answers to. ``applies``: a Team or Enterprise
@@ -3250,7 +3523,28 @@ export interface RoutingProfileDTO {
   role?: string | null;
   rules?: string[];
   signed_in: boolean;
+  skip_reason?: string | null;
   tool?: string | null;
+}
+/**
+ * This interface was referenced by `ApiSchema`'s JSON-Schema
+ * via the `definition` "RoutingPickDTO".
+ */
+export interface RoutingPickDTO {
+  fallback: string | null;
+  pick: string | null;
+  pin_reason?: string | null;
+  rule: RoutingRule;
+  skipped: SkippedModelDTO[];
+  source: "table" | "learned" | "rule" | "saving";
+}
+/**
+ * This interface was referenced by `ApiSchema`'s JSON-Schema
+ * via the `definition` "SkippedModelDTO".
+ */
+export interface SkippedModelDTO {
+  model: string;
+  reason: string;
 }
 /**
  * This interface was referenced by `ApiSchema`'s JSON-Schema
@@ -3274,6 +3568,7 @@ export interface RoutingTierModelDTO {
   profile: string;
   provider?: string | null;
   provider_name?: string | null;
+  skip_reason?: string | null;
 }
 /**
  * The org policy routing answers to. ``applies``: a Team or Enterprise
@@ -3298,6 +3593,14 @@ export interface RoutingPolicyDTO1 {
   };
   org_id?: string | null;
   reason?: string | null;
+}
+/**
+ * This interface was referenced by `ApiSchema`'s JSON-Schema
+ * via the `definition` "RoutingRuleUpdateDTO".
+ */
+export interface RoutingRuleUpdateDTO {
+  previous: RoutingRule | null;
+  was?: ("off" | "unset") | null;
 }
 /**
  * A rule pack that can be given to an agent.
@@ -3325,6 +3628,14 @@ export interface SessionDTO {
   status: string;
   status_since?: number | null;
   workspace_id: string;
+}
+/**
+ * This interface was referenced by `ApiSchema`'s JSON-Schema
+ * via the `definition` "SessionTokenSavingDTO".
+ */
+export interface SessionTokenSavingDTO {
+  enabled: boolean;
+  low: boolean;
 }
 /**
  * This interface was referenced by `ApiSchema`'s JSON-Schema
@@ -3382,6 +3693,7 @@ export interface SharedDesignDTO {
   can_edit?: boolean;
   can_sign_off?: boolean;
   can_suggest?: boolean;
+  comparison?: PlanComparisonDTO | null;
   created_at: number;
   decisions: PlanDecisionDTO[];
   draft_reviewers?: PlanDraftReviewerDTO[];

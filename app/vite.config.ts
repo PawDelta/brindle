@@ -28,6 +28,7 @@ export default defineConfig({
   },
   test: {
     environment: "jsdom",
+    setupFiles: ["src/test/setup.ts"],
     // Concurrent local Brindle checks share the host. Keep each jsdom run bounded.
     ...(process.env.BRINDLE_BASE_BRANCH && !process.env.CI ? { maxWorkers: 2 } : {}),
     // Screen tests drive a fake engine through several renders; on a machine running many

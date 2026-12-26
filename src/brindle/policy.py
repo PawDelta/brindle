@@ -251,10 +251,12 @@ def workspace_models(ws: Workspace, *, mode: str = "assign", parent_id: str | No
     """Resolve launch defaults and floating Claude aliases in an existing checkout."""
     from functools import cache
 
-    from brindle import agents, model_catalog, profiles
+    from brindle import agents, keystore, model_catalog, profiles
 
     @cache
     def resolve(name: str) -> tuple[str, str | None] | None:
+        if not keystore.prompts_allowed():   # a launch's environment reads stored keys
+            return None
         try:
             profile = profiles.load_profile(name, None if user_library else ws.repo_root)
         except (KeyError, profiles.ProfileError):

@@ -934,8 +934,11 @@ describe("visuals", () => {
     open();
     expect(screen.queryByTestId("visuals-button")).toBeTruthy();
     await act(async () => {});
+    fireEvent.click(screen.getByTestId("visuals-button"));
     await act(async () => reads[6]([]));
     expect(screen.queryByTestId("visuals-button")).toBeNull();
+    // The menu left with its button, so Escape is the page's again.
+    expect(fireEvent.keyDown(window, { key: "Escape" })).toBe(true);
   });
 
   it("keeps loaded visuals through a transient failure and clears them when the session is unavailable", async () => {
@@ -966,7 +969,7 @@ describe("visuals", () => {
     }
   });
 
-  it("offers a way to load the docs again when the first read of a reopened session fails", async () => {
+  it.each([["reopened", true], ["never read", false]])("offers a way to load the docs again when the first read of a %s session fails", async (_, reopened) => {
     const client = new FakeDaemon().client();
     const read = vi.spyOn(client, "visuals").mockResolvedValue([visual]);
     const store = createAppStore();
@@ -975,13 +978,15 @@ describe("visuals", () => {
       const { visuals, expected, failed, reload } = useVisuals(client, visual.session);
       return <VisualsButton visuals={visuals} expected={expected} failed={failed} onRetry={reload} onOpen={() => {}} />;
     }
-    const first = render(inTestStore(<Docs />, store));
-    await screen.findByTestId("visuals-button");
-    first.unmount();
+    if (reopened) {
+      const first = render(inTestStore(<Docs />, store));
+      await screen.findByTestId("visuals-button");
+      first.unmount();
+    }
 
     read.mockRejectedValueOnce(new DaemonError("busy", "Read lane busy", 503));
     render(inTestStore(<Docs />, store));
-    fireEvent.click(screen.getByTestId("visuals-button"));
+    fireEvent.click(await screen.findByTestId("visuals-button"));
     const panel = within(screen.getByTestId("visuals-panel"));
     await panel.findByRole("alert");
     fireEvent.click(panel.getByRole("button"));

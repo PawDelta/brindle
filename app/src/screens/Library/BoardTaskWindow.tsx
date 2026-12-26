@@ -18,6 +18,7 @@ import { useDoc } from "../Session/Visuals/PlanReader";
 import type { SharedDesignClient } from "../Session/Visuals/client";
 import type { PlanReaderClient } from "../Session/Visuals/readerClient";
 import { BOARD_STAGES, changedAgo, signOffs, stageOf, taskProgress, type DesignRecord, type Queue } from "./libraryStages";
+import { givenName, useWho } from "./people";
 import { nameOf, refusalText, type Ownership } from "./PlanOwnership";
 import { TaskAttachments, type TaskAttachmentClient } from "./TaskAttachments";
 
@@ -59,6 +60,7 @@ export function BoardTaskWindow({ client, doc, repo, record, queue, folder, mean
 }) {
   const dialog = useRef<HTMLDialogElement>(null);
   const heading = useId();
+  const who = useWho();
   const hasStore = !!useContext(StoreContext);
   const local = doc.draft ? doc.id : doc.local_plan_id ?? (doc.local_only ? doc.kept_plan_id : undefined);
   const source = useMemo<DocSource>(() => {
@@ -179,7 +181,7 @@ export function BoardTaskWindow({ client, doc, repo, record, queue, folder, mean
           {error && <p role="status" className="mt-4 text-xs text-ink-3">Couldn’t read the full plan.</p>}
           {(comments.length > 0 || queuedComments.length > 0) && <ol aria-label="Plan comments" className="mt-7 space-y-4">
             {comments.map(({ key, author, author_name, at, text }) => {
-              const name = author_name || names?.[author] || (author === "person" ? "You" : author);
+              const name = givenName(author, author_name, names?.[author]) ?? who(author);
               const when = new Date(at * 1000);
               return <li key={key} className="flex items-start gap-3">
                 <PersonAvatar name={name} sub={author} size="sm" quiet />
@@ -206,8 +208,8 @@ export function BoardTaskWindow({ client, doc, repo, record, queue, folder, mean
               <span>{BOARD_STAGES.find((column) => column.id === stage)?.label}{count && `, ${count}`}</span>
             </div>
             {holder && <div className="flex items-center gap-2.5">
-              <PersonAvatar name={nameOf(holder, means?.viewer)} sub={holder.id} size="sm" quiet />
-              <div>{nameOf(holder, means?.viewer)}
+              <PersonAvatar name={nameOf(holder, means?.viewer, who)} sub={holder.id} size="sm" quiet />
+              <div>{nameOf(holder, means?.viewer, who)}
                 {since != null && <p className="text-xs text-ink-3">Has it since {new Date(since * 1000).toLocaleDateString()}</p>}
               </div>
             </div>}

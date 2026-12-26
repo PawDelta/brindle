@@ -7,7 +7,8 @@ import { changeMediaStore, mediaSessionRevision, mediaStoreChanging, waitForMedi
 
 export { mediaSessionRevision, recoverMediaStore, subscribeMediaSession, syncMediaStore, useMediaSessionRevision } from "./enabled";
 
-let signingIn = false;
+/* The sign-in or disconnect under way. */
+let signingIn: symbol | undefined;
 
 export type MediaAction = {
   canWrite(): boolean;
@@ -39,25 +40,31 @@ export async function signInToMediaServer(client: DaemonClient, signal: AbortSig
   onExchange?: () => void;
 } = {}) {
   if (signingIn) throw new Error("An Encore sign-in is already in progress.");
-  signingIn = true;
+  const attempt = signingIn = Symbol();
+  const free = () => { if (signingIn === attempt) signingIn = undefined; };
   try {
-    // Navigation can cancel browser continuation after submission. Readers still need the saved session.
-    return await signInToMedia((code, verifier) => changeMediaStore(client, (enable) => {
-      options.onExchange?.();
-      return client.exchangeMediaSession(code, verifier, enable);
-    }, signal), signal);
+    return await signInToMedia((code, verifier) => {
+      // Navigation can cancel browser continuation after submission. Readers still need the saved session, so the change
+      // goes on, and the next one waits for it.
+      signal.addEventListener("abort", free, { once: true });
+      return changeMediaStore(client, (enable) => {
+        options.onExchange?.();
+        return client.exchangeMediaSession(code, verifier, enable);
+      }, signal);
+    }, signal);
   } finally {
-    signingIn = false;
+    signal.removeEventListener("abort", free);
+    free();
   }
 }
 
 export async function disconnectMediaServer(client: DaemonClient) {
   if (signingIn) throw new Error("An Encore sign-in is already in progress.");
-  signingIn = true;
+  signingIn = Symbol();
   try {
     return (await changeMediaStore(client, () => client.disconnectMediaServer())).session;
   } finally {
-    signingIn = false;
+    signingIn = undefined;
   }
 }
 

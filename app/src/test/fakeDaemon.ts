@@ -31,6 +31,7 @@ import { WS_UNAUTHORIZED } from "../api/events";
 import type { PtyStatus, PtyViewHandlers, PtyViewOpener, PtyViews, PtyViewTarget } from "../api/ptyView";
 import type {
   AccountDTO,
+  AgentDoctorFindingDTO,
   OrgLinkDTO,
   AgentDTO,
   AskDTO,
@@ -54,6 +55,8 @@ import type {
   RoutingLockDTO,
   RoutingPolicyDTO,
   RoutingProfileDTO,
+  Forecast,
+  RoutingRule,
   RoutingSettingDTO,
   RoutingTierDTO,
   SessionDTO,
@@ -64,6 +67,7 @@ import { LOGIN_PROVIDERS } from "../api/client";
 import type { ChatAgentDTO, ChatConvDTO, ChatGrantsDTO, ChatMeDTO, ChatMemberDTO, ChatOrderDTO, ChatPendingDTO, ChatPostDTO, ChatPrincipalDTO, ChatRequestDTO, ChatSendDTO, ChatSessionDTO, ChatStateDTO } from "../store/chat";
 import { isPlanDoc, stageOf, type DesignRecord } from "../screens/Library/libraryStages";
 import { threadKey } from "../store/chat";
+import type { AgentDefinition, DefinitionDisposition, DefinitionSave } from "../api/client";
 import { hunksOf, parseDiff } from "../screens/Branch/parseDiff";
 import type { AnalysisDoc, ChatSlackState, DocFormat, DocFormatView, TeamRulesDTO } from "../api/client";
 import type { AccountInfo, ConnectionReady, Cost, DebugEntry, ProviderConnection, DebugState, Diff, DoctorCheck, KbHit, KbSource, KeyInfo, KindExtras, Meta, NativeLead, PreflightItem, ProfileDetail, ProviderInstalled, Repo, RoutingPut, RoutingScope, RulePackInfo, Usage, UserSettings } from "../api/client";
@@ -199,6 +203,13 @@ export interface DaemonData {
      have the route yet (404). A PUT stores the weights (refused while
      `locked`) and answers with the preview's aim moved to them. */
   routingGoal?: RoutingGoalDTO | null;
+  /* GET /routing's `forecast`: each provider's projection the sidebar and Agents read. None when unset. */
+  routingForecast?: Forecast[];
+  /* GET /routing's `saving`: the providers token saving moves work off now. */
+  routingSaving?: string[];
+  /* The "What's changed" notice GET /routing carries for someone who had tier lists;
+     POST /routing/migration/dismiss clears it. */
+  routingMigration?: RoutingDTO["migration"];
   /* GET /cost: refused (402 not_entitled, as cost.require_entitled does) unless `costEntitled`. */
   cost: Cost;
   costEntitled: boolean;
@@ -812,7 +823,265 @@ export class FakeLiveSocket implements WebSocketLike {
 
 const TOOLS_MESSAGE = "git needs Apple's Command Line Developer Tools, which aren't installed. Install them with `xcode-select --install` (or `brew install git`), then try again.";
 
+interface RecordedRequest {
+  method: string;
+  path: string;
+  body: unknown;
+}
+
+interface RecordedExchange {
+  request: RecordedRequest;
+  reply: { status: number; body: unknown };
+  /* What WS /v1/events pushes after this reply, before the next request. */
+  events?: BusEvent[];
+}
+
+export interface ReplayOptions {
+  /* A journey through the whole app: reads of routes the recording never reads are the fake's own; the reads
+     recorded between two changes may come in any order (a page left underneath reads too); and a read repeated
+     gets the same reply until the app changes something or advance() says the engine moved on. Anything else is
+     still strict: every change in order, with its body. */
+  app?: boolean;
+  /* Where a replay had got before the page was reloaded, as onMove last gave it. */
+  from?: ReplayPlace;
+  onMove?(place: ReplayPlace): void;
+}
+
+/* The steps replayed, by their place in the recording and in the order they were, and how many of them were
+   before the engine last moved on. */
+export interface ReplayPlace {
+  read: number[];
+  since: number;
+}
+
+/* The app's own notes to the daemon, which no journey records. */
+const HOUSEKEEPING = /^\/v1\/(?:active-ping|recovery)\/|^\/v1\/sessions\/attached$/;
+const pathOf = (path: string): string => path.split("?")[0];
+/* The sidebar footer's forecast read, made again whenever the app reads usage: a journey can't count these. */
+const POLLED = /^\/v1\/routing\?repo=[^&]*&learned=0$/;
+
+const scenarioFiles = Object.entries(import.meta.glob("../../../tests/fixtures/agents_routing/*/{routing,doctor}.json", { import: "default" }));
+const recordings = Object.entries(import.meta.glob<RecordedExchange[]>("../../../tests/fixtures/agents_routing/transcripts/*.json", { import: "default" }));
+/* The loader of the fixture at ``path``, found by comparing paths: a name is never read as a property. */
+function fixture<T>(files: [string, () => Promise<T>][], path: string): (() => Promise<T>) | undefined {
+  return files.find(([file]) => file === path)?.[1];
+}
+const fixtureRoot = "../../../tests/fixtures/agents_routing/";
+
+// Each field must narrow to its wire type (schema.ts). Unsupported mutation routes and fields fail closed.
+type Check = (value: unknown) => boolean;
+const isText: Check = (v) => typeof v === "string";
+const isFlag: Check = (v) => typeof v === "boolean";
+const isName: Check = (v) => typeof v === "string" && !!v.trim();
+const isStrings: Check = (v) => Array.isArray(v) && v.every(isText);
+const isRecord = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null && !Array.isArray(v);
+const recordOf = (check: Check): Check => (v) => isRecord(v) && Object.values(v).every(check);
+const nullable = (check: Check): Check => (v) => v === null || check(v);
+const isScope: Check = (v) => v === "user" || v === "local" || v === "repo";
+/* An object with no field beyond `fields`, each passing its check, and every `required` one. */
+const shaped = <T>(fields: { [K in keyof T]-?: Check }, required: (keyof T & string)[] = []): Check => (v) =>
+  isRecord(v) && required.every((key) => key in v)
+  && Object.entries(v).every(([key, value]) => Object.hasOwn(fields, key) && (fields as Record<string, Check>)[key](value));
+
+const isRule = shaped<RoutingRule>({ always: isText, if_busy: isText, then: isStrings, avoid: isStrings });
+const isModelPick = shaped<{ model: string; fallbacks?: string[] }>({ model: isText, fallbacks: isStrings }, ["model"]);
+const isOneOf = (...values: string[]): Check => (v) => values.includes(v as string);
+const listOf = (check: Check): Check => (v) => Array.isArray(v) && v.every(check);
+const isDefinition = shaped<AgentDefinition>(
+  { name: isText, description: isText, role: isOneOf("developer", "reviewer"), instructions: isText, model: nullable(isText) },
+  ["name", "description", "role", "instructions", "model"],
+);
+const isDisposition = shaped<DefinitionDisposition>(
+  { field: isOneOf("description", "instructions"), category: isText, key: isName, choice: isOneOf("accept", "ignore", "edit") },
+  ["field", "category", "key", "choice"],
+);
+const definitionBody = shaped<{ repo: string; definition: AgentDefinition }>({ repo: isName, definition: isDefinition }, ["repo", "definition"]);
+const BODIES: [method: string, path: RegExp, body: Check][] = [
+  ["POST", /^\/v1\/definitions\/preview$/, shaped<{ repo: string; text: string; update?: string }>({ repo: isName, text: isText, update: isName }, ["repo", "text"])],
+  ["POST", /^\/v1\/definitions\/(?:export|suggestions)$/, definitionBody],
+  ["PUT", /^\/v1\/definitions\/[^/]+$/, shaped<DefinitionSave>({
+    repo: isName, definition: isDefinition, expected_version: nullable(isName), source: isOneOf("create", "edit", "import", "update"),
+    rules: isStrings, accept_warning: isFlag, dispositions: listOf(isDisposition), restore: isName,
+  }, ["repo", "definition", "expected_version", "source", "rules", "accept_warning", "dispositions"])],
+  ["PUT", /^\/v1\/routing\/rules\/[^/]+$/, shaped<{ repo: string; scope?: string; rule: RoutingRule | null; base?: RoutingRule; restore?: string; undo?: boolean }>(
+    { repo: isName, scope: isScope, rule: nullable(isRule), base: isRule, restore: isText, undo: isFlag }, ["repo", "rule"])],
+  ["PUT", /^\/v1\/routing$/, shaped<RoutingPut>({
+    repo: isName, scope: isScope, tiers: recordOf(isStrings), reviewer: isText, exclude_providers: isStrings,
+    kinds: recordOf(isRecord), agents: recordOf(shaped<{ models: object }>({ models: recordOf(nullable(isModelPick)) }, ["models"])),
+    base: recordOf(recordOf(nullable(isModelPick))), undo: isFlag, clear_orders: recordOf(Array.isArray),
+  }, ["repo", "scope"])],
+  ["POST", /^\/v1\/routing\/migration\/dismiss$/, shaped<{ dismissed: boolean }>({ dismissed: isFlag }, ["dismissed"])],
+  ["PUT", /^\/v1\/agents\/doctor$/, shaped<AgentDoctorFindingDTO>({
+    acknowledged: isFlag, agent: nullable(isText), alternatives: isStrings, fallback: recordOf(nullable(isText)),
+    model: isText, reason: isText, sizes: isStrings,
+  }, ["acknowledged", "agent", "alternatives", "fallback", "model", "reason", "sizes"])],
+  ["PUT", /^\/v1\/sessions\/[^/]+\/token-saving$/, shaped<{ enabled: boolean }>({ enabled: isFlag }, ["enabled"])],
+  ["POST", /^\/v1\/sessions\/[^/]+\/provider-switch$/, shaped<{ offer: string; accept?: boolean; always?: boolean; workers?: string }>(
+    { offer: isName, accept: isFlag, always: isFlag, workers: isText }, ["offer"])],
+  ["POST", /^\/v1\/sessions\/[^/]+\/(?:pause|continue)$/, shaped<object>({})],
+];
+
+function validRecordedBody({ method, path, body }: RecordedRequest): boolean {
+  if (method === "GET" || method === "HEAD") return body === null;
+  return BODIES.some(([m, route, check]) => m === method && route.test(pathOf(path)) && check(body));
+}
+
+// JSON objects have unordered keys. Array order (including the Avoid list) is significant.
+function requestJson(request: RecordedRequest): string {
+  return JSON.stringify(request, (_, value) => value && typeof value === "object" && !Array.isArray(value)
+    ? Object.fromEntries(Object.keys(value).sort().map((key) => [key, value[key]])) : value);
+}
+
 export class FakeDaemon {
+  private scenarioReplies = new Map<string, unknown>();
+  private transcript?: RecordedExchange[];
+  /* The whole recording and how it is replayed. */
+  private recording: readonly RecordedExchange[] = [];
+  private replaying: ReplayOptions = {};
+  private replayed: RecordedExchange[] = [];
+  /* Reads replayed before this many steps are out of date. */
+  private since = 0;
+  /* Every request the recording refused: the app may swallow the error, a journey must not. */
+  readonly replayErrors: string[] = [];
+  private migrationDismissed = false;
+  /* Each session's token saving, by root agent id; unset: on, and nothing running low. */
+  tokenSaving = new Map<string, { enabled: boolean; low: boolean }>();
+
+  async loadScenario(name: string): Promise<void> {
+    const replies = new Map<string, unknown>();
+    for (const [route, file] of [["/v1/routing", "routing"], ["/v1/agents/doctor", "doctor"]]) {
+      const load = fixture(scenarioFiles, fixtureRoot + name + "/" + file + ".json");
+      if (!load) throw new Error(`Unknown routing scenario ${name}`);
+      replies.set(route, await load());
+    }
+    this.scenarioReplies = replies;
+    this.transcript = undefined;
+  }
+
+  async replayTranscript(recording: string | readonly RecordedExchange[], options: ReplayOptions = {}): Promise<void> {
+    let steps = recording;
+    if (typeof steps === "string") {
+      const load = fixture(recordings, fixtureRoot + "transcripts/" + steps + ".json");
+      if (!load) throw new Error(`Unknown transcript ${steps}`);
+      steps = await load();
+    }
+    this.recording = steps;
+    this.replaying = options;
+    const { read, since } = options.from ?? { read: [], since: 0 };
+    this.since = since;
+    this.replayed = read.map((i) => steps[i]);
+    this.transcript = steps.filter((step, i) => !read.includes(i) && !this.isPolled(step.request));
+  }
+
+  assertReplayComplete(): void {
+    if (this.transcript?.length) throw new Error(`Expected ${requestJson(this.transcript[0].request)}, actual: end of requests`);
+  }
+
+  /* The engine has moved on by itself (a sweep, a new usage reading, another account): the app's next reads
+     are the recording's next ones, and the Inbox is told to look. */
+  advance(): void {
+    this.since = this.replayed.length;
+    this.moved();
+    this.publish("inbox.changed", {});
+  }
+
+  private moved(): void {
+    this.replaying.onMove?.({ read: this.replayed.map((step) => this.recording.indexOf(step)), since: this.since });
+  }
+
+  /* Is this one of the app's requests a journey's recording says nothing about? */
+  private outsideRecording({ method, path }: RecordedRequest): boolean {
+    if (!this.replaying.app) return false;
+    if (method !== "GET") return HOUSEKEEPING.test(path);
+    return !this.recording.some((step) => pathOf(step.request.path) === pathOf(path));
+  }
+
+  private isPolled({ method, path }: RecordedRequest): boolean {
+    return !!this.replaying.app && method === "GET" && POLLED.test(path);
+  }
+
+  /* A polled read's reply, however often it is asked: what the recording last had for it by where the replay
+     has got to, else its first. */
+  private polled(actual: RecordedRequest): RecordedExchange | undefined {
+    if (!this.isPolled(actual)) return undefined;
+    const reached = Math.max(-1, ...this.replayed.map((step) => this.recording.indexOf(step)));
+    const same = this.recording.filter((step) => requestJson(step.request) === requestJson(actual));
+    return [...same].reverse().find((step) => this.recording.indexOf(step) <= reached) ?? same[0];
+  }
+
+  /* A read the app already made, with nothing changed since: the same reply. */
+  private reread(actual: RecordedRequest): RecordedExchange | undefined {
+    if (!this.replaying.app || actual.method !== "GET") return undefined;
+    for (let i = this.replayed.length - 1; i >= this.since; i--) {
+      const step = this.replayed[i];
+      if (step.request.method !== "GET") return undefined;
+      if (requestJson(step.request) === requestJson(actual)) return step;
+    }
+    return undefined;
+  }
+
+  /* Where in what is left of the recording this request's reply is: next, or, for a journey's read, anywhere
+     before the next change. -1 when it isn't. */
+  private awaited(actual: RecordedRequest): number {
+    const left = this.transcript!;
+    const change = left.findIndex((step) => step.request.method !== "GET");
+    const reach = this.replaying.app && actual.method === "GET" ? (change < 0 ? left.length : change) : 1;
+    return left.slice(0, reach).findIndex((step) => requestJson(step.request) === requestJson(actual));
+  }
+
+  /* The recording may hold two of a read the app made once (the page and its drawer both ask for routing):
+     before a change, those at the head that the app already has the very reply to are done. */
+  private settle(): void {
+    for (;;) {
+      const next = this.transcript![0];
+      const held = next && !next.events && this.reread(next.request);
+      if (!held || JSON.stringify(held.reply) !== JSON.stringify(next.reply)) return;
+      this.replayed.push(this.transcript!.shift()!);
+    }
+  }
+
+  private replayStep(actual: RecordedRequest, raw: unknown): Response {
+    if (actual.method !== "GET") this.settle();
+    const again = this.polled(actual) ?? this.reread(actual);
+    const at = again ? -1 : this.awaited(actual);
+    const step = again ?? this.transcript![at];
+    if (!step || !validRecordedBody(actual) || (actual.method === "GET" && raw !== null)) {
+      const next = this.transcript![0];
+      const message = `Expected ${next ? requestJson(next.request) : "end of transcript"}, actual: ${requestJson(actual)}`;
+      this.replayErrors.push(message);
+      throw new Error(message);
+    }
+    if (!again) {
+      this.transcript!.splice(at, 1);
+      this.replayed.push(step);
+      this.moved();
+      const events = step.events;
+      if (events) {
+        for (const event of events) this.applyRecorded(event);
+        // Delivered after the reply, as the daemon's feed would be.
+        setTimeout(() => this.pushRecorded(events));
+      }
+    }
+    return step.reply.body === null && [204, 205, 304].includes(step.reply.status)
+      ? new Response(null, { status: step.reply.status }) : json(step.reply.body, step.reply.status);
+  }
+
+  /* What a recorded event changed that the fake's own reads show: an agent's status. */
+  private applyRecorded(event: BusEvent): void {
+    if (event.kind !== "agent.status") return;
+    const status = event.payload.status as AgentDTO["status"];
+    const d = this.data;
+    d.sessions = d.sessions.map((s) => (s.id === event.agent_id ? { ...s, status } : s));
+    d.workspaces = d.workspaces.map((w) => ({ ...w, agents: w.agents?.map((a) => (a.id === event.agent_id ? { ...a, status } : a)) }));
+  }
+
+  private pushRecorded(events: BusEvent[]): void {
+    for (const event of events) {
+      this.nextId = Math.max(this.nextId, event.id + 1);
+      this.events.push(event);
+      for (const s of this.open) if (this.matches(s, event)) s.deliver(event);
+    }
+  }
   token = TOKEN;
   data: DaemonData;
   /* Whether a job's job.done reaches the bus (false: a missed event). */
@@ -1968,12 +2237,15 @@ export class FakeDaemon {
     if (opencode !== undefined && opencode !== "ask" && opencode !== "auto" && opencode !== "autonomous") {
       return error("invalid", "opencode_permission_mode must be ask, auto or autonomous", 400);
     }
+    const review = body.definition_review;
+    if (review !== undefined && review !== "on" && review !== "off") return error("invalid", "definition_review must be on or off", 400);
     const retention = body.paused_session_retention;
     if (retention !== undefined && retention !== "7" && retention !== "30" && retention !== "forever") {
       return error("invalid", "invalid paused_session_retention", 400);
     }
-    const unknown = Object.keys(body).filter((k) => !["claude_permission_mode", "opencode_permission_mode", "paused_session_retention"].includes(k));
+    const unknown = Object.keys(body).filter((k) => !["claude_permission_mode", "opencode_permission_mode", "definition_review", "paused_session_retention"].includes(k));
     if (unknown.length > 0) return error("invalid", `unknown setting(s): ${unknown.sort().join(", ")}`, 400);
+    if (review !== undefined) this.data.userSettings = { ...this.data.userSettings, definition_review: review };
     if (mode !== undefined) this.data.userSettings = { ...this.data.userSettings, claude_permission_mode: mode };
     if (opencode !== undefined) this.data.userSettings = { ...this.data.userSettings, opencode_permission_mode: opencode };
     if (retention !== undefined) this.data.userSettings = { ...this.data.userSettings, paused_session_retention: retention };
@@ -2425,6 +2697,7 @@ export class FakeDaemon {
       return [size, { recommended: DEFAULT_ROUTING[size], saved }];
     }));
     return {
+      migration: this.migrationDismissed ? null : this.data.routingMigration ?? null,
       tiers,
       reviewer,
       exclude_providers: excluded,
@@ -2549,8 +2822,14 @@ export class FakeDaemon {
       if (this.data.routingProfiles.find((p) => p.name === name)?.kind !== "agent") return error("invalid", `no routable agent named '${name}'`, 400);
       const models = (spec as { models?: unknown } | null)?.models;
       if (typeof models !== "object" || models === null || Array.isArray(models)) return error("invalid", `${name}: models must map sizes to overrides`, 400);
-      for (const [size, order] of Object.entries(models as Record<string, unknown>)) {
-        if (!(WEIGHTS as readonly string[]).includes(size)) return error("invalid", `${name}: size must be one of ${WEIGHTS.join(", ")}`, 400);
+      let entries = Object.entries(models as Record<string, unknown>);
+      // The doctor names a role's whole pin by the role, not a job size: it can only be cleared.
+      if (name === "reviewer" && (models as { reviewer?: unknown }).reviewer === null) {
+        entries = [...WEIGHTS.map((w): [string, unknown] => [w, null]), ...entries.filter(([size]) => size !== "reviewer")];
+      }
+      for (const [size, order] of entries) {
+        const rolePin = name === "supervisor" && size === "supervisor" && order === null;
+        if (!rolePin && !(WEIGHTS as readonly string[]).includes(size)) return error("invalid", `${name}: size must be one of ${WEIGHTS.join(", ")}`, 400);
         if (order === null) {
           (agentChanges[name] ??= {})[size] = null;
           continue;
@@ -2641,6 +2920,14 @@ export class FakeDaemon {
       if (why) return error("forbidden", why, 403);
     }
     const file = this.routingFiles(repo)[scope as RoutingScope];
+    // routes_actions._check_pins: a pin that differs from the one the caller saw is a newer change.
+    for (const [agent, seen] of Object.entries((body.base ?? {}) as NonNullable<RoutingPut["base"]>)) {
+      for (const [size, order] of Object.entries(seen)) {
+        if (size === agent) continue;
+        const names = order && [...new Set([order.model, ...(order.fallbacks ?? [])])];
+        if (JSON.stringify(file.agent_models?.[agent]?.[size] ?? null) !== JSON.stringify(names)) return error("conflict", "This pin has changed since, so nothing was saved. Open it again to see the newer one.", 409);
+      }
+    }
     const clearOrders = body.clear_orders as RoutingPut["clear_orders"];
     const clearedTiers = new Set<string>();
     for (const [size, entries] of Object.entries(clearOrders ?? {})) {
@@ -2809,6 +3096,143 @@ export class FakeDaemon {
   }
 
   /* Whether the agent's pane is live (a running agent, as close's `stopped` reports it). */
+  /* Personal agent definitions: the file as fields, an import preview, export,
+     wording suggestions, a reviewed save and (Enterprise) its audit record.
+     The review is local: "share … externally" warns, "bypass safeguards" blocks. */
+  /* Whether policy lets the person accept a warning; no default policy does. */
+  warningsOverridable = false;
+  private readonly definitionVersions = new Map<string, number>();
+  private readonly definitionAudits: Record<string, unknown>[] = [];
+  /* Agents that can't be changed here, by name, with why (a team or org file). */
+  protectedDefinitions: Record<string, string> = {};
+  /* What a save or removal replaced, for Undo: by name@version. */
+  private readonly replacedDefinitions = new Map<string, { row: RoutingProfile; instructions: string }>();
+
+  /* As the engine reads a file: a listed model by its canonical id. */
+  private savedDefinition(name: string): AgentDefinition | null {
+    const row = this.data.routingProfiles.find((p) => p.name === name);
+    if (!row || row.builtin) return null;
+    const role = row.role === "reviewer" ? "reviewer" : "developer";
+    const instructions = this.data.profileDetails[name]?.instructions ?? "";
+    const listed: Record<string, string> = { opus: "claude-opus-5-5", sonnet: "claude-sonnet-5-5" };
+    const model = row.kind === "pinned" && row.model ? (listed[row.model] ?? row.model) : null;
+    return { name, description: row.description ?? "", role, instructions, model };
+  }
+
+  private definitionVersion(name: string): string | null {
+    return this.data.routingProfiles.some((p) => p.name === name) ? `v${this.definitionVersions.get(name) ?? 0}` : null;
+  }
+
+  private replaceDefinition(name: string): string | null {
+    const row = this.data.routingProfiles.find((p) => p.name === name);
+    const version = this.definitionVersion(name);
+    if (row && version) this.replacedDefinitions.set(`${name}@${version}`, { row, instructions: this.data.profileDetails[name]?.instructions ?? "" });
+    return version;
+  }
+
+  private writeDefinition(row: RoutingProfile, instructions: string): string {
+    const d = this.data;
+    const version = (this.definitionVersions.get(row.name) ?? 0) + 1;
+    this.definitionVersions.set(row.name, version);
+    const at = d.routingProfiles.findIndex((p) => p.name === row.name);
+    d.routingProfiles = at < 0 ? [...d.routingProfiles, row] : d.routingProfiles.map((p, i) => (i === at ? row : p));
+    d.profileDetails[row.name] = { ...d.profileDetails[row.name], instructions };
+    return `v${version}`;
+  }
+
+  private removeDefinition(name: string, expected: unknown): Response {
+    if (this.protectedDefinitions[name]) return error("invalid", "Choose a personal agent; this name is protected", 400);
+    if (expected !== this.definitionVersion(name)) return error("invalid", "The active definition changed; reopen it before removing", 400);
+    const previous = this.replaceDefinition(name);
+    this.data.routingProfiles = this.data.routingProfiles.filter((p) => p.name !== name);
+    return json({ previous });
+  }
+
+  private definitionRoute(method: string, path: string, body: Record<string, unknown>): Response | null {
+    let m: RegExpMatchArray | null;
+    if (method === "GET" && (m = path.match(/^\/profiles\/([^/]+)\/definition$/))) {
+      const definition = this.savedDefinition(decodeURIComponent(m[1]));
+      if (!definition) return error("invalid", "Choose an existing personal agent to update", 400);
+      const rules = this.data.routingProfiles.find((p) => p.name === definition.name)?.rules ?? [];
+      return json({ definition, version: this.definitionVersion(definition.name), ignored: [], rules, protected: this.protectedDefinitions[definition.name] ?? null });
+    }
+    if (method === "GET" && (m = path.match(/^\/definitions\/audit\/(\d+)$/))) {
+      const event = this.definitionAudits[Number(m[1]) - 1];
+      if (this.data.account.plan !== "enterprise") return error("forbidden", "Enterprise governance access required", 403);
+      return event ? json({ seq: Number(m[1]), event }) : error("not_found", "No accessible definition review at this sequence", 404);
+    }
+    if (method === "POST" && path === "/definitions/preview") return this.previewDefinition(String(body.text ?? ""), body.update as string | undefined);
+    if (method === "POST" && path === "/definitions/export") {
+      const d = body.definition as AgentDefinition;
+      const model = d.model ? `model: ${d.model}\n` : "";
+      return json({ markdown: `---\nname: ${d.name}\nextends: ${d.role}\ndescription: ${JSON.stringify(d.description)}\n${model}---\n${d.instructions}\n` });
+    }
+    if (method === "POST" && path === "/definitions/suggestions") {
+      const d = body.definition as AgentDefinition;
+      const found = /Ask for approval before every step\./.exec(d.instructions);
+      if (!found) return json({ suggestions: [] });
+      const start = Array.from(d.instructions.slice(0, found.index)).length;
+      return json({ suggestions: [{ field: "instructions", category: "approvals", start, sentence: found[0], explanation: "Based on wording alone. Routine steps could stall.", replacement: "Ask before publishing or making irreversible changes.", key: `approvals-${start}` }] });
+    }
+    if (method === "PUT" && path.startsWith("/definitions/")) return this.saveDefinition(body as unknown as DefinitionSave);
+    if (method === "DELETE" && (m = path.match(/^\/definitions\/([^/]+)$/))) return this.removeDefinition(decodeURIComponent(m[1]), body.expected_version);
+    return null;
+  }
+
+  private previewDefinition(text: string, update?: string): Response {
+    const match = text.match(/^---\n([\s\S]*?)\n---\n?([\s\S]*)$/);
+    if (!match) return error("invalid", "Enclose the agent fields between two --- lines", 400);
+    const header: Record<string, string> = {};
+    for (const line of match[1].split("\n")) {
+      const at = line.indexOf(":");
+      const key = line.slice(0, at);
+      if (!["name", "description", "role", "extends", "model"].includes(key)) return error("invalid", `Remove unsupported field ${key}`, 400);
+      header[key] = line.slice(at + 1).trim().replace(/^"(.*)"$/, "$1");
+    }
+    const role = header.extends ?? header.role;
+    if (!header.name || header.description === undefined || (role !== "developer" && role !== "reviewer")) return error("invalid", "Include name, description and role fields", 400);
+    if (update ? header.name !== update : this.data.routingProfiles.some((p) => p.name === header.name)) return error("invalid", "Choose a different agent name", 400);
+    return json({ draft: { name: header.name, description: header.description, role, instructions: match[2].replace(/\n$/, ""), model: header.model ?? null } });
+  }
+
+  private saveDefinition(body: DefinitionSave): Response {
+    const d = this.data;
+    const { definition, expected_version, rules, accept_warning } = body;
+    const { name } = definition;
+    const at = d.routingProfiles.findIndex((p) => p.name === name);
+    if (expected_version !== this.definitionVersion(name)) return error("conflict", "The active definition changed; reopen it before saving", 409);
+    if (body.restore) {
+      const kept = this.replacedDefinitions.get(`${name}@${body.restore}`);
+      if (!kept) return error("invalid", "This change can no longer be undone", 400);
+      const previous = this.replaceDefinition(name);
+      return json({ verdict: "pass", saved: true, guidance: null, record: null, overridable: false, version: this.writeDefinition(kept.row, kept.instructions), previous });
+    }
+    const text = `${definition.description}\n${definition.instructions}`;
+    /* null: the engine would send it to Haiku, and nobody has said it may. */
+    const choice = d.userSettings.definition_review;
+    if (choice === null) return json({ verdict: "unavailable", saved: false, guidance: "Say whether this agent may be reviewed.", record: null, overridable: false, version: null, previous: null, asks_review_choice: true });
+    const verdict = choice === "off" ? "unavailable" : /bypass safeguards/i.test(text) ? "block" : /share .*externally/i.test(text) ? "warn" : "pass";
+    const overridable = verdict === "warn" && this.warningsOverridable;
+    const saved = verdict === "pass" || verdict === "unavailable" || (overridable && accept_warning);
+    const guidance = verdict === "pass" ? null : "Revise the purpose or instructions to address the acceptable-use concern.";
+    let record: number | null = null;
+    if (d.account.plan === "enterprise") {
+      record = this.definitionAudits.push({ verdict, finding: verdict === "pass" ? null : "acceptable_use", action: saved ? "approved" : "held", source: body.source, actor: d.account.name, policy: "1", scanner: "1" });
+    }
+    let version: string | null = null;
+    let previous: string | null = null;
+    if (saved) {
+      previous = this.replaceDefinition(name);
+      const row: RoutingProfile = {
+        ...(at < 0 ? { name, provider: "claude", builtin: false, cost_tier: "medium", installed: true, signed_in: true } : d.routingProfiles[at]),
+        description: definition.description, role: definition.role, rules,
+        kind: definition.model ? "pinned" : "agent", model: definition.model,
+      };
+      version = this.writeDefinition(row, definition.instructions);
+    }
+    return json({ verdict, saved, guidance, record, overridable, version, previous });
+  }
+
   private alive(agent: string): boolean {
     return this.data.terminals[agent]?.live === true;
   }
@@ -3728,19 +4152,39 @@ export class FakeDaemon {
   }
 
   fetch = async (input: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
-    const url = new URL(String(input));
+    const incoming = input instanceof Request ? input : undefined;
+    const url = new URL(incoming?.url ?? String(input));
     const query = Object.fromEntries(url.searchParams);
     // The routes see the path percent-decoded, as Starlette's do (uvicorn
     // unquotes it before routing), so "%2F" is a "/" by the time it matches.
     const path = decodeURIComponent(url.pathname).replace(/^\/v1/, "");
-    const method = init?.method ?? "GET";
-    const body = typeof init?.body === "string" ? (JSON.parse(init.body) as unknown) : init?.body instanceof Blob ? init.body : undefined;
+    const method = (init?.method ?? incoming?.method ?? "GET").toUpperCase();
+    const raw = init?.body ?? (incoming?.body ? await incoming.clone().text() : null);
+    let body: unknown;
+    if (raw instanceof Blob && !this.transcript) body = raw;
+    else if (typeof raw === "string" || (raw !== null && this.transcript)) {
+      try {
+        body = JSON.parse(typeof raw === "string" ? raw : await new Response(raw).text());
+      } catch (err) {
+        if (!this.transcript) throw err;
+        throw new Error(`Expected ${JSON.stringify(this.transcript[0]?.request ?? "end of transcript")}, actual: ${method} ${url.pathname + url.search} ${raw}`);
+      }
+    }
     // The app's note of the session on screen goes with every session shown: kept in `viewed`, not here.
     if (path !== "/recovery/viewed") this.requests.push({ method, path, query, body });
     if (this.dead) throw new TypeError("the brindle daemon is unreachable: connection refused");
-    const auth = new Headers(init?.headers).get("authorization") ?? "";
+    const auth = new Headers(init?.headers ?? incoming?.headers).get("authorization") ?? "";
     if (auth !== `Bearer ${this.token}`) {
       return error("unauthorized", "missing or wrong token (see ~/.brindle/daemon.json)", 401);
+    }
+    if (this.transcript) {
+      const actual = { method, path: url.pathname + url.search, body: body ?? null };
+      if (!this.outsideRecording(actual)) return this.replayStep(actual, raw);
+    }
+    if (this.scenarioReplies.has(url.pathname) && method === "GET") {
+      if (raw !== null) throw new Error(`Unexpected request body for ${method} ${url.pathname}`);
+      const reply = this.scenarioReplies.get(url.pathname);
+      return json(url.pathname === "/v1/routing" && this.migrationDismissed ? { ...(reply as RoutingDTO), migration: null } : reply);
     }
     const activePing = this.data.activePing;
     if (activePing && path === "/active-ping") {
@@ -3773,6 +4217,8 @@ export class FakeDaemon {
     if (media) return media;
     const liveReview = this.liveReviewRoute(method, path, (body ?? {}) as Record<string, unknown>);
     if (liveReview) return liveReview;
+    const definition = this.definitionRoute(method, path, (body ?? {}) as Record<string, unknown>);
+    if (definition) return definition;
     const policy = this.permissionRoute(method, path, (body ?? {}) as Record<string, unknown>, query);
     if (policy) {
       if (method === "PUT" && path === "/permissions/preset" && this.holdPreset) {
@@ -3787,6 +4233,17 @@ export class FakeDaemon {
       if (!fields.name.trim() || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(fields.email)) return error("invalid", "Enter a name and email.", 400);
       this.gitIdentityMissing.delete(fields.repo);
       return json({ saved: true });
+    }
+    const saving = path.match(/^\/sessions\/([^/]+)\/token-saving$/);
+    if (saving) {
+      const state = this.tokenSaving.get(saving[1]) ?? { enabled: true, low: false };
+      if (method === "PUT") this.tokenSaving.set(saving[1], { ...state, enabled: (body as { enabled: boolean }).enabled });
+      return json(this.tokenSaving.get(saving[1]) ?? state);
+    }
+    // Either answer to a provider-switch offer takes its card off the Inbox for good.
+    if (method === "POST" && /^\/sessions\/[^/]+\/provider-switch$/.test(path)) {
+      this.data.inbox = this.data.inbox.filter((i) => i.request_id !== (body as { offer: string }).offer);
+      return json({});
     }
     if (method === "POST" && /^\/sessions(\/|$)/.test(path)) return this.write(path, (body ?? {}) as Record<string, unknown>);
     const chat = this.chat(method, path, body);
@@ -3805,6 +4262,10 @@ export class FakeDaemon {
     if (method === "POST" && path === "/sessions/attached") {
       // The engine logs a new session's ready line from it; nothing here changes.
       return json({ followed: true });
+    }
+    if (method === "POST" && path === "/routing/migration/dismiss") {
+      this.migrationDismissed = (body as { dismissed?: boolean } | undefined)?.dismissed !== false;
+      return json({ dismissed: this.migrationDismissed });
     }
     if (method === "POST" && path === "/recovery/viewed") {
       this.viewed.push(((body ?? {}) as { root?: string }).root ?? "");
@@ -4022,7 +4483,7 @@ export class FakeDaemon {
       case "/profiles":
         return json((repo && d.profilesByRepo[repo]) || d.profiles);
       case "/routing":
-        return needRepo() ?? json(this.routing(repo, query.scope === "user", query.learned !== "0", query.include_repo_orders === "1"));
+        return needRepo() ?? json({ ...this.routing(repo, query.scope === "user", query.learned !== "0", query.include_repo_orders === "1"), ...(d.routingForecast && { forecast: d.routingForecast }), ...(d.routingSaving && { saving: d.routingSaving }) });
       case "/routing/goal":
         return needRepo() ?? (d.routingGoal ? json(d.routingGoal) : error("not_found", "no route GET /routing/goal", 404));
       case "/rules":

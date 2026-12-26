@@ -606,6 +606,22 @@ def test_preview_counts_workers_for_each_target(db, repo, world):
     assert (counts["codex"], counts["antigravity"]) == (1, 2)
 
 
+@pytest.mark.variant("A previous session pin can hide the locked reviewer's primary model on the next switch")
+def test_second_switch_routes_active_reviewer_on_destination(db, repo, world, monkeypatch):
+    _session(db, repo)
+    db.conn.execute("INSERT INTO session_provider_pins VALUES ('root', 'claude')")
+    reviewer = replace(db.get_agent("root"), id="review", profile="review.claude-sonnet.high",
+                       parent_id="root", mode="review", agent="reviewer", status="processing")
+    db.add_agent(reviewer)
+    cfg = config.RepoConfig(reviewer="review.gpt", reviewer_fallbacks=[reviewer.profile],
+                            routing_rules=False, routing_locked={"reviewer": True})
+    monkeypatch.setattr(config, "load_repo_config", lambda *args, **kwargs: cfg)
+    monkeypatch.setattr(agents, "_launch", launch)
+    result = session_switch.switch(db, "root", "codex", NOW)
+    moved = db.get_agent(reviewer.id)
+    assert (moved.parent_id, moved.provider, moved.profile) == (result["root_id"], "codex", "review.gpt")
+
+
 @pytest.fixture
 def quota_move(db, repo, world, monkeypatch):
     """Accept a switch at Claude's confirmed limit, through the real spawn, transfer and pause."""
