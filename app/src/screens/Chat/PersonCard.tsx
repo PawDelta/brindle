@@ -10,6 +10,8 @@ import { button } from "../../components/ui";
 import type { Route } from "../../routes";
 import { chatAccountFresh, chatCreationFresh, verifiedChatAccount } from "../../store/chatAccount";
 import { useAppState, useStore } from "../../store/useStore";
+import { PresenceDot } from "./people";
+import { useMemberReads } from "./presence";
 
 export interface PersonCardProps {
   client: DaemonClient;
@@ -21,6 +23,10 @@ export interface PersonCardProps {
   role?: string;
   /* @brindle: an AI agent, in every channel, that isn't messaged directly. */
   ai?: boolean;
+  /* The person's presence, from an opener that reads the conversation's members itself. */
+  presence?: "active" | "away" | null;
+  /* The conversation to read it from, where the opener doesn't: at once, and every minute while open. */
+  conv?: string;
   /* The name the card opened from: the card sits under it, and a click on it closes the card itself. */
   anchor: HTMLElement;
   onClose(): void;
@@ -73,8 +79,14 @@ export function MessagePerson({ client, sub, onOpen, label = "Message" }: { clie
   </>;
 }
 
-export function PersonCard({ client, navigate, sub, name, handle, role, ai, anchor, onClose }: PersonCardProps): ReactElement {
-  const you = useAppState((s) => s.chat.me?.sub === sub);
+export function PersonCard({ client, navigate, sub, name, handle, role, ai, presence, conv, anchor, onClose }: PersonCardProps): ReactElement {
+  const chat = useAppState((s) => s.chat);
+  const you = chat.me?.sub === sub;
+  const [account] = useState(() => verifiedChatAccount(chat));
+  const active = account && chatAccountFresh(chat, account);
+  const [read, setRead] = useState<PersonCardProps["presence"]>();
+  const version = useRef(0);
+  useMemberReads(client, conv, account, version, (members) => setRead(members.find((m) => m.sub === sub)?.presence), true);
   const card = useRef<HTMLDivElement>(null);
 
   const close = useRef(onClose);
@@ -109,7 +121,7 @@ export function PersonCard({ client, navigate, sub, name, handle, role, ai, anch
       <div className="flex w-full min-w-0 items-center gap-2.5">
         <PersonAvatar name={name} sub={sub} kind={ai ? "brindle" : "person"} quiet you={you} />
         <div className="min-w-0">
-          <b className="block truncate font-semibold text-ink">{name}</b>
+          <b className="flex min-w-0 items-center gap-1.5 font-semibold text-ink"><span className="truncate">{name}</span>{active && <PresenceDot presence={presence ?? read} />}</b>
           <small className="block break-words text-xs text-ink-3">
             {ai ? <><span className="font-mono">@brindle</span> · AI agent · a member of every channel</> : (
               <>

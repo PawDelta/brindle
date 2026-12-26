@@ -1190,14 +1190,20 @@ def client_activity(session: str) -> float | None:
     return max(times) if times else None
 
 
-def last_input() -> float | None:
+def last_input(*, typed: bool = False) -> float | None:
     """When anyone last typed in any brindle session: the latest input of any
-    client attached to brindle's server, or None with nobody attached."""
-    proc = _tmux("list-clients", "-F", "#{client_activity}", check=False)
+    client attached to brindle's server, or None with nobody attached.
+    ``typed``: a person's input only. The app attaches its views by itself,
+    and its terminal answers a program's requests by itself, so nothing of
+    those views counts: the app says itself when the person uses it. A
+    terminal is attached by a person."""
+    proc = _tmux("list-clients", "-F", "#{client_activity}\t#{client_control_mode}\t#{session_name}", check=False)
     if proc.returncode != 0:
         return None
-    times = [float(t) for t in proc.stdout.split() if t.isdigit()]
-    if times and isinstance(DIALECT, Psmux):
+    rows = [row for row in (line.split("\t", 2) for line in proc.stdout.splitlines())
+            if len(row) == 3 and row[0].isdigit()]
+    times = [float(at) for at, control, session in rows if not (typed and DIALECT.is_app_view(control, session))]
+    if rows and not typed and isinstance(DIALECT, Psmux):
         times += DIALECT.view_typed("-a")
     return max(times) if times else None
 
@@ -2028,6 +2034,10 @@ class Dialect:
         clients = _tmux("list-clients", "-F", "#{pane_id}\t#{session_name}", check=False, server=server)
         return clients.returncode == 0 and any(
             line.startswith(f"{pane}\t{VIEW_PREFIX}") for line in clients.stdout.splitlines())
+
+    def is_app_view(self, control: str, session: str) -> bool:
+        """Whether a client (its ``client_control_mode`` and ``session_name``) is one of the app's views."""
+        return session.startswith(VIEW_PREFIX)
 
 
 class Psmux(Dialect):
@@ -2868,6 +2878,9 @@ class Psmux(Dialect):
             return False
         clients = _tmux("list-clients", "-F", "#{client_control_mode}\t#{session_name}", check=False, server=server)
         return clients.returncode == 0 and f"1\t{session}" in clients.stdout.splitlines()
+
+    def is_app_view(self, control: str, session: str) -> bool:
+        return control == "1"
 
 
 def dialect_for(platform: str) -> Dialect:

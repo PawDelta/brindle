@@ -11,10 +11,21 @@ import { StoreContext, useAppState, useStore } from "../../store/useStore";
 
 const noSubscribe = () => () => undefined;
 
-/* Whether the server supports a feature ("l1", "brindle"); false outside the app's store. */
-export function useChatFeature(feature: "l1" | "brindle"): boolean {
+/* Whether the server supports a feature ("l1", "brindle", "presence"); false outside the app's store. */
+export function useChatFeature(feature: "l1" | "brindle" | "presence"): boolean {
   const store = useContext(StoreContext);
   return useSyncExternalStore(store?.subscribe ?? noSubscribe, () => !!store && store.getState().chat.features.includes(feature));
+}
+
+/* A person's presence, "active" or "away"; nothing from a server that doesn't say. */
+export function PresenceDot({ presence }: { presence?: "active" | "away" | null }) {
+  const shown = useChatFeature("presence");
+  if (!shown || !presence) return null;
+  const label = presence === "active" ? "Active" : "Away";
+  return (
+    <span className={`inline-block h-2 w-2 shrink-0 rounded-full ${presence === "active" ? "bg-pass" : "bg-line"}`}
+      role="img" aria-label={label} title={label} data-presence={presence} />
+  );
 }
 
 /* What marks everything @brindle writes, and its rows in the picker and Members. */
