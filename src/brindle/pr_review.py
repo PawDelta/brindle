@@ -4,6 +4,7 @@ from __future__ import annotations
 import json
 import os
 import re
+import sys
 import uuid
 from dataclasses import dataclass
 from importlib import resources
@@ -136,8 +137,12 @@ def _review(db: DB, target: Target, merge_base: str, owner: Path) -> Review:
     unconfirmed = False
     shell = None
     excluded: list[Path] = []
+    verdict = None
+    ignored_before: set[str] = set()
+    ignored_after_review: set[str] = set()
     try:
         ws = _workspace(db, target, scratch, excluded)
+        ignored_before = _ignored_files(tree)
         rubric = resources.files("brindle").joinpath("pr_review.md").read_text(encoding="utf-8")
         focus = (f"{rubric}\nReview all commits with `git diff {target.base_sha}...{target.head_sha}` "
                  f"(merge base {merge_base}). Read applicable repository instructions from the "
@@ -168,15 +173,26 @@ def _review(db: DB, target: Target, merge_base: str, owner: Path) -> Review:
                 shell = (pane.id, pane.pid)
                 break
         agents.wait_for_result(db, reviewer.id, 3600)
+        ignored_after_review = _ignored_files(tree) - ignored_before
         if git.head(ws.path) != target.head_sha or git.dirty_files(ws.path):
             raise RuntimeError("Review checkout changed during review")
         for verdict in reversed(db.workspace_reviews(ws.id)):
             if verdict.reviewer_id == reviewer.id and verdict.sha == target.head_sha:
-                return verdict
-        raise RuntimeError("No verdict was recorded for this revision")
+                break
+        else:
+            raise RuntimeError("No verdict was recorded for this revision")
+        return verdict
     finally:
         if not unconfirmed:
-            _cleanup(db, ws, target, scratch, reviewer, folders, owner, shell, excluded)
+            try:
+                _cleanup(db, ws, target, scratch, reviewer, folders, owner, shell, excluded,
+                         ignored_after_review if verdict is not None else set())
+            except Exception as exc:
+                if verdict is None:
+                    raise
+                if (scratch / "tree").exists():
+                    print(f"PR review verdict recorded; checkout retained at {scratch / 'tree'}: "
+                          f"{mask(str(exc))[:240]}", file=sys.stderr)
 
 
 def _other_panes(ws: Workspace, reviewer: Agent | None) -> list[tmux.PaneInfo]:
@@ -190,9 +206,10 @@ def _other_panes(ws: Workspace, reviewer: Agent | None) -> list[tmux.PaneInfo]:
 
 def _cleanup(db: DB, ws: Workspace | None, target: Target, scratch: Path,
              reviewer: Agent | None, folders: tuple[os.stat_result, os.stat_result], owner: Path,
-             shell: tuple[str, int] | None, excluded: list[Path]) -> None:
+             shell: tuple[str, int] | None, excluded: list[Path], ignored_review: set[str] | None = None) -> None:
     """If teardown fails, keep the checkout for the agent that may still own it."""
     tree = scratch / "tree"
+    ignored_review = ignored_review or set()
 
     def check_path(*, removed: bool = False) -> None:
         if (not os.path.samestat(scratch.lstat(), folders[0])
@@ -208,11 +225,24 @@ def _cleanup(db: DB, ws: Workspace | None, target: Target, scratch: Path,
                 not registered or (p.id, p.pid) != shell or not p.idle() or not paths.same(p.path, tree)
                 for p in _other_panes(ws, reviewer if stopping else None))):
             raise RuntimeError(f"Review session in use at {tree}")
-        # Normal status misses ignored additions and can overlook recreated skip-worktree files.
-        if (any(os.path.lexists(p) for p in excluded)
-                or git.head(tree) != target.head_sha or git.dirty_files(tree)
-                or git.out(["ls-files", "--others", "--ignored", "--exclude-standard", "-z"], tree)):
+        # Normal status can overlook recreated skip-worktree files.
+        if any(os.path.lexists(p) for p in excluded):
             raise RuntimeError(f"Review checkout changed at {tree}")
+        if git.head(tree) != target.head_sha:
+            raise RuntimeError(f"Review checkout changed at {tree}")
+        dirty = git.dirty_files(tree)
+        if dirty:
+            raise RuntimeError(f"Review checkout changed at {tree}")
+        ignored = _ignored_files(tree)
+        if ignored - ignored_review:
+            raise RuntimeError(f"Review checkout changed at {tree}")
+
+    def clean_review_ignored() -> None:
+        ignored = _ignored_files(tree)
+        if ignored - ignored_review:
+            raise RuntimeError(f"Review checkout changed at {tree}")
+        if ignored:
+            git.run(["clean", "-f", "-d", "-X"], tree)
 
     if ws is not None:
         def owned() -> None:
@@ -231,6 +261,7 @@ def _cleanup(db: DB, ws: Workspace | None, target: Target, scratch: Path,
             if reviewer and _alive(reviewer):
                 raise RuntimeError(f"Reviewer still active at {ws.path}")
             unused(registered=True)
+            clean_review_ignored()
             owned()
             # remove calls this guard repeatedly, including before deleting
             # the only rows that can otherwise prove the reviewer stopped.
@@ -266,6 +297,12 @@ def _cleanup(db: DB, ws: Workspace | None, target: Target, scratch: Path,
         hooks.rmdir()
     scratch.rmdir()
     owner.unlink(missing_ok=True)
+
+
+def _ignored_files(tree: Path) -> set[str]:
+    """Return ignored, untracked paths so cleanup can remove only review additions."""
+    output = git.out(["ls-files", "--others", "--ignored", "--exclude-standard", "-z"], str(tree))
+    return {path for path in output.split("\0") if path}
 
 
 def _left_out(tree: Path) -> tuple[str, ...]:
