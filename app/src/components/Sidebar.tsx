@@ -601,9 +601,9 @@ function AgentRow({ node, route, navigate, repo, root, cursor, setCursor }: { no
 type CloseRow = (root: string) => void;
 
 /* Every session row's close, at its right: a "✕" shown on hover or keyboard
-   focus. An open session's lies over the row's end, which makes room for it
-   only then; a paused one's is under its Resume (.row-close in styles.css). Closed from the keyboard, focus goes
-   back to the list. */
+   focus. An open session's has its own room at the row's end; a paused one's
+   is under its Resume (.row-close in styles.css). Closed from the keyboard,
+   focus goes back to the list. */
 function RowClose({ root, onClose, list }: { root: string; onClose: CloseRow; list: RefObject<HTMLElement | null> }) {
   return (
     <button

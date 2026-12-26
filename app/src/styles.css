@@ -430,13 +430,11 @@ body {
    ring, and bridges the rest of the row and the 1px gap below it. */
 .session-root-row { position: relative; gap: 8px; }
 .session-root-row[data-connected="true"]::before { content: ""; position: absolute; left: 14px; top: calc(50% + 5px); bottom: -1px; width: 1px; background: var(--line-strong); }
-/* The close lies over the row's end, so a name has that room until the row is pointed at or the close has the keyboard.
-   A paused row has its second line's end free, under Resume. */
+/* The close closes in one click, so it never appears where a name or a state was: every open row always leaves it
+   room. A paused row has its second line's end free, under Resume. */
 .row-close { position: absolute; right: 8px; top: 27px; }
 .session-root-row > .row-close { top: 50%; transform: translateY(-50%); }
-.session-root-row:hover:has(> .row-close) > :first-child, .session-root-row:has(> .row-close:focus-visible) > :first-child { padding-right: 26px; }
-/* "Done" invites a click, so it never sits where the close appears: its row always leaves the room. */
-.session-root-row:has([data-testid="session-status"][data-state="done"]) > :first-child { padding-right: 26px; }
+.session-root-row:has(> .row-close) > :first-child { padding-right: 26px; }
 .session-tree { margin-left: 14px; }
 .session-tree-node { position: relative; padding-left: 14px; }
 .session-tree-node::before { content: ""; position: absolute; left: 0; top: 0; bottom: 0; width: 1px; background: var(--line-strong); }
