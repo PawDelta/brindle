@@ -464,7 +464,7 @@ def test_legacy_bad_message_sequences_are_refused_without_blocking_delivery(db):
     class Api(ChatApi):
         def _call(self, method, path, body=None):
             sent.append(body["idempotency_key"])
-            return {}
+            return {"seq": 1}       # the server's answer to a message it took: only that counts as sent
 
     api = Api("org_a")
     doc = "org_a/c_general"
