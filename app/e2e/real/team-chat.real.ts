@@ -222,16 +222,15 @@ step(1, "UC-60 [sidebar] the owner's new message marks the channel bold on the m
 step(1, "UC-15 [search] the member searches the channel from its header and finds the owner's message, and jumps to it", async () => {
   const member = page("member");
   const header = member.getByTestId("channel-header");
-  await header.getByRole("button", { name: "Search" }).click();
-  const bar = member.getByTestId("search-bar");
-  await bar.getByRole("searchbox", { name: "Search messages" }).fill(made.first!.split(" ").slice(0, 4).join(" "));
-  const results = bar.getByRole("list", { name: "Results" });
+  const box = header.getByRole("searchbox", { name: "Search messages" });
+  await box.fill(made.first!.split(" ").slice(0, 4).join(" "));
+  const results = member.getByTestId("search-drop").getByRole("list", { name: "Results" });
   await expect(results).toHaveAttribute("data-state", "found");
   const hit = results.getByRole("button").filter({ hasText: made.first! });
   await expect(hit).toHaveCount(1);
   await hit.click();
   await expect(messageRow(member, made.first!)).toBeInViewport();
-  await header.getByRole("button", { name: "Search" }).click();
+  await box.press("Escape");
 });
 
 step(2, "UC-16, UC-19 [channel] the channel offers neither Active work nor Tell, on either screen", async () => {

@@ -13,7 +13,7 @@ afterEach(cleanup);
 describe("Slack", () => {
   it("b2 linking a channel marks its header and a message from Slack shows under the person's name tagged via Slack", () => {
     const linked: ChatConvDTO = { conv: "c_general", type: "channel", name: "general", slack: true };
-    render(<ChannelHeader conv={linked} onMembers={vi.fn()} onSearch={vi.fn()} />);
+    render(<ChannelHeader conv={linked} onMembers={vi.fn()} />);
     expect(screen.getByTestId("slack-mark")).toBeTruthy();
     cleanup();
 
@@ -48,7 +48,7 @@ describe("Slack", () => {
     expect(general.slack).toBe(false);
     cleanup();
 
-    render(<ChannelHeader conv={general} onMembers={vi.fn()} onSearch={vi.fn()} />);   // the channel as unlinked
+    render(<ChannelHeader conv={general} onMembers={vi.fn()} />);   // the channel as unlinked
     expect(screen.queryByTestId("slack-mark")).toBeNull();
   });
 });
