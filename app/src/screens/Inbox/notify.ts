@@ -115,12 +115,14 @@ export function watchInbox(store: AppStore, sink: InboxSink, client?: ChatReader
     const membership = chat.rejoins.get(conv);
     const key = itemKey(item);
     let link: string | undefined;
-    if (MESSAGE_KINDS.has(item.kind) && seq) {
-      const message = toldKey(org, conv, membership, seq);
-      if (told.has(message)) return;
-      told.add(message);
+    if (MESSAGE_KINDS.has(item.kind)) {
+      if (seq) {
+        const message = toldKey(org, conv, membership, seq);
+        if (told.has(message)) return;
+        told.add(message);
+      }
       // A thread's link numbers the reply (thread_seq), not the channel; a row without it opens the thread.
-      link = chatLink({ org, conv, ...(root ? { root, seq: thread_seq ?? undefined } : { seq }) });
+      link = chatLink({ org, conv, ...(root ? { root, seq: thread_seq ?? undefined } : seq ? { seq } : {}) });
     }
     sink.notify(title, body, link, item.root_id ?? undefined, () => {
       const state = store.getState();
@@ -212,6 +214,7 @@ export function watchInbox(store: AppStore, sink: InboxSink, client?: ChatReader
     const canNotify = (item: InboxItemDTO) => {
       if (isWaitingApproval(item)) return false;
       if (!item.chat) return true;
+      if (item.read === true && !item.chat.waiting) return false;
       if (!seenChat || !chat.on || !chat.org || chat.org !== item.chat.org || !chat.me?.sub) return false;
       return allowed(item, prefs);
     };

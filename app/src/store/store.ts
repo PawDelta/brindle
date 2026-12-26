@@ -13,7 +13,7 @@ import type { BusEvent, OrgNotice, StreamMessage, StreamState } from "../api/eve
 import { busyLane } from "../api/errors";
 import { itemDecision, itemKey } from "../screens/Inbox/items";
 import { isPastWorker } from "./overview";
-import { type ChatAction, type ChatState, initialChat, reduceChat } from "./chat";
+import { type ChatAction, type ChatState, chatMessageRead, initialChat, reduceChat } from "./chat";
 import { chatAccountFresh, verifiedChatAccount } from "./chatAccount";
 
 export const RECENT_EVENTS = 50;
@@ -213,6 +213,16 @@ function visibleInChat(item: InboxItemDTO, chat: ChatState, deleted: ReadonlySet
   return !chat.removed.get(org)?.has(conv) && (!verifiedChatAccount(chat) || Object.hasOwn(chat.convs, conv));
 }
 
+function applyChatRead(inbox: InboxItemDTO[], chat: ChatState): InboxItemDTO[] {
+  let changed = false;
+  const next = inbox.map((item) => {
+    if (item.read === true || !chatMessageRead(item, chat)) return item;
+    changed = true;
+    return { ...item, read: true };
+  });
+  return changed ? next : inbox;
+}
+
 export function reduce(state: AppState, action: Action): AppState {
   let next = reduceApp(state, action);
   const chat = reduceChat(next.chat, action);
@@ -234,7 +244,11 @@ export function reduce(state: AppState, action: Action): AppState {
   }
   if (chat.removed !== state.chat.removed || next.deletedMessages !== state.deletedMessages) {
     const inbox = next.inbox.filter((item) => visibleInChat(item, chat, next.deletedMessages));
-    if (inbox.length !== next.inbox.length) return { ...next, chat, inbox };
+    if (inbox.length !== next.inbox.length) next = { ...next, inbox };
+  }
+  if (next.inbox !== state.inbox || chat.convs !== state.chat.convs || chat.threadReads !== state.chat.threadReads) {
+    const inbox = applyChatRead(next.inbox, chat);
+    if (inbox !== next.inbox) next = { ...next, inbox };
   }
   return chat === next.chat ? next : { ...next, chat };
 }

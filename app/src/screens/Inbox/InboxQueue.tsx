@@ -33,7 +33,7 @@ import { displayName, teammateSub } from "../Session/Visuals/PlanCards";
 import { isBrindleAuthor } from "../Session/Visuals/Mentions";
 import { describeItem, isPlan, itemDecision, itemKey, kindLabel, opensVisual, seenAt, seenKey, OWNERSHIP_KINDS, PLAN_CARD_KINDS, REVIEW_KINDS } from "./items";
 import {
-  TABS, TABS_FROM, activeRows, ageOf, clearRow, isOwnNextStep, isStopped, laterRows, laterTimes, onTriage, putBack, recordDone, rowSig, setAside, signoffSig,
+  TABS, TABS_FROM, activeRows, ageOf, clearRow, isChatOnly, isOwnNextStep, isStopped, laterRows, laterTimes, onTriage, putBack, recordDone, rowSig, setAside, signoffSig,
   teamKeys, triageState, unread, type DoneEntry, type Part, type Row,
 } from "./queue";
 import { MediaBatch } from "./MediaBatch";
@@ -300,8 +300,9 @@ export function InboxQueue({ items, synced, fresh, actions, client, refresh, ctx
     client.libraryPeople().then((got) => { if (active) setMembers({ client, people: got.people }); }, () => {});
     return () => { active = false; };
   }, [client]);
+  const pageItems = items.filter((item) => !isChatOnly(item));
   const [chatNames, setChatNames] = useState<{ client: DaemonClient; account: ChatAccount; names: Map<string, string> } | null>(null);
-  const hasChatSenders = items.some((item) => item.chat?.org === org && !!item.chat?.sender?.sub);
+  const hasChatSenders = pageItems.some((item) => item.chat?.org === org && !!item.chat?.sender?.sub);
   useEffect(() => {
     if (!account || !hasChatSenders) return;
     let active = true;
@@ -400,8 +401,8 @@ export function InboxQueue({ items, synced, fresh, actions, client, refresh, ctx
     observer.observe(node);
     return () => observer.disconnect();
   }, [synced]);
-  const total = items.length + waitingExtraCount;
-  const hasMedia = items.some((item) => item.product === "media");
+  const total = pageItems.length + waitingExtraCount;
+  const hasMedia = pageItems.some((item) => item.product === "media");
   const tabs = total > TABS_FROM || hasMedia;
   const activeTab = tab === "media" && !hasMedia ? "all" : tab;
   const kinds = tabs && activeTab !== "all" ? TABS.find((t) => t.key === activeTab)?.kinds ?? null : null;
@@ -424,16 +425,16 @@ export function InboxQueue({ items, synced, fresh, actions, client, refresh, ctx
   const heldItem = heldWork && heldWork.client === client && heldWork.row.key === openKey && heldConv
     && chatAccountFresh(chat, heldWork.account) && chatCreationFresh(chat, heldWork.rejoins, heldConv)
     ? heldWork.row.items[0] : null;
-  let queueItems = items;
+  let queueItems = pageItems;
   if (heldItem) {
     const heldChat = heldItem.chat;
     if (heldWork?.completed && heldChat) {
       // A completed offer can stay open under From the team even before the feed has its settled row.
-      if (!items.some((item) => itemKey(item) === openKey)) {
-        queueItems = [...items, { ...heldItem, inbox_group: "from_team", chat: { ...heldChat, offer: "plan", waiting: false }, read: true }];
+      if (!pageItems.some((item) => itemKey(item) === openKey)) {
+        queueItems = [...pageItems, { ...heldItem, inbox_group: "from_team", chat: { ...heldChat, offer: "plan", waiting: false }, read: true }];
       }
     } else {
-      queueItems = [...items.filter((item) => itemKey(item) !== openKey), heldItem];
+      queueItems = [...pageItems.filter((item) => itemKey(item) !== openKey), heldItem];
     }
   }
   const [hint, setHint] = useState(() => !chatHintDismissed());
@@ -783,7 +784,7 @@ export function InboxQueue({ items, synced, fresh, actions, client, refresh, ctx
         <div className="iq-tabs" role="tablist" aria-label="Kinds" data-testid="inbox-tabs">
           <button type="button" role="tab" aria-selected={activeTab === "all"} onClick={() => setTab("all")}>All <i>{total}</i></button>
           {TABS.map((t) => {
-            const n = items.filter((i) => t.kinds.includes(i.kind)).length + (t.key === "permissions" ? waitingExtraCount : 0);
+            const n = pageItems.filter((i) => t.kinds.includes(i.kind)).length + (t.key === "permissions" ? waitingExtraCount : 0);
             return n > 0 && <button key={t.key} type="button" role="tab" aria-selected={activeTab === t.key} onClick={() => setTab(t.key)}>{t.label} <i>{n}</i></button>;
           })}
         </div>

@@ -2135,13 +2135,27 @@ class ChatLink:
                 await self.refresh()
             else:
                 await self.drop(conv)
-        elif kind == "read" and isinstance(conv, str) and not event.get("thread"):
-            def read(db: DB) -> None:
-                if chat_cache.set_read(db, self.org, conv, int(event.get("read_seq") or 0),
-                                       int(event.get("mentions") or 0)):
-                    self._publish(db, "read", conv=conv)
+        elif kind == "read" and isinstance(conv, str):
+            from brindle import inbox_team
 
-            await self._db(read)
+            read_seq = int(event.get("read_seq") or 0)
+            thread = event.get("thread")
+            if type(thread) is int and thread > 0:
+                def thread_read(db: DB) -> None:
+                    owner = (chat_cache.person(db, self.org, "me") or {}).get("sub")
+                    if owner:
+                        inbox_team.note_thread_read(db, owner, self.org, conv, thread, read_seq)
+
+                await self._db(thread_read)
+            elif not thread:
+                def read(db: DB) -> None:
+                    if chat_cache.set_read(db, self.org, conv, read_seq, int(event.get("mentions") or 0)):
+                        self._publish(db, "read", conv=conv)
+                        owner = (chat_cache.person(db, self.org, "me") or {}).get("sub")
+                        if owner:
+                            inbox_team.note_conv_read(db, owner, self.org, conv, read_seq)
+
+                await self._db(read)
         elif kind == "inbox":
             # A chat Inbox row (c2, spec.md 5.9): the feed is read now, not at the next poll, on a
             # thread of its own so the cache's thread never waits on the server.

@@ -143,16 +143,53 @@ it("an @here whose message can't be read still notifies, once", async () => {
   stop();
 });
 
-it("a thread mention's notification opens the reply itself", () => {
+it("a thread mention's notification opens the reply itself, and reading in chat clears the icon count", () => {
   const store = createAppStore();
-  store.dispatch({ type: "chat_state", state: signedIn() });
+  store.dispatch({ type: "chat_state", state: { ...signedIn(), conversations: [
+    { conv: "c_general", name: "general", head: 9, read_seq: 3 },
+    { conv: "c_dm", type: "dm", head: 4, read_seq: 1 },
+  ] } });
   const notify = vi.fn();
-  const stop = watchInbox(store, { notify, count: () => {} });
+  const count = vi.fn();
+  const stop = watchInbox(store, { notify, count });
   const snapshot = (...inbox: InboxItemDTO[]) => store.dispatch({ type: "snapshot", workspaces: [], inbox });
+  const threadMention: InboxItemDTO = {
+    kind: "chat_mention", reason: "Mentioned you", inbox_group: "from_team", read: false, item_key: "chat:c_general:9",
+    chat: { key: "chat:c_general:9", org: "o_acme", conv: "c_general", seq: 9, root: 7, thread_seq: 3 },
+  };
+  const channelMention: InboxItemDTO = {
+    kind: "chat_mention", reason: "Mentioned you", inbox_group: "from_team", read: false, item_key: "chat:c_general:5",
+    chat: { key: "chat:c_general:5", org: "o_acme", conv: "c_general", seq: 5 },
+  };
+  const dm: InboxItemDTO = {
+    kind: "chat_direct", reason: "Sent you a message", inbox_group: "from_team", read: false, item_key: "chat-dm:c_dm",
+    chat: { key: "chat-dm:c_dm", org: "o_acme", conv: "c_dm", seq: 4 },
+  };
+  const dmNoSeq: InboxItemDTO = {
+    kind: "chat_direct", reason: "Sent you a message", inbox_group: "from_team", read: false, item_key: "chat-dm:c_dm:plain",
+    chat: { key: "chat-dm:c_dm:plain", org: "o_acme", conv: "c_dm" },
+  };
   snapshot();
-  snapshot({ kind: "chat_mention", reason: "Mentioned you", inbox_group: "from_team", read: false, item_key: "chat:c_general:9",
-    chat: { key: "chat:c_general:9", org: "o_acme", conv: "c_general", seq: 9, root: 7, thread_seq: 3 } });
-  expect(notify.mock.calls[0]?.[2]).toBe("brindle://chat/o_acme/c_general?seq=3&root=7");
+  snapshot(threadMention, channelMention, dm, dmNoSeq);
+  expect(notify.mock.calls.map(([, , link]) => link)).toEqual([
+    "brindle://chat/o_acme/c_general?seq=3&root=7",
+    "brindle://chat/o_acme/c_general?seq=5",
+    "brindle://chat/o_acme/c_dm?seq=4",
+    "brindle://chat/o_acme/c_dm",
+  ]);
+  expect(count).toHaveBeenLastCalledWith(4);
+
+  // Reading the channel clears the channel mention, not the thread mention.
+  store.dispatch({ type: "chat_read", conv: "c_general", read_seq: 9, mentions: 0 });
+  expect(count).toHaveBeenLastCalledWith(3);
+  // A subsequent stale snapshot keeps the channel mention read.
+  snapshot(threadMention, channelMention, dm);
+  expect(count).toHaveBeenLastCalledWith(2);
+  // Reading the thread clears the thread mention, and reading the DM clears the DM.
+  store.dispatch({ type: "chat_read", conv: "c_general", root: 7, read_seq: 3, mentions: 0 });
+  expect(count).toHaveBeenLastCalledWith(1);
+  store.dispatch({ type: "chat_read", conv: "c_dm", read_seq: 4, mentions: 0 });
+  expect(count).toHaveBeenLastCalledWith(0);
   stop();
 });
 

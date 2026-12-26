@@ -910,8 +910,11 @@ def chat_read(db: DB, params: Params, body: Body) -> dict:
         result = _conv_dto(chat_cache.conv_row(db, org, conv))
     if seq is not None:
         link.wake(conv)
-        if not read.root:
+        if read.root:
+            inbox_team.note_thread_read(db, sub, org, conv, read.root, seq)
+        else:
             _publish(db, org, "read", conv=conv)
+            inbox_team.note_conv_read(db, sub, org, conv, seq)
     return result
 
 

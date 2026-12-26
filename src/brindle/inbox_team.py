@@ -67,6 +67,7 @@ _lock = threading.Lock()
 _seen: dict[str, list[dict]] = {}      # account sub -> the feed rows as last read
 _expired_before: dict[tuple[str, str], int] = {}  # (account, org) -> last message retention cutoff
 _deleted: set[tuple[str, str, str, int, int]] = set()  # account, org, conversation, thread, sequence
+_thread_reads: dict[tuple[str, str, str, int], int] = {}  # (account, org, conv, root) -> highest read thread_seq
 _read_versions: dict[str, int] = {}   # acknowledgements and removals since a feed request began
 _polls_begun = 0                      # feed reads begun, in order (any account)
 _polls_applied: dict[str, int] = {}   # account sub -> the newest begun read whose rows were kept
@@ -340,6 +341,8 @@ def forget_conv(db: DB, sub: str, org: str, conv: str | None) -> None:
     with _lock:
         # Even the first poll for this account could be carrying a message from before removal.
         _read_versions[sub] = _read_versions.get(sub, 0) + 1
+        for key in [k for k in _thread_reads if k[0] == sub and k[1] == org and (conv is None or k[2] == conv)]:
+            del _thread_reads[key]
         rows = _seen.get(sub, [])
         kept = [r for r in rows if not (chat := _message_chat(r)) or chat["org"] != org
                 or (conv is not None and chat["conv"] != conv)]
@@ -347,6 +350,64 @@ def forget_conv(db: DB, sub: str, org: str, conv: str | None) -> None:
             return
         _seen[sub] = kept
     bus.publish(db, CHANGED)
+
+
+def note_conv_read(db: DB, sub: str, org: str, conv: str, read_seq: int) -> None:
+    """Publish inbox.changed when a conversation's read marker covers an unread mention or DM."""
+    with _lock:
+        covered = any(
+            not r["read"] and r["kind"] in ("mention", "direct")
+            and (chat := r.get("chat")) and not chat.get("waiting")
+            and chat.get("org") == org and chat.get("conv") == conv
+            and chat.get("root") is None and chat.get("seq") and chat["seq"] <= read_seq
+            for r in _seen.get(sub, [])
+        )
+    if covered:
+        bus.publish(db, CHANGED)
+
+
+def note_thread_read(db: DB, sub: str, org: str, conv: str, root: int, read_seq: int) -> None:
+    """Record a thread read position and publish inbox.changed if it covers an unread mention."""
+    key = (sub, org, conv, root)
+    with _lock:
+        prev = _thread_reads.get(key, 0)
+        if read_seq <= prev:
+            return
+        _thread_reads[key] = read_seq
+        covered = any(
+            not r["read"] and r["kind"] in ("mention", "direct")
+            and (chat := r.get("chat")) and not chat.get("waiting")
+            and chat.get("org") == org and chat.get("conv") == conv
+            and chat.get("root") == root and (chat.get("thread_seq") or 1) <= read_seq
+            for r in _seen.get(sub, [])
+        )
+    if covered:
+        bus.publish(db, CHANGED)
+
+
+def _conv_read_seqs(db: DB | None, sub: str, orgs: set[str]) -> dict[tuple[str, str], int]:
+    """Cached conversation read positions for ``sub``'s organizations."""
+    if db is None or not orgs:
+        return {}
+    from brindle import chat_cache
+
+    out: dict[tuple[str, str], int] = {}
+    for org in orgs:
+        if (chat_cache.person(db, org, "me") or {}).get("sub") != sub:
+            continue
+        for row in db.conn.execute("SELECT conv, read_seq FROM chat_convs WHERE org=? AND ended_at IS NULL", (org,)):
+            out[(org, row["conv"])] = int(row["read_seq"] or 0)
+    return out
+
+
+def _chat_read_in_conv(r: dict, chat: ChatInboxDTO, sub: str,
+                       read_seqs: dict[tuple[str, str], int],
+                       thread_reads: dict[tuple[str, str, str, int], int]) -> bool:
+    if r["read"] or r["kind"] not in ("mention", "direct") or chat.waiting:
+        return r["read"]
+    if chat.root is not None:
+        return thread_reads.get((sub, chat.org, chat.conv, chat.root), 0) >= (chat.thread_seq or 1)
+    return bool(chat.seq and read_seqs.get((chat.org, chat.conv), 0) >= chat.seq)
 
 
 def _change_threads(rows: list[dict]) -> set[tuple[str, int]]:
@@ -475,6 +536,11 @@ def items(sub: str | None, db: DB | None = None) -> list[InboxItemDTO]:
         return []
     with _lock:
         rows = [dict(r) for r in _seen.get(sub, [])]
+        thread_reads = {k: v for k, v in _thread_reads.items() if k[0] == sub}
+    chat_orgs = {r["chat"]["org"] for r in rows if "chat" in r and not r["read"]
+                 and r["kind"] in ("mention", "direct") and not r["chat"].get("waiting")
+                 and r["chat"].get("root") is None}
+    read_seqs = _conv_read_seqs(db, sub, chat_orgs)
     out: list[tuple[int, InboxItemDTO]] = []
     for doc, found in _signoffs(rows).items():
         newest = found[0]
@@ -512,7 +578,8 @@ def items(sub: str | None, db: DB | None = None) -> list[InboxItemDTO]:
                 kind=CHAT_KINDS[r["kind"]], reason="Asked you to take this plan" if offered else CHAT_REASON[said],
                 inbox_group=group(r["kind"], chat=chat),
                 from_person=PersonDTO(sub=sender.sub) if sender and sender.sub else None, item_key=r["key"],
-                read=r["read"], excerpt=r["excerpt"], detail=chat.conv_name, chat=chat)))
+                read=_chat_read_in_conv(r, chat, sub, read_seqs, thread_reads),
+                excerpt=r["excerpt"], detail=chat.conv_name, chat=chat)))
             continue
         if r["kind"] in (SHARED, ACCESS):
             access = r["kind"] == ACCESS
@@ -549,6 +616,7 @@ def clear() -> None:
         _seen.clear()
         _expired_before.clear()
         _deleted.clear()
+        _thread_reads.clear()
         _read_versions.clear()
         _polls_applied.clear()
         _unattributed.clear()

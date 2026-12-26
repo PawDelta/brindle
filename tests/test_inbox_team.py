@@ -680,3 +680,26 @@ def test_c2_chat_rows_come_through_the_existing_inbox_feed(db, library, daemon):
     assert daemon.post("/v1/inbox/read", json={"item_keys": ["chat:c_general:4"]}).json() == {"read": ["chat:c_general:4"]}
     assert library.asked == [["chat:c_general:4"]]
     assert next(i for i in _inbox(daemon) if i["item_key"] == "chat:c_general:4")["read"] is True
+
+    # Reading in chat clears unread mention and DM rows without an Inbox click, scoped to the signed-in account.
+    from brindle import chat_cache
+
+    library.items = [
+        _chat_item("chat:c_general:8", "mention", seq=8),
+        _chat_item("chat-dm:c_dm", "direct", conv="c_dm", conv_name=None, seq=3),
+        _chat_item("chat:c_general:9", "mention", seq=9, root=2, thread_seq=3),
+    ]
+    inbox_team.poll(db)
+    chat_cache.set_person(db, "o_acme", "me", {"sub": "u_other"})
+    with db.tx() as c:
+        c.execute("INSERT INTO chat_convs (org, conv, head, read_seq) VALUES ('o_acme', 'c_general', 9, 9), ('o_acme', 'c_dm', 3, 3)")
+    assert all(not i["read"] for i in _inbox(daemon) if i.get("chat"))
+
+    chat_cache.set_person(db, "o_acme", "me", {"sub": ME})
+    by_key = {i["item_key"]: i["read"] for i in _inbox(daemon) if i.get("chat")}
+    assert by_key == {"chat:c_general:8": True, "chat-dm:c_dm": True, "chat:c_general:9": False}
+    before = bus.tail(db, kinds=(inbox_team.CHANGED,))[-1]["id"]
+    inbox_team.note_conv_read(db, ME, "o_acme", "c_general", 8)
+    assert bus.tail(db, before, kinds=(inbox_team.CHANGED,))
+    inbox_team.note_thread_read(db, ME, "o_acme", "c_general", 2, 3)
+    assert next(i for i in _inbox(daemon) if i["item_key"] == "chat:c_general:9")["read"] is True

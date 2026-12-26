@@ -61,6 +61,11 @@ export const CHAT_KINDS = ["chat_mention", "chat_direct", "chat_thread_reply", "
   "chat_unsent"];
 export const isChat = (item: InboxItemDTO) => !!item.chat;
 
+/* @ mentions and direct messages live in chat only: kept in the feed and activeRows for
+   notifications and the app icon count, omitted from the Inbox page unless waiting. */
+export const isChatOnly = (item: InboxItemDTO): boolean =>
+  (item.kind === "chat_mention" || item.kind === "chat_direct") && !item.chat?.waiting;
+
 /* What the person set for Team chat: their default level (ChatMeDTO.notify), the conversations they muted,
    and a pause (epoch seconds). */
 export interface ChatPrefs {
