@@ -280,9 +280,11 @@ class Rollouts:
     def of_session(self, ref: str) -> Path | None:
         """The rollout named for the session ``ref``."""
         if self._all is None:
-            self._all = [(f.name, f) for f in self.sessions.glob("*/*/*/rollout-*-*.jsonl")]
-        end = f"-{ref}.jsonl"
-        return min((f for name, f in self._all if name.endswith(end)), default=None)
+            self._all = [(os.path.normcase(f.name), f) for f in self.sessions.glob("*/*/*/rollout-*-*.jsonl")]
+        # The cheap test first; the pattern decides, by the platform's rules on case.
+        end = os.path.normcase(f"-{ref}.jsonl")
+        return min((f for name, f in self._all if name.endswith(end) and f.match(f"rollout-*-{ref}.jsonl")),
+                   default=None)
 
     def started_in(self, day: str, cwd: str) -> list[tuple[float, Path]]:
         """(when it started, its path) of each rollout in the date folder

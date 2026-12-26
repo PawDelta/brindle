@@ -120,9 +120,10 @@ class ViewReads(DB):
 
     @cached_property
     def _hook_requests(self) -> dict[str, sqlite3.Row]:
-        # Oldest first, so an agent's newest is the one kept.
+        # DB.hook_permission_request's order reversed, so the one it picks is the one kept.
         return {r["agent_id"]: r for r in self.conn.execute(
-            "SELECT * FROM permission_requests WHERE channel IN ('hook', 'supervisor') ORDER BY created_at")}
+            "SELECT * FROM permission_requests WHERE channel IN ('hook', 'supervisor') "
+            "ORDER BY created_at, tool_use_id DESC")}
 
     def hook_permission_request(self, agent_id: str) -> sqlite3.Row | None:
         return self._hook_requests.get(agent_id)
