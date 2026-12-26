@@ -43,7 +43,7 @@ def start_limit() -> int:
     return 4 * ((MAX_START_BYTES + 2) // 3) + 2 * 1024 * 1024
 
 
-def _safe_name(name: str) -> str:
+def safe_name(name: str) -> str:
     # Keep extensions, strip traversal, control characters and CLI metacharacters.
     name = re.sub(r"[^A-Za-z0-9._-]", "_", name.replace("\\", "/").split("/")[-1])
     return name.strip("._")[:160] or "attachment"
@@ -57,7 +57,7 @@ def _too_large(name: str, size: int) -> ServiceError:
 
 def decode_clipboard(name: str, encoded: str) -> bytes:
     """Validate a byte attachment before creating any destination files."""
-    name = _safe_name(name)
+    name = safe_name(name)
     if len(encoded) > 4 * ((MAX_BYTES + 2) // 3):
         size = len(encoded) // 4 * 3 - min(2, len(encoded) - len(encoded.rstrip("=")))
         raise _too_large(name, size)
@@ -194,7 +194,7 @@ def attach(worktree: str, provider: providers.Provider, body: dict,
                  and isinstance(body["name"], str) and isinstance(body["data_base64"], str))
     if not local and not clipboard:
         raise ServiceError("invalid", "give path or name and data_base64")
-    name = _safe_name(body["path"] if local else body["name"])
+    name = safe_name(body["path"] if local else body["name"])
     root = Path(worktree).resolve()
     try:
         with contextlib.ExitStack() as stack:

@@ -125,9 +125,9 @@ def test_a_file_that_cannot_be_saved_leaves_the_session_started_and_says_so(db, 
     launched = {}
     data = base64.b64encode(b"x").decode()
     root = _start(db, repo, monkeypatch, launched=launched, prompt="Build it",
-                  attachments=[{"name": "big.pdf", "data_base64": data}, {"name": "ok.md", "data_base64": data}])
+                  attachments=[{"name": "big\nfile.pdf", "data_base64": data}, {"name": "ok.md", "data_base64": data}])
     assert db.get_agent(root).status != "failed"
-    assert "ok.md" in launched["prompt"].splitlines()[1] and "big.pdf" in launched["prompt"].splitlines()[2]
+    assert "ok.md" in launched["prompt"].splitlines()[1] and "big_file.pdf" in launched["prompt"].splitlines()[2]
 
 
 def test_a_start_over_the_size_limit_is_refused_before_it_is_read_whole(db, monkeypatch):

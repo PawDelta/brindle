@@ -137,6 +137,7 @@ export function NewSession({ client, onOpen, onStarted = onOpen, initialRepo, pi
     );
   }
 
+  // Files dropped anywhere on the page, as on a session's; the sidebar beside it takes none.
   return (
     <section className="relative flex min-h-0 flex-1" aria-label="New session">
       <ChatDrop enabled={!!repos?.length} onFiles={setDropped} onDragging={setDropping} className="flex min-w-0 flex-1 flex-col overflow-auto px-s4">
@@ -208,6 +209,8 @@ function Composer({ client, draft, repos, sessions, reload, refresh, onOpen, onS
   // so a slow start never looks like a frozen screen.
   const sending = underWay === "out";
   const picker = useRef<HTMLInputElement>(null);
+  // While a start is under way it goes on without the file, and clears what is said here: so it is said app-wide.
+  const notAttached = (text: string | null) => (text && draft.get().start ? warn([{ text, tone: "warn" }]) : setOutcomeError(text));
   const addFiles = async (given: File[], pasted = false) => {
     const now = draft.get();
     if (!given.length || now.start === "out") return;
@@ -216,10 +219,10 @@ function Composer({ client, draft, repos, sessions, reload, refresh, onOpen, onS
     const tooBig = over.length ? `Not attached, over ${MAX_FILE_MB} MB: ${over.map((f) => f.name).join(", ")}.` : null;
     const size = list.reduce((sum, f) => sum + f.size, 0);
     if ([...now.reading, size, ...now.files.map((f) => f.bytes)].reduce((sum, n) => sum + n, 0) > MAX_FILES_MB * MB) {
-      setOutcomeError(`The attached files can total ${MAX_FILES_MB} MB at most.`);
+      notAttached(`The attached files can total ${MAX_FILES_MB} MB at most.`);
       return;
     }
-    setOutcomeError(tooBig);
+    notAttached(tooBig);
     if (!list.length) return;
     const read = readAttached(list, pasted).then((got) => {
       const then = draft.get();
@@ -228,7 +231,7 @@ function Composer({ client, draft, repos, sessions, reload, refresh, onOpen, onS
     });
     edit({ reading: [...now.reading, size], reads: Promise.all([now.reads, read]).then(() => undefined) });   // holds no file once read
     const { error } = await read;
-    if (error) setOutcomeError(error);
+    if (error) notAttached(error);
   };
   useEffect(() => {
     if (dropped) void addFiles(dropped);

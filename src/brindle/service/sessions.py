@@ -749,7 +749,7 @@ def _with_files(db: DB, ws: Workspace, provider: str, prompt: str | None, attach
             saved.extend(attached["paths"])
             references.append(attached["text"])
         except ServiceError as exc:
-            lost.append(a["name"])
+            lost.append(files.safe_name(a["name"]))
             notes.append(Note(f"! {exc}", "warn"))
     lines = [prompt or "Look at the attached files."]
     if references:

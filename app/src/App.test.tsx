@@ -1453,10 +1453,15 @@ describe("App", () => {
   it("a held start that went through leaves an empty draft", async () => {
     const { daemon, prompt, saveAndStart, answer } = await drafted({ identity: true });
     await saveAndStart();
+    // Given while the identity is being saved, and too big to take: the start goes on without it, and says so.
+    const tooBig = new File(["x"], "gone.pdf");
+    Object.defineProperty(tooBig, "size", { value: 11 * 1024 * 1024 });
+    fireEvent.change(screen.getByTestId("new-session-files"), { target: { files: [tooBig] } });
     fireEvent.click(link("Settings"));
     await within(nav()).findByRole("tablist", { name: "Settings" });
     await answer();
     await waitFor(() => expect(daemon.data.sessions).toHaveLength(1));
+    expect(document.querySelector("[data-start-warnings]")?.textContent).toContain("gone.pdf");
     fireEvent.click(link("Settings"));
     await waitFor(async () => expect((await prompt()).value).toBe(""));
     expect(screen.queryByTestId("attachment-chip")).toBeNull();
