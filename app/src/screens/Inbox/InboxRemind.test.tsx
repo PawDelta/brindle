@@ -79,7 +79,7 @@ it("sends a direct message with the item linked and gives focus back to the row'
   expect(screen.getByTestId("remind-status").textContent).toContain("Ana Ruiz");
 });
 
-it("gives the day back, with the text, when the outbox refuses it later", async () => {
+it.each(["Ping", "Pong"])("gives the day back after a later refusal, and sending %s leaves one row", async (text) => {
   const { daemon, open } = setup();
   open();
   const { shelf, box } = await write("Ping");
@@ -96,8 +96,13 @@ it("gives the day back, with the text, when the outbox refuses it later", async 
   fireEvent.click(button());
   const again = shelf.getByRole("textbox") as HTMLTextAreaElement;
   expect(again.value).toBe("Ping");
+  const [{ client_id }] = daemon.data.chat!.pending;
+  fireEvent.change(again, { target: { value: text } });
   await press(again);
-  expect(daemon.chatSent).toHaveLength(2);
+  // Unchanged, the same row goes again; edited, the refused one is gone and only the new one waits.
+  expect(daemon.data.chat!.pending).toMatchObject([{ text, state: "waiting" }]);
+  expect(daemon.data.chat!.pending[0].client_id === client_id).toBe(text === "Ping");
+  expect(daemon.chatSent).toHaveLength(text === "Ping" ? 1 : 2);
 });
 
 const refuse = (daemon: FakeDaemon) => act(async () => {
@@ -129,38 +134,28 @@ it("sends a discarded refusal again, and it arrives once", async () => {
   expect(sentPings(daemon)).toHaveLength(1);
 });
 
-// `discarded` is a state an earlier build of this screen saved.
-it.each([["refused", true], ["discarded", false]] as const)("posts one message when Team chat delivered a %s reminder the Inbox hasn't looked up", async (saved, linked) => {
-  const { daemon, client, store, open } = setup();
-  const first = open();
-  const original = await write("Ping");
-  fireEvent.click(original.shelf.getByRole("button", { name: "Remove the Library link" }));
-  await press(original.box);
-  await refuse(daemon);
-  first.unmount();
-  vi.spyOn(client, "chatDiscard").mockRejectedValueOnce(new DaemonError("unreachable", "No answer from the engine.", 0));
-  const thread = render(inTestContext(<PendingRow client={client} pending={{ ...daemon.data.chat!.pending[0] }} me="owner" />,
-    { store, client }));
-  await act(async () => { fireEvent.click(thread.getByRole("button", { name: "Discard" })); });
-  await act(async () => { fireEvent.click(thread.getByRole("button", { name: "Send again" })); });
-  thread.unmount();
-  await deliver(daemon);
-  const key = Object.keys(localStorage).find((k) => k.includes("remind") && localStorage.getItem(k)!.includes("client_id"))!;
-  localStorage.setItem(key, JSON.stringify({ ...JSON.parse(localStorage.getItem(key)!), state: saved }));
-
-  // The Inbox's own look is held open, so Remind is still offered on the saved state.
-  const lookup = client.chatMessages.bind(client);
-  let answer!: () => void;
-  const held = new Promise<void>((done) => { answer = done; });
-  vi.spyOn(client, "chatMessages").mockImplementation(async (...args) => { await held; return lookup(...args); });
+it.each(["Ping", "Pong"])("delivers one message when Team chat resends the refused one while %s waits on the direct message", async (text) => {
+  const { daemon, client, open } = setup();
   open();
   const { shelf, box } = await write("Ping");
-  expect(shelf.queryByTestId("library-linked") !== null).toBe(linked);
   await press(box);
-  await act(async () => answer());
+  await refuse(daemon);
+  const [{ conv, client_id }] = daemon.data.chat!.pending;
+  const create = client.chatCreate.bind(client);
+  let release!: () => void;
+  const held = new Promise<void>((done) => { release = done; });
+  vi.spyOn(client, "chatCreate").mockImplementationOnce(async (...args) => { await held; return create(...args); });
 
-  expect(daemon.chatSent).toHaveLength(1);
-  expect(sentPings(daemon)).toHaveLength(1);
+  fireEvent.click(shelf.getByRole("button", { name: "Remind Ana" }));
+  const again = shelf.getByRole("textbox");
+  fireEvent.change(again, { target: { value: text } });
+  await press(again);
+  // Refused by the daemon when the Inbox got to the row first.
+  await act(async () => { await client.chatSendAgain(conv!, client_id).catch(() => {}); });
+  await act(async () => release());
+  await deliver(daemon);
+
+  expect(daemon.data.chat!.messages.c_dm1.map((m) => m.text)).toEqual(["Ping"]);
 });
 
 it("posts nothing when an older lookup saves a refusal before the send's own finds the delivery", async () => {
