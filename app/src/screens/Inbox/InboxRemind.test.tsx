@@ -134,24 +134,27 @@ it("sends a discarded refusal again, and it arrives once", async () => {
   expect(sentPings(daemon)).toHaveLength(1);
 });
 
-it.each(["Ping", "Pong"])("delivers one message when Team chat resends the refused one while %s waits on the direct message", async (text) => {
+// Unchanged text opens no direct message, so it is held on its look at the outbox, which already saw the refusal.
+it.each([["Ping", "chatMessages"], ["Pong", "chatCreate"]] as const)("delivers one message when Team chat resends the refused one while sending %s waits on %s", async (text, step) => {
   const { daemon, client, open } = setup();
   open();
   const { shelf, box } = await write("Ping");
   await press(box);
   await refuse(daemon);
   const [{ conv, client_id }] = daemon.data.chat!.pending;
-  const create = client.chatCreate.bind(client);
-  let release!: () => void;
-  const held = new Promise<void>((done) => { release = done; });
-  vi.spyOn(client, "chatCreate").mockImplementationOnce(async (...args) => { await held; return create(...args); });
-
   fireEvent.click(shelf.getByRole("button", { name: "Remind Ana" }));
   const again = shelf.getByRole("textbox");
   fireEvent.change(again, { target: { value: text } });
+  let release!: () => void;
+  const held = new Promise<void>((done) => { release = done; });
+  const real = client[step].bind(client) as (...args: unknown[]) => Promise<unknown>;
+  vi.spyOn(client, step).mockImplementationOnce((async (...args: unknown[]) => {
+    const reply = step === "chatMessages" ? await real(...args) : undefined;
+    await held;
+    return reply ?? real(...args);
+  }) as never);
   await press(again);
-  // Refused by the daemon when the Inbox got to the row first.
-  await act(async () => { await client.chatSendAgain(conv!, client_id).catch(() => {}); });
+  await act(async () => { await client.chatSendAgain(conv!, client_id); });
   await act(async () => release());
   await deliver(daemon);
 

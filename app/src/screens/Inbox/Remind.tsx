@@ -199,7 +199,7 @@ export function useRemind(client: DaemonClient, session: string | null) {
     // A refused row is never left behind under its own key, where Team chat could send it beside another one:
     // unchanged, that row is sent again; edited, it is discarded before the new text is posted.
     const refused = latest?.state === "refused" ? latest : undefined;
-    const again = refused?.text === message.text && refused.library === linked ? refused : undefined;
+    const again = refused?.text === message.text ? refused : undefined;
     const pending = again ?? (posting?.text === message.text ? posting : undefined);
     const outgoing: ComposerSend = pending ? { ...message, mentions: pending.mentions ?? [] } : message;
     const doc = pending ? pending.library : linked;
