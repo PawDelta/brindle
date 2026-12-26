@@ -708,9 +708,10 @@ def test_r2_private_batch_rechecks_findings_and_shared_wording(db, tmp_path, pro
     monkeypatch.setattr(team, "upload_findings", send)
     learned_rules.refresh(db, root, FakeModel(
         lambda ids: bare_except(ids[:2]) + bare_except(ids[2:], title="secret billing issue")))
-    [(_, first), (_, second)] = team.uploads
+    # The second batch's group was worded by "changing", which went private during the first upload: the
+    # public finding in that group is not sent, in its own words or otherwise.
+    [(_, first)] = team.uploads
     assert [r["branch"] for r in first] == ["a", "b"]
-    assert [(r["branch"], r["summary"]) for r in second] == [("public", "issue on public")]
 
 
 def _switch_private_elsewhere(db_path, root_id, barrier, conn):
@@ -801,7 +802,8 @@ def _private_session(db, root, branch):
 def test_r2_private_cleanup_after_failed_grouping_keeps_findings_back(db, tmp_path, pro, team, gone):
     """The grouping failed while a private session was live; by the next refresh its workspace (or its lead) is
     gone. Its finding has no known owner now and stays on this machine; a public one the grouping put with it
-    still goes up, in its own words, not the group's, which the private finding helped word."""
+    is not sent either: the group's wording came partly from the private finding, and the public finding's own
+    words are never sent."""
     from brindle.db import Agent, Workspace
 
     root = str(tmp_path)
@@ -826,9 +828,20 @@ def test_r2_private_cleanup_after_failed_grouping_keeps_findings_back(db, tmp_pa
     # A title the saved group holds masked: the wording is traced by its saved form, not the model's.
     title = "bare except in secret-billing-svc https://user:demo@example.org"
     learned_rules.refresh(db, root, FakeModel(lambda ids: bare_except(ids, title=title)))
-    [(_repo, uploaded)] = team.uploads
-    assert [r["branch"] for r in uploaded] == ["feat/pub"]
-    assert "secret-billing-svc" not in uploaded[0]["summary"]
+    assert team.uploads == []
+
+
+def test_r2_a_group_worded_by_a_private_finding_sends_no_finding_in_its_own_words(db, tmp_path, pro, team):
+    """The group's title and rule came partly from a private session's finding, so no finding of the group
+    goes up: a public finding's own words (its report's detail) are never its summary."""
+    root = str(tmp_path)
+    _public_reviews(db, root)
+    _private_session(db, root, "feat/p")
+    review(db, root, "feat/p", "bare except in secret-billing-svc", reviewer="r-p")
+
+    learned_rules.refresh(db, root, FakeModel(bare_except))
+
+    assert team.uploads == []
 
 
 def test_r2_private_cleanup_a_reused_branch_shares_only_its_public_finding(db, tmp_path, pro, team,
@@ -871,8 +884,8 @@ def test_r2_private_cleanup_a_reused_branch_shares_only_its_public_finding(db, t
 def test_r2_a_session_older_than_activation_shares_only_with_consent(db, tmp_path, pro, team, shared):
     """A session that finished before Team chat came on here was never offered and has no chat row: the
     person never shared it, so its finding stays on this machine, and a public finding the grouping put with
-    it goes up in its own words, not the group's, which the old finding helped word. Shared by the person for
-    this activation, it goes up like any other."""
+    it is not sent either, since the old finding helped word the group. Shared by the person for this
+    activation, both go up like any other."""
     from brindle import chat_cache
     from brindle.db import Agent, Workspace
     from brindle.pro import session_log
@@ -893,9 +906,8 @@ def test_r2_a_session_older_than_activation_shares_only_with_consent(db, tmp_pat
     team.uploads.clear()
 
     learned_rules.refresh(db, root, FakeModel(lambda ids: bare_except(ids, title="bare except in secret-billing-svc")))
-    [(_repo, uploaded)] = team.uploads
-    assert sorted(r["branch"] for r in uploaded) == (["feat/new", "feat/old"] if shared else ["feat/new"])
-    assert any("secret-billing-svc" in r["summary"] for r in uploaded) == shared
+    sent = [r for _repo, rows in team.uploads for r in rows]
+    assert sorted(r["branch"] for r in sent) == (["feat/new", "feat/old"] if shared else [])
 
 
 def test_rules_index_skips_linked_pack_and_linked_directories(tmp_path):

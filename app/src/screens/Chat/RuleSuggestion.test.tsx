@@ -1,0 +1,31 @@
+/* A suggested team rule in a message: who the finding was seen by. */
+
+import { cleanup, render } from "@testing-library/react";
+import { afterEach, expect, it } from "vitest";
+import type { DaemonClient } from "../../api/client";
+import type { ChatPostDTO } from "../../store/chat";
+import { createAppStore } from "../../store/store";
+import { StoreContext } from "../../store/useStore";
+import { RuleSuggestion } from "./RuleSuggestion";
+
+afterEach(cleanup);
+
+const client = { chatSuggestion: async () => ({ decision: null }) } as unknown as DaemonClient;
+
+function card(rule: NonNullable<ChatPostDTO["rule"]>) {
+  const store = createAppStore();
+  store.dispatch({ type: "chat_state", state: { on: true, link: "live", org: "o_acme", me: { sub: "u_me" }, features: [],
+    conversations: [{ conv: "c_general", type: "channel", name: "general", version: 1, links: [] }] } });
+  const message: ChatPostDTO = { seq: 1, at: 1, kind: "message", by: { kind: "brindle" }, text: "Catch specific exceptions.", rule };
+  return (
+    <StoreContext.Provider value={store}>
+      <RuleSuggestion message={message} conv="c_general" client={client} />
+    </StoreContext.Provider>
+  );
+}
+
+it("a suggested rule's seen-on line counts the people from the names the server sends", () => {
+  const { container } = render(card({ suggestion: "s_1", repo: "github.com/acme/search", branches: 3,
+    people: ["Maya Chen", "Sam Lee"] }));
+  expect(container.textContent).toContain("seen on 3 branches by 2 people");
+});

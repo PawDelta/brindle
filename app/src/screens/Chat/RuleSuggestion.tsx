@@ -68,6 +68,7 @@ export function RuleSuggestion({ message, conv, client, navigate, inbox }: RuleS
   const [error, setError] = useState("");          // the last press
   const [unread, setUnread] = useState("");        // the last read
   const [reading, setReading] = useState(false);
+  const [editing, setEditing] = useState(false);   // the text shows as message text until the person adds the rule
   const asked = useRef(0);
   // Read again when the Inbox says this card's row turned (someone decided or undid), on a new connection, and
   // when Team chat's link to the server changes.
@@ -144,7 +145,11 @@ export function RuleSuggestion({ message, conv, client, navigate, inbox }: RuleS
     if (fresh()) setKnown(UNDECIDED);
   });
 
-  const seen = [rule.branches ? `${rule.branches} branch${rule.branches === 1 ? "" : "es"}` : "", rule.people ? `${rule.people} ${rule.people === 1 ? "person" : "people"}` : ""].filter(Boolean);
+  /* `people` is a list of names from current servers, or a count from older ones: one name is shown as is. */
+  const names = Array.isArray(rule.people) ? rule.people.filter((n) => typeof n === "string" && n.trim() !== "") : [];
+  const peopleCount = Array.isArray(rule.people) ? names.length : rule.people ?? 0;
+  const seenBy = names.length === 1 ? names[0] : peopleCount ? `${peopleCount} ${peopleCount === 1 ? "person" : "people"}` : "";
+  const seen = [rule.branches ? `${rule.branches} branch${rule.branches === 1 ? "" : "es"}` : "", seenBy].filter(Boolean);
   const decision = known?.decision ?? null;
   const resolved = !!decision;
   const state = decision === "not_now" ? "not_now" : decision ? "added" : busy ? "busy" : error ? "failed" : known ? "open" : unread ? "unread" : "checking";
@@ -184,11 +189,13 @@ export function RuleSuggestion({ message, conv, client, navigate, inbox }: RuleS
       ) : proposal ? (
         /* The agent's words, as data: nothing applies until a person adds it. */
         <blockquote className="whitespace-pre-wrap break-words text-sm text-ink" data-remote="proposal-text">{rule.text ?? message.text ?? ""}</blockquote>
-      ) : !inbox && (
+      ) : !inbox && (editing ? (
         <textarea className="block min-h-12 w-full resize-y border-b border-transparent bg-transparent text-sm text-ink [field-sizing:content] supports-[field-sizing:content]:min-h-0 focus:border-ink focus:outline-none"
           rows={1} aria-label="Rule text"
           maxLength={2000} value={text} disabled={busy} onChange={(e) => setText(e.target.value)} />
-      )}
+      ) : (
+        <p className="whitespace-pre-wrap break-words text-sm text-ink" data-testid="rule-text">{text}</p>
+      ))}
       <p className="mt-0.5 break-words text-xs text-ink-2">
         <b className="font-medium" data-field="proposed-by">{agent ? `${learning ? "Learning" : "Rule"} proposed by ${agent}` : "Suggested team rule"}</b>
         {rule.repo && <> · <span className="font-mono">{rule.repo}</span></>}
@@ -210,7 +217,7 @@ export function RuleSuggestion({ message, conv, client, navigate, inbox }: RuleS
       {!resolved && (
         <div className="mt-2.5 flex flex-wrap items-center gap-1.5">
           <button type="button" className={`${main} px-[9px] text-xs`} disabled={busy || !known || (!proposal && ((!inbox && !text.trim()) || !rule.suggestion))}
-            onClick={() => void decide("add")}>{busy ? "Saving…" : proposal && learning ? "Add the learning" : "Add as a team rule"}</button>
+            onClick={() => (!proposal && !inbox && !editing ? setEditing(true) : void decide("add"))}>{busy ? "Saving…" : proposal && learning ? "Add the learning" : "Add as a team rule"}</button>
           {!proposal && known && <select className="min-h-6 max-w-full rounded-[var(--r)] border border-transparent bg-surface-2 px-1.5 py-px text-xs text-ink focus-visible:border-ink"
             aria-label="Applies to" value={scope} disabled={busy}
             onChange={(e) => setScope(e.target.value as TeamRuleScopeKind)}>

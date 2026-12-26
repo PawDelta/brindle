@@ -598,6 +598,19 @@ def _one_line(text: str) -> str:
     return " ".join(text.split())
 
 
+def _cut(text: str, limit: int) -> str:
+    """``text`` cut to at most ``limit`` characters: at the last sentence end, else the last word break,
+    never in the middle of a word."""
+    if len(text) <= limit:
+        return text
+    head = text[:limit + 1]
+    end = head.rfind(". ")
+    if end > 0:
+        return head[:end + 1]
+    space = head.rfind(" ")
+    return head[:space] if space > 0 else text[:limit]
+
+
 _pack_lock = threading.Lock()
 
 
@@ -864,7 +877,7 @@ class Team:
         except Exception:  # noqa: BLE001 -- the grouping goes on with the local groups alone
             log.debug("brindle: couldn't read the pooled findings", exc_info=True)
             return []
-        return [{"key": f["key"], "summary": _one_line(str(f.get("summary") or ""))[:SUMMARY_CHARS]}
+        return [{"key": f["key"], "summary": _cut(_one_line(str(f.get("summary") or "")), SUMMARY_CHARS)}
                 for f in got if isinstance(f, dict) and isinstance(f.get("key"), str)
                 and re.fullmatch(r"[0-9a-f]{16,64}", f["key"])]
 
@@ -874,8 +887,12 @@ class Team:
         repository is still linked (checked before each call). Returns how many were sent. A group's title and rule were worded from findings beyond its own: the grouping copies one
         wording to a group per profile, and a later match carries an existing group's wording to another
         profile's. So the wording's sources are the findings of every group in the repository with the
-        same title, as titles are saved (masked); when any of them isn't known to be shareable, or the
-        group isn't saved to trace them by, a finding goes up in its own words."""
+        same title, as titles are saved (masked). The summary is the group's title and rule, phrased as
+        guidance for next time, and only when every one of those sources is known to be shareable. A
+        finding whose group can't be traced, or whose wording came from a finding that isn't shareable, is
+        not sent at all: its own words are never sent, since they can carry a private session's detail
+        (paths, branch names, a one-off report) and the group's wording is the only text that reads as a
+        rule."""
         def as_saved(title: str) -> str:
             return _norm(mask(title or ""))   # saved titles are masked: mask both sides so they compare alike
 
@@ -898,12 +915,13 @@ class Team:
             with _shareable(self.db, ids, self.org) as shareable:
                 rows = []
                 for f, rule, matched in batch:
-                    if f.id not in shareable:
-                        continue
                     sources = grouped[f.id]
-                    words = f"{rule.title}: {rule.rule}" if sources is not None and sources <= shareable else f.text
+                    if f.id not in shareable or sources is None or not sources <= shareable or not rule.rule:
+                        continue
+                    words = f"Rule for next time: {rule.title}. {rule.rule}"
                     rows.append({"key": matched or finding_key(self.address, anchor_of(rule)), "branch": f.branch,
-                                 "summary": mask(_one_line(words))[:SUMMARY_CHARS], "seen_at": int(time.time())})
+                                 "summary": _cut(mask(_one_line(words)), SUMMARY_CHARS),
+                                 "seen_at": int(time.time())})
                 if not rows:
                     continue
                 if not self.linked():
