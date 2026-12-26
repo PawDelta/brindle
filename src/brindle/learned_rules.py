@@ -617,28 +617,20 @@ def _summary(title: str, rule_text: str) -> str | None:
     """``Rule for next time: <title>. <rule>`` within SUMMARY_CHARS. The title is capped, and the rule is
     filled in whole words into the room left, so a long first sentence can't push it out. None when no
     word of the rule fits."""
-    head = mask(_one_line(f"Rule for next time: {_cut(_one_line(title), TITLE_CHARS)}.")) + " "
-    words, used = [], len(head)
-    for word in mask(_one_line(rule_text)).split():
-        step = len(word) + (1 if words else 0)
-        if used + step > SUMMARY_CHARS:
+    head = mask(f"Rule for next time: {_words(mask(_one_line(title)), TITLE_CHARS)}.") + " "
+    body = _words(mask(_one_line(rule_text)), SUMMARY_CHARS - len(head))
+    return head + body if body else None
+
+
+def _words(text: str, limit: int) -> str:
+    """The whole words of ``text`` that fit in ``limit`` characters, in order; never a word cut in two."""
+    out = ""
+    for word in text.split():
+        grown = f"{out} {word}" if out else word
+        if len(grown) > limit:
             break
-        words.append(word)
-        used += step
-    return head + " ".join(words) if words else None
-
-
-def _cut(text: str, limit: int) -> str:
-    """``text`` cut to at most ``limit`` characters: at the last sentence end, else the last word break,
-    never in the middle of a word."""
-    if len(text) <= limit:
-        return text
-    head = text[:limit + 1]
-    end = head.rfind(". ")
-    if end > 0:
-        return head[:end + 1]
-    space = head.rfind(" ")
-    return head[:space] if space > 0 else text[:limit]
+        out = grown
+    return out
 
 
 _pack_lock = threading.Lock()
@@ -908,7 +900,7 @@ class Team:
         except Exception:  # noqa: BLE001 -- the grouping goes on with the local groups alone
             log.debug("brindle: couldn't read the pooled findings", exc_info=True)
             return []
-        return [{"key": f["key"], "summary": _cut(_one_line(str(f.get("summary") or "")), SUMMARY_CHARS)}
+        return [{"key": f["key"], "summary": _words(_one_line(str(f.get("summary") or "")), SUMMARY_CHARS)}
                 for f in got if isinstance(f, dict) and isinstance(f.get("key"), str)
                 and re.fullmatch(r"[0-9a-f]{16,64}", f["key"])]
 
