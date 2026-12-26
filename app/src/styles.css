@@ -388,15 +388,16 @@ body {
    with StateMark for session and milestone status: a rail of places, the
    panel of the one picked, and the foot under both. The page beside it is a
    raised card. */
-:root { --place-count: #3b4a44; --page-shadow: 0 0 0 1px rgba(0, 0, 0, 0.4), 0 20px 48px -24px rgba(0, 0, 0, 0.75); }
+:root { --page-shadow: 0 0 0 1px rgba(0, 0, 0, 0.4), 0 20px 48px -24px rgba(0, 0, 0, 0.75); }
 @media (prefers-color-scheme: light) {
-  :root:not([data-theme="dark"]) { --place-count: #c6d1cd; --page-shadow: 0 1px 2px rgba(10, 30, 24, 0.05), 0 20px 48px -24px rgba(10, 30, 24, 0.24); }
+  :root:not([data-theme="dark"]) { --page-shadow: 0 1px 2px rgba(10, 30, 24, 0.05), 0 20px 48px -24px rgba(10, 30, 24, 0.24); }
 }
-:root[data-theme="light"] { --place-count: #c6d1cd; --page-shadow: 0 1px 2px rgba(10, 30, 24, 0.05), 0 20px 48px -24px rgba(10, 30, 24, 0.24); }
+:root[data-theme="light"] { --page-shadow: 0 1px 2px rgba(10, 30, 24, 0.05), 0 20px 48px -24px rgba(10, 30, 24, 0.24); }
 .side { position: relative; z-index: 10; }
 .side-panel { width: 276px; }
 .page-card { margin: 8px 8px 8px 0; overflow: hidden; border: 1px solid var(--line); border-radius: 14px; background: var(--canvas); box-shadow: var(--page-shadow); }
-/* A place in the rail, its icon's box carrying the count or the dot at its top right. */
+/* A place in the rail, its icon's box carrying the count or the dot at its top right. A count is always of
+   what needs the person, so it has that colour. */
 .place { --seat: var(--canvas-2); position: relative; flex: none; display: grid; place-items: center; width: 40px; height: 40px; margin-top: 6px; border-radius: var(--r); color: var(--ink-2); }
 .place:hover { --seat: var(--surface-2); background: var(--surface-2); }
 .place:focus-visible { outline: 2px solid var(--ink); outline-offset: -2px; }
@@ -404,8 +405,7 @@ body {
 .place[data-on] { --seat: var(--here); background: var(--here); color: var(--ink); }
 .place-icon { width: 24px; height: 24px; }
 .place-nb, .place-dot { position: absolute; box-shadow: 0 0 0 2px var(--seat); }
-.place-nb { right: 0; top: 2px; min-width: 16px; height: 16px; padding: 0 4px; border-radius: 8px; background: var(--place-count); color: var(--ink); font-size: 11px; line-height: 16px; font-weight: 650; font-variant-numeric: tabular-nums; text-align: center; }
-.place-nb[data-inbox] { background: var(--sap); color: var(--on-sap); }
+.place-nb { right: 0; top: 2px; min-width: 16px; height: 16px; padding: 0 4px; border-radius: 8px; background: var(--sap); color: var(--on-sap); font-size: 11px; line-height: 16px; font-weight: 650; font-variant-numeric: tabular-nums; text-align: center; }
 /* Two digits move out to leave more of the icon in view, their ring still clear of the rail's edge. */
 .place-nb[data-wide] { right: -1px; top: 0; padding: 0 3px; }
 .place-dot { right: 4px; top: 6px; width: 8px; height: 8px; border-radius: 50%; }

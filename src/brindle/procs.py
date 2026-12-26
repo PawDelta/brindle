@@ -82,9 +82,11 @@ def command_line(p: Proc) -> str:
 
 
 def _ps(flags: str) -> dict[int, tuple[int, str]]:
-    listing = spawn.read(["ps", flags, "-o", "pid=,ppid=,command="], timeout=PS_LIMIT).stdout
+    result = spawn.read(["ps", flags, "-o", "pid=,ppid=,command="], timeout=PS_LIMIT)
+    if result.returncode:
+        raise Unlisted(f"ps could not list processes (exit {result.returncode})")
     out = {}
-    for line in listing.splitlines():
+    for line in result.stdout.splitlines():
         parts = line.split(None, 2)
         if len(parts) == 3 and parts[0].isdigit() and parts[1].isdigit():
             out[int(parts[0])] = (int(parts[1]), parts[2])
@@ -179,7 +181,7 @@ def _read_table() -> dict[int, Proc]:
 
 
 class Unlisted(spawn.Busy):
-    """Windows' process list can't be read, so which processes are whose is
+    """The process list can't be read, so which processes are whose is
     unknown: nothing was stopped, and asking again is safe."""
 
 
