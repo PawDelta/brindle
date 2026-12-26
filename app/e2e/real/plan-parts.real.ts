@@ -1,3 +1,4 @@
+import { join } from "node:path";
 import { expect, test } from "@playwright/test";
 import { drive, open, type Who } from "./library-journey";
 
@@ -9,13 +10,15 @@ const parts = (who: Who) => panel(who).getByTestId("plan-parts");
 const part = (who: Who, id: string) => parts(who).locator(`[data-part="${id}"]`);
 const take = (who: Who, id: string) => part(who, id).locator('[data-action="take-part"]');
 const messages = (who: Who) => page(who).getByRole("log", { name: "Messages" });
-const screenshots = "/private/tmp/claude-501/s/411666033399/scratchpad/plan-parts-journey";
+const screenshots = process.env.BRINDLE_PLAN_PARTS_SCREENSHOTS;
 
 let plan: { doc: string; title: string };
 
 async function capture(step: string) {
   for (const who of people) {
-    await page(who).screenshot({ path: `${screenshots}/${test.info().project.name}-${step}-${who}.png` });
+    const info = test.info();
+    const name = `${info.project.name}-${step}-${who}.png`;
+    await page(who).screenshot({ path: screenshots ? join(screenshots, name) : info.outputPath(name) });
   }
 }
 
@@ -48,7 +51,16 @@ test.afterAll(async () => {
 });
 
 test("UC-36, UC-38 [channel, library-link] attaching an approved plan brings all three parts into both open Plans panels", async () => {
-  for (const who of people) await expect(panel(who).getByText(plan.title, { exact: true })).toHaveCount(0);
+  for (const who of people) {
+    const plans = panel(who);
+    // The picker lists the plan only after this panel has read its Library record.
+    await plans.getByRole("button", { name: "Link a plan", exact: true }).click();
+    const picker = plans.getByRole("combobox", { name: "Plan to link" });
+    await expect(picker.locator(`option[value="${plan.doc}"]`)).toHaveCount(1);
+    await picker.press("Escape");
+    await expect(picker).toHaveCount(0);
+    await expect(plans.getByText(plan.title, { exact: true })).toHaveCount(0);
+  }
   const owner = page("owner");
   await owner.getByRole("button", { name: "Add to message" }).click();
   await owner.getByRole("button", { name: "Link a Library document" }).click();

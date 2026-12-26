@@ -496,8 +496,8 @@ def test_plan_member_eligibility_is_scoped_to_the_requested_plan(monkeypatch):
     def read(method, path):
         if path.endswith("?plan=doc_plan"):
             return {"members": [
-                {"sub": "usr_jon", "can_open_plan": True, "can_take_plan": False},
-                {"sub": "usr_kai", "can_open_plan": True, "can_take_plan": True},
+                {"sub": "usr_jon", "can_open_plan": True, "can_take_plan": False, "can_take_part": True},
+                {"sub": "usr_kai", "can_open_plan": True, "can_take_plan": True, "can_take_part": False},
                 {"sub": "usr_ana"},
             ]}
         if path.endswith("?plan=doc_private"):
@@ -510,11 +510,14 @@ def test_plan_member_eligibility_is_scoped_to_the_requested_plan(monkeypatch):
     members = {m["sub"]: m for m in client.get(path, params={"plan": "doc_plan"}).json()["members"]}
     assert members["usr_jon"]["can_open_plan"] is True and members["usr_jon"]["can_take_plan"] is False
     assert members["usr_kai"]["can_take_plan"] is True
+    assert members["usr_jon"]["can_take_part"] is True and members["usr_kai"]["can_take_part"] is False
     assert "can_open_plan" not in members["usr_ana"] and "can_take_plan" not in members["usr_ana"]
+    assert "can_take_part" not in members["usr_ana"]
     private = client.get(path, params={"plan": "doc_private"})
     assert (private.status_code, private.json()["error"]["code"]) == (404, "not_found")
     ordinary, = client.get(path).json()["members"]
     assert ordinary["sub"] == "usr_jon" and "can_take_plan" not in ordinary
+    assert "can_take_part" not in ordinary
     assert ordinary["added_by"] == "usr_kai"
 
 

@@ -62,6 +62,7 @@ export function AskTeammate(props: AskTeammateProps): ReactElement {
 function AskForm({ client, docId, title, convs, account, conversation, panel, onShare, part }: AskTeammateProps): ReactElement | null {
   const store = useStore();
   const partId = part?.id;
+  const offerKind = part ? "part" : "plan";
   const takeFlag = part ? "can_take_part" : "can_take_plan";
   // Membership changes arrive as chat.changed messages, even outside the open channel.
   const reread = useAppState((s) => s.chat.reread);
@@ -164,7 +165,7 @@ function AskForm({ client, docId, title, convs, account, conversation, panel, on
   }, [client, conv, docId, org, me, gen, store, open, active, reread, takeFlag]);
   if (!convs.length) return null;
   if (state === "queued") return <span className="text-xs text-ink-2" role="status" data-state="queued">Request queued. Check the conversation for updates.</span>;
-  if (state === "sent") return <span className="text-xs text-ink-2" role="status" data-state="sent">Plan offered.</span>;
+  if (state === "sent") return <span className="text-xs text-ink-2" role="status" data-state="sent">{part ? "Part offered." : "Plan offered."}</span>;
   const asked = new Set([...openOffers.keys(), ...recent.keys()]);
   if (!open) {
     const names = [...asked].map((sub) => {
@@ -271,8 +272,8 @@ function AskForm({ client, docId, title, convs, account, conversation, panel, on
         {eligible.map((m) => <option key={m.sub} value={m.sub!}>{m.name || (m.handle ? `@${m.handle}` : "A teammate")}</option>)}
       </select>}
       {Array.isArray(members) && !error && (!eligible.length || cannotTake > 0) && <span className="text-ink-3" role="status">
-        {unknown && !eligible.length ? "This server doesn't say who can take the plan."
-          : !eligible.length ? "Nobody else here can take this plan." : cannotTake > 0 && `${cannotTake} other ${cannotTake === 1 ? "person" : "people"} here can't take this plan.`}
+        {unknown && !eligible.length ? `This server doesn't say who can take the ${offerKind}.`
+          : !eligible.length ? `Nobody else here can take this ${offerKind}.` : cannotTake > 0 && `${cannotTake} other ${cannotTake === 1 ? "person" : "people"} here can't take this ${offerKind}.`}
         {!eligible.length && onShare && <> <button type="button" className="underline" onClick={onShare}>Open the plan to share it</button></>}
       </span>}
       {part ? part.running && <span className="text-ink-3">Its worker stops, and its work so far goes with it.</span>
