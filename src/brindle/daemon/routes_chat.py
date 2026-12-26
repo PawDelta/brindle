@@ -853,12 +853,22 @@ def chat_search(db: DB, params: Params, body: Body) -> dict:
             ask["before"] = day(end)
         if conv:
             ask["channel"] = conv
-        if conv and sender:
-            # The server requires a current handle and membership in a searched channel.
-            try:
-                roster = link.api.members(conv).get("members") or []
-            except Exception:  # noqa: BLE001 - without a verified handle, filter by subject in the cache
-                roster = []
+        if sender:
+            # A cached message can point to a roster. Only a live roster can verify the handle
+            # and membership in one of the channels the server will search.
+            roster_conv = conv
+            if roster_conv is None:
+                row = db.conn.execute(
+                    "SELECT conv FROM chat_messages WHERE org=? AND by_sub=? AND kind='message' "
+                    "ORDER BY at DESC LIMIT 1", (org, sender)).fetchone()
+                if row is not None:
+                    roster_conv = row[0]
+            roster = []
+            if roster_conv:
+                try:
+                    roster = link.api.members(roster_conv).get("members") or []
+                except Exception:  # noqa: BLE001 - without a verified handle, filter by subject in the cache
+                    pass
             for person in roster:
                 if (isinstance(person, dict) and person.get("sub") == sender and not person.get("former")
                         and not person.get("ai") and isinstance(person.get("handle"), str) and person["handle"]):
@@ -887,6 +897,10 @@ def chat_search(db: DB, params: Params, body: Body) -> dict:
                     ident, seq, root = _parse(str(hit.get("id") or "") if isinstance(hit, dict) else "")
                 except VerbError:
                     complete = False
+                    continue
+                # A dated hit outside the requested window does not need a cache fill.
+                at = hit.get("at")
+                if type(at) is int and ((after is not None and at < after) or (before is not None and at >= before)):
                     continue
                 if (conv and ident != conv) or (root is None and thread == "only"):
                     continue

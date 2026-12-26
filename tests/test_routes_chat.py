@@ -784,8 +784,9 @@ class SearchApi(ThreadApi):
         high = ((date.fromisoformat(args["before"]) - epoch).days + 1) * day if "before" in args else float("inf")
         if "before" in args and not 0 < high - low <= 91 * day:
             raise chat_link.ChatError(422, "invalid_request")
-        hits = self.hits
-        if hits is None:
+        if self.hits is not None:
+            hits = [{"id": ident, "at": 250} for ident in self.hits]
+        else:
             hits = []
             sender = next((p["sub"] for p in self.roster if p["handle"] == args.get("sender")), None)
             for conv in [args["channel"]] if "channel" in args else self.log:
@@ -797,10 +798,10 @@ class SearchApi(ThreadApi):
                     for row in [root, *self.threads.get((conv, root["seq"]), [])]:
                         if (low <= row["at"] <= high and args["query"] in row["text"]
                                 and ("sender" not in args or row["by"]["sub"] == sender)):
-                            hits.append(f"chat:{row['id']}")
+                            hits.append({"id": f"chat:{row['id']}", "at": row["at"]})
         start = int(args.get("cursor", 0))
         end = start + args["limit"]
-        return {"hits": [{"id": i} for i in hits[start:end]], "more": end < len(hits),
+        return {"hits": hits[start:end], "more": end < len(hits),
                 "cursor": str(end) if end < len(hits) else None}
 
 
@@ -822,14 +823,15 @@ def test_search_finds_unopened_thread(monkeypatch):
 
 
 @pytest.mark.variant("Root dates, handle ownership, paging bounds and incomplete loads independently hide replies")
-@pytest.mark.parametrize("case", ["older-root", "renamed-sender", "unverified-sender", "next-page", "thread-cap",
+@pytest.mark.parametrize("case", ["older-root", "renamed-sender", "all-channels-sender", "unverified-sender",
+                                  "next-page", "thread-cap", "before-thread-cap", "after-thread-cap",
                                   "page-cap", "refused-cursor", "partial-thread"])
 def test_search_discovery_covers_unopened_replies(monkeypatch, case):
     from brindle.daemon.routes_chat import chat_search
 
     conv, day = "c" * 32, 86400
     root_at, reply_at = 100 * day, 107 * day
-    roots = {"thread-cap": list(range(1, 7)), "refused-cursor": [21]}.get(case, [1])
+    roots = list(range(1, 7)) if case.endswith("thread-cap") else [21] if case == "refused-cursor" else [1]
     api = SearchApi(convs={conv: [
         {"t": "message", "seq": seq, "id": f"{conv}:{seq}", "at": root_at, "by": BEA,
          "text": "root"} for seq in roots
@@ -843,14 +845,16 @@ def test_search_discovery_covers_unopened_replies(monkeypatch, case):
     expected, source = roots, "server"
     if case == "older-root":
         params["after"] = str(reply_at)
-    if case in ("renamed-sender", "unverified-sender"):
+    if case in ("renamed-sender", "all-channels-sender", "unverified-sender"):
         api.roster = ({"sub": ME["sub"], "handle": "bea"},)
-        if case == "renamed-sender":
+        if case != "unverified-sender":
             api.roster += ({"sub": BEA["sub"], "handle": "beatrice"},)
         params["sender"] = BEA["sub"]
         params["before"] = str(reply_at + 2)
-    if case in ("next-page", "page-cap", "refused-cursor", "renamed-sender"):
-        count = 100 if case in ("page-cap", "renamed-sender") else 21
+    if case == "all-channels-sender":
+        del params["conv"]
+    if case in ("next-page", "page-cap", "refused-cursor", "renamed-sender", "all-channels-sender"):
+        count = 21 if case in ("next-page", "refused-cursor") else 100
         api.log[conv].extend({"t": "message", "seq": seq, "id": f"{conv}:{seq}", "at": root_at,
                               "by": ME, "text": "warm"} for seq in range(1, count + 1) if seq not in roots)
         api.log[conv].sort(key=lambda row: row["seq"])
@@ -861,6 +865,13 @@ def test_search_discovery_covers_unopened_replies(monkeypatch, case):
         expected, source = [], "device"
     if case == "thread-cap":
         expected, source = roots[1:], "device"
+    if case in ("before-thread-cap", "after-thread-cap"):
+        params["after"] = str(reply_at)
+        outside = reply_at + 1 if case == "before-thread-cap" else reply_at - 1
+        for root in roots[1:]:
+            for reply in api.threads[conv, root]:
+                reply["at"] = outside
+        expected = [1]
     if case == "partial-thread":
         fetch = api.thread
 
