@@ -1566,9 +1566,7 @@ CREATE TABLE IF NOT EXISTS plan_task_links (
     account TEXT NOT NULL,
     state TEXT NOT NULL,           -- paired (not shared yet) | published | folded
     because TEXT NOT NULL,         -- started_from_task | suggested | asked | by_hand
-    linked_at INTEGER NOT NULL,
-    task_version INTEGER,          -- the task's version when linked: a share writes over no later one
-    private_copy TEXT              -- published: the plan's own document from before, until it is deleted
+    linked_at INTEGER NOT NULL
 );
 -- The person's own tasks as reads brindle already made last told them.
 CREATE TABLE IF NOT EXISTS task_link_mine (
@@ -1590,38 +1588,6 @@ CREATE TABLE IF NOT EXISTS task_link_asked (
     plan_key TEXT NOT NULL,
     at INTEGER NOT NULL,
     PRIMARY KEY (account, plan_key)
-);
--- Pairs the person said no to: unlinked, or shown when they answered "None of these". plan_key as above.
-CREATE TABLE IF NOT EXISTS task_link_answers (
-    account TEXT NOT NULL,
-    plan_key TEXT NOT NULL,
-    task_doc TEXT NOT NULL,
-    at INTEGER NOT NULL,
-    PRIMARY KEY (account, plan_key, task_doc)
-);
--- What task_plan_questions.drain has to look at. A changed plan is queued with its event (bus.publish), and
--- leaves when it was answered for. owed: the Library couldn't answer; asked again beside the next new row.
--- event tells one queueing from the next, so that work on an older one never settles a newer one.
-CREATE TABLE IF NOT EXISTS plan_task_queue (
-    plan_id TEXT PRIMARY KEY REFERENCES plans(id) ON DELETE CASCADE,
-    event INTEGER NOT NULL,
-    owed INTEGER NOT NULL DEFAULT 0
-);
--- A task given to the account is queued when the Inbox feed brings it (inbox_team.poll), once for each time
--- it was given (given_at, as event above), so the row stays.
-CREATE TABLE IF NOT EXISTS task_link_due (
-    account TEXT NOT NULL,
-    task_doc TEXT NOT NULL,
-    given_at INTEGER NOT NULL,
-    state TEXT NOT NULL DEFAULT 'new',  -- new | owed | done
-    PRIMARY KEY (account, task_doc)
-);
--- The tasks to ask about for a plan's revision, as last worked out for an account (brindle.task_plan_questions).
-CREATE TABLE IF NOT EXISTS plan_task_questions (
-    plan_id TEXT PRIMARY KEY REFERENCES plans(id) ON DELETE CASCADE,
-    account TEXT NOT NULL,
-    rev INTEGER NOT NULL,
-    tasks TEXT NOT NULL            -- JSON [PlanTaskDTO], best first
 );
 -- A plan-first answer can precede the plan itself. Keep the association
 -- with the original inbox row so recovery never guesses from message text.
@@ -3934,7 +3900,6 @@ class DB:
             # from; NULL for a plan written here.
             self.conn.execute("ALTER TABLE plans ADD COLUMN origin TEXT")
         self._migrate_plan_owners()
-        self._migrate_plan_task_links()
         try:   # only brindle.kb needs FTS5: a SQLite built without it still opens
             if not self._has_schema_object("kb_fts"):
                 self.conn.execute("CREATE VIRTUAL TABLE IF NOT EXISTS kb_fts USING fts5("
@@ -4017,18 +3982,6 @@ class DB:
                       " (SELECT owner FROM supervisor_accounts WHERE agent_id=plans.root_id),"
                       " (SELECT owner FROM plan_library_saves WHERE plan_id=plans.id),"
                       " (SELECT owner FROM plan_shares WHERE plan_id=plans.id)) WHERE rev>0")
-
-    def _migrate_plan_task_links(self) -> None:
-        def missing(c: sqlite3.Connection) -> list[tuple[str, str]]:
-            cols = {r["name"] for r in c.execute("PRAGMA table_info(plan_task_links)")}
-            return [(col, kind) for col, kind in (("task_version", "INTEGER"), ("private_copy", "TEXT"))
-                    if col not in cols]
-
-        if not missing(self.conn):
-            return
-        with self.tx() as c:
-            for col, kind in missing(c):    # read again: another process opening at the same time may have added them
-                c.execute(f"ALTER TABLE plan_task_links ADD COLUMN {col} {kind}")
 
     def _migrate_inbox_startup(self) -> None:
         if self._has_schema_object("inbox_startup"):

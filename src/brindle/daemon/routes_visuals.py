@@ -885,42 +885,6 @@ def plan_share(db: DB, params: dict, body: dict) -> Any:
     return plans.to_dto(db, plan)
 
 
-def plan_task_link(db: DB, params: dict, body: dict) -> Any:
-    from brindle import plan_ownership as po
-    from brindle import task_plan_questions
-    from brindle.service.dto import PlanTaskLinkedDTO
-
-    expect = _get(body, "expect", dict) or {}
-    got = po.attach_task(db, params["id"], _get(body, "task", required=True),
-                         plan_rev=_get(expect, "plan_rev", int), task_version=_get(expect, "task_version", int))
-    task_plan_questions.changed(db, params["id"])
-    return PlanTaskLinkedDTO(**got).to_json()
-
-
-def plan_task_unlink(db: DB, params: dict, body: dict) -> Any:
-    from brindle import plan_ownership as po
-    from brindle import task_plan_questions
-
-    po.detach_task(db, params["id"])
-    task_plan_questions.changed(db, params["id"])
-    return Response(status_code=204)
-
-
-@_plan_read
-def plan_task_state(db: DB, request: Request) -> Any:
-    """The task the plan is linked to, or the tasks to ask about: what this Mac holds, never the Library."""
-    from brindle import task_plan_questions
-
-    return task_plan_questions.state(db, request.path_params["id"]).to_json()
-
-
-def plan_task_none(db: DB, params: dict, body: dict) -> Any:
-    from brindle import task_plan_questions
-
-    task_plan_questions.none_of_these(db, params["id"], _get(body, "tasks", list, required=True))
-    return Response(status_code=204)
-
-
 def plan_reviewers(db: DB, params: dict, body: dict) -> Any:
     return _library(db, params["id"], lambda sd: sd.set_reviewers(
         db, params["id"], body.get("reviewers"),
@@ -1848,10 +1812,6 @@ ROUTES = [
     Route("/v1/plans/{id}/threads/{tid:int}/accept", _plan_write(plan_accept), methods=["POST"]),
     Route("/v1/plans/{id}/threads/{tid:int}/reject", _plan_write(plan_reject), methods=["POST"]),
     Route("/v1/plans/{id}/share", _endpoint(plan_share), methods=["POST"]),
-    Route("/v1/plans/{id}/task", _plan_write(plan_task_link), methods=["POST"]),
-    Route("/v1/plans/{id}/task", _plan_write(plan_task_unlink), methods=["DELETE"]),
-    Route("/v1/plans/{id}/task-suggestion", plan_task_state),
-    Route("/v1/plans/{id}/task-suggestion/none", _plan_write(plan_task_none), methods=["POST"]),
     Route("/v1/plans/{id}/reviewers", _plan_write(plan_reviewers), methods=["POST"]),
     Route("/v1/plans/{id}/sync", _plan_write(plan_sync), methods=["POST"]),
     Route("/v1/plans/{id}/share-link", plan_share_link),

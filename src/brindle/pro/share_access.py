@@ -216,39 +216,16 @@ def unname_all(db: DB, plan_id: str) -> None:
 
 
 def plan_access(db: DB, plan_id: str, *, client=None, store=None) -> dict:
-    """Who has the plan now, read from the Library; nobody before its first share.
-    ``task``, before the first share of a plan linked to a task: who can read the
-    task, and so will read the plan (task_readers)."""
+    """Who has the plan now, read from the Library; nobody before its first share."""
     p = plan_docs._plan(db, plan_id)
     share_ = sd.link(db, p["id"])
     if share_ is None or share_["doc_id"] is None:
-        me = sd.account(store)
-        task = sd._paired_task(db, p["id"], me) if me else None
-        return {"shared": False, "scopes": [], "people": [],
-                **({"task": task_readers(task["task_doc"], me, client=client, store=store)} if task else {})}
+        return {"shared": False, "scopes": [], "people": []}
     client, store = ad._session(client, store)
     share_ = sd._shared(db, p["id"], store)
     meta, view, names = plan_reads(db, p, share_["doc_id"], client, store)
     assert meta is not None
     return {"shared": True, **plan_summary(db, p, meta, view, names)}
-
-
-def task_readers(doc_id: str, me: str, *, client=None, store=None) -> dict:
-    """``{doc, title, scopes, people}``: everyone but ``me`` who can read the task's document.
-    ``summary`` leaves out whose Library it is in and who last wrote it; here they are named, as the task
-    may be someone else's that was given to this person."""
-    client, store = ad._session(client, store)
-    call = _design_call(doc_id, client, store)
-    meta, view = call("GET", ""), call("GET", "/design")
-    names = sd.member_names(doc_id, client=client, store=store) or {}
-    got = summary(meta, view, names)
-    holder = meta.get("scope") if isinstance(meta.get("scope"), dict) else {}
-    listed = {p["sub"] for p in got["people"]}
-    for sub in dict.fromkeys((holder.get("id") if holder.get("kind") == "user" else None, view.get("author"))):
-        if isinstance(sub, str) and sub not in listed:
-            got["people"].append({"sub": sub, "name": names.get(sub), "access": "edit", "sign_off": None})
-    return {"doc": doc_id, "title": meta.get("title") or "", "scopes": got["scopes"],
-            "people": [p for p in got["people"] if p["sub"] != me]}
 
 
 def plan_reads(db: DB, p: dict, doc_id: str, client, store, *, metadata_optional: bool = False

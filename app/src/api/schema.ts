@@ -201,13 +201,6 @@ export interface ApiSchema {
   PlanRevisionDTO: PlanRevisionDTO;
   PlanRevisionDetailDTO: PlanRevisionDetailDTO;
   PlanSectionDTO: PlanSectionDTO;
-  PlanTaskAskedPlanDTO: PlanTaskAskedPlanDTO;
-  PlanTaskChannelDTO: PlanTaskChannelDTO;
-  PlanTaskDTO: PlanTaskDTO;
-  PlanTaskLinkDTO: PlanTaskLinkDTO;
-  PlanTaskLinkedDTO: PlanTaskLinkedDTO;
-  PlanTaskQuestionDTO: PlanTaskQuestionDTO;
-  PlanTaskStateDTO: PlanTaskStateDTO;
   PlanThreadDTO: PlanThreadDTO;
   PlanUnconfirmedDTO: PlanUnconfirmedDTO;
   PlanVerdictDTO: PlanVerdictDTO;
@@ -3328,85 +3321,6 @@ export interface PlanRevisionDetailDTO {
   source: "proposal" | "edit" | "suggestion" | "restore" | "draft" | "import" | "as_built";
   split: PlanWorkerDTO[];
   title?: string | null;
-}
-/**
- * This interface was referenced by `ApiSchema`'s JSON-Schema
- * via the `definition` "PlanTaskAskedPlanDTO".
- */
-export interface PlanTaskAskedPlanDTO {
-  id: string;
-  phase: "draft";
-  rev: number;
-  shared: boolean;
-  title: string;
-}
-/**
- * This interface was referenced by `ApiSchema`'s JSON-Schema
- * via the `definition` "PlanTaskChannelDTO".
- */
-export interface PlanTaskChannelDTO {
-  name: string;
-  private?: boolean;
-}
-/**
- * A Library task as a plan's question or link shows it. ``channel``, ``given_by`` and ``given_at``:
- * where it came from, None when that isn't known.
- *
- * This interface was referenced by `ApiSchema`'s JSON-Schema
- * via the `definition` "PlanTaskDTO".
- */
-export interface PlanTaskDTO {
-  channel?: PlanTaskChannelDTO | null;
-  doc: string;
-  given_at?: number | null;
-  given_by?: PersonDTO | null;
-  title: string;
-  version?: number | null;
-}
-/**
- * The task a plan is linked to. ``can_unlink``: until the plan's first share.
- *
- * This interface was referenced by `ApiSchema`'s JSON-Schema
- * via the `definition` "PlanTaskLinkDTO".
- */
-export interface PlanTaskLinkDTO {
-  because: "started_from_task" | "suggested" | "asked" | "by_hand";
-  can_unlink: boolean;
-  state: "paired" | "published" | "folded";
-  task: PlanTaskDTO;
-}
-/**
- * The daemon's answer to linking a plan to a task.
- *
- * This interface was referenced by `ApiSchema`'s JSON-Schema
- * via the `definition` "PlanTaskLinkedDTO".
- */
-export interface PlanTaskLinkedDTO {
-  plan_id: string;
-  state: "paired" | "published" | "folded";
-  task: PlanTaskDTO;
-}
-/**
- * Which of these one to three tasks, best first, the plan is, if any. ``effect``: what a pick asks
- * for: ``pair`` a plan that isn't shared, ``fold`` one that is (refused for now).
- *
- * This interface was referenced by `ApiSchema`'s JSON-Schema
- * via the `definition` "PlanTaskQuestionDTO".
- */
-export interface PlanTaskQuestionDTO {
-  effect: "pair" | "fold";
-  plan: PlanTaskAskedPlanDTO;
-  tasks: PlanTaskDTO[];
-}
-/**
- * A plan and its task: linked, a question to ask, or neither.
- *
- * This interface was referenced by `ApiSchema`'s JSON-Schema
- * via the `definition` "PlanTaskStateDTO".
- */
-export interface PlanTaskStateDTO {
-  linked?: PlanTaskLinkDTO | null;
-  suggestion?: PlanTaskQuestionDTO | null;
 }
 /**
  * The reply to a version action (ask, approve, build, start or discard a draft):

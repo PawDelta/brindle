@@ -856,11 +856,8 @@ def _find(owner: str, p: dict, client, store, *, design: bool = True) -> str | N
     return min(hits, key=lambda d: d["created_at"])["doc_id"] if hits else None
 
 
-def _linked(db: DB, claim: dict, doc_id: str, remote_rev: int, local_rev: int, *,
-            private_copy: str | None = None) -> str:
+def _linked(db: DB, claim: dict, doc_id: str, remote_rev: int, local_rev: int) -> str:
     """Link the plan to ``doc_id`` under ``claim`` (the row its share claimed).
-    ``private_copy``: the document the plan was saved to before it went into its task's (``doc_id``), to be
-    deleted now that this one has its text (_drop_private_copy).
     A share elsewhere that already linked this same doc keeps its link and the
     revisions synced since. A claim that was given up, taken over, or replaced
     meanwhile (another account's, or a link to another doc) stops the share
@@ -871,25 +868,10 @@ def _linked(db: DB, claim: dict, doc_id: str, remote_rev: int, local_rev: int, *
                          " WHERE plan_id=? AND doc_id IS NULL AND owner=? AND claimed_at IS ?",
                          (doc_id, remote_rev, local_rev, plan_id, claim["owner"], claim["claimed_at"])).rowcount
         if mine:
-            # What the person answered about the plan's task holds for the document too: another copy of the
-            # plan, made from it, has only that in common with this one (task_plan_suggestions._plan).
-            keys = (claim["owner"], plan_id,
-                    c.execute("SELECT library_doc_id FROM plans WHERE id=?", (plan_id,)).fetchone()[0])
-            c.execute("INSERT OR IGNORE INTO task_link_asked (account, plan_key, at) SELECT account, ?, at"
-                      " FROM task_link_asked WHERE account=? AND plan_key IN (?,?)", (doc_id, *keys))
-            c.execute("INSERT OR IGNORE INTO task_link_answers (account, plan_key, task_doc, at)"
-                      " SELECT account, ?, task_doc, at FROM task_link_answers WHERE account=? AND plan_key IN (?,?)",
-                      (doc_id, *keys))
             c.execute("UPDATE plans SET library_doc_id=? WHERE id=?", (doc_id, plan_id))     # its one document
             # Written before there was anyone to read it: linked to no Library thread, so it is never sent.
             c.execute("INSERT OR IGNORE INTO plan_share_threads (plan_id, remote_id, local_id, status)"
                       " SELECT plan_id, -id, id, status FROM plan_threads WHERE plan_id=?", (plan_id,))
-            if c.execute("UPDATE plan_task_links SET state='published', private_copy=? WHERE plan_id=? AND task_doc=?"
-                         " AND account=? AND state='paired'",
-                         (private_copy, plan_id, doc_id, claim["owner"])).rowcount:
-                # What was saved is now in this document, not in the private copy.
-                c.execute("UPDATE plan_library_saves SET local_rev=?, remote_rev=?, claimed_at=NULL WHERE plan_id=?",
-                          (local_rev, remote_rev, plan_id))
     if not mine:
         now = link(db, plan_id)
         if now is None or now["owner"] != claim["owner"] or now["doc_id"] != doc_id:
@@ -935,157 +917,6 @@ def _create(db: DB, p: dict, claim: dict, cur: dict, content: dict, resumed: boo
     raise ad.Refused.from_response(status, made, body)
 
 
-# -- a plan linked to a task (plan_ownership.attach_task) --------------------------------
-
-
-def _paired_task(db: DB, plan_id: str, owner: str) -> dict | None:
-    """The link to ``owner``'s task the plan's first share has still to act on, or None."""
-    row = db.conn.execute("SELECT task_doc, task_version FROM plan_task_links WHERE plan_id=? AND account=?"
-                          " AND state='paired'", (plan_id, owner)).fetchone()
-    return None if row is None else dict(row)
-
-
-def _publish_into_task(doc_id: str, base: int, title: str, content: dict, client, store) -> int:
-    """Put a plan into a task's document as the revision after ``base``, and return that revision. The Library
-    checks in the same write that the task is still this account's, a task, at ``base`` and not being edited,
-    so a refusal wrote nothing."""
-    from brindle import plan_ownership
-
-    status, resp = ad._call("POST", _path(doc_id, "/task/publish"),
-                            {"title": title, "design": content, "expect": {"task_version": base}}, client=client, store=store)
-    if status == 200:
-        return resp["version"]
-    if _older_server(status, resp):
-        raise plan_ownership._task_refused("library_outdated", "Your Library can't put a plan into a task yet. Try again "
-                                           "once it's updated, or unlink the task to share the plan on its own.")
-    if status == 409 and resp.get("error") == "task_changed":
-        raise plan_ownership._task_changed()
-    if status == 409 and resp.get("error") == "not_yours":
-        raise plan_ownership._task_refused("not_yours", "This task isn't yours any more.")
-    if status == 409 and resp.get("error") == "live_draft":
-        raise plan_ownership._task_refused("live_draft", "Someone is editing this task in the Library, so the plan can't "
-                                           "go into it. Unlink the task to share the plan on its own.")
-    raise ad.Refused.from_response(status, resp)
-
-
-def _landed_in_task(db: DB, plan_id: str, doc_id: str, base: int, local_rev: int, client, store) -> int | None:
-    """The revision by which an earlier write on ``base`` put the plan's ``local_rev`` in the task's document;
-    None when nothing was written on ``base``. Refuses (``task_changed``) when someone else's text was."""
-    from brindle import plan_ownership
-
-    view = plan_ownership._read_design(doc_id, client=client, store=store)
-    if view["rev"] == base:
-        return None
-    if view["rev"] != base + 1:         # written on since: what matters is what was written on ``base``
-        view = plan_ownership._read_design(doc_id, f"/revisions/{base + 1}", client=client, store=store)
-    if not _same(plan_docs.revision(db, plan_id, local_rev), *_comparable(view)):
-        raise plan_ownership._task_changed()
-    return base + 1
-
-
-def _into_task(db: DB, p: dict, claim: dict, cur: dict, content: dict, resumed: bool | None, task: dict,
-               client, store) -> str:
-    """The first share of a plan linked to a task: the plan's text becomes the next revision of the task's
-    document, which is the plan's one document from then on. ``claim`` keeps the revision written on
-    (``remote_rev``, 0 before the first write) and the plan's revision sent, so that a write whose answer
-    never came is recognized instead of made twice or taken for a teammate's. A refusal gives the claim
-    up and leaves the plan linked and unshared. The private copy goes once the task's document has the text."""
-    from brindle import plan_ownership
-
-    plan_id, doc_id = p["id"], task["task_doc"]
-
-    def give_up() -> None:
-        with db.tx() as c:
-            c.execute("DELETE FROM plan_shares WHERE plan_id=? AND doc_id IS NULL AND owner=? AND claimed_at IS ?",
-                      (plan_id, claim["owner"], claim["claimed_at"]))
-
-    def done(rev: int, local_rev: int) -> str:
-        _linked(db, claim, doc_id, rev, local_rev, private_copy=copy)
-        _drop_private_copy(db, plan_id, client, store)
-        return doc_id
-
-    try:
-        copy = _private_copy(db, p, claim["owner"], client, store)
-        if claim["remote_rev"]:
-            landed = _landed_in_task(db, plan_id, doc_id, claim["remote_rev"], claim["local_rev"], client, store)
-            if landed is not None:
-                return done(landed, claim["local_rev"])
-        if resumed is None:
-            raise CreateInFlight("this plan is already being shared: it hasn't reached its task yet")
-        doc = plan_ownership.read_task(doc_id, client=client, store=store)
-        plan_ownership.check_task(p, claim["owner"], doc, task["task_version"], client=client, store=store)
-    except Exception as e:
-        # A sign-in refused says nothing about the task, so it doesn't end a claim that may have written.
-        refused = isinstance(e, ServiceError) and e.http_status in (403, 404, 409)
-        if resumed is not None and (refused or not claim["remote_rev"]):
-            give_up()
-        if refused and e.http_status in (403, 404):
-            raise plan_ownership._task_refused("not_yours", "You can't open this task any more.") from e
-        raise
-    base = doc["design"]["rev"]
-    with db.tx() as c:
-        if not c.execute("UPDATE plan_shares SET remote_rev=?, local_rev=? WHERE plan_id=? AND doc_id IS NULL"
-                         " AND owner=? AND claimed_at IS ?",
-                         (base, cur["rev"], plan_id, claim["owner"], claim["claimed_at"])).rowcount:
-            raise RuntimeError("this plan's share changed while it was being saved: share it again")
-    try:
-        rev = _publish_into_task(doc_id, base, _title(p) or doc["title"], content, client, store)
-    except ServiceError:
-        give_up()
-        raise
-    except ad.Refused as e:
-        if e.status < 500 and e.status not in plan_ownership.UNSETTLED:     # else it may have been written
-            give_up()
-        raise
-    return done(rev, cur["rev"])
-
-
-def _private_copy(db: DB, p: dict, owner: str, client, store) -> str | None:
-    """The document the background pass saved the plan to (save_private), looked for in the Library when
-    none is known here: one whose answer was lost would otherwise stay beside the task's as a second card."""
-    kept = _saved(db, p["id"])
-    if kept is not None and kept["owner"] != owner:
-        return None
-    doc_id = db.conn.execute("SELECT library_doc_id FROM plans WHERE id=?", (p["id"],)).fetchone()[0]
-    if doc_id is None and kept is not None and (kept["claimed_at"] or 0) >= time.time() - CLAIM_FOR:
-        raise CreateInFlight("this plan is being saved to your Library: its upload hasn't reached it yet")
-    return doc_id or _find(owner, p, client, store, design=False)
-
-
-def _drop_private_copy(db: DB, plan_id: str, client, store) -> None:
-    """Delete the private document a plan had before it went into its task's, while the plan is still shared
-    as that task and nothing else uses the copy. The Library refuses if it was shared meanwhile. A failure
-    leaves it for the background pass."""
-    row = db.conn.execute(
-        "SELECT l.private_copy FROM plan_task_links l JOIN plan_shares s ON s.plan_id=l.plan_id AND s.doc_id=l.task_doc"
-        " WHERE l.plan_id=? AND l.state='published' AND l.private_copy!=l.task_doc AND s.remote_rev>0"
-        " AND NOT EXISTS (SELECT 1 FROM plan_shares o WHERE o.doc_id=l.private_copy)"
-        " AND NOT EXISTS (SELECT 1 FROM plans o WHERE o.library_doc_id=l.private_copy)", (plan_id,)).fetchone()
-    if row is None:
-        return
-    try:
-        status, _ = ad._call("DELETE", ad._doc_path(row["private_copy"], "?if_unshared=true"), client=client, store=store)
-    except Exception:  # noqa: BLE001 - offline: the next pass deletes it
-        log.info("brindle: couldn't delete plan %s's private copy yet", plan_id, exc_info=True)
-        return
-    if status in (200, 404):
-        with db.tx() as c:
-            c.execute("UPDATE plan_task_links SET private_copy=NULL WHERE plan_id=? AND private_copy=?",
-                      (plan_id, row["private_copy"]))
-
-
-def _drop_private_copies(db: DB, owner: str, client, store) -> None:
-    for row in db.conn.execute("SELECT plan_id FROM plan_task_links WHERE account=? AND private_copy IS NOT NULL",
-                               (owner,)).fetchall():
-        _drop_private_copy(db, row["plan_id"], client, store)
-
-
-def _title(p: dict) -> str:
-    """The plan's own title as the Library takes it, or an empty string."""
-    title = p["visual"].get("title") if isinstance(p.get("visual"), dict) else None
-    return title.strip()[:TITLE_MAX] if isinstance(title, str) else ""
-
-
 def _post_new(p: dict, owner: str, cur: dict, content: dict, client, store) -> tuple[int, dict, dict]:
     """Make the plan's document in ``owner``'s Library, private (scope user), holding revision
     ``cur``: ``(status, answer, body sent)``. An older server refusing Decision.section gets the
@@ -1095,11 +926,11 @@ def _post_new(p: dict, owner: str, cur: dict, content: dict, client, store) -> t
 
     sent = _payload(content, client)
     repo_key = plan_ownership.share_repo_key(p, client=client, store=store)
-    # Without a title the Library names the doc by the text's first # heading, which a plan's text (its lede
-    # and ## sections) seldom has, else by the plan's id.
-    title = _title(p)
+    # The plan's own title: without it the Library names the doc by the text's first # heading, which a
+    # plan's text (its lede and ## sections) seldom has, else by the plan's id.
+    title = p["visual"].get("title") if isinstance(p.get("visual"), dict) else None
     body = {"scope": {"kind": "user", "id": owner}, "files": [{"name": f"plan-{p['id']}.md", "md": cur["markdown"]}],
-            **({"title": title} if title else {}),
+            **({"title": title.strip()[:TITLE_MAX]} if isinstance(title, str) and title.strip() else {}),
             "source": {"kind": "goal", "ref": p["id"], "session": p["root_id"]}, "design": sent}
     # The key is an HMAC, which masking would take for a secret: sent beside the masked body, and only
     # when there is one.
@@ -1145,8 +976,6 @@ def _claim_save(db: DB, plan_id: str, owner: str, now: float) -> dict | None:
         if not c.execute("SELECT 1 FROM plans p JOIN agents a ON a.id=p.root_id WHERE p.id=?",
                          (plan_id,)).fetchone():
             return None
-        if c.execute("SELECT 1 FROM plan_shares WHERE plan_id=?", (plan_id,)).fetchone():
-            return None         # a share began since save_private looked: its document is the plan's one
         row = c.execute("SELECT * FROM plan_library_saves WHERE plan_id=?", (plan_id,)).fetchone()
         if row is None:
             c.execute("INSERT INTO plan_library_saves (plan_id, owner, claimed_at) VALUES (?,?,?)",
@@ -1367,8 +1196,7 @@ def _file_in_repo(doc_id: str, folder: dict | None, client, store) -> None:
 
 def ensure_doc(db: DB, p: dict, team: str | None, folder: Any, *, client, store, now: float | None = None) -> str:
     """The plan's Library document, saved there first if it has none: the
-    upload a first share makes, or, for a plan linked to a task, the write
-    into the task's (_into_task). ``team`` and ``folder`` choose the format
+    upload a first share makes. ``team`` and ``folder`` choose the format
     the plan must meet (doc_templates.SHARE)."""
     from brindle.pro import library_folders
 
@@ -1379,8 +1207,7 @@ def ensure_doc(db: DB, p: dict, team: str | None, folder: Any, *, client, store,
     ent = _require_team(store)
     destination = library_folders.plan_folder(
         db, ent.sub, p["visual"]["repo_root"], api=lambda method, path: ad.api(method, path, client=client, store=store),
-    ) if (folder is None and not (link(db, p["id"]) or {}).get("doc_id")
-          and _paired_task(db, p["id"], ent.sub) is None) else None       # a task stays in its own folder
+    ) if folder is None and not (link(db, p["id"]) or {}).get("doc_id") else None
     if destination:
         doc_templates.require(db, p["id"], doc_templates.SHARE, sections, team, destination)
     cur = plan_docs.revision(db, p["id"])
@@ -1395,9 +1222,6 @@ def ensure_doc(db: DB, p: dict, team: str | None, folder: Any, *, client, store,
             return row["doc_id"]
         _creating.add(p["id"])
     try:
-        # Read under the claim: from here on the plan can be neither linked nor unlinked.
-        if task := _paired_task(db, p["id"], ent.sub):
-            return _into_task(db, p, row, cur, content, resumed, task, client, store)
         return _create(db, p, row, cur, content, resumed, client, store, destination)
     finally:
         with _creating_lock:
@@ -3233,7 +3057,6 @@ def sync_open(db: DB, *, client=None, store=None, now: float | None = None) -> i
         shared_reader.drain_pending(db, ent.sub, client, store, org_id=ent.org_id)
         # Every plan is saved to the Library, private until shared: a Library without Team keeps them too.
         save_owed(db, client=client, store=store, now=now)
-        _drop_private_copies(db, ent.sub, client, store)
         if TEAM_FEATURE not in ent.features:
             unavailable = ad.NotEntitled("Sharing a plan requires a Team plan.")
     if unavailable is not None:

@@ -12,7 +12,7 @@ the Library can't be asked. No task is linked or listed without that read.
 from __future__ import annotations
 
 import time
-from collections.abc import Callable, Sequence
+from collections.abc import Callable
 
 from brindle import plan_find, plans, task_plan_match
 from brindle.db import DB
@@ -49,12 +49,11 @@ def task_is_mine(db: DB, account: str, doc: dict) -> None:
             c.execute("DELETE FROM task_link_mine WHERE account=? AND doc_id=?", (account, doc_id))
 
 
-def started_from_task(db: DB, root_id: str, account: str, task_doc: str, at: float | None = None) -> None:
-    """Record that session ``root_id`` was started from a task, at ``at`` (now, unless given). The first
-    record stands."""
+def started_from_task(db: DB, root_id: str, account: str, task_doc: str) -> None:
+    """Record that session ``root_id`` was started from a task. The first record stands."""
     with db.tx() as c:
         c.execute("INSERT OR IGNORE INTO task_link_sessions (root_id, task_doc, account, at) VALUES (?,?,?,?)",
-                  (root_id, task_doc, account, time.time() if at is None else at))
+                  (root_id, task_doc, account, time.time()))
 
 
 def link_of(db: DB, plan_id: str) -> dict | None:
@@ -64,38 +63,15 @@ def link_of(db: DB, plan_id: str) -> dict | None:
     return dict(row) if row else None
 
 
-def never_ask(db: DB, plan_id: str, tasks: Sequence[str] = ()) -> None:
-    """"None of these" (and Unlink): this plan is not asked about, or linked by itself, again. ``tasks``:
-    the ones it was shown with, each a no to that pair."""
+def never_ask(db: DB, plan_id: str) -> None:
+    """"None of these" (and Unlink): this plan is not asked about, or linked by itself, again."""
     account = shared_docs.account()
     plan = account and _plan(db, plan_id)
     if not plan:
         return
     with db.tx() as c:
-        note_never(c, account, plan, tasks)
-
-
-def note_never(c, account: str, plan: dict, tasks: Sequence[str]) -> None:
-    """``never_ask``, in the caller's transaction."""
-    now = int(time.time())
-    c.executemany("INSERT OR IGNORE INTO task_link_asked (account, plan_key, at) VALUES (?,?,?)",
-                  [(account, key, now) for key in plan["keys"]])
-    c.executemany("INSERT OR IGNORE INTO task_link_answers (account, plan_key, task_doc, at) VALUES (?,?,?,?)",
-                  [(account, key, task, now) for key in plan["keys"] for task in tasks])
-
-
-def _said_no(db: DB, account: str, plan: dict) -> set[str]:
-    """The tasks the person said this plan is not. It holds for good; linking one by hand is still theirs to do."""
-    marks = ",".join("?" * len(plan["keys"]))
-    return {r["task_doc"] for r in db.conn.execute(
-        f"SELECT task_doc FROM task_link_answers WHERE account=? AND plan_key IN ({marks})", (account, *plan["keys"]))}
-
-
-def forget(db: DB, account: str, task_doc: str) -> bool:
-    """The Library said ``account`` can't read this task: it is not listed, and so not shown, any more.
-    True when it was."""
-    with db.tx() as c:
-        return c.execute("DELETE FROM task_link_mine WHERE account=? AND doc_id=?", (account, task_doc)).rowcount == 1
+        c.executemany("INSERT OR IGNORE INTO task_link_asked (account, plan_key, at) VALUES (?,?,?)",
+                      [(account, key, int(time.time())) for key in plan["keys"]])
 
 
 def _plan(db: DB, plan_id: str) -> dict | None:
@@ -135,8 +111,7 @@ def _fact(db: DB, plan: dict, account: str) -> str | None:
     """The task this plan's session was started from, if this is the first plan written there."""
     start = db.conn.execute("SELECT task_doc, at FROM task_link_sessions WHERE root_id=? AND account=?",
                             (plan["root_id"], account)).fetchone()
-    if (start is None or plan["created_at"] < start["at"] or _taken(db, start["task_doc"])
-            or start["task_doc"] in _said_no(db, account, plan)):
+    if start is None or plan["created_at"] < start["at"] or _taken(db, start["task_doc"]):
         return None
     first = db.conn.execute("SELECT id FROM plans WHERE root_id=? ORDER BY created_at, rowid LIMIT 1",
                             (plan["root_id"],)).fetchone()
@@ -145,13 +120,10 @@ def _fact(db: DB, plan: dict, account: str) -> str | None:
 
 def _confirmed(read_task: ReadTask, task_doc: str, account: str) -> task_plan_match.TaskText | None:
     """The task as the Library shows it now, with a title safe to draw."""
-    doc = _confirmed_doc(read_task, task_doc, account)
-    return task_plan_match.TaskText(task_doc, _safe(doc["title"])) if doc else None
-
-
-def _confirmed_doc(read_task: ReadTask, task_doc: str, account: str) -> dict | None:
     doc = read_task(task_doc)
-    return doc if doc is not None and _mine(doc, account) and _safe(doc.get("title") or "") else None
+    if doc is None or not _mine(doc, account) or not (title := _safe(doc.get("title") or "")):
+        return None
+    return task_plan_match.TaskText(task_doc, title)
 
 
 def _first_lines(markdown: str) -> str:
@@ -163,30 +135,6 @@ def _first_lines(markdown: str) -> str:
         elif lines:
             break
     return " ".join(lines)[:_FIRST_LINES]
-
-
-def _listed(db: DB, account: str) -> list[task_plan_match.TaskText]:
-    return [task_plan_match.TaskText(r["doc_id"], r["title"]) for r in db.conn.execute(
-        "SELECT doc_id, title FROM task_link_mine WHERE account=? ORDER BY doc_id", (account,))]
-
-
-def _picked(db: DB, plan: dict, mine: list[task_plan_match.TaskText], account: str) -> list[str]:
-    """The listed tasks whose words match the plan's, best first and three at most."""
-    no = _said_no(db, account, plan)
-    return [task.doc_id for task in task_plan_match.shortlist(
-        task_plan_match.PlanText(plan["title"], _first_lines(plan["markdown"])),
-        [task for task in mine if task.doc_id not in no and not _taken(db, task.doc_id)])]
-
-
-def plans_matching(db: DB, account: str, task_doc: str) -> list[str]:
-    """The open plans that ``check`` could ask about, or link, because ``task_doc`` is now listed as
-    ``account``'s. Judged from this machine alone, so that ``check`` reads the Library for these only."""
-    mine = _listed(db, account)
-    if task_doc not in {task.doc_id for task in mine}:
-        return []
-    rows = db.conn.execute("SELECT id FROM plans WHERE rev>0 AND state!=? ORDER BY created_at", (plans.CLOSED,))
-    return [row["id"] for row in rows.fetchall() if (plan := _open(db, row["id"], account))
-            and (task_doc in _picked(db, plan, mine, account) or task_doc == _fact(db, plan, account))]
 
 
 def check(db: DB, plan_id: str, *, read_task: ReadTask) -> list[task_plan_match.TaskText]:
@@ -201,19 +149,22 @@ def check(db: DB, plan_id: str, *, read_task: ReadTask) -> list[task_plan_match.
     plan = account and _open(db, plan_id, account)
     if not plan:
         return []
-    mine = _listed(db, account)
+    mine = [task_plan_match.TaskText(r["doc_id"], r["title"]) for r in db.conn.execute(
+        "SELECT doc_id, title FROM task_link_mine WHERE account=? ORDER BY doc_id", (account,))]
     fact = _fact(db, plan, account)
     if not (mine or fact):
         return []
     try:
         if _opened_from_a_task(plan, {task.doc_id for task in mine}, read_task):
             return []
-        if fact and not plan["shared"] and (task := _confirmed_doc(read_task, fact, account)):
-            _link_known(db, plan_id, account, fact, task.get("version"))
+        if fact and not plan["shared"] and _confirmed(read_task, fact, account):
+            _link_known(db, plan_id, account, fact)
             return []
         if plan["phase"] != plans.P_DRAFT:
             return []
-        picked = _picked(db, plan, mine, account)
+        picked = [task.doc_id for task in task_plan_match.shortlist(
+            task_plan_match.PlanText(plan["title"], _first_lines(plan["markdown"])),
+            [task for task in mine if not _taken(db, task.doc_id)])]
         if fact and plan["shared"]:
             picked = [fact, *(doc_id for doc_id in picked if doc_id != fact)][:3]
         shown = [task for doc_id in picked if (task := _confirmed(read_task, doc_id, account))]
@@ -240,15 +191,11 @@ def _opened_from_a_task(plan: dict, listed: set[str], read_task: ReadTask) -> bo
     return False
 
 
-def _link_known(db: DB, plan_id: str, account: str, task_doc: str, version: int | None) -> None:
+def _link_known(db: DB, plan_id: str, account: str, task_doc: str) -> None:
     with db.tx() as c:
         # Checked again inside the write: the Library read came between.
         plan = shared_docs.account() == account and _open(db, plan_id, account)
         if plan and not plan["shared"] and not _taken(db, task_doc):
-            pair(c, plan_id, account, task_doc, "started_from_task", version)
-
-
-def pair(c, plan_id: str, account: str, task_doc: str, because: str, version: int | None) -> None:
-    """Record the link on this machine, in the caller's transaction, which has checked both sides."""
-    c.execute("INSERT INTO plan_task_links (plan_id, task_doc, account, state, because, linked_at, task_version)"
-              " VALUES (?,?,?,'paired',?,?,?)", (plan_id, task_doc, account, because, int(time.time()), version))
+            c.execute("INSERT INTO plan_task_links (plan_id, task_doc, account, state, because, linked_at)"
+                      " VALUES (?,?,?,'paired','started_from_task',?)",
+                      (plan_id, task_doc, account, int(time.time())))

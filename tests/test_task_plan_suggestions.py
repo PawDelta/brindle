@@ -114,18 +114,6 @@ def test_none_of_these_is_for_good_even_if_given_during_the_read(db, world):
     assert world.ask(plan) == []
 
 
-def test_a_no_to_one_task_outlives_a_revision_and_leaves_the_others(db, world):
-    world.task("snap", SNAPSHOT)
-    world.task("win", "Cold start is slow on Windows")
-    plan = world.plan(world.session("s"))
-    suggestions.never_ask(db, plan, ["snap"])
-    with db.tx() as c:
-        c.execute("DELETE FROM task_link_asked")       # the pair's answer by itself
-        c.execute("UPDATE plans SET library_doc_id='saved', rev=2 WHERE id=?", (plan,))
-
-    assert world.ask(plan) == ["win"]
-
-
 @pytest.mark.parametrize("save, asked, linked", [
     pytest.param("UPDATE plans SET library_doc_id='private'", [], True, id="saved privately"),
     pytest.param("INSERT INTO plan_shares (plan_id, doc_id, owner) SELECT id, 'shared', 'me' FROM plans",

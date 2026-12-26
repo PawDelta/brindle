@@ -105,8 +105,6 @@ import type {
   PlanDTO,
   PlanOwnershipDTO,
   PlanOwnershipReplyDTO,
-  PlanTaskLinkedDTO,
-  PlanTaskStateDTO,
   PlanVersionActionDTO,
   PlanVersionDTO,
   PlanVersionSummaryDTO,
@@ -1105,8 +1103,6 @@ export interface ShareAccess {
   scopes: { kind: string; id: string; name?: string; access?: ShareAccessLevel }[];
   people: ({ sub: string; name: string | null; access: ShareAccessLevel; sign_off: "required" | "optional" | null }
     & Partial<Pick<ShareQueued, "op" | "state" | "error">>)[];
-  /* Before the first share of a plan linked to a task: who can read the task, and so will read the plan. */
-  task?: Pick<ShareAccess, "scopes" | "people"> & { doc: string; title: string };
 }
 /* A change to one person the daemon sends in the background (brindle/pro/share_invites.py), kept on
    this Mac: an invite (op invite) or Stop sharing (op remove), still being sent (state sharing or
@@ -1819,8 +1815,6 @@ export interface StartSession {
   /* With provider "native": the lead's model and the native profile it comes from (a NativeLead's). */
   model?: string;
   profile?: string;
-  /* The Library task (its document id) the session is started from: its first plan is linked to it. */
-  task?: string;
 }
 
 /* A model a session's lead can run on in brindle's own loop (native.leads.Lead). */
@@ -3261,26 +3255,6 @@ export class DaemonClient {
      Adding the first person uploads the plan and shares it. */
   planAccess(id: string) {
     return this.get<ShareAccess>(`/plans/${encodeURIComponent(id)}/access`);
-  }
-
-  /* The Library task the plan is linked to, or the tasks to ask about. Read again on the
-     `task_suggestion.changed` event (its root_id: the plan's session; payload.plan_id: the plan). */
-  planTask(id: string) {
-    return this.get<PlanTaskStateDTO>(`/plans/${encodeURIComponent(id)}/task-suggestion`);
-  }
-
-  /* "None of these" to the tasks shown: the plan is never asked about again. */
-  noneOfPlanTasks(id: string, tasks: string[]) {
-    return this.post<void>(`/plans/${encodeURIComponent(id)}/task-suggestion/none`, { tasks });
-  }
-
-  /* `expect`: the plan's revision and the task's version on screen; refused (409) once either moved. */
-  linkPlanTask(id: string, task: string, expect: { plan_rev?: number; task_version?: number } = {}) {
-    return this.post<PlanTaskLinkedDTO>(`/plans/${encodeURIComponent(id)}/task`, { task, expect });
-  }
-
-  unlinkPlanTask(id: string) {
-    return this.delete<void>(`/plans/${encodeURIComponent(id)}/task`, {});
   }
 
   /* Answered at once (202) with the plan as it is and the person's queued row; the daemon sends the
