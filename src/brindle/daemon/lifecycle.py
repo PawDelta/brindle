@@ -1627,6 +1627,7 @@ async def _watch(server, activity: Activity, idle_exit: bool, *,
               and (updating is None or updating.done())
               and (media is None or media.done())
               and (release_link is None or release_link.done())
+              and (github is None or github.done())
               and time.monotonic() - activity.last >= IDLE_SECONDS
               and not await asyncio.to_thread(sweep_timing.run, "idle_exit_check", _agents_running)):
             server.should_exit = True
