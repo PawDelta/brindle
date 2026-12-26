@@ -656,14 +656,16 @@ def _merge_team_waits(db, me, org, shared, reviews, team_items, *, show_sent):
                 if wait is not None and wait.need == "question":
                     fields.update(chat=chat.model_copy(update={"request_role": "sender", "waiting": True}),
                                   reason="Asked you")
-                elif chat.request_role != "sender" and chat.request in shared.outgoing_questions:
+                elif chat.request_role != "sender" and (
+                    chat.request in shared.outgoing_questions or (wait is not None and wait.state == "working")
+                ):
                     fields["chat"] = chat.model_copy(update={"waiting": False})
                 if fields:
                     item = item.model_copy(update=fields)
             reconciled.append(item)
         team_items = reconciled
         for request, wait in received.items():
-            if request in known_requests or (wait.need != "question" and wait.state not in ("submitted", "working")):
+            if request in known_requests or (wait.need != "question" and wait.state != "submitted"):
                 continue
             # The feed can already have hidden this ask after a local act. A
             # wait snapshot taken before that act must not put the card back.
