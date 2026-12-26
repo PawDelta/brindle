@@ -2554,11 +2554,11 @@ def test_hold_a_person_log_refusal_the_bootstrap_contradicts_is_read_once():
 
 
 class NoChatApi(FakeApi):
-    """A server that doesn't serve ``GET /orgs/<org>/chat`` yet."""
+    """A server that answers ``GET /orgs/<org>/chat`` with its own 404: no Team chat here for this person."""
 
     def bootstrap(self) -> dict:
         self.calls.append(("bootstrap",))
-        raise ChatError(404, "http_404")
+        raise ChatError(404, "not_found")
 
 
 def test_hold659_a_server_without_team_chat_is_checked_again_after_recheck_and_the_cache_is_kept(monkeypatch):
@@ -2573,7 +2573,7 @@ def test_hold659_a_server_without_team_chat_is_checked_again_after_recheck_and_t
 
     async def wait(seconds: float) -> None:
         waits.append(seconds)
-        if len(waits) == len(live_docs.BACKOFF) + 2:
+        if len(waits) == 2:
             link._stopping = True
 
     link = ChatLink(api, FakeTransport(), clock=FakeClock(), wait=wait)
@@ -2588,8 +2588,7 @@ def test_hold659_a_server_without_team_chat_is_checked_again_after_recheck_and_t
         await link.stop()
 
     asyncio.run(scenario())
-    # A 404 that names nothing may be a gateway's: only once it outlasts the backoff is it this server's.
-    assert waits == [*live_docs.BACKOFF, RECHECK, RECHECK]
+    assert waits == [RECHECK, RECHECK]
     assert api.calls[:2] == [("bootstrap",), ("bootstrap",)]
     assert cached(db, "c_general") == [1] and link.off is None
     # Said as its own state rather than "connecting", and gone once the server answers.
@@ -4109,15 +4108,31 @@ def test_chat_reliability_a_socket_that_never_answers_a_ping_is_judged_by_its_ke
     assert said == {"in_rhythm": True, "overdue": False}
 
 
-@pytest.mark.variant("a healthy socket whose keep-alives slowed must not be dropped by the old rhythm on every connection")
-def test_chat_reliability_a_quiet_socket_is_not_dropped_again_and_again(monkeypatch):
+@pytest.mark.variant("the rhythm that drops a dead socket early must not drop the next, slower one on every connection")
+def test_chat_reliability_a_socket_left_for_late_keep_alives_does_not_cost_the_next_quiet_one(monkeypatch):
     ka = {"type": "ka"}
     clock, wall = FakeClock(), FakeClock()
-    first = TimedConnection([(60, ka), (120, ka)], clock=clock, wall=wall)
+    dead = TimedConnection([(60, ka), (120, ka)], clock=clock, wall=wall)
     slower = TimedConnection([(200, ka), (400, ka), (450, None)], clock=clock, wall=wall)
-    link = ChatLink(FakeApi(convs={"c_general": []}), FakeTransport(first, slower), clock=wall)
-    lived(monkeypatch, link, first, slower)
-    assert not slower.script        # read to its own end, though the first one's rhythm was three times as fast
+    link = ChatLink(FakeApi(convs={"c_general": []}), FakeTransport(dead, slower), clock=wall)
+    ages = lived(monkeypatch, link, dead, slower)
+    assert ages[0] <= 120 + 3 * 60  # left on its own rhythm, long before the ack's five minutes
+    assert not slower.script        # and the next read to its own end, though that rhythm was three times as fast
+
+
+def test_chat_reliability_a_look_that_comes_late_judges_the_ping_that_is_out(monkeypatch):
+    """A busy daemon may get back to the socket long after its ping went unanswered. The ping that is
+    out decides: asking again first would move the limit on with every late look."""
+    clock, wall = FakeClock(), FakeClock()
+
+    def stalled() -> None:
+        clock.now += 20
+        wall.now += 20
+
+    conn = TimedConnection([(18, stalled)], clock=clock, wall=wall, answers_until=10)
+    link = ChatLink(FakeApi(convs={"c_general": []}), FakeTransport(conn), clock=wall)
+    [age] = lived(monkeypatch, link, conn)
+    assert age <= 18 + 20 + 4
 
 
 def test_chat_reliability_a_server_that_hangs_up_on_a_ping_is_not_pinged_for_ever(monkeypatch):
@@ -4131,19 +4146,28 @@ def test_chat_reliability_a_server_that_hangs_up_on_a_ping_is_not_pinged_for_eve
     assert [conn.pings for conn in (*hung_up, spared)] == [1, 1, 0]
 
 
-def test_chat_reliability_a_socket_that_sat_through_a_suspended_machine_is_left_when_the_person_is_back(monkeypatch):
+@pytest.mark.parametrize("person, within", [
+    pytest.param(True, 2, id="the-person-is-back"),
+    pytest.param(False, 6, id="nobody-there", marks=pytest.mark.variant(
+        "with no ping and no keep-alive rhythm the only look was at the ack's limit, five minutes after waking")),
+])
+def test_chat_reliability_a_socket_that_sat_through_a_suspended_machine_is_left(monkeypatch, person, within):
     """The loop's clock stands still while the machine is suspended, so no deadline of the socket's
-    comes due on waking: the wall clock running ahead of it says what happened."""
+    comes due on waking: the wall clock running ahead of it says what happened. At once when the person
+    is at the app, and within seconds when nobody is, whatever else the socket can be judged by."""
     wall = FakeClock()
 
     def lid_opened() -> None:
         wall.now += 3600
-        link.saw_person()
+        if person:
+            link.saw_person()
 
     conn = TimedConnection([(20, lid_opened)], wall=wall, answers_until=TimedConnection.END)
+    if not person:
+        conn.pongs = None       # a socket that cannot be pinged
     link = ChatLink(FakeApi(convs={"c_general": []}), FakeTransport(conn), clock=wall)
     [age] = lived(monkeypatch, link, conn)
-    assert age <= 22
+    assert age <= 20 + within
 
 
 @pytest.mark.parametrize("tail, body, page", [
@@ -4275,29 +4299,28 @@ def test_chat_reliability_the_person_acting_ends_a_long_wait_to_connect_but_not_
     assert len(transport.urls) == len(live_docs.BACKOFF) + 1
 
 
-@pytest.mark.parametrize("code, passes", [
-    ("http_404", True),
-    pytest.param("gateway_down", True, marks=pytest.mark.variant("a gateway's JSON has an error name of its own")),
-    pytest.param("not_found", False, marks=pytest.mark.variant("the server's own 404 keeps the long recheck")),
-])
-def test_chat_reliability_a_404_that_names_nothing_passes_like_any_fault(code, passes):
-    """A gateway answers 404 for a moment while the server behind it is updated. That is not a server
-    without Team chat: the link says nothing of the kind and tries again on its short backoff. Only a
-    404 in the server's own words is one."""
+def test_chat_reliability_a_404_that_is_not_the_servers_own_passes_like_any_fault():
+    """A gateway answers 404 while the server behind it is updated or away, with no error name or one
+    of its own, for longer than the whole backoff and with other faults in between. That is never a
+    server without Team chat (``NoChatApi``): the link says nothing of the kind and keeps to its short
+    backoff, so it is back as soon as the server is."""
+    outage = [ChatError(404, "http_404")] * (len(live_docs.BACKOFF) + 2)
+    outage += [ChatError(502, "http_502"), ChatError(404, "gateway_down")]
+
     class BehindGateway(FakeApi):
         def bootstrap(self) -> dict:
-            if not self.calls:
-                self.calls.append(("bootstrap",))
-                raise ChatError(404, code)
+            if outage:
+                raise outage.pop()
             return super().bootstrap()
 
     waits: list[float] = []
     said: list[bool] = []
+    faults = len(outage)
 
     async def wait(seconds: float) -> None:
         waits.append(seconds)
         said.append(link.unavailable)
-        if len(waits) == 2:
+        if len(waits) == faults + 1:
             link._stopping = True
 
     transport = FakeTransport(FakeConnection([]))
@@ -4310,8 +4333,8 @@ def test_chat_reliability_a_404_that_names_nothing_passes_like_any_fault(code, p
             await link.stop()
 
     asyncio.run(scenario())
-    assert (waits[0] < RECHECK, said) == (passes, [not passes, False])
-    assert len(transport.urls) == 1     # and its next try connected
+    assert max(waits) < RECHECK and not any(said)
+    assert len(transport.urls) == 1     # and the first try the server answered connected
 
 
 def test_chat_reliability_a_sign_in_from_another_process_brings_the_link_up_in_seconds(monkeypatch):

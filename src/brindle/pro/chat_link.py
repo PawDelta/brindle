@@ -999,6 +999,7 @@ SIGNIN = "signin"           # chat_person: the sign-in generation the cache was 
 PING_EVERY = 15.0           # seconds a socket may show no life before the link pings it
 PONG_WAIT = 10.0            # seconds a ping may go unanswered on a socket that has answered one before
 LAST_LOOK = 1.0             # one more listen before such a socket is left: a busy machine may not have read its answer
+LOOK_EVERY = 5.0            # an open socket is judged at least this often, so a suspended machine is seen soon after it wakes
 SUSPENDED = 15.0            # the wall clock this far ahead of the loop's since the last look: the machine was suspended
 NUDGE_EVERY = 5.0           # the person acting cuts a reconnect wait short at most this often
 NUDGE_SPREAD = 1.0          # the wait is cut to a random part of this: a team coming back does not arrive as one
@@ -1128,7 +1129,6 @@ class ChatLink:
         self._ponged = False                        # a socket of this link has answered a ping
         self._ping_closes = 0                       # sockets in a row the server closed right after their first ping
         self._pings_off = False                     # this server hangs up on a ping: no socket of it is pinged
-        self._unnamed = 0                           # bootstraps in a row answered by a 404 not in the server's words
         self._nudged = asyncio.Event()              # the person acted while the link waits to connect again
         self._nudged_at: float | None = None        # when a wait was last cut short for that
         self._resting = False                       # in that wait now
@@ -1426,12 +1426,11 @@ class ChatLink:
             failures += 1
 
     def _no_chat_here(self, e: ChatError) -> bool:
-        """Whether a refused bootstrap says this server has no Team chat. A 404 in the server's own
+        """Whether a refused bootstrap says this server has no Team chat: only a 404 in the server's own
         words (``NOT_FOUND``) does. Any other (no error code, or one that is not the server's) may be a
-        gateway's, while the server is updated or away, and passes: it is taken for a server without
-        Team chat only once it has been the answer for longer than the whole backoff."""
-        return e.status == 404 and e.code not in OFF and (
-            e.code == NOT_FOUND or self._unnamed > len(live_docs.BACKOFF))
+        gateway's, while the server is updated or away, however long that lasts: it passes like any
+        fault, on the short backoff, and is never said to be a server without Team chat."""
+        return e.status == 404 and e.code == NOT_FOUND
 
     async def _wait_refused(self) -> None:
         await self._wait_unless(RECHECK, self._recheck_kicked)
@@ -1563,9 +1562,18 @@ class ChatLink:
         if beat.first_ping is not None and now >= beat.first_ping + PONG_WAIT / 2:
             self._ping_closes = 0       # it took a ping and is still here
         can_ping = beat.pongs is not None and not self._pings_off
-        if can_ping and now >= (beat.alive if beat.pinged is None else beat.pinged) + PING_EVERY:
+        # A socket that answers is judged by the ping that is out, however late this look comes: it is
+        # not asked again first, which would move the limit on with every late look. One that never
+        # answered is asked on, for the write.
+        ping_at = None
+        if can_ping and beat.pinged is None:
+            ping_at = beat.alive + PING_EVERY
+        elif can_ping and not beat.answers:
+            ping_at = beat.pinged + PING_EVERY
+        if ping_at is not None and now >= ping_at:
             await conn.ping()
             beat.pinged = beat.asked = now
+            ping_at = None if beat.answers else now + PING_EVERY
             if beat.first_ping is None:
                 beat.first_ping = now
         gone_at, doubt_at, why = beat.heard + quiet, None, ""
@@ -1593,13 +1601,16 @@ class ChatLink:
         if doubt != self._doubt:
             self._doubt = doubt
             await self._db(self._publish, "state")
-        looks = [gone_at]
+        # Never longer than ``LOOK_EVERY`` without a look: the loop's clock stands still while the
+        # machine is suspended, so what is left of this wait is all that passes after it wakes before
+        # the wall clock's jump is seen, with nobody at the keyboard to say so sooner.
+        looks = [gone_at, now + LOOK_EVERY]
         if doubt_at is not None and now < doubt_at:
             looks.append(doubt_at)
-        if can_ping:
-            looks.append((beat.alive if beat.pinged is None else beat.pinged) + PING_EVERY)
-            if beat.pinged is not None and now < beat.pinged + PONG_WAIT / 2:
-                looks.append(beat.pinged + PONG_WAIT / 2)       # an answer has come by then, if one will
+        if ping_at is not None:
+            looks.append(ping_at)
+        if can_ping and beat.pinged is not None and now < beat.pinged + PONG_WAIT / 2:
+            looks.append(beat.pinged + PONG_WAIT / 2)       # an answer has come by then, if one will
         return min(looks)
 
     def _closed_on_ping(self, conn: Any, beat: Pulse, now: float) -> None:
@@ -1645,8 +1656,6 @@ class ChatLink:
             # Repeating a shutdown for an old refusal would invalidate a newer reactivation.
             if (self._gen != gen or request < self._bootstrap_accepted) and e.code in OFF:
                 return
-            if e.status == 404 and e.code not in (*OFF, NOT_FOUND):
-                self._unnamed += 1
             # A server that doesn't serve Team chat (yet) is said, not left looking like a connect in
             # progress. The next bootstrap it answers clears it.
             if (self._no_chat_here(e) and not self.unavailable
@@ -1668,7 +1677,6 @@ class ChatLink:
             # Set before the save publishes `state`; a switch-off after this moves the generation.
             self.off = None
             self.unavailable = False
-            self._unnamed = 0
             self.me = me
             self._delivery = boot.get("delivery") if isinstance(boot.get("delivery"), dict) else {}
             features = boot.get("features")
