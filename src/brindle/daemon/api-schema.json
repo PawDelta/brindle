@@ -4935,7 +4935,7 @@
       "type": "object"
     },
     "ChatMemberDTO": {
-      "description": "A member's row. ``added_by``: the sub of whoever added them (or ``brindle``), where the server\nsays.",
+      "description": "A member's row. ``presence``: ``active`` or ``away``; None where the server says neither.\n``added_by``: the sub of whoever added them (or ``brindle``), where the server says.",
       "properties": {
         "added_by": {
           "anyOf": [
@@ -5013,6 +5013,18 @@
           ],
           "default": null,
           "title": "Photo"
+        },
+        "presence": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Presence"
         },
         "size": {
           "anyOf": [
@@ -19325,6 +19337,18 @@
           "title": "Title",
           "type": "string"
         },
+        "updated_at": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Updated At"
+        },
         "verdict": {
           "anyOf": [
             {
@@ -23672,6 +23696,18 @@
               "title": "Title",
               "type": "string"
             },
+            "updated_at": {
+              "anyOf": [
+                {
+                  "type": "number"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "title": "Updated At"
+            },
             "verdict": {
               "anyOf": [
                 {
@@ -26698,6 +26734,25 @@
       "title": "QueuedChatMessageDTO",
       "type": "object"
     },
+    "QuotaWaitDTO": {
+      "description": "A session at its provider's limit that no other provider can take.",
+      "properties": {
+        "reset": {
+          "title": "Reset",
+          "type": "number"
+        },
+        "stays": {
+          "default": false,
+          "title": "Stays",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "reset"
+      ],
+      "title": "QuotaWaitDTO",
+      "type": "object"
+    },
     "RepoDTO": {
       "description": "A repo brindle has worked in. ``demo``: brindle's practice repo (under the\ndemo folder), which the app does not offer as a project to start in.\n``last_used``: when brindle last worked there (epoch seconds), for the\npickers' recent-first order; the list itself keeps first-opened order.",
       "properties": {
@@ -29278,6 +29333,27 @@
       "type": "object"
     },
     "SessionDTO": {
+      "$defs": {
+        "QuotaWaitDTO": {
+          "description": "A session at its provider's limit that no other provider can take.",
+          "properties": {
+            "reset": {
+              "title": "Reset",
+              "type": "number"
+            },
+            "stays": {
+              "default": false,
+              "title": "Stays",
+              "type": "boolean"
+            }
+          },
+          "required": [
+            "reset"
+          ],
+          "title": "QuotaWaitDTO",
+          "type": "object"
+        }
+      },
       "properties": {
         "created_at": {
           "title": "Created At",
@@ -29318,6 +29394,17 @@
         "profile": {
           "title": "Profile",
           "type": "string"
+        },
+        "quota_wait": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/QuotaWaitDTO"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
         },
         "request": {
           "anyOf": [
@@ -31886,6 +31973,18 @@
           "title": "Title",
           "type": "string"
         },
+        "updated_at": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Updated At"
+        },
         "verdict": {
           "anyOf": [
             {
@@ -33311,6 +33410,10 @@
     {
       "method": "GET",
       "path": "/v1/chat/people/{sub}/photo"
+    },
+    {
+      "method": "POST",
+      "path": "/v1/chat/presence"
     },
     {
       "method": "GET",

@@ -121,8 +121,12 @@ const SuggestEditor = lazy(() => import("./DocEditor").then((m) => ({ default: m
 const DocPresence = lazy(() => import("./DocPresence").then((m) => ({ default: m.DocPresence })));
 
 /* Revision numbers are never reused, a discarded draft's included, so the newest revision the plan
-   has had counts: discarding a draft moves `rev` back to its version's, which is further along. */
-const progress = (p: Plan) => Math.max(p.rev, ...(p.revisions ?? []).map((r) => r.rev)) * 2 + (p.state === "open" ? 0 : 1);
+   has had counts: discarding a draft moves `rev` back to its version's, which is further along.
+   Within one, the plan's own time of change says which came later (a sent-back draft discarded, or
+   asked for approval after all, is open again); a source that gives none goes by the state. */
+const newestRev = (p: Plan) => Math.max(p.rev, ...(p.revisions ?? []).map((r) => r.rev));
+const progress = (a: Plan, b: Plan) => newestRev(a) - newestRev(b)
+  || (a.updated_at != null && b.updated_at != null ? a.updated_at - b.updated_at : Number(a.state !== "open") - Number(b.state !== "open"));
 const noSubscribe = () => () => {};
 
 /* The refusals that only mean the plan moved on under the screen (a newer revision or version, or
@@ -244,7 +248,7 @@ export function useDoc<P extends Plan>(source: DocSource<P>, version: unknown, f
   const place = useCallback((p: P, newer = false) => {
     if (p.id !== selected.current) return false;
     const now = latest.current?.id === p.id ? latest.current : null;
-    if (now && (progress(now) > progress(p) || (newer && progress(now) === progress(p)))) return false;
+    if (now && (newer ? progress(p, now) <= 0 : progress(p, now) < 0)) return false;
     // Votes, permissions and sign-offs can change without a revision or thread change.
     // A Sent receipt needs a commit on each accepted read until its acknowledgment reaches the daemon.
     if (!p.outbox?.some(item => item.state === "sent") && now && now.rev === p.rev &&
@@ -1792,8 +1796,9 @@ function DesignDocBody({ source, author, teammate: receivedTeammate, plan: recei
   );
   // A version is never edited again: choosing Editing on one starts a new draft from it (a building
   // one pauses). A redirected plan is the supervisor's next revision already, a draft with no step
-  // of its own. While a draft opened after a version is open (not paused: the banner has it),
-  // Discard draft sits beside Editing, so a draft started by mistake is undone at once.
+  // of its own. While a draft opened after a version is open, sent back or not, Discard draft sits
+  // beside Editing, so a draft started by mistake is undone at once. "Building paused" has its own
+  // when the draft is on the paused version; on a later version, it is here.
   const draftsOnEdit = builds && !teammate && !!startDraft && isFrozen(receivedPlan) && plan.state !== "redirected";
   const modes = draftsOnEdit ? chrome?.modes.map((m) => (m.id === "editing" ? { ...m, hint: "Starts a new draft from this version; a building one pauses" } : m)) : chrome?.modes;
   const modeAllowed = (m: Mode) => (m === "editing" && draftsOnEdit ? !historical && !busy
@@ -1802,8 +1807,11 @@ function DesignDocBody({ source, author, teammate: receivedTeammate, plan: recei
     if (m !== "editing" || !draftsOnEdit) return chrome?.onMode(m);
     void startDraft().then((started) => { if (started && alive.current) chrome?.onMode(m); });
   };
-  const draftAfterVersion = phase === "draft" && receivedPlan.version && receivedPlan.version.state !== "archived";
-  const draftControl: DraftControl | undefined = builds && !teammate && !readOnly && discardDraft && draftAfterVersion && plan.state === "open"
+  const pausedDraft = phase === "paused" && receivedPlan.paused?.draft_rev != null && !receivedPlan.paused.ways_out.includes("discard_draft");
+  const draftAfterVersion = (phase === "draft" || pausedDraft) && receivedPlan.version && receivedPlan.version.state !== "archived";
+  // A sent-back draft only where the engine dates its answers: `progress` can't tell it from the reopened plan without.
+  const discardable = plan.state === "open" || (plan.state === "redirected" && plan.updated_at != null);
+  const draftControl: DraftControl | undefined = builds && !teammate && !readOnly && discardDraft && draftAfterVersion && discardable
     ? { run: () => void discardDraft(), busy: sending === "discard", disabled: !!historical || busy }
     : undefined;
   const draftModes = (className: string) => draftControl && { node: <DraftButton draft={draftControl} className={className} />, again: "discard" };

@@ -14,6 +14,9 @@ const REPO = "demo";
 const SESSIONS: [id: string, name: string][] = [
   ["session", "First session"],
   ["other", "Second session"],
+  ["waiting", "Waiting session"],
+  // The one a handoff starts (J8).
+  ["new1", "Replacement session"],
 ];
 
 export function journeyData(): ConstructorParameters<typeof FakeDaemon>[0] {

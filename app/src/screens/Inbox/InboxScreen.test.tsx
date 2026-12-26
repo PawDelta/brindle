@@ -111,7 +111,7 @@ describe("inbox", () => {
   it("renders a provider-switch notice with Switch back now and Dismiss, and the offer without them", async () => {
     const route = { method: "POST", path: "/v1/sessions/sup1/provider-switch" };
     /* Two sessions on one limit, switched to different providers: one notice names both. */
-    const switchNotice: InboxItemDTO = { kind: "provider_switch_back", reason: "Switched 2 sessions to codex and antigravity · claude was out of quota, back at 09:30", detail: "notice: claude → codex+antigravity · 09:30 · 2 sessions: sup1 → codex, sup2 → antigravity", agent_id: "sup1", workspace_id: "proj", root_id: "sup1", request_id: "sw1", action: route };
+    const switchNotice: InboxItemDTO = { kind: "provider_switch_back", reason: "Switched 2 sessions to codex and antigravity · claude's limit resets at 09:30", detail: "notice: claude → codex+antigravity · 09:30 · 2 sessions: sup1 → codex, sup2 → antigravity", agent_id: "sup1", workspace_id: "proj", root_id: "sup1", request_id: "sw1", action: route };
     const daemon = new FakeDaemon({ sessions: [session], workspaces: [root, worker], inbox: [switchNotice] });
     const answers: unknown[] = [];
     const realFetch = globalThis.fetch;
@@ -122,7 +122,7 @@ describe("inbox", () => {
     const { sync } = mount(daemon);
     const row = await opened("provider_switch_back");
     expect(within(row).getByTestId("provider-switch").dataset.variant).toBe("notice");
-    expect(row.textContent).toContain(`Switched 2 sessions to ${providerLabel("codex")} and ${providerLabel("antigravity")}, each to its own · Claude was out of quota, back at 09:30`);
+    expect(row.textContent).toContain(`Switched 2 sessions to ${providerLabel("codex")} and ${providerLabel("antigravity")}, each to its own · Claude’s limit resets at 09:30`);
     const switched = within(row).getByTestId("provider-switch-sessions").textContent;
     expect(switched).toContain(`sup1 → ${providerLabel("codex")}`);
     expect(switched).toContain(`sup2 → ${providerLabel("antigravity")}`);
@@ -162,6 +162,21 @@ describe("inbox", () => {
     await waitFor(() => expect(answers).toEqual([{ offer: "sw1", workers: "wait" }]));
     sync.stop();
     vi.restoreAllMocks();
+  });
+
+  it("says a session is waiting for quota, with or without a known reset, but not while it works", async () => {
+    const daemon = new FakeDaemon({ repos: [{ repo_root: REPO, name: "proj" }], workspaces: [root, worker],
+      sessions: [{ ...session, quota_wait: { reset: 0, stays: false } }, { ...session, id: "sup2", quota_wait: { reset: Date.now() / 1000 + 3600, stays: false } }] });
+    const waitOf = (id: string) => document.querySelector<HTMLElement>(`[data-testid="quota-wait"][data-session="${id}"]`);
+    const { sync } = mount(daemon);
+    /* Known from the session list alone: no event says so to an app opened after the wait began. */
+    await waitFor(() => expect([waitOf("sup1"), waitOf("sup2")].map((w) => w?.dataset.state)).toEqual(["waiting", "waiting"]));
+    act(() => {
+      daemon.data.sessions = [{ ...daemon.data.sessions[0], status: "processing" }, session];
+      daemon.publish("agent.status", { root_id: "sup1", agent_id: "sup1", payload: { status: "processing" } });
+    });
+    await waitFor(() => expect(waitOf("sup1")).toBeNull());
+    sync.stop();
   });
 
   it("dismisses a notification through the daemon and keeps it gone after another snapshot", async () => {
