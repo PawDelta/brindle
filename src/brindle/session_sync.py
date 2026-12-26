@@ -13,7 +13,9 @@ a force):
 - the daemon's periodic sweep, while the session is quiet.
 
 An active sync reports a clean merge to a supervisor at work. When the
-combined tree differs from upstream, a detached helper checks the changes brought in.
+combined tree differs from upstream, a detached helper checks the changes brought in
+(with the repo's ``checks``, or its ``sync_checks`` when set: a repo whose CI already
+tested main can leave its slow suites out).
 The idle sweep saves that range until the session is next used. A
 checkout with uncommitted changes is left alone and the supervisor told. A
 conflicting merge is aborted, leaving the checkout as it was: the files go to the
@@ -1320,10 +1322,11 @@ def _run_checks(db: DB, ws_id: str, new_sha: str, claim: str) -> str | None:
         try:
             if not abandoned and old_sha is not None:
                 cfg = load_repo_config(ws.repo_root, branch=ws.base_branch)
-                if cfg.checks:
+                checks = cfg.checks if cfg.sync_checks is None else cfg.sync_checks
+                if checks:
                     files = _changed(ws, old_sha, new_sha)
                     env = workspaces.workspace_env(ws)
-                    for cmd in cfg.checks:
+                    for cmd in checks:
                         if not can_check():
                             raise gates.Abandoned(cmd)
                         ok, output = gates.run_checked(db, ws, cmd, env, cfg.check_timeout, cancel=superseded,
