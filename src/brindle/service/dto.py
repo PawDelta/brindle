@@ -566,6 +566,7 @@ class InboxItemDTO(_DTO):
     choices: list[InboxChoiceDTO] | None = None   # a handover card's answers, each posted to ``action``
     visual_id: str | None = None   # a visual's open question: GET /v1/sessions/{root_id}/visuals
     visual_kind: Literal["plan", "visual"] | None = None
+    visual_rev: int | None = None  # a "visual" item's: the revision whose read or answer clears this card
     plan_writing: bool | None = None    # an empty plan draft awaiting its first proposal
     # A plan_approved item's: the version ``from_person`` approved. A plan_compare's: the version
     # compared; a plan_compared's: that one, or the as-built version made from it.
