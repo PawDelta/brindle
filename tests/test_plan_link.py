@@ -655,3 +655,18 @@ def test_ready_to_ship_lists_what_is_left_and_not_yet_lasts_until_a_merge(db, se
     assert [(i.merged, i.not_done) for i in ready()] == [(2, [])]
     po.ship(db, pid, "shipped", version=1)
     assert ready() == []
+
+
+@pytest.mark.parametrize("target", [
+    "boss",
+    pytest.param("other", marks=pytest.mark.variant("the message that moves the plan carries them too")),
+])
+def test_a_link_that_starts_the_build_sends_the_comments_a_build_would(db, session, target):
+    boss, _ = session
+    supervisor(db, boss, "other")
+    pid = written_plan(db, boss)
+    plan_docs.comment(db, pid, 1, {"kind": "section", "section": "lede"}, "Name the owner.")
+    po.link_session(db, pid, target)
+    po.link_session(db, pid, target)        # again: sent once
+    told = [r["body"] for r in db.conn.execute("SELECT body FROM inbox WHERE agent_id=?", (target,))]
+    assert sum("Name the owner." in body for body in told) == 1

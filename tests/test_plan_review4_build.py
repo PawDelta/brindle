@@ -9,7 +9,15 @@ from brindle import plan_ownership as po
 from brindle.pro import shared_docs
 from brindle.service.dto import PlanOwnershipReplyDTO
 from brindle.service.errors import ServiceError
-from test_plan_taken import approved_shared_plan, built_here, checkout, launch, library  # noqa: F401 - fixtures
+from test_plan_taken import (  # noqa: F401 - fixtures
+    approved_shared_plan,
+    built_here,
+    checkout,
+    launch,
+    library,
+    mine,
+    ownership,
+)
 from test_plans import session  # noqa: F401 - a fixture
 
 
@@ -38,3 +46,33 @@ def test_a_signed_out_hand_over_of_a_build_held_here_stops_no_worker(db, session
             po.assign(db, "doc", "u_jon", stop_workers=True)
     assert db.get_workspace(ws.id) is not None and db.get_task("t_schema").state == "started"     # still running
     assert e.value.code == "not_entitled" and plans.get(db, pid)["state"] != po.TAKEN
+
+
+@pytest.mark.parametrize("built", [
+    False,
+    pytest.param(True, marks=pytest.mark.variant("its build had begun: it goes back to that build")),
+])
+def test_build_on_a_plan_marked_shipped_moves_it_back_and_builds_it(db, session, library, monkeypatch, built):
+    boss, _ = session
+    monkeypatch.setattr(shared_docs, "sync", lambda db_, plan_id, **kw: None)
+    pid = built_here(db, boss) if built else approved_shared_plan(db, boss)
+    db.conn.execute("UPDATE plan_versions SET library_rev=1 WHERE plan_id=?", (pid,))
+    mark = {"stage": "shipped", "by": {"id": "me", "name": "Me"}, "at": 1796009000}
+    held = mine(ownership("build" if built else "take"))
+    po.apply_ownership(db, pid, {**held, "moved": mark, "last_move": mark})
+    assert po.is_shipped(db, pid)
+    library.append(("POST", "sign-offs", {}))           # signed before it was shipped
+    claim = mine(ownership("build"))
+    back = {**claim, "build": {**claim["build"], "rev": 1}, "moved": None,
+            "last_move": {"stage": "approved", "by": mark["by"], "at": mark["at"] + 1}}
+    real, claims = po._server, []
+
+    def server(action, doc_id, body=None, **kw):
+        if action != po.BUILD:
+            return real(action, doc_id, body, **kw)
+        claims.append(body)
+        return back
+
+    monkeypatch.setattr(po, "_server", server)
+    po.build_from_board(db, "doc", 1)
+    assert claims == [{"rev": 1}] and plans.phase(db, pid) == "building"

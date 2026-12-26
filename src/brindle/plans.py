@@ -3159,22 +3159,27 @@ def build(db: DB, plan_id: str, version: Any, *, approval: Any, now: float | Non
     return {"version": n, "state": V_BUILDING, "started": started, "archived": sorted(archived)}
 
 
-def _mark_building(db: DB, c, p: dict, v: dict, at: float):
+def build_feedback(db: DB, c, p: dict, v: dict) -> list[str]:
+    """The person's picks and open comments, as lines of the message that starts the build of version
+    ``v`` of plan ``p``. The comments are marked sent, in the caller's transaction."""
     from brindle import plan_answers, plan_docs
 
+    picks = plan_docs.confirmed(db, p)
+    own = plan_answers.chosen(c, p, picks)
+    doc, _, threads = plan_docs.pending(db, p, for_build=True)
+    plan_docs.mark_sent(c, threads, v["rev"])
+    return [*_pick_lines(p, picks, own, plan_docs.teammate_names(db, p["id"])), *doc]
+
+
+def _mark_building(db: DB, c, p: dict, v: dict, at: float):
     n = v["version"]
     c.execute("UPDATE plan_versions SET state=?, built_at=? WHERE plan_id=? AND version=? AND state=?",
               (V_BUILDING, at, p["id"], n, V_APPROVED))
     c.execute("UPDATE plan_shares SET approve_wanted=NULL WHERE plan_id=?", (p["id"],))
     # The draft check pins p to the version being built. Queue its feedback with the build.
-    picks = plan_docs.confirmed(db, p)
-    own = plan_answers.chosen(c, p, picks)
-    doc, _, threads = plan_docs.pending(db, p, for_build=True)
     header = (f"The person is building version {n} of plan {p['id']} (r{v['rev']}): the tasks you assigned "
               "behind the plan start now; assign the rest as planned.")
-    lines = _pick_lines(p, picks, own, plan_docs.teammate_names(db, p["id"]))
-    queued = _queue_message(c, p["root_id"], "\n".join([header, *lines, *doc]), plan_id=p["id"])
-    plan_docs.mark_sent(c, threads, v["rev"])
+    queued = _queue_message(c, p["root_id"], "\n".join([header, *build_feedback(db, c, p, v)]), plan_id=p["id"])
     paused = c.execute("SELECT MAX(version) FROM plan_versions WHERE plan_id=? AND state=?",
                        (p["id"], V_PAUSED)).fetchone()[0]
     archived = [r[0] for r in c.execute(

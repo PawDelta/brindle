@@ -358,7 +358,8 @@ def build_from_board(db, doc_id: str, rev: int, *, reply=None, client=None, stor
             if _written_here(db, doc_id):
                 # Its own Build builds it (use case 19), never a second, imported copy: the board's
                 # Build is the only one the author's Library reader shows.
-                return _build_written_here(db, doc_id, rev, reply=reply) if new_session else None
+                return _build_written_here(db, doc_id, rev, reply=reply, client=client,
+                                           store=store) if new_session else None
             view = _approved_view(doc_id, rev, client=client, store=store)
             _refuse_as_built_there(db, doc_id, view)
             _content(view)                  # an unreadable revision stops here, before the claim
@@ -397,18 +398,21 @@ _LIVE_AUTHORED = (
 )
 
 
-def _build_written_here(db, doc_id: str, rev: int, *, reply=None) -> dict:
+def _build_written_here(db, doc_id: str, rev: int, *, reply=None, client=None, store=None) -> dict:
     """The board's Build of the live plan written here that links ``doc_id``: its own Build
     (``plans.build``, which claims it on the Library) of its version frozen at
     Library revision ``rev``, in its own session; refused 409 ``conflict``, nothing claimed, when
     none of its versions is at ``rev``, and as ``plans.build`` refuses otherwise. Answered with the
     block as stored here once it is built, its author the share's account; the board reads the
-    Library again after it."""
+    Library again after it. A plan marked shipped is claimed on the Library first, which moves it back."""
     from brindle import approval_sources, plan_parts, plans
 
     row = _version_written_here(db, doc_id, rev)
     if row["state"] == plans.V_BUILDING and plan_parts.unclaimed(db, row["id"]):
-        return _take_written_here(db, doc_id, rev, None, reply=reply)   # every part was put back: built whole again
+        return _take_written_here(db, doc_id, rev, None, reply=reply,   # every part was put back: built whole again
+                                  client=client, store=store)
+    if row["state"] == plans.V_SHIPPED:
+        apply_ownership(db, row["id"], _server(BUILD, doc_id, {"rev": rev}, client=client, store=store))
     plans.build(db, row["id"], row["version"], approval=approval_sources.PERSON_IN_APP, reply=reply)
     return _reply_written_here(db, row)
 
@@ -422,6 +426,8 @@ def _take_written_here(db, doc_id: str, rev: int, parts: list[str] | None, *, re
     from brindle.pro import shared_docs
 
     row = _version_written_here(db, doc_id, rev, allow_draft=True)
+    if parts is None and row["state"] == plans.V_SHIPPED:
+        return _build_written_here(db, doc_id, rev, reply=reply, client=client, store=store)
     if row["version"] is None or row["state"] == plans.V_ASKING:
         p = plans._row(db, row["id"])
         if row["version"] is not None:
@@ -2862,11 +2868,12 @@ def _refuse_open_draft(db, p: dict, v: dict | None) -> None:
         raise ServiceError(NOT_APPROVED, "A new draft of this plan is open here: finish or discard it first.", 409)
 
 
-def _queue_linked(db, c, plan_id: str, root_id: str, block: dict | None) -> int:
+def _queue_linked(db, c, plan_id: str, root_id: str, block: dict | None, feedback: list[str] | None = None) -> int:
     """The message telling the supervisor a link gives plan ``plan_id`` to (``--session`` may name
     another one), queued in the transaction that moves or imports it. A comparison with the code, or
     an update to as-built, the session before it was asked for is asked of this one, unless that
-    request was still undelivered and came with the plan (``sessions._move_plan``)."""
+    request was still undelivered and came with the plan (``sessions._move_plan``). ``feedback``: what a
+    Build would tell it of the person's picks and comments, when the link starts the build."""
     from brindle import plan_as_built, plans, redact
 
     text = (f"Plan {plan_id} is now linked to this session: you are building it. Read it with read_plan, and link "
@@ -2874,6 +2881,7 @@ def _queue_linked(db, c, plan_id: str, root_id: str, block: dict | None) -> int:
     done = _done(db, plan_id, block)
     if done:
         text += " Already merged: " + ", ".join(done) + "."
+    text = "\n".join([text, *(feedback or [])])
     owed = plan_as_built.owed_message(c, plans._row(db, plan_id), db.latest_plan_version(plan_id)["version"])
     if owed is not None and c.execute("SELECT 1 FROM inbox WHERE agent_id=? AND delivered_at IS NULL"
                                       " AND instr(body, ?) > 0", (root_id, redact.mask(owed))).fetchone() is None:
@@ -3045,7 +3053,8 @@ def _attach(db, plan_id: str, root_id: str, *, view: dict | None = None, block: 
     handover's plan move from the session holding it (whose queued work behind it is held for its
     supervisor, and whose unmerged cards can be assigned again), the version building (the
     Library's revision ``view`` adopted when this copy has another), the Library's ``block`` kept,
-    and a ``taken`` copy brought back. A session it moves to is told in the same transaction.
+    and a ``taken`` copy brought back. A session it moves to, or whose build it starts, is told in the
+    same transaction.
     ``seen``: refuse when the holder is no longer that session; refused too while a draft is open,
     or when ``block`` is older than what this copy holds (the plan was shipped, say, while the
     link waited for it). A failure leaves the plan, its pages included, where it was.
@@ -3086,7 +3095,9 @@ def _attach(db, plan_id: str, root_id: str, *, view: dict | None = None, block: 
             stale = False
         if not revised and (p["state"] != TAKEN or not stale):
             _refuse_as_built(v)         # again: it may have been updated during the Library calls
-        title = None
+        title = feedback = None
+        if not stale and v["built_at"] is None:     # this link starts its build, as a Build does
+            feedback = plans.build_feedback(db, c, p, v)
         if stale:
             rev, title = _adopt(db, c, p, view, new, block, at)
         else:
@@ -3118,7 +3129,8 @@ def _attach(db, plan_id: str, root_id: str, *, view: dict | None = None, block: 
             except OSError as e:
                 raise ServiceError("plan_pages", f"Couldn't move the saved pages of plan {plan_id}, so it stays "
                                    f"in session {old}. Link it again.", 409) from e
-            linked = _queue_linked(db, c, plan_id, root_id, block)
+        if old != root_id or feedback is not None:
+            linked = _queue_linked(db, c, plan_id, root_id, block, feedback)
         # Milestone work the session queued before the plan was building there, as a Build links it.
         plans._link_queued_milestones(db, c, root_id)
         if title is not None:   # last: its page is written where the session's pages now are
