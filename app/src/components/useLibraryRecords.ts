@@ -38,7 +38,13 @@ export function useLibraryRecords(client: Parameters<typeof loadRecords>[0] | nu
         rows.set(d.id, old);
         return false;
       });
-      for (const [id, record] of changed.length ? await loadRecords(client, changed, repo, generation) : []) {
+      // Keep a temporarily unavailable row on screen, but never reuse it as a successful read.
+      const last = previous?.rows;
+      const unavailable = (id: string) => {
+        const old = last?.get(id);
+        if (old) rows.set(id, { ...old, key: "" });
+      };
+      for (const [id, record] of changed.length ? await loadRecords(client, changed, repo, generation, unavailable) : []) {
         rows.set(id, { key: keys.get(id)!, record, readAt });
       }
       if (ticket === request) previous = current ? { scope, event: state.libraryPlanEvent, workspaces: state.workspaces, rows } : undefined;

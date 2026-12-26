@@ -77,7 +77,7 @@ print(json.dumps(out))
     COMPLETE_PART = r'''
 import sys
 from pathlib import Path
-from brindle import git, plan_completion, plan_parts, plans
+from brindle import git, plan_completion, plans
 from brindle.db import DB
 
 doc, part = sys.argv[1:]
@@ -96,8 +96,7 @@ if previous is None:
              "commit", "-qm", card["title"]], ws.path)
     version = db.latest_plan_version(plan["id"])["version"]
     plan_completion.complete_plan_card(db, root, plan["id"], part, version, card["title"])
-if plan_parts.publish(db, plan["id"]) is False:
-    raise RuntimeError(f"The Library refused the progress report for {part}")
+print(plan["id"])
 '''
 
     def actions(self) -> dict:
@@ -167,7 +166,9 @@ if plan_parts.publish(db, plan["id"]) is False:
                                                    lambda: self._lr_doc(owner, plan), step=tc.SERVER_STEP)["doc_id"]
         steps = {"review": [("PUT", f"/plans/{plan}/reviewers/member", {"required": True}),
                             ("POST", f"/plans/{plan}/versions/ask", {"rev": 1})],
-                 "approved": [("POST", f"/plans/{plan}/sign-off", {"rev": 1})],
+                 "approved": [*([("POST", f"/plans/{plan}/versions/ask", {"rev": 1})] if split else []),
+                              ("POST", f"/plans/{plan}/sign-off", {"rev": 1}),
+                              *([("POST", f"/plans/{plan}/versions/1/approve", {})] if split else [])],
                  "building": [("POST", f"/plans/{plan}/sign-off", {"rev": 1})]}.get(stage, [])
         for method, path, ask in steps:
             status, got = self._lr_daemon(owner, method, path, ask)
@@ -226,7 +227,18 @@ if plan_parts.publish(db, plan["id"]) is False:
 
     def parts_complete(self, body: dict) -> dict:
         daemon = {"owner": self.owner, "member": self.member}[body["who"]]
-        self.in_daemon(daemon, self.COMPLETE_PART, body["doc"], body["part"])
+        plan = self.in_daemon(daemon, self.COMPLETE_PART, body["doc"], body["part"])
+
+        def merged() -> dict | None:
+            # The running engine reports it, signed in as this person.
+            self._lr_daemon(daemon, "POST", f"/plans/{plan}/sync", {})
+            status, got = self._lr_daemon(daemon, "GET", f"/analysis-docs/{body['doc']}")
+            if status != 200:
+                return None
+            items = ((((got or {}).get("design") or {}).get("ownership") or {}).get("parts") or {}).get("items") or []
+            return next((i for i in items if i["id"] == body["part"] and i["state"] == "merged"), None)
+
+        tc.look(f"the Library to show {body['part']} merged", merged, step=tc.SERVER_STEP)
         return {}
 
     def lr_rules(self, body: dict) -> dict:

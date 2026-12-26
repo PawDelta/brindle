@@ -78,7 +78,7 @@ NOT_IN_BROWSER = ("UC-70", "UC-80")
 # its 120 signed-in calls a minute (`bearer_ip`) are everyone's: inbox-supervisors, settings-off and
 # threads-attachments, which test no limit, run with five times them.
 SERVER_ENV = {"library-rules.real.ts": {"BRINDLE_PLAN_OWNERSHIP": "1"},
-              "plan-parts.real.ts": {"BRINDLE_PLAN_OWNERSHIP": "1"},
+              "plan-parts.real.ts": {"BRINDLE_PLAN_OWNERSHIP": "1", "BRINDLE_E2E_RATE_LIMIT_SCALE": "5"},
               **{spec: {"BRINDLE_E2E_RATE_LIMIT_SCALE": "5"}
                  for spec in ("inbox-supervisors.real.ts", "settings-off.real.ts", "threads-attachments.real.ts")}}
 LOG_LINES = 30                              # of the server's and each daemon's log, in a draft finding

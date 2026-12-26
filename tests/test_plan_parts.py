@@ -14,7 +14,7 @@ from brindle import plan_ownership as po
 from brindle.daemon.app import build_app
 from brindle.db import Task
 from brindle.pro import analysis_docs as ad
-from brindle.pro import auth
+from brindle.pro import auth, shared_docs
 from brindle.service.errors import ServiceError
 from conftest import sh
 from test_chat_link import FakeApi
@@ -143,6 +143,35 @@ def library(db, session, checkout, monkeypatch):  # noqa: F811 - fixtures
 
 def sync(db, pid, lib):
     po.at_sync(db, pid, {"ownership": lib.block()})
+
+
+def test_channel_plan_event_syncs_the_local_build(db, library, monkeypatch):
+    pid = po.take_parts(db, DOC, 3, ["api"])["plan_id"]
+    api = FakeApi(org="org_1", convs={"general": []})
+    api.sub = library.me
+    link = signed_in(monkeypatch, api)
+    async def notice(seq):
+        page = {"events": [{"seq": seq, "t": "plan", "doc": DOC}]}
+        await link._take_page("general", link._epoch_of("general"), page)
+
+    async def receive():
+        loop = asyncio.get_running_loop()
+
+        def read(connection, plan_id, **kwargs):
+            block = library.block()
+            if "schema" not in library.claims:
+                # The first answer is already on its way when a second take arrives.
+                library.held_by("u_jon", "schema")
+                asyncio.run_coroutine_threadsafe(notice(2), loop).result()
+            po.at_sync(connection, plan_id, {"ownership": block})
+
+        monkeypatch.setattr(shared_docs, "sync", read)
+        await notice(1)
+        await asyncio.gather(*link._tasks)
+
+    asyncio.run(receive())
+    schema = next(w for w in plans._board(db, plans._row(db, pid)) if w["id"] == "schema")
+    assert schema["holder"] == person("u_jon")
 
 
 def assign(pid, part):

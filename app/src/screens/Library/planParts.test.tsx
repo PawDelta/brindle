@@ -98,6 +98,19 @@ const actions = (id: string) => [...row(id).querySelectorAll("[data-action]")].m
 const press = (id: string, action: string) => fireEvent.click(row(id).querySelector(`[data-action="${action}"]`)!);
 const both = ["board", "panel"] as const;
 
+it("keeps an open plan through a rate-limited read and updates it on the next change", async () => {
+  const got = library();
+  await places.panel(got);
+  await waitFor(() => expect(actions("index")).toContain("take-part"));
+  const page = row("page");
+  vi.mocked(got.client.doc).mockRejectedValueOnce(new DaemonError("rate_limited", "busy", 429));
+  await act(async () => { libraryChanged(); });
+  expect(row("page")).toBe(page);
+  got.change("index", { holder: SAM, since: 25, state: "queued", can: {} });
+  await act(async () => { libraryChanged(); });
+  expect(row("index").dataset.holder).toBe("sam");
+});
+
 it("refreshes an open part once for a burst of teammate changes and again after a replay gap", async () => {
   const got = library();
   await places.panel(got);

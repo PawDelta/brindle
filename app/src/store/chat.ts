@@ -455,7 +455,7 @@ export type ChatAction =
   | { type: "chat_hold"; conv: string; root?: number; opened: number; seq: number }
   | { type: "chat_close"; conv: string; root?: number }
   | { type: "chat_pending"; pending: ChatPendingDTO; mode?: "insert" | "resend" | "discard" }
-  | { type: "chat_read"; conv: string; read_seq: number; mentions: number; root?: number }
+  | { type: "chat_read"; conv: string; read_seq: number; mentions: number; root?: number; head?: number; unread?: boolean }
   | { type: "chat_me"; me: ChatMeDTO };
 
 export const initialChat: ChatState = {
@@ -818,7 +818,8 @@ export function reduceChat(state: ChatState, action: ChatAction | { type: string
       const row = state.convs[action.conv];
       if (!row) return state;
       const convs = { ...state.convs, [action.conv]: { ...row, read_seq: action.read_seq, mentions: action.mentions,
-        unread: (row.head ?? 0) > action.read_seq } };
+        // Only the daemon knows if the tail consists entirely of plan notices. A newer head wins.
+        unread: (row.head ?? 0) > action.read_seq && !(action.unread === false && (action.head ?? 0) >= (row.head ?? 0)) } };
       return { ...state, convs };
     }
     case "chat_me":
