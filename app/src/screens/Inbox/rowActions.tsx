@@ -63,7 +63,7 @@ export function itemDetail(item: InboxItemDTO): ReactNode {
     const fix = item.fix ? FIXES[item.fix] : undefined;
     return fix ? <span>{fix.help}</span> : item.detail ? <span className="line-clamp-3">{item.detail}</span> : null;
   }
-  if (item.kind === "question" || item.kind === "pr_ready" || item.kind === "review_requested") return null;
+  if (item.kind === "question" || item.kind === "pr_ready" || item.kind === "review_requested" || item.kind === "github_review") return null;
   if (item.detail && item.kind !== "credentials" && item.kind !== "login" && !PROVIDER_SWITCH_KINDS.includes(item.kind)) {
     return <span className="line-clamp-3">{item.detail}</span>;
   }

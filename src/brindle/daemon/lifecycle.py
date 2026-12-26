@@ -1861,6 +1861,24 @@ def _sync_shared_docs() -> None:
     except Exception:  # noqa: BLE001 - a sync must never stop the watch
         log.debug("brindle: couldn't sync shared plans", exc_info=True)
     _poll_review_queue()
+    _refresh_github_reviews()
+
+
+@sweep_timing.timed("github_reviews")
+def _refresh_github_reviews() -> None:
+    """inbox_github.refresh: it needs no brindle account, only the person's GitHub
+    sign-in; a failure is only logged."""
+    from brindle import inbox_github
+    from brindle.db import DB
+
+    try:
+        db = DB()
+        try:
+            inbox_github.refresh(db)
+        finally:
+            db.conn.close()
+    except Exception:  # noqa: BLE001 - a poll must never stop the watch
+        log.debug("brindle: couldn't refresh the GitHub review requests", exc_info=True)
 
 
 @sweep_timing.timed("share_invites")

@@ -1962,6 +1962,7 @@ export interface InboxItemDTO {
   read?: boolean | null;
   reason: string;
   related?: InboxRelatedDTO[] | null;
+  repository?: string | null;
   request_id?: string | null;
   root_id?: string | null;
   section?: string | null;

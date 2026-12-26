@@ -21,9 +21,9 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 
-from brindle import (agents, autopilot, bus, git, identity_lock, inbox_related, inbox_team, jobs, knowledge,
-                     paths, permission_routing, permissions, prompt_answer, provider_switch, session_sync, sessions, tmux,
-                     signin_pause, status_cache, view, worker_prompts)
+from brindle import (agents, autopilot, bus, git, identity_lock, inbox_github, inbox_related, inbox_team, jobs,
+                     knowledge, paths, permission_routing, permissions, prompt_answer, provider_switch, session_sync,
+                     sessions, tmux, signin_pause, status_cache, view, worker_prompts)
 from brindle.config import load_repo_config
 from brindle.daemon.holds import HOLDS, LEASE_SECONDS
 from brindle.db import DB, Agent, Workspace, request_subagent
@@ -387,6 +387,8 @@ def _dismiss_key(item: InboxItemDTO) -> str:
         return permission_dismiss_key(item.agent_id, item.permission.request_id)
     if item.kind == "job_incident" and item.request_id:
         return item.request_id
+    if item.kind == inbox_github.KIND:
+        return json.dumps([item.kind, item.request_id])   # one request, whatever the PR is titled later
     if item.kind in ("pr_opened", "pr_failed", "pr_ready") and item.request_id:
         return json.dumps([item.kind, item.root_id, item.request_id])
     if item.kind in ("plan_compare", "plan_compared"):
@@ -586,7 +588,8 @@ def items(db: DB, repo_root: str | None, panes: dict[str, bool] | None = None,
                  + _plan_approval_items(db, repo_root, _not_the_final(approvals, review_items))
                  + _unlocked(plans.comparison_inbox_items(db, repo_root, me)) + _setup_items()
                  + _worker_consents(db, repo_root)
-                 + _org_blocks(db, repo_root) + notices + team_items + waiting)
+                 + _org_blocks(db, repo_root) + notices + team_items + waiting
+                 + inbox_github.items(db, repo_root))
     # Requests can outlive the live snapshot (notably document requests).
     # Paused sessions keep theirs, but dismissed/replaced workers do not ask
     # for attention again just because a historical request is still stored.
