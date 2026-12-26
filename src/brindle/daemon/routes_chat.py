@@ -682,7 +682,7 @@ def chat_members(db: DB, params: Params, body: Body) -> dict:
                 if isinstance(m, dict):
                     person = ChatMemberDTO(kind="person", sub=m.get("sub"), handle=m.get("handle"), name=m.get("name"),
                                            member=not m.get("former"), ai=bool(m.get("ai"))).to_json()
-                    person.update({flag: m[flag] for flag in ("can_open_plan", "can_take_plan")
+                    person.update({flag: m[flag] for flag in ("can_open_plan", "can_take_plan", "can_take_part")
                                    if isinstance(m.get(flag), bool)})
                     members.append(person)
             return {"members": members}

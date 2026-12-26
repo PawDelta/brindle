@@ -37,12 +37,13 @@ SCRIPTS = tc.ROOT / "tests" / "fixtures" / "scripted_claude"
 STAND_IN = Path(__file__).resolve().parent / "scripted_claude.py"
 ORIGINS = "origins"         # in a run's folder: the bare repositories standing in for github.com
 # The git remote helper a stand-in origin is fetched through, ``git-remote-journey <remote> <url>``: it serves
-# https://<address>.git from ORIGINS/<address>.git, and only to read (a push is refused here, on this machine).
+# https://<address>.git from ORIGINS/<address>.git. The plan-parts journey also publishes to its bare repo.
 REMOTE_HELPER = """#!/bin/sh
 while read -r line; do
   case "$line" in
     capabilities) printf 'connect\\n\\n' ;;
     "connect git-upload-pack") echo; exec git upload-pack {origins}/"${{2#https://}}" ;;
+    {receive}
     "") exit 0 ;;
     *) exit 1 ;;
   esac
@@ -110,7 +111,11 @@ class ScriptedOwner(tc.Daemon):
         # (providers.engine_invocation): this checkout's, never another install.
         _program(self.bin / "brindle", f"#!/bin/sh\nPYTHONPATH={q(str(tc.ROOT / 'src'))} "
                                        f"exec {q(sys.executable)} -P -m brindle \"$@\"\n")
-        _program(self.bin / "git-remote-journey", REMOTE_HELPER.format(origins=q(str(work / ORIGINS))))
+        origins = q(str(work / ORIGINS))
+        receive = ('"connect git-receive-pack") if [ "$2" = https://github.com/acme/plan-parts.git ]; then '
+                   f'echo; exec git receive-pack {origins}/github.com/acme/plan-parts.git; fi; exit 1 ;;'
+                   if script == "plan-parts" else "")
+        _program(self.bin / "git-remote-journey", REMOTE_HELPER.format(origins=origins, receive=receive))
         _program(self.bin / "gh", "#!/bin/sh\nexit 1\n")     # it would ask github.com about these addresses
 
     def env(self) -> dict:
@@ -137,11 +142,11 @@ class ScriptedOwner(tc.Daemon):
         subprocess.run(["tmux", "-L", self.tmux, "kill-server"], capture_output=True, check=False)
 
 
-def daemons(script: str | None) -> Callable[[str, tc.Server, Path], tc.Daemon]:
-    """team_chat_e2e.Run's ``make``: the owner's a ScriptedOwner replaying ``script``, if one is named."""
+def daemons(script: str | None, *, both: bool = False) -> Callable[[str, tc.Server, Path], tc.Daemon]:
+    """Use the named script for the owner, and also for the member if both start sessions."""
     if script is None:
         return tc.Daemon
-    return lambda name, server, work: (ScriptedOwner(name, server, work, script) if name == "owner"
+    return lambda name, server, work: (ScriptedOwner(name, server, work, script) if name == "owner" or both
                                        else tc.Daemon(name, server, work))
 
 
