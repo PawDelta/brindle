@@ -91,7 +91,7 @@ def _claim_cull() -> bool:
     return cull.claim(time.time())
 
 
-def _git_stamp(snap: list[dict]) -> dict[str, tuple]:
+def _git_stamp(snap: list[dict]) -> dict[str, tuple | None]:
     """Each shown worktree's git stamp now, without git (status_cache.stamp): a
     commit, a stage or a ref move in one of them changes it, and so does its
     safety look coming due, so a read is due. Nothing for a workspace with no
@@ -103,16 +103,14 @@ def _git_stamp(snap: list[dict]) -> dict[str, tuple]:
     return out
 
 
-def _git_observed(snap: list[dict]) -> dict[str, tuple]:
+def _git_observed(snap: list[dict]) -> dict[str, tuple | None]:
     """The stamps the status cache left when it last counted each shown
     worktree: the baseline a successful read sets, so that a change made since
     the count (even during the read) is a change, not a part of the view."""
     out = {}
     for ws in snap:
         if ws.get("base_branch") and ws.get("path") and os.path.isdir(ws["path"]):
-            got = status_cache.observed(ws["path"])
-            if got is not None:
-                out[ws["path"]] = got
+            out[ws["path"]] = status_cache.observed(ws["path"])
     return out
 
 

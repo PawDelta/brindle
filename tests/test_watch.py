@@ -328,7 +328,8 @@ def test_nothing_changed_means_no_full_read_until_an_event_or_a_git_change(brind
     with a minute rollover, and a first idle check before the event: a new event
     brings a read at once; a file staged in a shown worktree (git's own files move)
     within an idle check; an unstaged edit deep in a tracked folder, which no
-    stamp shows, within the status cache's safety look (TTL after its last count)."""
+    stamp shows, within the status cache's safety look (TTL after its last count).
+    Losing and restoring the .git pointer each brings one read."""
     import time as t
     from types import SimpleNamespace
 
@@ -338,12 +339,14 @@ def test_nothing_changed_means_no_full_read_until_an_event_or_a_git_change(brind
         monkeypatch.setenv(f"GIT_{role}_EMAIL", "t@example.com")
     repo = tmp_path / "wt"
     repo.mkdir()
-    git.run(["init", "-q", "-b", "main"], repo)
+    git.run(["init", "-q", "-b", "main", "--separate-git-dir", str(tmp_path / "gitdir")], repo)
     (repo / "a.txt").write_text("a\n")
     (repo / "sub" / "deep").mkdir(parents=True)
     (repo / "sub" / "deep" / "x.txt").write_text("x\n")
     git.run(["add", "-A"], repo)
     git.run(["commit", "-qm", "init"], repo)
+    dotgit = repo / ".git"
+    pointer = dotgit.read_text()
     shown = [{"path": str(repo), "base_branch": "main", "agents": []}]
     start = 1_700_000_000 - 1_700_000_000 % 60 + 29.0
     now, reads, marks, db = [start], [], {}, DB()
@@ -367,10 +370,19 @@ def test_nothing_changed_means_no_full_read_until_an_event_or_a_git_change(brind
             if ticks[0] == 100:  # an unstaged edit two folders down: the stamps don't move
                 (repo / "sub" / "deep" / "x.txt").write_text("changed\n")
                 marks["nested"] = now[0]
-            return ord("q") if ticks[0] > 185 else -1
+            if ticks[0] == 185:
+                dotgit.unlink()
+                marks["unreadable"] = now[0]
+            if ticks[0] == 210:
+                dotgit.write_text(pointer)
+                marks["restored"] = now[0]
+            return ord("q") if ticks[0] > 235 else -1
 
     def snapshot(*a, **k):
-        dirty = len(status_cache.cached_status(repo, "main", now=now[0]).dirty_files)
+        try:
+            dirty = len(status_cache.cached_status(repo, "main", now=now[0]).dirty_files)
+        except git.GitError:
+            dirty = None
         reads.append((now[0], dirty))
         return shown
 
@@ -393,11 +405,13 @@ def test_nothing_changed_means_no_full_read_until_an_event_or_a_git_change(brind
         monkeypatch.setattr(target, value)
     watch._loop(Scr(), None)
     times = [at for at, _ in reads]
-    assert len(reads) == 4                       # the first read, the event, the staged file, the safety look
+    assert len([at for at in times if at < marks["unreadable"]]) == 4
     assert times[0] == start and times[1] == marks["event"]          # no read at the first idle check
     assert 0 <= times[2] - marks["git"] <= watch.IDLE_SECONDS + watch.REFRESH_SECONDS
     assert status_cache.TTL <= times[3] - times[2] <= status_cache.TTL + watch.IDLE_SECONDS + watch.REFRESH_SECONDS
     assert reads[3][1] == reads[2][1] + 1        # the unstaged edit is in the count it reads
+    assert [dirty for at, dirty in reads if marks["unreadable"] <= at < marks["restored"]] == [None]
+    assert [dirty for at, dirty in reads if at >= marks["restored"]] == [reads[3][1]]
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="curses sidebar loop: watch.run refuses on Windows (no curses module to patch or draw with)")
