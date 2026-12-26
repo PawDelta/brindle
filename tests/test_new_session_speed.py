@@ -141,7 +141,8 @@ def test_a_start_over_the_size_limit_is_refused_before_it_is_read_whole(db, monk
                 requested.append(chunk)
                 yield chunk
 
-    response = asyncio.run(routes_actions._endpoint(routes_actions.start_session, routes_actions._start_limit)(Request()))
+    [route] = [r for r in routes_actions.ROUTES if r.path == "/v1/sessions" and "POST" in r.methods]
+    response = asyncio.run(route.endpoint(Request()))
     assert response.status_code == 413
     assert len(requested) == 2
 
