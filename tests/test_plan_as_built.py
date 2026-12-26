@@ -138,6 +138,7 @@ def test_compare_reaches_a_running_session_once_and_the_build_goes_on(db, worktr
     assert building(db, plan_id) == BUILDING_1
 
 
+@pytest.mark.variant("A compare requested by another supervisor must never be attributed to the person.")
 def test_other_supervisors_compare_request_queues_a_system_notice(db, worktree_session, monkeypatch):  # noqa: F811
     root, plan_id = worktree_session
     build_version_1(db, plan_id)
