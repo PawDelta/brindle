@@ -66,7 +66,7 @@ def test_seed_carries_the_supervisors_own_pushes_and_prs(db, session, tmp_path):
     assert "head fix/three" in seed and "opened PR #415" not in seed
 
 
-def latest_seed(db, session, tmp_path, lead: str) -> tuple[str, str, str, str]:
+def latest_seed(db, session, tmp_path, lead: str) -> tuple[str, str, str]:
     session(supervisor_state=True)
     request = "Please change the restart seed. " + "Here is the detail of it. " * 120 + "REQUEST-ENDS-HERE"
     answer = "Here is what I found. " + "One finding after another. " * 80 + "ANSWER-ENDS-HERE"
