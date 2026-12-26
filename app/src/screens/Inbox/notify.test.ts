@@ -227,6 +227,49 @@ it("keeps held live messages when the app quits while their delivery is pending"
   } finally { stop(); vi.useRealTimers(); }
 });
 
+it.each(["denied", "error"])("releases the queue after a permission %s", async (outcome) => {
+  vi.useFakeTimers();
+  vi.setSystemTime(100_000);
+  const initial = createAppStore();
+  const stopInitial = watchInbox(initial, { notify: () => {}, count: () => {} });
+  initial.dispatch({ type: "chat_state", state: signedIn() });
+  initial.dispatch({ type: "snapshot", workspaces: [], inbox: [] });
+  stopInitial();
+  let permitted = false;
+  const sent = vi.fn();
+  const sink = tauriSink({ isPermissionGranted: async () => {
+    if (!permitted && outcome === "error") throw new Error("permission unavailable");
+    return permitted;
+  }, requestPermission: async () => permitted ? "granted" : "denied",
+    sendNotification: sent, registerActionTypes: async () => {}, onAction: async () => {} }, undefined, null);
+  const message = (seq: number, created_at: number): InboxItemDTO => ({ kind: "chat_mention", reason: "", created_at, read: false,
+    item_key: `chat:c_general:${seq}`, chat: { key: `chat:c_general:${seq}`, org: "o_acme", conv: "c_general", seq } });
+  const rows = [message(4, 150), message(5, 250)];
+  vi.setSystemTime(200_000);
+  const store = createAppStore();
+  const stop = watchInbox(store, { notify: sink.notify, count: () => {} });
+  try {
+    store.dispatch({ type: "chat_state", state: signedIn() });
+    store.dispatch({ type: "snapshot", workspaces: [], inbox: [rows[0]] });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(sent).not.toHaveBeenCalled();
+    permitted = true;
+    vi.setSystemTime(300_000);
+    store.dispatch({ type: "snapshot", workspaces: [], inbox: rows });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(sent).toHaveBeenCalledTimes(1);
+    stop();
+    vi.setSystemTime(400_000);
+    const reopened = createAppStore();
+    const stopReopened = watchInbox(reopened, { notify: sink.notify, count: () => {} });
+    reopened.dispatch({ type: "chat_state", state: signedIn() });
+    reopened.dispatch({ type: "snapshot", workspaces: [], inbox: rows });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(sent).toHaveBeenCalledTimes(outcome === "error" ? 2 : 1);
+    stopReopened();
+  } finally { stop(); vi.useRealTimers(); }
+});
+
 it("chat_reliability announces missed mentions and DMs once on the first owned read", async () => {
   vi.useFakeTimers();
   try {
