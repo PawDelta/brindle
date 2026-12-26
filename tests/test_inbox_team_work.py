@@ -107,9 +107,20 @@ def test_set_aside_without_asked_at_uses_only_a_known_original_time(db, server):
 
 
 def test_failed_and_incomplete_reads_keep_the_last_complete_rows(db, server):
+    def unavailable():
+        return any(i.kind == inbox_team.WAITS_UNAVAILABLE for i in inbox.items(db, None))
+
     server.status = 503
     lifecycle._poll_review_queue()
-    assert any(i.kind == inbox_team.WAITS_UNAVAILABLE for i in inbox.items(db, None))
+    assert unavailable()
+
+    server.status = 200
+    lifecycle._poll_review_queue()
+    assert sent(db) == []
+    server.status = 503
+    lifecycle._poll_review_queue()
+    assert sent(db) == []
+    assert not unavailable()
 
     server.status = 200
     server.sent = [work("export")]
@@ -123,11 +134,12 @@ def test_failed_and_incomplete_reads_keep_the_last_complete_rows(db, server):
     }
     lifecycle._poll_review_queue()
     assert sent(db) == kept
-    assert any(i.kind == inbox_team.WAITS_UNAVAILABLE for i in inbox.items(db, None))
+    assert not unavailable()
 
     server.status = 503
     lifecycle._poll_review_queue()
     assert sent(db) == kept
+    assert not unavailable()
 
 
 def test_waits_are_private_to_the_captured_account_and_org(db, server):

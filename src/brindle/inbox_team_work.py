@@ -35,7 +35,6 @@ class Wait:
 class Snapshot:
     incoming: tuple[Wait, ...] | None
     sent: tuple[InboxItemDTO, ...]
-    unavailable: bool = False
 
 
 _lock = Lock()
@@ -159,7 +158,8 @@ def poll(db, signed, *, org: str | None, signin: str | None) -> None:
         result = Snapshot(incoming, _sent(read, sent, previous)) if (
             incoming is not None and sent is not None) else None
     except (AttributeError, KeyError, TypeError, ValueError, auth.AuthError, OSError):
-        result = Snapshot(previous.incoming if previous else None, previous.sent if previous else (), unavailable=True)
+        # A complete empty read is also known. Only a first failure needs a notice.
+        result = previous if previous is not None else Snapshot(None, ())
     with _lock:
         # A manual refresh can finish while the watch's read is still in flight.
         if _pending.get(key) is not ticket:

@@ -151,8 +151,7 @@ function ShelfContent({ items, renderDetail, sectionRef, remind, openWork, unava
     row?.scrollIntoView?.({ block: "nearest" });
   }, [open, selectedKey]);
 
-  const status = unavailable && <p className={visible ? "pb-2 text-xs text-ink-3" : "inbox-shelf-empty"}
-    role="status" data-state="team-waits-unavailable">Couldn’t refresh Team chat waits</p>;
+  const status = unavailable && <p className="inbox-shelf-empty" role="status">Can't reach Team chat right now</p>;
   if (!visible) return status || <p className="inbox-shelf-empty">Nothing sent to teammates right now</p>;
 
   // A feed update can arrive before an action's response. Keep the same keyed
@@ -203,7 +202,7 @@ function ShelfContent({ items, renderDetail, sectionRef, remind, openWork, unava
       return !open && first && namesByFirst.get(first)?.size === 1 ? first : name;
     }).filter(Boolean);
     const who = names.length === waiting.length && names.length ? names.join(", ")
-      : work && !person ? "the organization" : revision || work ? "a teammate" : `${waiting.length} ${waiting.length === 1 ? "person" : "people"}`;
+      : work && !person ? "The organization" : revision || work ? "A teammate" : `${waiting.length} ${waiting.length === 1 ? "person" : "people"}`;
     const landed = arrivals.has(key);
     const sentAt = open && !work ? remind?.offer(item)?.sentAt : undefined;
     return <button type="button" className="inbox-shelf-row" data-arrived={landed || undefined} data-shelf-key={key}
@@ -224,7 +223,7 @@ function ShelfContent({ items, renderDetail, sectionRef, remind, openWork, unava
       <span className="min-w-0">
         <span className="block truncate font-medium text-ink" data-shelf-title>{item.detail || item.reason}</span>
         <span className="block truncate text-xs text-ink-2">
-          {work ? `Waiting on ${who}` : `${who} to ${revision ? "revise" : "approve"}`}{asked != null && <span className={open ? undefined : "inbox-shelf-age"}> · {open ? "asked " : ""}{formatAgo(asked)}</span>}
+          {who} to {work ? "do" : revision ? "revise" : "approve"}{asked != null && <span className={open ? undefined : "inbox-shelf-age"}> · {open ? "asked " : ""}{formatAgo(asked)}</span>}
           {open && !revision && approved > 0 && ` · ${approved} approved`}
           {sentAt !== undefined && ` · reminded ${formatAgo(sentAt / 1000)}`}
         </span>

@@ -2,6 +2,7 @@
 
 import type { DaemonClient } from "../src/api/client";
 import type { InboxItemDTO, SharedDesignDTO } from "../src/api/schema";
+import type { ChatRequestDTO } from "../src/store/chat";
 import { dismissChatHint } from "../src/store/storage";
 import { seenAt } from "../src/screens/Inbox/items";
 import type { FakeDaemon } from "../src/test/fakeDaemon";
@@ -65,11 +66,12 @@ const offeredPlan: SharedDesignDTO = {
 export const inboxMain: InboxItemDTO[] = [invite, { ...review(csv.id, csv.title), decision_count: csv.decisions.length }, prReady,
   ...retries, billing, rateLimits];
 
+const shelfNow = Math.floor(Date.now() / 1000);
 const shelfItems: InboxItemDTO[] = ["Audit log export", "Pricing page", "Webhook delivery"].map((title, index) => ({
   kind: "waiting_approval", reason: "Approval requested", detail: title, read: true, root_id: "sup-42", doc: `d_shelf_${index}`,
   waiting_approval: {
     plan: `v_demo_${index}`, version: 1, waiting_on: [index === 2 ? sam : ana], approved_by: index === 0 ? [chen] : [],
-    asked_at: Date.now() / 1000 - (4 - index) * 86400, holding_up: `The build, ${[6, 3, 4][index]} tasks`,
+    asked_at: shelfNow - (4 - index) * 86400, holding_up: `The build, ${[6, 3, 4][index]} tasks`,
   },
 }));
 const revisionWait: InboxItemDTO = {
@@ -85,12 +87,18 @@ export function prepareInboxDesign(daemon: FakeDaemon): void {
     text: "The release notes are ready for a look.", kind: "message" as const };
   chat.state.conversations?.push({ conv: "dm-sam", type: "dm", head: 1, read_seq: 0, unread: true });
   chat.messages["dm-sam"] = [direct];
-  chat.requests = [
+  const exportDocs: ChatRequestDTO = {
+    request: "wr_export_docs", kind: "work", state: "submitted", conv: "c_general", mine: "sender",
+    from: { kind: "person", sub: "u_david" }, to: { sub: sam.sub },
+    title: "Tidy the export docs", created_at: shelfNow - 2 * 86400,
+  };
+  const incomingRequests: ChatRequestDTO[] = [
     { request: "wr_flag", kind: "work", state: "submitted", conv: "c_general", from, to: { sub: "u_david" },
       mine: "assignee", title: "Rename the export flag", actions: ["accept", "reject"] },
     { request: "wr_plan", kind: "work", state: "submitted", offer: "plan", conv: "c_general", from, to: { sub: "u_david" },
       mine: "assignee", title: offeredPlan.title, about: { plan: offeredPlan.id } },
   ];
+  chat.requests = [...incomingRequests, exportDocs];
   chat.people.push(...[ana, sam].map((who) => ({ kind: "person" as const, ...who })));
   daemon.data.chat = chat;
   if (daemon.data.account?.signed_in) daemon.data.account = { ...daemon.data.account, org_id: "o_acme", subject: "u_david" };
@@ -101,7 +109,7 @@ export function prepareInboxDesign(daemon: FakeDaemon): void {
     { kind: "chat_direct", reason: "Messaged you", excerpt: direct.text, item_key: direct.id, read: false,
       inbox_group: "from_team", from_person: sam,
       chat: { key: direct.id, org: "o_acme", conv: "dm-sam", seq: direct.seq, sender: from, sender_kind: "person" } },
-    ...chat.requests.map((request): InboxItemDTO => {
+    ...incomingRequests.map((request): InboxItemDTO => {
       const key = `chat-req:${request.request}`;
       const waiting = request.state === "submitted";
       return { kind: "chat_work_request", reason: "Asked for work", excerpt: request.title, item_key: key, read: !waiting,
@@ -109,7 +117,11 @@ export function prepareInboxDesign(daemon: FakeDaemon): void {
         chat: { key, org: "o_acme", conv: "c_general", conv_name: "general", request: request.request, waiting,
           offer: request.offer, sender: from, sender_kind: "person" } };
     }),
-    ...shelfItems,
+    ...shelfItems.slice(0, 2),
+    { kind: "sent_work_request", reason: "Work requested", detail: exportDocs.title, read: true, inbox_group: "from_team",
+      request_id: exportDocs.request, item_key: `chat-req:${exportDocs.request}`, to_person: sam,
+      created_at: exportDocs.created_at, set_aside: false },
+    ...shelfItems.slice(2),
     revisionWait,
   ];
   const minutes = [12, 2880, 180, 28, 15, 60, 1440];

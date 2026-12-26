@@ -576,8 +576,8 @@ def items(db: DB, repo_root: str | None, panes: dict[str, bool] | None = None,
             reviews, team_items, sent = _merge_team_waits(db, me, org_id, shared, reviews, team_items)
             if repo_root is None:
                 waiting.extend(sent)
-                if shared.unavailable:
-                    waiting.append(InboxItemDTO(kind=inbox_team.WAITS_UNAVAILABLE, reason="Team waits unavailable",
+                if shared.incoming is None:
+                    waiting.append(InboxItemDTO(kind=inbox_team.WAITS_UNAVAILABLE, reason="Can't reach Team chat right now",
                                                 read=True))
         review_items = [i for i in reviews if i.kind != inbox_team.CHANGES or i.doc not in team_changes]
         requested_docs = {i.doc for i in reviews if i.kind == inbox_team.REVIEW}

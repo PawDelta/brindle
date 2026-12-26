@@ -33,7 +33,7 @@ it("opens a revision request with the plan and note, without author actions", as
   const work: InboxItemDTO = {
     kind: "sent_work_request", reason: "Work requested", detail: "Check the export",
     request_id: "wr_export", to_person: { sub: "ana", name: "Ana" },
-    created_at: Math.floor(Date.now() / 1000) - 300, set_aside: true, set_aside_note: "After close",
+    created_at: Math.floor(Date.now() / 1000) - 2 * 86400, set_aside: true, set_aside_note: "After close",
   };
   const navigate = vi.fn();
   const daemon = new FakeDaemon({ inbox: [item, work] });
@@ -47,17 +47,18 @@ it("opens a revision request with the plan and note, without author actions", as
   expect(shelf.queryByRole("button", { name: /Change approver|Withdraw/ })).toBeNull();
   expect(shelf.getByText("Cover rollback.")).toBeTruthy();
   expect(shelf.getByTestId("row-go")).toBeTruthy();
-  const workRow = shelf.getByRole("button", { name: /Check the export.*Ana/ });
+  const workRow = shelf.getByRole("button", { name: /Check the export.*Ana to do\s*· asked 2d ago/ });
   expect(waitingCount(store.getState())).toBe(0);
   expect(workRow.closest("[data-remind-state]")).toBeNull();
   expect(shelf.queryByText("After close")).toBeNull();
   fireEvent.click(workRow);
   expect(navigate).toHaveBeenCalledWith({ screen: "chat-request", request: "wr_export" });
 
-  daemon.data.inbox = [{ kind: "team_waits_unavailable", reason: "Team waits unavailable", read: true }];
+  daemon.data.inbox = [{ kind: "team_waits_unavailable", reason: "Can't reach Team chat right now", read: true }];
   await act(() => sync.refresh());
   expect(screen.queryByRole("region", { name: "Sent to teammates" })).toBeNull();
-  expect(screen.getAllByRole("status").some((status) => status.dataset.state === "team-waits-unavailable")).toBe(true);
+  expect(screen.getByText("Can't reach Team chat right now").getAttribute("role")).toBe("status");
+  expect(screen.queryByText("Nothing sent to teammates right now")).toBeNull();
 });
 
 it("shows three previews and restores the expanded shelf's scroll position", () => {
