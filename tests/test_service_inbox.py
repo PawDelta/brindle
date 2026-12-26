@@ -2,16 +2,20 @@
 
 import json
 import time
+from types import SimpleNamespace
 from unittest.mock import patch
 
 import pytest
 
-from brindle import bus, identity_lock, inbox_related, inbox_team, kb, knowledge, workspaces
+from brindle import (bus, company_identity, company_login, identity_lock, inbox_related, inbox_team, kb,
+                     provider_homes, providers, signin_pause, visuals, workspaces)
 from brindle.db import DB, Agent, Workspace
-from brindle.pro import status as org_status
+from brindle.pro import auth, review_queue, status as org_status
 from brindle.service import inbox
 from brindle.service.dto import InboxItemDTO, PersonDTO, WaitingApprovalDTO
 from test_plans import asked
+
+_REAL_SIGNIN_CHECK = signin_pause.check
 
 
 @pytest.mark.parametrize("kind", ["question", inbox_team.COMMENT])
@@ -21,9 +25,22 @@ def test_items_enriches_visible_questions(db, tmp_path, monkeypatch, kind):
     question = "Does runbook.md cover certificate rotation?"
     monkeypatch.setattr(inbox, "_my_sub", lambda: owner)
     monkeypatch.setattr(inbox_related, "_BUDGET", 1)
-    monkeypatch.setattr(knowledge, "repo_key", lambda repo, **kwargs: "example.com/team/project")
-    (tmp_path / "runbook.md").write_text("# Runbook\n\n## Certificates\n\nCertificate rotation uses the issuer.\n")
-    source = kb.add_source(db, knowledge.repo_key(repo), "folder", repo)
+    dotgit = tmp_path / ".git"
+    gitdir = dotgit
+    if kind == "question":
+        dotgit.mkdir()
+        worktree_gitdir = dotgit
+    else:
+        gitdir = tmp_path / "common.git"
+        worktree_gitdir = gitdir / "worktrees" / "linked"
+        worktree_gitdir.mkdir(parents=True)
+        (worktree_gitdir / "commondir").write_text("../..\n")
+        dotgit.write_text(f"gitdir: {worktree_gitdir}\n")
+    (worktree_gitdir / "HEAD").write_text("ref: refs/heads/main\n")
+    git_config = gitdir / "config"
+    config_text = '[remote "origin"]\n\turl = https://example.com/team/project.git\n'
+    git_config.write_text(config_text)
+    source = kb.add_source(db, "example.com/team/project", "folder", repo)
     kb.sync(db, source)
     if kind == "question":
         db.add_workspace(Workspace("ws", repo, "Project", "main", "main", None, repo, None, "root", 1))
@@ -47,20 +64,140 @@ def test_items_enriches_visible_questions(db, tmp_path, monkeypatch, kind):
     def read():
         return [i for i in inbox.items(db, None, snapshot_rows=rows) if i.kind == kind]
 
+    empty, = read()
+    assert empty.to_json()["related"] == []
+    (tmp_path / "runbook.md").write_text("# Runbook\n\n## Certificates\n\nCertificate rotation uses the issuer.\n")
+    kb.sync(db, source)
     item, = read()
     result, = item.to_json()["related"]
     assert result["target"]["repo"] == repo
     assert result["target"]["section"] == "Runbook > Certificates"
     assert result["snippet"] == "Certificate rotation uses the issuer."
-    with patch.object(knowledge, "repo_key", side_effect=OSError("checkout unavailable")):
-        incomplete, = read()
-        assert "related" not in incomplete.to_json()
-    with patch.object(inbox, "_my_sub", side_effect=[owner, "other-reader"]):
+    git_config.write_text(config_text + '[include]\n\tpath = elsewhere.config\n')
+    incomplete, = read()
+    assert "related" not in incomplete.to_json()
+    git_config.write_text(config_text)
+
+    document = kb.document
+
+    def switch_while_opening_document(*args, **kwargs):
+        auth._write_marker()
+        return document(*args, **kwargs)
+
+    with patch.object(kb, "document", side_effect=switch_while_opening_document):
         assert read() == [item.model_copy(update={"related": None})]
     (tmp_path / "runbook.md").unlink()
     empty, = read()
     assert empty.to_json()["related"] == []
     inbox.dismiss_item(db, item.to_json())
+    assert read() == []
+
+
+@pytest.mark.parametrize("access", ["session", "shared_plan", "queue", "listing"])
+def test_items_uses_verified_related_access(db, tmp_path, monkeypatch, access):
+    repo = str(tmp_path)
+    owner = "reader"
+    name, org = "Current", "same"
+    monkeypatch.setattr(inbox, "_my_sub", lambda: owner)
+    monkeypatch.setattr(inbox_related, "_BUDGET", 1)
+    monkeypatch.setattr(visuals, "enabled", lambda: True)
+    monkeypatch.setattr(company_identity, "_setup", lambda: None)
+    db.add_workspace(Workspace("ws", repo, "Project", "main", "main", None, repo, None, "root", 1))
+    db.add_agent(Agent("root", "ws", "supervisor", "claude", None, "interactive", "idle", "", None, 1))
+    db.add_autopilot("root")
+    db.update_autopilot("root", state="blocked", question="Where is Certificate Rotation?")
+    rows = [{"id": "ws", "branch": "main", "agents": [{"id": "root", "status": "idle"}]}]
+    if access == "session":
+        claude_home = provider_homes.source("claude")
+        claude_home.mkdir(exist_ok=True)
+        global_config = claude_home / ".claude.json"
+        account = {"accountUuid": "original-user", "organizationUuid": org}
+        global_config.write_text(json.dumps({"oauthAccount": account}))
+        isolated_home = tmp_path / "brindle-claude"
+        isolated_home.mkdir()
+        (isolated_home / provider_homes.LOGIN_STARTED).touch()
+        monkeypatch.setenv("BRINDLE_CLAUDE_CONFIG_HOME", str(isolated_home))
+        monkeypatch.setattr(provider_homes, "_confirm", lambda *a, **kw: False)
+        monkeypatch.setattr(company_identity, "_cache", {})
+        monkeypatch.setattr(company_login, "which", lambda exe: exe)
+        monkeypatch.setattr(company_login, "run_cmd", lambda *a, **kw: (
+            0, json.dumps({"loggedIn": True, "orgName": name, "orgId": org}),
+        ))
+        db.add_agent(Agent("past", "ws", "supervisor", "claude", None, "interactive", "done", "", None, 1))
+        db.update_agent("past", name="Certificate Rotation")
+        monkeypatch.setattr(signin_pause, "_read_state", lambda: {"identity": {"past": "claude org Old name (same)"}})
+        target = ("session", "past")
+    else:
+        with db.tx() as c:
+            c.execute("INSERT INTO visuals (id, root_id, repo_root, by_agent, kind, title, rev, created_at, updated_at)"
+                      " VALUES ('plan','past',?,'past','plan','Certificate Rotation',1,1,1)", (repo,))
+            c.execute("INSERT INTO plans (id, root_id, rev, markdown, decisions, split, state, created_at, updated_at,"
+                      " owner) VALUES ('plan','past',1,'Certificate Rotation','[]','[]','open',1,1,?)", (owner,))
+            if access == "shared_plan":
+                c.execute("INSERT INTO plan_shares (plan_id, doc_id, owner, remote_rev)"
+                          " VALUES ('plan','doc_rotation',?,4)", (owner,))
+            else:
+                c.execute("UPDATE plans SET library_doc_id='doc_rotation' WHERE id='plan'")
+        target = ("shared_plan", "doc_rotation")
+        if access == "queue":
+            monkeypatch.setattr(review_queue, "_seen", {})
+            monkeypatch.setattr(review_queue, "_verified", {})
+            reply = {"requests": [{"doc_id": target[1], "title": "Certificate Rotation"}]}
+            client = SimpleNamespace(call=lambda *a, **kw: (200, reply))
+            review_queue.poll(signed=(client, owner, None), signin=auth.signin_generation())
+        elif access == "listing":
+            from brindle.daemon import library_listings
+
+            monkeypatch.setitem(library_listings._listings, ("backend", owner, "org", "", ()),
+                                (time.monotonic(), [{"doc_id": target[1], "can_comment": True}],
+                                 auth.signin_generation(), frozenset()))
+
+    def read():
+        item, = [i for i in inbox.items(db, None, snapshot_rows=rows) if i.kind == "question"]
+        return [(r.target.kind, r.target.id) for r in item.related]
+
+    if access == "session":
+        _REAL_SIGNIN_CHECK("claude", cache=True)
+        with provider_homes.using("claude", str(tmp_path / "other-home")):
+            name, org = "Another home", "other"
+            _REAL_SIGNIN_CHECK("claude")
+        with monkeypatch.context() as m:
+            m.setattr(company_identity, "claude_identity", lambda *a: pytest.fail("Inbox must not probe Claude"))
+            assert read() == [target]
+            later = time.monotonic() + company_identity.CACHE_SECONDS + 1
+            m.setattr(signin_pause, "time", SimpleNamespace(monotonic=lambda: later))
+            global_config.write_text(json.dumps({"oauthAccount": account, "numStartups": 21}))
+            assert read() == [target]
+            source = kb.add_source(db, repo, "folder", repo)
+            (tmp_path / "runbook.md").write_text("# Runbook\n\nCertificate rotation uses the issuer.\n")
+            kb.sync(db, source)
+            doc_id = db.conn.execute("SELECT id FROM kb_docs WHERE external_id='runbook.md'").fetchone()[0]
+            document = kb.document
+
+            def switch_while_opening(*args, **kwargs):
+                global_config.write_text(json.dumps({"oauthAccount": {**account, "accountUuid": "new-user"}}))
+                return document(*args, **kwargs)
+
+            with patch.object(kb, "document", side_effect=switch_while_opening):
+                assert read() == [("document", doc_id)]
+            assert read() == [("document", doc_id)]
+            (tmp_path / "runbook.md").unlink()
+            global_config.write_text(json.dumps({"oauthAccount": account}))
+            providers.invalidate_signed_in("claude")
+            assert read() == []
+    else:
+        assert read() == [target]
+        if access == "shared_plan":
+            with db.tx() as c:
+                c.execute("INSERT INTO plan_unshares (doc_id, owner, created_at) VALUES (?, ?, 2)", (target[1], owner))
+            assert read() == [("local_plan", "plan")]
+        if access == "queue":
+            # Keep the same account, but replace its sign-in and the associated access proof.
+            auth._write_marker()
+            assert read() == [("local_plan", "plan")]
+    owner, name, org = "another-reader", "Another", "other"
+    if access == "session":
+        _REAL_SIGNIN_CHECK("claude")
     assert read() == []
 
 
