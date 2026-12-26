@@ -301,6 +301,8 @@ def test_a_refused_put_back_or_offer_changes_nothing_here(db, session, library, 
     after.pop(plan_parts.HERE), block.pop(plan_parts.HERE, None)
     plan_parts.items(block)["docs"]["code"] = library.code["docs"]
     assert after == block
+    assert [tuple(w) for w in db.conn.execute("SELECT worker_id, pushed, handed_on FROM plan_task_work")] == [
+        ("docs", refused, None)]                    # the commit the Library accepted, and no hand-over
     (Path(ws.path) / "untracked.txt").write_text("newer")
     before, library.refuse = here(), {"parts/progress": (500, {})}
     with pytest.raises(ServiceError) as e:          # pushed again, and the Library never hears of that push
@@ -322,6 +324,26 @@ def test_a_refused_put_back_or_offer_changes_nothing_here(db, session, library, 
     assert tips == [now, now]                       # one commit joins the two, however often it is tried
     assert library.code["docs"]["sha"] == now and git.is_ancestor(checkout, refused, now)      # never forced
     assert git.is_ancestor(checkout, done, now) and git.out(["diff", done, now], checkout) == ""
+
+
+@pytest.mark.variant("merged before any sync, the push goes by the block kept here: one without the code the Library "
+                     "still shows would have the part's branch replaced by force")
+def test_a_part_merged_straight_after_a_refusal_keeps_what_its_branch_had(db, session, library, checkout, monkeypatch):  # noqa: F811
+    pid = po.take_parts(db, DOC, 3, ["docs"])["plan_id"]
+    ws = launch(db, pid, "docs", checkout)
+    (Path(ws.path) / "docs.txt").write_text("edited")
+    monkeypatch.setattr(agents, "_launch", lambda db_, a, its, **kw: db_.set_status(a.id, "processing"))
+    library.refuse = {"parts/put-back": (409, {"error": "conflict"})}
+    with pytest.raises(ServiceError):
+        po.put_back_parts(db, DOC, ["docs"], stop_workers=True)
+    refused = tip(checkout, "docs")
+    sh(f"{GIT} commit -qam more", Path(ws.path))
+    workspaces.merge_back(db, ws)
+    db.update_task("t_docs", state="merged")
+    assert plan_progress.publish_progress(db, pid) is True
+    now = tip(checkout, "docs")
+    assert library.code["docs"] == {"branch": plan_parts.branch_of(DOC, "docs"), "sha": now, "merged": True}
+    assert git.is_ancestor(checkout, refused, now) and git.is_ancestor(checkout, git.head(checkout), now)
 
 
 @pytest.mark.parametrize("how", ["put back", pytest.param("offer", marks=pytest.mark.variant(

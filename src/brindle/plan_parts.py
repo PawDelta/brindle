@@ -705,10 +705,15 @@ def _leave(db: DB, doc_id: str, parts: list[str], block: dict, account: str, *, 
 
 def _go_on(db: DB, doc_id: str, what: str, stopped: dict[str, _Stopped], e: Exception, *, unknown: bool = False,
            client=None, store=None) -> None:
-    """A put-back or offer that was refused leaves this machine as it was: each worker stopped for it goes
-    on, the same task in the same worktree. Only once the Library, read again, says the part is still this
-    account's (a request that failed may have landed). When that can't be read, or an offer may have gone
-    out all the same (``unknown``), nothing is started: the supervisor is told."""
+    """After a put-back or offer that didn't go through, each worker stopped for it goes on, the same task
+    in the same worktree. The rule: a refused take, put-back or offer changes nothing the person was working
+    on (worker, task, dependencies, worktree, staged and uncommitted edits). What the Library already
+    accepted before the refusal, the pushed code and its report, stays recorded here, because the local
+    block is a copy of the Library's and must not claim less than it holds.
+
+    A worker goes on only once the Library, read again, says the part is still this account's (a request
+    that failed may have landed). When that can't be read, or an offer may have gone out all the same
+    (``unknown``), nothing is started: the supervisor is told."""
     from brindle import agents, plan_progress, plans
 
     plan_id = po._local(db, doc_id)
