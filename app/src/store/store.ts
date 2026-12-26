@@ -105,8 +105,6 @@ export interface AppState {
   settledVisuals: Record<string, number>;
   /* Confirmed message deletions for this chat account, including replies never opened here. */
   deletedMessages: ReadonlySet<string>;
-  /* Sequence-less DM rows cleared by a chat read that happened while that exact row was present. */
-  readDirectRows: ReadonlyMap<string, string>;
   /* The newest bus events, oldest first (for notifications). */
   recent: BusEvent[];
   error: string | null;
@@ -163,7 +161,6 @@ export const initialState: AppState = {
   panes: {},
   settledVisuals: {},
   deletedMessages: new Set(),
-  readDirectRows: new Map(),
   recent: [],
   error: null,
   appUpdate: null,
@@ -216,19 +213,10 @@ function visibleInChat(item: InboxItemDTO, chat: ChatState, deleted: ReadonlySet
   return !chat.removed.get(org)?.has(conv) && (!verifiedChatAccount(chat) || Object.hasOwn(chat.convs, conv));
 }
 
-const directRowSig = (item: InboxItemDTO) =>
-  JSON.stringify([item.chat?.org, item.chat?.conv, item.chat?.count ?? 1, item.excerpt ?? "", item.reason]);
-
-const convFullyRead = (conv: { head?: number; read_seq?: number; mentions?: number; unread?: boolean } | undefined) =>
-  !!conv && (conv.head ?? 0) > 0 && (conv.read_seq ?? 0) >= (conv.head ?? 0) && !conv.mentions && conv.unread !== true;
-
-function applyChatRead(inbox: InboxItemDTO[], chat: ChatState, readDirectRows: ReadonlyMap<string, string>): InboxItemDTO[] {
+function applyChatRead(inbox: InboxItemDTO[], chat: ChatState): InboxItemDTO[] {
   let changed = false;
   const next = inbox.map((item) => {
-    if (item.read === true) return item;
-    const directRead = item.kind === "chat_direct" && !!item.chat && !item.chat.waiting && !item.chat.seq
-      && item.chat.org === chat.org && readDirectRows.get(itemKey(item)) === directRowSig(item);
-    if (!directRead && !chatMessageRead(item, chat)) return item;
+    if (item.read === true || !chatMessageRead(item, chat)) return item;
     changed = true;
     return { ...item, read: true };
   });
@@ -252,48 +240,14 @@ export function reduce(state: AppState, action: Action): AppState {
   // even when the app has confirmed a signed-in Library account.
   if (chat.gen !== state.chat.gen || changedOwner
     || (!next.account?.signed_in && chat.whyOff === "signed_out" && state.chat.whyOff !== "signed_out")) {
-    return { ...next, chat, chatInboxSynced: false, deletedMessages: new Set(), readDirectRows: new Map(),
-      inbox: next.inbox.filter(localInboxItem) };
-  }
-  let readDirectRows = next.readDirectRows;
-  if (action.type === "snapshot" && action.inbox !== undefined && readDirectRows.size > 0) {
-    // Drop remembered clears once the feed omits the row, marks it read, or delivers a newer message under its key.
-    const incoming = new Map(next.inbox.map((item) => [itemKey(item), item]));
-    const pruned = new Map([...readDirectRows].filter(([key, sig]) => {
-      const live = incoming.get(key);
-      return !!live && live.read !== true && !live.chat?.seq && directRowSig(live) === sig;
-    }));
-    if (pruned.size !== readDirectRows.size) readDirectRows = pruned;
+    return { ...next, chat, chatInboxSynced: false, deletedMessages: new Set(), inbox: next.inbox.filter(localInboxItem) };
   }
   if (chat.removed !== state.chat.removed || next.deletedMessages !== state.deletedMessages) {
     const inbox = next.inbox.filter((item) => visibleInChat(item, chat, next.deletedMessages));
     if (inbox.length !== next.inbox.length) next = { ...next, inbox };
   }
-  // A sequence-less DM clears only when a read action completes through the conversation's head while that
-  // exact row is already present, never from a pre-existing read position when a new DM arrives first.
-  const newlyReadConvs = new Set<string>();
-  if (action.type === "chat_read" && !action.root && convFullyRead(chat.convs[action.conv])) {
-    newlyReadConvs.add(action.conv);
-  } else if (chat.convs !== state.chat.convs) {
-    for (const [convId, conv] of Object.entries(chat.convs)) {
-      const prev = state.chat.convs[convId];
-      if (prev && (conv.read_seq ?? 0) > (prev.read_seq ?? 0) && convFullyRead(conv)) newlyReadConvs.add(convId);
-    }
-  }
-  if (newlyReadConvs.size > 0) {
-    let updated: Map<string, string> | null = null;
-    for (const item of next.inbox) {
-      if (item.read === true || item.kind !== "chat_direct" || !item.chat || item.chat.waiting || item.chat.seq
-        || item.chat.org !== chat.org || !newlyReadConvs.has(item.chat.conv)) continue;
-      updated ??= new Map(readDirectRows);
-      updated.set(itemKey(item), directRowSig(item));
-    }
-    if (updated) readDirectRows = updated;
-  }
-  if (readDirectRows !== next.readDirectRows) next = { ...next, readDirectRows };
-  if (next.inbox !== state.inbox || chat.convs !== state.chat.convs || chat.threadReads !== state.chat.threadReads
-    || readDirectRows !== state.readDirectRows) {
-    const inbox = applyChatRead(next.inbox, chat, readDirectRows);
+  if (next.inbox !== state.inbox || chat.convs !== state.chat.convs || chat.threadReads !== state.chat.threadReads) {
+    const inbox = applyChatRead(next.inbox, chat);
     if (inbox !== next.inbox) next = { ...next, inbox };
   }
   return chat === next.chat ? next : { ...next, chat };

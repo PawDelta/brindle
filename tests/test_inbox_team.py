@@ -700,7 +700,7 @@ def test_c2_chat_rows_come_through_the_existing_inbox_feed(db, library, daemon):
     chat_cache.set_person(db, "o_acme", "me", {"sub": "u_other"})
     with db.tx() as c:
         c.execute("INSERT INTO chat_convs (org, conv, head, read_seq) VALUES "
-                  "('o_acme', 'c_general', 12, 12), ('o_acme', 'c_dm', 3, 3), ('o_acme', 'c_dm_noseq', 4, 2)")
+                  "('o_acme', 'c_general', 12, 12), ('o_acme', 'c_dm', 3, 3), ('o_acme', 'c_dm_noseq', 4, 3)")
         c.execute("INSERT INTO chat_messages (org, conv, thread, seq, root, thread_seq, kind) "
                   "VALUES ('o_acme', 'c_general', 0, 10, 2, 3, 'thread')")
     chat_cache.apply_thread(db, "o_acme", "c_general", 2, {"replies": [
@@ -718,18 +718,12 @@ def test_c2_chat_rows_come_through_the_existing_inbox_feed(db, library, daemon):
         "chat:c_general:8": True, "chat-dm:c_dm": True, "chat-dm:c_dm_noseq": False,
         "chat:c_general:9": False, "chat:c_general:10": False, "chat:c_general:11": False, "chat:c_general:12": False,
     }
-    # Reading the sequence-less DM through its head clears that row and publishes inbox.changed.
+    # Reading the old cached head (4) when a newer sequence-less DM (message 5) arrived before head refreshed
+    # must NOT clear the sequence-less DM: only authoritative server read state at message 5 clears it.
     with db.tx() as c:
         c.execute("UPDATE chat_convs SET read_seq=4 WHERE org='o_acme' AND conv='c_dm_noseq'")
-    before = bus.tail(db, kinds=(inbox_team.CHANGED,))[-1]["id"]
     inbox_team.note_conv_read(db, ME, "o_acme", "c_dm_noseq", 4)
-    assert bus.tail(db, before, kinds=(inbox_team.CHANGED,))
-    assert by_key()["chat-dm:c_dm_noseq"] is True
-    # A new unread sequence-less DM arriving while the cached head is still fully read must stay unread.
-    library.items.append(
-        _chat_item("chat-dm:c_dm_noseq_new", "direct", conv="c_dm_noseq", conv_name=None, seq=None, at=80, excerpt="new dm"))
-    inbox_team.poll(db)
-    assert (by_key()["chat-dm:c_dm_noseq"], by_key()["chat-dm:c_dm_noseq_new"]) == (True, False)
+    assert by_key()["chat-dm:c_dm_noseq"] is False
     # A partial thread read (reply 1) clears none of the reply-3 or uncached thread mentions.
     inbox_team.note_thread_read(db, ME, "o_acme", "c_general", 2, 1)
     assert [by_key()[f"chat:c_general:{n}"] for n in (9, 10, 11, 12)] == [False, False, False, False]
@@ -738,18 +732,30 @@ def test_c2_chat_rows_come_through_the_existing_inbox_feed(db, library, daemon):
     inbox_team.note_thread_read(db, ME, "o_acme", "c_general", 2, 3)
     assert bus.tail(db, before, kinds=(inbox_team.CHANGED,))
     assert [by_key()[f"chat:c_general:{n}"] for n in (9, 10, 11, 12)] == [True, True, True, False]
-    # On a total cache miss (12), delivering /read to the server refreshes the authoritative Inbox feed and clears it.
-    api = FakeApi(org="o_acme", convs={"c_general": []})
+    # For both a sequence-less DM and an uncached legacy thread mention, delivering /read refreshes the
+    # authoritative Inbox feed: reading old head 4 keeps the DM unread, reading message 5 / reply 3 clears them.
+    api = FakeApi(org="o_acme", convs={"c_general": [], "c_dm_noseq": []})
     api.sub = ME
 
     def server_outbox_send(conv, tail, body):
-        if tail == "/read" and conv == "c_general" and body.get("root") == 2 and body.get("read_seq", 0) >= 3:
-            library.read.add("chat:c_general:12")
+        if tail == "/read":
+            if conv == "c_general" and body.get("root") == 2 and body.get("read_seq", 0) >= 3:
+                library.read.add("chat:c_general:12")
+            if conv == "c_dm_noseq" and not body.get("root") and body.get("read_seq", 0) >= 5:
+                library.read.add("chat-dm:c_dm_noseq")
         return {"read_seq": body.get("read_seq", 0), "mentions": 0}
 
     api.outbox_send = server_outbox_send
     link = ChatLink(api, FakeTransport())
     link.expected_sub = ME
+    plan_outbox.queue_chat(db, ME, "o_acme/c_dm_noseq", ("read-dm-4", "/read", {"read_seq": 4}))
+    asyncio.run(link.deliver("c_dm_noseq"))
+    assert by_key()["chat-dm:c_dm_noseq"] is False
+    plan_outbox.queue_chat(db, ME, "o_acme/c_dm_noseq", ("read-dm-5", "/read", {"read_seq": 5}))
+    before = bus.tail(db, kinds=(inbox_team.CHANGED,))[-1]["id"]
+    asyncio.run(link.deliver("c_dm_noseq"))
+    assert bus.tail(db, before, kinds=(inbox_team.CHANGED,))
+    assert by_key()["chat-dm:c_dm_noseq"] is True
     plan_outbox.queue_chat(db, ME, "o_acme/c_general", ("read-thread-2", "/read", {"read_seq": 3, "root": 2}))
     before = bus.tail(db, kinds=(inbox_team.CHANGED,))[-1]["id"]
     asyncio.run(link.deliver("c_general"))
