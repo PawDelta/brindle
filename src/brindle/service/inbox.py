@@ -792,7 +792,7 @@ def _visual_items(db: DB, repo_root: str | None) -> tuple[list[InboxItemDTO], di
         out.append(InboxItemDTO(kind="visual", reason=reason, detail=v["title"],
                                 request_id=str(v["rev"]) if visual_kind == "plan" else None,
                                 plan_writing=True if v.get("plan_state") == plans.WRITING else None,
-                                visual_id=v["id"], visual_kind=visual_kind, visual_rev=v["rev"],
+                                visual_id=v["id"], visual_kind=visual_kind, visual_rev=None if v["id"] in refused else v["rev"],
                                 agent_id=root.id, workspace_id=root.workspace_id, root_id=root.id))
     return out, questions
 
