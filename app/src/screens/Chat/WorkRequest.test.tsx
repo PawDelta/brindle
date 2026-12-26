@@ -1,7 +1,7 @@
 /* A request's card (Team chat a3 and l2; docs/design/team-chat/spec.md, sections 5.6 and 5.8). The daemon is
    mocked at the client boundary. Asserts state, roles and the calls made, never wording. */
 
-import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, renderHook, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
 import { DaemonError, type DaemonClient, type SharedDesign } from "../../api/client";
 import type { Route } from "../../routes";
@@ -14,7 +14,7 @@ import { FakeDaemon } from "../../test/fakeDaemon";
 import { datedTime } from "./messageTime";
 import { OutsideRow, OutsideSessions } from "./OutsideSessions";
 import { RequestPlanPanel } from "./PlanDetail";
-import { WorkRequest, WorkRequestCard, WorkRequestPage } from "./WorkRequest";
+import { useWorkRequest, WorkRequest, WorkRequestCard, WorkRequestPage } from "./WorkRequest";
 
 afterEach(cleanup);
 
@@ -255,6 +255,18 @@ it("says why Accept is off only once the checkouts have loaded and there are non
   expect(within(card).queryByTestId("request-no-checkout")).toBeNull();
   await act(async () => loaded([]));
   expect(within(card).getByTestId("request-no-checkout")).toBeTruthy();
+});
+
+it("forgets an empty checkout list when a reopened row looks again", async () => {
+  const { client } = live(waiting);
+  const repos = vi.fn(async (): Promise<never[]> => []);
+  client.repos = repos;
+  const hook = renderHook((open: boolean) => useWorkRequest(client, open ? waiting.request : null, open), { initialProps: true });
+  await waitFor(() => expect(hook.result.current.repos).toEqual([]));
+  hook.rerender(false);
+  repos.mockImplementation(async () => { throw new Error("daemon down"); });
+  await act(async () => hook.rerender(true));
+  expect(hook.result.current.repos).toBeNull();
 });
 
 it.each(["taken", "shipped"])("a queued plan accept refused as %s settles the card without another Accept", async (code) => {

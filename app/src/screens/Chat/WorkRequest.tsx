@@ -516,6 +516,8 @@ export function useWorkRequest(client: DaemonClient, request: string | null | un
   useEffect(() => {
     if (!loadRepos) return;
     let live = true;
+    // An empty answer holds only for the load that read it (an Inbox row reopened looks again).
+    setRepos((seen) => (seen?.length ? seen : null));
     client.repos().then((rs) => { if (live) setRepos(rs.map((r) => r.repo_root)); }, () => undefined);
     return () => { live = false; };
   }, [client, loadRepos]);
