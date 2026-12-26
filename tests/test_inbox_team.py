@@ -514,6 +514,7 @@ def test_answered_work_request_only_returns_with_news(db, library, daemon, actio
     assert news["created_at"] == library.items[0]["created_at"]
 
 
+@pytest.mark.variant("the sender's own receipt must not hide what the other person asked")
 def test_deleting_a_work_request_preserves_the_other_persons_question(db, library, daemon):
     from brindle import plan_outbox
 
