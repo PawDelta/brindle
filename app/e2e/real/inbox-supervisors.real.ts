@@ -76,9 +76,11 @@ async function toInbox(who: Who): Promise<Page> {
   return p;
 }
 
-/* The app opened again (a reload lands on its start screen), and back to the Inbox. */
+/* The app opened again (a reload lands on its start screen, with the sessions listed), and back to the Inbox,
+   with Chat's lists beside it. */
 async function reopen(who: Who): Promise<Page> {
   await page(who).reload();
+  await sidebar(page(who)).locator('[data-place="chat"]').click();
   return toInbox(who);
 }
 

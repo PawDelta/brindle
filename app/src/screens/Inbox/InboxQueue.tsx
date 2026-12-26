@@ -983,7 +983,7 @@ function QueueRow(props: RowProps & { stacked: boolean; relatedAccount: string }
           onToggle();
         }}>
         <span className="iq-u">
-          {row.part === "wait" ? <StateMark mark="waiting" label={sectionOf(row) === "own" ? "Your work" : "Needs you"} /> : isNew && <StateMark mark="waiting" label="Unread" />}
+          {row.part === "wait" ? <StateMark mark={sectionOf(row) === "own" ? "waiting" : "needs"} shape="dot" label={sectionOf(row) === "own" ? "Your work" : "Needs you"} /> : isNew && <StateMark mark="waiting" label="Unread" />}
         </span>
         <Avatar row={row} isRoot={isRoot} />
         <div className="iq-tx">

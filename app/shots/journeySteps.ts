@@ -19,7 +19,7 @@ export interface Page {
   refocus(): Promise<void>;
   /* Hovering shows `shows`. */
   hover(css: string, shows: string): Promise<void>;
-  /* `parts` share one line of `row`, none cut off, in a sidebar 400px wide. */
+  /* `parts` share one line of `row`, none cut off, in a sidebar 328px wide. */
   oneLine(row: string, parts: string[]): Promise<void>;
   /* Types `value` into a field, or swaps `from` for `to` in what it holds. */
   fill(css: string, value: string): Promise<void>;
