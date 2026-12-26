@@ -641,6 +641,123 @@ pub unsafe fn install(view: *mut c_void) -> Result<(), &'static str> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use block2::DynBlock;
+    use objc2::{define_class, DefinedClass, MainThreadMarker, MainThreadOnly};
+    use objc2_app_kit::NSPasteboard;
+    use objc2_foundation::NSObject;
+
+    struct Dragged {
+        board: Retained<NSPasteboard>,
+        items: Vec<Retained<NSDraggingItem>>,
+        valid: Cell<NSInteger>,
+    }
+
+    define_class!(
+        /// The drag AppKit would hand over: only what the badge asks of it.
+        #[unsafe(super(NSObject))]
+        #[ivars = Dragged]
+        struct FakeDrag;
+
+        impl FakeDrag {
+            #[unsafe(method(draggingSequenceNumber))]
+            fn sequence(&self) -> NSInteger {
+                7
+            }
+
+            #[unsafe(method(draggingSourceOperationMask))]
+            fn mask(&self) -> NSDragOperation {
+                NSDragOperation::Copy | NSDragOperation::Generic
+            }
+
+            #[unsafe(method_id(draggingPasteboard))]
+            fn board(&self) -> Retained<NSPasteboard> {
+                self.ivars().board.clone()
+            }
+
+            #[unsafe(method(draggingFormation))]
+            fn formation(&self) -> NSDraggingFormation {
+                NSDraggingFormation::None
+            }
+
+            #[unsafe(method(setNumberOfValidItemsForDrop:))]
+            fn set_valid(&self, valid: NSInteger) {
+                self.ivars().valid.set(valid);
+            }
+
+            #[unsafe(method(enumerateDraggingItemsWithOptions:forView:classes:searchOptions:usingBlock:))]
+            fn enumerate(
+                &self,
+                _: NSDraggingItemEnumerationOptions,
+                _: Option<&NSView>,
+                _: &AnyObject,
+                _: &AnyObject,
+                each: &DynBlock<dyn Fn(NonNull<NSDraggingItem>, NSInteger, NonNull<Bool>)>,
+            ) {
+                let mut stop = Bool::NO;
+                for (index, item) in (0..).zip(&self.ivars().items) {
+                    each.call((NonNull::from(&**item), index, NonNull::from(&mut stop)));
+                }
+            }
+        }
+    );
+
+    fn part(key: &str) -> Retained<NSDraggingImageComponent> {
+        NSDraggingImageComponent::initWithKey(NSDraggingImageComponent::alloc(), &NSString::from_str(key))
+    }
+
+    fn keys(parts: &NSArray<NSDraggingImageComponent>) -> Vec<String> {
+        parts.iter().map(|p| p.key().to_string()).collect()
+    }
+
+    #[test]
+    fn drag_badge_counts_dragged_files_on_the_front_picture_alone_and_leaves_no_trace() {
+        // SAFETY: nothing here is shown or shared: the view only says light or dark.
+        let view = NSView::initWithFrame(NSView::alloc(unsafe { MainThreadMarker::new_unchecked() }), rect(0.0, 0.0, 9.0, 9.0));
+        let board = NSPasteboard::pasteboardWithUniqueName();
+        let files: Vec<_> = (0..3)
+            .map(|n| {
+                let file = NSPasteboardItem::new();
+                file.setString_forType(&NSString::from_str(&format!("file:///tmp/{n}.png")), ns_string!("public.file-url"));
+                file
+            })
+            .collect();
+        let writers: Vec<_> = files.iter().map(|file| ProtocolObject::from_ref(&**file)).collect();
+        assert!(board.writeObjects(&NSArray::from_slice(&writers)));
+        // SAFETY: AppKit's constant keys.
+        let names = unsafe { [NSDraggingImageComponentIconKey, NSDraggingImageComponentLabelKey] }.map(|key| key.to_string());
+        let items: Vec<_> = writers
+            .iter()
+            .map(|writer| {
+                let item = NSDraggingItem::initWithPasteboardWriter(NSDraggingItem::alloc(), writer);
+                item.setDraggingFrame(rect(0.0, 0.0, 300.0, 20.0));
+                let parts = names.each_ref().map(|name| part(name));
+                parts[0].setFrame(rect(0.0, 0.0, 16.0, 16.0));
+                set_parts(&item, NSArray::from_retained_slice(&parts));
+                item
+            })
+            .collect();
+        let drag = FakeDrag::alloc().set_ivars(Dragged { board: board.clone(), items: items.clone(), valid: Cell::new(3) });
+        // SAFETY: NSObject's plain init, and the fake answers every message the badge sends.
+        let drag: Retained<FakeDrag> = unsafe { msg_send![super(drag), init] };
+        let info = unsafe { &*Retained::as_ptr(&drag).cast::<ProtocolObject<dyn NSDraggingInfo>>() };
+        let shown = || {
+            // From the provider: outside a real drag, an item keeps the parts it first read.
+            // SAFETY: set_parts' block returns a valid array.
+            items.iter().map(|item| keys(unsafe { (*item.imageComponentsProvider()).call(()).as_ref() })).collect::<Vec<_>>()
+        };
+        let before = shown();
+
+        for _ in 0..2 {
+            assert_eq!(update(&view, info, NSDragOperation::Copy), NSDragOperation::Generic);
+            assert_eq!(shown()[0], [names[0].as_str(), KEY]);
+            assert!(shown()[1..].iter().flatten().all(|key| key != KEY && *key != names[1]));
+            assert_eq!(drag.ivars().valid.get(), 1, "the Mac's own count would be a second one");
+        }
+
+        done(info, true);
+        assert_eq!(shown(), before);
+        board.clearContents();
+    }
 
     fn offer(types: &[&str], url: Option<&str>) -> Offer {
         Offer { types: types.iter().map(|t| t.to_string()).collect(), url: url.map(String::from) }
@@ -768,15 +885,9 @@ mod tests {
 
     #[test]
     fn drag_badge_hides_only_stack_labels_and_keeps_the_original_parts() {
-        let part = |key: &str| {
-            NSDraggingImageComponent::initWithKey(NSDraggingImageComponent::alloc(), &NSString::from_str(key))
-        };
         let picture = NSArray::from_retained_slice(&[part("icon"), part("label"), part("custom")]);
         let once = shown_parts(&picture, Some(part(KEY)), true);
         let twice = shown_parts(&once, Some(part(KEY)), true);
-        let keys = |parts: &NSArray<NSDraggingImageComponent>| {
-            parts.iter().map(|p| p.key().to_string()).collect::<Vec<_>>()
-        };
         assert_eq!(keys(&twice), ["icon", "custom", KEY]);
         assert_eq!(keys(&shown_parts(&picture, None, true)), ["icon", "custom"]);
         assert_eq!(keys(&shown_parts(&picture, Some(part(KEY)), false)), ["icon", "label", "custom", KEY]);
