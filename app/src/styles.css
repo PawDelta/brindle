@@ -30,6 +30,8 @@
   --ink: #d3dad6; --ink-2: #a5afaa; --ink-3: #88948e;
   /* A popover (Media's emoji picker): a step above the canvas, with a soft shadow. */
   --popover: #0f1613; --popover-shadow: 0 14px 36px rgba(0, 0, 0, 0.5), 0 2px 6px rgba(0, 0, 0, 0.3);
+  /* Where a dragged file lands: the deep green of the plus it carries, a step up so it reads on the dark canvas. */
+  --drop: #2c9157;
   --fawn: #34d399; --fawn-soft: color-mix(in srgb, var(--fawn) 10%, transparent);
   --sap: #e8875a; --sap-soft: rgba(232, 135, 90, 0.12);
   --pass: #5cba8c; --pass-soft: rgba(92, 186, 140, 0.13);
@@ -76,6 +78,7 @@
     --line: rgba(20, 40, 36, 0.11); --line-strong: rgba(20, 40, 36, 0.22);
     --ink: #28302d; --ink-2: #4a5652; --ink-3: #5b6863;
     --popover: #ffffff; --popover-shadow: 0 14px 36px rgba(20, 40, 36, 0.16), 0 2px 6px rgba(20, 40, 36, 0.07);
+    --drop: #1b5a3c;
     --fawn: #066f4c;
     --sap: #9b4724; --sap-soft: rgba(155, 71, 36, 0.1);
     --card: #ffffff; --post-link: #2a62b8;
@@ -106,6 +109,7 @@
   --line: rgba(20, 40, 36, 0.11); --line-strong: rgba(20, 40, 36, 0.22);
   --ink: #28302d; --ink-2: #4a5652; --ink-3: #5b6863;
   --popover: #ffffff; --popover-shadow: 0 14px 36px rgba(20, 40, 36, 0.16), 0 2px 6px rgba(20, 40, 36, 0.07);
+  --drop: #1b5a3c;
   --fawn: #066f4c;
   --card: #ffffff; --post-link: #2a62b8;
   --sap: #9b4724; --sap-soft: rgba(155, 71, 36, 0.1);

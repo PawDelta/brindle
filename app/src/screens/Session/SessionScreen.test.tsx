@@ -688,9 +688,15 @@ describe("SessionScreen", () => {
     const shot = (n: string) => new File([new Uint8Array([137, 80, 78, 71])], n, { type: "image/png" });
     const types = ["Files"];
     const area = screen.getByTestId("terminal-surface");
+    const lit = () => within(box).getByTestId("chat-composer").hasAttribute("data-dropping");
+    fireEvent.dragEnter(area, { dataTransfer: { types, files: [shot("a.png")], items: [{ kind: "file", type: "image/png" }] } });
+    expect(lit()).toBe(true);
+    fireEvent.dragLeave(area, { dataTransfer: { types, files: [shot("a.png")], items: [] } });
+    expect(lit()).toBe(false);
     fireEvent.dragEnter(area, { dataTransfer: { types, files: [shot("a.png")], items: [{ kind: "file", type: "image/png" }] } });
     fireEvent.drop(area, { dataTransfer: { types, files: [shot("a.png")], items: [] } });
     await waitFor(() => expect(within(box).getAllByTestId("attachment-chip")).toHaveLength(1));
+    expect(lit()).toBe(false);
     expect(draft.value).toBe("Look at this");
     fireEvent.paste(draft, { clipboardData: { getData: () => "", files: [shot("b.png")] } });
     await waitFor(() => expect(within(box).getAllByTestId("attachment-chip")).toHaveLength(2));

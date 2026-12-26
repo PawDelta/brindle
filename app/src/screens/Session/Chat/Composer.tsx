@@ -362,6 +362,8 @@ export function Composer({ value: text, onText, onSend, busy = false, disabled =
   // Chips keep their natural height up to half the composer limit, with the rest available to the draft.
   const compactChipsHeight = "20vh";
   const compactDraftHeight = hasChips ? `calc(40vh - 12px - ${compactChipsHeight})` : "calc(40vh - 12px)";
+  // Said while files are over the session, for the placeholder and for a screen reader (the name the box is read by).
+  const dropWord = "Drop to attach…";
   const draft = (
     <textarea
       ref={editor}
@@ -369,8 +371,8 @@ export function Composer({ value: text, onText, onSend, busy = false, disabled =
       readOnly={disabled}
       rows={1}
       value={text}
-      placeholder={dropping ? "Drop to attach…" : placeholder}
-      aria-label={label ?? placeholder}
+      placeholder={dropping ? dropWord : placeholder}
+      aria-label={dropping ? dropWord : (label ?? placeholder)}
       spellCheck
       onChange={(e) => {
         onText(e.target.value);
@@ -392,7 +394,7 @@ export function Composer({ value: text, onText, onSend, busy = false, disabled =
         // The top line fades while there is more above it.
         ...(scrolled ? { maskImage: "linear-gradient(to bottom, transparent, #000 26px)", WebkitMaskImage: "linear-gradient(to bottom, transparent, #000 26px)" } : {}),
       }}
-      className={`block shrink bg-transparent text-ink outline-none placeholder:text-ink-3 ${compact ? "min-w-0 flex-1" : "mt-3 w-full px-4"} ${native ? "text-[15px] leading-[24px]" : "text-sm leading-[22px]"}`}
+      className={`block shrink bg-transparent text-ink outline-none ${dropping ? "placeholder:text-ink" : "placeholder:text-ink-3"} ${compact ? "min-w-0 flex-1" : "mt-3 w-full px-4"} ${native ? "text-[15px] leading-[24px]" : "text-sm leading-[22px]"}`}
     />
   );
   const closeAdd = () => {
@@ -456,7 +458,9 @@ export function Composer({ value: text, onText, onSend, busy = false, disabled =
         style={{ maxHeight: "40vh" }}
         className={`flex min-h-0 flex-col border bg-field transition-[border-color,box-shadow] duration-150 ${compact
           ? "rounded-[4px] border-line-strong focus-within:border-ink-2"
-          : `rounded-[10px] focus-within:border-ink-2 focus-within:shadow-[0_0_0_3px_var(--here)] ${native ? "border-line shadow-[0_1px_2px_rgba(0,0,0,.04),0_8px_24px_-12px_rgba(0,0,0,.16)]" : "border-line-strong"}`}`}
+          // Files over the session: the box's edge says where they land, in place of its own focus edge: one firm line, no halo.
+          : `rounded-[10px] ${dropping ? "border-[var(--drop)] shadow-[0_0_0_1px_var(--drop)]" : `focus-within:border-ink-2 focus-within:shadow-[0_0_0_3px_var(--here)] ${native ? "border-line shadow-[0_1px_2px_rgba(0,0,0,.04),0_8px_24px_-12px_rgba(0,0,0,.16)]" : "border-line-strong"}`}`}`}
+        data-dropping={dropping || undefined}
         data-native={native || undefined}
       >
         {hasChips && (
