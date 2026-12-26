@@ -92,7 +92,7 @@ export function useRemind(client: DaemonClient, session: string | null) {
   const inbox = useAppState((s) => s.inbox);
   const generation = useAppState((s) => s.chatAccount.generation);
   const [writing, setWriting] = useState<Writing>();
-  const [notice, setNotice] = useState<{ account: ChatAccount; text: string; stopped?: boolean }>();
+  const [notice, setNotice] = useState<{ account?: ChatAccount; text: string; stopped?: boolean }>({ text: "" });
   const account = verifiedChatAccount(chat);
   const served = chatServed(chat);
   const [saved, setSaved] = useState(0);
@@ -146,7 +146,7 @@ export function useRemind(client: DaemonClient, session: string | null) {
   // Another account, or another session's Inbox: the box goes with what it was opened on.
   if (writing && (!chatAccountFresh(chat, writing.account) || writing.generation !== generation)) {
     setWriting(undefined);
-    if (account) setNotice({ account, text: "Your account changed, so the reminder wasn't sent.", stopped: true });
+    setNotice({ text: "Your account changed, so the reminder wasn't sent.", stopped: true });
   } else if (writing && writing.session !== session) setWriting(undefined);
 
   // The person the row is waiting on: the first in its order (the row's avatar) who can be messaged.
@@ -277,7 +277,7 @@ export function useRemind(client: DaemonClient, session: string | null) {
     start(item) {
       const person = remindee(item);
       if (!person || !account) return;
-      setNotice(undefined);
+      setNotice({ text: "" });
       setWriting({ item, person, account, generation, session });
     },
     cancel: () => setWriting(undefined),
@@ -285,7 +285,7 @@ export function useRemind(client: DaemonClient, session: string | null) {
       writing={writing} gone={!!gone} kept={readSaved<Sent>(sentKey(writing.account, writing.item, writing.person))}
       onSend={send} onCancel={() => setWriting(undefined)} />,
   };
-  return { shelf, notice: notice && chatAccountFresh(chat, notice.account) ? notice : { text: "", stopped: false } };
+  return { shelf, notice: !notice.account || chatAccountFresh(chat, notice.account) ? notice : { text: "" } };
 }
 
 function RemindBox({ writing: to, gone, kept, onSend, onCancel }: {

@@ -305,7 +305,7 @@ it("keeps the note after an unconfirmed send and replays it once, under the same
   expect(shelf.getByRole("button", { name: "Remind Ana" }).getAttribute("aria-disabled")).toBe("true");
 });
 
-it.each(["the wait ends", "the account changes"] as const)("sends nothing when %s while writing, and says so", async (what) => {
+it.each(["the wait ends", "the account changes", "the account becomes unknown"] as const)("sends nothing when %s while writing, and says so", async (what) => {
   const { daemon, store, sync, state, open } = setup();
   open();
   const { box } = await write("Ping");
@@ -316,7 +316,8 @@ it.each(["the wait ends", "the account changes"] as const)("sends nothing when %
     await press(box);
     expect((box as HTMLTextAreaElement).value).toBe("Ping");
   } else {
-    await act(async () => { store.dispatch({ type: "chat_state", state: { ...state, me: { sub: "other" } } }); });
+    const me = what === "the account changes" ? { sub: "other" } : undefined;
+    await act(async () => { store.dispatch({ type: "chat_state", state: { ...state, me } }); });
     expect(screen.queryByRole("textbox")).toBeNull();
   }
 
