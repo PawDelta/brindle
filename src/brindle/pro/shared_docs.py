@@ -1454,7 +1454,7 @@ def _scope_exists(db: DB, p: dict, doc_id: str, scope: dict, client, store) -> b
 
 
 def _remember_task_scope(db: DB, plan_id: str, scope: dict) -> None:
-    """Remember only scopes this plan actually added to its task's document."""
+    """Keep an absent scope until cleanup, even if the Library loses the grant reply."""
     with db.tx() as c:
         row = c.execute("SELECT added_scopes FROM plan_task_links WHERE plan_id=? AND state='published'",
                         (plan_id,)).fetchone()
@@ -1517,6 +1517,8 @@ def share(db: DB, plan_id: str, scope: Any, *, reviewers: Any = None, permission
                                 (p["id"], doc_id)).fetchone()
     added_task_scope = (task_link is not None and
                         _scope_exists(db, p, doc_id, scope, client, store) is False)
+    if added_task_scope:
+        _remember_task_scope(db, p["id"], scope)
 
     def send() -> None:
         try:
@@ -1539,8 +1541,6 @@ def share(db: DB, plan_id: str, scope: Any, *, reviewers: Any = None, permission
         if not (_share_switch_off(e) and _own_share_back_on(scope, client, store)):
             raise
         send()
-    if added_task_scope:
-        _remember_task_scope(db, p["id"], scope)
     if existing_doc is None:
         doc_templates.set_team(db, p["id"], team)  # new destination: its gates follow that team's format
     with plan_docs.revision_guard(db, p["id"]) if people is not None else nullcontext():

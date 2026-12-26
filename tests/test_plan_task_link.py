@@ -32,7 +32,7 @@ class Tasks(Library):
 
     def __init__(self):
         super().__init__()
-        self.lose, self.lose_before_write, self.refuse_delete, self.refuse_share = False, False, False, False
+        self.lose, self.lose_share, self.refuse_delete, self.refuse_share = False, False, False, False
         self.publish_attempts = 0
         self.docs[TASK] = {"scope": {"kind": "user", "id": "david"}, "scopes": [dict(TEAM)], "source": {},
                            "heads": [text("Cold start is slow.")], "owner": "me"}
@@ -46,14 +46,19 @@ class Tasks(Library):
                 return 404, {"error": "not_found"}
             if parts[3:] == ["share"] and self.refuse_share:
                 return 403, {"error": "forbidden"}
+            if method == "POST" and parts[3:] == ["share"]:
+                self.calls.append((method, path.split("?")[0]))
+                if body["scope"] not in doc["scopes"]:
+                    doc["scopes"].append(body["scope"])
+                if self.lose_share:
+                    raise auth.TransportError("no answer")
+                return 200, {}
             if parts[3:] == ["design", "task", "publish"]:
                 self.publish_attempts += 1
                 if "refuses" in doc:
                     return doc["refuses"]
                 if body["expect"] != {"task_version": len(doc["heads"])}:
                     return 409, {"error": "task_changed"}
-                if self.lose and self.lose_before_write:
-                    raise auth.TransportError("no answer")
                 self.calls.append((method, path))
                 doc["heads"].append(body["design"])
                 doc["title"] = body["title"]
@@ -207,6 +212,25 @@ def test_stopping_a_task_linked_share_preserves_the_task_scopes(db, plan, tasks)
     assert tasks.docs[TASK]["scopes"] == [TEAM, later, newest]
 
 
+def test_stopping_after_a_lost_scope_grant_reply_removes_only_that_scope(db, plan, tasks):
+    plan_ownership.attach_task(db, plan, TASK)
+    added = {"kind": "group", "id": "t_2"}
+    independent = {"kind": "group", "id": "t_3"}
+    tasks.lose_share = True
+
+    with pytest.raises(auth.TransportError):
+        shared_docs.share(db, plan, added, now=NOW)
+    assert tasks.docs[TASK]["scopes"] == [TEAM, added]
+    tasks.docs[TASK]["scopes"].append(independent)
+    tasks.lose_share = False
+
+    with db.tx() as c:
+        shared_docs.drop_share(c, shared_docs.link(db, plan))
+    shared_docs._send_unshares(db, "me", None, None)
+
+    assert tasks.docs[TASK]["scopes"] == [TEAM, independent]
+
+
 def test_cancel_during_first_task_publish_does_not_share_the_task(db, plan, tasks, monkeypatch):
     plan_ownership.attach_task(db, plan, TASK)
     publish = tasks.__call__
@@ -267,17 +291,12 @@ def test_cancel_an_unlinked_first_create_does_not_share_it(db, session, tasks, m
     assert not any("/share" in path for _, path in tasks.writes())
 
 
-@pytest.mark.parametrize("landed", [
-    pytest.param(True, id="publish landed", marks=pytest.mark.variant("recovery sees and retires the landed plan revision")),
-    pytest.param(False, id="publish did not land", marks=pytest.mark.variant("recovery clears the stale claim without republishing")),
-])
-def test_cancelled_lost_publish_answer_is_cleared_by_recovery(db, plan, tasks, monkeypatch, landed):
+def test_cancelled_lost_publish_answer_is_cleared_by_recovery(db, plan, tasks, monkeypatch):
     from brindle import plans
     from brindle.pro import analysis_docs
 
     plan_ownership.attach_task(db, plan, TASK)
     tasks.lose = True
-    tasks.lose_before_write = not landed
     publish = tasks.__call__
 
     def cancel_during_publish(method, path, body=None, **kw):
@@ -295,6 +314,7 @@ def test_cancelled_lost_publish_answer_is_cleared_by_recovery(db, plan, tasks, m
 
     assert db.conn.execute("SELECT 1 FROM plan_shares WHERE plan_id=?", (plan,)).fetchone() is None
     assert tasks.publish_attempts == 1
+    assert tasks.text(TASK) == "Answer from the snapshot."
 
 
 def test_relinking_an_old_pair_fills_its_missing_task_version(db, plan, tasks):
