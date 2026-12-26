@@ -141,6 +141,7 @@ def test_kept_plan_other_account_refused(db, session, monkeypatch):
         replies = {path: app.get(path) for path in reads}
         replies["question"] = app.post(f"{plan_path}/comments", json=question)
         replies["resolve"] = app.post(f"{plan_path}/threads/{thread_id}/resolve", json={})
+        replies["ship"] = app.post(f"{plan_path}/ship", json={"to": "shipped"})
         assert (leaked, {path: response.status_code for path, response in replies.items()}) == (
             [], dict.fromkeys(replies, 404))
         assert all(response.json()["error"]["code"] == "not_found" for response in replies.values())

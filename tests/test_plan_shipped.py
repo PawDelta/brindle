@@ -281,3 +281,27 @@ def test_milestone_task_keeps_card_claim(db, building, assign_card, monkeypatch,
     live = [t for t in queued if t.state != "cancelled"]
     assert [t.task_text for t in live] == ["milestone work"]
     assert plans._board(db, plans.get(db, building))[0]["task_id"] == live[0].id
+
+
+@pytest.mark.parametrize("how", [
+    "undo",
+    pytest.param("build", marks=pytest.mark.variant("Build claims it on the Library, then must start it here")),
+])
+def test_a_mark_made_before_sharing_comes_off_with_the_librarys_answer(db, session, monkeypatch, how):
+    """The Library never had the mark, so its answer records no move back."""
+    boss, _ = session
+    visual_offers.person_spoke(db, boss, "Make a planning doc.")
+    pid = plans.propose(db, boss, PLAN)["id"]
+    plans.decide(db, pid, 1, True, approval=PERSON_IN_APP)
+    po.ship(db, pid, "shipped")
+    _shared(db, pid, {"rev": 1, "reviewers": [], "sign_offs": []})
+    db.conn.execute("UPDATE plan_versions SET library_rev=1 WHERE plan_id=?", (pid,))
+    me = {"id": "me", "name": "Me"}
+    claim = {"by": me, "at": 1796000300, "state": "claimed", "rev": 1}
+    monkeypatch.setattr(po, "_server", lambda action, *a, **kw: {
+        "owner": me, "build": claim if action == po.BUILD else None, "moved": None, "last_move": None})
+    if how == "undo":
+        assert po.ship(db, pid, "approved")["phase"] == plans.phase(db, pid) == "approved"
+    else:
+        po.build_from_board(db, "doc", 1)
+        assert plans.phase(db, pid) == "building"

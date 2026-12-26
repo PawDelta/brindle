@@ -412,7 +412,9 @@ def _build_written_here(db, doc_id: str, rev: int, *, reply=None, client=None, s
         return _take_written_here(db, doc_id, rev, None, reply=reply,   # every part was put back: built whole again
                                   client=client, store=store)
     if row["state"] == plans.V_SHIPPED:
-        apply_ownership(db, row["id"], _server(BUILD, doc_id, {"rev": rev}, client=client, store=store))
+        block = _server(BUILD, doc_id, {"rev": rev}, client=client, store=store)
+        apply_ownership(db, row["id"], block)
+        _drop_own_mark(db, row["id"], block)
     plans.build(db, row["id"], row["version"], approval=approval_sources.PERSON_IN_APP, reply=reply)
     return _reply_written_here(db, row)
 
@@ -2565,18 +2567,25 @@ def ref_id(ref: str) -> str:
 def _resolve(db, ref: str) -> tuple[str | None, str | None]:
     """``(local plan id, Library doc id)`` of ``ref``: a plan here (its doc None when never
     shared), else a document id with its newest local copy, if any. ``library_doc_id`` alone
-    doesn't make a plan shared: the background save gives one to a private copy too."""
+    doesn't make a plan shared: the background save gives one to a private copy too. An ended
+    session's plan of another account is not found, as by every other route that takes a plan id."""
+    from brindle import plans
+
     ref = ref_id(ref)
     shared = ("SELECT p.id, CASE WHEN p.origin IS NULL THEN s.doc_id ELSE COALESCE(s.doc_id, p.library_doc_id)"
               " END AS doc FROM plans p LEFT JOIN plan_shares s ON s.plan_id=p.id WHERE p.id=?")
     row = db.conn.execute(shared, (ref,)).fetchone()
     if row is not None:
+        plans.require_kept_owner(db, row["id"])
         return row["id"], row["doc"]
     if ref.startswith("v_") or not ref:
         raise ServiceError(NOT_FOUND, "No plan with that id is on this machine. A plan written on another one "
                            "can be linked once it is shared, by its Library document.", 404)
     pid = _local(db, ref)
-    return pid, ref if pid is None or db.conn.execute(shared, (pid,)).fetchone()["doc"] else None
+    if pid is None or db.conn.execute(shared, (pid,)).fetchone()["doc"]:
+        return pid, ref
+    plans.require_kept_owner(db, pid)
+    return pid, None
 
 
 def is_shipped(db, plan_id: str) -> bool:
@@ -2630,6 +2639,19 @@ def follow_mark(db, c, plan_id: str, held: dict, review: dict, at: float) -> Non
         _mark_version(c, plan_id, v["version"], _unshipped(db, plan_id, v), at)
 
 
+def _drop_own_mark(db, plan_id: str, block: dict) -> None:
+    """Take off a Shipped mark made here before the plan was shared, which the Library never had and so
+    can't undo (``follow_mark`` keeps it), once a person's move back or Build was taken there (``block``)."""
+    from brindle import plan_docs, plans
+
+    if _marked_shipped(block):
+        return
+    with plan_docs.revision_guard(db, plan_id), db.tx() as c:
+        v = db.latest_plan_version(plan_id)
+        if v is not None and v["state"] == plans.V_SHIPPED:
+            _mark_version(c, plan_id, v["version"], _unshipped(db, plan_id, v), time.time())
+
+
 def move(db, doc_id: str, to: str, expected: str | None = None, *, rev: int | None = None,
          client=None, store=None) -> dict:
     """Mark the shared plan of ``doc_id`` shipped, or move it back (``to``), on the Library first
@@ -2641,6 +2663,8 @@ def move(db, doc_id: str, to: str, expected: str | None = None, *, rev: int | No
     _apply(db, doc_id, block, client=client, store=store)
     pid = _local(db, doc_id)
     if pid is not None:
+        if to == COLUMN_APPROVED:
+            _drop_own_mark(db, pid, block)
         p = plans._row(db, pid)
         bus.publish_agent(db, "visual.plan_changed", p["root_id"], visual=pid, rev=p["rev"])
     return _reply(block)
@@ -2727,8 +2751,8 @@ def ship_inbox_items(db, repo_root: str | None, me: str | None) -> list:
     reached its goal since it began building the plan (one finished before says nothing about this
     plan, however often its checks run again), or whose split is all merged. A shared plan's only on the machine that holds its build, signed in as its owner
     ``me``; one several people build is ready when the Library says every part is, as this session's
-    goal and merges cover only its own. Not yet dismisses the item under its merged count
-    (service.inbox._dismiss_key)."""
+    goal and merges cover only its own. Not yet dismisses the item for the version and the work
+    left it shows (service.inbox._dismiss_key)."""
     from brindle import plan_parts, plan_progress, plans, visuals
     from brindle.db import GOAL_REACHED_MARK
     from brindle.service.dto import InboxActionDTO, InboxItemDTO
