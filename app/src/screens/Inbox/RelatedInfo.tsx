@@ -10,12 +10,13 @@ export interface RelatedInfoProps {
   onNavigate: QueueContext["onNavigate"];
 }
 
-/** An omitted result leaves the last completed search for this question in place. */
+/** An omitted result leaves the last search's documents in place. Plans and sessions need every refresh
+    to confirm this person may still read them, so without one they go. */
 export function useQuestionRelated(scope: string | null, results: RelatedInfoProps["results"]) {
-  const [last, setLast] = useState({ scope, results });
-  const current = results ?? (last.scope === scope ? last.results : undefined);
-  if (last.scope !== scope || last.results !== current) setLast({ scope, results: current });
-  return current;
+  const seen = () => ({ scope, results, documents: results?.filter((r) => r.kind === "document") });
+  const [last, setLast] = useState(seen);
+  if (last.scope !== scope || (results && last.results !== results)) setLast(seen());
+  return results ?? (last.scope === scope ? last.documents : undefined);
 }
 
 function destination({ target, title }: InboxRelatedDTO): Route | undefined {

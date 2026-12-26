@@ -16,6 +16,10 @@ const snippet = "People choose which teams they join.";
 const result: InboxRelatedDTO = {
   kind: "document", title: "Privacy notes", snippet, target: { kind: "document", id: 12, repo: REPO, section: "Teams > Consent" },
 };
+const guarded: InboxRelatedDTO[] = [
+  { kind: "plan", title: "Joining a team", snippet: "Owners invite people.", target: { kind: "shared_plan", id: "ad_7", repo: REPO } },
+  { kind: "session", title: "Team sign-up", snippet: "The invite link works.", target: { kind: "session", id: root.id, repo: REPO } },
+];
 const asked = { ...question, detail: "How do people join a team?", request_id: "1" };
 
 function mount(related?: InboxRelatedDTO[]) {
@@ -48,13 +52,16 @@ it("keeps related results through an incomplete refresh and preserves the focuse
   fireEvent.change(answer, { target: { value: "The unfinished answer" } });
   answer.setSelectionRange(4, 13, "backward");
 
-  daemon.data.inbox = [{ ...asked, related: [result] }];
+  daemon.data.inbox = [{ ...asked, related: [result, ...guarded] }];
   await act(async () => { await sync.refresh(); });
   expect(await screen.findByText(snippet)).toBeTruthy();
+  for (const { snippet: text } of guarded) expect(screen.getByText(text)).toBeTruthy();
 
+  // Access to a plan or session may be gone, and an incomplete refresh can't say.
   daemon.data.inbox = [asked];
   await act(async () => { await sync.refresh(); });
   expect(screen.getByText(snippet)).toBeTruthy();
+  for (const { snippet: text } of guarded) expect(screen.queryByText(text)).toBeNull();
   expect(answer.value).toBe("The unfinished answer");
 
   daemon.data.inbox = [{ ...asked, related: [] }];
