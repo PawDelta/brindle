@@ -187,13 +187,14 @@ export function useRemind(client: DaemonClient, session: string | null) {
       ? `Your last reminder to ${fullName(to.person)} is still on its way.`
       : `You already reminded ${fullName(to.person)} today.`);
     // Still posting: the same text replays its key with what it was saved with (mentions and linked item too), which
-    // the engine answers with the one message. Any other text waits until that key is known, so it is not posted
-    // under a new one.
+    // the engine answers with the one message. Edited text waits for today to pass, since its key may have arrived;
+    // accepted limit (supervisor): one reminder a day, so that is at worst one on each of two days.
     const latest = readSaved<Sent>(record);
-    const pending = latest?.state === "posting" ? latest : undefined;
-    if (pending && pending.text !== message.text) {
-      throw new Error(`Your last reminder to ${fullName(to.person)} may not have arrived. Send it again unchanged.`);
+    const posting = latest?.state === "posting" ? latest : undefined;
+    if (posting && posting.text !== message.text && today(posting.at)) {
+      throw new Error(`Your earlier reminder may have arrived: "${posting.text}". Send that one again, or send this one tomorrow.`);
     }
+    const pending = posting?.text === message.text ? posting : undefined;
     const outgoing: ComposerSend = pending ? { ...message, mentions: pending.mentions ?? [] } : message;
     const doc = pending ? pending.library : linked;
     const { rejoins } = store.getState().chat;
@@ -209,7 +210,8 @@ export function useRemind(client: DaemonClient, session: string | null) {
     }
     const target = conv;
     const client_id = pending?.client_id ?? newClientId();
-    const keep = (state: Sent["state"]): Sent => ({ at: Date.now(), conv: target, client_id, state,
+    // A replay keeps the time of its first post, so repeated tries do not push the day forward.
+    const keep = (state: Sent["state"]): Sent => ({ at: pending?.at ?? Date.now(), conv: target, client_id, state,
       ...(state === "sent" ? {} : { text: outgoing.text, mentions: outgoing.mentions, ...(doc ? { library: doc } : {}) }) });
     // What the record held before this post: a refusal before the outbox took the key leaves it as it was.
     const prior = readSaved<Sent>(record);
@@ -267,8 +269,9 @@ function RemindBox({ writing: to, gone, kept, onSend, onCancel }: {
   // A new note starts with the item linked, and with an unsent one's text; a kept one stays as it was left.
   useEffect(() => {
     if (text) return;
-    if ((kept?.state === "refused" || kept?.state === "discarded") && kept.text) setText(kept.text);
-    if (!linked && item.doc) setLinked({ id: item.doc, title: item.detail ?? "" } as AnalysisDoc);
+    if ((kept?.state === "refused" || kept?.state === "discarded" || kept?.state === "posting") && kept.text) setText(kept.text);
+    const doc = kept?.library ?? item.doc;
+    if (!linked && doc) setLinked({ id: doc, title: item.detail ?? "" } as AnalysisDoc);
   }, []);
   const name = fullName(person);
   return (

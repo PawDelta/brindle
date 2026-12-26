@@ -346,3 +346,32 @@ it("keeps the reminder unsent when the engine refuses it before queuing it", asy
   expect(daemon.chatSent).toHaveLength(1);
   expect(rowText(shelf)).not.toContain("reminded");
 });
+
+it.each([
+  ["today", "holds an edited reminder back", 0],
+  ["the next day", "posts an edited reminder under a new key", 86_400_000],
+] as const)("while the unconfirmed reminder is from %s, an edit %s", async (_when, _what, shift) => {
+  const { daemon, client, open } = setup();
+  const post = vi.spyOn(client, "chatPost");
+  post.mockImplementationOnce(() => Promise.reject(new DaemonError("unreachable", "No answer from the engine.", 0)));
+  const first = open();
+  await press((await write("Ping")).box);
+  first.unmount();
+
+  clearChatDrafts();
+  vi.useFakeTimers({ toFake: ["Date"] });
+  vi.setSystemTime(Date.now() + shift);
+  open();
+  const { box } = await write("Pong");
+  await press(box);
+
+  if (shift === 0) {
+    expect(post).toHaveBeenCalledTimes(1);
+    expect(daemon.chatSent).toEqual([]);
+  } else {
+    expect(post.mock.calls[1][1].text).toBe("Pong");
+    expect(post.mock.calls[1][1].client_id).not.toBe(post.mock.calls[0][1].client_id);
+    expect(daemon.chatSent).toHaveLength(1);
+  }
+  vi.useRealTimers();
+});
