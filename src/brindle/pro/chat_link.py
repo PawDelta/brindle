@@ -42,8 +42,10 @@ log = logging.getLogger(__name__)
 
 
 def _pasted_library_doc(text: str, api: ChatApi) -> str | None:
-    """Best-effort Library metadata for a queued message, as its own account."""
-    from brindle.pro import analysis_docs, shared_reader
+    """Library metadata for a queued message, as its own account. A lookup that failed for the moment
+    raises ``ChatLookupUnanswered``; a permanent answer gives None."""
+    from brindle import plan_outbox
+    from brindle.pro import analysis_docs, auth, shared_reader
 
     org = api.org
     urls = re.findall(r'''(?<![\w:/])(?:brindle://(?:doc|plan)/|https://plans\.pawdelta\.com/)[^\s<>\[\]()"'`*]+''', text)
@@ -72,9 +74,13 @@ def _pasted_library_doc(text: str, api: ChatApi) -> str | None:
                     and (scope.get("kind") != "org" or scope.get("id") == org)):
                 return doc
         except analysis_docs.Refused as e:
+            if e.status in (401, 408, 429) or e.status >= 500:
+                raise plan_outbox.ChatLookupUnanswered from e
             if e.status not in (403, 404):
                 break
-        except Exception:  # noqa: BLE001 - send the original text if the Library cannot be reached
+        except (auth.AuthError, analysis_docs.SignInBusy, analysis_docs.SignInUnconfirmed, ChatError) as e:
+            raise plan_outbox.ChatLookupUnanswered from e      # offline, or the sign-in can't be used yet
+        except Exception:  # noqa: BLE001 - anything else would not change: send the original text
             break
     return None
 
