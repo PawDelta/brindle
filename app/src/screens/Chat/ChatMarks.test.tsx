@@ -111,6 +111,7 @@ describe("chat marks", () => {
     render(inTestContext(<ChannelView client={client} conv="c_general" navigate={vi.fn()} />, { client, store }, { daemon: true }));
     await waitFor(() => expect(daemon.chatReads).toContainEqual({ conv: "c_general", seq: 4 }));
     await waitFor(() => expect(side("c_general").dataset.mark).toBe("none"));
+    expect(count).toHaveBeenLastCalledWith(1);
     const offered = (type: string) => document.querySelector<HTMLElement>(`li[data-notice="${type}"]`)!;
     await waitFor(() => expect(offered("not_member")).toBeTruthy());
     expect(within(offered("owner_not_member")).queryByTestId("notice-add")).toBeNull();

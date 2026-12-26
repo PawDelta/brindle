@@ -1214,8 +1214,9 @@ def test_sent_back_plan_leaves_the_author_inbox_until_revised(db, session, monke
                 if item.visual_id == plan_id or item.doc in ("doc", "other-plan")}
 
     reviewer_card = ("review_requested", "other-plan")
+    waiting_card = ("waiting_approval", "doc")
     plan_card = ("visual", plan_id)
-    assert cards() == {plan_card, reviewer_card}
+    assert cards() == {waiting_card, reviewer_card}
 
     sent_back = plans.decide(db, plan_id, 1, False, note="Explain the rollout.", approval=PERSON_IN_APP)
     assert sent_back["state"] == "redirected"

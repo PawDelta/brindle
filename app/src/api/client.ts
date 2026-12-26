@@ -816,6 +816,11 @@ export interface PlanReviewerChoice {
   required: boolean;
 }
 
+export interface PlanReviewersExpectation {
+  expectedVersion?: number;
+  expectedReviewers?: PlanReviewerChoice[];
+}
+
 export interface LibraryPerson {
   sub: string;
   email: string;
@@ -3222,8 +3227,12 @@ export class DaemonClient {
     return this.post<Plan & { access?: ShareAccess | null }>(`/plans/${encodeURIComponent(id)}/share`, { scope, reviewers, access, only_if_exists: onlyIfExists, include_access: includeAccess || undefined });
   }
 
-  setPlanReviewers(id: string, reviewers: PlanReviewerChoice[]) {
-    return this.post<Plan>(`/plans/${encodeURIComponent(id)}/reviewers`, { reviewers });
+  setPlanReviewers(id: string, reviewers: PlanReviewerChoice[], expect: PlanReviewersExpectation = {}) {
+    return this.post<Plan>(`/plans/${encodeURIComponent(id)}/reviewers`, {
+      reviewers,
+      ...(expect.expectedVersion !== undefined ? { expected_version: expect.expectedVersion } : {}),
+      ...(expect.expectedReviewers !== undefined ? { expected_reviewers: expect.expectedReviewers } : {}),
+    });
   }
 
   planPeople(id: string, query: PeopleQuery = {}) {

@@ -86,6 +86,21 @@ def test_explicit_references_precede_repo_text_matches(db, repo, tmp_path):
     ]
     (tmp_path / "runbook.md").write_text("<div hidden>Certificate rotation uses the issuer.</div>\n")
     assert inbox_related.related(db, "Can you show me runbook.md?", **options) == []
+    query = "Does the Rollback Checklist from PR #61 cover this?"
+    assert inbox_related.related(db, query, **options)[0].target.revision == 1
+    with db.tx() as c:
+        c.execute("UPDATE plans SET rev=2, markdown='Rollback Checklist starts with snapshots' WHERE id='plan'")
+    revised, session = inbox_related.related(db, query, **options)
+    assert revised.target.revision == 2
+    assert "snapshots" in revised.snippet
+    assert session.target == results[1].target
+    with db.tx() as c:
+        c.execute("DROP TRIGGER inbox_related_plans_update")
+        c.execute("UPDATE plans SET rev=3, markdown='Rollback Checklist starts with backups' WHERE id='plan'")
+    repaired, session = inbox_related.related(db, query, **options)
+    assert repaired.target.revision == 3
+    assert "backups" in repaired.snippet
+    assert session.target == results[1].target
 
 
 def test_cached_plan_is_filtered_after_access_is_revoked(db, repo, tmp_path, monkeypatch):
@@ -112,11 +127,16 @@ def test_cached_plan_is_filtered_after_access_is_revoked(db, repo, tmp_path, mon
         return document(*args, **kwargs)
 
     monkeypatch.setattr(kb, "search", count_search)
+    # A no-op reindex only writes the source's sync cursor.
+    source_id = db.conn.execute("SELECT id FROM kb_sources").fetchone()[0]
+    kb.sync(db, source_id)
+    assert inbox_related.related(db, query, **options) == first
     monkeypatch.setattr(kb, "document", revoke_while_opening_document)
     assert inbox_related.related(db, query, **options) == first[1:]
+    assert searches == []
     monkeypatch.setattr(kb, "document", document)
     assert inbox_related.related(db, query, **options) == first[1:]
-    assert searches == []
+    assert len(searches) == 1
 
 
 def test_linked_plan_prefers_confirmed_library_target_on_each_lookup(db, repo):

@@ -918,60 +918,86 @@ describe("the Inbox queue", () => {
       kind, reason: "said", inbox_group: group, item_key: key, read: false, excerpt: "the cache is warm",
       chat: { key, org: "o_acme", conv: "c_general", conv_name: "general", seq: 4, sender: { kind: "person", sub: "u_jon", handle: "jon" }, sender_kind: "person", ...fields },
     });
-    const items = [
-      { ...chat("chat_mention", "chat:c_general:4"), excerpt: "@sam, look at sam@example.org" },
-      chat("chat_direct", "chat-dm:c_dm", { conv: "c_dm", conv_name: null }),
+    const mentionItem = { ...chat("chat_mention", "chat:c_general:4"), excerpt: "@sam, look at sam@example.org" };
+    const dmItem = chat("chat_direct", "chat-dm:c_dm", { conv: "c_dm", conv_name: null });
+    const shownItems = [
       chat("chat_thread_reply", "chat-thread:c_general:2", { root: 2, thread_seq: 3 }),
       chat("chat_answer", "chat:c_general:6", { seq: 6 }),
-      chat("chat_told", "chat:c_general:7", { seq: 7 }),
+      { ...chat("chat_told", "chat:c_general:7", { seq: 7 }), excerpt: "@sam, look at sam@example.org" },
       chat("chat_question", "chat:c_general:8", { seq: 8, waiting: true }, "needs_you"),
       chat("chat_work_request", "chat-req:r_9", { waiting: true, request: "r_9", sender: { kind: "agent", sub: "a_1", handle: "planner-bot" }, sender_kind: "agent" }, "needs_you"),
       chat("permission", "chat-perm:s_1:p_2", { waiting: true, session: "s_1", id: "p_2", sender: { kind: "supervisor", sub: "u_me" }, sender_kind: "own_supervisor" }, "needs_you"),
     ];
-    const state = { on: true, org: "o_acme", me: { sub: "u_me" }, conversations: [{ conv: "c_general" }, { conv: "c_dm" }] };
+    const items = [mentionItem, dmItem, ...shownItems];
+    const state = { on: true, org: "o_acme", me: { sub: "u_me", notify: "all" as const }, conversations: [{ conv: "c_general" }, { conv: "c_dm" }] };
     const people = [{ sub: "u_jon", handle: "jon", name: "Jon Park", kind: "person" as const }];
     localStorage.setItem("brindle.inbox.filter:u_me", "yours");
-    const { daemon, onNavigate, sync, store } = mount(items, { chat: { state, messages: {}, threads: {}, pending: [], members: {}, people } });
+    const { daemon, onNavigate, sync, store } = mount(shownItems, { chat: { state, messages: {}, threads: {}, pending: [], members: {}, people } });
+    const notify = vi.fn();
+    const counts: number[] = [];
+    onTestFinished(watchInbox(store, { notify, count: (n) => counts.push(n) }));
     act(() => store.dispatch({ type: "chat_state", state }));
-    await waitFor(() => expect(document.querySelectorAll("[data-testid=chat-row]")).toHaveLength(items.length));
+    await waitFor(() => expect(document.querySelectorAll("[data-testid=chat-row]")).toHaveLength(shownItems.length));
+
+    // Non-waiting mentions and DMs live in chat only: they still notify and raise the app icon count,
+    // without appearing on the Inbox page or inflating its section counts.
+    daemon.data.inbox = items;
+    await act(async () => sync.refresh());
+    expect(notify.mock.calls.map(([, , link]) => link)).toEqual([
+      "brindle://chat/o_acme/c_general?seq=4", "brindle://chat/o_acme/c_dm?seq=4",
+    ]);
+    expect(counts.at(-1)).toBe(items.length);
+    expect(document.querySelectorAll("[data-testid=chat-row]")).toHaveLength(shownItems.length);
     const chatRow = (kind: string) => document.querySelector<HTMLElement>(`[data-testid="chat-row"][data-kind="${kind}"]`)!;
-    // Each kind keeps its row and section, even with a legacy sender filter saved.
-    for (const item of items) expect(chatRow(item.kind), item.kind).toBeTruthy();
+    expect(chatRow("chat_mention")).toBeNull();
+    expect(chatRow("chat_direct")).toBeNull();
+    // Each visible kind keeps its row and section, even with a legacy sender filter saved.
+    for (const item of shownItems) expect(chatRow(item.kind), item.kind).toBeTruthy();
     const team = within(screen.getByTestId("inbox-team")).getByRole("button", { name: /from the team/i });
-    expect(chatRow("chat_mention").closest("[hidden]")).toBeTruthy();
+    expect(team.textContent).toContain("2");
+    expect(within(screen.getByTestId("inbox-team")).getByTestId("team-count").querySelector("[aria-label]")?.getAttribute("aria-label")).toContain("2");
+    expect(chatRow("chat_told").closest("[hidden]")).toBeTruthy();
     fireEvent.click(team);
-    expect(chatRow("chat_mention").closest("[hidden]")).toBeNull();
+    expect(chatRow("chat_told").closest("[hidden]")).toBeNull();
     const waiting = within(screen.getByTestId("inbox-waiting")).getAllByTestId("chat-row");
     expect(waiting.map((r) => [r.dataset.kind, r.dataset.state])).toEqual([
       ["permission", "waiting"], ["chat_question", "waiting"], ["chat_work_request", "waiting"]]);
-    expect(chatRow("chat_mention").dataset.state).toBe("unread");
-    await waitFor(() => expect(chatRow("chat_mention").querySelector("[data-avatar]")?.textContent).toBe("JP"));
-    expect(within(chatRow("chat_mention")).getByText(people[0].name)).toBeTruthy();
-    expect([...chatRow("chat_mention").querySelectorAll("[data-mention]")].map((node) => node.textContent)).toEqual(["@sam"]);
+    expect(chatRow("chat_told").dataset.state).toBe("unread");
+    await waitFor(() => expect(chatRow("chat_told").querySelector("[data-avatar]")?.textContent).toBe("JP"));
+    expect(within(chatRow("chat_told")).getByText(people[0].name)).toBeTruthy();
+    expect([...chatRow("chat_told").querySelectorAll("[data-mention]")].map((node) => node.textContent)).toEqual(["@sam"]);
 
-    // Each opens what it is about: the message, the direct conversation, the thread; and is read on opening.
-    fireEvent.keyDown(within(chatRow("chat_mention")).getByTestId("row-summary"), { key: "Enter" });
-    expect(chatRow("chat_mention").dataset.open).toBe("true");
+    // Each opens what it is about: the message, the thread; and is read on opening.
+    fireEvent.keyDown(within(chatRow("chat_told")).getByTestId("row-summary"), { key: "Enter" });
+    expect(chatRow("chat_told").dataset.open).toBe("true");
     expect(onNavigate).not.toHaveBeenCalled();
     fireEvent.keyDown(window, { key: "Enter" });
-    fireEvent.click(within(chatRow("chat_direct")).getByTestId("row-summary"));
-    fireEvent.click(within(chatRow("chat_direct")).getByTestId("row-go"));
     expandThreads();
     fireEvent.click(within(chatRow("chat_thread_reply")).getByTestId("row-summary"));
-    expect(chatRow("chat_mention").dataset.open).toBeUndefined();
+    expect(chatRow("chat_told").dataset.open).toBeUndefined();
     fireEvent.click(within(chatRow("chat_thread_reply")).getByTestId("row-go"));
     expect(onNavigate.mock.calls.map(([r]) => r)).toEqual([
-      { screen: "chat", conv: "c_general", at: 4 }, { screen: "chat", conv: "c_dm" }, { screen: "chat", conv: "c_general", thread: 2, at: 3 }]);
+      { screen: "chat", conv: "c_general", at: 7 }, { screen: "chat", conv: "c_general", thread: 2, at: 3 }]);
     // `at` in a thread counts replies: an older server's row, with no reply number, opens the thread alone.
     expect(routeOf(chat("chat_mention", "k", { root: 2 }))).toEqual({ screen: "chat", conv: "c_general", thread: 2 });
-    await waitFor(() => expect(posts(daemon, "/inbox/read").map((r) => r.body)).toContainEqual({ item_keys: ["chat:c_general:4"], expected_sub: "u_me" }));
+    await waitFor(() => expect(posts(daemon, "/inbox/read").map((r) => r.body)).toContainEqual({ item_keys: ["chat:c_general:7"], expected_sub: "u_me" }));
 
-    expect(chatRow("chat_answer").querySelector("[data-field=title]")?.textContent).toBe(items[3].excerpt);
+    expect(chatRow("chat_answer").querySelector("[data-field=title]")?.textContent).toBe(shownItems[1].excerpt);
     fireEvent.click(within(chatRow("chat_answer")).getByTestId("row-summary"));
     fireEvent.click(within(chatRow("chat_answer")).getByTestId("row-go"));
     expect(posts(daemon, "/inbox/read").map((r) => r.body)).toContainEqual({ item_keys: ["chat:c_general:6"], expected_sub: "u_me" });
 
+    // When only hidden mentions and DMs exist, the Inbox page shows All clear and hides From the team.
+    daemon.data.inbox = [mentionItem, dmItem];
+    await act(async () => sync.refresh());
+    expect(screen.getByTestId("all-clear")).toBeTruthy();
+    expect(screen.queryByTestId("inbox-team")).toBeNull();
+    expect(screen.queryByTestId("chat-row")).toBeNull();
+    expect(counts.at(-1)).toBe(2);
+
     // Offline retention removes even an expanded excerpt while outstanding requests remain.
+    daemon.data.inbox = items;
+    await act(async () => sync.refresh());
     await act(async () => sync.idle());
     daemon.data.inbox = items.filter((item) => item.chat?.request || item.chat?.session);
     await act(async () => {
@@ -1025,7 +1051,7 @@ describe("the Inbox queue", () => {
     act(() => store.dispatch({ type: "chat_state", state }));
     const found = await screen.findByTestId("chat-row");
     expect(found.closest("[data-testid=inbox-waiting]")).toBeTruthy();
-    const card = within(found).getByTestId("rule-suggestion");
+    const card = await within(found).findByTestId("rule-suggestion");
     await waitFor(() => expect(card.dataset.state).toBe("open"));
     fireEvent.change(within(found).getByRole("combobox"), { target: { value: "org" } });
     await act(async () => { fireEvent.click(within(found).getByRole("button", { name: "Add as a team rule" })); });
