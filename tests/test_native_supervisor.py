@@ -242,9 +242,7 @@ def test_native_lead_claims_a_generated_follow_up_without_folding_visuals(db, ro
 
 
 def test_worker_inbox_keeps_who_sent_each_message(db, root, monkeypatch):
-    """A native worker's drawn view tells brindle's messages from the person's, between turns and
-    mid-turn, as they are really sent (a pipeline task with no sending agent, the app's message
-    box); what its model reads is the queued text, as before."""
+    """Both the model and the drawn view distinguish app messages from pipeline tasks."""
     db.add_workspace(Workspace("wsw", root.repo_root, "wsw", "worktree", "feat/farewell", "main", root.repo_root,
                                None, "wsw", 1))
     db.add_agent(Agent("w1", "wsw", "developer", "native", "boss", "assign", "idle", "@1", None, time.time(),
@@ -283,7 +281,8 @@ def test_worker_inbox_keeps_who_sent_each_message(db, root, monkeypatch):
     log = events.read(db.get_agent("w1").transcript_path)["events"]
     said = [(e["type"], e.get("sender")) for e in log if e["type"] == "turn_start" or e.get("kind") == "message"]
     assert said == [("turn_start", "brindle"), ("note", supervisor.PERSON_SENDER), ("turn_start", supervisor.PERSON_SENDER)]
-    assert read == [task, "brindle delivered this message:\n\nKeep it on stderr.", "Why stderr?"]
+    lead = "brindle delivered this message from the person running brindle:\n"
+    assert read == [task, lead + "Keep it on stderr.", lead + "Why stderr?"]
 
 
 class _NoTools:

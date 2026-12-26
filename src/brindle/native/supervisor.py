@@ -39,7 +39,7 @@ from mcp import Client, StdioServerParameters
 from mcp.types import TextContent
 
 from brindle import providers, wake
-from brindle.db import DB, PERSON_SENDER, Message
+from brindle.db import DB, PERSON_LEAD, PERSON_SENDER, Message
 from brindle.native.loop import InboxInput
 from brindle.native.permissions import Permissions
 from brindle.native.tools import Tool, ToolResult
@@ -145,7 +145,7 @@ def _sender(db: DB, sender_id: str | None) -> str | None:
 def _lead(sender: str | None) -> str:
     # The line DELIVERY_NOTE tells the model to look for, naming ``sender`` as _sender resolved it.
     if sender is None:
-        return "brindle delivered this message from the person running brindle:"
+        return PERSON_LEAD
     if sender == "brindle":
         return "brindle delivered this message:"
     return f"brindle delivered this message from {sender}:"
@@ -191,10 +191,11 @@ def take_turn_input(db: DB, agent_id: str, *, mid_turn: bool = False) -> TurnInp
     return TurnInput(source, person)
 
 
-def view_sender(db: DB, sender_id: str | None) -> str:
-    """Who sent an inbox row, as the drawn view's events name it (InboxInput.sender):
-    PERSON_SENDER, "brindle" (no sending agent), else "<profile> agent <id>"."""
-    return _sender(db, sender_id) or PERSON_SENDER
+def worker_input(db: DB, msg: Message) -> InboxInput:
+    """Worker tasks already carry their instructions. Label app input for the model too."""
+    sender = _sender(db, msg.sender_id)
+    prefix = f"{PERSON_LEAD}\n" if sender is None else ""
+    return InboxInput(msg.id, msg.body, prefix, sender or PERSON_SENDER)
 
 
 def _credit(db: DB, msg: Message) -> dict | None:

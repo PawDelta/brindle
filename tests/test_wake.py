@@ -340,7 +340,7 @@ def test_person_answers_reach_a_supervisor_past_a_stopped_pane_delivery(db, boss
         return "".join(c.text for c in out.content)
 
     text = read_messages()
-    assert "the result" in text and f"[brindle] {answer}" in text
+    assert "the result" in text and f"from the person running brindle:\n{answer}" in text
     assert db.pending_count("boss") == 0 and db.unread_count("boss") == 0
     assert db.mark("boss", "pane-delivery") is None  # its notice was dropped: the queue moves on
     assert read_messages().startswith("No unread messages.")  # a stale-engine note may follow
@@ -350,7 +350,7 @@ def test_person_answers_reach_a_supervisor_past_a_stopped_pane_delivery(db, boss
     assert _framed(text, _nonce(text)) == [("the person running brindle", "second answer")]
     assert all(db.message_delivered(m.id) for m in taken)
 
-    agents.send_message(db, "boss", "second answer")
+    db.enqueue("boss", "second answer", None)  # legacy mail and brindle notices
     text, _ = wake.take(db, db.get_agent("boss"))
     assert _framed(text, _nonce(text)) == [("brindle", "second answer")]
 
@@ -359,6 +359,11 @@ def test_person_answers_reach_a_supervisor_past_a_stopped_pane_delivery(db, boss
     text, taken = wake.take(db, db.get_agent("w1"))
     assert _framed(text, _nonce(text)) == [("the person running brindle", "Use the person's example")]
     assert all(db.message_delivered(m.id) for m in taken)
+
+    agents.send_answer(db, "boss", "Yes", "w1")
+    for recipient in ("boss", "w1"):
+        text, _ = wake.take(db, db.get_agent(recipient))
+        assert _framed(text, _nonce(text)) == [("the person running brindle", "Yes")]
 
 
 def test_worker_text_imitating_brindle_stays_the_workers(db, boss):
