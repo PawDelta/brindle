@@ -190,14 +190,14 @@ function UsageReading({ shown, warning, failed, checking }: { shown: ShownProvid
   );
 }
 
-/* The sidebar's tooltip, shown while the button it is in (a `group`) is hovered or has keyboard focus. */
-const TIP = "absolute z-20 hidden w-max max-w-[260px] whitespace-normal rounded-md border border-line-strong bg-surface px-2.5 font-sans text-[12px] leading-[1.6] text-ink shadow-lg group-hover:block group-focus-visible:block";
+/* The sidebar's tooltip, shown while the button it is in is hovered or has keyboard focus. */
+const TIP = "absolute z-20 w-max max-w-[260px] whitespace-normal rounded-md border border-line-strong bg-surface px-2.5 font-sans text-[12px] leading-[1.6] text-ink shadow-lg";
 
 /* On hover or focus: each provider's full name, status, % used, projected run-out and reset. */
 function UsageTip({ id, shown }: { id: string; shown: ShownProvider[] }) {
   const now = nowSeconds();
   return (
-    <span role="tooltip" id={id} className={`${TIP} bottom-full left-0 mb-2 py-2`} data-testid="usage-tip">
+    <span role="tooltip" id={id} className={`${TIP} bottom-full left-0 mb-2 hidden py-2 group-hover:block group-focus-visible:block`} data-testid="usage-tip">
       {shown.map((s) => (
         <span key={s.provider} className="block" data-provider={s.provider}>
           <b className="font-semibold">{providerName(s.provider)}</b> · {STATUS_LABEL[s.status]}{s.used != null && <> · {Math.round(s.used)}% used</>}
@@ -304,18 +304,20 @@ function placeOf(route: Route): Place | null | undefined {
 /* A count at a place's top right; the exact one is in the place's name. */
 const capped = (n: number) => (n > 99 ? "99+" : String(n));
 
-/* One place in the rail: its icon, and its name in a tooltip beside it. The tooltip goes with a press, off the
-   list that opens there, until the pointer or the focus has left and come back. */
-function PlaceButton({ place, label, icon, on, unread = false, says, keys, mark, onClick, ...rest }: { place: Place; label: string; icon: ReactNode; on: boolean; unread?: boolean; says?: string; keys?: string; mark?: ReactNode } & Omit<ComponentProps<"button">, "type" | "onMouseLeave" | "onBlur">) {
-  const [pressed, setPressed] = useState(false);
-  const left = () => setPressed(false);
+/* One place in the rail: its icon, and its name in a tooltip beside it. The tooltip comes with the pointer or the
+   keyboard's focus, and a press sends it off the list that opens there: only a new arrival brings it back. */
+function PlaceButton({ place, label, icon, on, unread = false, says, keys, mark, onClick, ...rest }: { place: Place; label: string; icon: ReactNode; on: boolean; unread?: boolean; says?: string; keys?: string; mark?: ReactNode } & Omit<ComponentProps<"button">, "type" | "onMouseEnter" | "onMouseLeave" | "onFocus" | "onBlur">) {
+  const [hovered, setHovered] = useState(false);
+  const [focused, setFocused] = useState(false);
+  const pressed = () => { setHovered(false); setFocused(false); };
   return (
-    <button type="button" className="place group" data-place={place} data-on={on || undefined} data-unread={unread || undefined} aria-label={says ? `${label}, ${says}` : label} {...rest}
-      onClick={(e) => { setPressed(true); onClick?.(e); }} onMouseLeave={left} onBlur={left}>
+    <button type="button" className="place" data-place={place} data-on={on || undefined} data-unread={unread || undefined} aria-label={says ? `${label}, ${says}` : label} {...rest}
+      onClick={(e) => { pressed(); onClick?.(e); }} onMouseEnter={() => setHovered(true)} onMouseLeave={() => setHovered(false)}
+      onFocus={(e) => setFocused(e.currentTarget.matches(":focus-visible"))} onBlur={() => setFocused(false)}>
       <span className="place-icon">{icon}</span>
       {mark}
       {/* The button's name already says it to a screen reader. */}
-      {!pressed && <span className={`${TIP} left-full top-1/2 ml-2 -translate-y-1/2 py-1`} data-testid="place-tip" aria-hidden>{label}{says && ` · ${says}`}{keys && ` (${keys})`}</span>}
+      {(hovered || focused) && <span className={`${TIP} left-full top-1/2 ml-2 -translate-y-1/2 py-1`} data-testid="place-tip" aria-hidden>{label}{says && ` · ${says}`}{keys && ` (${keys})`}</span>}
     </button>
   );
 }

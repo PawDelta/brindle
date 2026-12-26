@@ -117,12 +117,24 @@ describe("Sidebar", () => {
   it("a place's name leaves the list it opened in view until the pointer comes back", async () => {
     mount({});
     await act(async () => {});
-    const tip = () => within(place("sessions")).queryByTestId("place-tip");
+    const button = place("sessions");
+    const tip = () => within(button).queryByTestId("place-tip");
+    fireEvent.mouseEnter(button);
+    act(() => button.focus());
     expect(tip()).toBeTruthy();
-    fireEvent.click(place("sessions"));
+    fireEvent.click(button);
     expect(tip()).toBeNull();
-    fireEvent.mouseLeave(place("sessions"));
+    // Tab goes on with the pointer still there: the end of one is no reason to show it for the other.
+    act(() => button.blur());
+    expect(tip()).toBeNull();
+    fireEvent.mouseLeave(button);
+    fireEvent.mouseEnter(button);
     expect(tip()).toBeTruthy();
+    // The other way round: the pointer goes with the focus still there.
+    act(() => button.focus());
+    fireEvent.click(button);
+    fireEvent.mouseLeave(button);
+    expect(tip()).toBeNull();
   });
 
   it("a list open over a narrow window's page goes when its session's review opens under it", async () => {
