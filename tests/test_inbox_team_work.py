@@ -267,7 +267,7 @@ def test_repeated_waits_and_feed_copies_share_one_row(db, server, add_plan):
     assert card.from_person.name == "Ana"
 
     server.received = [wait for wait in server.received if wait["need"] != "question"]
-    server.sent = [ask]
+    server.sent = [dict(ask, request_state="working")]
     lifecycle._poll_review_queue()
     assert [item.kind for item in inbox.items(db, None) if item.item_key == "chat-req:export"] == [inbox_team.SENT_WORK]
 
@@ -282,4 +282,8 @@ def test_repeated_waits_and_feed_copies_share_one_row(db, server, add_plan):
     server.received.append(dict(question, need="work_request"))
     lifecycle._poll_review_queue()
     card, = [item for item in inbox.items(db, None) if item.item_key == "chat-req:export"]
-    assert (card.kind, card.inbox_group, card.chat.request_role) == ("chat_work_request", "needs_you", "assignee")
+    assert (card.kind, card.inbox_group, card.chat.request_role) == ("chat_work_request", "from_team", "assignee")
+
+    server.feed.clear()
+    lifecycle._poll_review_queue()
+    assert not any(item.item_key == "chat-req:export" for item in inbox.items(db, None))
