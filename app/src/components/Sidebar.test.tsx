@@ -192,9 +192,14 @@ describe("Sidebar", () => {
     expect(screen.getByTestId("profile-usage").textContent).not.toContain("%");
   });
 
-  it("running agents count includes supervisors and workers, describes the count on hover, and hides at zero", async () => {
-    const { store } = mount({ workspaces: [{ ...root, agents: [{ ...root.agents![0], mode: "interactive" }] }, worker] });
+  it("running agents count is the agents its rows show at work: no idle one, and none that belongs to no session", async () => {
+    const at = (status: string) => ({ ...root, agents: [{ ...root.agents![0], status }] });
+    const review = { ...worker, id: "pr-review", agents: [{ ...worker.agents![0], id: "r1", mode: "review", parent_id: null }] };
+    const { store } = mount({ workspaces: [at("processing"), worker, review] });
     await screen.findByLabelText("2 agents running");
+
+    act(() => store.dispatch({ type: "snapshot", workspaces: [at("idle"), worker, review] }));
+    expect(screen.getByLabelText("1 agent running")).toBeTruthy();
 
     act(() => store.dispatch({ type: "snapshot", workspaces: [{ ...root, agents: [{ ...root.agents![0], status: "paused" }] }, worker] }));
     expect(screen.getByLabelText("1 agent running").getAttribute("title")).toBe("1 agent running");

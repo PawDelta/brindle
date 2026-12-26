@@ -730,15 +730,28 @@ def _launch_checks(db: DB, ws: Workspace, provider: str | None, model: str | Non
     return provider, lead
 
 
-def _with_files(db: DB, ws: Workspace, provider: str, prompt: str | None, attachments: list[dict[str, str]]) -> str:
-    """The first message with its files, saved in ``ws``, as the CLI's file references."""
+def _with_files(db: DB, ws: Workspace, provider: str, prompt: str | None, attachments: list[dict[str, str]],
+                notes: list[Note]) -> str:
+    """The first message with its files, saved in ``ws``, as the CLI's file references. The session is placed by
+    now (another may be paused for it), so one that can't be saved doesn't stop the start: the message says so."""
     from brindle import attachments as files
     from brindle import identity_lock, providers
 
     identity_lock.ensure_workspace(db, ws)
     cli = providers.get_provider(provider)
-    references = [files.attach(ws.path, cli, a)["text"] for a in attachments]
-    return (prompt or "Look at the attached files.") + "\n" + " ".join(references)
+    references, lost = [], []
+    for a in attachments:
+        try:
+            references.append(files.attach(ws.path, cli, a)["text"])
+        except ServiceError as exc:
+            lost.append(a["name"])
+            notes.append(Note(f"! {exc}", "warn"))
+    lines = [prompt or "Look at the attached files."]
+    if references:
+        lines.append(" ".join(references))
+    if lost:
+        lines.append(f"(brindle couldn't save these attached files: {', '.join(lost)}. Ask me for them if you need them.)")
+    return "\n".join(lines)
 
 
 def start(db: DB, repo_root: str, *, provider: str | None = None, prompt: str | None = None,
@@ -809,7 +822,7 @@ def start(db: DB, repo_root: str, *, provider: str | None = None, prompt: str | 
             with create_step("pull_main_s"):
                 notes += pull_main(db, ws)
         if attachments:
-            prompt = _with_files(db, ws, provider, prompt, attachments)
+            prompt = _with_files(db, ws, provider, prompt, attachments, notes)
         launch_steps: dict[str, float] = {}
         token = agents._launch_steps.set(launch_steps)
         try:

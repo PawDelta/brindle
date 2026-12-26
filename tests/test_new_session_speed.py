@@ -18,7 +18,7 @@ from pathlib import Path
 import pytest
 from starlette.testclient import TestClient
 
-from brindle import agents, bus, debuglog, git
+from brindle import agents, attachments, bus, debuglog, git
 from brindle.daemon import routes_actions
 from brindle.daemon.app import build_app
 from brindle.service import sessions as svc
@@ -74,6 +74,29 @@ def test_a_new_session_starts_with_its_attached_files_in_its_checkout(db, repo, 
     [saved] = (Path(launched["ws"].path) / ".brindle" / "attachments").iterdir()
     assert saved.read_bytes() == b"%PDF"
     assert launched["prompt"] == f'Build the spec\n@"{saved.resolve()}"'
+
+
+def test_a_file_that_cannot_be_saved_leaves_the_session_started_and_says_so(db, repo, monkeypatch):
+    attach = attachments.attach
+
+    def full(worktree, provider, body, **kw):
+        if body["name"] == "big.pdf":
+            raise ServiceError("invalid", "big.pdf could not be copied; use a readable regular file.")
+        return attach(worktree, provider, body, **kw)
+
+    monkeypatch.setattr(attachments, "attach", full)
+    launched = {}
+    data = base64.b64encode(b"x").decode()
+    root = _start(db, repo, monkeypatch, launched=launched, prompt="Build it",
+                  attachments=[{"name": "big.pdf", "data_base64": data}, {"name": "ok.md", "data_base64": data}])
+    assert db.get_agent(root).status != "failed"
+    assert "ok.md" in launched["prompt"].splitlines()[1] and "big.pdf" in launched["prompt"].splitlines()[2]
+
+
+def test_a_start_over_the_size_limit_is_refused_before_it_is_read_whole(db, monkeypatch):
+    monkeypatch.setattr(attachments, "MAX_START_BYTES", -2 * 1024 * 1024)
+    app = TestClient(build_app(TOKEN), headers={"Authorization": f"Bearer {TOKEN}"})
+    assert app.post("/v1/sessions", json={"repo": "x" * 1024 * 1024}).status_code == 413
 
 
 def test_a_file_that_cannot_be_attached_starts_nothing(db, repo, monkeypatch):

@@ -90,7 +90,10 @@ const paid = (pays: string, last: boolean) => (last ? `${pays} · last used` : p
 
 const message = (e: unknown) => (e instanceof Error ? e.message : String(e));
 
-type StartFields = Omit<StartSession, "repo" | "choice" | "session_id">;
+type StartFields = Omit<StartSession, "repo" | "choice" | "session_id" | "attachments">;
+
+/* Every file of one start together, as the engine takes them (attachments.MAX_START_BYTES). */
+const MAX_FILES_MB = 50;
 
 export function NewSession({ client, onOpen, onStarted = onOpen, initialRepo, pickFolder, refresh, onSignIn = () => undefined, add }: NewSessionProps) {
   const { repos: allRepos, sessions, error: loadError, reload } = useSessions();
@@ -186,11 +189,21 @@ function Composer({ client, repos, sessions, reload, refresh, onOpen, onStarted,
   const [prompt, setPrompt] = useState("");
   const [files, setFiles] = useState<Attached[]>([]);
   const picker = useRef<HTMLInputElement>(null);
+  // Files still being read: a start waits for them. Their sizes count toward the limit from the moment they are given.
+  const [reading, setReading] = useState<number[]>([]);
   const addFiles = async (list: File[], pasted = false) => {
     if (!list.length) return;
+    const size = list.reduce((sum, f) => sum + f.size, 0);
+    if ([...reading, size, ...files.map((f) => f.bytes)].reduce((sum, n) => sum + n, 0) > MAX_FILES_MB * 1024 * 1024) {
+      setError(`The attached files can total ${MAX_FILES_MB} MB at most.`);
+      return;
+    }
+    setError(null);
+    setReading((now) => [...now, size]);
     const { added, error } = await readAttached(list, pasted);
+    setReading((now) => now.filter((_, i) => i !== now.indexOf(size)));
     setFiles((now) => [...now, ...added]);
-    setError(error);
+    if (error) setError(error);
   };
   useEffect(() => {
     if (dropped) void addFiles(dropped);
@@ -287,7 +300,9 @@ function Composer({ client, repos, sessions, reload, refresh, onOpen, onStarted,
      conflict from sessions this screen didn't know of yet is answered at
      once with `how` ("n", or "p": pause it and start here) for the session
      the daemon names as the default. */
-  const post = async (fields: StartFields, how: SendHow) => {
+  const post = async (wanted: StartFields, how: SendHow) => {
+    // The files as the composer has them now: a start held for a sign-in goes on without one taken off meanwhile.
+    const fields = files.length ? { ...wanted, attachments: files.map(({ name, data_base64 }) => ({ name, data_base64 })) } : wanted;
     const asked = { clicked: Date.now() / 1000 };   // one click, whichever request starts the session
     if (how === "n" && (sessions[repo] ?? []).length > 0) return client.startSession({ repo, ...fields, choice: "n" }, asked);
     try {
@@ -301,6 +316,7 @@ function Composer({ client, repos, sessions, reload, refresh, onOpen, onStarted,
   };
 
   const start = async (fields: StartFields, how: SendHow = "n"): Promise<boolean> => {
+    if (reading.length) return false;
     const attempt = ++attempts.current;
     const here = stay();
     setBusy(true);
@@ -371,7 +387,6 @@ function Composer({ client, repos, sessions, reload, refresh, onOpen, onStarted,
         // A choice made stays made, even if chat went away before Start.
         ...(chatPrivate ? { chat_private: true } : {}),
         prompt: prompt.trim() || undefined,
-        ...(files.length ? { attachments: files.map(({ name, data_base64 }) => ({ name, data_base64 })) } : {}),
         // Pause it and start here means this checkout: a Branch given in Options would start elsewhere.
         branch: how === "p" ? undefined : branch.trim() || undefined,
         // In brindle: the lead runs in brindle's own loop, on the picked model.
@@ -577,7 +592,7 @@ function Composer({ client, repos, sessions, reload, refresh, onOpen, onStarted,
           project={here?.name ?? ""}
           sessions={inRepo}
           busy={busy && !identity}
-          disabled={busy || !repo || !ready}
+          disabled={busy || !repo || !ready || reading.length > 0}
           onSend={(how) => void send(how)}
           onOpen={(s) => onOpen(s.id, repo)}
           onResume={(s) => void resume(s)}

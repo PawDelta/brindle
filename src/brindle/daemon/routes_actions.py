@@ -354,6 +354,12 @@ def start_session(db: DB, params: dict, body: Body) -> Any:
     return got
 
 
+def _start_limit() -> int:
+    from brindle import attachments
+
+    return attachments.start_limit()
+
+
 def start_demo(db: DB, params: dict, body: Body) -> Any:
     """``brindle demo`` from the app: the practice repo brindle.demo makes (two
     failing test files and a two-milestone goal, under ~/.brindle/demo/) and a
@@ -4546,12 +4552,12 @@ def install_developer_tools(db: DB, params: dict, body: Body) -> Any:
     return {"started": True}
 
 
-def _post(path: str, fn: Action) -> Route:
-    return Route(f"/v1{path}", _endpoint(fn), methods=["POST"])
+def _post(path: str, fn: Action, body_limit: Callable[[], int] | None = None) -> Route:
+    return Route(f"/v1{path}", _endpoint(fn, body_limit), methods=["POST"])
 
 
 ROUTES = [
-    _post("/sessions", start_session),
+    _post("/sessions", start_session, body_limit=_start_limit),
     _post("/demo", start_demo),
     _post("/developer-tools/install", install_developer_tools),
     Route("/v1/demo", _endpoint(cancel_demo), methods=["DELETE"]),

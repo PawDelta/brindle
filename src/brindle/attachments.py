@@ -19,6 +19,7 @@ from brindle import chat_storage, git, permissions, providers, safe_dir
 from brindle.service.errors import ServiceError
 
 MAX_BYTES = 10 * 1024 * 1024
+MAX_START_BYTES = 50 * 1024 * 1024     # every file of one session start together (the app's composer says it too)
 SYSTEM_ALIASES = {Path(f"/{name}"): Path(f"/private/{name}") for name in ("tmp", "var", "etc")}
 
 # Windows locations for the same CLI credentials and the profile's OS vaults.
@@ -35,6 +36,11 @@ _WINDOWS_CREDENTIAL_STORES = (
 def request_limit() -> int:
     # Base64 plus the JSON envelope and a bounded filename/path.
     return 4 * ((MAX_BYTES + 2) // 3) + 4096
+
+
+def start_limit() -> int:
+    # A session start: its files in base64, and room for its first message and the rest of the JSON.
+    return 4 * ((MAX_START_BYTES + 2) // 3) + 2 * 1024 * 1024
 
 
 def _safe_name(name: str) -> str:

@@ -35,6 +35,9 @@ describe("NewSession", () => {
     fireEvent.drop(screen.getByRole("heading", { name: "Start a session" }), { dataTransfer: { types: ["Files"], files, items: [] } });
     expect(await screen.findAllByTestId("attachment-chip")).toHaveLength(2);
     fireEvent.change(screen.getByTestId("new-session-files"), { target: { files: [file("notes.md")] } });
+    // Still being read: nothing starts without it.
+    expect(screen.getByRole("button", { name: "Send" })).toHaveProperty("disabled", true);
+    fireEvent.keyDown(prompt, { key: "Enter", metaKey: true });
     await waitFor(() => expect(screen.getAllByTestId("attachment-chip")).toHaveLength(3));
     fireEvent.click(screen.getByRole("button", { name: "Remove shot.png" }));
     fireEvent.change(prompt, { target: { value: "Build the spec" } });
@@ -42,6 +45,26 @@ describe("NewSession", () => {
     await waitFor(() => expect(onOpen).toHaveBeenCalled());
     const sent = posts(daemon).find((r) => r.path === "/sessions")!.body as { attachments: unknown };
     expect(sent.attachments).toEqual([{ name: "spec.pdf", data_base64: btoa("hi") }, { name: "notes.md", data_base64: btoa("hi") }]);
+  });
+
+  it("a start held for a git identity goes on without a file taken off meanwhile", async () => {
+    const daemon = new FakeDaemon({ repos: [{ repo_root: REPO, name: "proj" }], workspaces: [root], sessions: [] });
+    daemon.gitIdentityMissing.add(REPO);
+    const { onOpen } = setup(daemon);
+    await screen.findByLabelText("What should brindle work on?");
+    fireEvent.change(screen.getByTestId("new-session-files"), { target: { files: [new File(["a"], "keep.md"), new File(["b"], "drop.md")] } });
+    fireEvent.click(await screen.findByRole("button", { name: "Remove drop.md" }).then(async (remove) => {
+      fireEvent.click(await startButton());
+      await screen.findByRole("region", { name: "Git identity" });
+      return remove;
+    }));
+    const form = screen.getByRole("region", { name: "Git identity" });
+    fireEvent.change(within(form).getByLabelText("Name"), { target: { value: "A Person" } });
+    fireEvent.change(within(form).getByLabelText("Email"), { target: { value: "person@example.com" } });
+    fireEvent.click(within(form).getByRole("button", { name: "Save and start" }));
+    await waitFor(() => expect(onOpen).toHaveBeenCalled());
+    const sent = posts(daemon).filter((r) => r.path === "/sessions").at(-1)!.body as { attachments: { name: string }[] };
+    expect(sent.attachments.map((a) => a.name)).toEqual(["keep.md"]);
   });
 
   it("asks for a git identity when the repo has none", async () => {

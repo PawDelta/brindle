@@ -59,7 +59,7 @@ import { agentIds, sessionTree, type AgentNode } from "../screens/Session/tree";
 import { useContinue } from "../screens/Session/useContinue";
 import { useRailWidth } from "../screens/Session/Visuals/ReviewRail";
 import { sidebarWaitingCount, subscribeInboxAttention } from "../store/appUpdates";
-import { cliStatus, formatAge, isFinished, isPastWorker, isPaused, pausedNow, shownStatus, type CliStatus } from "../store/overview";
+import { cliStatus, formatAge, isFinished, isPaused, pausedNow, shownStatus, type CliStatus } from "../store/overview";
 import { nowSeconds, planWindows, providerName, when, WARN } from "../screens/Account/usage";
 import { useSessions } from "../store/sessions";
 import { useUsage, weeklyReading, type WeeklyReading } from "../store/usage";
@@ -634,8 +634,9 @@ function RowClose({ root, onClose, list }: { root: string; onClose: CloseRow; li
 /* What an agent at rest is: through with its turn, stopped, or gone. */
 const AT_REST = new Set(["idle", "done", "paused", "exited"]);
 
+const busy = (status: string) => status === "processing" || status === "starting";
+
 function sessionWorking(session: SessionDTO, agents: AgentDTO[], alive: Record<string, boolean>) {
-  const busy = (status: string) => status === "processing" || status === "starting";
   return (alive[session.id] !== false && busy(session.status))
     || agents.some((a) => alive[a.id] !== false && busy(a.status));
 }
@@ -1118,7 +1119,7 @@ export function Sidebar({ route, navigate, refresh, openUrl, onBackFromSettings,
   const libraryDocs = useLibraryDocs(folderClient, libraryOpen, useLibraryChanges());
   const inbox = useAppState((s) => s.inbox);
   const docStageCounts = useMemo(() => stageCounts(libraryDocs.docs, docQueue(inbox), libraryDocs.records), [inbox, libraryDocs]);
-  const { repos, sessions, error: feedError, closeError, close, after } = useSessions();
+  const { repos, sessions, error: feedError, closeError, close, after, hidden } = useSessions();
   const [cursor, setCursor] = useState<string | null>(null);
   const [split, setSplit] = useState(readSplit);
   const [pausedOpen, setPausedOpen] = useState(readPausedOpen);
@@ -1194,9 +1195,11 @@ export function Sidebar({ route, navigate, refresh, openUrl, onBackFromSettings,
   // The model the selected session's own agent last ran on, from the agents the snapshot already lists.
   const workspaces = useAppState((s) => s.workspaces);
   const alive = useAppState((s) => s.alive);
-  const runningAgents = useMemo(() => workspaces.flatMap((ws) => ws.agents ?? []).filter((a) =>
-    !isPastWorker(a) && !["paused", "done", "failed"].includes(a.status) && alive[a.id] !== false,
-  ).length, [workspaces, alive]);
+  // Only what a row below shows at work: not one at rest, nor one of no session (a command-line review, a question's reader).
+  const runningAgents = useMemo(() => {
+    const members = new Set(all.flatMap(({ session }) => [...agentIds(sessionTree(workspaces, session.id, hidden))]));
+    return workspaces.flatMap((ws) => ws.agents ?? []).filter((a) => members.has(a.id) && busy(a.status) && alive[a.id] !== false).length;
+  }, [workspaces, alive, all, hidden]);
   const agent = useMemo(() => workspaces.flatMap((ws) => ws.agents ?? []).find((a) => a.id === selected?.root), [workspaces, selected]);
   // The footer's providers, two at most: an open session's supervisor first, then the fullest plan reading.
   // A session follows its own provider only, so without its reading the footer shows none. Live readings win over saved ones.
