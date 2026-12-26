@@ -33,6 +33,11 @@ export const OWNERSHIP_KINDS = ["plan_taken", "plan_released", "plan_assigned", 
 const TEAM_ROW_KINDS = ["signoff_progress", "shared_doc_comment", "shared_with_you", "access_requested", ...OWNERSHIP_KINDS];
 
 export const isWaitingApproval = (item: InboxItemDTO) => item.kind === "waiting_approval";
+export type SentWorkItem = InboxItemDTO & { kind: "sent_work_request"; request_id: string };
+export const isSentWork = (item: InboxItemDTO): item is SentWorkItem =>
+  item.kind === "sent_work_request" && !!item.request_id;
+export const isShelfOnly = (item: InboxItemDTO) =>
+  isWaitingApproval(item) || item.kind === "sent_work_request" || item.kind === "team_waits_unavailable";
 
 export const KIND_LABEL: Record<string, string> = {
   doc: "Doc to read",
@@ -294,6 +299,8 @@ export const itemKey = (item: InboxItemDTO) => {
     id = consent ? JSON.stringify([item.root_id, consent.id, consent.action?.body]) : item.fix ?? "";
   } else if (item.kind === "org_blocked") {
     id = item.reason;
+  } else if (isSentWork(item)) {
+    id = item.request_id;
   } else if (isWaitingApproval(item)) {
     id = JSON.stringify([item.root_id, item.waiting_approval?.plan ?? item.doc]);
   } else if ((TEAM_ROW_KINDS.includes(item.kind) || item.chat) && item.item_key) {

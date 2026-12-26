@@ -12,7 +12,7 @@ import { chatPrefs, subscribeInboxAttention, waitingCount } from "../../store/ap
 import type { ChatHere, ChatPostDTO } from "../../store/chat";
 import { chatAccountFresh, verifiedChatAccount } from "../../store/chatAccount";
 import type { AppStore } from "../../store/store";
-import { OWNERSHIP_KINDS, describeItem, isWaitingApproval, itemKey, kindLabel, prDecision } from "./items";
+import { OWNERSHIP_KINDS, describeItem, isShelfOnly, itemKey, kindLabel, prDecision } from "./items";
 import { activeRows, chatNotifies, chatPaused, partOf, type ChatPrefs } from "./queue";
 
 /* The reads an @here notification makes of its message. */
@@ -212,7 +212,7 @@ export function watchInbox(store: AppStore, sink: InboxSink, client?: ChatReader
     }
     const prefs = chatPrefs(state);
     const canNotify = (item: InboxItemDTO) => {
-      if (isWaitingApproval(item)) return false;
+      if (isShelfOnly(item)) return false;
       if (!item.chat) return true;
       if (item.read === true && !item.chat.waiting) return false;
       if (!seenChat || !chat.on || !chat.org || chat.org !== item.chat.org || !chat.me?.sub) return false;

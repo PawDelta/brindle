@@ -12376,6 +12376,42 @@
           "default": null,
           "title": "Section"
         },
+        "set_aside": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Set Aside"
+        },
+        "set_aside_note": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Set Aside Note"
+        },
+        "set_aside_until": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Set Aside Until"
+        },
         "share_role": {
           "anyOf": [
             {
