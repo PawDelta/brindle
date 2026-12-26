@@ -1066,7 +1066,8 @@ def _not_approved_when_a_reviewer_appeared(db, app, line, started):
         assert plans.get(db, line.pid)["state"] == "open" and started == [] and messages(db) == before
         assert gate["approval_refused"] and gate["unconfirmed"] is None
     told = [i for i in inbox.items(db, None) if i.kind == "visual" and i.visual_id == line.pid]
-    assert [i.reason for i in told] == [gate["approval_refused"]]
+    # Reading the plan doesn't clear it, so its card names no revision a read could settle.
+    assert [(i.reason, i.visual_rev) for i in told] == [(gate["approval_refused"], None)]
 
 
 def _stops_sharing_and_builds(db, app, line, started):

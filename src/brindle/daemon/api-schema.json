@@ -12215,6 +12215,18 @@
           "default": null,
           "title": "Visual Kind"
         },
+        "visual_rev": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Visual Rev"
+        },
         "workspace_id": {
           "anyOf": [
             {

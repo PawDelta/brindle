@@ -390,7 +390,7 @@ def _dismiss_key(item: InboxItemDTO) -> str:
         return json.dumps([item.kind, item.visual_id, item.request_id])
     data = item.to_json()
     for k in ("decision_count", "from_name", "file_count", "checks_state", "access_role", "share_role", "pr_head_sha",
-              "visual_kind", "preflight", "plan_version", "plan_writing", "product", "media_stories", "media_offer"):
+              "visual_kind", "visual_rev", "preflight", "plan_version", "plan_writing", "product", "media_stories", "media_offer"):
         data.pop(k, None)  # enrichment preserves existing dismissal keys
     if item.kind == "visual" and item.reason == "plan is ready":
         data["reason"] = "visual is ready"  # wording used in stored dismissal keys
@@ -792,8 +792,8 @@ def _visual_items(db: DB, repo_root: str | None) -> tuple[list[InboxItemDTO], di
         out.append(InboxItemDTO(kind="visual", reason=reason, detail=v["title"],
                                 request_id=str(v["rev"]) if visual_kind == "plan" else None,
                                 plan_writing=True if v.get("plan_state") == plans.WRITING else None,
-                                visual_id=v["id"], visual_kind=visual_kind, agent_id=root.id, workspace_id=root.workspace_id,
-                                root_id=root.id))
+                                visual_id=v["id"], visual_kind=visual_kind, visual_rev=None if v["id"] in refused else v["rev"],
+                                agent_id=root.id, workspace_id=root.workspace_id, root_id=root.id))
     return out, questions
 
 

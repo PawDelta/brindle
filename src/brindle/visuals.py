@@ -502,11 +502,12 @@ def mark_read(db: DB, visual_id: str, rev: int | None = None) -> dict:
     # Both entry points use this state: the Inbox card and the session's list.
     # Tell connected clients to refresh their Inbox after either opens the reader;
     # ``pending``: whether it still waits there (a question until answered, a
-    # revision published since), so a client can drop the card at once when not.
+    # revision published since), so a client can drop the card of ``rev`` at once when not.
     read = get(db, v["id"])
     pending = (read["answer"] is None and read["dismissed_rev"] < read["rev"]) if read["options"] or read["choices"] \
         else read["read_rev"] < read["rev"]
-    bus.publish(db, "visual.read", repo_root=v["repo_root"], root_id=v["root_id"], visual=v["id"], pending=pending)
+    bus.publish(db, "visual.read", repo_root=v["repo_root"], root_id=v["root_id"], visual=v["id"],
+                visual_rev=read["rev"], pending=pending)
     return read
 
 
@@ -655,7 +656,7 @@ def answer(db: DB, visual_id: str, rev: Any, option: Any = None, note: Any = Non
             autopilot.settle_question(db, v["root_id"], occurrence)
     settle_offer_for_approval(db, v["root_id"])
     bus.publish(db, "visual.answered", repo_root=v["repo_root"], root_id=v["root_id"], visual=v["id"],
-                rev=rev, option=option)
+                rev=rev, visual_rev=rev, option=option)
     return get(db, v["id"])
 
 
@@ -793,7 +794,8 @@ def dismiss(db: DB, visual_id: str, rev: Any) -> dict:
             agents.send_message(db, v["root_id"], text, person=True, fold_visuals=False)
         except Exception:
             pass
-    bus.publish(db, "visual.dismissed", repo_root=v["repo_root"], root_id=v["root_id"], visual=v["id"], rev=rev)
+    bus.publish(db, "visual.dismissed", repo_root=v["repo_root"], root_id=v["root_id"], visual=v["id"], rev=rev,
+                visual_rev=rev)
     return get(db, v["id"])
 
 

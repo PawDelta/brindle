@@ -457,3 +457,325 @@ def test_since_replays_then_tails(db, since, first):
             bus.publish(db, "note", n=3)
             live = next(m for m in iter(ws.receive_json, None) if m["type"] == "event")
             assert live["payload"] == {"n": 3}
+
+
+class _EventClient:
+    """Drive the real ASGI ``WS /v1/events`` route with bounded receives."""
+
+    def __init__(self, app, query: bytes = b"since=0") -> None:
+        import asyncio
+
+        self._in: asyncio.Queue[dict] = asyncio.Queue()
+        self._out: asyncio.Queue[dict] = asyncio.Queue()
+        self._closed = False
+        scope = {
+            "type": "websocket",
+            "asgi": {"version": "3.0"},
+            "path": "/v1/events",
+            "query_string": query,
+            "headers": [],
+            "scheme": "ws",
+            "server": ("test", 80),
+            "root_path": "",
+            "subprotocols": [],
+        }
+        self.task = asyncio.create_task(app(scope, self._in.get, self._out.put))
+        self._in.put_nowait({"type": "websocket.connect"})
+        self._in.put_nowait({"type": "websocket.receive", "text": TOKEN})
+
+    async def recv(self, label: str, limit: float = 5.0) -> dict:
+        import asyncio
+        import json
+
+        loop = asyncio.get_running_loop()
+        deadline = loop.time() + limit
+        while True:
+            remaining = deadline - loop.time()
+            if remaining <= 0:
+                raise AssertionError(f"did not receive {label} within {limit}s")
+            getter = asyncio.create_task(self._out.get())
+            try:
+                done, _ = await asyncio.wait_for(
+                    asyncio.wait({getter, self.task}, return_when=asyncio.FIRST_COMPLETED),
+                    remaining,
+                )
+            except asyncio.TimeoutError:
+                getter.cancel()
+                await asyncio.gather(getter, return_exceptions=True)
+                raise AssertionError(f"did not receive {label} within {limit}s") from None
+            if getter in done:
+                frame = getter.result()
+                if frame["type"] == "websocket.accept":
+                    continue
+                if frame["type"] == "websocket.send":
+                    return json.loads(frame["text"])
+                raise AssertionError(f"socket closed ({frame}) while waiting for {label}")
+            getter.cancel()
+            await asyncio.gather(getter, return_exceptions=True)
+            if not self._out.empty():
+                frame = self._out.get_nowait()
+                if frame["type"] == "websocket.accept":
+                    continue
+                if frame["type"] == "websocket.send":
+                    return json.loads(frame["text"])
+            exc = self.task.exception() if not self.task.cancelled() else None
+            if exc is not None:
+                raise exc
+            raise AssertionError(f"event route exited while waiting for {label}")
+
+    async def next_matching(self, predicate, label: str, limit: float = 5.0) -> tuple[dict, list[dict]]:
+        import asyncio
+
+        loop = asyncio.get_running_loop()
+        deadline = loop.time() + limit
+        seen: list[dict] = []
+        while True:
+            remaining = deadline - loop.time()
+            if remaining <= 0:
+                raise AssertionError(f"did not receive {label} within {limit}s; seen={seen}")
+            try:
+                msg = await self.recv(label, remaining)
+            except AssertionError as err:
+                raise AssertionError(f"{err}; seen={seen}") from None
+            seen.append(msg)
+            if predicate(msg):
+                return msg, seen
+
+    async def close(self, limit: float = 5.0, *, force: bool = False) -> None:
+        import asyncio
+
+        if not self._closed:
+            self._closed = True
+            self._in.put_nowait({"type": "websocket.disconnect", "code": 1000})
+        if self.task.done():
+            await self.task
+            return
+        try:
+            await asyncio.wait_for(asyncio.shield(self.task), limit)
+        except asyncio.TimeoutError:
+            if force:
+                self.task.cancel()
+                await asyncio.gather(self.task, return_exceptions=True)
+            raise AssertionError(f"event route did not shut down within {limit}s") from None
+
+
+def _signal_async(loop, event) -> None:
+    try:
+        loop.call_soon_threadsafe(event.set)
+    except RuntimeError:
+        pass
+
+
+async def _wait_flag(event, label: str, limit: float = 5.0) -> None:
+    import asyncio
+
+    try:
+        await asyncio.wait_for(event.wait(), limit)
+    except asyncio.TimeoutError:
+        raise AssertionError(f"did not observe {label} within {limit}s") from None
+
+
+@pytest.mark.variant("a held git read must not stall live events or a disconnect: same lines, another order")
+def test_events_flow_during_git_sweep(db, tmp_path, monkeypatch):
+    import asyncio
+    import sqlite3
+    import threading
+    from brindle import git, status_cache, tmux
+    from brindle.daemon import events as events_mod
+    from brindle.db import Workspace
+
+    private = tmp_path / ".git"
+    private.mkdir()
+    (private / "HEAD").write_text("a" * 40)
+    db.add_workspace(Workspace("w", "/repo", "s", "worktree", "s", "main", str(tmp_path), None, "s", 0))
+
+    release = threading.Event()
+    in_sweep = False
+    sweep_calls = 0
+    sweep_threads: list[int] = []
+    opened: dict[object, int] = {}
+    closed: dict[object, int] = {}
+    connect = sqlite3.connect
+
+    class TrackedConnection(sqlite3.Connection):
+        def close(self):
+            closed[self] = threading.get_ident()
+            super().close()
+
+    def tracked_connect(*args, **kwargs):
+        conn = connect(*args, **{**kwargs, "factory": TrackedConnection})
+        opened[conn] = threading.get_ident()
+        return conn
+
+    monkeypatch.setattr(events_mod, "TAIL_SECONDS", 0.02)
+    monkeypatch.setattr(tmux, "shared_panes", lambda *a, **kw: tmux.PaneSnapshot(tmux.current_server()))
+    monkeypatch.setattr(sqlite3, "connect", tracked_connect)
+
+    async def main():
+        loop = asyncio.get_running_loop()
+        entered = asyncio.Event()
+
+        def slow_git(path, base):
+            nonlocal in_sweep, sweep_calls
+            sweep_calls += 1
+            sweep_threads.append(threading.get_ident())
+            in_sweep = True
+            _signal_async(loop, entered)
+            try:
+                release.wait()
+            finally:
+                in_sweep = False
+            return git.Status("s", "main", 1, 0, [], 0)
+
+        monkeypatch.setattr(status_cache, "cached_any_status", slow_git)
+        app = build_app(TOKEN)
+        ws1 = _EventClient(app)
+        ws2 = None
+        try:
+            first1 = await ws1.recv("ws1 replay")
+            assert first1["type"] == "event" and first1["kind"] == "workspace.created"
+            await _wait_flag(entered, "git sweep start")
+
+            ws2 = _EventClient(app)
+            first2 = await ws2.recv("ws2 replay")
+            assert first2["type"] == "event" and first2["kind"] == "workspace.created"
+
+            bus.publish(db, "visual.read", visual_id="v1")
+            ev1, seen1 = await ws1.next_matching(
+                lambda m: m["type"] == "event" and m["kind"] == "visual.read",
+                "visual.read on ws1 while git sweep is held",
+            )
+            assert ev1["payload"] == {"visual_id": "v1"}
+            assert in_sweep and not release.is_set()
+            assert not any(m["type"] == "git" for m in seen1)
+
+            ev2, seen2 = await ws2.next_matching(
+                lambda m: m["type"] == "event" and m["kind"] == "visual.read",
+                "visual.read on ws2 while git sweep is held",
+            )
+            assert ev2["payload"] == {"visual_id": "v1"}
+            assert in_sweep and not release.is_set()
+            assert sweep_calls == 1
+            assert not any(m["type"] == "git" for m in seen2)
+
+            # Disconnect the first client mid-sweep: shutdown must not hang.
+            await ws1.close()
+            assert in_sweep and not release.is_set()
+
+            release.set()
+            git_msg, _ = await ws2.next_matching(
+                lambda m: m["type"] == "git" and m["workspace_id"] == "w",
+                "git status on ws2 after sweep release",
+            )
+            assert git_msg["status"]["ahead"] == 1
+            await ws2.close()
+        finally:
+            release.set()
+            clients = [c for c in (ws1, ws2) if c is not None]
+            await asyncio.gather(*(c.close(force=True) for c in clients), return_exceptions=True)
+
+    asyncio.run(main())
+
+    assert sweep_calls == 1
+    assert opened and set(opened) == set(closed)
+    assert all(opened[c] == closed[c] for c in opened)
+    assert sweep_threads[0] in opened.values()
+    assert len(set(opened.values())) >= 3
+
+
+def _join_git_sweeps() -> None:
+    import threading
+
+    for thread in threading.enumerate():
+        if thread.name == "brindle-git-sweep":
+            thread.join(5)
+            assert not thread.is_alive(), "a git sweep never finished"
+
+
+def test_git_sweep_error_recovers_and_publishes_session_changed(db, tmp_path, monkeypatch):
+    from brindle import git, status_cache
+    from brindle.daemon.events import Feed, GIT_SECONDS
+    from brindle.db import Agent, Workspace
+
+    private = tmp_path / ".git"
+    private.mkdir()
+    head = private / "HEAD"
+    head.write_text("a" * 40)
+    db.add_workspace(Workspace("w", "/repo", "s", "worktree", "s", "main", str(tmp_path), None, "s", 0))
+    db.add_agent(Agent("s", "w", "supervisor", "claude", None, "interactive", "paused", "", None, 0))
+    now = 0.0
+    feed = Feed(db, panes=list, git_status=lambda *_: git.Status("s", "main", 1, 0, [], 0),
+                background_git=True, clock=lambda: now)
+
+    def sweep():
+        """One due sweep, run to its end, then what the next tick tells the client."""
+        nonlocal now
+        now += GIT_SECONDS
+        feed.tick(now)
+        _join_git_sweeps()
+        return feed.tick(now)
+
+    def broken(path):
+        raise ValueError("boom")
+
+    with monkeypatch.context() as failing:
+        failing.setattr(status_cache, "upstream_ref_names", broken)
+        assert not [m for m in sweep() if m["type"] == "git"]
+    assert [m["workspace_id"] for m in sweep() if m["type"] == "git"] == ["w"]
+    head.write_text("b" * 40)
+    changed = [m for m in sweep() if m.get("kind") == "session.changed"]
+    assert [(m["root_id"], m["workspace_id"]) for m in changed] == [("s", "w")]
+
+
+@pytest.mark.variant("one slow checkout held back another's count until it was older than the client's: same lines, another order")
+def test_each_git_count_goes_out_once_read_and_never_from_the_sweep_before(db, tmp_path):
+    import threading
+    from brindle import git
+    from brindle.daemon.events import Feed, GIT_SECONDS
+    from brindle.db import Workspace
+
+    for name in ("w1", "w2"):
+        (tmp_path / name).mkdir()
+        db.add_workspace(Workspace(name, "/repo", name, "worktree", name, "main", str(tmp_path / name), None, name, 0))
+    held, release, read = threading.Event(), threading.Event(), []
+
+    def status(path, base):
+        read.append(path)
+        if len(read) == 4:      # the second sweep's second checkout
+            held.set()
+            release.wait(5)     # bounded: a sweep run inline fails below instead of hanging here
+        return git.Status("s", "main", 1 if len(read) < 3 else 2, 0, [], 0)
+
+    def counts(feed, now):
+        return [m["status"]["ahead"] for m in feed.tick(now) if m["type"] == "git"]
+
+    feed = Feed(db, panes=list, git_status=status, background_git=True)
+    feed.tick(0.0)
+    _join_git_sweeps()
+    assert counts(feed, 0.0) == [1, 1]
+    try:
+        feed.tick(GIT_SECONDS)
+        assert held.wait(5), "the second sweep never reached its second checkout"
+        assert counts(feed, GIT_SECONDS) == [2]
+        assert counts(Feed(db, panes=list, git_status=status, background_git=True), GIT_SECONDS) == [2]
+    finally:
+        release.set()
+    _join_git_sweeps()
+    assert counts(feed, GIT_SECONDS) == [2]
+
+
+@pytest.mark.variant("an event committed between the feed's two reads was skipped for good: same lines, another order")
+def test_a_filtered_feed_keeps_an_event_published_while_it_reads(db, monkeypatch):
+    from brindle.daemon.events import Feed
+
+    feed = Feed(db, repo_root="/repo", panes=list)
+    real = bus.tail
+
+    def tail(*args, **kwargs):
+        rows = real(*args, **kwargs)
+        monkeypatch.setattr(bus, "tail", real)
+        bus.publish(db, "session.changed", repo_root="/repo", root_id="s")
+        return rows
+
+    monkeypatch.setattr(bus, "tail", tail)
+    assert [e["kind"] for e in feed.events() + feed.events()] == ["session.changed"]

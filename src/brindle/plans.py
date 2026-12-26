@@ -2415,6 +2415,8 @@ def decide(db: DB, plan_id: str, rev: Any, approved: bool, picks: Any = None, co
                       " approve_wanted=CASE WHEN ? THEN approve_wanted END WHERE plan_id=?",
                       (approved and then_build and expected_hold is not None, p["id"]))
             c.execute("UPDATE visuals SET answer=?, read_rev=MAX(read_rev, rev) WHERE id=?", (answer, p["id"]))
+            # The Inbox card's own revision: the plan's counts the person's edits too.
+            card_rev = c.execute("SELECT rev FROM visuals WHERE id=?", (p["id"],)).fetchone()["rev"]
             if not approved:
                 inbox_team.remember_handled_changes(c, p["id"])
                 visual_offers._grant(c, p["root_id"], "plan")   # the one revision the redirect asks for
@@ -2435,7 +2437,7 @@ def decide(db: DB, plan_id: str, rev: Any, approved: bool, picks: Any = None, co
         log.warning("brindle: couldn't push plan %s's verdict to %s now; it stays queued", p["id"], p["root_id"],
                     exc_info=True)
     bus.publish(db, "visual.answered", repo_root=p["visual"]["repo_root"], root_id=p["root_id"], visual=p["id"],
-                rev=rev, option=state)
+                rev=rev, visual_rev=card_rev, option=state)
     if approved:
         # A plan has one Library entry: a shared plan's is its document, and so is an unshared one's
         # with the Library on brindle's servers, where the next pass saves the approved version to it.
