@@ -113,6 +113,12 @@
      "boolean"
     ]
    },
+   "unread_messages": {
+    "optional": false,
+    "types": [
+     "number"
+    ]
+   },
    "version": {
     "optional": false,
     "types": [

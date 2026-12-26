@@ -2218,7 +2218,9 @@ class ChatSlackChannelDTO(_DTO):
 
 class ChatConvDTO(_DTO):
     """A ``ConvRow`` (or a ``Conv``), with brindle's ``unread`` (``head > read_seq``), ``behind``
-    (``head > have``: still catching up) and ``links`` with the local checkout. ``slack``: linked to
+    (``head > have``: still catching up) and ``links`` with the local checkout. ``unread_messages``:
+    the messages by someone else past ``read_seq`` that the cache holds, a deleted one not counted;
+    a minimum while ``behind``, and none when the cache was not read. ``slack``: linked to
     a Slack channel, ``slack_channel`` (b2). ``company``: the organization's company channel, with
     everyone in it: nobody leaves it, or is added or removed by hand."""
     conv: str
@@ -2239,6 +2241,7 @@ class ChatConvDTO(_DTO):
     slack_channel: ChatSlackChannelDTO | None = None
     version: int | None = None
     unread: bool = False
+    unread_messages: int | None = None
     behind: bool = False
     company: bool = False
 
