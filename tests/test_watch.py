@@ -384,6 +384,9 @@ def test_nothing_changed_means_no_full_read_until_an_event_or_a_git_change(brind
         except git.GitError:
             dirty = None
         reads.append((now[0], dirty))
+        if len(reads) == 2:
+            with sqlite3.connect(db.path) as other:
+                other.execute("INSERT INTO events (ts, kind) VALUES (?, 'test')", (now[0],))
         return shown
 
     for target, value in {
@@ -404,6 +407,8 @@ def test_nothing_changed_means_no_full_read_until_an_event_or_a_git_change(brind
     }.items():
         monkeypatch.setattr(target, value)
     watch._loop(Scr(), None)
+    # The commit made during the second read is not in its rows: read at the next tick.
+    assert reads.pop(2)[0] - marks["event"] <= watch.REFRESH_SECONDS
     times = [at for at, _ in reads]
     assert len([at for at in times if at < marks["unreadable"]]) == 4
     assert times[0] == start and times[1] == marks["event"]          # no read at the first idle check
@@ -415,6 +420,7 @@ def test_nothing_changed_means_no_full_read_until_an_event_or_a_git_change(brind
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="curses sidebar loop: watch.run refuses on Windows (no curses module to patch or draw with)")
+@pytest.mark.variant("a stage that lands between git's count and the fingerprint taken after it")
 def test_a_change_between_a_count_and_its_baseline_is_pending(brindle_home, tmp_path, monkeypatch):
     """A file staged after the view counted its worktree, but before the sidebar
     takes its baseline, is a change the view did not show: the first idle check
@@ -501,6 +507,7 @@ def _repo_on_main(tmp_path, monkeypatch):
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="git worktree stamps: the test uses a real repo")
+@pytest.mark.variant("a base that is missing, or comes back while git is failing on it")
 def test_a_deleted_base_baseline_is_the_stamp_the_view_read(brindle_home, tmp_path, monkeypatch):
     """A worktree whose base names no commit fails without git: the baseline its
     read showed is the live stamp, so the next idle check (same stamp) stays quiet
@@ -530,6 +537,7 @@ def test_a_deleted_base_baseline_is_the_stamp_the_view_read(brindle_home, tmp_pa
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="git worktree stamps: the test uses a real repo")
+@pytest.mark.variant("a count that comes due between the view's read and the idle check")
 def test_a_safety_look_due_after_the_view_read_is_a_change(brindle_home, tmp_path, monkeypatch):
     """A count that was fresh when the view read it, and came due before the idle
     check, differs from that read's baseline: the nested edit is read then."""

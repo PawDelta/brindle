@@ -33,7 +33,9 @@ class DiffStore {
         const next = this.store.getState();
         const changed = next.recent.some((e) => e.id > previous.lastEventId &&
           (e.kind === "session.changed" || e.kind === "session.edited") && e.root_id === this.root);
-        const resnapshot = next.stale && !previous.stale && next.lastEventId === previous.lastEventId;
+        // Every replay gap counts, also one reported while the store is still stale from the last.
+        const resnapshot = next.eventGap !== previous.eventGap
+          || (next.stale && !previous.stale && next.lastEventId === previous.lastEventId);
         previous = next;
         if (changed || resnapshot) void this.load();
       });

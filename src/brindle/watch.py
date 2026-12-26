@@ -1084,6 +1084,7 @@ def _loop(stdscr, repo_root: str | None, sidebar: bool = False,
         # or when the tmux look is due. A tick that is neither only redraws, below.
         snap_changed = stale or time.time() - refreshed_at >= TMUX_LOOK_SECONDS
         if snap_changed:
+            version = db.data_version()     # before the read: a commit made during it stays pending
             try:
                 panes = look.take(time.time())
             except tmux.TmuxTimeout as e:
@@ -1100,7 +1101,7 @@ def _loop(stdscr, repo_root: str | None, sidebar: bool = False,
                 # them (a held key re-reads, so it re-totals too).
                 spend = watch_costs.local(db, repo_root, snap)
             stale = False
-            seen_version, refreshed_at = db.data_version(), time.time()
+            seen_version, refreshed_at = version, time.time()
         # Re-rendered every pass: folding, filtering and `?` change it between refreshes.
         drawn_at = time.time()
         if state.help:
