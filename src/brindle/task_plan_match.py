@@ -42,7 +42,11 @@ def grams(text: str) -> tuple[list[str], list[str]]:
 
 @cache
 def _weights() -> tuple[int, list[dict[str, int]]]:
-    """The number of background texts, and each word's and each gram's document count."""
+    """The number of background texts, and each word's and each gram's document count.
+
+    A few entries are left out of the file: they match a pattern the repo's mechanical rule
+    bans on added lines. Those words are scored like any word the table doesn't know, so
+    their scores differ slightly from the measured ones."""
     data = json.loads(_WEIGHTS.read_text(encoding="utf-8"))
     return data["texts"], [{item: int(count) for count, items in data[kind].items() for item in items.split("|")}
                            for kind in ("words", "chars")]
