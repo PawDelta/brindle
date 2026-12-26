@@ -753,8 +753,9 @@ def settle_resolver(db: DB, task: Task) -> str | None:
     if git.is_ancestor(row["repo_root"], sha, f"refs/heads/{branch}"):
         why = f"{branch} already contains {sha[:8]}"
     elif db.conn.execute(
-            f"SELECT 1 FROM session_sync_resolvers WHERE {paths.sql_same('repo_root')} AND branch=?"
-            " AND rowid>? AND task_id IS NOT NULL",
+            "SELECT 1 FROM session_sync_resolvers r JOIN tasks t ON t.id=r.task_id"
+            f" WHERE {paths.sql_same('r.repo_root')} AND r.branch=? AND r.rowid>?"
+            " AND t.state NOT IN ('cancelled', 'failed')",
             (paths.sql_arg(row["repo_root"]), branch, row["rowid"])).fetchone():
         why = f"a later merge of origin into {branch} is queued"
     else:

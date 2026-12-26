@@ -1019,6 +1019,10 @@ def test_a_waiting_sync_resolver_no_longer_needed_never_starts(db, repo, sess, o
     told.clear()
 
     db.set_status("lead", "processing")         # still waiting for the session to be quiet
+    db.update_task(second.id, state="cancelled")
+    tasks.sweep(db)
+    assert db.get_task(first.id).state == "pending"     # the only one left to resolve it
+    db.update_task(second.id, state="pending")
     tasks.sweep(db)
     assert [db.get_task(t.id).state for t in (first, second)] == ["cancelled", "pending"]
 
