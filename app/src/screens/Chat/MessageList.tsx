@@ -3,7 +3,7 @@
    docs/design/team-chat/spec.md, section 5.8). It stays at the foot while new rows arrive if the person was
    there, and says when they reach the end (`onEnd`, which c2 turns into a read marker). */
 
-import { useLayoutEffect, useRef, useState, type ReactElement, type ReactNode } from "react";
+import { useEffectEvent, useLayoutEffect, useRef, useState, type ReactElement, type ReactNode } from "react";
 import { quiet } from "../../components/ui";
 import type { ChatBy, ChatPendingDTO, ChatPostDTO } from "../../store/chat";
 import { dayLabel } from "./messageTime";
@@ -54,12 +54,13 @@ function sameSender(a?: ChatBy, b?: ChatBy) {
   }
 }
 
-/* A read reaches the end within this many pixels. Keeping it pinned needs the person at the foot. */
+/* Use proximity for a tail that has no measurable message row. */
 const NEAR = 48;
 
 export function MessageList({ messages, pending, more, onOlder, gaps = [], onNewer, renderRow, readSeq, openingUnread, onEnd, watermark = 0, renderPending, at, empty, intro, label, thread = false, visible = true }: MessageListProps): ReactElement {
   const host = useRef<HTMLDivElement>(null);
   const content = useRef<HTMLDivElement>(null);
+  const lastEntry = useRef<HTMLDivElement>(null);
   const lastFootTop = useRef<number | null>(0); // null while the reader is away from the foot
   const newest = messages[messages.length - 1]?.seq ?? 0;
   // What the foot has read through: the last message, or a later event the rows do not show.
@@ -74,18 +75,24 @@ export function MessageList({ messages, pending, more, onOlder, gaps = [], onNew
   const firstUnread = !thread && openingUnread ? messages.find((m) => m.seq > openingUnread.after
     && (openingUnread.through === undefined || m.seq <= openingUnread.through))?.seq : undefined;
 
-  const check = () => {
+  const check = (pin = false) => {
     const el = host.current;
     // Scroll events can arrive while older pages are still loading for a search hit.
     if (!visible || !el || (at && shownAt.current !== at)) return;
-    const { scrollTop, scrollHeight, clientHeight } = el;
-    const remaining = scrollHeight - scrollTop - clientHeight;
-    // A queued scroll event can arrive after a card has grown below the same scrollTop.
-    if (remaining <= 1) lastFootTop.current = scrollTop;
-    else if (lastFootTop.current !== null && scrollTop < lastFootTop.current) lastFootTop.current = null;
-    if (remaining > NEAR) onEnd(null);
-    else if (foot > readSeq) onEnd(foot);
+    const { scrollHeight, clientHeight } = el;
+    const remaining = () => scrollHeight - el.scrollTop - clientHeight;
+    // Native scroll anchoring can lower the offset before we pin after a layout change.
+    if (!pin && remaining() > 1 && lastFootTop.current !== null && el.scrollTop < lastFootTop.current) lastFootTop.current = null;
+    if (pin && lastFootTop.current !== null) el.scrollTop = scrollHeight;
+    const atFoot = remaining() <= 1;
+    if (atFoot) lastFootTop.current = el.scrollTop;
+    const end = lastEntry.current?.getBoundingClientRect();
+    const top = el.getBoundingClientRect().top;
+    // At the foot the reader has reached the end even if outbox rows fill the viewport.
+    const inView = atFoot || (end?.height ? end.bottom > top && end.bottom <= top + clientHeight + 1 : remaining() <= NEAR);
+    onEnd(inView && foot > readSeq ? foot : null);
   };
+  const checkEnd = useEffectEvent(check);
 
   useLayoutEffect(() => {
     if (!visible) return onEnd(null);
@@ -102,22 +109,27 @@ export function MessageList({ messages, pending, more, onOlder, gaps = [], onNew
       check();
       return;
     }
-    if (lastFootTop.current !== null) el.scrollTop = el.scrollHeight;
-    check();
+    check(true);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [newest, foot, oldest, pending.length, hasIntro, at, atLoaded, visible]);
+
+  useLayoutEffect(() => {
+    if (!visible) return;
+    const recheck = () => checkEnd();
+    window.addEventListener("focus", recheck);
+    document.addEventListener("visibilitychange", recheck);
+    return () => {
+      window.removeEventListener("focus", recheck);
+      document.removeEventListener("visibilitychange", recheck);
+    };
+  }, [visible]);
 
   useLayoutEffect(() => {
     const el = host.current;
     const body = content.current;
     if (!visible || !el || !body || typeof ResizeObserver === "undefined") return;
     // Cards can grow after their messages have already appeared. The scroll host itself may not resize.
-    const observer = new ResizeObserver(() => {
-      if (lastFootTop.current !== null && (!at || shownAt.current === at)) {
-        el.scrollTop = el.scrollHeight;
-        lastFootTop.current = el.scrollTop;
-      }
-    });
+    const observer = new ResizeObserver(() => checkEnd(true));
     observer.observe(body);
     observer.observe(el);
     return () => observer.disconnect();
@@ -127,7 +139,7 @@ export function MessageList({ messages, pending, more, onOlder, gaps = [], onNew
   let gapAt = 0;                                     // the next of `gaps` to show
   const spacing = "mt-4";
   return (
-    <div ref={host} role="log" aria-label={label} data-testid="message-list" onScroll={check}
+    <div ref={host} role="log" aria-label={label} data-testid="message-list" onScroll={() => check()}
       className={`min-h-0 flex-1 overflow-y-auto pb-2 ${thread ? "px-4 pt-4" : "px-6"}`}>
       <div ref={content} className="flow-root w-full">
         {intro}
@@ -147,7 +159,7 @@ export function MessageList({ messages, pending, more, onOlder, gaps = [], onNew
           const pause = !!previous?.at && !!m.at && Math.abs(m.at - previous.at) >= RUN_GAP_SECONDS;
           const unread = m.seq === firstUnread;
           const continued = gap === undefined && !divider && !unread && !pause && sameSender(previous?.by, m.by);
-          return <div key={m.seq} data-message-entry data-lit={lit?.seq === m.seq || undefined} onAnimationEnd={(e) => { if (e.target === e.currentTarget) setLit(undefined); }}
+          return <div key={m.seq} ref={m.seq === newest ? lastEntry : undefined} data-message-entry data-lit={lit?.seq === m.seq || undefined} onAnimationEnd={(e) => { if (e.target === e.currentTarget) setLit(undefined); }}
             className={`flex flex-col ${continued ? "mt-1" : pause && !divider ? "mt-6" : spacing}`}>
             {gap !== undefined && <div className="flex justify-center py-2" data-testid="message-gap"><button type="button" className={`${quiet} text-xs`} onClick={() => onNewer?.(gap)}>Show newer messages</button></div>}
             {divider && <div className="mb-4">{divider}</div>}

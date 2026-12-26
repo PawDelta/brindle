@@ -233,7 +233,8 @@ class _ConnectionPool:
     def __init__(self, size: int = POOL_SIZE) -> None:
         self.size = size
         self._lock = threading.Lock()
-        self._idle: dict[tuple, list[tuple[http.client.HTTPConnection, float]]] = {}
+        # (connection, pooled at: monotonic, pooled at: wall clock)
+        self._idle: dict[tuple, list[tuple[http.client.HTTPConnection, float, float]]] = {}
         self._pid = os.getpid()
 
     def _owned(self) -> None:
@@ -247,8 +248,11 @@ class _ConnectionPool:
                 self._owned()
                 idle = self._idle.get(key) or []
                 while idle:
-                    conn, since = idle.pop()
-                    if time.monotonic() - since < POOL_IDLE and _still_open(conn):
+                    conn, since, since_wall = idle.pop()
+                    # The monotonic clock stops while a Mac is suspended; the
+                    # wall clock doesn't, but it can be set back.
+                    if (time.monotonic() - since < POOL_IDLE
+                            and 0 <= time.time() - since_wall < POOL_IDLE and _still_open(conn)):
                         return conn
                     dead.append(conn)
                 return None
@@ -261,7 +265,7 @@ class _ConnectionPool:
             self._owned()
             idle = self._idle.setdefault(key, [])
             if len(idle) < self.size:
-                idle.append((conn, time.monotonic()))
+                idle.append((conn, time.monotonic(), time.time()))
                 return
         conn.close()
 

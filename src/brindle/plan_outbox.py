@@ -442,12 +442,12 @@ def recent_sent_messages(db, owner, doc, since):
              "code": None, "body": json.loads(r["payload"])} for r in rows]
 
 
-def clear_cached_messages(db, owner, doc, client_ids):
+def clear_cached_messages(conn, owner, doc, client_ids):
     """Drop temporary display fields once the accepted message is present in the page cache."""
     if not client_ids:
         return
     marks = ",".join("?" * len(client_ids))
-    db.conn.execute(
+    conn.execute(
         "UPDATE plan_outbox SET payload=CASE WHEN json_extract(payload,'$.notices') IS NULL THEN '{}' "
         "ELSE json_object('notices',json_extract(payload,'$.notices')) END "
         f"WHERE owner=? AND doc=? AND kind='chat' AND tail='/messages' AND state='sent' AND client_id IN ({marks}) "
