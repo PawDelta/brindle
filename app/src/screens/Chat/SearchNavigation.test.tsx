@@ -566,6 +566,7 @@ describe("search_navigation", () => {
     await act(async () => { fireEvent.change(field, { target: { value: "ma" } }); });
     await act(async () => { vi.advanceTimersByTime(1000); });
     expect(snippets()).toEqual([]);
+    expect(screen.getByRole("list", { name: "Results" }).dataset.state).toBe("searching");
     await act(async () => { answers[2](); });
     expect.soft(snippets()).toEqual([kept.snippet]);
 

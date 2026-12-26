@@ -277,8 +277,8 @@ export function SearchBar({ client, conv, onOpen, drop }: SearchBarProps): React
         {!!hits?.length && <p className="mt-2.5 text-xs text-ink-3" data-testid="search-count" data-count={hits.length}>
           {cut ? `The ${hits.length} newest matches` : `${hits.length} ${hits.length === 1 ? "message" : "messages"}`}</p>}
         {hits && (
-          <ul id={resultsId} ref={list} className="-mx-2 mt-1 grid max-h-[min(44vh,400px)] grid-cols-[minmax(0,1fr)] gap-px overflow-y-auto" aria-label="Results" aria-live="polite" data-state={hits.length ? "found" : "none"}>
-            {hits.length === 0 && full && <li className="px-2 pt-1.5 text-sm text-ink-3">{full.reached ? "Nothing found. Threads over 90 days old may be missing." : "Nothing found on this device."}</li>}
+          <ul id={resultsId} ref={list} className="-mx-2 mt-1 grid max-h-[min(44vh,400px)] grid-cols-[minmax(0,1fr)] gap-px overflow-y-auto" aria-label="Results" aria-live="polite" data-state={hits.length ? "found" : full ? "none" : "searching"}>
+            {hits.length === 0 && <li className="px-2 pt-1.5 text-sm text-ink-3">{!full ? "Searching…" : full.reached ? "Nothing found. Threads over 90 days old may be missing." : "Nothing found on this device."}</li>}
             {hits.map((h) => {
               const at = h.conv ? names[h.conv] : undefined;
               return (

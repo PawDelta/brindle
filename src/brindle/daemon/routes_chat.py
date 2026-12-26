@@ -916,7 +916,7 @@ def chat_search(db: DB, params: Params, body: Body) -> dict:
             if not more:
                 break
             cursor = page.get("cursor")
-            if len(missing) >= SEARCH_THREADS or not isinstance(cursor, str) or not cursor or cursor in cursors:
+            if not isinstance(cursor, str) or not cursor or cursor in cursors:
                 complete = False
                 break
             cursors.add(cursor)

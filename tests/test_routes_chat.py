@@ -825,14 +825,14 @@ def test_search_finds_unopened_thread(monkeypatch):
 
 @pytest.mark.variant("Root dates, handle ownership, paging bounds and incomplete loads independently hide replies")
 @pytest.mark.parametrize("case", ["older-root", "renamed-sender", "all-channels-sender", "unverified-sender",
-                                  "next-page", "thread-cap", "before-thread-cap", "after-thread-cap",
+                                  "next-page", "thread-cap", "capped-next-page", "before-thread-cap", "after-thread-cap",
                                   "page-cap", "refused-cursor", "partial-thread"])
 def test_search_discovery_covers_unopened_replies(monkeypatch, case):
     from brindle.daemon.routes_chat import chat_search
 
     conv, day = "c" * 32, 86400
     root_at, reply_at = 100 * day, 107 * day
-    roots = list(range(1, 7)) if case.endswith("thread-cap") else [21] if case == "refused-cursor" else [1]
+    roots = list(range(1, 7)) if case.endswith("thread-cap") else list(range(1, 6)) if case == "capped-next-page" else [21] if case == "refused-cursor" else [1]
     api = SearchApi(convs={conv: [
         {"t": "message", "seq": seq, "id": f"{conv}:{seq}", "at": root_at, "by": BEA,
          "text": "root"} for seq in roots
@@ -866,6 +866,11 @@ def test_search_discovery_covers_unopened_replies(monkeypatch, case):
         expected, source = [], "device"
     if case == "thread-cap":
         expected, source = roots[1:], "device"
+    if case == "capped-next-page":      # the first page ends inside the oldest thread; its last match is on the next
+        api.threads[conv, 1] = [
+            {"t": "message", "seq": seq, "id": f"{conv}:1:{seq}", "at": reply_at, "by": BEA,
+             "text": "warm" if seq <= 20 or seq == 250 else "other"} for seq in range(1, 251)]
+        params["limit"] = "100"
     if case in ("before-thread-cap", "after-thread-cap"):
         params["after"] = str(reply_at)
         outside = reply_at + 1 if case == "before-thread-cap" else reply_at - 1
@@ -889,6 +894,9 @@ def test_search_discovery_covers_unopened_replies(monkeypatch, case):
     synced(db, conv, api.log[conv])
     got = chat_search(db, params, {})
     assert got["source"] == source
+    if case == "capped-next-page":
+        assert (1, 250) in [(h["root"], h["seq"]) for h in got["hits"]]
+        return
     assert sorted((h["root"], h["seq"]) for h in got["hits"]) == [(root, 1) for root in expected]
 
 
