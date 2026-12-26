@@ -1041,9 +1041,8 @@ def daemon_read_caches_fresh(monkeypatch):
     monkeypatch.setattr(routes_read, "_pane_view", routes_read._PaneView())
     monkeypatch.setattr(routes_read, "PANE_VIEW_MAX_AGE", 0.0)
     monkeypatch.setattr(routes_read, "_usable_cache", routes_read._UsableCache())
-    listing = getattr(routes_read, "repo_listing", routes_read)  # before the shared listing (brindle baseline)
-    monkeypatch.setattr(listing, "_repo_seen", {})
-    monkeypatch.setattr(listing, "TEMP_ROOTS", ())     # every test's repos are in a temp folder
+    monkeypatch.setattr(routes_read, "_repo_seen", {})
+    monkeypatch.setattr(routes_read, "TEMP_ROOTS", ())     # every test's repos are in a temp folder
     dispatch = routes_read._start_usable_refresh
     monkeypatch.setattr(routes_read, "_start_usable_refresh", routes_read._run_usable_refresh)
     return dispatch     # the daemon's own, for a test that asks for this fixture by name

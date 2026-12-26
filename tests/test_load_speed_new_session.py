@@ -15,7 +15,7 @@ from urllib.parse import urlencode
 
 import pytest
 
-from brindle import bus, git, providers, repo_listing, scratch, session_sync, spawn, tmux, workspaces
+from brindle import bus, git, providers, scratch, session_sync, spawn, tmux, workspaces
 from brindle.daemon import routes_actions, routes_read
 from brindle.daemon.app import build_app
 from brindle.db import Agent, Workspace
@@ -70,7 +70,7 @@ def _panes(up: set[str]):
 
 def test_project_list_leaves_out_gone_and_temp_repos_unless_a_session_runs_there(db, tmp_path, monkeypatch):
     temp = tmp_path / "T"
-    monkeypatch.setattr(repo_listing, "TEMP_ROOTS", (f"{temp}/",))
+    monkeypatch.setattr(routes_read, "TEMP_ROOTS", (f"{temp}/",), raising=False)
     up = {"%2", "%3", "%5"}
     monkeypatch.setattr(tmux, "list_panes", lambda server=None: _panes(up))
 

@@ -1880,12 +1880,13 @@ def _refresh_github_reviews() -> None:
     """inbox_github.refresh: it needs no brindle account, only the person's GitHub
     sign-in; a failure is only logged."""
     from brindle import inbox_github
+    from brindle.daemon.routes_read import listed_repos
     from brindle.db import DB
 
     try:
         db = DB()
         try:
-            inbox_github.refresh(db)
+            inbox_github.refresh(db, listed_repos=listed_repos)
         finally:
             db.conn.close()
     except Exception:  # noqa: BLE001 - a poll must never stop the watch
