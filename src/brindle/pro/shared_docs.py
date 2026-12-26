@@ -102,6 +102,7 @@ CLAIM_FOR = 60.0             # seconds a create or push in flight holds the plan
 # waits for its answer, and never looks for the doc it is still making.
 _creating: set[str] = set()
 _creating_lock = threading.Lock()
+_task_scope_shares: set[tuple[str, str, str]] = set()
 # One opening (open_draft) or discard (discard_library_draft) of a plan's Library draft at a
 # time in this process: a second waits for the first and then finds the draft as it left it.
 _opening: dict[str, threading.Lock] = {}
@@ -140,6 +141,32 @@ CONTEXT_WORDS = 2            # words either side a carried change must still hav
 class CreateInFlight(RuntimeError):
     """Another create of this plan's document holds its claim: it may yet
     land, so a share in the background asks again later."""
+
+
+def _begin_task_scope_share(plan_id: str, scope: dict) -> tuple[str, str, str]:
+    key = (plan_id, scope["kind"], scope["id"])
+    with _creating_lock:
+        if key in _task_scope_shares:
+            raise CreateInFlight("this task scope is already being shared")
+        _task_scope_shares.add(key)
+    return key
+
+
+def _end_task_scope_share(key: tuple[str, str, str]) -> None:
+    with _creating_lock:
+        _task_scope_shares.discard(key)
+
+
+@contextmanager
+def _task_scope_share_guard(plan_id: str, scope: dict, linked_task: bool):
+    if not linked_task:
+        yield
+        return
+    key = _begin_task_scope_share(plan_id, scope)
+    try:
+        yield
+    finally:
+        _end_task_scope_share(key)
 
 
 def link(db: DB, plan_id: str) -> dict | None:
@@ -1531,39 +1558,40 @@ def share(db: DB, plan_id: str, scope: Any, *, reviewers: Any = None, permission
         return None
     task_link = db.conn.execute("SELECT 1 FROM plan_task_links WHERE plan_id=? AND task_doc=? AND state='published'",
                                 (p["id"], doc_id)).fetchone()
-    added_task_scope = (task_link is not None and
-                        _scope_exists(db, p, doc_id, scope, client, store) is False)
-    new_scope_recorded = _remember_task_scope(db, p["id"], scope) if added_task_scope else False
+    with _task_scope_share_guard(p["id"], scope, task_link is not None):
+        added_task_scope = (task_link is not None and
+                            _scope_exists(db, p, doc_id, scope, client, store) is False)
+        new_scope_recorded = _remember_task_scope(db, p["id"], scope) if added_task_scope else False
 
-    def send() -> None:
-        try:
-            review_policies.ask(db, p, "POST", ad._doc_path(doc_id, "/share"), body, document=False,
-                                client=client, store=store)
-        except ad.Refused as e:
-            # The Library also reports concurrent design changes as conflicts. A confirmed
-            # removal can complete quietly because the panel reloads access after the write.
-            if existing_doc is None or (e.status, e.code) != (409, "conflict"):
-                raise
-            if _scope_exists(db, p, doc_id, scope, client, store) is not False:
-                raise
-
-    try:
-        send()
-    except ad.Refused as e:
-        # The person's own share switch is off (moving their plans to this Mac turns it off) and it
-        # alone refused this share: they just asked to share, so it goes back on and the share is asked
-        # once more. Whenever that can't be established, nothing is written and the refusal stands.
-        if _share_switch_off(e) and _own_share_back_on(scope, client, store):
+        def send() -> None:
             try:
-                send()
-            except ad.Refused as second_error:
-                if new_scope_recorded and second_error.status < 500:
+                review_policies.ask(db, p, "POST", ad._doc_path(doc_id, "/share"), body, document=False,
+                                    client=client, store=store)
+            except ad.Refused as e:
+                # The Library also reports concurrent design changes as conflicts. A confirmed
+                # removal can complete quietly because the panel reloads access after the write.
+                if existing_doc is None or (e.status, e.code) != (409, "conflict"):
+                    raise
+                if _scope_exists(db, p, doc_id, scope, client, store) is not False:
+                    raise
+
+        try:
+            send()
+        except ad.Refused as e:
+            # The person's own share switch is off (moving their plans to this Mac turns it off) and it
+            # alone refused this share: they just asked to share, so it goes back on and the share is asked
+            # once more. Whenever that can't be established, nothing is written and the refusal stands.
+            if _share_switch_off(e) and _own_share_back_on(scope, client, store):
+                try:
+                    send()
+                except ad.Refused as second_error:
+                    if new_scope_recorded and second_error.status < 500:
+                        _forget_task_scope(db, p["id"], scope)
+                    raise
+            else:
+                if new_scope_recorded and e.status < 500:
                     _forget_task_scope(db, p["id"], scope)
                 raise
-        else:
-            if new_scope_recorded and e.status < 500:
-                _forget_task_scope(db, p["id"], scope)
-            raise
     if existing_doc is None:
         doc_templates.set_team(db, p["id"], team)  # new destination: its gates follow that team's format
     with plan_docs.revision_guard(db, p["id"]) if people is not None else nullcontext():

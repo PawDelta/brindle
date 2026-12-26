@@ -248,6 +248,39 @@ def test_definitive_scope_refusal_does_not_revoke_a_later_task_grant(db, plan, t
     assert tasks.docs[TASK]["scopes"] == [TEAM, independent]
 
 
+def test_overlapping_scope_share_waits_for_the_first_refusal(db, plan, tasks, monkeypatch):
+    from brindle.pro import analysis_docs
+
+    plan_ownership.attach_task(db, plan, TASK)
+    scope = {"kind": "group", "id": "t_2"}
+    tasks.refuse_share = True
+    original = tasks.__call__
+    nested = []
+
+    def overlapping_call(method, path, body=None, **kw):
+        if method == "POST" and path.endswith("/share") and not nested:
+            nested.append("started")
+            tasks.refuse_share = False
+            with pytest.raises(shared_docs.CreateInFlight):
+                shared_docs.share(db, plan, scope, now=NOW)
+            tasks.refuse_share = True
+        return original(method, path, body, **kw)
+
+    monkeypatch.setattr(analysis_docs, "_call", overlapping_call)
+    with pytest.raises(shared_docs.ad.Refused):
+        shared_docs.share(db, plan, scope, now=NOW)
+    assert nested == ["started"]
+
+    tasks.refuse_share = False
+    shared_docs.share(db, plan, scope, now=NOW)
+    assert tasks.docs[TASK]["scopes"] == [TEAM, scope]
+    with db.tx() as c:
+        shared_docs.drop_share(c, shared_docs.link(db, plan))
+    shared_docs._send_unshares(db, "me", None, None)
+
+    assert tasks.docs[TASK]["scopes"] == [TEAM]
+
+
 def test_cancel_during_first_task_publish_does_not_share_the_task(db, plan, tasks, monkeypatch):
     plan_ownership.attach_task(db, plan, TASK)
     publish = tasks.__call__
