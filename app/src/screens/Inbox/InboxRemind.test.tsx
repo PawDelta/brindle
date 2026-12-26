@@ -100,14 +100,16 @@ it("gives the day back, with the text, when the outbox refuses it later", async 
   expect(daemon.chatSent).toHaveLength(2);
 });
 
-it("finds a delivery that newer messages have pushed off the conversation's last page", async () => {
+it.each(["pushed off the last page by newer ones", "deleted"] as const)("counts a delivery whose message was %s", async (what) => {
   const { daemon, open } = setup();
   const first = open();
   await press((await write("Ping")).box);
   first.unmount();
   await deliver(daemon);
   await act(async () => {
-    for (let seq = 2; seq <= 61; seq++) daemon.chatArrive("c_dm1", { seq, text: "later", at: Date.now() / 1000 });
+    // A deleted message keeps its place but not its body, so nothing of the key is left in the conversation.
+    if (what === "deleted") daemon.chatArrive("c_dm1", { seq: 1, deleted: true, at: Date.now() / 1000 });
+    else for (let seq = 2; seq <= 61; seq++) daemon.chatArrive("c_dm1", { seq, text: "later", at: Date.now() / 1000 });
   });
 
   open();

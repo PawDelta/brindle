@@ -34,23 +34,18 @@ interface Writing {
   session: string | null;
 }
 
-/* The last reminder posted: `at` is when it was posted, then when it arrived; `after` is the conversation's
-   head when it was posted, so it arrives past it. `text` is kept until it does. */
-interface Sent { at: number; conv: string; client_id: string; after: number; state: "sending" | "sent" | "refused"; text?: string }
+/* The last reminder posted: `at` is when it was posted, then when it arrived. `text` is kept until it does. */
+interface Sent { at: number; conv: string; client_id: string; state: "sending" | "sent" | "refused"; text?: string }
 
-/* What became of a posted reminder, found by its key: delivered (every cached message past `after` is read,
-   however many have followed), still in the outbox, or unknown (no state). */
-async function outcome(client: DaemonClient, account: ChatAccount, record: Sent) {
-  for (let after = record.after; ;) {
-    const page = await client.chatMessages(record.conv, { after }, account);
-    const found = page.messages?.find((m) => m.client_id === record.client_id);
-    if (found) return { state: "sent", at: found.at ? found.at * 1000 : Date.now() };
-    const last = page.messages?.at(-1)?.seq;
-    if (last === undefined || last <= after) {
-      return { state: page.pending?.find((p) => p.client_id === record.client_id)?.state, at: record.at };
-    }
-    after = last;
-  }
+/* What became of a posted reminder. The outbox lists every message still waiting or refused, so one it no
+   longer lists was delivered, whether or not its body is still cached (deleted, swept, or further back than
+   this page); a discarded one has no record left to ask about (`discardReminder`). */
+async function outcome(client: DaemonClient, account: ChatAccount, record: Sent): Promise<Sent> {
+  const page = await client.chatMessages(record.conv, {}, account);
+  const queued = page.pending?.find((p) => p.client_id === record.client_id);
+  if (queued) return { ...record, state: queued.state === "refused" ? "refused" : "sending" };
+  const at = page.messages?.find((m) => m.client_id === record.client_id)?.at;
+  return { ...record, state: "sent", at: at ? at * 1000 : record.at, text: undefined };
 }
 
 export const firstName = (name?: string | null) => name?.trim().split(/\s+/)[0] || "teammate";
@@ -118,13 +113,10 @@ export function useRemind(client: DaemonClient, session: string | null) {
       const key = sentKey(account, item, person);
       const record = readSaved<Sent>(key);
       if (!record || record.state === "sent") continue;
-      outcome(client, account, record).then(({ state, at }) => {
+      outcome(client, account, record).then((next) => {
         const now = readSaved<Sent>(key);
         if (!live || !chatAccountFresh(store.getState().chat, account)
           || now?.client_id !== record.client_id || now.state !== record.state) return;
-        // Unknown stays as it was: it may yet arrive, so nothing else is posted.
-        const next: Sent = state === "sent" ? { ...record, at, state, text: undefined }
-          : { ...record, state: state === "refused" ? "refused" : state ? "sending" : record.state };
         if (next.state === record.state) return;
         save(key, next);
         setSaved((n) => n + 1);
@@ -165,8 +157,7 @@ export function useRemind(client: DaemonClient, session: string | null) {
       { conv: made.conv, account: to.account, membership: rejoins.get(made.conv), draft: key, library: () => linked ?? null }, message);
     if (state === "refused") throw new Error("The server refused it.");
     const sent = state === "sent";
-    save(record, { at: Date.now(), conv: made.conv, client_id, after: current.convs[made.conv]?.head ?? made.head ?? 0,
-      state: sent ? "sent" : "sending",
+    save(record, { at: Date.now(), conv: made.conv, client_id, state: sent ? "sent" : "sending",
       ...(sent ? {} : { text: message.text }) } satisfies Sent);
     setSaved((n) => n + 1);
     setWriting((now) => now === to ? undefined : now);
