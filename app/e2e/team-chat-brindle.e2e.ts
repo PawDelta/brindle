@@ -146,7 +146,7 @@ test("a work request passed through @brindle reaches Sam's Inbox, and only Sam c
   await passOn(page, request);
   const row = page.locator(`[data-testid="chat-row"][data-request="${request.request}"]`);
   await expect(row.locator('[data-via="brindle"]')).toBeVisible();
-  await row.locator("button[aria-expanded]").click();
+  await row.getByTestId("row-summary").click();
   await row.getByTestId("work-request").getByRole("button", { name: "Accept" }).click();
   await expect.poll(() => page.evaluate((id) => (window as unknown as { fake: Fake }).fake.data.chat.requests
     .find((r) => r.request === id)!.exchange.map((e) => `${e.type}:${e.by.sub}`), request.request))
@@ -156,7 +156,7 @@ test("a work request passed through @brindle reaches Sam's Inbox, and only Sam c
   const second: Passed = { ...request, request: `${request.request}b`, seq: 4 };
   await passOn(page, second);
   const declined = page.locator(`[data-testid="chat-row"][data-request="${second.request}"]`);
-  await declined.locator("button[aria-expanded]").click();
+  await declined.getByTestId("row-summary").click();
   await declined.getByTestId("work-request").getByRole("button", { name: "Decline" }).click();
   await expect.poll(() => page.evaluate((id) => (window as unknown as { fake: Fake }).fake.data.chat.requests
     .find((r) => r.request === id)!.exchange.map((e) => `${e.type}:${e.by.sub}`), second.request))

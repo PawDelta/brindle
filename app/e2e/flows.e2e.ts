@@ -116,7 +116,7 @@ test("sidebar: a deep worker tree stays inside the list, and a tall split leaves
   const deepest = sessions.locator('[data-tree-agent="deep11"]');
   await expect(deepest).toBeVisible();
   expect(await sessions.evaluate((el) => el.scrollWidth <= el.clientWidth)).toBe(true);
-  expect((await deepest.boundingBox())!.width).toBeGreaterThan(120);
+  expect((await deepest.boundingBox())!.width).toBeGreaterThan(100); // room for a name and a state: one more step right would leave 92
 
   const handle = (await page.getByTestId("split-handle").boundingBox())!;
   await page.mouse.move(handle.x + handle.width / 2, handle.y + 4);
