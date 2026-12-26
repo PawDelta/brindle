@@ -128,6 +128,15 @@ describe("NewSession", () => {
     const sent = starts.at(-1)!;
     expect(sent).toMatchObject({ repo: OTHER, prompt: "Project B work", provider: "codex" });
     expect(screen.queryByTestId("preflight")).toBeNull();
+    for (const name of ["too-big.bin", "also-too-big.bin"]) {
+      const oversized = new File(["x"], name);
+      Object.defineProperty(oversized, "size", { value: 11 * 1024 * 1024 });
+      fireEvent.change(screen.getByTestId("new-session-files"), { target: { files: [oversized] } });
+      expect(screen.getByRole("alert")).toBeTruthy();
+    }
+    fireEvent.change(screen.getByTestId("new-session-files"), { target: { files: [new File(["ok"], "notes.md")] } });
+    await screen.findByRole("button", { name: "Remove notes.md" });
+    expect(screen.queryByRole("alert")).toBeNull();
   });
 
   it("a start that goes through after another project was picked leaves an empty draft", async () => {

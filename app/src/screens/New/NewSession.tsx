@@ -271,7 +271,7 @@ function Composer({ client, draft, repos, sessions, reload, refresh, onOpen, onS
     const next = { ...current };
     if (error) next.error = error;
     else delete next.error;
-    draft.set({ outcome: next.preflight || next.identity || next.notes?.length ? next : null });
+    draft.set({ outcome: next.error || next.preflight || next.identity || next.notes?.length ? next : null });
   };
 
   // The engine answers from its last look and checks the CLIs again behind it: a changed
