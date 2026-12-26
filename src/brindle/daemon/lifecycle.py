@@ -1893,16 +1893,18 @@ def _poll_review_queue() -> None:
 
     try:
         signin = auth.signin_generation_or_none()
-        signed = review_queue.account()
-        if signed is None:
+        captured = review_queue.account(include_org=True)
+        if captured is None:
             return
+        client, sub, token, org_id = captured
+        signed = (client, sub, token)
         changed = review_queue.poll(signed=signed, signin=signin)
         db = DB()
         try:
             if changed:
                 bus.publish(db, "review_queue.changed")
             team_changed = inbox_team.poll(db, signed=signed)
-            inbox_waiting.refresh(db, signed, changed=changed or team_changed)
+            inbox_waiting.refresh(db, signed, org_id=org_id, changed=changed or team_changed)
         finally:
             db.conn.close()
     except Exception:  # noqa: BLE001 - a poll must never stop the watch

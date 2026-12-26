@@ -551,7 +551,7 @@ def items(db: DB, repo_root: str | None, panes: dict[str, bool] | None = None,
     # changes while assembling the local cards. Older clients send neither key.
     scoped = expected_org is not None or expected_sub is not None
     signin = auth.signin_generation_or_none()
-    me = _my_sub(expected_org, expected_sub) if scoped else _my_sub()
+    me, org_id = _my_identity(expected_org, expected_sub)
     if scoped:
         notices = _org_notices(expected_org) if me is not None else []
     else:
@@ -560,7 +560,7 @@ def items(db: DB, repo_root: str | None, panes: dict[str, bool] | None = None,
     with db.snapshot():
         # Keep the approval notices for every repo when deciding which feed progress to omit.
         approvals = plans.approval_inbox_items(db, None, me)
-        waiting = _waiting_approval_items(db, repo_root, me)
+        waiting = _waiting_approval_items(db, repo_root, me, org_id=org_id)
         progress_docs = {i.doc for i in (*approvals, *waiting) if i.doc is not None
                          and (i.waiting_approval is None or i.waiting_approval.needs == "approval")}
         team_items = _team_items(db, me, progress_docs) + _unsent_items(db, me)
@@ -894,7 +894,8 @@ def _idle_items(db: DB, repo_root: str | None) -> list[InboxItemDTO]:
     return out
 
 
-def _waiting_approval_items(db: DB, repo_root: str | None, owner: str | None) -> list[InboxItemDTO]:
+def _waiting_approval_items(db: DB, repo_root: str | None, owner: str | None, *,
+                            org_id: str | None = None) -> list[InboxItemDTO]:
     """Project current waits into quiet Inbox rows."""
     from brindle import inbox_waiting
 
@@ -910,7 +911,7 @@ def _waiting_approval_items(db: DB, repo_root: str | None, owner: str | None) ->
         return True
 
     out = []
-    for plan in inbox_waiting.items(db, owner, can_open_session=can_open):
+    for plan in inbox_waiting.items(db, owner, org_id=org_id, can_open_session=can_open):
         out.append(InboxItemDTO(
             kind=inbox_team.WAITING_APPROVAL, reason="Approval requested", detail=plan.title,
             doc=plan.doc_id, workspace_id=workspace_by_root[plan.root_id], root_id=plan.root_id, read=True,
@@ -919,7 +920,7 @@ def _waiting_approval_items(db: DB, repo_root: str | None, owner: str | None) ->
                                                 holding_up=plan.holding_up),
         ))
     if repo_root is None:
-        out.extend(inbox_waiting.revision_items(db, owner))
+        out.extend(inbox_waiting.revision_items(db, owner, org_id=org_id))
     return out
 
 
@@ -1042,17 +1043,22 @@ def _doc_items(db: DB, repo_root: str | None, shown: set[str]) -> list[InboxItem
 
 
 def _my_sub(expected_org: str | None = None, expected_sub: str | None = None) -> str | None:
-    """The signed-in account, or None offline, logged out or air-gapped: no review cards, never an error."""
+    return _my_identity(expected_org, expected_sub)[0]
+
+
+def _my_identity(expected_org: str | None, expected_sub: str | None) -> tuple[str | None, str | None]:
+    """The account and organization from one verified entitlement."""
     from brindle.pro import license
 
     try:
         ent = license.current(refresh=False)
         if expected_org is not None or expected_sub is not None:
             if not expected_org or not expected_sub or (ent.org_id, ent.sub) != (expected_org, expected_sub):
-                return None
-        return ent.sub
+                return None, None
+            return ent.sub, expected_org
+        return ent.sub, ent.org_id
     except Exception:  # noqa: BLE001 - the inbox must still load without Pro
-        return None
+        return None, None
 
 
 def _held_plan_approvals(db: DB) -> set[str]:

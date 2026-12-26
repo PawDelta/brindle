@@ -70,8 +70,9 @@ def library(db, monkeypatch):
     lib = Library()
     inbox_team.clear()
     review_queue.clear()
-    monkeypatch.setattr(review_queue, "account", lambda client=None, store=None: (lib, ME, "tok"))
-    monkeypatch.setattr(inbox, "_my_sub", lambda: ME)
+    monkeypatch.setattr(review_queue, "account",
+                        lambda *_, include_org=False: (lib, ME, "tok", None) if include_org else (lib, ME, "tok"))
+    monkeypatch.setattr(inbox, "_my_identity", lambda *_: (ME, None))
     monkeypatch.setattr(inbox, "_setup_items", lambda: [])
     monkeypatch.setattr(inbox, "_org_notices", lambda: [])
     yield lib
@@ -364,7 +365,8 @@ def test_read_marks_use_the_library_json_contract(db, library, monkeypatch):
 
     monkeypatch.setattr(transport.opener, "open", respond)
     http_client = auth.Client(transport=transport)
-    monkeypatch.setattr(review_queue, "account", lambda client=None, store=None: (http_client, ME, "tok"))
+    monkeypatch.setattr(review_queue, "account", lambda *_, include_org=False:
+                        (http_client, ME, "tok", None) if include_org else (http_client, ME, "tok"))
     keys = [item.item_key for item in inbox_team.items(ME)]
     assert set(inbox_team.mark_read(db, keys)) == set(keys)
     assert library.read == {i["item_key"] for i in library.items if i["kind"] != "review_requested"}
@@ -681,7 +683,8 @@ def test_read_actor_must_match_the_account_supplying_the_token(db, library, daem
     key = "chat:c_general:4"
     library.items = [_chat_item(key, "mention")]
     # The app still shows ME's Inbox, but the daemon now has Bo's credentials.
-    monkeypatch.setattr(review_queue, "account", lambda client=None, store=None: (library, BO["sub"], "tok"))
+    monkeypatch.setattr(review_queue, "account", lambda *_, include_org=False:
+                        (library, BO["sub"], "tok", None) if include_org else (library, BO["sub"], "tok"))
     inbox_team.poll(db)
 
     stale = daemon.post("/v1/inbox/read", json={"item_keys": [key], "expected_sub": ME})
