@@ -92,7 +92,7 @@ def _claim_cull() -> bool:
 
 
 def _git_stamp(snap: list[dict]) -> dict[str, tuple]:
-    """Each shown worktree's git stamp, without git (status_cache.stamp): a
+    """Each shown worktree's git stamp now, without git (status_cache.stamp): a
     commit, a stage or a ref move in one of them changes it, and so does its
     safety look coming due, so a read is due. Nothing for a workspace with no
     base or no folder."""
@@ -100,6 +100,19 @@ def _git_stamp(snap: list[dict]) -> dict[str, tuple]:
     for ws in snap:
         if ws.get("base_branch") and ws.get("path") and os.path.isdir(ws["path"]):
             out[ws["path"]] = status_cache.stamp(ws["path"], ws["base_branch"])
+    return out
+
+
+def _git_observed(snap: list[dict]) -> dict[str, tuple]:
+    """The stamps the status cache left when it last counted each shown
+    worktree: the baseline a successful read sets, so that a change made since
+    the count (even during the read) is a change, not a part of the view."""
+    out = {}
+    for ws in snap:
+        if ws.get("base_branch") and ws.get("path") and os.path.isdir(ws["path"]):
+            got = status_cache.observed(ws["path"])
+            if got is not None:
+                out[ws["path"]] = got
     return out
 
 
@@ -1082,13 +1095,11 @@ def _loop(stdscr, repo_root: str | None, sidebar: bool = False,
             else:
                 snap = view.snapshot(db, repo_root, panes=panes, read_screens=look.fresh)
                 pilot = view.autopilot_entry(db, repo_root, panes=panes, root_id=own_root)
+                # The baseline is what this read counted (only a read that ran sets it):
+                # a git change since that count, even mid-read, stays pending.
+                git_seen = _git_observed(snap)
             stale = False
             seen_version, refreshed_at = db.data_version(), time.time()
-            # The stamps after this read are the baseline, as status_cache keeps its
-            # fingerprint from after counting (git status can rewrite the index, which
-            # would otherwise read again). A change in the instant between the count
-            # and this stamp is left to the safety look (TTL, below the top level).
-            git_seen = _git_stamp(snap)
         # Re-rendered every pass: folding, filtering and `?` change it between refreshes.
         drawn_at = time.time()
         if state.help:

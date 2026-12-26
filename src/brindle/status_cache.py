@@ -971,6 +971,17 @@ def stamp(path: str | Path, base: str) -> tuple | None:
     return key, hit is None or time.time() - hit.checked_at >= TTL
 
 
+def observed(path: str | Path) -> tuple | None:
+    """The stamp (as ``stamp`` gives it) that this process's last count of
+    ``path`` left in the cache, None when it has counted none. A baseline for
+    the next look: a git file that moved since the count reads as a change."""
+    p = str(Path(path))
+    hit = _status_cache.get(p)
+    if hit is None:
+        return None
+    return (p, hit.fp, hit.refs), time.time() - hit.checked_at >= TTL
+
+
 def counted(path: str | Path, base: str) -> tuple[tuple[str, str | None, str | None], git.Status] | None:
     """This process's last status of ``path`` against ``base`` and the
     ``commits`` it was counted for, while they still name what they did when
