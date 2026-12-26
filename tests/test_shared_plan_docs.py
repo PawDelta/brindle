@@ -1898,6 +1898,22 @@ def test_set_reviewers_refuses_interleaved_roster_change_and_withdrawal(db, part
             ("u_new", True), ("u_c", True), ("u_b", False), ("u_d", False), ("u_e", False),
         ])
 
+        # A reviewer who answered after the caller looked keeps their place: the roster and the version still match.
+        for answer in ("approved", "asked for changes"):
+            if answer == "approved":
+                lib.sign_offs.append({"sub": "u_c", "rev": lib.rev, "at": 5.0})
+            else:
+                lib.sign_offs.pop()
+                lib.threads.append({"id": 90, "kind": "comment", "rev": lib.rev, "author": "u_c", "text": "Not yet",
+                                    "anchor": {"kind": "doc"}, "status": "open", "at": 6.0, "replies": []})
+            before_writes = len(write_calls())
+            answered = app.post(f"/v1/plans/{pid}/reviewers", json={
+                "reviewers": [r for r in lib.reviewers if r["sub"] != "u_c"] + [{"sub": "u_a", "required": True}],
+                "expected_version": version, "expected_reviewers": list(lib.reviewers),
+            })
+            assert (answered.status_code, len(write_calls())) == (409, before_writes), answer
+        lib.threads.pop()
+
         # 3. Owner withdraws the ask locally between read and write: refused before staging on the draft or writing.
         current_roster = list(lib.reviewers)
         plans.withdraw_ask(db, pid, version, by=plan_docs.PERSON)

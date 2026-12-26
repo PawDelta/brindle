@@ -1473,6 +1473,15 @@ def set_reviewers(db: DB, plan_id: str, reviewers: Any, *,
         to_set = [(sub, req) for sub, req in after.items() if before.get(sub) != req]
         to_remove = [sub for sub in before if sub not in after]
 
+        # Their answer may have landed since the caller looked, with the same roster and version.
+        if to_remove:
+            from brindle.pro import shared_reader
+
+            waiting = {r["sub"] for r in shared_reader._gate(view, share_["owner"])["reviewers"]
+                       if r["status"] == plans.WAITING}
+            if not waiting.issuperset(to_remove):
+                raise _stale_reviewers(p)
+
         # Add/update before removing so a partial failure never leaves fewer required reviewers than expected.
         final_view = view
         try:
