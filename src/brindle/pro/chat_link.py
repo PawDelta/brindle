@@ -49,22 +49,24 @@ def fill_thread(db: DB, org: str, conv: str, root: int, fetch: Callable[[int, in
     applies it under the caller's own lock, ``asked`` being the log's ``have`` from before the read, and
     gives how many replies were new, or None to stop: it checks ``live()`` (``ChatLink.still_member``,
     taken when the reading began) under that lock first. Each page is read only while ``live()`` holds
-    and the cache still has the conversation, and the reading stops once a page moves the cache no
-    further. How many were new."""
-    new = 0
+    and the cache still has the conversation and the root, and the reading stops once a page moves it no
+    further: past the newest reply the page held, as the cache leaves out those past retention. How many
+    were new."""
+    new = at = 0
     for _ in range(max_pages):
         row = chat_cache.conv_row(db, org, conv)
-        if row is None or row.get("ended_at") or not live():
-            break           # left, or removed, since the reading began: nothing more is read for it
-        head = chat_cache.thread_head(db, org, conv, root)
+        if row is None or row.get("ended_at") or int(root) < int(row.get("floor") or 0) or not live():
+            break           # left, removed or cut since the reading began: nothing more is read for it
+        head = max(at, chat_cache.thread_head(db, org, conv, root))
         # An edit applied while the page is read can be newer than its text: what the log had first.
         page = fetch(head, PAGE) or {}
         got = keep(page, int(row.get("have") or 0))
         if got is None:
             break
         new += got
-        moved = chat_cache.thread_head(db, org, conv, root)
-        if not page.get("more") or moved <= head or (through is not None and moved >= through):
+        at = max([chat_cache.thread_head(db, org, conv, root), *(
+            m["seq"] for m in page.get("replies") or [] if isinstance(m, dict) and isinstance(m.get("seq"), int))])
+        if not page.get("more") or at <= head or (through is not None and at >= through):
             break
     return new
 

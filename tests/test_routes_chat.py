@@ -906,22 +906,24 @@ def test_search_does_not_bring_back_a_reply_swept_while_its_thread_was_read(monk
 
     conv, now = "c" * 32, int(time.time())
     api = SearchApi(convs={conv: [{"t": "message", "seq": 1, "id": f"{conv}:1", "at": now, "by": ME, "text": "root"}]})
-    api.threads[conv, 1] = [{"t": "message", "seq": seq, "id": f"{conv}:1:{seq}", "at": at, "by": BEA, "text": "warm"}
-                            for seq, at in ((1, now - 40 * 86400), (2, now))]
+    api.threads[conv, 1] = [{"t": "message", "seq": seq, "id": f"{conv}:1:{seq}", "at": at, "by": BEA,
+                             "text": "warm" if seq in (1, 121) else "other"}
+                            for seq, at in [*((n, now - 40 * 86400) for n in range(1, 121)), (121, now)]]
     signed_in(monkeypatch, api)
     db = DB()
     synced(db, conv, api.log[conv])
     fetch = api.thread
 
-    def swept_meanwhile(*args):
-        page = fetch(*args)
-        chat_cache.set_person(db, ORG, "retention_days", 30)
-        chat_cache.apply_retention(db, ORG, 30, now)
+    def swept_meanwhile(ident, root, after, limit):
+        page = fetch(ident, root, after, limit)
+        if not after:       # the daily sweep, once, during the first page
+            chat_cache.set_person(db, ORG, "retention_days", 30)
+            chat_cache.apply_retention(db, ORG, 30, now)
         return page
 
     monkeypatch.setattr(api, "thread", swept_meanwhile)
     got = TestClient(Starlette(routes=CHAT_ROUTES)).get("/v1/chat/search", params={"q": "warm", "server": "1"}).json()
-    assert [(h["root"], h["seq"]) for h in got["hits"]] == [(1, 2)]
+    assert [(h["root"], h["seq"]) for h in got["hits"]] == [(1, 121)]      # a first page all expired is read past
 
 
 @pytest.mark.parametrize("status, roots", [
