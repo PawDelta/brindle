@@ -20,7 +20,7 @@ from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
 
-from brindle import airgap, bus, git, github_connect, paths, spawn, status_cache
+from brindle import airgap, bus, git, github_connect, paths, repo_listing, spawn, status_cache
 from brindle.db import DB
 from brindle.service.dto import InboxItemDTO
 
@@ -153,7 +153,7 @@ def open_repos(db: DB) -> dict[str, list[str]]:
     from brindle.demo import is_demo_repo
 
     out: dict[str, list[str]] = {}
-    for root in db.repo_activity():
+    for root in repo_listing.listed_repos(db):
         if is_demo_repo(root) or not (Path(root) / ".git").exists():
             continue
         try:
@@ -191,6 +191,12 @@ def refresh(db: DB, *, reader: Callable[[list[str]], Reading | None] = read_gith
     account = local_account()
     if reading and (account or "").casefold() != reading.login.casefold():
         reading = None      # not the account this computer says it is signed in as (or switched mid-read)
+
+    if repos:
+        # The GitHub call can outlast a chat. Keep only roots that are still listed.
+        listed = repo_listing.listed_repos(db)
+        repos = {name: remaining for name, roots in repos.items()
+                 if (remaining := [root for root in roots if root in listed])}
 
     def still_open(rows: list[dict]) -> list[dict]:
         return [{**r, "roots": repos[r["repository"].lower()]} for r in rows if r["repository"].lower() in repos]

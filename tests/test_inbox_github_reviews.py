@@ -2,8 +2,9 @@
 
 import pytest
 
-from brindle import git, github_connect, inbox_github
-from brindle.db import Workspace
+from brindle import git, github_connect, inbox_github, tmux
+from brindle.daemon import routes_read
+from brindle.db import Agent, Workspace
 from brindle.service import inbox
 
 
@@ -45,6 +46,27 @@ def signed_in(db, tmp_path, monkeypatch):
     return repo, sign_in
 
 
+@pytest.fixture
+def close_temporary_chat(db, tmp_path, monkeypatch):
+    temp = tmp_path / "temporary"
+    temp.mkdir()
+    listing = getattr(routes_read, "repo_listing", routes_read)
+    monkeypatch.setattr(listing, "TEMP_ROOTS", (f"{temp}/",))
+    open_repo(db, temp, "tool")
+    server = tmux.current_server()
+    db.add_agent(Agent("chat", "tool", "supervisor", "claude", None, "interactive", "running", "%1", None,
+                       1, tmux_server=server))
+    up = {"%1": True}
+
+    def list_panes():
+        panes = tmux.PaneSnapshot(server)
+        panes.update(up)
+        return panes
+
+    monkeypatch.setattr(tmux, "list_panes", list_panes)
+    return up.clear
+
+
 def rows(db, repo=None):
     return [i for i in inbox.items(db, repo, snapshot_rows=[]) if i.kind == "github_review"]
 
@@ -82,6 +104,26 @@ def test_a_closed_repository_leaves_even_when_github_is_unreachable(db, signed_i
     inbox_github.refresh(db, reader=lambda _: answer(request("E1"), request("E9", "acme/tool")))
     git.run(["remote", "remove", "origin"], other)
     inbox_github.refresh(db, reader=lambda _: None)
+    assert [i.repository for i in rows(db)] == ["Acme/App"]
+
+
+@pytest.mark.variant("A checkout with its origin intact leaves the app before the refresh starts")
+def test_temporary_checkout_loses_reviews_when_its_chat_exits(db, signed_in, close_temporary_chat):
+    inbox_github.refresh(db, reader=lambda _: answer(request("E1"), request("E9", "acme/tool")))
+    assert {i.repository for i in rows(db)} == {"Acme/App", "acme/tool"}
+
+    close_temporary_chat()
+    inbox_github.refresh(db, reader=lambda _: None)
+    assert [i.repository for i in rows(db)] == ["Acme/App"]
+
+
+def test_temporary_checkout_that_leaves_during_read_is_not_saved(db, signed_in, close_temporary_chat):
+    def read(repos):
+        assert "acme/tool" in repos
+        close_temporary_chat()
+        return answer(request("E1"), request("E9", "acme/tool"))
+
+    inbox_github.refresh(db, reader=read)
     assert [i.repository for i in rows(db)] == ["Acme/App"]
 
 

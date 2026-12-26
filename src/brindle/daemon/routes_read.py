@@ -45,6 +45,7 @@ from brindle import (
     profiles,
     provider_health,
     quota,
+    repo_listing,
     session_sync,
     sessions,
     spawn,
@@ -182,73 +183,19 @@ def _last4(value: str) -> str:
     return value[-4:] if len(value) > 8 else ""
 
 
-# The system's temporary folders: a repo there (a benchmark's, a test's) is
-# listed only while a session runs in it.
-TEMP_ROOTS = ("/tmp/", "/private/tmp/", "/var/folders/", "/private/var/folders/")
-# How long a repo's "still a git repo on disk" answer is kept.
-REPO_SEEN_TTL = 60.0
-_repo_seen: dict[str, float] = {}
-
-
-def _still_a_repo(root: str, now: float) -> bool:
-    """Whether ``root`` is still a git checkout on disk (a stat, no git). A
-    yes is kept a while; a no is asked again (a repo cloned back shows at once)."""
-    seen = _repo_seen.get(root)
-    if seen is not None and now - seen <= REPO_SEEN_TTL:
-        return True
-    there = os.path.exists(os.path.join(root, ".git"))
-    if there:
-        _repo_seen[root] = now
-    return there
-
-
 @_json
 def repos(db: DB, request: Request) -> Any:
-    """The person's projects, oldest first by when brindle first worked there: each repo brindle has
-    worked in that is still a git repo on disk. A repo in a system temp folder
-    and a scratch session are listed only while a session runs there: its
-    chat's pane is up and still its own, as sessions.live judges it, from the
-    tmux look GET /sessions shares (no git on this path, and tmux only when
-    such a repo has a chat that may be running). brindle's own repos
-    (practice runs) are listed as before, flagged ``demo``."""
-    from brindle import paths, scratch
-    from brindle.config import brindle_home
+    """List projects by when brindle first worked there, with demos last."""
+    from brindle import paths
     from brindle.demo import is_demo_repo
 
-    now = time.monotonic()
     opened = {root: float(created_at) for root, created_at in db.conn.execute(
         "SELECT repo_root, MIN(created_at) FROM workspaces GROUP BY repo_root")}
-    # Compared with forward slashes: on Windows a root may be stored either way.
-    home = paths.slashed(str(brindle_home())).rstrip("/") + "/"
-    scratch_root = paths.slashed(str(scratch.scratch_dir())).rstrip("/") + "/"
-    temp_roots = tuple(paths.slashed(t) for t in TEMP_ROOTS)
-    look: list = []
-
-    def running(chats: list[str]) -> bool:
-        if not chats:
-            return False
-        if not look:
-            look.extend(_shared_panes(db))
-        panes, owners = look
-        return any(a is not None and agents.is_alive(a, panes) and agents.owns_pane(db, a, owners)
-                   for a in map(db.get_agent, chats))
-
-    listed = []
-    for root, (used, chats) in db.repo_activity().items():
-        slashed = paths.slashed(root)
-        mine = slashed.startswith(home)      # brindle's own (practice runs, scratch), wherever its home is
-        if slashed.startswith(scratch_root):
-            keep = running(chats)
-        elif not _still_a_repo(root, now):
-            keep = False
-        else:
-            keep = mine or not slashed.startswith(temp_roots) or running(chats)
-        if keep:
-            listed.append((used, root))
-    listed.sort(key=lambda u: (is_demo_repo(u[1]), opened.get(u[1], float("inf")), u[1]))
+    listed = repo_listing.listed_repos(db, pane_view=_shared_panes)
+    ordered = sorted(listed, key=lambda r: (is_demo_repo(r), opened.get(r, float("inf")), r))
     return [RepoDTO(repo_root=r, name=paths.slashed(r).rstrip("/").rsplit("/", 1)[-1],
-                    demo=is_demo_repo(r), last_used=used).to_json()
-            for used, r in listed]
+                    demo=is_demo_repo(r), last_used=listed[r]).to_json()
+            for r in ordered]
 
 
 # The app reads every repo's sessions at once (GET /sessions per repo, after
