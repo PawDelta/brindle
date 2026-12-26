@@ -475,25 +475,38 @@ describe("inbox", () => {
     ["a read doc leaves the Inbox before any event says so", {}, false],
     ["a question stays once read, until it is answered", { options: [{ id: "a", label: "A" }] }, true],
     ["a doc published again since stays", { unread: true }, true],
-    ["a doc published again before the older read's reply lands stays", {}, true, 2],
-  ])("%s", async (_, reply, stays, published = 0) => {
+    ["a doc whose newer card came before the older read's reply stays", {}, true, 2],
+  ])("%s", async (_, reply, stays, newest = 1) => {
     const visual: VisualDTO = { id: "v_8f2c", session: "sup1", kind: "visual", title: "Flow A", rev: 1, unread: true, by: "sup1", created_at: now, kept: false };
-    const item: InboxItemDTO = { kind: "visual", agent_id: "sup1", root_id: "sup1", workspace_id: "proj", visual_id: visual.id, reason: "visual is ready", detail: "Flow A" };
+    const item: InboxItemDTO = { kind: "visual", agent_id: "sup1", root_id: "sup1", workspace_id: "proj", visual_id: visual.id, visual_rev: 1, reason: "visual is ready", detail: "Flow A" };
     const daemon = new FakeDaemon({ repos: [{ repo_root: REPO, name: "proj" }], sessions: [session], workspaces: [root], inbox: [item] });
     const client = daemon.client();
-    const { store } = mount(daemon, client);
+    const { store, sync } = mount(daemon, client);
     const read = vi.spyOn(client, "markVisualRead").mockImplementation(async () => {
-      if (published) {
-        store.dispatch({ type: "stream", message: { type: "event", id: 9000, ts: now, kind: "visual.published", repo_root: REPO,
-          root_id: "sup1", agent_id: null, workspace_id: null, task_id: null, payload: { visual: visual.id, rev: published } } });
-      }
+      // The Inbox is read again before the reply lands, and no publication event has come.
+      daemon.data.inbox = [{ ...item, visual_rev: newest }];
+      await sync.refresh();
       return { ...visual, unread: false, ...reply };
     });
     await waitFor(() => expect(card("visual")).toBeTruthy());
     const Reader = () => { useMarkVisualRead(client, visual); return null; };
     await act(async () => { render(inTestContext(<Reader />, { client, store })); });
-    expect(read).toHaveBeenCalledWith(visual.id, 1);
-    expect(store.getState().inbox.some((i) => i.visual_id === visual.id)).toBe(stays);
+    await act(async () => { await read.mock.results[0]!.value; });
+    const waits = () => store.getState().inbox.some((i) => i.visual_id === visual.id);
+    expect(waits()).toBe(stays);
+    if (newest === 1) return;
+    // The older read's own event, later still and with an Inbox read out, takes neither the card nor its row in that read.
+    const reads: ((items: InboxItemDTO[]) => void)[] = [];
+    const held = vi.spyOn(client, "inbox").mockImplementation(() => new Promise((resolve) => reads.push(resolve)));
+    await act(async () => {
+      void sync.refresh();
+      daemon.publish("visual.read", { repo_root: REPO, root_id: "sup1", payload: { visual: visual.id, rev: 1, pending: false } });
+    });
+    expect(waits()).toBe(true);
+    await act(async () => reads[0]!(daemon.data.inbox));
+    expect(waits()).toBe(true);
+    held.mockRestore();
+    await act(async () => { reads.slice(1).forEach((resolve) => resolve(daemon.data.inbox)); await sync.idle(); });
   });
 
   it("a waiting plan opens in the planning view and offers no approve/deny here", async () => {
