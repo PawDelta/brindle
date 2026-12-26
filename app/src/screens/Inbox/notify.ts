@@ -274,7 +274,7 @@ export function watchInbox(store: AppStore, sink: InboxSink, client?: ChatReader
           && allowed(item, prefs)) {
           held.set(itemKey(item), "missed");
         } else if (seen && isNew && !alreadyAnnounced && active.has(item) && !item.plan_writing && canNotify(item)) {
-          if (item.chat && paused) held.set(itemKey(item), "live");
+          if (item.chat && (paused || pendingMissed)) held.set(itemKey(item), "live");
           else raise(item);
         }
         // A failure card also establishes that the PR is already open.
@@ -294,53 +294,64 @@ export function watchInbox(store: AppStore, sink: InboxSink, client?: ChatReader
       seen = keys;
       // The first owned read establishes which chat keys were already waiting.
       seenChat = state.chatInboxSynced;
-      if (account && !pendingMissed && ![...held.values()].includes("missed")) recordChatRead(account.org, account.sub, false);
+      if (account && !pendingMissed && !held.size) recordChatRead(account.org, account.sub, false);
     }
     // The pause over: what arrived meanwhile and still shows, unread, is raised now. While it lasts, the
     // badge and the Inbox still update, and a wake is set for its end.
-    if (held.size && !paused) {
+    if (held.size && !paused && !pendingMissed) {
       const shown = new Set([...activeRows(inbox, "wait", null, prefs), ...activeRows(inbox, "team", null, prefs)].flatMap((row) => row.items));
       const missed: Notice[] = [];
       const missedItems: InboxItemDTO[] = [];
+      const live: { notices: Notice[]; items: InboxItemDTO[]; source: "live" | "missed" }[] = [];
       for (const item of inbox) {
         const source = held.get(itemKey(item));
         if (!source || !shown.has(item) || item.read || !canNotify(item)) continue;
-        if (source === "live") raise(item);
-        else if (item.chat && !prefs.muted?.has(item.chat.conv)) { raise(item, missed); missedItems.push(item); }
+        if (source === "live") {
+          const notices: Notice[] = [];
+          raise(item, notices);
+          if (notices.length) live.push({ notices, items: [item], source });
+        } else if (item.chat && !prefs.muted?.has(item.chat.conv)) { raise(item, missed); missedItems.push(item); }
       }
       held.clear();
-      if (!missed.length && !pendingMissed) {
+      const groups = [...(missed.length ? [{ notices: missed, items: missedItems, source: "missed" as const }] : []), ...live];
+      if (!groups.length && !pendingMissed) {
         const account = state.chatInboxSynced && verifiedChatAccount(chat);
         if (account) recordChatRead(account.org, account.sub, false);
       }
-      if (missed.length) {
+      if (groups.length) {
         const account = verifiedChatAccount(chat);
         const generation = heldGen;
         const markAt = Math.floor(Date.now() / 1000);
         pendingMissed = true;
+        let remainingGroups = groups.length;
         const delivered = () => {
           if (!account || stopped || heldGen !== generation || !chatAccountFresh(store.getState().chat, account)) return;
+          if (--remainingGroups) return;
           pendingMissed = false;
-          try { localStorage.setItem(`brindle.inbox.chat-last-seen.${JSON.stringify([account.org, account.sub])}`, JSON.stringify(markAt)); } catch { /* Storage may be unavailable. */ }
-        };
-        const select = (): boolean | Delivery => {
-          if (!stopped && heldGen === generation && account && chatAccountFresh(store.getState().chat, account) && chatPaused(chatPrefs(store.getState()))) {
-            pendingMissed = false;
-            for (const item of missedItems) {
-              if (!item.chat) continue;
-              held.set(itemKey(item), "missed");
-              if (item.chat.seq) told.delete(toldKey(item.chat.org, item.chat.conv, chat.rejoins.get(item.chat.conv), item.chat.seq));
-            }
-            check();
-            return false;
+          if (!held.size) {
+            try { localStorage.setItem(`brindle.inbox.chat-last-seen.${JSON.stringify([account.org, account.sub])}`, JSON.stringify(markAt)); } catch { /* Storage may be unavailable. */ }
           }
-          const remaining = missed.filter((notice) => notice.current());
-          if (!remaining.length) { if (!stopped && !chatPaused(chatPrefs(store.getState()))) delivered(); return false; }
-          if (remaining.length === 1) return { ...remaining[0], delivered };
-          return { title: "Team chat", body: `${remaining.length} new messages for you`, link: INBOX_LINK, delivered };
+          if (held.size) check();
         };
-        const first = missed[0];
-        sink.notify(first.title, first.body, missed.length === 1 ? first.link : INBOX_LINK, first.session, select);
+        for (const group of groups) {
+          const select = (): boolean | Delivery => {
+            if (!stopped && heldGen === generation && account && chatAccountFresh(store.getState().chat, account) && chatPaused(chatPrefs(store.getState()))) {
+              for (const item of group.items) {
+                if (!item.chat) continue;
+                held.set(itemKey(item), group.source);
+                if (item.chat.seq) told.delete(toldKey(item.chat.org, item.chat.conv, chat.rejoins.get(item.chat.conv), item.chat.seq));
+              }
+              delivered();
+              return false;
+            }
+            const remaining = group.notices.filter((notice) => notice.current());
+            if (!remaining.length) { if (!stopped && !chatPaused(chatPrefs(store.getState()))) delivered(); return false; }
+            if (remaining.length === 1) return { ...remaining[0], delivered };
+            return { title: "Team chat", body: `${remaining.length} new messages for you`, link: INBOX_LINK, delivered };
+          };
+          const first = group.notices[0];
+          sink.notify(first.title, first.body, group.notices.length === 1 ? first.link : INBOX_LINK, first.session, select);
+        }
       }
     }
     const until = paused && (held.size || chat.here.some((e) => !heard.has(e))) ? (prefs.pauseUntil ?? 0) * 1000 : 0;
@@ -440,7 +451,8 @@ export function tauriSink(api: NotificationApi = { isPermissionGranted, requestP
           const selected = current();
           if (!selected) return;
           try {
-            await toast(typeof selected === "object" ? selected : { title, body, link, session });
+            const notice = typeof selected === "object" ? selected : { title, body, link, session };
+            await toast({ title: notice.title, body: notice.body, link: notice.link, session: notice.session });
             if (typeof selected === "object") selected.delivered();
             return;
           } catch {

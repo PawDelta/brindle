@@ -836,8 +836,7 @@ export function reduceChat(state: ChatState, action: ChatAction | { type: string
       const convs = { ...state.convs, [action.conv]: { ...row, read_seq: action.read_seq, mentions: action.mentions,
         // Only the daemon knows if the tail consists entirely of plan notices.
         unread: head > action.read_seq && !(action.unread === false && covers),
-        unread_messages: action.read_seq >= head ? 0 : covers ? action.unread_messages
-          : action.behind && !row.behind && action.head === head && action.read_seq === row.read_seq ? row.unread_messages : undefined } };
+        unread_messages: action.read_seq >= head ? 0 : covers ? action.unread_messages : undefined } };
       return { ...state, convs, reread: stale ? state.reread + 1 : state.reread };
     }
     case "chat_me":

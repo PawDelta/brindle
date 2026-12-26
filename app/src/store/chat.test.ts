@@ -262,8 +262,10 @@ describe("the chat slice", () => {
       const dispatch = (a: Action) => (s = reduce(s, a));
       dispatch({ type: "chat_state", state: { on: true, org: "org_a", me: { sub: "usr_me" },
         conversations: [{ conv: "d_jon", type: "dm", head: 10, read_seq: 3, unread: true, unread_messages: 4, behind: false }] } });
-      dispatch({ type: "chat_read", conv: "d_jon", read_seq: 3, mentions: 0, head: 10, unread: true, unread_messages: 1, behind: true });
-      expect(s.chat.convs.d_jon.unread_messages).toBe(4);
+      const before = s.chat.reread;
+      dispatch({ type: "chat_read", conv: "d_jon", read_seq: 6, mentions: 0, head: 10, unread: true, unread_messages: 1, behind: true });
+      expect(s.chat.convs.d_jon.unread_messages).toBeUndefined();
+      expect(s.chat.reread).toBe(before + 1);
     } finally { vi.useRealTimers(); }
   });
   it("a read answer from before a refresh does not pass its count off as the refreshed direct conversation's", () => {
