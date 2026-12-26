@@ -324,16 +324,21 @@ def test_idle_sidebar_ticks_do_no_work(brindle_home, monkeypatch):
 @pytest.mark.skipif(sys.platform == "win32", reason="curses sidebar loop: watch.run refuses on Windows (no curses module to patch or draw with)")
 def test_nobody_viewing_commits_bring_no_read_until_a_viewer_appears(brindle_home, monkeypatch):
     """A sidebar no client shows, with a commit every tick: no view read and no
-    drawing, while its notices and come-home check go on; a client appearing
-    reads at once."""
+    drawing, while its notices, come-home check and org poll pace go on; a
+    client appearing reads at once, also one coming back with nothing committed."""
     import collections
     import time as t
     from types import SimpleNamespace
 
     from brindle import watch_costs
+    from brindle.db import Agent, Workspace
     start = 1_700_000_000.0
     n, now, db, ticks, reads, shown_at = collections.Counter(), [start], DB(), [0], [], []
+    viewing, back = [""], []
     hit = lambda name: lambda *a, **k: n.update([name])  # noqa: E731
+    # Another session of the repo at work, outside this sidebar's own tree.
+    db.add_workspace(Workspace("w", "/repo", "w", "main", "main", None, "/repo", None, "", 0))
+    db.add_agent(Agent("other", "w", "supervisor", "claude", None, "interactive", "processing", "%5", None, 0))
 
     class Scr:
         timeout = clear = lambda *a: None
@@ -342,15 +347,24 @@ def test_nobody_viewing_commits_bring_no_read_until_a_viewer_appears(brindle_hom
         def getch(self):
             ticks[0] += 1
             now[0] += watch.REFRESH_SECONDS
-            with sqlite3.connect(db.path) as other:   # an agent at work
-                other.execute("INSERT INTO events (ts, kind) VALUES (?, 'test')", (now[0],))
+            if ticks[0] <= 30:
+                with sqlite3.connect(db.path) as other:   # an agent at work
+                    other.execute("INSERT INTO events (ts, kind) VALUES (?, 'test')", (now[0],))
             if ticks[0] == 30:   # a client attaches
+                viewing[0] = "tty"
                 shown_at.append((now[0], len(reads), n.copy()))
-            return ord("q") if ticks[0] > 32 else -1
+            if ticks[0] == 32:   # and leaves; nothing is committed from here on
+                viewing[0] = ""
+            if ticks[0] == 91:
+                viewing[0] = "tty"
+                back.append((now[0], len(reads)))
+            return ord("q") if ticks[0] > 93 else -1
 
     for target, value in {
         "curses.curs_set": lambda *a: None, "curses.mousemask": lambda *a: None,
-        "brindle.watch._styles": lambda bg=None: {}, "brindle.watch._start_status": lambda: None,
+        "brindle.watch._styles": lambda bg=None: {},
+        "brindle.watch._start_status": lambda: SimpleNamespace(saved=None),
+        "brindle.pro.status.deliver_ended": lambda *a: None, "brindle.pro.status.touch": hit("touch"),
         "brindle.watch._cull_in_background": lambda: None, "brindle.watch.DB": lambda: db,
         "brindle.watch_costs.local": lambda *a: watch_costs.Local(), "brindle.watch.render": lambda *a, **k: [],
         "brindle.upgrade.InstallWatch": lambda since=None: SimpleNamespace(changed=lambda: False),
@@ -359,7 +373,7 @@ def test_nobody_viewing_commits_bring_no_read_until_a_viewer_appears(brindle_hom
         "brindle.agents.quit_later": lambda root: None, "brindle.check_scope.deliver_notice": hit("notice"),
         "brindle.view.snapshot": lambda *a, **k: reads.append(now[0]) or [],
         "brindle.view.autopilot_entry": lambda *a, **k: None,
-        "brindle.sidebar_logo.viewer": lambda: "tty" if shown_at else "", "brindle.watch._paint": hit("paint"),
+        "brindle.sidebar_logo.viewer": lambda: viewing[0], "brindle.watch._paint": hit("paint"),
         "brindle.watch.time": SimpleNamespace(time=lambda: now[0], localtime=t.localtime,
                                               strftime=lambda f, s=None: t.strftime(f, s or t.localtime(now[0]))),
     }.items():
@@ -367,8 +381,10 @@ def test_nobody_viewing_commits_bring_no_read_until_a_viewer_appears(brindle_hom
     watch._loop(Scr(), "/repo", sidebar=True)
     appeared, unseen_reads, unseen = shown_at[0]
     assert unseen_reads == 0 and unseen["paint"] == 0
-    assert unseen["notice"] >= 2 and unseen["home"] >= 10
+    assert unseen["notice"] >= 2 and unseen["home"] >= 10 and unseen["touch"] >= 10
     assert reads[0] == appeared and n["paint"] >= 1
+    returned, before = back[0]
+    assert reads[before] == returned
 
 
 @pytest.mark.parametrize("answer, seen", [

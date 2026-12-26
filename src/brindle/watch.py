@@ -1056,12 +1056,10 @@ def _loop(stdscr, repo_root: str | None, sidebar: bool = False,
         # Once per refresh, not per key: each look is a tmux call, and a mouse
         # wheel sends a burst of keys.
         viewed = False
-        # An unseen sidebar behind the database is asked every refresh, so that
-        # a viewer appearing reads at once; one that isn't behind shows a frame
-        # that still holds, and is asked at the idle pace.
+        # An unseen sidebar is asked every refresh, so that a viewer appearing
+        # reads at once: what it shows may be old even with no commit.
         unseen = sidebar and seen_by == ""
-        slow = quiet and not (unseen and db.data_version() != seen_version)
-        if (time.time() - viewed_at >= (IDLE_SECONDS if slow else REFRESH_SECONDS)
+        if (time.time() - viewed_at >= (IDLE_SECONDS if quiet and not unseen else REFRESH_SECONDS)
                 and not (quiet and not unseen and viewed_look == look.taken)):
             viewed_at, viewed_look, viewed = time.time(), look.taken, True
             if (viewer := sidebar_logo.viewer()) != seen_by:
@@ -1076,8 +1074,9 @@ def _loop(stdscr, repo_root: str | None, sidebar: bool = False,
         if sidebar and seen_by == "":
             # Nobody is looking: no read and no drawing. What acts outside the
             # pane ran above; the org poll's pace still follows working agents.
-            if poller is not None and own_root and any(
-                    a.status in ("processing", "starting") for a in agents.tree(db, own_root)):
+            if poller is not None and any(
+                    a.status in ("processing", "starting")
+                    for ws in view.session_workspaces(db, repo_root) for a in db.list_agents(ws.id)):
                 from brindle.pro import status as org_status
 
                 org_status.touch()
