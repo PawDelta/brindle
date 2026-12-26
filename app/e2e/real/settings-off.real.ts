@@ -58,6 +58,7 @@ async function ready(page: Page) {
       () => walkthrough.getByRole("button", { name: "Skip" }).click(), () => undefined);
   }
   await inbox.click();
+  await page.locator('[data-place="chat"]').click();
   await expect(page.getByTestId("chat-groups")).toBeVisible();
 }
 

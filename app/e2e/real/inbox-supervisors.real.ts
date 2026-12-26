@@ -48,6 +48,7 @@ async function open(browser: Browser, who: Who): Promise<{ context: BrowserConte
   await expect(walkthrough).toBeVisible();
   await walkthrough.getByRole("button", { name: "Skip" }).click();
   await inbox.click();
+  await page.locator('[data-place="chat"]').click();
   await expect(page.getByTestId("chat-groups")).toBeVisible();
   return { context, page };
 }
@@ -75,9 +76,11 @@ async function toInbox(who: Who): Promise<Page> {
   return p;
 }
 
-/* The app opened again (a reload lands on its start screen), and back to the Inbox. */
+/* The app opened again (a reload lands on its start screen, with the sessions listed), and back to the Inbox,
+   with Chat's lists beside it. */
 async function reopen(who: Who): Promise<Page> {
   await page(who).reload();
+  await sidebar(page(who)).locator('[data-place="chat"]').click();
   return toInbox(who);
 }
 
@@ -507,7 +510,9 @@ step(4, "UC-31 [inbox, a2a] planner-bot's work request is the member's Inbox car
   await expect(row).toHaveAttribute("data-state", "waiting");
   await expect(row).toHaveAttribute("data-from", "agent");
   await expect(row).toContainText(title);
-  await row.locator("button[aria-expanded]").click();
+  // The first waiting row opens by itself when the Inbox does.
+  const summary = row.getByTestId("row-summary");
+  if (await summary.getAttribute("aria-expanded") !== "true") await summary.click();
   const card = row.getByTestId("work-request");
   await expect(card).toHaveAttribute("data-state", "submitted");
   await expect(card).toContainText("--dry-run");

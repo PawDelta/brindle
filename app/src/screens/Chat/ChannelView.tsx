@@ -51,7 +51,7 @@ function Channel({ client, conv, thread, at, visit, navigate, refresh }: Channel
   const whyOff = useAppState((s) => s.chat.whyOff);
   // Another person or organization signing in directly gets a fresh view: its windows were dropped by the store.
   const account = useAppState((s) => `${s.chat.gen}:${chatDraftKey(s.chat, "")}`);
-  const { folded } = useRailWidth(960, "window");
+  const { folded } = useRailWidth(1160, "window");
   const { fresh: stillViewing } = useAccountGuard();
 
   const unavailable = useAppState((s) => s.chat.link === "unavailable");
@@ -98,7 +98,7 @@ export function LinkNotice({ conv, thread = false }: { conv: string; thread?: bo
   }, [passing]);
   if (!state || (passing && !lasted)) return null;
   return (
-    <p role="status" data-testid="link-notice" data-state={state} className={`shrink-0 border-b border-line bg-surface-2 py-1.5 text-xs text-ink-2 ${thread ? "px-5" : "px-7"}`}>
+    <p role="status" data-testid="link-notice" data-state={state} className={`shrink-0 border-b border-line bg-surface-2 py-1.5 text-xs text-ink-2 ${thread ? "px-4" : "px-6"}`}>
       {LINK_SAYS[state]}
     </p>
   );
@@ -141,7 +141,7 @@ function Open({ client, row, thread, at, visit, navigate, folded, refresh, onLef
   // `at` names a row of the log the route opens: the thread's (a reply, numbered by thread_seq, which can
   // equal a channel message's seq) when a thread is open, else the channel's.
   const [root, setRoot] = useState(thread);
-  const [widePlansOpen, setWidePlansOpen] = useState(() => plansPanelOpen() ?? true);
+  const [widePlansOpen, setWidePlansOpen] = useState(() => plansPanelOpen() ?? false);
   const [narrowPlansOpen, setNarrowPlansOpen] = useState(false);
   const [requestPlan, setRequestPlan] = useState<Extract<Route, { screen: "shared-design" }>>();
   const requestNavigate = (route: Route) => {
@@ -304,7 +304,7 @@ function Open({ client, row, thread, at, visit, navigate, folded, refresh, onLef
           }} />
         <div ref={setSearchDrop} className="shrink-0" />
         <LinkNotice conv={conv} />
-        {hold.failed && <p role="alert" data-state="failed" className="px-7 py-1.5 text-xs text-sap">Couldn't read this conversation just now.</p>}
+        {hold.failed && <p role="alert" data-state="failed" className="px-6 py-1.5 text-xs text-sap">Couldn't read this conversation just now.</p>}
         <MessageList
           label="Messages"
           visible={!conversationHidden}
@@ -333,7 +333,7 @@ function Open({ client, row, thread, at, visit, navigate, folded, refresh, onLef
               ? <button type="button" className="text-ink underline underline-offset-[3px]" onClick={() => setMembers(true)}>Add people or link a repository.</button>
               : `No messages yet.${privacy ? ` This conversation is ${privacy}.` : ""}`}</p>}
         />
-        <div className="w-full max-w-[824px] shrink-0 px-8 pb-5 pt-2">
+        <div className="w-full shrink-0 px-6 pb-6 pt-2">
           <Composer compact="message" value={text} onText={setText} onSend={send}
             placeholder={row.state === "archived" ? "This channel is read-only" : `Message ${row.type === "channel" ? "#" : ""}${title}`}
             draftKey={draftKey} disabled={row.state === "archived"} people={people}
