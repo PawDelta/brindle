@@ -62,7 +62,13 @@
           "plan_version": null,
           "plan_offer": null,
           "url": null,
-          "pr_head_sha": null
+          "pr_head_sha": null,
+          "plan_id": null,
+          "doc_id": null,
+          "title": null,
+          "merged": null,
+          "total": null,
+          "not_done": null
         }
       ]
     }
@@ -187,7 +193,13 @@
           "plan_version": null,
           "plan_offer": null,
           "url": null,
-          "pr_head_sha": null
+          "pr_head_sha": null,
+          "plan_id": null,
+          "doc_id": null,
+          "title": null,
+          "merged": null,
+          "total": null,
+          "not_done": null
         }
       ]
     },
@@ -261,7 +273,13 @@
           "plan_version": null,
           "plan_offer": null,
           "url": null,
-          "pr_head_sha": null
+          "pr_head_sha": null,
+          "plan_id": null,
+          "doc_id": null,
+          "title": null,
+          "merged": null,
+          "total": null,
+          "not_done": null
         }
       ]
     }
