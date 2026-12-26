@@ -400,7 +400,7 @@ body {
 .place[data-on] { --seat: var(--here); background: var(--here); color: var(--ink); }
 .place-icon { position: relative; width: 24px; height: 24px; }
 .place-nb, .place-dot { position: absolute; box-shadow: 0 0 0 2px var(--seat); }
-.place-nb { right: -8px; top: -6px; min-width: 16px; height: 16px; padding: 0 4px; border-radius: 8px; background: var(--place-count); color: var(--ink); font-size: 11px; line-height: 16px; font-weight: 650; font-variant-numeric: tabular-nums; text-align: center; }
+.place-nb { right: -6px; top: -6px; min-width: 16px; height: 16px; padding: 0 4px; border-radius: 8px; background: var(--place-count); color: var(--ink); font-size: 11px; line-height: 16px; font-weight: 650; font-variant-numeric: tabular-nums; text-align: center; }
 .place-nb[data-inbox] { background: var(--sap); color: var(--on-sap); }
 .place-dot { right: -4px; top: -2px; width: 8px; height: 8px; border-radius: 50%; }
 /* Under 1100px the panel narrows; under 860px the lists go too, and a place opens its list over the page.
@@ -417,7 +417,7 @@ body {
 .side-handle { cursor: row-resize; }
 /* The context is as tall as what it shows, up to the split, and scrolls past it. It gives way when the
    window is short, however tall the split was dragged, so the sessions keep a few rows. */
-.side-context { max-height: min(var(--split), 55%); }
+.side-context { max-height: min(var(--split), 55%); margin-bottom: -10px; }
 .side-context > section { flex: 0 1 auto; }
 .side-sessions { flex-basis: 148px; flex-shrink: 0; }
 @media (max-height: 640px) { .side-sessions { flex-basis: 80px; } }

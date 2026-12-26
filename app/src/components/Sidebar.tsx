@@ -732,16 +732,17 @@ function SessionRows({ session, repo, index, route, navigate, cursor, setCursor,
           treeSession={root}
           row={key}
           current={open && (route.agent ?? root) === root ? "page" : undefined}
-          className={`flex w-full min-w-0 items-center gap-s1 rounded-md py-[5px] pr-s1 text-left ${cursor === key ? CURSOR : ""}`}
+          className={`@container/row flex w-full min-w-0 items-center gap-s1 rounded-md py-[5px] pr-s1 text-left ${cursor === key ? CURSOR : ""}`}
           title={`${root} · ${session.status}${index < 9 ? ` · ⌘${index + 1}` : ""}`}
           onOpen={openSession}
         >
-          {/* Short of room, the title keeps 80px: the model gives way first, then the state's word. */}
+          {/* Short of room, the title keeps 80px: the model gives way first (all of it, in a narrow row), then
+              the state's word. */}
           <span className="flex min-w-20 flex-1 items-center gap-1">
             <span data-testid="session-title" title={session.name || goal?.goal || session.goal || undefined} className="min-w-0 truncate text-[13px] font-medium leading-[1.35] text-ink">{session.name || goal?.summary || session.goal || goal?.goal || <span className="italic text-ink-2">No goal set</span>}</span>
             <PrivateLock root={root} />
           </span>
-          <span className="whole-words shrink-[9999] text-[11px] text-ink-2" data-testid="session-model">{tree ? modelOf(tree.agent) : ""}</span>
+          <span className="whole-words hidden shrink-[9999] text-right text-[11px] text-ink-2 @[190px]/row:block" data-testid="session-model">{tree ? modelOf(tree.agent) : ""}</span>
           <SessionStatus word={word} />
         </SessionGoal>
         {!resuming && <RowClose root={root} done={done} onClose={onClose} list={list} />}
