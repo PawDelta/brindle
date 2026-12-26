@@ -673,13 +673,14 @@ def items(sub: str | None, db: DB | None = None) -> list[InboxItemDTO]:
                     chat = chat.model_copy(update={"offer": "plan", "waiting": False})
             if r["kind"] == "work_request" and chat.request and db is not None:
                 # The original ask can survive a waiting-state change. Activity after the
-                # local decision can still be unread news from the other participant.
+                # local decision can still be unread news from the other participant. An accept
+                # whose session hasn't started stays, to be accepted again if the start fails.
                 receipt = db.conn.execute(
                     "SELECT COALESCE(json_extract(payload, '$.acted_at'), sent_at) AS acted_at FROM plan_outbox "
                     "WHERE owner=? AND doc=? AND kind='request' AND state='sent' "
-                    "AND tail=? AND client_id IN (?, ?, ?) AND (launch IS NOT NULL "
-                    "OR json_extract(payload, '$.launch_recorded') IS NOT 1 "
-                    "OR json_extract(payload, '$.launch_finished') IS NOT NULL) ORDER BY seq DESC LIMIT 1",
+                    "AND tail=? AND client_id IN (?, ?, ?) AND launch IS NULL "
+                    "AND (json_extract(payload, '$.launch_recorded') IS NOT 1 "
+                    "OR json_extract(payload, '$.launch_finished') = 1) ORDER BY seq DESC LIMIT 1",
                     (sub, f"{chat.org}/{chat.conv}", f"/requests/{chat.request}/act", f"act-accept-{chat.request}",
                      f"act-reject-{chat.request}", f"act-delete-{chat.request}"),
                 ).fetchone()
