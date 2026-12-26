@@ -818,23 +818,33 @@ def deliver_chat(db, owner, doc, send, *, item=None, kind="chat", only=None):
                 kept |= {"masked": True, "name": body.get("name")}
             if row["tail"] == "/messages" and isinstance(reply.get("notices"), list) and reply["notices"]:
                 kept = {"notices": reply["notices"]}
+            view = reply.get("request") or {}
             launch = row["launch"]
             if launch:
                 # Distinguish a consumed intent from an old receipt that never stored local choices.
                 kept = {"launch_recorded": True}
-                view = reply.get("request") or {}
                 if (view.get("state") != "working" or view.get("request") != json.loads(launch)["request"]
                         or view.get("conv") != doc.partition("/")[2] or (view.get("to") or {}).get("sub") != owner):
                     launch = None
+            decision = None
+            if row["kind"] == "request" and (act := _ACT_TAIL.fullmatch(row["tail"])):
+                request = act[1] or act[2]
+                decision = {f"act-accept-{request}": "accepted", f"act-reject-{request}": "rejected",
+                            f"act-delete-{request}": "deleted"}.get(row["client_id"])
+                if decision:
+                    # The feed and exchange share the server clock. A receipt can arrive well after the act.
+                    for entry in reversed(view.get("exchange") or []):
+                        if (entry.get("type") == decision and (entry.get("by") or {}).get("sub") == owner
+                                and type(entry.get("at")) in (int, float)):
+                            kept["acted_at"] = entry["at"]
+                            break
             saved = conn.execute("UPDATE plan_outbox SET state='sent', sent_at=?, payload=?, launch=? "
                                  "WHERE seq=? AND client_id=? AND state='waiting'",
                                  (time.time(), json.dumps(kept), launch, row["seq"], row["client_id"]))
-            if saved.rowcount and row["kind"] == "request" and not row["launch"] and (act := _ACT_TAIL.fullmatch(row["tail"])):
-                request = act[1] or act[2]
-                if row["client_id"] in (f"act-accept-{request}", f"act-reject-{request}", f"act-delete-{request}"):
-                    from brindle import inbox_team
+            if saved.rowcount and decision and (not row["launch"] or launch):
+                from brindle import inbox_team
 
-                    bus.publish(db, inbox_team.CHANGED)
+                bus.publish(db, inbox_team.CHANGED)
             if row["kind"] == "chat" and body.get("delete") and row["tail"].startswith("/messages/"):
                 from brindle import inbox_team
 

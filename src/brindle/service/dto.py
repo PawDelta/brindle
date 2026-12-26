@@ -527,6 +527,7 @@ class InboxRelatedDTO(_DTO):
 class InboxItemDTO(_DTO):
     kind: str
     reason: str
+    created_at: int | None = None  # Unix seconds, when the daemon has a timestamp for the row
     chat: ChatInboxDTO | None = None   # a Team chat row (c2): kind chat_* or permission
     product: Literal["media"] | None = None
     media_stories: list[MediaStoryDTO] | None = None
