@@ -36,7 +36,7 @@ import type { DaemonClient } from "../api/client";
 import { DaemonContext } from "../api/context";
 import { openExternal, type OpenUrl } from "../api/open";
 import type { AgentDTO, GoalDTO, SessionDTO, WorkspaceDTO } from "../api/schema";
-import { inLibrary, inProfileRail, railPage, readLastSession, routeSession, settingsTab, visibleSettingsTab, type Route, type SessionRef } from "../routes";
+import { inLibrary, inProfileRail, inRail, railPage, readLastSession, routeSession, settingsTab, visibleSettingsTab, type Route, type SessionRef } from "../routes";
 import { BellOffIcon, GearIcon, InboxIcon } from "./icons";
 import { ChatPlaceIcon, InboxPlaceIcon, LibraryPlaceIcon, NewSessionIcon, PausedBellIcon, PrivateLockIcon, SessionsPlaceIcon, SettingsToolIcon } from "./placeIcons";
 import { StateMark, stateAppearance, type DotTone, type Mark, type StateAppearance } from "./StateMark";
@@ -1010,6 +1010,8 @@ export function Sidebar({ route, navigate, refresh, openUrl, onBackFromSettings,
   const [lastPanel, setPanel] = useState<List>(() => (placeOf(route) === "chat" ? "chat" : "sessions"));
   // The pages last open in Chat and in Sessions, without what was open over them.
   const lastPages = useRef<Partial<Record<List, Route>>>({});
+  // The page Settings or the Library goes back to, which stays as it was left meanwhile (a draft on it too).
+  const under = useRef(route);
   // The place just picked in the rail, and the page asked for (none: the one Settings or the Library goes back
   // to). It is shown once that page is, a narrow window's list over it; a move the person cancels leaves nothing.
   const asked = useRef<{ list: List; to?: Route } | null>(null);
@@ -1030,7 +1032,7 @@ export function Sidebar({ route, navigate, refresh, openUrl, onBackFromSettings,
   const showPanel = (next: List) => (e: ReactMouseEvent<HTMLButtonElement>) => {
     opener.current = e.currentTarget;
     // With Team chat off its list only says so: there is no page to open.
-    if (placeOf(route) === next || (next === "chat" && !chatOn)) {
+    if (placeOf(swapped ? under.current : route) === next || (next === "chat" && !chatOn)) {
       setPlace(next);
       setPanel(next);
       if (swapped) {
@@ -1093,7 +1095,8 @@ export function Sidebar({ route, navigate, refresh, openUrl, onBackFromSettings,
     if (route.screen === "chat") lastPages.current.chat = { screen: "chat", conv: route.conv, thread: route.thread };
     else if (route.screen === "channels") lastPages.current.chat = route;
     else if (route.screen === "session") lastPages.current.sessions = { screen: "session", root: route.root, repo: route.repo, agent: route.agent };
-    else if (route.screen === "new") lastPages.current.sessions = { screen: "new" };
+    else if (route.screen === "new") lastPages.current.sessions = { screen: "new", repo: route.repo };
+    if (!inRail(route)) under.current = route;
     if (samePage(was, route)) return;
     if (next !== undefined) setPlace(next);
     if (next === "chat" || next === "sessions") setPanel(next);

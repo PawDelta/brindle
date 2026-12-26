@@ -24,7 +24,7 @@ const paused: SessionDTO = { ...live, id: "sup0", status: "paused", status_since
 const child = { ...worker.agents![0], id: "c1", parent_id: "w1" };
 const goal: GoalDTO = { root_id: "sup1", enabled: true, goal: "Ship ls --json", state: "running", progress: 3, milestones: [{ id: 1, position: 1, title: "Parse flags", status: "passed", check_cmd: "npm test" }, { id: 2, position: 2, title: "Print JSON", status: "running", check_cmd: "npm run build" }] };
 
-function mount(data: Partial<DaemonData>, route: Route = { screen: "new" }, fetch?: (daemon: FakeDaemon) => typeof globalThis.fetch, openUrl?: (url: string) => Promise<void>) {
+function mount(data: Partial<DaemonData>, route: Route = { screen: "new" }, fetch?: (daemon: FakeDaemon) => typeof globalThis.fetch, openUrl?: (url: string) => Promise<void>, back?: () => void) {
   const daemon = new FakeDaemon({ repos: [{ repo_root: REPO, name: "proj" }], sessions: [live, paused], ...data });
   const client = new DaemonClient({ baseUrl: BASE_URL, token: TOKEN, fetch: fetch?.(daemon) ?? daemon.fetch });
   const { store, sync } = connectDaemon(daemon, client);
@@ -34,7 +34,7 @@ function mount(data: Partial<DaemonData>, route: Route = { screen: "new" }, fetc
             <SessionsProvider client={client}>
               <UsageProvider client={client}>
                 <DirectPeopleProvider client={client}>
-                  <Sidebar route={route} navigate={navigate} refresh={sync.refresh} openUrl={openUrl} />
+                  <Sidebar route={route} navigate={navigate} refresh={sync.refresh} openUrl={openUrl} onBackFromSettings={back} />
                 </DirectPeopleProvider>
               </UsageProvider>
             </SessionsProvider>
@@ -163,6 +163,21 @@ describe("Sidebar", () => {
     go({ screen: "knowledge" });
     go({ screen: "inbox" });
     expect(on()).toEqual(["inbox"]);
+  });
+
+  it("from Settings, the place it was opened from goes back to that very page, and New session keeps its project", async () => {
+    const back = vi.fn();
+    const from: Route = { screen: "new", repo: REPO };
+    const { navigate, go } = mount({}, from, undefined, undefined, back);
+    await waitFor(() => expect(sessionRow("sup1")).toBeTruthy());
+    go({ screen: "settings" });
+    fireEvent.click(document.querySelector('[data-place="sessions"]')!);
+    expect(back).toHaveBeenCalledTimes(1);
+    expect(navigate).not.toHaveBeenCalled();
+
+    go({ screen: "inbox" });
+    fireEvent.click(document.querySelector('[data-place="sessions"]')!);
+    expect(navigate).toHaveBeenLastCalledWith(from);
   });
 
   it("running agents count is the agents its rows show at work: no idle one, and none that belongs to no session", async () => {
