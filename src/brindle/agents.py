@@ -7221,7 +7221,10 @@ def close(db: DB, agent_id: str, panes: dict[str, bool] | None = None) -> Agent:
     else:
         from brindle import procs
 
-        procs.stop([agent.id])  # anything left running after its window went
+        try:
+            procs.stop([agent.id])  # anything left running after its window went
+        except procs.Unlisted as exc:
+            raise CloseUnconfirmed(f"Could not confirm that agent {agent.id} exited: {exc}") from exc
         if agent.status in ACTIVE_PROCESS_STATUSES and runs_process(agent):
             try:
                 exited = process_has_exited(db, agent)

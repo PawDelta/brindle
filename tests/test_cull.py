@@ -495,7 +495,9 @@ def test_finished_reviewer_not_open(db, repo, monkeypatch, unavailable):
 
 
 @pytest.mark.parametrize("whole_session", [False, True], ids=["exited", "session"])
-def test_bulk_close_continues_when_one_agent_exit_is_unconfirmed(db, ws, monkeypatch, whole_session):
+@pytest.mark.parametrize("failure", ["pane", pytest.param("process", marks=pytest.mark.variant(
+    "An unavailable process listing also leaves the agent unconfirmed"))])
+def test_bulk_close_continues_when_one_agent_exit_is_unconfirmed(db, ws, monkeypatch, whole_session, failure):
     from brindle import session_terminals
     from brindle.service import sessions
 
@@ -507,14 +509,21 @@ def test_bulk_close_continues_when_one_agent_exit_is_unconfirmed(db, ws, monkeyp
     monkeypatch.setattr(tmux, "list_panes", lambda *args, **kwargs: panes)
     monkeypatch.setattr(session_terminals, "end_idle", lambda *args: None)
 
+    real_stop = procs.stop
     own_panes = agents.own_panes
 
     def probe(agent):
-        if agent.id == "uncertain":
+        if failure == "pane" and agent.id == "uncertain":
             raise tmux.PanesUnknown("pane listing unavailable", {})
         return own_panes(agent)
 
+    def stop(ids, *args, **kwargs):
+        if failure == "process" and ids == ["uncertain"]:
+            raise procs.Unlisted("process listing unavailable")
+        return real_stop(ids, *args, **kwargs)
+
     monkeypatch.setattr(agents, "own_panes", probe)
+    monkeypatch.setattr(procs, "stop", stop)
     if whole_session:
         closed = [a for a, _ in sessions.close_session(db, "root")]
     else:
