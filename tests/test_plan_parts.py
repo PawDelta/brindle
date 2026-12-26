@@ -151,8 +151,9 @@ def test_channel_plan_event_syncs_the_local_build(db, library, monkeypatch):
     api.sub = library.me
     link = signed_in(monkeypatch, api)
     async def notice(seq):
-        page = {"events": [{"seq": seq, "t": "plan", "doc": DOC}]}
-        await link._take_page("general", link._epoch_of("general"), page)
+        api.log["general"].append({"seq": seq, "t": "plan", "doc": DOC})
+        await link.on_thin_event({"org": api.org, "conv": "general", "seq": seq})
+        await link._catching["general"]
 
     async def receive():
         loop = asyncio.get_running_loop()

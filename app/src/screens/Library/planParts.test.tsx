@@ -98,17 +98,36 @@ const actions = (id: string) => [...row(id).querySelectorAll("[data-action]")].m
 const press = (id: string, action: string) => fireEvent.click(row(id).querySelector(`[data-action="${action}"]`)!);
 const both = ["board", "panel"] as const;
 
+async function planNotices({ store }: Library, ...ids: number[]) {
+  act(() => {
+    for (const id of ids) store.dispatch({ type: "stream", message: {
+      type: "event", kind: "chat.changed", id, ts: id, repo_root: null, root_id: null,
+      agent_id: null, workspace_id: null, task_id: null,
+      payload: { org: "acme", what: "plan", conv: channel.conv, doc: DOC },
+    } });
+  });
+  await act(async () => vi.advanceTimersByTimeAsync(PLAN_EVENTS_SETTLE_MS));
+}
+
 it("keeps an open plan through a rate-limited read and updates it on the next change", async () => {
   const got = library();
   await places.panel(got);
   await waitFor(() => expect(actions("index")).toContain("take-part"));
   const page = row("page");
-  vi.mocked(got.client.doc).mockRejectedValueOnce(new DaemonError("rate_limited", "busy", 429));
-  await act(async () => { libraryChanged(); });
-  expect(row("page")).toBe(page);
-  got.change("index", { holder: SAM, since: 25, state: "queued", can: {} });
-  await act(async () => { libraryChanged(); });
-  expect(row("index").dataset.holder).toBe("sam");
+  vi.useFakeTimers();
+  try {
+    vi.mocked(got.client.doc).mockRejectedValueOnce(new DaemonError("rate_limited", "busy", 429));
+    await planNotices(got, 1);
+    expect(row("page")).toBe(page);
+    got.change("index", { holder: SAM, since: 25, state: "queued", can: {} });
+    await planNotices(got, 2);
+    expect(row("index").dataset.holder).toBe("sam");
+    vi.mocked(got.client.doc).mockRejectedValueOnce(new DaemonError("forbidden", "denied", 403));
+    await planNotices(got, 3);
+    expect(screen.queryByTestId("plan-parts")).toBeNull();
+  } finally {
+    vi.useRealTimers();
+  }
 });
 
 it("refreshes an open part once for a burst of teammate changes and again after a replay gap", async () => {
@@ -120,14 +139,7 @@ it("refreshes an open part once for a burst of teammate changes and again after 
   vi.useFakeTimers();
   try {
     got.change("index", { holder: SAM, since: 25, state: "queued", can: {} });
-    act(() => {
-      for (const id of [1, 2]) got.store.dispatch({ type: "stream", message: {
-        type: "event", kind: "chat.changed", id, ts: id, repo_root: null, root_id: null,
-        agent_id: null, workspace_id: null, task_id: null,
-        payload: { org: "acme", what: "plan", conv: channel.conv, doc: DOC },
-      } });
-    });
-    await act(async () => vi.advanceTimersByTimeAsync(PLAN_EVENTS_SETTLE_MS));
+    await planNotices(got, 1, 2);
     expect(row("index").dataset.holder).toBe("sam");
     expect(row("page")).toBe(page);
     expect(got.client.doc).toHaveBeenCalledTimes(reads + 1);
