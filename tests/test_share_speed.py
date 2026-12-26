@@ -98,10 +98,12 @@ def test_mounted_library_share_budget(parts, backend, monkeypatch, db):
                                                         "scope": scopes[0], "scopes": scopes[:2]})
     for doc in ("saved", DOC):
         backend.routes[f"GET /orgs/org_1/analysis-docs/{doc}/work-items"] = lambda f, h: (200, {"items": []})
+    backend.routes["GET /orgs/org_1/members"] = lambda f, h: (200, {"members": []})
     traffic = Path(__file__).parents[1] / "app/src/screens/Knowledge/shareRequests.test.json"
     with TestClient(build_app(TOKEN), headers=AUTH) as app:
-        # The Library was already open on the saved card before the person pressed Share.
-        for path in ("/v1/analysis-docs/scopes", "/v1/library/work-items?ids=saved"):
+        # The Library was already open on the saved card before the person pressed Share. It had read the
+        # member list to name people, which the daemon keeps for a minute (OrgMembersCache).
+        for path in ("/v1/analysis-docs/scopes", "/v1/library/work-items?ids=saved", "/v1/library/people"):
             assert app.get(path).is_success
         backend.calls.clear()
         start = db.conn.execute("SELECT MAX(id) FROM events").fetchone()[0]

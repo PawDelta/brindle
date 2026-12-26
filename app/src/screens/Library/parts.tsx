@@ -10,6 +10,7 @@ import { pill, quiet } from "../../components/ui";
 import { libraryChanged } from "../../store/libraryReader";
 import type { DesignRecord, DesignStage, VersionLine } from "./libraryStages";
 import { isAsBuilt, signOffs, taskProgress } from "./libraryStages";
+import { useWho } from "./people";
 
 export type PlanArchiveClient = Partial<Pick<DaemonClient, "archivePlan" | "unarchivePlan" | "archiveDoc" | "unarchiveDoc">>;
 
@@ -114,12 +115,14 @@ export function WorkItem({ item }: { item?: WorkItemLink | null }) {
   );
 }
 
-/* Two letters for a person, from their id or address, and their colour: PersonAvatar's. */
-export function Face({ sub, name = sub, ring }: { sub: string; name?: string; ring?: "done" }) {
+/* `sub` is their account id, which picks the colour and photo; `name`, where the caller's record has it. */
+export function Face({ sub, name, ring }: { sub: string; name?: string; ring?: "done" }) {
+  const who = useWho();
+  const shown = name ?? who(sub);
   const shadow = ring === "done" ? "0 0 0 1.5px var(--canvas), 0 0 0 3px var(--pass)" : "0 0 0 1.5px var(--canvas)";
-  return <PersonAvatar name={name} sub={sub.includes("@") ? undefined : sub} appearance={{ letters: subInitials(name),
+  return <PersonAvatar name={shown} sub={sub.includes("@") ? undefined : sub} appearance={{ letters: subInitials(shown),
     className: "inline-grid h-4 w-4 shrink-0 place-items-center rounded-full font-mono text-[7.5px] font-semibold leading-none text-canvas",
-    style: { background: `var(${personTone(name)})`, boxShadow: shadow },
+    style: { background: `var(${personTone(sub)})`, boxShadow: shadow },
   }} />;
 }
 
