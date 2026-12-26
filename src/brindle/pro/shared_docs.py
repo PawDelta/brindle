@@ -1556,8 +1556,8 @@ def share(db: DB, plan_id: str, scope: Any, *, reviewers: Any = None, permission
         if _share_switch_off(e) and _own_share_back_on(scope, client, store):
             try:
                 send()
-            except ad.Refused as retry_error:
-                if new_scope_recorded and retry_error.status < 500:
+            except ad.Refused as second_error:
+                if new_scope_recorded and second_error.status < 500:
                     _forget_task_scope(db, p["id"], scope)
                 raise
         else:
