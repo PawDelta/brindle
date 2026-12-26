@@ -5,6 +5,7 @@ import type { SessionDTO } from "../../api/schema";
 import { FakeDaemon, freshProviders, TOKEN } from "../../test/fakeDaemon";
 import { REPO, root, worker } from "../../test/fixtures";
 import { NewSession } from ".";
+import { WarnContext } from "../../stay";
 import { createNewDraft, NewDraftContext } from "./draft";
 
 afterEach(cleanup);
@@ -16,10 +17,11 @@ function setup(daemon = new FakeDaemon({ repos: [{ repo_root: REPO, name: "proj"
   const { store, sync } = connectDaemon(daemon, client);
   const onOpen = vi.fn();
   const onSignIn = vi.fn();
+  const warn = vi.fn();
   render(
-    inTestContext(<><NewSession client={client} onOpen={onOpen} onSignIn={onSignIn} /></>, { client, store }, { daemon: true, sessions: true }),
+    inTestContext(<WarnContext.Provider value={warn}><NewSession client={client} onOpen={onOpen} onSignIn={onSignIn} /></WarnContext.Provider>, { client, store }, { daemon: true, sessions: true }),
   );
-  return { daemon, store, onOpen, onSignIn, stop: () => sync.stop() };
+  return { daemon, store, onOpen, onSignIn, warn, stop: () => sync.stop() };
 }
 
 const posts = (daemon: FakeDaemon) => daemon.requests.filter((r) => r.method === "POST" && !r.path.startsWith("/active-ping/"));
@@ -201,7 +203,7 @@ describe("NewSession", () => {
       }
       return fetch(input, init);
     };
-    setup(daemon);
+    const { warn } = setup(daemon);
     const prompt = await screen.findByLabelText("What should brindle work on?");
     const pick = (name: string) => fireEvent.change(screen.getByTestId("new-session-files"), { target: { files: [new File(["a"], name)] } });
     pick("keep.md");
@@ -214,6 +216,7 @@ describe("NewSession", () => {
     fireEvent.drop(screen.getByRole("heading", { name: "Start a session" }), { dataTransfer: { types: ["Files"], files: [new File(["b"], "dropped.md")], items: [] } });
     fireEvent.paste(prompt, { clipboardData: { files: [new File(["c"], "pasted.md")], getData: () => "" } });
     fireEvent.click(remove);
+    for (const name of ["picked.md", "dropped.md", "pasted.md"]) expect(warn).toHaveBeenCalledWith([{ text: expect.stringContaining(name), tone: "warn" }]);
     answer();
     await screen.findByRole("region", { name: "Git identity" });
     // Files are read in the order given: with this one shown, any taken during the wait would be too.

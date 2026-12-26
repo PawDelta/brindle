@@ -213,7 +213,11 @@ function Composer({ client, draft, repos, sessions, reload, refresh, onOpen, onS
   const notAttached = (text: string | null) => (text && draft.get().start ? warn([{ text, tone: "warn" }]) : setOutcomeError(text));
   const addFiles = async (given: File[], pasted = false) => {
     const now = draft.get();
-    if (!given.length || now.start === "out") return;
+    if (!given.length) return;
+    if (now.start === "out") {
+      notAttached(`Not attached, the session was already starting: ${given.map((f) => f.name).join(", ")}.`);
+      return;
+    }
     const over = given.filter((f) => f.size > MAX_FILE_MB * MB);
     const list = given.filter((f) => !over.includes(f));
     const tooBig = over.length ? `Not attached, over ${MAX_FILE_MB} MB: ${over.map((f) => f.name).join(", ")}.` : null;
@@ -408,7 +412,7 @@ function Composer({ client, draft, repos, sessions, reload, refresh, onOpen, onS
       draft.set({ outcome: null });
       await start(mine.on, mine.how, here);
     } catch (e) {
-      if (stillHere()) setOutcomeError(message(e), mine.repo, draft.get().attempt);
+      setOutcomeError(message(e), mine.repo, draft.get().attempt);   // shown on its own project, now or when that is back
     } finally {
       draft.set({ start: null });
     }
