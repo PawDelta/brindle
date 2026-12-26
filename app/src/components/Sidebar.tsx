@@ -1010,8 +1010,9 @@ export function Sidebar({ route, navigate, refresh, openUrl, onBackFromSettings,
   const [lastPanel, setPanel] = useState<List>(() => (placeOf(route) === "chat" ? "chat" : "sessions"));
   // The pages last open in Chat and in Sessions, without what was open over them.
   const lastPages = useRef<Partial<Record<List, Route>>>({});
-  // The place just picked in the rail: a narrow window opens its list over its page once that is there.
-  const asked = useRef<List | null>(null);
+  // The place just picked in the rail, and the page asked for (none: the one Settings or the Library goes back
+  // to). It is shown once that page is, a narrow window's list over it; a move the person cancels leaves nothing.
+  const asked = useRef<{ list: List; to?: Route } | null>(null);
   // A narrow window has no room for the lists beside the page: a place opens its own over it (`peek`, never
   // set while there is room, or Escape would close nothing instead of what is open on the page).
   const { folded: narrow } = useRailWidth(LISTS_FOLD, "window");
@@ -1028,18 +1029,19 @@ export function Sidebar({ route, navigate, refresh, openUrl, onBackFromSettings,
   const swapped = railOpen || libraryOpen;
   const showPanel = (next: List) => (e: ReactMouseEvent<HTMLButtonElement>) => {
     opener.current = e.currentTarget;
-    setPlace(next);
-    setPanel(next);
     // With Team chat off its list only says so: there is no page to open.
     if (placeOf(route) === next || (next === "chat" && !chatOn)) {
+      setPlace(next);
+      setPanel(next);
       if (swapped) {
-        asked.current = next;
+        asked.current = { list: next };
         back();
       } else setPeek(narrow && !(peek && place === next));
       return;
     }
-    asked.current = next;
-    navigate(pageOf(next));
+    const to = pageOf(next);
+    asked.current = { list: next, to };
+    navigate(to);
   };
   const orgName = useAppState((s) => s.account?.orgs?.find((o) => o.id === s.chat.org)?.name);
   const noRefresh = useCallback(() => Promise.resolve(), []);
@@ -1084,8 +1086,9 @@ export function Sidebar({ route, navigate, refresh, openUrl, onBackFromSettings,
     const was = lastRoute.current;
     lastRoute.current = route;
     // A list opened over the page goes with any move, a sheet's too; one just asked for opens over its page.
-    const next = asked.current ?? placeOf(route);
-    setPeek(narrow && asked.current !== null);
+    const list = asked.current && (!asked.current.to || asked.current.to === route) ? asked.current.list : null;
+    const next = list ?? placeOf(route);
+    setPeek(narrow && list !== null);
     asked.current = null;
     if (route.screen === "chat") lastPages.current.chat = { screen: "chat", conv: route.conv, thread: route.thread };
     else if (route.screen === "channels") lastPages.current.chat = route;

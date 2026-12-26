@@ -56,7 +56,7 @@ describe("Sidebar", () => {
     let started!: () => void;
     const pending = new Promise<Response>((resolve) => { finish = resolve; });
     const requested = new Promise<void>((resolve) => { started = resolve; });
-    const { daemon, store } = mount({ chat: { state, messages: {}, threads: {}, pending: [], people: [],
+    const { daemon, store, navigate, go } = mount({ chat: { state, messages: {}, threads: {}, pending: [], people: [],
       members: { pair: [{ sub: "one", name: "Self Person" }, { sub: "maya", name: "Maya Chen" }] },
     } }, { screen: "new" }, (daemon) => (input, init) => {
       const url = new URL(String(input));
@@ -68,6 +68,7 @@ describe("Sidebar", () => {
     });
     await act(async () => store.dispatch({ type: "chat_state", state }));
     fireEvent.click(place("chat"));
+    go(navigate.mock.lastCall![0]);
     const list = screen.getByRole("list", { name: "Direct messages" });
     const pair = await within(list).findByRole("button", { name: "Maya Chen" });
     expect(within(pair).getByText("MC")).toBeTruthy();
@@ -150,6 +151,18 @@ describe("Sidebar", () => {
     const { store } = mount({ chat: { state, messages: {}, threads: {}, pending: [], members: {}, people: [] } });
     await act(async () => store.dispatch({ type: "chat_state", state }));
     expect(store.getState().chat.order).toEqual(["c_all", "c_alpha"]);
+  });
+
+  it("a place whose page is not opened (the person stays with unsaved changes) leaves no trace on the next move", async () => {
+    const { navigate, go } = mount({}, { screen: "inbox" });
+    const on = () => [...document.querySelectorAll("[data-place][data-on]")].map((b) => b.getAttribute("data-place"));
+    await waitFor(() => expect(on()).toEqual(["inbox"]));
+    fireEvent.click(document.querySelector('[data-place="sessions"]')!);
+    expect(navigate).toHaveBeenCalledTimes(1);
+    expect(on()).toEqual(["inbox"]);
+    go({ screen: "knowledge" });
+    go({ screen: "inbox" });
+    expect(on()).toEqual(["inbox"]);
   });
 
   it("running agents count is the agents its rows show at work: no idle one, and none that belongs to no session", async () => {

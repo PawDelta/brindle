@@ -222,7 +222,7 @@ function Composer({ client, repos, sessions, reload, refresh, onOpen, onStarted,
       setFiles((now) => [...now, ...got.added]);
       return got;
     });
-    reads.current = Promise.all([reads.current, read]);
+    reads.current = Promise.all([reads.current, read]).then(() => undefined);   // holds no file once read
     const { error } = await read;
     setReading((now) => now.filter((_, i) => i !== now.indexOf(size)));
     if (error) setError(error);
