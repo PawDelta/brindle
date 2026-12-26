@@ -3,7 +3,7 @@
 import logging
 
 from brindle import agents, bus, plan_docs, plans, visuals
-from brindle.db import DB
+from brindle.db import DB, PERSON_SENDER
 from brindle.pro import shared_docs
 from brindle.service.errors import ServiceError
 
@@ -50,10 +50,10 @@ def send(db: DB, plan_id: str, body: dict, *, approval) -> dict:
         # pending emits one line per thread or reply, then the edits already sent with the verdict.
         header = f"{_header(plan_id)}(r{rev})."
         text = "\n".join([header, *lines[:len(threads)]])
-        queued = plans._queue_message(c, p["root_id"], text, plan_id=plan_id)
+        queued = plans._queue_message(c, p["root_id"], text, plan_id=plan_id, sender_id=PERSON_SENDER)
         plan_docs.mark_sent(c, threads, rev)
 
-    bus.publish_agent(db, "message.queued", p["root_id"], message_id=queued, sender_id=None)
+    bus.publish_agent(db, "message.queued", p["root_id"], message_id=queued, sender_id=PERSON_SENDER)
     try:
         agents.flush(db, p["root_id"])
     except Exception:  # noqa: BLE001 - the inbox retains the message for the next turn

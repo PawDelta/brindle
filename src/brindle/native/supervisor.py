@@ -153,8 +153,8 @@ def _lead(sender: str | None) -> str:
 
 def take_turn_input(db: DB, agent_id: str, *, mid_turn: bool = False) -> TurnInput | None:
     """Claim the oldest queued message for supervisor ``agent_id``, or None:
-    the runner's next turn. A message from PERSON_SENDER does, once, at its
-    claim, what the prompt-submit hook does for a CLI supervisor
+    the runner's next turn. A chat message from PERSON_SENDER does, once, at
+    its claim, what the prompt-submit hook does for a CLI supervisor
     (autopilot.user_spoke, visual_offers.person_spoke). ``mid_turn``: claimed
     while a turn still runs (drain), so, as for a CLI's mid-turn prompt, it
     answers no visual offer that turn may still be making."""
@@ -162,7 +162,8 @@ def take_turn_input(db: DB, agent_id: str, *, mid_turn: bool = False) -> TurnInp
     if msg is None:
         return None
     person = msg.sender_id == PERSON_SENDER
-    if person:
+    # Plan actions already recorded the person's decision at the source.
+    if person and db.conn.execute("SELECT 1 FROM plan_messages WHERE message_id=?", (msg.id,)).fetchone() is None:
         agent = db.get_agent(agent_id)
         if agent is not None:
             from brindle import autopilot, visual_offers

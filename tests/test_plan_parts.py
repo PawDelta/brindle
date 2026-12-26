@@ -12,7 +12,7 @@ from starlette.testclient import TestClient
 from brindle import agents, git, mcp_server, plan_parts, plan_progress, plans, tasks, visual_offers, workspaces
 from brindle import plan_ownership as po
 from brindle.daemon.app import build_app
-from brindle.db import Task
+from brindle.db import PERSON_SENDER, Task
 from brindle.pro import analysis_docs as ad
 from brindle.pro import auth, shared_docs
 from brindle.service.errors import ServiceError
@@ -655,3 +655,5 @@ def test_an_offer_goes_out_as_a_work_request_naming_its_parts(db, session, libra
     assert (conv, tail, body["to"], body["offer"], body["about"]) == (
         "c_general", "/requests", {"sub": "u_jon"}, "part", {"plan": DOC, "parts": ["docs"]})
     assert db.get_workspace(ws.id) is None
+    assert db.conn.execute("SELECT i.sender_id FROM inbox i JOIN plan_messages p ON p.message_id=i.id "
+                           "WHERE p.plan_id=? ORDER BY i.id DESC LIMIT 1", (pid,)).fetchone()["sender_id"] == PERSON_SENDER

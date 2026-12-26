@@ -934,6 +934,7 @@ def _brief(db, plan_id: str, doc_id: str, block: dict, *, reply=None) -> None:
     """The builder's supervisor's first message, once: queued in the transaction that replaces
     its task (``BUILDER_TASK``) with it, so a Build pressed again never sends it twice."""
     from brindle import agents, bus, plans
+    from brindle.db import PERSON_SENDER
 
     p = plans._row(db, plan_id)
     root = p["root_id"]
@@ -942,12 +943,12 @@ def _brief(db, plan_id: str, doc_id: str, block: dict, *, reply=None) -> None:
     with db.tx() as c:
         if c.execute("UPDATE agents SET task=? WHERE id=? AND task=?",
                      (text, root, BUILDER_TASK.format(doc_id=doc_id))).rowcount == 1:
-            queued = plans._queue_message(c, root, text, plan_id=plan_id)
+            queued = plans._queue_message(c, root, text, plan_id=plan_id, sender_id=PERSON_SENDER)
             if reply is not None:
                 reply.hold(db, plan_id, root)   # what it assigns waits for the reply to be written
     if queued is None:
         return
-    bus.publish_agent(db, "message.queued", root, message_id=queued, sender_id=None)
+    bus.publish_agent(db, "message.queued", root, message_id=queued, sender_id=PERSON_SENDER)
     try:
         agents.flush(db, root)
     except Exception:  # noqa: BLE001 - it stays queued: the supervisor gets it at its first turn
@@ -1606,7 +1607,7 @@ def _named(db, p: dict, workers: list[dict]) -> str:
                      for w in workers)
 
 
-def _told(db, p: dict, queued: int | None) -> None:
+def _told(db, p: dict, queued: int | None, *, sender_id: str | None = None) -> None:
     """The message ``queued`` for plan ``p``'s supervisor (none: nothing to tell) delivered, the card read again."""
     from brindle import agents, bus
 
@@ -1614,7 +1615,7 @@ def _told(db, p: dict, queued: int | None) -> None:
         return
     root = p["root_id"]
     bus.publish_agent(db, "visual.plan_changed", root, visual=p["id"], rev=p["rev"])
-    bus.publish_agent(db, "message.queued", root, message_id=queued, sender_id=None)
+    bus.publish_agent(db, "message.queued", root, message_id=queued, sender_id=sender_id)
     try:
         agents.flush(db, root)
     except Exception:  # noqa: BLE001 - it stays queued: the supervisor gets it at its next turn

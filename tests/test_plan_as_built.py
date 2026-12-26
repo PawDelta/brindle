@@ -12,7 +12,7 @@ from brindle import (agents, disk, git, mcp_server, plan_as_built, plan_docs, pl
                      plan_progress, plan_reattach, plans, tasks, view, visual_offers)
 from brindle.approval_sources import PERSON_IN_APP
 from brindle.daemon.app import build_app
-from brindle.db import Agent
+from brindle.db import PERSON_SENDER, Agent
 from brindle.pro import analysis_docs, auth, shared_docs
 from brindle.service import sessions
 from brindle.service.errors import ServiceError
@@ -255,6 +255,8 @@ def test_review_sends_the_persons_choices_and_only_theirs(db, pid, session):  # 
     assert comparison(db, pid)["state"] == "comparing"
     [told] = messages(db, boss.id)[before:]
     assert "Keep it in one file." in told and "a: two files." in told and "b: two files." not in told
+    assert db.conn.execute("SELECT sender_id FROM inbox WHERE agent_id=? AND body=?",
+                           (boss.id, told)).fetchone()["sender_id"] == PERSON_SENDER
     assert building(db, pid) == BUILDING_1
 
 

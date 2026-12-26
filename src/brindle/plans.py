@@ -55,7 +55,7 @@ from tempfile import NamedTemporaryFile
 from typing import IO, Any
 
 from brindle import bus, doc_templates, filelock, paths, redact, visual_offers, visuals
-from brindle.db import DB, Agent, Task
+from brindle.db import DB, PERSON_SENDER, Agent, Task
 from brindle.service.errors import ServiceError
 
 MAX_MARKDOWN = 512 * 1024
@@ -173,10 +173,10 @@ def _title(markdown: str) -> str | None:
 # -- checks ------------------------------------------------------------------------------
 
 
-def _queue_message(c, root_id: str, text: str, *, plan_id: str | None) -> int:
+def _queue_message(c, root_id: str, text: str, *, plan_id: str | None, sender_id: str | None = None) -> int:
     """Queue a plan update for the supervisor in the same transaction ``c``."""
-    mid = int(c.execute("INSERT INTO inbox (agent_id, sender_id, body, created_at) VALUES (?,NULL,?,?)",
-                        (DB.live_recipient_tx(c, root_id), redact.mask(text), time.time())).lastrowid)
+    mid = int(c.execute("INSERT INTO inbox (agent_id, sender_id, body, created_at) VALUES (?,?,?,?)",
+                        (DB.live_recipient_tx(c, root_id), sender_id, redact.mask(text), time.time())).lastrowid)
     c.execute("INSERT INTO plan_messages (message_id, plan_id) VALUES (?,?)", (mid, plan_id))
     return mid
 
@@ -2437,7 +2437,7 @@ def decide(db: DB, plan_id: str, rev: Any, approved: bool, picks: Any = None, co
             if not approved:
                 inbox_team.remember_handled_changes(c, p["id"])
                 visual_offers._grant(c, p["root_id"], "plan")   # the one revision the redirect asks for
-            queued = _queue_message(c, p["root_id"], text, plan_id=p["id"])
+            queued = _queue_message(c, p["root_id"], text, plan_id=p["id"], sender_id=PERSON_SENDER)
     if held_for_signoffs:
         plan_docs._changed(db, p, rev)
         return get(db, plan_id)
@@ -2447,7 +2447,7 @@ def decide(db: DB, plan_id: str, rev: Any, approved: bool, picks: Any = None, co
             raise ServiceError("stale", f"the plan has a newer revision (r{now['rev']}); read that one", 409,
                                rev=now["rev"])
         raise ServiceError("decided", "this revision is already decided", 409)
-    bus.publish_agent(db, "message.queued", p["root_id"], message_id=queued, sender_id=None)
+    bus.publish_agent(db, "message.queued", p["root_id"], message_id=queued, sender_id=PERSON_SENDER)
     try:
         agents.flush(db, p["root_id"])
     except Exception:  # noqa: BLE001 - it stays queued: the supervisor gets it at its next turn
@@ -2537,8 +2537,9 @@ def cancel(db: DB, plan_id: str, rev: Any, *, person: bool, caller: Agent | None
                 c.execute("INSERT OR IGNORE INTO inbox_dismissed (key) VALUES (?)",
                           (withdrawn_plan_changes_key(row["owner"], row["doc_id"]),))
             shared_docs.drop_share(c, row)
-        queued = _queue_message(c, root, _cancelled_message(p, held, person), plan_id=p["id"])
-    push_queued(db, root, queued)
+        sender_id = PERSON_SENDER if person else None
+        queued = _queue_message(c, root, _cancelled_message(p, held, person), plan_id=p["id"], sender_id=sender_id)
+    push_queued(db, root, queued, sender_id=sender_id)
     p = get(db, p["id"])
     plan_docs._changed(db, p, p["rev"])
     return p
@@ -2599,11 +2600,11 @@ def hold_unbuildable(c, p: dict, at: float) -> int | None:
     return _queue_message(c, p["root_id"], "\n".join([lead, *_held_lines(held)]), plan_id=p["id"])
 
 
-def push_queued(db: DB, root_id: str, queued: int) -> None:
+def push_queued(db: DB, root_id: str, queued: int, *, sender_id: str | None = None) -> None:
     """After the transaction that queued message ``queued`` for a session about its held work."""
     from brindle import agents
 
-    bus.publish_agent(db, "message.queued", root_id, message_id=queued, sender_id=None)
+    bus.publish_agent(db, "message.queued", root_id, message_id=queued, sender_id=sender_id)
     try:
         agents.flush(db, root_id)
     except Exception:  # noqa: BLE001 - it stays queued: the supervisor gets it at its next turn
@@ -2675,13 +2676,13 @@ def answer_offer(db: DB, root_id: str, offer_id: Any, accept: bool) -> None:
         if claimed:
             if accept:
                 visual_offers._grant(c, root_id, "plan")
-            queued = _queue_message(c, root_id, told, plan_id=None)
+            queued = _queue_message(c, root_id, told, plan_id=None, sender_id=PERSON_SENDER)
     if not claimed:
         raise ServiceError("stale", "this offer is no longer open", 409)
     if accept:
         begin(db, root_id)      # the plan is ready for the person's screen now
     bus.publish_agent(db, "autopilot.goal", root_id)
-    bus.publish_agent(db, "message.queued", root_id, message_id=queued, sender_id=None)
+    bus.publish_agent(db, "message.queued", root_id, message_id=queued, sender_id=PERSON_SENDER)
     try:
         agents.flush(db, root_id)
     except Exception:  # noqa: BLE001 - it stays queued: the supervisor gets it at its next turn
@@ -3137,7 +3138,7 @@ def build(db: DB, plan_id: str, version: Any, *, approval: Any, now: float | Non
         if paused is not None:      # the pause is over: its held work goes on under this version
             bus.publish_agent(db, "plan.resumed", p["root_id"], visual=p["id"], version=n, archived=paused)
         bus.publish_agent(db, "visual.plan_changed", p["root_id"], visual=p["id"], rev=p["rev"])
-        bus.publish_agent(db, "message.queued", p["root_id"], message_id=queued, sender_id=None)
+        bus.publish_agent(db, "message.queued", p["root_id"], message_id=queued, sender_id=PERSON_SENDER)
         try:
             agents.flush(db, p["root_id"])
         except Exception:  # noqa: BLE001 - it stays queued: the supervisor gets it at its next turn
@@ -3162,7 +3163,8 @@ def _mark_building(db: DB, c, p: dict, v: dict, at: float):
     header = (f"The person is building version {n} of plan {p['id']} (r{v['rev']}): the tasks you assigned "
               "behind the plan start now; assign the rest as planned.")
     lines = _pick_lines(p, picks, own, plan_docs.teammate_names(db, p["id"]))
-    queued = _queue_message(c, p["root_id"], "\n".join([header, *lines, *doc]), plan_id=p["id"])
+    queued = _queue_message(c, p["root_id"], "\n".join([header, *lines, *doc]), plan_id=p["id"],
+                            sender_id=PERSON_SENDER)
     plan_docs.mark_sent(c, threads, v["rev"])
     paused = c.execute("SELECT MAX(version) FROM plan_versions WHERE plan_id=? AND state=?",
                        (p["id"], V_PAUSED)).fetchone()[0]

@@ -145,7 +145,7 @@ from collections.abc import Callable
 from typing import Any
 
 from brindle import bus, git, plan_ownership, plan_reattach, plans, visuals
-from brindle.db import DB, Agent, Workspace
+from brindle.db import DB, PERSON_SENDER, Agent, Workspace
 from brindle.service.errors import ServiceError
 
 log = logging.getLogger(__name__)
@@ -298,10 +298,10 @@ def _pass_to_session(db: DB, plan_id: str, version: Any, check: Callable[[sqlite
             if changed or working.how != plan_reattach.RUNNING:
                 queued = plans._queue_message(c, working.root_id, _message(p, _row(c, p["id"], n),
                                                                            _differences(c, p["id"], n)),
-                                              plan_id=p["id"])
+                                              plan_id=p["id"], sender_id=PERSON_SENDER)
     if queued is not None:
         bus.publish_agent(db, "visual.plan_changed", working.root_id, visual=p["id"], rev=p["rev"])
-        bus.publish_agent(db, "message.queued", working.root_id, message_id=queued, sender_id=None)
+        bus.publish_agent(db, "message.queued", working.root_id, message_id=queued, sender_id=PERSON_SENDER)
         try:
             agents.flush(db, working.root_id)
         except Exception:  # noqa: BLE001 - it stays queued: the session gets it at its next turn
