@@ -29,7 +29,10 @@ import { useChatWindow, WINDOW } from "./useChat";
 
 afterEach(cleanup);
 // What the app keeps on this machine: each test starts from none.
-beforeEach(() => localStorage.clear());
+beforeEach(() => {
+  localStorage.clear();
+  vi.stubGlobal("innerWidth", 1280);   // wide enough for a panel beside the conversation
+});
 
 const message = (seq: number, text: string, extra: Partial<ChatPostDTO> = {}): ChatPostDTO =>
   ({ id: `m${seq}`, seq, at: 1765238400 + seq, by: { kind: "person", sub: "u_maya", device: "d_maya" }, text, kind: "message", ...extra });
@@ -79,7 +82,7 @@ describe("Chat", () => {
 
   it.each(["chat", "inbox"] as const)("returns to the narrow %s when its sidebar row is picked with a plan preview open", async (surface) => {
     localStorage.setItem(ONBOARDED_KEY, "1");
-    vi.stubGlobal("innerWidth", 959);
+    vi.stubGlobal("innerWidth", 1159);
     const layoutReads = new Map<Element, (width: number) => void>();
     if (surface === "inbox") vi.stubGlobal("ResizeObserver", class {
       constructor(private callback: ResizeObserverCallback) {}
@@ -118,7 +121,7 @@ describe("Chat", () => {
       expect(screen.queryByTestId("request-plan-panel")).toBeNull();
       expect(section.hidden).toBe(false);
 
-      vi.stubGlobal("innerWidth", 1024);
+      vi.stubGlobal("innerWidth", 1160);
       act(() => window.dispatchEvent(new Event("resize")));
       if (surface === "inbox") act(() => layoutReads.get(screen.getByTestId("inbox-layout"))?.(840));
       fireEvent.click(within(card).getByRole("button", { name: "View the plan" }));
@@ -203,6 +206,7 @@ describe("Chat", () => {
   });
 
   it("c1 a reply opens in the thread panel", async () => {
+    savePlansPanelOpen(true);
     const answer = message(2, "the answer", {
       root: 1, by: { kind: "brindle" }, notices: [{ type: "not_member", handle: "maya", offer: "add" }],
     });
@@ -259,6 +263,7 @@ describe("Chat", () => {
     });
 
   it("keeps Plans hidden when changing channels until the header opens them again", async () => {
+    savePlansPanelOpen(true);
     const { client } = fakeChat([]);
     const chatState = await client.chatState();
     client.chatState = async () => ({ ...chatState, conversations: [...chatState.conversations ?? [], { conv: "c_second", type: "channel", name: "second" }] });
@@ -279,7 +284,7 @@ describe("Chat", () => {
 
   it.each([true, false])("replaces the conversation with either rail in a narrow window (wide Plans preference: %s)", async (wideOpen) => {
     savePlansPanelOpen(wideOpen);
-    vi.stubGlobal("innerWidth", 959);
+    vi.stubGlobal("innerWidth", 1159);
     clearChatDrafts();
     try {
       const plan = { id: "stuck-plan", title: "Rebuild indexes", kind: "plan", scope: { kind: "org", id: "org_a" },
@@ -332,7 +337,7 @@ describe("Chat", () => {
       expect(conversation.hidden).toBe(false);
       expect(screen.queryByTestId("plans-panel")).toBeNull();
 
-      vi.stubGlobal("innerWidth", 1024);
+      vi.stubGlobal("innerWidth", 1160);
       act(() => window.dispatchEvent(new Event("resize")));
       expect(!!screen.queryByTestId("plans-panel")).toBe(wideOpen);
 

@@ -128,8 +128,8 @@ export function SearchBar({ client, conv, onOpen }: SearchBarProps): ReactElemen
   };
 
   return (
-    <div role="search" className="shrink-0 border-b border-line px-7 py-2.5 max-[860px]:px-5" data-testid="search-bar">
-      <div className="flex max-w-[760px] flex-wrap items-center gap-2">
+    <div role="search" className="shrink-0 border-b border-line px-6 py-2" data-testid="search-bar">
+      <div className="flex flex-wrap items-center gap-2">
         <input className={`${field} min-w-48 flex-1`} type="search" autoFocus value={q} placeholder="Search messages" aria-label="Search messages"
           onChange={(e) => setQ(e.target.value)} />
         {conv && (
@@ -140,7 +140,7 @@ export function SearchBar({ client, conv, onOpen }: SearchBarProps): ReactElemen
           </select>
         )}
       </div>
-      <div className="mt-2 flex max-w-[760px] flex-wrap items-center gap-2" data-testid="search-filters">
+      <div className="mt-2 flex flex-wrap items-center gap-2" data-testid="search-filters">
         <select className={field} aria-label="Channel" value={scope === "here" && conv ? conv : channel}
           onChange={(e) => pickChannel(e.target.value)}>
           <option value="">Any conversation</option>
@@ -164,7 +164,7 @@ export function SearchBar({ client, conv, onOpen }: SearchBarProps): ReactElemen
       {!!hits?.length && <p className="mt-1 text-xs text-ink-3" data-testid="search-count" data-count={hits.length}>
         {cut ? `The ${hits.length} newest matches` : `${hits.length} ${hits.length === 1 ? "message" : "messages"}`}</p>}
       {hits && (
-        <ul className="mt-2 grid max-h-[260px] max-w-[760px] gap-0.5 overflow-y-auto" aria-label="Results" aria-live="polite" data-state={hits.length ? "found" : "none"}>
+        <ul className="mt-2 grid grid-cols-[minmax(0,1fr)] max-h-[260px] gap-0.5 overflow-y-auto" aria-label="Results" aria-live="polite" data-state={hits.length ? "found" : "none"}>
           {hits.length === 0 && <li className="text-xs text-ink-3">Nothing found on this device.</li>}
           {hits.map((h) => {
             const row = h.conv ? names[h.conv] : undefined;

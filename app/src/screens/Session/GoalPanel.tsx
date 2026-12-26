@@ -754,7 +754,7 @@ export function GoalPanel({ client, repo, root, store, compact = false, title, l
         type="button"
         className={
           compact
-            ? "self-start pl-[30px] text-[11.5px] text-ink-3 hover:text-ink hover:underline"
+            ? "self-start pl-[22px] text-[11.5px] text-ink-3 hover:text-ink hover:underline"
             : `inline-flex shrink-0 items-center whitespace-nowrap rounded-md border px-s1 py-0.5 ${mainTone}`
         }
         data-testid="goal-close"
@@ -817,7 +817,7 @@ export function GoalPanel({ client, repo, root, store, compact = false, title, l
       <section className={`${frame} min-h-0`} aria-label="Goal" data-phase={phase}>
         {/* Pinned: the title and progress stay put while the milestones scroll. */}
         <div className="flex shrink-0 flex-col gap-1.5" data-testid="goal-header">
-        <div data-testid="goal-line" className="flex min-w-0 flex-nowrap items-center gap-s1 px-0.5 text-[13px] font-medium text-ink">
+        <div data-testid="goal-line" className="flex min-w-0 flex-nowrap items-center gap-2.5 px-0.5 text-[13px] font-medium text-ink">
           {progress}
           {contextTitle ?? <SessionGoal text={goal.goal} className="block w-full truncate text-left" onOpen={() => setFullGoalOpen((o) => !o)}>{goal.summary || goal.goal}</SessionGoal>}
           <span data-testid="goal-count" className="shrink-0 whitespace-nowrap font-mono text-[11px] font-normal text-ink-3">

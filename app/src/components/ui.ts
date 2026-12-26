@@ -43,9 +43,8 @@ export const title = "text-[22px] font-semibold tracking-[-0.015em]";
 export const lede = "text-sm text-ink-2";
 export const h2 = "text-[15px] font-semibold";
 export const label = "text-xs font-medium uppercase tracking-wider text-ink-3";
-/* A tool in the sidebar's foot (Terminal, Settings), and its label, which goes while the foot is narrow. */
-export const FOOT_TOOL = "inline-flex h-[30px] flex-none items-center gap-[7px] rounded-md px-2 text-[13px] text-ink-2 hover:bg-surface-2 hover:text-ink focus-visible:outline-2 focus-visible:outline-ink disabled:opacity-50";
-export const FOOT_LABEL = "hidden @[370px]/foot:inline";
+/* A tool in the sidebar's foot (Terminal, Settings): an icon, named in its tooltip. */
+export const FOOT_TOOL = "inline-flex h-[30px] flex-none items-center rounded-md px-2 text-[13px] text-ink-2 hover:bg-surface-2 hover:text-ink focus-visible:outline-2 focus-visible:outline-ink disabled:opacity-50";
 /* Code and identifiers in running text. */
 export const mono = "font-mono text-[13px]";
 /* A small status pill: its tone in the text beside a dot in that tone,

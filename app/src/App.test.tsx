@@ -201,7 +201,8 @@ describe("App", () => {
     const { client, store, sync } = connectDaemon(daemon);
     renderApp(<App store={store} client={client} refresh={sync.refresh} initialRoute={{ screen: "session", root: "sup1", repo: REPO }} />);
     const states = () => screen.getAllByTestId("session-status").map((el) => el.getAttribute("data-state"));
-    await waitFor(() => expect(states()).toEqual(["paused", "paused"]));
+    // Paused, the row's group says it: the word is the header's.
+    await waitFor(() => expect(states()).toEqual(["paused"]));
     const startControls = () => document.querySelectorAll('[data-session-start="sup1"]');
     fireEvent.click(screen.getByTestId("session-bar").querySelector<HTMLButtonElement>('[data-session-start="sup1"]')!);
     await screen.findByTestId("preflight");
@@ -212,7 +213,7 @@ describe("App", () => {
     const row = screen.getByTestId("tree-session-sup1");
     expect(screen.queryByTestId("paused-toggle-proj")).toBeNull();
     expect(row.querySelector('[data-testid="session-mark"][data-state="resuming"]')).toBeTruthy();
-    expect(row.querySelector('[data-testid="session-close-sup1"], [data-testid="session-done-sup1"]')).toBeNull();
+    expect(row.querySelector('[data-testid="session-close-sup1"]')).toBeNull();
     const headerStatus = within(screen.getByTestId("session-bar")).getByTestId("session-status");
     expect(within(headerStatus).getByRole("img")).toBeTruthy();
     expect(screen.getByTestId("state-card").getAttribute("data-kind")).toBe("returning");
@@ -231,7 +232,7 @@ describe("App", () => {
     daemon.data.sessions = [{ ...session, status: "paused" }];
     daemon.data.workspaces = [];
     daemon.publish("agent.status", { repo_root: REPO, agent_id: "sup1", payload: { status: "paused" } });
-    await waitFor(() => expect(states()).toEqual(["paused", "paused"]));
+    await waitFor(() => expect(states()).toEqual(["paused"]));
     expect(startControls().length).toBeGreaterThan(0);
     daemon.data.sessions = [session];
     daemon.data.workspaces = [root];

@@ -9,9 +9,9 @@
    and checks, and the one lifecycle that carries its PR step); a handle
    that drags the split between them (kept in localStorage); then every
    open session grouped by repo, each
-   row its short goal, model and status word, one mark for the whole
-   session, its workers always listed under it, and a close ("✕", on hover or focus; "Done · Close", always
-   there, once its goal is Done or, with no goal, all in it is at rest)
+   row its short goal and status word ("Done" once its goal is, or, with no
+   goal, all in it is at rest; its model is in the tooltip), one mark for the whole
+   session, its workers always listed under it, and a close ("✕", on hover or focus)
    that closes the session in one click, nothing asked, the row just
    going; its workers connected by tree lines in compact rows (the mockup's dot vocabulary
    for the CLI's statuses: branch at work, sap waiting, pass done, quiet
@@ -41,7 +41,7 @@ import { inLibrary, inProfileRail, railPage, readLastSession, routeSession, sett
 import { BellOffIcon, GearIcon, InboxIcon } from "./icons";
 import { ChatPlaceIcon, InboxPlaceIcon, LibraryPlaceIcon, NewSessionIcon, PausedBellIcon, PrivateLockIcon, SessionsPlaceIcon, SettingsToolIcon } from "./placeIcons";
 import { StateMark, stateAppearance, type DotTone, type Mark, type StateAppearance } from "./StateMark";
-import { FOOT_LABEL, FOOT_TOOL } from "./ui";
+import { FOOT_TOOL } from "./ui";
 import { useMediaEnabled } from "../media/enabled";
 import { useDismiss } from "../media/useDismiss";
 import { LibraryRail, type LibraryCounts } from "./LibraryRail";
@@ -486,6 +486,9 @@ export function roleOf(a: Pick<AgentDTO, "id" | "role" | "mode">, root: string):
 /* The model an agent runs, as the engine names it ("Claude Opus"); nothing when it doesn't say. */
 const modelOf = (a: { model_display?: string | null }): string => a.model_display ?? "";
 
+/* The same in a worker's row, where the version matters more than the maker: "Claude Sonnet 5.6" → "Sonnet 5.6". */
+const shortModel = (model: string): string => model.replace(/^Claude (?=\S)/, "");
+
 /* A worker's job size in brindle's words: "heavy" → "Heavy". */
 const sizeOf = (weight: string | null | undefined): string | null => (weight ? weight[0].toUpperCase() + weight.slice(1) : null);
 
@@ -574,10 +577,11 @@ function AgentRow({ node, route, navigate, repo, root, cursor, setCursor }: { no
         <span className="min-w-0 flex-1 truncate text-xs text-ink">
           <span className="text-ink-2" data-testid="agent-role" data-role={role} data-size={size ? a.weight! : undefined} data-model-name={model || undefined}>
             {name}
-            {model && <span>{` · ${model}`}</span>}
+            {model && <span>{` · ${shortModel(model)}`}</span>}
           </span>
         </span>
-        <span className={`max-w-[50%] shrink truncate text-[11px] ${appearance.wordClass}`} data-testid="agent-status" data-state={state}>
+        {/* A state in a word is whole; one in a sentence ends at half the row, and the name keeps the rest. */}
+        <span className={`max-w-[50%] shrink-0 truncate text-[11px] ${appearance.wordClass}`} data-testid="agent-status" data-state={state}>
           {word}
         </span>
       </SessionGoal>
@@ -597,27 +601,23 @@ function AgentRow({ node, route, navigate, repo, root, cursor, setCursor }: { no
 type CloseRow = (root: string) => void;
 
 /* Every session row's close, at its right: a "✕" shown on hover or keyboard
-   focus, or, once the session is through (`done`: its goal Done, or no goal
-   and nothing at work), "Done · Close" shown without hovering. Closed from
-   the keyboard, focus goes back to the list. */
-function RowClose({ root, done, onClose, list }: { root: string; done: boolean; onClose: CloseRow; list: RefObject<HTMLElement | null> }) {
+   focus. An open session's lies over the row's end, which makes room for it
+   only then; a paused one's is under its Resume (.row-close in styles.css). Closed from the keyboard, focus goes
+   back to the list. */
+function RowClose({ root, onClose, list }: { root: string; onClose: CloseRow; list: RefObject<HTMLElement | null> }) {
   return (
     <button
       type="button"
-      className={
-        done
-          ? "mt-[4px] shrink-0 whitespace-nowrap rounded-sm px-1.5 py-px text-[10.5px] font-medium text-ink-2 hover:text-ink"
-          : "mt-[4px] w-[18px] shrink-0 rounded-sm text-center text-[12px] leading-none text-ink-3 opacity-0 hover:text-ink focus-visible:opacity-100 group-hover:opacity-100"
-      }
-      aria-label={done ? `Done: close session ${root}` : `Close session ${root}`}
+      className="row-close w-[18px] shrink-0 rounded-sm text-center text-[12px] leading-none text-ink-3 opacity-0 hover:text-ink focus-visible:opacity-100 group-hover:opacity-100"
+      aria-label={`Close session ${root}`}
       title="Close the session: it stops and leaves the list; its branches stay"
-      data-testid={done ? `session-done-${root}` : `session-close-${root}`}
+      data-testid={`session-close-${root}`}
       onClick={(e) => {
         if (e.currentTarget === document.activeElement) list.current?.focus();
         onClose(root);
       }}
     >
-      {done ? "Done · Close" : "✕"}
+      ✕
     </button>
   );
 }
@@ -691,7 +691,7 @@ function PrLine({ goal, working = false, openUrl, onOpen }: { goal: GoalDTO | nu
   const status = known ? ` · ${known.word}${pr.state === "ci" && pr.total ? `, ${pr.done} of ${pr.total}` : ""}` : "";
   return (
     <div
-      className="max-w-full cursor-pointer truncate py-px pb-[5px] pl-[34px] pr-s1 text-left text-[11.5px] text-ink-3"
+      className="max-w-full cursor-pointer truncate py-px pb-[5px] pl-[28px] pr-s1 text-left text-[11.5px] text-ink-3"
       data-testid="session-pr"
       data-state={state}
       title={pr.state === "failed" && pr.failed_checks?.length ? `Failed: ${pr.failed_checks.join(", ")}` : undefined}
@@ -743,6 +743,8 @@ function SessionRows({ session, repo, index, route, navigate, cursor, setCursor,
   const idle = mine.some((a) => a.id === root) && mine.every((a) => AT_REST.has(a.status) || alive[a.id] === false);
   const working = sessionWorking(session, mine, alive);
   const done = goalDone(goal) || (goal === null && idle);
+  const model = tree ? modelOf(tree.agent) : "";
+  const name = session.name || goal?.goal || session.goal;
   return (
     <li className="flex flex-col gap-px" data-testid={`tree-session-${root}`} data-session={root}>
       <div className={`session-root-row group flex items-center rounded-md ${open || cursor === key ? "bg-here" : "hover:bg-surface/60"}`} data-connected={!!tree?.children.length}>
@@ -752,26 +754,25 @@ function SessionRows({ session, repo, index, route, navigate, cursor, setCursor,
           treeSession={root}
           row={key}
           current={open && (route.agent ?? root) === root ? "page" : undefined}
-          className={`flex w-full min-w-0 items-center gap-[7px] rounded-md py-[5px] pl-[6px] pr-s1 text-left ${cursor === key ? CURSOR : ""}`}
-          title={`${root} · ${session.status}${index < 9 ? ` · ⌘${index + 1}` : ""}`}
+          className={`flex w-full min-w-0 items-center gap-2 rounded-md py-[5px] pl-2 pr-s1 text-left ${cursor === key ? CURSOR : ""}`}
+          title={`${root}${model ? ` · ${model}` : ""} · ${session.status}${index < 9 ? ` · ⌘${index + 1}` : ""}`}
           onOpen={openSession}
         >
           {/* The mark in words is its tooltip, and part of the row's name. */}
           <span className="grid w-3 shrink-0 place-items-center" title={says} data-testid="session-mark" data-state={word.toLowerCase()}>
             <StateMark {...appearance} label={says} />
           </span>
-          {/* Short of room, the title keeps 80px: the model gives way first (all of it, in a narrow row), then
-              the state's word. */}
-          <span className="@container/row flex min-w-0 flex-1 items-center gap-s1">
+          {/* Short of room, the title keeps 80px and the state's word gives way. The name's tooltip carries the
+              model too: the name can fill the row. */}
+          <span className="flex min-w-0 flex-1 items-center gap-s1">
             <span className="flex min-w-20 flex-1 items-center gap-1">
-              <span data-testid="session-title" title={session.name || goal?.goal || session.goal || undefined} className="min-w-0 truncate text-[13px] font-medium leading-[1.35] text-ink">{session.name || goal?.summary || session.goal || goal?.goal || <span className="italic text-ink-2">No goal set</span>}</span>
+              <span data-testid="session-title" title={[name, model].filter(Boolean).join(" · ") || undefined} className="min-w-0 truncate text-[13px] font-medium leading-[1.35] text-ink">{session.name || goal?.summary || session.goal || goal?.goal || <span className="italic text-ink-2">No goal set</span>}</span>
               <PrivateLock root={root} />
             </span>
-            <span className="whole-words hidden shrink-[9999] text-right text-[11px] text-ink-2 @[190px]/row:block" data-testid="session-model">{tree ? modelOf(tree.agent) : ""}</span>
-            <SessionStatus word={word} />
+            <SessionStatus word={done && word === "Idle" ? "Done" : word} />
           </span>
         </SessionGoal>
-        {!resuming && <RowClose root={root} done={done} onClose={onClose} list={list} />}
+        {!resuming && <RowClose root={root} onClose={onClose} list={list} />}
       </div>
       <OutsideRow root={root} />
       <PrLine goal={goal} working={working} openUrl={openUrl} onOpen={openSession} />
@@ -827,7 +828,7 @@ function ResumeButton({ client, root, repo, navigate, refresh }: { client: Daemo
   );
 }
 
-/* A paused or failed session, dimmed at the foot of its repo's group: its goal, and how long ago it stopped; Resume; a close on hover or focus, "Done · Close" once its goal is Done. */
+/* A paused or failed session, dimmed at the foot of its repo's group: its goal, and how long ago it stopped; Resume; a close on hover or focus. Its group and its second line say it is paused, so beside its name only "Done" or "Failed" is said. */
 function PausedRow({ session, repo, route, navigate, refresh, cursor, setCursor, onClose, list, openUrl }: { session: SessionDTO; repo: string; refresh: () => Promise<void>; cursor: string | null; setCursor(key: string): void; onClose: CloseRow; list: RefObject<HTMLElement | null>; openUrl: OpenUrl } & Pick<SidebarProps, "route" | "navigate">) {
   const root = session.id;
   const workspaces = useAppState((s) => s.workspaces);
@@ -845,15 +846,14 @@ function PausedRow({ session, repo, route, navigate, refresh, cursor, setCursor,
   };
   const age = formatAge(Date.now() / 1000 - (session.status_since ?? session.created_at));
   const goal = useRowGoal(repo, root);
-  const done = goalDone(goal);
   const word = sessionStatusWord(session, goal);
   // A failed one may be the person's to fix (its sign-in lapsed), and its workers may run on.
   const { appearance, says } = sessionLook(word, word === "Failed" ? tree : null, alive);
   return (
-    <li className="group flex flex-wrap items-start gap-0.5 pr-[18px]">
+    <li className="group relative flex flex-wrap items-start gap-0.5 pr-s1">
       <button
         type="button"
-        className={`flex min-w-0 flex-1 items-start gap-s1 rounded-md px-[6px] py-[5px] text-left hover:opacity-100 ${open || cursor === key ? "bg-here" : ""} ${cursor === key ? CURSOR : ""}`}
+        className={`flex min-w-0 flex-1 items-start gap-s1 rounded-md px-2 py-[5px] text-left hover:opacity-100 ${open || cursor === key ? "bg-here" : ""} ${cursor === key ? CURSOR : ""}`}
         aria-current={open ? "page" : undefined}
         data-tree-session={root}
         data-row={key}
@@ -873,10 +873,10 @@ function PausedRow({ session, repo, route, navigate, refresh, cursor, setCursor,
             {age !== "just now" && ` ${age}`}
           </span>
         </span>
-        <SessionStatus word={word} />
+        {word !== "Paused" && <SessionStatus word={word} />}
       </button>
       {client && <ResumeButton client={client} root={root} repo={repo} navigate={navigate} refresh={refresh} />}
-      <RowClose root={root} done={done} onClose={onClose} list={list} />
+      <RowClose root={root} onClose={onClose} list={list} />
       <OutsideRow root={root} />
       <div className="basis-full"><PrLine goal={goal} working={sessionWorking(session, mine, alive)} openUrl={openUrl} onOpen={openSession} /></div>
     </li>
@@ -967,7 +967,7 @@ function ChatGroups({ route, navigate }: Pick<SidebarProps, "route" | "navigate"
         <button type="button" aria-label={says} data-conv={r.conv} data-mark={mark.state} data-muted={r.muted || undefined} aria-current={current ? "page" : undefined} onClick={() => open(r.conv)}
           title={r.muted ? "Muted" : mark.state !== "none" ? "Unread messages" : undefined}
           className={`flex min-h-[30px] w-full items-center gap-2 rounded-[var(--r)] px-2 py-1 text-left text-sm leading-[22px] ${current ? "bg-here text-ink" : "text-ink-2 hover:bg-surface-2 hover:text-ink"}`}>
-          {r.type === "channel" ? <span className="w-5 shrink-0 text-center font-mono text-ink-3" aria-hidden="true">#</span> : people?.length ? (
+          {r.type === "channel" ? <span className="w-3 shrink-0 text-center font-mono text-ink-3" aria-hidden="true">#</span> : people?.length ? (
             <span className="flex shrink-0 gap-0.5">
               {people.slice(0, 2).map((p) => <PersonAvatar key={p.sub} name={p.name || p.handle || ""} sub={p.sub ?? undefined} quiet size="sm" />)}
             </span>
@@ -980,9 +980,9 @@ function ChatGroups({ route, navigate }: Pick<SidebarProps, "route" | "navigate"
     );
   };
   const heading = (label: string, add: string, onAdd: () => void, current = false) => (
-    <div className="flex min-h-6 shrink-0 items-center pb-0.5 pl-2 pr-1 text-[11px] font-semibold uppercase tracking-[0.08em] text-ink-3">
+    <div className="flex min-h-7 shrink-0 items-center pl-2 text-[11px] font-semibold uppercase tracking-[0.08em] text-ink-3">
       {label}
-      {client && org && sub && !unavailable && <button type="button" className={`ml-auto inline-flex size-[22px] items-center justify-center rounded-sm text-base font-normal hover:bg-surface-2 hover:text-ink ${current ? "bg-[var(--here,var(--surface-2))] text-ink" : "text-ink-3"}`} aria-label={add} title={add} aria-current={current ? "page" : undefined} onClick={onAdd}>+</button>}
+      {client && org && sub && !unavailable && <button type="button" className={`ml-auto inline-flex size-7 items-center justify-center rounded-sm text-base font-normal hover:bg-surface-2 hover:text-ink ${current ? "bg-[var(--here,var(--surface-2))] text-ink" : "text-ink-3"}`} aria-label={add} title={add} aria-current={current ? "page" : undefined} onClick={onAdd}>+</button>}
     </div>
   );
   return (
@@ -992,7 +992,7 @@ function ChatGroups({ route, navigate }: Pick<SidebarProps, "route" | "navigate"
         <ul aria-label="Channels" className="flex flex-col">{channels.map(row)}</ul>
       </>}
       {(!unavailable || direct.length > 0) && <>
-        {channels.length > 0 && <div className="h-3.5 shrink-0" aria-hidden="true" />}
+        {channels.length > 0 && <div className="h-4 shrink-0" aria-hidden="true" />}
         {heading("Direct messages", "New message", () => setCreating({}))}
         <ul aria-label="Direct messages" className="flex flex-col pb-1">{direct.map(row)}</ul>
       </>}
@@ -1340,11 +1340,11 @@ export function Sidebar({ route, navigate, refresh, openUrl, onBackFromSettings,
       {railOpen && <SettingsRail tab={tab} page={railPage(route)} onBack={back} onTab={(tab) => navigate({ screen: "settings", tab, repo: "repo" in route ? route.repo : undefined })} onPage={(page) => navigate({ screen: page })} />}
       {route.screen === "knowledge" && <LibraryRail route={route} counts={{ ...libraryCounts, all: libraryDocs.docs.length, stages: docStageCounts }} folders={folders} docs={libraryDocs.docs} records={libraryDocs.records} repos={repos} onCreateFolder={folderClient ? createFolder : undefined} onMoveDoc={folderClient ? moveDoc : undefined} navigate={navigate} onBack={back} />}
       <div hidden={swapped} className={swapped ? "hidden" : "contents"}>
-      <div className="-mb-1.5 flex h-[60px] shrink-0 items-center gap-2 pl-2.5 pr-1 pt-2">
+      <div className="-mb-1.5 flex h-[60px] shrink-0 items-center gap-1.5 pl-2 pt-2">
         <h1 className="min-w-0 truncate text-[20px] font-[650] leading-7 tracking-[-0.02em]">{panel === "chat" ? orgName ?? "Chat" : "Sessions"}</h1>
         {panel === "sessions" && runningAgents > 0 && (
           <span
-            className="inline-flex h-[18px] shrink-0 items-center gap-1 rounded-full bg-surface-2 px-1.5 font-mono text-[11px] font-bold leading-none text-work"
+            className="inline-flex h-[18px] shrink-0 items-center gap-1 rounded-full bg-surface-2 px-1 font-mono text-[11px] font-bold leading-none text-work"
             title={`${runningAgents} agent${runningAgents === 1 ? "" : "s"} running`}
             aria-label={`${runningAgents} agent${runningAgents === 1 ? "" : "s"} running`}
           >
@@ -1354,7 +1354,7 @@ export function Sidebar({ route, navigate, refresh, openUrl, onBackFromSettings,
         )}
         <button
           type="button"
-          className={`ml-auto flex h-[30px] shrink-0 items-center gap-1.5 rounded-md border border-pass/40 pl-[7px] pr-2.5 text-[13px] font-medium text-pass hover:bg-pass/20 focus-visible:outline-2 focus-visible:outline-ink ${route.screen === "new" ? "bg-pass/20" : "bg-pass/12"}`}
+          className={`ml-auto flex h-[30px] shrink-0 items-center gap-1 rounded-md border border-pass/40 pl-1.5 pr-2 text-[13px] font-medium text-pass hover:bg-pass/20 focus-visible:outline-2 focus-visible:outline-ink ${route.screen === "new" ? "bg-pass/20" : "bg-pass/12"}`}
           aria-current={route.screen === "new" ? "page" : undefined}
           title="New session (⌘N)"
           data-walkthrough="new-session"
@@ -1372,7 +1372,7 @@ export function Sidebar({ route, navigate, refresh, openUrl, onBackFromSettings,
       <SessionContext session={selected} route={route} navigate={navigate} refresh={refresh ?? noRefresh} openUrl={openUrl} split={split} />
       <Handle height={split} onChange={resize} />
       <OutsideSessions client={folderClient}>
-      <nav ref={list} aria-label="Sessions" className="side-sessions flex min-h-0 flex-1 flex-col gap-[14px] overflow-auto outline-none focus-visible:ring-1 focus-visible:ring-ink" tabIndex={0} onKeyDown={keys}>
+      <nav ref={list} aria-label="Sessions" className="side-sessions flex min-h-0 flex-1 flex-col gap-4 overflow-auto outline-none focus-visible:ring-1 focus-visible:ring-ink" tabIndex={0} onKeyDown={keys}>
         {/* A close the engine refused: the session is back in its place, and this says why. */}
         {closeError && (
           <p className="px-s1 text-xs text-fail" data-testid="close-error">
@@ -1430,7 +1430,7 @@ export function Sidebar({ route, navigate, refresh, openUrl, onBackFromSettings,
                         data-testid={`paused-toggle-${repo.name}`}
                         onClick={() => togglePaused(repo.repo_root)}
                       >
-                        <span className="w-[18px] shrink-0 text-center text-[16px] leading-none" aria-hidden>
+                        <span className="w-3 shrink-0 text-center text-[16px] leading-none" aria-hidden>
                           {pausedOpen.has(repo.repo_root) ? "▾" : "▸"}
                         </span>
                         Paused · {rested.length}
@@ -1456,14 +1456,13 @@ export function Sidebar({ route, navigate, refresh, openUrl, onBackFromSettings,
       </div>
       </div>
       <div className="@container/foot shrink-0 border-t border-line" data-testid="sidebar-foot">
-        <div className="flex min-w-0 flex-col items-center gap-1 whitespace-nowrap py-2 @[200px]/foot:h-[52px] @[200px]/foot:flex-row @[200px]/foot:py-0 @[200px]/foot:pl-2 @[200px]/foot:pr-2.5" role="group" aria-label="Sidebar foot" data-testid="sidebar-foot-row">
+        <div className="flex min-w-0 flex-col items-center gap-1 whitespace-nowrap py-2 @[200px]/foot:h-[52px] @[200px]/foot:flex-row @[200px]/foot:py-0 @[200px]/foot:px-2" role="group" aria-label="Sidebar foot" data-testid="sidebar-foot-row">
           <AccountButton route={route} navigate={navigate} shown={shown} warning={warning} failed={usageError != null} checking={checkingUsage} />
           <PauseMarker />
           <span className="flex-1" />
           <TerminalToggle foot />
           <button type="button" className={`${FOOT_TOOL} ${railOpen ? "bg-here text-ink" : ""}`} aria-label="Settings" title="Settings" onClick={() => navigate({ screen: "settings", tab: visibleSettingsTab("notifications", chat) })}>
             <SettingsToolIcon className={railOpen ? "" : "text-ink-3"} />
-            <span className={FOOT_LABEL}>Settings</span>
           </button>
         </div>
       </div>

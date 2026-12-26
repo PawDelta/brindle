@@ -150,7 +150,7 @@ export function MessageRow({ message, me, thread = false, continued = false, thr
   const head = (
     <div className="flex flex-wrap items-baseline gap-x-2">
       {continued ? <span className="sr-only">{name}</span> : carded ? (
-        <button type="button" className="text-sm font-semibold text-ink hover:underline" aria-haspopup="dialog" aria-expanded={!!card}
+        <button type="button" className="text-left text-sm font-semibold text-ink hover:underline" aria-haspopup="dialog" aria-expanded={!!card}
           onClick={(e) => { const at = e.currentTarget; setCard((open) => (open ? null : at)); }}>{name}</button>
       ) : <b className="text-sm font-semibold text-ink">{name}</b>}
       {ai && !continued && <AiBadge />}
@@ -264,7 +264,7 @@ export function MessageRow({ message, me, thread = false, continued = false, thr
       title={continued && at ? at.toLocaleString() : undefined}
       id={`msg-${message.root ? `${message.root}-` : ""}${message.seq}`}>
       {!continued && <PersonAvatar name={name} sub={by?.sub} kind={avatarKind(by?.kind)} quiet you={mine} />}
-      <div className="col-start-2 row-start-1 min-w-0 max-w-[640px]">
+      <div className="col-start-2 row-start-1 min-w-0 max-w-[960px]">
         {head}
         {body}
         {brindle && !message.deleted && <SourcesLink sources={message.sources} conv={message.id?.split(":")[0] ?? people?.conv} navigate={navigate} />}

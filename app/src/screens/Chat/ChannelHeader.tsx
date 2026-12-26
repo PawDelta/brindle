@@ -131,7 +131,7 @@ export function ChannelHeader({ conv, onMembers, onSearch, onPlans, plansOpen, p
     }, fail).finally(() => setBusy(false));
   };
   return (
-    <header className="shrink-0 border-b border-line px-4 min-[420px]:px-8" data-testid="channel-header" data-state={conv.state ?? "active"}>
+    <header className="shrink-0 border-b border-line px-4 min-[420px]:px-6" data-testid="channel-header" data-state={conv.state ?? "active"}>
       <div className="flex min-h-[51px] items-center gap-3">
         <div ref={menuArea} className="relative flex min-w-0 items-center gap-3">
           <h1 className="flex min-w-0 items-baseline text-base font-semibold text-ink">
@@ -162,7 +162,7 @@ export function ChannelHeader({ conv, onMembers, onSearch, onPlans, plansOpen, p
         {about.length > 0 && <p className="min-w-0 flex-1 truncate text-xs text-ink-3" title={about.join(" · ")}>
           {about.map((part, i) => <Fragment key={part}>{i > 0 && " · "}<span data-note={part === note ? "no-sessions" : undefined}>{part}</span></Fragment>)}
         </p>}
-        <nav className="ml-auto flex shrink-0 items-center gap-2 min-[420px]:gap-5" aria-label="Conversation">
+        <nav className="ml-auto flex shrink-0 items-center gap-2 min-[420px]:gap-4" aria-label="Conversation">
           <button type="button" className={action} onClick={onMembers}>{count == null ? "Members" : memberCountLabel(count)}</button>
           <button type="button" className={action} onClick={() => onSearch("")}>Search</button>
           {onMute && <MuteToggle conv={conv} onMute={onMute} />}

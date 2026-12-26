@@ -331,7 +331,7 @@ describe("Sidebar", () => {
     ["idle", "review", undefined, "Reviewing"],
     ["idle", "merging", undefined, "Merging"],
     ["idle", null, undefined, undefined],
-    ["paused", "review", undefined, "Paused"],
+    ["paused", "review", undefined, undefined],
     ["failed", "review", undefined, "Failed"],
     ["paused", "review", "done", "Done"],
     ["idle", "merging", "done", "Done"],
@@ -343,7 +343,7 @@ describe("Sidebar", () => {
     expect(label()?.dataset.state).toBe(word?.toLowerCase());
     const rested = status === "paused" || status === "failed";
     expect(row.querySelector(".supervisor-tag")).toBeNull();
-    if (!rested) expect(within(row).getByTestId("session-model").textContent).toBe("Claude Sonnet");
+    if (!rested) expect(within(row).getByTestId("session-title").title).toContain("Claude Sonnet");
   });
 
   it("a session at rest on its supervisor's lapsed sign-in needs the person", async () => {
@@ -842,8 +842,7 @@ describe("Sidebar", () => {
   it("closes a session from its row's close, shown on hover or focus: one click, nothing asked, the row just goes", async () => {
     const { daemon, navigate } = mount({ workspaces: [root, worker], goal: structuredClone(goal) }, { screen: "session", root: "sup1", repo: REPO, agent: "sup1" });
     await waitFor(() => expect(sessionRow("sup1")).toBeTruthy());
-    // Still at work (its goal in progress, a worker busy): no "Done · Close", only the quiet ✕, a button the keyboard reaches.
-    expect(screen.queryByTestId("session-done-sup1")).toBeNull();
+    // The quiet ✕, a button the keyboard reaches.
     const close = screen.getByRole("button", { name: "Close session sup1" });
     expect(close.className).toContain("group-hover:opacity-100");
     expect(close.className).toContain("focus-visible:opacity-100");
@@ -855,23 +854,25 @@ describe("Sidebar", () => {
     expect(screen.queryByRole("dialog")).toBeNull();
   });
 
-  it("marks a session that is through with Done · Close on its row, without hovering: its goal Done, or no goal and nothing at work", async () => {
+  it("says a session is through on its row, its goal Done, or no goal and nothing at work; clicking that opens it, and only the close closes it", async () => {
     const idle: SessionDTO = { ...live, id: "sup2", goal: null };
     const resting = { ...root, id: "proj/rest", agents: [{ ...root.agents![0], id: "sup2" }] };
-    const { daemon, sync } = mount({ workspaces: [root, worker, resting], sessions: [live, idle], goal: { ...structuredClone(goal), goal_phase: "done" } });
-    await waitFor(() => expect(screen.getByTestId("session-done-sup1").textContent).toBe("Done · Close"));
-    expect(screen.getByTestId("session-done-sup2").textContent).toBe("Done · Close");
-    fireEvent.click(screen.getByTestId("session-done-sup1"));
-    expect(screen.queryByTestId("tree-session-sup1")).toBeNull();
-    await waitFor(() => expect(daemon.requests).toContainEqual(expect.objectContaining({ method: "POST", path: "/sessions/sup1/close" })));
+    const { daemon, navigate, sync } = mount({ workspaces: [root, worker, resting], sessions: [live, idle], goal: { ...structuredClone(goal), goal_phase: "done" } });
+    const state = (id: string) => within(screen.getByTestId(`tree-session-${id}`)).getByTestId("session-status");
+    await waitFor(() => expect([state("sup1").dataset.state, state("sup2").dataset.state]).toEqual(["done", "done"]));
+    fireEvent.click(state("sup2"));
+    expect(navigate).toHaveBeenLastCalledWith(expect.objectContaining({ screen: "session", root: "sup2" }));
+    expect(screen.getByTestId("tree-session-sup2")).toBeTruthy();
+    fireEvent.click(screen.getByTestId("session-close-sup2"));
+    expect(screen.queryByTestId("tree-session-sup2")).toBeNull();
+    await waitFor(() => expect(daemon.requests).toContainEqual(expect.objectContaining({ method: "POST", path: "/sessions/sup2/close" })));
     sync.stop();
     cleanup();
 
-    // A paused session whose goal is Done says so too, on its row under the open Paused group.
+    // A paused session closes from its row under the open Paused group.
     localStorage.setItem(PAUSED_KEY, JSON.stringify([REPO]));
     const again = mount({ workspaces: [root, worker], goal: { ...structuredClone(goal), root_id: "sup0", goal_phase: "done" } });
-    await waitFor(() => expect(screen.getByTestId("session-done-sup0").textContent).toBe("Done · Close"));
-    fireEvent.click(screen.getByTestId("session-done-sup0"));
+    fireEvent.click(await screen.findByTestId("session-close-sup0"));
     expect(sessionRow("sup0")).toBeNull();
     await waitFor(() => expect(again.daemon.requests).toContainEqual(expect.objectContaining({ method: "POST", path: "/sessions/sup0/close" })));
     again.sync.stop();
