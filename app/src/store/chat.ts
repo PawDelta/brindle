@@ -723,7 +723,7 @@ function keepNewerRead(row: ChatConvDTO, previous: ChatConvDTO | undefined): Cha
   const head = row.head ?? 0;
   const previousHead = previous.head ?? 0;
   if ((row.read_seq ?? 0) === read && head >= previousHead) return row;
-  if (head <= previousHead) return { ...row, read_seq: read, mentions: previous.mentions,
+  if (head <= previousHead) return { ...row, head: previousHead, read_seq: read, mentions: previous.mentions,
     unread: previous.unread ?? previousHead > read, unread_messages: previous.unread_messages };
   return { ...row, read_seq: read, mentions: previous.mentions,
     unread: head > read && row.unread !== false, unread_messages: head <= read ? 0 : undefined };

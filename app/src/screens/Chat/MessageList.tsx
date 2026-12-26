@@ -81,13 +81,15 @@ export function MessageList({ messages, pending, more, onOlder, gaps = [], onNew
     if (!visible || !el || (at && shownAt.current !== at)) return;
     const { scrollHeight, clientHeight } = el;
     const remaining = () => scrollHeight - el.scrollTop - clientHeight;
-    // A queued scroll event can arrive after a card has grown below the same scrollTop.
-    if (remaining() > 1 && lastFootTop.current !== null && el.scrollTop < lastFootTop.current) lastFootTop.current = null;
+    // Native scroll anchoring can lower the offset before we pin after a layout change.
+    if (!pin && remaining() > 1 && lastFootTop.current !== null && el.scrollTop < lastFootTop.current) lastFootTop.current = null;
     if (pin && lastFootTop.current !== null) el.scrollTop = scrollHeight;
-    if (remaining() <= 1) lastFootTop.current = el.scrollTop;
+    const atFoot = remaining() <= 1;
+    if (atFoot) lastFootTop.current = el.scrollTop;
     const end = lastEntry.current?.getBoundingClientRect();
     const top = el.getBoundingClientRect().top;
-    const inView = end?.height ? end.bottom > top && end.bottom <= top + clientHeight + 1 : remaining() <= NEAR;
+    // At the foot the reader has reached the end even if outbox rows fill the viewport.
+    const inView = atFoot || (end?.height ? end.bottom > top && end.bottom <= top + clientHeight + 1 : remaining() <= NEAR);
     onEnd(inView && foot > readSeq ? foot : null);
   };
   const checkEnd = useEffectEvent(check);

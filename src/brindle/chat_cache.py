@@ -253,7 +253,7 @@ def convs(db: DB, org: str) -> list[dict[str, Any]]:
 
 
 def unread_tail(db: DB, org: str, conv: str, after: int, head: int) -> tuple[bool, int]:
-    """Whether the complete tail consists of plan notices and the account's own posts, and how
+    """Whether the complete tail consists of plan notices and the account's own message activity, and how
     many live messages by someone else the tail contains. While the cache is short of ``head`` that
     count is a minimum."""
     row = conv_row(db, org, conv)
@@ -261,8 +261,9 @@ def unread_tail(db: DB, org: str, conv: str, after: int, head: int) -> tuple[boo
     me = person(db, org, "me")
     sub = me.get("sub") if isinstance(me, dict) else None
     quiet, messages = db.conn.execute(
-        "SELECT COALESCE(SUM(kind='plan' OR (kind IN ('message', 'thread') AND by_kind IN ('person', 'supervisor') "
-        "AND by_sub=?)), 0), COALESCE(SUM(kind='message' AND deleted=0 AND by_sub!=?), 0) "
+        "SELECT COALESCE(SUM(kind='plan' OR (kind IN ('message', 'thread', 'edit', 'delete') "
+        "AND by_kind IN ('person', 'supervisor') AND by_sub=?)), 0), "
+        "COALESCE(SUM(kind='message' AND deleted=0 AND by_sub!=?), 0) "
         "FROM chat_messages WHERE org=? AND conv=? AND thread=0 AND seq>? AND seq<=?",
         (sub, sub or "", org, conv, after, head)).fetchone()
     return quiet == head - after, int(messages) if sub else 0

@@ -183,10 +183,22 @@ describe("Chat", () => {
       expect(log.scrollTop).toBe(500);
       expect(mark()).toBe("none");
 
-      log.scrollTop = 475; // The browser has moved the viewport but has yet to send the scroll event.
+      const { gen, open: windows } = store.getState().chat;
+      const arrive = (seq: number) => act(async () => {
+        store.dispatch({ type: "chat_page", conv: "c_general", gen, opened: windows.c_general.opened, asked: seq,
+          page: { messages: [message(seq, `new message ${seq}`)], pending: [], have: seq, head: seq, more: false } });
+      });
+      log.scrollTop = 400; // Native scroll anchoring can lower the offset when the oldest row drops out.
       height = 700;
-      resize();
-      expect(log.scrollTop).toBe(475);
+      await arrive(2);
+      expect(log.scrollTop).toBe(700);
+      expect(store.getState().chat.convs.c_general.read_seq).toBe(2);
+
+      fireEvent.scroll(log, { target: { scrollTop: 400 } });
+      height = 900;
+      await arrive(3);
+      expect(log.scrollTop).toBe(400);
+      expect(store.getState().chat.convs.c_general.read_seq).toBe(2);
     } finally {
       cleanup();
       focus.mockRestore();
@@ -1020,7 +1032,7 @@ describe("Chat event_reads", () => {
 
   it("event_reads message 1 then an edit at 2: opening the channel reads through 2 and clears unread", async () => {
     vi.spyOn(Date, "now").mockReturnValue(1_800_000_000_000);
-    const { store, reads } = open({ head: 2, have: 2 });
+    const { store, reads, focus } = open({ head: 2, have: 2 });
     await screen.findByText("first", { selector: "p" });
     await waitFor(() => expect(reads).toContainEqual({ seq: 2, root: undefined }));
     await waitFor(() => expect(store.getState().chat.convs.c_general.unread).toBe(false));
@@ -1031,6 +1043,23 @@ describe("Chat event_reads", () => {
         page: { messages: [message(3, "arrived while open")], pending: [], have: 3, head: 3, more: false } });
     });
     expect(store.getState().chat.convs.c_general.read_seq).toBe(3);
+
+    focus.mockReturnValue(false);
+    await act(async () => {
+      store.dispatch({ type: "chat_page", conv: "c_general", gen, opened: windows.c_general.opened, asked: 4,
+        page: { messages: [message(4, "above the outbox")],
+          pending: [{ client_id: "waiting", conv: "c_general", text: "not sent yet", state: "waiting" }],
+          have: 4, head: 4, more: false } });
+    });
+    const log = screen.getByRole("log", { name: "Messages" });
+    const last = screen.getByText("above the outbox").closest("[data-message-entry]")!;
+    vi.spyOn(last, "getBoundingClientRect").mockReturnValue(new DOMRect(0, -160, 100, 40));
+    Object.defineProperty(log, "scrollHeight", { value: 500 });
+    Object.defineProperty(log, "clientHeight", { value: 100 });
+    log.scrollTop = 400;
+    focus.mockReturnValue(true);
+    await act(async () => { window.dispatchEvent(new Event("focus")); });
+    expect(store.getState().chat.convs.c_general.read_seq).toBe(4);
   });
 
   it("event_reads a log the daemon has not synced past 2 is read through 2 only, never through its head", async () => {

@@ -1383,7 +1383,10 @@ def test_c2_unread_messages_counts_what_someone_else_said_and_did_not_take_back(
     assert row()["unread"] is False
     synced(db, "d_jon", [{"t": "thread", "seq": 6, "at": 6, "by": ME, "root": 5, "thread_seq": 1}])
     assert row()["unread"] is False
-    synced(db, "d_jon", [{"t": "thread", "seq": 7, "at": 7, "by": jon, "root": 5, "thread_seq": 2}])
+    for seq, kind in [(7, "edit"), (8, "delete")]:
+        synced(db, "d_jon", [{"t": kind, "seq": seq, "at": seq, "by": ME, "target": 2}])
+        assert row()["unread"] is False
+    synced(db, "d_jon", [{"t": "thread", "seq": 9, "at": 9, "by": jon, "root": 5, "thread_seq": 2}])
     assert row()["unread"] is True
 
 
