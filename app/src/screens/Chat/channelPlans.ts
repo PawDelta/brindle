@@ -7,6 +7,8 @@ interface ChannelPlanVisibility {
   channel: Pick<ChatConvDTO, "links">;
   teamIds: ReadonlySet<string>;
   linkedDocIds: ReadonlySet<string>;
+  /** Linked by a message or the channel's feed, and openable. */
+  openLinkedIds?: ReadonlySet<string>;
   org: string | null;
   titleOnly?: ReadonlyMap<string, string>;
 }
@@ -52,12 +54,17 @@ export function channelPlanLinks(messages?: readonly ChatPostDTO[], openableIds?
       if (link.access === true) inaccessibleDocIds.delete(link.doc);
     }
   }
-  return { linkedDocIds, inaccessibleDocIds };
+  // The channel's feed is read again as access changes; a loaded message keeps the answer it came with.
+  for (const id of openableIds ?? []) inaccessibleDocIds.delete(id);
+  const openLinkedIds = new Set([...linkedDocIds].filter((id) => !inaccessibleDocIds.has(id)));
+  return { linkedDocIds, inaccessibleDocIds, openLinkedIds };
 }
 
-/* The channel's Board and Plans rail use the same positive sharing evidence. */
-export function showsChannelPlan(doc: AnalysisDoc, record: DesignRecord | undefined, { channel, teamIds, linkedDocIds, org, titleOnly }: ChannelPlanVisibility): boolean {
+/* The channel's Board and Plans rail list the same plans: one linked here that the person can open, whoever else
+   it is shared with, or one shared with a channel team. A repository match alone needs an organization share. */
+export function showsChannelPlan(doc: AnalysisDoc, record: DesignRecord | undefined, { channel, teamIds, linkedDocIds, openLinkedIds, org, titleOnly }: ChannelPlanVisibility): boolean {
   if (titleOnly?.has(doc.id) || doc.archived || doc.local_only || doc.draft || (doc.kind !== "plan" && !isPlanDoc(doc, record))) return false;
+  if (openLinkedIds?.has(doc.id)) return true;
   const scopes = [doc.scope, ...(doc.scopes ?? []), ...(record?.shared_with ?? [])];
   const linkedRepo = !!doc.plan_repo && channel.links?.some((link) => doc.plan_repo === link.address || doc.plan_repo === link.repo_root);
   return scopes.some((scope) => scope?.kind === "group" && teamIds.has(scope.id))

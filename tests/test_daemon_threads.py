@@ -115,6 +115,8 @@ def test_looking_for_a_codex_rollout_again_reads_no_rollout(tmp_path, monkeypatc
 def test_a_sessions_own_rollout_is_found_again_without_a_search(tmp_path, monkeypatch):
     now = time.time()
     mine = _rollout(tmp_path / "codex" / "sessions", tmp_path, now - 60, "x-0199-abcd")
+    # Listed first, but not named rollout-<when>-<session>: not this session's.
+    _rollout(tmp_path / "codex" / "sessions", tmp_path, now - 60, "0199-abcd")
     assert usage.find_codex_rollout("0199-abcd", None, now - 120, tmp_path / "codex", now) == mine
     searches = []
     real = Path.glob

@@ -4,7 +4,7 @@
    shows without a reload, once. Plans and threads share a rail that replaces the conversation in narrow windows. */
 
 import { useEffect, useLayoutEffect, useRef, useState, type ReactElement } from "react";
-import type { DaemonClient } from "../../api/client";
+import type { AnalysisDoc, DaemonClient } from "../../api/client";
 import type { Route } from "../../routes";
 import { inFront } from "../../lib/inFront";
 import { chatDraftKey, chatWindow, type ChatConvDTO, type ChatHitDTO, type ChatNotice, type ChatPostDTO } from "../../store/chat";
@@ -16,12 +16,12 @@ import type { MentionScope } from "../Session/Visuals/Mentions";
 import { useRailWidth } from "../Session/Visuals/ReviewRail";
 import { ChannelHeader } from "./ChannelHeader";
 import { conflictOf } from "./conflict";
-import { LibraryLink } from "./LibraryLink";   // l2
+import { LibraryLink, isLinkablePlan, planMentions, useLinkableDocs } from "./LibraryLink";
 import { Members } from "./Members";
 import { MessageList, type Chosen } from "./MessageList";
 import { MessageRow } from "./MessageRow";
 import { PendingRow, useAccountGuard, useChatSend } from "./Pending";
-import { ChatPeopleProvider, useChatFeature, useDirectoryAccount } from "./people";
+import { ChatPeopleProvider, ShareLinkedPlan, useChatFeature, useDirectoryAccount } from "./people";
 import { convTitle, privateTo, useConvTitle, useDirectPeople } from "./sidebarPeople";
 import { useNoSessionsHere } from "./useRepoChannels";
 import { PlansPanel } from "./PlansPanel";
@@ -50,7 +50,7 @@ function Channel({ client, conv, thread, at, visit, navigate, refresh }: Channel
   const chat = useAppState((s) => s.chat.on);
   const whyOff = useAppState((s) => s.chat.whyOff);
   // Another person or organization signing in directly gets a fresh view: its windows were dropped by the store.
-  const account = useAppState((s) => `${s.chat.gen}:${chatDraftKey(s.chat, "")}`);
+  const account = useAppState((s) => `${s.chat.gen}:${chatDraftKey(s.chat, conv)}:${s.chat.rejoins.get(conv)}`);
   const { folded } = useRailWidth(1160, "window");
   const { fresh: stillViewing } = useAccountGuard();
 
@@ -124,6 +124,7 @@ function Open({ client, row, thread, at, visit, navigate, folded, refresh, onLef
   const draftKey = useAppState((s) => chatDraftKey(s.chat, conv));
   const [text, setText] = useDraftText(draftKey);
   const [linked, setLinked] = useDraftLink(draftKey);
+  const pickLink = (doc: AnalysisDoc) => { if (fresh()) setLinked(doc); };
   const send = useChatSend(client, conv, undefined, () => linked?.id ?? null, () => people?.notified);
   const [members, setMembers] = useState(false);
   // Under the header: where the search field's filters and results are drawn.
@@ -273,6 +274,7 @@ function Open({ client, row, thread, at, visit, navigate, folded, refresh, onLef
   const loading = !w?.loaded || w.stale || row.behind || w.watermark < Math.max(row.head ?? 0, w.head ?? 0);
   const markRead = useReadMarker(client, row);
   const people = useMentionPeople(client, row);
+  const linkable = useLinkableDocs(client, conv, row.state !== "archived");
   const mute = async (muted: boolean) => {
     const next = await client.chatPrefs(conv, { muted }, requireAccount());
     const latest = current();
@@ -336,15 +338,16 @@ function Open({ client, row, thread, at, visit, navigate, folded, refresh, onLef
         <div className="w-full shrink-0 px-6 pb-6 pt-2">
           <Composer compact="message" value={text} onText={setText} onSend={send}
             placeholder={row.state === "archived" ? "This channel is read-only" : `Message ${row.type === "channel" ? "#" : ""}${title}`}
-            draftKey={draftKey} disabled={row.state === "archived"} people={people}
-            addSlot={(visible, onClose) => <LibraryLink client={client} conv={conv} visible={visible} onClose={onClose} onLink={setLinked} disabled={row.state === "archived"} />} />
+            draftKey={draftKey} disabled={row.state === "archived"} people={channel ? planMentions(people, linkable, pickLink) : people}
+            above={channel && linked && isLinkablePlan(linked) && <ShareLinkedPlan key={linked.id} client={client} conv={conv} doc={linked.id} />}
+            addSlot={(visible, onClose) => <LibraryLink {...linkable} visible={visible} onClose={onClose} onLink={pickLink} disabled={row.state === "archived"} />} />
         </div>
       </section>
-      {root !== undefined && !(folded && requestPlan) && <ThreadPanel key={root} client={client} conv={conv} root={root} people={people} at={replyAt} onClose={closeThread} folded={folded} navigate={requestNavigate} />}
+      {root !== undefined && !(folded && requestPlan) && <ThreadPanel key={root} client={client} conv={conv} root={root} people={people} linkable={linkable} at={replyAt} onClose={closeThread} folded={folded} navigate={requestNavigate} />}
       {requestPlan && <RequestPlanPanel key={requestPlan.doc} client={client} doc={requestPlan.doc} folded={folded}
         onClose={() => setRequestPlan(undefined)} onOpen={() => navigate(requestPlan)} />}
       {plansVisible && !requestPlan && <PlansPanel client={client} channel={row} messages={w?.messages} folded={folded} onClose={() => changePlans(false)}
-        navigate={navigate} refresh={refresh} onLink={setLinked} />}
+        navigate={navigate} refresh={refresh} onLink={(doc) => { pickLink(doc); if (folded) changePlans(false); }} />}
       {members && <Members client={client} conv={row} onClose={() => setMembers(false)} navigate={navigate}
         onGroup={(made) => {
           if (!current()) return;

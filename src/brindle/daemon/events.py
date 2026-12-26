@@ -32,6 +32,9 @@ GIT_SECONDS = 5.0
 # Working-tree edits need not touch Git's metadata. Check live workspaces
 # every sweep, and periodically recheck the rest.
 GIT_IDLE_SECONDS = 60.0
+# Completed worktrees still track their own Git changes every sweep. Shared
+# refs and unstaged changes have a longer cadence once all agents are done.
+GIT_FINISHED_SECONDS = 900.0
 # A checkout whose status can't be read (its folder or git files gone: a
 # benchmark's temp repo the OS cleaned up, say) is looked at again after twice
 # as long each time it fails, up to this, and at once when its .git changes.
@@ -54,7 +57,8 @@ def _stamp(path: Path) -> tuple | None:
 @dataclasses.dataclass(frozen=True)
 class _CheckoutMarker:
     index: tuple | None
-    files: tuple
+    local: tuple
+    shared: tuple | None
 
 
 @dataclasses.dataclass(frozen=True)
@@ -88,24 +92,31 @@ def _ref_stamps(private: Path, common: Path, refs: tuple[str, ...]) -> tuple:
     return tuple(stamps.items())
 
 
-def _checkout_marker(path: str, base: str | None, upstream: tuple[str, ...]) -> _CheckoutMarker | None:
+def _checkout_marker(path: str, base: str | None,
+                     upstream: tuple[str, ...] | None) -> _CheckoutMarker | None:
+    """Pass None for a marker of the checkout's own Git state only."""
     from brindle import status_cache
 
     try:
         checkout = Path(path)
         dotgit = _stamp(checkout / ".git")
         private = status_cache._worktree_gitdir(checkout)
-        common = status_cache._common_gitdir(private)
         head = private / "HEAD"
         head_stamp = _stamp(head)
         target = _symbolic_target(head, head_stamp) if head_stamp is not None else None
-        refs = (target,) if target is not None else ()
-        if base:
-            refs += (f"refs/heads/{base}", f"refs/remotes/origin/{base}")
-        files = (private, common, base, dotgit, head_stamp, _stamp(private / "logs" / "HEAD"),
-                 _stamp(common / "packed-refs"), _stamp(common / "config"), _stamp(private / "config.worktree"),
-                 _ref_stamps(private, common, (*refs, *upstream)))
-        return _CheckoutMarker(_stamp(private / "index"), files)
+        # A detached worktree's HEAD is entirely private.
+        common = status_cache._common_gitdir(private) if target is not None or upstream is not None else private
+        head_refs = _ref_stamps(private, common, (target,)) if target is not None else ()
+        if any(stamp is None for _, stamp in head_refs):
+            # A packed branch has no file of its own to stamp: keep the commit it names.
+            head_refs += (status_cache._resolve(private, common, f"ref: {target}"),)
+        local = (private, dotgit, head_stamp, _stamp(private / "logs" / "HEAD"), head_refs)
+        shared = None
+        if upstream is not None:
+            base_refs = (f"refs/heads/{base}", f"refs/remotes/origin/{base}") if base else ()
+            shared = (common, base, _stamp(common / "packed-refs"), _stamp(common / "config"),
+                      _stamp(private / "config.worktree"), _ref_stamps(private, common, (*base_refs, *upstream)))
+        return _CheckoutMarker(_stamp(private / "index"), local, shared)
     except (OSError, ValueError, IndexError, RuntimeError):
         return None
 
@@ -117,6 +128,7 @@ class _GitObservation:
     roots: tuple[str, ...]
     status: dict
     settled: bool
+    finished_checkout: tuple | None
 
 
 class _SessionChanges:
@@ -181,20 +193,38 @@ def _sweep_git(shared: _SessionChanges, db, now: float, git_status,
     changed = []
     roots = {}
     candidates = {}
+    with_done_agents = set()
     for agent in db.list_agents():
         if agent.parent_id is None:
             roots.setdefault(agent.workspace_id, []).append(agent.id)
-        if agent.status != "done":
+        if agent.status == "done":
+            with_done_agents.add(agent.workspace_id)
+        else:
             candidates.setdefault(agent.workspace_id, []).append(agent)
     observed = {}
     for ws in db.find_workspaces():
         previous = shared.observed.get(ws.id)
         root_ids = tuple(roots.get(ws.id, ()))
+        held = shared.failing.get(ws.id)
+        finished_checkout = None
+        if ws.id in with_done_agents and ws.id not in candidates:
+            finished_checkout = (ws.path, ws.branch, ws.base_branch, ws.created_at)
+            if (held is None and previous is not None and previous.settled
+                    and previous.marker is not None
+                    and previous.finished_checkout == finished_checkout and previous.roots == root_ids
+                    and now - previous.checked_at < GIT_FINISHED_SECONDS):
+                local = _checkout_marker(ws.path, ws.base_branch, None)
+                if (local is not None and local.local == previous.marker.local
+                        and local.index == previous.marker.index):
+                    observed[ws.id] = previous
+                    tell(ws, previous.status)
+                    continue
         upstream = status_cache.upstream_ref_names(ws.path)
         marker = _checkout_marker(ws.path, ws.base_branch, upstream)
-        if (marker is not None and previous is not None and previous.settled
+        if (finished_checkout is None and marker is not None and previous is not None and previous.settled
                 and previous.marker == marker and previous.roots == root_ids
-                and ws.id not in shared.failing and now - previous.checked_at < GIT_IDLE_SECONDS
+                and previous.finished_checkout == finished_checkout
+                and held is None and now - previous.checked_at < GIT_IDLE_SECONDS
                 and not any(alive[agent.id] if agent.id in alive else agents.is_alive(agent, panes)
                             for agent in candidates.get(ws.id, ()))):
             observed[ws.id] = previous
@@ -212,7 +242,7 @@ def _sweep_git(shared: _SessionChanges, db, now: float, git_status,
         # A newly reported upstream has no pre-read stamp. Observe its
         # refs before sampling again on the next sweep.
         settled = status_cache.upstream_ref_names(ws.path) == upstream
-        observed[ws.id] = _GitObservation(marker, now, root_ids, st, settled)
+        observed[ws.id] = _GitObservation(marker, now, root_ids, st, settled, finished_checkout)
         tell(ws, st)
         if not root_ids or marker is None:
             continue

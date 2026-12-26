@@ -15,7 +15,8 @@ import { cardMove, changedAgo, docQueue, orderedColumn, stageOf, type DesignReco
 import { useLibraryChat } from "../Library/useLibraryChat";
 import { seedDraftText } from "../Session/Chat/Composer";
 import { RailShell, railIconButton } from "../Session/Visuals/ReviewRail";
-import { channelBoardRows, channelPlanLinks, channelPlanRows, groupChannelPlans, planQuestions, planTitle, stuckPlan, waitingReason, type ChannelPlansInput } from "./channelPlans";
+import { channelBoardRows, channelPlanLinks, groupChannelPlans, planQuestions, planTitle, stuckPlan, waitingReason, type ChannelPlansInput } from "./channelPlans";
+import { isLinkablePlan } from "./LibraryLink";
 import { personName, useChatPeople } from "./people";
 import { HeldLine, PlanDetail, PlanMark, planTint, progressText } from "./PlanDetail";
 import { useChannelPlanFeed } from "./useChannelPlanFeed";
@@ -58,7 +59,7 @@ function ChannelPlansPanel({ client, channel, messages, folded, onClose, navigat
   const actions = useInboxActions(client, refresh);
   const queue = useMemo(() => docQueue(inbox), [inbox]);
   const [opened, setOpened] = useState<string>();
-  const [drafts, showDrafts] = useState(false);
+  const [draftsChosen, showDrafts] = useState<boolean>();
   const [linking, setLinking] = useState(false);
   const [drag, setDrag] = useState<string>();
   const records = useMemo(() => new Map([...read].map(([id, record]) => {
@@ -68,7 +69,6 @@ function ChannelPlansPanel({ client, channel, messages, folded, onClose, navigat
       ? { ...record, design: { ...record.design, ownership: effective } } : record];
   })), [read, means]);
   const links = useMemo(() => channelPlanLinks(messages, openableIds), [messages, openableIds]);
-  const { inaccessibleDocIds } = links;
   const now = Date.now() / 1000;
   const source = { channel, teamIds, titleOnly, org, ...links, docs: active ? docs : [], records, queue, now };
   const { visible } = channelBoardRows(source);
@@ -79,6 +79,8 @@ function ChannelPlansPanel({ client, channel, messages, folded, onClose, navigat
   const input: ChannelPlansInput = { ...source, history, questionDocIds: new Set(questions.keys()), me };
   const groups = groupChannelPlans(input);
   const approved = orderedColumn(groups.approved, board.order?.columns?.approved ?? []);
+  // Folded under the count beside other plans; shown at once when drafts are all there is.
+  const drafts = draftsChosen ?? !(groups.waiting.length || groups.stuck.length || groups.building.length || groups.review.length || approved.length);
   const activePlans = visible.filter((doc) => stage(doc) !== "shipped");
   const open = activePlans.find((doc) => doc.id === opened);
   const openRecord = open && records.get(open.id);
@@ -92,8 +94,7 @@ function ChannelPlansPanel({ client, channel, messages, folded, onClose, navigat
     if (folded) onClose();
     navigate({ screen: "chat", conv });
   };
-  const linkable = linking ? channelPlanRows({ ...source, linkedDocIds: new Set(docs.map((doc) => doc.id)) })
-    .filter((doc) => records.has(doc.id) && !inaccessibleDocIds.has(doc.id)) : [];
+  const linkable = linking && active ? docs.filter((doc) => records.has(doc.id) && isLinkablePlan(doc, records.get(doc.id))) : [];
   const boardRoute: Route = { screen: "knowledge", view: "docs", conv: channel.conv, channelPlans: channel.conv };
   const move = (id: string, to: number) => {
     if (!board.order) return;
@@ -126,10 +127,10 @@ function ChannelPlansPanel({ client, channel, messages, folded, onClose, navigat
                 onBlur={() => setLinking(false)} onKeyDown={(event) => { if (event.key === "Escape") setLinking(false); }}
                 onChange={(event) => {
                   const doc = linkable.find(({ id }) => id === event.target.value);
-                  if (doc && chat?.fresh(channel.conv)) onLink(doc);
+                  if (doc && chat?.fresh(channel.conv)) onLink({ ...doc, kind: "plan" });
                   setLinking(false);
                 }}>
-              <option value="">{linkable.length ? "Choose a plan…" : "No shared plans to link"}</option>
+              <option value="">{linkable.length ? "Choose a plan…" : "No plans to link"}</option>
               {linkable.map((doc) => <option key={doc.id} value={doc.id}>{planTitle(doc)}</option>)}
             </select>
             : <button type="button" className={linkClass} onClick={() => setLinking(true)}>Link a plan</button>)}

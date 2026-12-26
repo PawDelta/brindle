@@ -4,18 +4,20 @@
    page. */
 
 import type { ReactElement } from "react";
-import type { DaemonClient } from "../../api/client";
+import type { AnalysisDoc, DaemonClient } from "../../api/client";
 import { ArrowLeftIcon, CloseIcon } from "../../components/icons";
 import type { Route } from "../../routes";
 import { useAppState } from "../../store/useStore";
 import { chatDraftKey, chatWindow } from "../../store/chat";
-import { Composer, useDraftText } from "../Session/Chat/Composer";
+import { Composer, useDraftLink, useDraftText } from "../Session/Chat/Composer";
 import type { MentionScope } from "../Session/Visuals/Mentions";
 import { RailShell, railIconButton } from "../Session/Visuals/ReviewRail";
 import { LinkNotice, useReadMarker } from "./ChannelView";
+import { LibraryLink, isLinkablePlan, planMentions, type LinkableDocs } from "./LibraryLink";
 import { MessageList, type Chosen } from "./MessageList";
 import { MessageRow } from "./MessageRow";
 import { PendingRow, useAccountGuard, useChatSend } from "./Pending";
+import { ShareLinkedPlan } from "./people";
 import { useConvTitle } from "./sidebarPeople";
 import { useChatWindow, useScrollTarget } from "./useChat";
 
@@ -24,6 +26,7 @@ export interface ThreadPanelProps {
   conv: string;
   root: number;
   people?: MentionScope;
+  linkable: LinkableDocs;
   /* A reply (its thread_seq) to bring into view, a search hit's. */
   at?: Chosen;
   onClose(): void;
@@ -31,18 +34,21 @@ export interface ThreadPanelProps {
   navigate(route: Route): void;
 }
 
-export function ThreadPanel({ client, conv, root, people, at, onClose, folded = false, navigate }: ThreadPanelProps): ReactElement {
+export function ThreadPanel({ client, conv, root, people, linkable, at, onClose, folded = false, navigate }: ThreadPanelProps): ReactElement {
   const hold = useChatWindow(client, conv, root);
   const scrollTarget = useScrollTarget(hold, at);
   const first = useAppState((s) => chatWindow(s.chat, conv)?.messages.find((m) => m.seq === root));
   const me = useAppState((s) => s.chat.me?.sub ?? "");
   const draftKey = useAppState((s) => chatDraftKey(s.chat, conv, root));
   const [text, setText] = useDraftText(draftKey);
-  const send = useChatSend(client, conv, root, undefined, () => people?.notified);
-  const { requireAccount } = useAccountGuard(conv);
+  const [linked, setLinked] = useDraftLink(draftKey);
+  const send = useChatSend(client, conv, root, () => linked?.id ?? null, () => people?.notified);
+  const { fresh, requireAccount } = useAccountGuard(conv);
+  const pickLink = (doc: AnalysisDoc) => { if (fresh()) setLinked(doc); };
   const w = hold.window;
   const count = first?.replies;
   const row = useAppState((s) => s.chat.convs[conv]);
+  const channel = row?.type === "channel";
   const titleOf = useConvTitle();
   // The thread's own marker (the root goes with it), kept apart from the channel's.
   const markRead = useReadMarker(client, { conv }, root);
@@ -90,8 +96,10 @@ export function ThreadPanel({ client, conv, root, people, at, onClose, folded = 
         empty={w?.loaded && !w.stale && <p className="mt-4 text-xs text-ink-3" data-state="empty">No replies yet.</p>}
       />
       <div className="shrink-0 px-4 pb-6 pt-2">
-        <Composer compact="reply" value={text} onText={setText} onSend={send} people={people} placeholder={row?.state === "archived" ? "This channel is read-only" : "Reply"} draftKey={draftKey} attach={false} autoFocus testId="thread-composer"
-          disabled={row?.state === "archived"} />
+        <Composer compact="reply" value={text} onText={setText} onSend={send} people={channel ? planMentions(people, linkable, pickLink) : people} placeholder={row?.state === "archived" ? "This channel is read-only" : "Reply"} draftKey={draftKey} attach={false} autoFocus testId="thread-composer"
+          disabled={row?.state === "archived"}
+          above={channel && linked && isLinkablePlan(linked) && <ShareLinkedPlan key={linked.id} client={client} conv={conv} doc={linked.id} />}
+          addSlot={(visible, onClose) => <LibraryLink {...linkable} visible={visible} onClose={onClose} onLink={pickLink} disabled={row?.state === "archived"} />} />
       </div>
     </RailShell>
   );

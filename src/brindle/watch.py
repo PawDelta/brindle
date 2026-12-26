@@ -19,7 +19,7 @@ from dataclasses import dataclass, field
 
 import brindle
 from brindle import (agents, airgap, check_scope, pricing, provider_health, quota, redact, sessions, sidebar_follow,
-                     sidebar_logo, tmux, upgrade, view, watch_costs)
+                     sidebar_logo, status_cache, tmux, upgrade, view, watch_costs)
 from brindle.db import DB
 from brindle.service.inbox import awaiting_review, needs_you, summary  # noqa: F401 - moved; callers keep using watch.*
 
@@ -36,8 +36,10 @@ REPAINT = 12  # Ctrl-L: redraw everything; the follow hook sends it after a sess
 # one sweep a minute between all of them and the daemon (cull.claim).
 CULL_SECONDS = 60.0
 HOME_SECONDS = 3.0       # how often a sidebar checks it isn't stranded (agents.sidebar_come_home)
-# While nothing changes (no key, no database commit) a tick does no work; the view
-# ("ago" ages, git status from status_cache) is re-read this often instead.
+# While nothing changes (no key, no database commit, no tmux look due) a tick reads
+# no view: every IDLE_SECONDS the shown worktrees' git files are stamped (no git
+# run; see _git_stamp) and the view is read only if a stamp moved, and the frame
+# is redrawn this often, for the "ago" ages.
 IDLE_SECONDS = 10.0
 # The tmux side of an idle refresh (TmuxLook) is kept while nothing changes, and
 # taken again this often anyway, for what changes in tmux alone: a CLI that died
@@ -87,6 +89,23 @@ def _claim_cull() -> bool:
     from brindle import cull
 
     return cull.claim(time.time())
+
+
+def _git_stamp(snap: list[dict]) -> dict[str, tuple | None]:
+    """Each shown worktree's git stamp now, without git (status_cache.stamp): a
+    commit, a stage or a ref move in one of them changes it, and so does its
+    safety look coming due, so a read is due. None for a missing folder, nothing
+    for a workspace with no base."""
+    return {ws["path"]: status_cache.stamp(ws["path"], ws["base_branch"])
+            for ws in snap if ws.get("base_branch") and ws.get("path")}
+
+
+def _git_observed(snap: list[dict]) -> dict[str, tuple | None]:
+    """The stamps the status cache left when it last counted each shown
+    worktree: the baseline a successful read sets, so that a change made since
+    the count (even during the read) is a change, not a part of the view."""
+    return {ws["path"]: status_cache.observed(ws["path"])
+            for ws in snap if ws.get("base_branch") and ws.get("path")}
 
 
 def _cull_in_background() -> None:
@@ -978,10 +997,10 @@ def _loop(stdscr, repo_root: str | None, sidebar: bool = False,
     homed_look = viewed_look = -1   # the look (TmuxLook.taken) each last went with
     feed = watch_costs.Feed(repo_root)
     spend = watch_costs.Local()
-    spend_at = 0.0
     poller, bar, delivered_at = _start_status(), None, 0.0
     scoped_at = 0.0
-    seen_version, refreshed_at, quiet, last_clock = None, 0.0, False, ""
+    seen_version, refreshed_at, drawn_at, quiet, last_clock = None, 0.0, 0.0, False, ""
+    git_at, git_seen = 0.0, {}       # the last git stamp check, and the stamps the view was read with
     last_frame: tuple | None = None  # what is on screen; None forces a repaint
     if poller is not None and (own_pane := tmux.DIALECT.own_pane()):
         from brindle.pro import status as org_status
@@ -1048,28 +1067,44 @@ def _loop(stdscr, repo_root: str | None, sidebar: bool = False,
         braid = (logo.image(ask=viewed or not quiet) if logo is not None and h >= 18 else None) \
             or ("", 0)
         width = max(1, w - 2)  # text starts at column 1, after the selection bar
-        snap_changed = stale
-        if stale:
+        # The git files of the shown worktrees move with no commit or tmux change
+        # (an edit, a stage), so they are stamped on the idle cadence and read again
+        # when a stamp moved.
+        if time.time() - git_at >= IDLE_SECONDS:
+            git_at = time.time()
+            if _git_stamp(snap) != git_seen:
+                stale = True
+        # The full read: after a key, a commit, a failed pass or a git change (stale),
+        # or when the tmux look is due. A tick that is neither only redraws, below.
+        snap_changed = stale or time.time() - refreshed_at >= TMUX_LOOK_SECONDS
+        if snap_changed:
+            version = db.data_version()     # before the read: a commit made during it stays pending
             try:
                 panes = look.take(time.time())
             except tmux.TmuxTimeout as e:
                 # A hung server: keep the last snapshot on screen (an empty
                 # pane list would show every agent as stopped) and say so.
                 state.notice = f"{str(e).partition(':')[0]}; showing the last snapshot"
+                refreshed_at = time.time() - TMUX_LOOK_SECONDS + IDLE_SECONDS   # asked again at the idle pace
             else:
                 snap = view.snapshot(db, repo_root, panes=panes, read_screens=look.fresh)
                 pilot = view.autopilot_entry(db, repo_root, panes=panes, root_id=own_root)
+                # The baseline is what this read counted (only a read that ran sets it):
+                # a git change since that count, even mid-read, stays pending.
+                git_seen = _git_observed(snap)
+                # Local figures come from the read they were summed over, also while help hides
+                # them (a held key re-reads, so it re-totals too).
+                spend = watch_costs.local(db, repo_root, snap)
+                refreshed_at = look.at      # a read with kept panes doesn't put off the next look
             stale = False
-            seen_version, refreshed_at = db.data_version(), time.time()
+            seen_version = version
         # Re-rendered every pass: folding, filtering and `?` change it between refreshes.
+        drawn_at = time.time()
         if state.help:
             lines = help_lines(width, bool(os.environ.get("TMUX")), sidebar)
             selected = None
         else:
-            # Local figures follow every redraw (held for a second so a held key
-            # doesn't re-total the history); the network ones come from the feed's thread.
-            if time.time() - spend_at >= 1.0 or snap_changed:
-                spend, spend_at = watch_costs.local(db, repo_root, snap), time.time()
+            # The network figures come from the feed's thread.
             lines = render(snap, time.time(), width, pilot, state, costs=(spend, feed.get()),
                            messages=poller.saved if poller is not None else None)
             selected = selection(state, lines)
@@ -1117,15 +1152,17 @@ def _loop(stdscr, repo_root: str | None, sidebar: bool = False,
             shown = image
 
         key = _read_key(stdscr, state)
-        # A complete frame, nothing typed, nothing committed, no notice to expire and
-        # the slow tmux refresh not yet due: this tick has nothing to do.
-        # Waiting here, not looping back, keeps a quiet tick from re-rendering or
-        # re-totalling spend; it ends on a key, a commit, or the slow refresh being due.
+        # A complete frame, nothing typed, nothing committed, no notice to expire, no
+        # redraw due for the ages, no git stamp check or tmux look due: this tick has
+        # nothing to do. Waiting here, not looping back, keeps a quiet tick from
+        # reading or re-rendering; it ends on a key, a commit, or one of those being due.
         quiet = False
         while (key == -1 and last_frame is not None and not stale
                and not (notice and time.time() < notice_until)
                and db.data_version() == seen_version
-               and time.time() - refreshed_at < IDLE_SECONDS
+               and time.time() - git_at < IDLE_SECONDS
+               and time.time() - refreshed_at < TMUX_LOOK_SECONDS
+               and time.time() - drawn_at < IDLE_SECONDS
                and time.strftime("%H:%M") == last_clock):
             quiet = True
             key = _read_key(stdscr, state)
@@ -1155,11 +1192,11 @@ def _loop(stdscr, repo_root: str | None, sidebar: bool = False,
             continue
         action = handle_key(state, key, lines, visible, sidebar)
         if action == "refresh":
-            stale = True
-            # Only the idle clock (or a notice, or the minute, running out) with
-            # nothing committed keeps the tmux look: a key or a commit may mean
-            # a pane came or went.
+            # An idle tick (the clock alone) reads nothing: the full read is due with
+            # the tmux look, see above. A key or a commit may mean a pane came or
+            # went, so it re-reads now, and the tmux look with it.
             if key != -1 or db.data_version() != seen_version:
+                stale = True
                 look.invalidate()
         elif action == "quit":
             if not own_root:

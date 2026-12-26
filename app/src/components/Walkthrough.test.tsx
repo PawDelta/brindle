@@ -64,7 +64,7 @@ it.each([true, false])("navigates every step forward and back, including newly m
       fireEvent.click(screen.getByRole("tab", { name: "General" }));
       const reads = daemon.requests.filter((r) => r.path === "/sessions").length;
       await act(async () => {
-        daemon.publish("message.queued", { agent_id: "sup1" });
+        daemon.publish("session.changed", { agent_id: "sup1" });
         await flush();
       });
       expect(daemon.requests.filter((r) => r.path === "/sessions").length).toBeGreaterThan(reads);

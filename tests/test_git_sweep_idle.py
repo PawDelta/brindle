@@ -3,9 +3,103 @@ from types import SimpleNamespace
 
 import pytest
 
-from brindle import git, status_cache
+from brindle import bus, git, status_cache
+from brindle.daemon import events
 from brindle.daemon.events import Feed
 from brindle.db import Agent, DB, Workspace
+
+
+def test_finished_workspaces_defer_status_but_detect_head_changes(db, tmp_path):
+    counted = []
+    panes = {"live": True}
+    common = tmp_path / "common"
+    base_ref = common / "refs" / "heads" / "main"
+    base_ref.parent.mkdir(parents=True)
+    base_ref.write_text("a" * 40)
+
+    def status(path, base):
+        name = os.path.basename(path)
+        counted.append(name)
+        if not os.path.exists(os.path.join(path, ".git")):
+            raise FileNotFoundError(path)
+        dirty = ["edit.py"] if os.path.exists(os.path.join(path, "edit.py")) else []
+        behind = int(base_ref.read_text().startswith("b"))
+        return git.Status(name, base, 0, behind, dirty, None)
+
+    for order, name in enumerate(("finished", "resumed", "live")):
+        path = tmp_path / name
+        path.mkdir()
+        private = common / "worktrees" / name
+        private.mkdir(parents=True)
+        (path / ".git").write_text(f"gitdir: ../common/worktrees/{name}\n")
+        (private / "commondir").write_text("../..\n")
+        (private / "HEAD").write_text("ref: refs/heads/finished" if name == "finished" else "a" * 40)
+        db.add_workspace(Workspace(name, "/repo", name, "worktree", name, "main", str(path), None, name, order))
+        db.add_agent(Agent(name, name, "supervisor", "claude", None, "interactive",
+                           "idle" if name == "live" else "done", name, None, 0))
+    packed = common / "packed-refs"
+    packed.write_text(f"{'a' * 40} refs/heads/finished\n")
+
+    feed = Feed(db, panes=lambda: panes, git_status=status)
+    assert {msg["workspace_id"] for msg in feed.tick(0) if msg["type"] == "git"} == {
+        "finished", "resumed", "live",
+    }
+
+    # An amend can change HEAD without changing the status counts.
+    counted.clear()
+    (common / "worktrees" / "resumed" / "HEAD").write_text("c" * 40)
+    assert not [msg for msg in feed.tick(events.GIT_SECONDS) if msg["type"] == "git"]
+    assert counted == ["resumed", "live"]
+    assert "resumed" in {event["workspace_id"] for event in bus.tail(db, kinds=("session.changed",))}
+
+    counted.clear()
+    base_ref.write_text("b" * 40)
+    for now in (2 * events.GIT_SECONDS, events.GIT_IDLE_SECONDS, 2 * events.GIT_IDLE_SECONDS):
+        feed.tick(now)
+    assert counted == ["live"] * 3
+
+    # A newly connected feed still gets the finished rows' last counts.
+    other = Feed(db, panes=lambda: panes, git_status=status)
+    assert {msg["workspace_id"]: msg["status"]["behind"]
+            for msg in other.tick(2 * events.GIT_IDLE_SECONDS) if msg["type"] == "git"} == {
+        "finished": 0, "resumed": 0, "live": 1,
+    }
+
+    db.update_agent("resumed", status="idle")
+    panes["resumed"] = True
+    for name in ("finished", "resumed", "live"):
+        (tmp_path / name / "edit.py").touch()
+    counted.clear()
+    messages = feed.tick(2 * events.GIT_IDLE_SECONDS + events.GIT_SECONDS)
+    assert counted == ["resumed", "live"]
+    assert {msg["workspace_id"]: msg["status"]["dirty_files"] for msg in messages if msg["type"] == "git"} == {
+        "resumed": ["edit.py"], "live": ["edit.py"],
+    }
+
+    counted.clear()
+    messages = feed.tick(events.GIT_FINISHED_SECONDS)
+    assert counted == ["finished", "resumed", "live"]
+    assert {msg["workspace_id"]: msg["status"]["dirty_files"] for msg in messages if msg["type"] == "git"} == {
+        "finished": ["edit.py"],
+    }
+
+    dotgit = tmp_path / "finished" / ".git"
+    pointer = dotgit.read_text()
+    dotgit.unlink()
+    feed.tick(events.GIT_FINISHED_SECONDS + events.GIT_SECONDS)
+    dotgit.write_text(pointer)
+    counted.clear()
+    feed.tick(events.GIT_FINISHED_SECONDS + 2 * events.GIT_SECONDS)
+    assert counted == ["finished", "resumed", "live"]
+
+    # Another checkout can move a finished one's branch and pack it again: only packed-refs shows it.
+    counted.clear()
+    packed.write_text(f"{'a' * 40} refs/heads/finished\n{'d' * 40} refs/heads/other\n")
+    feed.tick(events.GIT_FINISHED_SECONDS + 3 * events.GIT_SECONDS)
+    assert "finished" not in counted
+    packed.write_text(f"{'e' * 40} refs/heads/finished\n{'d' * 40} refs/heads/other\n")
+    feed.tick(events.GIT_FINISHED_SECONDS + 4 * events.GIT_SECONDS)
+    assert "finished" in counted
 
 
 def test_unchanged_checkout_skips_status_and_head(db, tmp_path, monkeypatch):
