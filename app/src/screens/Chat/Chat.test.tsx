@@ -595,6 +595,8 @@ describe("Chat draft_isolation", () => {
     return cards;
   };
   const press = (card: HTMLElement, name: string) => act(async () => { fireEvent.click(within(card).getByRole("button", { name })); });
+  // Add opens the rule's text for editing; the second press adds it.
+  const addRule = async (card: HTMLElement) => { await press(card, "Add as a team rule"); await press(card, "Add as a team rule"); };
 
   it("a card that couldn't read what was decided offers nothing until it reads: on a link change, or asked to", async () => {
     const { store, chat, client } = sender();
@@ -622,7 +624,7 @@ describe("Chat draft_isolation", () => {
     const { store, chat, daemon, client } = sender();
     chat.messages.c_general.push(message(1, "Check inputs", { id: "c_general:1", kind: "suggestion", rule: { suggestion: "sg_1" } }));
     const [card] = await suggested(client, store);
-    await press(card, "Add as a team rule");
+    await addRule(card);
     const remove = client.chatDeleteRule.bind(client);
     let release: (() => void) | undefined;
     client.chatDeleteRule = async (...args) => {
@@ -643,7 +645,7 @@ describe("Chat draft_isolation", () => {
     const scope = within(card).getByRole("combobox", { name: "Applies to" }) as HTMLSelectElement;
     expect(scope.value).toBe("repo");
     fireEvent.change(scope, { target: { value: "org" } });
-    await press(card, "Add as a team rule");
+    await addRule(card);
     expect((await client.chatRules()).rules).toHaveLength(1);
     await press(card, "Undo");
     await waitFor(() => expect(card.dataset.state).toBe("open"));
@@ -655,7 +657,7 @@ describe("Chat draft_isolation", () => {
     chat.messages.c_general.push(message(1, "Check inputs", { id: "c_general:1", kind: "suggestion", rule: { suggestion: "sg_1" } }));
     const [card] = await suggested(client, store);
     fireEvent.change(within(card).getByRole("combobox", { name: "Applies to" }), { target: { value: "org" } });
-    await press(card, "Add as a team rule");
+    await addRule(card);
     const [rule] = (await client.chatRules()).rules;
     await client.chatPutRule(rule.name, { text: rule.text, scope: { kind: "repos", repos: ["github.com/acme/api"] } });
     await press(card, "Undo");
@@ -671,13 +673,13 @@ describe("Chat draft_isolation", () => {
       message(2, "Pin dependencies", { id: "c_general:2", kind: "suggestion", rule: { suggestion: "sg_2" } }),
     );
     const [added, declined] = await suggested(client, store);
-    await press(added, "Add as a team rule");
+    await addRule(added);
     await press(added, "Undo");
     await waitFor(() => expect(within(added).getByRole("alert")).toBeTruthy());
     expect(added.dataset.state).toBe("added");
     await press(declined, "Not now");
     await press(declined, "Undo");
-    await press(declined, "Add as a team rule");
+    await addRule(declined);
     // Undo opens the card again on the server, so the next decision is a first one.
     expect(daemon.chatDecisions.filter((d) => d.suggestion === "sg_2").map((d) => [d.action, d.expect_undecided]))
       .toEqual([["not_now", true], ["undo", undefined], ["add", true]]);
@@ -698,7 +700,7 @@ describe("Chat draft_isolation", () => {
     // that still stands beside it, which Undo removes.
     await client.chatPutRule("team/left", { text: "Left behind", scope: { kind: "org" } });
     daemon.chatRuled.set("sg_1 c_general", { decision: "not_now", rule: "team/left", committed: null });
-    await press(card, "Add as a team rule");
+    await addRule(card);
     await waitFor(() => expect(card.dataset.state).toBe("not_now"));
     expect(within(card).getByRole("alert")).toBeTruthy();
     expect((await client.chatRules()).rules.map((r) => r.name)).toEqual(["team/left"]);
@@ -719,6 +721,7 @@ describe("Chat draft_isolation", () => {
     await waitFor(() => expect(cards.map((card) => card.dataset.state)).not.toContain("checking"));
     const ordinary = cards.find((card) => !card.dataset.proposal)!;
     const outside = cards.find((card) => card.dataset.proposal)!;
+    await press(ordinary, "Add as a team rule");    // opens the text for editing
     chat.state = as("usr_b");
     await act(async () => {
       fireEvent.click(within(ordinary).getByRole("button", { name: "Add as a team rule" }));

@@ -158,7 +158,7 @@ export interface ChatPostDTO {
   mine?: boolean;
   notices?: ChatNotice[];
   /* r2: a `suggestion` message's rule: the suggestion's id, the rule's text, the repository address, and on how
-     many branches (`branches`) and by how many people (`people`) the finding was seen. */
+     many branches (`branches`) and by whom (`people`) the finding was seen. */
   rule?: ChatRuleSuggestion | null;
 }
 
@@ -167,7 +167,8 @@ export interface ChatRuleSuggestion {
   text?: string;
   repo?: string;
   branches?: number;
-  people?: number;
+  /* The names of the people the finding was seen by (current servers), or only how many (older ones). */
+  people?: string[] | number;
   /* An outside agent's proposal (server.md, "The propose body per area"): the request id that decides it, its
      area, the agent's name, and for a rule its scope, for a Library item what it is and its title. The text is
      the agent's own words. */
