@@ -29,7 +29,7 @@ import { installProbe, probeSocket, swipe, swipeDeltas } from "./probe";
 import { ChatPaneScene } from "./chatPane";
 import { teamBrindleScene } from "./teamBrindle";
 import { installPlanParts, planPartsRoutes, planPartsScene, planPartsSteps, preparePlanParts } from "./planParts";
-import { teamChatScene } from "./teamChat";
+import { sharedPlanScene, teamChatScene } from "./teamChat";
 import { ASK, DEMO, WORKER_AFTER, stream } from "./sessionDemo";
 import type { NativeDelta, NativeEvent } from "../src/screens/Session/Native/events";
 import { PAUSES } from "../src/media/setup/fixtures";
@@ -106,6 +106,7 @@ const SCENES: Record<string, Route> = {
   "chat-doc-finder-local": { screen: "chat", conv: "c_general" },
   "chat-doc-finder-picked": { screen: "chat", conv: "c_general" },
   "chat-doc-finder-empty": { screen: "chat", conv: "c_general" },
+  "chat-shared-plan": { screen: "chat", conv: "c_general" },
   "chat-off": { screen: "inbox" },
   "team-brindle": { screen: "inbox" },
   "team-brindle-sam": { screen: "inbox" },
@@ -115,6 +116,7 @@ const SCENES: Record<string, Route> = {
   "inbox-many": { screen: "inbox" },
   "inbox-thread": { screen: "inbox" },
   "inbox-rest": { screen: "inbox" },
+  "inbox-quiet": { screen: "inbox" },
   "inbox-plan": { screen: "inbox" },
   "inbox-related": { screen: "inbox" },
   "inbox-shelf": { screen: "inbox" },
@@ -635,10 +637,15 @@ if (inboxScene) {
   if (scene === "inbox-empty" || scene === "inbox-clear") daemon.data.inbox = [];
   else if (inboxDesignSteps[scene]) prepareInboxDesign(daemon, setAsideScene, scene === "inbox-set-aside-message");
   else daemon.data.inbox = scene === "inbox-news" ? inboxNews : scene === "inbox-many" ? inboxMany : inboxMain;
+  if (scene === "inbox-quiet") {
+    prepareInboxDesign(daemon, false, false);
+    localStorage.removeItem("brindle.inbox.chatHintDismissed");
+    daemon.data.inbox = [inboxMain[0]!, { ...inboxMain[2]!, kind: "proposed_checks", reason: "Proposed checks", agent_id: "sup-0", root_id: "sup-0", detail: "Proposed checks for acme-api" } as never, ...inboxNews.slice(2)];
+  }
   if (scene === "inbox-empty" && daemon.data.account?.signed_in) {
     daemon.data.account = { ...daemon.data.account, orgs: [] };
   }
-  if (scene === "inbox" || scene === "inbox-clear" || scene === "inbox-thread") seedDoneToday();
+  if (scene === "inbox" || scene === "inbox-quiet" || scene === "inbox-clear" || scene === "inbox-thread") seedDoneToday();
   else localStorage.removeItem("brindle.inbox.triage");
 }
 // Team chat (shots/teamChat.ts; app/e2e/chat.e2e.ts): a mention in #general, listed in the Inbox.
@@ -675,13 +682,17 @@ if (scene.startsWith("chat-doc-finder")) {
     return id === "warmup" ? { ...doc, design: { rev: 1, reviewers: [{ sub: "u_maya" }, { sub: "u_jon" }], sign_offs: [{ sub: "u_maya", rev: 1 }] } } : doc;
   };
 }
+if (scene === "chat-shared-plan") {
+  sharedPlanScene(daemon, client);
+  if (daemon.data.account?.signed_in) daemon.data.account = { ...daemon.data.account, name: "David Rivera" };
+}
 // The @brindle journey (shots/teamBrindle.ts; app/e2e/team-chat-brindle.e2e.ts), as David or as Sam.
 if (scene === "team-brindle" || scene === "team-brindle-sam") teamBrindleScene(daemon, client, scene === "team-brindle" ? "david" : "sam");
 if (libraryUxScene(scene)) installLibraryUx(client, scene);
 if (libraryScene) installLibrary(client);
 if (planPartsScene(scene)) installPlanParts(client, scene);
 if (inboxScene) installThreads(client);
-if (inboxDesignSteps[scene] && scene !== "inbox-empty" && !setAsideScene) installInboxThreads(client);
+if ((inboxDesignSteps[scene] || scene === "inbox-quiet") && scene !== "inbox-empty" && !setAsideScene) installInboxThreads(client);
 // Loading: the first inbox never arrives.
 if (scene === "inbox-loading") Object.assign(client, { inbox: () => new Promise(() => {}) });
 const sync = startSync({ client, store, connect: daemon.connect });

@@ -116,7 +116,7 @@ def record(db: DB, repo_root: str, kind: str, *, agent_id: str | None = None,
         task=_trim(task, TASK_CHARS), result=_trim(result, RESULT_CHARS),
         tokens=_tokens_json(delta), mark=mark,
     )
-    db.prune_history(repo_root, CAP_PER_REPO)
+    db.prune_history(repo_root, CAP_PER_REPO, lambda: _archived_parents(0.0))
 
 
 def record_safely(db: DB, repo_root: str, kind: str, *, agent=None, usage: Usage | None = None,
@@ -341,12 +341,14 @@ def session_tokens(db: DB, root: Agent) -> int:
     edges.extend((t.agent_id, t.caller_id) for t in db.list_tasks() if t.agent_id and t.caller_id)
     while found := {child for child, parent in edges if parent in ids} - ids:   # a removed worker may have assigned
         ids |= found
-    # A turn commits its row and mark together. Read both at the same point,
-    # then release the snapshot before walking transcripts.
+    # A turn commits its row and mark together, and pruning moves a row into the
+    # carried total in one step. Read all at the same point, then release the
+    # snapshot before walking transcripts.
     with db.snapshot():
         recorded = db.history_tokens(None, sorted(ids))
+        carried = db.carried_tokens(sorted(ids))
         live = [(a, db.get_usage_mark(a.id)) for aid in ids if (a := db.get_agent(aid)) is not None]
-    total = sum(tokens_total(t) for rows in recorded.values() for t in rows)
+    total = carried + sum(tokens_total(t) for rows in recorded.values() for t in rows)
     for a, mark in live:
         if identity_lock.locked_by(a.id):
             continue

@@ -7,6 +7,7 @@ The files must equal pawdelta-web's copies. Set PAWDELTA_WEB to a pawdelta-web c
 PAWDELTA_WEB_REF to a branch or commit there, to read its fixtures from git instead of the working tree)
 to compare them."""
 
+import asyncio
 import json
 import os
 from pathlib import Path
@@ -75,7 +76,8 @@ def test_what_the_server_says_about_brindle_reaches_the_app_as_it_came(db, monke
     assert member["ai"] is True
     assert maya["presence"] == fixture("member_presence")["presence"]
 
-    [reply] = routes_chat.chat_thread(db, {"conv": CONV, "root": str(answer["root"])}, {})["messages"]
+    page = asyncio.run(routes_chat.chat_thread({"conv": CONV, "root": str(answer["root"])}, {}))
+    [reply] = page["messages"]
     assert (reply["sources"], reply["kind"], reply["by"]["kind"]) == (
         answer["sources"], answer["kind"], answer["by"]["kind"])
 

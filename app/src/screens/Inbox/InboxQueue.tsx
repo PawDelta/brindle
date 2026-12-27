@@ -24,7 +24,7 @@ import { CHAT_CHANGED } from "../../api/events";
 import type { OpenUrl } from "../../api/open";
 import type { InboxItemDTO, PersonDTO, PlanThreadDTO, SharedDesignDTO } from "../../api/schema";
 import { BrindleAvatar } from "../../components/BrindleAvatar";
-import { CheckIcon, ChevronRightIcon, FileIcon, GearIcon, LockIcon } from "../../components/icons";
+import { CheckIcon, ChevronRightIcon, CloseIcon, FileIcon, GearIcon, LockIcon } from "../../components/icons";
 import { OrgSwitchPrompt } from "../../components/OrgSwitchPrompt";
 import { PersonAvatar } from "../../components/PersonAvatar";
 import { StateMark } from "../../components/StateMark";
@@ -823,7 +823,7 @@ export function InboxQueue({ items, synced, fresh, actions, client, refresh, ctx
         {anyChat && hint && (
           <p className="iq-calm" role="note" data-testid="chat-hint">
             Work requests, comments and replies in threads you follow arrive here. Mentions and direct messages are in Chat.
-            <button type="button" className="aside" onClick={() => { dismissChatHint(); setHint(false); }}>Got it</button>
+            <button type="button" aria-label="Hide this note" className="ml-auto grid size-6 place-items-center rounded-md text-ink-3 hover:text-ink" onClick={() => { dismissChatHint(); setHint(false); }}><CloseIcon size={14} /></button>
           </p>
         )}
         {clear ? (
@@ -835,7 +835,7 @@ export function InboxQueue({ items, synced, fresh, actions, client, refresh, ctx
                 {ctx.working.agents > 0 ? ` ${ctx.working.agents} agent${ctx.working.agents === 1 ? " is" : "s are"} working in ${ctx.working.sessions} session${ctx.working.sessions === 1 ? "" : "s"}; what` : " What"} needs you shows up here and on the sidebar's Inbox.
               </span>
             </div>
-            <OrgSwitchPrompt client={client} surface="inbox" className="mt-s2 px-[10px]" refresh={refresh}
+            <OrgSwitchPrompt client={client} surface="inbox" className="mt-s2 pr-[10px]" refresh={refresh}
               onOpenAccount={ctx.onNavigate && (() => ctx.onNavigate?.({ screen: "account" }))} />
           </>
         ) : (
@@ -892,9 +892,6 @@ export function InboxQueue({ items, synced, fresh, actions, client, refresh, ctx
             ))}
           </details>
         )}
-      </div>
-      <div className="iq-keys" aria-label="Keys">
-        <span><kbd>J</kbd><kbd>K</kbd> move</span><span><kbd>⏎</kbd> send or open</span><span><kbd>E</kbd> done</span><span><kbd>H</kbd> later</span><span><kbd>U</kbd> put back</span>
       </div>
       {reviewRoot !== null && <InboxReviewSheet key={reviewRoot} root={reviewRoot} openUrl={ctx.openUrl} onClose={() => setReviewRoot(null)} />}
     </>

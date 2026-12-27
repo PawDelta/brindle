@@ -3,7 +3,7 @@
    opens; when the server could not be asked, it says the replies may be out of date. There is no Threads
    page. */
 
-import type { ReactElement } from "react";
+import { useEffect, type ReactElement } from "react";
 import type { AnalysisDoc, DaemonClient } from "../../api/client";
 import { ArrowLeftIcon, CloseIcon } from "../../components/icons";
 import type { Route } from "../../routes";
@@ -47,6 +47,13 @@ export function ThreadPanel({ client, conv, root, people, linkable, at, onClose,
   const { fresh, requireAccount } = useAccountGuard(conv);
   const pickLink = (doc: AnalysisDoc) => { if (fresh()) setLinked(doc); };
   const w = hold.window;
+  // The plans an "@" offers are read once one is typed.
+  const mentioning = text.includes("@");
+  useEffect(() => {
+    if (mentioning) linkable.refresh();
+    // refresh is new on each render; only the "@" asks.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [mentioning]);
   const count = first?.replies;
   const row = useAppState((s) => s.chat.convs[conv]);
   const titleOf = useConvTitle();
@@ -86,6 +93,7 @@ export function ThreadPanel({ client, conv, root, people, linkable, at, onClose,
         readSeq={0}
         onEnd={markRead}
         watermark={w?.watermark}
+        restored={w?.restored}
         at={scrollTarget}
         renderRow={(m, continued) => (
           <MessageRow message={m} me={me} continued={continued} client={client} navigate={navigate} thread

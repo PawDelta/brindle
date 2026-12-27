@@ -2212,6 +2212,7 @@ def serve(*, unix: bool = True, tcp: bool = False, idle_exit: bool = False) -> d
     """Run the daemon in this process until it's stopped. Returns its info."""
     from brindle.daemon.app import build_app
     from brindle.daemon.auth import new_token
+    from brindle.daemon.routes_chat import stop_chat_routes
 
     parent = _app_parent()      # before anything is started that would inherit it
     _raise_file_limit()
@@ -2290,6 +2291,7 @@ def serve(*, unix: bool = True, tcp: bool = False, idle_exit: bool = False) -> d
             if resumer is not None:
                 resumer.cancel()
             began = time.monotonic()
+            stop_chat_routes()
             try:
                 await stop_chat_link(chat)
                 await stop_live_docs(live)
