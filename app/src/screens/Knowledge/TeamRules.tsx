@@ -5,17 +5,18 @@
    rule back as it was. The list sits beside Decisions and shares its card (DecisionCard), kept a list of its own. */
 
 import { useCallback, useContext, useEffect, useMemo, useRef, useState, useSyncExternalStore, type FormEvent, type ReactElement } from "react";
-import type { DaemonClient, TeamRuleDTO, TeamRulesDTO, TeamRuleScope } from "../../api/client";
+import type { ChatSuggestionCard, DaemonClient, TeamRuleDTO, TeamRulesDTO, TeamRuleScope, TeamRuleScopeKind } from "../../api/client";
 import { DaemonError } from "../../api/errors";
 import { plain } from "../../api/wording";
 import { button, card, field, h2, main, notice, quiet } from "../../components/ui";
 import { chatConvs } from "../../store/chat";
 import { chatAccountFresh, verifiedChatAccount, type ChatAccount } from "../../store/chatAccount";
 import { StoreContext, useStore } from "../../store/useStore";
+import { ADDED_FOR, ALREADY_DECIDED, seenOn } from "../Chat/RuleSuggestion";
 import { DecisionCard } from "./KnowledgeScreen";
 
 export interface TeamRulesProps {
-  client: Pick<DaemonClient, "chatRules" | "chatPutRule" | "chatDeleteRule">;
+  client: Pick<DaemonClient, "chatRules" | "chatPutRule" | "chatDeleteRule" | "chatSuggestions" | "chatDecide">;
   /* The repository addresses a rule may be scoped to (the person's channels' linked repositories). */
   repos: string[];
   canEdit: boolean;
@@ -104,6 +105,40 @@ function RuleForm({ rule, repos, busy, onSave, onCancel, onKeep, deleted }: {
   );
 }
 
+/* The Library's short scope choices for a suggestion (the chat card keeps its own labels): a suggestion is decided
+   here, for the whole team, so the channel is not offered. */
+const SUGGESTION_SCOPES: { id: TeamRuleScopeKind; label: (repo: string) => string }[] = [
+  { id: "repo", label: (repo) => (repo ? `Only ${repo}` : "Only this repository") },
+  { id: "org", label: () => "Every repository" },
+];
+
+/* A rule brindle suggests from the team's findings, not yet decided. */
+function SuggestedRule({ suggestion: s, busy, onAdd, onNotNow }: {
+  suggestion: ChatSuggestionCard; busy: boolean;
+  onAdd(scope: TeamRuleScopeKind): void;
+  onNotNow(): void;
+}) {
+  const [scope, setScope] = useState<TeamRuleScopeKind>(s.repo ? "repo" : "org");
+  const where = [s.repo, seenOn(s)].filter(Boolean).join(" · ");
+  return (
+    <li className={`${card} flex flex-col gap-s1 px-s2 py-s2`} data-suggestion={s.suggestion}>
+      <p className="whitespace-pre-wrap break-words text-sm">{s.text}</p>
+      {where && <p className="break-words text-xs text-ink-2">{where}</p>}
+      <div className="flex flex-wrap items-center gap-1.5">
+        <select className="min-h-6 max-w-full rounded-[var(--r)] border border-transparent bg-surface-2 px-1.5 py-px text-xs text-ink focus-visible:border-ink"
+          aria-label="Applies to" value={scope} disabled={busy} onChange={(e) => setScope(e.target.value as TeamRuleScopeKind)}>
+          {SUGGESTION_SCOPES.map((o) => <option key={o.id} value={o.id}>{o.label(s.repo ?? "")}</option>)}
+        </select>
+        <button type="button" className={`${main} px-[9px] text-xs`} disabled={busy} onClick={() => onAdd(scope)}>Add</button>
+        <button type="button" className={`${quiet} px-[9px] text-xs`} disabled={busy} onClick={onNotNow}>Not now</button>
+      </div>
+      {scope === "repo"
+        ? <p className="text-xs text-ink-3">Adds it to your copy of the repository for you to commit.</p>
+        : <p className="text-xs text-ink-3">Adding it shares it with every member's agents.</p>}
+    </li>
+  );
+}
+
 export function TeamRules(props: TeamRulesProps): ReactElement {
   const store = useContext(StoreContext);
   const chat = useSyncExternalStore(store?.subscribe ?? none, () => store?.getState().chat ?? null);
@@ -126,6 +161,9 @@ function AccountRules({ client, repos, canEdit, account }: TeamRulesProps & { ac
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [undo, setUndo] = useState<Undo | null>(null);
+  const [suggestions, setSuggestions] = useState<ChatSuggestionCard[]>([]);
+  const [added, setAdded] = useState<string | null>(null);   // the last suggestion's add, said once
+  const suggestAsked = useRef(0);
   const pendingAdd = useRef<TeamRuleDTO | undefined>(undefined);
   const asked = useRef(0);
   const refresh = useCallback((got: TeamRulesDTO) => {
@@ -142,6 +180,13 @@ function AccountRules({ client, repos, canEdit, account }: TeamRulesProps & { ac
         setLoad({ state: "failed", error: plain(String(e)) });
       });
   }, [client, account, fresh, refresh, load]);
+  // The team's undecided suggestions: a failed read shows none, and a suggestion is only decided by a member.
+  const readSuggestions = useCallback(() => {
+    if (!fresh()) return;
+    const n = ++suggestAsked.current;
+    client.chatSuggestions(account).then((got) => n === suggestAsked.current && fresh() && setSuggestions(got.suggestions),
+      () => n === suggestAsked.current && fresh() && setSuggestions([]));
+  }, [client, account, fresh]);
   // One read per open: Strict Mode (the development build) replays this effect, and two reads at once
   // were one more than the screen keeps.
   const readFor = useRef<TeamRulesProps["client"] | null>(null);
@@ -149,7 +194,27 @@ function AccountRules({ client, repos, canEdit, account }: TeamRulesProps & { ac
     if (readFor.current === client) return;
     readFor.current = client;
     read();
-  }, [client, read]);
+    if (canEdit) readSuggestions();
+  }, [client, read, canEdit, readSuggestions]);
+
+  // Add or Not now on a suggestion: the server decides it once for the team, so the list is read again after.
+  const decideSuggestion = async (s: ChatSuggestionCard, action: "add" | "not_now", scope?: TeamRuleScopeKind) => {
+    if (!fresh() || busy) return;
+    setBusy(true);
+    setError(null);
+    setAdded(null);
+    try {
+      await client.chatDecide(s.suggestion, action === "add" && scope
+        ? { action, scope, text: s.text, expect_undecided: true }
+        : { action, expect_undecided: true }, account);
+      if (fresh() && action === "add" && scope) setAdded(`Added as a team rule · ${ADDED_FOR[scope](s.repo ?? "")}`);
+    } catch (e) {
+      if (fresh()) setError(e instanceof DaemonError && e.code === "already_decided" ? ALREADY_DECIDED : plain(e instanceof Error ? e.message : String(e)));
+    }
+    if (fresh()) setBusy(false);
+    readSuggestions();
+    if (action === "add") read();   // the team rule it wrote is in the list now
+  };
 
   const rules = load.state === "loaded" ? load.got.rules : [];
   const changed = !!editing && load.state === "loaded" && !matchesChange(load.got, { name: editing.name, expected: editing });
@@ -250,9 +315,20 @@ function AccountRules({ client, repos, canEdit, account }: TeamRulesProps & { ac
       )}
       {error && !changed && <div role="alert" className={notice}>{error} <button type="button" className={quiet} disabled={busy} onClick={read}>Reload</button></div>}
       {load.state === "failed" && <div role="alert" className={notice}>Team rules couldn't be loaded: {load.error} <button type="button" className={button} onClick={read}>Try again</button></div>}
-      {load.state === "loaded" && rules.length === 0 && editing === null && <p className="text-sm text-ink-2">No team rules yet. Add one here, or from a rule suggestion in a channel.</p>}
+      {added && <p role="status" className={notice} data-testid="team-rules-added">{added}.</p>}
+      {canEdit && suggestions.length > 0 && (
+        <section className="flex flex-col gap-s1 pt-s3" aria-label="Suggested rules" data-testid="team-rules-suggested">
+          <h3 className="text-sm font-medium">Suggested</h3>
+          <ul className="grid gap-s2 lg:grid-cols-2">
+            {suggestions.map((s) => <SuggestedRule key={s.suggestion} suggestion={s} busy={busy}
+              onAdd={(scope) => void decideSuggestion(s, "add", scope)} onNotNow={() => void decideSuggestion(s, "not_now")} />)}
+          </ul>
+        </section>
+      )}
+      {load.state === "loaded" && rules.length === 0 && suggestions.length === 0 && editing === null && <p className="text-sm text-ink-2">No team rules yet. Add one here.</p>}
+      {rows.length > 0 && suggestions.length > 0 && <h3 className="pt-s3 text-sm font-medium">In use</h3>}
       {rows.length > 0 && (
-        <ul className="grid gap-s2 lg:grid-cols-2">
+        <ul className={`grid gap-s2 lg:grid-cols-2${suggestions.length > 0 ? " mt-s1" : ""}`}>
           {rows.map((rule) => editing && editing.name === rule.name
             ? <li key={rule.name}><RuleForm rule={rule} repos={repos} busy={busy} deleted={!!deleted} onSave={(text, scope) => save(rule, text, scope)}
                 onKeep={changed && !deleted ? () => { setEditing(rule); setError(null); } : undefined}

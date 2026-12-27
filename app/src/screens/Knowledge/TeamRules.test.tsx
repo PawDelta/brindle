@@ -1,7 +1,7 @@
-import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { StrictMode } from "react";
 import { afterEach, expect, it } from "vitest";
-import { DaemonClient, type TeamRuleDTO } from "../../api/client";
+import { DaemonClient, type ChatSuggestionCard, type TeamRuleDTO } from "../../api/client";
 import { createAppStore } from "../../store/store";
 import { StoreContext } from "../../store/useStore";
 import { BASE_URL, TOKEN } from "../../test/fakeDaemon";
@@ -34,9 +34,75 @@ function library() {
       version++;
       return snapshot();
     },
+    chatSuggestions: async () => ({ suggestions: [] }),
+    chatDecide: async () => ({}),
   };
   return { client, rules, snapshot };
 }
+
+const suggestion = (name: string): ChatSuggestionCard => ({
+  suggestion: name, text: `Rule ${name}`, repo: "github.com/acme/api", branches: 2, people: ["Maya Chen"], at: 1,
+});
+
+// The suggestions still undecided: a decision takes its suggestion off the list, as the server does.
+function suggesting(list: ChatSuggestionCard[]) {
+  const { client: base } = library();
+  const open = new Set(list.map((s) => s.suggestion));
+  const decisions: [string, unknown][] = [];
+  const client: TeamRulesProps["client"] = {
+    ...base,
+    chatSuggestions: async () => ({ suggestions: list.filter((s) => open.has(s.suggestion)) }),
+    chatDecide: async (name, body) => {
+      decisions.push([name, body]);
+      open.delete(name);
+      return {};
+    },
+  };
+  return { client, decisions };
+}
+
+// The row of one suggestion, once it is listed.
+const suggested = (name: string) => waitFor(() => {
+  const row = document.querySelector<HTMLElement>(`[data-suggestion="${name}"]`);
+  if (!row) throw new Error(`${name} not listed yet`);
+  return row;
+});
+
+it("suggested rules: each is listed with its repository and the people who saw it", async () => {
+  const { client } = suggesting([suggestion("s1")]);
+  openRules(client);
+  const row = await suggested("s1");
+  expect(row.textContent).toContain("github.com/acme/api");
+  expect(row.textContent).toContain("Maya Chen");
+});
+
+it("suggested rules: Add decides it for the team with the scope picked, and the list drops it", async () => {
+  const { client, decisions } = suggesting([suggestion("s1")]);
+  openRules(client);
+  const row = await suggested("s1");
+  const scope = within(row).getByRole<HTMLSelectElement>("combobox", { name: "Applies to" });
+  // A suggestion offers the repository and org scopes only: the channel choice is the chat card's.
+  expect([...scope.options].map((o) => o.value)).toEqual(["repo", "org"]);
+  fireEvent.change(scope, { target: { value: "org" } });
+  await act(async () => { fireEvent.click(within(row).getByRole("button", { name: "Add" })); });
+  expect(decisions).toEqual([["s1", { action: "add", scope: "org", text: "Rule s1", expect_undecided: true }]]);
+  await waitFor(() => expect(document.querySelector('[data-suggestion="s1"]')).toBeNull());
+});
+
+it("suggested rules: Not now decides it without a scope, and the list drops it", async () => {
+  const { client, decisions } = suggesting([suggestion("s1")]);
+  openRules(client);
+  const row = await suggested("s1");
+  await act(async () => { fireEvent.click(within(row).getByRole("button", { name: "Not now" })); });
+  expect(decisions).toEqual([["s1", { action: "not_now", expect_undecided: true }]]);
+  await waitFor(() => expect(document.querySelector('[data-suggestion="s1"]')).toBeNull());
+});
+
+it("suggested rules: nothing is shown when there are none", async () => {
+  openRules(suggesting([]).client);
+  await waitFor(() => expect(screen.getByTestId("team-rules").getAttribute("data-state")).toBe("loaded"));
+  expect(screen.queryByTestId("team-rules-suggested")).toBeNull();
+});
 
 it("keeps Add unavailable during a delayed read and after failure", async () => {
   const { client, snapshot } = library();
@@ -225,6 +291,7 @@ it.each(["Create", "Undo"])("preserves an intervening edit during %s", async act
   let rules: TeamRuleDTO[] = [];
   const client = new DaemonClient({ baseUrl: BASE_URL, token: TOKEN, fetch: async (input, init) => {
     const url = new URL(String(input));
+    if (url.pathname.endsWith("/chat/suggestions")) return Response.json({ suggestions: [] });
     const snapshot = () => Response.json({ rules, version });
     if (init?.method === "PUT" || init?.method === "DELETE") {
       const name = url.pathname.split("/").pop()!;
@@ -259,6 +326,7 @@ it("does not restore a removed rule when only a cached snapshot is available", a
   const rule = { name: "first", text: "Original", scope: { kind: "org" } };
   let present = true;
   const client = new DaemonClient({ baseUrl: BASE_URL, token: TOKEN, fetch: async (input, init) => {
+    if (new URL(String(input)).pathname.endsWith("/chat/suggestions")) return Response.json({ suggestions: [] });
     if (init?.method === "DELETE") present = false;
     else if (init?.method === "PUT") present = true;
     else if (!present && new URL(String(input)).searchParams.get("fresh") === "1") {
@@ -281,6 +349,7 @@ it.each(["read", "write"])("drops rules, the editor and Undo across account chan
   let removed = false;
   let writes = 0;
   const client = new DaemonClient({ baseUrl: BASE_URL, token: TOKEN, fetch: async (input, init) => {
+    if (new URL(String(input)).pathname.endsWith("/chat/suggestions")) return Response.json({ suggestions: [] });
     if (init?.method === "PUT") {
       writes++;
       return pending;
@@ -318,7 +387,8 @@ it("says an offline copy is stale, and that a server without Team chat isn't a m
 
 it("F-library-rules-8 one open reads the rules once, though Strict Mode replays its effects", async () => {
   let reads = 0;
-  const client = new DaemonClient({ baseUrl: BASE_URL, token: TOKEN, fetch: async () => {
+  const client = new DaemonClient({ baseUrl: BASE_URL, token: TOKEN, fetch: async (input) => {
+    if (new URL(String(input)).pathname.endsWith("/chat/suggestions")) return Response.json({ suggestions: [] });
     reads++;
     return new Response(JSON.stringify({ rules: [], version: 0 }), { headers: { "content-type": "application/json" } });
   } });

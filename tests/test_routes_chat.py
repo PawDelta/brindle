@@ -1452,6 +1452,19 @@ def test_c2_unread_messages_counts_what_someone_else_said_and_did_not_take_back(
     assert row()["unread"] is True
 
 
+@pytest.mark.parametrize(("rule", "unread"), [
+    ({"suggestion": "sg_1", "repo": "github.com/acme/search"}, False),     # brindle's own card: quiet, not unread
+    ({"proposal": "wr_2", "area": "learnings"}, True),                      # an outside agent's proposal: unread
+])
+def test_c2_a_suggestion_card_leaves_a_channel_unread_and_a_proposal_does(db, monkeypatch, rule, unread):
+    signed_in(monkeypatch, MarksApi(convs={"c_general": []}))
+    client = TestClient(Starlette(routes=CHAT_ROUTES))
+    synced(db, "c_general", [{"t": "message", "seq": 1, "id": "c_general:1", "at": 1, "kind": "suggestion",
+                              "by": {"kind": "brindle"}, "text": "Pin the parser.", "rule": rule}])
+    row = client.get("/v1/chat").json()["conversations"][0]
+    assert (row["unread"], row["unread_messages"]) == (unread, 1 if unread else 0)
+
+
 def test_c2_a_read_marker_and_mute_show_at_once_and_leave_through_the_outbox_while_a_taken_handle_waits(monkeypatch):
     message = {"t": "message", "seq": 3, "id": "c_general:3", "at": 1, "by": {"kind": "person", "sub": "usr_jon"},
                "text": "hi"}

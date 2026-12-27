@@ -1791,8 +1791,15 @@ class ProposalsApi(FakeApi):
             reply["create_in_library"] = {"what": "backlog_item", "title": "Nightly fuzzing", "text": "Fuzz it nightly."}
         return reply
 
+    def suggestions(self) -> dict:
+        """The team's undecided suggestions: the one the repo-add tests decide, with its repository."""
+        return {"suggestions": [{"suggestion": "sg_1", "text": "Pin the parser.", "repo": "github.com/acme/search",
+                                 "branches": 1, "people": [], "at": 1}]}
+
     def decide(self, suggestion: str, body: dict) -> dict:
         """A pooled finding's suggestion added with scope ``repo``: the text, for the person's checkout."""
+        if "conv" in body:
+            raise chat_link.ChatError(409, "conv_not_allowed")          # a team suggestion names no conversation
         return {"decided": "added", "apply_in_repo": {"kind": "rule", "repo": "github.com/acme/search", "text": body["text"]}}
 
 
@@ -1878,9 +1885,40 @@ def test_r2_a_suggestion_added_for_one_repository_is_written_in_its_checkout(db,
     assert "Pin the parser." in committed.read_text()
 
 
-def test_a_suggestion_is_read_as_the_server_has_it_and_undone(db, tmp_path, monkeypatch):
-    """A card shows what the server says was decided. A first decision never replaces a colleague's, this
-    machine's file is named once the rule is in it, a repo add whose answer was lost is finished by undoing
+def test_a_new_team_suggestion_added_for_one_repository_is_written_in_its_checkout(db, tmp_path, monkeypatch):
+    """A team suggestion has no cached card on this machine: its repository comes from the server's list, so a
+    repo-scope Add is written in the checkout the list names (it answered no_checkout while it read the card)."""
+    api = ProposalsApi()
+    signed_in(monkeypatch, api)
+    listed = {"suggestions": [{"suggestion": "sg_new", "text": "Pin the parser.", "repo": "github.com/acme/search",
+                               "branches": 2, "people": [], "at": 1}]}
+    monkeypatch.setattr(api, "suggestions", lambda: listed, raising=False)
+    checkout = _checkout(db, tmp_path)
+    client = TestClient(Starlette(routes=CHAT_ROUTES))
+    added = client.post("/v1/chat/suggestions/sg_new/decide",
+                        json={"action": "add", "scope": "repo", "text": "Pin the parser.", "expect_undecided": True})
+    assert added.status_code == 200, added.text
+    assert Path(added.json()["committed"]).resolve().is_relative_to(checkout.resolve())
+
+
+def test_a_repo_add_for_a_suggestion_no_longer_listed_is_refused_before_the_server_decides(db, tmp_path, monkeypatch):
+    """A Library that still shows a suggestion a teammate has since decided or undone: its repo Add is refused
+    without asking the server, so the team's decision is left as it is."""
+    api = ProposalsApi()
+    signed_in(monkeypatch, api)
+    monkeypatch.setattr(api, "suggestions", lambda: {"suggestions": []}, raising=False)
+    asked: list[dict] = []
+    monkeypatch.setattr(api, "decide", lambda suggestion, body: asked.append(body) or {"decided": "added"})
+    client = TestClient(Starlette(routes=CHAT_ROUTES))
+    refused = client.post("/v1/chat/suggestions/sg_gone/decide",
+                          json={"action": "add", "scope": "repo", "text": "Pin the parser.", "expect_undecided": True})
+    assert (refused.status_code, refused.json()["error"]["code"]) == (409, "already_decided")
+    assert asked == []
+
+
+def test_a_team_suggestion_is_listed_until_decided_and_undone(db, tmp_path, monkeypatch):
+    """The Library lists a suggestion only while it is undecided. A first decision never replaces a colleague's,
+    this machine's file is named once the rule is in it, a repo add whose answer was lost is finished by undoing
     it and adding again, and adding again with other text leaves one entry, the new one."""
     from brindle import chat_cache, learned_rules
 
@@ -1890,7 +1928,11 @@ def test_a_suggestion_is_read_as_the_server_has_it_and_undone(db, tmp_path, monk
 
     def call(method, tail, body=None):
         if method == "GET":
-            return {"decision": server["decided"], "rule": None, "waiting": not server["decided"]}
+            card = {"suggestion": "sg_1", "text": "Pin the parser.", "repo": "github.com/acme/search",
+                    "branches": 1, "people": [], "at": 1}
+            return {"suggestions": [] if server["decided"] else [card]}
+        if "conv" in body:
+            raise chat_link.ChatError(409, "conv_not_allowed")          # a team suggestion names no conversation
         if body["action"] == "undo":
             if server["decided"] not in (None, body["expect"]):
                 raise chat_link.ChatError(409, "already_decided", reply={"decision": server["decided"]})
@@ -1906,41 +1948,41 @@ def test_a_suggestion_is_read_as_the_server_has_it_and_undone(db, tmp_path, monk
 
     monkeypatch.setattr(api, "_call", call, raising=False)
     monkeypatch.setattr(api, "decide", functools.partial(chat_link.ChatApi.decide, api))
-    monkeypatch.setattr(api, "suggestion", functools.partial(chat_link.ChatApi.suggestion, api), raising=False)
+    monkeypatch.setattr(api, "suggestions", functools.partial(chat_link.ChatApi.suggestions, api), raising=False)
     chat_cache.apply_events(db, ORG, CONV, [{"t": "message", "seq": 1, "id": f"{CONV}:1", "at": 1, "kind": "suggestion",
                                              "text": "Pin the parser.", "by": {"kind": "brindle"},
                                              "rule": {"suggestion": "sg_1", "repo": "github.com/acme/search"}}])
     checkout = _checkout(db, tmp_path)
     client = TestClient(Starlette(routes=CHAT_ROUTES))
 
-    def read() -> tuple:
-        got = client.get("/v1/chat/suggestions/sg_1", params={"conv": CONV})
+    def undecided() -> bool:
+        got = client.get("/v1/chat/suggestions")
         assert got.status_code == 200, got.text
-        return got.json()["decision"], got.json()["committed"]
+        return any(s["suggestion"] == "sg_1" for s in got.json()["suggestions"])
 
     def press(**body):
-        return client.post("/v1/chat/suggestions/sg_1/decide", json={"conv": CONV, **body})
+        return client.post("/v1/chat/suggestions/sg_1/decide", json=body)     # as the Library sends it: no conv
 
     add = {"action": "add", "scope": "repo", "text": "Pin the parser.", "expect_undecided": True}
     learned_rules.write_team_rule(db, str(checkout), "sg_0", "Keep this one.")
     declined = press(action="not_now", expect_undecided=True)
     assert declined.status_code == 200, declined.text
-    assert read() == ("not_now", None)
+    assert not undecided()
 
     theirs = press(**add)
     assert (theirs.status_code, theirs.json()["error"]["code"]) == (409, "already_decided")
     assert press(action="undo", expect="add:org").status_code == 409       # decided otherwise since
     assert press(action="undo", expect="not_now").status_code == 200
-    assert read() == (None, None)
+    assert undecided()
 
     server["lose"] = True
     assert press(**add).status_code == 503
-    assert read() == ("add:repo", None)                                    # decided, and not written here
+    assert not undecided()                                                 # decided, and not written here
     assert press(action="undo", expect="add:repo").status_code == 200
     added = press(**add)
     assert added.status_code == 200, added.text
     assert Path(added.json()["committed"]).resolve().is_relative_to(checkout.resolve())
-    assert read() == ("add:repo", added.json()["committed"])
+    assert not undecided()
     assert press(action="undo", expect="add:repo").status_code == 200
     assert press(**{**add, "text": "Pin the parser version."}).status_code == 200
     pack = Path(added.json()["committed"]).read_text()

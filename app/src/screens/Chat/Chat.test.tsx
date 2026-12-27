@@ -437,6 +437,18 @@ describe("Chat draft_isolation", () => {
   // By placeholder: cheap on a big page, where a role-and-name query is slow when runs share a CPU.
   const box = async (placeholder: string) => (await screen.findByPlaceholderText(placeholder)) as HTMLTextAreaElement;
 
+  it("draft_isolation a saved thread whose root is brindle's suggestion card shows the replies, not the card", async () => {
+    const store = createAppStore();
+    store.dispatch({ type: "chat_state", state: as("usr_a") });
+    const card = message(1, "Set a timeout on every HTTP call.", { replies: 1, kind: "suggestion", by: { kind: "brindle" }, rule: { suggestion: "sg_1" } });
+    const { client } = fakeChat([card, message(2, "the answer", { root: 1 })]);
+    render(<StoreContext.Provider value={store}><ChannelView client={client} conv="c_general" thread={1} navigate={vi.fn()} /></StoreContext.Provider>);
+    const panel = await screen.findByTestId("thread-panel");
+    await within(panel).findByText("the answer");
+    expect(within(panel).queryByTestId("rule-suggestion")).toBeNull();
+    expect(within(panel).queryByText("Set a timeout on every HTTP call.")).toBeNull();
+  });
+
   it("draft_isolation a second person on the same channel and thread sees none of the first person's unsent text", async () => {
     const store = open(as("usr_a"));
     fireEvent.change(await box("Message #general"), { target: { value: "for a only" } });
@@ -588,147 +600,20 @@ describe("Chat draft_isolation", () => {
     expect(result.current.map((hold) => hold.window?.messages)).toEqual([[], []]);
   });
 
-  const suggested = async (client: DaemonClient, store: ReturnType<typeof createAppStore>) => {
-    render(<StoreContext.Provider value={store}><ChannelView client={client} conv="c_general" navigate={vi.fn()} /></StoreContext.Provider>);
-    const cards = await screen.findAllByTestId("rule-suggestion");
-    await waitFor(() => expect(cards.map((card) => card.dataset.state)).not.toContain("checking"));   // each read
-    return cards;
-  };
-  const press = (card: HTMLElement, name: string) => act(async () => { fireEvent.click(within(card).getByRole("button", { name })); });
-  // Add opens the rule's text for editing; the second press adds it.
-  const addRule = async (card: HTMLElement) => { await press(card, "Add as a team rule"); await press(card, "Add as a team rule"); };
-
-  it("a card that couldn't read what was decided offers nothing until it reads: on a link change, or asked to", async () => {
-    const { store, chat, client } = sender();
-    const read = client.chatSuggestion.bind(client);
-    const failing = async () => { throw new DaemonError("not_found", "no such route", 404); };
-    const link = (to: "live" | "offline") => act(() => store.dispatch({ type: "chat_state", state: { ...chat.state, link: to } }));
-    client.chatSuggestion = failing;
-    chat.messages.c_general.push(message(1, "Check inputs", { id: "c_general:1", kind: "suggestion", rule: { suggestion: "sg_1" } }));
-    const [card] = await suggested(client, store);
-    expect(card.dataset.state).toBe("unread");
-    expect(["Add as a team rule", "Not now"].map((name) => (within(card).getByRole("button", { name }) as HTMLButtonElement).disabled))
-      .toEqual([true, true]);
-    client.chatSuggestion = read;
-    link("offline");
-    await waitFor(() => expect(card.dataset.state).toBe("open"));
-    client.chatSuggestion = failing;
-    link("live");
-    await waitFor(() => expect(card.dataset.state).toBe("unread"));
-    client.chatSuggestion = read;
-    await press(card, "Try again");
-    await waitFor(() => expect(card.dataset.state).toBe("open"));
-  });
-
-  it("leaving the screen during Undo still takes the decision back", async () => {
-    const { store, chat, daemon, client } = sender();
-    chat.messages.c_general.push(message(1, "Check inputs", { id: "c_general:1", kind: "suggestion", rule: { suggestion: "sg_1" } }));
-    const [card] = await suggested(client, store);
-    await addRule(card);
-    const remove = client.chatDeleteRule.bind(client);
-    let release: (() => void) | undefined;
-    client.chatDeleteRule = async (...args) => {
-      await new Promise<void>((resolve) => { release = resolve; });
-      return remove(...args);
-    };
-    await press(card, "Undo");
-    await waitFor(() => expect(release).toBeDefined());
-    cleanup();
-    await act(async () => release!());
-    await waitFor(() => expect(daemon.chatDecisions.map((d) => d.action)).toEqual(["add", "undo"]));
-  });
-
-  it("starts a suggestion at its repository, and Undo takes the team rule it added out again", async () => {
-    const { store, chat, client } = sender();
-    chat.messages.c_general.push(message(1, "Check inputs", { id: "c_general:1", kind: "suggestion", rule: { suggestion: "sg_1", repo: "github.com/acme/api" } }));
-    const [card] = await suggested(client, store);
-    const scope = within(card).getByRole("combobox", { name: "Applies to" }) as HTMLSelectElement;
-    expect(scope.value).toBe("repo");
-    fireEvent.change(scope, { target: { value: "org" } });
-    await addRule(card);
-    expect((await client.chatRules()).rules).toHaveLength(1);
-    await press(card, "Undo");
-    await waitFor(() => expect(card.dataset.state).toBe("open"));
-    expect((await client.chatRules()).rules).toEqual([]);
-  });
-
-  it("Undo leaves a rule whose scope someone else changed since it was added", async () => {
-    const { store, chat, client } = sender();
-    chat.messages.c_general.push(message(1, "Check inputs", { id: "c_general:1", kind: "suggestion", rule: { suggestion: "sg_1" } }));
-    const [card] = await suggested(client, store);
-    fireEvent.change(within(card).getByRole("combobox", { name: "Applies to" }), { target: { value: "org" } });
-    await addRule(card);
-    const [rule] = (await client.chatRules()).rules;
-    await client.chatPutRule(rule.name, { text: rule.text, scope: { kind: "repos", repos: ["github.com/acme/api"] } });
-    await press(card, "Undo");
-    await waitFor(() => expect(within(card).getByRole("alert")).toBeTruthy());
-    expect((await client.chatRules()).rules).toHaveLength(1);
-  });
-
-  it("a failed undo keeps the rule added, and Not now's undo lets Add send the add", async () => {
-    const { store, chat, daemon, client } = sender();
-    client.chatDeleteRule = async () => { throw new Error("library unavailable"); };
-    chat.messages.c_general.push(
-      message(1, "Check inputs", { id: "c_general:1", kind: "suggestion", rule: { suggestion: "sg_1" } }),
-      message(2, "Pin dependencies", { id: "c_general:2", kind: "suggestion", rule: { suggestion: "sg_2" } }),
-    );
-    const [added, declined] = await suggested(client, store);
-    await addRule(added);
-    await press(added, "Undo");
-    await waitFor(() => expect(within(added).getByRole("alert")).toBeTruthy());
-    expect(added.dataset.state).toBe("added");
-    await press(declined, "Not now");
-    await press(declined, "Undo");
-    await addRule(declined);
-    // Undo opens the card again on the server, so the next decision is a first one.
-    expect(daemon.chatDecisions.filter((d) => d.suggestion === "sg_2").map((d) => [d.action, d.expect_undecided]))
-      .toEqual([["not_now", true], ["undo", undefined], ["add", true]]);
-    expect((await client.chatRules()).rules).toHaveLength(2);
-  });
-
-  it("a card shows what was decided elsewhere, and only Undo changes it", async () => {
-    const { store, chat, daemon, client } = sender();
-    await client.chatPutRule("team/theirs", { text: "Validate every input", scope: { kind: "org" } });
-    daemon.chatRuled.set("sg_1 c_general", { decision: "add:org", rule: "team/theirs", committed: null });
-    chat.messages.c_general.push(message(1, "Check inputs", { id: "c_general:1", kind: "suggestion", rule: { suggestion: "sg_1" } }));
-    const [card] = await suggested(client, store);
-    expect([card.dataset.state, card.querySelector("[data-remote=rule-text]")?.textContent]).toEqual(["added", "Validate every input"]);
-    await press(card, "Undo");
-    await waitFor(() => expect(card.dataset.state).toBe("open"));
-    expect((await client.chatRules()).rules).toEqual([]);
-    // A teammate gets there first: this press changes nothing, and what they chose is shown, with the rule
-    // that still stands beside it, which Undo removes.
-    await client.chatPutRule("team/left", { text: "Left behind", scope: { kind: "org" } });
-    daemon.chatRuled.set("sg_1 c_general", { decision: "not_now", rule: "team/left", committed: null });
-    await addRule(card);
-    await waitFor(() => expect(card.dataset.state).toBe("not_now"));
-    expect(within(card).getByRole("alert")).toBeTruthy();
-    expect((await client.chatRules()).rules.map((r) => r.name)).toEqual(["team/left"]);
-    expect(card.querySelector("[data-remote=rule-text]")?.textContent).toBe("Left behind");
-    await press(card, "Undo");
-    await waitFor(() => expect(card.dataset.state).toBe("open"));
-    expect((await client.chatRules()).rules).toEqual([]);
-  });
-
-  it("decision_actor a daemon switch blocks both a rule addition and an outside proposal rejection", async () => {
+  it("brindle's own suggestion is hidden in the channel, while an agent's proposal still shows and a switch blocks it", async () => {
     const { store, chat, daemon, client } = sender();
     chat.messages.c_general.push(
       message(1, "Check inputs", { id: "c_general:1", kind: "suggestion", rule: { suggestion: "sg_1" } }),
       message(2, "Pin dependencies", { id: "c_general:2", kind: "suggestion", rule: { proposal: "wr_2", area: "learnings" } }),
     );
     render(<StoreContext.Provider value={store}><ChannelView client={client} conv="c_general" navigate={vi.fn()} /></StoreContext.Provider>);
-    const cards = await screen.findAllByTestId("rule-suggestion");
-    await waitFor(() => expect(cards.map((card) => card.dataset.state)).not.toContain("checking"));
-    const ordinary = cards.find((card) => !card.dataset.proposal)!;
-    const outside = cards.find((card) => card.dataset.proposal)!;
-    await press(ordinary, "Add as a team rule");    // opens the text for editing
+    const [outside] = await screen.findAllByTestId("rule-suggestion");
+    expect(outside.dataset.proposal).toBe("wr_2");
+    expect(screen.getAllByTestId("rule-suggestion")).toHaveLength(1);
     chat.state = as("usr_b");
-    await act(async () => {
-      fireEvent.click(within(ordinary).getByRole("button", { name: "Add as a team rule" }));
-      fireEvent.click(within(outside).getByRole("button", { name: "Not now" }));
-    });
+    await act(async () => { fireEvent.click(within(outside).getByRole("button", { name: "Not now" })); });
     expect(daemon.chatDecisions).toEqual([]);
-    expect(cards.map((card) => card.dataset.state)).toEqual(["failed", "failed"]);
+    expect(outside.dataset.state).toBe("failed");
   });
 
   it("channel_account a stale channel cannot mute the new person's conversation or discard their reply", async () => {

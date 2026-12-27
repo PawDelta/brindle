@@ -86,7 +86,8 @@ export interface ApiSchema {
   ChatSlackUrlDTO: ChatSlackUrlDTO;
   ChatSourceDTO: ChatSourceDTO;
   ChatStateDTO: ChatStateDTO;
-  ChatSuggestionDTO: ChatSuggestionDTO;
+  ChatSuggestionCardDTO: ChatSuggestionCardDTO;
+  ChatSuggestionsDTO: ChatSuggestionsDTO;
   ChatTeamRuleDTO: ChatTeamRuleDTO;
   ChatTeamRulesDTO: ChatTeamRulesDTO;
   ChatThreadsDTO: ChatThreadsDTO;
@@ -897,14 +898,15 @@ export interface ChatCreateConvDTO {
 }
 /**
  * ``POST /v1/chat/suggestions/{suggestion}/decide``: Add as a team rule (with a scope), Not now, or
- * undo the channel's decision.
+ * undo. A team suggestion takes no ``conv`` (the Library decides it); an outside agent's proposal names
+ * the conversation its card is in.
  *
  * This interface was referenced by `ApiSchema`'s JSON-Schema
  * via the `definition` "ChatDecideDTO".
  */
 export interface ChatDecideDTO {
   action: "add" | "not_now" | "undo";
-  conv: string;
+  conv?: string | null;
   expect?: string | null;
   expect_undecided?: boolean | null;
   scope?: ("repo" | "channel" | "org") | null;
@@ -1519,18 +1521,28 @@ export interface ChatStateDTO {
   why_off?: string | null;
 }
 /**
- * ``GET /v1/chat/suggestions/{suggestion}?conv=``: what the channel decided on a rule suggestion's card,
- * as the server says it. ``rule`` is the team rule its Add wrote, while the library has it; ``committed``
- * is this machine's: the file a repository add was written to.
+ * One undecided team rule suggestion (``GET /v1/chat/suggestions``): ``repo`` is the repository it is
+ * about, ``branches`` and ``people`` say where the finding was seen.
  *
  * This interface was referenced by `ApiSchema`'s JSON-Schema
- * via the `definition` "ChatSuggestionDTO".
+ * via the `definition` "ChatSuggestionCardDTO".
  */
-export interface ChatSuggestionDTO {
-  committed?: string | null;
-  decision?: string | null;
-  rule?: ChatTeamRuleDTO | null;
-  waiting?: boolean;
+export interface ChatSuggestionCardDTO {
+  at?: number | null;
+  branches?: number;
+  people?: string[];
+  repo?: string | null;
+  suggestion: string;
+  text?: string;
+}
+/**
+ * ``GET /v1/chat/suggestions``: the team's undecided rule suggestions; none when the server has no list.
+ *
+ * This interface was referenced by `ApiSchema`'s JSON-Schema
+ * via the `definition` "ChatSuggestionsDTO".
+ */
+export interface ChatSuggestionsDTO {
+  suggestions?: ChatSuggestionCardDTO[];
 }
 /**
  * A team rule in the org library: ``scope`` is ``{"kind": "org"}`` or ``{"kind": "repos",
