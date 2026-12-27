@@ -115,8 +115,22 @@ export function FormatProvider({ children }: { children: ReactNode }) {
   return <FormatContext.Provider value={registry}>{children}</FormatContext.Provider>;
 }
 
+/* The commands with a key of their own, as the buttons' titles say. */
+const KEYS: Record<string, FormatCommand> = { b: "bold", i: "italic", k: "link" };
+
+type KeyPress = Pick<KeyboardEvent, "key" | "metaKey" | "ctrlKey" | "altKey" | "shiftKey" | "preventDefault" | "stopPropagation">;
+
+/* The command a key press asks for: with ⌘ on a Mac, where Ctrl+B and Ctrl+K move and delete text, else with Ctrl. */
+function keyCommand(e: KeyPress): FormatCommand | undefined {
+  const mac = /Mac|iPhone|iPad/.test(navigator.platform);
+  if (e.altKey || e.shiftKey || !(mac ? e.metaKey && !e.ctrlKey : e.ctrlKey && !e.metaKey)) return undefined;
+  return KEYS[e.key.toLowerCase()];
+}
+
 /* A text that takes the bar's commands while it is the last focused: call `focused` from its focus
-   handler. It stays the target after the focus moves to the bar, and stops being it when unmounted. */
+   handler, and `keyDown` from its key handler (true: the press was a command's, and is done with: the
+   Library's ⌘K never sees it). It stays the target after the focus moves to the bar, and stops being
+   it when unmounted. */
 export function useFormatTarget(target: FormatTarget | null) {
   const registry = useContext(FormatContext);
   const current = useRef(target);
@@ -125,7 +139,17 @@ export function useFormatTarget(target: FormatTarget | null) {
   useEffect(() => () => {
     if (registry?.target === stable) registry.set(null);
   }, [registry, stable]);
-  return useMemo(() => ({ focused: () => registry?.set(stable) }), [registry, stable]);
+  return useMemo(() => ({
+    focused: () => registry?.set(stable),
+    keyDown: (e: KeyPress) => {
+      const command = keyCommand(e);
+      if (!command) return false;
+      e.preventDefault();
+      e.stopPropagation();
+      stable.apply(command);
+      return true;
+    },
+  }), [registry, stable]);
 }
 
 /* A plain textarea as a target: the edit replaces its value through `onChange`, then the selection is set. */

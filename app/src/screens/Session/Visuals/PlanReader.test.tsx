@@ -813,7 +813,12 @@ it("design doc reader", async () => {
   // Editing: a section's text opens in its box, and saving sends only what changed, as a direct edit.
   fireEvent.click(screen.getByRole("radio", { name: "Editing" }));
   fireEvent.click(screen.getByRole("button", { name: "Edit Summary" }));
-  fireEvent.change(screen.getByLabelText("Text of Summary"), { target: { value: summary.replace("customer", "team") } });
+  // Italic's key writes into the box, as its button does.
+  const summaryBox = screen.getByLabelText<HTMLTextAreaElement>("Text of Summary");
+  summaryBox.setSelectionRange(0, summary.length);
+  fireEvent.keyDown(summaryBox, { key: "i", ctrlKey: true });
+  expect(summaryBox.value).toBe(`*${summary}*`);
+  fireEvent.change(summaryBox, { target: { value: summary.replace("customer", "team") } });
   await act(async () => fireEvent.click(screen.getByRole("button", { name: "Save" })));
   expect(calls.pop()).toEqual(["edit", 2, { section: "summary", start: 35, before: "customer", after: "team" }]);
   expect(screen.queryByLabelText("Text of Summary")).toBeNull();
@@ -1630,6 +1635,10 @@ it("types a suggestion on the page as a tracked change, formats it there, and se
   await act(async () => editor.dispatch({ selection: { anchor: 0, head: 6 } }));
   fireEvent.focus(editor.contentDOM);
   await act(async () => fireEvent.click(within(screen.getByRole("toolbar", { name: "Formatting" })).getByRole("button", { name: "Bold" })));
+  // Its key does the same: bold off, then on again.
+  await act(async () => void fireEvent.keyDown(editor.contentDOM, { key: "b", ctrlKey: true }));
+  expect(editor.state.doc.toString()).not.toContain("**");
+  await act(async () => void fireEvent.keyDown(editor.contentDOM, { key: "b", ctrlKey: true }));
   const card = screen.getByTestId("thread-draft");
   expect(within(card).getByTestId("suggestion-change").textContent).toBe("Workers → **Agents**");
   fireEvent.change(within(card).getByRole("textbox", { name: "Why (optional)" }), { target: { value: "They are agents now." } });

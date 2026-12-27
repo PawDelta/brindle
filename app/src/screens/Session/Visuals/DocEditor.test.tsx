@@ -98,6 +98,33 @@ it("writes the formatting toolbar's Markdown into the live draft for every write
   expect(viewIn("bo").state.doc.toString()).toBe("**Ship** the editor.\n- Test it.");
 });
 
+it.each([["MacIntel", "metaKey", "ctrlKey"], ["Win32", "ctrlKey", "metaKey"]])("formats with the buttons' keys on %s, and keeps them from the rest of the app", async (platform, held, other) => {
+  const was = Object.getOwnPropertyDescriptor(navigator, "platform");
+  Object.defineProperty(navigator, "platform", { value: platform, configurable: true });
+  const heard = vi.fn();
+  window.addEventListener("keydown", heard);
+  try {
+    const { ann } = await twoWriters("Ship it now");
+    const press = (from: number, to: number, key: string, modifier = held) => {
+      ann.dispatch({ selection: { anchor: from, head: to } });
+      fireEvent.keyDown(ann.contentDOM, { key, [modifier]: true });
+    };
+    // From the end, so the words before keep their place.
+    press(8, 11, "k");
+    press(5, 7, "i");
+    press(0, 4, "b");
+    expect(ann.state.doc.toString()).toBe("**Ship** *it* [now](https://)");
+    expect(heard).not.toHaveBeenCalled();
+    // The other modifier's B is not Bold.
+    press(2, 6, "b", other);
+    expect(ann.state.doc.toString()).toBe("**Ship** *it* [now](https://)");
+  } finally {
+    window.removeEventListener("keydown", heard);
+    if (was) Object.defineProperty(navigator, "platform", was);
+    else delete (navigator as { platform?: string }).platform;
+  }
+});
+
 it("keeps the local caret on the same text when a teammate inserts before it, after an emoji too", async () => {
   const { ann, bo } = await twoWriters("a😀bc");
   // Ann's caret sits between "b" and "c" (UTF-16 offset 4: the emoji is two units).

@@ -11,7 +11,7 @@ import pytest
 from conftest import run_scenario
 
 from brindle import agents, cull, inbox, launch_health, pidctl, procs, status_cache, tasks, tmux, view, wake, workspaces
-from brindle.db import DB, Agent, Task, Workspace
+from brindle.db import DB, PERSON_SENDER, Agent, Task, Workspace
 
 SLEEPER = "import subprocess, sys, time; subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(60)']); time.sleep(60)"
 CULL_AGENT = "ab" + "c12345"
@@ -801,6 +801,9 @@ def queue_stranded_peer_mail(db):
 @pytest.mark.variant("A handoff pushed from the old pull queue keeps its single full-text wrapper and raw body")
 def test_sweep_delivers_peer_mail_held_by_older_sender(db, peer_mail, monkeypatch):
     mid = queue_stranded_peer_mail(db)
+    first = db.enqueue("boss", "use the other branch", PERSON_SENDER)
+    assert db.stranded_handoff("boss", time.time()) is None
+    db.mark_delivered(first)
     original = agents.full_message(db, "boss", mid)
     pasted = []
     monkeypatch.setattr(tmux, "paste", lambda target, text, **k: pasted.append(text))
