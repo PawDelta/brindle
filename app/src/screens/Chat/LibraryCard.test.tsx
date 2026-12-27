@@ -9,6 +9,7 @@ import { StoreContext, useAppState } from "../../store/useStore";
 import { AskTeammate, useAskTeammate } from "../Library/AskTeammate";
 import { PendingRow } from "./Pending";
 import { MessageRow } from "./MessageRow";
+import { ChatPeopleProvider } from "./people";
 
 afterEach(cleanup);
 
@@ -75,9 +76,10 @@ describe("l2 Library in chat", () => {
     expect(chatLibraryLinks).toHaveBeenCalledTimes(1);
   });
 
-  it("keeps a closed plan closed while it is read again, when that read fails, and when nothing links it", async () => {
+  it("distinguishes an empty back-link read from a confirmed denial and keeps that denial on failed reads", async () => {
     let answer!: { resolve(links: { links: [] }): void; reject(e: Error): void };
     const chatLibraryLinks = vi.fn<DaemonClient["chatLibraryLinks"]>()
+      .mockResolvedValueOnce({ links: [] })
       .mockImplementationOnce(async () => ({ links: [{ doc: "doc_plan", access: false }] }))
       .mockImplementation(() => new Promise((resolve, reject) => { answer = { resolve, reject }; }));
     const store = chatStore();
@@ -85,18 +87,21 @@ describe("l2 Library in chat", () => {
       <MessageRow message={message} me={ME} client={{ chatLibraryLinks } as unknown as DaemonClient} navigate={vi.fn()} />
     </StoreContext.Provider>);
     const access = () => screen.getByTestId("chat-library-card").dataset.access;
-    await waitFor(() => expect(access()).toBe("closed"));
+    await screen.findByText(/couldn’t check the plan/i);
+    expect(access()).toBe("unknown");
     const changed = (id: number) => act(async () => store.dispatch({ type: "stream", message: {
       type: "event", id, ts: 1, kind: "visual.plan_changed", payload: { doc_id: "doc_plan" },
       root_id: null, repo_root: null, agent_id: null, workspace_id: null, task_id: null,
     } }));
     await changed(1);
+    await waitFor(() => expect(access()).toBe("closed"));
+    await changed(2);
     expect(access()).toBe("closed");
     await act(async () => answer.reject(new Error("offline")));
     expect(access()).toBe("closed");
-    await changed(2);
+    await changed(3);
     await act(async () => answer.resolve({ links: [] }));
-    expect(chatLibraryLinks).toHaveBeenCalledTimes(3);
+    expect(chatLibraryLinks).toHaveBeenCalledTimes(4);
     expect(access()).toBe("closed");
   });
 
@@ -150,51 +155,82 @@ describe("l2 Library in chat", () => {
     }
   });
 
-  it("shows current approvals and opens review for the reader whose approval is missing", async () => {
+  it("shows who the plan waits on and lets every reader open it", async () => {
     const store = chatStore();
     const navigate = vi.fn();
     const conv = { conv: "c_general", type: "channel" };
     const state = { on: true, org: "team", me: { sub: ME }, conversations: [conv] };
     store.dispatch({ type: "chat_state", state });
-    const signOffs = [{ sub: "u_maya", rev: 2 }, { sub: "u_jon", rev: 2 }, { sub: ME, rev: 1 }];
-    const review = { rev: 2, reviewers: [ME, "u_maya", "u_jon"].map((sub) => ({ sub, required: true })), sign_offs: signOffs };
-    const legacyPlan = { ...message, library: [{ ...message.library![0], kind: "feature" }] };
+    const signOffs = [{ sub: "u_jon", rev: 2 }, { sub: ME, rev: 1 }];
+    const review = { rev: 2, reviewers: [ME, "u_jon"].map((sub) => ({ sub, required: true })), sign_offs: signOffs };
+    const legacyPlan = { ...message, library: [{ ...message.library![0], kind: "design" }] };
     const daemon = new FakeDaemon({
       libraryDocs: [{ doc_id: "doc_plan", kind: "feature", title: "Billing plan", design: review }],
-      chat: { state, messages: { c_general: [legacyPlan] }, threads: {}, pending: [], members: {}, people: [] },
+      chat: { state, messages: { c_general: [legacyPlan] }, threads: {}, pending: [], members: {}, people: [
+        { sub: "usr_maya", name: "Maya", kind: "person" }, { sub: "u_jon", name: "Jon", kind: "person" },
+      ] },
     });
     const client = daemon.client();
     const loadLinks = client.chatLibraryLinks.bind(client);
-    let denied = true;
+    const summary = "Reconcile invoices against the new billing records.";
+    let canSign: boolean | null = null;
+    let changesRequested = false;
+    let building = false;
     vi.spyOn(client, "chatLibraryLinks").mockImplementation(async (...args) => {
       const links = await loadLinks(...args);
-      if (denied && links.review) links.review.can_sign_off = null;
+      if (links.review) Object.assign(links.review, { can_sign_off: canSign, changes_requested: changesRequested });
       // Older daemons can return the reader model's kind alongside the review.
-      for (const link of links.links) link.kind = "feature";
+      for (const link of links.links) Object.assign(link, { kind: "feature", author: "usr_maya", summary },
+        building ? { stage: "building", builder: "u_jon", parts_built: 2, parts_total: 5 } : {});
       return links;
     });
     render(<StoreContext.Provider value={store}>
-      <MessageRow message={legacyPlan} me={ME} client={client} navigate={navigate} />
+      <ChatPeopleProvider client={client} conv="c_general">
+        <MessageRow message={legacyPlan} me={ME} client={client} navigate={navigate} />
+      </ChatPeopleProvider>
     </StoreContext.Provider>);
     const element = screen.getByTestId("chat-library-card");
     const card = within(element);
-    await card.findByText(/2 of 3 approvals/);
     expect(card.getByText("Plan")).toBeTruthy();
-    expect(element.querySelector("[data-action=library-review]")).toBeNull();
+    await card.findByText(summary);
+    expect(element.querySelector(".text-sap")).toBeNull();
 
     const refresh = (id: number) => act(async () => store.dispatch({ type: "stream", message: {
       type: "event", id, ts: id, kind: "visual.plan_changed", payload: { doc_id: "doc_plan" },
       root_id: null, repo_root: null, agent_id: null, workspace_id: null, task_id: null,
     } }));
-    denied = false;
+    canSign = true;
     await refresh(1);
-    fireEvent.click(await card.findByRole("button", { name: "Review" }));
+    expect((await card.findByText(/your approval is next/i)).classList.contains("text-sap")).toBe(true);
+    await card.findByText(/Jon has approved/);
+    fireEvent.click(card.getByRole("button", { name: "Open plan" }));
     expect(navigate).toHaveBeenCalledWith({ screen: "shared-design", doc: "doc_plan", title: "Billing plan" });
 
-    signOffs[2] = { sub: ME, rev: 2 };
+    signOffs[0] = { sub: "u_jon", rev: 1 };
+    signOffs[1] = { sub: ME, rev: 2 };
     await refresh(2);
-    await card.findByText(/3 of 3 approvals/);
-    expect(card.queryByRole("button", { name: "Review" })).toBeNull();
+    expect((await card.findByText(/waiting for Jon/i)).classList.contains("text-sap")).toBe(false);
+
+    // The Library can still be waiting on a policy after every named reviewer has signed.
+    signOffs[0] = { sub: "u_jon", rev: 2 };
+    await refresh(3);
+    expect(element.querySelector("[data-stage=in-review]")).toBeTruthy();
+    expect(card.queryByText(/nothing needed from you/i)).toBeNull();
+
+    signOffs[0] = { sub: "u_jon", rev: 1 };
+    changesRequested = true;
+    await refresh(4);
+    await card.findByText(/changes requested/i);
+    expect(card.queryByText(/waiting for Jon/i)).toBeNull();
+
+    signOffs[0] = { sub: "u_jon", rev: 2 };
+    changesRequested = false;
+    building = true;
+    await refresh(5);
+    await card.findByText(/nothing needed from you/i);
+    expect(card.getByText(/2 of 5/)).toBeTruthy();
+    expect(element.querySelector(".text-sap")).toBeNull();
+    expect(card.getAllByRole("button")).toEqual([card.getByRole("button", { name: "Open plan" })]);
   });
 
   it("labels a closed attachment and lets the reader ask for access once", async () => {

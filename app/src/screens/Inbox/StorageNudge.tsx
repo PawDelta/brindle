@@ -17,7 +17,7 @@ export function StorageNudge({ client, onNavigate }: { client: Pick<DaemonClient
   const [hidden, setHidden] = useState(() => localStorage.getItem("brindle.storage-nudge.dismissed") === "true");
   if (hidden || reclaimable === null || reclaimable <= NUDGE_BYTES) return null;
   return (
-    <aside className={`${card} flex max-w-[960px] flex-wrap items-baseline gap-x-s2 gap-y-0.5 py-[9px] pl-0.5 text-[12.5px] text-ink-2`} aria-label="Storage" data-testid="storage-nudge">
+    <aside className={`${card} flex flex-wrap items-baseline gap-x-s2 gap-y-0.5 py-[9px] pl-0.5 text-[12.5px] text-ink-2`} aria-label="Storage" data-testid="storage-nudge">
       <span>brindle could give back {bytes(reclaimable)} of disk space from old worktrees and files.</span>
       {onNavigate && (
         <button type="button" className={LINK} onClick={() => onNavigate({ screen: "settings", section: "storage" })}>

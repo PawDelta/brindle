@@ -29,7 +29,7 @@ async function open(browser: Browser, who: Who): Promise<{ context: BrowserConte
   await page.goto("/");
   // A fresh daemon asks first for a permission preset, and New session offers its walkthrough: the person
   // skips both, as anyone may. With no project yet New session has the first run's slim rail, so they go to
-  // the Inbox, where the whole sidebar is.
+  // the Inbox, where the whole rail is, and open Chat from it.
   const skip = page.getByRole("button", { name: "Skip for now" });
   const inbox = page.getByRole("complementary", { name: "Sidebar" }).getByRole("button", { name: "Inbox" });
   await expect(inbox.or(skip).first()).toBeVisible();
@@ -52,6 +52,12 @@ const made: { channel?: string; conv?: string; first?: string; dm?: string; sear
 const tag = () => Math.random().toString(36).slice(2, 8);
 
 const sidebarRow = (who: Who, conv: string): Locator => page(who).locator(`[data-testid="chat-groups"] button[data-conv="${conv}"]`);
+
+/* Chat's lists, from the rail: the Inbox stands alone, with none beside it. */
+async function toChat(p: Page) {
+  const chat = p.locator('[data-place="chat"]');
+  if ((await chat.getAttribute("aria-expanded")) !== "true") await chat.click();
+}
 
 /* The open conversation's message whose words are `text` (not a reply in a thread panel). */
 const messageRow = (p: Page, text: string): Locator =>
@@ -218,6 +224,7 @@ step(1, "UC-60 [sidebar] the owner's new message marks the channel bold on the m
 
   await expect(row).toHaveAttribute("data-mark", "unread");
   await expect(row.getByTestId("conv-count")).toHaveCount(0);
+  await toChat(member);
   await row.click();
   await expect(messageRow(member, said)).toHaveCount(1);
   await expect(row).toHaveAttribute("data-mark", "none");
@@ -251,7 +258,10 @@ step(2, "UC-38, UC-36 [channel, library-link] the owner links a Library document
   const owner = page("owner");
   // The owner comes to the channel from the Inbox: a channel reads the Library's documents when it opens.
   await owner.getByRole("complementary", { name: "Sidebar" }).getByRole("button", { name: "Inbox" }).click();
-  for (const who of ["owner", "member"] as const) await sidebarRow(who, made.conv!).click();
+  for (const who of ["owner", "member"] as const) {
+    await toChat(page(who));
+    await sidebarRow(who, made.conv!).click();
+  }
   await owner.getByRole("button", { name: "Add to message" }).click();
   await owner.getByRole("button", { name: "Link a Library document" }).click();
   const pick = owner.getByRole("combobox", { name: "Library document to link" });
@@ -286,6 +296,7 @@ step(2, "UC-31, UC-42 [inbox, a2a] an outside agent's work request reaches the m
   const member = page("member");
   await member.getByRole("complementary", { name: "Sidebar" }).getByRole("button", { name: "Inbox" }).click();
   await expect(member.locator('[data-testid="chat-row"][data-kind="chat_work_request"]').filter({ hasText: title })).toHaveCount(1);
+  await toChat(member);
   await sidebarRow("member", made.conv!).click();
   const card = member.locator(`[data-testid="work-request"][data-request="${request}"]`);
   await expect(card).toHaveAttribute("data-state", "submitted");

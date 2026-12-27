@@ -104,14 +104,14 @@ function Library({ shown, client, navigate, author }: { shown: ChatLibraryLinkDT
   const current = useSyncExternalStore(store?.subscribe ?? noSubscribe, fresh);
   const generation = useLibraryDocChanges(doc);
   const [details, setDetails] = useState<{
-    link: ChatLibraryLinkDTO; client: DaemonClient; review?: ChatLibraryReviewDTO | null;
+    doc: string; client: DaemonClient; link?: ChatLibraryLinkDTO; review?: ChatLibraryReviewDTO | null;
   }>();
   // Keep the current card and its focused controls mounted while the same account reads again.
-  const latest = current && details?.client === client && details.link.doc === doc ? details : undefined;
-  const access = latest && (latest.link.access ?? true);
+  const latest = current && details?.client === client && details.doc === doc ? details : undefined;
+  const access = latest?.link && (latest.link.access ?? true);
   const postedPlan = kind === "plan" || (!!postedStage && kind !== "decision" && kind !== "backlog_item");
-  const link = { doc, title: latest?.link.title ?? title, kind: latest?.link.kind ?? kind,
-    access, stage: access ? latest?.link.stage : undefined };
+  const link = { ...(access ? latest?.link : undefined), doc, title: latest?.link?.title ?? title,
+    kind: latest?.link?.kind ?? kind, access };
   const request = useRequestAccess(client, doc, account, fresh);
   useEffect(() => {
     if (!current || !store || !account) {
@@ -121,18 +121,21 @@ function Library({ shown, client, navigate, author }: { shown: ChatLibraryLinkDT
     let live = true;
     const freshRead = () => live && chatAccountFresh(store.getState().chat, account)
       && (store.getState().libraryDocChanges.get(doc) ?? 0) === generation;
+    const unresolved = () => {
+      if (freshRead()) setDetails((previous) => previous?.client === client && previous.doc === doc
+        && previous.link?.access === false ? previous : { doc, client });
+    };
     sharedChatLibraryLinks(client, doc, generation, account).then((got) => {
       if (!freshRead()) return;
       const link = got.links.find((l) => l.doc === doc);
-      setDetails((previous) => ({ link: link ?? { ...previous?.link, doc, access: false }, client,
-        review: link && link.access !== false ? got.review : undefined }));
-    }, () => {
-      if (freshRead()) setDetails((previous) => previous?.link.access === false ? previous : undefined);
-    });
+      if (link) setDetails({ doc, link, client, review: link.access !== false ? got.review : undefined });
+      else unresolved();
+    }, unresolved);
     return () => { live = false; };
   }, [client, doc, generation, store, account, current]);
   return (
-    <LibraryCard link={link} postedPlan={postedPlan} inChannel={!!channel?.channel} me={account?.sub} review={latest?.review} request={request}
+    <LibraryCard link={link} postedPlan={postedPlan} me={account?.sub} review={latest?.review} request={request}
+      loading={current && !latest} unavailable={!!latest && !latest.link}
       share={channel?.channel && access && author === account?.sub && <ShareLinkedPlan client={client} conv={channel.conv} doc={doc} />}
       onOpen={() => navigate({ screen: "shared-design", doc: link.doc, title: link.title ?? undefined })} />
   );
