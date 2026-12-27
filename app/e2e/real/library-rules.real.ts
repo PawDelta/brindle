@@ -40,7 +40,7 @@ const suggested = (rules: Locator, text: string): Locator =>
 /* The Inbox, from wherever the person is: the Library's rail takes the sidebar's place, and its Back
    brings the sidebar back. */
 async function inbox(who: Who) {
-  const button = sidebar(who).getByRole("button", { name: "Inbox" });
+  const button = sidebar(who).getByRole("button", { name: /^Inbox/ });   // not a rail's "← Inbox"
   const back = railBack(page(who));
   // A shared design (UC-38's Open) fills the window; its own Back (or Inbox) button goes back.
   const design = page(who).getByRole("main").getByRole("button", { name: /^(Back|Inbox)/ });

@@ -1076,6 +1076,7 @@ class ChatLink:
         self._bootstrap_started = 0
         self._bootstrap_accepted = 0
         self._bootstrap_lock = asyncio.Lock()
+        self._confirming: asyncio.Task | None = None    # ``confirm``'s bootstrap, shared by who asks meanwhile
         self._epoch: dict[str, int] = {}            # moves on when one conversation's cache is deleted
         self.failed_threads: dict[str, set[tuple[str, int]]] = {}  # conversation -> (account, root)
         self._catching: dict[str, asyncio.Task] = {}
@@ -2032,6 +2033,12 @@ class ChatLink:
         # A purge may already have advanced the epoch while its old row is still visible.
         known = eligible()
         return lambda: known and self._epoch_of(conv) == epoch and eligible()
+
+    async def confirm(self) -> None:
+        """``refresh`` for a read that must know its memberships first: those asking together share one."""
+        if self._confirming is None or self._confirming.done():
+            self._confirming = asyncio.get_running_loop().create_task(self.refresh())
+        await asyncio.shield(self._confirming)
 
     def membership_unconfirmed(self, conv: str) -> bool:
         """The first bootstrap has yet to settle and this link has no removal for the conversation."""

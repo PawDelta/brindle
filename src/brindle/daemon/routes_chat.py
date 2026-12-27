@@ -600,7 +600,7 @@ async def chat_thread(params: Params, body: Body) -> dict:
     page, read, have = await asyncio.to_thread(_call, _thread_page, params, body)
     if page is None:
         try:
-            await read.link.refresh()
+            await read.link.confirm()
         except Exception as exc:  # noqa: BLE001 - a bootstrap that could not confirm membership
             if not read.live():
                 raise ServiceError("chat_connecting", "Team chat is still connecting", 503) from exc

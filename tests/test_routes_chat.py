@@ -264,6 +264,47 @@ def test_cached_thread_checks_membership_before_the_first_bootstrap(db, monkeypa
         assert (("bootstrap",) in api.calls) == (membership == "starting")
 
 
+def test_threads_opened_together_after_a_restart_share_one_bootstrap(db, monkeypatch):
+    conv = "c_general"
+    first = {"t": "message", "seq": 1, "id": "c_general:1", "at": 1, "by": ME, "text": "root"}
+    api = ThreadApi(convs={conv: [first]})
+    signed_in(monkeypatch, api)
+    synced(db, conv, [first])
+    reply = {**first, "id": "c_general:1:1", "root": 1, "text": "saved reply"}
+    chat_cache.apply_thread(db, ORG, conv, 1, {"replies": [reply]})
+    monkeypatch.setattr(chat_link, "_active", chat_link.ChatLink(api, FakeTransport()))
+    api.calls.clear()
+    bootstrap, release = api.bootstrap, threading.Event()
+
+    async def read():
+        loop = asyncio.get_running_loop()
+        loop.set_default_executor(ThreadPoolExecutor(max_workers=2))
+        entered = asyncio.Event()
+
+        def held():
+            loop.call_soon_threadsafe(entered.set)
+            release.wait()
+            return bootstrap()
+
+        monkeypatch.setattr(api, "bootstrap", held)
+        app = Starlette(routes=CHAT_ROUTES)
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://daemon") as client:
+            base = f"/v1/chat/conversations/{conv}"
+            opens = [asyncio.create_task(client.get(f"{base}/threads/1")) for _ in range(3)]
+            try:
+                await asyncio.wait_for(entered.wait(), 2)
+                for _ in range(3):      # past the opens' own first reads
+                    saved = await asyncio.wait_for(client.get(f"{base}/messages"), 2)
+                assert [m["text"] for m in saved.json()["messages"]] == ["root"]
+            finally:
+                release.set()
+                pages = await asyncio.gather(*opens)
+        assert [page.json()["messages"][0]["text"] for page in pages] == ["saved reply"] * 3
+
+    asyncio.run(read())
+    assert api.calls.count(("bootstrap",)) == 1
+
+
 def test_cached_thread_refuses_a_removed_member_before_the_cache_is_purged(db, monkeypatch):
     conv = "c_general"
     api = ThreadApi(convs={conv: []})
