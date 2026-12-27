@@ -3085,11 +3085,11 @@ def unchecked() -> bool:
     return monitor is not None and monitor._identity is _UNCHECKED
 
 
-def recheck_account() -> None:
-    """Wake the daemon's monitor even when it started signed out and has no active link."""
+def recheck_account(*, if_changed: bool = False) -> None:
+    """Wake the daemon's monitor even when it has no active link. App reads check the marker first."""
     monitor = _monitor
     if monitor is not None:
-        monitor.recheck()
+        monitor.recheck(if_changed=if_changed)
 
 
 def recheck_chat(org: str, sub: str) -> None:
@@ -3161,7 +3161,7 @@ class AccountLink:
         # ``_UNCHECKED`` until a check gives a definitive answer: None means checked and signed out, so
         # the first answer, signed out or not, always cleans up what an earlier run left behind.
         self._identity: tuple[str, str] | None | object = _UNCHECKED
-        self._signin: str | None = None     # the sign-in generation the running link was started for
+        self._signin: str | None = None     # the sign-in generation last reconciled, including signed out
         self._task: asyncio.Task | None = None
         self._loop: asyncio.AbstractEventLoop | None = None
         self._kicked: asyncio.Event | None = None
@@ -3191,6 +3191,8 @@ class AccountLink:
                         await self._switch(identity, signin)
                     except Exception:  # noqa: BLE001 - the next check switches again
                         log.warning("brindle: the Team chat link couldn't follow the sign-in", exc_info=True)
+                elif identity is None:
+                    self._signin = signin
             await self._rest()
 
     def _sweep_files(self) -> None:
@@ -3213,8 +3215,7 @@ class AccountLink:
 
     async def _rest(self) -> None:
         """``RECHECK`` seconds, or less when told the sign-in changed (``recheck``): by the link that
-        found it replaced, by the daemon's own sign-in, or by another process's (``brindle login`` in a
-        terminal says so to the daemon: ``ProAccount.run`` in ``pro/account.py``)."""
+        found it replaced, by a sign-in notice, or by an account read that sees the new marker."""
         kicked = self._kicked
         timer = asyncio.ensure_future(self._wait(RECHECK))
         woken = asyncio.ensure_future(kicked.wait()) if kicked is not None else None
@@ -3226,11 +3227,18 @@ class AccountLink:
                 pending.cancel()
             await asyncio.gather(*waiting, return_exceptions=True)
 
-    def recheck(self) -> None:
+    def recheck(self, *, if_changed: bool = False) -> None:
         """From any thread: read who is signed in now, not at the next ``RECHECK``."""
         loop, kicked = self._loop, self._kicked
         if loop is None or kicked is None or loop.is_closed():
             return
+        if if_changed:
+            try:
+                signin = self._read_signin()
+            except OSError:      # an unreadable marker does not establish a change
+                return
+            if signin == self._signin:
+                return
         try:
             loop.call_soon_threadsafe(kicked.set)
         except RuntimeError:      # the loop closed meanwhile
@@ -3257,7 +3265,7 @@ class AccountLink:
             _active = link
             link.start()
         else:
-            self._identity, self._signin = None, None       # checked, signed out, and cleaned up
+            self._identity, self._signin = None, signin     # checked, signed out, and cleaned up
 
     def _forget(self, old: tuple[str, str] | None, keep: tuple[str, str] | None, signin: str | None = None) -> None:
         """On startup too, reuse only a cache known to belong to the signed-in person and read under the

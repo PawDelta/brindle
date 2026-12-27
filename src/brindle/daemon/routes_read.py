@@ -1309,6 +1309,9 @@ license._clear_hooks.append(_account_details.cache_clear)
 
 @_json
 def account(db: DB, request: Request) -> Any:
+    from brindle.pro import chat_link
+
+    chat_link.recheck_account(if_changed=True)
     try:
         ent = license.current(refresh=False)
     except license.LicenseError:
