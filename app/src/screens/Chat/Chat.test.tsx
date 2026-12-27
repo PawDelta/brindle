@@ -1358,7 +1358,8 @@ describe("Chat screens", () => {
     daemon.chatOpen = [lunch];
     delete (client as Partial<DaemonClient>).chatOpenChannels;            // chatApp's empty directory
     act(() => store.dispatch({ type: "chat_conv", conv: "c_lunch", row: null }));
-    fireEvent.click(await screen.findByRole("button", { name: "Find or create a channel" }));
+    fireEvent.click(place("sessions"));       // the Channels page reads its directory as it opens
+    fireEvent.click(place("chat"));
     fireEvent.click(await screen.findByRole("button", { name: "Join lunch" }));
     expect((await screen.findByTestId("channel-header")).textContent).toContain("lunch");
     expect(await sidebarRow("c_lunch")).toBeTruthy();

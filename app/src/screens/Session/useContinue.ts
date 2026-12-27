@@ -10,6 +10,7 @@
 
 import { useCallback, useState } from "react";
 import { DaemonError, type DaemonClient, type PreflightDTO } from "../../api/client";
+import { useStay, useWarn } from "../../stay";
 import { failure, type Notice } from "./notice";
 
 export interface Recovery {
@@ -24,22 +25,26 @@ export interface Recovery {
   attempt: number;
 }
 
-/* `onResumed`: called after each successful continue (the sidebar's Resume opens the session with it). */
+/* `onResumed`: called after each successful continue the person stayed for (the sidebar's Resume opens the session with it). */
 export function useContinue(client: DaemonClient, root: string, reload: () => Promise<void>, onResumed?: () => void): Recovery {
+  const stay = useStay();
+  const warn = useWarn();
   const [busy, setBusy] = useState(false);
   const [notice, setNotice] = useState<Notice>(null);
   const [preflight, setPreflight] = useState<PreflightDTO | null>(null);
   const [attempt, setAttempt] = useState(0);
 
   const resume = useCallback(async () => {
+    const here = stay();
     setBusy(true);
     setNotice(null);
     try {
       const got = await client.continueSession(root);
+      warn(got.notes);
       setPreflight(null);
       setNotice({ text: got.notes.map((n) => n.text).join(" ") || `Session ${got.state}.`, failed: false });
       setAttempt((n) => n + 1);
-      onResumed?.();
+      if (here()) onResumed?.();
     } catch (e) {
       if (e instanceof DaemonError && e.preflight) setPreflight(e.preflight);
       else setNotice(failure(e));
@@ -47,7 +52,7 @@ export function useContinue(client: DaemonClient, root: string, reload: () => Pr
       setBusy(false);
       await reload().catch(() => undefined);
     }
-  }, [client, root, reload, onResumed]);
+  }, [client, root, reload, onResumed, stay, warn]);
 
   return { resume, busy, notice, preflight, setPreflight, attempt };
 }

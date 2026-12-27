@@ -3586,6 +3586,13 @@ class DB:
             with self.tx() as c:
                 if not any(r["name"] == "at" for r in c.execute("PRAGMA table_info(chat_files)")):
                     c.execute("ALTER TABLE chat_files ADD COLUMN at INTEGER NOT NULL DEFAULT 0")
+        # Tables from before the Inbox kept each wait's organization. Their rows can't say whose they are, and one
+        # left without an organization would block its design's next request, so they go.
+        if not any(r["name"] == "org_id" for r in self.conn.execute("PRAGMA table_info(inbox_revision_waits)")):
+            with self.tx() as c:
+                if not any(r["name"] == "org_id" for r in c.execute("PRAGMA table_info(inbox_revision_waits)")):
+                    c.execute("ALTER TABLE inbox_revision_waits ADD COLUMN org_id TEXT")
+                    c.execute("DELETE FROM inbox_revision_waits")
         switch_cols = {r["name"] for r in self.conn.execute("PRAGMA table_info(provider_switches)")}
         if "pause_pending" not in switch_cols:
             self.conn.execute("ALTER TABLE provider_switches ADD COLUMN pause_pending TEXT")
