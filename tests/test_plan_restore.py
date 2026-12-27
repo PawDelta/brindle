@@ -1,5 +1,8 @@
 import copy
-from contextlib import closing
+import os
+import shutil
+import threading
+from contextlib import closing, contextmanager
 from pathlib import Path
 
 import pytest
@@ -23,8 +26,16 @@ def test_restore_appends_a_copy_and_keeps_the_history_and_comments(db, session):
     pid = plans.propose(db, boss, "# First title\n\nFirst overview\n\n## Plan\n\nOriginal.",
                         decisions=DECISIONS, ask="Review the first plan", title="First title")["id"]
     plans.propose(db, boss, "# Second title\n\n## Plan\n\nSecond.", plan_id=pid, title="Second title")
+    visuals.keep(db, pid)
+    assert [row["rev"] for row in visuals.kept_versions(db, pid)] == [2, 1]
+    assert "First overview" in visuals.kept_page(db, pid, 1).decode("utf-8")
+    assert "Second." in visuals.kept_page(db, pid, 2).decode("utf-8")
     plan_docs.edit(db, pid, 2, "s1", 0, "Second", "Third")
+    # The kept copy follows an edit, which makes no page of its own, and the restore below.
+    assert "Third." in visuals.kept_page(db, pid).read_text(encoding="utf-8")
+    copied = visuals.kept_page(db, pid).stat().st_ino        # each write replaces the file
     thread = plan_docs.comment(db, pid, 3, {"kind": "section", "section": "s1"}, "Keep this comment.")
+    assert visuals.kept_page(db, pid).stat().st_ino == copied    # a comment changes no text, so nothing is written
     earlier = [plan_docs.revision(db, pid, rev) for rev in (1, 2, 3)]
 
     with TestClient(build_app(TOKEN), headers=AUTH) as client:
@@ -34,6 +45,8 @@ def test_restore_appends_a_copy_and_keeps_the_history_and_comments(db, session):
         duplicate = client.post(f"/v1/plans/{pid}/restore", json={"rev": 3, "from_rev": 1})
     assert duplicate.status_code == 409
     assert restored["rev"] == 4
+    assert "Original." in visuals.kept_page(db, pid).read_text(encoding="utf-8")
+    assert visuals.get_kept(db, pid)["title"] == "First title"
     assert [row["id"] for row in restored["threads"]] == [thread]
     assert [plan_docs.revision(db, pid, rev) for rev in (1, 2, 3)] == earlier
     latest = plan_docs.revision(db, pid, 4)
@@ -42,6 +55,190 @@ def test_restore_appends_a_copy_and_keeps_the_history_and_comments(db, session):
         assert latest[field] == earlier[0][field]
     assert (p["markdown"], p["decisions"], p["split"], p["ask"], restored["title"]) == (
         earlier[0]["markdown"], earlier[0]["decisions"], earlier[0]["split"], earlier[0]["ask"], earlier[0]["title"])
+    expected = {row["rev"]: plans._page(row["title"] or plans.get(db, pid)["title"], row["markdown"])
+                for row in db.conn.execute("SELECT rev, title, markdown FROM plan_revisions WHERE plan_id=?", (pid,))}
+    db.delete_workspace(boss.workspace_id)
+    for rev, page in expected.items():
+        assert visuals.kept_page(db, pid, rev).decode("utf-8") == page
+
+
+@pytest.mark.slow("exercise kept plan deletion against a concurrent refresh")
+def test_kept_plan_deletion_waits_for_failed_refresh_compensation(db, session, monkeypatch):
+    from brindle import signin_pause
+
+    boss, _ = session
+    visual_offers.person_spoke(db, boss, "Show me a visual.")
+    linked = visuals.publish(db, boss, "Linked", "<p>linked one</p>")
+    visuals.keep(db, linked["id"])
+    visual_offers.person_spoke(db, boss, "Make a planning doc.")
+    pid = plans.propose(db, boss, f"## Plan\n\nOriginal. brindle://visual/{linked['id']}")["id"]
+    assert linked["id"] in visuals.plan_visual_links(db.conn, pid)
+    visuals.keep(db, pid)
+    kept_plan = visuals.kept_page(db, pid)
+    kept = visuals.kept_page(db, linked["id"])
+    original = kept.read_bytes()
+    with monkeypatch.context() as m:
+        m.setattr(visuals, "refresh_kept", lambda *_: None)
+        visuals.publish(db, boss, "Linked", "<p>linked two</p>", visual_id=linked["id"])
+    changed = visuals.page(db, linked["id"], str(linked["rev"] + 1)).read_bytes()
+    db.delete_workspace(boss.workspace_id)
+    db.conn.execute("CREATE TRIGGER fail_kept_version BEFORE UPDATE ON kept_visuals"
+                    " BEGIN SELECT RAISE(ABORT, 'test write failure'); END")
+    monkeypatch.setattr(plans, "kept_owner_ok", lambda *_: True)
+    monkeypatch.setattr(plans, "_kept_identity", lambda *, cached: None)
+    monkeypatch.setattr(plans, "_kept_for_delete", lambda db_arg, plan_arg: plans._row(db_arg, plan_arg))
+    monkeypatch.setattr(shared_docs, "account", lambda: None)
+    monkeypatch.setattr(signin_pause, "recorded_identity", lambda *_: None)
+    monkeypatch.setattr(signin_pause, "forget_removed_session", lambda *_: None)
+    other = DB(db.path)
+    lock_path = Path(db.path).resolve().with_name(f".{Path(db.path).name}.kept-visuals") / f"{linked['id']}.lock"
+    attempt_checked = threading.Event()
+    lock_was_held = []
+    deleted = threading.Event()
+    deletion_result = []
+    deletion_error = []
+    writes = []
+    real_acquire = visuals.filelock.acquire
+    real_release = visuals.filelock.release
+
+    def tracked_acquire(fd, *, shared=False, blocking=True):
+        info = os.fstat(fd if isinstance(fd, int) else fd.fileno())
+        target = lock_path.stat()
+        if (threading.current_thread().name == "plan-deletion" and blocking
+                and (info.st_dev, info.st_ino) == (target.st_dev, target.st_ino)):
+            try:
+                real_acquire(fd, blocking=False)
+            except BlockingIOError:
+                lock_was_held.append(True)
+            else:
+                lock_was_held.append(False)
+                real_release(fd)
+            attempt_checked.set()
+        return real_acquire(fd, shared=shared, blocking=blocking)
+
+    def delete_plan():
+        try:
+            deletion_result.append(plans.delete_kept(other, pid, lambda *_: None))
+        except BaseException as error:
+            deletion_error.append(error)
+        finally:
+            deleted.set()
+
+    worker = threading.Thread(target=delete_plan, name="plan-deletion", daemon=True)
+    real_write = visuals._write_atomic
+
+    def replace_then_start_delete(path, data):
+        writes.append(data)
+        real_write(path, data)
+        if data == changed:
+            worker.start()
+            assert attempt_checked.wait(5) or deleted.wait(5)
+
+    monkeypatch.setattr(visuals.filelock, "acquire", tracked_acquire)
+    monkeypatch.setattr(visuals, "_write_atomic", replace_then_start_delete)
+    with pytest.raises(Exception):
+        visuals.keep(db, linked["id"], refresh=True)
+    worker.join(5)
+    other.conn.close()
+
+    assert not deletion_error, deletion_error
+    assert lock_was_held == [True]
+    assert not worker.is_alive()
+    assert deleted.is_set() and not deletion_error and deletion_result == [{"deleted": pid}]
+    assert writes == [changed, original]
+    assert not kept.exists()
+    assert not kept_plan.exists()
+    assert db.conn.execute("SELECT 1 FROM kept_visuals WHERE id=?", (pid,)).fetchone() is None
+
+
+@pytest.mark.variant("shared linked visuals stay locked when eligibility expands before plan deletion")
+@pytest.mark.slow("exercise linked visual cleanup after another plan stops referencing it")
+def test_plan_deletion_locks_shared_links_before_library_delete(db, session, monkeypatch):
+    from brindle import signin_pause
+
+    boss, _ = session
+    visual_offers.person_spoke(db, boss, "Show me a visual.")
+    linked = visuals.publish(db, boss, "Linked", "<p>linked</p>")
+    visuals.keep(db, linked["id"])
+    visual_offers.person_spoke(db, boss, "Make a planning doc.")
+    first = plans.propose(db, boss, f"## Plan\n\nFirst. brindle://visual/{linked['id']}")["id"]
+    second = "v_aaaaaaaaaaaa"
+    with db.tx() as c:
+        c.execute("INSERT INTO visuals (id, root_id, repo_root, by_agent, kind, title, rev, question, options, answer,"
+                  " read_rev, dismissed_rev, answered_in_chat_rev, consented_by, kept_at, created_at, updated_at)"
+                  " SELECT ?, root_id, repo_root, by_agent, kind, title, rev, question, options, answer, read_rev,"
+                  " dismissed_rev, answered_in_chat_rev, consented_by, kept_at, created_at, updated_at"
+                  " FROM visuals WHERE id=?", (second, first))
+        c.execute("INSERT INTO plans (id, root_id, rev, markdown, decisions, split, state, decision, created_at,"
+                  " updated_at, ask, approval_notice, library_doc_id, owner) SELECT ?, root_id, rev, markdown,"
+                  " decisions, split, state, decision, created_at, updated_at, ask, approval_notice, library_doc_id,"
+                  " owner FROM plans WHERE id=?", (second, first))
+        c.execute("INSERT INTO plan_revisions (plan_id, rev, author, source, title, lede, sections, markdown,"
+                  " decisions, split, ask, changed, created_at, discarded_at) SELECT ?, rev, author, source, title,"
+                  " lede, sections, markdown, decisions, split, ask, changed, created_at, discarded_at"
+                  " FROM plan_revisions WHERE plan_id=?", (second, first))
+    db.delete_workspace(boss.workspace_id)
+    monkeypatch.setattr(plans, "kept_owner_ok", lambda *_: True)
+    monkeypatch.setattr(plans, "_kept_identity", lambda *, cached: None)
+    monkeypatch.setattr(plans, "_kept_for_delete", lambda db_arg, plan_arg: plans._row(db_arg, plan_arg))
+    monkeypatch.setattr(shared_docs, "account", lambda: None)
+    monkeypatch.setattr(signin_pause, "recorded_identity", lambda *_: None)
+    monkeypatch.setattr(signin_pause, "forget_removed_session", lambda *_: None)
+    other = DB(db.path)
+    real_lock = visuals.kept_mutation_lock
+    locked_ids = []
+    removed_second = []
+
+    @contextmanager
+    def remove_other_plan_after_lock(db_arg, visual_id):
+        with real_lock(db_arg, visual_id):
+            locked_ids.append(visual_id)
+            if not removed_second:
+                other.conn.execute("DELETE FROM plans WHERE id=?", (second,))
+                removed_second.append(second)
+            yield
+
+    monkeypatch.setattr(visuals, "kept_mutation_lock", remove_other_plan_after_lock)
+    copied = []
+
+    def delete_library_copy(*args):
+        assert locked_ids == sorted({first, linked["id"]})
+        copied.append(True)
+
+    result = plans.delete_kept(db, first, delete_library_copy)
+    other.conn.close()
+
+    assert result == {"deleted": first}
+    assert copied == [True] and removed_second == [second]
+    assert db.conn.execute("SELECT 1 FROM visuals WHERE id=?", (linked["id"],)).fetchone() is None
+    assert db.conn.execute("SELECT 1 FROM kept_visuals WHERE id=?", (linked["id"],)).fetchone() is None
+
+
+def test_a_kept_plan_stays_where_it_was_kept_and_never_remakes_a_deleted_project(db, session, tmp_path):
+    boss, _ = session
+    visual_offers.person_spoke(db, boss, "Make a planning doc.")
+    pid = plans.propose(db, boss, "## Plan\n\nOriginal.")["id"]
+    here = visuals.get(db, pid)["repo_root"]
+    old = tmp_path / "old-project"
+    old.mkdir()
+    db.conn.execute("UPDATE visuals SET repo_root=? WHERE id=?", (str(old), pid))
+    visuals.keep(db, pid)
+    kept = visuals.kept_page(db, pid)
+    db.conn.execute("UPDATE visuals SET repo_root=? WHERE id=?", (here, pid))      # the plan moves to another repo
+
+    plan_docs.edit(db, pid, 1, "s1", 0, "Original", "Edited")
+    assert visuals.kept_page(db, pid) == kept and "Edited." in kept.read_text(encoding="utf-8")
+
+    shutil.rmtree(old)
+    plan_docs.edit(db, pid, 2, "s1", 0, "Edited", "Again")
+    visuals.refresh_stale_kept(db)
+    assert not old.exists()
+
+    old.mkdir()                             # back again: the copy catches up, and Unkeep takes it away
+    visuals.refresh_stale_kept(db)
+    assert "Again." in kept.read_text(encoding="utf-8")
+    visuals.unkeep(db, pid)
+    assert not kept.exists()
 
 
 def test_restore_refuses_a_plan_with_a_cached_review_lock(db, session, monkeypatch):

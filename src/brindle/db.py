@@ -1539,6 +1539,16 @@ CREATE TABLE IF NOT EXISTS kept_visuals (
     answer TEXT,
     kept_at REAL NOT NULL
 );
+CREATE TABLE IF NOT EXISTS kept_visual_versions (
+    visual_id TEXT NOT NULL REFERENCES kept_visuals(id) ON DELETE CASCADE,
+    rev INTEGER NOT NULL,
+    at REAL NOT NULL,
+    by TEXT,
+    saved INTEGER NOT NULL,
+    checksum TEXT,
+    payload TEXT,
+    PRIMARY KEY (visual_id, rev)
+);
 -- Planning docs (brindle.plans): a plan is a visuals row of kind 'plan' with
 -- this row beside it. While one is open or redirected, the session's queued
 -- tasks wait; the person's approval releases them. Written plans survive workspace removal.

@@ -1880,13 +1880,15 @@ def _purge_typed_words() -> None:
 
 @sweep_timing.timed("shared_docs")
 def _sync_shared_docs() -> None:
-    """shared_docs.sync_open, off the daemon's way: a failure is only logged."""
+    """visuals.refresh_stale_kept and shared_docs.sync_open, off the daemon's way: a failure is only logged."""
+    from brindle import visuals
     from brindle.db import DB
     from brindle.pro import shared_docs
 
     try:
         db = DB()
         try:
+            visuals.refresh_stale_kept(db)      # first: signed out, the sync below raises
             shared_docs.sync_open(db)
         finally:
             db.conn.close()
