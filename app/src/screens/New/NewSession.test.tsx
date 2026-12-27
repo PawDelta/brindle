@@ -82,6 +82,75 @@ describe("NewSession", () => {
     expect(sent.attachments.map((a) => a.name)).toEqual(["keep.md", "late.md"]);
   });
 
+  // The fallback project is shown every time: the pick names one the list doesn't have, yet or any more.
+  it.each(["a project is added", "the picked project is gone", "the picked project is gone and added again"])("a start held for a git identity, when %s, goes on only if the pick is the same", async (which) => {
+    const added = which.includes("added");
+    const again = which.endsWith("again");
+    const daemon = new FakeDaemon({ repos: [{ repo_root: REPO, name: "proj" }], workspaces: [root], sessions: [] });
+    daemon.gitIdentityMissing.add(REPO);
+    const fetch = daemon.fetch;
+    let save!: () => void;
+    const saving = new Promise<void>((resolve) => (save = resolve));
+    daemon.fetch = async (input, init) => {
+      const path = new URL(String(input)).pathname;
+      if (path.endsWith("/repos/git-identity")) await saving;
+      // The list is not read again once a project is added, so it never has it.
+      else if (daemon.opened.length && (init?.method ?? "GET") === "GET" && path.endsWith("/repos")) return new Promise<Response>(() => {});
+      return fetch(input, init);
+    };
+    const { client, store } = connectDaemon(daemon);
+    const draft = createNewDraft();
+    if (!added || again) draft.set({ picked: again ? "/home/u/site" : "/home/u/gone" });
+    render(inTestContext(
+      <NewDraftContext.Provider value={draft}><NewSession client={client} onOpen={vi.fn()} initialRepo={again ? REPO : undefined} pickFolder={() => Promise.resolve("/home/u/site")} /></NewDraftContext.Provider>,
+      { client, store }, { daemon: true, sessions: true }));
+    const prompt = await screen.findByLabelText("What should brindle work on?");
+    // Typing writes the pick down afresh: not done where the old one is to stay.
+    const type = (value: string) => again || fireEvent.change(prompt, { target: { value } });
+    type("Fix login");
+    fireEvent.click(await startButton());
+    const form = await screen.findByRole("region", { name: "Git identity" });
+    fireEvent.change(within(form).getByLabelText("Name"), { target: { value: "A Person" } });
+    fireEvent.change(within(form).getByLabelText("Email"), { target: { value: "person@example.com" } });
+    fireEvent.click(within(form).getByRole("button", { name: "Save and start" }));
+    if (added) {
+      fireEvent.click(screen.getByRole("button", { name: "Project: proj" }));
+      fireEvent.click(screen.getByRole("menuitem", { name: "Open a folder…" }));
+      await waitFor(() => expect(screen.queryByRole("region", { name: "Add a project" })).toBeNull());
+    }
+    type("Fix login and logout");
+    await act(async () => save());
+    await waitFor(() => expect(draft.get().start).toBeNull());
+    expect(posts(daemon).filter((r) => r.path === "/sessions")).toHaveLength(added ? 1 : 2);   // the one refused for the identity, then the held one
+  });
+
+  it("a sign-in re-check that answers after a project was added doesn't enable the old project's Start", async () => {
+    const daemon = new FakeDaemon({ repos: [{ repo_root: REPO, name: "proj" }], workspaces: [root], sessions: [], preflight: { claude: [{ id: "consent", kind: "consent", label: "Agree to Claude Code's terms", done: false }] } });
+    const fetch = daemon.fetch;
+    let answer!: () => void;
+    const checking = new Promise<void>((resolve) => (answer = resolve));
+    daemon.fetch = async (input, init) => {
+      const path = new URL(String(input)).pathname;
+      if (path.endsWith("/preflight/consent")) await checking;
+      else if (daemon.opened.length && (init?.method ?? "GET") === "GET" && path.endsWith("/repos")) return new Promise<Response>(() => {});
+      return fetch(input, init);
+    };
+    const { client, store } = connectDaemon(daemon);
+    render(inTestContext(
+      <NewDraftContext.Provider value={createNewDraft()}><NewSession client={client} onOpen={vi.fn()} pickFolder={() => Promise.resolve("/home/u/site")} /></NewDraftContext.Provider>,
+      { client, store }, { daemon: true, sessions: true }));
+    fireEvent.change(await screen.findByLabelText("What should brindle work on?"), { target: { value: "Fix login" } });
+    fireEvent.click(await startButton());
+    const card = await screen.findByTestId("preflight");
+    fireEvent.click(within(card).getByRole("checkbox", { name: /Agree/ }));
+    fireEvent.click(screen.getByRole("button", { name: "Project: proj" }));
+    fireEvent.click(screen.getByRole("menuitem", { name: "Open a folder…" }));
+    await waitFor(() => expect(screen.queryByRole("region", { name: "Add a project" })).toBeNull());
+    await act(async () => answer());
+    await waitFor(() => expect(within(card).getByRole("checkbox", { name: /Agree/ })).toHaveProperty("disabled", false));   // the answer is in
+    expect(within(card).getByRole("button", { name: "Start" })).toHaveProperty("disabled", true);
+  });
+
   it("a sign-in card for one project does nothing to another's draft", async () => {
     const daemon = new FakeDaemon({ repos: [{ repo_root: REPO, name: "proj" }, { repo_root: OTHER, name: "other" }], workspaces: [root], sessions: [], providers: freshProviders({ claude: { path: "/bin/claude", version: "1" }, codex: { path: "/bin/codex", version: "1" } }) });
     const fetch = daemon.fetch;
