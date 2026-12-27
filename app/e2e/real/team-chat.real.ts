@@ -104,11 +104,12 @@ test.afterAll(async () => {
 
 step(1, "UC-11, UC-12 [sidebar, members] the owner creates a private channel and adds the member from Members; it shows in the member's sidebar", async () => {
   const owner = page("owner");
-  await owner.getByRole("button", { name: "Create a channel" }).click();
-  const form = owner.getByTestId("create-channel");
-  await form.getByPlaceholder("e.g. search").fill(made.channel!);
-  await form.getByRole("radio", { name: /Private/ }).click();
-  await form.getByRole("button", { name: "Create" }).click();
+  // The sidebar's "+" beside Channels opens the Channels page, where New channel names one and picks who sees it.
+  await owner.getByTestId("chat-groups").getByRole("button", { name: "Find or create a channel" }).click();
+  const channels = owner.getByRole("region", { name: "Channels" });
+  await channels.getByRole("button", { name: "New channel" }).click();
+  await channels.getByRole("textbox", { name: "Name the new channel" }).fill(made.channel!);
+  await channels.getByRole("button", { name: "Create private channel" }).click();
   const header = owner.getByTestId("channel-header");
   await expect(header).toContainText(made.channel!);
   made.conv = (await owner.locator('[data-testid="chat-groups"] button[aria-current="page"]').getAttribute("data-conv"))!;
@@ -120,7 +121,8 @@ step(1, "UC-11, UC-12 [sidebar, members] the owner creates a private channel and
   const sheet = owner.getByTestId("members");
   await choose(sheet.getByTestId("principal-picker"), "member", "member");
   await sheet.getByRole("button", { name: "Add 1 to the channel" }).click();
-  await expect(sheet.getByRole("list", { name: "Members" }).locator("li")).toHaveCount(2);
+  // The people in it (the list also has brindle's own row, which is in every channel).
+  await expect(sheet.getByRole("list", { name: "Members" }).locator('li[data-kind="person"]')).toHaveCount(2);
 
   // On the member's screen: the channel, under Channels.
   await expect(page("member").getByRole("list", { name: "Channels" }).locator(`button[data-conv="${made.conv}"]`)).toContainText(made.channel!);
@@ -164,16 +166,17 @@ step(1, "UC-35 [dm] the owner starts a direct conversation with the member; it i
   // The new conversation opens once the server has made it (until then the channel is still in front).
   const opened = owner.getByRole("list", { name: "Direct messages" }).locator('button[aria-current="page"]');
   await expect(opened).toHaveCount(1);
-  await expect(owner.getByRole("region", { name: "Direct message" })).toBeVisible();
+  // A direct conversation is named for the other person.
+  await expect(owner.getByRole("region", { name: /member/ })).toBeVisible();
   made.dm = (await opened.getAttribute("data-conv"))!;
   expect(made.dm).toBeTruthy();
   const said = `just between us ${tag()}`;
   await send(owner, said);
 
-  // The member's Direct messages: the conversation, its name bold, with the message in it.
+  // The member's Direct messages: the conversation, marked as for them, with the message in it.
   const member = page("member");
   const row = member.getByRole("list", { name: "Direct messages" }).locator(`button[data-conv="${made.dm}"]`);
-  await expect(row).toHaveAttribute("data-mark", "unread");
+  await expect(row).toHaveAttribute("data-mark", "direct");
   await row.click();
   await expect(messageRow(member, said)).toHaveCount(1);
   await expect(row).toHaveAttribute("data-mark", "none");
@@ -243,9 +246,12 @@ step(2, "UC-16, UC-19 [channel] the channel offers neither Active work nor Tell,
 });
 
 step(2, "UC-38, UC-36 [channel, library-link] the owner links a Library document into a message; the member's screen shows its card with the title", async () => {
-  const doc = await drive<{ doc: string; title: string }>("decision", { topic: "cache plan" });
-  for (const who of ["owner", "member"] as const) await sidebarRow(who, made.conv!).click();
+  // A decision reaches the Library only for a repository a live channel links: the driver links it to this one.
+  const doc = await drive<{ doc: string; title: string }>("decision", { topic: "cache plan", conv: made.conv });
   const owner = page("owner");
+  // The owner comes to the channel from the Inbox: a channel reads the Library's documents when it opens.
+  await owner.getByRole("complementary", { name: "Sidebar" }).getByRole("button", { name: "Inbox" }).click();
+  for (const who of ["owner", "member"] as const) await sidebarRow(who, made.conv!).click();
   await owner.getByRole("button", { name: "Add to message" }).click();
   await owner.getByRole("button", { name: "Link a Library document" }).click();
   const pick = owner.getByRole("combobox", { name: "Library document to link" });
@@ -303,9 +309,11 @@ step(2, "UC-04, UC-12 [members, sidebar] the owner removes the member from Membe
   await owner.getByTestId("channel-header").getByRole("button", { name: /members?$/i }).click();
   const sheet = owner.getByTestId("members");
   const list = sheet.getByRole("list", { name: "Members" });
-  const them = list.locator("li").filter({ has: owner.getByRole("button", { name: /^Remove / }) }).filter({ hasText: /member/ });
+  // The people in it: the list also has brindle's own row, which nobody removes.
+  const persons = list.locator('li[data-kind="person"]');
+  const them = persons.filter({ has: owner.getByRole("button", { name: /^Remove / }) }).filter({ hasText: /member/ });
   await them.getByRole("button", { name: /^Remove / }).click();
-  await expect(list.locator("li")).toHaveCount(1);
+  await expect(persons).toHaveCount(1);
 
   // The member's screen: no such channel in the sidebar, and its page no longer opens it.
   const member = page("member");

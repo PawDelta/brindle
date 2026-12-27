@@ -290,11 +290,20 @@ def start_session(db: DB, params: dict, body: Body) -> Any:
     rule of svc.supervisor_provider: one the org's policy refuses or that is
     turned off is refused (403 / 409, with ``usable``), and with none usable
     nothing starts. Only opening a session that is running now launches
-    nothing, so only that isn't checked."""
+    nothing, so only that isn't checked. ``attachments``: files for the first
+    message ({name, data_base64}), refused before anything is created."""
+    from brindle import attachments
+    from brindle.service.dto import ChatAttachmentDTO
+
     repo, choice, session_id = _get(body, "repo", required=True), _get(body, "choice"), _get(body, "session_id")
     name = sessions_mod.normalize_name(_get(body, "name"))
     branch, worktree = _get(body, "branch"), _get(body, "worktree")
     chat_private = _get(body, "chat_private", bool, False)
+    attached = [ChatAttachmentDTO.model_validate(a) for a in _get(body, "attachments", list) or []]
+    if len(attached) > attachments.MAX_START_FILES:
+        raise ServiceError("too_large", f"a session can start with {attachments.MAX_START_FILES} files at most", 413)
+    if sum(len(attachments.decode_clipboard(a.name, a.data_base64)) for a in attached) > attachments.MAX_START_BYTES:
+        raise ServiceError("too_large", "the attached files are over the size limit together", 413)
 
     def mark_private(agent):
         # This runs before the pane exists, so no live-session scan can offer it first.
@@ -331,6 +340,7 @@ def start_session(db: DB, params: dict, body: Body) -> Any:
                             session_id=_get(body, "session_id"), fetched=fetched, defer=True,
                             # New session's "In brindle" pick (native.leads): what the lead runs on.
                             model=_get(body, "model"), profile=_get(body, "profile"),
+                            **({"attachments": [a.to_json() for a in attached]} if attached else {}),
                             **({"on_row": mark_private} if chat_private else {}))
     if isinstance(got, svc.Opened):
         return {"opened": SessionDTO.from_agent(got.root).to_json()}
@@ -344,6 +354,12 @@ def start_session(db: DB, params: dict, body: Body) -> Any:
             sessions_mod.refresh_window_title(db, got.agent.id)
         return {**got.to_json(), "notes": _notes(got.notes)}
     return got
+
+
+def _start_limit() -> int:
+    from brindle import attachments
+
+    return attachments.start_limit()
 
 
 def start_demo(db: DB, params: dict, body: Body) -> Any:
@@ -3063,8 +3079,19 @@ def account_login(db: DB, params: dict, body: Body) -> Any:
 
         chat_link.recheck_account()
         lifecycle._poll_review_queue()
+        lifecycle._poll_team_waits()
 
     return start_job("account.login", work, job=flow.job, then=then)
+
+
+def account_changed(db: DB, params: dict, body: Body) -> Any:
+    """The stored sign-in changed, and whoever changed it says so: a ``brindle login`` in a terminal
+    (``ProAccount.run``), which is not this process. What the daemon holds for the sign-in it last read
+    (its Team chat link) reads who is signed in now, not at its next periodic look."""
+    from brindle.pro import chat_link
+
+    chat_link.recheck_account()
+    return {"ok": True}
 
 
 def account_logout(db: DB, params: dict, body: Body) -> Any:
@@ -3075,7 +3102,10 @@ def account_logout(db: DB, params: dict, body: Body) -> Any:
 
 def account_switch_org(db: DB, params: dict, body: Body) -> Any:
     account = _pro_account()
-    account.cmd_org_use(None, _get(body, "org", required=True))
+    try:
+        account.cmd_org_use(None, _get(body, "org", required=True))
+    finally:
+        account_changed(db, params, body)
     return {"messages": _said(account)}
 
 
@@ -3101,6 +3131,8 @@ def account_org_link(db: DB, params: dict, body: Body) -> Any:
     if mine is None:
         return OrgLinkDTO(member=False).to_json()
     seat = account.settle_team_seat(account._client(None), "link", target=org, read=(seen, orgs))
+    if seat.switched is not None:
+        account_changed(db, params, body)
     if seat.stale:
         raise stale
     return OrgLinkDTO(member=True, current=mine["current"] or seat.switched is not None,
@@ -4538,12 +4570,12 @@ def install_developer_tools(db: DB, params: dict, body: Body) -> Any:
     return {"started": True}
 
 
-def _post(path: str, fn: Action) -> Route:
-    return Route(f"/v1{path}", _endpoint(fn), methods=["POST"])
+def _post(path: str, fn: Action, body_limit: Callable[[], int] | None = None) -> Route:
+    return Route(f"/v1{path}", _endpoint(fn, body_limit), methods=["POST"])
 
 
 ROUTES = [
-    _post("/sessions", start_session),
+    _post("/sessions", start_session, body_limit=_start_limit),
     _post("/demo", start_demo),
     _post("/developer-tools/install", install_developer_tools),
     Route("/v1/demo", _endpoint(cancel_demo), methods=["DELETE"]),
@@ -4630,6 +4662,7 @@ ROUTES = [
     _post("/permissions/asks/decide", decide_asks),
     _post("/permissions/asks/allow-all", allow_all_asks),
     _post("/permissions/asks/unblock", unblock_asks),
+    _post("/account/changed", account_changed),
     _post("/account/login", account_login),
     _post("/account/logout", account_logout),
     _post("/account/switch-org", account_switch_org),

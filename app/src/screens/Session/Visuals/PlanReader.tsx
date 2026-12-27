@@ -183,7 +183,7 @@ function storedCollapsed(): boolean {
 function FormatTextarea({ value, onValue, ...rest }: Omit<TextareaHTMLAttributes<HTMLTextAreaElement>, "value" | "onChange"> & { value: string; onValue(value: string): void }) {
   const box = useRef<HTMLTextAreaElement>(null);
   const target = useFormatTarget({ apply: (c) => textareaTarget(box.current, onValue).apply(c) });
-  return <textarea ref={box} {...rest} value={value} onChange={(e) => onValue(e.target.value)} onFocus={target.focused} />;
+  return <textarea ref={box} {...rest} value={value} onChange={(e) => onValue(e.target.value)} onFocus={target.focused} onKeyDown={target.keyDown} />;
 }
 
 /* What the reader's toolbar is given by whoever opened the doc. */

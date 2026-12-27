@@ -544,6 +544,10 @@ class InboxItemDTO(_DTO):
     related: list[InboxRelatedDTO] | None = Field(default=None, exclude_if=lambda value: value is None)
     signoff: SignoffDTO | None = None
     waiting_approval: WaitingApprovalDTO | None = Field(default=None, exclude_if=lambda value: value is None)
+    set_aside: bool | None = Field(default=None, exclude_if=lambda value: value is None)
+    set_aside_at: str | None = Field(default=None, exclude_if=lambda value: value is None)
+    set_aside_until: str | None = Field(default=None, exclude_if=lambda value: value is None)
+    set_aside_note: str | None = Field(default=None, exclude_if=lambda value: value is None)
     access_role: Literal["comment", "edit"] | None = None
     share_role: Literal["view", "comment", "edit", "reviewer"] | None = None
     decision_count: int | None = None  # the requested plan's decisions, when known
@@ -574,7 +578,9 @@ class InboxItemDTO(_DTO):
     # compared; a plan_compared's: that one, or the as-built version made from it.
     plan_version: int | None = None
     plan_offer: PlanOfferDTO | None = None
-    url: str | None = None         # a pr_opened item's: the open PR on GitHub
+    url: str | None = None         # a pr_opened or github_review item's: the open PR on GitHub
+    # A github_review item's: the pull request's repository, "owner/name".
+    repository: str | None = Field(default=None, exclude_if=lambda value: value is None)
     pr_head_sha: str | None = None  # a pr_failed item's: the head on GitHub
     # a plan_ship_ready item's ("Ready to ship?"): the plan, its Library doc (None: never shared),
     # its split cards merged of the total, and the titles of the ones not done
@@ -2277,7 +2283,9 @@ class ChatSlackChannelDTO(_DTO):
 
 class ChatConvDTO(_DTO):
     """A ``ConvRow`` (or a ``Conv``), with brindle's ``unread`` (``head > read_seq``), ``behind``
-    (``head > have``: still catching up) and ``links`` with the local checkout. ``slack``: linked to
+    (``head > have``: still catching up) and ``links`` with the local checkout. ``unread_messages``:
+    the messages by someone else past ``read_seq`` that the cache holds, a deleted one not counted;
+    a minimum while ``behind``, and none when the cache was not read. ``slack``: linked to
     a Slack channel, ``slack_channel`` (b2). ``company``: the organization's company channel, with
     everyone in it: nobody leaves it, or is added or removed by hand."""
     conv: str
@@ -2298,6 +2306,7 @@ class ChatConvDTO(_DTO):
     slack_channel: ChatSlackChannelDTO | None = None
     version: int | None = None
     unread: bool = False
+    unread_messages: int | None = None
     behind: bool = False
     company: bool = False
 
@@ -2811,11 +2820,12 @@ class ChatOrderDTO(_DTO):
 
 class ChatDecideDTO(_DTO):
     """``POST /v1/chat/suggestions/{suggestion}/decide``: Add as a team rule (with a scope), Not now, or
-    undo the channel's decision."""
+    undo. A team suggestion takes no ``conv`` (the Library decides it); an outside agent's proposal names
+    the conversation its card is in."""
     action: Literal["add", "not_now", "undo"]
     scope: Literal["repo", "channel", "org"] | None = None
     text: Annotated[str, Field(max_length=2000)] | None = None
-    conv: str
+    conv: str | None = None
     # A first decision: refused as ``already_decided`` when someone got there first.
     expect_undecided: bool | None = None
     expect: str | None = None   # undo: the decision it takes back
@@ -2873,11 +2883,17 @@ class ChatTeamRulesDTO(_DTO):
     stale: bool = False
 
 
-class ChatSuggestionDTO(_DTO):
-    """``GET /v1/chat/suggestions/{suggestion}?conv=``: what the channel decided on a rule suggestion's card,
-    as the server says it. ``rule`` is the team rule its Add wrote, while the library has it; ``committed``
-    is this machine's: the file a repository add was written to."""
-    decision: str | None = None   # "add:repo" | "add:channel" | "add:org" | "not_now"
-    rule: ChatTeamRuleDTO | None = None
-    waiting: bool = False
-    committed: str | None = None
+class ChatSuggestionCardDTO(_DTO):
+    """One undecided team rule suggestion (``GET /v1/chat/suggestions``): ``repo`` is the repository it is
+    about, ``branches`` and ``people`` say where the finding was seen."""
+    suggestion: str
+    text: str = ""
+    repo: str | None = None
+    branches: int = 0
+    people: list[str] = []
+    at: float | None = None
+
+
+class ChatSuggestionsDTO(_DTO):
+    """``GET /v1/chat/suggestions``: the team's undecided rule suggestions; none when the server has no list."""
+    suggestions: list[ChatSuggestionCardDTO] = []

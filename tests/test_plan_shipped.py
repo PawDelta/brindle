@@ -113,7 +113,7 @@ def test_a_plan_shared_while_it_is_marked_shipped_is_not_marked_here_alone(db, b
     monkeypatch.setattr(po, "_resolve", then_shared)
     with pytest.raises(ServiceError) as refused:
         po.ship(db, building, "shipped")
-    assert refused.value.status == 409
+    assert refused.value.code == po.CONFLICT
     assert plans.phase(db, building) == "building"
 
 
@@ -123,7 +123,7 @@ def test_a_version_the_library_does_not_have_is_not_shipped_from_a_reminder(db, 
     monkeypatch.setattr(po, "_server", lambda *a, **kw: moved("shipped", 100))
     with pytest.raises(ServiceError) as refused:
         po.ship(db, building, "shipped", version=1)
-    assert refused.value.status == 409
+    assert refused.value.code == po.CONFLICT
     assert plans.phase(db, building) == "building"
 
 

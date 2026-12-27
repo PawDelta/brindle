@@ -104,6 +104,62 @@
   border-radius: var(--s-1);
 }
 
+/* Remind: one quiet action on the row the pointer or the keyboard is on; at rest on every row without a pointer. */
+.inbox-shelf-item { position: relative; }
+.inbox-shelf-item[data-alert="true"] {
+  border: 1px solid color-mix(in srgb, var(--sap) 46%, transparent);
+  border-radius: var(--s-1);
+  margin-block-end: 6px;
+}
+.inbox-shelf-aside {
+  display: grid;
+  gap: 10px;
+  padding: 2px 12px 11px 52px;
+  color: var(--ink-2);
+  font-size: 13.5px;
+  overflow-wrap: anywhere;
+}
+.inbox-shelf-ask { display: grid; justify-items: start; gap: 8px; }
+.inbox-shelf-ask-field { display: flex; align-items: center; gap: 8px; width: min(100%, 390px); }
+.inbox-shelf-ask-field > input { flex: 1; min-width: 0; }
+.inbox-shelf-ask > ul { width: min(100%, 326px); }
+.inbox-shelf-person {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px;
+  margin-inline-start: -6px;
+  border-radius: 4px;
+  cursor: pointer;
+}
+.inbox-shelf-person small { margin-inline-start: auto; color: var(--ink-3); }
+.inbox-shelf-person:hover,
+.inbox-shelf-person[aria-selected="true"] { background: var(--here); color: var(--ink); }
+.inbox-shelf-choice {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  padding: 4px 10px 4px 4px;
+  background: var(--surface-2);
+}
+.inbox-shelf-item:hover > button.inbox-shelf-row { background: var(--surface-2); }
+.inbox-shelf-item[data-remind-state="ready"] > .inbox-shelf-row { padding-inline-end: 130px; }
+.inbox-shelf-item[data-remind-state="sent"] > .inbox-shelf-row { padding-inline-end: 230px; }
+.inbox-shelf-remind { position: absolute; top: 13px; right: 12px; display: flex; align-items: center; gap: 4px; opacity: 0; }
+.inbox-shelf-item:hover > .inbox-shelf-remind,
+.inbox-shelf-item:focus-within > .inbox-shelf-remind { opacity: 1; }
+.inbox-shelf-remind > .btn[aria-disabled="true"] { background: none; color: var(--ink-2); cursor: default; opacity: 0.45; }
+
+@media (hover: none) {
+  .inbox-shelf-remind { opacity: 1; }
+}
+
+/* Written on the row, lined up with its title. */
+.inbox-shelf-write { padding: 4px 12px 14px 52px; }
+.inbox-shelf-write > div { max-width: none; }
+
 @container (max-width: 600px) {
   .inbox-shelf-age { display: none; }
 }

@@ -38,11 +38,12 @@ import { useRailWidth } from "../Session/Visuals/ReviewRail";
 import { InboxQueue, type QueueContext } from "./InboxQueue";
 import { InboxShelf } from "./InboxShelf";
 import { inboxPlace } from "./inboxDrafts";
+import { useRemind } from "./Remind";
 import { ShelfDetail, type ShelfItem } from "./ShelfDetail";
 import { PermissionAsks, PermissionItemCard, usePermissionAsks } from "./PermissionAsks";
 import { QuotaWaits } from "./QuotaWaits";
 import { StorageNudge } from "./StorageNudge";
-import { askKey, forgetGone, isSetAside, isWaitingApproval, itemKey, markShown, opensVisual, pruneShown, seenKey, shownKeys, unseenKeys } from "./items";
+import { askKey, forgetGone, isSentWork, isSetAside, isShelfOnly, isWaitingApproval, itemKey, markShown, opensVisual, pruneShown, seenKey, shownKeys, unseenKeys, type SentWorkItem } from "./items";
 import { isChatOnly } from "./queue";
 import { useInboxActions } from "./useInboxActions";
 
@@ -76,7 +77,8 @@ export function InboxScreen({ client, refresh, onOpen, onNavigate, session = nul
   const chat = useAppState((s) => s.chat);
   const accountGeneration = useAppState((s) => s.chatAccount.generation);
   const [openedPlan, setOpenedPlan] = useState<{ route: Extract<Route, { screen: "shared-design" }>; account: string; conv: string }>();
-  const account = JSON.stringify(verifiedChatAccount(chat));
+  const chatAccount = verifiedChatAccount(chat);
+  const account = JSON.stringify(chatAccount);
   const { setHost, folded } = useRailWidth(740);
   const [lastVisit, setLastVisit] = useState(visit);
   if (lastVisit !== visit) {
@@ -90,6 +92,7 @@ export function InboxScreen({ client, refresh, onOpen, onNavigate, session = nul
   const error = useAppState((s) => s.error);
   const { find, repoOf, hidden, repos, sessions } = useSessions();
   const actions = useInboxActions(client, refresh);
+  const remind = useRemind(client, session);
   const asks = usePermissionAsks(client, inbox);
   const permissionArea = useRef<HTMLDivElement>(null);
   const queue = useRef<HTMLDivElement>(null);
@@ -136,7 +139,7 @@ export function InboxScreen({ client, refresh, onOpen, onNavigate, session = nul
   // answered where the hold is, not a local permission card.
   const availablePermissions = eligible.filter((i) => i.kind === "permission" && !i.chat);
   const permissions = availablePermissions.filter((i) => inSession(i) || seenKey(i) === permissionVisit?.key);
-  const queued = here.filter((i) => !isWaitingApproval(i) && (i.kind !== "permission" || !!i.chat));
+  const queued = here.filter((i) => !isShelfOnly(i) && (i.kind !== "permission" || !!i.chat));
   // A feed update can remove the editor before its send confirms. Keep it beside its surviving neighbors.
   for (const { item, before, after } of actions.sending) {
     if (!inSession(item) || inbox.some((i) => itemKey(i) === itemKey(item))) continue;
@@ -146,7 +149,8 @@ export function InboxScreen({ client, refresh, onOpen, onNavigate, session = nul
     const at = following !== undefined ? positions.get(following)! : previous !== undefined ? positions.get(previous)! + 1 : 0;
     queued.splice(at, 0, item);
   }
-  const shelf = useMemo(() => here.filter((i): i is ShelfItem => isWaitingApproval(i) && !!i.waiting_approval), [here]);
+  const shelf = useMemo(() => here.filter((i): i is ShelfItem | SentWorkItem =>
+    isSentWork(i) || (isWaitingApproval(i) && !!i.waiting_approval)), [here]);
 
   /* What this page showed before it opened is not new; the rest is marked "new" until the person leaves,
      and what leaves the inbox meanwhile is forgotten, so it is new again if it returns. Only what this
@@ -341,8 +345,12 @@ export function InboxScreen({ client, refresh, onOpen, onNavigate, session = nul
           />
         )}
       </div>
-      {synced && <InboxShelf key={JSON.stringify([session, accountGeneration, chat.gen])} items={shelf} queue={queue} renderDetail={(item) =>
-        <ShelfDetail item={item} ctx={ctx} />} />}
+      <p aria-live="polite" data-testid="remind-status" className={remind.notice.stopped ? "text-xs text-sap" : "sr-only"}>{remind.notice.text}</p>
+      {synced && <InboxShelf key={JSON.stringify([session, accountGeneration, chat.gen])} items={shelf} queue={queue}
+        chat={chatAccount ? { client, account: chatAccount, refresh, navigate: onNavigate } : undefined}
+        unavailable={eligible.some((item) => item.kind === "team_waits_unavailable")}
+        openWork={onNavigate && ((request) => onNavigate({ screen: "chat-request", request }))}
+        renderDetail={(item) => <ShelfDetail item={item} ctx={ctx} />} remind={remind.shelf} />}
     </section>
   );
   return <div ref={setHost} className="flex min-h-0 min-w-0 flex-1 gap-s2" data-testid="inbox-layout">

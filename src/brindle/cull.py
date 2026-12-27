@@ -47,12 +47,14 @@ from __future__ import annotations
 import os
 import re
 import signal
+import subprocess
 import sys
 import time
+from collections.abc import Set
 from contextlib import ExitStack
 from pathlib import Path
 
-from brindle import agents, config, filelock, git, procs, status_cache, sweep_timing, tmux
+from brindle import agents, config, filelock, git, pr_review, procs, spawn, status_cache, sweep_timing, tmux
 from brindle.config import CONFIG_DIR, WORKTREES_DIR, brindle_home, load_repo_config, worktrees_dir
 from brindle.db import ARGV_PENDING, ARGV_PROMPT_SUBMITTED, CLAUDE_LAUNCH, DB, Agent, GoalArchiveError, Workspace
 from brindle.pro import route_health
@@ -132,6 +134,7 @@ def sweep(db: DB, now: float | None = None) -> list[str]:
     now = time.time() if now is None else now
     panes = tmux.list_panes()
     table = procs.table()
+    process_ids = procs.all_agent_ids(table)
     owners = agents.pane_owners(db, panes)
     done: list[str] = []
 
@@ -180,9 +183,8 @@ def sweep(db: DB, now: float | None = None) -> list[str]:
             paused = agents.pause(db, a.id, stop_procs=False, stop_local_models=False)
             done.append(f"paused session {a.id} ({len(paused)} agent(s)): its chat is gone")
 
-    # 0c. Workers whose CLI was killed outside brindle: a dead pane, often
-    # with nothing left for step 1 to find.
-    done.extend(note_dead_panes(db, now, panes))
+    # 0c. Workers whose CLI ended, often with nothing left for step 1 to find.
+    done.extend(note_dead_panes(db, now, panes, process_ids=process_ids))
 
     # 1. Processes of agents that shouldn't be running.
     def leftover(a: Agent | None, alive, here) -> bool:
@@ -190,12 +192,24 @@ def sweep(db: DB, now: float | None = None) -> list[str]:
                 or (a.status == "failed" and here(a) and not alive(a)))
 
     planned: dict[str, tuple | None] = {}    # agent id -> its row as judged (_judged)
-    for aid in procs.all_agent_ids(table):
+    for aid in process_ids:
         a = db.get_agent(aid)
         if leftover(a, alive, here):
             planned[aid] = _judged(a)
-        elif (agents.runs_process(a) and here(a) and not alive(a)
+        # A reported PR reviewer with a missing pane stays open while its
+        # process is present. An unreported one still gets leftover cleanup.
+        elif ((a.result is None or not _unsettled_pr_reviewer(a))
+              and agents.runs_process(a) and here(a) and not alive(a)
               and now - max(a.created_at, a.status_since or 0) > LAUNCH_GRACE):
+            if _unsettled_pr_reviewer(a):
+                try:
+                    fresh_panes = agents.own_panes(a)
+                except (OSError, tmux.TmuxError):
+                    continue
+                fresh_owners = agents.pane_owners(db, fresh_panes)
+                if (any(owner == a.id and fresh_panes.get(pane) for pane, owner in fresh_owners.items())
+                        or db.get_agent(a.id) != a):
+                    continue
             db.end_native_subagents(a.id)
             db.set_status(a.id, "done" if a.mode != "interactive" and a.result is not None
                           else "paused")
@@ -326,6 +340,8 @@ def sweep(db: DB, now: float | None = None) -> list[str]:
         if limit <= 0 or idle_for <= limit:
             continue
         running = alive(a)
+        if not running and a.result is not None and _unsettled_pr_reviewer(a):
+            continue    # wait for the process and pane checks in note_dead_panes
         finished = running and a.result is not None and a.status == "idle" and not db.pending_count(a.id)
         # A stopped worker of a paused session comes back with `brindle
         # continue`; one whose session carried on without it won't.
@@ -355,7 +371,10 @@ def sweep(db: DB, now: float | None = None) -> list[str]:
                         and agents.owns_pane(db, fresh, agents.pane_owners(db, now_panes))) != running
                     or (finished and db.pending_count(a.id))):
                 continue
-            agents.close(db, a.id, now_panes)
+            try:
+                agents.close(db, a.id, now_panes)
+            except agents.CloseUnconfirmed:
+                continue
             done.append(f"closed {'idle' if finished else 'stopped'} worker {a.id} "
                         f"after {int(idle_for // 60)} min")
 
@@ -450,6 +469,11 @@ def sweep(db: DB, now: float | None = None) -> list[str]:
 RUNNING_STATUSES = ("processing", "idle", "waiting", "unknown")
 
 
+def _unsettled_pr_reviewer(a: Agent) -> bool:
+    return (a.mode == "review" and a.status in agents.ACTIVE_PROCESS_STATUSES
+            and pr_review.owns_teardown(a.workspace_id))
+
+
 def exit_cause(status: int | None, signum: int | str | None) -> str:
     """How a dead pane's program ended, for people: "status 143 (SIGTERM)",
     "signal 9 (SIGKILL)", "status 1". A status above 128 from a shell is
@@ -471,43 +495,63 @@ def exit_cause(status: int | None, signum: int | str | None) -> str:
     return f"status {status} ({sig})" if sig else f"status {status}"
 
 
-def note_dead_panes(db: DB, now: float, panes: dict[str, bool]) -> list[str]:
+def note_dead_panes(db: DB, now: float, panes: dict[str, bool], *,
+                    process_ids: Set[str] = frozenset()) -> list[str]:
     """A worker or reviewer still marked running whose pane is dead (its CLI
     was killed outside brindle, or exited on its own) is marked stopped: done
     if it had already reported, else 'failed' with failed_why naming the exit,
     and its supervisor is told once (the status change is what keeps it to
-    once). A dead pane's exit status is only in a tmux.PaneSnapshot."""
-    exits = getattr(panes, "exits", None)
-    if not exits:
-        return []
+    once). Also settle retained PR reviewers and dismissed agents whose pane
+    may already have gone, once both process and pane checks confirm exit."""
+    exits = getattr(panes, "exits", None) or {}
     done = []
     owners = agents.pane_owners(db, panes)
     for a in db.list_agents():
-        if (a.mode not in agents.REPORTING_MODES or a.status not in RUNNING_STATUSES
-                or a.dismissed_at is not None or a.tmux_window not in exits
+        if (a.status not in agents.ACTIVE_PROCESS_STATUSES
                 or not agents.runs_process(a) or not agents.same_server(a, panes)
-                or not agents.owns_pane(db, a, owners)
                 or now - max(a.created_at, a.status_since or 0) <= LAUNCH_GRACE):
             continue
-        cause = exit_cause(*exits[a.tmux_window])
+        verify_exit = a.dismissed_at is not None or _unsettled_pr_reviewer(a)
+        dead_pane = a.tmux_window in exits and agents.owns_pane(db, a, owners)
+        if verify_exit:
+            if not dead_pane and (a.id in process_ids
+                                  or (agents.is_alive(a, panes) and agents.owns_pane(db, a, owners))):
+                continue
+        elif a.mode not in agents.REPORTING_MODES or a.status not in RUNNING_STATUSES or not dead_pane:
+            continue
+        cause = exit_cause(*exits[a.tmux_window]) if dead_pane else None
         # Only from the status it was read in, and only once: a hook that
         # moved it since, or another sweep that got there first, wins.
         with ExitStack() as hold:
             if a.mode == "review":
                 hold.enter_context(agents.review_dispatch_lock(a.workspace_id))
+            if verify_exit:
+                if db.get_agent(a.id) != a:
+                    continue
+                try:
+                    if not agents.process_has_exited(db, a, pane_exit_suffices=dead_pane):
+                        continue
+                except (OSError, spawn.Busy, subprocess.SubprocessError, tmux.TmuxError):
+                    continue
+            elif a.mode == "review":
                 current = db.get_agent(a.id)
                 if (current is None or current.tmux_window != a.tmux_window
                         or current.tmux_server != a.tmux_server or agents.alive_or_starting(current)):
                     continue
-            status = db.claim_exited(a.id, a.status, f"exited: {cause}")
+            reason = f"exited: {cause}" if cause else "process exited"
+            status = db.claim_exited(a.id, a.status, reason, observed=a if verify_exit else None)
         if status is None:
             continue
         db.end_native_subagents(a.id)
-        if status == "done":
+        if not dead_pane:
+            done.append(f"marked {a.id} {status}: its process exited")
+        elif status == "done":
             done.append(f"marked {a.id} done: its pane died ({cause}) after it reported")
+        else:
+            done.append(f"marked {a.id} failed: its pane died ({cause})")
+        if status == "done" or a.dismissed_at is not None:
             continue
         agents._note_reviewer_end(db, db.get_agent(a.id) or a)
-        done.append(f"marked {a.id} failed: its pane died ({cause})")
         if not a.parent_id:
             continue
         ws = db.get_workspace(a.workspace_id)
@@ -518,8 +562,10 @@ def note_dead_panes(db: DB, now: float, panes: dict[str, bool]) -> list[str]:
                 continue
         where = f" on branch `{ws.branch}`" if ws else ""
         who = "Reviewer" if a.mode == "review" else "Worker"
+        exit_detail = (f"its process exited with {cause} outside brindle, and its pane is dead"
+                       if dead_pane else "its process and pane are gone")
         body = (f"{who} {a.id} ({a.profile}, {a.provider}){where} stopped before it reported: "
-                f"its process exited with {cause} outside brindle, and its pane is dead. Its "
+                f"{exit_detail}. Its "
                 "worktree and branch are untouched. Resume it with `brindle continue` (which "
                 "restarts a live session's failed workers), or rewind it to an earlier turn "
                 "with rewind_agent.")
@@ -532,7 +578,7 @@ def note_dead_panes(db: DB, now: float, panes: dict[str, bool]) -> list[str]:
             agents.send_message(db, a.parent_id, body, sender_id=a.id)
         except agents.AgentError:
             db.enqueue(a.parent_id, body, a.id)
-        done.append(f"told {a.parent_id} that {a.id}'s pane died")
+        done.append(f"told {a.parent_id} that {a.id} exited")
     return done
 
 
@@ -1725,7 +1771,7 @@ def prune_stale_agents(db: DB, now: float | None = None) -> list[str]:
         # at its prompt (a supervisor between requests) and stays. Whether a
         # process has exited is only this server's panes' to say.
         paused_chat = sessions.subject_to_retention(a)
-        if a.dismissed_at is not None:
+        if a.dismissed_at is not None or (a.result is not None and _unsettled_pr_reviewer(a)):
             continue
         stopped = paused_chat or a.status == "paused" or (
             a.status in ("idle", "starting", "processing", "waiting", "unknown")
@@ -1758,7 +1804,10 @@ def prune_stale_agents(db: DB, now: float | None = None) -> list[str]:
             continue
         if db.get_agent(a.id) is None:
             continue  # an expired session can have taken its workers with it
-        agents.close(db, a.id)
+        try:
+            agents.close(db, a.id)
+        except agents.CloseUnconfirmed:
+            continue
         state = "paused" if a.status == "paused" else "exited"
         workspace_state = "gone" if missing else "merged"
         done.append(f"closed stale {state} agent {a.id}: workspace {workspace_state}")

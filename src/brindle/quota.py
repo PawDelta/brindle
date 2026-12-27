@@ -1362,14 +1362,14 @@ def refresh_claude_usage(*, force: bool = False, expected_identity: str | None =
     return True
 
 
-# -- Antigravity: ``agy -p /usage --output-format json`` ----------------------------------
+# -- Antigravity: ``agy usage --output-format json`` --------------------------------------
 
 ANTIGRAVITY_USAGE_STAMP = "antigravity-usage.stamp"
 _antigravity_usage_at = 0.0
 
 
 def parse_antigravity_usage(text: str) -> list[Window]:
-    """Print-mode /usage returns command.data.groups[].buckets[].
+    """``agy usage`` returns command.data.groups[].buckets[].
 
     Each model group has its own caps, so retain the group and window in
     the name rather than presenting any one group's limit as plan-wide.
@@ -1416,9 +1416,11 @@ def parse_antigravity_usage(text: str) -> list[Window]:
 
 
 def refresh_antigravity_usage(*, force: bool = False) -> bool:
-    """Ask agy's read-only slash command on the same cadence as Claude's.
+    """Ask agy's read-only usage subcommand on the same cadence as Claude's.
 
-    agy handles its own login; no auth files or backend calls belong here.
+    Never print mode (``-p /usage``): when its silent sign-in fails, offline
+    included, agy starts a browser sign-in and waits for it. The subcommand only
+    says so. agy handles its own login; no auth files or backend calls belong here.
     spawn.read bounds the run and reaps its language server process group.
     """
     global _antigravity_usage_at
@@ -1433,7 +1435,7 @@ def refresh_antigravity_usage(*, force: bool = False) -> bool:
     if asked is not None:
         return False
     try:
-        proc = spawn.read([antigravity.binary(), "-p", "/usage", "--output-format", "json"],
+        proc = spawn.read([antigravity.binary(), "usage", "--output-format", "json"],
                           timeout=CLAUDE_USAGE_TIMEOUT, cwd=str(brindle_home()), reap=True)
     except (OSError, subprocess.TimeoutExpired):
         return False

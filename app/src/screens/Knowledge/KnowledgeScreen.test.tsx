@@ -197,47 +197,45 @@ describe("team rules", () => {
     return store;
   }
 
-  it("r2 a suggestion card adds a team rule with a scope", async () => {
+  it("r2 a suggested rule in the Library adds a team rule with a scope", async () => {
     // The daemon's routes, as the server answers them: deciding adds the rule to the org library.
     const daemon = new FakeDaemon({ repos: [{ repo_root: REPO, name: "proj" }], decisions: [], kbSources: [] });
     const rules: { name: string; text: string; scope: { kind: "org" } | { kind: "repos"; repos: string[] } }[] = [];
-    let decision: string | null = null;
+    let decided = false;
     const answer = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json" } });
     const fetch: typeof globalThis.fetch = async (input, init) => {
       const path = new URL(String(input)).pathname;
       if (path === "/v1/chat/rules") return answer({ rules, version: rules.length, updated_by: "Maya" });
-      if (/^\/v1\/chat\/suggestions\/[0-9a-f]+$/.test(path)) return answer({ decision, rule: decision ? rules.at(-1) : null, waiting: !decision });
+      if (path === "/v1/chat/suggestions") {
+        return answer({ suggestions: decided ? [] : [{ suggestion: "ab".repeat(16), text: "Set a timeout on every HTTP call.",
+          repo: "github.com/acme/search", branches: 3, people: ["Maya Chen"], at: 1 }] });
+      }
       const decide = path.match(/^\/v1\/chat\/suggestions\/([0-9a-f]+)\/decide$/);
       if (decide) {
         const body = JSON.parse(String(init?.body));
         if (body.action !== "add") return answer({ decided: "not_now" });
         const scope = body.scope === "org" ? { kind: "org" as const } : { kind: "repos" as const, repos: ["github.com/acme/search"] };
         rules.push({ name: `suggested-${decide[1].slice(0, 12)}`, text: body.text, scope });
-        decision = `add:${body.scope}`;
+        decided = true;
         return answer({ decided: "added", rule: { name: rules.at(-1)!.name, version: rules.length } });
       }
       return daemon.fetch(input, init);
     };
     const client = new DaemonClient({ baseUrl: BASE_URL, token: TOKEN, fetch });
     const store = suggestionStore();
-    const message = { id: "c-search:41", seq: 41, kind: "suggestion", by: { kind: "brindle" }, text: "Set a timeout on every HTTP call.",
-      rule: { suggestion: "ab".repeat(16), text: "Set a timeout on every HTTP call.", repo: "github.com/acme/search", branches: 3, people: 2 } };
-    render(<StoreContext.Provider value={store}><MessageRow message={message} me="u_me" client={client} navigate={() => undefined} /></StoreContext.Provider>);
 
-    await waitFor(() => expect(screen.getByTestId("rule-suggestion").getAttribute("data-state")).toBe("open"));   // read
-    const card = within(screen.getByTestId("rule-suggestion"));
-    fireEvent.change(card.getByLabelText("Rule text"), { target: { value: "Set a timeout on every outbound HTTP call." } });
-    fireEvent.change(card.getByRole("combobox", { name: "Applies to" }), { target: { value: "org" } });
-    fireEvent.click(card.getByRole("button", { name: "Add as a team rule" }));
-    await waitFor(() => expect(screen.getByTestId("rule-suggestion").getAttribute("data-state")).toBe("added"));
-    cleanup();
-
-    // Team rules lists it, with its text as edited and the scope picked.
     render(<StoreContext.Provider value={store}><SessionsProvider client={client}><KnowledgeScreen client={client} view="rules" /></SessionsProvider></StoreContext.Provider>);
+    await waitFor(() => expect(screen.getByTestId("team-rules-suggested")).toBeTruthy());
+    const row = document.querySelector<HTMLElement>(`[data-suggestion="${"ab".repeat(16)}"]`)!;
+    fireEvent.change(within(row).getByRole("combobox", { name: "Applies to" }), { target: { value: "org" } });
+    await act(async () => { fireEvent.click(within(row).getByRole("button", { name: "Add" })); });
+    await waitFor(() => expect(screen.queryByTestId("team-rules-suggested")).toBeNull());
+
+    // Team rules lists the new rule, with its text and the scope picked.
     await waitFor(() => expect(screen.getByTestId("team-rules").getAttribute("data-state")).toBe("loaded"));
     const listed = within(screen.getByTestId("team-rules")).getAllByRole("listitem");
     expect(listed).toHaveLength(1);
-    expect(within(listed[0]).getByText("Set a timeout on every outbound HTTP call.")).toBeTruthy();
+    expect(within(listed[0]).getByText("Set a timeout on every HTTP call.")).toBeTruthy();
     expect(within(listed[0]).getByText("every repository the team works in")).toBeTruthy();
   });
 

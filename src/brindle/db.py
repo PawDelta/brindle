@@ -1081,6 +1081,11 @@ CREATE TABLE IF NOT EXISTS inbox_occurrences (
     source TEXT PRIMARY KEY,
     generation INTEGER NOT NULL
 );
+-- The pull requests waiting on the person's review on GitHub, as last read (brindle.inbox_github).
+CREATE TABLE IF NOT EXISTS inbox_github_reviews (
+    id INTEGER PRIMARY KEY CHECK (id = 1),
+    state TEXT NOT NULL
+);
 -- The last conclusive PR check result, even if its Inbox card is dismissed.
 CREATE TABLE IF NOT EXISTS inbox_pr_states (
     source TEXT PRIMARY KEY,
@@ -3585,6 +3590,13 @@ class DB:
             with self.tx() as c:
                 if not any(r["name"] == "at" for r in c.execute("PRAGMA table_info(chat_files)")):
                     c.execute("ALTER TABLE chat_files ADD COLUMN at INTEGER NOT NULL DEFAULT 0")
+        # Tables from before the Inbox kept each wait's organization. Their rows can't say whose they are, and one
+        # left without an organization would block its design's next request, so they go.
+        if not any(r["name"] == "org_id" for r in self.conn.execute("PRAGMA table_info(inbox_revision_waits)")):
+            with self.tx() as c:
+                if not any(r["name"] == "org_id" for r in c.execute("PRAGMA table_info(inbox_revision_waits)")):
+                    c.execute("ALTER TABLE inbox_revision_waits ADD COLUMN org_id TEXT")
+                    c.execute("DELETE FROM inbox_revision_waits")
         switch_cols = {r["name"] for r in self.conn.execute("PRAGMA table_info(provider_switches)")}
         if "pause_pending" not in switch_cols:
             self.conn.execute("ALTER TABLE provider_switches ADD COLUMN pause_pending TEXT")
@@ -5215,20 +5227,29 @@ class DB:
             bus.publish_agent(self, "agent.status", agent.id, status="idle")
         return bool(changed)
 
-    def claim_exited(self, agent_id: str, from_status: str, failed_why: str) -> str | None:
+    def claim_exited(self, agent_id: str, from_status: str, failed_why: str, *,
+                     observed: Agent | None = None) -> str | None:
         """Atomically mark an agent whose process is gone stopped, if it is
         still in ``from_status`` and not dismissed: 'done' when it has a
         result (read in the same statement, so a report that just landed
         counts), else 'failed' with ``failed_why``. Returns the status set,
         or None when another caller changed the row first: only the caller
-        that gets a status back may act on the change."""
+        that gets a status back may act on the change. An ``observed`` row
+        can already be dismissed; its launch, status timestamp, dismissal
+        and result must still match."""
+        guard, args = " AND dismissed_at IS NULL", ()
+        if observed is not None:
+            guard = (" AND created_at=? AND status_since IS ? AND tmux_window IS ? AND tmux_server IS ?"
+                     " AND dismissed_at IS ? AND result IS ?")
+            args = (observed.created_at, observed.status_since, observed.tmux_window, observed.tmux_server,
+                    observed.dismissed_at, observed.result)
         with self.tx() as c:
             changed = c.execute(
                 "UPDATE agents SET status_since=?, "
                 "failed_why = CASE WHEN result IS NULL THEN ? ELSE failed_why END, "
                 "status = CASE WHEN result IS NULL THEN 'failed' ELSE 'done' END "
-                "WHERE id=? AND status=? AND dismissed_at IS NULL",
-                (time.time(), failed_why, agent_id, from_status),
+                f"WHERE id=? AND status=?{guard}",
+                (time.time(), failed_why, agent_id, from_status, *args),
             ).rowcount
             status = (c.execute("SELECT status FROM agents WHERE id=?", (agent_id,)).fetchone()[0]
                       if changed else None)

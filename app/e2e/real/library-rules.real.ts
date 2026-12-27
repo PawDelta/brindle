@@ -30,14 +30,10 @@ const sidebarRow = (who: Who, conv: string): Locator => page(who).locator(`[data
 const messageRow = (p: Page, text: string): Locator =>
   p.getByRole("log", { name: "Messages" }).getByTestId("message-row").filter({ hasText: text });
 
-/* A rule suggestion's card, held by its message's number: its words are in its text box, which goes once it
-   is decided. */
-async function suggestion(p: Page, text: string): Promise<Locator> {
-  const row = messageRow(p, text);
-  await expect(row).toHaveCount(1);
-  const seq = await row.getAttribute("data-seq");
-  return p.getByRole("log", { name: "Messages" }).locator(`[data-testid="message-row"][data-seq="${seq}"]`).getByTestId("rule-suggestion");
-}
+/* A rule brindle suggests from the team's findings: its row under Suggested in the Library's Team rules, by
+   its words. It waits there until someone decides it, and is never a card in a channel. */
+const suggested = (rules: Locator, text: string): Locator =>
+  rules.getByRole("region", { name: "Suggested rules" }).locator("li[data-suggestion]").filter({ hasText: text });
 
 /* The Inbox, from wherever the person is: the Library's rail takes the sidebar's place, and "← Sessions"
    brings the sidebar back. */
@@ -86,13 +82,24 @@ async function board(who: Who): Promise<Locator> {
   return p.getByTestId("library-board");
 }
 
-/* A channel's board, from its header's Library entry: the channel's order and builders. The member has no
+/* The open channel's board, from its header: Plans lists the channel's plans beside the conversation (the app
+   keeps that list open or shut as the person left it), and Board, under them, opens the Library's board for
+   the channel. */
+async function boardFromHeader(who: Who) {
+  const p = page(who);
+  const plans = p.getByTestId("channel-header").getByRole("button", { name: "Plans" });
+  await expect(plans).toBeVisible();
+  if ((await plans.getAttribute("aria-expanded")) !== "true") await plans.click();
+  await p.getByTestId("plans-panel").getByRole("button", { name: "Board", exact: true }).click();
+}
+
+/* A channel's board, from its header's Plans entry: the channel's order and builders. The member has no
    checkout of the channel's repository, so the Library from the sidebar has no repository of theirs and shows
    no channel's order (UC-46: only a channel that links this Library's repository orders its board). */
 async function channelBoard(who: Who): Promise<Locator> {
   const p = page(who);
   await openConv(who, made.conv!);
-  await p.getByTestId("channel-header").getByRole("button", { name: "Library" }).click();
+  await boardFromHeader(who);
   await expect(p.getByTestId("docs")).toHaveAttribute("data-layout", "board");
   await expect(p.getByTestId("board-channel")).toHaveAttribute("data-conv", made.conv!);
   return p.getByTestId("library-board");
@@ -146,7 +153,12 @@ function step(part: 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9, title: string, body: () =
 }
 
 type Plan = { doc: string; plan: string; title: string; root: string };
-const plan = (stage: string, title: string, conv = made.conv) => drive<Plan>("library-rules/plan", { conv, stage, title });
+/* A plan of the owner's, shared with the organization, at `stage`. `more`: `in_channel`, the owner links it in a
+   message of the run's channel (a channel's Plans and board list, for everyone in it, the plans its messages
+   link); `access: "edit"` with `owned`, the organization may edit it and it stays the owner's (only someone
+   who may take a plan can be asked to). */
+const plan = (stage: string, title: string, more: Record<string, unknown> = {}) =>
+  drive<Plan>("library-rules/plan", { conv: made.conv, stage, title, ...more });
 
 test.beforeAll(async ({ browser }, info) => {
   // The run's one channel, made the first time and the same after a failure's new worker.
@@ -173,11 +185,9 @@ step(1, "UC-45 [sidebar, backlog] the Library opens on its board", async () => {
   await expect(page("member").getByTestId("docs")).toHaveAttribute("data-layout", "board");
 });
 
-step(1, "UC-45 [channel, backlog] the channel header's Library entry opens the board", async () => {
+step(1, "UC-45 [channel, backlog] the channel header's Plans entry lists the channel's plans, and its Board opens the board", async () => {
   await openConv("owner", made.conv!);
-  const entry = page("owner").getByTestId("channel-header").getByRole("button", { name: "Library" });
-  await expect(entry).toBeVisible();
-  await entry.click();
+  await boardFromHeader("owner");
   await expect(page("owner").getByTestId("library-board")).toBeVisible();
   // The board is that channel's: it says so (UC-46, the order is the channel's).
   await expect(page("owner").getByTestId("board-channel")).toHaveAttribute("data-conv", made.conv!);
@@ -250,39 +260,46 @@ step(1, "UC-55 [backlog] the member edits a rule's text and scope, removes it an
   await expect(after.getByTestId("team-rules-changed")).toContainText("member");
 });
 
-step(1, "UC-54, UC-88 [channel] a rule suggestion in the channel: the owner picks a scope and adds it; Open Team rules shows it, and the member's Team rules has it", async () => {
+step(1, "UC-54, UC-88 [channel, backlog] a rule suggestion waits under Suggested in the Library's Team rules, on both screens and in no channel: the owner picks a scope and adds it, and the member's Team rules has it", async () => {
   const summary = `Run pytest tests/index before changing index.py ${tag()}`;
   await drive("library-rules/findings", { conv: made.conv, summary });
-  await openConv("owner", made.conv!);
-  const card = await suggestion(page("owner"), summary);
-  await expect(card).toHaveAttribute("data-state", "open");
-  const scope = card.getByRole("combobox", { name: "Applies to" });
-  await expect(scope.getByRole("option")).toHaveCount(3);
-  await expect(scope).toHaveValue("channel");
-  await scope.selectOption("org");
-  await card.getByRole("button", { name: "Add as a team rule" }).click();
-  await expect(card).toHaveAttribute("data-state", "added");
-  // A second click: the card no longer offers Add.
-  await expect(card.getByRole("button", { name: "Add as a team rule" })).toHaveCount(0);
-  await card.getByRole("button", { name: "Open Team rules" }).click();
-  const rules = await loadedRules(page("owner").getByTestId("team-rules"));
-  await expect(rule(rules, summary)).toHaveCount(1);
+  const rules = await teamRules("owner");
+  const row = suggested(rules, summary);
+  await expect(row).toHaveCount(1);
+  // It is for the repository it was seen in, unless the person says every repository.
+  const scope = row.getByRole("combobox", { name: "Applies to" });
+  await expect(scope.getByRole("option")).toHaveCount(2);
+  await expect(scope).toHaveValue("repo");
+  // The member's Team rules offers it too, before anyone decides.
+  await expect(suggested(await teamRules("member"), summary)).toHaveCount(1);
 
-  // The member's screen: the suggestion in the channel, and the rule in Team rules.
-  await openConv("member", made.conv!);
-  await expect(messageRow(page("member"), summary).getByTestId("rule-suggestion")).toHaveCount(1);
+  await scope.selectOption("org");
+  await row.getByRole("button", { name: "Add", exact: true }).click();
+  await expect(page("owner").getByTestId("team-rules-added")).toBeVisible();
+  // Decided once, for the team: it is a rule now, and no longer offered.
+  await expect(rule(rules, summary)).toHaveCount(1);
+  await expect(row).toHaveCount(0);
+
+  // The member's screen: the rule in Team rules, and nothing of it in the channel.
   await expect(rule(await rulesOf("member", { has: summary }), summary)).toHaveCount(1);
+  await openConv("member", made.conv!);
+  await expect(messageRow(page("member"), summary)).toHaveCount(0);
 });
 
-step(1, "UC-54 [channel] Not now closes a rule suggestion and adds no rule", async () => {
+step(1, "UC-54 [backlog] Not now takes a suggested rule out of Team rules on both screens and adds no rule", async () => {
   const summary = `Pin the tokenizer's model version ${tag()}`;
-  await drive("library-rules/findings", { conv: made.conv, summary });
-  await openConv("member", made.conv!);
-  const card = await suggestion(page("member"), summary);
-  await card.getByRole("button", { name: "Not now" }).click();
-  await expect(card).toHaveAttribute("data-state", "not_now");
-  await expect(card.getByRole("button", { name: "Not now" })).toHaveCount(0);
-  await expect(rule(await teamRules("owner"), summary)).toHaveCount(0);
+  const kept = `Keep the tokenizer's fixtures in one folder ${tag()}`;
+  for (const text of [summary, kept]) await drive("library-rules/findings", { conv: made.conv, summary: text });
+  const theirs = await teamRules("member");
+  const row = suggested(theirs, summary);
+  await expect(row).toHaveCount(1);
+  await row.getByRole("button", { name: "Not now" }).click();
+  await expect(row).toHaveCount(0);
+  // The owner's screen: the other suggestion still waits, this one is gone, and no rule came of it.
+  const mine = await teamRules("owner");
+  await expect(suggested(mine, kept)).toHaveCount(1);
+  await expect(suggested(mine, summary)).toHaveCount(0);
+  await expect(rule(mine, summary)).toHaveCount(0);
 });
 
 step(2, "UC-16, UC-67, UC-69, UC-86 [channel] a channel shows no Active work, Tell or session on either screen, whether its linked repository has the owner's sessions, one of them private, or none", async () => {
@@ -301,15 +318,15 @@ step(2, "UC-16, UC-67, UC-69, UC-86 [channel] a channel shows no Active work, Te
   }
 });
 
-step(2, "UC-17 [channel, backlog] a plan being built is a card on the channel's board, opened from the header's Library entry, with no Active work between them", async () => {
-  const built = await plan("building", "Cache the index");
+step(2, "UC-17 [channel, backlog] a plan being built is a card on the channel's board, opened from the header's Plans entry, with no Active work between them", async () => {
+  const built = await plan("building", "Cache the index", { in_channel: true });
   const theirs = await channelBoard("member");
   await expect(card(theirs, "building", built.title)).toHaveCount(1);
   await expect(page("member").getByTestId("active-work-toggle")).toHaveCount(0);
 });
 
 step(4, "UC-51 [backlog] a card in Building names the owner who is building it, as plain text that opens no session", async () => {
-  const built = await plan("building", "Shard the index");
+  const built = await plan("building", "Shard the index", { in_channel: true });
   const theirs = await channelBoard("member");
   const building = card(theirs, "building", built.title);
   await expect(building).toHaveCount(1);
@@ -348,8 +365,9 @@ step(2, "UC-84 [backlog] an outside agent's Library proposal is a Drafting card 
   await expect(card).toContainText(title);
   await expect(theirs.locator("[data-card]").filter({ hasText: title })).toHaveCount(0);
 
+  // Approved, the member's own brindle makes the Library item: the card says once it is published there.
   await card.getByRole("button", { name: "Approve" }).click();
-  await expect(card).toHaveAttribute("data-state", "approved");
+  await expect(card).toHaveAttribute("data-state", "published");
   const mine = await board("owner");
   await expect(mine.locator(`[data-testid="library-proposal"][data-proposal="${proposal}"]`)).toHaveCount(0);
   await library("member");
@@ -406,6 +424,9 @@ step(3, "UC-36 [library-link] a member who may not read the linked plan sees its
   await inbox("owner");
   const request = page("owner").locator('[data-testid="inbox-row"][data-kind="access_requested"]').filter({ hasText: closed.title });
   await expect(request).toHaveCount(1);
+  // An Inbox row opens to show what it offers (the first waiting row opens by itself).
+  const summary = request.getByTestId("row-summary");
+  if ((await summary.getAttribute("aria-expanded")) !== "true") await summary.click();
   await request.getByRole("button", { name: "Grant comment access", exact: true }).click();
   await expect(request).toHaveCount(0);
 
@@ -441,7 +462,7 @@ async function shownRequest(who: Who, title: string): Promise<Locator> {
 }
 
 step(7, "UC-48 [backlog, channel] Ask a teammate on an approved card sends the member a request to take the plan; the member accepts and the answer comes back to the owner", async () => {
-  const shared = await plan("approved", "Billing plan");
+  const shared = await plan("approved", "Billing plan", { access: "edit", owned: true });
   await askTeammate(shared.title);
 
   await openConv("member", made.conv!);
@@ -459,7 +480,7 @@ step(7, "UC-48 [backlog, channel] Ask a teammate on an approved card sends the m
 });
 
 step(8, "UC-49 [backlog] the member declines a plan offer in one click and the owner sees the answer", async () => {
-  const shared = await plan("approved", "Tokenizer plan");
+  const shared = await plan("approved", "Tokenizer plan", { access: "edit", owned: true });
   await askTeammate(shared.title);
 
   await openConv("member", made.conv!);
@@ -472,8 +493,8 @@ step(8, "UC-49 [backlog] the member declines a plan offer in one click and the o
 });
 
 step(4, "UC-46, UC-52 [backlog] a card's arrows move it to the top of Approved; the order stays after reload and the member sees it with who changed it", async () => {
-  const first = await plan("approved", "Billing cutover");
-  const nightly = await plan("approved", "Nightly check");
+  const first = await plan("approved", "Billing cutover", { in_channel: true });
+  const nightly = await plan("approved", "Nightly check", { in_channel: true });
   const mine = await board("owner");
   // Opened from the sidebar, the board shows the order of the channel it picked, and names it.
   await expect(mine.getByTestId("board-channel")).toContainText(made.channel!);
@@ -496,7 +517,8 @@ step(4, "UC-46, UC-52 [backlog] a card's arrows move it to the top of Approved; 
   const reloaded = await board("owner");
   await expect(card(reloaded, "approved", moved.title)).toHaveCount(1);
   expect((await titles(reloaded))[0]).toContain(moved.title);
-  await expect(mine.getByTestId("board-order-note")).toContainText("owner");
+  // Who changed the order: "you" on the owner's own screen, the owner by name on the member's.
+  await expect(mine.getByTestId("board-order-note")).toContainText("by you");
 
   const theirs = await channelBoard("member");
   await expect(theirs.getByTestId("board-channel")).toContainText(made.channel!);

@@ -113,6 +113,12 @@ const SCENES: Record<string, Route> = {
   "inbox-plan": { screen: "inbox" },
   "inbox-related": { screen: "inbox" },
   "inbox-shelf": { screen: "inbox" },
+  "inbox-set-aside": { screen: "inbox" },
+  "inbox-set-aside-picker": { screen: "inbox" },
+  "inbox-set-aside-search": { screen: "inbox" },
+  "inbox-set-aside-chosen": { screen: "inbox" },
+  "inbox-set-aside-nobody": { screen: "inbox" },
+  "inbox-set-aside-message": { screen: "inbox" },
   "inbox-empty": { screen: "inbox" },
   "inbox-offer": { screen: "inbox" },
   "inbox-chat": { screen: "inbox" },
@@ -146,6 +152,8 @@ const SCENES: Record<string, Route> = {
   "knowledge-map": { screen: "knowledge", view: "map" },
   "knowledge-record": { screen: "knowledge", view: "decisions" },
   "knowledge-search": { screen: "knowledge", view: "decisions" },
+  // Team rules with two undecided suggestions: one for a repository, one for the whole team.
+  "knowledge-suggested": { screen: "knowledge", view: "rules" },
   settings: { screen: "settings" },
   // Settings › Library for the Library and sharing UX review (shots/libraryUx.ts).
   "settings-library": { screen: "settings" },
@@ -443,6 +451,16 @@ if (scene.startsWith("media-")) {
 }
 // The a6 demo pause lives in the fixtures only: the live engine starts with none.
 if (scene === "media-pause" || scene === "media-accounts") daemon.mediaPauses = { a6: PAUSES.a6 };
+// The Library's Team rules with two undecided suggestions: one for a repository, one for the whole team.
+if (scene === "knowledge-suggested") {
+  Object.assign(daemon.data, teamChatScene());
+  daemon.data.chat!.rules = { rules: [{ name: "team/check-inputs", text: "Validate every input at the edge of the service.", scope: { kind: "org" } }], version: 1 };
+  daemon.chatSuggestions = [
+    { suggestion: "sg_timeout", text: "Set a timeout on every HTTP call.", repo: "github.com/acme/search", branches: 3, people: ["Maya Chen", "Sam Ortiz"], at: Date.now() / 1000 - 3600 },
+    { suggestion: "sg_names", text: "Name test files after the module they cover.", repo: null, branches: 0, people: ["Maya Chen"], at: Date.now() / 1000 - 7200 },
+  ];
+}
+
 // A repo with no knowledge yet: the empty state that says how it gets there.
 if (scene === "knowledge-empty") {
   daemon.data.decisions = [];
@@ -591,9 +609,10 @@ if (libraryScene) {
 }
 // The Inbox's frames (shots/inbox.ts): the queue, news only, all clear, loading, many items.
 const inboxScene = scene.startsWith("inbox");
+const setAsideScene = scene.startsWith("inbox-set-aside");
 if (inboxScene) {
   if (scene === "inbox-empty" || scene === "inbox-clear") daemon.data.inbox = [];
-  else if (inboxDesignSteps[scene]) prepareInboxDesign(daemon);
+  else if (inboxDesignSteps[scene]) prepareInboxDesign(daemon, setAsideScene, scene === "inbox-set-aside-message");
   else daemon.data.inbox = scene === "inbox-news" ? inboxNews : scene === "inbox-many" ? inboxMany : inboxMain;
   if (scene === "inbox-empty" && daemon.data.account?.signed_in) {
     daemon.data.account = { ...daemon.data.account, orgs: [] };
@@ -616,7 +635,7 @@ if (libraryUxScene(scene)) installLibraryUx(client, scene);
 if (libraryScene) installLibrary(client);
 if (planPartsScene(scene)) installPlanParts(client, scene);
 if (inboxScene) installThreads(client);
-if (inboxDesignSteps[scene] && scene !== "inbox-empty") installInboxThreads(client);
+if (inboxDesignSteps[scene] && scene !== "inbox-empty" && !setAsideScene) installInboxThreads(client);
 // Loading: the first inbox never arrives.
 if (scene === "inbox-loading") Object.assign(client, { inbox: () => new Promise(() => {}) });
 const sync = startSync({ client, store, connect: daemon.connect });

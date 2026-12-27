@@ -80,6 +80,18 @@ def _running_action(terminal_id: str) -> str | None:
     return None
 
 
+def action_shown(kind: str) -> bool:
+    """Whether the app shows ``kind``'s action terminal now: its card is open. One
+    left running with nobody looking is not, whatever was typed in it."""
+    from brindle.daemon import pty_view
+
+    try:
+        return any(name == kind and pty_view.view_on(pane)
+                   for pane, name, _, _ in tmux.tagged_panes(ACTION_SESSION, ACTION_TAG))
+    except (OSError, tmux.TmuxError):
+        return False
+
+
 def close_action(terminal_id: str) -> bool:
     """Close the action terminal ``terminal_id``'s window, running or exited.
     False when there is no such terminal. Only action terminals."""

@@ -3,6 +3,7 @@ import { act, cleanup, fireEvent, screen, waitFor, within } from "@testing-libra
 import * as shell from "@tauri-apps/api/core";
 import { deepLinkRoute } from "./lib/deeplink";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { openWalkthrough } from "./components/Walkthrough";
 import App, { landing } from "./App";
 import { startupStep } from "./api/startup";
 import type { WebSocketFactory } from "./api/events";
@@ -1310,6 +1311,207 @@ describe("App", () => {
     await waitFor(() => expect(screen.getByTestId("terminal").textContent).toBe("sup1"));
   });
 
+  it("a place opens its page: Sessions and Chat each go back to the one last open there, and Settings closes on a second click", async () => {
+    const state = { on: true, org: "team", link: "live" as const, me: { sub: "me" },
+      conversations: [{ conv: "c_general", type: "channel" as const, name: "general", visibility: "open" as const, state: "active" as const, head: 0, read_seq: 0, version: 1, links: [] }] };
+    const daemon = new FakeDaemon({ repos: [{ repo_root: REPO, name: "proj" }], sessions: [session], workspaces: [root], inbox: [],
+      chat: { state, messages: { c_general: [] }, threads: {}, pending: [], members: {}, people: [] } });
+    const { client, store, sync } = connectDaemon(daemon);
+    store.dispatch({ type: "chat_state", state });
+    renderApp(<App store={store} client={client} refresh={sync.refresh} initialRoute={{ screen: "chat", conv: "c_general" }} />);
+    const place = (name: string) => document.querySelector<HTMLElement>(`[data-place="${name}"]`)!;
+    await screen.findByTestId("channel-header");
+    await waitFor(() => expect(nav().querySelector('[data-tree-session="sup1"]')).toBeTruthy());
+
+    fireEvent.click(place("sessions"));
+    expect(await screen.findByRole("region", { name: "Session" })).toBeTruthy();
+    expect(screen.queryByTestId("channel-header")).toBeNull();
+    fireEvent.click(place("chat"));
+    expect(await screen.findByTestId("channel-header")).toBeTruthy();
+    expect(screen.queryByRole("region", { name: "Session" })).toBeNull();
+
+    const settings = () => within(nav()).getByRole("button", { name: "Settings" });
+    fireEvent.click(settings());
+    expect(await within(nav()).findByRole("tablist", { name: "Settings" })).toBeTruthy();
+    fireEvent.click(settings());
+    expect(within(nav()).queryByRole("tablist", { name: "Settings" })).toBeNull();
+    expect(screen.getByTestId("channel-header")).toBeTruthy();
+  });
+
+  it.each(["a new session", "a new session held for a Git identity", "a resumed session", "a resumed session, with the tour opened since,"])("%s that finishes starting while the person is in the Inbox leaves them there", async (which) => {
+    const resumed = which.startsWith("a resumed session");
+    const tour = which.includes("tour");
+    const daemon = new FakeDaemon({ repos: [{ repo_root: REPO, name: "proj" }], sessions: resumed ? [paused] : [], workspaces: [root], inbox: [] });
+    const identity = which.endsWith("identity");
+    if (identity) daemon.gitIdentityMissing.add(REPO);
+    const fetch = daemon.fetch;
+    let answer = () => {};
+    const held = new Promise<void>((resolve) => { answer = resolve; });
+    let answered = false;
+    daemon.fetch = async (input, init) => {
+      const path = new URL(String(input)).pathname;
+      const post = init?.method === "POST";
+      const holds = post && (identity ? /\/git-identity$/ : /\/(sessions|continue)$/).test(path);
+      if (holds) await held;
+      const got = await fetch(input, init);
+      if (holds) answered = true;
+      // A start or resume that goes through also warns.
+      if (!post || !got.ok || !/\/(sessions|continue)$/.test(path)) return got;
+      return new Response(JSON.stringify({ ...await got.json(), notes: [{ text: "! a.md could not be saved", tone: "warn" }] }), { status: got.status, headers: got.headers });
+    };
+    const { client, store, sync } = connectDaemon(daemon);
+    renderApp(<App store={store} client={client} refresh={sync.refresh} initialRoute={{ screen: tour ? "inbox" : "new" }} />);
+    if (!resumed) {
+      fireEvent.change(await screen.findByLabelText("What should brindle work on?"), { target: { value: "Fix login" } });
+      await waitFor(() => expect(screen.getByRole("button", { name: "Send" })).toHaveProperty("disabled", false));
+      fireEvent.click(screen.getByRole("button", { name: "Send" }));
+      if (identity) {
+        const form = await screen.findByRole("region", { name: "Git identity" });
+        fireEvent.change(within(form).getByLabelText("Name"), { target: { value: "A Person" } });
+        fireEvent.change(within(form).getByLabelText("Email"), { target: { value: "person@example.com" } });
+        fireEvent.click(within(form).getByRole("button", { name: "Save and start" }));
+      }
+    } else {
+      fireEvent.click(await screen.findByRole("button", { name: /^Paused/ }));
+      fireEvent.click(await screen.findByTestId(`session-resume-${paused.id}`));
+    }
+    // The tour's first step opens New session itself.
+    if (tour) act(openWalkthrough);
+    else fireEvent.click(link(/^Inbox/));
+    const there = await screen.findByRole("region", { name: tour ? "New session" : "Inbox" });
+    await act(async () => { answer(); await held; });
+    await waitFor(() => expect(answered).toBe(true));
+    if (identity) await waitFor(() => expect(daemon.data.sessions).toHaveLength(1));
+    await act(async () => { await sync.refresh(); });
+    await waitFor(() => expect(document.querySelector("[data-start-warnings]")).toBeTruthy());
+    expect(there.isConnected).toBe(true);
+    expect(screen.queryByRole("region", { name: "Session" })).toBeNull();
+  });
+
+  /* New session with a prompt and a file in it, whose start (or, first, its Git identity) the engine answers on `answer`. */
+  const drafted = async ({ identity = false, refused = false } = {}) => {
+    const daemon = new FakeDaemon({ repos: [{ repo_root: REPO, name: "proj" }, { repo_root: OTHER, name: "other" }], sessions: [], workspaces: [root], inbox: [] });
+    if (identity) daemon.gitIdentityMissing.add(REPO);
+    const fetch = daemon.fetch;
+    let answer = () => {};
+    const held = new Promise<void>((resolve) => { answer = resolve; });
+    let asked = false;
+    daemon.fetch = async (input, init) => {
+      if (init?.method !== "POST" || !(identity ? /\/git-identity$/ : /\/sessions$/).test(new URL(String(input)).pathname)) return fetch(input, init);
+      asked = true;
+      await held;
+      return refused ? Response.json({ error: { code: "busy", message: "No room to start yet." } }, { status: 503 }) : fetch(input, init);
+    };
+    const { client, store, sync } = connectDaemon(daemon);
+    renderApp(<App store={store} client={client} refresh={sync.refresh} initialRoute={{ screen: "new", repo: REPO }} />);
+    const prompt = () => screen.findByLabelText<HTMLTextAreaElement>("What should brindle work on?");
+    const send = () => screen.getByRole("button", { name: "Send" });
+    fireEvent.change(await prompt(), { target: { value: "Fix login" } });
+    fireEvent.change(screen.getByTestId("new-session-files"), { target: { files: [new File(["hi"], "spec.md")] } });
+    await screen.findByTestId("attachment-chip");
+    await waitFor(() => expect(send()).toHaveProperty("disabled", false));
+    const wasAsked = () => waitFor(() => expect(asked).toBe(true));
+    const saveAndStart = async () => {
+      fireEvent.click(send());
+      const form = await screen.findByRole("region", { name: "Git identity" });
+      fireEvent.change(within(form).getByLabelText("Name"), { target: { value: "A Person" } });
+      fireEvent.change(within(form).getByLabelText("Email"), { target: { value: "person@example.com" } });
+      fireEvent.click(within(form).getByRole("button", { name: "Save and start" }));
+      await wasAsked();
+    };
+    return { daemon, prompt, send, saveAndStart, asked: wasAsked, answer: () => act(async () => { answer(); await held; }) };
+  };
+
+  it("a start held for one project doesn't take the draft once it is for another", async () => {
+    const { daemon, prompt, send, saveAndStart, answer } = await drafted({ identity: true });
+    await saveAndStart();
+    fireEvent.click(link(/^Inbox/));
+    await screen.findByRole("region", { name: "Inbox" });
+    fireEvent.click(link(/^New session/));
+    const back = await prompt();
+    fireEvent.click(screen.getByRole("button", { name: "Project: proj" }));
+    fireEvent.click(within(screen.getByRole("menu", { name: "Project" })).getByRole("menuitemradio", { name: /^other/ }));
+    fireEvent.change(back, { target: { value: "Fix logout" } });
+    await answer();
+    await waitFor(() => expect(send()).toHaveProperty("disabled", false));
+    expect(daemon.requests.filter((r) => r.method === "POST" && r.path === "/sessions")).toHaveLength(1);   // the one refused for the identity
+    expect(back.value).toBe("Fix logout");
+    expect(screen.getByTestId("attachment-chip")).toBeTruthy();
+  });
+
+  it("a project picked in New session is still picked after the Inbox, with nothing written yet", async () => {
+    const daemon = new FakeDaemon({ repos: [{ repo_root: REPO, name: "proj" }, { repo_root: OTHER, name: "other" }], sessions: [], workspaces: [root], inbox: [] });
+    const { client, store, sync } = connectDaemon(daemon);
+    renderApp(<App store={store} client={client} refresh={sync.refresh} initialRoute={{ screen: "new", repo: REPO }} />);
+    const project = () => screen.findByRole("button", { name: /^Project: / });
+    const first = (await project()).getAttribute("aria-label");
+    fireEvent.click(await project());
+    fireEvent.click(within(screen.getByRole("menu", { name: "Project" })).getAllByRole("menuitemradio").find((el) => el.getAttribute("aria-checked") === "false")!);
+    const picked = (await project()).getAttribute("aria-label");
+    expect(picked).not.toBe(first);
+    fireEvent.click(link(/^Inbox/));
+    await screen.findByRole("region", { name: "Inbox" });
+    fireEvent.click(document.querySelector<HTMLElement>('[data-place="sessions"]')!);
+    expect((await project()).getAttribute("aria-label")).toBe(picked);
+  });
+
+  it("a held start that went through leaves an empty draft", async () => {
+    const { daemon, prompt, saveAndStart, answer } = await drafted({ identity: true });
+    await saveAndStart();
+    // Given while the identity is being saved, and too big to take: the start goes on without it, and says so.
+    const tooBig = new File(["x"], "gone.pdf");
+    Object.defineProperty(tooBig, "size", { value: 11 * 1024 * 1024 });
+    fireEvent.change(screen.getByTestId("new-session-files"), { target: { files: [tooBig] } });
+    fireEvent.click(link("Settings"));
+    await within(nav()).findByRole("tablist", { name: "Settings" });
+    await answer();
+    await waitFor(() => expect(daemon.data.sessions).toHaveLength(1));
+    expect(document.querySelector("[data-start-warnings]")?.textContent).toContain("gone.pdf");
+    fireEvent.click(link("Settings"));
+    await waitFor(async () => expect((await prompt()).value).toBe(""));
+    expect(screen.queryByTestId("attachment-chip")).toBeNull();
+  });
+
+  it.each(["went through", "was refused"])("a draft survives a look at the Inbox, and can't be sent again from there while its start is out: one that %s", async (end) => {
+    const refused = end === "was refused";
+    const { daemon, prompt, send, asked, answer } = await drafted({ refused });
+    const inboxAndBack = async () => {
+      fireEvent.click(link(/^Inbox/));
+      await screen.findByRole("region", { name: "Inbox" });
+      fireEvent.click(link(/^New session/));
+      return prompt();
+    };
+    expect((await inboxAndBack()).value).toBe("Fix login");
+    expect(screen.getByTestId("attachment-chip")).toBeTruthy();
+    await waitFor(() => expect(send()).toHaveProperty("disabled", false));
+    fireEvent.click(send());
+    await asked();
+    const back = await inboxAndBack();
+    expect(back.value).toBe("Fix login");
+    // The page has all it needs to send by now but for the start that is out.
+    await waitFor(() => expect(screen.getByRole("button", { name: /^Session runs on:/ })).toHaveProperty("disabled", false));
+    fireEvent.keyDown(back, { key: "Enter", metaKey: true });
+    await answer();
+    await waitFor(() => expect(send()).toHaveProperty("disabled", false));
+    expect(daemon.data.sessions).toHaveLength(refused ? 0 : 1);
+    expect(back.value).toBe(refused ? "Fix login" : "");
+    expect(screen.queryAllByTestId("attachment-chip")).toHaveLength(refused ? 1 : 0);
+    if (refused) expect(screen.getByRole("alert")).toBeTruthy();
+  });
+
+  it("keeps a refused Git identity save with the draft after the composer remounts", async () => {
+    const { prompt, saveAndStart, answer } = await drafted({ identity: true, refused: true });
+    await saveAndStart();
+    fireEvent.click(link(/^Inbox/));
+    await screen.findByRole("region", { name: "Inbox" });
+    fireEvent.click(link(/^New session/));
+    const back = await prompt();
+    await answer();
+    expect(await screen.findByRole("region", { name: "Git identity" })).toBeTruthy();
+    expect(await screen.findByRole("alert")).toBeTruthy();
+    expect(back.value).toBe("Fix login");
+  });
+
   it("restores page and terminal scroll after Settings, navigates with shortcuts and scopes a paused session's goal", async () => {
     const daemon = new FakeDaemon({ repos: [{ repo_root: REPO, name: "proj" }], sessions: [session, paused], workspaces: [root, worker], goal });
     const { client, store, sync } = connectDaemon(daemon);
@@ -1750,6 +1952,26 @@ describe("App", () => {
       expect(attachedWords()[0]).toMatchObject({ root: "new1", clicked: 1000 });
     } finally {
       release();
+      sync.stop();
+    }
+  });
+
+  it("a file that could not be saved is said in the opened session", async () => {
+    const daemon = new FakeDaemon({ repos: [{ repo_root: REPO, name: "proj" }], workspaces: [root], sessions: [] });
+    const client = new DaemonClient({ baseUrl: BASE_URL, token: TOKEN, connect: daemon.connect, fetch: async (input, init) => {
+      const answer = await daemon.fetch(input, init);
+      if (init?.method !== "POST" || new URL(String(input)).pathname !== "/v1/sessions") return answer;
+      return new Response(JSON.stringify({ ...await answer.json(), notes: [{ text: "! a.md could not be saved", tone: "warn" }] }), { status: answer.status, headers: answer.headers });
+    } });
+    const { store, sync } = connectDaemon(daemon, client);
+    renderApp(<App store={store} client={client} refresh={sync.refresh} initialRoute={{ screen: "new", repo: REPO }} />);
+    try {
+      await screen.findByLabelText("What should brindle work on?");
+      await waitFor(() => expect(screen.getByRole("button", { name: "Send" })).toHaveProperty("disabled", false));
+      fireEvent.click(screen.getByRole("button", { name: "Send" }));
+      await screen.findByRole("region", { name: "Session" });
+      expect(document.querySelector("[data-start-warnings]")).toBeTruthy();
+    } finally {
       sync.stop();
     }
   });
@@ -2265,6 +2487,29 @@ describe("the sign-in gate", () => {
     onlySignIn();
     await flush();
     expect(providersAsked(daemon)).toBe(0);
+  });
+
+  it("picks up a sign-in made elsewhere when the signed-out window regains focus", async () => {
+    localStorage.setItem(ONBOARDED_KEY, "1");
+    const daemon = new FakeDaemon({ account: SIGNED_OUT, repos: [{ repo_root: REPO, name: "proj" }] });
+    start(daemon);
+    const signIn = await gate();
+
+    fireEvent.focus(window);
+    await flush();
+    expect(screen.getByTestId("signin-gate")).toBe(signIn);
+
+    daemon.data.account = { signed_in: true, plan: "free" };
+    fireEvent.focus(window);
+
+    expect(await screen.findByRole("form", { name: "Start a session" })).toBeTruthy();
+    expect(screen.queryByTestId("signin-gate")).toBeNull();
+    await flush();
+    const accountReads = () => daemon.requests.filter((r) => r.path === "/account").length;
+    const before = accountReads();
+    fireEvent.focus(window);
+    await flush();
+    expect(accountReads()).toBe(before);
   });
 
   it("loads meta and the snapshot while the account read is pending", async () => {

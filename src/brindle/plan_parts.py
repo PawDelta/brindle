@@ -860,7 +860,8 @@ def offer(db: DB, doc_id: str, parts: Any, send: Any, *, client=None, store=None
         except Exception as e:
             refused = isinstance(e, ServiceError) and e.http_status < 500     # else the offer may be there to accept
             if asked and not refused and plan_id is not None:
-                _cancel_queued(db, plan_id, parts, OFFERED)
+                _cancel_queued(db, plan_id, parts, "may have been offered to a teammate. Assign it again only if "
+                                                   "the person asks")
             _go_on(db, doc_id, "offered", stopped, e, unknown=asked and not refused, client=client, store=store)
             raise
         if plan_id is not None:

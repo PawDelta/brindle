@@ -27,6 +27,9 @@
 mod about;
 mod daemon;
 mod deep_links;
+/// The tile the dragged picture carries over the main window (macOS).
+#[cfg(target_os = "macos")]
+mod drag_badge;
 mod engine;
 mod instance;
 mod native_engine;
@@ -446,6 +449,14 @@ fn run_app(relaunch_wait_ms: Option<u64>) {
                     window.set_background_color(Some(tauri::window::Color(244, 246, 246, 255)))?;
                 }
                 window.show()?;
+                #[cfg(target_os = "macos")]
+                window.with_webview(|webview| {
+                    // SAFETY: Tauri hands the main webview's WKWebView, on the main thread, and
+                    // it lives as long as the app.
+                    if let Err(why) = unsafe { drag_badge::install(webview.inner()) } {
+                        eprintln!("brindle: the dragged picture keeps the Mac's own sign: {why}");
+                    }
+                })?;
             }
             // No tray icon on Windows: the taskbar button is the app's one icon, and its menu
             // carries Quit (the jump list, below).

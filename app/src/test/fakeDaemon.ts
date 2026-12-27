@@ -4624,7 +4624,10 @@ export class FakeDaemon {
     const key = message.root ? threadKey(conv, message.root) : conv;
     const table = message.root ? chat.threads : chat.messages;
     table[key] = [...(table[key] ?? []).filter((m) => m.seq !== message.seq), message].sort((a, b) => a.seq - b.seq);
-    if (message.client_id) chat.pending = chat.pending.filter((p) => p.client_id !== message.client_id);
+    if (message.client_id) {
+      chat.pending = chat.pending.filter((p) => p.client_id !== message.client_id);
+      this.chatKeysArrived.add(message.client_id);
+    }
     const row = chat.state.conversations?.find((c) => c.conv === conv);
     if (row && !message.root) row.head = Math.max(row.head ?? 0, message.seq);
     return this.publish("chat.changed", { payload: { org: chat.state.org ?? "", what: "message", conv, seq: message.seq,
@@ -4636,6 +4639,8 @@ export class FakeDaemon {
   chatFollows: { conv: string; root: number; on: boolean }[] = [];
   /* s3: the messages the app posted, with their mentions. */
   chatSent: { conv: string; text: string; mentions: NonNullable<ChatSendDTO["mentions"]>; library?: string | null }[] = [];
+  /* The keys delivered: the daemon's kept outbox row answers a replay of one `sent`. */
+  private chatKeysArrived = new Set<string>();
   /* Presence: how often the app said the person is using it (POST /chat/presence). */
   chatPresenceSent = 0;
   /* l2: what the app asked a teammate to take (UC-48), and the files it staged, by their key. */
@@ -4643,6 +4648,8 @@ export class FakeDaemon {
   chatStaged = new Map<string, { conv: string; name: string; bytes: Uint8Array<ArrayBuffer> }>();
   /* r2: each decision on a rule suggestion or an outside agent's proposal (POST /chat/suggestions/{id}/decide). */
   chatDecisions: { suggestion: string; action: string; scope?: string; conv: string; expect_undecided?: boolean }[] = [];
+  /* The team's undecided rule suggestions, as GET /chat/suggestions lists them. */
+  chatSuggestions: { suggestion: string; text: string; repo: string | null; branches: number; people: string[] | number; at: number | null }[] = [];
   /* What each rule suggestion's card reads as, by "suggestion conv". */
   chatRuled = new Map<string, { decision: string; rule: string | null; committed: string | null }>();
   /* Conversations this device made whose member event (which sets joined_at) the server has not sent yet. */
@@ -4662,12 +4669,14 @@ export class FakeDaemon {
   }
 
   /* A conversation as routes_chat._conv_dto answers it: every field, `unread` from its head and read marker,
-     and each link with this machine's checkout of it (repo_root) when the machine has one. */
+     `unread_messages` from the messages by someone else past that marker, and each link with this machine's
+     checkout of it (repo_root) when the machine has one. */
   private chatConvOut(chat: FakeChat, c: ChatConvDTO): Record<string, unknown> {
     const known = (address: string) => (this.data.repos ?? []).find((r) => chatAddress(chat, r.repo_root) === address)?.repo_root ?? null;
+    const theirs = (chat.messages[c.conv] ?? []).filter((m) => m.seq > (c.read_seq ?? 0) && !m.deleted && m.by?.sub !== chat.state.me?.sub).length;
     return filled({ type: null, visibility: null, name: null, topic: null, state: null, head: 0, floor: 0, read_seq: 0,
       mentions: 0, muted: false, joined_at: null, ended_at: null, slack: false, slack_channel: null, version: null,
-      unread: (c.head ?? 0) > (c.read_seq ?? 0), behind: false, company: false }, {
+      unread: (c.head ?? 0) > (c.read_seq ?? 0), unread_messages: theirs, behind: false, company: false }, {
       ...c, links: (c.links ?? []).map((l) => ({ address: l.address, repo_root: l.repo_root ?? known(l.address) })) });
   }
 
@@ -4913,13 +4922,10 @@ export class FakeDaemon {
       Object.assign(rules, { version: rules.version + 1, updated_by: me ?? null, updated_at: now() });
       return { name, version: rules.version };
     };
-    // r2: what a channel decided on a rule suggestion's card, as the server keeps it.
-    const card = path.match(/^\/chat\/suggestions\/([^/]+)$/);
-    if (card && method === "GET") {
-      if (!inConv(query.conv ?? "")) return notMember();
-      const made = this.chatRuled.get(`${decodeURIComponent(card[1])} ${query.conv}`);
-      const rule = chat.rules?.rules.find((r) => r.name === made?.rule);
-      return json({ decision: made?.decision ?? null, rule: rule ?? null, waiting: !made, committed: made?.committed ?? null });
+    // r2: the team's undecided rule suggestions (GET /chat/suggestions): a decided one is no longer listed.
+    if (path === "/chat/suggestions" && method === "GET") {
+      const decided = [...this.chatRuled.keys()].map((key) => key.split(" ")[0]);
+      return json({ suggestions: this.chatSuggestions.filter((s) => !decided.includes(s.suggestion)) });
     }
     // r2: a rule suggestion's decision (Add, with a scope, Not now, or undo), or an outside agent's proposal's (Add
     // accepts it, Not now rejects it). What lands in a checkout (scope repo, a learning) needs one here.
@@ -5005,8 +5011,9 @@ export class FakeDaemon {
         if (state !== (body.expect ?? "submitted")) return json({ error: { code: "request_settled", message: `the request is ${state}`, state } }, 409);
         const settleInbox = () => {
           const items = this.data.inbox ?? [];
-          const remaining = items.filter((item) => item.kind !== "chat_work_request" || item.chat?.org !== org
-            || item.chat.request !== request.request || (request.conv && item.chat.conv !== request.conv));
+          const remaining = items.filter((item) => !(item.kind === "sent_work_request" && item.request_id === request.request)
+            && (item.kind !== "chat_work_request" || item.chat?.org !== org
+              || item.chat.request !== request.request || (request.conv && item.chat.conv !== request.conv)));
           if (remaining.length === items.length) return;
           this.data.inbox = remaining;
           this.publish("inbox.changed");
@@ -5124,6 +5131,22 @@ export class FakeDaemon {
     if (part === "ask-teammate" && !item && method === "POST") {
       const to = String(body.to ?? ""), doc = String(body.doc ?? ""), title = String(body.title ?? "").trim().slice(0, 200);
       const clientId = String(body.client_id ?? "");
+      if (typeof body.request === "string") {
+        const original = chat.requests?.find((r) => r.request === body.request);
+        if (!original || original.from?.sub !== me) return error("forbidden", "only the sender can ask someone else", 403);
+        const id = `replacement:${clientId}`;
+        if (!chat.requests!.some((r) => r.request === id)) {
+          if (!chat.members[conv]?.some((p) => p.sub === to && p.member !== false)) {
+            return error("recipient_not_a_member", "that teammate is no longer in this conversation", 403);
+          }
+          const { session: _session, ...about } = original.about ?? {};
+          chat.requests!.push({
+            request: id, conv, from: original.from, to: { sub: to }, state: "submitted",
+            title: original.title, text: original.text, about, offer: original.offer,
+          });
+        }
+        return json({ client_id: clientId, conv, state: "sent" });
+      }
       if (!to || !doc || doc.length > 128 || !title) return error("invalid", "to, doc and title are required", 422);
       if (!/^[A-Za-z0-9_-]{8,64}$/.test(clientId)) return error("invalid", "client_id is 8 to 64 letters, digits, _ or -", 422);
       this.chatAsks.push({ conv, to, doc, title, client_id: clientId });
@@ -5190,6 +5213,7 @@ export class FakeDaemon {
       return json(page(replies, conv, Number(item), replies[replies.length - 1]?.seq ?? 0));
     }
     if (part === "messages" && !item && method === "POST") {
+      if (this.chatKeysArrived.has(body.client_id as string)) return json({ client_id: body.client_id, conv, state: "sent" });
       this.chatSent.push({ conv, text: body.text as string, mentions: (body.mentions as ChatSendDTO["mentions"]) ?? [],
         ...(body.library ? { library: body.library as string } : {}) });
       return queued({ client_id: body.client_id as string, conv, root: (body.root as number) || null,

@@ -201,10 +201,6 @@ export function MessageRow({ message, me, thread = false, continued = false, thr
   } else if (kind === "work_request" && message.request) {
     // a3: a work request's card, its Accept and Reject in place.
     body = <WorkRequestCard client={client} request={message.request} title={message.text ?? ""} navigate={navigate} />;
-  } else if (kind === "suggestion" && message.rule?.suggestion && message.id) {
-    // r2: a suggested team rule (or an outside agent's proposed one), with its scope, Add and Not now. The
-    // message's id is `<conv>:<seq>` (server.md's Message), which names its conversation.
-    body = <RuleSuggestion message={message} conv={message.id.split(":")[0]} client={client} navigate={navigate} />;
   } else if (kind === "suggestion" && message.rule?.proposal && message.id) {
     // UC-84 and UC-85: an outside agent's proposal, the card the server posts where it landed. A rule or a
     // learning is the rule suggestion, marked with the agent's name; a Library item is the board's card.

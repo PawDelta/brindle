@@ -1432,6 +1432,7 @@ def shared_design_sign_off(db: DB, params: dict, body: dict) -> Any:
 
 
 def shared_design_access(db: DB, params: dict, body: dict) -> Any:
+    from brindle.daemon import lifecycle
     from brindle.daemon.library_listings import expected_identity
 
     repo = _get(body, "repo")
@@ -1446,12 +1447,19 @@ def shared_design_access(db: DB, params: dict, body: dict) -> Any:
             pin = dict(client=identity.client, store=identity.store, expect=identity.owns)
         return reader.request_access(params["doc_id"], body.get("role"), params.get("sub"), **pin)
 
-    return _shared_design(repo, request)
+    design = _shared_design(repo, request)
+    if params.get("sub") is not None:
+        lifecycle._poll_review_queue()
+    return design
 
 
 def shared_design_access_decline(db: DB, params: dict, body: dict) -> Any:
-    return _shared_design(_get(body, "repo"), lambda r: r.request_access(
+    from brindle.daemon import lifecycle
+
+    design = _shared_design(_get(body, "repo"), lambda r: r.request_access(
         params["doc_id"], body.get("role"), params["sub"], action="decline"))
+    lifecycle._poll_review_queue()
+    return design
 
 
 def share_link_design(db: DB, params: dict, body: dict) -> Any:

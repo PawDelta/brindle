@@ -4,7 +4,7 @@
 import { useState } from "react";
 import type { AnalysisDoc, DaemonClient, DesignVersion, DocScope, WorkItemLink } from "../../api/client";
 import { plain } from "../../api/wording";
-import { PersonAvatar, personTone, subInitials } from "../../components/PersonAvatar";
+import { PersonAvatar, personTone } from "../../components/PersonAvatar";
 import { StateMark, stateAppearance } from "../../components/StateMark";
 import { pill, quiet } from "../../components/ui";
 import { libraryChanged } from "../../store/libraryReader";
@@ -120,7 +120,7 @@ export function Face({ sub, name, ring }: { sub: string; name?: string; ring?: "
   const who = useWho();
   const shown = name ?? who(sub);
   const shadow = ring === "done" ? "0 0 0 1.5px var(--canvas), 0 0 0 3px var(--pass)" : "0 0 0 1.5px var(--canvas)";
-  return <PersonAvatar name={shown} sub={sub.includes("@") ? undefined : sub} appearance={{ letters: subInitials(shown),
+  return <PersonAvatar name={shown} sub={sub.includes("@") ? undefined : sub} appearance={{
     className: "inline-grid h-4 w-4 shrink-0 place-items-center rounded-full font-mono text-[7.5px] font-semibold leading-none text-canvas",
     style: { background: `var(${personTone(sub)})`, boxShadow: shadow },
   }} />;

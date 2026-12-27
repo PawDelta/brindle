@@ -413,7 +413,7 @@ jobs:
       # GitHub's macOS, Ubuntu and Windows images ship rustup (this workflow
       # keeps to GitHub's own actions and setup-uv, so no toolchain action).
       # build_engine.sh builds brindle's wheel with uv.
-      - uses: astral-sh/setup-uv@1c37ad07a6a961277cf70c0d37d6f313000f5884 # v10.3.0
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
       - name: Rust toolchain
         run: |
           bash app/scripts/retry.sh rustup toolchain install stable --profile minimal --no-self-update
@@ -1411,7 +1411,7 @@ jobs:
       - name: Install
         run: bash app/scripts/retry.sh npm --prefix app ci
       # build_engine_windows.py runs under uv and builds brindle's wheel with it.
-      - uses: astral-sh/setup-uv@1c37ad07a6a961277cf70c0d37d6f313000f5884 # v10.3.0
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
 
       # Whether the Azure Artifact Signing secrets are set (AZURE_CLIENT_ID and
       # AZURE_SIGNING_PROFILE decide). If so, it merges a signCommand (signtool
@@ -1793,7 +1793,7 @@ jobs:
           key: cargo-${{ runner.os }}-host-rustc-${{ steps.rustc.outputs.version }}-${{ hashFiles('app/src-tauri/Cargo.lock') }}
           restore-keys: |
             cargo-${{ runner.os }}-host-rustc-${{ steps.rustc.outputs.version }}-
-      - uses: astral-sh/setup-uv@1c37ad07a6a961277cf70c0d37d6f313000f5884 # v10.3.0
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
       - name: Install tmux
         run: bash app/scripts/retry.sh brew install tmux
       # The engine of this same commit, so the smoke tests one commit's engine and app.

@@ -98,7 +98,7 @@ export function parseDeepLink(raw: unknown): PlanLink | null {
   return { kind: "plan", token, org, team: named.length === 2 ? named[0] : null, plan };
 }
 
-const INBOX_LINK = "brindle://inbox";
+export const INBOX_LINK = "brindle://inbox";
 /* A session's root id: an agent id. */
 const SESSION_ID = /^[A-Za-z0-9_-]{1,64}(?![\s\S])/;
 

@@ -172,6 +172,8 @@ function titleOf(row: Row): string {
     case "pr_opened":
     case "pr_failed":
       return item.detail?.trim() || item.reason;
+    case "github_review":
+      return item.detail?.trim() || item.reason;
     default:
       return opensVisual(item) && item.detail ? item.detail.split("\n")[0] : describeItem(item);
   }
@@ -192,7 +194,7 @@ function Avatar({ row, isRoot }: { row: Row; isRoot: boolean }) {
   const who = senders(row);
   if (isRoot && AGENT_KINDS.includes(row.kind)) return <span className="iq-av bg-transparent! shadow-none!" data-av="agent"><BrindleAvatar /></span>;
   if (AGENT_KINDS.includes(row.kind)) return <span className="iq-av sq" data-av="agent"><Braid /></span>;
-  if (PR_KINDS.includes(row.kind)) return <span className="iq-av sq" data-av="pr"><PrGlyph /></span>;
+  if (PR_KINDS.includes(row.kind) || row.kind === "github_review") return <span className="iq-av sq" data-av="pr"><PrGlyph /></span>;
   if (row.kind === "org_notice" || row.kind === "org_blocked") return <span className="iq-av sq" data-av="org"><Shield /></span>;
   if (row.kind === "credentials" || row.kind === "login") return <span className="iq-av sq"><LockIcon /></span>;
   if (row.kind === "setup") return <span className="iq-av sq"><GearIcon /></span>;
@@ -291,6 +293,8 @@ function metaOf(row: Row, ctx: QueueContext): ReactNode[] {
     case "pr_opened":
     case "pr_failed":
       return [<b>{item.reason}</b>, ctx.repoName(item), ...prFacts(item)];
+    case "github_review":
+      return [item.from_name ? <><b>{item.from_name}</b> asked for your review</> : <b>{item.reason}</b>, item.repository];
     case "changes_requested":
     case "signed_off":
       return [item.from_person ? <><b>{personName(item.from_person)}</b> · {kindLabel(item).toLowerCase()}</> : kindLabel(item),
@@ -1075,6 +1079,11 @@ function goOf({ row, ctx, actions, settle, markRead, refresh, client }: RowProps
     case "provider_update":
       return item.action ? btn("Update", () => actions.run(item, "provider-update", {},
         (ok) => ok && settle({ what: "Update queued", text: titleOf(row), where: "", back: false }))) : null;
+    case "github_review": {
+      // Looking at it answers nothing: the row stays until GitHub says so, or Done.
+      const url = item.url;
+      return url && ctx.openUrl ? btn("Open on GitHub", () => { void ctx.openUrl!(url); }) : null;
+    }
     case "pr_opened":
     case "pr_failed": {
       const url = item.url;

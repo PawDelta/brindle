@@ -3447,7 +3447,10 @@ def start_audit(db: DB, root_id: str, ws: Workspace | None, cfg: RepoConfig | No
         if active and running is not None:
             if ap.audit_sha == head or running.status == "starting" or not agents.is_alive(running):
                 return None
-            agents.close(db, running.id)
+            try:
+                agents.close(db, running.id)
+            except agents.CloseUnconfirmed:
+                return None
         ms = db.milestones(root_id)
         if not all(ready_to_publish(db, m) for m in ms):
             return None

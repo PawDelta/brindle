@@ -252,13 +252,26 @@ def convs(db: DB, org: str) -> list[dict[str, Any]]:
                                              (org,))]
 
 
-def only_plan_events(db: DB, org: str, conv: str, after: int, head: int) -> bool:
-    """Only a fully cached run of plan notices can be ignored for the unread badge."""
+# json_valid guards a deleted row's empty text.
+_TEAM_SUGGESTION = ("(CASE WHEN json_valid(message) THEN json_extract(message, '$.rule.suggestion') IS NOT NULL "
+                    "AND json_extract(message, '$.rule.proposal') IS NULL ELSE 0 END)")
+
+
+def unread_tail(db: DB, org: str, conv: str, after: int, head: int) -> tuple[bool, int]:
+    """Whether the complete tail consists of plan notices and the account's own message activity, and how
+    many live messages by someone else the tail contains. While the cache is short of ``head`` that
+    count is a minimum. brindle's own rule-suggestion cards are quiet: the Library decides them, not chat."""
     row = conv_row(db, org, conv)
     after = max(after, int(row["floor"]) - 1) if row else after
-    count = db.conn.execute("SELECT count(*) FROM chat_messages WHERE org=? AND conv=? AND thread=0 "
-                            "AND seq>? AND seq<=? AND kind='plan'", (org, conv, after, head)).fetchone()[0]
-    return count == head - after
+    me = person(db, org, "me")
+    sub = me.get("sub") if isinstance(me, dict) else None
+    quiet, messages = db.conn.execute(
+        "SELECT COALESCE(SUM(kind='plan' OR (kind IN ('message', 'thread', 'edit', 'delete') "
+        f"AND by_kind IN ('person', 'supervisor') AND by_sub=?) OR (kind='message' AND {_TEAM_SUGGESTION})), 0), "
+        f"COALESCE(SUM(kind='message' AND deleted=0 AND by_sub!=? AND NOT {_TEAM_SUGGESTION}), 0) "
+        "FROM chat_messages WHERE org=? AND conv=? AND thread=0 AND seq>? AND seq<=?",
+        (sub, sub or "", org, conv, after, head)).fetchone()
+    return quiet == head - after, int(messages) if sub else 0
 
 
 def orgs(db: DB) -> list[str]:
@@ -306,7 +319,13 @@ def _floor(c: sqlite3.Connection, org: str, conv: str, floor: int) -> list[str]:
 
 
 def _drop_message_files(c: sqlite3.Connection, org: str, conv: str, thread: int, seq: int) -> list[str]:
+    from brindle import plan_outbox
+
     args = (conv, thread, seq)
+    sent = c.execute("SELECT by_sub, json_extract(message, '$.client_id') FROM chat_messages WHERE org=? AND conv=? "
+                     "AND thread=? AND seq=? AND kind='message' AND message!=''", (org, *args)).fetchone()
+    if sent and sent[1]:        # its cached copy was all that said the sent row had arrived
+        plan_outbox.clear_cached_messages(c, sent[0], f"{org}/{conv}", [sent[1]])
     paths = _drop_files(c, org, "conv=? AND thread=? AND seq=? AND kind='message'", args)
     paths.extend(r[0] for r in c.execute("DELETE FROM chat_files WHERE org=? AND conv=? AND thread=? AND seq=? "
                                          "RETURNING path", (org, *args)))
@@ -354,6 +373,7 @@ def apply_events(db: DB, org: str, conv: str, events: list[dict], *, head: int |
     many were applied."""
     applied, paths = 0, []
     deleted = []
+    request_changed = False
     with db.tx() as c:
         c.execute("INSERT INTO chat_convs (org, conv) VALUES (?, ?) ON CONFLICT (org, conv) DO NOTHING", (org, conv))
         if floor:
@@ -390,13 +410,45 @@ def apply_events(db: DB, org: str, conv: str, events: list[dict], *, head: int |
                 # then its cached fields are unknown (``CONV_REREAD``).
                 c.execute("INSERT OR IGNORE INTO chat_rereads (org, conv, root, target) VALUES (?, ?, ?, ?)",
                           (org, conv, CONV_REREAD, seq))
+            elif event.get("t") == "request" and not event.get("deleted"):
+                request_changed = True
             have, applied = seq, applied + 1
         c.execute("UPDATE chat_convs SET have=?, head=MAX(head, ?, ?) WHERE org=? AND conv=?",
                   (have, have, int(head or 0), org, conv))
     _forget_excerpts(db, owner, org, conv, deleted)
+    if owner and request_changed:
+        # The feed may already have been read before this request event was cached.
+        from brindle import bus, inbox_team
+
+        bus.publish(db, inbox_team.CHANGED)
     if paths:
         sweep_files(db, org)
     return applied
+
+
+def request_wait_endings(db: DB, org: str, owner: str, since: int) -> dict[tuple[str, str], int]:
+    """The latest cached transition that ended each kind of wait, at or after ``since``."""
+    me = person(db, org, "me")
+    if not isinstance(me, dict) or me.get("sub") != owner:
+        return {}
+    out = {}
+    for at, payload in db.conn.execute(
+        "SELECT at, message FROM chat_messages WHERE org=? AND at>=? AND kind='request'"
+        " AND thread=0 AND deleted=0 AND message<>'' ORDER BY at", (org, max(since, 1)),
+    ):
+        event = json.loads(payload)
+        request = event.get("request")
+        if not isinstance(request, str):
+            continue
+        state = event.get("state")
+        terminal = state in ("canceled", "rejected", "completed", "failed")
+        if terminal:
+            out[request, "terminal"] = at
+        if state in ("accepted", "working"):
+            out[request, "work_request"] = at
+        if event.get("action") == "answer":
+            out[request, "question"] = at
+    return out
 
 
 def pending_rereads(db: DB, org: str, conv: str) -> list[tuple[int, int]]:
@@ -1118,7 +1170,7 @@ def apply_retention(db: DB, org: str, days: int, now: float) -> int:
     with db.tx() as c:
         # Delivered receipts nothing reads again hold no content: they go a day after sending, whatever
         # the policy (an organization with none would otherwise keep every automatic update for good).
-        plan_outbox.prune_sent(c, f"{org}/", now - DAY)
+        plan_outbox.prune_sent(c, f"{org}/", now - DAY, display_before=now - 120)
     before = retention_cutoff(days, now)
     if before is None:
         sweep_files(db, org)
@@ -1232,7 +1284,8 @@ def search(db: DB, org: str, query: str, conv: str | None = None, sender: str | 
         return []
     sql = ("SELECT m.conv, m.thread, m.seq, m.at, m.by_kind, m.by_sub, m.message, "
            "snippet(chat_fts, 0, '', '', '…', 12) AS snippet "
-           "FROM chat_fts JOIN chat_messages m ON m.rowid = chat_fts.rowid WHERE chat_fts MATCH ? AND m.org = ?")
+           "FROM chat_fts JOIN chat_messages m ON m.rowid = chat_fts.rowid WHERE chat_fts MATCH ? AND m.org = ? "
+           f"AND NOT {_TEAM_SUGGESTION}")
     args: list[Any] = [match, org]
     if conv:
         sql += " AND m.conv = ?"
