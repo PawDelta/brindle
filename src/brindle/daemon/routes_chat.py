@@ -1930,7 +1930,9 @@ def _add_repo_suggestion(db: DB, sub: str, link: Any, suggestion: str, want: Cha
     except TransportError as e:
         raise (network_error(e) or ServiceError("unavailable", "Could not read the decision reply.", 503)) from None
     except ChatError as e:
-        if e.code == "already_decided" or (e.status in (400, 403, 404, 422) and not e.code.startswith("http_")):
+        # Unlisted, the Add may already count for the team: a 403 (Team chat is off, access is gone for now) keeps it.
+        final = (400, 403, 404, 422) if listed else (400, 404, 422)
+        if e.code == "already_decided" or (e.status in final and not e.code.startswith("http_")):
             db.drop_chat_intent(org, sub, request)
         raise _refusal(e) from None
     apply = got.get("apply_in_repo")
