@@ -107,7 +107,7 @@ def test_saved_messages_do_not_wait_on_the_server(db, monkeypatch):
     asyncio.run(read())
 
 
-@pytest.mark.parametrize("during_refresh", ["nothing", "offline", pytest.param("removed", marks=pytest.mark.variant(
+@pytest.mark.parametrize("during_refresh", ["nothing", "offline", "partial", pytest.param("removed", marks=pytest.mark.variant(
     "A refresh refusal must withdraw access to the saved thread for subsequent opens")),
     pytest.param("new_reply", marks=pytest.mark.variant(
         "A conversation update during a refresh must fetch a reply the first server answer missed"))])
@@ -122,7 +122,9 @@ def test_cached_thread_opens_while_one_refresh_checks_the_server(db, monkeypatch
     api = ThreadApi(convs={conv: [first]})
     link = signed_in(monkeypatch, api)
     synced(db, conv, [first])
-    chat_cache.apply_thread(db, ORG, conv, 1, {"replies": [saved]})
+    cold = during_refresh == "partial"
+    if not cold:
+        chat_cache.apply_thread(db, ORG, conv, 1, {"replies": [saved]})
     api.threads[conv, 1] = [saved] if during_refresh in ("new_reply", "offline") else [saved, fresh]
 
     async def read():
@@ -130,11 +132,13 @@ def test_cached_thread_opens_while_one_refresh_checks_the_server(db, monkeypatch
         link._loop = loop
         entered, changed, release = asyncio.Event(), asyncio.Event(), threading.Event()
         thread, publish = api.thread, bus.publish
-        offline = during_refresh == "offline"
+        offline = cold or during_refresh == "offline"
         changes = []
 
-        def held(*args):
-            response = thread(*args)
+        def held(ident, root, after, limit):
+            response = thread(ident, root, after, 1 if cold else limit)
+            if cold and not after:
+                return response  # The first reply is cached before the second page blocks.
             loop.call_soon_threadsafe(entered.set)
             release.wait()
             if during_refresh == "removed":
@@ -158,16 +162,26 @@ def test_cached_thread_opens_while_one_refresh_checks_the_server(db, monkeypatch
             opened = asyncio.create_task(client.get(path))
             try:
                 await asyncio.wait_for(entered.wait(), 2)
-                first_page = await asyncio.wait_for(asyncio.shield(opened), 2)
+                first_page = await asyncio.wait_for(client.get(path) if cold else asyncio.shield(opened), 2)
                 if during_refresh == "new_reply":
                     api.threads[conv, 1].append(fresh)
                     synced(db, conv, [{"t": "thread", "seq": 2, "at": 2, "by": ME, "root": 1, "thread_seq": 2}])
                 second_page = await asyncio.wait_for(client.get(path), 2)
+                if cold:
+                    assert not opened.done()
                 for page in (first_page, second_page):
                     assert [m["text"] for m in page.json()["messages"]] == ["saved reply"]
             finally:
                 release.set()
                 await opened
+            if cold:
+                assert opened.result().json()["stale"]
+                assert len(changes) == 1
+                offline = False
+                assert (await client.get(path)).json()["stale"]
+                await asyncio.wrap_future(pool.submit(lambda: None))
+                assert len(changes) == 2
+                return
             if offline:
                 # Drain the single worker after each open, including when no event is expected.
                 for fail_next, stale, count in [(True, True, 1), (False, True, 1), (False, False, 2)]:
@@ -182,13 +196,15 @@ def test_cached_thread_opens_while_one_refresh_checks_the_server(db, monkeypatch
             if during_refresh == "removed":
                 assert (await client.get(path)).status_code == 403
 
-    with ThreadPoolExecutor(max_workers=1 if during_refresh == "offline" else 2) as pool:
+    with ThreadPoolExecutor(max_workers=1 if cold or during_refresh == "offline" else 2) as pool:
         monkeypatch.setattr(routes_chat, "_server_pool", pool, raising=False)
         asyncio.run(read())
     if during_refresh == "offline":
         return
     expected = [] if during_refresh == "removed" else ["saved reply", "new reply"]
     assert [m["message"]["text"] for m in chat_cache.messages(db, ORG, conv, thread=1)] == expected
+    if cold:
+        return
     assert [c for c in api.calls if c[0] == "thread"] == [("thread", conv, 1, 1)] * (
         2 if during_refresh == "new_reply" else 1)
 
