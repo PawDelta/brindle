@@ -183,7 +183,6 @@ def test_history_share_card(db, repo):
 
 def test_session_tokens_count_finished_workers_and_no_other_session(db, repo, tmp_path):
     import json
-    import time
 
     from brindle import history, workspaces
     from brindle.db import Agent, Task
@@ -195,19 +194,15 @@ def test_session_tokens_count_finished_workers_and_no_other_session(db, repo, tm
     for sup, path in (("sup", str(transcript)), ("other", None)):
         db.add_agent(Agent(sup, ws.id, "supervisor", "claude", None, "interactive", "idle", "", None, 1.0,
                            transcript_path=path))
-    # Both workers and the reviewer are gone: only their tasks and history rows are left.
-    for tid, aid, caller, branch in (("t1", "w1", "sup", "feat/a"), ("t2", "w2", "other", "feat/b")):
-        db.add_task(Task(tid, str(repo), aid, caller, ws.id, "developer", "x", "assign", 1, branch,
-                         None, None, None, "merged", 2.0, 2.0))
-    for aid, kind, branch, n in (("w1", "worker_result", "feat/a", 100), ("r1", "review", "feat/a", 20),
-                                 ("w2", "worker_result", "feat/b", 5000), ("other", "merge", "feat/b", 9000)):
-        db.add_history(str(repo), kind, agent_id=aid, branch=branch, tokens=json.dumps({"input": n}))
-    # Once feat/a is gone, the other session takes the name again: its rows are its own.
-    now = time.time()
-    db.add_task(Task("t3", str(repo), "w3", "other", ws.id, "developer", "x", "assign", 1, "feat/a",
-                     None, None, None, "merged", now, now))
-    for aid, kind, n in (("w3", "worker_result", 700), ("r2", "review", 80)):
+    db.add_task(Task("t1", str(repo), "w1", "sup", ws.id, "developer", "x", "assign", 1, "feat/a",
+                     None, None, None, "merged", 2.0, 2.0))
+    # The worker and its reviewer finish and are removed. The other session then takes
+    # feat/a again, with no task of its own (a worker in place): its rows are its own.
+    for aid, parent, kind, n in (("w1", "sup", "worker_result", 100), ("r1", "sup", "review", 20),
+                                 ("w2", "other", "worker_result", 700), ("r2", "other", "review", 80)):
+        db.add_agent(Agent(aid, ws.id, "developer", "claude", parent, "assign", "done", "", None, 2.0))
         db.add_history(str(repo), kind, agent_id=aid, branch="feat/a", tokens=json.dumps({"input": n}))
+        db.delete_agent(aid)
 
     assert history.session_tokens(db, db.get_agent("sup")) == 127
 

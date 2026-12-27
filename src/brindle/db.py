@@ -648,6 +648,12 @@ CREATE TABLE IF NOT EXISTS chat_decision_intents (
     body TEXT NOT NULL,             -- JSON {"attempt", "confirmed", "rule": {"repo", "text", "reviews"}?, "library": {...}?}
     PRIMARY KEY (org, owner, request)
 );
+-- The session (its topmost agent) each agent with history belonged to, kept
+-- after the agent's row is gone (history.session_tokens). No foreign keys.
+CREATE TABLE IF NOT EXISTS history_owner (
+    agent_id TEXT PRIMARY KEY,
+    root_id TEXT NOT NULL
+);
 -- Each agent's cumulative usage as of its latest history row, so the next row
 -- stores only the difference and summing rows never double counts. Separate
 -- from history so capping history doesn't lose it. transcript_path is the
@@ -7961,6 +7967,15 @@ class DB:
                 "result, tokens) VALUES (?,?,?,?,?,?,?,?,?)",
                 (paths.native(repo_root), time.time(), kind, agent_id, branch, profile, mask(task), mask(result), tokens),
             )
+            if agent_id is not None:
+                # Nothing when the agent's row is already gone; the first answer stands.
+                c.execute(
+                    "INSERT OR IGNORE INTO history_owner (agent_id, root_id) "
+                    "WITH RECURSIVE up(id, parent_id, depth) AS ("
+                    "SELECT id, parent_id, 0 FROM agents WHERE id=? UNION ALL "
+                    "SELECT a.id, a.parent_id, up.depth+1 FROM agents a JOIN up ON a.id=up.parent_id "
+                    "WHERE up.depth<20) "
+                    "SELECT ?, id FROM up ORDER BY depth DESC LIMIT 1", (agent_id, agent_id))
             if mark is not None:
                 transcript_path, input_tokens, output_tokens, cache_read_tokens, cache_creation_tokens = mark
                 c.execute(
@@ -8081,11 +8096,13 @@ class DB:
     @staticmethod
     def _prune_usage_marks(c: sqlite3.Connection) -> None:
         """Drop marks for agents that are gone from ``agents`` *and* have no
-        surviving ``history`` row either: nothing will ever read them again."""
-        c.execute(
-            "DELETE FROM history_usage_mark WHERE agent_id NOT IN (SELECT id FROM agents) "
-            "AND agent_id NOT IN (SELECT agent_id FROM history WHERE agent_id IS NOT NULL)"
-        )
+        surviving ``history`` row either: nothing will ever read them again.
+        Their ``history_owner`` rows go with them."""
+        for table in ("history_usage_mark", "history_owner"):
+            c.execute(
+                f"DELETE FROM {table} WHERE agent_id NOT IN (SELECT id FROM agents) "
+                "AND agent_id NOT IN (SELECT agent_id FROM history WHERE agent_id IS NOT NULL)"
+            )
 
     def prune_history(self, repo_root: str, cap: int) -> int:
         """Keep only the ``cap`` newest rows for ``repo_root``. Returns how many
@@ -8107,6 +8124,11 @@ class DB:
             self._prune_usage_marks(c)
             after = c.execute("SELECT COUNT(*) FROM history_usage_mark").fetchone()[0]
             return before - after
+
+    def history_owned(self, root_id: str) -> set[str]:
+        """The agents whose history was written under session ``root_id``."""
+        rows = self.conn.execute("SELECT agent_id FROM history_owner WHERE root_id=?", (root_id,))
+        return {r["agent_id"] for r in rows}
 
     def history_tokens(self, repo_root: str, agent_ids: list[str]) -> dict[str, list[str]]:
         """The tokens JSON of every history row of each of ``agent_ids``."""
