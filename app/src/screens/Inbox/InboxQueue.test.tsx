@@ -101,6 +101,25 @@ describe("the Inbox queue", () => {
     expect(itemKey(first)).toBe(itemKey(revised));
   });
 
+  it("opens a GitHub review request on GitHub, and Done dismisses that one only", async () => {
+    const request = (id: string, url: string): InboxItemDTO => ({
+      kind: "github_review", reason: "Review requested", inbox_group: "needs_you", request_id: id, url,
+      detail: "Cache the index", repository: "acme/app", from_name: "ana", created_at: 1,
+    });
+    const url = "https://github.com/acme/app/pull/7";
+    const { daemon, openUrl } = mount([request("E1", url), request("E2", "https://github.com/acme/app/pull/8")]);
+    const rows = () => [...document.querySelectorAll<HTMLElement>('[data-kind="github_review"][data-testid="inbox-row"]')];
+
+    await waitFor(() => expect(rows()).toHaveLength(2));
+    const first = within(await opened("github_review"));
+    fireEvent.click(first.getByTestId("row-go"));
+    expect(openUrl).toHaveBeenCalledWith(url);
+    fireEvent.click(first.getByTestId("row-done"));
+
+    await waitFor(() => expect(rows()).toHaveLength(1));
+    expect(posts(daemon, "/inbox/E1/dismiss")).toHaveLength(1);
+  });
+
   it("opens the weekly digest under Media", async () => {
     const digest: InboxItemDTO = {
       kind: "media_digest", product: "media", inbox_group: "from_team", request_id: "2026-12-07",
@@ -169,6 +188,38 @@ describe("the Inbox queue", () => {
     fireEvent.click(within(card).getByRole("checkbox"));
     await waitFor(() => expect(row("setup")).toBeNull());
     expect((await client.preflight("claude")).ok).toBe(true);
+  });
+
+  it("marks a ready plan shipped from its card", async () => {
+    const ready: InboxItemDTO = { kind: "plan_ship_ready", reason: "ready to ship?", plan_id: "v_1", title: "Webhook retries",
+      plan_version: 3, merged: 5, total: 6, not_done: ["Server route"], agent_id: "sup1", root_id: "sup1", workspace_id: "proj" };
+    const { daemon } = mount([ready]);
+    const card = await opened("plan_ship_ready");
+    expect(card.querySelector<HTMLElement>("[data-total]")!.dataset).toMatchObject({ merged: "5", total: "6" });
+    expect(within(card).getByTestId("not-done").children).toHaveLength(1);
+
+    fireEvent.click(card.querySelector('[data-action="ship"]')!);
+
+    await waitFor(() => expect(row("plan_ship_ready")).toBeNull());
+    expect(posts(daemon, "/plans/v_1/ship").map((r) => r.body)).toEqual([{ to: "shipped", version: 3 }]);
+  });
+
+  it("holds a ship still out while its row is closed and reopened: no second send, no dismissal", async () => {
+    const ready: InboxItemDTO = { kind: "plan_ship_ready", reason: "ready to ship?", plan_id: "v_1", title: "Webhook retries",
+      merged: 1, total: 1, not_done: [], agent_id: "sup1", root_id: "sup1", workspace_id: "proj" };
+    const { daemon, client } = mount([ready]);
+    const ship = vi.spyOn(client, "shipPlan").mockImplementation(() => new Promise(() => {}));
+    fireEvent.click((await opened("plan_ship_ready")).querySelector('[data-action="ship"]')!);
+
+    fireEvent.click(within(row("plan_ship_ready")).getByTestId("row-summary"));
+    expect(row("plan_ship_ready").dataset.open).toBeUndefined();
+    const card = await opened("plan_ship_ready");
+    fireEvent.click(card.querySelector('[data-action="ship"]')!);
+    await act(async () => { fireEvent.keyDown(window, { key: "e" }); });
+
+    expect(ship).toHaveBeenCalledTimes(1);
+    expect(posts(daemon, "/inbox/sup1/dismiss")).toHaveLength(0);
+    expect(row("plan_ship_ready")).toBeTruthy();
   });
 
   it("switches to the team from an empty Inbox", async () => {
@@ -1062,40 +1113,6 @@ describe("the Inbox queue", () => {
     expect(clipboard).toBe("kept words");
     fireEvent.click(await within(unsent).findByRole("button", { name: "Discard" }));
     await waitFor(() => expect(daemon.data.chat!.pending).toHaveLength(0));
-  });
-
-  it("decides a rule suggestion on its row, leaving the server to keep the card's full text", async () => {
-    const key = "chat-rule:sg_1:c_general";
-    const state = { on: true, org: "o_acme", me: { sub: "u_me" }, conversations: [{ conv: "c_general" }] };
-    const item: InboxItemDTO = {
-      kind: "chat_rule_suggestion", reason: "Suggests a rule", inbox_group: "needs_you", item_key: key, read: false, excerpt: "run the segment tests…",
-      chat: { key, org: state.org, conv: "c_general", seq: 7, suggestion: "sg_1", waiting: true, sender_kind: "brindle" },
-    };
-    const { client, daemon, sync, onNavigate, store } = mount([item], { chat: { state, messages: {}, threads: {}, pending: [], members: {}, people: [] } });
-    let answer!: (got: Awaited<ReturnType<typeof client.chatDecide>>) => void;
-    const decide = vi.spyOn(client, "chatDecide").mockReturnValue(new Promise((resolve) => { answer = resolve; }));
-    act(() => store.dispatch({ type: "chat_state", state }));
-    const found = await screen.findByTestId("chat-row");
-    expect(found.closest("[data-testid=inbox-waiting]")).toBeTruthy();
-    const card = await within(found).findByTestId("rule-suggestion");
-    await waitFor(() => expect(card.dataset.state).toBe("open"));
-    fireEvent.change(within(found).getByRole("combobox"), { target: { value: "org" } });
-    await act(async () => { fireEvent.click(within(found).getByRole("button", { name: "Add as a team rule" })); });
-    expect(decide).toHaveBeenCalledWith("sg_1", { action: "add", scope: "org", conv: "c_general", expect_undecided: true }, expect.anything());
-    fireEvent.click(within(found).getByTestId("row-go"));
-    expect(onNavigate).toHaveBeenCalledWith({ screen: "chat", conv: "c_general", at: 7 });
-
-    // Decided, it moves to From the team, here before the answer to the press is back: the card there reads
-    // what was decided, with its Undo.
-    daemon.data.chat!.rules = { rules: [{ name: "team/sg_1-org", text: "Run the segment tests.", scope: { kind: "org" } }], version: 2 };
-    daemon.chatRuled.set("sg_1 c_general", { decision: "add:org", rule: "team/sg_1-org", committed: null });
-    daemon.data.inbox = [{ ...item, inbox_group: "from_team", read: true, chat: { ...item.chat!, waiting: false } }];
-    await act(async () => { daemon.publish("inbox.changed"); await sync.idle(); });
-    const moved = screen.getByTestId("chat-row");
-    await waitFor(() => expect(within(moved).getByTestId("rule-suggestion").dataset.state).toBe("added"));
-    await act(async () => answer({ decided: "add", rule: { name: "team/sg_1-org" } }));
-    expect([moved.dataset.part, within(moved).getByTestId("rule-suggestion").dataset.state]).toEqual(["team", "added"]);
-    expect(moved.querySelector("[data-action=undo]")).toBeTruthy();
   });
 
   it("lists a followed thread with no reply waiting, to open or unfollow", async () => {

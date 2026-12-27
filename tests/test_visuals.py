@@ -531,8 +531,9 @@ def test_visual_ready_notice_and_answers_for_the_revision_on_screen(db, session,
     assert f"answered visual {v['id']} (r2): option C" in body and "ship it" in body
     assert not [i for i in inbox.items(db, None, panes={}) if i.kind == "visual"]
     assert "answered: option C" in mcp_server.list_visuals()
-    # The kept copy is still r1, so r2's answer isn't stamped on it.
-    assert client.get(f"/v1/kept-visuals/{v['id']}").json()["answer"] is None
+    # The copy kept at r1 followed to r2, and took its answer.
+    assert "<p>r2</p>" in visuals.kept_page(db, v["id"]).read_text(encoding="utf-8")
+    assert client.get(f"/v1/kept-visuals/{v['id']}").json()["answer"]["option"] == "C"
 
 
 @pytest.mark.variant("real incident: a status board the person asked for was refused on every update (0.6.3, Nov 10)")
@@ -583,6 +584,24 @@ def test_a_visual_can_be_revised_past_the_old_cap_and_old_pages_are_pruned(db, s
     with pytest.raises(ServiceError) as e:
         visuals.page(db, v["id"], "3")
     assert e.value.code == "not_found"
+
+
+@pytest.mark.variant("a full disk must not undo the published revision or damage the earlier copy")
+def test_a_kept_copy_that_cannot_be_updated_leaves_the_revision_and_the_earlier_copy(db, session, monkeypatch):
+    _, boss, _ = session
+    v = visuals.publish(db, boss, "Board", "<p>r1</p>")
+    visuals.keep(db, v["id"])
+
+    def full(repo_root):
+        raise OSError("disk full")
+
+    with monkeypatch.context() as m:
+        m.setattr(visuals, "kept_root", full)
+        assert visuals.publish(db, boss, "Board", "<p>r2</p>", visual_id=v["id"])["rev"] == 2
+    assert visuals.get_kept(db, v["id"])["rev"] == 1
+    assert visuals.kept_page(db, v["id"]).read_text(encoding="utf-8") == "<p>r1</p>"
+    visuals.refresh_stale_kept(db)      # the daemon's next pass, with room again
+    assert visuals.kept_page(db, v["id"]).read_text(encoding="utf-8") == "<p>r2</p>"
 
 
 def test_failed_answer_removes_the_claim_from_a_concurrently_kept_copy(db, session, monkeypatch):

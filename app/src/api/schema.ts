@@ -86,7 +86,8 @@ export interface ApiSchema {
   ChatSlackUrlDTO: ChatSlackUrlDTO;
   ChatSourceDTO: ChatSourceDTO;
   ChatStateDTO: ChatStateDTO;
-  ChatSuggestionDTO: ChatSuggestionDTO;
+  ChatSuggestionCardDTO: ChatSuggestionCardDTO;
+  ChatSuggestionsDTO: ChatSuggestionsDTO;
   ChatTeamRuleDTO: ChatTeamRuleDTO;
   ChatTeamRulesDTO: ChatTeamRulesDTO;
   ChatThreadsDTO: ChatThreadsDTO;
@@ -176,7 +177,10 @@ export interface ApiSchema {
   PlanGateDTO: PlanGateDTO;
   PlanGatePolicyDTO: PlanGatePolicyDTO;
   PlanGateRowDTO: PlanGateRowDTO;
+  PlanLastMoveDTO: PlanLastMoveDTO;
   PlanLastReleaseDTO: PlanLastReleaseDTO;
+  PlanLinkReplyDTO: PlanLinkReplyDTO;
+  PlanMovedDTO: PlanMovedDTO;
   PlanOfferDTO: PlanOfferDTO;
   PlanOfferMilestoneDTO: PlanOfferMilestoneDTO;
   PlanOptionDTO: PlanOptionDTO;
@@ -201,6 +205,7 @@ export interface ApiSchema {
   PlanRevisionDTO: PlanRevisionDTO;
   PlanRevisionDetailDTO: PlanRevisionDetailDTO;
   PlanSectionDTO: PlanSectionDTO;
+  PlanShipReplyDTO: PlanShipReplyDTO;
   PlanThreadDTO: PlanThreadDTO;
   PlanUnconfirmedDTO: PlanUnconfirmedDTO;
   PlanVerdictDTO: PlanVerdictDTO;
@@ -822,7 +827,9 @@ export interface ChatChannelTeamDTO {
 }
 /**
  * A ``ConvRow`` (or a ``Conv``), with brindle's ``unread`` (``head > read_seq``), ``behind``
- * (``head > have``: still catching up) and ``links`` with the local checkout. ``slack``: linked to
+ * (``head > have``: still catching up) and ``links`` with the local checkout. ``unread_messages``:
+ * the messages by someone else past ``read_seq`` that the cache holds, a deleted one not counted;
+ * a minimum while ``behind``, and none when the cache was not read. ``slack``: linked to
  * a Slack channel, ``slack_channel`` (b2). ``company``: the organization's company channel, with
  * everyone in it: nobody leaves it, or is added or removed by hand.
  *
@@ -848,6 +855,7 @@ export interface ChatConvDTO {
   topic?: string | null;
   type?: string | null;
   unread?: boolean;
+  unread_messages?: number | null;
   version?: number | null;
   visibility?: string | null;
 }
@@ -894,14 +902,15 @@ export interface ChatCreateConvDTO {
 }
 /**
  * ``POST /v1/chat/suggestions/{suggestion}/decide``: Add as a team rule (with a scope), Not now, or
- * undo the channel's decision.
+ * undo. A team suggestion takes no ``conv`` (the Library decides it); an outside agent's proposal names
+ * the conversation its card is in.
  *
  * This interface was referenced by `ApiSchema`'s JSON-Schema
  * via the `definition` "ChatDecideDTO".
  */
 export interface ChatDecideDTO {
   action: "add" | "not_now" | "undo";
-  conv: string;
+  conv?: string | null;
   expect?: string | null;
   expect_undecided?: boolean | null;
   scope?: ("repo" | "channel" | "org") | null;
@@ -1022,9 +1031,14 @@ export interface ChatSenderDTO {
  */
 export interface ChatLibraryLinkDTO {
   access?: boolean | null;
+  author?: string | null;
+  builder?: string | null;
   doc: string;
   kind?: string | null;
+  parts_built?: number | null;
+  parts_total?: number | null;
   stage?: string | null;
+  summary?: string | null;
   title?: string | null;
 }
 /**
@@ -1041,6 +1055,7 @@ export interface ChatLibraryLinksDTO {
  */
 export interface ChatLibraryReviewDTO {
   can_sign_off?: boolean | null;
+  changes_requested?: boolean;
   rev: number;
   reviewers: PlanDraftReviewerDTO[];
   sign_offs: ChatLibrarySignOffDTO[];
@@ -1516,18 +1531,28 @@ export interface ChatStateDTO {
   why_off?: string | null;
 }
 /**
- * ``GET /v1/chat/suggestions/{suggestion}?conv=``: what the channel decided on a rule suggestion's card,
- * as the server says it. ``rule`` is the team rule its Add wrote, while the library has it; ``committed``
- * is this machine's: the file a repository add was written to.
+ * One undecided team rule suggestion (``GET /v1/chat/suggestions``): ``repo`` is the repository it is
+ * about, ``branches`` and ``people`` say where the finding was seen.
  *
  * This interface was referenced by `ApiSchema`'s JSON-Schema
- * via the `definition` "ChatSuggestionDTO".
+ * via the `definition` "ChatSuggestionCardDTO".
  */
-export interface ChatSuggestionDTO {
-  committed?: string | null;
-  decision?: string | null;
-  rule?: ChatTeamRuleDTO | null;
-  waiting?: boolean;
+export interface ChatSuggestionCardDTO {
+  at?: number | null;
+  branches?: number;
+  people?: string[];
+  repo?: string | null;
+  suggestion: string;
+  text?: string;
+}
+/**
+ * ``GET /v1/chat/suggestions``: the team's undecided rule suggestions; none when the server has no list.
+ *
+ * This interface was referenced by `ApiSchema`'s JSON-Schema
+ * via the `definition` "ChatSuggestionsDTO".
+ */
+export interface ChatSuggestionsDTO {
+  suggestions?: ChatSuggestionCardDTO[];
 }
 /**
  * A team rule in the org library: ``scope`` is ``{"kind": "org"}`` or ``{"kind": "repos",
@@ -1940,6 +1965,7 @@ export interface InboxItemDTO {
   decision_count?: number | null;
   detail?: string | null;
   doc?: number | string | null;
+  doc_id?: string | null;
   excerpt?: string | null;
   file_count?: number | null;
   fix?: string | null;
@@ -1950,9 +1976,12 @@ export interface InboxItemDTO {
   kind: string;
   media_offer?: MediaOfferDTO | null;
   media_stories?: MediaStoryDTO[] | null;
+  merged?: number | null;
+  not_done?: string[] | null;
   notice_id?: string | null;
   part?: string | null;
   permission?: PermissionDTO | null;
+  plan_id?: string | null;
   plan_offer?: PlanOfferDTO | null;
   plan_version?: number | null;
   plan_writing?: boolean | null;
@@ -1962,13 +1991,20 @@ export interface InboxItemDTO {
   read?: boolean | null;
   reason: string;
   related?: InboxRelatedDTO[] | null;
+  repository?: string | null;
   request_id?: string | null;
   root_id?: string | null;
   section?: string | null;
+  set_aside?: boolean | null;
+  set_aside_at?: string | null;
+  set_aside_note?: string | null;
+  set_aside_until?: string | null;
   share_role?: ("view" | "comment" | "edit" | "reviewer") | null;
   signoff?: SignoffDTO | null;
   thread_id?: number | null;
+  title?: string | null;
   to_person?: PersonDTO | null;
+  total?: number | null;
   url?: string | null;
   visual_id?: string | null;
   visual_kind?: ("plan" | "visual") | null;
@@ -3132,6 +3168,18 @@ export interface PlanVersionSummaryDTO {
   version?: number | null;
 }
 /**
+ * A shared plan's last move by hand, to shipped or back (``stage``): who did it, and when
+ * (the server's seconds).
+ *
+ * This interface was referenced by `ApiSchema`'s JSON-Schema
+ * via the `definition` "PlanLastMoveDTO".
+ */
+export interface PlanLastMoveDTO {
+  at: number;
+  by: PlanPersonDTO;
+  stage: "shipped" | "approved";
+}
+/**
  * The last build given up: the split workers already merged (``done``) and the branches
  * of unfinished ones, for the next builder. ``note`` is the releaser's own; ``reason`` is
  * set only by an admin release (whose ``note`` is None).
@@ -3159,6 +3207,30 @@ export interface PlanReleaseBranchDTO {
   worker: string;
 }
 /**
+ * The answer to POST /v1/plans/{plan_id}/link: the plan now held by ``session``, at
+ * revision ``rev``, with the split workers already merged (``done``).
+ *
+ * This interface was referenced by `ApiSchema`'s JSON-Schema
+ * via the `definition` "PlanLinkReplyDTO".
+ */
+export interface PlanLinkReplyDTO {
+  done: string[];
+  plan_id: string;
+  rev: number;
+  session: string;
+}
+/**
+ * A shared plan marked shipped by hand: who did it, and when (the server's seconds).
+ *
+ * This interface was referenced by `ApiSchema`'s JSON-Schema
+ * via the `definition` "PlanMovedDTO".
+ */
+export interface PlanMovedDTO {
+  at: number;
+  by: PlanPersonDTO;
+  stage: "shipped";
+}
+/**
  * The plan's owner. ``member``: still a member of the organization. ``since``: when
  * they became the owner (server time, whole seconds).
  *
@@ -3182,6 +3254,7 @@ export interface PlanOwnershipCanDTO {
   admin_release?: boolean;
   assign?: boolean;
   build?: boolean;
+  move?: ("approved" | "shipped")[];
   release?: boolean;
   take?: boolean;
 }
@@ -3200,7 +3273,9 @@ export interface PlanOwnershipDTO {
   awaiting_owner_sync?: boolean;
   build?: PlanBuildDTO | null;
   can: PlanOwnershipCanDTO;
+  last_move?: PlanLastMoveDTO | null;
   last_release?: PlanLastReleaseDTO | null;
+  moved?: PlanMovedDTO | null;
   owner: PlanOwnerDTO | null;
   parts?: PlanPartsDTO | null;
 }
@@ -3321,6 +3396,19 @@ export interface PlanRevisionDetailDTO {
   source: "proposal" | "edit" | "suggestion" | "restore" | "draft" | "import" | "as_built";
   split: PlanWorkerDTO[];
   title?: string | null;
+}
+/**
+ * The answer to POST /v1/plans/{plan_id}/ship: the plan's phase after it (``shipped``,
+ * ``building`` or ``approved``) and, for a shared plan, its ownership block. ``plan_id``: the
+ * local copy, None when this machine has none.
+ *
+ * This interface was referenced by `ApiSchema`'s JSON-Schema
+ * via the `definition` "PlanShipReplyDTO".
+ */
+export interface PlanShipReplyDTO {
+  ownership?: PlanOwnershipDTO | null;
+  phase: "draft" | "asking" | "approved" | "building" | "paused" | "shipped";
+  plan_id: string | null;
 }
 /**
  * The reply to a version action (ask, approve, build, start or discard a draft):
@@ -3941,4 +4029,5 @@ export interface WorkspaceDTO {
   path: string;
   review?: string | null;
   review_state?: string | null;
+  session_tokens?: number | null;
 }

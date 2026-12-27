@@ -9,6 +9,7 @@ import { shared } from "../../api/libraryReads";
 import type { ChatBy, ChatPostDTO, ChatPrincipalDTO } from "../../store/chat";
 import { chatAccountFresh, verifiedChatAccount, type ChatAccount } from "../../store/chatAccount";
 import { useLibraryDocChanges } from "../../store/libraryReader";
+import type { AppStore } from "../../store/store";
 import { StoreContext, useAppState, useStore } from "../../store/useStore";
 
 const noSubscribe = () => () => undefined;
@@ -85,7 +86,8 @@ export function ShareLinkedPlan({ client, conv, doc }: { client: DaemonClient; c
   const currentAccount = useDirectoryAccount(conv);
   const archived = useAppState((s) => s.chat.convs[conv]?.state === "archived");
   const membership = useAppState((s) => s.chat.rejoins.get(conv));
-  const memberKey = useChatPeople()?.memberKey;
+  const chatPeople = useChatPeople();
+  const memberKey = chatPeople?.memberKey;
   const docChange = useLibraryDocChanges(doc);
   const readMissing = useCallback(async (account: ChatAccount) => {
     const { members } = await client.chatMembers(conv, account, doc);
@@ -99,6 +101,7 @@ export function ShareLinkedPlan({ client, conv, doc }: { client: DaemonClient; c
   const [busy, setBusy] = useState(false);
   const [shares, setShares] = useState(0);   // finished shares: each reads who lacks access again
   const [failed, setFailed] = useState(false);
+  const [unknown, setUnknown] = useState(true);
   useLayoutEffect(() => {
     active.current = {};
     return () => { active.current = null; };
@@ -109,11 +112,18 @@ export function ShareLinkedPlan({ client, conv, doc }: { client: DaemonClient; c
     let live = true;
     const request = ++reads.current;
     const key = JSON.stringify(["plan-members", account, conv, doc, membership, memberKey, docChange, shares]);
-    void shared(client, key, () => readMissing(account)).then((people) => {
-      if (live && request === reads.current && !writing.current && currentAccount()) setMissing([...people]);
-    }, () => undefined);
+    setUnknown(true);
+    void shared(client, key, () => client.chatMembers(conv, account, doc)).then(({ members }) => {
+      if (live && request === reads.current && !writing.current && currentAccount()) {
+        const active = members.filter((m) => m.member !== false && !m.ai && (m.kind ?? "person") === "person");
+        const others = active.filter((m) => m.sub && m.sub !== account.sub);
+        setUnknown(!active.length || (chatPeople?.memberCount != null && chatPeople.memberCount !== active.length)
+          || active.some((m) => !m.sub || m.can_open_plan == null || (m.sub === account.sub && m.can_open_plan === false)));
+        setMissing(others.flatMap((m) => m.can_open_plan === false && m.sub ? [m.sub] : []));
+      }
+    }, () => { if (live && request === reads.current) setUnknown(true); });
     return () => { live = false; };
-  }, [client, conv, doc, archived, membership, memberKey, docChange, shares, currentAccount, readMissing]);
+  }, [client, conv, doc, archived, membership, memberKey, chatPeople?.memberCount, docChange, shares, currentAccount, readMissing]);
   const share = async () => {
     const account = currentAccount();
     if (!account || writing.current || !missing.length) return;
@@ -163,32 +173,55 @@ export function ShareLinkedPlan({ client, conv, doc }: { client: DaemonClient; c
       }
     }
   };
-  if (archived || (!missing.length && !failed)) return null;
-  return <div className="text-xs text-ink-2" aria-live="polite">
+  if (archived || (!missing.length && !failed && !unknown)) return null;
+  return <div className="text-xs text-ink-2" aria-live="polite" data-testid="linked-doc-access" data-access={unknown ? "unknown" : missing.length ? "missing" : "all"}>
     {!!missing.length && <>
-      <span>{missing.length === 1 ? "1 person in this channel can’t open this plan." : `${missing.length} people in this channel can’t open this plan.`}</span>{" "}
-      <button type="button" className="underline underline-offset-2" disabled={busy} onClick={() => void share()}>Share with channel</button>
+      <span>{missing.length === 1 ? "1 person in this conversation can’t open this document." : `${missing.length} people in this conversation can’t open this document.`}</span>{" "}
+      <button type="button" data-action="share-linked-doc" className="underline underline-offset-2" disabled={busy} onClick={() => void share()}>{chatPeople?.channel ? "Share with channel" : "Share with conversation"}</button>
     </>}
-    {failed && <p role="alert">Couldn’t give everyone access to the plan.</p>}
+    {unknown && <p>Access for this document is unknown.</p>}
+    {failed && <p role="alert">Couldn’t give everyone access to the document.</p>}
   </div>;
+}
+
+/* The organization's people as `conv` sees them: the sender names and the mention picker ask at the same
+   moment, and share one request. A read asked for after the log moved, or after rows may have been lost
+   (`swept`), never joins an earlier one. */
+export function readPeople(store: AppStore, client: DaemonClient, conv: string, account: ChatAccount) {
+  const chat = store.getState().chat;
+  const row = chat.convs[conv];
+  const key = JSON.stringify(["chat-people", account, conv, chat.rejoins.get(conv), chat.swept, row?.head, row?.behind]);
+  return shared(client, key, () => client.chatPeople("", conv, account));
 }
 
 export function ChatPeopleProvider({ client, conv, channel, head, behind, children }: {
   client: DaemonClient; conv: string; channel?: string; head?: number; behind?: boolean; children: ReactNode;
 }) {
-  const [read, setRead] = useState<Pick<ChatPeople, "rows" | "reads" | "memberCount" | "memberKey">>({ rows: new Map(), reads: 0 });
+  const store = useStore();
+  // Named at once from the last opening's read (ChatState.directory), then read again.
+  const [kept] = useState(() => store.getState().chat.directory[conv]);
+  const [membership] = useState(() => store.getState().chat.rejoins.get(conv));
+  const [read, setRead] = useState<Pick<ChatPeople, "rows" | "reads" | "memberCount" | "memberKey">>(() =>
+    ({ ...(kept ?? { rows: new Map() }), reads: 0 }));
+  // Rows may have been lost: nothing read before is shown or taken in, and both lists are read again.
+  const swept = useAppState((s) => s.chat.swept);
+  const [readAt, setReadAt] = useState(swept);
+  if (readAt !== swept) {
+    setReadAt(swept);
+    setRead({ rows: new Map(), reads: 0 });
+  }
   const [again, setAgain] = useState(0);
   const asked = useRef(new Set<string>());
-  const directory = useRef<Promise<ChatPrincipalDTO[]> | null>(null);
+  const directory = useRef<Promise<ChatPrincipalDTO[] | undefined> | null>(null);
   const me = useAppState((s) => s.chat.me);
   const currentAccount = useDirectoryAccount(conv);
   useEffect(() => {
     const account = currentAccount();
     // Keep the sender directory for this opening. Only the roster needs refreshing as the log moves.
     directory.current = Promise.resolve().then(async () =>
-      account && currentAccount() ? (await client.chatPeople("", conv, account)).people ?? [] : [],
-    ).catch(() => []);
-  }, [client, conv, again, currentAccount]);
+      account && currentAccount() ? (await readPeople(store, client, conv, account)).people ?? [] : [],
+    ).catch(() => undefined);
+  }, [store, client, conv, again, currentAccount, swept]);
   useEffect(() => {
     const account = currentAccount();
     if (!account) return;
@@ -201,8 +234,10 @@ export function ChatPeopleProvider({ client, conv, channel, head, behind, childr
       const got = answers.flatMap((a) => (a.status === "fulfilled" ? a.value ?? [] : []));
       const roster = answers[1].status === "fulfilled" ? answers[1].value : undefined;
       if (!current() || (!got.length && !roster)) return;
+      // Both lists answered: a kept row neither names is not carried on.
+      const whole = !!roster && answers[0].status === "fulfilled" && !!answers[0].value;
       setRead((before) => {
-        const rows = new Map(before.rows);
+        const rows = new Map(whole && before.reads === 0 ? [] : before.rows);
         for (const p of got) {
           if (p.sub && (p.kind ?? "person") === "person") {
             const known = rows.get(p.sub);
@@ -215,7 +250,13 @@ export function ChatPeopleProvider({ client, conv, channel, head, behind, childr
       });
     });
     return () => { live = false; };
-  }, [client, conv, again, currentAccount, head, behind]);
+  }, [client, conv, again, currentAccount, head, behind, swept]);
+  useEffect(() => {
+    const account = currentAccount();
+    if (!account || !read.reads) return;
+    const { rows, memberCount, memberKey } = read;
+    store.dispatch({ type: "chat_directory", conv, gen: account.gen, swept: readAt, membership, rows, memberCount, memberKey });
+  }, [store, conv, membership, read, readAt, currentAccount]);
   const missing = useCallback((sub: string) => {
     if (asked.current.has(sub)) return;
     asked.current.add(sub);

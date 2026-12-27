@@ -100,7 +100,7 @@ def note(old: dict, new: dict, account: str | None) -> None:
         here.pop("split", None)
     # A claim gone with no release of the build: every part was put back, all at once if nobody else held one.
     put_back = (claim is None and offered(new) and offered(old) and plan_progress.claim_of(old) is not None
-                and po._released_at(new) == po._released_at(old))
+                and po._at(new, "last_release") == po._at(old, "last_release"))
     was = _split(old) or put_back
     here["unclaimed"] = claim is None and (was or bool(here.get("unclaimed")))
     now_split = _split({**new, HERE: here})
@@ -174,6 +174,12 @@ def _set_here(db: DB, plan_id: str, change: Any) -> None:
 def is_split(db: DB, plan_id: str) -> bool:
     share = _share(db, plan_id)
     return share is not None and _split(share[2])
+
+
+def ready_to_ship(db: DB, plan_id: str) -> bool:
+    """Whether the Library says every part of the plan's build is merged or cancelled."""
+    share = _share(db, plan_id)
+    return share is not None and offered(share[2]) and share[2]["parts"].get("ready_to_ship") is True
 
 
 def unclaimed(db: DB, plan_id: str) -> bool:
@@ -634,6 +640,8 @@ def _refuse(block: Any, parts: list[str], account: str, offering: bool) -> list[
         if not offering and item.get("state") in po.RUNNING:
             raise ServiceError(po.TASK_RUNNING, f"{_name(item)} is working on part {i}.", 409)
         raise ServiceError(po.FORBIDDEN, f"Part {i} isn't yours.", 403)
+    if po._marked_shipped(block):
+        raise ServiceError(po.SHIPPED, "This plan has shipped.", 409)
     return [i for i in parts if i in mine]
 
 
@@ -852,7 +860,8 @@ def offer(db: DB, doc_id: str, parts: Any, send: Any, *, client=None, store=None
         except Exception as e:
             refused = isinstance(e, ServiceError) and e.http_status < 500     # else the offer may be there to accept
             if asked and not refused and plan_id is not None:
-                _cancel_queued(db, plan_id, parts, OFFERED)
+                _cancel_queued(db, plan_id, parts, "may have been offered to a teammate. Assign it again only if "
+                                                   "the person asks")
             _go_on(db, doc_id, "offered", stopped, e, unknown=asked and not refused, client=client, store=store)
             raise
         if plan_id is not None:
@@ -913,7 +922,7 @@ def tidy(db: DB, plan_id: str, *, client=None, store=None) -> None:
         pushed = {(r["worker_id"], r["pushed"]) for r in db.conn.execute(
             "SELECT worker_id, pushed FROM plan_task_work WHERE plan_id=? AND pushed IS NOT NULL", (plan_id,))}
         parts = items(review)
-        shipped = (review.get("build") or {}).get("state") == "shipped"
+        shipped = po._marked_shipped(review)
         if shipped and po._owner_id(review) == account:
             pushed |= {(i, code["sha"]) for i, item in parts.items() if (code := _code(doc_id, item))}
         return [(i, sha) for i, sha in sorted(pushed) if (doc_id, i, sha) not in _tidied and (
@@ -925,7 +934,7 @@ def tidy(db: DB, plan_id: str, *, client=None, store=None) -> None:
     block = po._read_design(doc_id, client=client, store=store).get("ownership")
     if not offered(block):
         return
-    if (block.get("build") or {}).get("state") == "shipped":
+    if po._marked_shipped(block):
         git.fetch_remote_branch(ws.path, into)      # it may have been rewritten since the last fetch
     for i, sha in spare(block):
         branch = branch_of(doc_id, i)

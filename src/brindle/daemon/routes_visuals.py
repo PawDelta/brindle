@@ -31,6 +31,7 @@ from starlette.types import ASGIApp, Receive, Scope, Send
 from starlette.websockets import WebSocket, WebSocketDisconnect
 
 from brindle import plans, visuals, visual_offers
+from brindle.daemon.auth import PLAN_LINK_CALLER
 from brindle.daemon.routes_actions import _endpoint, _get
 from brindle.daemon.routes_read import _json
 from brindle.db import DB
@@ -270,18 +271,18 @@ async def visual_live(socket: WebSocket) -> None:
             pool.shutdown(wait=False)
 
 
-def _page(fn: Callable[[DB, Request], Path]) -> Callable[[Request], Response]:
+def _page(fn: Callable[[DB, Request], Path | bytes]) -> Callable[[Request], Response]:
     """A sync handler returning a page's file, sent as HTML with the visuals CSP."""
     @wraps(fn)
     def handler(request: Request) -> Response:
         from brindle.pro import credentials
 
         try:
-            visuals.require_enabled()
             db = DB()
             try:
                 with credentials.reading():
-                    body = fn(db, request).read_bytes()
+                    result = fn(db, request)
+                    body = result if isinstance(result, bytes) else result.read_bytes()
             finally:
                 db.conn.close()
         except Exception as e:  # noqa: BLE001 - every engine error maps to a ServiceError
@@ -370,6 +371,7 @@ def visual_input(db: DB, params: dict, body: dict) -> Any:
 
 @_page
 def visual_page(db: DB, request: Request) -> Path:
+    visuals.require_enabled()
     visuals.require_kept_visual_owner(db, request.path_params["id"])
     return visuals.page(db, request.path_params["id"], request.path_params["n"])
 
@@ -689,11 +691,26 @@ def plan_history(db: DB, request: Request) -> Any:
     return plan_docs.timeline(db, request.path_params["id"])
 
 
+# A revision number the app and the website can hold too: JavaScript's Number.MAX_SAFE_INTEGER at most.
+_REVISION = re.compile(r"[1-9][0-9]{0,15}")
+_MAX_REVISION = 2**53 - 1
+
+
+def _against(request: Request) -> int | None:
+    """The ``against`` query parameter, the revision to compare with; None when it isn't given."""
+    raw = request.query_params.get("against")
+    if raw is None:
+        return None
+    if not _REVISION.fullmatch(raw) or int(raw) > _MAX_REVISION:
+        raise ServiceError("invalid", "against is the number of an earlier revision", 400)
+    return int(raw)
+
+
 @_plan_read
 def plan_comparison(db: DB, request: Request) -> Any:
     from brindle import plan_docs
 
-    return plan_docs.comparison(db, request.path_params["id"], request.path_params["n"])
+    return plan_docs.comparison(db, request.path_params["id"], request.path_params["n"], _against(request))
 
 
 @_plan_read
@@ -1311,8 +1328,9 @@ def shared_design_history(db: DB, request: Request) -> Any:
 
 @_json
 def shared_design_comparison(db: DB, request: Request) -> Any:
+    against = _against(request)
     return _shared_design(request.query_params.get("repo") or None,
-                          lambda r: r.comparison(request.path_params["doc_id"], request.path_params["n"]))
+                          lambda r: r.comparison(request.path_params["doc_id"], request.path_params["n"], against))
 
 
 def shared_design_restore(db: DB, params: dict, body: dict) -> Any:
@@ -1415,6 +1433,7 @@ def shared_design_sign_off(db: DB, params: dict, body: dict) -> Any:
 
 
 def shared_design_access(db: DB, params: dict, body: dict) -> Any:
+    from brindle.daemon import lifecycle
     from brindle.daemon.library_listings import expected_identity
 
     repo = _get(body, "repo")
@@ -1429,12 +1448,19 @@ def shared_design_access(db: DB, params: dict, body: dict) -> Any:
             pin = dict(client=identity.client, store=identity.store, expect=identity.owns)
         return reader.request_access(params["doc_id"], body.get("role"), params.get("sub"), **pin)
 
-    return _shared_design(repo, request)
+    design = _shared_design(repo, request)
+    if params.get("sub") is not None:
+        lifecycle._poll_review_queue()
+    return design
 
 
 def shared_design_access_decline(db: DB, params: dict, body: dict) -> Any:
-    return _shared_design(_get(body, "repo"), lambda r: r.request_access(
+    from brindle.daemon import lifecycle
+
+    design = _shared_design(_get(body, "repo"), lambda r: r.request_access(
         params["doc_id"], body.get("role"), params["sub"], action="decline"))
+    lifecycle._poll_review_queue()
+    return design
 
 
 def share_link_design(db: DB, params: dict, body: dict) -> Any:
@@ -1706,6 +1732,43 @@ def ownership_admin_release(db: DB, params: dict, body: dict) -> Any:
                                              expected_owner=_get(body, "expected_owner")))
 
 
+def ownership_move(db: DB, params: dict, body: dict) -> Any:
+    """The card's "Mark shipped" / "Undo shipped"."""
+    from brindle import plan_ownership as po
+
+    return _ownership_reply(po.move(db, params["id"], _get(body, "to", required=True), _get(body, "expected")))
+
+
+# By plan (a local id, or a Library document's): the Inbox's "Ready to ship?" and `brindle plans
+# ship|unship|link`. Shipping is the person's; a supervisor may link into its own session.
+
+
+def plan_ship(db: DB, params: dict, body: dict) -> Any:
+    from brindle import plan_ownership as po
+    from brindle.service.dto import PlanShipReplyDTO
+
+    got = po.ship(db, params["id"], _get(body, "to", required=True), version=_get(body, "version", int))
+    return PlanShipReplyDTO.model_validate(got).to_json()
+
+
+async def plan_link(request: Request) -> Response:
+    agent = request.scope.get(PLAN_LINK_CALLER)     # set by the guard for an agent's request alone
+
+    def link(db: DB, params: dict, body: dict) -> Any:
+        from brindle import autopilot
+        from brindle import plan_ownership as po
+        from brindle.service.dto import PlanLinkReplyDTO
+
+        session = _get(body, "session", required=True)
+        if agent is not None and not autopilot.root_of(db, agent) == agent == autopilot.root_of(db, session):
+            raise ServiceError("agent_caller", "refused: an agent may link a plan only as a supervisor, into its "
+                                               "own session", 403)
+        got = po.link_session(db, params["id"], session)
+        return PlanLinkReplyDTO.model_validate(got).to_json()
+
+    return await _endpoint(link)(request)
+
+
 @_json
 def kept_list(db: DB, request: Request) -> Any:
     visuals.require_enabled()
@@ -1721,10 +1784,26 @@ def kept_one(db: DB, request: Request) -> Any:
     return visuals.kept_to_dto(visuals.get_kept(db, request.path_params["id"]))
 
 
-@_page
-def kept_page(db: DB, request: Request) -> Path:
+@_json
+def kept_versions(db: DB, request: Request) -> Any:
+    visuals.require_enabled()
     visuals.require_kept_visual_owner(db, request.path_params["id"])
-    return visuals.kept_page(db, request.path_params["id"])
+    return visuals.kept_history(db, request.path_params["id"])
+
+
+@_page
+def kept_page(db: DB, request: Request) -> Path | bytes:
+    visuals.require_enabled()
+    visuals.require_kept_visual_owner(db, request.path_params["id"])
+    raw_rev = request.query_params.get("rev")
+    rev = None
+    if raw_rev is not None:
+        digits = raw_rev.lstrip("0")
+        if (not raw_rev.isascii() or not raw_rev.isdecimal() or not digits or len(digits) > 19
+                or int(digits) > 2**63 - 1):
+            raise ServiceError("invalid", "rev must be a positive integer", 400)
+        rev = int(digits)
+    return visuals.kept_page(db, request.path_params["id"], rev, read=True)
 
 
 ROUTES = [
@@ -1764,6 +1843,9 @@ ROUTES = [
     Route("/v1/library/designs/{id}/ownership/release", _endpoint(ownership_release), methods=["POST"]),
     Route("/v1/library/designs/{id}/ownership/admin-release", _endpoint(ownership_admin_release),
           methods=["POST"]),
+    Route("/v1/library/designs/{id}/ownership/move", _endpoint(ownership_move), methods=["POST"]),
+    Route("/v1/plans/{id}/ship", _endpoint(plan_ship), methods=["POST"]),
+    Route("/v1/plans/{id}/link", plan_link, methods=["POST"]),
     Route("/v1/library/designs/{id}/question", _endpoint(doc_question), methods=["POST"]),
     Route("/v1/library/designs/{id}/plan", library_design_plan),
     Route("/v1/library/designs/{id}/share-link", share_link),
@@ -1844,5 +1926,6 @@ ROUTES = [
     Route("/v1/shared-designs/{doc_id}/access-requests/{sub}/decline", _endpoint(shared_design_access_decline), methods=["POST"]),
     Route("/v1/kept-visuals", kept_list),
     Route("/v1/kept-visuals/{id}", kept_one),
+    Route("/v1/kept-visuals/{id}/versions", kept_versions),
     Route("/v1/kept-visuals/{id}/html", kept_page),
 ]

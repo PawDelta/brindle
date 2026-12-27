@@ -74,7 +74,7 @@ export type Route =
       conv?: string; card?: string; part?: string; channelPlans?: string }
   /* A design someone else shared, by its Library doc id (from the Inbox's "Review requested" card):
      `title`, the card's; `repo`, the local project a question to the supervisor should stay in. */
-  | { screen: "shared-design"; doc: string; title?: string; repo?: string; sessionRoot?: string; workRequest?: string; planOffer?: true; from?: Route; localPlan?: true }
+  | { screen: "shared-design"; doc: string; title?: string; repo?: string; sessionRoot?: string; workRequest?: string; planOffer?: true; localPlan?: true }
   /* A plan opened from a brindle:// link (lib/deeplink.ts): `link`, null when it didn't parse;
      `from`, where Back goes. */
   | { screen: "plan-link"; link: PlanLink | null; from?: Route }
@@ -180,6 +180,56 @@ export const routeSession = (route: Route): SessionRef | null =>
 /* The same place in the app: the same screen, and for a session, the same session. */
 export const sameRoute = (a: Route, b: Route): boolean =>
   a.screen === b.screen && routeSession(a)?.root === routeSession(b)?.root;
+
+/* Whether a page remembered to go back to is still there: a conversation still listed, a session still
+   listed. Every other page always is. */
+export function pageThere(route: Route, convs: Record<string, unknown>, listed: (ref: SessionRef) => boolean): boolean {
+  if (route.screen === "chat") return !!convs[route.conv];
+  if (route.screen === "session") return listed(route);
+  return true;
+}
+
+/* An imported doc's own page (screens/Knowledge/IndexedDocument), not one of the Library's views. */
+const indexedDoc = (route: Route): boolean => route.screen === "knowledge" && typeof route.doc === "number" && !!route.repo;
+
+/* What opens over another page, which Back returns to: Settings (with Agents), the Library, or a
+   reader (a plan or a doc). `key`: the same reader again, which replaces itself; a link opened from
+   a link's reader counts as the same. Null for the places' own pages. */
+export function overlay(route: Route): { kind: "settings" | "library" | "reader"; key: string } | null {
+  if (inProfileRail(route)) return { kind: "settings", key: "settings" };
+  if (route.screen === "knowledge") {
+    return indexedDoc(route) ? { kind: "reader", key: JSON.stringify([route.repo, route.doc]) } : { kind: "library", key: "library" };
+  }
+  if (route.screen === "shared-design") return { kind: "reader", key: route.doc };
+  if (route.screen === "plan-link" || route.screen === "doc-link") return { kind: "reader", key: "link" };
+  return null;
+}
+
+/* What the Library reopens on: the view it was left on, without what one visit asked for (a doc, a
+   session's plans, a card). */
+export function libraryPage(route: Route): Route | null {
+  if (route.screen !== "knowledge" || indexedDoc(route)) return null;
+  const { view, stage, folder, repo, archived, channelPlans } = route;
+  return { screen: "knowledge", view, stage, folder, repo, archived, channelPlans };
+}
+
+/* A page as Back's label names it. */
+export function placeName(route: Route, convs: Record<string, { type?: string; name?: string } | undefined>): string {
+  if (inProfileRail(route)) return "Settings";
+  if (indexedDoc(route) || route.screen === "doc-link") return "Doc";
+  switch (route.screen) {
+    case "inbox": return "Inbox";
+    case "chat": {
+      const conv = convs[route.conv];
+      return conv?.type === "channel" && conv.name ? `# ${conv.name}` : "Chat";
+    }
+    case "channels": case "chat-request": return "Chat";
+    case "knowledge": return "Library";
+    case "shared-design": case "plan-link": return "Plan";
+    case "media": return "Encore";
+    default: return "Sessions";
+  }
+}
 
 /* The session the app opened last, kept so the next launch opens on it. */
 export const LAST_SESSION_KEY = "brindle.session.last";

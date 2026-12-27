@@ -191,7 +191,7 @@ it.each(["author", "shared"])("opens %s history through the reader and shows the
   fireEvent.keyDown(pane, { key: "=", metaKey: true });
   const body = within(shown).getByTestId("revision-body");
   expect(body.dataset.zoom).toBe("1.25");
-  expect(body.contains(within(shown).getByRole("button", { name: "Back to the latest" }))).toBe(false);
+  expect(body.contains(screen.getByTestId("plan-rev"))).toBe(false);
   expect(body.contains(shown.querySelector("[data-section]"))).toBe(true);
   fireEvent.keyDown(pane, { key: "0", metaKey: true });
   expect(body.dataset.zoom).toBe("1");
@@ -205,7 +205,7 @@ it.each(["author", "shared"])("opens %s history through the reader and shows the
   // Nor should another read replace the comparison once it is displayed.
   await refresh();
   expect(within(pane).getByRole("region", { name: "Revision comparison" })).toBe(shown);
-  fireEvent.click(within(shown).getByRole("button", { name: "Back to the latest" }));
+  fireEvent.click(screen.getByTestId("plan-rev"));
   expect(within(pane).queryByRole("region", { name: "Revision comparison" })).toBeNull();
   expect(within(pane).getByText("Latest passage.")).toBeTruthy();
   expect(verdictButton().disabled).toBe(false);
@@ -813,7 +813,12 @@ it("design doc reader", async () => {
   // Editing: a section's text opens in its box, and saving sends only what changed, as a direct edit.
   fireEvent.click(screen.getByRole("radio", { name: "Editing" }));
   fireEvent.click(screen.getByRole("button", { name: "Edit Summary" }));
-  fireEvent.change(screen.getByLabelText("Text of Summary"), { target: { value: summary.replace("customer", "team") } });
+  // Italic's key writes into the box, as its button does.
+  const summaryBox = screen.getByLabelText<HTMLTextAreaElement>("Text of Summary");
+  summaryBox.setSelectionRange(0, summary.length);
+  fireEvent.keyDown(summaryBox, { key: "i", ctrlKey: true });
+  expect(summaryBox.value).toBe(`*${summary}*`);
+  fireEvent.change(summaryBox, { target: { value: summary.replace("customer", "team") } });
   await act(async () => fireEvent.click(screen.getByRole("button", { name: "Save" })));
   expect(calls.pop()).toEqual(["edit", 2, { section: "summary", start: 35, before: "customer", after: "team" }]);
   expect(screen.queryByLabelText("Text of Summary")).toBeNull();
@@ -898,6 +903,19 @@ const unsharedClient = (plan: Plan) => ({
   planPeople: async () => ({ people: [] }), planAccess: async () => ({ shared: false, kept_here: true, scopes: [], people: [] }),
   invitePlanPerson: async () => plan, setPlanPersonAccess: async () => plan, setPlanPersonSignOff: async () => plan,
   removePlanPerson: async () => plan, removePlanScope: async () => plan,
+});
+
+it("moves back a never-shared plan marked shipped", async () => {
+  const shipped = atPhase(doc(1, "Workers run on your machine.", { state: "approved" }), "shipped");
+  let current = shipped;
+  const shipPlan = vi.fn(async () => { current = atPhase(shipped, "building"); return {}; });
+  const client = { ...unsharedClient(shipped), plan: async () => current, shipPlan };
+  render(<PlanReader client={client} visual={visual} onBack={() => {}} onChanged={() => {}} />);
+
+  fireEvent.click(await screen.findByTestId("plan-move-back"));
+
+  await waitFor(() => expect(screen.queryByTestId("plan-move-back")).toBeNull());
+  expect(shipPlan.mock.calls).toEqual([[shipped.id, "approved"]]);
 });
 
 it.each([
@@ -1477,7 +1495,7 @@ it("a waiver begun on one revision can't be sent over a newer one", async () => 
 
   plan = policyDoc(2);
   await act(async () => view.rerender(reader({ ...visual, rev: 2 })));
-  expect(screen.getByTestId("plan-rev").textContent).toBe("rev 2");
+  expect(screen.getByTestId("plan-doc").dataset.revision).toBe("2");
   const draft = screen.getByTestId("plan-policy-override-security");
   expect(draft.dataset.stale).toBe("true");
   await act(async () => fireEvent.click(within(draft).getByRole("button", { name: "Waive once" })));
@@ -1530,7 +1548,7 @@ it("a design doc edit or comment begun on older text isn't sent over a newer rev
   // The supervisor's revision 2 rewrites the section under both.
   now = doc(2, "Workers run on a machine the customer controls.", { phase: "draft" });
   await act(async () => view.rerender(reader({ ...visual, rev: 2 })));
-  expect(screen.getByTestId("plan-rev").textContent).toBe("rev 2");
+  expect(screen.getByTestId("plan-doc").dataset.revision).toBe("2");
   expect(screen.getByTestId("plan-edit-box").getAttribute("data-stale")).toBe("true");
   expect(screen.getByTestId("thread-draft").getAttribute("data-stale")).toBe("true");
   await act(async () => fireEvent.click(screen.getByRole("button", { name: "Save" })));
@@ -1630,6 +1648,10 @@ it("types a suggestion on the page as a tracked change, formats it there, and se
   await act(async () => editor.dispatch({ selection: { anchor: 0, head: 6 } }));
   fireEvent.focus(editor.contentDOM);
   await act(async () => fireEvent.click(within(screen.getByRole("toolbar", { name: "Formatting" })).getByRole("button", { name: "Bold" })));
+  // Its key does the same: bold off, then on again.
+  await act(async () => void fireEvent.keyDown(editor.contentDOM, { key: "b", ctrlKey: true }));
+  expect(editor.state.doc.toString()).not.toContain("**");
+  await act(async () => void fireEvent.keyDown(editor.contentDOM, { key: "b", ctrlKey: true }));
   const card = screen.getByTestId("thread-draft");
   expect(within(card).getByTestId("suggestion-change").textContent).toBe("Workers → **Agents**");
   fireEvent.change(within(card).getByRole("textbox", { name: "Why (optional)" }), { target: { value: "They are agents now." } });

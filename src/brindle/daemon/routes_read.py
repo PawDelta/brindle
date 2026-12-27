@@ -36,6 +36,7 @@ from brindle import (
     cost,
     doctor,
     git,
+    history,
     kb,
     key_check,
     keys_cmds,
@@ -202,53 +203,62 @@ def _still_a_repo(root: str, now: float) -> bool:
     return there
 
 
-@_json
-def repos(db: DB, request: Request) -> Any:
-    """The person's projects, oldest first by when brindle first worked there: each repo brindle has
-    worked in that is still a git repo on disk. A repo in a system temp folder
-    and a scratch session are listed only while a session runs there: its
-    chat's pane is up and still its own, as sessions.live judges it, from the
-    tmux look GET /sessions shares (no git on this path, and tmux only when
-    such a repo has a chat that may be running). brindle's own repos
-    (practice runs) are listed as before, flagged ``demo``."""
+def listed_repos(db: DB, *, share_panes: bool = False) -> dict[str, float]:
+    """Return listed roots and when each was last used. Scratch and temporary
+    projects need a live chat. Practice repos under brindle's home are listed
+    like ordinary repos. Fetch panes only if a chat could qualify. The route
+    shares its view with /sessions, while the background refresh needs a fresh view.
+    """
     from brindle import paths, scratch
-    from brindle.config import brindle_home
-    from brindle.demo import is_demo_repo
 
     now = time.monotonic()
-    opened = {root: float(created_at) for root, created_at in db.conn.execute(
-        "SELECT repo_root, MIN(created_at) FROM workspaces GROUP BY repo_root")}
     # Compared with forward slashes: on Windows a root may be stored either way.
-    home = paths.slashed(str(brindle_home())).rstrip("/") + "/"
+    home = paths.slashed(str(config.brindle_home())).rstrip("/") + "/"
     scratch_root = paths.slashed(str(scratch.scratch_dir())).rstrip("/") + "/"
     temp_roots = tuple(paths.slashed(t) for t in TEMP_ROOTS)
-    look: list = []
+    look: tuple[tmux.PaneSnapshot, dict[str, str]] | None = None
 
     def running(chats: list[str]) -> bool:
+        nonlocal look
         if not chats:
             return False
-        if not look:
-            look.extend(_shared_panes(db))
+        if look is None:
+            if share_panes:
+                look = _shared_panes(db)
+            else:
+                panes = tmux.list_panes()
+                look = panes, agents.pane_owners(db, panes)
         panes, owners = look
         return any(a is not None and agents.is_alive(a, panes) and agents.owns_pane(db, a, owners)
                    for a in map(db.get_agent, chats))
 
-    listed = []
+    listed = {}
     for root, (used, chats) in db.repo_activity().items():
         slashed = paths.slashed(root)
-        mine = slashed.startswith(home)      # brindle's own (practice runs, scratch), wherever its home is
         if slashed.startswith(scratch_root):
             keep = running(chats)
         elif not _still_a_repo(root, now):
             keep = False
         else:
-            keep = mine or not slashed.startswith(temp_roots) or running(chats)
+            keep = slashed.startswith(home) or not slashed.startswith(temp_roots) or running(chats)
         if keep:
-            listed.append((used, root))
-    listed.sort(key=lambda u: (is_demo_repo(u[1]), opened.get(u[1], float("inf")), u[1]))
+            listed[root] = used
+    return listed
+
+
+@_json
+def repos(db: DB, request: Request) -> Any:
+    """List projects by when brindle first worked there, with demos last."""
+    from brindle import paths
+    from brindle.demo import is_demo_repo
+
+    opened = {root: float(created_at) for root, created_at in db.conn.execute(
+        "SELECT repo_root, MIN(created_at) FROM workspaces GROUP BY repo_root")}
+    listed = listed_repos(db, share_panes=True)
+    ordered = sorted(listed, key=lambda r: (is_demo_repo(r), opened.get(r, float("inf")), r))
     return [RepoDTO(repo_root=r, name=paths.slashed(r).rstrip("/").rsplit("/", 1)[-1],
-                    demo=is_demo_repo(r), last_used=used).to_json()
-            for used, r in listed]
+                    demo=is_demo_repo(r), last_used=listed[r]).to_json()
+            for r in ordered]
 
 
 # The app reads every repo's sessions at once (GET /sessions per repo, after
@@ -387,11 +397,25 @@ def _snapshot_rows(db: DB, repo: str | None, read_screens: bool = True) -> list[
     # capture held the rendering and every read queued behind it (the
     # rendering holds SnapshotView's lock). The statuses are as recorded;
     # one the screen corrects is published (view.read_screens_later).
+    cpu_clock = getattr(time, "thread_time", time.monotonic)
+    began = time.monotonic()
+    known_began = time.monotonic()
+    known_cpu = cpu_clock()
     known = view.KnownGit(db)
+    known_wall_ms = (time.monotonic() - known_began) * 1000
+    known_cpu_ms = (cpu_clock() - known_cpu) * 1000
+    render_began = time.monotonic()
+    render_cpu = cpu_clock()
     rows = view.snapshot(db, repo, read_screens=False, known_git=known)
+    render_wall_ms = (time.monotonic() - render_began) * 1000
+    render_cpu_ms = (cpu_clock() - render_cpu) * 1000
     view.warm_later(known.pending)
     if read_screens:
         view.read_screens_later(rows)
+    if (time.monotonic() - began) >= SLOW_SNAPSHOT_READ:
+        log.warning("brindle: snapshot render phases known_git_wall_ms=%.1f known_git_cpu_ms=%.1f "
+                    "view_wall_ms=%.1f view_cpu_ms=%.1f workspaces=%d pending_git=%d",
+                    known_wall_ms, known_cpu_ms, render_wall_ms, render_cpu_ms, len(rows), len(known.pending))
     return rows
 
 
@@ -424,7 +448,9 @@ def session_view(db: DB, request: Request) -> Any:
     """A session's chat in its workspace's row (view.session_entry): what the
     app needs to show its pane the moment the session is back after a restart.
     It never waits on the shared snapshot's rendering (SnapshotView.lock),
-    which is seconds per read while the other sessions come back."""
+    which is seconds per read while the other sessions come back.
+    ``?tokens=1`` adds ``session_tokens``, asked for when the usage hover
+    opens (it reads transcripts, so no other read does)."""
     root = db.get_agent(request.path_params["root"])
     if root is None or root.parent_id:
         raise ServiceError("not_found", "no such session", 404)
@@ -432,6 +458,8 @@ def session_view(db: DB, request: Request) -> Any:
     row = view.session_entry(db, root, panes, owners)
     if row is None:
         raise ServiceError("not_found", "the session has no checkout", 404)
+    if request.query_params.get("tokens"):
+        row["session_tokens"] = history.session_tokens(db, root)
     return WorkspaceDTO.model_validate(row).to_json()
 
 
@@ -1294,6 +1322,9 @@ def _account_details(ent: license.Entitlement, generation: int | None,
             return stale
         offer = seat.offer
         if seat.switched is not None:
+            from brindle.pro import chat_link
+
+            chat_link.recheck_account()     # the sign-in changed here: Team chat follows it now
             # The switch's own entitlement is the answer: the list read before it, now current there.
             ent = seat.switched
             orgs = [{**o, "current": o["id"] == ent.org_id} for o in orgs]
@@ -1306,6 +1337,9 @@ license._clear_hooks.append(_account_details.cache_clear)
 
 @_json
 def account(db: DB, request: Request) -> Any:
+    from brindle.pro import chat_link
+
+    chat_link.recheck_account(if_changed=True)
     try:
         ent = license.current(refresh=False)
     except license.LicenseError:
@@ -1475,20 +1509,28 @@ def _local_plan_drafts(db: DB, session: str | None, listed: set | None, shared_c
     no Library, or isn't the one it was shared from) stays listed from here,
     ``draft.shared``, with the org it was shared under (``draft.org``) to
     switch back to, rather than vanishing from its author's Library.
+    ``draft.phase`` is plans.phase_of; a plan building or shipped here that was
+    never shared stays listed with its session still there, as its Building or
+    Shipped row. Its saved Library copy is listed instead while it builds, and
+    once shipped if that copy is shared (_with_plan_repos gives it the phase).
     For Archived, these are fallback rows for local plans. A scoped archive
     passes the document IDs that a fallback row must belong to."""
     from brindle import identity_lock, plans, visuals
 
     if not archived and not visuals.enabled():
         return []
+    latest = "(SELECT state FROM plan_versions pv WHERE pv.plan_id=p.id ORDER BY version DESC LIMIT 1)"
+    shipped = f"{latest}='{plans.V_SHIPPED}'"
     eligible = (
         "EXISTS (SELECT 1 FROM plan_archives pa WHERE pa.plan_id=p.id)" if archived else
         "(p.state IN ('writing', 'open', 'redirected') OR (p.state='closed' AND p.rev>0)"
-        " OR (p.state='approved' AND NOT EXISTS (SELECT 1 FROM agents a WHERE a.id=p.root_id)))"
+        " OR (p.state='approved' AND (NOT EXISTS (SELECT 1 FROM agents a WHERE a.id=p.root_id)"
+        f" OR (s.plan_id IS NULL AND {latest} IN ('{plans.V_BUILDING}', '{plans.V_SHIPPED}')))))"
     )
     rows = db.conn.execute(
         "SELECT p.id, p.root_id, p.created_at, p.updated_at, v.title, v.repo_root, s.doc_id AS shared, s.org_id,"
-        " p.state, p.library_doc_id, (SELECT MAX(version) FROM plan_versions pv WHERE pv.plan_id=p.id) AS latest_version,"
+        f" p.state, p.rev, {shipped} AS shipped,"
+        " p.library_doc_id, (SELECT MAX(version) FROM plan_versions pv WHERE pv.plan_id=p.id) AS latest_version,"
         " p.rev>0 AND NOT EXISTS (SELECT 1 FROM agents a WHERE a.id=p.root_id) AS retained,"
         " s.plan_id IS NOT NULL OR EXISTS (SELECT 1 FROM plan_unshares u WHERE u.doc_id=p.library_doc_id) AS sharing"
         " FROM plans p JOIN visuals v ON v.id=p.id"
@@ -1500,7 +1542,8 @@ def _local_plan_drafts(db: DB, session: str | None, listed: set | None, shared_c
         rows = [r for r in rows if r["shared"] in listed or r["library_doc_id"] in listed]
     elif not archived and listed:
         rows = [r for r in rows if (not r["shared"] or r["shared"] not in listed)
-                and not (r["state"] == "approved" and r["library_doc_id"] in listed)]
+                and not (r["state"] == "approved" and r["library_doc_id"] in listed
+                         and (not r["shipped"] or r["library_doc_id"] in shared_copies))]
     hidden = plans.hidden_kept_plans(db, [r["id"] for r in rows])
     return [{"doc_id": r["id"], "kind": "design", "title": r["title"],
              "created_at": r["created_at"], "updated_at": r["updated_at"],
@@ -1510,12 +1553,14 @@ def _local_plan_drafts(db: DB, session: str | None, listed: set | None, shared_c
              **({"kept_plan_id": r["id"]} if r["retained"] and not r["sharing"]
                  and r["library_doc_id"] not in shared_copies else {}),
              "draft": {"repo": r["repo_root"], "session": r["root_id"],
+                       "phase": plans.phase_of(dict(r), db.plan_versions(r["id"])),
                        **({"shared": True} if r["shared"] else {}), **({"org": r["org_id"]} if r["shared"] and r["org_id"] else {})}}
             for r in rows if r["id"] not in hidden and not identity_lock.locked_by(r["root_id"])]
 
 
 def _with_plan_repos(db: DB, docs: list[dict], repo: str | None) -> list[dict]:
-    """Place saved plans in the Library with their repo and any delete action, omitting empty closed drafts."""
+    """Place saved plans in the Library with their repo, a never-shared one's phase while it is building or
+    shipped (``plan_phase``) and any delete action, omitting empty closed drafts."""
     from brindle import identity_lock, plans
     from brindle.pro import shared_docs
 
@@ -1527,6 +1572,7 @@ def _with_plan_repos(db: DB, docs: list[dict], repo: str | None) -> list[dict]:
     rows = db.conn.execute(
         "SELECT p.id, p.root_id, p.state, p.rev, v.repo_root, s.doc_id AS shared_id, s.owner, s.access_refused,"
         " p.library_doc_id, p.rev>0 AND a.id IS NULL AS retained,"
+        " (SELECT state FROM plan_versions pv WHERE pv.plan_id=p.id ORDER BY version DESC LIMIT 1) AS phase,"
         " s.plan_id IS NOT NULL OR EXISTS (SELECT 1 FROM plan_unshares u WHERE u.doc_id=p.library_doc_id) AS sharing"
         " FROM plans p"
         " JOIN visuals v ON v.id=p.id LEFT JOIN plan_shares s ON s.plan_id=p.id"
@@ -1568,6 +1614,8 @@ def _with_plan_repos(db: DB, docs: list[dict], repo: str | None) -> list[dict]:
             row = origin
         if row and not identity_lock.locked_by(row["root_id"]):
             d = dict(d, plan_repo=row["repo_root"])
+            if row["shared_id"] is None and row["phase"] in (plans.V_BUILDING, plans.V_SHIPPED):
+                d["plan_phase"] = row["phase"]
             if (row["state"] == "approved" and row["retained"] and not row["sharing"] and not _listed_plan_shared(d)
                     and (d.get("scope") or {}).get("id", account) == account):
                 d["kept_plan_id"] = row["id"]
@@ -1734,6 +1782,11 @@ def analysis_docs(db: DB, request: Request) -> Any:
         # An open plan of this Mac's is one row, opened in its session: its private Library copy isn't a second.
         private = {d.pop("private_copy") for d in drafts if "private_copy" in d}
         docs = [d for d in docs if d.get("doc_id") not in private]
+        # A shipped plan's own row says Shipped, so it stands for its saved copy too, unless that one is shared.
+        shipped = {d["doc_id"] for d in drafts if d["draft"]["phase"] == "shipped"}
+        docs = [d for d in docs if not (isinstance(source := d.get("source"), dict) and source.get("kind") == "goal"
+                                        and isinstance(ref := source.get("ref"), str) and ref in shipped
+                                        and d.get("doc_id") not in shared_copies)]
         # A saved copy may still be visible after its local share link has been removed.
         saved = {source.get("ref") for d in docs if isinstance(source := d.get("source"), dict)
                  and source.get("kind") == "goal" and isinstance(source.get("ref"), str)}

@@ -7,8 +7,11 @@ import errno
 import json
 import os
 import sqlite3
+import threading
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
+import httpx2 as httpx
 import pytest
 from starlette.applications import Starlette
 from starlette.testclient import TestClient
@@ -18,6 +21,7 @@ from brindle import chat_cache, plan_outbox
 from brindle.daemon.routes_chat import CHAT_ROUTES
 from brindle.db import DB
 from brindle.pro import chat_link
+from brindle.pro.auth import TransportError
 
 K1, K2 = "1" * 32, "2" * 32       # idempotency keys, as the app makes them
 ME = {"kind": "person", "sub": "usr_me", "device": "d1"}
@@ -62,6 +66,280 @@ def link_repo(db: DB, monkeypatch, conv: str) -> None:
 def synced(db: DB, conv: str, events: list[dict]) -> None:
     """What the chat link writes when the server's events arrive (card f3)."""
     chat_cache.apply_events(db, ORG, conv, events)
+
+
+@pytest.mark.variant("saved messages and search answer while a slow server request fills its pool")
+def test_saved_messages_do_not_wait_on_the_server(db, monkeypatch):
+    from brindle import spawn
+    from brindle.daemon import routes_chat
+
+    conv = "c_general"
+    first = {"t": "message", "seq": 1, "id": "c_general:1", "at": 1, "by": ME, "text": "saved"}
+    api = ThreadApi(convs={conv: [first]})
+    signed_in(monkeypatch, api)
+    synced(db, conv, [first])
+
+    async def read():
+        loop = asyncio.get_running_loop()
+        loop.set_default_executor(ThreadPoolExecutor(max_workers=1))
+        entered, release = asyncio.Event(), threading.Event()
+
+        def members(conv, plan=None):
+            loop.call_soon_threadsafe(entered.set)
+            release.wait()
+            assert spawn.current() is deadline
+            return {"members": []}
+
+        monkeypatch.setattr(api, "members", members)
+        app = Starlette(routes=CHAT_ROUTES)
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://daemon") as client:
+            base = f"/v1/chat/conversations/{conv}"
+            with spawn.deadline(5) as deadline:
+                server = asyncio.create_task(client.get(f"{base}/members", params={"plan": "doc"}))
+            try:
+                await asyncio.wait_for(entered.wait(), 2)
+                saved = await asyncio.wait_for(client.get(f"{base}/messages"), 2)
+                assert [m["text"] for m in saved.json()["messages"]] == ["saved"]
+                found = await asyncio.wait_for(client.get("/v1/chat/search", params={"q": "saved"}), 2)
+                assert [hit["seq"] for hit in found.json()["hits"]] == [1]
+                assert not server.done()
+            finally:
+                release.set()
+                await server
+            assert server.result().status_code == 200
+
+    with ThreadPoolExecutor(max_workers=1) as pool:      # the members read above takes all of it
+        monkeypatch.setattr(routes_chat, "_server_pool", pool)
+        asyncio.run(read())
+
+
+@pytest.mark.parametrize("during_refresh", [
+    pytest.param("nothing", marks=pytest.mark.variant("Two opens of a saved thread must share one server check")),
+    pytest.param("offline", marks=pytest.mark.variant("A failed refresh keeps the saved replies, says so once, and recovers")),
+    pytest.param("partial", marks=pytest.mark.variant("A first open cut off between pages must keep what arrived as stale")),
+    pytest.param("removed", marks=pytest.mark.variant(
+    "A refresh refusal must withdraw access to the saved thread for subsequent opens")),
+    pytest.param("new_reply", marks=pytest.mark.variant(
+        "A conversation update during a refresh must fetch a reply the first server answer missed"))])
+def test_cached_thread_opens_while_one_refresh_checks_the_server(db, monkeypatch, during_refresh):
+    from brindle import bus
+    from brindle.daemon import routes_chat
+
+    conv = "c_general"
+    first = {"t": "message", "seq": 1, "id": "c_general:1", "at": 1, "by": ME, "text": "root"}
+    saved = {**first, "id": "c_general:1:1", "root": 1, "text": "saved reply"}
+    fresh = {**saved, "id": "c_general:1:2", "seq": 2, "text": "new reply"}
+    api = ThreadApi(convs={conv: [first]})
+    link = signed_in(monkeypatch, api)
+    synced(db, conv, [first])
+    cold = during_refresh == "partial"
+    if not cold:
+        chat_cache.apply_thread(db, ORG, conv, 1, {"replies": [saved]})
+    api.threads[conv, 1] = [saved] if during_refresh in ("new_reply", "offline") else [saved, fresh]
+
+    async def read():
+        loop = asyncio.get_running_loop()
+        link._loop = loop
+        entered, changed, release = asyncio.Event(), asyncio.Event(), threading.Event()
+        thread, publish = api.thread, bus.publish
+        offline = cold or during_refresh == "offline"
+        changes = []
+
+        def held(ident, root, after, limit):
+            response = thread(ident, root, after, 1 if cold else limit)
+            if cold and not after:
+                return response  # The first reply is cached before the second page blocks.
+            loop.call_soon_threadsafe(entered.set)
+            release.wait()
+            if during_refresh == "removed":
+                raise chat_link.ChatError(403, "not_a_member")
+            if offline:
+                raise OSError("offline")
+            return response
+
+        def announced(db, kind, **payload):
+            published = publish(db, kind, **payload)
+            if kind == "chat.changed" and (payload.get("root") == 1 or payload.get("removed")):
+                changes.append(payload)
+                loop.call_soon_threadsafe(changed.set)
+            return published
+
+        monkeypatch.setattr(api, "thread", held)
+        monkeypatch.setattr(bus, "publish", announced)
+        app = Starlette(routes=CHAT_ROUTES)
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://daemon") as client:
+            path = f"/v1/chat/conversations/{conv}/threads/1"
+            opened = asyncio.create_task(client.get(path))
+            try:
+                await asyncio.wait_for(entered.wait(), 2)
+                first_page = await asyncio.wait_for(client.get(path) if cold else asyncio.shield(opened), 2)
+                if during_refresh == "new_reply":
+                    api.threads[conv, 1].append(fresh)
+                    synced(db, conv, [{"t": "thread", "seq": 2, "at": 2, "by": ME, "root": 1, "thread_seq": 2}])
+                second_page = await asyncio.wait_for(client.get(path), 2)
+                if cold:
+                    assert not opened.done()
+                for page in (first_page, second_page):
+                    assert [m["text"] for m in page.json()["messages"]] == ["saved reply"]
+                if during_refresh == "removed":
+                    # A page fetched before the refusal is applied right after it. Neither wait yields, so
+                    # nothing the refusal leaves for the link's loop has run by then.
+                    asked = link._epoch_of(conv)
+                    late = {"events": [first], "head": 1}
+                    release.set()
+                    pool.submit(lambda: None).result()
+                    link._pool.submit(lambda: link._apply(DB(), conv, asked, late)).result()
+                    assert chat_cache.messages(db, ORG, conv) == []
+                    for saved_read in (path, f"/v1/chat/conversations/{conv}/messages"):
+                        assert (await client.get(saved_read)).status_code == 403
+                    assert (await client.get("/v1/chat")).json()["conversations"] == []
+                    assert (await client.get("/v1/chat/search", params={"q": "root"})).json()["hits"] == []
+                    assert chat_cache.messages(db, ORG, conv, thread=1) == []
+            finally:
+                release.set()
+                await opened
+            if cold:
+                assert opened.result().json()["stale"]
+                assert len(changes) == 1
+                offline = False
+                assert (await client.get(path)).json()["stale"]
+                await asyncio.wrap_future(pool.submit(lambda: None))
+                assert len(changes) == 2
+                return
+            if offline:
+                # Drain the single worker after each open, including when no event is expected.
+                for fail_next, stale, count in [(True, True, 1), (False, True, 1), (False, False, 2)]:
+                    await asyncio.wrap_future(pool.submit(lambda: None))
+                    assert len(changes) == count
+                    offline = fail_next
+                    assert (await client.get(path)).json()["stale"] is stale
+                await asyncio.wrap_future(pool.submit(lambda: None))
+                assert len(changes) == 2
+                return
+            await asyncio.wait_for(changed.wait(), 2)
+            if during_refresh == "removed":
+                assert (await client.get(path)).status_code == 403
+
+    with ThreadPoolExecutor(max_workers=1 if cold or during_refresh in ("offline", "removed") else 2) as pool:
+        monkeypatch.setattr(routes_chat, "_server_pool", pool, raising=False)
+        asyncio.run(read())
+    if during_refresh == "offline":
+        return
+    expected = [] if during_refresh == "removed" else ["saved reply", "new reply"]
+    assert [m["message"]["text"] for m in chat_cache.messages(db, ORG, conv, thread=1)] == expected
+    if cold:
+        return
+    assert [c for c in api.calls if c[0] == "thread"] == [("thread", conv, 1, 1)] * (
+        2 if during_refresh == "new_reply" else 1)
+
+
+@pytest.mark.parametrize("membership", [
+    pytest.param("created", marks=pytest.mark.variant("A channel just made here opens without asking the server again")),
+    pytest.param("starting", marks=pytest.mark.variant(
+    "A restarted link must confirm membership before reading a previous link's cached replies")),
+    pytest.param("offline", marks=pytest.mark.variant(
+        "A failed bootstrap must leave earlier cached replies private and report a connecting state"))])
+def test_cached_thread_checks_membership_before_the_first_bootstrap(db, monkeypatch, membership):
+    from brindle.daemon import routes_chat
+
+    conv = "c_general"
+    first = {"t": "message", "seq": 1, "id": "c_general:1", "at": 1, "by": ME, "text": "root"}
+    api = ThreadApi(convs={conv: [first]})
+    signed_in(monkeypatch, api)
+    synced(db, conv, [first])
+    reply = {**first, "id": "c_general:1:1", "root": 1, "text": "saved reply"}
+    chat_cache.apply_thread(db, ORG, conv, 1, {"replies": [reply]})
+    link = chat_link.ChatLink(api, FakeTransport())
+    monkeypatch.setattr(chat_link, "_active", link)
+    api.calls.clear()
+    if membership == "created":
+        link.created.add(conv)
+    if membership == "offline":
+        def unavailable():
+            raise OSError("offline")
+
+        monkeypatch.setattr(api, "bootstrap", unavailable)
+
+    client = TestClient(Starlette(routes=CHAT_ROUTES))
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        monkeypatch.setattr(routes_chat, "_server_pool", pool)
+        page = client.get(f"/v1/chat/conversations/{conv}/threads/1")
+    if membership == "offline":
+        assert page.status_code == 503 and page.json()["error"]["code"] == "chat_connecting"
+    else:
+        assert page.status_code == 200 and [m["text"] for m in page.json()["messages"]] == ["saved reply"]
+        assert (("bootstrap",) in api.calls) == (membership == "starting")
+
+
+def test_threads_opened_together_after_a_restart_share_one_bootstrap(db, monkeypatch):
+    conv = "c_general"
+    first = {"t": "message", "seq": 1, "id": "c_general:1", "at": 1, "by": ME, "text": "root"}
+    api = ThreadApi(convs={conv: [first]})
+    signed_in(monkeypatch, api)
+    synced(db, conv, [first])
+    reply = {**first, "id": "c_general:1:1", "root": 1, "text": "saved reply"}
+    chat_cache.apply_thread(db, ORG, conv, 1, {"replies": [reply]})
+    monkeypatch.setattr(chat_link, "_active", chat_link.ChatLink(api, FakeTransport()))
+    api.calls.clear()
+    bootstrap, release = api.bootstrap, threading.Event()
+
+    async def read():
+        loop = asyncio.get_running_loop()
+        loop.set_default_executor(ThreadPoolExecutor(max_workers=2))
+        entered = asyncio.Event()
+
+        def held():
+            loop.call_soon_threadsafe(entered.set)
+            release.wait()
+            return bootstrap()
+
+        monkeypatch.setattr(api, "bootstrap", held)
+        app = Starlette(routes=CHAT_ROUTES)
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://daemon") as client:
+            base = f"/v1/chat/conversations/{conv}"
+            opens = [asyncio.create_task(client.get(f"{base}/threads/1")) for _ in range(3)]
+            try:
+                await asyncio.wait_for(entered.wait(), 2)
+                for _ in range(3):      # past the opens' own first reads
+                    saved = await asyncio.wait_for(client.get(f"{base}/messages"), 2)
+                assert [m["text"] for m in saved.json()["messages"]] == ["root"]
+            finally:
+                release.set()
+                pages = await asyncio.gather(*opens)
+        assert [page.json()["messages"][0]["text"] for page in pages] == ["saved reply"] * 3
+
+    asyncio.run(read())
+    assert api.calls.count(("bootstrap",)) == 1
+
+
+@pytest.mark.variant("a removed member must not read saved replies in the moment before they are deleted")
+def test_cached_thread_refuses_a_removed_member_before_the_cache_is_purged(db, monkeypatch):
+    conv = "c_general"
+    api = ThreadApi(convs={conv: []})
+    link = signed_in(monkeypatch, api)
+    reply = {"seq": 1, "id": "c_general:1:1", "root": 1, "at": 1, "by": ME, "text": "private reply"}
+    chat_cache.apply_thread(db, ORG, conv, 1, {"replies": [reply]})
+    link._moved_on(conv)
+
+    client = TestClient(Starlette(routes=CHAT_ROUTES))
+    page = client.get(f"/v1/chat/conversations/{conv}/threads/1")
+    assert page.status_code == 403
+    assert page.json()["error"]["code"] == "not_a_member"
+
+
+def test_cached_thread_hides_expired_replies(db, monkeypatch):
+    conv = "c_general"
+    first = {"t": "message", "seq": 1, "id": "c_general:1", "at": 1, "by": ME, "text": "root"}
+    api = ThreadApi(convs={conv: [first]})
+    signed_in(monkeypatch, api)
+    synced(db, conv, [first])
+    reply = {**first, "id": "c_general:1:1", "root": 1, "text": "expired reply"}
+    chat_cache.apply_thread(db, ORG, conv, 1, {"replies": [reply]})
+    chat_cache.set_person(db, ORG, "retention_days", 1)
+
+    client = TestClient(Starlette(routes=CHAT_ROUTES))
+    page = client.get(f"/v1/chat/conversations/{conv}/threads/1")
+    assert page.status_code == 200 and page.json()["messages"] == []
 
 
 def test_expected_account_refuses_a_write_begun_as_another_account(monkeypatch):
@@ -375,6 +653,79 @@ def test_nonpositive_edit_and_delete_sequences_never_enter_the_outbox(monkeypatc
         assert client.patch(path, json={"text": "edited"}).status_code == 400
         assert client.delete(path).status_code == 400
     assert not plan_outbox.chat_rows(DB(), api.sub, f"{api.org}/c_general")
+
+
+def test_ask_else_copies_the_sender_request_once_without_a_local_session(monkeypatch):
+    first = {"t": "message", "seq": 1, "id": "c_general:1", "at": 1, "by": ME, "text": "original"}
+    api = ThreadApi(convs={"c_general": [first]})
+    signed_in(monkeypatch, api)
+    api.members = lambda conv: {"members": [{"sub": "usr_jon"}]}
+    original = {"request": "original", "state": "submitted", "from": {"sub": api.sub}, "to": {"sub": "usr_sam"},
+                "title": "Export docs", "text": "Cover CSV.", "about": {"repo": "github.com/team/project", "session": "local"}}
+    api.request = lambda request: {"request": original}
+    delivered = []
+    db = DB()
+
+    def send(conv, tail, body):
+        delivered.append(body)
+        plan_outbox.refuse_chat(db.conn, f"{ORG}/{conv}")
+        return {"request": {"request": "replacement"}}
+
+    api.outbox_send = send
+    synced(db, "c_general", [first])
+    client = TestClient(Starlette(routes=CHAT_ROUTES))
+    path = "/v1/chat/conversations/c_general/ask-teammate"
+    body = {"request": "original", "to": "usr_jon", "client_id": K1}
+    assert client.post(path, json=body).json()["state"] == "sent"
+    assert client.post(path, json=body).json()["state"] == "sent"
+    assert delivered == [{"idempotency_key": K1, "to": {"sub": "usr_jon"}, "title": original["title"],
+                          "text": original["text"], "about": {"repo": "github.com/team/project"}}]
+    original["from"] = {"sub": "someone-else"}
+    assert client.post(path, json={**body, "client_id": K2}).status_code == 403
+    assert len(delivered) == 1
+
+
+def test_ask_else_distinguishes_queued_refusal_and_checks_plan_eligibility(monkeypatch):
+    first = {"t": "message", "seq": 1, "id": "c_general:1", "at": 1, "by": ME, "text": "original"}
+    api = ThreadApi(convs={"c_general": [first]})
+    signed_in(monkeypatch, api)
+    eligible = False
+
+    def members(conv, plan=None):
+        return {"members": [{"sub": "usr_jon", "can_take_plan": eligible}]}
+
+    api.members = members
+    api.request = lambda _id: {"request": {
+        "request": "original", "state": "submitted", "from": {"sub": api.sub}, "to": {"sub": "usr_sam"},
+        "title": "Export docs", "about": {"plan": "doc_plan"}, "offer": "plan",
+    }}
+    db = DB()
+    synced(db, "c_general", [first])
+    client = TestClient(Starlette(routes=CHAT_ROUTES))
+    path = "/v1/chat/conversations/c_general/ask-teammate"
+    body = {"request": "original", "to": "usr_jon", "client_id": K1}
+    doc = f"{ORG}/c_general"
+    assert client.post(path, json=body).json()["error"]["code"] == "replacement_refused"
+    assert plan_outbox.chat_row_in_doc(db, api.sub, doc, K1) is None
+
+    eligible = True
+
+    def offline(*args):
+        raise chat_link.ChatError(503, "unavailable")
+
+    api.outbox_send = offline
+    assert client.post(path, json=body).status_code == 202
+    plan_outbox.refuse_chat(db.conn, doc)
+    assert client.post(path, json=body).status_code == 202
+    assert plan_outbox.chat_row_in_doc(db, api.sub, doc, K1)["state"] == "waiting"
+
+    def refuse(_tail, _payload):
+        raise chat_link.ChatError(403, "no_plan_access")
+
+    plan_outbox.deliver_chat(db, api.sub, doc, refuse)
+    response = client.post(path, json=body)
+    assert response.json()["error"]["code"] == "replacement_refused"
+    assert plan_outbox.chat_row_in_doc(db, api.sub, doc, K1) is None
 
 
 def test_ask_resend_keeps_refused_request_until_recipient_returns_or_request_is_discarded(monkeypatch):
@@ -699,16 +1050,22 @@ def test_delivered_replay_acknowledges_only_the_original_conversation(monkeypatc
 
     assert client.post(other, json=body).status_code == 202
     assert client.post(path, json=body).json() == replay.json()
-    assert client.get(path).json()["pending"] == []
+    assert [row["client_id"] for row in client.get(path).json()["pending"]] == [K1]
     assert [p["client_id"] for p in client.get(other).json()["pending"]] == [K1]
     asyncio.run(link.drain_outbox())
     assert len(api.log["c_general"]) == len(api.log["c_general2"]) == 1
+    assert [row["client_id"] for row in client.get(path).json()["pending"]] == [K1]
+    assert [row["client_id"] for row in client.get(other).json()["pending"]] == [K1]
 
 
 def test_c1_a_posted_message_shows_once_a_reply_is_in_its_thread_and_search_finds_only_synced(monkeypatch):
+    class SendingThreadApi(ThreadApi):
+        def outbox_send(self, conv, tail, body):
+            return {}
+
     first = {"t": "message", "seq": 1, "id": "c_general:1", "at": 1, "by": ME, "text": "the cache is warm",
              "client_id": K1}      # the server echoes the key to the message's sender
-    api = ThreadApi(convs={"c_general": [first]})
+    api = SendingThreadApi(convs={"c_general": [first]})
     api.threads[("c_general", 1)] = [{"t": "message", "seq": 1, "id": "c_general:1:1", "root": 1, "at": 2, "by": ME,
                                       "text": "it is"}]
     signed_in(monkeypatch, api)
@@ -720,6 +1077,11 @@ def test_c1_a_posted_message_shows_once_a_reply_is_in_its_thread_and_search_find
     assert sent.json()["state"] == "waiting"
     page = client.get("/v1/chat/conversations/c_general/messages").json()
     assert [p["client_id"] for p in page["pending"]] == [K1] and page["messages"] == []
+
+    asyncio.run(chat_link.active().drain_outbox())
+    page = client.get("/v1/chat/conversations/c_general/messages").json()
+    assert [(p["client_id"], p["text"]) for p in page["pending"]] == [(K1, "the cache is warm")]
+    assert page["messages"] == []
 
     pointer = {"t": "thread", "seq": 2, "at": 2, "by": ME, "root": 1, "thread_seq": 1}
     synced(db, "c_general", [first, pointer])
@@ -736,6 +1098,58 @@ def test_c1_a_posted_message_shows_once_a_reply_is_in_its_thread_and_search_find
     hits = client.get("/v1/chat/search", params={"q": "warm"}).json()
     assert hits["source"] == "device"
     assert [h["seq"] for h in hits["hits"]] == [1]                              # the unsent message is not found
+
+    db.conn.execute("DELETE FROM chat_messages WHERE org=? AND conv=? AND thread=0 AND seq=1", (ORG, "c_general"))
+    page = client.get("/v1/chat/conversations/c_general/messages").json()
+    assert page["messages"] == [] and [row["client_id"] for row in page["pending"]] == [K2]
+
+    # Sent, then deleted from another device before this one read the page again: it does not come back as waiting.
+    asyncio.run(chat_link.active().drain_outbox())
+    synced(db, "c_general", [{**first, "seq": 3, "id": "c_general:3", "text": "warm but unsent", "client_id": K2},
+                             {"t": "delete", "seq": 4, "at": 4, "by": ME, "target": 3}])
+    assert client.get("/v1/chat/conversations/c_general/messages").json()["pending"] == []
+
+
+@pytest.mark.variant("a race: a message between the outbox and the cache was in neither, and vanished for a moment")
+def test_chat_reliability_cache_handoff_uses_one_page_snapshot(monkeypatch):
+    class SendingThreadApi(ThreadApi):
+        def outbox_send(self, conv, tail, body):
+            return {}
+
+    event = {"t": "message", "seq": 1, "id": "c_general:1", "at": 1, "by": ME,
+             "text": "handoff", "client_id": K1}
+    api = SendingThreadApi(convs={"c_general": [event]})
+    signed_in(monkeypatch, api)
+    db = DB()
+    client = TestClient(Starlette(routes=CHAT_ROUTES))
+    path = "/v1/chat/conversations/c_general/messages"
+    assert client.post(path, json={"text": "handoff", "client_id": K1}).status_code == 202
+
+    original = plan_outbox.chat_rows
+    handed_off = False
+
+    def cache_between_outbox_reads(read_db, owner, doc):
+        nonlocal handed_off
+        rows = original(read_db, owner, doc)
+        if not handed_off:
+            handed_off = True
+            writer = DB(read_db.path)
+            writer.conn.execute("UPDATE plan_outbox SET state='sent', sent_at=?, payload=? "
+                                "WHERE owner=? AND doc=? AND client_id=?",
+                                (plan_outbox.time.time(), json.dumps({"text": "handoff"}), owner, doc, K1))
+            synced(writer, "c_general", [event])
+            writer.conn.close()
+        return rows
+
+    monkeypatch.setattr(plan_outbox, "chat_rows", cache_between_outbox_reads)
+    page = client.get(path).json()
+    assert page["messages"] == []
+    assert [(row["client_id"], row["text"]) for row in page["pending"]] == [(K1, "handoff")]
+
+    page = client.get(path).json()
+    assert [message["text"] for message in page["messages"]] == ["handoff"]
+    assert page["pending"] == []
+    assert plan_outbox.chat_row_in_doc(db, api.sub, f"{api.org}/c_general", K1)["body"] == {}
 
 
 @pytest.mark.parametrize(("filters", "found"), [
@@ -1359,6 +1773,61 @@ def test_c2_partial_read_keeps_mentions_until_the_head(db, monkeypatch):
     assert (full["read_seq"], full["mentions"], full["unread"]) == (100, 0, False)
 
 
+@pytest.mark.variant("your own messages and edits from another computer marked a read conversation unread")
+def test_c2_unread_messages_counts_what_someone_else_said_and_did_not_take_back(db, monkeypatch):
+    signed_in(monkeypatch, MarksApi(convs={"d_jon": []}))
+    jon = {"kind": "person", "sub": "usr_jon"}
+    client = TestClient(Starlette(routes=CHAT_ROUTES))
+
+    def row() -> dict:
+        return client.get("/v1/chat").json()["conversations"][0]
+
+    # Jon's message, my answer from another computer, and Jon's edit of his: one message is for me.
+    synced(db, "d_jon", [{"t": "message", "seq": 1, "id": "d_jon:1", "at": 1, "by": jon, "text": "hi"},
+                         {"t": "message", "seq": 2, "id": "d_jon:2", "at": 2, "by": ME, "text": "yes"},
+                         {"t": "edit", "seq": 3, "at": 3, "by": jon, "target": 1}])
+    assert row()["unread_messages"] == 1
+    assert row()["unread"] is True
+    synced(db, "d_jon", [{"t": "delete", "seq": 4, "at": 4, "by": jon, "target": 1}])
+    assert row()["unread_messages"] == 0
+
+    client.put("/v1/chat/conversations/d_jon/read", json={"seq": 4}).raise_for_status()
+    # The same account's message from another device must leave the read conversation clear.
+    synced(db, "d_jon", [{"t": "message", "seq": 5, "id": "d_jon:5", "at": 5, "by": ME, "text": "mine"}])
+    assert row()["unread"] is False
+    synced(db, "d_jon", [{"t": "thread", "seq": 6, "at": 6, "by": ME, "root": 5, "thread_seq": 1}])
+    assert row()["unread"] is False
+    for seq, kind in [(7, "edit"), (8, "delete")]:
+        synced(db, "d_jon", [{"t": kind, "seq": seq, "at": seq, "by": ME, "target": 2}])
+        assert row()["unread"] is False
+    synced(db, "d_jon", [{"t": "thread", "seq": 9, "at": 9, "by": jon, "root": 5, "thread_seq": 2}])
+    assert row()["unread"] is True
+
+
+@pytest.mark.parametrize(("rule", "unread"), [
+    pytest.param({"suggestion": "sg_1", "repo": "github.com/acme/search"}, False,
+                 marks=pytest.mark.variant("a card the page no longer shows left its channel unread for good")),
+    pytest.param({"proposal": "wr_2", "area": "learnings"}, True,
+                 marks=pytest.mark.variant("an outside agent's proposal, still shown, must not go quiet with those cards")),
+])
+def test_c2_a_suggestion_card_leaves_a_channel_unread_and_a_proposal_does(db, monkeypatch, rule, unread):
+    signed_in(monkeypatch, MarksApi(convs={"c_general": []}))
+    client = TestClient(Starlette(routes=CHAT_ROUTES))
+    synced(db, "c_general", [{"t": "message", "seq": 1, "id": "c_general:1", "at": 1, "kind": "suggestion",
+                              "by": {"kind": "brindle"}, "text": "Pin the parser.", "rule": rule}])
+    row = client.get("/v1/chat").json()["conversations"][0]
+    assert (row["unread"], row["unread_messages"]) == (unread, 1 if unread else 0)
+
+
+@pytest.mark.variant("hidden cards used up the search limit, and the match behind them was not found")
+def test_search_skips_team_suggestions_before_limiting_proposals(db):
+    rules = [{"proposal": "wr_1"}, {"suggestion": "sg_1"}]
+    synced(db, "c_general", [{"t": "message", "seq": seq, "id": f"c_general:{seq}", "at": seq,
+                              "kind": "suggestion", "by": {"kind": "brindle"}, "text": "Parser", "rule": rule}
+                             for seq, rule in enumerate(rules, 1)])
+    assert [hit["seq"] for hit in chat_cache.search(db, ORG, "parser", limit=1)] == [1]
+
+
 def test_c2_a_read_marker_and_mute_show_at_once_and_leave_through_the_outbox_while_a_taken_handle_waits(monkeypatch):
     message = {"t": "message", "seq": 3, "id": "c_general:3", "at": 1, "by": {"kind": "person", "sub": "usr_jon"},
                "text": "hi"}
@@ -1374,6 +1843,14 @@ def test_c2_a_read_marker_and_mute_show_at_once_and_leave_through_the_outbox_whi
     muted = client.put("/v1/chat/conversations/c_general/prefs", json={"muted": True})
     assert muted.json()["muted"] is True
     assert not [c for c in api.calls if c[0] in ("read", "prefs")]       # nothing has reached the server yet
+
+    def disconnected(*_args):
+        raise TransportError("offline", network="offline")
+
+    with monkeypatch.context() as offline:
+        offline.setattr(api, "set_read", disconnected)
+        asyncio.run(link.deliver("c_general"))
+        assert client.get("/v1/chat").json()["conversations"][0]["unread"] is False
 
     asyncio.run(link.deliver("c_general"))
     # One read row (the one that moved the marker back was never queued), then the mute, without the key.
@@ -1890,3 +2367,12 @@ def test_library_receipt_moves_only_with_an_answer_the_agent_was_given(
 
     analysis_docs.save_draft(db, db.get_agent("boss"), "work", "d1", [{"name": "d1.md", "md": "edited"}])
     assert calls[-1][0] == "PUT" and calls[-1][1]["base_version"] == base
+
+
+def test_a_plan_marked_shipped_reads_shipped_in_chat_whatever_its_build():
+    from brindle.daemon import routes_chat
+
+    moved = {"stage": "shipped", "by": {"id": "u_1", "name": "Ann"}, "at": 1}
+    for build in ({"state": "building"}, None):
+        assert routes_chat._stage({"ready": True, "ownership": {"build": build, "moved": moved}}) == "shipped"
+        assert routes_chat._stage({"ownership": {"build": build, "moved": None}}) != "shipped"

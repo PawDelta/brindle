@@ -10,27 +10,33 @@ picks and the person's own note go back to the supervisor and the worker who
 published it, if the worker is still available.
 
 Keep copies the page to ``<repo>/.brindle/kept/visuals/<id>.html`` and a
-``kept_visuals`` row, which outlive the session. Removing the session
-(its workspace row going, ``DB.delete_workspace``) deletes the rest.
+``kept_visuals`` row, which follow later revisions (:func:`refresh_kept`) and
+outlive the session. Removing the session (its workspace row going,
+``DB.delete_workspace``) deletes the rest.
 
 The whole feature is hidden behind :func:`enabled` (the engine's visuals
 capability) until it ships: tools and routes refuse, the Inbox shows nothing."""
 
 from __future__ import annotations
 
+import hashlib
 import json
+import logging
 import os
 import re
 import secrets
 import shutil
+import sqlite3
 import tempfile
+import threading
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
 from html.parser import HTMLParser
 from pathlib import Path
-from typing import Any
+from typing import Any, TypeVar
 
-from brindle import bus, paths, providers, redact
+from brindle import bus, filelock, paths, providers, redact, textdiff
 from brindle.db import DB, Agent, Workspace
 from brindle.service.errors import ServiceError
 
@@ -42,6 +48,38 @@ MAX_QUESTION = 500
 MAX_LABEL = 120
 MAX_DETAIL = 500
 MAX_NOTE = 2000
+
+log = logging.getLogger(__name__)
+_kept_lock_state = threading.local()
+_KeptRead = TypeVar("_KeptRead")
+
+
+@contextmanager
+def kept_mutation_lock(db: DB, visual_id: str, *, reading: bool = False):
+    """Serialize kept-file access across processes, allowing same-thread nesting."""
+    if not isinstance(visual_id, str) or not ID.fullmatch(visual_id):
+        raise ServiceError("not_found", "no such visual", 404)
+    # Kept reads can outlive the source visual.
+    lookup = "SELECT 1 FROM kept_visuals WHERE id=?" if reading else "SELECT 1 FROM visuals WHERE id=?"
+    if db.conn.execute(lookup, (visual_id,)).fetchone() is None:
+        raise ServiceError("not_found", "no such visual", 404)
+    path = Path(db.path).resolve()
+    lock = path.with_name(f".{path.name}.kept-visuals") / f"{visual_id}.lock"
+    active = getattr(_kept_lock_state, "paths", set())
+    if lock in active:
+        yield
+        return
+    with filelock.locked(lock):
+        if db.conn.execute(lookup, (visual_id,)).fetchone() is None:
+            raise ServiceError("not_found", "no such visual", 404)
+        active = set(active)
+        active.add(lock)
+        _kept_lock_state.paths = active
+        try:
+            yield
+        finally:
+            active.remove(lock)
+            _kept_lock_state.paths = active
 
 ID = re.compile(r"v_[0-9a-f]{12}")
 _REFERENCE = re.compile(rf"(?<![\w-]){ID.pattern}(?![\w-])")
@@ -480,11 +518,9 @@ def _publish(db: DB, caller: Agent | None, title: str, html: str, question: str 
         except BaseException:
             path.unlink(missing_ok=True)
             raise
-        # Revisions are unlimited, but only the latest KEEP_REVISIONS pages stay
-        # on disk; numbering carries on, and a pruned revision's page 404s.
-        old = rev - KEEP_REVISIONS
-        if old >= 1:
-            page_path(ws.repo_root, root.id, vid, old).unlink(missing_ok=True)
+    # Archive a kept revision before pruning its source. If the copy cannot
+    # be updated, retain any source that has not yet received a saved/refused row.
+    refresh_kept(db, vid)
     bus.publish(db, "visual.published", repo_root=ws.repo_root, root_id=root.id, agent_id=caller.id,
                 visual=vid, rev=rev)
     return get(db, vid)
@@ -649,8 +685,8 @@ def answer(db: DB, visual_id: str, rev: Any, option: Any = None, note: Any = Non
         # Delivered: only now can the answer exempt a goal from planning (until then it may still roll back).
         c.execute("UPDATE visuals SET answer=json_set(answer, '$.delivered', 1) WHERE id=? AND answer=?",
                   (v["id"], record))
-        # Only a kept copy of this same revision takes the answer: a copy of
-        # an earlier revision keeps what it was saved with until Keep again.
+        # Only a kept copy of this same revision takes the answer: one whose
+        # refresh was refused still shows an earlier revision.
         c.execute("UPDATE kept_visuals SET answer=? WHERE id=? AND rev=?", (record, v["id"], rev))
         if occurrence is not None:
             autopilot.settle_question(db, v["root_id"], occurrence)
@@ -832,41 +868,364 @@ def _session_name(db: DB, root_id: str) -> str:
     return (root.name if root and root.name else None) or (ap.goal if ap and ap.goal else None) or root_id
 
 
-def keep(db: DB, visual_id: str) -> dict:
-    """Copy the visual's current revision to the kept store. Keeping a kept
-    visual again keeps the revision now on screen."""
-    # Read and copy under the same writer lock as answers, revisions and
-    # Unkeep, so the page and row always describe the same saved state.
+def _current_page(db: DB, v: dict) -> tuple[int, str]:
+    """What Keep copies. A plan's text also changes without a new page here (the
+    person's edits, a teammate's, a restore), so its page is made from the plan."""
+    rev = v["rev"]
+    if v["kind"] == "plan":
+        from brindle import plan_docs, plans
+
+        p = plans._row(db, v["id"])
+        rev = p["rev"]
+        if rev:        # 0: still being written, so only its placeholder page exists
+            return rev, plans._page(v["title"], plan_docs.current(db, p)["markdown"])
+    return rev, page(db, v["id"], str(v["rev"])).read_text(encoding="utf-8")
+
+
+def _version_payload(before: str | None, after: str) -> str:
+    """A full first version, then only changed spans from the previous saved text."""
+    if before is None:
+        return after
+    changes = [[a, b, after[x:y]] for tag, a, b, x, y in textdiff.opcodes(before, after) if tag != "equal"]
+    return json.dumps(changes, ensure_ascii=False, separators=(",", ":"))
+
+
+def _saved_texts(rows):
+    value = None
+    for row in rows:
+        if not row["saved"]:
+            continue
+        if value is None:
+            value = row["payload"]
+        else:
+            changes = json.loads(row["payload"])
+            out, at = [], 0
+            for start, end, replacement in changes:
+                out.append(value[at:start])
+                out.append(replacement)
+                at = end
+            out.append(value[at:])
+            value = "".join(out)
+        if hashlib.sha256(value.encode("utf-8")).hexdigest() != row["checksum"]:
+            raise RuntimeError("kept visual version checksum mismatch")
+        yield value
+
+
+def _unarchived_revisions(db: DB, v: dict, current_rev: int) -> bool:
+    """Whether a source page still available has no saved or refused archive row."""
+    if v["kind"] == "plan":
+        from brindle import plan_docs
+
+        plan = {"id": v["id"], "rev": current_rev}
+        revisions = [r["rev"] for r in plan_docs._history(db, plan, numbers_only=True) if r["rev"]]
+    else:
+        revisions = [rev for rev in range(1, v["rev"] + 1)
+                     if page_path(v["repo_root"], v["root_id"], v["id"], rev).is_file()]
+    if not revisions:
+        return False
+    archived = {row[0] for row in db.conn.execute(
+        "SELECT rev FROM kept_visual_versions WHERE visual_id=?", (v["id"],))}
+    return any(rev not in archived for rev in revisions)
+
+
+def _prune_source_revisions_locked(db: DB, v: dict) -> None:
+    """Prune existing source files outside the retention window under the kept mutation lock."""
+    last_old = v["rev"] - KEEP_REVISIONS
+    if last_old < 1:
+        return
+    try:
+        is_kept = db.conn.execute("SELECT 1 FROM kept_visuals WHERE id=?", (v["id"],)).fetchone() is not None
+        if is_kept:
+            archived = {row[0] for row in db.conn.execute(
+                "SELECT rev FROM kept_visual_versions WHERE visual_id=? AND rev<=?", (v["id"], last_old))}
+        else:
+            archived = None
+        directory = page_path(v["repo_root"], v["root_id"], v["id"], 1).parent
+        for source in directory.glob("r*.html"):
+            match = re.fullmatch(r"r([1-9][0-9]*)\.html", source.name)
+            if match is None:
+                continue
+            rev = int(match[1])
+            if rev <= last_old and (archived is None or rev in archived):
+                source.unlink(missing_ok=True)
+    except Exception:  # the kept rows already committed; a later pass can prune the backlog
+        log.warning("brindle: couldn't prune old revisions for %s", v["id"], exc_info=True)
+
+
+def _save_kept_versions(db: DB, v: dict, current_rev: int,
+                        bookmark: tuple[int, bytes, float] | None) -> bool:
+    """Archive available revisions and the old bookmark, refusing each secret-bearing page."""
+    c = db.conn
+    rows = c.execute("SELECT rev, saved, checksum, payload FROM kept_visual_versions WHERE visual_id=? ORDER BY rev",
+                     (v["id"],)).fetchall()
+    existing = {row["rev"]: row["saved"] for row in rows}
+    revisions = {}
+    if v["kind"] == "plan":
+        from brindle import plan_docs, plans
+
+        for r in plan_docs._history(db, {"id": v["id"], "rev": current_rev}):
+            if r["rev"] and r["rev"] not in existing:
+                title = r["title"] if r["title"] is not None else v["title"]
+                revisions[r["rev"]] = (r["author"], plans._page(title, r["markdown"]), r["created_at"])
+        # A legacy bookmark may be the only record of the page before a live draft edit.
+        if bookmark is not None and bookmark[0] not in existing and bookmark[0] not in revisions:
+            rev, content, at = bookmark
+            revisions[rev] = (None, content.decode("utf-8"), at)
+    else:
+        for rev in range(1, v["rev"] + 1):
+            source = page_path(v["repo_root"], v["root_id"], v["id"], rev)
+            if rev not in existing and source.is_file():
+                author = v["by_agent"] if rev == v["rev"] else None
+                revisions[rev] = (author, source.read_text(encoding="utf-8"), source.stat().st_mtime)
+        # HTML uses the card revision. Plans have their own revision numbers and stored text.
+        if bookmark is not None and bookmark[0] not in existing:
+            rev, content, at = bookmark
+            text = content.decode("utf-8")
+            author, source_text, source_at = revisions.get(rev, (None, None, None))
+            revisions[rev] = (author, text, source_at if text == source_text else at)
+
+    if not revisions:
+        return False
+    saved_texts = _saved_texts(rows)
+    previous = None
+    rebase = False
+    for rev in sorted(revisions.keys() | existing.keys()):
+        if rev in existing:
+            if existing[rev]:
+                content = next(saved_texts)
+                if rebase:
+                    # This delta used the old predecessor. Later deltas still have theirs.
+                    c.execute("UPDATE kept_visual_versions SET payload=? WHERE visual_id=? AND rev=?",
+                              (_version_payload(previous, content), v["id"], rev))
+                previous, rebase = content, False
+            continue
+        author, content, at = revisions[rev]
+        refused = secret_finding(content, "the page") is not None
+        checksum = hashlib.sha256(content.encode("utf-8")).hexdigest() if not refused else None
+        payload = _version_payload(previous, content) if not refused else None
+        c.execute("INSERT INTO kept_visual_versions (visual_id, rev, at, by, saved, checksum, payload)"
+                  " VALUES (?,?,?,?,?,?,?)", (v["id"], rev, at, author, int(not refused), checksum, payload))
+        if not refused:
+            previous, rebase = content, True
+    return True
+
+
+def _kept_copy_changed(had, v: dict, rev: int, answer: str | None, old_page: bytes | None, data: bytes) -> bool:
+    return (had is None or (had["title"], had["rev"], had["answer"]) != (v["title"], rev, answer)
+            or old_page != data)
+
+
+def _kept_stage(path: Path, checksum: str) -> Path:
+    return path.with_name(f"{path.name}.stage-{checksum}")
+
+
+def _kept_stage_checksum(db: DB, visual_id: str) -> str | None:
+    row = db.conn.execute("SELECT checksum FROM kept_visual_stages WHERE visual_id=?", (visual_id,)).fetchone()
+    return row[0] if row else None
+
+
+def _kept_final_bytes(path: Path, checksum: str | None) -> bytes:
+    data = path.read_bytes()
+    # A move can finish before the stage row is cleared. Verify the final file
+    # when a stage was expected, since it may still be the previous bookmark.
+    if checksum is not None and hashlib.sha256(data).hexdigest() != checksum:
+        raise FileNotFoundError(path)
+    return data
+
+
+def _kept_current_bytes(path: Path, checksum: str | None) -> bytes:
+    if checksum is not None:
+        try:
+            return _kept_stage(path, checksum).read_bytes()
+        except FileNotFoundError:
+            pass
+    return _kept_final_bytes(path, checksum)
+
+
+def _kept_current_path(path: Path, checksum: str | None) -> Path:
+    if checksum is not None:
+        staged = _kept_stage(path, checksum)
+        if staged.is_file():
+            return staged
+        _kept_final_bytes(path, checksum)
+    return path
+
+
+def _kept_stages(path: Path) -> Iterator[Path]:
+    yield from path.parent.glob(f"{path.name}.stage-*")
+    yield from path.parent.glob(f".{path.name}.stage-*.tmp")
+
+
+def _remove_kept_stages(path: Path, selected: Path | None) -> None:
+    for staged in _kept_stages(path):
+        if staged != selected:
+            staged.unlink(missing_ok=True)
+
+
+def _finish_kept_page(db: DB, visual_id: str, path: Path, checksum: str | None) -> None:
+    """Resolve a committed stage and discard orphaned files under the mutation lock."""
+    selected = _kept_stage(path, checksum) if checksum is not None else None
+    try:
+        _remove_kept_stages(path, selected)
+        if checksum is not None:
+            current = _kept_current_path(path, checksum)
+            if current != path:
+                current.replace(path)
+            db.conn.execute("DELETE FROM kept_visual_stages WHERE visual_id=?", (visual_id,))
+    except (OSError, sqlite3.OperationalError) as exc:
+        if isinstance(exc, sqlite3.OperationalError) and getattr(exc, "sqlite_errorcode", 0) & 0xff not in (
+                sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED):
+            raise
+        # The committed page is readable while a file or the database is busy.
+        log.debug("brindle: couldn't finish the kept file for %s", visual_id, exc_info=True)
+
+
+def refresh_kept(db: DB, visual_id: str) -> None:
+    """Bring a kept copy up to the visual's current content; one that isn't
+    kept is left alone. Called once a change is saved, which a copy that can't
+    be written must not undo: the earlier copy stays, and :func:`refresh_stale_kept` tries again."""
+    try:
+        if db.conn.execute("SELECT 1 FROM kept_visuals WHERE id=?", (visual_id,)).fetchone() is not None:
+            keep(db, visual_id, refresh=True)
+        else:
+            with kept_mutation_lock(db, visual_id):
+                v = get(db, visual_id)
+                path = kept_path(v["repo_root"], visual_id)
+                if path.parent.is_dir() and db.conn.execute(
+                        "SELECT 1 FROM kept_visuals WHERE id=?", (visual_id,)).fetchone() is None:
+                    # A first Keep may have been interrupted before inserting its bookmark.
+                    _finish_kept_page(db, visual_id, path, None)
+                _prune_source_revisions_locked(db, v)
+    except Exception:  # noqa: BLE001 - see above
+        log.warning("brindle: couldn't update the kept copy of %s", visual_id, exc_info=True)
+
+
+def refresh_stale_kept(db: DB) -> None:
+    """Bring every kept copy that is behind up to date, for the daemon's background pass:
+    text typed in a plan's live draft (too often to copy at each keystroke), a draft
+    discarded, an as-built version, and a copy an earlier refresh couldn't write."""
+    for row in db.conn.execute("SELECT k.*, s.checksum AS stage_checksum FROM kept_visuals k JOIN visuals v ON v.id=k.id"
+                               " LEFT JOIN kept_visual_stages s ON s.visual_id=k.id").fetchall():
+        try:
+            path = kept_path(row["repo"], row["id"])
+            if row["stage_checksum"] is not None or next(_kept_stages(path), None) is not None:
+                keep(db, row["id"], refresh=True)
+                continue
+            v = get(db, row["id"])
+            rev, html = _current_page(db, v)
+            data = html.encode("utf-8")
+            answer = json.dumps(v["answer"]) if v["answer"] else None
+            old_page = path.read_bytes() if path.is_file() else None
+            changed = _kept_copy_changed(row, v, rev, answer, old_page, data)
+            if ((changed and row["refused_checksum"] != hashlib.sha256(data).hexdigest())
+                    or _unarchived_revisions(db, v, rev)):
+                keep(db, row["id"], refresh=True)
+            else:
+                with kept_mutation_lock(db, row["id"]):
+                    _prune_source_revisions_locked(db, v)       # what an earlier pass couldn't delete
+        except Exception:  # noqa: BLE001 - one copy's failure doesn't stop the rest; the next pass tries again
+            log.debug("brindle: couldn't update the kept copy of %s", row["id"], exc_info=True)
+
+    for row in db.conn.execute("SELECT visual_id FROM pending_visual_removals").fetchall():
+        try:
+            _finish_pending_removal(db, row[0])
+        except Exception:
+            log.warning("brindle: couldn't finish removing visual %s", row[0], exc_info=True)
+
+
+def keep(db: DB, visual_id: str, *, refresh: bool = False) -> dict:
+    """Keep or refresh a page while serializing file changes with Unkeep."""
+    with kept_mutation_lock(db, visual_id):
+        result = _keep_locked(db, visual_id, refresh=refresh)
+        row = db.conn.execute("SELECT k.repo, s.checksum FROM kept_visuals k LEFT JOIN kept_visual_stages s"
+                              " ON s.visual_id=k.id WHERE k.id=?", (visual_id,)).fetchone()
+        if row is not None and (not refresh or Path(row["repo"]).is_dir()):
+            _finish_kept_page(db, visual_id, kept_path(row["repo"], visual_id), row["checksum"])
+        _prune_source_revisions_locked(db, result)
+        return result
+
+
+def _keep_locked(db: DB, visual_id: str, *, refresh: bool = False) -> dict:
+    """Copy the visual's current content to the kept store. ``refresh``: only
+    if it is still kept, so an Unkeep meanwhile stands, and its repo's folder is
+    still there, so a project the person deleted or moved isn't made again. One
+    that already matches is left as it is: a comment on a plan changes no text."""
+    old_page = None
+    old_stat = None
     with db.tx() as c:
         v = get(db, visual_id)
         _unlocked(v["root_id"])
-        html = page(db, v["id"], str(v["rev"])).read_text(encoding="utf-8")
-        # Everything the kept copy stores, scanned again before anything is written.
-        # The session's name is resolved once, scanned, and that same value stored.
-        name = _session_name(db, v["root_id"])
-        _refuse_secrets([("the page", html), ("the title", v["title"]),
-                         ("the answer's note", (v["answer"] or {}).get("note")), ("the session's name", name)])
-        _private_dir(kept_root(v["repo_root"]).parent)
-        _write_atomic(kept_path(v["repo_root"], v["id"]), html.encode("utf-8"))
-        now = time.time()
+        had = c.execute("SELECT * FROM kept_visuals WHERE id=?", (v["id"],)).fetchone()
+        if refresh and (had is None or not Path(had["repo"]).is_dir()):
+            return v
+        repo = had["repo"] if had else v["repo_root"]
+        rev, html = _current_page(db, v)
+        data = html.encode("utf-8")
         answer = json.dumps(v["answer"]) if v["answer"] else None
-        c.execute("INSERT INTO kept_visuals (id, title, from_session, from_session_name, repo, rev, answer,"
-                  " kept_at) VALUES (?,?,?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET title=excluded.title,"
-                  " rev=excluded.rev, answer=excluded.answer",
-                  (v["id"], v["title"], v["root_id"], name, v["repo_root"],
-                   v["rev"], answer, now))
-        c.execute("UPDATE visuals SET kept_at=COALESCE(kept_at, ?) WHERE id=?", (now, v["id"]))
-    bus.publish(db, "visual.kept", repo_root=v["repo_root"], root_id=v["root_id"], visual=v["id"], kept=True)
+        path = kept_path(repo, v["id"])
+        if had is not None:
+            try:
+                current = _kept_current_path(path, _kept_stage_checksum(db, visual_id))
+                with current.open("rb") as source:
+                    old_page = source.read()
+                    old_stat = os.fstat(source.fileno())
+            except FileNotFoundError:
+                pass
+        copy_changed = _kept_copy_changed(had, v, rev, answer, old_page, data)
+        checksum = hashlib.sha256(data).hexdigest()
+        already_refused = refresh and had["refused_checksum"] == checksum
+        if (refresh and (not copy_changed or already_refused)
+                and not _unarchived_revisions(db, v, rev)):
+            return v
+        name = _session_name(db, v["root_id"])
+        if not refresh:
+            _refuse_secrets([("the page", html)])
+        _refuse_secrets([("the title", v["title"]),
+                         ("the answer's note", (v["answer"] or {}).get("note")), ("the session's name", name)])
+        refused_page = refresh and (already_refused or secret_finding(html, "the page") is not None)
+        now = time.time()
+        if had is None:
+            c.execute("INSERT INTO kept_visuals (id, title, from_session, from_session_name, repo, rev, answer,"
+                      " kept_at) VALUES (?,?,?,?,?,?,?,?)",
+                      (v["id"], v["title"], v["root_id"], name, repo, rev, answer, now))
+        # Revision zero is a plan's writing placeholder and has no archive entry.
+        bookmark = None
+        if had is not None and had["rev"] > 0 and old_stat is not None:
+            bookmark = (had["rev"], old_page, old_stat.st_mtime)
+        archive_changed = _save_kept_versions(db, v, rev, bookmark)
+        if refused_page and not already_refused:
+            # Match the attempted page by content: a live draft can change at the same revision.
+            c.execute("UPDATE kept_visuals SET refused_checksum=? WHERE id=?", (checksum, v["id"]))
+        if not refused_page and old_page != data:
+            _private_dir(kept_root(repo).parent)
+            # Commit the selector with the bookmark before replacing the final file.
+            _write_atomic(_kept_stage(path, checksum), data)
+            c.execute("INSERT INTO kept_visual_stages (visual_id, checksum) VALUES (?,?)"
+                      " ON CONFLICT(visual_id) DO UPDATE SET checksum=excluded.checksum", (visual_id, checksum))
+        if not refused_page and copy_changed and had is not None:
+            c.execute("UPDATE kept_visuals SET title=?, rev=?, answer=?, refused_checksum=NULL WHERE id=?",
+                      (v["title"], rev, answer, v["id"]))
+        changed = archive_changed or (not refused_page and copy_changed)
+        if changed:
+            c.execute("UPDATE visuals SET kept_at=COALESCE(kept_at, ?) WHERE id=?", (now, v["id"]))
+    if changed:
+        bus.publish(db, "visual.kept", repo_root=v["repo_root"], root_id=v["root_id"], visual=v["id"], kept=True)
     return get(db, v["id"])
 
 
 def unkeep(db: DB, visual_id: str) -> dict:
+    with kept_mutation_lock(db, visual_id):
+        return _unkeep_locked(db, visual_id)
+
+
+def _unkeep_locked(db: DB, visual_id: str) -> dict:
     v = get(db, visual_id)
     _unlocked(v["root_id"])
     with db.tx() as c:
-        c.execute("DELETE FROM kept_visuals WHERE id=?", (v["id"],))
+        checksum = _kept_stage_checksum(db, visual_id)
+        had = c.execute("DELETE FROM kept_visuals WHERE id=? RETURNING repo", (v["id"],)).fetchone()
         c.execute("UPDATE visuals SET kept_at=NULL WHERE id=?", (v["id"],))
-        kept_path(v["repo_root"], v["id"]).unlink(missing_ok=True)
+        _remove_kept_files(had["repo"] if had else v["repo_root"], v["id"], checksum)
     bus.publish(db, "visual.kept", repo_root=v["repo_root"], root_id=v["root_id"], visual=v["id"], kept=False)
     return get(db, v["id"])
 
@@ -899,15 +1258,103 @@ def kept_to_dto(k: dict) -> dict:
     ).to_json()
 
 
-def kept_page(db: DB, kept_id: str) -> Path:
-    k = get_kept(db, kept_id)
-    path = kept_path(k["repo"], k["id"])
-    if not path.is_file():
+def kept_versions(db: DB, kept_id: str) -> list[dict]:
+    return kept_history(db, kept_id)["versions"]
+
+
+def _read_kept(db: DB, kept_id: str, load: Callable[[], _KeptRead]) -> _KeptRead:
+    # The mutation lock can be held across a Library deletion. Only wait for
+    # it if a commit could have changed the bookmark while we read the file.
+    version = db.conn.execute("PRAGMA data_version").fetchone()[0]
+    try:
+        result = load()
+    except ServiceError:
+        if version == db.conn.execute("PRAGMA data_version").fetchone()[0]:
+            raise
+    else:
+        if version == db.conn.execute("PRAGMA data_version").fetchone()[0]:
+            return result
+    with kept_mutation_lock(db, kept_id, reading=True):
+        return load()
+
+
+def kept_history(db: DB, kept_id: str) -> dict:
+    if not isinstance(kept_id, str) or not ID.fullmatch(kept_id):
+        raise ServiceError("not_found", "no such kept visual", 404)
+    return _read_kept(db, kept_id, lambda: _kept_history(db, kept_id))
+
+
+def _kept_history(db: DB, kept_id: str) -> dict:
+    rows = db.conn.execute(
+        "SELECT k.rev AS kept_rev, k.repo, v.rev, v.at, v.by, v.saved, v.checksum, s.checksum AS stage_checksum"
+        " FROM kept_visuals k LEFT JOIN kept_visual_stages s ON s.visual_id=k.id"
+        " LEFT JOIN kept_visual_versions v ON v.visual_id=k.id WHERE k.id=? ORDER BY v.rev DESC",
+        (kept_id,)).fetchall()
+    if not rows:
+        raise ServiceError("not_found", "no such kept visual", 404)
+    versions = []
+    current_rev = None
+    for row in rows:
+        if row["rev"] is None:
+            continue
+        saved = bool(row["saved"])
+        versions.append(dict(rev=row["rev"], at=row["at"], by=row["by"], saved=saved))
+        if saved and row["rev"] == row["kept_rev"]:
+            # A live draft can change what Keep displays without changing the plan revision.
+            # A missing or unreadable copy still leaves the archived rows available.
+            try:
+                data = _kept_current_bytes(kept_path(row["repo"], kept_id), row["stage_checksum"])
+            except OSError:
+                continue
+            if hashlib.sha256(data).hexdigest() == row["checksum"]:
+                current_rev = row["rev"]
+    return {"current_rev": current_rev, "versions": versions}
+
+
+def kept_page(db: DB, kept_id: str, rev: int | None = None, *, read: bool = False) -> Path | bytes:
+    if rev is not None:
+        get_kept(db, kept_id)
+        rows = db.conn.execute("SELECT rev, saved, checksum, payload FROM kept_visual_versions"
+                               " WHERE visual_id=? AND rev<=? ORDER BY rev", (kept_id, rev)).fetchall()
+        if not rows or rows[-1]["rev"] != rev or not rows[-1]["saved"]:
+            raise ServiceError("not_found", "no such saved kept version", 404)
+        value = None
+        for value in _saved_texts(rows):
+            pass
+        if value is None:
+            raise ServiceError("not_found", "no such saved kept version", 404)
+        return value.encode("utf-8")
+    def current_page() -> Path | bytes:
+        k = get_kept(db, kept_id)
+        path = kept_path(k["repo"], kept_id)
+        checksum = _kept_stage_checksum(db, kept_id)
+        try:
+            if read:
+                return _kept_current_bytes(path, checksum)
+            path = _kept_current_path(path, checksum)
+            if path.is_file():
+                return path
+        except FileNotFoundError:
+            pass
         raise ServiceError("not_found", "the kept page is gone", 404)
-    return path
+
+    if read:
+        return _read_kept(db, kept_id, current_page)
+    with kept_mutation_lock(db, kept_id, reading=True):
+        return current_page()
 
 
 # -- a session going -------------------------------------------------------------------
+
+
+def _remove_kept_files(repo: str, visual_id: str, checksum: str | None = None) -> None:
+    path = kept_path(repo, visual_id)
+    selected = _kept_stage(path, checksum) if checksum is not None else None
+    _remove_kept_stages(path, selected)
+    path.unlink(missing_ok=True)
+    # Leave a committed stage available if Windows refuses to remove the final file.
+    if selected is not None:
+        selected.unlink(missing_ok=True)
 
 
 def remove_visual_files(visual: dict, kept_repo: str | None) -> None:
@@ -919,11 +1366,12 @@ def remove_visual_files(visual: dict, kept_repo: str | None) -> None:
         elif directory.exists():
             shutil.rmtree(directory)
     if kept_repo is not None:
-        kept_path(kept_repo, visual["id"]).unlink(missing_ok=True)
+        _remove_kept_files(kept_repo, visual["id"])
 
 
 def _plan_visual_links(c, plan_id: str | None = None, *, kept_only: bool = False,
-                       wanted: set[str] | None = None) -> dict[str, set[str]]:
+                       wanted: set[str] | None = None,
+                       excluding_plan_id: str | None = None) -> dict[str, set[str]]:
     from brindle.plans import ENDED_SESSION_SQL
 
     # Include written plans from other sessions, which can link to this one's
@@ -932,10 +1380,12 @@ def _plan_visual_links(c, plan_id: str | None = None, *, kept_only: bool = False
     ended = f" AND {ENDED_SESSION_SQL}" if kept_only else ""
     rows = c.execute(
         f"WITH written AS (SELECT p.* FROM plans p{session}"
-        f" WHERE p.rev>0 AND (:plan_id IS NULL OR p.id=:plan_id){ended})"
+        f" WHERE p.rev>0 AND (:plan_id IS NULL OR p.id=:plan_id)"
+        " AND (:excluded_plan_id IS NULL OR p.id<>:excluded_plan_id)" f"{ended})"
         " SELECT id, markdown, decisions, split, ask, NULL, NULL, NULL FROM written"
         " UNION ALL SELECT r.plan_id, r.markdown, r.decisions, r.split, r.ask, r.title, r.lede, r.sections"
-        " FROM plan_revisions r JOIN written p ON p.id=r.plan_id", {"plan_id": plan_id})
+        " FROM plan_revisions r JOIN written p ON p.id=r.plan_id",
+        {"plan_id": plan_id, "excluded_plan_id": excluding_plan_id})
     links: dict[str, set[str]] = {}
     for source_id, *fields in rows:
         for text in fields:
@@ -947,6 +1397,29 @@ def _plan_visual_links(c, plan_id: str | None = None, *, kept_only: bool = False
 
 def plan_visual_links(c, plan_id: str | None = None) -> set[str]:
     return set(_plan_visual_links(c, plan_id))
+
+
+def plan_visual_deletion_candidates(c, plan: dict, links: set[str] | None = None) -> set[str]:
+    """Visual rows a kept-plan deletion will remove, including linked visuals no longer in use."""
+    links = plan_visual_links(c, plan["id"]) if links is None else links
+    other_links = set(_plan_visual_links(c, excluding_plan_id=plan["id"]))
+    unused = links - other_links
+    rows = c.execute(
+        "SELECT id FROM visuals WHERE id=? OR (id IN (SELECT value FROM json_each(?))"
+        " AND kind<>'plan' AND NOT EXISTS (SELECT 1 FROM agents a WHERE a.id=visuals.root_id))",
+        (plan["id"], json.dumps(list(unused))),
+    )
+    return {row[0] for row in rows}
+
+
+def plan_visual_deletion_lock_ids(c, plan_id: str) -> set[str]:
+    """Existing rows to lock before a plan's Library copy is deleted."""
+    possible = plan_visual_links(c, plan_id) | {plan_id}
+    if not possible:
+        return set()
+    rows = c.execute("SELECT id FROM visuals WHERE id IN (SELECT value FROM json_each(?))",
+                     (json.dumps(list(possible)),))
+    return {row[0] for row in rows}
 
 
 def hidden_kept_visuals(db: DB, visual_ids: list[str]) -> set[str]:
@@ -978,20 +1451,65 @@ def require_kept_visual_owner(db: DB, visual_id: str) -> None:
         raise ServiceError("not_found", "no such visual", 404)
 
 
-def delete_kept_plan_visuals(c, plan: dict, links: set[str]) -> list[tuple[dict, str | None]]:
+def _defer_unarchived(db: DB, visual_id: str) -> bool:
+    """Under the deletion transaction, protect every source still needed by the bookmark."""
+    row = db.conn.execute(
+        "SELECT v.*, COALESCE(p.rev, v.rev) AS current_rev FROM visuals v"
+        " JOIN kept_visuals k ON k.id=v.id LEFT JOIN plans p ON p.id=v.id WHERE v.id=?",
+        (visual_id,)).fetchone()
+    if row is None:
+        return False
+    try:
+        if not _unarchived_revisions(db, row, row["current_rev"]):
+            return False
+    except OSError:
+        log.warning("brindle: couldn't inspect revisions for %s", visual_id, exc_info=True)
+    db.conn.execute("INSERT OR IGNORE INTO pending_visual_removals VALUES (?)", (visual_id,))
+    return True
+
+
+def _finish_pending_removal(db: DB, visual_id: str) -> None:
+    from brindle import plan_docs
+
+    with kept_mutation_lock(db, visual_id):
+        with db.tx() as c:
+            row = c.execute("SELECT v.* FROM visuals v JOIN pending_visual_removals d ON d.visual_id=v.id"
+                            " WHERE v.id=?", (visual_id,)).fetchone()
+            if row is None or _defer_unarchived(db, visual_id):
+                return
+            if visual_id in plan_visual_links(c):
+                c.execute("DELETE FROM pending_visual_removals WHERE visual_id=?", (visual_id,))
+                return
+            # Files first: a removal that fails or is cut short leaves the row for the next pass.
+            remove_visual_files(row, None)
+            plan = c.execute("DELETE FROM plans WHERE id=? RETURNING id", (visual_id,)).fetchone()
+            c.execute("DELETE FROM visuals WHERE id=?", (visual_id,))
+            has_bookmark = c.execute("SELECT 1 FROM kept_visuals WHERE id=?", (visual_id,)).fetchone() is not None
+        if plan:
+            plan_docs.forget_guards(db, [visual_id])
+        if not has_bookmark:
+            _finish_kept_page(db, visual_id, kept_path(row["repo_root"], visual_id), None)
+        bus.publish(db, "visual.removed", repo_root=row["repo_root"], root_id=row["root_id"], visual=visual_id)
+
+
+def delete_kept_plan_visuals(db: DB, plan: dict, links: set[str]) -> list[tuple[dict, str | None]]:
     """Remove the deleted plan's visual and any visuals retained only by it."""
-    unused = links - plan_visual_links(c) if links else set()
-    rows = c.execute(
-        "DELETE FROM visuals WHERE id=? OR (id IN (SELECT value FROM json_each(?))"
-        " AND kind<>'plan' AND NOT EXISTS (SELECT 1 FROM agents a WHERE a.id=visuals.root_id))"
-        " RETURNING id, root_id, repo_root", (plan["id"], json.dumps(list(unused))),
-    ).fetchall()
+    c = db.conn
+    candidates = plan_visual_deletion_candidates(c, plan, links)
+    independent = c.execute("SELECT id FROM kept_visuals WHERE id IN (SELECT value FROM json_each(?))"
+                            " AND from_session<>?", (json.dumps(list(candidates)), plan["root_id"]))
+    candidates -= {row[0] for row in independent if _defer_unarchived(db, row[0])}
+    rows = c.execute("DELETE FROM visuals WHERE id IN (SELECT value FROM json_each(?))"
+                     " RETURNING id, root_id, repo_root", (json.dumps(list(candidates)),)).fetchall()
     removed = []
     for row in rows:
         # A bookmark from another session is independent of this plan's archive.
         kept = c.execute("DELETE FROM kept_visuals WHERE id=? AND from_session=? RETURNING repo",
                          (row["id"], plan["root_id"])).fetchone()
-        removed.append((dict(row), kept["repo"] if kept else None))
+        repo = kept["repo"] if kept else None
+        if kept is None and c.execute("SELECT 1 FROM kept_visuals WHERE id=?", (row["id"],)).fetchone() is None:
+            repo = row["repo_root"]   # An interrupted first Keep can leave a stage without a bookmark.
+        removed.append((dict(row), repo))
     return removed
 
 
@@ -1003,16 +1521,28 @@ def forget_sessions(db: DB, repo_root: str, root_ids: list[str], *, keep_plans: 
     for root_id in root_ids:
         if not _SEGMENT.fullmatch(root_id or "") or root_id in (".", ".."):
             continue
+        bookmarks = ("SELECT v.id FROM visuals v JOIN kept_visuals k ON k.id=v.id"
+                     " LEFT JOIN plans p ON p.id=v.id WHERE v.root_id=? AND (NOT ? OR COALESCE(p.rev,0)=0)")
+        candidates = {r[0] for r in db.conn.execute(bookmarks, (root_id, keep_plans))}
+        if candidates and keep_plans:
+            candidates -= plan_visual_links(db.conn)
+        for vid in candidates:
+            refresh_kept(db, vid)
         with db.tx() as c:
             # Revision zero is an empty writing placeholder. Deleting a written
             # plan would cascade to its revision history and discussion.
-            plan_ids = [r["id"] for r in c.execute(
-                "DELETE FROM plans WHERE root_id=? AND (NOT ? OR rev=0) RETURNING id", (root_id, keep_plans))]
             linked = plan_visual_links(c) if keep_plans else set()
-            gone = [r["id"] for r in c.execute(
-                "DELETE FROM visuals WHERE root_id=? AND id NOT IN (SELECT id FROM plans WHERE root_id=?)"
+            kept = c.execute(bookmarks, (root_id, keep_plans))
+            deferred = {r[0] for r in kept if r[0] not in linked and _defer_unarchived(db, r[0])}
+            plan_ids = [r["id"] for r in c.execute(
+                "DELETE FROM plans WHERE root_id=? AND (NOT ? OR rev=0)"
                 " AND id NOT IN (SELECT value FROM json_each(?)) RETURNING id",
-                (root_id, root_id, json.dumps(list(linked))))]
+                (root_id, keep_plans, json.dumps(list(deferred))))]
+            gone = c.execute(
+                "DELETE FROM visuals WHERE root_id=? AND id NOT IN (SELECT id FROM plans WHERE root_id=?)"
+                " AND id NOT IN (SELECT value FROM json_each(?)) RETURNING id, repo_root,"
+                " EXISTS(SELECT 1 FROM kept_visuals k WHERE k.id=visuals.id) AS has_bookmark",
+                (root_id, root_id, json.dumps(list(linked | deferred)))).fetchall()
             retained = c.execute(
                 "SELECT 1 FROM visuals WHERE root_id=? UNION ALL SELECT 1 FROM plans WHERE root_id=? LIMIT 1",
                 (root_id, root_id)).fetchone()
@@ -1022,8 +1552,12 @@ def forget_sessions(db: DB, repo_root: str, root_ids: list[str], *, keep_plans: 
         if not retained:
             shutil.rmtree(directory, ignore_errors=True)
         elif not directory.is_symlink():
-            for vid in gone:
+            for row in gone:
+                vid = row["id"]
                 if ID.fullmatch(vid):
                     shutil.rmtree(directory / vid, ignore_errors=True)
-        for vid in gone:
+        for row in gone:
+            vid = row["id"]
+            if not row["has_bookmark"]:
+                _finish_kept_page(db, vid, kept_path(row["repo_root"], vid), None)
             bus.publish(db, "visual.removed", repo_root=repo_root, root_id=root_id, visual=vid)

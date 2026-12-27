@@ -8,7 +8,7 @@ import { computedSnapshot, frameMessage, sameSource, type ColorScheme, type Visu
 
 type Delivery = {
   label: string;
-  visual: { kind: "revision"; id: string; rev: number } | { kind: "kept"; id: string };
+  visual: { kind: "revision"; id: string; rev: number } | { kind: "kept"; id: string; rev?: number };
   message?: unknown;
   why?: string;
 };
@@ -169,10 +169,11 @@ export function NativeFrame({ source, title, onMessage, zoom = 1, zoomAnchor = n
   const [error, setError] = useState<string | null>(null);
   const { kind, id } = source;
   const rev = source.kind === "session" ? source.rev : null;
+  const keptRev = source.kind === "kept" ? source.rev : undefined;
   useEffect(() => {
     const element = host.current!;
-    const from: VisualSource = rev === null ? { kind: "kept", id } : { kind: "session", id, rev };
-    const expected = rev === null ? `visual:kept:${id}` : `visual:${id}:r${rev}`;
+    const from: VisualSource = rev === null ? { kind: "kept", id, rev: keptRev } : { kind: "session", id, rev };
+    const expected = rev === null ? `visual:kept:${id}${keptRev == null ? "" : `:r${keptRev}`}` : `visual:${id}:r${rev}`;
     // The spare built for this revision is this reader's now: nothing releases it from under it.
     claimSpare(expected);
     shown.add(expected);
@@ -192,7 +193,8 @@ export function NativeFrame({ source, title, onMessage, zoom = 1, zoomAnchor = n
         closing = lifecycleOf(expected).then(async () => {
           const label = await opened.catch(() => null);
           if (!label) return;
-          if (failed) return invoke("visual_close", { label });
+          // An unversioned kept page can change under the same label.
+          if (failed || (kind === "kept" && keptRev == null)) return invoke("visual_close", { label });
           // Out of sight, kept for the next open of this revision.
           if (sentZoom !== 1) await invoke("visual_set_zoom", { label, zoom: 1 }).catch(() => undefined);
           const { x, y } = element.getBoundingClientRect();
@@ -246,7 +248,7 @@ export function NativeFrame({ source, title, onMessage, zoom = 1, zoomAnchor = n
           // No longer open (the shell closed it): opened afresh below.
         }
       }
-      return invoke<string>("visual_open", { id, rev, bounds: bounds() });
+      return invoke<string>("visual_open", { id, rev, keptRev, bounds: bounds() });
     });
     extendLifecycle(expected, opened);
     let sends: Promise<unknown> = opened;
@@ -302,7 +304,7 @@ export function NativeFrame({ source, title, onMessage, zoom = 1, zoomAnchor = n
       for (const listener of listeners) void listener.then((unlisten) => unlisten(), () => {});
       void close().catch(() => {});
     };
-  }, [kind, id, rev]);
+  }, [kind, id, rev, keptRev]);
   useEffect(() => { if (snapshotRequest > 0) snapshot.current?.(snapshotRequest); }, [snapshotRequest]);
   useEffect(() => { relayout.current?.(); }, [covered]);
   const anchorNow = useRef(zoomAnchor);

@@ -18,6 +18,7 @@ from brindle.pro import auth, shared_docs
 from brindle.service.errors import ServiceError
 from conftest import sh
 from test_chat_link import FakeApi
+from test_plan_link import reach_goal
 from test_plan_take import DOC, KEY, VIEW
 from test_plan_taken import GIT, approved_shared_plan, checkout, launch  # noqa: F401 - checkout is a fixture
 from test_plans import AUTH, TOKEN, _shared, messages, session  # noqa: F401 - session is a fixture
@@ -64,12 +65,15 @@ class Library:
         return out
 
     def block(self):
-        build = {"by": person(self.by), "at": AT, "state": "shipped" if self.shipped else "claimed", "rev": self.rev,
+        build = {"by": person(self.by), "at": AT, "state": "claimed", "rev": self.rev,
                  "merged": 0, "total": 3, "last_heard": None, "session": None} if self.by else None
-        parts = {"rev": self.rev, "items": self.items(), "ready_to_ship": False, "newer_rev": None,
+        done = all(self.reported.get(w["id"]) == "merged" for w in SPLIT)
+        parts = {"rev": self.rev, "items": self.items(), "ready_to_ship": done, "newer_rev": None,
                  "can": {"build": True}}
         block = {"author": person("u_maya"), "owner": {**person(self.owner), "member": True, "since": AT - 100},
                 "assigned": None, "build": build, "last_release": None, "awaiting_owner_sync": False,
+                # only a person marks a plan shipped: its build stays as it was
+                "moved": {"stage": "shipped", "by": person("u_maya"), "at": AT} if self.shipped else None,
                 "can": dict.fromkeys(("take", "assign", "build", "release", "admin_release"), False)}
         return block if self.parts == "missing" else {**block, "parts": parts if self.parts == "on" else None}
 
@@ -623,6 +627,28 @@ def test_a_merged_commit_the_library_did_not_record_is_not_taken_for_the_parts_c
     assert tip(checkout, "docs") is not None        # its tip was never accepted, so it isn't this machine's to delete
 
 
+def test_a_plan_marked_shipped_refuses_to_give_up_a_part_before_its_worker_is_stopped(db, session, library, checkout):  # noqa: F811
+    pid = po.take_parts(db, DOC, 3, ["docs"])["plan_id"]
+    ws, library.shipped = launch(db, pid, "docs", checkout), True
+    with pytest.raises(ServiceError) as e:
+        po.put_back_parts(db, DOC, ["docs"], stop_workers=True)
+    assert e.value.code == po.SHIPPED and library.sent("parts/progress") == []
+    assert db.get_task("t_docs").state == "started" and db.get_workspace(ws.id) is not None
+
+
+def test_a_shared_out_plan_is_ready_to_ship_only_once_everyones_parts_are_merged(db, session, library):  # noqa: F811
+    library.owner = "me"
+    library.held_by("u_jon", "schema")
+    pid = po.take_parts(db, DOC, 3, ["api", "docs"])["plan_id"]
+    reach_goal(db, plans._row(db, pid)["root_id"])      # this session's own parts are done, Jon's isn't
+    library.reported = {"api": "merged", "docs": "merged"}
+    sync(db, pid, library)
+    assert po.ship_inbox_items(db, None, "me") == []
+    library.reported["schema"] = "merged"
+    sync(db, pid, library)
+    assert [(i.plan_id, i.merged, i.total) for i in po.ship_inbox_items(db, None, "me")] == [(pid, 3, 3)]
+
+
 def test_owner_builds_the_rest_only_through_take(db, session, library):  # noqa: F811
     """Today's Build is refused by the Library on a split build; every free part is a take with none named."""
     library.held_by("u_jon", "schema")
@@ -655,3 +681,5 @@ def test_an_offer_goes_out_as_a_work_request_naming_its_parts(db, session, libra
     assert (conv, tail, body["to"], body["offer"], body["about"]) == (
         "c_general", "/requests", {"sub": "u_jon"}, "part", {"plan": DOC, "parts": ["docs"]})
     assert db.get_workspace(ws.id) is None
+    assert db.conn.execute("SELECT i.sender_id FROM inbox i JOIN plan_messages p ON p.message_id=i.id "
+                           "WHERE p.plan_id=? ORDER BY i.id DESC LIMIT 1", (pid,)).fetchone()["sender_id"] is None

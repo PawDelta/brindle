@@ -16,12 +16,12 @@ import type { MentionScope } from "../Session/Visuals/Mentions";
 import { useRailWidth } from "../Session/Visuals/ReviewRail";
 import { ChannelHeader } from "./ChannelHeader";
 import { conflictOf } from "./conflict";
-import { LibraryLink, isLinkablePlan, planMentions, useLinkableDocs } from "./LibraryLink";
+import { LibraryLink, planMentions, ShareLocalPlan, useLinkableDocs } from "./LibraryLink";
 import { Members } from "./Members";
 import { MessageList, type Chosen } from "./MessageList";
 import { MessageRow } from "./MessageRow";
 import { PendingRow, useAccountGuard, useChatSend } from "./Pending";
-import { ChatPeopleProvider, ShareLinkedPlan, useChatFeature, useDirectoryAccount } from "./people";
+import { ChatPeopleProvider, readPeople, ShareLinkedPlan, useChatFeature, useDirectoryAccount } from "./people";
 import { convTitle, privateTo, useConvTitle, useDirectPeople } from "./sidebarPeople";
 import { useNoSessionsHere } from "./useRepoChannels";
 import { PlansPanel } from "./PlansPanel";
@@ -271,10 +271,20 @@ function Open({ client, row, thread, at, visit, navigate, folded, refresh, onLef
   const channel = row.type === "channel";
   const noSessions = useNoSessionsHere(client, row);
   const privacy = privateTo(useDirectPeople()(row));
-  const loading = !w?.loaded || w.stale || row.behind || w.watermark < Math.max(row.head ?? 0, w.head ?? 0);
+  // A kept window is shown as it is while it is read again.
+  const loading = !w?.loaded || (!w.restored && (w.stale || row.behind || w.watermark < Math.max(row.head ?? 0, w.head ?? 0)));
   const markRead = useReadMarker(client, row);
   const people = useMentionPeople(client, row);
-  const linkable = useLinkableDocs(client, conv, row.state !== "archived");
+  // The whole Library is read only once something needs it: the link picker, or an "@" that offers plans.
+  const [docsWanted, setDocsWanted] = useState(false);
+  const library = useLinkableDocs(client, conv, docsWanted && row.state !== "archived");
+  const linkable = { ...library, refresh: () => { setDocsWanted(true); library.refresh(); } };
+  const mentioning = text.includes("@");
+  useEffect(() => {
+    if (mentioning) linkable.refresh();
+    // refresh is new on each render; only the "@" asks.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [mentioning]);
   const mute = async (muted: boolean) => {
     const next = await client.chatPrefs(conv, { muted }, requireAccount());
     const latest = current();
@@ -288,6 +298,7 @@ function Open({ client, row, thread, at, visit, navigate, folded, refresh, onLef
 
   return (
     <ChatPeopleProvider client={client} conv={conv} channel={channel ? title : undefined} head={row.head} behind={row.behind}>
+      <ShareLocalPlan client={client} sharing={linkable.sharing} closeShare={linkable.closeShare} />
       <section ref={conversation} tabIndex={-1} hidden={conversationHidden} className={conversationHidden ? "hidden" : "flex min-h-0 min-w-0 flex-1 flex-col"}
         aria-label={row.type === "channel" ? `#${title}` : title}>
         <ChannelHeader conv={row} onMembers={() => setMembers(true)}
@@ -320,6 +331,7 @@ function Open({ client, row, thread, at, visit, navigate, folded, refresh, onLef
           openingUnread={openingUnread}
           onEnd={markRead}
           watermark={w?.watermark}
+          restored={w?.restored}
           at={scrollTarget}
           renderRow={(m, continued) => (
             <MessageRow message={m} me={me} continued={continued} threadOpen={root === m.seq} client={client} navigate={requestNavigate} onNotice={addFromNotice(m.seq)}
@@ -338,9 +350,9 @@ function Open({ client, row, thread, at, visit, navigate, folded, refresh, onLef
         <div className="w-full shrink-0 px-6 pb-6 pt-2">
           <Composer compact="message" value={text} onText={setText} onSend={send}
             placeholder={row.state === "archived" ? "This channel is read-only" : `Message ${row.type === "channel" ? "#" : ""}${title}`}
-            draftKey={draftKey} disabled={row.state === "archived"} people={channel ? planMentions(people, linkable, pickLink) : people}
-            above={channel && linked && isLinkablePlan(linked) && <ShareLinkedPlan key={linked.id} client={client} conv={conv} doc={linked.id} />}
-            addSlot={(visible, onClose) => <LibraryLink {...linkable} visible={visible} onClose={onClose} onLink={pickLink} disabled={row.state === "archived"} />} />
+            draftKey={draftKey} disabled={row.state === "archived"} people={planMentions(people, linkable, pickLink)}
+            above={linked && <ShareLinkedPlan key={linked.id} client={client} conv={conv} doc={linked.id} />}
+            addSlot={(visible, onClose) => <LibraryLink {...linkable} client={client} conv={conv} channelDocs={new Set([...linkable.channelDocs, ...(w?.messages ?? []).flatMap((m) => (m.library ?? []).map((d) => d.doc))])} visible={visible} onClose={onClose} onLink={pickLink} disabled={row.state === "archived"} />} />
         </div>
       </section>
       {root !== undefined && !(folded && requestPlan) && <ThreadPanel key={root} client={client} conv={conv} root={root} people={people} linkable={linkable} at={replyAt} onClose={closeThread} folded={folded} navigate={requestNavigate} />}
@@ -360,35 +372,24 @@ function Open({ client, row, thread, at, visit, navigate, folded, refresh, onLef
   );
 }
 
-/* At most one read marker a second per conversation (spec.md 5.7). */
-export const READ_EVERY_MS = 1000;
-
 /* The read marker (c2, UC-60): the conversation open, in front and scrolled to its end moves it to the
-   newest message shown, never back, at most once a second; the daemon updates its cache at once and its
-   outbox sends it on, so the mark clears on every machine. Shown while the app is behind another window,
-   it waits until the app is in front again. With `root`, it is that thread's marker (the replies' own
+   newest message shown, with at most one request in flight. The daemon updates its cache at once and its
+   outbox sends it on, so the mark clears on every machine. The list checks again on window focus.
+   With `root`, it is that thread's marker (the replies' own
    numbering), which the conversation's row does not hold: what was sent is kept here. */
 export function useReadMarker(client: DaemonClient, row: Pick<ChatConvDTO, "conv">, root?: number): (seq: number | null) => void {
   const store = useStore();
   const conv = row.conv;
   const { fresh, requireAccount } = useAccountGuard(conv);
   const currentRow = () => fresh() ? store.getState().chat.convs[conv] : undefined;
-  const state = useRef({ want: 0, sent: 0, sentAt: 0, sending: false, later: undefined as ReturnType<typeof setTimeout> | undefined });
+  const state = useRef({ want: 0, sent: 0, sending: false });
 
   const flush = () => {
     const s = state.current;
-    s.later = undefined;
     const current = currentRow();
     if (!current || s.sending || s.want <= (root ? s.sent : current.read_seq ?? 0) || !inFront()) return;
-    const since = Date.now() - s.sentAt;
-    if (since < READ_EVERY_MS) {
-      const wait = READ_EVERY_MS - since;
-      s.later = setTimeout(flush, wait);
-      return;
-    }
     const seq = s.want;
     s.sending = true;
-    s.sentAt = Date.now();
     client.chatRead(conv, seq, root, requireAccount()).then((next) => {
       const latest = currentRow();
       if (!latest) return;
@@ -397,10 +398,10 @@ export function useReadMarker(client: DaemonClient, row: Pick<ChatConvDTO, "conv
         s.sent = Math.max(s.sent, seq);
         store.dispatch({ type: "chat_read", conv, root, read_seq: seq, mentions: 0 });
       } else {
-        const read_seq = Math.max(next.read_seq ?? seq, seq);
+        const read_seq = next.read_seq ?? seq;
         if (read_seq > (latest.read_seq ?? 0)) {
           const mentions = latest.mentions !== current.mentions && (latest.head ?? 0) > read_seq ? latest.mentions : next.mentions;
-          store.dispatch({ type: "chat_read", conv, read_seq, mentions: mentions ?? 0, head: next.head, unread: next.unread });
+          store.dispatch({ type: "chat_read", conv, read_seq, mentions: mentions ?? 0, head: next.head, unread: next.unread, unread_messages: next.unread_messages, behind: next.behind });
         }
       }
     }, () => {
@@ -411,19 +412,6 @@ export function useReadMarker(client: DaemonClient, row: Pick<ChatConvDTO, "conv
     });
   };
 
-  useEffect(() => {
-    const s = state.current;
-    const back = () => flush();
-    window.addEventListener("focus", back);
-    document.addEventListener("visibilitychange", back);
-    return () => {
-      window.removeEventListener("focus", back);
-      document.removeEventListener("visibilitychange", back);
-      clearTimeout(s.later);
-    };
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [conv, root]);
-
   return (seq: number | null) => {
     const s = state.current;
     if (seq === null) {
@@ -433,7 +421,7 @@ export function useReadMarker(client: DaemonClient, row: Pick<ChatConvDTO, "conv
     // The same end can still be unread after a failed PUT. flush checks acknowledgements and in-flight work.
     if (seq < s.want) return;
     s.want = seq;
-    if (!s.later) flush();
+    flush();
   };
 }
 
@@ -444,11 +432,13 @@ const PICKER_MAX = 50;
    organization outside it (a channel only: a direct conversation's members are fixed). Read once a
    conversation opens; until then the picker stays closed. */
 export function useMentionPeople(client: DaemonClient, row: ChatConvDTO): MentionScope | undefined {
-  const [scope, setScope] = useState<{ conv: string; scope: MentionScope } | null>(null);
+  const [scope, setScope] = useState<{ conv: string; swept: number; scope: MentionScope } | null>(null);
+  const swept = useAppState((s) => s.chat.swept);
   const conv = row.conv;
   const channel = row.type === "channel";
   const title = channel ? convTitle(row) : undefined;
   const currentAccount = useDirectoryAccount(conv);
+  const store = useStore();
   const me = useAppState((s) => s.chat.me?.sub);
   const brindle = useChatFeature("brindle");
   /* A member added or removed is an event in the channel's log: the daemon drops its kept directory as it
@@ -458,7 +448,7 @@ export function useMentionPeople(client: DaemonClient, row: ChatConvDTO): Mentio
     let live = true;
     Promise.resolve().then(() => {
       const account = currentAccount();
-      return live && account ? client.chatPeople("", conv, account) : null;
+      return live && account ? readPeople(store, client, conv, account) : null;
     }).then((got) => {
       if (!live || !got || !currentAccount()) return;
       // @brindle is offered in channels only, and only by a server that has it.
@@ -466,7 +456,7 @@ export function useMentionPeople(client: DaemonClient, row: ChatConvDTO): Mentio
       // Who @here reaches: everyone here but the sender. A list the server cut short can't say.
       const reached = channel && (got.people ?? []).length < PICKER_MAX
         ? rows.filter((p) => p.member !== false && !p.ai && p.sub !== me).length : undefined;
-      setScope({ conv, scope: { repliesReach: false, here: channel, channel: title, askElsewhere: !channel && brindle,
+      setScope({ conv, swept, scope: { repliesReach: false, here: channel, channel: title, askElsewhere: !channel && brindle,
         notified: reached,
         people: rows.filter((p) => p.member !== false || channel)
           .map((p) => ({ key: p.sub!, name: p.handle!, full: p.name && p.name !== p.handle ? p.name : undefined, ai: p.ai,
@@ -475,6 +465,7 @@ export function useMentionPeople(client: DaemonClient, row: ChatConvDTO): Mentio
       // The picker stays closed; a typed @handle still goes as text.
     });
     return () => { live = false; };
-  }, [client, conv, channel, title, currentAccount, me, brindle, head, behind]);
-  return scope?.conv === conv ? scope.scope : undefined;
+  }, [store, client, conv, channel, title, currentAccount, me, brindle, head, behind, swept]);
+  // People read before rows may have been lost are not offered.
+  return scope?.conv === conv && scope.swept === swept ? scope.scope : undefined;
 }

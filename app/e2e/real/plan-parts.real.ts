@@ -1,5 +1,6 @@
 import { join } from "node:path";
 import { expect, test } from "@playwright/test";
+import { linkDoc } from "./doc-finder";
 import { drive, open, type Who } from "./library-journey";
 
 const people = ["owner", "member"] as const;
@@ -62,10 +63,7 @@ test("UC-36, UC-38 [channel, library-link] attaching an approved plan brings all
     await expect(plans.getByText(plan.title, { exact: true })).toHaveCount(0);
   }
   const owner = page("owner");
-  await owner.getByRole("button", { name: "Add to message" }).click();
-  await owner.getByRole("button", { name: "Link a Library document" }).click();
-  await owner.getByRole("combobox", { name: "Library document to link" }).selectOption(plan.doc);
-  await expect(owner.getByTestId("library-linked")).toHaveAttribute("data-doc", plan.doc);
+  await linkDoc(owner, plan.doc);
   const draft = owner.getByTestId("composer").locator("textarea");
   await draft.fill("Let's build the index together.");
   await draft.press("Enter");

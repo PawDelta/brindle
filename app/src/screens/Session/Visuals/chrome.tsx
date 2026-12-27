@@ -1,6 +1,6 @@
 /* The readers' shared chrome: Back (Esc) and Keep, for a framed visual and a plan alike. */
 
-import { useContext, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { createContext, useContext, useEffect, useLayoutEffect, useRef, useState } from "react";
 import type { Attachment } from "../../../api/attachments";
 import type { VisualDTO } from "../../../api/client";
 import { plain } from "../../../api/wording";
@@ -10,6 +10,7 @@ import { ArrowLeftIcon, BookmarkIcon } from "../../../components/icons";
 import { StateMark } from "../../../components/StateMark";
 import { button } from "../../../components/ui";
 import { useEscapeOwner } from "../../../escape";
+import { PageOnTop, useTopEffect } from "../../../lib/inFront";
 import { StoreContext } from "../../../store/useStore";
 import type { VisualsClient } from "./client";
 
@@ -26,7 +27,9 @@ export const fileName = (path: string) => path.split(/[\\/]/).pop() || path;
 export function useMarkVisualRead(client: Pick<VisualsClient, "markVisualRead">, visual: VisualDTO | null, onRead?: (id: string, rev: number) => void) {
   const id = visual?.id;
   const rev = visual?.rev ?? 0;
-  const unread = !!visual?.unread;
+  // A revision published while the page is covered hasn't been seen: it is marked on the way back.
+  const onTop = useContext(PageOnTop);
+  const unread = onTop && !!visual?.unread;
   const store = useContext(StoreContext);
   const readRef = useRef(onRead);
   readRef.current = onRead;
@@ -58,7 +61,7 @@ export function useEscBack(onBack: () => void) {
   const back = useRef(onBack);
   back.current = onBack;
   useEscapeOwner();
-  useEffect(() => {
+  useTopEffect(() => {
     const esc = (e: KeyboardEvent) => {
       if (e.key !== "Escape" || e.defaultPrevented) return;
       e.preventDefault();
@@ -73,13 +76,16 @@ export function useEscBack(onBack: () => void) {
   return back;
 }
 
+export const BackOwnsEscape = createContext(true);
+
 /* Back (Esc), with the sap badge when the agent asks something new while this is open. */
 export function BackButton({ onBack, label = "Back", asking }: { onBack(): void; label?: string; asking?: boolean }) {
+  const escape = useContext(BackOwnsEscape);
   return (
-    <button type="button" className={`${button} relative pl-2 pr-2`} onClick={onBack} title={`${label} (Esc)`} data-testid="visual-back">
+    <button type="button" className={`${button} relative pl-2 pr-2`} onClick={onBack} title={escape ? `${label} (Esc)` : label} data-testid="visual-back">
       <ArrowLeftIcon size={15} className="text-ink-2" />
       {label}
-      <kbd className="ml-0.5 rounded-[3px] border border-line bg-surface-2 px-1 font-mono text-[10px] font-medium leading-4 text-ink-3">Esc</kbd>
+      {escape && <kbd className="ml-0.5 rounded-[3px] border border-line bg-surface-2 px-1 font-mono text-[10px] font-medium leading-4 text-ink-3">Esc</kbd>}
       {asking && <StateMark mark="waiting" className="absolute -right-1 -top-1" label="the agent asks something new" />}
     </button>
   );
@@ -112,7 +118,7 @@ export function KeepButton({ client, visual, onKept }: { client: Pick<VisualsCli
   return (
     <>
       {keepError && <span className="text-xs text-fail">{keepError}</span>}
-      <LoadingButton className={`${button} ${visual.kind === "plan" ? "gap-1.5 px-2 text-xs" : "pl-2.5"} ${visual.kept ? "border-line-strong bg-here" : ""}`} busy={keeping} disabled={keeping} aria-pressed={visual.kept} title={visual.kept ? "Kept in Library › Kept docs (click to remove)" : "Keep a copy in Library › Kept docs"} data-testid="visual-keep" onClick={() => void keep()}>
+      <LoadingButton className={`${button} ${visual.kind === "plan" ? "gap-1.5 px-2 text-xs" : "pl-2.5"} ${visual.kept ? "border-line-strong bg-here" : ""}`} busy={keeping} disabled={keeping} aria-pressed={visual.kept} title={visual.kept ? "Kept in Library › Kept docs, updated with each change (click to remove)" : "Keep a copy in Library › Kept docs"} data-testid="visual-keep" onClick={() => void keep()}>
         <BookmarkIcon size={visual.kind === "plan" ? 13 : 15} filled={visual.kept} className={visual.kept ? "text-ink" : "text-ink-2"} />
         {visual.kept && visual.kind !== "plan" ? "Kept" : "Keep"}
       </LoadingButton>

@@ -18,14 +18,16 @@
    brindle X" once. On the whole Inbox, a quiet line (StorageNudge.tsx)
    when brindle could give back over 5 GB of disk, to Settings › Storage. */
 
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { PageOnTop } from "../../lib/inFront";
 import type { DaemonClient } from "../../api/client";
 import { openExternal, type OpenUrl } from "../../api/open";
 import type { AppUpdates } from "../../api/tauri";
 import type { InboxItemDTO } from "../../api/schema";
 import { PageHeader } from "../../components/PageHeader";
 import type { SheetRef } from "../../routes";
-import { button, quiet } from "../../components/ui";
+import { button, panel, quiet } from "../../components/ui";
+import { useDismiss } from "../../media/useDismiss";
 import { agentName, rootOf } from "../../store/overview";
 import { useSessions } from "../../store/sessions";
 import { useAppState } from "../../store/useStore";
@@ -38,11 +40,12 @@ import { useRailWidth } from "../Session/Visuals/ReviewRail";
 import { InboxQueue, type QueueContext } from "./InboxQueue";
 import { InboxShelf } from "./InboxShelf";
 import { inboxPlace } from "./inboxDrafts";
+import { useRemind } from "./Remind";
 import { ShelfDetail, type ShelfItem } from "./ShelfDetail";
 import { PermissionAsks, PermissionItemCard, usePermissionAsks } from "./PermissionAsks";
 import { QuotaWaits } from "./QuotaWaits";
 import { StorageNudge } from "./StorageNudge";
-import { askKey, forgetGone, isSetAside, isWaitingApproval, itemKey, markShown, opensVisual, pruneShown, seenKey, shownKeys, unseenKeys } from "./items";
+import { askKey, forgetGone, isSentWork, isSetAside, isShelfOnly, isWaitingApproval, itemKey, markShown, opensVisual, pruneShown, seenKey, shownKeys, unseenKeys, type SentWorkItem } from "./items";
 import { isChatOnly } from "./queue";
 import { useInboxActions } from "./useInboxActions";
 
@@ -68,6 +71,25 @@ export interface InboxScreenProps {
   openUrl?: OpenUrl;
 }
 
+/* The queue's keys (InboxQueue.tsx), behind "?". */
+function KeyHints() {
+  const [open, setOpen] = useState(false);
+  const host = useRef<HTMLDivElement>(null);
+  useDismiss(open, () => setOpen(false), host);
+  return (
+    <div ref={host} className="relative">
+      <button type="button" aria-label="Keyboard shortcuts" title="Keyboard shortcuts" aria-expanded={open}
+        className="grid size-7 place-items-center rounded-md border border-line text-xs text-ink-2 hover:text-ink"
+        onClick={() => setOpen(!open)}>?</button>
+      {open && (
+        <div data-popover role="group" aria-label="Keys" className={`${panel} iq-keys absolute right-0 top-full z-20 mt-1 w-max p-s2 shadow-lg`}>
+          <span><kbd>J</kbd><kbd>K</kbd> move</span><span><kbd>⏎</kbd> send or open</span><span><kbd>E</kbd> done</span><span><kbd>H</kbd> later</span><span><kbd>U</kbd> put back</span>
+        </div>
+      )}
+    </div>
+  );
+}
+
 export function InboxScreen({ client, refresh, onOpen, onNavigate, session = null, workRequest, visit, onShowAll, onOpenRule, appUpdates, openUrl = openExternal }: InboxScreenProps) {
   const updateStatus = useAppState((s) => s.appUpdate);
   // The app's own item belongs to no session: shown on the whole Inbox only.
@@ -76,7 +98,8 @@ export function InboxScreen({ client, refresh, onOpen, onNavigate, session = nul
   const chat = useAppState((s) => s.chat);
   const accountGeneration = useAppState((s) => s.chatAccount.generation);
   const [openedPlan, setOpenedPlan] = useState<{ route: Extract<Route, { screen: "shared-design" }>; account: string; conv: string }>();
-  const account = JSON.stringify(verifiedChatAccount(chat));
+  const chatAccount = verifiedChatAccount(chat);
+  const account = JSON.stringify(chatAccount);
   const { setHost, folded } = useRailWidth(740);
   const [lastVisit, setLastVisit] = useState(visit);
   if (lastVisit !== visit) {
@@ -90,6 +113,7 @@ export function InboxScreen({ client, refresh, onOpen, onNavigate, session = nul
   const error = useAppState((s) => s.error);
   const { find, repoOf, hidden, repos, sessions } = useSessions();
   const actions = useInboxActions(client, refresh);
+  const remind = useRemind(client, session);
   const asks = usePermissionAsks(client, inbox);
   const permissionArea = useRef<HTMLDivElement>(null);
   const queue = useRef<HTMLDivElement>(null);
@@ -136,7 +160,7 @@ export function InboxScreen({ client, refresh, onOpen, onNavigate, session = nul
   // answered where the hold is, not a local permission card.
   const availablePermissions = eligible.filter((i) => i.kind === "permission" && !i.chat);
   const permissions = availablePermissions.filter((i) => inSession(i) || seenKey(i) === permissionVisit?.key);
-  const queued = here.filter((i) => !isWaitingApproval(i) && (i.kind !== "permission" || !!i.chat));
+  const queued = here.filter((i) => !isShelfOnly(i) && (i.kind !== "permission" || !!i.chat));
   // A feed update can remove the editor before its send confirms. Keep it beside its surviving neighbors.
   for (const { item, before, after } of actions.sending) {
     if (!inSession(item) || inbox.some((i) => itemKey(i) === itemKey(item))) continue;
@@ -146,14 +170,17 @@ export function InboxScreen({ client, refresh, onOpen, onNavigate, session = nul
     const at = following !== undefined ? positions.get(following)! : previous !== undefined ? positions.get(previous)! + 1 : 0;
     queued.splice(at, 0, item);
   }
-  const shelf = useMemo(() => here.filter((i): i is ShelfItem => isWaitingApproval(i) && !!i.waiting_approval), [here]);
+  const shelf = useMemo(() => here.filter((i): i is ShelfItem | SentWorkItem =>
+    isSentWork(i) || (isWaitingApproval(i) && !!i.waiting_approval)), [here]);
 
   /* What this page showed before it opened is not new; the rest is marked "new" until the person leaves,
      and what leaves the inbox meanwhile is forgotten, so it is new again if it returns. Only what this
-     view drew is marked shown on leaving (not other sessions' items a filter hid). */
+     view drew is marked shown on leaving (not other sessions' items a filter hid), and not what reached
+     it while another page covered it. */
   const before = useRef(shownKeys());
   const drawn = useRef<string[]>([]);
-  drawn.current = [...here.filter((i) => !isChatOnly(i)).map(seenKey), ...askGroups.flatMap((g) => g.items.map(askKey))];
+  const onTop = useContext(PageOnTop);
+  if (onTop) drawn.current = [...here.filter((i) => !isChatOnly(i)).map(seenKey), ...askGroups.flatMap((g) => g.items.map(askKey))];
   useEffect(() => () => markShown(drawn.current), []);
   const fresh = useMemo(() => {
     // Before the first snapshot nothing is known to be gone.
@@ -266,7 +293,7 @@ export function InboxScreen({ client, refresh, onOpen, onNavigate, session = nul
   );
 
   const content = (
-    <section hidden={planCoversInbox} className={planCoversInbox ? "hidden" : "relative flex min-h-0 min-w-0 flex-1 flex-col gap-[18px]"} aria-label="Inbox">
+    <section hidden={planCoversInbox} className={planCoversInbox ? "hidden" : "inbox-page relative flex min-h-0 min-w-0 flex-1 flex-col gap-[18px]"} aria-label="Inbox">
       <PageHeader title="Inbox">
         {incoming && (
           <button type="button" className={quiet} data-testid="permission-notice"
@@ -298,6 +325,7 @@ export function InboxScreen({ client, refresh, onOpen, onNavigate, session = nul
             )}
           </p>
         )}
+        <KeyHints />
       </PageHeader>
       {error && (
         <div role="alert" className="flex items-center justify-between gap-s2 rounded-md bg-surface-2 px-s2 py-s1 text-sm text-fail">
@@ -316,7 +344,7 @@ export function InboxScreen({ client, refresh, onOpen, onNavigate, session = nul
           else if (!permissionArea.current?.contains(event.target)) editor.current = null;
         }}>
         {update && appUpdates && (
-          <section className="flex max-w-[920px] flex-col gap-s1" aria-label="This app">
+          <section className="flex flex-col gap-s1" aria-label="This app">
             <AppUpdateCard key={`${update.kind}:${update.version}`} item={update} updates={appUpdates} openUrl={openUrl} />
           </section>
         )}
@@ -341,8 +369,12 @@ export function InboxScreen({ client, refresh, onOpen, onNavigate, session = nul
           />
         )}
       </div>
-      {synced && <InboxShelf key={JSON.stringify([session, accountGeneration, chat.gen])} items={shelf} queue={queue} renderDetail={(item) =>
-        <ShelfDetail item={item} ctx={ctx} />} />}
+      <p aria-live="polite" data-testid="remind-status" className={remind.notice.stopped ? "text-xs text-sap" : "sr-only"}>{remind.notice.text}</p>
+      {synced && <InboxShelf key={JSON.stringify([session, accountGeneration, chat.gen])} items={shelf} queue={queue}
+        chat={chatAccount ? { client, account: chatAccount, refresh, navigate: onNavigate } : undefined}
+        unavailable={eligible.some((item) => item.kind === "team_waits_unavailable")}
+        openWork={onNavigate && ((request) => onNavigate({ screen: "chat-request", request }))}
+        renderDetail={(item) => <ShelfDetail item={item} ctx={ctx} />} remind={remind.shelf} />}
     </section>
   );
   return <div ref={setHost} className="flex min-h-0 min-w-0 flex-1 gap-s2" data-testid="inbox-layout">

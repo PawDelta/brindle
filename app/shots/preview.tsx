@@ -29,7 +29,7 @@ import { installProbe, probeSocket, swipe, swipeDeltas } from "./probe";
 import { ChatPaneScene } from "./chatPane";
 import { teamBrindleScene } from "./teamBrindle";
 import { installPlanParts, planPartsRoutes, planPartsScene, planPartsSteps, preparePlanParts } from "./planParts";
-import { teamChatScene } from "./teamChat";
+import { sharedPlanScene, teamChatScene } from "./teamChat";
 import { ASK, DEMO, WORKER_AFTER, stream } from "./sessionDemo";
 import type { NativeDelta, NativeEvent } from "../src/screens/Session/Native/events";
 import { PAUSES } from "../src/media/setup/fixtures";
@@ -101,6 +101,12 @@ const SCENES: Record<string, Route> = {
   "new-runs-on-none": { screen: "new" },
   inbox: { screen: "inbox" },
   chat: { screen: "inbox" },
+  "chat-doc-finder": { screen: "chat", conv: "c_general" },
+  "chat-doc-finder-search": { screen: "chat", conv: "c_general" },
+  "chat-doc-finder-local": { screen: "chat", conv: "c_general" },
+  "chat-doc-finder-picked": { screen: "chat", conv: "c_general" },
+  "chat-doc-finder-empty": { screen: "chat", conv: "c_general" },
+  "chat-shared-plan": { screen: "chat", conv: "c_general" },
   "chat-off": { screen: "inbox" },
   "team-brindle": { screen: "inbox" },
   "team-brindle-sam": { screen: "inbox" },
@@ -110,9 +116,16 @@ const SCENES: Record<string, Route> = {
   "inbox-many": { screen: "inbox" },
   "inbox-thread": { screen: "inbox" },
   "inbox-rest": { screen: "inbox" },
+  "inbox-quiet": { screen: "inbox" },
   "inbox-plan": { screen: "inbox" },
   "inbox-related": { screen: "inbox" },
   "inbox-shelf": { screen: "inbox" },
+  "inbox-set-aside": { screen: "inbox" },
+  "inbox-set-aside-picker": { screen: "inbox" },
+  "inbox-set-aside-search": { screen: "inbox" },
+  "inbox-set-aside-chosen": { screen: "inbox" },
+  "inbox-set-aside-nobody": { screen: "inbox" },
+  "inbox-set-aside-message": { screen: "inbox" },
   "inbox-empty": { screen: "inbox" },
   "inbox-offer": { screen: "inbox" },
   "inbox-chat": { screen: "inbox" },
@@ -140,12 +153,16 @@ const SCENES: Record<string, Route> = {
   "plan-link": { screen: "plan-link", link: { kind: "plan", token: "dsl_" + "Ab3_-".repeat(8) + "xyz", org: null, team: null, plan: null }, from: { screen: "inbox" } },
   "doc-link": { screen: "doc-link", link: { kind: "doc", doc: "d_cloud", org: null }, from: { screen: "inbox" } },
   "library-kept": { screen: "knowledge", view: "kept" },
+  // The same kept doc open with its History, an older version picked.
+  "library-kept-history": { screen: "knowledge", view: "kept" },
   // A personal plan, a draft, open over its session: e2e/flows.e2e.ts takes it through its versions.
   "plan-versions": { screen: "session", root: "sup-42", repo: REPO, agent: "sup-42", sheet: { kind: "visual", id: "v_versions" } },
   "library-decisions": { screen: "knowledge", view: "decisions" },
   "knowledge-map": { screen: "knowledge", view: "map" },
   "knowledge-record": { screen: "knowledge", view: "decisions" },
   "knowledge-search": { screen: "knowledge", view: "decisions" },
+  // Team rules with two undecided suggestions: one for a repository, one for the whole team.
+  "knowledge-suggested": { screen: "knowledge", view: "rules" },
   settings: { screen: "settings" },
   // Settings › Library for the Library and sharing UX review (shots/libraryUx.ts).
   "settings-library": { screen: "settings" },
@@ -332,8 +349,23 @@ if (scene === "plan-versions") {
     phase: "draft", version: null, versions: [{ version: null, rev: 1, state: "draft", draft: true }], needs_approvers: true,
   } });
 }
-if (scene === "library-kept") {
-  daemon.keptVisualRows = [{ id: "k_1", title: "Release flow", from_session_name: "Ship it", repo: REPO, answer: null, kept_at: Date.now() / 1000 }];
+if (scene === "library-kept" || scene === "library-kept-history") {
+  const at = Date.now() / 1000;
+  const day = 86400;
+  daemon.keptVisualRows = [{ id: "k_1", title: "Release flow", from_session_name: "Ship it", repo: REPO, answer: null, kept_at: at }];
+  const flow = (heading: string, steps: string[]) => `<style>
+    body{background:#191b20;color:#eee;font:16px/1.6 system-ui;margin:8% auto;padding:0 8%;max-width:640px}
+    small{color:#a1cbb5;letter-spacing:.12em}h1{font:36px Georgia}li{padding:16px 8px;border-top:1px solid #41454c}
+    </style><small>DESKTOP RELEASE</small><h1>${heading}</h1><ol>${steps.map(step => `<li>${step}</li>`).join("")}</ol>`;
+  // With a history the browser shows inert pages, which don't zoom; "library-kept" shows the frame.
+  if (scene === "library-kept-history") daemon.keptVisualPages.k_1 = [
+    { rev: 6, at, by: "supervisor", html: flow("Gate the release on CI", ["Build and test the release candidate.", "Tag the passing commit.", "Publish the signed installers."]) },
+    { rev: 5, at: at - 5 * day, by: "Dana", html: flow("Gate the release on CI", ["Build and test the release candidate.", "Publish the signed installers."]) },
+    { rev: 4, at: at - 9 * day, by: "Alex", html: null },
+    { rev: 3, at: at - 11 * day, by: "Alex", html: flow("Tag the candidate first", ["Tag the release commit.", "Run CI against the tag.", "Publish when all checks pass."]) },
+    { rev: 2, at: at - 13 * day, by: "supervisor", html: flow("Tag the candidate first", ["Tag the release commit.", "Publish when all checks pass."]) },
+    { rev: 1, at: at - 20 * day, by: "Dana", html: flow("Manual release", ["Build the installers locally.", "Upload the release."]) },
+  ];
 }
 if (scene === "knowledge-map") {
   // The reported 0.5.12 account has no hosted docs in any of its scopes.
@@ -443,6 +475,16 @@ if (scene.startsWith("media-")) {
 }
 // The a6 demo pause lives in the fixtures only: the live engine starts with none.
 if (scene === "media-pause" || scene === "media-accounts") daemon.mediaPauses = { a6: PAUSES.a6 };
+// The Library's Team rules with two undecided suggestions: one for a repository, one for the whole team.
+if (scene === "knowledge-suggested") {
+  Object.assign(daemon.data, teamChatScene());
+  daemon.data.chat!.rules = { rules: [{ name: "team/check-inputs", text: "Validate every input at the edge of the service.", scope: { kind: "org" } }], version: 1 };
+  daemon.chatSuggestions = [
+    { suggestion: "sg_timeout", text: "Set a timeout on every HTTP call.", repo: "github.com/acme/search", branches: 3, people: ["Maya Chen", "Sam Ortiz"], at: Date.now() / 1000 - 3600 },
+    { suggestion: "sg_names", text: "Name test files after the module they cover.", repo: null, branches: 0, people: ["Maya Chen"], at: Date.now() / 1000 - 7200 },
+  ];
+}
+
 // A repo with no knowledge yet: the empty state that says how it gets there.
 if (scene === "knowledge-empty") {
   daemon.data.decisions = [];
@@ -591,18 +633,42 @@ if (libraryScene) {
 }
 // The Inbox's frames (shots/inbox.ts): the queue, news only, all clear, loading, many items.
 const inboxScene = scene.startsWith("inbox");
+const setAsideScene = scene.startsWith("inbox-set-aside");
 if (inboxScene) {
   if (scene === "inbox-empty" || scene === "inbox-clear") daemon.data.inbox = [];
-  else if (inboxDesignSteps[scene]) prepareInboxDesign(daemon);
+  else if (inboxDesignSteps[scene]) prepareInboxDesign(daemon, setAsideScene, scene === "inbox-set-aside-message");
   else daemon.data.inbox = scene === "inbox-news" ? inboxNews : scene === "inbox-many" ? inboxMany : inboxMain;
+  if (scene === "inbox-quiet") {
+    prepareInboxDesign(daemon, false, false);
+    localStorage.removeItem("brindle.inbox.chatHintDismissed");
+    daemon.data.inbox = [inboxMain[0]!, { ...inboxMain[2]!, kind: "proposed_checks", reason: "Proposed checks", agent_id: "sup-0", root_id: "sup-0", detail: "Proposed checks for acme-api" } as never, ...inboxNews.slice(2)];
+  }
   if (scene === "inbox-empty" && daemon.data.account?.signed_in) {
     daemon.data.account = { ...daemon.data.account, orgs: [] };
   }
-  if (scene === "inbox" || scene === "inbox-clear" || scene === "inbox-thread") seedDoneToday();
+  if (scene === "inbox" || scene === "inbox-quiet" || scene === "inbox-clear" || scene === "inbox-thread") seedDoneToday();
   else localStorage.removeItem("brindle.inbox.triage");
 }
 // Team chat (shots/teamChat.ts; app/e2e/chat.e2e.ts): a mention in #general, listed in the Inbox.
-if (scene === "chat") Object.assign(daemon.data, teamChatScene());
+if (scene === "chat" || scene.startsWith("chat-doc-finder")) Object.assign(daemon.data, teamChatScene());
+if (scene.startsWith("chat-doc-finder")) {
+  const now = Date.now() / 1000;
+  daemon.data.libraryDocs = [
+    { doc_id: "warmup", title: "Cold-start cache warm-up", kind: "plan", summary: "A cold start spends ninety seconds filling the cache before the first request is served. This plan warms the three hottest key ranges first and lets the rest fill in the background.\n\nGoal: first request under thirty seconds, with no change to steady-state memory.", created_by: "u_maya", updated_at: now - 7200 },
+    { doc_id: "release", title: "Release 0.9 checklist", kind: "plan", created_by: "u_jon", updated_at: now - 86400 },
+    { doc_id: "v_budget", title: "Warm-up budget per region", kind: "design", draft: { repo: REPO, session: "sup-42" }, summary: "How many seconds of warm-up each region can spend before it starts taking traffic.", created_by: "u_david", updated_at: now - 90000 },
+    { doc_id: "index", title: "Index rebuild moves to nightly", kind: "decision", created_by: "u_jon", updated_at: now - 4 * 86400 },
+    { doc_id: "notes", title: "First-run screens", kind: "design", created_by: "u_maya", updated_at: now - 5 * 86400 },
+  ];
+  daemon.data.chat!.channelPlans = { c_general: [
+    { id: "warmup", title: "Cold-start cache warm-up", stage: "in_review", can_open: true },
+    { id: "release", title: "Release 0.9 checklist", stage: "approved", can_open: true },
+  ] };
+  daemon.data.chat!.members.c_general = [
+    { sub: "u_david", name: "David", can_open_plan: true }, { sub: "u_maya", name: "Maya", can_open_plan: true },
+    { sub: "u_jon", name: "Jon", can_open_plan: true },
+  ];
+}
 // A plan's parts shared out between people (shots/planParts.ts), on the Board and in a channel's Plans panel.
 if (planPartsScene(scene)) preparePlanParts(daemon.data);
 // UC-92: the same organization with Team chat switched off; the daemon's cache was deleted with it.
@@ -610,13 +676,24 @@ if (scene === "chat-off") daemon.data.chat = { ...teamChatScene().chat, state: {
 // Settings › Library (shots/libraryUx.ts): the person's Library switches, which the fake daemon doesn't serve.
 if (libraryUxScene(scene)) prepareLibraryUx(daemon, scene);
 const client = daemon.client();
+if (scene.startsWith("chat-doc-finder")) {
+  const readDoc = client.doc.bind(client);
+  client.doc = async (id, ...args) => {
+    const doc = await readDoc(id, ...args);
+    return id === "warmup" ? { ...doc, design: { rev: 1, reviewers: [{ sub: "u_maya" }, { sub: "u_jon" }], sign_offs: [{ sub: "u_maya", rev: 1 }] } } : doc;
+  };
+}
+if (scene === "chat-shared-plan") {
+  sharedPlanScene(daemon, client);
+  if (daemon.data.account?.signed_in) daemon.data.account = { ...daemon.data.account, name: "David Rivera" };
+}
 // The @brindle journey (shots/teamBrindle.ts; app/e2e/team-chat-brindle.e2e.ts), as David or as Sam.
 if (scene === "team-brindle" || scene === "team-brindle-sam") teamBrindleScene(daemon, client, scene === "team-brindle" ? "david" : "sam");
 if (libraryUxScene(scene)) installLibraryUx(client, scene);
 if (libraryScene) installLibrary(client);
 if (planPartsScene(scene)) installPlanParts(client, scene);
 if (inboxScene) installThreads(client);
-if (inboxDesignSteps[scene] && scene !== "inbox-empty") installInboxThreads(client);
+if ((inboxDesignSteps[scene] || scene === "inbox-quiet") && scene !== "inbox-empty" && !setAsideScene) installInboxThreads(client);
 // Loading: the first inbox never arrives.
 if (scene === "inbox-loading") Object.assign(client, { inbox: () => new Promise(() => {}) });
 const sync = startSync({ client, store, connect: daemon.connect });
@@ -682,6 +759,7 @@ const OPENS: Record<string, string> = {
   "new-conflict": 'css:button[aria-label="Other ways to start"]',
   "new-codex-only": "Options ▾",
   "library-plan": 'css:li[data-doc="d_cloud"] button',
+  "library-kept-history": 'css:[data-testid="kept-k_1"]',
   "session-review-diff": "Review changes →",
   "session-review-diff-split": "Review changes →",
   "update-downloading": 'css:[data-testid="app-update-now"]',
@@ -719,6 +797,11 @@ const typeGoal = () => {
 };
 
 const THEN: Record<string, () => void> = {
+  "library-kept-history": () => {
+    document.querySelector<HTMLButtonElement>('[data-testid="kept-reader"] button[aria-pressed]')?.click();
+    // The panel is drawn by the next frame.
+    requestAnimationFrame(() => document.querySelector<HTMLButtonElement>('[data-revision="3"] button')?.click());
+  },
   "new-runs-on-key": typeGoal,
   "new-runs-on-sub": typeGoal,
   terminal: () => {
@@ -773,7 +856,44 @@ const THEN: Record<string, () => void> = {
 // sceneSteps.ts (the page-only scenes) or in OPENS and THEN above; sceneReady.ts runs it and marks the page ready
 // only once the scene's screen shows what it is named after.
 void sync.idle().then(() => {
-  const step = inboxDesignSteps[scene] ?? planPartsSteps[scene] ?? STEPS[scene] ?? {};
+  const step = scene.startsWith("chat-doc-finder") ? {
+    open: "css:[aria-label='Add to message']",
+    then: () => {
+      press("css:[aria-label='Link a Library document']");
+      requestAnimationFrame(() => {
+        const input = need(document.querySelector<HTMLInputElement>('[aria-label="Library document to link"]'), "document search");
+        const search = scene === "chat-doc-finder-search" || scene === "chat-doc-finder-local" ? "warm" : scene === "chat-doc-finder-empty" ? "wram-up" : "";
+        if (search) {
+          Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")?.set?.call(input, search);
+          input.dispatchEvent(new Event("input", { bubbles: true }));
+        }
+        requestAnimationFrame(() => {
+          if (scene === "chat-doc-finder-local") {
+            const row = [...document.querySelectorAll<HTMLElement>('[role="option"]')].find((el) => el.textContent?.includes("Warm-up budget"));
+            need(row, "local plan row").dispatchEvent(new MouseEvent("mouseover", { bubbles: true }));
+          }
+          if (scene === "chat-doc-finder-picked") {
+            const row = [...document.querySelectorAll<HTMLElement>('[role="option"]')].find((el) => el.textContent?.includes("Cold-start"));
+            need(row, "plan row").click();
+            requestAnimationFrame(() => {
+              const box = need(document.querySelector<HTMLTextAreaElement>('[data-testid="composer"] textarea'), "message box");
+              Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")?.set?.call(box, "Draft is up for the warm-up. Thoughts before Thursday?");
+              box.dispatchEvent(new Event("input", { bubbles: true }));
+            });
+          }
+        });
+      });
+    },
+    shows: () => {
+      need(document.querySelector(scene === "chat-doc-finder-picked" ? '[data-testid="library-linked"]' : '[aria-label="Find a Library document"]'), "document finder state");
+      if (scene === "chat-doc-finder-picked" && !document.querySelector<HTMLTextAreaElement>('[data-testid="composer"] textarea')?.value) throw new Error("message draft was not applied");
+      if (scene === "chat-doc-finder-local") need(document.querySelector('[role="option"][data-doc="v_budget"][aria-selected="true"]'), "local plan preview");
+      if (scene === "chat-doc-finder-search" || scene === "chat-doc-finder-empty") {
+        const input = need(document.querySelector<HTMLInputElement>('[aria-label="Library document to link"]'), "document search");
+        if (input.value !== (scene === "chat-doc-finder-search" ? "warm" : "wram-up")) throw new Error("document search was not applied");
+      }
+    },
+  } : inboxDesignSteps[scene] ?? planPartsSteps[scene] ?? STEPS[scene] ?? {};
   runScene(
     scene,
     {

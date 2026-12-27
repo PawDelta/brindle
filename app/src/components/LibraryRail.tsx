@@ -151,6 +151,8 @@ export interface LibraryRailProps {
   repos?: Repos | null;
   navigate(route: Route): void;
   onBack(): void;
+  /* The place Back goes to, when the Library was opened from a page. */
+  backTo?: string;
   onCreateFolder?: CreateFolder;
   onMoveDoc?(doc: string, scope: string, folder: string): Promise<void> | void;
 }
@@ -158,7 +160,7 @@ export interface LibraryRailProps {
 const NO_DOCS: AnalysisDoc[] = [];
 const NO_RECORDS = new Map<string, DesignRecord>();
 
-export function LibraryRail({ route, counts = {}, folders = [], docs = NO_DOCS, records = NO_RECORDS, repos, navigate, onBack, onCreateFolder, onMoveDoc }: LibraryRailProps) {
+export function LibraryRail({ route, counts = {}, folders = [], docs = NO_DOCS, records = NO_RECORDS, repos, navigate, onBack, backTo, onCreateFolder, onMoveDoc }: LibraryRailProps) {
   const view = libraryView(route);
   // r2: Team rules is a Team chat entry, listed while chat is on (or while it is the view open).
   const store = useContext(StoreContext);
@@ -188,8 +190,9 @@ export function LibraryRail({ route, counts = {}, folders = [], docs = NO_DOCS, 
   };
   return (
     <div className="ink-controls flex min-h-0 flex-1 flex-col gap-1 overflow-auto" data-testid="library-rail">
-      <button type="button" onClick={backConv ? () => navigate({ screen: "chat", conv: backConv }) : onBack} className="self-start rounded px-2 py-1 text-left text-[12.5px] text-ink-2 hover:bg-surface-2 hover:text-ink">
-        ← {backConv ? `# ${backName ?? backConv}` : "Sessions"}
+      {/* Opened from a page, back there; else a channel's board goes to its channel. */}
+      <button type="button" onClick={backTo === undefined && backConv ? () => navigate({ screen: "chat", conv: backConv }) : onBack} className="self-start rounded px-2 py-1 text-left text-[12.5px] text-ink-2 hover:bg-surface-2 hover:text-ink">
+        ← {backTo ?? (backConv ? `# ${backName ?? backConv}` : "Sessions")}
       </button>
       <nav aria-label="Library" className="flex flex-col gap-px">
         <Row glyph="▤" label="All plans" count={counts.all} on={picked} onClick={() => go({})} />

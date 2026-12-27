@@ -57,14 +57,18 @@ it.each([
     : [];
   const harness = connectDaemon(daemon, client);
   harness.store.dispatch({ type: "account", account });
+  const onBack = vi.fn();
   if (surface === "inbox") {
-    render(inTestContext(<InboxDesign client={client} docId={design.id} onBack={() => {}} refresh={harness.sync.refresh} />,
+    render(inTestContext(<InboxDesign client={client} docId={design.id} onBack={onBack} refresh={harness.sync.refresh} />,
       harness, { sessions: true }));
   } else {
-    render(inTestContext(<SharedDesignReader client={client} docId={design.id} onBack={() => {}} refresh={harness.sync.refresh} />, harness));
+    render(inTestContext(<SharedDesignReader client={client} docId={design.id} onBack={onBack} refresh={harness.sync.refresh} />, harness));
   }
 
   const prompt = await screen.findByTestId("org-switch-prompt");
+  // The page that couldn't open the plan goes back on Esc, as its button says.
+  fireEvent.keyDown(document.body, { key: "Escape" });
+  expect(onBack).toHaveBeenCalledOnce();
   expect(harness.store.getState().inbox).toEqual([]);
   const button = within(prompt).getByRole("button");
   const label = button.textContent;
@@ -293,7 +297,7 @@ it("a teammate signs off through the Library, keeps a draft across a stale write
   await act(async () => fireEvent.click(within(screen.getByTestId("thread-draft")).getByRole("button", { name: "Comment" })));
   expect(screen.getByRole("alert")).toBeTruthy();
   expect((box() as HTMLTextAreaElement).value).toBe("Which VM?");
-  expect(screen.getByTestId("plan-rev").textContent).toBe("rev 2");
+  expect(screen.getByTestId("plan-doc").dataset.revision).toBe("2");
 
   answer = async () => (doc = { ...doc, signed_off: true });
   await act(async () => fireEvent.click(screen.getByTestId("plan-sign-off")));

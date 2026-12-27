@@ -262,6 +262,15 @@ def test_closing_a_session_stops_and_hides_all_its_agents_but_keeps_their_work(d
     monkeypatch.setattr(agents, "_stop", lambda db_, a: stopped.append(a.id))
     monkeypatch.setattr(procs, "stop", lambda *a, **k: None)
     monkeypatch.setattr(sessions_mod, "live", lambda *a, **k: [])     # no tmux to ask
+
+    def unconfirmed(*args):
+        raise procs.Unlisted("could not confirm exit")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(agents, "_stop", unconfirmed)
+        code, reply = _send("POST", "/v1/agents/wk1/close")
+        assert (code, reply["error"]["code"]) == (503, "busy")
+        assert db.get_agent("wk1").dismissed_at is None
     for _ in range(2):         # the second close finds nothing left to do
         code, reply = _send("POST", "/v1/sessions/sup/close")
         assert code == 200, reply

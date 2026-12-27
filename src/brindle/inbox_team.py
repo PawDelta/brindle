@@ -40,6 +40,8 @@ SHARED, ACCESS = "shared_with_you", "access_requested"
 PROGRESS = "signoff_progress"       # the Inbox's own kind for a design's sign-offs ("signed_off" is the
                                     # author's local card once every sign-off is in)
 WAITING_APPROVAL = "waiting_approval"  # a local, quiet row for approval I asked for
+SENT_WORK = "sent_work_request"
+WAITS_UNAVAILABLE = "team_waits_unavailable"
 # Plan ownership (the web repo's docs/design/plan-ownership/server.md 2.5): one row per person and plan
 # (ownership:<doc_id>), a newer change replacing an older one, holding who did it ("by") and the owner now.
 TAKEN, RELEASED = "plan_taken", "plan_released"
@@ -58,18 +60,20 @@ OWNERSHIP_REASON = {TAKEN: "Took your plan", RELEASED: "Released the plan", ASSI
 FEED_KINDS = (REVIEW, SIGNED, COMMENT, CHANGES, SHARED, ACCESS, *OWNERSHIP)
 # Team chat (docs/design/team-chat/spec.md 5.9, card c2): rows that point at no design, each holding the
 # message's organization, conversation, sequence and sender. The server's kind -> the Inbox's.
+# A team rule suggestion is decided in the Library's Suggested group, never as an Inbox row: the feed sends
+# no "rule_suggestion" rows, and an unknown kind is dropped like any other.
 CHAT_KINDS = {"mention": "chat_mention", "direct": "chat_direct", "thread_reply": "chat_thread_reply",
               "question": "chat_question", "answer": "chat_answer", "told": "chat_told",
-              "work_request": "chat_work_request", "permission": "permission", "rule_suggestion": "chat_rule_suggestion"}
+              "work_request": "chat_work_request", "permission": "permission"}
 CHAT_REASON = {"mention": "Mentioned you", "direct": "Sent you a message", "thread_reply": "Replied in a thread",
                "question": "Asked you", "answer": "Answered", "told": "Sent you a request",
-               "work_request": "Asked for work", "permission": "Asks permission", "rule_suggestion": "Suggests a rule"}
+               "work_request": "Asked for work", "permission": "Asks permission"}
 NEW_KINDS = (PROGRESS, COMMENT, SHARED, ACCESS, *OWNERSHIP)     # Inbox kinds that only exist with the team Inbox
 # Rows that ask nothing of the person: a teammate's action, or an admin's notice
 # (the owner-approved Inbox lists notices under From the team). Every other kind
 # waits on them, a review request among them: the plan can't go on until they review it,
 # and a plan assigned to them: it is theirs to build now.
-TEAM_KINDS = (PROGRESS, WAITING_APPROVAL, COMMENT, SIGNED, SHARED, CHANGES, "org_notice", "plan_approved",
+TEAM_KINDS = (PROGRESS, WAITING_APPROVAL, SENT_WORK, WAITS_UNAVAILABLE, COMMENT, SIGNED, SHARED, CHANGES, "org_notice", "plan_approved",
               "plan_compared", TAKEN, RELEASED, MOVED, ADMIN_RELEASED, AS_BUILT, PART_MOVED)
 MAX_KEYS = 200                      # per POST /me/inbox/read
 

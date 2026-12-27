@@ -27,7 +27,9 @@ def test_items_enriches_visible_questions(db, tmp_path, monkeypatch, kind):
     owner = "reader"
     question = "Does runbook.md cover certificate rotation?"
     monkeypatch.setattr(inbox, "_my_identity", lambda *_: (owner, None))
-    monkeypatch.setattr(inbox_related, "_BUDGET", 1)
+    # These check what is found, not how fast: a busy machine must not cut a lookup short.
+    monkeypatch.setattr(inbox_related, "_BUDGET", 60)
+    monkeypatch.setattr(inbox_related, "_SEARCH_BUDGET", 60)
     dotgit = tmp_path / ".git"
     gitdir = dotgit
     if kind == "question":
@@ -102,7 +104,9 @@ def test_items_uses_verified_related_access(db, tmp_path, monkeypatch, access):
     owner = "reader"
     name, org = "Current", "same"
     monkeypatch.setattr(inbox, "_my_identity", lambda *_: (owner, None))
-    monkeypatch.setattr(inbox_related, "_BUDGET", 1)
+    # These check what is found, not how fast: a busy machine must not cut a lookup short.
+    monkeypatch.setattr(inbox_related, "_BUDGET", 60)
+    monkeypatch.setattr(inbox_related, "_SEARCH_BUDGET", 60)
     monkeypatch.setattr(visuals, "enabled", lambda: True)
     monkeypatch.setattr(company_identity, "_setup", lambda: None)
     db.add_workspace(Workspace("ws", repo, "Project", "main", "main", None, repo, None, "root", 1))

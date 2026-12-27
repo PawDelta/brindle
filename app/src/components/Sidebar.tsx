@@ -3,7 +3,7 @@
    In the rail, the logo; Inbox, the one place anything about attention
    shows in the sidebar (the Inbox page, in the main area, is where it is
    read and answered); Chat and Sessions, which show their list in the
-   panel and leave the page as it is; and the Library. In Chat's panel, its
+   panel and the page last open there; and the Library. In Chat's panel, its
    channels and direct messages. In Sessions', New session; the selected
    session's context (SessionContext: its goal with milestones, progress
    and checks, and the one lifecycle that carries its PR step); a handle
@@ -36,7 +36,7 @@ import type { DaemonClient } from "../api/client";
 import { DaemonContext } from "../api/context";
 import { openExternal, type OpenUrl } from "../api/open";
 import type { AgentDTO, GoalDTO, SessionDTO, WorkspaceDTO } from "../api/schema";
-import { inLibrary, inProfileRail, railPage, readLastSession, routeSession, settingsTab, visibleSettingsTab, type Route, type SessionRef } from "../routes";
+import { inLibrary, inProfileRail, inRail, pageThere, railPage,readLastSession, routeSession, settingsTab, visibleSettingsTab, type Route, type SessionRef } from "../routes";
 import { BellOffIcon, GearIcon, InboxIcon } from "./icons";
 import { ChatPlaceIcon, InboxPlaceIcon, LibraryPlaceIcon, NewSessionIcon, PausedBellIcon, PrivateLockIcon, SessionsPlaceIcon, SettingsToolIcon } from "./placeIcons";
 import { StateMark, stateAppearance, type DotTone, type Mark, type StateAppearance } from "./StateMark";
@@ -59,7 +59,7 @@ import { agentIds, sessionTree, type AgentNode } from "../screens/Session/tree";
 import { useContinue } from "../screens/Session/useContinue";
 import { useRailWidth } from "../screens/Session/Visuals/ReviewRail";
 import { sidebarWaitingCount, subscribeInboxAttention } from "../store/appUpdates";
-import { cliStatus, formatAge, isFinished, isPastWorker, isPaused, pausedNow, shownStatus, type CliStatus } from "../store/overview";
+import { cliStatus, formatAge, isFinished, isPaused, pausedNow, shownStatus, type CliStatus } from "../store/overview";
 import { useSessions } from "../store/sessions";
 import { useAppState, useStore } from "../store/useStore";
 import { accountTicket, type AppState } from "../store/store";
@@ -78,6 +78,10 @@ import { TerminalToggle, useTerminals } from "./TerminalPanel";
 
 export interface SidebarProps {
   onBackFromSettings?(): void;
+  /* A place clicked over its own page under Settings or the Library: back to that page. */
+  onLeaveRail?(): void;
+  /* The place Settings' and the Library's Back goes to, when they were opened from a page. */
+  backTo?: string;
   /* The rail's Library button and ⌘L: opens the Library, or from it, goes back (the app's own;
      without one the button opens the Library and goes back as "← Sessions" does). */
   onToggleLibrary?(): void;
@@ -115,7 +119,8 @@ function AccountPill({ route, navigate }: Pick<SidebarProps, "route" | "navigate
   const name = !account ? "" : account.signed_in ? account.name?.trim() || account.email?.trim() || "Signed in" : "Sign in";
   const [editing, setEditing] = useState(false);
   // The avatar is its own button laid over the pill's (a button can't hold one): it opens the photo's
-  // sheet, the rest goes on to Account › Usage.
+  // sheet, the rest goes on to Account › Usage. Under the rail alone the avatar is all of the pill, so it
+  // opens Account.
   return (
     <>
       <span className="relative flex min-w-0">
@@ -132,7 +137,7 @@ function AccountPill({ route, navigate }: Pick<SidebarProps, "route" | "navigate
           <AccountAvatar small />
           {name && <span className="hidden min-w-0 truncate text-[12.5px] @[200px]/foot:block" data-testid="profile-name">{name}</span>}
         </button>
-        <button type="button" aria-label="Profile photo" title="Profile photo" data-testid="profile-photo-button" className="absolute left-1 top-1/2 size-6 -translate-y-1/2 rounded-full focus-visible:outline-2 focus-visible:outline-ink" onClick={() => setEditing(true)} />
+        <button type="button" aria-label="Profile photo" title="Profile photo" data-testid="profile-photo-button" className="absolute left-1 top-1/2 hidden size-6 -translate-y-1/2 rounded-full @[200px]/foot:block focus-visible:outline-2 focus-visible:outline-ink" onClick={() => setEditing(true)} />
       </span>
       {editing && client && <ProfilePhotoSheet client={client} onClose={() => setEditing(false)} />}
     </>
@@ -161,7 +166,7 @@ function PauseMarker() {
 }
 
 /* The rail's places. Inbox and Library open their pages; Chat and Sessions show their list in the
-   panel and leave the page as it is. */
+   panel and open the page the person last had there. */
 type Place = "inbox" | "chat" | "sessions" | "library";
 type List = "chat" | "sessions";
 
@@ -202,13 +207,22 @@ function PlaceButton({ place, label, icon, on, unread = false, says, keys, mark,
   );
 }
 
-/* Team chat's place, while it has one: what its rows' marks add up to. */
-function useChatPlace(): { shown: boolean; mentions: number; unread: boolean } {
+/* Team chat's place, while it has one: what its rows' marks add up to. `needs` counts what is for the
+   person (mentions and direct messages), `uncounted` is a direct message for them that has no count yet,
+   and `says` names it all. */
+function useChatPlace(): { shown: boolean; needs: number; uncounted: boolean; unread: boolean; says?: string } {
   const shown = useAppState((s) => chatListed(s.chat));
   const order = useAppState((s) => s.chat.order);
   const convs = useAppState((s) => s.chat.convs);
   const marks = shown ? order.flatMap((c) => (convs[c] && convs[c].type !== "session" ? [convMark(convs[c])] : [])) : [];
-  return { shown, mentions: marks.reduce((n, m) => n + m.count, 0), unread: marks.some((m) => m.state !== "none") };
+  const sum = (state: string) => marks.reduce((n, m) => n + (m.state === state ? m.count : 0), 0);
+  const mentions = sum("mention");
+  const direct = sum("direct");
+  const unread = marks.some((m) => m.state !== "none");
+  const uncounted = marks.some((m) => m.state === "direct" && m.count === 0);
+  const says = [mentions > 0 && `${mentions} ${mentions === 1 ? "mention" : "mentions"}`,
+    direct > 0 ? `${direct} ${direct === 1 ? "direct message" : "direct messages"}` : uncounted && "direct message"].filter(Boolean).join(", ");
+  return { shown, needs: mentions + direct, uncounted, unread, says: says || (unread ? "unread" : undefined) };
 }
 
 /* The Library's place: a dot while designs wait on the person. Pressed again, or ⌘L, it goes back to
@@ -514,8 +528,9 @@ function RowClose({ root, onClose, list }: { root: string; onClose: CloseRow; li
 /* What an agent at rest is: through with its turn, stopped, or gone. */
 const AT_REST = new Set(["idle", "done", "paused", "exited"]);
 
+const busy = (status: string) => status === "processing" || status === "starting";
+
 function sessionWorking(session: SessionDTO, agents: AgentDTO[], alive: Record<string, boolean>) {
-  const busy = (status: string) => status === "processing" || status === "starting";
   return (alive[session.id] !== false && busy(session.status))
     || agents.some((a) => alive[a.id] !== false && busy(a.status));
 }
@@ -797,7 +812,7 @@ function InboxPlace({ route, on, onOpen }: Pick<SidebarProps, "route"> & { on: b
     <PlaceButton place="inbox" label="Inbox" icon={<InboxPlaceIcon />} on={on} unread={total > 0} says={total > 0 ? needYou(total) : undefined}
       aria-current={route.screen === "inbox" ? "page" : undefined} data-testid="inbox-link" data-walkthrough="inbox" onClick={onOpen}
       mark={total > 0 && (
-        <span key={pulse} className="place-nb" data-inbox data-wide={total > 9 || undefined} data-pulse={pulse > 0 || undefined} data-testid="inbox-badge" aria-hidden>
+        <span key={pulse} className="place-nb" data-wide={total > 9 || undefined} data-pulse={pulse > 0 || undefined} data-testid="inbox-badge" aria-hidden>
           {capped(total)}
         </span>
       )} />
@@ -845,12 +860,13 @@ function ChatGroups({ route, navigate }: Pick<SidebarProps, "route" | "navigate"
   const open = (conv: string) => navigate({ screen: "chat", conv });
   const row = (r: (typeof rows)[number]) => {
     const current = route.screen === "chat" && route.conv === r.conv;
-    // c2's marks (UC-60, UC-61): a bold name for unread messages, direct ones included, and a number only
-    // for mentions; a muted conversation shows only a mention. The button's name says the same.
+    // c2's marks (UC-60, UC-61): a bold name for unread messages, and with it a number in the "needs you"
+    // colour for mentions and for a direct conversation's unread messages (a dot in that colour until they
+    // are counted); a muted conversation shows only a mention. The button's name says the same.
     const mark = convMark(r);
     const people = r.type === "dm" ? peopleFor(r) : undefined;
     const label = convTitle(r, people);
-    const says = [label, mark.count > 0 ? `${mark.count} ${mark.count === 1 ? "mention" : "mentions"}` : mark.state === "unread" && "unread", r.muted && "muted"].filter(Boolean).join(", ");
+    const says = [label, mark.state === "mention" ? `${mark.count} ${mark.count === 1 ? "mention" : "mentions"}` : mark.state === "direct" && mark.count > 0 ? `${mark.count} unread` : mark.state !== "none" && "unread", r.muted && "muted"].filter(Boolean).join(", ");
     return (
       <li key={r.conv}>
         <button type="button" aria-label={says} data-conv={r.conv} data-mark={mark.state} data-muted={r.muted || undefined} aria-current={current ? "page" : undefined} onClick={() => open(r.conv)}
@@ -862,7 +878,8 @@ function ChatGroups({ route, navigate }: Pick<SidebarProps, "route" | "navigate"
             </span>
           ) : <span className="size-5 shrink-0 rounded-full border border-line bg-surface-2" aria-hidden="true" />}
           <span className={`min-w-0 flex-1 truncate ${mark.state !== "none" ? "font-semibold" : ""} ${r.muted ? "text-ink-3" : mark.state !== "none" ? "text-ink" : ""}`}>{label}</span>
-          {mark.count > 0 && <span className="min-w-[18px] shrink-0 rounded-full bg-surface-2 px-[5px] text-center font-mono text-[11px] font-semibold leading-[18px] text-ink" data-testid="conv-count">{mark.count}</span>}
+          {mark.count > 0 && <span className="min-w-[18px] shrink-0 rounded-full bg-sap px-[5px] text-center font-mono text-[11px] font-semibold leading-[18px] text-on-sap" data-testid="conv-count">{mark.count}</span>}
+          {mark.state === "direct" && mark.count === 0 && <span className="mr-[5.5px] size-[7px] shrink-0 rounded-full bg-sap" data-testid="conv-dot" aria-hidden="true" />}
           {r.muted && <span aria-hidden="true" className="flex shrink-0 text-ink-3"><BellOffIcon size={12} /></span>}
         </button>
       </li>
@@ -974,7 +991,7 @@ const samePage = (a: Route, b: Route) =>
    beside it is no card). Someone with a Chat place (`chat`, chatListed) keeps the sidebar: their channels are in it. */
 export const firstRunRail = (repos: readonly unknown[] | null, route: Route, chat: boolean) => repos !== null && repos.length === 0 && route.screen === "new" && !chat;
 
-export function Sidebar({ route, navigate, refresh, openUrl, onBackFromSettings, onToggleLibrary, libraryCounts }: SidebarProps) {
+export function Sidebar({ route, navigate, refresh, openUrl, onBackFromSettings, onLeaveRail, backTo, onToggleLibrary, libraryCounts }: SidebarProps) {
   const tab = settingsTab(route);
   const chat = useAppState((s) => chatServed(s.chat));
   // Drops an open New message on an account change.
@@ -998,17 +1015,22 @@ export function Sidebar({ route, navigate, refresh, openUrl, onBackFromSettings,
   const libraryDocs = useLibraryDocs(folderClient, libraryOpen, useLibraryChanges());
   const inbox = useAppState((s) => s.inbox);
   const docStageCounts = useMemo(() => stageCounts(libraryDocs.docs, docQueue(inbox), libraryDocs.records), [inbox, libraryDocs]);
-  const { repos, sessions, error: feedError, closeError, close, after } = useSessions();
+  const { repos, sessions, error: feedError, closeError, close, after, hidden } = useSessions();
   const [cursor, setCursor] = useState<string | null>(null);
   const [split, setSplit] = useState(readSplit);
   const [pausedOpen, setPausedOpen] = useState(readPausedOpen);
   const list = useRef<HTMLElement>(null);
-  // The place that is on in the rail, and the list in the panel (the last of Chat and Sessions: the Inbox
-  // keeps it beside its page). Both follow the page until the person picks another.
+  // The place that is on in the rail, and the list in the panel (the last of Chat and Sessions: on the Inbox
+  // it is hidden, still mounted). Both follow the page until the person picks another.
   const [picked, setPlace] = useState<Place | null>(() => placeOf(route) ?? null);
   const [lastPanel, setPanel] = useState<List>(() => (placeOf(route) === "chat" ? "chat" : "sessions"));
-  // The list asked for from Settings or the Library, for when the page it goes back to is there.
-  const asked = useRef<List | null>(null);
+  // The pages last open in Chat and in Sessions, without what was open over them.
+  const lastPages = useRef<Partial<Record<List, Route>>>({});
+  // The page Settings or the Library goes back to, which stays as it was left meanwhile (a draft on it too).
+  const under = useRef(route);
+  // The place just picked in the rail, and the page asked for (none: the one Settings or the Library goes back
+  // to). It is shown once that page is, a narrow window's list over it; a move the person cancels leaves nothing.
+  const asked = useRef<{ list: List; to?: Route } | null>(null);
   // A narrow window has no room for the lists beside the page: a place opens its own over it (`peek`, never
   // set while there is room, or Escape would close nothing instead of what is open on the page).
   const { folded: narrow } = useRailWidth(LISTS_FOLD, "window");
@@ -1019,17 +1041,28 @@ export function Sidebar({ route, navigate, refresh, openUrl, onBackFromSettings,
   const opener = useRef<HTMLButtonElement>(null);
   useDismiss(peek, () => setPeek(false), opener, frame);
   const chatPlace = useChatPlace();
+  const chatOn = useAppState((s) => s.chat.on);
   const panel: List = chatPlace.shown ? lastPanel : "sessions";
   const place = picked === "chat" ? panel : picked;
   const swapped = railOpen || libraryOpen;
   const showPanel = (next: List) => (e: ReactMouseEvent<HTMLButtonElement>) => {
     opener.current = e.currentTarget;
-    setPlace(next);
-    setPanel(next);
-    if (swapped) {
-      asked.current = next;
-      back();
-    } else setPeek(narrow && !(peek && place === next));
+    const from = placeOf(swapped ? under.current : route);
+    // With Team chat off its list only says so: there is no page to open. It shows beside the page, or
+    // beside the session's from the Inbox, which stands alone.
+    const off = next === "chat" && !chatOn;
+    if (from === next || (off && from !== "inbox")) {
+      setPlace(next);
+      setPanel(next);
+      if (swapped) {
+        asked.current = { list: next };
+        (onLeaveRail ?? back)();
+      } else setPeek(narrow && !(peek && place === next));
+      return;
+    }
+    const to = pageOf(off ? "sessions" : next);
+    asked.current = { list: next, to };
+    navigate(to);
   };
   const orgName = useAppState((s) => s.account?.orgs?.find((o) => o.id === s.chat.org)?.name);
   const noRefresh = useCallback(() => Promise.resolve(), []);
@@ -1050,11 +1083,23 @@ export function Sidebar({ route, navigate, refresh, openUrl, onBackFromSettings,
     return listed(readLastSession()) ?? (all[0] ? { root: all[0].session.id, repo: all[0].repo } : null);
   }, [route, all]);
 
+  // Where a place in the rail goes: its last page while that is still there, else its first one.
+  const convs = useAppState((s) => s.chat.convs);
+  const pageOf = (next: List): Route => {
+    const last = lastPages.current[next];
+    const there = last && pageThere(last, convs, (ref) => all.some((r) => r.session.id === ref.root && r.repo === ref.repo));
+    if (there) return last;
+    if (next === "chat") return { screen: "channels" };
+    return selected ? { screen: "session", ...selected, agent: selected.root } : { screen: "new" };
+  };
+
   const workspaces = useAppState((s) => s.workspaces);
   const alive = useAppState((s) => s.alive);
-  const runningAgents = useMemo(() => workspaces.flatMap((ws) => ws.agents ?? []).filter((a) =>
-    !isPastWorker(a) && !["paused", "done", "failed"].includes(a.status) && alive[a.id] !== false,
-  ).length, [workspaces, alive]);
+  // Only what a row below shows at work: not one at rest, nor one of no session (a command-line review, a question's reader).
+  const runningAgents = useMemo(() => {
+    const members = new Set(all.flatMap(({ session }) => [...agentIds(sessionTree(workspaces, session.id, hidden))]));
+    return workspaces.flatMap((ws) => ws.agents ?? []).filter((a) => members.has(a.id) && busy(a.status) && alive[a.id] !== false).length;
+  }, [workspaces, alive, all, hidden]);
 
   // The panel follows the page on each navigation; a sheet opening or closing over the session
   // (a visual, Review changes) isn't one, so Back finds the panel as it was left.
@@ -1062,11 +1107,16 @@ export function Sidebar({ route, navigate, refresh, openUrl, onBackFromSettings,
   useLayoutEffect(() => {
     const was = lastRoute.current;
     lastRoute.current = route;
-    // A list opened over the page goes with any move, a sheet's too; one just asked for opens over the page it is back on.
-    setPeek(narrow && asked.current !== null);
-    if (samePage(was, route)) return;
-    const next = asked.current ?? placeOf(route);
+    // A list opened over the page goes with any move, a sheet's too; one just asked for opens over its page.
+    const list = asked.current && (!asked.current.to || asked.current.to === route) ? asked.current.list : null;
+    const next = list ?? placeOf(route);
+    setPeek(narrow && list !== null);
     asked.current = null;
+    if (placeOf(route) === "chat") lastPages.current.chat = route.screen === "chat" ? { screen: "chat", conv: route.conv, thread: route.thread } : route;
+    // New session's project is its draft's to keep (NewDraft.picked): another may be picked on the page.
+    else if (placeOf(route) === "sessions") lastPages.current.sessions = route.screen === "session" ? { screen: "session", root: route.root, repo: route.repo, agent: route.agent } : { screen: "new" };
+    if (!inRail(route)) under.current = route;
+    if (samePage(was, route)) return;
     if (next !== undefined) setPlace(next);
     if (next === "chat" || next === "sessions") setPanel(next);
   }, [route]);
@@ -1173,8 +1223,10 @@ export function Sidebar({ route, navigate, refresh, openUrl, onBackFromSettings,
 
   if (firstRunRail(repos, route, chatPlace.shown)) return <SlimRail route={route} navigate={navigate} />;
 
+  // The Inbox stands alone: no list beside its page (Settings and the Library still show their own).
+  const alone = place === "inbox" && !swapped;
   // The list on screen: beside the page, or in a narrow window opened over it.
-  const visible = swapped || (narrow && !peek) ? null : panel;
+  const visible = swapped || alone || (narrow && !peek) ? null : panel;
   let index = 0;
   return (
     <aside ref={frame} className="side flex min-h-0 max-w-full shrink-0 flex-col bg-canvas-2 text-[13px] text-ink" aria-label="Sidebar" data-testid="sidebar">
@@ -1187,16 +1239,16 @@ export function Sidebar({ route, navigate, refresh, openUrl, onBackFromSettings,
         <InboxPlace route={route} on={place === "inbox"} onOpen={() => { setPlace("inbox"); setPeek(false); navigate({ screen: "inbox" }); }} />
         {chatPlace.shown && (
           <PlaceButton place="chat" label="Chat" icon={<ChatPlaceIcon />} on={place === "chat"} unread={chatPlace.unread} aria-expanded={visible === "chat"} onClick={showPanel("chat")}
-            says={chatPlace.mentions > 0 ? `${chatPlace.mentions} ${chatPlace.mentions === 1 ? "mention" : "mentions"}` : chatPlace.unread ? "unread" : undefined}
-            mark={chatPlace.mentions > 0 ? <span className="place-nb" data-wide={chatPlace.mentions > 9 || undefined} data-testid="chat-badge" aria-hidden>{capped(chatPlace.mentions)}</span>
-              : chatPlace.unread && <span className="place-dot bg-ink-3" data-testid="chat-dot" aria-hidden />} />
+            says={chatPlace.says}
+            mark={chatPlace.needs > 0 ? <span className="place-nb" data-wide={chatPlace.needs > 9 || undefined} data-testid="chat-badge" aria-hidden>{capped(chatPlace.needs)}</span>
+              : chatPlace.unread && <span className={`place-dot ${chatPlace.uncounted ? "bg-sap" : "bg-ink"}`} data-needs={chatPlace.uncounted || undefined} data-testid="chat-dot" aria-hidden />} />
         )}
         <PlaceButton place="sessions" label="Sessions" icon={<SessionsPlaceIcon />} on={place === "sessions"} aria-expanded={visible === "sessions"} onClick={showPanel("sessions")} />
         <LibraryPlace open={libraryOpen} on={place === "library"} waiting={plansWaiting} onToggle={toggleLibrary} />
       </div>
-      <div className={`side-panel flex min-h-0 shrink-0 flex-col gap-[10px] px-2 ${swapped ? "pt-[18px]" : ""}`} data-testid="side-panel" data-panel={swapped ? undefined : panel} data-peek={swapped ? undefined : peek ? "open" : "closed"}>
-      {railOpen && <SettingsRail tab={tab} page={railPage(route)} onBack={back} onTab={(tab) => navigate({ screen: "settings", tab, repo: "repo" in route ? route.repo : undefined })} onPage={(page) => navigate({ screen: page })} />}
-      {route.screen === "knowledge" && <LibraryRail route={route} counts={{ ...libraryCounts, all: libraryDocs.docs.length, stages: docStageCounts }} folders={folders} docs={libraryDocs.docs} records={libraryDocs.records} repos={repos} onCreateFolder={folderClient ? createFolder : undefined} onMoveDoc={folderClient ? moveDoc : undefined} navigate={navigate} onBack={back} />}
+      <div className={`side-panel flex min-h-0 shrink-0 flex-col gap-[10px] px-2 ${swapped ? "pt-[18px]" : ""}`} data-testid="side-panel" data-panel={swapped ? undefined : panel} data-peek={swapped ? undefined : peek ? "open" : "closed"} data-alone={alone ? "" : undefined}>
+      {railOpen && <SettingsRail tab={tab} page={railPage(route)} onBack={back} backTo={backTo}onTab={(tab) => navigate({ screen: "settings", tab, repo: "repo" in route ? route.repo : undefined })} onPage={(page) => navigate({ screen: page })} />}
+      {route.screen === "knowledge" && <LibraryRail route={route} counts={{ ...libraryCounts, all: libraryDocs.docs.length, stages: docStageCounts }} folders={folders} docs={libraryDocs.docs} records={libraryDocs.records} repos={repos} onCreateFolder={folderClient ? createFolder : undefined} onMoveDoc={folderClient ? moveDoc : undefined} navigate={navigate} onBack={back} backTo={backTo} />}
       <div hidden={swapped} className={swapped ? "hidden" : "contents"}>
       <div className="-mb-1.5 flex h-[60px] shrink-0 items-center gap-1.5 pl-2 pt-2">
         <h1 className="min-w-0 truncate text-[20px] font-[650] leading-7 tracking-[-0.02em]">{panel === "chat" ? orgName ?? "Chat" : "Sessions"}</h1>
@@ -1319,7 +1371,7 @@ export function Sidebar({ route, navigate, refresh, openUrl, onBackFromSettings,
           <PauseMarker />
           <span className="flex-1" />
           <TerminalToggle foot />
-          <button type="button" className={`${FOOT_TOOL} ${railOpen ? "bg-here text-ink" : ""}`} aria-label="Settings" title="Settings" onClick={() => navigate({ screen: "settings", tab: visibleSettingsTab("notifications", chat) })}>
+          <button type="button" className={`${FOOT_TOOL} ${railOpen ? "bg-here text-ink" : ""}`} aria-label="Settings" title="Settings" onClick={() => (railOpen ? back() : navigate({ screen: "settings", tab: visibleSettingsTab("notifications", chat) }))}>
             <SettingsToolIcon className={railOpen ? "" : "text-ink-3"} />
           </button>
         </div>

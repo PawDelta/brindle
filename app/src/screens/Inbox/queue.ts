@@ -9,7 +9,7 @@
    doesn't yet, by the same kinds and share roles. */
 
 import type { InboxItemDTO } from "../../api/schema";
-import { OWNERSHIP_KINDS, isWaitingApproval, itemKey, prDecision } from "./items";
+import { OWNERSHIP_KINDS, isShelfOnly, itemKey, prDecision } from "./items";
 
 export type Part = "wait" | "team";
 
@@ -18,7 +18,7 @@ const TEAM_KINDS = ["signoff_progress", "shared_doc_comment", "signed_off", "cha
   "plan_compared", "plan_taken", "plan_released", "plan_moved", "plan_admin_released", "plan_as_built", "part_moved"];
 
 export function partOf(item: InboxItemDTO): Part {
-  if (isWaitingApproval(item)) return "team";
+  if (isShelfOnly(item)) return "team";
   if (item.inbox_group) return item.inbox_group === "from_team" ? "team" : "wait";
   if (item.kind === "shared_with_you" && item.share_role === "comment") return "wait";
   return TEAM_KINDS.includes(item.kind) ? "team" : "wait";
@@ -45,7 +45,7 @@ const priority = (item: InboxItemDTO) => isStopped(item) ? 0 : isPersonMessage(i
 /* Preserve the existing order inside each priority group. Kinds not named keep the engine's order, last. */
 const WAIT_ORDER = [
   "question", "waiting", "handover", "provider_switch", "provider_switch_back", "plan_offer", "credentials", "login", "setup",
-  "proposed_checks", "plan_paused", "plan_compare", "plan", "visual", "review_requested", "review", "merge_failed", "pr_ready", "pr_failed", "pr_opened", "doc",
+  "proposed_checks", "plan_paused", "plan_compare", "plan", "visual", "review_requested", "review", "merge_failed", "pr_ready", "pr_failed", "pr_opened", "github_review", "doc",
 ];
 const rank = (item: InboxItemDTO) => {
   const at = WAIT_ORDER.indexOf(item.kind);
@@ -109,7 +109,7 @@ export interface Row {
   items: InboxItemDTO[];
 }
 
-export const isOwnNextStep = (row: Row) => ["pr_ready", "plan_approved", "plan_compared"].includes(row.kind);
+export const isOwnNextStep = (row: Row) => ["pr_ready", "plan_approved", "plan_compared", "plan_ship_ready"].includes(row.kind);
 
 const personKey = (item: InboxItemDTO) => item.from_person?.sub ?? item.from_person?.name ?? "";
 
@@ -142,7 +142,7 @@ export function rowsOf(items: InboxItemDTO[], part: Part, prefs?: ChatPrefs | nu
 
 /* A row's team keys (POST /inbox/read), and whether any of them is unread. */
 export const teamKeys = (row: Row) => row.items.map((i) => i.item_key).filter((k): k is string => !!k);
-export const unread = (row: Row) => row.items.some((i) => !isWaitingApproval(i) && i.read === false);
+export const unread = (row: Row) => row.items.some((i) => !isShelfOnly(i) && i.read === false);
 
 /* What a row shows, to tell a row the person cleared from the same row changed since (new comments, another sign-off). */
 export const rowSig = (row: Row) => JSON.stringify(row.items.map((i) =>
@@ -155,8 +155,8 @@ export const TABS: { key: string; label: string; kinds: string[] }[] = [
   { key: "questions", label: "Questions", kinds: ["question", "waiting"] },
   { key: "permissions", label: "Permissions", kinds: ["permission"] },
   { key: "reviews", label: "Reviews", kinds: ["review_requested", "review", "merge_failed", "changes_requested"] },
-  { key: "prs", label: "PRs", kinds: ["pr_ready", "pr_failed", "pr_opened"] },
-  { key: "plans", label: "Plans", kinds: ["plan", "plan_paused", "plan_approved", "plan_compare", "plan_compared", "plan_offer", "signoff_progress", "signed_off", "visual", "shared_with_you", "access_requested", ...OWNERSHIP_KINDS] },
+  { key: "prs", label: "PRs", kinds: ["pr_ready", "pr_failed", "pr_opened", "github_review"] },
+  { key: "plans", label: "Plans", kinds: ["plan", "plan_paused", "plan_approved", "plan_compare", "plan_compared", "plan_ship_ready", "plan_offer", "signoff_progress", "signed_off", "visual", "shared_with_you", "access_requested", ...OWNERSHIP_KINDS] },
   { key: "comments", label: "Comments", kinds: ["shared_doc_comment", "doc"] },
   { key: "notices", label: "Notices", kinds: ["org_notice", "org_blocked"] },
   { key: "media", label: "Encore", kinds: ["media_batch", "media_digest", "media_offer", "media_hosting_interest", "media_post_blocked"] },

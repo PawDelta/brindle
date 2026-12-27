@@ -5,13 +5,21 @@
 import { need, type Step } from "./sceneReady";
 
 /* Types into a React-controlled field and tells it. */
-const typeInto = (el: HTMLInputElement | HTMLTextAreaElement, value: string) => {
+export const typeInto = (el: HTMLInputElement | HTMLTextAreaElement, value: string) => {
   const proto = el instanceof HTMLTextAreaElement ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype;
   Object.getOwnPropertyDescriptor(proto, "value")?.set?.call(el, value);
   el.dispatchEvent(new Event("input", { bubbles: true }));
 };
 
 export const STEPS: Record<string, Step> = {
+  "chat-shared-plan": {
+    shows: () => {
+      for (const [doc, state] of [["d_warm", "open"], ["d_release_notes", "open"], ["d_uploads", "open"],
+        ["d_secret", "closed"], ["d_rollout", "unknown"]]) {
+        need(document.querySelector(`[data-testid="chat-library-card"][data-doc="${doc}"][data-access="${state}"]`), `the ${doc} plan card`);
+      }
+    },
+  },
   // Claude Code's row, a new key being pasted (write-only): Replace where one is stored, else Add a key.
   "settings-key": {
     then: () => {

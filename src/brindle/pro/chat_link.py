@@ -169,6 +169,10 @@ def person_channel(org: str, sub: str) -> str:
 
 # -- the server's routes ---------------------------------------------------------------------------
 
+# The two reads that answer with a file's bytes (``ChatApi.photo`` and ``ChatApi.file``). Every other
+# answer is JSON, and one that isn't did not come from the chat server (``ChatApi._request``).
+_BYTES = re.compile(r"/chat/(?:people/[^/?]+/photo|conversations/[^/?]+/files/[^/?]+)$")
+
 
 class ChatApi:
     """One method per server contract (section 5.2). Each call is blocking: callers on the daemon's
@@ -270,7 +274,9 @@ class ChatApi:
                              auth.JSONBody(body) if body is not None else None, **extra)
 
     def _request(self, method: str, path: str, form: dict | None, **extra: Any) -> dict:
-        """``path`` as the signed-in account, with the device id; a refusal raises ``ChatError``.
+        """``path`` as the signed-in account, with the device id; a refusal raises ``ChatError``. So does
+        an answer that is not JSON (a web page, a proxy's notice) where bytes were not asked for
+        (``_BYTES``): it is not the chat server's word, whatever its status, and nothing is settled by it.
         ``extra``: for ``auth.authed``."""
         from brindle.pro import analysis_docs, auth
 
@@ -288,6 +294,8 @@ class ChatApi:
         if status >= 400:
             code = reply.get("error") if isinstance(reply.get("error"), str) else f"http_{status}"
             raise ChatError(status, code, str(reply.get("error_description") or ""), reply)
+        if isinstance(reply.get(auth.BINARY_KEY), bytes) and not (method == "GET" and _BYTES.search(path)):
+            raise ChatError(502, "bad_reply", "the answer was not the chat server's")
         return reply
 
     # f3
@@ -329,8 +337,13 @@ class ChatApi:
         return self._call("GET", f"/conversations/{conv}/events?{query}")
 
     def send(self, conv: str, send: dict) -> dict:
-        """Called only by the outbox (section 5.5); ``send`` carries its ``idempotency_key``."""
-        return self._call("POST", f"/conversations/{conv}/messages", send)
+        """Called only by the outbox (section 5.5); ``send`` carries its ``idempotency_key``. The server
+        answers a message it took with its sequence in the conversation: an answer without one (an empty
+        object, another service's JSON) is not that, and the row keeps waiting to be sent again."""
+        reply = self._call("POST", f"/conversations/{conv}/messages", send)
+        if type(reply.get("seq")) is not int or reply["seq"] < 1:
+            raise ChatError(502, "bad_reply", "the server did not answer with the message's sequence")
+        return reply
 
     def outbox_send(self, conv: str, tail: str, body: dict) -> dict:
         """One outbox row's server call, by its tail below the conversation (section 5.5). Each card
@@ -664,13 +677,14 @@ class ChatApi:
         """A review's grouped findings (at most 50): ``{"counted", "suggested"}`` (section 5.17)."""
         return self._call("POST", "/findings", {"repo": repo, "findings": list(findings)[:50]})
 
-    def suggestion(self, suggestion: str, conv: str) -> dict:
-        """What a channel decided on a suggestion card: ``{"decision", "rule", "waiting"}``."""
-        path = f"/suggestions/{urllib.parse.quote(suggestion, safe='')}"
-        return self._call("GET", f"{path}?{urllib.parse.urlencode({'conv': conv})}")
+    def suggestions(self) -> dict:
+        """The team's undecided rule suggestions: ``{"suggestions": [{"suggestion", "text", "repo", "branches",
+        "people", "at"}]}``. A server without the list answers 404."""
+        return self._call("GET", "/suggestions")
 
     def decide(self, suggestion: str, body: dict) -> dict:
-        """A person's decision on a suggestion card: ``{"decided", "rule"?, "apply_in_repo"?}``."""
+        """A person's decision on a suggestion: ``{"decided", "rule"?, "apply_in_repo"?}``. Never sent a ``conv``
+        for a team suggestion (the server refuses one); an outside agent's proposal still takes its ``conv``."""
         path = f"/suggestions/{urllib.parse.quote(suggestion, safe='')}/decide"
         fields = ("action", "scope", "text", "conv", "expect_undecided", "expect")
         return self._call("POST", path, {k: body[k] for k in fields if body.get(k) is not None})
@@ -771,6 +785,14 @@ class DeliverySocket:
     @property
     def closed_code(self) -> int | None:
         return getattr(self._conn, "closed_code", None)
+
+    @property
+    def pongs(self) -> int | None:
+        """How many of ``ping``'s the server has answered so far; None for a socket that can't ping."""
+        return getattr(self._conn, "pongs", None)
+
+    async def ping(self) -> None:
+        await self._conn.ping()
 
     async def send(self, text: str) -> None:
         await self._conn.send(text)
@@ -963,6 +985,7 @@ class ChatTransport:
 
 
 OFF = ("chat_off", "entitlement_required")     # the bootstrap's answers that mean Team chat is off here
+NOT_FOUND = "not_found"     # the server's own error code with a 404: any other 404 may be a gateway's
 REFUSED_CLOSE = (4429,)     # the delivery socket's close code for too many connections: not a drop
 RECHECK = 300.0             # seconds before a refused, switched-off or signed-out link checks again
 AT_ONCE = 4                 # conversations catching up at once (section 5.3), and subscribes awaiting an answer
@@ -972,6 +995,39 @@ PRESENCE_EVERY = 60.0       # seconds between presence heartbeats; the server fo
 PRESENCE_FRESH = 120.0      # a heartbeat goes out only for use of brindle younger than this
 _REMOVED = object()         # a fetched page says the person left the conversation
 SIGNIN = "signin"           # chat_person: the sign-in generation the cache was read under (signin_key)
+# A delivery socket only ever delivers, so one that died without closing looks like a quiet one. The
+# link asks it for proof (``ChatLink._pulse``) instead of waiting out the ack's whole limit.
+PING_EVERY = 15.0           # seconds a socket may show no life before the link pings it
+PONG_WAIT = 10.0            # seconds a ping may go unanswered on a socket that has answered one before
+LAST_LOOK = 1.0             # one more listen before such a socket is left: a busy machine may not have read its answer
+LOOK_EVERY = 5.0            # an open socket is judged at least this often, so a suspended machine is seen soon after it wakes
+SUSPENDED = 15.0            # the wall clock this far ahead of the loop's since the last look: the machine was suspended
+NUDGE_EVERY = 5.0           # the person acting cuts a reconnect wait short at most this often
+NUDGE_SPREAD = 1.0          # the wait is cut to a random part of this: a team coming back does not arrive as one
+
+
+class _Gone(Exception):
+    """The delivery socket is taken as dead: the link connects again."""
+
+
+class Pulse:
+    """What one delivery socket has shown of being alive, for ``ChatLink._pulse`` to judge."""
+
+    def __init__(self, now: float, pongs: int | None) -> None:
+        self.heard = now                    # when a frame was last read (at first: when it was set up)
+        self.alive = now - PING_EVERY       # when it last showed life (a frame or a pong): the first ping goes at once
+        self.ka = now                       # when its last ``ka`` was read (at first: when it was set up)
+        self.kas = 0                        # how many ``ka`` frames it has sent
+        self.pinged: float | None = None    # when the last ping went out, while it is unanswered
+        self.asked: float | None = None     # when the last ping went out, answered or not
+        self.first_ping: float | None = None    # when its first ping went out
+        self.pongs = pongs                  # its count of pongs at the last look; None: it cannot ping
+        self.answers = False                # it has answered a ping: only then is a missing answer its death
+        self.looked = False                 # the last look before leaving it was taken
+
+    def frame(self, now: float) -> None:
+        self.heard = self.alive = now
+        self.pinged, self.looked = None, False
 
 
 def signin_key(signin: str | None) -> str | None:
@@ -1020,7 +1076,9 @@ class ChatLink:
         self._bootstrap_started = 0
         self._bootstrap_accepted = 0
         self._bootstrap_lock = asyncio.Lock()
+        self._confirming: asyncio.Task | None = None    # ``confirm``'s bootstrap, shared by who asks meanwhile
         self._epoch: dict[str, int] = {}            # moves on when one conversation's cache is deleted
+        self.failed_threads: dict[str, set[tuple[str, int]]] = {}  # conversation -> (account, root)
         self._catching: dict[str, asyncio.Task] = {}
         self._again: set[str] = set()                # conversations whose head rose during a catch-up
         self._serials: dict[str, tuple[Any, asyncio.Lock]] = {}     # one page applied and reread at a time
@@ -1035,6 +1093,11 @@ class ChatLink:
         self._tasks: set[asyncio.Task] = set()
         self._outbound: dict[str, asyncio.Task] = {}  # conversation -> its one delivery in flight
         self._outbound_again: set[str] = set()      # conversations woken while their delivery was in flight
+        # A send that failed for the moment on a live socket (``_await_proof``):
+        self._failing: set[str] = set()             # conversations whose last send stopped on that
+        self._stalled: set[str] = set()             # those of them whose rows wait for the socket to show life
+        self._ask_owed = False                      # the socket is still to be pinged for these failures
+        self._proved_at: float | None = None        # when a sign of life last started such rows again
         self._plan_syncs: dict[str, asyncio.Task] = {}
         self._plans_again: set[str] = set()
         self._session_out: dict[str, asyncio.Task] = {}     # session root -> its one delivery in flight
@@ -1062,7 +1125,19 @@ class ChatLink:
         self.unavailable = False                    # the server has no Team chat (a 404): not off
         self.photos: dict[tuple[str, str | int], str] = {}  # (subject, version), under cache_lock
         self.photo_delivery = threading.Lock()
-        self.live = False                           # connected and subscribed
+        self._up = False                            # connected and subscribed
+        self._doubt = False                         # the socket has gone unusually quiet: not known dead yet
+        self._beat: Pulse | None = None             # the open socket's signs of life
+        self._listening: asyncio.Timeout | None = None  # the wait on the socket's next frame, to cut it short
+        self._clocks: tuple[float, float] | None = None     # the wall clock and the loop's at the last look
+        self._ka_gaps: deque[float] = deque(maxlen=5)   # the last times between two ``ka`` frames of one socket
+        self._gap_drops = 0                         # sockets in a row left for a late ``ka`` and nothing surer
+        self._ponged = False                        # a socket of this link has answered a ping
+        self._ping_closes = 0                       # sockets in a row the server closed right after their first ping
+        self._pings_off = False                     # this server hangs up on a ping: no socket of it is pinged
+        self._nudged = asyncio.Event()              # the person acted while the link waits to connect again
+        self._nudged_at: float | None = None        # when a wait was last cut short for that
+        self._resting = False                       # in that wait now
         self._connected = False                     # connected since the last backoff
         self._dropped = False                       # this link closed the connection: the backoff keeps growing
         self.calls = 0                              # server calls in flight
@@ -1070,6 +1145,16 @@ class ChatLink:
         from brindle.pro import session_log
 
         self.uploader = session_log.Uploader(db_factory)    # s2: the local sessions' status and log
+
+    @property
+    def live(self) -> bool:
+        """What the app is told: connected, subscribed and not in doubt. While the socket has gone quiet
+        past its usual rhythm the link works on (sends, catch-ups) but no longer says it is current."""
+        return self._up and not self._doubt
+
+    @live.setter
+    def live(self, up: bool) -> None:
+        self._up, self._doubt = up, False
 
     @property
     def expected_sub(self) -> str | None:
@@ -1085,12 +1170,15 @@ class ChatLink:
 
     async def _db(self, fn: Callable[..., Any], *args: Any, **kwargs: Any) -> Any:
         """``fn(db, *args, **kwargs)`` on the link's database thread."""
+        return await asyncio.wrap_future(self._submit_db(fn, *args, **kwargs))
+
+    def _submit_db(self, fn: Callable[..., Any], *args: Any, **kwargs: Any) -> Future:
         def call() -> Any:
             if self._cache is None:
                 self._cache = self._db_factory()
             return fn(self._cache, *args, **kwargs)
 
-        return await asyncio.get_running_loop().run_in_executor(self._pool, call)
+        return self._pool.submit(call)
 
     async def _server(self, fn: Callable[..., Any], *args: Any) -> Any:
         """A blocking server call, in a worker thread under the client's own limit (section 5.1)."""
@@ -1251,8 +1339,41 @@ class ChatLink:
             return
         try:
             loop.call_soon_threadsafe(self._kick_outbox, conv)
+            if conv != "library":       # a person's own send, not the Library's housekeeping
+                loop.call_soon_threadsafe(self._nudge)
         except RuntimeError:      # the loop closed meanwhile
             pass
+
+    def _nudge(self) -> None:
+        """On the link's loop: the person just did something that needs the server. A wait before the
+        next connection attempt is cut short, and rows that wait since a send failed for the moment on
+        a socket that is up go again, either at most once every ``NUDGE_EVERY`` seconds; and a socket
+        that sat through a suspended machine is looked at now, not at its next ping."""
+        now = asyncio.get_running_loop().time()
+        if (self._resting or self._stalled) and (self._nudged_at is None or now - self._nudged_at >= NUDGE_EVERY):
+            self._nudged_at = now
+            if self._resting:
+                self._nudged.set()
+            self._start_stalled()
+        if self._clock_jumped():
+            self._look_now()
+
+    def _clock_jumped(self) -> bool:
+        """Whether the wall clock ran ``SUSPENDED`` seconds further than the loop's since the socket was
+        last looked at: the loop's clock stands still while the machine is suspended, and by then the
+        socket's other end has usually given it up without a word reaching here."""
+        before = self._clocks
+        return (before is not None and
+                (self._clock() - before[0]) - (asyncio.get_running_loop().time() - before[1]) > SUSPENDED)
+
+    def _look_now(self) -> None:
+        """On the link's loop: end the current wait for a frame, so ``_pulse`` judges the socket now."""
+        listening = self._listening
+        if listening is not None:
+            try:
+                listening.reschedule(asyncio.get_running_loop().time())
+            except RuntimeError:    # it ended by itself this very moment
+                pass
 
     def reread_soon(self, conv: str) -> None:
         """From any thread (a thread page applied by a route): read the conversation's owed edits again
@@ -1263,6 +1384,32 @@ class ChatLink:
             return
         try:
             loop.call_soon_threadsafe(self._kick, conv)
+        except RuntimeError:      # the loop closed meanwhile
+            pass
+
+    def revoke(self, conv: str, live: Callable[[], bool]) -> None:
+        """``drop`` for a server refusal on a route worker, which waits for it. Membership ends and the cache
+        goes in one step on the database thread, where every fetched page is applied: none can follow it."""
+        def forget(db: DB) -> bool:
+            if active() is not self or not live():
+                return False
+            self._moved_on(conv)
+            self._forget(db, conv)
+            return True
+
+        async def unsubscribe() -> None:
+            if conv not in self.members:        # joined again meanwhile: the subscription is that membership's
+                await self._unsubscribe(self._conn, self._detach(conv))
+
+        try:
+            removing = self._submit_db(forget)
+        except RuntimeError:      # the link stopped meanwhile
+            return
+        loop = self._loop
+        if not removing.result() or loop is None or self._stopping or loop.is_closed():
+            return
+        try:
+            loop.call_soon_threadsafe(lambda: self._spawn(unsubscribe()))
         except RuntimeError:      # the loop closed meanwhile
             pass
 
@@ -1283,7 +1430,7 @@ class ChatLink:
                 if e.code in OFF:
                     await self.switched_off(e.code)
                     refused = True
-                elif e.status == 404:
+                elif self._no_chat_here(e):
                     # A server that doesn't serve Team chat (yet): not available here, which is not off,
                     # so nothing is deleted. It is checked again after RECHECK, not on the short backoff.
                     log.debug("brindle: this server has no Team chat: %s", e)
@@ -1305,17 +1452,38 @@ class ChatLink:
                     failures = 0
                 self._connected = False
             self._dropped = False
-            await self._wait(live_docs.BACKOFF[min(failures, len(live_docs.BACKOFF) - 1)])
+            self._nudged.clear()
+            self._resting = True
+            try:
+                if await self._wait_unless(live_docs.BACKOFF[min(failures, len(live_docs.BACKOFF) - 1)], self._nudged):
+                    # The person is waiting on it. Now, give or take: a whole team coming back to a
+                    # server that just recovered doesn't arrive in the same instant.
+                    await self._wait(NUDGE_SPREAD * random.random())
+            finally:
+                self._resting = False
             failures += 1
 
+    def _no_chat_here(self, e: ChatError) -> bool:
+        """Whether a refused bootstrap says this server has no Team chat: only a 404 in the server's own
+        words (``NOT_FOUND``) does. Any other (no error code, or one that is not the server's) may be a
+        gateway's, while the server is updated or away, however long that lasts: it passes like any
+        fault, on the short backoff, and is never said to be a server without Team chat."""
+        return e.status == 404 and e.code == NOT_FOUND
+
     async def _wait_refused(self) -> None:
-        timer = asyncio.ensure_future(self._wait(RECHECK))
-        woken = asyncio.create_task(self._recheck_kicked.wait())
+        await self._wait_unless(RECHECK, self._recheck_kicked)
+
+    async def _wait_unless(self, seconds: float, cut: asyncio.Event) -> bool:
+        """``seconds`` on the link's clock, or until ``cut`` is set. Whether it was cut short."""
+        timer = asyncio.ensure_future(self._wait(seconds))
+        woken = asyncio.create_task(cut.wait())
         waiting = {timer, woken}
         try:
             done, _ = await asyncio.wait(waiting, return_when=asyncio.FIRST_COMPLETED)
             if timer in done:
                 timer.result()
+                return False
+            return True
         finally:
             for task in waiting:
                 task.cancel()
@@ -1355,20 +1523,46 @@ class ChatLink:
                 self._spawn(self.upload_sessions())
             self._follow_presence()
             quiet = getattr(conn, "quiet", None)
+            loop = asyncio.get_running_loop()
+            beat = None
+            if quiet is not None:       # a real socket: one that died without a word looks like a quiet one
+                beat = self._beat = Pulse(loop.time(), getattr(conn, "pongs", None))
+                self._clocks = (self._clock(), loop.time())
             while True:
+                listening = None
                 try:
-                    async with asyncio.timeout(quiet):
+                    until = None if beat is None else await self._pulse(conn, beat, quiet)
+                    async with asyncio.timeout_at(until) as listening:
+                        self._listening = listening
                         text = await conn.recv()
-                except TimeoutError:
-                    log.debug("brindle: the delivery socket was quiet past its limit: connecting again")
+                except _Gone as gone:
+                    log.debug("brindle: the delivery socket %s: connecting again", gone)
                     return None
+                except TimeoutError:
+                    if beat is None or listening is None or not listening.expired():
+                        return None
+                    continue        # ``_pulse`` says what this much silence means
+                finally:
+                    self._listening = None
                 if text is None:
+                    if beat is not None:
+                        self._closed_on_ping(conn, beat, loop.time())
                     return getattr(conn, "closed_code", None)
+                if beat is not None:
+                    beat.frame(loop.time())
+                    if self._doubt:
+                        self._doubt = False
+                        await self._db(self._publish, "state")
+                self._proved()
                 await self.handle(text)
         finally:
-            was_live = self.live
+            was_live = self._up
             self._conn, self.live = None, False
+            self._beat = self._clocks = None
             ended.set()                 # a delivery waiting out chat_busy stops: the next connect sends it
+            self._stalled.clear()       # and so do rows waiting on this socket's proof
+            self._failing.clear()
+            self._ask_owed = False
             self._subs.clear()
             self.subscribed.clear()
             self._joining.clear()
@@ -1382,6 +1576,109 @@ class ChatLink:
             pending = [t for t in (*self._catching.values(), self._person, *self._tasks)
                        if t and not t.done() and t not in self._inbox_reads.values()]
             await asyncio.gather(*pending, return_exceptions=True)
+
+    async def _pulse(self, conn: Any, beat: Pulse, quiet: float) -> float:
+        """Judge the open socket by what it has shown, and say when (on the loop's clock) to look again
+        unless a frame comes first. ``_Gone`` when it is taken as dead.
+
+        The ack's ``quiet`` only bounds the silence loosely (five minutes on AppSync, which promises a
+        ``ka`` a minute), so a socket that has shown no life for ``PING_EVERY`` seconds is pinged. An
+        answer that doesn't come within ``PONG_WAIT`` is its death only if it has answered a ping before:
+        AWS documents the ``ka`` and says nothing of pings. One that never answered is judged by the
+        usual time between its ``ka`` frames, two of them missed, and more with every socket in a row
+        that was left for that alone, so a healthy one that is only quiet is not dropped again and again.
+        A ping is a write besides, and a write on a path that is gone often fails at once."""
+        now = asyncio.get_running_loop().time()
+        if self._clock_jumped():
+            raise _Gone("sat through a suspended machine")
+        self._clocks = (self._clock(), now)
+        pongs = getattr(conn, "pongs", None)
+        if pongs is not None and pongs != beat.pongs:
+            beat.pongs = pongs
+            if beat.asked is not None:
+                # Alive when it was asked, at least. Not now: the answer may have been read long before
+                # this look, behind the frames that followed the ping.
+                beat.alive = max(beat.alive, beat.asked)
+                beat.answers, beat.pinged, beat.looked = True, None, False
+                self._gap_drops, self._ponged = 0, True
+                self._proved(answer=True)
+        if beat.first_ping is not None and now >= beat.first_ping + PONG_WAIT / 2:
+            self._ping_closes = 0       # it took a ping and is still here
+        can_ping = beat.pongs is not None and not self._pings_off
+        # A socket that answers is judged by the ping that is out, however late this look comes: it is
+        # not asked again first, which would move the limit on with every late look. One that never
+        # answered is asked on, for the write.
+        ping_at = None
+        if can_ping and beat.pinged is None:
+            ping_at = beat.alive + PING_EVERY
+        elif can_ping and not beat.answers:
+            ping_at = beat.pinged + PING_EVERY
+        if ping_at is not None and now >= ping_at:
+            await conn.ping()
+            beat.pinged = beat.asked = now
+            ping_at = None if beat.answers else now + PING_EVERY
+            if beat.first_ping is None:
+                beat.first_ping = now
+        gone_at, doubt_at, why = beat.heard + quiet, None, ""
+        if beat.answers:
+            if beat.pinged is not None:
+                doubt_at = beat.pinged + PONG_WAIT / 2
+                if beat.pinged + PONG_WAIT < gone_at:
+                    gone_at, why = beat.pinged + PONG_WAIT, "left a ping unanswered"
+        elif self._ka_gaps:
+            usual = max(self._ka_gaps)
+            doubt_at = beat.ka + 1.5 * usual
+            if beat.ka + usual * (2.5 + self._gap_drops) < gone_at:
+                gone_at, why = beat.ka + usual * (2.5 + self._gap_drops), "missed its keep-alives"
+        if now >= gone_at:
+            if not why:
+                raise _Gone("was quiet past its limit")
+            if beat.looked:
+                if not beat.answers:
+                    self._gap_drops += 1
+                raise _Gone(why)
+            # A busy machine may not have read what the socket holds yet: one short listen more.
+            beat.looked = True
+            gone_at = now + LAST_LOOK
+        doubt = doubt_at is not None and now >= doubt_at
+        if doubt != self._doubt:
+            self._doubt = doubt
+            await self._db(self._publish, "state")
+        # Never longer than ``LOOK_EVERY`` without a look: the loop's clock stands still while the
+        # machine is suspended, so what is left of this wait is all that passes after it wakes before
+        # the wall clock's jump is seen, with nobody at the keyboard to say so sooner.
+        looks = [gone_at, now + LOOK_EVERY]
+        if doubt_at is not None and now < doubt_at:
+            looks.append(doubt_at)
+        if ping_at is not None:
+            looks.append(ping_at)
+        if can_ping and beat.pinged is not None and now < beat.pinged + PONG_WAIT / 2:
+            looks.append(beat.pinged + PONG_WAIT / 2)       # an answer has come by then, if one will
+        return min(looks)
+
+    def _closed_on_ping(self, conn: Any, beat: Pulse, now: float) -> None:
+        """The server closed the socket. Nothing says every server takes a ping kindly: when two sockets
+        in a row are closed right after their first, and no socket of this link ever answered one, the
+        link stops pinging and judges its sockets by their ``ka`` frames alone, as it would have to if
+        no answer ever came."""
+        if beat.asked is not None and getattr(conn, "pongs", None) != beat.pongs:
+            self._ponged = True         # answered since the last look: this server takes pings
+        if self._ponged or beat.first_ping is None or now >= beat.first_ping + PONG_WAIT / 2:
+            return
+        self._ping_closes += 1
+        if self._ping_closes >= 2 and not self._pings_off:
+            self._pings_off = True
+            log.info("brindle: the chat server closes sockets that are pinged: not pinging it")
+
+    def _heard_ka(self) -> None:
+        beat = self._beat
+        if beat is None:
+            return
+        now = asyncio.get_running_loop().time()
+        if beat.kas:        # between two of one socket's: the first follows the set-up by any time at all
+            self._ka_gaps.append(now - beat.ka)
+            self._gap_drops = 0
+        beat.ka, beat.kas = now, beat.kas + 1
 
     async def refresh(self) -> None:
         """Read the bootstrap: every conversation it no longer lists (or lists as ended) is deleted from
@@ -1404,7 +1701,7 @@ class ChatLink:
                 return
             # A server that doesn't serve Team chat (yet) is said, not left looking like a connect in
             # progress. The next bootstrap it answers clears it.
-            if (e.status == 404 and e.code not in OFF and not self.unavailable
+            if (self._no_chat_here(e) and not self.unavailable
                     and self._gen == gen and request >= self._bootstrap_accepted):
                 self.unavailable = True
                 await self._db(self._publish, "state")
@@ -1492,6 +1789,7 @@ class ChatLink:
         self.off = code
         self._follow_presence()
         self.members.clear()
+        self.failed_threads.clear()
         self.created.clear()
         self._again.clear()
         self._refused.clear()       # switched on again on this connection: subscribed again
@@ -1637,6 +1935,7 @@ class ChatLink:
         if kind in ("data", "subscribe_success", "ka"):
             self._connected = True      # the server took the set-up: a later drop starts the backoff again
         if kind == "ka":
+            self._heard_ka()
             # An answer that never comes holds its place for one whole interval between keepalives.
             self._asked = {s: True for s, waited in self._asked.items() if not waited}
         if kind == "ka" or sub in self._asked:
@@ -1702,6 +2001,7 @@ class ChatLink:
     def _moved_on(self, conv: str) -> None:
         self.members.discard(conv)
         self.created.discard(conv)
+        self.failed_threads.pop(conv, None)
         self._refused.pop(conv, None)   # joining again subscribes again
         self._epoch[conv] = self._epoch.get(conv, 0) + 1
         self._again.discard(conv)
@@ -1733,6 +2033,16 @@ class ChatLink:
         # A purge may already have advanced the epoch while its old row is still visible.
         known = eligible()
         return lambda: known and self._epoch_of(conv) == epoch and eligible()
+
+    async def confirm(self) -> None:
+        """``refresh`` for a read that must know its memberships first: those asking together share one."""
+        if self._confirming is None or self._confirming.done():
+            self._confirming = asyncio.get_running_loop().create_task(self.refresh())
+        await asyncio.shield(self._confirming)
+
+    def membership_unconfirmed(self, conv: str) -> bool:
+        """The first bootstrap has yet to settle and this link has no removal for the conversation."""
+        return not self._epoch.get(conv) and (not self._bootstrap_accepted or self._bootstrap_lock.locked())
 
     def _kick(self, conv: str) -> None:
         running = self._catching.get(conv)
@@ -2165,12 +2475,12 @@ class ChatLink:
         # A rejoin or reconnect during the purge must keep its own subscription.
         conn, detached = self._conn, self._detach(conv)
 
-        def forget(db: DB) -> None:
-            chat_cache.forget_conv(db, self.org, conv)
-            self._conversation_removed(db, conv)
-
-        await self._db(forget)
+        await self._db(self._forget, conv)
         await self._unsubscribe(conn, detached)
+
+    def _forget(self, db: DB, conv: str) -> None:
+        chat_cache.forget_conv(db, self.org, conv)
+        self._conversation_removed(db, conv)
 
     def _kick_person(self) -> None:
         if self._person is not None and not self._person.done():
@@ -2412,6 +2722,7 @@ class ChatLink:
         """On the link's loop: the conversation's one delivery. One already in flight is not started
         again (that would send the same waiting row twice at once): it makes one more pass when its
         current one ends, for whatever was queued meanwhile."""
+        self._stalled.discard(conv)     # started, whatever for: its rows wait for nothing now
         return self._one_delivery(self._outbound, self._outbound_again, conv, self._deliver_rows)
 
     def _one_delivery(self, running: dict[str, asyncio.Task], again: set[str], key: str,
@@ -2448,7 +2759,7 @@ class ChatLink:
         """Wait out ``chat_busy`` while the link is live; False, at once, when the connection ends (or
         the link stops) first: the rows keep waiting and the next connect sends them."""
         ended = self._ended
-        if self._stopping or not self.live or ended is None or ended.is_set():
+        if self._stopping or not self._up or ended is None or ended.is_set():
             return False
         timer = asyncio.ensure_future(self._wait(seconds))
         stop = asyncio.ensure_future(ended.wait())
@@ -2458,7 +2769,7 @@ class ChatLink:
             for pending in (timer, stop):
                 pending.cancel()
             await asyncio.gather(timer, stop, return_exceptions=True)
-        return not ended.is_set() and self.live and not self._stopping
+        return not ended.is_set() and self._up and not self._stopping
 
     async def deliver(self, conv: str, item: tuple[str, str, dict] | None = None, kind: str = "chat") -> list[dict]:
         """``item`` (``client_id``, ``tail``, ``body``) written to the outbox, then the conversation's
@@ -2478,6 +2789,7 @@ class ChatLink:
 
     async def _deliver_rows(self, conv: str) -> None:
         from brindle import plan_outbox
+        from brindle.service.errors import network_error
 
         owner = await self._owner()
         doc = f"{self.org}/{conv}"
@@ -2485,12 +2797,23 @@ class ChatLink:
         def send() -> dict:
             db = self._db_factory()
             read_roots: list[int | None] = []
+            took: list[int] = []        # the sequences the server gave what this pass sent
+            failed: list[bool] = []     # a send failed for the moment: the row and those after it wait
             try:
                 def dispatch(tail: str, body: dict) -> dict:
-                    reply = self.api.outbox_send(conv, tail, body)
+                    try:
+                        reply = self.api.outbox_send(conv, tail, body)
+                    except Exception as e:
+                        status = getattr(e, "status", None)
+                        if network_error(e) or (isinstance(status, int)
+                                                and (not 400 <= status < 500 or status in (401, 408, 429))):
+                            failed.append(True)
+                        raise
                     if tail == "/read":
                         root = body.get("root")
                         read_roots.append(root if type(root) is int and root > 0 else None)
+                    if tail == "/messages" and isinstance(reply, dict) and type(reply.get("seq")) is int:
+                        took.append(reply["seq"])
                     return reply
 
                 result = plan_outbox.deliver_chat(db, owner, doc, dispatch,
@@ -2503,7 +2826,8 @@ class ChatLink:
                         resume_accept(db, self, owner, doc, request)
                     except Exception:
                         log.warning("brindle: could not resume accepted work request %s", request)
-                return {**result, "read_roots": read_roots}
+                stopped = bool(failed) and any(row["state"] == "waiting" for row in result["rows"])
+                return {**result, "read_roots": read_roots, "took": max(took, default=0), "stopped": stopped}
             finally:
                 db.conn.close()
 
@@ -2511,6 +2835,13 @@ class ChatLink:
             self._outbound_again.discard(conv)
             result = await self._server(send)
             await self._db(self._publish, "pending", conv=conv)
+            if result["took"] and conv in self.members and not self._stopping:
+                # The server's answer says where the conversation's head is now: fetch up to it here,
+                # so the person's own message (and any they missed) shows even if the socket that
+                # should announce it is dead and nobody knows yet.
+                head, have = await self._db(self._note, conv, result["took"])
+                if head > have:
+                    self._kick(conv)
             if not self._stopping and result.get("read_roots"):
                 from brindle import inbox_team
 
@@ -2522,18 +2853,85 @@ class ChatLink:
             if result["busy"] is None:
                 if conv in self._outbound_again:
                     continue
+                if result["stopped"]:
+                    self._await_proof(conv)
+                else:
+                    self._stalled.discard(conv)
+                    self._failing.discard(conv)
                 return
             if not await self._busy_wait(result["busy"]):
                 return
 
+    def _await_proof(self, conv: str) -> None:
+        """On the link's loop: the server could not be reached for a moment while the socket says all is
+        well. The conversation's rows wait for the socket to show it is alive (``_proved``). The socket
+        is asked to, now, once for all the conversations that fail together: while any still fails, the
+        server is taken as still away, and a ping for every send it fails (or for every conversation
+        that joins them) would send each waiting row again a round trip later. A connection that ends
+        sends the rows at its next connect, as ever, and so does one that is not up."""
+        ended = self._ended
+        if self._stopping or not self._up or ended is None or ended.is_set():
+            return
+        # Still failing: waiting here, or being sent again right now. Not one whose delivery ended some
+        # other way (it raised), which would keep every later failure from asking.
+        self._failing = {c for c in self._failing
+                         if c in self._stalled or (c in self._outbound and not self._outbound[c].done())}
+        if not self._failing:
+            self._ask_owed = True
+        self._failing.add(conv)
+        self._stalled.add(conv)
+        # Owed until it is sent: a ping that was out as the failures began was asked before them, so
+        # its answer starts the rows once and proves nothing about now.
+        if self._ask_owed and self._check_socket():
+            self._ask_owed = False
+
+    def _proved(self, answer: bool = False) -> None:
+        """On the link's loop: the open socket showed it is alive, by a frame or by the ``answer`` to a
+        ping. The path to the server works, so the rows that wait since a send failed for the moment go
+        again. An answer always starts them: pings are ``PING_EVERY`` apart, but for the one asked for
+        as the failures began. Frames can come many a second, so one starts them only that long after
+        the last start. A server that keeps failing is thus asked again about as often as its socket is
+        pinged, and a socket that never answers a ping starts them by its next frame (a ``ka``, an
+        event)."""
+        if not self._stalled or not self._up:
+            return
+        now = asyncio.get_running_loop().time()
+        if not answer and self._proved_at is not None and now - self._proved_at < PING_EVERY:
+            return
+        self._proved_at = now
+        self._start_stalled()
+
+    def _start_stalled(self) -> None:
+        """On the link's loop: every conversation whose rows wait since a send failed for the moment
+        sends them again, each in its own order on its one delivery."""
+        for conv in sorted(self._stalled):
+            self._kick_outbox(conv)
+
+    def _check_socket(self) -> bool:
+        """On the link's loop: ping the open socket now, not at its next turn. False when a ping is out
+        already, or there is no socket to ask."""
+        beat = self._beat
+        if beat is None or beat.pinged is not None:
+            return False
+        beat.alive = min(beat.alive, asyncio.get_running_loop().time() - PING_EVERY)
+        self._look_now()
+        return True
+
     # the person's presence
     def saw_person(self) -> None:
         """From any thread (the app's ``POST /v1/chat/presence``): the person is using the app now. Kept
-        in memory for the next heartbeat; nothing is sent here."""
+        in memory for the next heartbeat; nothing is sent here. A link waiting to connect again stops
+        waiting (``_nudge``): they are looking at it."""
         self.person_at = self._clock()
+        loop = self._loop
+        if loop is not None and not self._stopping and not loop.is_closed():
+            try:
+                loop.call_soon_threadsafe(self._nudge)
+            except RuntimeError:      # the loop closed meanwhile
+                pass
 
     def _presence_on(self) -> bool:
-        return bool(self._upload and self.live and self.off is None and self._presence_offered and not self._stopping)
+        return bool(self._upload and self._up and self.off is None and self._presence_offered and not self._stopping)
 
     def _follow_presence(self) -> None:
         """One heartbeat loop while the link is live, chat is on and the last accepted bootstrap offers
@@ -2583,7 +2981,7 @@ class ChatLink:
 
         session_log.on_queued = self.wake_session
         self.uploader.org, self.uploader.owner = self.org, self.expected_sub or self.me.get("sub")
-        while self.live and not self._stopping:
+        while self._up and not self._stopping:
             try:
                 await asyncio.to_thread(self.uploader.tick, self._clock())
                 await self.deliver_sessions()
@@ -2599,7 +2997,7 @@ class ChatLink:
     def wake_session(self, root_id: str) -> None:
         """From any thread: send a session's waiting rows now, on the link's loop (``session_log.on_queued``)."""
         loop = self._loop
-        if loop is None or self._stopping or loop.is_closed() or not self.live:
+        if loop is None or self._stopping or loop.is_closed() or not self._up:
             return
         try:
             loop.call_soon_threadsafe(self._kick_session, root_id)
@@ -2669,6 +3067,7 @@ class ChatLink:
         self._stopping = True
         with cache_lock:
             self.photos.clear()
+            self.failed_threads.clear()
         self.disk_epoch = object()
         if self._ended is not None:
             self._ended.set()
@@ -2730,11 +3129,11 @@ def unchecked() -> bool:
     return monitor is not None and monitor._identity is _UNCHECKED
 
 
-def recheck_account() -> None:
-    """Wake the daemon's monitor even when it started signed out and has no active link."""
+def recheck_account(*, if_changed: bool = False) -> None:
+    """Wake the daemon's monitor even when it has no active link. App reads check the marker first."""
     monitor = _monitor
     if monitor is not None:
-        monitor.recheck()
+        monitor.recheck(if_changed=if_changed)
 
 
 def recheck_chat(org: str, sub: str) -> None:
@@ -2806,7 +3205,7 @@ class AccountLink:
         # ``_UNCHECKED`` until a check gives a definitive answer: None means checked and signed out, so
         # the first answer, signed out or not, always cleans up what an earlier run left behind.
         self._identity: tuple[str, str] | None | object = _UNCHECKED
-        self._signin: str | None = None     # the sign-in generation the running link was started for
+        self._signin: str | None = None     # the sign-in generation last reconciled, including signed out
         self._task: asyncio.Task | None = None
         self._loop: asyncio.AbstractEventLoop | None = None
         self._kicked: asyncio.Event | None = None
@@ -2836,6 +3235,8 @@ class AccountLink:
                         await self._switch(identity, signin)
                     except Exception:  # noqa: BLE001 - the next check switches again
                         log.warning("brindle: the Team chat link couldn't follow the sign-in", exc_info=True)
+                elif identity is None:
+                    self._signin = signin
             await self._rest()
 
     def _sweep_files(self) -> None:
@@ -2854,11 +3255,11 @@ class AccountLink:
                 log.debug("brindle: chat attachment cleanup failed", exc_info=True)
         # The generation first: a sign-in replaced between the two reads leaves the link pinned to the
         # older generation, which its first send finds replaced, so the next check starts it afresh.
-        signin = self._read_signin()
-        return signin, self._account()
+        return self._read_signin(), self._account()
 
     async def _rest(self) -> None:
-        """``RECHECK`` seconds, or less when the link found the sign-in replaced (``recheck``)."""
+        """``RECHECK`` seconds, or less when told the sign-in changed (``recheck``): by the link that
+        found it replaced, by a sign-in notice, or by an account read that sees the new marker."""
         kicked = self._kicked
         timer = asyncio.ensure_future(self._wait(RECHECK))
         woken = asyncio.ensure_future(kicked.wait()) if kicked is not None else None
@@ -2870,11 +3271,18 @@ class AccountLink:
                 pending.cancel()
             await asyncio.gather(*waiting, return_exceptions=True)
 
-    def recheck(self) -> None:
+    def recheck(self, *, if_changed: bool = False) -> None:
         """From any thread: read who is signed in now, not at the next ``RECHECK``."""
         loop, kicked = self._loop, self._kicked
         if loop is None or kicked is None or loop.is_closed():
             return
+        if if_changed:
+            try:
+                signin = self._read_signin()
+            except OSError:      # an unreadable marker does not establish a change
+                return
+            if signin == self._signin:
+                return
         try:
             loop.call_soon_threadsafe(kicked.set)
         except RuntimeError:      # the loop closed meanwhile
@@ -2901,7 +3309,7 @@ class AccountLink:
             _active = link
             link.start()
         else:
-            self._identity, self._signin = None, None       # checked, signed out, and cleaned up
+            self._identity, self._signin = None, signin     # checked, signed out, and cleaned up
 
     def _forget(self, old: tuple[str, str] | None, keep: tuple[str, str] | None, signin: str | None = None) -> None:
         """On startup too, reuse only a cache known to belong to the signed-in person and read under the

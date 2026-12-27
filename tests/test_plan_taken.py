@@ -141,6 +141,7 @@ def test_kept_plan_other_account_refused(db, session, monkeypatch):
         replies = {path: app.get(path) for path in reads}
         replies["question"] = app.post(f"{plan_path}/comments", json=question)
         replies["resolve"] = app.post(f"{plan_path}/threads/{thread_id}/resolve", json={})
+        replies["ship"] = app.post(f"{plan_path}/ship", json={"to": "shipped"})
         assert (leaked, {path: response.status_code for path, response in replies.items()}) == (
             [], dict.fromkeys(replies, 404))
         assert all(response.json()["error"]["code"] == "not_found" for response in replies.values())
@@ -1320,7 +1321,7 @@ def test_a_release_cut_short_by_a_crash_after_the_stop_is_finished_on_its_own(db
             real_server(*a, **kw)   # the server took the release; its answer never came back
         raise Crash
     monkeypatch.setattr(po, "_report_first" if crash == "before sending" else "_server", dies)
-    inbox = "SELECT body FROM inbox WHERE agent_id=? ORDER BY id"
+    inbox = "SELECT body, sender_id FROM inbox WHERE agent_id=? ORDER BY id"
     before = len(db.conn.execute(inbox, (boss.id,)).fetchall())
     with pytest.raises(Crash):
         po.release(db, "doc", stop_workers=True)
@@ -1335,7 +1336,9 @@ def test_a_release_cut_short_by_a_crash_after_the_stop_is_finished_on_its_own(db
             background_pass(db, monkeypatch, now=None if crash == "sent just now" else time.time() + auth.TIMEOUT)
     p = plans._row(db, pid)
     states = [w["state"] for w in po.with_handover(db, p, plans._board(db, p))]
-    told = [r["body"] for r in db.conn.execute(inbox, (boss.id,)).fetchall()][before:]
+    mail = db.conn.execute(inbox, (boss.id,)).fetchall()[before:]
+    assert all(row["sender_id"] is None for row in mail)
+    told = [row["body"] for row in mail]
     left = "SELECT step FROM plan_releases WHERE plan_id=?"
     if crash == "sent just now":    # the request may still be in the server's hands: nothing done yet
         assert (states, told) == (["queued"], [])

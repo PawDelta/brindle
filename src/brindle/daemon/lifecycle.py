@@ -781,6 +781,8 @@ class Recovery:
         self.stopping = threading.Event()
         self.idle = threading.Event()
         self.idle.set()
+        self.sweeps_ready = threading.Event()
+        self.sweeps_ready.set()      # the event loop reads this without taking recovery.lock
         self.record: list[dict] = []    # what is on disk: sessions not confirmed back yet
         self.pending: list[dict] = []   # those whose turn in this start isn't over
         self.returning: set[str] = set()  # eligible sessions queued or launching in this start
@@ -789,6 +791,8 @@ class Recovery:
         self.expected: set[str] | None = None
         self.released: set[str] = set()   # those whose chat runs: shown back while their workers come
         self.members: set[str] = set()    # all this start brings back, released or finished too (brought)
+        self.lead_id: str | None = None   # the session opened before the update, for startup sweep priority
+        self.startup_swept = False        # the first git sweep was handed out: later ones aren't batched
         self.outcomes: dict[str, str] = {}   # per expected root: released, failed, skipped or finished
         self.root_ids: set[str] = set()      # roots tracked in progress()["roots"] for this start
         self.head = threading.Event()   # the first session is back (or its turn ended): the rest may start
@@ -918,6 +922,16 @@ class Recovery:
                     "pending": [e["id"] for e in self.record if e["id"] not in self.released],
                     "roots": {rid: self.outcomes.get(rid, "pending") for rid in sorted(tracked)},
                     "finished": sorted(tracked - pending_ids)}
+
+    def sweeps_open(self, now: float | None = None) -> bool:
+        """Whether background checks may run, without taking the recovery lock.
+
+        A resume record write can hold ``lock`` across I/O, so sweep callers use
+        this event/deadline instead of ``progress()``. The deadline is the
+        existing stall bound from recovery start, even if recovery is stuck
+        before its coordinator can clean up.
+        """
+        return self.sweeps_ready.is_set() or (time.monotonic() if now is None else now) >= self.born + RESUME_STALL
 
     @contextmanager
     def launching(self):
@@ -1342,6 +1356,7 @@ def _resume_after_start(recovery: Recovery | None = None) -> list[str]:
         # its chat's pane runs, its turn ends, or _join detects a stall.
         # The daemon stopping opens the gate too, so those threads can exit.
         lead_id = viewed if first is not None and viewed in recovery.resuming() else None
+        recovery.lead_id = lead_id
         if lead_id is None:
             recovery.head.set()
 
@@ -1517,6 +1532,25 @@ def _stopped_listening_here(server) -> bool:
                for listener in served.sockets)
 
 
+class _InboxPoll:
+    """One watch task per source, with a full interval after each completion."""
+
+    def __init__(self, refresh: Callable[[], None], clock: Callable[[], float]):
+        self.refresh = refresh
+        self.clock = clock
+        self.due = clock()
+        self.task: asyncio.Task | None = None
+
+    def tick(self) -> None:
+        if self.task is None and self.clock() >= self.due:
+            self.task = asyncio.create_task(asyncio.to_thread(self.refresh))
+            self.task.add_done_callback(self._finished)
+
+    def _finished(self, task: asyncio.Task) -> None:
+        self.task = None
+        self.due = self.clock() + SHARED_DOCS_EVERY
+
+
 async def _watch(server, activity: Activity, idle_exit: bool, *,
                  wait=_elapse, clock=time.monotonic, parent: int | None = None) -> None:
     """The daemon's periodic checks. ``parent``: the app whose child this
@@ -1550,6 +1584,9 @@ async def _watch(server, activity: Activity, idle_exit: bool, *,
     switch_due = clock() + PROVIDER_SWITCH_EVERY
     update_policy_due = clock()
     sharing: asyncio.Task | None = None     # on its own task: a slow Library never holds up these checks
+    github = _InboxPoll(_refresh_github_reviews, clock)
+    waits = _InboxPoll(_poll_team_waits, clock)
+
     media: asyncio.Task | None = None
     release_link: asyncio.Task | None = None
     refreshing_folders: asyncio.Task | None = None
@@ -1571,8 +1608,10 @@ async def _watch(server, activity: Activity, idle_exit: bool, *,
             sweep_timing.run("daemon_health", monitor.tick, activity, due)
         except Exception:  # noqa: BLE001 - health logging must never stop the watch
             log.debug("brindle: couldn't record the daemon's health", exc_info=True)
-        with spawn.waits_for_room():                    # background work: it waits for room
-            await asyncio.to_thread(sweep_timing.run, "readiness", ready.sweep_safely)
+        recovery = getattr(getattr(activity, "state", None), "recovery", None)
+        if recovery is None or recovery.sweeps_open(clock()):
+            with spawn.waits_for_room():                # background work: it waits for room
+                await asyncio.to_thread(sweep_timing.run, "readiness", ready.sweep_safely)
         await asyncio.to_thread(_purge_typed_words)
         if clock() >= hook_due:
             hook_due = clock() + CODEX_HOOK_EVERY
@@ -1596,6 +1635,8 @@ async def _watch(server, activity: Activity, idle_exit: bool, *,
         if clock() >= shared_due and (sharing is None or sharing.done()):
             shared_due = clock() + SHARED_DOCS_EVERY
             sharing = asyncio.create_task(asyncio.to_thread(_sync_shared_docs))
+        github.tick()
+        waits.tick()
         # Wall time advances across Mac suspension even if the watch clock does not.
         wall_now = time.time()
         if wall_now >= media_due or wall_now < media_due - media_interval:
@@ -1622,6 +1663,7 @@ async def _watch(server, activity: Activity, idle_exit: bool, *,
               and (updating is None or updating.done())
               and (media is None or media.done())
               and (release_link is None or release_link.done())
+              and github.task is None
               and time.monotonic() - activity.last >= IDLE_SECONDS
               and not await asyncio.to_thread(sweep_timing.run, "idle_exit_check", _agents_running)):
             server.should_exit = True
@@ -1763,6 +1805,7 @@ async def _recover_after_start(
     await asyncio.to_thread(_recover_jobs)
     if not idle_exit:
         return None
+    recovery.sweeps_ready.clear()
 
     async def resume() -> None:
         try:
@@ -1770,6 +1813,7 @@ async def _recover_after_start(
         finally:
             activity.state.recovered_at = time.time()
             activity.state.resuming = False
+            recovery.sweeps_ready.set()
 
     return asyncio.create_task(resume())
 
@@ -1828,6 +1872,19 @@ def _provider_update_sweep(refresh_policy: bool) -> None:
             db.conn.close()
     except Exception:  # background maintenance can leave the update pending
         log.debug("brindle: couldn't run the provider update sweep", exc_info=True)
+    _refresh_provider_usage()       # here, so no CLI is asked while it is being updated
+
+
+def _refresh_provider_usage() -> None:
+    """Ask claude and agy for the plan's usage when it is due (quota paces both), for
+    every session: the sidebars only show what is recorded."""
+    from brindle import quota
+
+    for refresh in (quota.refresh_claude_usage, quota.refresh_antigravity_usage):
+        try:
+            refresh()
+        except Exception:  # noqa: BLE001 - a sweep must never stop the watch
+            log.debug("brindle: couldn't refresh a provider's usage", exc_info=True)
 
 
 @sweep_timing.timed("purge_typed_words")
@@ -1848,19 +1905,60 @@ def _purge_typed_words() -> None:
 
 @sweep_timing.timed("shared_docs")
 def _sync_shared_docs() -> None:
-    """shared_docs.sync_open, off the daemon's way: a failure is only logged."""
+    """visuals.refresh_stale_kept and shared_docs.sync_open, off the daemon's way: a failure is only logged."""
+    from brindle import visuals
     from brindle.db import DB
     from brindle.pro import shared_docs
 
     try:
         db = DB()
         try:
+            visuals.refresh_stale_kept(db)      # first: signed out, the sync below raises
             shared_docs.sync_open(db)
         finally:
             db.conn.close()
     except Exception:  # noqa: BLE001 - a sync must never stop the watch
         log.debug("brindle: couldn't sync shared plans", exc_info=True)
     _poll_review_queue()
+
+
+@sweep_timing.timed("github_reviews")
+def _refresh_github_reviews() -> None:
+    """inbox_github.refresh: it needs no brindle account, only the person's GitHub
+    sign-in; a failure is only logged."""
+    from brindle import inbox_github
+    from brindle.daemon.routes_read import listed_repos
+    from brindle.db import DB
+
+    try:
+        db = DB()
+        try:
+            inbox_github.refresh(db, listed_repos=listed_repos)
+        finally:
+            db.conn.close()
+    except Exception:  # noqa: BLE001 - a poll must never stop the watch
+        log.debug("brindle: couldn't refresh the GitHub review requests", exc_info=True)
+
+
+@sweep_timing.timed("team_waits")
+def _poll_team_waits() -> None:
+    from contextlib import closing
+
+    from brindle import inbox_team_work
+    from brindle.db import DB
+    from brindle.pro import auth, review_queue
+
+    try:
+        signin = auth.signin_generation_or_none()
+        captured = review_queue.account(include_org=True)
+        if captured is None:
+            return
+        client, sub, token, org_id = captured
+        db = DB()
+        with closing(db.conn):
+            inbox_team_work.poll(db, (client, sub, token), org=org_id, signin=signin, coalesce=True)
+    except Exception:  # noqa: BLE001 - a poll must never stop the watch
+        log.debug("brindle: couldn't poll Team chat waits", exc_info=True)
 
 
 @sweep_timing.timed("share_invites")
@@ -2114,6 +2212,7 @@ def serve(*, unix: bool = True, tcp: bool = False, idle_exit: bool = False) -> d
     """Run the daemon in this process until it's stopped. Returns its info."""
     from brindle.daemon.app import build_app
     from brindle.daemon.auth import new_token
+    from brindle.daemon.routes_chat import stop_chat_routes
 
     parent = _app_parent()      # before anything is started that would inherit it
     _raise_file_limit()
@@ -2192,6 +2291,7 @@ def serve(*, unix: bool = True, tcp: bool = False, idle_exit: bool = False) -> d
             if resumer is not None:
                 resumer.cancel()
             began = time.monotonic()
+            stop_chat_routes()
             try:
                 await stop_chat_link(chat)
                 await stop_live_docs(live)

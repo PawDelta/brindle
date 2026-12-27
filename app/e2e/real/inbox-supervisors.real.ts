@@ -77,14 +77,23 @@ async function toInbox(who: Who): Promise<Page> {
 }
 
 /* The app opened again (a reload lands on its start screen, with the sessions listed), and back to the Inbox,
-   with Chat's lists beside it. */
+   by way of Chat. */
 async function reopen(who: Who): Promise<Page> {
   await page(who).reload();
   await sidebar(page(who)).locator('[data-place="chat"]').click();
   return toInbox(who);
 }
 
+/* Chat's lists, from the rail: the Inbox stands alone with none beside it, and another place may have the
+   sidebar (accepting a request opens the session it starts, and the sidebar then lists Sessions). */
+async function toChat(p: Page) {
+  const chat = sidebar(p).locator('[data-place="chat"]');
+  if ((await chat.getAttribute("aria-expanded")) !== "true") await chat.click();
+}
+
+/* A conversation from the sidebar's Chat lists. */
 async function toConv(who: Who, conv: string): Promise<Page> {
+  await toChat(page(who));
   const row = sidebarRow(who, conv);
   await row.click();
   await expect(row).toHaveAttribute("aria-current", "page");
@@ -139,9 +148,9 @@ async function seedInbox(): Promise<{ conv: string; other: string; words: Record
   const p = await toInbox("member");
   await expect(p.getByTestId("inbox-queue")).toContainText(words.take);
   await expect(p.getByTestId("inbox-queue")).toContainText(words.agent);
-  await sidebarRow("member", conv).click();
+  await toConv("member", conv);
   await expect(messageRow(p, words.mention)).toHaveCount(1);
-  await sidebarRow("member", other).click();
+  await toConv("member", other);
   await expect(messageRow(p, words.also)).toHaveCount(1);
   await toInbox("member");
   return { conv, other, words };
@@ -183,6 +192,7 @@ function step(part: 1 | 2 | 3 | 4 | 5, title: string, body: () => Promise<void>)
    one), and a message of the owner's in it: the conversation's id. */
 async function directMessage(words: string): Promise<string> {
   const owner = page("owner");
+  await toChat(owner);
   await owner.getByRole("button", { name: "New message" }).click();
   const form = owner.getByTestId("create-channel");
   const picker = form.getByTestId("principal-picker");
@@ -204,6 +214,7 @@ step(1, "UC-28 [inbox, sidebar] the owner's direct message stays out of the memb
   const words = `the index is rebuilt ${tag()}`;
   const dm = await directMessage(words);
   const member = page("member");
+  await toChat(member);
   await member.getByRole("list", { name: "Direct messages" }).locator(`button[data-conv="${dm}"]`).click();
   await expect(messageRow(member, words)).toHaveCount(1);
   await toInbox("member");
@@ -216,6 +227,7 @@ step(1, "UC-27 [sidebar] the owner's direct conversation stays out of the Inbox 
   const dm = await directMessage(first);
   const member = page("member");
   const conversation = member.getByRole("list", { name: "Direct messages" }).locator(`button[data-conv="${dm}"]`);
+  await toChat(member);
   await conversation.click();
   await expect(messageRow(member, first)).toHaveCount(1);
   await toInbox("member");
@@ -224,6 +236,7 @@ step(1, "UC-27 [sidebar] the owner's direct conversation stays out of the Inbox 
   const second = `about the version byte ${tag()}`;
   await type(page("owner").getByTestId("composer"), second);
   await expect(messageRow(page("owner"), second)).toHaveCount(1);
+  await toChat(member);
   await conversation.click();
   await expect(messageRow(member, first)).toHaveCount(1);
   await expect(messageRow(member, second)).toHaveCount(1);
@@ -261,7 +274,7 @@ step(1, "UC-26 [inbox, sidebar] requests remain in the Inbox while mentions stay
   await expect(member.getByRole("combobox", { name: "Filter Inbox by session" })).toBeVisible();
   await expect(chatRow(member, "chat_mention", words.mention)).toHaveCount(0);
   await expect(chatRow(member, "chat_work_request", words.agent)).toHaveAttribute("data-from", "agent");
-  await sidebarRow("member", conv).click();
+  await toConv("member", conv);
   await expect(messageRow(member, words.mention)).toHaveCount(1);
   await expect(member.locator('[data-testid="chat-row"][data-from="own_supervisor"]')).toHaveCount(0);
 });
@@ -277,7 +290,7 @@ step(1, "UC-83 [inbox, sidebar] an old sender filter leaves requests available a
   await toInbox("owner");
   await expect(chatRow(owner, "chat_mention", said)).toHaveCount(0);
   await expect(owner.getByTestId("inbox-queue")).not.toContainText(said);
-  await sidebarRow("owner", conv).click();
+  await toConv("owner", conv);
   await expect(messageRow(owner, said)).toHaveCount(1);
 
   const member = page("member");
@@ -291,7 +304,7 @@ step(1, "UC-83 [inbox, sidebar] an old sender filter leaves requests available a
 
   await reopen("owner");
   await expect(chatRow(owner, "chat_mention", said)).toHaveCount(0);
-  await sidebarRow("owner", conv).click();
+  await toConv("owner", conv);
   await expect(messageRow(owner, said)).toHaveCount(1);
 });
 
@@ -346,7 +359,7 @@ step(2, "UC-22 [channel, sidebar] mentioning a non-member stays out of Inbox; ad
   await expect(line).toHaveAttribute("data-state", "added");
   await expect(sidebarRow("member", conv)).toHaveCount(1);
   await expect(chatRow(member, "chat_mention", words)).toHaveCount(0);
-  await sidebarRow("member", conv).click();
+  await toConv("member", conv);
   await expect(messageRow(member, words)).toHaveCount(1);
   await toInbox("member");
   await expect(chatRow(member, "chat_mention", words)).toHaveCount(0);
@@ -365,7 +378,7 @@ step(2, "UC-23 [inbox, channel] a mention stays out of the owner's Inbox; no ses
   await toInbox("owner");
   await expect(chatRow(owner, "chat_mention", words)).toHaveCount(0);
   await expect(owner.getByTestId("inbox-queue")).not.toContainText(words);
-  await sidebarRow("owner", conv).click();
+  await toConv("owner", conv);
   await expect(messageRow(owner, words)).toHaveCount(1);
   await absent(owner, "pass-on");
   await expect(messageRow(member, words).locator("[data-passed]")).toHaveCount(0);
@@ -406,7 +419,7 @@ step(3, "UC-40 [thread, inbox] a threaded mention stays out of Inbox and opens f
   await toInbox("member");
   await expect(chatRow(member, "chat_mention", question)).toHaveCount(0);
   await expect(member.getByTestId("inbox-queue")).not.toContainText(question);
-  await sidebarRow("member", conv).click();
+  await toConv("member", conv);
   await row.getByTestId("reply-box").click();
   await expect(thread.getByRole("log", { name: "Replies" })).toContainText(question);
   const answer = `yes, on each lookup ${tag()}`;
@@ -486,7 +499,7 @@ step(5, "UC-65, UC-66 [session, inbox, channel] a teammate's mention stays out o
   const note = `leave production alone ${tag()}`;
   await mentionAndSend(member, "own", handles.owner, note);
   await expect(messageRow(member, note)).toHaveCount(1);
-  await sidebarRow("owner", conv).click();
+  await toConv("owner", conv);
   await expect(messageRow(page("owner"), note)).toHaveCount(1);
   const owner = await toInbox("owner");
   await expect(chatRow(owner, "chat_mention", note)).toHaveCount(0);

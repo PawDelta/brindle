@@ -22,7 +22,7 @@ import type { NetworkRules } from "../media/composer/rules";
 import type { AutomationData, AutomationOffer, OutreachData, OutreachDecision } from "../media/outreach/types";
 import type { Answer, DigestState, SendOutcome, StoredLaunch, StoredResults } from "../media/launch/model";
 import type { EndChoice, LaunchFields, LaunchOffer, MadeLaunch, MovePreview, TellReply } from "../media/launch/made";
-import { DaemonError } from "./errors";
+import { checkBaseline, DaemonError } from "./errors";
 import { LIVE_RELOAD } from "./liveProtocol";
 import type {
   ChatActedDTO,
@@ -57,9 +57,8 @@ export interface ChatChannelPlansResponse {
 export type TeamRuleScope = { kind: "org"; repos?: string[] } | { kind: "repos"; repos: string[] };
 export type TeamRuleScopeKind = "repo" | "channel" | "org";
 export interface TeamRuleDTO { name: string; text: string; scope: TeamRuleScope }
-/* The channel's decision on a rule suggestion ("add:repo" | "add:channel" | "add:org" | "not_now"), the team
-   rule it wrote, and, on this machine, the file a repository add was written to. */
-export interface ChatSuggestion { decision: string | null; rule: TeamRuleDTO | null; waiting?: boolean; committed?: string | null }
+/* A team rule suggestion nobody has decided yet (the Library's Suggested group). */
+export interface ChatSuggestionCard { suggestion: string; text: string; repo: string | null; branches: number; people: string[]; at: number | null }
 export interface TeamRulesDTO {
   rules: TeamRuleDTO[]; version: number; updated_by?: string | null; updated_at?: number | null;
   stale?: boolean;    // the Library couldn't be reached: this is the machine's copy
@@ -626,6 +625,13 @@ export interface VisualDTO {
 }
 
 /* Knowledge › Kept visuals: a copy kept from a session, readable after the session is gone. */
+export interface KeptVisualVersion {
+  rev: number;
+  at: number | null;
+  by: string | null;
+  saved: boolean;
+}
+
 export interface KeptVisualDTO {
   id: string;
   title: string;
@@ -706,6 +712,9 @@ export interface DocHistoryEntry {
   version: number | null;
   source?: string;
   changed?: string[];
+  summary?: { kind: "added" | "removed" | "changed"; text: string }[];
+  /* A revision of a draft that was discarded: kept in history. */
+  discarded?: boolean;
   observed?: boolean;
   /* A pick's decision and the option (or own answer) picked; made after its picker approved. */
   decision?: string;
@@ -721,8 +730,8 @@ export interface DocRevisionComparison {
   document?: { id: string; title: string; markdown: string }[];
   changes: {
     section: string;
-    before: { title: string; markdown: string; kind?: string; caption?: string } | null;
-    after: { title: string; markdown: string; kind?: string; caption?: string } | null;
+    before: { title: string; markdown: string; kind?: string; caption?: string | null } | null;
+    after: { title: string; markdown: string; kind?: string; caption?: string | null } | null;
     spans: { kind: string; before_start: number; before_end: number; start: number; end: number; before: string; after: string }[];
   }[];
 }
@@ -1000,10 +1009,14 @@ export interface LocalPlanDraft {
   shared?: boolean;
   /* The org it was shared under (plan_shares.org_id), when known: the one to switch back to. */
   org?: string;
+  /* The plan's phase, where the daemon says it: "shipped" once it was marked shipped. */
+  phase?: string;
 }
 
 export interface AnalysisDoc {
   id: string;
+  /** Stage captured when a chat draft links this document. */
+  chat_stage?: string;
   draft?: LocalPlanDraft;
   /* The plan this device can archive or restore from the Library. */
   local_plan_id?: string;
@@ -1015,6 +1028,8 @@ export interface AnalysisDoc {
   kept_plan_id?: string;
   /* Origin of a plan filed or shared from this Mac. */
   plan_repo?: string;
+  /* The phase of the never-shared plan of this Mac that this is the saved copy of, while it is building or shipped. */
+  plan_phase?: Plan["phase"];
   /* The plan is kept on this device and has no server copy to put in a folder. */
   local_only?: boolean;
   /* The caller's effective grants, computed by the Library. */
@@ -1196,6 +1211,8 @@ export interface AnalysisDocDetail extends AnalysisDoc {
      the revision on screen, who is asked to review (`required` or optional) and who has signed it. */
   design?: { rev?: number; reviewers?: { sub: string; required?: boolean }[]; sign_offs?: { sub: string; rev?: number }[]; pending_reviewers?: unknown[]; pending_policies?: unknown[]; ready?: boolean; folder?: DesignFolderRef | null; threads?: { status?: string }[];
     can_edit?: boolean; can_comment?: boolean;
+    /* Its owner updated the approved plan to match the code: this version is never built, and asks nobody's sign-off. */
+    as_built?: boolean;
     /* What the Library offers for this design ("plan_parts": its parts can be shared out). */
     features?: string[];
     /* Every version frozen so far, and the newest one's number. */
@@ -1801,6 +1818,8 @@ export interface StartSession {
   /* The supervisor's CLI (claude, codex ...); the repo's default when omitted. */
   provider?: string;
   prompt?: string;
+  /* Files the first message comes with. */
+  attachments?: { name: string; data_base64: string }[];
   /* The new session's name, kept with it (listed instead of its goal). */
   name?: string;
   watch?: boolean;
@@ -2390,6 +2409,12 @@ export class DaemonClient {
     return this.get<WorkspaceDTO>(`${this.sessionPath(root)}/view`);
   }
 
+  /* The session's tokens so far, finished workers and reviewers included; null from an older engine.
+     Read when asked (it reads transcripts), never with the snapshot. */
+  sessionTokens(root: string) {
+    return this.get<WorkspaceDTO>(`${this.sessionPath(root)}/view`, { tokens: "1" }).then((ws) => ws.session_tokens ?? null);
+  }
+
   /* null when the session has no goal set. */
   goal(repo: string, root?: string) {
     return this.get<GoalDTO | null>("/goal", { repo, root });
@@ -2523,7 +2548,8 @@ export class DaemonClient {
   }
 
   /* Ask a teammate (UC-48): a request to take Library plan `doc`, sent to `to` (a sub) in conversation `conv`. */
-  chatAskTeammate(conv: string, ask: { to: string; doc: string; title: string; text?: string; client_id: string }, account?: ChatAccount) {
+  chatAskTeammate(conv: string, ask: { to: string; client_id: string } &
+    ({ doc: string; title: string; text?: string } | { request: string }), account?: ChatAccount) {
     return this.post<ChatPostResult>(`${chatConvPath(conv)}/ask-teammate`, ask, expectedAccount(account));
   }
 
@@ -2531,6 +2557,15 @@ export class DaemonClient {
   chatLibraryLinks(doc: string, account?: ChatAccount) {
     return this.get<{ links: ChatLibraryLinkDTO[]; review?: ChatLibraryReviewDTO | null }>(
       `/chat/library/${encodeURIComponent(doc)}/links`, expectedAccount(account));
+  }
+
+  /* The same for several documents in one request: `docs` answers each one the engine could read. An engine
+     without `also` answers for the first alone, with no `docs` (api/libraryReads). */
+  chatLibraryLinksMany(docs: string[], account?: ChatAccount) {
+    const [first, ...also] = docs;
+    return this.get<Awaited<ReturnType<DaemonClient["chatLibraryLinks"]>>
+      & { docs?: Record<string, Awaited<ReturnType<DaemonClient["chatLibraryLinks"]>>> }>(
+      `/chat/library/${encodeURIComponent(first)}/links`, { ...expectedAccount(account), also: also.join(",") });
   }
 
   /* Team chat r2: a channel's board order (saved whole from the version read; 409 `conflict` carries the
@@ -2543,14 +2578,19 @@ export class DaemonClient {
     return this.put<ChatOrderDTO>(`${chatConvPath(conv)}/order`, order, expectedAccount(account));
   }
 
-  /* What was decided on a rule suggestion's card. */
-  chatSuggestion(suggestion: string, conv: string, account?: ChatAccount) {
-    return this.get<ChatSuggestion>(`/chat/suggestions/${encodeURIComponent(suggestion)}`, { conv, ...expectedAccount(account) });
+  /* The team's undecided rule suggestions. A server without the list answers 404: none to show, not an error. */
+  chatSuggestions(account?: ChatAccount) {
+    return this.get<{ suggestions: ChatSuggestionCard[] }>("/chat/suggestions", expectedAccount(account))
+      .catch((e: unknown) => {
+        if (e instanceof DaemonError && e.status === 404) return { suggestions: [] };
+        throw e;
+      });
   }
 
-  /* `suggestion` may also be an outside agent's proposal id (UC-84, UC-85): Add accepts it, Not now rejects it
-     (`text`: the reason); `library` is the title of the Library item an accepted proposal queued. */
-  chatDecide(suggestion: string, body: { action: "add" | "not_now" | "undo"; scope?: TeamRuleScopeKind; text?: string; conv: string; expect_undecided?: boolean; expect?: string }, account?: ChatAccount) {
+  /* A team suggestion takes no `conv`: the server answers one with a 409. An outside agent's proposal id (UC-84,
+     UC-85) takes its `conv`: Add accepts it, Not now rejects it (`text`: the reason); `library` is the title of
+     the Library item an accepted proposal queued. */
+  chatDecide(suggestion: string, body: { action: "add" | "not_now" | "undo"; scope?: TeamRuleScopeKind; text?: string; conv?: string; expect_undecided?: boolean; expect?: string }, account?: ChatAccount) {
     return this.post<{ decided?: string; rule?: { name?: string; version?: number } | null; committed?: string | null; library?: string | null; publication?: "queued" | "published" | null }>(
       `/chat/suggestions/${encodeURIComponent(suggestion)}/decide`, body, expectedAccount(account));
   }
@@ -2906,8 +2946,12 @@ export class DaemonClient {
   }
 
   /* One revision's page, as the engine serves it: the list leaves pages out. */
-  async visualPage(id: string, rev: number): Promise<string> {
-    const response = await this.fetchImpl(this.url(`/visuals/${encodeURIComponent(id)}/r/${rev}`), {
+  visualPage(id: string, rev: number): Promise<string> {
+    return this.pageHtml(`/visuals/${encodeURIComponent(id)}/r/${rev}`);
+  }
+
+  private async pageHtml(path: string, query?: Query): Promise<string> {
+    const response = await this.fetchImpl(this.url(path, query), {
       headers: { Authorization: `Bearer ${this.token}` },
     });
     if (!response.ok) throw new DaemonError("not_found", response.statusText, response.status);
@@ -3089,8 +3133,10 @@ export class DaemonClient {
     return this.get<{ events: DocHistoryEntry[] }>(`/plans/${encodeURIComponent(id)}/history`);
   }
 
-  planRevisionChanges(id: string, rev: number) {
-    return this.get<DocRevisionComparison>(`/plans/${encodeURIComponent(id)}/revisions/${rev}/changes`);
+  /* What `rev` changed: from the earlier revision `against`, or without it from the one before. */
+  async planRevisionChanges(id: string, rev: number, against?: number) {
+    checkBaseline(against);
+    return this.get<DocRevisionComparison>(`/plans/${encodeURIComponent(id)}/revisions/${rev}/changes`, { against });
   }
 
   /* Approve or redirect the revision on screen; a newer revision, or a second verdict, is a 409. */
@@ -3375,6 +3421,19 @@ export class DaemonClient {
     return this.post<PlanOwnershipReplyDTO>(`${ownershipPath(docId)}/admin-release`, { reason, ...(expectedOwner ? { expected_owner: expectedOwner } : {}) });
   }
 
+  /* Mark a shared plan shipped, or undo that. `expected`: the column the card showed;
+     the Library refuses 409 "conflict", with the block now, when the card is elsewhere by then. */
+  movePlan(docId: string, to: "approved" | "shipped", expected?: string) {
+    return this.post<PlanOwnershipReplyDTO>(`${ownershipPath(docId)}/move`, { to, ...(expected ? { expected } : {}) });
+  }
+
+  /* Mark this machine's plan shipped, or move it back, by its plan id (shared or not): the Inbox's
+     "Ready to ship?", and Undo shipped in the reader of a never-shared one.
+     `version`: the one the person was shown; refused when the plan has a newer one. */
+  shipPlan(planId: string, to: "approved" | "shipped", version?: number | null) {
+    return this.post<unknown>(`/plans/${encodeURIComponent(planId)}/ship`, { to, ...(version != null ? { version } : {}) });
+  }
+
   setDesignReviewer(id: string, sub: string, required: boolean, repo?: string) {
     return this.put<SharedDesign>(`/library/designs/${encodeURIComponent(id)}/reviewers/${encodeURIComponent(sub)}`, { required, ...(repo ? { repo } : {}) });
   }
@@ -3438,8 +3497,9 @@ export class DaemonClient {
     return this.get<{ events: DocHistoryEntry[] }>(`/shared-designs/${encodeURIComponent(doc)}/history`, { repo });
   }
 
-  sharedDesignRevisionChanges(doc: string, rev: number, repo?: string) {
-    return this.get<DocRevisionComparison>(`/shared-designs/${encodeURIComponent(doc)}/revisions/${rev}/changes`, { repo });
+  async sharedDesignRevisionChanges(doc: string, rev: number, repo?: string, against?: number) {
+    checkBaseline(against);
+    return this.get<DocRevisionComparison>(`/shared-designs/${encodeURIComponent(doc)}/revisions/${rev}/changes`, { repo, against });
   }
 
   /* The plan a Library design was shared from, when it was shared from this machine (its visual):
@@ -3565,6 +3625,14 @@ export class DaemonClient {
 
   keptVisual(id: string) {
     return this.get<KeptVisualDTO>(`/kept-visuals/${encodeURIComponent(id)}`);
+  }
+
+  keptVisualVersions(id: string) {
+    return this.get<{ current_rev?: number | null; versions: KeptVisualVersion[] }>(`/kept-visuals/${encodeURIComponent(id)}/versions`);
+  }
+
+  keptVisualPage(id: string, rev?: number) {
+    return this.pageHtml(`/kept-visuals/${encodeURIComponent(id)}/html`, { rev });
   }
 
   /* The Library's saved plans, with local session drafts when requested. */

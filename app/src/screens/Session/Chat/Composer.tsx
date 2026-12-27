@@ -16,6 +16,7 @@ import { CloseIcon, FileIcon, PaperclipIcon, PlusIcon, TextLinesIcon } from "../
 import { button, main } from "../../../components/ui";
 import { useDismiss } from "../../../media/useDismiss";
 import type { ChatMention } from "../../../store/chat";
+import { isPlanDoc } from "../../Library/libraryStages";
 import { useChatMentions, type MentionScope } from "../Visuals/Mentions";
 
 export interface ComposerSend {
@@ -87,7 +88,7 @@ export const plural = (n: number, one: string) => `${n} ${one}${n === 1 ? "" : "
 const sized = (bytes: number) => (bytes < 1024 ? `${bytes} B` : bytes < 1024 * 1024 ? `${Math.round(bytes / 1024)} KB` : `${(bytes / (1024 * 1024)).toFixed(1)} MB`);
 export const said = (e: unknown) => (e instanceof Error ? e.message : String(e));
 
-interface Attached {
+export interface Attached {
   id: number;
   name: string;
   data_base64: string;
@@ -288,16 +289,10 @@ export function Composer({ value: text, onText, onSend, busy = false, disabled =
   const addFiles = async (list: File[], pasted = false) => {
     if (!list.length) return;
     const key = draftKey;
-    const read = await Promise.allSettled(list.map(fileAttachment));
+    const { added, error } = await readAttached(list, pasted);
     if (!still(key)) return;
-    const added = read.flatMap((r, i): Attached[] => {
-      if (r.status !== "fulfilled") return [];
-      const type = list[i].type;
-      return [{ id: ++nextChipId, ...r.value, bytes: list[i].size, image: type.startsWith("image/") ? `data:${type};base64,${r.value.data_base64}` : null, pasted }];
-    });
     if (added.length) setFiles((now) => [...now, ...added]);
-    const unread = list.filter((_, i) => read[i].status === "rejected").map((f) => f.name);
-    setError(unread.length ? `Couldn't read ${unread.join(", ")}.` : null);
+    setError(error);
   };
   const consumed = useRef<File[] | null>(null);
   useEffect(() => {
@@ -331,12 +326,9 @@ export function Composer({ value: text, onText, onSend, busy = false, disabled =
   }));
   const onPaste = (e: ClipboardEvent<HTMLTextAreaElement>) => {
     if (disabled) return;       // the read-only field takes nothing, chips included
-    const copied = Array.from(e.clipboardData.files ?? []);
+    const copied = pastedFiles(e.clipboardData);
     const pasted = e.clipboardData.getData("text/plain").replace(/\r\n?/g, "\n");
-    // A copied file comes with its name as text; text with a picture of itself (a spreadsheet's cells) is text.
-    const names = new Set(copied.map((f) => f.name));
-    const onlyNames = pasted.split("\n").every((line) => !line.trim() || names.has(line.trim()));
-    if (copied.length && onlyNames) {
+    if (copied.length) {
       e.preventDefault();
       void addFiles(copied, true);
       return;
@@ -443,10 +435,16 @@ export function Composer({ value: text, onText, onSend, busy = false, disabled =
   return (
     <div
       className="relative shrink-0"
+      data-doc-finder-anchor=""
       data-testid={testId}
       data-busy={busy || undefined}
       // Esc closes the open preview from wherever the focus is: the draft (where it stays), the chip or the preview.
       onKeyDown={(e) => {
+        if (compact && !disabled && e.metaKey && e.shiftKey && e.key.toLowerCase() === "l") {
+          const link = add.current?.querySelector<HTMLButtonElement>('[data-action="library-link"]');
+          if (link && !link.disabled) { e.preventDefault(); setAddOpen(true); link.click(); }
+          return;
+        }
         if (e.key !== "Escape" || preview === null) return;
         e.preventDefault();
         e.stopPropagation();
@@ -472,10 +470,11 @@ export function Composer({ value: text, onText, onSend, busy = false, disabled =
             {above}
             {compact && linked && (
               <div>
-                <span data-testid="library-linked" data-doc={linked.id}
-                  className="inline-flex max-w-[260px] items-center gap-1 rounded-md border border-line px-1.5 py-0.5 text-xs text-ink-2">
+                <span data-testid="library-linked" data-doc={linked.id} data-stage={linked.chat_stage}
+                  className="inline-flex max-w-full items-center gap-1 rounded-md border border-line px-1.5 py-0.5 text-xs text-ink-2">
                   <FileIcon size={13} className="flex-none text-ink-3" />
-                  <span className="truncate">{linked.title || "Untitled"}</span>
+                  <span className="min-w-0 truncate">{linked.title || "Untitled"}</span>
+                  <span className="shrink-0">· {linked.kind === "plan" || isPlanDoc(linked) ? "Plan" : linked.kind ? linked.kind[0].toUpperCase() + linked.kind.slice(1) : "Document"} · {linked.chat_stage || "Stage unknown"}</span>
                   <button type="button" aria-label="Remove the Library link" className="text-ink-3 hover:text-ink"
                     onClick={() => change(draftKey, (s) => ({ ...s, linked: null }))}><CloseIcon size={12} /></button>
                 </span>
@@ -538,7 +537,7 @@ export function Composer({ value: text, onText, onSend, busy = false, disabled =
                 <div hidden={!addOpen} data-popover={addOpen ? "" : undefined}
                   className="absolute bottom-full left-0 z-20 mb-2 w-max rounded-[4px] border border-line-strong bg-surface p-1 shadow-lg">
                   {attachButton}
-                  <div hidden={!!linked}>{addSlot?.(addOpen && !linked, closeAdd)}</div>
+                  {addSlot?.(addOpen, closeAdd)}
                 </div>
               </div>
             )}
@@ -567,8 +566,28 @@ export function Composer({ value: text, onText, onSend, busy = false, disabled =
 
 export const addChoice = "flex w-full items-center gap-2 rounded-[4px] px-2 py-1 text-sm text-ink hover:bg-surface-2 focus-visible:outline-2 focus-visible:outline-ink-2 disabled:opacity-[var(--dim)]";
 
+/* Dropped, picked or pasted files read for their chips, and what to say of any that can't be. */
+export async function readAttached(list: File[], pasted = false): Promise<{ added: Attached[]; error: string | null }> {
+  const read = await Promise.allSettled(list.map(fileAttachment));
+  const added = read.flatMap((r, i): Attached[] => {
+    if (r.status !== "fulfilled") return [];
+    const type = list[i].type;
+    return [{ id: ++nextChipId, ...r.value, bytes: list[i].size, image: type.startsWith("image/") ? `data:${type};base64,${r.value.data_base64}` : null, pasted }];
+  });
+  const unread = list.filter((_, i) => read[i].status === "rejected").map((f) => f.name);
+  return { added, error: unread.length ? `Couldn't read ${unread.join(", ")}.` : null };
+}
+
+/* The files a paste is of, none when it is text. */
+export function pastedFiles(data: DataTransfer): File[] {
+  const copied = Array.from(data.files ?? []);
+  // A copied file comes with its name as text; text with a picture of itself (a spreadsheet's cells) is text.
+  const names = new Set(copied.map((f) => f.name));
+  return data.getData("text/plain").split(/\r\n?|\n/).every((line) => !line.trim() || names.has(line.trim())) ? copied : [];
+}
+
 /* A file waiting for Send: its name, or for an image its thumbnail, pixel size and weight. */
-function FileChip({ file, onRemove }: { file: Attached; onRemove(): void }) {
+export function FileChip({ file, onRemove, locked = false }: { file: Attached; onRemove(): void; locked?: boolean }) {
   const [pixels, setPixels] = useState<string | null>(null);
   return (
     <span data-testid="attachment-chip" className={`${chipClass} border-line-strong ${file.image ? "h-8" : ""}`}>
@@ -584,7 +603,7 @@ function FileChip({ file, onRemove }: { file: Attached; onRemove(): void }) {
           <span className="truncate font-mono">{file.name}</span>
         </>
       )}
-      <button type="button" className={removeClass} aria-label={`Remove ${file.image && file.pasted ? "pasted screenshot" : file.name}`} onClick={onRemove}>
+      <button type="button" className={removeClass} disabled={locked} aria-label={`Remove ${file.image && file.pasted ? "pasted screenshot" : file.name}`} onClick={onRemove}>
         <CloseIcon size={12} />
       </button>
     </span>

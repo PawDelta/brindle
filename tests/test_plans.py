@@ -14,11 +14,11 @@ import pytest
 from mcp.server.mcpserver.exceptions import ToolError
 from starlette.testclient import TestClient
 
-from brindle import agents, mcp_server, plans, tasks, visual_offers
+from brindle import agents, bus, mcp_server, plans, tasks, visual_offers
 from brindle.approval_sources import PERSON_IN_APP
 from brindle.daemon import holds
 from brindle.daemon.app import build_app
-from brindle.db import DB, Agent, Workspace
+from brindle.db import DB, PERSON_SENDER, Agent, Workspace
 from brindle.service.errors import ServiceError
 from pro_fixtures import backend, fixed_identity, pro_env, signing_key  # noqa: F401 - fixtures
 from test_pro_remote_learning import login_as
@@ -332,7 +332,7 @@ def test_assign_queues_behind_open_plan_until_the_person_approves(db, session, m
         # even with a sweep (another connection) running meanwhile, and leaves the plan open.
         queue, other, swept = plans._queue_message, DB(), []
 
-        def fail(c, root, text, *, plan_id):
+        def fail(c, root, text, *, plan_id, sender_id=None):
             swept.append(tasks.sweep(other))
             raise sqlite3.OperationalError("database is locked")
         monkeypatch.setattr(plans, "_queue_message", fail)
@@ -391,6 +391,11 @@ def test_big_goal_offers_a_planning_doc(accept, db, session, monkeypatch, connec
         answer = {"root": "boss", "offer": offer.request_id, "accept": accept}
         assert client.post("/v1/goal/plan-offer", json=answer).status_code == 200
         first = messages(db)
+        answer_mail, = db.conn.execute(
+            "SELECT i.id, i.sender_id FROM inbox i JOIN plan_messages p ON p.message_id=i.id WHERE p.plan_id IS NULL")
+        assert answer_mail["sender_id"] == PERSON_SENDER
+        assert any(e["payload"] == {"message_id": answer_mail["id"], "sender_id": PERSON_SENDER}
+                   for e in bus.tail(db, kinds=("message.queued",), root_id=boss.id))
         assert client.post("/v1/goal/plan-offer", json=answer).status_code == 409   # answered once
         assert not [i for i in inbox.items(db, None) if i.kind == "plan_offer"]
         assert first and messages(db) == first  # a stale answer never queues a second decision
@@ -603,7 +608,7 @@ def test_a_failed_verdict_leaves_nothing_behind_and_a_failed_push_loses_nothing(
     # same process can decide again at once.
     queue = plans._queue_message
 
-    def locked(c, root, text, *, plan_id):
+    def locked(c, root, text, *, plan_id, sender_id=None):
         raise sqlite3.OperationalError("database is locked")
     monkeypatch.setattr(plans, "_queue_message", locked)
     with pytest.raises(sqlite3.OperationalError):
@@ -626,6 +631,12 @@ def test_a_failed_verdict_leaves_nothing_behind_and_a_failed_push_loses_nothing(
     mcp_server.propose_plan(PLAN + "\n\nRevised.", DECISIONS, plan_id=pid)
     assert plans.decide(db, pid, 2, True, approval=PERSON_IN_APP, then_build=True)["state"] == "approved"
     assert started == ["build the preset schema"]
+    rows = db.conn.execute("SELECT i.id, i.sender_id FROM inbox i JOIN plan_messages p ON p.message_id=i.id "
+                           "WHERE i.agent_id=? AND p.plan_id=? ORDER BY i.id", (boss.id, pid)).fetchall()
+    assert [row["sender_id"] for row in rows] == [None, PERSON_SENDER, PERSON_SENDER, PERSON_SENDER]
+    events = bus.tail(db, kinds=("message.queued",), root_id=boss.id)
+    senders = {e["payload"]["message_id"]: e["payload"]["sender_id"] for e in events}
+    assert [senders[row["id"]] for row in rows] == [row["sender_id"] for row in rows]
 
 
 def test_an_empty_redirect_lands_and_says_nothing_was_written(db, session):
@@ -1269,7 +1280,9 @@ def test_asking_again_shows_the_open_plan_and_makes_no_second(db, session):
     assert plans.get(db, pid)["rev"] == 2
 
 
-def test_only_the_person_decides_and_only_when_they_asked(db, session):
+def test_only_the_person_decides_and_only_when_they_asked(db, session, monkeypatch):
+    from brindle import approval_sources
+
     boss, started = session
     with pytest.raises(ToolError, match="ask for one"):
         mcp_server.propose_plan(PLAN)                    # nobody asked for a plan
@@ -1283,4 +1296,21 @@ def test_only_the_person_decides_and_only_when_they_asked(db, session):
     assert e.value.code == "forbidden"
     assert plans.get(db, pid)["state"] == "open" and messages(db) == before
     assert "behind plan" in asyncio.run(mcp_server.assign("developer", "anything", **work(db))) and started == []
+
+    class ApprovalService:
+        name = "approval-service"
+
+        def vouches(self, release):
+            return release.approval is not None and release.approval.source == self.name
+
+    source = ApprovalService()
+    monkeypatch.setattr(approval_sources, "SOURCES", (*approval_sources.SOURCES, source))
+    plans.decide(db, pid, 1, True, approval=approval_sources.Approval(source.name), then_build=True)
+    assert started == ["anything"]
+    rows = db.conn.execute("SELECT i.id, i.sender_id FROM inbox i JOIN plan_messages p ON p.message_id=i.id "
+                           "WHERE p.plan_id=? ORDER BY i.id", (pid,)).fetchall()
+    assert len(rows) == 3 and all(row["sender_id"] is None for row in rows)
+    events = bus.tail(db, kinds=("message.queued",), root_id=boss.id)
+    senders = {e["payload"]["message_id"]: e["payload"]["sender_id"] for e in events}
+    assert all(senders[row["id"]] is None for row in rows)
 

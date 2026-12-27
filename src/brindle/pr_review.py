@@ -147,6 +147,7 @@ def _review(db: DB, target: Target, merge_base: str, owner: Path) -> Review:
     verdict = None
     ignored_before: set[str] = set()
     ignored_after_review: set[str] = set()
+    listing_error = None
     try:
         ws = _workspace(db, target, scratch, excluded)
         ignored_before = _ignored_files(tree)
@@ -180,20 +181,24 @@ def _review(db: DB, target: Target, merge_base: str, owner: Path) -> Review:
                 shell = (pane.id, pane.pid)
                 break
         agents.wait_for_result(db, reviewer.id, 3600)
-        ignored_after_review = _ignored_files(tree) - ignored_before
-        if git.head(ws.path) != target.head_sha or git.dirty_files(ws.path):
-            raise RuntimeError("Review checkout changed during review")
         for verdict in reversed(db.workspace_reviews(ws.id)):
             if verdict.reviewer_id == reviewer.id and verdict.sha == target.head_sha:
                 break
         else:
             raise RuntimeError("No verdict was recorded for this revision")
+        try:
+            ignored_after_review = _ignored_files(tree) - ignored_before
+        except Exception as exc:
+            listing_error = exc
+        if git.head(ws.path) != target.head_sha or git.dirty_files(ws.path):
+            raise RuntimeError("Review checkout changed during review")
         return verdict
     finally:
         if not unconfirmed:
             try:
-                _cleanup(db, ws, target, scratch, reviewer, folders, owner, shell, excluded,
-                         ignored_after_review if verdict is not None else set())
+                if listing_error is not None:
+                    raise listing_error
+                _cleanup(db, ws, target, scratch, reviewer, folders, owner, shell, excluded, ignored_after_review)
             except Exception as exc:
                 if verdict is None:
                     raise

@@ -2,7 +2,8 @@
    their name on it: their name, @handle and place in the channel, and Message, which opens the direct
    conversation with them. It closes on Escape or a click outside. */
 
-import { useEffect, useLayoutEffect, useRef, useState, type ReactElement } from "react";
+import { useContext, useEffect, useLayoutEffect, useRef,useState, type ReactElement } from "react";
+import { PageOnTop, useTopEffect } from "../../lib/inFront";
 import { createPortal } from "react-dom";
 import type { DaemonClient } from "../../api/client";
 import { PersonAvatar } from "../../components/PersonAvatar";
@@ -91,7 +92,12 @@ export function PersonCard({ client, navigate, sub, name, handle, role, ai, pres
 
   const close = useRef(onClose);
   close.current = onClose;
+  // Drawn on the body, so a covered page doesn't hide it: it closes, as a click elsewhere closes it.
+  const onTop = useContext(PageOnTop);
   useEffect(() => {
+    if (!onTop) close.current();
+  }, [onTop]);
+  useTopEffect(() => {
     card.current?.focus();
     const outside = (e: Event) => {
       const at = e.target as Node;

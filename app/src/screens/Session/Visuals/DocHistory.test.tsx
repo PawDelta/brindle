@@ -1,7 +1,7 @@
 import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
 import type { DocHistoryEntry, DocRevisionComparison } from "../../../api/client";
-import { DocumentHistory, LastRelease, type HistoryClient } from "./DocHistory";
+import { DocHistoryComparison, DocumentHistory, LastRelease, type HistoryClient } from "./DocHistory";
 
 afterEach(cleanup);
 
@@ -35,7 +35,7 @@ it("asks before restoring an older revision and sends the confirmed revision pai
   const timeline = screen.getByTestId("doc-history");
   const older = timeline.querySelector('[data-revision="2"]') as HTMLElement;
   expect(within(older).getAllByRole("button")).toHaveLength(1);
-  expect(timeline.querySelector('[aria-current="true"] button')).toBeNull();
+  expect(timeline.querySelector('[aria-current="true"] button')?.getAttribute("aria-pressed")).toBe("true");
 
   const restore = {
     run: (rev: number, from: number) => {
@@ -44,7 +44,8 @@ it("asks before restoring an older revision and sends the confirmed revision pai
     },
   };
   rerender(<DocumentHistory client={client} planId="doc" latest={3} restore={restore} />);
-  fireEvent.click(within(older).getAllByRole("button")[1]);
+  await act(async () => fireEvent.click(within(older).getByRole("button")));
+  fireEvent.click(screen.getByRole("button", { name: "Restore" }));
   const confirm = within(screen.getByRole("dialog")).getAllByRole<HTMLButtonElement>("button")[1];
   expect(restored).toEqual([]);
   fireEvent.click(confirm);
@@ -57,22 +58,81 @@ it("asks before restoring an older revision and sends the confirmed revision pai
 
 it("keeps View available and explains why Restore is disabled while frozen", async () => {
   const client: HistoryClient = { planHistory: async () => ({ events }), planRevisionChanges: async (_, rev) => comparison(rev) };
-  render(<DocumentHistory client={client} planId="doc" latest={3} restore={{ run: async () => false, blocked: "Frozen" }} onOpenPage={() => {}} />);
+  render(<DocumentHistory client={client} planId="doc" latest={3} restore={{ run: async () => false, blocked: "Frozen" }} />);
   await settle();
   const older = screen.getByTestId("doc-history").querySelector('[data-revision="2"]') as HTMLElement;
-  const [view, restore] = within(older).getAllByRole<HTMLButtonElement>("button");
+  const view = within(older).getByRole<HTMLButtonElement>("button");
+  await act(async () => fireEvent.click(view));
+  const restore = screen.getByRole<HTMLButtonElement>("button", { name: "Restore" });
   expect(view.disabled).toBe(false);
   expect(restore.disabled).toBe(true);
-  const footer = screen.getByTestId("history-footer");
   const reason = document.getElementById(restore.getAttribute("aria-describedby")!);
-  expect(footer.contains(reason)).toBe(true);
-  expect(footer.textContent).toContain(String(events.filter((entry) => entry.kind === "revision").length));
-  expect(screen.getByTestId("history-scroll").contains(footer)).toBe(false);
+  expect(reason?.textContent).toBeTruthy();
+  expect(screen.getByTestId("history-scroll").contains(reason)).toBe(false);
+});
+
+it("says what each version changed and expands the selected version in place", async () => {
+  const summary: DocHistoryEntry["summary"] = [
+    { kind: "added", text: "Offline `reading`" }, { kind: "removed", text: "Background sync" },
+    { kind: "changed", text: "Send queued messages in order." },
+  ];
+  const formatted = (rev: number) => {
+    const result = comparison(rev);
+    const section = result.revision.sections[0];
+    section.markdown += "\n\n### Delivery\n\n- **Queue** each `event`.";
+    result.changes[0].after!.markdown = section.markdown;
+    const table = { id: "limits", title: "Limits", markdown: "Delivery limits\n\n| Attempts |\n| --- |\n| 4 |" };
+    const start = table.markdown.indexOf("4");
+    result.revision.sections.push(table);
+    result.changes.push({ section: table.id, before: { ...table, markdown: table.markdown.replace("4", "3") }, after: table,
+      spans: [{ kind: "replace", before_start: start, before_end: start + 1, start, end: start + 1, before: "3", after: "4" }] });
+    const plain = { id: "format", title: "Formatting", markdown: "Queue events" };
+    result.revision.sections.push(plain);
+    result.changes.push({ section: plain.id, before: { ...plain, markdown: "**Queue** events" }, after: plain,
+      spans: [0, 5].map((start, i) => ({ kind: "delete", start, end: start,
+        before_start: start + i * 2, before_end: start + i * 2 + 2, before: "**", after: "" })) });
+    const sample = { id: "sample", title: "Sample", markdown: "```js\nconst rate = 2;\n\nrate * count\n```\n\nTotal cost." };
+    const star = sample.markdown.indexOf("*");
+    result.revision.sections.push(sample);
+    result.changes.push({ section: sample.id, before: { ...sample, markdown: sample.markdown.slice(0, star) + sample.markdown.slice(star + 1) }, after: sample,
+      spans: [{ kind: "insert", start: star, end: star + 1, before_start: star, before_end: star, before: "", after: "*" }] });
+    return result;
+  };
+  const client: HistoryClient = {
+    planHistory: async () => ({ events: events.map(e => e.kind === "revision" ? { ...e, summary } : e) }),
+    planRevisionChanges: async (_, rev) => formatted(rev),
+  };
+  render(<DocumentHistory client={client} planId="doc" latest={3} />);
+  await settle();
+  const [latest, older] = within(screen.getByTestId("doc-history")).getAllByRole("button");
+  const excerpts = (row: HTMLElement) => [...row.querySelectorAll("[data-change]")].map(node => node.textContent);
+  expect(latest.querySelector("code")?.textContent).toBe("reading");
+  expect(excerpts(latest)).toEqual(summary.map(line => line.text.replaceAll("`", "")));
+  expect(excerpts(older)).toEqual(summary.slice(0, 2).map(line => line.text.replaceAll("`", "")));
+  expect(older.querySelector("[data-more]")?.getAttribute("data-more")).toBe("1");
+  await act(async () => fireEvent.click(older));
+  expect(excerpts(older)).toEqual(summary.map(line => line.text.replaceAll("`", "")));
+  expect(excerpts(latest)).toHaveLength(2);
+  const body = screen.getByTestId("revision-body");
+  expect(body.querySelector("ins")?.textContent).toBe("new");
+  expect(body.querySelector("li strong")?.textContent).toBe("Queue");
+  expect(body.querySelector("li code")?.textContent).toBe("event");
+  expect(body.querySelector("del table td")?.textContent).toBe("3");
+  expect(body.querySelector("ins table td")?.textContent).toBe("4");
+  expect(within(body).getByText("Delivery limits").closest("ins, del")).toBeNull();
+  expect(within(body).getByRole("heading", { name: "Delivery" })).toBeTruthy();
+  const format = body.querySelector('[data-section="format"]')!;
+  expect(format.querySelector("del strong")?.textContent).toBe("Queue");
+  expect(format.querySelector("ins")?.textContent).toBe("Queue events");
+  expect(format.querySelector("ins strong")).toBeNull();
+  const sample = body.querySelector('[data-section="sample"]')!;
+  expect(sample.querySelector("ins pre")?.textContent).toBe("const rate = 2;\n\nrate * count");
+  expect(sample.querySelector("p")?.textContent).toBe("Total cost.");
 });
 
 it("loads one timeline and lets a revision show its changes and its read-only original", async () => {
   const client: HistoryClient = { planHistory: async () => ({ events }), planRevisionChanges: async (_, rev) => comparison(rev) };
-  const { container } = render(<DocumentHistory client={client} planId="doc" latest={4} />);
+  const { container, rerender } = render(<DocumentHistory client={client} planId="doc" latest={4} />);
   await settle();
   const timeline = screen.getByTestId("doc-history");
   expect([...timeline.querySelectorAll("li")].map((li) => li.dataset.kind)).toEqual(["reopen", "revision", "sign_off", "freeze", "revision"]);
@@ -81,25 +141,30 @@ it("loads one timeline and lets a revision show its changes and its read-only or
   await settle();
   expect(screen.getByRole("region", { name: "Revision comparison" }).dataset.revision).toBe("2");
   expect(container.querySelector("ins")?.textContent).toBe("new");
-  expect(container.querySelector('[data-section="summary"] .whitespace-pre-wrap')?.textContent).toBe("🦊 The oldnew text.");
+  expect(container.querySelector('[data-section="summary"] p')?.textContent).toBe("🦊 The oldnew text.");
   expect([...container.querySelectorAll("del")].map((node) => node.textContent)).toEqual(expect.arrayContaining(["old", "Earlier passage"]));
-  fireEvent.click(screen.getByRole("button", { name: "Next change" }));
-  expect(container.querySelector('[data-active="true"]')?.getAttribute("data-section")).toBe("removed");
-  fireEvent.click(screen.getByRole("button", { name: "Previous change" }));
-  expect(container.querySelector('[data-active="true"]')?.getAttribute("data-section")).toBe("summary");
-  fireEvent.click(screen.getByRole("button", { name: "Open revision as it was" }));
+  fireEvent.click(screen.getByRole("switch"));
   expect(container.querySelectorAll("ins, del")).toHaveLength(0);
   expect(container.querySelector('[data-section="removed"]')).toBeNull();
   expect(screen.getByRole("region", { name: "Revision comparison" }).dataset.state).toBe("original");
-  fireEvent.click(screen.getByRole("button", { name: "Back to the latest" }));
-  expect(screen.queryByRole("region", { name: "Revision comparison" })).toBeNull();
+  fireEvent.click(screen.getByRole("switch"));
   client.planRevisionChanges = async (_, rev) => ({ ...comparison(rev), previous: null, changes: [], baseline_available: false });
   fireEvent.click(timeline.querySelectorAll("button")[0]);
   await settle();
   expect(screen.getByRole("region", { name: "Revision comparison" }).dataset.state).toBe("unavailable-baseline");
-  expect(container.querySelector('[data-section="summary"] .whitespace-pre-wrap')?.textContent).toBe("🦊 The new text.");
+  expect(container.querySelector('[data-section="summary"] p')?.textContent).toBe("🦊 The new text.");
   expect(container.querySelectorAll("ins, del")).toHaveLength(0);
-  expect((screen.getByRole("button", { name: "Next change" }) as HTMLButtonElement).disabled).toBe(true);
+  expect(screen.getByRole("status").textContent).toBeTruthy();
+
+  const first = comparison(1).revision;
+  const section = first.sections[0];
+  const end = Array.from(section.markdown).length;
+  rerender(<DocHistoryComparison comparison={{ revision: first, previous: null, baseline_available: true,
+    changes: [{ section: section.id, before: null, after: section, spans: [
+      { kind: "insert", start: 0, end, before_start: 0, before_end: 0, before: "", after: section.markdown },
+    ] }] }} />);
+  expect(screen.getByRole("status").textContent).toBeTruthy();
+  expect(container.querySelector("ins p")?.textContent).toBe(section.markdown);
 });
 
 it("discards out-of-order revision responses and responses for a document that was closed", async () => {

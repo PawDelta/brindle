@@ -24,11 +24,12 @@ import { CHAT_CHANGED } from "../../api/events";
 import type { OpenUrl } from "../../api/open";
 import type { InboxItemDTO, PersonDTO, PlanThreadDTO, SharedDesignDTO } from "../../api/schema";
 import { BrindleAvatar } from "../../components/BrindleAvatar";
-import { CheckIcon, ChevronRightIcon, FileIcon, GearIcon, LockIcon } from "../../components/icons";
+import { CheckIcon, ChevronRightIcon, CloseIcon, FileIcon, GearIcon, LockIcon } from "../../components/icons";
 import { OrgSwitchPrompt } from "../../components/OrgSwitchPrompt";
 import { PersonAvatar } from "../../components/PersonAvatar";
 import { StateMark } from "../../components/StateMark";
 import type { Route } from "../../routes";
+import { libraryChanged } from "../../store/libraryReader";
 import { displayName, teammateSub } from "../Session/Visuals/PlanCards";
 import { isBrindleAuthor } from "../Session/Visuals/Mentions";
 import { describeItem, isPlan, itemDecision, itemKey, kindLabel, opensVisual, seenAt, seenKey, OWNERSHIP_KINDS, PLAN_CARD_KINDS, REVIEW_KINDS } from "./items";
@@ -139,6 +140,8 @@ function titleOf(row: Row): string {
   switch (row.kind) {
     case "question":
       return item.detail?.trim() || describeItem(item);
+    case "plan_ship_ready":
+      return item.title || "Plan";
     case "review_requested":
       return n > 1 ? `${n} plans from ${personName(item.from_person)}` : item.detail ? `Approve ${item.detail}` : "Approve plan";
     case "org_notice":
@@ -169,6 +172,8 @@ function titleOf(row: Row): string {
     case "pr_opened":
     case "pr_failed":
       return item.detail?.trim() || item.reason;
+    case "github_review":
+      return item.detail?.trim() || item.reason;
     default:
       return opensVisual(item) && item.detail ? item.detail.split("\n")[0] : describeItem(item);
   }
@@ -189,7 +194,7 @@ function Avatar({ row, isRoot }: { row: Row; isRoot: boolean }) {
   const who = senders(row);
   if (isRoot && AGENT_KINDS.includes(row.kind)) return <span className="iq-av bg-transparent! shadow-none!" data-av="agent"><BrindleAvatar /></span>;
   if (AGENT_KINDS.includes(row.kind)) return <span className="iq-av sq" data-av="agent"><Braid /></span>;
-  if (PR_KINDS.includes(row.kind)) return <span className="iq-av sq" data-av="pr"><PrGlyph /></span>;
+  if (PR_KINDS.includes(row.kind) || row.kind === "github_review") return <span className="iq-av sq" data-av="pr"><PrGlyph /></span>;
   if (row.kind === "org_notice" || row.kind === "org_blocked") return <span className="iq-av sq" data-av="org"><Shield /></span>;
   if (row.kind === "credentials" || row.kind === "login") return <span className="iq-av sq"><LockIcon /></span>;
   if (row.kind === "setup") return <span className="iq-av sq"><GearIcon /></span>;
@@ -230,6 +235,10 @@ function ownershipMeta(item: InboxItemDTO): ReactNode[] {
     item.kind === "plan_admin_released" && item.excerpt && <span data-ownership-reason>“{item.excerpt}”</span>];
 }
 
+/* What was done against what the plan needs: its split's cards merged, of all. */
+const mergedOf = (item: InboxItemDTO) => item.total != null
+  && <span data-merged={item.merged ?? 0} data-total={item.total}>{item.merged ?? 0} of {item.total} merged</span>;
+
 function metaOf(row: Row, ctx: QueueContext): ReactNode[] {
   const item = row.items[0];
   if (OWNERSHIP_KINDS.includes(row.kind)) return ownershipMeta(item);
@@ -251,6 +260,8 @@ function metaOf(row: Row, ctx: QueueContext): ReactNode[] {
       return [<><b>{personName(item.from_person)}</b> shared this plan with you</>];
     case "plan_approved":
       return [<><b>{personName(item.from_person)}</b> approved</>, <span data-plan-version={item.plan_version ?? undefined}>Version {item.plan_version}</span>];
+    case "plan_ship_ready":
+      return [<b>Ready to ship?</b>, mergedOf(item), session];
     case "plan_compare":
     case "plan_compared":
       return [<span data-plan-version={item.plan_version ?? undefined}>Version {item.plan_version}</span>, describeItem(item)];
@@ -282,6 +293,8 @@ function metaOf(row: Row, ctx: QueueContext): ReactNode[] {
     case "pr_opened":
     case "pr_failed":
       return [<b>{item.reason}</b>, ctx.repoName(item), ...prFacts(item)];
+    case "github_review":
+      return [item.from_name ? <><b>{item.from_name}</b> asked for your review</> : <b>{item.reason}</b>, item.repository];
     case "changes_requested":
     case "signed_off":
       return [item.from_person ? <><b>{personName(item.from_person)}</b> · {kindLabel(item).toLowerCase()}</> : kindLabel(item),
@@ -810,7 +823,7 @@ export function InboxQueue({ items, synced, fresh, actions, client, refresh, ctx
         {anyChat && hint && (
           <p className="iq-calm" role="note" data-testid="chat-hint">
             Work requests, comments and replies in threads you follow arrive here. Mentions and direct messages are in Chat.
-            <button type="button" className="aside" onClick={() => { dismissChatHint(); setHint(false); }}>Got it</button>
+            <button type="button" aria-label="Hide this note" className="ml-auto grid size-6 place-items-center rounded-md text-ink-3 hover:text-ink" onClick={() => { dismissChatHint(); setHint(false); }}><CloseIcon size={14} /></button>
           </p>
         )}
         {clear ? (
@@ -822,7 +835,7 @@ export function InboxQueue({ items, synced, fresh, actions, client, refresh, ctx
                 {ctx.working.agents > 0 ? ` ${ctx.working.agents} agent${ctx.working.agents === 1 ? " is" : "s are"} working in ${ctx.working.sessions} session${ctx.working.sessions === 1 ? "" : "s"}; what` : " What"} needs you shows up here and on the sidebar's Inbox.
               </span>
             </div>
-            <OrgSwitchPrompt client={client} surface="inbox" className="mt-s2 px-[10px]" refresh={refresh}
+            <OrgSwitchPrompt client={client} surface="inbox" className="mt-s2 pr-[10px]" refresh={refresh}
               onOpenAccount={ctx.onNavigate && (() => ctx.onNavigate?.({ screen: "account" }))} />
           </>
         ) : (
@@ -879,9 +892,6 @@ export function InboxQueue({ items, synced, fresh, actions, client, refresh, ctx
             ))}
           </details>
         )}
-      </div>
-      <div className="iq-keys" aria-label="Keys">
-        <span><kbd>J</kbd><kbd>K</kbd> move</span><span><kbd>⏎</kbd> send or open</span><span><kbd>E</kbd> done</span><span><kbd>H</kbd> later</span><span><kbd>U</kbd> put back</span>
       </div>
       {reviewRoot !== null && <InboxReviewSheet key={reviewRoot} root={reviewRoot} openUrl={ctx.openUrl} onClose={() => setReviewRoot(null)} />}
     </>
@@ -1066,6 +1076,11 @@ function goOf({ row, ctx, actions, settle, markRead, refresh, client }: RowProps
     case "provider_update":
       return item.action ? btn("Update", () => actions.run(item, "provider-update", {},
         (ok) => ok && settle({ what: "Update queued", text: titleOf(row), where: "", back: false }))) : null;
+    case "github_review": {
+      // Looking at it answers nothing: the row stays until GitHub says so, or Done.
+      const url = item.url;
+      return url && ctx.openUrl ? btn("Open on GitHub", () => { void ctx.openUrl!(url); }) : null;
+    }
     case "pr_opened":
     case "pr_failed": {
       const url = item.url;
@@ -1132,6 +1147,7 @@ function RowContents(props: RowProps & { title: string }) {
   // A draft belongs to this question's request ID.
   if (row.kind === "question") return <AnswerBox key={item.request_id ?? "question"} {...props} triage={triage} />;
   if (row.kind === "shared_doc_comment") return <Threads {...props} triage={triage} />;
+  if (row.kind === "plan_ship_ready") return <ShipReady {...props} />;
   if (row.kind === "media_batch") return <>
     <MediaBatch item={item} client={props.client} refresh={refresh} />
     <div className="iq-acts">{triage}</div>
@@ -1242,6 +1258,39 @@ function RowContents(props: RowProps & { title: string }) {
         {primary && <span data-primary-wrap>{primary}</span>}
         {toSession && openSession}
         {triage}
+      </div>
+    </>
+  );
+}
+
+/* "Ready to ship?": what was done against the plan, Mark shipped (the plan is marked, the row settles) and
+   Not yet (the Inbox's dismiss, which brings it back once more of the plan merges). */
+function ShipReady({ row, client, actions, refresh, onDone, doing, onLater, settle, title }: RowProps & { title: string }) {
+  const item = row.items[0];
+  const ship = () => {
+    const plan = item.plan_id;
+    if (!plan) return;
+    actions.send(item, () => client.shipPlan(plan, "shipped", item.plan_version), () => {
+      settle({ what: "Marked shipped", text: title, where: "", back: false });
+      libraryChanged();    // the plan's card moves too
+      void refresh();
+    });
+  };
+  const busy = !!doing || actions.busy.has(itemKey(item));
+  const notDone = item.not_done ?? [];
+  return (
+    <>
+      <div className="iq-facts">{mergedOf(item)}</div>
+      {notDone.length > 0 && (
+        <div className="iq-people" data-testid="not-done">
+          {notDone.map((card, i) => <div key={i} className="todo"><i>○</i>{card} <span>not done</span></div>)}
+        </div>
+      )}
+      <div className="iq-acts">
+        <button type="button" className="btn btn-primary text-xs" data-primary data-action="ship" disabled={busy || !item.plan_id} onClick={ship}>Mark shipped <Kbd k="⏎" /></button>
+        {onDone && <button type="button" className="btn btn-quiet text-xs" data-action="not-yet" disabled={busy} onClick={onDone}>Not yet <Kbd k="E" /></button>}
+        <span className="grow" />
+        <button type="button" className="btn btn-quiet text-xs" data-testid="row-later" aria-haspopup="menu" onClick={onLater}>Later <Kbd k="H" /></button>
       </div>
     </>
   );

@@ -4,12 +4,12 @@
 import { useState } from "react";
 import type { AnalysisDoc, DaemonClient, DesignVersion, DocScope, WorkItemLink } from "../../api/client";
 import { plain } from "../../api/wording";
-import { PersonAvatar, personTone, subInitials } from "../../components/PersonAvatar";
+import { PersonAvatar, personTone } from "../../components/PersonAvatar";
 import { StateMark, stateAppearance } from "../../components/StateMark";
 import { pill, quiet } from "../../components/ui";
 import { libraryChanged } from "../../store/libraryReader";
 import type { DesignRecord, DesignStage, VersionLine } from "./libraryStages";
-import { signOffs, taskProgress } from "./libraryStages";
+import { isAsBuilt, signOffs, taskProgress } from "./libraryStages";
 import { useWho } from "./people";
 
 export type PlanArchiveClient = Partial<Pick<DaemonClient, "archivePlan" | "unarchivePlan" | "archiveDoc" | "unarchiveDoc">>;
@@ -67,10 +67,10 @@ export function StagePill({ stage, need, record }: { stage: DesignStage; need: "
   if (need) return <span className={`${pill} whitespace-nowrap text-sap`} data-stage="needs-you">{need === "review" ? "Needs your approval" : "Changes requested"}</span>;
   const progress = taskProgress(record);
   const { wordClass } = stateAppearance(stage);
-  const label = { building: "Building", approved: record?.as_built ? "As built" : "Ready to build", shipped: "Shipped", "in-review": "In review", drafting: "Drafting" }[stage];
+  const label = { building: "Building", approved: isAsBuilt(record) ? "As built" : "Ready to build", shipped: "Shipped", "in-review": "In review", drafting: "Drafting" }[stage];
   const shape = stage === "drafting" || stage === "in-review" ? "pill-hollow" : stage === "shipped" ? "" : "whitespace-nowrap";
   const tone = stage === "drafting" ? "text-ink-3" : wordClass;
-  return <span className={`${pill} ${shape} ${tone}`} data-stage={stage} data-as-built={(stage === "approved" && record?.as_built) || undefined}>
+  return <span className={`${pill} ${shape} ${tone}`} data-stage={stage} data-as-built={(stage === "approved" && isAsBuilt(record)) || undefined}>
     {label}{stage === "building" && progress ? ` · ${progress.merged} of ${progress.total} green` : ""}
   </span>;
 }
@@ -120,7 +120,7 @@ export function Face({ sub, name, ring }: { sub: string; name?: string; ring?: "
   const who = useWho();
   const shown = name ?? who(sub);
   const shadow = ring === "done" ? "0 0 0 1.5px var(--canvas), 0 0 0 3px var(--pass)" : "0 0 0 1.5px var(--canvas)";
-  return <PersonAvatar name={shown} sub={sub.includes("@") ? undefined : sub} appearance={{ letters: subInitials(shown),
+  return <PersonAvatar name={shown} sub={sub.includes("@") ? undefined : sub} appearance={{
     className: "inline-grid h-4 w-4 shrink-0 place-items-center rounded-full font-mono text-[7.5px] font-semibold leading-none text-canvas",
     style: { background: `var(${personTone(sub)})`, boxShadow: shadow },
   }} />;

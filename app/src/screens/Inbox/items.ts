@@ -33,12 +33,18 @@ export const OWNERSHIP_KINDS = ["plan_taken", "plan_released", "plan_assigned", 
 const TEAM_ROW_KINDS = ["signoff_progress", "shared_doc_comment", "shared_with_you", "access_requested", ...OWNERSHIP_KINDS];
 
 export const isWaitingApproval = (item: InboxItemDTO) => item.kind === "waiting_approval";
+export type SentWorkItem = InboxItemDTO & { kind: "sent_work_request"; request_id: string };
+export const isSentWork = (item: InboxItemDTO): item is SentWorkItem =>
+  item.kind === "sent_work_request" && !!item.request_id;
+export const isShelfOnly = (item: InboxItemDTO) =>
+  isWaitingApproval(item) || item.kind === "sent_work_request" || item.kind === "team_waits_unavailable";
 
 export const KIND_LABEL: Record<string, string> = {
   doc: "Doc to read",
   review_requested: "Needs your approval",
   plan_paused: "Building paused",
   plan_approved: "Plan approved",
+  plan_ship_ready: "Ready to ship?",
   plan_compare: "Plan and code",
   plan_compared: "Plan checked",
   shared_with_you: "Shared with you",
@@ -62,6 +68,7 @@ export const KIND_LABEL: Record<string, string> = {
   pr_ready: "Pull request",
   pr_failed: "Pull request",
   pr_opened: "Pull request",
+  github_review: "Review requested",
   proposed_checks: "Proposed checks",
   credentials: "Credentials",
   login: "Cloud login",
@@ -113,6 +120,7 @@ export const KIND_SHORT: Record<string, string> = {
   signed_off: "ready to build",
   plan_paused: "building paused",
   plan_approved: "plan approved",
+  plan_ship_ready: "ready to ship",
   plan_compare: "plan and code",
   plan_compared: "plan checked",
   plan_taken: "plan taken",
@@ -131,6 +139,7 @@ export const KIND_SHORT: Record<string, string> = {
   pr_ready: "PR",
   pr_failed: "PR",
   pr_opened: "PR",
+  github_review: "PR",
   proposed_checks: "checks",
   credentials: "login",
   login: "login",
@@ -278,7 +287,7 @@ export const needsDecision = (item: InboxItemDTO): boolean => ["review", "merge_
 
 /* The id POST /inbox/{id}/{action} takes: an org notice's notice_id, else the agent's. */
 export const actionId = (item: InboxItemDTO) =>
-  (["doc", "provider_update", "media_batch", "media_digest", "media_offer", "media_hosting_interest", "media_post_blocked"].includes(item.kind) ? item.request_id : REVIEW_KINDS.includes(item.kind) ? `${item.doc ?? ""}` : item.kind === "org_notice" ? item.notice_id : item.agent_id) ?? "";
+  (["doc", "provider_update", "media_batch", "media_digest", "media_offer", "media_hosting_interest", "media_post_blocked", "github_review"].includes(item.kind) ? item.request_id : REVIEW_KINDS.includes(item.kind) ? `${item.doc ?? ""}` : item.kind === "org_notice" ? item.notice_id : item.agent_id) ?? "";
 
 /* Stable across snapshots, so a new item can be told from one already seen.
    A setup item belongs to no agent: it is told by what it fixes; an org Block by what it says. */
@@ -290,8 +299,13 @@ export const itemKey = (item: InboxItemDTO) => {
   } else if (item.kind === "setup") {
     const consent = item.preflight;
     id = consent ? JSON.stringify([item.root_id, consent.id, consent.action?.body]) : item.fix ?? "";
+  } else if (item.kind === "plan_ship_ready") {
+    // One session can hold a plan after another: told apart by the plan.
+    id = item.plan_id ?? id;
   } else if (item.kind === "org_blocked") {
     id = item.reason;
+  } else if (isSentWork(item)) {
+    id = item.request_id;
   } else if (isWaitingApproval(item)) {
     id = JSON.stringify([item.root_id, item.waiting_approval?.plan ?? item.doc]);
   } else if ((TEAM_ROW_KINDS.includes(item.kind) || item.chat) && item.item_key) {
@@ -318,8 +332,8 @@ export const itemDecision = (item: InboxItemDTO) => prDecision(item) ?? JSON.str
 export const FILTERS: { key: string; label: string; kinds: string[] }[] = [
   { key: "questions", label: "Questions", kinds: ["question", "waiting"] },
   { key: "permissions", label: "Permissions", kinds: ["permission"] },
-  { key: "plans", label: "Plans", kinds: ["plan_offer", "plan_paused", "plan_approved", "plan_compare", "plan_compared", ...OWNERSHIP_KINDS] },
-  { key: "reviews", label: "Reviews", kinds: ["review", "merge_failed"] },
+  { key: "plans", label: "Plans", kinds: ["plan_offer", "plan_paused", "plan_approved", "plan_compare", "plan_compared", "plan_ship_ready", ...OWNERSHIP_KINDS] },
+  { key: "reviews", label: "Reviews", kinds: ["review", "merge_failed", "github_review"] },
   { key: "checks", label: "Checks", kinds: ["proposed_checks"] },
   { key: "docs", label: "Docs", kinds: ["doc", ...REVIEW_KINDS] },
   { key: "other", label: "Other", kinds: ["credentials", "login", "org_notice", "org_blocked", "setup", "idle_stopped", "provider_update"] },

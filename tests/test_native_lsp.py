@@ -106,8 +106,15 @@ def server(tmp_path, monkeypatch):
     return script
 
 
+@pytest.fixture
+def patient(monkeypatch):
+    """For a test of the orderly shutdown: a busy machine can hold the server up for
+    over a second, and ending it then is right, but not what is asked."""
+    monkeypatch.setattr(lsp, "SHUTDOWN_GRACE", 30.0)
+
+
 @pytest.mark.parametrize("pull", [True])
-def test_lazy_sync_navigation_and_shutdown(tmp_path, server, pull):
+def test_lazy_sync_navigation_and_shutdown(tmp_path, server, patient, pull):
     if pull:
         (tmp_path / "pull").touch()
     (tmp_path / "escape.py").symlink_to(tmp_path.parent / "secret.py")
@@ -198,7 +205,7 @@ def test_server_failure_preserves_write_and_reaps_process(tmp_path, server, fail
 
 @pytest.mark.parametrize("stop", [pytest.param("idle", marks=pytest.mark.variant(
     "normal idle exit must shut down the LSP server reused across two turns")), "error", "signal"])
-def test_runner_owns_servers_across_turns(tmp_path, server, monkeypatch, stop):
+def test_runner_owns_servers_across_turns(tmp_path, server, patient, monkeypatch, stop):
     (tmp_path / "a.py").write_text("good")
     worker = SimpleNamespace(workspace_id="w", mode="chat", profile="developer", provider="native", headless=True,
                              parent_id=None, id="w1")

@@ -154,7 +154,7 @@ def _new_session(db: DB, plan_id: str, repo_root: str, *, task: str, start: str 
 def for_send_back(db: DB, plan_id: str, body: dict) -> dict:
     """Before a Send back is recorded: continue the plan's stopped session, or start one when it
     can't be continued. Returns the verdict to record. The plan takes a whole verdict again, never a
-    follow-up, on a new draft if its version was approved; what it was sent back with before and
+    follow-up, on a new draft if its version was approved or shipped; what it was sent back with before and
     nobody acted on stays on it, and plans.decide carries it. Whatever would
     refuse the verdict is checked first, so a refused one starts and moves nothing. A live
     session's plan, or a stale screen, is left as it is, for the verdict's own checks."""
@@ -193,6 +193,6 @@ def for_send_back(db: DB, plan_id: str, body: dict) -> dict:
         with db.tx() as c:
             c.execute("UPDATE plans SET state='open' WHERE id=? AND rev=? AND state IN ('redirected',?)",
                       (plan_id, rev, plans.CLOSED))
-        if plans.phase(db, plan_id) == plans.P_APPROVED:
+        if plans.phase(db, plan_id) in (plans.P_APPROVED, plans.P_SHIPPED):      # shipped before its Build
             rev = plans.start_draft(db, plan_id, author=plan_docs.PERSON, rev=rev)["draft_rev"]
         return {**{k: v for k, v in body.items() if k not in ("follow_up", "version")}, "rev": rev}

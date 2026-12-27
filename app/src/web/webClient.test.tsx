@@ -1,4 +1,4 @@
-import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, expect, it } from "vitest";
 import { LoroDoc } from "loro-crdt";
 import { sharedDesign } from "./libraryView";
@@ -150,6 +150,51 @@ it("returns comparison offsets that select the changed word after a non-BMP char
   expect(Array.from(passage.after!.markdown).slice(span.start, span.end).join("")).toBe("queued");
 });
 
+it("compares with the revision asked for, and refuses one it can't use as the daemon does", async () => {
+  // The same revisions and answers as tests/test_shared_reader.py: the Library kept no revision 3.
+  const texts: Record<number, string> = { 1: "First passage.", 2: "Second passage.", 4: "Fourth passage." };
+  const revisions = Object.fromEntries(Object.entries(texts).map(([rev, markdown]) =>
+    [rev, view("u_sam", { rev: Number(rev), sections: [{ id: "context", title: "Context", markdown }] })]));
+  const design = { ...revisions[4], revisions: Object.keys(texts).map((rev) => ({ rev: Number(rev), author: "u_sam", source: "edit", at: Number(rev) })) };
+  const site = server({ design, revisions });
+  const client = webReaderClient({ api: API, csrf: "tok_1", me: ME, fetch: site.fetch }, DOC);
+
+  const before = await client.sharedDesignRevisionChanges(DOC, 4);
+  expect(before.previous?.rev).toBe(2);
+  expect(await client.sharedDesignRevisionChanges(DOC, 4, undefined, 2)).toEqual(before);
+  const chosen = await client.sharedDesignRevisionChanges(DOC, 4, undefined, 1);
+  expect([chosen.revision.rev, chosen.previous?.rev]).toEqual([4, 1]);
+  expect(chosen.changes[0].before?.markdown).toBe("First passage.");
+
+  site.sent.length = 0;
+  for (const [against, status] of [[null, 400], [NaN, 400], [0, 400], [1.5, 400], [2 ** 53, 400], [2, 400], [4, 400],
+    [3, 404], [999, 404], [Number.MAX_SAFE_INTEGER, 404]] as [number, number][]) {
+    await expect(client.sharedDesignRevisionChanges(DOC, 2, undefined, against), String(against)).rejects.toMatchObject({ status });
+  }
+  await expect(client.sharedDesignRevisionChanges(DOC, 3, undefined, 4)).rejects.toMatchObject({ status: 404 });
+  expect(site.sent.some(({ url }) => url.includes("/design/revisions/"))).toBe(false);      // refused from the list alone
+  await expect(client.sharedDesignRevisionChanges(DOC, 3, undefined, 1)).rejects.toMatchObject({ status: 404 });
+});
+
+it("asks for the revision and the baseline named for it at the same time", async () => {
+  const site = server({ design: view("u_sam"), revisions: { 1: view("u_sam", { rev: 1 }), 2: view("u_sam") } });
+  const asked: string[] = [];
+  let answer!: () => void;
+  const held = new Promise<void>((resolve) => { answer = resolve; });
+  const fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+    const revision = /\/design\/revisions\/(\d+)$/.exec(String(input));
+    if (revision) { asked.push(revision[1]); await held; }
+    return site.fetch(input, init);
+  }) as typeof globalThis.fetch;
+  const client = webReaderClient({ api: API, csrf: "tok_1", me: ME, fetch }, DOC);
+
+  const comparing = client.sharedDesignRevisionChanges(DOC, 2, undefined, 1);
+  await waitFor(() => expect([...asked].sort()).toEqual(["1", "2"]));      // neither has been answered
+  answer();
+  const { revision, previous } = await comparing;
+  expect([revision.rev, previous?.rev]).toEqual([2, 1]);
+});
+
 it("restores immutable Library content as a new revision and rejects a viewer, a draft or a stale head", async () => {
   const split = [{ id: "work", title: "Delivery", files: ["src/deliver.py"] }];
   const old = view("u_sam", { lede: "  The earlier proposal.  ", split });
@@ -297,14 +342,13 @@ it("follows the author's Freeze and Reopen in another window at the reader's nex
   await expect.poll(() => (screen.getByTestId("plan-sign-off") as HTMLButtonElement).disabled).toBe(false);
   expect(screen.queryAllByText(/The words frozen for sign-off/).length).toBeGreaterThan(0);
   fireEvent.click(screen.getByTestId("plan-rev").closest("button")!);
-  await act(async () => fireEvent.click(screen.getByRole("button", { name: "Open full history" })));
   const history = screen.getByRole("region", { name: "History" });
+  await within(history).findByRole("list");
   await act(async () => fireEvent.click(history.querySelector<HTMLButtonElement>('[data-revision="1"] button')!));
-  const preview = within(history).getByRole("region", { name: "Revision preview" });
-  const restore = within(preview).getByRole("button", { name: "Restore" });
+  const restore = await screen.findByRole("button", { name: "Restore" });
   expect(restore).toHaveProperty("disabled", true);
-  expect(preview.contains(document.getElementById(restore.getAttribute("aria-describedby")!))).toBe(true);
-  fireEvent.click(within(history).getByRole("button", { name: "Back to the plan" }));
+  expect(history.contains(document.getElementById(restore.getAttribute("aria-describedby")!))).toBe(true);
+  fireEvent.click(screen.getByTestId("plan-rev"));
 
   at.design = reviewing({ draft: { base_rev: 2, frozen: null } });
   at.draft = { base_rev: 2, rev: 2, frozen: null, writers: [] };
