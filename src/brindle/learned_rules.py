@@ -964,6 +964,7 @@ class Team:
         still linked when it is sent (read after the index is built, which can outlast the link): True
         when sent."""
         from brindle import chat_cache
+        from brindle.pro.chat_link import cache_lock
 
         if not self.linked():
             return False
@@ -974,7 +975,9 @@ class Team:
         if not self.linked():
             return False
         self.api.push_index(index)
-        chat_cache.set_person(self.db, org, f"index:{self.address}", index["hash"])
+        with cache_lock:
+            if self.linked():
+                chat_cache.set_person(self.db, org, f"index:{self.address}", index["hash"])
         return True
 
 
@@ -1005,7 +1008,7 @@ def _team(db: DB, repo_root: str, api=None) -> Team | None:
         if not account:
             return None
         org, sub = account
-        if api is not None and api.org != org:
+        if api is not None and (api.org != org or getattr(api, "pinned_sub", None) not in (None, sub)):
             return None
         if not _same_account(db, org, sub):
             return None
@@ -1083,8 +1086,14 @@ def rules_index(repo_root: str, address: str) -> dict:
 
 
 def write_team_rule(db: DB, repo_root: str, suggestion: str, text: str, reviews: int = 0) -> Path:
+    path = write_team_rule_file(repo_root, suggestion, text, reviews)
+    push_index_quietly(db, repo_root)
+    return path
+
+
+def write_team_rule_file(repo_root: str, suggestion: str, text: str, reviews: int = 0) -> Path:
     """A suggestion a person added with scope ``repo``: written to learned.md for them to commit
-    (never committed or pushed here), then the index pushed. Safe to run again for the same suggestion:
+    (never committed or pushed here). Safe to run again for the same suggestion:
     its entry is named by the whole id. One already in the pack with this text is left as it is (a replay
     after a stop between the write and the daemon's record of it); with other text (added again after an
     Undo, or from another channel) it is replaced."""
@@ -1097,7 +1106,6 @@ def write_team_rule(db: DB, repo_root: str, suggestion: str, text: str, reviews:
         same = f"- {_one_line(text)} (learned "
         if not any(line.startswith(same) and line.endswith(f"; rule {suggestion})") for line in written):
             _write_rule(path, r, replaces=suggestion)
-    push_index_quietly(db, repo_root)
     return path
 
 

@@ -1914,7 +1914,7 @@ def _add_repo_suggestion(db: DB, sub: str, link: Any, suggestion: str, want: Any
     branches = rule.get("branches")
     try:
         with _cache_write(db, sub, link):
-            path = learned_rules.write_team_rule(db, root, suggestion, text, branches if isinstance(branches, int) else 0)
+            path = learned_rules.write_team_rule_file(root, suggestion, text, branches if isinstance(branches, int) else 0)
     except Exception:
         # The pinned link may undo only this decision; a failed undo must still surface the local error.
         try:
@@ -1922,6 +1922,7 @@ def _add_repo_suggestion(db: DB, sub: str, link: Any, suggestion: str, want: Any
         except (ServiceError, AuthError):
             pass
         raise
+    learned_rules.push_index_quietly(db, root, api=link.api)
     if error is not None:
         raise error
     return ChatDecidedDTO(decided=got.get("decided"), rule=got.get("rule"), committed=str(path)).to_json()

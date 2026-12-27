@@ -1871,11 +1871,25 @@ def test_r2_a_suggestion_added_for_one_repository_is_written_in_its_checkout(db,
     answers where (it answered 400: its reply was changed after it was made, and the DTO is frozen)."""
     from brindle import chat_cache
 
-    signed_in(monkeypatch, ProposalsApi())
+    api = ProposalsApi()
+    signed_in(monkeypatch, api)
     chat_cache.apply_events(db, ORG, CONV, [{"t": "message", "seq": 1, "id": f"{CONV}:1", "at": 1, "kind": "suggestion",
                                              "text": "Pin the parser.", "by": {"kind": "brindle"},
                                              "rule": {"suggestion": "sg_1", "repo": "github.com/acme/search"}}])
     checkout = _checkout(db, tmp_path)
+    address = "github.com/acme/search"
+    assert chat_cache.keep_conv(db, ORG, CONV, {"links": [address]})
+
+    def upload(sender, index):
+        sender.indexed_rules = index["rules"]
+        if chat_link.cache_lock.acquire(blocking=False):
+            try:
+                chat_cache.set_person(db, ORG, "me", {"sub": "another-member"})
+            finally:
+                chat_link.cache_lock.release()
+
+    monkeypatch.setattr(chat_link.ChatApi, "push_index", upload)
+    monkeypatch.setattr(api, "push_index", functools.partial(upload, api), raising=False)
     client = TestClient(Starlette(routes=CHAT_ROUTES))
     added = client.post("/v1/chat/suggestions/sg_1/decide",
                         json={"action": "add", "scope": "repo", "text": "Pin the parser.", "conv": CONV})
@@ -1883,6 +1897,9 @@ def test_r2_a_suggestion_added_for_one_repository_is_written_in_its_checkout(db,
     committed = Path(added.json()["committed"])
     assert committed.resolve().is_relative_to(checkout.resolve())
     assert "Pin the parser." in committed.read_text()
+    assert chat_cache.person(db, ORG, "me")["sub"] == "another-member"
+    assert [rule["id"] for rule in api.indexed_rules] == ["sg_1"]
+    assert chat_cache.person(db, ORG, f"index:{address}") is None
 
 
 def test_a_new_team_suggestion_added_for_one_repository_is_written_in_its_checkout(db, tmp_path, monkeypatch):
