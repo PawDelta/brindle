@@ -2020,11 +2020,17 @@ def test_repository_add_recovers_a_durable_decision(db, tmp_path, monkeypatch, o
     assert read.status_code == 200, read.text
     cards = read.json()["suggestions"]
     assert cards
+    if outcome in ("write_failed", "checkout_removed"):
+        assert len(cards) == 1
+        assert cards[0]["suggestion"] == "sg_1"
+        assert cards[0]["repo"] == listed["suggestions"][0]["repo"]
+        assert cards[0]["text"] == (applied_text if outcome == "write_failed" else text)
     assert calls == 1 and not learned_rules.written_team_rule(str(checkout), "sg_1")
     if outcome == "undone_after_write_failed":
         added = client.post("/v1/chat/suggestions/sg_1/decide", json={**body, "text": "A new edit."})
         assert added.status_code == 200, added.text
         assert "A new edit." in learned_rules.written_team_rule(str(checkout), "sg_1").read_text()
+        assert client.get("/v1/chat/suggestions").json()["suggestions"] == []
         return
     with monkeypatch.context() as patch:
         if outcome == "checkout_removed":
@@ -2046,13 +2052,15 @@ def test_repository_add_recovers_a_durable_decision(db, tmp_path, monkeypatch, o
         added = client.post("/v1/chat/suggestions/sg_1/decide", json=body)
     if outcome not in ("not_now", "colleague_added"):
         assert added.status_code == 200, added.text
+    else:
+        assert added.status_code == 409
 
     path = learned_rules.written_team_rule(str(checkout), "sg_1")
     if outcome in ("not_now", "colleague_added"):
         assert path is None
     else:
         assert path and path.read_text().count("Pin the parser." if outcome == "stopped" else applied_text) == 1
-    assert client.get("/v1/chat/suggestions").status_code == 200
+    assert client.get("/v1/chat/suggestions").json()["suggestions"] == []
     if outcome == "colleague_added":
         assert db.chat_intent(ORG, api.sub, "suggestion:sg_1") is None
     assert calls == {"replay_refused": 3, "proxy_refused": 3}.get(outcome, 2)
