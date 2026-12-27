@@ -59,7 +59,7 @@ export type TeamRuleScopeKind = "repo" | "channel" | "org";
 export interface TeamRuleDTO { name: string; text: string; scope: TeamRuleScope }
 /* A team rule suggestion nobody has decided yet (the Library's Suggested group). `people` are names, or a count
    from older servers. */
-export interface ChatSuggestionCard { suggestion: string; text: string; repo: string | null; branches: number; people: string[] | number; at: number | null }
+export interface ChatSuggestionCard { suggestion: string; text: string; repo: string | null; branches: number; people: string[]; at: number | null }
 export interface TeamRulesDTO {
   rules: TeamRuleDTO[]; version: number; updated_by?: string | null; updated_at?: number | null;
   stale?: boolean;    // the Library couldn't be reached: this is the machine's copy

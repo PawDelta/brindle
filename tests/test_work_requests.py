@@ -1916,10 +1916,34 @@ def test_a_repo_add_for_a_suggestion_no_longer_listed_is_refused_before_the_serv
     assert asked == []
 
 
+def test_failed_repository_write_leaves_suggestion_open(db, tmp_path, monkeypatch):
+    from brindle import learned_rules
+
+    api = ProposalsApi()
+    signed_in(monkeypatch, api)
+    _checkout(db, tmp_path)
+    open_suggestions = api.suggestions()
+
+    def decide(key, body):
+        open_suggestions["suggestions"].clear()
+        return {"apply_in_repo": body}
+
+    def disk_full(path, data):
+        raise OSError("disk full")
+
+    monkeypatch.setattr(api, "suggestions", lambda: open_suggestions)
+    monkeypatch.setattr(api, "decide", decide)
+    monkeypatch.setattr(learned_rules, "_replace_file", disk_full)
+    client = TestClient(Starlette(routes=CHAT_ROUTES))
+    response = client.post("/v1/chat/suggestions/sg_1/decide",
+                           json={"action": "add", "scope": "repo", "text": "Pin the parser."})
+    assert response.status_code == 500
+    assert [card["suggestion"] for card in client.get("/v1/chat/suggestions").json()["suggestions"]] == ["sg_1"]
+
+
 def test_a_team_suggestion_is_listed_until_decided_and_undone(db, tmp_path, monkeypatch):
     """The Library lists a suggestion only while it is undecided. A first decision never replaces a colleague's,
-    this machine's file is named once the rule is in it, a repo add whose answer was lost is finished by undoing
-    it and adding again, and adding again with other text leaves one entry, the new one."""
+    the local rule survives a lost answer, and adding again with other text leaves one entry, the new one."""
     from brindle import chat_cache, learned_rules
 
     api = ProposalsApi()
@@ -1975,10 +1999,26 @@ def test_a_team_suggestion_is_listed_until_decided_and_undone(db, tmp_path, monk
     assert press(action="undo", expect="not_now").status_code == 200
     assert undecided()
 
+    def refuse(key, body):
+        assert learned_rules.written_team_rule(str(checkout), key)
+        learned_rules.write_team_rule(db, str(checkout), "sg_2", "Keep the concurrent rule.")
+        raise chat_link.ChatError(409, "already_decided")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(api, "decide", refuse)
+        assert press(**add).status_code == 409
+        assert not learned_rules.written_team_rule(str(checkout), "sg_1")
+        assert learned_rules.written_team_rule(str(checkout), "sg_2")
+
     server["lose"] = True
     assert press(**add).status_code == 503
-    assert not undecided()                                                 # decided, and not written here
+    assert not undecided()
+    assert learned_rules.written_team_rule(str(checkout), "sg_1")
     assert press(action="undo", expect="add:repo").status_code == 200
+    with monkeypatch.context() as patch:
+        patch.setattr(api, "decide", refuse)
+        assert press(**add).status_code == 409
+        assert learned_rules.written_team_rule(str(checkout), "sg_1")
     added = press(**add)
     assert added.status_code == 200, added.text
     assert Path(added.json()["committed"]).resolve().is_relative_to(checkout.resolve())

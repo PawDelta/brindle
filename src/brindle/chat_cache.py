@@ -252,6 +252,11 @@ def convs(db: DB, org: str) -> list[dict[str, Any]]:
                                              (org,))]
 
 
+# json_valid guards a deleted row's empty text.
+_TEAM_SUGGESTION = ("(CASE WHEN json_valid(message) THEN json_extract(message, '$.rule.suggestion') IS NOT NULL "
+                    "AND json_extract(message, '$.rule.proposal') IS NULL ELSE 0 END)")
+
+
 def unread_tail(db: DB, org: str, conv: str, after: int, head: int) -> tuple[bool, int]:
     """Whether the complete tail consists of plan notices and the account's own message activity, and how
     many live messages by someone else the tail contains. While the cache is short of ``head`` that
@@ -260,13 +265,10 @@ def unread_tail(db: DB, org: str, conv: str, after: int, head: int) -> tuple[boo
     after = max(after, int(row["floor"]) - 1) if row else after
     me = person(db, org, "me")
     sub = me.get("sub") if isinstance(me, dict) else None
-    # A message that is a team suggestion (not an outside agent's proposal): json_valid guards a deleted row's empty text.
-    suggestion = ("(CASE WHEN json_valid(message) THEN json_extract(message, '$.rule.suggestion') IS NOT NULL "
-                  "AND json_extract(message, '$.rule.proposal') IS NULL ELSE 0 END)")
     quiet, messages = db.conn.execute(
         "SELECT COALESCE(SUM(kind='plan' OR (kind IN ('message', 'thread', 'edit', 'delete') "
-        "AND by_kind IN ('person', 'supervisor') AND by_sub=?) OR (kind='message' AND " + suggestion + ")), 0), "
-        "COALESCE(SUM(kind='message' AND deleted=0 AND by_sub!=? AND NOT " + suggestion + "), 0) "
+        f"AND by_kind IN ('person', 'supervisor') AND by_sub=?) OR (kind='message' AND {_TEAM_SUGGESTION})), 0), "
+        f"COALESCE(SUM(kind='message' AND deleted=0 AND by_sub!=? AND NOT {_TEAM_SUGGESTION}), 0) "
         "FROM chat_messages WHERE org=? AND conv=? AND thread=0 AND seq>? AND seq<=?",
         (sub, sub or "", org, conv, after, head)).fetchone()
     return quiet == head - after, int(messages) if sub else 0
@@ -1249,7 +1251,8 @@ def search(db: DB, org: str, query: str, conv: str | None = None, sender: str | 
         return []
     sql = ("SELECT m.conv, m.thread, m.seq, m.at, m.by_kind, m.by_sub, m.message, "
            "snippet(chat_fts, 0, '', '', '…', 12) AS snippet "
-           "FROM chat_fts JOIN chat_messages m ON m.rowid = chat_fts.rowid WHERE chat_fts MATCH ? AND m.org = ?")
+           "FROM chat_fts JOIN chat_messages m ON m.rowid = chat_fts.rowid WHERE chat_fts MATCH ? AND m.org = ? "
+           f"AND NOT {_TEAM_SUGGESTION}")
     args: list[Any] = [match, org]
     if conv:
         sql += " AND m.conv = ?"
