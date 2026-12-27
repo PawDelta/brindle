@@ -334,7 +334,7 @@ def test_milestone_task_keeps_card_claim(db, building, assign_card, monkeypatch,
 
 
 @pytest.mark.parametrize("how", [
-    "undo",
+    pytest.param("undo", marks=pytest.mark.variant("The Library answers with no move recorded: the mark must still come off")),
     pytest.param("build", marks=pytest.mark.variant("Build claims it on the Library, then must start it here")),
 ])
 def test_a_mark_made_before_sharing_comes_off_with_the_librarys_answer(db, session, monkeypatch, how):
