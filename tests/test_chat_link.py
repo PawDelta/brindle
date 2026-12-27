@@ -4365,33 +4365,46 @@ def test_chat_reliability_a_404_that_is_not_the_servers_own_passes_like_any_faul
     assert len(transport.urls) == 1     # and the first try the server answered connected
 
 
-def test_chat_reliability_a_sign_in_from_another_process_brings_the_link_up_in_seconds(monkeypatch):
+@pytest.mark.parametrize("deliver_notice", [
+    pytest.param(True, id="notice-delivered"),
+    pytest.param(False, id="notice-missed", marks=pytest.mark.variant(
+        "an account read wakes the signed-out link after a missed terminal notice")),
+])
+def test_chat_reliability_a_sign_in_from_another_process_brings_the_link_up_in_seconds(monkeypatch, deliver_notice):
     """``brindle login`` in a terminal is another process than the daemon, which rests ``RECHECK``
-    seconds after finding nobody signed in. The command that changed the sign-in says so over the
-    daemon's socket, and that ends the rest: no look of the daemon's own at the sign-in does."""
+    seconds after finding nobody signed in. Either the notice over the daemon's socket or the app's
+    account read ends that rest."""
     from test_daemon_actions import TOKEN, _send
 
     from brindle.daemon import holds, lifecycle
-    from brindle.pro import account, auth
+    from brindle.pro import account, auth, license
 
-    clock = FakeClock()
-    start = clock.now
-    there: dict = {"account": None}
-    made_at: list[float] = []
+    identity = None
+    reads = []
+
+    def read_account():
+        reads.append(identity)
+        return identity
+
+    def no_entitlement(**kwargs):
+        raise license.LicenseError("signed out")
 
     async def inline(fn, *args):        # the reads run on the loop: every step is a turn of it, none a thread's
         return fn(*args)
 
     def login(self, base, device=False) -> int:
+        nonlocal identity
         with auth.refresh_lock():
             auth._note_signin()
-        there["account"] = (ORG, "usr_me")
+        identity = (ORG, "usr_me")
         return 0
 
     class Socket:
         """The daemon's, as the terminal's process finds it: what is sent goes through the daemon's app."""
 
         def request(self, method: str, path: str, body: str, headers: dict) -> None:
+            if not deliver_notice:
+                return
             token = headers["Authorization"].removeprefix("Bearer ")
             asked = threading.Thread(target=_send, args=(method, path, json.loads(body)), kwargs={"token": token})
             asked.start()       # the app runs on a loop of its own, as the daemon's does
@@ -4403,30 +4416,33 @@ def test_chat_reliability_a_sign_in_from_another_process_brings_the_link_up_in_s
         def close(self) -> None:
             pass
 
-    async def wait(seconds: float) -> None:
-        if seconds != RECHECK or made_at:
-            await asyncio.get_running_loop().create_future()
-        account.ProAccount().run(["login"])     # the terminal's, as this rest begins
-        await turns(50)
-        clock.now += seconds
-
     async def scenario() -> None:
+        loop = asyncio.get_running_loop()
+        rechecks = Rechecks()
+        rechecks._parked = loop.create_future()
         monkeypatch.setattr(asyncio, "to_thread", inline)
         monkeypatch.setattr(account.ProAccount, "cmd_login", login)
         monkeypatch.setattr(lifecycle, "read_info", lambda: {"pid": 1, "token": TOKEN})
         monkeypatch.setattr(holds, "daemon_connection", lambda seconds: Socket())
+        monkeypatch.setattr(license, "current", no_entitlement)
         idle, make = offline_links(ORG)
-
-        def create(org: str) -> ChatLink:
-            made_at.append(clock.now)
-            return make(org)
-
-        acct = AccountLink(account=lambda: there["account"], make=create, wait=wait)
+        acct = AccountLink(account=read_account, make=make, wait=rechecks.wait)
         acct.start()
         try:
+            await rechecks._parked
+            if not deliver_notice:
+                status, _ = await loop.run_in_executor(None, _send, "GET", "/v1/account")
+                assert status == 200
+                await turns(10)
+                assert reads == [None]
+            account.ProAccount().run(["login"])
+            if not deliver_notice:
+                status, _ = await loop.run_in_executor(None, _send, "GET", "/v1/account")
+                assert status == 200
+            await turns(30)
+            assert acct.link is not None and acct.link.expected_sub == "usr_me"
             await idle[ORG]
         finally:
             await acct.stop()
 
     asyncio.run(scenario())
-    assert made_at[0] - start <= 5
