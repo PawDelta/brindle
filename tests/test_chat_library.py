@@ -579,12 +579,13 @@ class SettlingApi(FakeApi):
         if suggestion in self.conflicts:     # a busy server (chat_rules: the compare-and-set gave up): nothing settled
             self.conflicts.discard(suggestion)
             raise chat_link.ChatError(409, "conflict", "try again")
-        if suggestion not in self.decided:   # an add is settled once, and can be made again: it answers alike
-            self.decided.append(suggestion)
-            self.settled_by.append(threading.current_thread().name)
-            if suggestion in self.lose_reply:
-                self.lose_reply.discard(suggestion)
-                raise chat_link.ChatError(503, "unavailable", "the answer was lost")
+        if suggestion in self.decided:
+            raise chat_link.ChatError(409, "already_decided", reply={"decision": "add:repo"})
+        self.decided.append(suggestion)
+        self.settled_by.append(threading.current_thread().name)
+        if suggestion in self.lose_reply:
+            self.lose_reply.discard(suggestion)
+            raise chat_link.ChatError(503, "unavailable", "the answer was lost")
         if body.get("scope") != "repo":
             return {"decided": "add"}
         return {"decided": "add", "apply_in_repo": {"repo": "github.com/acme/search", "text": self.rule_text or body["text"]}}
@@ -747,15 +748,15 @@ def test_proposal_recovery_a_refused_accept_leaves_nothing_owed_and_writes_nothi
     for _ in range(2):
         with pytest.raises(ServiceError):
             routes_chat.chat_decide(db, params, body)
-    assert db.chat_intent(ORG, api.sub, params["suggestion"]) is None
+    key = routes_chat._SUGGESTION_INTENT + params["suggestion"] if kind == "suggestion" else params["suggestion"]
+    assert db.chat_intent(ORG, api.sub, key) is None
     assert not (root / ".brindle" / "rules" / "learned.md").exists()
     assert "wr_doc" not in [p["proposal"] for p in routes_chat.chat_proposals(db, {"conv": CONV}, {})["proposals"]]
 
 
 def test_proposal_recovery_a_lost_settlement_reply_is_finished_from_the_kept_intent(db, recovering):
     """The server settles the request and the answer never arrives: it is finished from the intent kept
-    before asking, once the server shows it accepted. (A suggestion keeps none: its card reads what was
-    decided, and Undo then Add writes it.)"""
+    before asking, once the server shows it accepted."""
     from brindle.daemon import routes_chat
     from brindle.service.errors import ServiceError
 
@@ -883,7 +884,7 @@ def test_proposal_recovery_two_overlapping_replays_add_one_pack_entry(db, tmp_pa
 
 @pytest.mark.variant("two adds overlap and the winner's reply is lost: the second must not settle first")
 def test_proposal_recovery_a_second_decision_waits_for_the_first_and_recovers_its_lost_reply(db, recovering, monkeypatch):
-    """The first Add recovers its lost reply. The second waits and then finds the card already decided."""
+    """The second Add waits for the first to finish and then recovers its lost reply."""
     from brindle.daemon import routes_chat
     from brindle.service.errors import ServiceError
 
@@ -901,11 +902,11 @@ def test_proposal_recovery_a_second_decision_waits_for_the_first_and_recovers_it
     api.during_decide = during
     api.lose_reply.add("sg_1")
     monkeypatch.setattr(routes_chat, "_decision_lock", lambda key, gate=_Watched(threading.Lock(), arrived.set): gate)
-    raised: dict = {}
+    raised, answers = {}, {}
 
     def decide(name: str) -> None:
         try:
-            routes_chat.chat_decide(DB(), params, body)
+            answers[name] = routes_chat.chat_decide(DB(), params, body)
         except ServiceError as e:
             raised[name] = e
 
@@ -918,9 +919,9 @@ def test_proposal_recovery_a_second_decision_waits_for_the_first_and_recovers_it
     go.set()
     first.join(WAIT)
     second.join(WAIT)
-    assert api.settled_by == ["first"] and list(raised) == ["second"]
-    assert raised["second"].code == "already_decided"
-    assert _learned_text(root).count("Pin the parser.") == 1 and db.chat_intent(ORG, api.sub, "sg_1") is None
+    assert api.settled_by == ["first"] and list(raised) == ["first"]
+    assert raised["first"].http_status == 503 and answers["second"]["committed"]
+    assert _learned_text(root).count("Pin the parser.") == 1
 
 
 @pytest.mark.variant("a busy answer taken as a settled card would write this machine's guess of the rule")

@@ -1722,6 +1722,9 @@ def _library_item(card: dict, proposal: str, made: dict) -> dict:
             "ref": f"request:{proposal}"}
 
 
+_SUGGESTION_INTENT = "suggestion:"  # separate keys from outside proposals, which use their request ids
+
+
 def _apply_intent(db: DB, org: str, sub: str, link: Any, request: str, intent: dict) -> tuple[str | None, str | None]:
     """Do what an accepted decision owes on this machine: ``(where the rule was written, the Library
     item's title)``. Each step is safe to repeat (the rule's entry is named by the request, the Library
@@ -1738,8 +1741,14 @@ def _apply_intent(db: DB, org: str, sub: str, link: Any, request: str, intent: d
             raise ServiceError("no_checkout", "this machine has no checkout of that repository: open it here to "
                                               "finish adding the rule", 409)
         reviews = rule.get("reviews")
-        committed = str(learned_rules.write_team_rule(db, root, request, rule["text"],
-                                                      reviews if isinstance(reviews, int) else 0))
+        reviews = reviews if isinstance(reviews, int) else 0
+        if request.startswith(_SUGGESTION_INTENT):
+            with _cache_write(db, sub, link):
+                committed = str(learned_rules.write_team_rule_file(
+                    root, request.removeprefix(_SUGGESTION_INTENT), rule["text"], reviews))
+            learned_rules.push_index_quietly(db, root, api=link.api)
+        else:
+            committed = str(learned_rules.write_team_rule(db, root, request, rule["text"], reviews))
     made = intent.get("library")
     if made:
         library = made["title"]
@@ -1821,9 +1830,20 @@ def chat_proposals(db: DB, params: Params, body: Body) -> dict:
 def chat_suggestions(db: DB, params: Params, body: Body) -> dict:
     """The team's undecided rule suggestions, for the Library's Suggested group. A server without the list
     (404) has none to show, not an error."""
+    import logging
+
     from brindle.pro.chat_link import ChatError
 
-    _org, _sub, link = _expected_account(db, params)
+    org, sub, link = _expected_account(db, params)
+    pending = db.conn.execute("SELECT request FROM chat_decision_intents WHERE org=? AND owner=? AND request GLOB ?",
+                              (org, sub, f"{_SUGGESTION_INTENT}*")).fetchall()
+    for row in pending:
+        suggestion = row["request"].removeprefix(_SUGGESTION_INTENT)
+        try:
+            with _decision_lock((org, sub, suggestion)):
+                _add_repo_suggestion(db, sub, link, suggestion)
+        except Exception:
+            logging.getLogger(__name__).debug("brindle: couldn't finish a repository suggestion", exc_info=True)
     try:
         got = link.api.suggestions()
     except ChatError as e:
@@ -1863,9 +1883,8 @@ def _decide_locked(db: DB, org: str, sub: str, link: Any, want: Any, conv: str |
         return _decide_proposal(db, org, sub, link, suggestion, card, want)
     if want.action == "add" and want.scope is None:
         raise ServiceError("invalid", "adding a rule names its scope")
-    # A team suggestion is decided without a conversation: the server answers one with a 409. A repo Add
-    # needs its repository from the server's undecided list and a checkout here before the server decides,
-    # so a decision made meanwhile (or a stale Library) is refused without touching the server's record.
+    # Team decisions go to the server without a conversation. A new repo Add needs the listed repository
+    # and a local checkout before asking the server to settle it.
     if want.action == "add" and want.scope == "repo":
         return _add_repo_suggestion(db, sub, link, suggestion, want)
     got = _server(link.api.decide, suggestion, want.model_dump(exclude_none=True, exclude={"conv"}))
@@ -1874,66 +1893,65 @@ def _decide_locked(db: DB, org: str, sub: str, link: Any, want: Any, conv: str |
     return ChatDecidedDTO(decided=got.get("decided"), rule=got.get("rule")).to_json()
 
 
-def _add_repo_suggestion(db: DB, sub: str, link: Any, suggestion: str, want: Any) -> dict:
-    from brindle import learned_rules
-    from brindle.pro.auth import AuthError, TransportError
+def _add_repo_suggestion(db: DB, sub: str, link: Any, suggestion: str, want: ChatDecideDTO | None = None) -> dict:
+    from brindle.pro.auth import TransportError
+    from brindle.pro.chat_link import ChatError
     from brindle.service.errors import network_error
 
-    rule = _team_suggestion(link, suggestion)
-    if not rule:
-        raise ServiceError("already_decided", "this suggestion is no longer open: the Library shows the "
-                                              "team's current list", 409)
-    root = _checkout_of(db, rule.get("repo"))
-    if root is None:
-        raise ServiceError("no_checkout", "this machine has no checkout of that repository: open it here, "
-                                          "or choose the channel or org scope", 409)
-    error = None
-    try:
-        got = _server(link.api.decide, suggestion, want.model_dump(exclude_none=True, exclude={"conv"}))
-    except (ServiceError, TransportError) as exc:
-        if isinstance(exc, TransportError):
-            failure = network_error(exc) or ServiceError("unavailable", "Could not read the decision reply.", 503)
-        elif exc.code in ("account_changed", "chat_connecting") or (
-                400 <= exc.http_status < 500 and not exc.code.startswith("http_")):
-            raise
-        else:
-            failure = exc
+    org = link.org
+    request = _SUGGESTION_INTENT + suggestion
+    intent = db.chat_intent(org, sub, request)
+    replay = intent is not None
+    if intent is None:
+        if want is None:
+            return {}  # another decision finished it while this read was waiting
+        listed = _team_suggestion(link, suggestion)
+        if not listed:
+            raise ServiceError("already_decided", "this suggestion is no longer open: the Library shows the "
+                                                  "team's current list", 409)
+        repo = listed.get("repo")
+        if not isinstance(repo, str) or _repo_roots(db, [repo]).get(repo) is None:
+            raise ServiceError("no_checkout", "this machine has no checkout of that repository: open it here, "
+                                              "or choose the channel or org scope", 409)
+        text = want.text or listed.get("text")
+        if not isinstance(text, str) or not text.strip():
+            raise ServiceError("bad_reply", "Could not read the suggestion's rule text.", 502)
+        body = want.model_dump(exclude_none=True, exclude={"conv"})
+        # The same body must be safe to send if a teammate decides while the outcome is unknown.
+        body["expect_undecided"] = True
+        _begin_intent(db, org, sub, request, {"body": body, "rule": {
+            "repo": repo, "text": text, "reviews": listed.get("branches")}})
+        intent = db.chat_intent(org, sub, request)
+        if intent is None:
+            raise ServiceError("conflict", "The suggestion decision changed. Check the Library again.", 409)
+
+    got: dict = {}
+    if not intent["confirmed"]:
         try:
-            open_rule = _team_suggestion(link, suggestion, missing_list_ok=False)
-        except (ServiceError, AuthError) as read_error:
-            if isinstance(read_error, ServiceError) and read_error.code in ("account_changed", "chat_connecting"):
-                raise
-            error = failure
+            got = link.api.decide(suggestion, intent["body"])
+        except TransportError as e:
+            raise (network_error(e) or ServiceError("unavailable", "Could not read the decision reply.", 503)) from None
+        except ChatError as e:
+            # Only a previously unresolved send could have settled the card before this refusal.
+            if not (replay and e.status == 409 and e.code == "already_decided" and e.reply.get("decision") == "add:repo"):
+                if e.code == "account_changed":
+                    db.drop_unconfirmed_chat_intent(org, sub, request, intent["attempt"])
+                elif not e.code.startswith("http_"):
+                    _abandon_intent(db, org, sub, request, intent["attempt"], e)
+                raise _refusal(e) from None
         else:
-            if open_rule:
-                raise failure
-        got = {"decided": want.action}
-
-    apply = got.get("apply_in_repo")
-    text = (apply.get("text") if isinstance(apply, dict) else None) or want.text or rule["text"]
-    branches = rule.get("branches")
-    try:
-        with _cache_write(db, sub, link):
-            path = learned_rules.write_team_rule_file(root, suggestion, text, branches if isinstance(branches, int) else 0)
-    except Exception:
-        # The pinned link may undo only this decision; a failed undo must still surface the local error.
-        try:
-            _server(link.api.decide, suggestion, {"action": "undo", "expect": "add:repo"})
-        except (ServiceError, AuthError):
-            pass
-        raise
-    learned_rules.push_index_quietly(db, root, api=link.api)
-    if error is not None:
-        raise error
-    return ChatDecidedDTO(decided=got.get("decided"), rule=got.get("rule"), committed=str(path)).to_json()
+            apply = got.get("apply_in_repo")
+            text = apply.get("text") if isinstance(apply, dict) else None
+            if (got.get("decided") != "add" or not isinstance(text, str) or not text.strip()
+                    or apply.get("repo") != intent["rule"]["repo"]):
+                raise ServiceError("bad_reply", "Could not read the repository rule from the decision reply.", 502)
+            intent["rule"]["text"] = text
+        _confirm_intent(db, org, sub, request, intent)
+    committed, _ = _apply_intent(db, org, sub, link, request, intent)
+    return ChatDecidedDTO(decided="add", rule=got.get("rule"), committed=committed).to_json()
 
 
-def _checkout_of(db: DB, address: Any) -> str | None:
-    """This machine's checkout of a repository address, or None when it has none (or the address is missing)."""
-    return _repo_roots(db, [address]).get(address) if isinstance(address, str) else None
-
-
-def _team_suggestion(link: Any, suggestion: str, *, missing_list_ok: bool = True) -> dict:
+def _team_suggestion(link: Any, suggestion: str) -> dict:
     """The server's row for an undecided team suggestion (GET /v1/chat/suggestions): its repository, branch
     count and text. Empty when it is no longer listed, or the server has no list (its 404)."""
     from brindle.pro.chat_link import ChatError
@@ -1941,7 +1959,7 @@ def _team_suggestion(link: Any, suggestion: str, *, missing_list_ok: bool = True
     try:
         got = link.api.suggestions()
     except ChatError as e:
-        if missing_list_ok and e.status == 404:
+        if e.status == 404:
             return {}
         raise _refusal(e) from None
     rows = got.get("suggestions") if isinstance(got, dict) else None
