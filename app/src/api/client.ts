@@ -627,7 +627,7 @@ export interface VisualDTO {
 /* Knowledge › Kept visuals: a copy kept from a session, readable after the session is gone. */
 export interface KeptVisualVersion {
   rev: number;
-  at: number;
+  at: number | null;
   by: string | null;
   saved: boolean;
 }
@@ -3598,7 +3598,7 @@ export class DaemonClient {
   }
 
   keptVisualVersions(id: string) {
-    return this.get<{ versions: KeptVisualVersion[] }>(`/kept-visuals/${encodeURIComponent(id)}/versions`);
+    return this.get<{ current_rev?: number | null; versions: KeptVisualVersion[] }>(`/kept-visuals/${encodeURIComponent(id)}/versions`);
   }
 
   keptVisualPage(id: string, rev?: number) {

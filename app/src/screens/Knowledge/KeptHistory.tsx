@@ -63,7 +63,7 @@ function queue(limit: number): Queue {
 
 /* A row's picture: read once the row is on screen, dropped once it is far away, so a long history
    of large pages holds only the few near view. */
-function Picture({ client, id, rev, load, root }: { client: KeptVisualsClient; id: string; rev: number; load: Queue; root: RefObject<HTMLDivElement | null> }) {
+function Picture({ client, id, rev, load, root }: { client: KeptVisualsClient; id: string; rev?: number; load: Queue; root: RefObject<HTMLDivElement | null> }) {
   const box = useRef<HTMLSpanElement>(null);
   const [page, setPage] = useState<string | null>(null);
   useEffect(() => {
@@ -101,11 +101,13 @@ function Picture({ client, id, rev, load, root }: { client: KeptVisualsClient; i
   </span>;
 }
 
-export function KeptHistory({ client, id, versions, selected, onSelect, onStep }: {
+export function KeptHistory({ client, id, versions, selected, currentRev, generation, onSelect, onStep }: {
   client: KeptVisualsClient; id: string;
   /* Newest first. */
   versions: KeptVisualVersion[];
-  selected: number;
+  selected?: number;
+  currentRev?: number;
+  generation: number;
   onSelect(rev: number): void;
   onStep(dir: "up" | "down"): void;
 }) {
@@ -142,17 +144,19 @@ export function KeptHistory({ client, id, versions, selected, onSelect, onStep }
     <div ref={scroll} className="min-h-0 overflow-y-auto" data-testid="history-scroll">
       <ol aria-label="Versions" className="m-0 flex list-none flex-col gap-0.5 p-2">
         {versions.map(({ rev, at, by, saved }) => {
-          const date = new Date(at * 1000);
-          const under = [who(by), rev === latest && "Latest", !saved && "Not saved"].filter(Boolean).join(" · ");
+          const date = at == null ? null : new Date(at * 1000);
+          const current = rev === currentRev;
+          const under = [who(by), current && (rev === latest ? "Latest" : "Current"), !saved && "Not saved"].filter(Boolean).join(" · ");
           return <li key={rev} data-revision={rev}>
             <button type="button" disabled={!saved} aria-pressed={rev === selected} onClick={() => onSelect(rev)}
               className="group flex w-full cursor-pointer items-start gap-3.5 rounded border-0 bg-transparent px-2.5 py-2 text-left text-ink-2 hover:bg-surface-2 disabled:cursor-default disabled:text-ink-3 disabled:hover:bg-transparent aria-pressed:bg-here">
-              {saved ? <Picture client={client} id={id} rev={rev} load={load} root={scroll} />
+              {saved ? <Picture key={current ? generation : "archive"} client={client} id={id}
+                rev={current ? undefined : rev} load={load} root={scroll} />
                 : <span aria-hidden className="block h-[72px] w-28 shrink-0 rounded-[3px] ring-1 ring-line" />}
               <span className="min-w-0 flex-1 pt-3 text-[13.5px] leading-[22px]">
                 <span className="flex justify-between gap-2">
-                  <span className={saved ? "font-medium text-ink" : ""}>{dayLabel(date)}</span>
-                  <time className="shrink-0 text-[12.5px] text-ink-3" title={date.toLocaleString()}>{date.toLocaleTimeString([], { hour: "numeric", minute: "2-digit" })}</time>
+                  <span className={saved ? "font-medium text-ink" : ""}>{date ? dayLabel(date) : "Date unknown"}</span>
+                  {date && <time className="shrink-0 text-[12.5px] text-ink-3" title={date.toLocaleString()}>{date.toLocaleTimeString([], { hour: "numeric", minute: "2-digit" })}</time>}
                 </span>
                 <span className="block truncate">{under}</span>
               </span>

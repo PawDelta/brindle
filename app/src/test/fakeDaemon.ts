@@ -4574,7 +4574,10 @@ export class FakeDaemon {
     if (keptPage) {
       const pages = this.keptVisualPages[decodeURIComponent(keptPage[1])];
       if (!pages) return error("not_found", "No kept doc", 404);
-      if (keptPage[2] === "versions") return json({ versions: pages.map(({ html, ...version }) => ({ ...version, saved: html !== null })) });
+      if (keptPage[2] === "versions") return json({
+        current_rev: pages[0]?.html != null ? pages[0].rev : null,
+        versions: pages.map(({ html, ...version }) => ({ ...version, saved: html !== null })),
+      });
       const page = query.rev === undefined ? pages[0] : pages.find(({ rev }) => rev === Number(query.rev));
       return page?.html == null ? error("not_found", "No saved page", 404)
         : new Response(page.html, { headers: { "Content-Type": "text/html" } });

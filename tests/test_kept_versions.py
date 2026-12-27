@@ -1,13 +1,14 @@
 """Kept docs retain append-only, checksummed versions after source pruning."""
 
 import json
+import os
 import threading
 import time
 from pathlib import Path
 
 import pytest
 
-from brindle import agents, visuals, visual_offers
+from brindle import agents, bus, plan_docs, visuals, visual_offers
 from brindle.daemon.app import build_app
 from brindle.db import Agent, DB, Workspace
 from brindle.service.errors import ServiceError
@@ -167,20 +168,104 @@ def test_stale_kept_refresh_repairs_missing_file_and_metadata(db, kept_session):
     assert [item["rev"] for item in visuals.kept_versions(db, current["id"])] == [1]
 
 
-def test_secret_revision_is_listed_without_replacing_saved_page(db, kept_session):
-    ws, boss = kept_session
-    current = visuals.publish(db, boss, "Board", "<p>safe</p>")
-    visuals.keep(db, current["id"])
-    secret_page = "<p>api_key = Zq8vR2mK7pX4tL9wB3nY6cH1</p>"
-    visuals.page_path(ws.repo_root, boss.id, current["id"], 2).write_text(secret_page, encoding="utf-8")
-    db.conn.execute("UPDATE visuals SET rev=2 WHERE id=?", (current["id"],))
+def _new_plan(db, boss):
+    def start_plan(c, visual_id, rev):
+        c.execute("INSERT INTO plans (id, root_id, rev, markdown, decisions, split, state, created_at, updated_at)"
+                  " VALUES (?,?,?,'Safe','[]','[]','open',10,10)", (visual_id, boss.id, rev))
+        plan_docs.insert_revision(c, visual_id, rev, "person", "proposal", "Safe", [], "Safe", [], [], None, [], 10)
+
+    return visuals.publish(db, boss, "Plan", "<p>Safe</p>", kind="plan", extra=start_plan)["id"]
+
+
+def _edit_plan(db, visual_id, markdown):
+    with db.tx() as c:
+        c.execute("UPDATE plans SET rev=2, markdown=? WHERE id=?", (markdown, visual_id))
+        c.execute("UPDATE visuals SET rev=2 WHERE id=?", (visual_id,))
+        plan_docs.insert_revision(c, visual_id, 2, "person", "edit", markdown, [], markdown, [], [], None, [], 20)
+
+
+def test_secret_revision_is_listed_without_replacing_saved_page(db, kept_session, monkeypatch):
+    _, boss = kept_session
+    visual_id = _new_plan(db, boss)
+    visuals.keep(db, visual_id)
+    _edit_plan(db, visual_id, "api_key = Zq8vR2mK7pX4tL9wB3nY6cH1")
     visuals.refresh_stale_kept(db)
 
-    listed = visuals.kept_versions(db, current["id"])
-    assert [(item["rev"], item["saved"]) for item in listed] == [(2, False), (1, True)]
-    assert visuals.kept_page(db, current["id"]).read_text(encoding="utf-8") == "<p>safe</p>"
-    with pytest.raises(Exception):
-        visuals.kept_page(db, current["id"], 2)
+    history = visuals.kept_history(db, visual_id)
+    assert [(item["rev"], item["saved"]) for item in history["versions"]] == [(2, False), (1, True)]
+    assert history["current_rev"] == 1
+    assert "Safe" in visuals.kept_page(db, visual_id).read_text(encoding="utf-8")
+    with pytest.raises(ServiceError):
+        visuals.kept_page(db, visual_id, 2)
+
+    def events():
+        return bus.tail(db, kinds=("visual.kept",))
+
+    before = events()
+    visuals.refresh_stale_kept(db)
+    visuals.refresh_kept(db, visual_id)
+    assert events() == before
+
+    class SafeDraft:
+        def sections(self):
+            return {plan_docs.LEDE: "Safe live edit"}
+
+    monkeypatch.setattr(plan_docs, "draft", lambda db, p: SafeDraft())
+    visuals.refresh_stale_kept(db)
+    assert "Safe live edit" in visuals.kept_page(db, visual_id).read_text(encoding="utf-8")
+    assert visuals.kept_history(db, visual_id)["current_rev"] is None
+    assert len(events()) == len(before) + 1
+    visuals.refresh_kept(db, visual_id)
+    assert len(events()) == len(before) + 1
+
+    # Discard rolls back the plan revision while the visual card keeps its sequence.
+    monkeypatch.setattr(plan_docs, "draft", lambda db, p: None)
+    with db.tx() as c:
+        plan_docs.discard_draft_revisions(c, visual_id, 1, 30)
+        c.execute("UPDATE plans SET rev=1, markdown='Safe' WHERE id=?", (visual_id,))
+    visuals.refresh_stale_kept(db)
+    assert visuals.kept_history(db, visual_id)["current_rev"] == 1
+    assert len(events()) == len(before) + 2
+    visuals.refresh_stale_kept(db)
+    assert len(events()) == len(before) + 2
+
+
+def test_backfilled_versions_use_source_dates(db, kept_session):
+    ws, boss = kept_session
+    current = visuals.publish(db, boss, "Board", "<p>one</p>")
+    visual_id = current["id"]
+    visuals.keep(db, visual_id)
+    bookmark = visuals.kept_page(db, visual_id)
+    os.utime(bookmark, (100, 100))
+    db.conn.execute("DELETE FROM kept_visual_versions WHERE visual_id=?", (visual_id,))
+    visuals.page_path(ws.repo_root, boss.id, visual_id, 1).unlink()
+    for rev, at in [(2, 200), (3, 300)]:
+        source = visuals.page_path(ws.repo_root, boss.id, visual_id, rev)
+        source.write_text(f"<p>{rev}</p>", encoding="utf-8")
+        os.utime(source, (at, at))
+    db.conn.execute("UPDATE visuals SET rev=3 WHERE id=?", (visual_id,))
+
+    visuals.refresh_stale_kept(db)
+
+    assert [(item["rev"], item["at"]) for item in visuals.kept_versions(db, visual_id)] == [
+        (3, 300), (2, 200), (1, 100),
+    ]
+    plan_id = _new_plan(db, boss)
+    _edit_plan(db, plan_id, "Revised")
+    visuals.keep(db, plan_id)
+    assert [(item["rev"], item["at"]) for item in visuals.kept_versions(db, plan_id)] == [(2, 20), (1, 10)]
+
+    # Pre-release archives stored the time of Keep. Their saved deltas survive the upgrade.
+    with db.tx() as c:
+        c.execute("ALTER TABLE kept_visuals DROP COLUMN refused_checksum")
+        c.execute("UPDATE kept_visual_versions SET at=400")
+    reopened = DB(db.path)
+    try:
+        assert [item["at"] for item in visuals.kept_versions(reopened, visual_id)] == [None, None, None]
+        assert [item["at"] for item in visuals.kept_versions(reopened, plan_id)] == [20, 10]
+        assert visuals.kept_page(reopened, visual_id, 2) == b"<p>2</p>"
+    finally:
+        reopened.conn.close()
 
 
 def test_first_keep_of_a_secret_page_fails_without_a_bookmark(db, kept_session):
@@ -213,6 +298,7 @@ def test_version_routes_return_exact_revisions_after_session_removal(db, kept_se
 
     versions = client.get(f"/v1/kept-visuals/{current['id']}/versions")
     assert versions.status_code == 200
+    assert versions.json()["current_rev"] == 2
     items = versions.json()["versions"]
     assert [item["rev"] for item in items] == [2, 1]
     assert all(set(item) == {"rev", "at", "by", "saved"} and isinstance(item["at"], (int, float))

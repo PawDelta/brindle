@@ -125,6 +125,43 @@ it("version history of a kept doc reloads the latest page when its draft is type
   expect(page()).toContain("Typed twice");
 });
 
+it("version history follows the kept copy when newer archive rows were discarded or refused", async () => {
+  for (const saved of [true, false]) {
+    const client = draft();
+    const history = {
+      current_rev: 2,
+      versions: [{ rev: 4, at: 400, by: null, saved }, { rev: 2, at: 200, by: null, saved: true }],
+    };
+    vi.spyOn(client, "keptVisualVersions").mockResolvedValue(history);
+    vi.spyOn(client, "keptVisualPage").mockImplementation(async (_id, rev) =>
+      rev === 4 ? "<p>Discarded</p>" : rev === 2 ? "<p>Earlier snapshot</p>" : "<p>Current</p>");
+    const [newest, current] = await openHistory(client);
+    await screen.findByTitle("Release flow");
+    expect(page()).toContain("Current");
+    if (saved) {
+      fireEvent.click(newest);
+      await screen.findByTitle("Release flow");
+      expect(page()).toContain("Discarded");
+      expect(newest.getAttribute("aria-pressed")).toBe("true");
+      fireEvent.keyDown(window, { key: "ArrowUp" });
+      expect(page()).toContain("Discarded");
+      await scrollTo(newest, "view");
+      expect(newest.querySelector("iframe")?.getAttribute("srcdoc")).toContain("Discarded");
+      fireEvent.keyDown(window, { key: "ArrowDown" });
+      await screen.findByTitle("Release flow");
+      expect(page()).toContain("Current");
+    }
+    expect(current.getAttribute("aria-pressed")).toBe("true");
+    await scrollTo(current, "view");
+    expect(current.querySelector("iframe")?.getAttribute("srcdoc")).toContain("Current");
+    fireEvent.keyDown(window, { key: "ArrowUp" });
+    expect(newest.getAttribute("aria-pressed")).toBe(String(saved));
+    expect(current.getAttribute("aria-pressed")).toBe(String(!saved));
+    expect(newest.disabled).toBe(!saved);
+    cleanup();
+  }
+});
+
 it("version history of a kept doc drops a late page after another selection", async () => {
   const client = draft();
   const rows = await openHistory(client);

@@ -864,16 +864,18 @@ def _session_name(db: DB, root_id: str) -> str:
     return (root.name if root and root.name else None) or (ap.goal if ap and ap.goal else None) or root_id
 
 
-def _current_page(db: DB, v: dict) -> str:
+def _current_page(db: DB, v: dict) -> tuple[int, str]:
     """What Keep copies. A plan's text also changes without a new page here (the
     person's edits, a teammate's, a restore), so its page is made from the plan."""
+    rev = v["rev"]
     if v["kind"] == "plan":
         from brindle import plan_docs, plans
 
         p = plans._row(db, v["id"])
-        if p["rev"]:        # 0: still being written, so only its placeholder page exists
-            return plans._page(v["title"], plan_docs.current(db, p)["markdown"])
-    return page(db, v["id"], str(v["rev"])).read_text(encoding="utf-8")
+        rev = p["rev"]
+        if rev:        # 0: still being written, so only its placeholder page exists
+            return rev, plans._page(v["title"], plan_docs.current(db, p)["markdown"])
+    return rev, page(db, v["id"], str(v["rev"])).read_text(encoding="utf-8")
 
 
 def _version_payload(before: str | None, after: str) -> str:
@@ -905,15 +907,15 @@ def _saved_texts(rows):
         yield value
 
 
-def _unarchived_revisions(db: DB, v: dict) -> bool:
+def _unarchived_revisions(db: DB, v: dict, current_rev: int) -> bool:
     """Whether a source page still available has no saved or refused archive row."""
     if v["kind"] == "plan":
         from brindle import plan_docs
 
         revisions = [row[0] for row in db.conn.execute(
             f"SELECT rev FROM plan_revisions WHERE plan_id=? AND {plan_docs.REVISION}", (v["id"],))]
-        if not revisions and v["rev"]:
-            revisions = [v["rev"]]
+        if not revisions and current_rev:
+            revisions = [current_rev]
     else:
         revisions = [rev for rev in range(1, v["rev"] + 1)
                      if page_path(v["repo_root"], v["root_id"], v["id"], rev).is_file()]
@@ -948,7 +950,8 @@ def _prune_source_revisions_locked(db: DB, v: dict) -> None:
         log.warning("brindle: couldn't prune old revisions for %s", v["id"], exc_info=True)
 
 
-def _save_kept_versions(c, v: dict, current_html: str, at: float, bookmark: tuple[int, bytes] | None) -> None:
+def _save_kept_versions(c, v: dict, current_rev: int, current_html: str,
+                        bookmark: tuple[int, bytes, float] | None) -> bool:
     """Archive available revisions and the old bookmark, refusing each secret-bearing page."""
     rows = c.execute("SELECT rev, saved, checksum, payload FROM kept_visual_versions WHERE visual_id=? ORDER BY rev",
                      (v["id"],)).fetchall()
@@ -957,23 +960,28 @@ def _save_kept_versions(c, v: dict, current_html: str, at: float, bookmark: tupl
     if v["kind"] == "plan":
         from brindle import plan_docs, plans
 
-        for r in c.execute("SELECT rev, author, COALESCE(title, ?) AS title, markdown"
-                           f" FROM plan_revisions WHERE plan_id=? AND {plan_docs.REVISION}", (v["title"], v["id"])):
-            revisions[r["rev"]] = (r["author"], plans._page(r["title"], r["markdown"]))
-        if not revisions and v["rev"]:
-            revisions[v["rev"]] = (v["by_agent"], current_html)
+        plan_rows = c.execute("SELECT rev, author, COALESCE(title, ?) AS title, markdown, created_at"
+                              f" FROM plan_revisions WHERE plan_id=? AND {plan_docs.REVISION}",
+                              (v["title"], v["id"])).fetchall()
+        for r in plan_rows:
+            if r["rev"] not in existing:
+                revisions[r["rev"]] = (r["author"], plans._page(r["title"], r["markdown"]), r["created_at"])
+        if not plan_rows and current_rev and current_rev not in existing:
+            revisions[current_rev] = (v["by_agent"], current_html, None)
     else:
         for rev in range(1, v["rev"] + 1):
             source = page_path(v["repo_root"], v["root_id"], v["id"], rev)
             if rev not in existing and source.is_file():
                 author = v["by_agent"] if rev == v["rev"] else None
-                revisions[rev] = (author, source.read_text(encoding="utf-8"))
+                revisions[rev] = (author, source.read_text(encoding="utf-8"), source.stat().st_mtime)
         # HTML uses the card revision. Plans have their own revision numbers and stored text.
         if bookmark is not None and bookmark[0] not in existing:
-            rev, content = bookmark
-            author, _ = revisions.get(rev, (None, None))
-            revisions[rev] = (author, content.decode("utf-8"))
+            rev, content, at = bookmark
+            author = revisions[rev][0] if rev in revisions else None
+            revisions[rev] = (author, content.decode("utf-8"), at)
 
+    if not revisions:
+        return False
     saved_texts = _saved_texts(rows)
     previous = None
     rebase = False
@@ -987,7 +995,7 @@ def _save_kept_versions(c, v: dict, current_html: str, at: float, bookmark: tupl
                               (_version_payload(previous, content), v["id"], rev))
                 previous, rebase = content, False
             continue
-        author, content = revisions[rev]
+        author, content, at = revisions[rev]
         refused = secret_finding(content, "the page") is not None
         checksum = hashlib.sha256(content.encode("utf-8")).hexdigest() if not refused else None
         payload = _version_payload(previous, content) if not refused else None
@@ -995,6 +1003,12 @@ def _save_kept_versions(c, v: dict, current_html: str, at: float, bookmark: tupl
                   " VALUES (?,?,?,?,?,?,?)", (v["id"], rev, at, author, int(not refused), checksum, payload))
         if not refused:
             previous, rebase = content, True
+    return True
+
+
+def _kept_copy_changed(had, v: dict, rev: int, answer: str | None, old_page: bytes | None, data: bytes) -> bool:
+    return (had is None or (had["title"], had["rev"], had["answer"]) != (v["title"], rev, answer)
+            or old_page != data)
 
 
 def refresh_kept(db: DB, visual_id: str) -> None:
@@ -1015,18 +1029,17 @@ def refresh_stale_kept(db: DB) -> None:
     """Bring every kept copy that is behind up to date, for the daemon's background pass:
     text typed in a plan's live draft (too often to copy at each keystroke), a draft
     discarded, an as-built version, and a copy an earlier refresh couldn't write."""
-    for row in db.conn.execute("SELECT k.id, k.repo, k.title AS kept_title, k.rev AS kept_rev, k.answer AS kept_answer,"
-                               " v.rev, v.kind, v.title, v.answer, v.by_agent FROM kept_visuals k"
-                               " JOIN visuals v ON v.id=k.id").fetchall():
+    for row in db.conn.execute("SELECT k.* FROM kept_visuals k JOIN visuals v ON v.id=k.id").fetchall():
         try:
             path = kept_path(row["repo"], row["id"])
             v = get(db, row["id"])
-            current = _current_page(db, v)
+            rev, html = _current_page(db, v)
+            data = html.encode("utf-8")
             answer = json.dumps(v["answer"]) if v["answer"] else None
-            behind = (not path.is_file() or row["kept_title"] != row["title"] or row["kept_rev"] != row["rev"]
-                      or row["kept_answer"] != answer or path.read_bytes() != current.encode("utf-8"))
-            behind = behind or _unarchived_revisions(db, v)
-            if behind:
+            old_page = path.read_bytes() if path.is_file() else None
+            changed = _kept_copy_changed(row, v, rev, answer, old_page, data)
+            if ((changed and row["refused_checksum"] != hashlib.sha256(data).hexdigest())
+                    or _unarchived_revisions(db, v, rev)):
                 keep(db, row["id"], refresh=True)
         except Exception:  # noqa: BLE001 - one copy's failure doesn't stop the rest; the next pass tries again
             log.debug("brindle: couldn't update the kept copy of %s", row["id"], exc_info=True)
@@ -1049,52 +1062,66 @@ def _keep_locked(db: DB, visual_id: str, *, refresh: bool = False) -> dict:
     # Unkeep, so the page and row always describe the same saved state.
     path = None
     old_page = None
+    old_stat = None
     wrote_page = False
     try:
         with db.tx() as c:
             v = get(db, visual_id)
             _unlocked(v["root_id"])
-            had = c.execute("SELECT repo, title, rev, answer FROM kept_visuals WHERE id=?", (v["id"],)).fetchone()
+            had = c.execute("SELECT * FROM kept_visuals WHERE id=?", (v["id"],)).fetchone()
             if refresh and (had is None or not Path(had["repo"]).is_dir()):
                 return v
             repo = had["repo"] if had else v["repo_root"]
-            html = _current_page(db, v)
+            rev, html = _current_page(db, v)
+            data = html.encode("utf-8")
             answer = json.dumps(v["answer"]) if v["answer"] else None
             path = kept_path(repo, v["id"])
-            if (refresh and (had["title"], had["rev"], had["answer"]) == (v["title"], v["rev"], answer)
-                    and path.is_file() and path.read_bytes() == html.encode("utf-8")
-                    and not _unarchived_revisions(db, v)):
+            if path.is_file():
+                with path.open("rb") as source:
+                    old_page = source.read()
+                    old_stat = os.fstat(source.fileno())
+            copy_changed = _kept_copy_changed(had, v, rev, answer, old_page, data)
+            checksum = hashlib.sha256(data).hexdigest() if refresh else None
+            already_refused = refresh and had["refused_checksum"] == checksum
+            if (refresh and (not copy_changed or already_refused)
+                    and not _unarchived_revisions(db, v, rev)):
                 return v
             name = _session_name(db, v["root_id"])
             if not refresh:
                 _refuse_secrets([("the page", html)])
             _refuse_secrets([("the title", v["title"]),
                              ("the answer's note", (v["answer"] or {}).get("note")), ("the session's name", name)])
-            refused_page = refresh and secret_finding(html, "the page") is not None
-            old_page = path.read_bytes() if path.is_file() else None
+            refused_page = refresh and (already_refused or secret_finding(html, "the page") is not None)
             now = time.time()
             if had is None:
                 c.execute("INSERT INTO kept_visuals (id, title, from_session, from_session_name, repo, rev, answer,"
                           " kept_at) VALUES (?,?,?,?,?,?,?,?)",
-                          (v["id"], v["title"], v["root_id"], name, repo, v["rev"], answer, now))
-            bookmark = (had["rev"], old_page) if had is not None and old_page is not None else None
-            _save_kept_versions(c, v, html, now, bookmark)
-            _private_dir(kept_root(repo).parent)
-            if not refused_page:
-                _write_atomic(path, html.encode("utf-8"))
+                          (v["id"], v["title"], v["root_id"], name, repo, rev, answer, now))
+            bookmark = (had["rev"], old_page, old_stat.st_mtime) if had is not None and old_stat is not None else None
+            archive_changed = _save_kept_versions(c, v, rev, html, bookmark)
+            if refused_page and not already_refused:
+                # Match the attempted page by content: a live draft can change at the same revision.
+                c.execute("UPDATE kept_visuals SET refused_checksum=? WHERE id=?", (checksum, v["id"]))
+            if not refused_page and old_page != data:
+                _private_dir(kept_root(repo).parent)
+                _write_atomic(path, data)
                 wrote_page = True
-                if had is not None:
-                    c.execute("UPDATE kept_visuals SET title=?, rev=?, answer=? WHERE id=?",
-                              (v["title"], v["rev"], answer, v["id"]))
-            c.execute("UPDATE visuals SET kept_at=COALESCE(kept_at, ?) WHERE id=?", (now, v["id"]))
+            if not refused_page and copy_changed and had is not None:
+                c.execute("UPDATE kept_visuals SET title=?, rev=?, answer=?, refused_checksum=NULL WHERE id=?",
+                          (v["title"], rev, answer, v["id"]))
+            changed = archive_changed or (not refused_page and copy_changed)
+            if changed:
+                c.execute("UPDATE visuals SET kept_at=COALESCE(kept_at, ?) WHERE id=?", (now, v["id"]))
     except BaseException:
         if wrote_page and path is not None:
             if old_page is None:
                 path.unlink(missing_ok=True)
             else:
                 _write_atomic(path, old_page)
+                os.utime(path, ns=(old_stat.st_atime_ns, old_stat.st_mtime_ns))
         raise
-    bus.publish(db, "visual.kept", repo_root=v["repo_root"], root_id=v["root_id"], visual=v["id"], kept=True)
+    if changed:
+        bus.publish(db, "visual.kept", repo_root=v["repo_root"], root_id=v["root_id"], visual=v["id"], kept=True)
     return get(db, v["id"])
 
 
@@ -1143,9 +1170,26 @@ def kept_to_dto(k: dict) -> dict:
 
 
 def kept_versions(db: DB, kept_id: str) -> list[dict]:
-    get_kept(db, kept_id)
-    return [{**dict(row), "saved": bool(row["saved"])} for row in db.conn.execute(
-        "SELECT rev, at, by, saved FROM kept_visual_versions WHERE visual_id=? ORDER BY rev DESC", (kept_id,))]
+    return kept_history(db, kept_id)["versions"]
+
+
+def kept_history(db: DB, kept_id: str) -> dict:
+    rows = db.conn.execute(
+        "SELECT k.rev AS kept_rev, v.rev, v.at, v.by, v.saved FROM kept_visuals k"
+        " LEFT JOIN kept_visual_versions v ON v.visual_id=k.id WHERE k.id=? ORDER BY v.rev DESC",
+        (kept_id,)).fetchall() if isinstance(kept_id, str) and ID.fullmatch(kept_id) else []
+    if not rows:
+        raise ServiceError("not_found", "no such kept visual", 404)
+    versions = []
+    current_rev = None
+    for row in rows:
+        if row["rev"] is None:
+            continue
+        saved = bool(row["saved"])
+        versions.append(dict(rev=row["rev"], at=row["at"], by=row["by"], saved=saved))
+        if saved and row["rev"] == row["kept_rev"]:
+            current_rev = row["rev"]
+    return {"current_rev": current_rev, "versions": versions}
 
 
 def kept_page(db: DB, kept_id: str, rev: int | None = None) -> Path | bytes:
