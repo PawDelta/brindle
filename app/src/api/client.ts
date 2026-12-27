@@ -2540,7 +2540,8 @@ export class DaemonClient {
   }
 
   /* Ask a teammate (UC-48): a request to take Library plan `doc`, sent to `to` (a sub) in conversation `conv`. */
-  chatAskTeammate(conv: string, ask: { to: string; doc: string; title: string; text?: string; client_id: string }, account?: ChatAccount) {
+  chatAskTeammate(conv: string, ask: { to: string; client_id: string } &
+    ({ doc: string; title: string; text?: string } | { request: string }), account?: ChatAccount) {
     return this.post<ChatPostResult>(`${chatConvPath(conv)}/ask-teammate`, ask, expectedAccount(account));
   }
 

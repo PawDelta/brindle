@@ -3080,6 +3080,7 @@ def account_login(db: DB, params: dict, body: Body) -> Any:
 
         chat_link.recheck_account()
         lifecycle._poll_review_queue()
+        lifecycle._poll_team_waits()
 
     return start_job("account.login", work, job=flow.job, then=then)
 

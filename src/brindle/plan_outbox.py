@@ -220,6 +220,7 @@ def deliver(db, owner, doc, send, load, *, org_id=None, item=None, legacy=False,
             if unconfirmed and (row["keyed"] or (view is None and prior_read is None)):
                 continue
             body = mask_data(json.loads(row["payload"]))
+            body.pop("request_refused_by_server", None)
             asked = {k: True for k in ("question", "visual") if body.get(k)}
             if unconfirmed and asked:
                 continue        # no later read can tell which saved question is this one
@@ -596,7 +597,10 @@ def resend_chat(db, owner, doc, client_id):
             outcome = "missing"
         else:
             files = [f for f, _ in _refused_files(db, owner, doc, client_id)]
-            claimed = conn.execute("UPDATE plan_outbox SET state='waiting', code=NULL, attempted=0 WHERE owner=? AND doc=? AND "
+            claimed = conn.execute("UPDATE plan_outbox SET state='waiting', code=NULL, attempted=0, "
+                                   "payload=CASE WHEN kind='request' AND tail='/requests' "
+                                   "THEN json_remove(payload, '$.request_refused_by_server') ELSE payload END "
+                                   "WHERE owner=? AND doc=? AND "
                                    "client_id=? AND kind!='plan' AND state='refused'",
                                    (owner, doc, client_id)).rowcount > 0
             if claimed and files:
@@ -813,6 +817,11 @@ def deliver_chat(db, owner, doc, send, *, item=None, kind="chat", only=None, wai
                 if not conn.execute("UPDATE plan_outbox SET payload=? WHERE seq=? AND state='waiting' AND payload=?",
                                     (json.dumps(stored), row["seq"], row["payload"])).rowcount:
                     continue
+            request_create = row["kind"] == "request" and row["tail"] == "/requests"
+            # Conversation removal can locally refuse the row while its POST
+            # is in flight. A definitive server result supersedes that refusal.
+            receipt_states = ("(state='waiting' OR (state='refused' AND code='forbidden'))"
+                              if request_create else "state='waiting'")
             try:
                 reply = send(row["tail"], body) or {}
             except ChatDeliveryDeferred:
@@ -856,8 +865,11 @@ def deliver_chat(db, owner, doc, send, *, item=None, kind="chat", only=None, wai
                     _reset_unnamed_4xx_count(conn, row)
                     busy = BUSY_WAIT
                     break
-                conn.execute(f"{_REFUSE}, code=? WHERE seq=? AND client_id=? "
-                             "AND state='waiting'", (code, row["seq"], row["client_id"]))
+                refused = ("UPDATE plan_outbox SET state='refused',"
+                           " payload=json_set(payload, '$.request_refused_by_server', json('true'))"
+                           if request_create else _REFUSE)
+                conn.execute(f"{refused}, code=? WHERE seq=? AND client_id=? "
+                             f"AND {receipt_states}", (code, row["seq"], row["client_id"]))
                 if (plan_accept and getattr(exc, "status", None) == 409
                         and code not in PLAN_OFFER_STOP_CODES and code not in ("conflict", "request_settled")):
                     reply = getattr(exc, "reply", None)
@@ -924,8 +936,8 @@ def deliver_chat(db, owner, doc, send, *, item=None, kind="chat", only=None, wai
                                 and type(entry.get("at")) in (int, float)):
                             kept["acted_at"] = entry["at"]
                             break
-            saved = conn.execute("UPDATE plan_outbox SET state='sent', sent_at=?, payload=?, launch=?, attempted=0 "
-                                 "WHERE seq=? AND client_id=? AND state='waiting'",
+            saved = conn.execute("UPDATE plan_outbox SET state='sent', code=NULL, sent_at=?, payload=?, launch=?, attempted=0 "
+                                 f"WHERE seq=? AND client_id=? AND {receipt_states}",
                                  (time.time(), json.dumps(kept), launch, row["seq"], row["client_id"]))
             if saved.rowcount and decision and (not row["launch"] or launch):
                 from brindle import inbox_team
