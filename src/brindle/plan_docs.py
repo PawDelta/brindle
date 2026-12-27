@@ -1656,7 +1656,7 @@ def _change_summary(changes: list[dict]) -> list[dict]:
             continue
         if old["title"] != new["title"] or not change["spans"]:
             add("changed", new["title"])
-        seen = set()
+        excerpts = {}
         for span in change["spans"]:
             # A single edited line can have many separate word substitutions.
             inserted = bool(span["after"].strip())
@@ -1672,9 +1672,24 @@ def _change_summary(changes: list[dict]) -> list[dict]:
                 kind = "added"
             elif not inserted and line == fragment.strip():
                 kind = "removed"
-            if (kind, start) not in seen:
-                seen.add((kind, start))
-                add(kind, line or new["title"])
+            elif not inserted:
+                # A deletion inside a surviving line still describes the resulting text.
+                body = new["markdown"]
+                offset = span["start"]
+                start = body.rfind("\n", 0, offset) + 1
+                end = body.find("\n", offset)
+                line = body[start:end if end >= 0 else None].strip()
+            if kind == "changed" and offset - start > 24:
+                # Prefer a nearby sentence boundary, otherwise start on a whole word.
+                context = body[offset - 24:offset]
+                boundary = max(context.rfind(". "), context.rfind("! "), context.rfind("? "))
+                cut = boundary + 2 if boundary >= 0 else context.find(" ") + 1
+                if cut:
+                    line = "…" + body[offset - 24 + cut:end if end >= 0 else None].strip()
+            # Use the final edit on the line, keeping lines in document order.
+            excerpts[kind, start] = line or new["title"]
+        for (kind, _), line in excerpts.items():
+            add(kind, line)
     return summary
 
 

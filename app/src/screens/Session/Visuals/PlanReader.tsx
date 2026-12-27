@@ -46,7 +46,7 @@ import type { ExportClient } from "../../Knowledge/ExportMenu";
 import type { PlanAsBuiltClient, PlanSharingClient } from "./client";
 import { PlanAsBuilt, type AsBuiltStep } from "./PlanAsBuilt";
 import { ReaderClientContext, reviewChannel, useReaderClient, type PlanReaderClient, type ReaderClient } from "./readerClient";
-import { BackButton, KeepButton, message, useEscBack } from "./chrome";
+import { BackButton, BackOwnsEscape, KeepButton, message, useEscBack } from "./chrome";
 import { CommentsButton, Popover, ReaderBar, useCommentsHidden } from "./DocBar";
 import { PlanBar, PlanLeft, QueuedItems, ReviewRail, useBarHeight, useRailWidth } from "./ReviewRail";
 import { PLANNING_DOC_FOLD, PlanFooterRow, PlanLoading, PlanningDocFrame, planBodyClass, planFooterClass, planFooterStatusClass, planMarginClass, planPageClass, planPageColumns, planScrollPane, planTextColumn, planTextMeasure } from "./PlanLoading";
@@ -791,7 +791,11 @@ function DesignDocBody({ source, author, teammate: receivedTeammate, plan: recei
     if (!doc.current) return;
     if (historyOpen) {
       planScroll.current ??= doc.current.scrollTop;
-      if (historical) doc.current.scrollTop = 0;
+      if (historical && !historical.original) {
+        const first = doc.current.querySelector<HTMLElement>('[data-testid="revision-body"] :is(ins, del)');
+        if (first) first.scrollIntoView?.({ block: "center" });
+        else doc.current.scrollTop = 0;
+      }
     } else if (!historical && planScroll.current != null) {
       doc.current.scrollTop = planScroll.current;
       planScroll.current = null;
@@ -2143,19 +2147,22 @@ function DesignDocBody({ source, author, teammate: receivedTeammate, plan: recei
     ? { blocked: restoreBlocked, busy, run: (rev: number, from: number) => write(() => source.restore!(rev, from)) }
     : undefined;
   const older = historical && historical.comparison.revision.rev !== plan.rev;
+  const readerLead = <BackOwnsEscape.Provider value={!historyOpen}>{chrome?.lead}</BackOwnsEscape.Provider>;
   const versionControl = historyOpen ? <span className="truncate text-[12.5px] text-ink-2">
-    {older ? `As it was on ${new Date(historical.at * 1000).toLocaleDateString([], { weekday: "long", month: "long", day: "numeric" })}` : "Latest version"}
+    {older ? `As it was on ${new Date(historical.at * 1000).toLocaleString([], { weekday: "long", month: "long", day: "numeric", hour: "numeric", minute: "2-digit" })}` : "Latest version"}
   </span> : versionPicker;
   const historyActions = <>
     {!historyOpen && toolbarActions}
-    {historyOpen && historical && chrome?.exportPlan?.(historical.comparison.revision)}
-    {source.history && <>
-      <span ref={setRestoreHost} className="empty:hidden" />
-      <button ref={historyButton} type="button" aria-pressed={historyOpen} data-testid="plan-rev"
-        className={`${button} gap-2 text-xs aria-pressed:bg-here`} onClick={() => setHistoryOpen(!historyOpen)}>
-        History {historyOpen && <kbd aria-hidden className="rounded border border-line-strong px-1 font-mono text-[10px] text-ink-2">Esc</kbd>}
-      </button>
-    </>}
+    <span className="inline-flex items-center gap-2 empty:hidden">
+      {historyOpen && historical && chrome?.exportPlan?.(historical.comparison.revision)}
+      {source.history && <>
+        <span ref={setRestoreHost} className="empty:hidden" />
+        <button ref={historyButton} type="button" aria-pressed={historyOpen} data-testid="plan-rev"
+          className={`${button} gap-2 text-xs aria-pressed:bg-here`} onClick={() => setHistoryOpen(!historyOpen)}>
+          History {historyOpen && <kbd aria-hidden className="rounded border border-line-strong px-1 font-mono text-[10px] text-ink-2">Esc</kbd>}
+        </button>
+      </>}
+    </span>
   </>;
   const historyPanel = source.history && <DocumentHistory enabled={historyOpen} key={plan.id} client={source.history}
     planId={plan.id} latest={plan.rev} refresh={historyVersion} restoreHost={restoreHost}
@@ -2287,7 +2294,7 @@ function DesignDocBody({ source, author, teammate: receivedTeammate, plan: recei
       <>
         {chrome && (
           // The Markdown view and a past revision have no section anchors to go to: the title is plain there.
-          <ReaderBar planningDoc lead={chrome.lead} title={chrome.title} sections={raw || historical || historyOpen ? undefined : parts.map((p) => p.section)} scrollPane={doc}
+          <ReaderBar planningDoc lead={readerLead} title={chrome.title} sections={raw || historical || historyOpen ? undefined : parts.map((p) => p.section)} scrollPane={doc}
             zoom={docZoom.controls} onJump={(id) => show(doc.current?.querySelector(quoted(`plan-${id}`)))} version={versionControl} presence={presence} actions={historyActions} queue={<QueueCount items={plan.outbox} />} comments={!historyOpen && commentsButton}
             modes={historyOpen ? undefined : { current: mode, picker: <ModeMenu modes={modes!} current={mode} allowed={modeAllowed} onPick={pickMode} markdown={{ pressed: raw, toggle: () => setRaw(!raw) }} draft={draftModes(`${quiet} w-full justify-start px-2 py-1.5 text-left text-[12.5px]`)}
               openInApp={host?.openInApp && (() => host.openInApp!())} /> }}
@@ -2452,7 +2459,7 @@ function DesignDocBody({ source, author, teammate: receivedTeammate, plan: recei
       {earlierRefusals}
       {diagramViewer}
       {chrome && (
-        <ReaderBar lead={chrome.lead} title={chrome.title} badges={chrome.badges} zoom={docZoom.controls} actions={historyActions} queue={<QueueCount items={plan.outbox} />}
+        <ReaderBar lead={readerLead} title={chrome.title} badges={chrome.badges} zoom={docZoom.controls} actions={historyActions} queue={<QueueCount items={plan.outbox} />}
           version={versionControl}
           presence={presence}
           markdown={historyOpen ? undefined : { pressed: raw, onToggle: () => setRaw((r) => !r) }}

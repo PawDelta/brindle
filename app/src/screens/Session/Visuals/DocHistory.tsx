@@ -1,9 +1,13 @@
 import { createPortal } from "react-dom";
 import { createContext, Fragment, useContext, useEffect, useId, useRef, useState, type CSSProperties, type ReactNode } from "react";
 import type { DocHistoryEntry, DocRevisionComparison } from "../../../api/client";
-import type { PlanLastReleaseDTO } from "../../../api/schema";
+import type { PlanLastReleaseDTO, PlanSectionDTO } from "../../../api/schema";
 import { button, label, main } from "../../../components/ui";
 import { StateMark } from "../../../components/StateMark";
+import { inline, TABLE_SEP } from "../../Knowledge/Markdown";
+import { useDrawing } from "./DocDiagram";
+import { DocText, type Mark } from "./DocText";
+import { docLayout } from "./PlanDesignDoc";
 import { Avatar } from "./PlanCards";
 
 export interface HistoryEvent {
@@ -42,22 +46,25 @@ export interface WorkItem {
 function Timeline({ events, latest, selected, onSelect, saving }: {
   events: HistoryEvent[]; latest: number; selected: number | null; onSelect(rev: number): void; saving: boolean;
 }) {
-  const today = new Date().toDateString();
+  const today = new Date();
+  const yesterday = new Date(today);
+  yesterday.setDate(today.getDate() - 1);
   return <ol className="m-0 list-none p-2" data-testid="doc-history" data-state={events.length ? "ready" : "empty"}>
     {events.map((e) => {
       const date = new Date(e.at * 1000);
       const rev = e.rev;
       const active = rev === selected;
-      const day = date.toDateString() === today ? "Today" : date.toLocaleDateString([], {
+      const day = date.toDateString() === today.toDateString() ? "Today"
+        : date.toDateString() === yesterday.toDateString() ? "Yesterday" : date.toLocaleDateString([], {
         weekday: rev == null ? undefined : "short", month: "short", day: "numeric",
-        year: date.getFullYear() === new Date().getFullYear() ? undefined : "numeric",
+        year: date.getFullYear() === today.getFullYear() ? undefined : "numeric",
       });
       const lines = e.summary ?? [];
       return <li key={e.id} data-kind={e.kind} data-revision={rev} aria-current={rev === latest || undefined}>
         {rev == null ? <div className="flex items-center gap-2.5 px-3 py-2 text-ink-2">
           <span className="grid w-5 shrink-0 place-items-center">{e.kind === "sign_off" && <StateMark mark="done" label="Approved" />}</span>
           <span className="min-w-0 flex-1 truncate" title={[e.lead, e.who, e.what, e.detail].filter(Boolean).join(" ")}>
-            {e.lead}<b className="font-normal">{e.lead && e.who === "You" ? "you" : e.who}</b>{e.what && " " + e.what}{e.detail && " · " + e.detail}
+            {e.kind === "freeze" && e.brindle ? "Sent for approval" : <>{e.lead}<b className="font-normal">{e.lead && e.who === "You" ? "you" : e.who}</b>{e.what && " " + e.what}</>}{e.detail && " · " + e.detail}
           </span>
           <time className="text-xs text-ink-3" title={e.when}>{day}</time>
         </div> : <button type="button" disabled={saving} aria-pressed={active} onClick={() => onSelect(rev)}
@@ -73,7 +80,7 @@ function Timeline({ events, latest, selected, onSelect, saving }: {
           <span className="col-start-2 grid grid-cols-[62px_minmax(0,1fr)] leading-5">
             {(active ? lines : lines.slice(0, 2)).map(({ kind, text }, i) => <Fragment key={i}>
               <span className="text-ink-3">{kind[0].toUpperCase() + kind.slice(1)}</span>
-              <span data-change={kind} className={`${active ? "[overflow-wrap:anywhere]" : "truncate"} ${kind === "removed" ? "line-through text-ink-2" : ""}`}>{text}</span>
+              <span data-change={kind} className={`${active ? "[overflow-wrap:anywhere]" : "truncate"} ${kind === "removed" ? "line-through text-ink-2" : ""}`}>{inline(text)}</span>
             </Fragment>)}
             {!active && lines.length > 2 && <span data-more={lines.length - 2} className="col-start-2 text-ink-3">and {lines.length - 2} more</span>}
             {!lines.length && <span className="col-span-full truncate text-ink-3">{rev === 1 ? "First version." : e.summary ? "No passages changed." : e.detail}</span>}
@@ -110,7 +117,7 @@ export function historyEvents(entries: DocHistoryEntry[], choiceOf?: (decision: 
       : e.kind === "returned" ? "have this plan back: it is yours again"
       : e.kind === "passed" || e.kind === "released" ? ""
       : e.kind === "revision" ? ""
-      : e.kind === "freeze" ? `froze version ${e.version} for approval`
+      : e.kind === "freeze" ? "sent for approval"
       : e.kind === "reopen" ? `reopened version ${e.version} · approvals withdrawn`
       : e.kind === "sign_off" ? "approved"
       : e.kind === "pick" ? `picked ${(e.decision && e.option && choiceOf?.(e.decision, e.option)) || "an option"}${e.after_approval ? " after approving" : ""}`
@@ -233,8 +240,72 @@ export function DocumentHistory({ client, planId, latest, refresh, enabled = tru
   </>;
 }
 
+function HistoryDiagram({ section }: { section: PlanSectionDTO }) {
+  const { node } = useDrawing(section);
+  return <figure className="m-0 overflow-x-auto">{node ?? <p>Diagram unavailable.</p>}
+    {section.caption && <figcaption className="text-xs text-ink-3">{section.caption}</figcaption>}
+  </figure>;
+}
+
+type Change = DocRevisionComparison["changes"][number];
+
+function priorSection(id: string, before: NonNullable<Change["before"]>): PlanSectionDTO {
+  return { ...before, id, kind: before.kind === "svg" || before.kind === "mermaid" ? before.kind : "markdown" };
+}
+
+function passage(section: PlanSectionDTO, change?: Change) {
+  const { id, markdown } = section;
+  const layout = docLayout(id);
+  const render = (part: PlanSectionDTO) => part.kind === "svg" || part.kind === "mermaid"
+    ? <HistoryDiagram section={part} /> : <DocText body={part.markdown} layout={layout} />;
+  if (!change) return render(section);
+  const { before, after, spans } = change;
+  if (!before) return <ins className="grid gap-2.5">{render(section)}</ins>;
+  if (!after) return <del className="grid gap-2.5">{render(section)}</del>;
+  // Don't splice two diagrams, table rows or block delimiters into a single Markdown document.
+  const diagram = (part: typeof before) => part.kind === "svg" || part.kind === "mermaid";
+  const drawing = diagram(before) || diagram(after);
+  const table = (body: string) => body.split("\n").some(line => line.includes("|") && TABLE_SEP.test(line));
+  if (drawing || table(before.markdown) || table(markdown) || spans.some(s => s.before && s.after && /[\n`*]/.test(s.before + s.after))) {
+    const prior = priorSection(id + "-before", before);
+    const next = { ...section };
+    // Keep unchanged paragraphs outside the marked block.
+    let prefix = "", suffix = "";
+    if (!drawing && spans.length) {
+      const chars = Array.from(markdown);
+      const head = chars.slice(0, spans[0].start).join("");
+      const tail = chars.slice(spans.at(-1)!.end).join("");
+      if (head.includes("\n\n")) prefix = head.slice(0, head.lastIndexOf("\n\n") + 2);
+      if (tail.includes("\n\n")) suffix = tail.slice(tail.indexOf("\n\n"));
+      for (const part of [prior, next]) part.markdown = part.markdown.slice(prefix.length, part.markdown.length - suffix.length);
+    }
+    return <>
+      {prefix && <DocText body={prefix} layout={layout} />}
+      {prior.markdown && <del className="grid gap-2.5 border-l-2 border-ink-3 pl-3">{render(prior)}</del>}
+      {next.markdown && <ins className="grid gap-2.5 border-l-2 border-pass pl-3">{render(next)}</ins>}
+      {suffix && <DocText body={suffix} layout={layout} />}
+    </>;
+  }
+  // The engine counts code points. Build the marked source once, recording UTF-16 offsets
+  // as we go so DocText can carry them through emphasis, list markers and inline code.
+  const characters = Array.from(markdown);
+  let body = "", position = 0;
+  const marks: Mark[] = [];
+  for (const span of spans) {
+    body += characters.slice(position, span.start).join("");
+    for (const kind of ["removed", "added"] as const) {
+      const value = kind === "removed" ? span.before : span.after;
+      if (!value) continue;
+      marks.push({ kind, start: body.length, end: body.length + value.length });
+      body += value;
+    }
+    position = span.end;
+  }
+  return <DocText body={body + characters.slice(position).join("")} layout={layout} marks={marks} />;
+}
+
 /* Render in the reader's document pane: the complete revision, with deletions retained in place.
-   Text is escaped by React, including SVG and diagram source in historical changes. */
+   The normal reader's Markdown and diagram renderers handle the historical content too. */
 /* `zoom`: the reader's zoom (DocZoom.tsx), applied to the sections below the toolbar, which stays its size. */
 export function DocHistoryComparison({ comparison, title, zoom, preview = false, original = false }: {
   comparison: DocRevisionComparison; title?: string; zoom?: { level: number; style: CSSProperties | undefined };
@@ -243,15 +314,15 @@ export function DocHistoryComparison({ comparison, title, zoom, preview = false,
   const { revision, previous, changes } = comparison;
   const baselineAvailable = comparison.baseline_available ?? (previous != null || revision.rev === 1);
   original ||= !baselineAvailable;
-  const sections: { id: string; title: string; markdown: string }[] = preview ? changes.map(({ section, before, after }) => ({
+  const sections: PlanSectionDTO[] = preview ? changes.map(({ section, before, after }) => ({
     id: section, title: after?.title ?? before?.title ?? section, markdown: after?.markdown ?? before?.markdown ?? "",
   })) : [...(comparison.document ?? [
     { id: "lede", title: "Overview", markdown: revision.lede }, ...revision.sections,
   ])];
   for (const change of changes) {
-    if (!preview && !change.after && change.before && !original) sections.push({ id: change.section, ...change.before });
+    if (!preview && !change.after && change.before && !original) sections.push(priorSection(change.section, change.before));
   }
-  const text = (id: string, markdown: string): ReactNode => {
+  const previewText = (id: string, markdown: string): ReactNode => {
     const change = changes.find((c) => c.section === id);
     if (original || !change) return markdown;
     const result: ReactNode[] = [];
@@ -260,13 +331,13 @@ export function DocHistoryComparison({ comparison, title, zoom, preview = false,
     const characters = Array.from(body);
     const context = 120;
     const slice = (start: number, end?: number) => characters.slice(start, end).join("");
-    if (preview && change.spans.length === 0) return characters.length > 2 * context
+    if (change.spans.length === 0) return characters.length > 2 * context
       ? `${characters.slice(0, 2 * context).join("")}…` : body;
     let position = 0;
     change.spans.forEach((span, i) => {
-      if (preview && i === 0 && span.start > context) {
+      if (i === 0 && span.start > context) {
         result.push(`…${slice(span.start - context, span.start)}`);
-      } else if (preview && span.start - position > 2 * context) {
+      } else if (span.start - position > 2 * context) {
         result.push(`${slice(position, position + context)}…${slice(span.start - context, span.start)}`);
       } else {
         result.push(slice(position, span.start));
@@ -277,7 +348,7 @@ export function DocHistoryComparison({ comparison, title, zoom, preview = false,
       </span>);
       position = span.end;
     });
-    result.push(preview && characters.length - position > context
+    result.push(characters.length - position > context
       ? `${slice(position, position + context)}…` : slice(position));
     return result;
   };
@@ -298,8 +369,9 @@ export function DocHistoryComparison({ comparison, title, zoom, preview = false,
           ? <>{change.before && <del>{change.before.title}</del>}{" "}{change.after && <ins>{change.after.title}</ins>}</>
           : s.title}</h3>}
         {preview && !original && change && <p className="text-ink-3">{!change.after ? "Section removed" : !change.before ? "Section added" : "Section changed"}</p>}
-        <div className={`whitespace-pre-wrap break-words${preview ? " mt-2 font-serif leading-relaxed text-ink-2" : ""}`}>{text(s.id, s.markdown)}</div>
-        {!original && change && change.before?.caption !== change.after?.caption && <p>
+        {preview ? <div className="mt-2 whitespace-pre-wrap break-words font-serif leading-relaxed text-ink-2">{previewText(s.id, s.markdown)}</div>
+          : <div className="grid gap-2.5 break-words">{passage(s, original ? undefined : change)}</div>}
+        {preview && !original && change && change.before?.caption !== change.after?.caption && <p>
           {change.before?.caption && <del>{change.before.caption}</del>}{" "}
           {change.after?.caption && <ins>{change.after.caption}</ins>}
         </p>}

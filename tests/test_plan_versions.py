@@ -542,8 +542,12 @@ def test_a_discarded_draft_stays_in_history_but_is_no_default_baseline(db, plan,
     plans.start_draft(db, plan, author="person", now=clock.tick())
     baselines = {2: 1, 3: 2, 4: 1, 5: 4, 6: 1}
     assert {rev: compared(rev)[1] for rev in baselines} == baselines
-    revise(db, clock, 6, "Presets per person.")
+    prefix = "Presets are shared across every repository and workspace in this organization. "
+    revise(db, clock, 6, prefix + "Use a team policy. Allow three overrides.")
     assert {rev: compared(rev)[1] for rev in baselines} == baselines
+    revise(db, clock, 7, prefix + "Use a repo policy. Allow four overrides.")
+    latest = next(e for e in plan_docs.timeline(db, plan)["events"] if e["rev"] == 7)
+    assert latest["summary"] == [{"kind": "changed", "text": "…Allow four overrides."}]
 
 
 def withdrawn_there(db) -> None:

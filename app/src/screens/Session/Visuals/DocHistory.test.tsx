@@ -73,24 +73,44 @@ it("keeps View available and explains why Restore is disabled while frozen", asy
 
 it("says what each version changed and expands the selected version in place", async () => {
   const summary: DocHistoryEntry["summary"] = [
-    { kind: "added", text: "Offline reading" }, { kind: "removed", text: "Background sync" },
+    { kind: "added", text: "Offline `reading`" }, { kind: "removed", text: "Background sync" },
     { kind: "changed", text: "Send queued messages in order." },
   ];
+  const formatted = (rev: number) => {
+    const result = comparison(rev);
+    const section = result.revision.sections[0];
+    section.markdown += "\n\n### Delivery\n\n- **Queue** each `event`.";
+    result.changes[0].after!.markdown = section.markdown;
+    const table = { id: "limits", title: "Limits", markdown: "Delivery limits\n\n| Attempts |\n| --- |\n| 4 |" };
+    const start = table.markdown.indexOf("4");
+    result.revision.sections.push(table);
+    result.changes.push({ section: table.id, before: { ...table, markdown: table.markdown.replace("4", "3") }, after: table,
+      spans: [{ kind: "replace", before_start: start, before_end: start + 1, start, end: start + 1, before: "3", after: "4" }] });
+    return result;
+  };
   const client: HistoryClient = {
     planHistory: async () => ({ events: events.map(e => e.kind === "revision" ? { ...e, summary } : e) }),
-    planRevisionChanges: async (_, rev) => comparison(rev),
+    planRevisionChanges: async (_, rev) => formatted(rev),
   };
   render(<DocumentHistory client={client} planId="doc" latest={3} />);
   await settle();
   const [latest, older] = within(screen.getByTestId("doc-history")).getAllByRole("button");
   const excerpts = (row: HTMLElement) => [...row.querySelectorAll("[data-change]")].map(node => node.textContent);
-  expect(excerpts(latest)).toEqual(summary.map(line => line.text));
-  expect(excerpts(older)).toEqual(summary.slice(0, 2).map(line => line.text));
+  expect(latest.querySelector("code")?.textContent).toBe("reading");
+  expect(excerpts(latest)).toEqual(summary.map(line => line.text.replaceAll("`", "")));
+  expect(excerpts(older)).toEqual(summary.slice(0, 2).map(line => line.text.replaceAll("`", "")));
   expect(older.querySelector("[data-more]")?.getAttribute("data-more")).toBe("1");
   await act(async () => fireEvent.click(older));
-  expect(excerpts(older)).toEqual(summary.map(line => line.text));
+  expect(excerpts(older)).toEqual(summary.map(line => line.text.replaceAll("`", "")));
   expect(excerpts(latest)).toHaveLength(2);
-  expect(screen.getByTestId("revision-body").querySelector("ins")?.textContent).toBe("new");
+  const body = screen.getByTestId("revision-body");
+  expect(body.querySelector("ins")?.textContent).toBe("new");
+  expect(body.querySelector("li strong")?.textContent).toBe("Queue");
+  expect(body.querySelector("li code")?.textContent).toBe("event");
+  expect(body.querySelector("del table td")?.textContent).toBe("3");
+  expect(body.querySelector("ins table td")?.textContent).toBe("4");
+  expect(within(body).getByText("Delivery limits").closest("ins, del")).toBeNull();
+  expect(within(body).getByRole("heading", { name: "Delivery" })).toBeTruthy();
 });
 
 it("loads one timeline and lets a revision show its changes and its read-only original", async () => {
@@ -104,7 +124,7 @@ it("loads one timeline and lets a revision show its changes and its read-only or
   await settle();
   expect(screen.getByRole("region", { name: "Revision comparison" }).dataset.revision).toBe("2");
   expect(container.querySelector("ins")?.textContent).toBe("new");
-  expect(container.querySelector('[data-section="summary"] .whitespace-pre-wrap')?.textContent).toBe("🦊 The oldnew text.");
+  expect(container.querySelector('[data-section="summary"] p')?.textContent).toBe("🦊 The oldnew text.");
   expect([...container.querySelectorAll("del")].map((node) => node.textContent)).toEqual(expect.arrayContaining(["old", "Earlier passage"]));
   fireEvent.click(screen.getByRole("switch"));
   expect(container.querySelectorAll("ins, del")).toHaveLength(0);
@@ -115,7 +135,7 @@ it("loads one timeline and lets a revision show its changes and its read-only or
   fireEvent.click(timeline.querySelectorAll("button")[0]);
   await settle();
   expect(screen.getByRole("region", { name: "Revision comparison" }).dataset.state).toBe("unavailable-baseline");
-  expect(container.querySelector('[data-section="summary"] .whitespace-pre-wrap')?.textContent).toBe("🦊 The new text.");
+  expect(container.querySelector('[data-section="summary"] p')?.textContent).toBe("🦊 The new text.");
   expect(container.querySelectorAll("ins, del")).toHaveLength(0);
   expect(screen.getByRole("status").textContent).toBeTruthy();
 });
