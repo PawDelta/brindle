@@ -1575,6 +1575,10 @@ CREATE TABLE IF NOT EXISTS kept_visuals (
     refused_checksum TEXT
 );
 """ + _KEPT_VISUAL_VERSIONS_SCHEMA + """
+CREATE TABLE IF NOT EXISTS kept_visual_stages (
+    visual_id TEXT PRIMARY KEY REFERENCES kept_visuals(id) ON DELETE CASCADE,
+    checksum TEXT NOT NULL
+);
 -- Planning docs (brindle.plans): a plan is a visuals row of kind 'plan' with
 -- this row beside it. While one is open or redirected, the session's queued
 -- tasks wait; the person's approval releases them. Written plans survive workspace removal.

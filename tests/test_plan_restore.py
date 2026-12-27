@@ -126,7 +126,6 @@ def test_kept_plan_deletion_waits_for_failed_refresh_compensation(db, session, m
     deleted = threading.Event()
     deletion_result = []
     deletion_error = []
-    writes = []
     real_acquire = visuals.filelock.acquire
     real_release = visuals.filelock.release
 
@@ -156,15 +155,15 @@ def test_kept_plan_deletion_waits_for_failed_refresh_compensation(db, session, m
     worker = threading.Thread(target=delete_plan, name="plan-deletion", daemon=True)
     real_write = visuals._write_atomic
 
-    def replace_then_start_delete(path, data):
-        writes.append(data)
+    def stage_then_start_delete(path, data):
         real_write(path, data)
         if data == changed:
+            assert kept.read_bytes() == original
             worker.start()
             assert attempt_checked.wait(5) or deleted.wait(5)
 
     monkeypatch.setattr(visuals.filelock, "acquire", tracked_acquire)
-    monkeypatch.setattr(visuals, "_write_atomic", replace_then_start_delete)
+    monkeypatch.setattr(visuals, "_write_atomic", stage_then_start_delete)
     with pytest.raises(Exception):
         visuals.keep(db, linked["id"], refresh=True)
     worker.join(5)
@@ -174,9 +173,9 @@ def test_kept_plan_deletion_waits_for_failed_refresh_compensation(db, session, m
     assert lock_was_held == [True]
     assert not worker.is_alive()
     assert deleted.is_set() and not deletion_error and deletion_result == [{"deleted": pid}]
-    assert writes == [changed, original]
     assert not kept.exists()
     assert not kept_plan.exists()
+    assert not list(kept.parent.iterdir())
     assert db.conn.execute("SELECT 1 FROM kept_visuals WHERE id=?", (pid,)).fetchone() is None
 
 
