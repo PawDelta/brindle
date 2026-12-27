@@ -67,9 +67,13 @@ function open(thread = false, failFirstRead = false) {
 
 async function openPicker(failFirstRead = false) {
   const app = open(false, failFirstRead);
-  if (failFirstRead) await act(async () => {});
   fireEvent.click(screen.getByRole("button", { name: "Add to message" }));
   fireEvent.click(screen.getByRole("button", { name: "Link a Library document" }));
+  if (failFirstRead) {
+    await act(async () => {});
+    fireEvent.blur(screen.getByRole("combobox", { name: "Library document to link" }));
+    fireEvent.click(screen.getByRole("button", { name: "Link a Library document" }));
+  }
   const picker = await screen.findByRole<HTMLSelectElement>("combobox", { name: "Library document to link" });
   await waitFor(() => expect(picker.disabled).toBe(false));
   return { ...app, picker };
@@ -89,8 +93,10 @@ it("lists a plan attached to a message in the channel's Plans panel and Board, w
       client_id: post.mock.calls[0][1].client_id, library: [{ doc: plan.doc_id, title: plan.title, access: true }] });
   });
 
-  const planCard = await screen.findByRole("button", { name: plan.title });
-  expect(planCard.closest("[data-doc]")?.getAttribute("data-doc")).toBe(plan.doc_id);
+  const posted = within((await screen.findByText("Here is the plan")).closest<HTMLElement>('[data-testid="message-row"]')!);
+  const planCard = posted.getByTestId("chat-library-card");
+  expect(planCard.dataset.doc).toBe(plan.doc_id);
+  expect(await within(planCard).findByRole("button", { name: "Open plan" })).toBeTruthy();
   expect(screen.queryByTestId("plans-panel")).toBeNull();
   fireEvent.click(screen.getByRole("button", { name: "Plans" }));
   const panel = within(await screen.findByTestId("plans-panel"));

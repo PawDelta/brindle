@@ -4492,6 +4492,30 @@
           "default": null,
           "title": "Access"
         },
+        "author": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Author"
+        },
+        "builder": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Builder"
+        },
         "doc": {
           "title": "Doc",
           "type": "string"
@@ -4508,6 +4532,30 @@
           "default": null,
           "title": "Kind"
         },
+        "parts_built": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Parts Built"
+        },
+        "parts_total": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Parts Total"
+        },
         "stage": {
           "anyOf": [
             {
@@ -4519,6 +4567,18 @@
           ],
           "default": null,
           "title": "Stage"
+        },
+        "summary": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Summary"
         },
         "title": {
           "anyOf": [
@@ -4555,6 +4615,30 @@
               "default": null,
               "title": "Access"
             },
+            "author": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "title": "Author"
+            },
+            "builder": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "title": "Builder"
+            },
             "doc": {
               "title": "Doc",
               "type": "string"
@@ -4571,6 +4655,30 @@
               "default": null,
               "title": "Kind"
             },
+            "parts_built": {
+              "anyOf": [
+                {
+                  "type": "integer"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "title": "Parts Built"
+            },
+            "parts_total": {
+              "anyOf": [
+                {
+                  "type": "integer"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "title": "Parts Total"
+            },
             "stage": {
               "anyOf": [
                 {
@@ -4582,6 +4690,18 @@
               ],
               "default": null,
               "title": "Stage"
+            },
+            "summary": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "title": "Summary"
             },
             "title": {
               "anyOf": [
@@ -4615,6 +4735,11 @@
               ],
               "default": null,
               "title": "Can Sign Off"
+            },
+            "changes_requested": {
+              "default": false,
+              "title": "Changes Requested",
+              "type": "boolean"
             },
             "rev": {
               "title": "Rev",
@@ -4759,6 +4884,11 @@
           ],
           "default": null,
           "title": "Can Sign Off"
+        },
+        "changes_requested": {
+          "default": false,
+          "title": "Changes Requested",
+          "type": "boolean"
         },
         "rev": {
           "title": "Rev",
@@ -5452,6 +5582,30 @@
               "default": null,
               "title": "Access"
             },
+            "author": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "title": "Author"
+            },
+            "builder": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "title": "Builder"
+            },
             "doc": {
               "title": "Doc",
               "type": "string"
@@ -5468,6 +5622,30 @@
               "default": null,
               "title": "Kind"
             },
+            "parts_built": {
+              "anyOf": [
+                {
+                  "type": "integer"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "title": "Parts Built"
+            },
+            "parts_total": {
+              "anyOf": [
+                {
+                  "type": "integer"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "title": "Parts Total"
+            },
             "stage": {
               "anyOf": [
                 {
@@ -5479,6 +5657,18 @@
               ],
               "default": null,
               "title": "Stage"
+            },
+            "summary": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "title": "Summary"
             },
             "title": {
               "anyOf": [
@@ -6457,6 +6647,30 @@
               "default": null,
               "title": "Access"
             },
+            "author": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "title": "Author"
+            },
+            "builder": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "title": "Builder"
+            },
             "doc": {
               "title": "Doc",
               "type": "string"
@@ -6473,6 +6687,30 @@
               "default": null,
               "title": "Kind"
             },
+            "parts_built": {
+              "anyOf": [
+                {
+                  "type": "integer"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "title": "Parts Built"
+            },
+            "parts_total": {
+              "anyOf": [
+                {
+                  "type": "integer"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "title": "Parts Total"
+            },
             "stage": {
               "anyOf": [
                 {
@@ -6484,6 +6722,18 @@
               ],
               "default": null,
               "title": "Stage"
+            },
+            "summary": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "title": "Summary"
             },
             "title": {
               "anyOf": [
