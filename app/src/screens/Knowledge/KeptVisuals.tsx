@@ -4,12 +4,12 @@
 
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { isTauri } from "@tauri-apps/api/core";
-import type { KeptVisualDTO } from "../../api/client";
+import { getCurrentWebview } from "@tauri-apps/api/webview";
+import type { KeptVisualDTO, KeptVisualVersion } from "../../api/client";
 import { DaemonError } from "../../api/errors";
 import { useStore } from "../../store/useStore";
-import type { HistoryEvent } from "../Session/Visuals/DocHistory";
-import { HistoryPage } from "../Session/Visuals/HistoryPage";
 import { inertSource } from "../Session/Visuals/frame";
+import { KeptHistory, longDay } from "./KeptHistory";
 import { plain } from "../../api/wording";
 import { notice, button, card } from "../../components/ui";
 import { formatAge } from "../../store/overview";
@@ -112,47 +112,69 @@ export function KeptVisuals({ client, onOpenChange }: { client: KeptVisualsClien
 }
 
 function KeptReader({ client, doc, onBack }: { client: KeptVisualsClient; doc: KeptVisualDTO; onBack(): void }) {
-  const [events, setEvents] = useState<HistoryEvent[]>([]);
+  const [versions, setVersions] = useState<KeptVisualVersion[]>([]);
   const [history, setHistory] = useState(false);
+  // The older version on screen; none is the latest.
   const [rev, select] = useState<number>();
   const [failed, setFailed] = useState(false);
+  const historyButton = useRef<HTMLButtonElement>(null);
   useEffect(() => {
     let active = true;
     void client.keptVisualVersions(doc.id).then(({ versions }) => {
       if (!active) return;
       setFailed(false);
-      setEvents(versions.map(({ rev, at, by, saved }) => ({
-        id: String(rev), kind: "revision", rev, at, saved, who: by || "Unknown author", when: new Date(at * 1000).toLocaleString(), what: "",
-      })));
+      setVersions(versions);
       select(current => versions.some(v => v.rev === current && v.saved) ? current : undefined);
     }, error => {
       if (!active) return;
       if (error instanceof DaemonError && error.status === 404) {
-        setEvents([]);
+        setVersions([]);
         setHistory(false);
         select(undefined);
       } else setFailed(true);
     });
     return () => { active = false; };
   }, [client, doc]);
-  const latest = events[0]?.rev;
+  const latest = versions[0]?.rev;
+  const older = versions.find(v => v.rev === rev);
   // Re-keeping replaces the page without changing kept_at. Older engines only
   // signal that replacement through the event stream or a recovery snapshot.
   const changed = useKeptChange(doc.id);
-  const reader = <ReaderChrome
-    key={rev == null ? `latest-${latest ?? changed}` : rev}
+  const page = rev == null ? `latest-${latest ?? changed}` : `r${rev}`;
+  const open = (next: number) => select(next === latest ? undefined : next);
+  const close = () => { setHistory(false); select(undefined); };
+  // Up is newer. A version that wasn't saved is stepped over.
+  const step = (dir: "up" | "down") => {
+    const at = rev ?? latest!;
+    const saved = versions.filter(v => v.saved);
+    const next = dir === "up" ? saved.filter(v => v.rev > at).at(-1) : saved.find(v => v.rev < at);
+    if (next) open(next.rev);
+    else if (dir === "up") select(undefined);
+  };
+  const shown = history && latest != null;
+  return <ReaderChrome
     title={doc.title}
     source={{ kind: "kept", id: doc.id, rev }}
-    meta={rev == null ? `kept ${ago(doc.kept_at)} · from ${doc.from_session_name}` : `rev ${rev} · read-only`}
+    frameKey={page}
+    meta={older ? `As it was on ${longDay(older.at)}` : shown ? "Latest version" : `kept ${ago(doc.kept_at)} · from ${doc.from_session_name}`}
     bleed
     onBack={onBack}
     backLabel="Kept docs"
+    onEscape={shown ? () => { close(); historyButton.current?.focus(); } : undefined}
+    onStep={shown ? dir => {
+      // The page had the keys, and the one stepped to is another webview: the app takes them.
+      if (isTauri()) void getCurrentWebview().setFocus().catch(() => {});
+      step(dir);
+    } : undefined}
     actions={<>
       {failed && <span role="alert" className="text-xs text-fail">History unavailable</span>}
-      {rev != null && <button type="button" className={button} onClick={() => { select(undefined); setHistory(false); }}>Back to the latest</button>}
-      {!history && latest != null && <button type="button" className={button} onClick={() => setHistory(true)}>History</button>}
+      {latest != null && <button ref={historyButton} type="button" aria-pressed={history} className={`${button} gap-2 text-xs aria-pressed:bg-here`}
+        onClick={() => history ? close() : setHistory(true)}>
+        History {history && <kbd aria-hidden className="rounded border border-line-strong px-1 font-mono text-[10px] text-ink-2">Esc</kbd>}
+      </button>}
     </>}
-    inline={!isTauri() && latest != null ? zoom => <DemoPage client={client} doc={doc} rev={rev} zoom={zoom} /> : undefined}
+    panel={shown && <KeptHistory client={client} id={doc.id} versions={versions} selected={rev ?? latest} onSelect={open} onStep={step} />}
+    inline={!isTauri() && latest != null ? zoom => <DemoPage key={page} client={client} doc={doc} rev={rev} zoom={zoom} /> : undefined}
     footer={rev == null && doc.answer && (
       <p className="border-t border-line px-s2 py-s1 text-sm" role="status">
         Answered <span className="font-semibold">{doc.answer.option}</span>
@@ -160,9 +182,6 @@ function KeptReader({ client, doc, onBack }: { client: KeptVisualsClient; doc: K
       </p>
     )}
   />;
-  return history && latest != null ? <HistoryPage title={doc.title} events={events} latest={latest}
-    selected={events.find(event => event.rev === (rev ?? latest))} onSelect={n => select(n === latest ? undefined : n)}
-    onBack={() => setHistory(false)} keptReader={reader} /> : reader;
 }
 
 // Browser demos have no native child webview. Keep their HTML inert and isolated.

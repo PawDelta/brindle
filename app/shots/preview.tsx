@@ -140,6 +140,8 @@ const SCENES: Record<string, Route> = {
   "plan-link": { screen: "plan-link", link: { kind: "plan", token: "dsl_" + "Ab3_-".repeat(8) + "xyz", org: null, team: null, plan: null }, from: { screen: "inbox" } },
   "doc-link": { screen: "doc-link", link: { kind: "doc", doc: "d_cloud", org: null }, from: { screen: "inbox" } },
   "library-kept": { screen: "knowledge", view: "kept" },
+  // The same kept doc open with its History, an older version picked.
+  "library-kept-history": { screen: "knowledge", view: "kept" },
   // A personal plan, a draft, open over its session: e2e/flows.e2e.ts takes it through its versions.
   "plan-versions": { screen: "session", root: "sup-42", repo: REPO, agent: "sup-42", sheet: { kind: "visual", id: "v_versions" } },
   "library-decisions": { screen: "knowledge", view: "decisions" },
@@ -334,18 +336,21 @@ if (scene === "plan-versions") {
     phase: "draft", version: null, versions: [{ version: null, rev: 1, state: "draft", draft: true }], needs_approvers: true,
   } });
 }
-if (scene === "library-kept") {
+if (scene === "library-kept" || scene === "library-kept-history") {
   const at = Date.now() / 1000;
+  const day = 86400;
   daemon.keptVisualRows = [{ id: "k_1", title: "Release flow", from_session_name: "Ship it", repo: REPO, answer: null, kept_at: at }];
   const flow = (heading: string, steps: string[]) => `<style>
     body{background:#191b20;color:#eee;font:16px/1.6 system-ui;margin:8% auto;padding:0 8%;max-width:640px}
     small{color:#a1cbb5;letter-spacing:.12em}h1{font:36px Georgia}li{padding:16px 8px;border-top:1px solid #41454c}
     </style><small>DESKTOP RELEASE</small><h1>${heading}</h1><ol>${steps.map(step => `<li>${step}</li>`).join("")}</ol>`;
   daemon.keptVisualPages.k_1 = [
-    { rev: 4, at, by: "Dana", html: flow("Gate the release on CI", ["Build and test the release candidate.", "Tag the passing commit.", "Publish the signed installers."]) },
-    { rev: 3, at: at - 3600, by: "Alex", html: null },
-    { rev: 2, at: at - 86400, by: "Alex", html: flow("Tag the candidate first", ["Tag the release commit.", "Run CI against the tag.", "Publish when all checks pass."]) },
-    { rev: 1, at: at - 90000, by: "Dana", html: flow("Manual release", ["Build the installers locally.", "Upload the release."]) },
+    { rev: 6, at, by: "supervisor", html: flow("Gate the release on CI", ["Build and test the release candidate.", "Tag the passing commit.", "Publish the signed installers."]) },
+    { rev: 5, at: at - 5 * day, by: "Dana", html: flow("Gate the release on CI", ["Build and test the release candidate.", "Publish the signed installers."]) },
+    { rev: 4, at: at - 9 * day, by: "Alex", html: null },
+    { rev: 3, at: at - 11 * day, by: "Alex", html: flow("Tag the candidate first", ["Tag the release commit.", "Run CI against the tag.", "Publish when all checks pass."]) },
+    { rev: 2, at: at - 13 * day, by: "supervisor", html: flow("Tag the candidate first", ["Tag the release commit.", "Publish when all checks pass."]) },
+    { rev: 1, at: at - 20 * day, by: "Dana", html: flow("Manual release", ["Build the installers locally.", "Upload the release."]) },
   ];
 }
 if (scene === "knowledge-map") {
@@ -705,6 +710,7 @@ const OPENS: Record<string, string> = {
   "new-conflict": 'css:button[aria-label="Other ways to start"]',
   "new-codex-only": "Options ▾",
   "library-plan": 'css:li[data-doc="d_cloud"] button',
+  "library-kept-history": 'css:[data-testid="kept-k_1"]',
   "session-review-diff": "Review changes →",
   "session-review-diff-split": "Review changes →",
   "update-downloading": 'css:[data-testid="app-update-now"]',
@@ -742,6 +748,11 @@ const typeGoal = () => {
 };
 
 const THEN: Record<string, () => void> = {
+  "library-kept-history": () => {
+    document.querySelector<HTMLButtonElement>('[data-testid="kept-reader"] button[aria-pressed]')?.click();
+    // The panel is drawn by the next frame.
+    requestAnimationFrame(() => document.querySelector<HTMLButtonElement>('[data-revision="3"] button')?.click());
+  },
   "new-runs-on-key": typeGoal,
   "new-runs-on-sub": typeGoal,
   terminal: () => {

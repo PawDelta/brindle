@@ -26,7 +26,7 @@ export const sameSource = (a: VisualSource, b: VisualSource): boolean =>
 /* What a page may post to the host (the wave-1 contract's frame → host). A snapshot is worker 5's (export). */
 /* A snapshot, or word that it can't come (too big to post, or the post failed), answers the host's
    ask numbered `attempt` (the frame's snapshotRequest). */
-export type FrameMessage = { type: "choice"; option: string } | { type: "brindle.esc" } | { type: "brindle.snapshot"; attempt: number; html: string }
+export type FrameMessage = { type: "choice"; option: string } | { type: "brindle.esc" } | { type: "brindle.step"; dir: "up" | "down" } |{ type: "brindle.snapshot"; attempt: number; html: string }
   | { type: "brindle.snapshot.failed"; attempt: number } | ({ type: "brindle.zoom" } & ZoomAsk);
 
 export function frameMessage(data: unknown): FrameMessage | null {
@@ -40,6 +40,7 @@ export function frameMessage(data: unknown): FrameMessage | null {
   if (m.type === "brindle.snapshot" && attempt !== null && typeof m.html === "string") return { type: "brindle.snapshot", attempt, html: m.html };
   if (m.type === "brindle.snapshot.failed" && attempt !== null) return { type: "brindle.snapshot.failed", attempt };
   if (m.type === "brindle.esc") return { type: "brindle.esc" };
+  if (m.type === "brindle.step" && (m.dir === "up" || m.dir === "down")) return { type: "brindle.step", dir: m.dir };
   if (m.type === "choice" && typeof m.option === "string") return { type: "choice", option: m.option };
   return null;
 }

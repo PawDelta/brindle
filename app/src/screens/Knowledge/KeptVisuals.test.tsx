@@ -1,11 +1,30 @@
 import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
-import { afterEach, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import stepScript from "../../../src-tauri/src/visual_step.js?raw";
 import { FakeDaemon } from "../../test/fakeDaemon";
 import { createAppStore } from "../../store/store";
 import { StoreContext } from "../../store/useStore";
 import { KeptVisuals } from "./KeptVisuals";
 
-afterEach(cleanup);
+/* Which pictures are on screen is the test's to say. */
+let observers: { callback: IntersectionObserverCallback; margin?: string; target?: Element }[] = [];
+const scrollTo = async (row: Element, where: "view" | "near" | "away") => act(async () => {
+  for (const o of observers.filter(o => row.contains(o.target!))) {
+    const isIntersecting = o.margin ? where !== "away" : where === "view";
+    o.callback([{ isIntersecting } as IntersectionObserverEntry], {} as IntersectionObserver);
+  }
+});
+
+beforeEach(() => {
+  observers = [];
+  vi.stubGlobal("IntersectionObserver", class {
+    entry: (typeof observers)[number];
+    constructor(callback: IntersectionObserverCallback, options?: IntersectionObserverInit) { this.entry = { callback, margin: options?.rootMargin }; }
+    observe(target: Element) { this.entry.target = target; observers.push(this.entry); }
+    disconnect() { observers = observers.filter(o => o !== this.entry); }
+  });
+});
+afterEach(() => { cleanup(); vi.unstubAllGlobals(); });
 
 function draft() {
   const daemon = new FakeDaemon({});
@@ -13,8 +32,8 @@ function draft() {
   daemon.keptVisualPages.k_1 = [
     { rev: 4, at: 400, by: "Dana", html: "<p>Published</p>" },
     { rev: 3, at: 300, by: null, html: null },
-    { rev: 2, at: 200, by: "Alex", html: "<p>Reviewed</p>" },
-    { rev: 1, at: 100, by: "Bo", html: "<p>Draft</p>" },
+    { rev: 2, at: 200, by: "Alex", html: "<p onclick='x()'>Reviewed</p><script>x()</script>" },
+    { rev: 1, at: 100, by: "Bo", html: "<div id=app></div><script>draw()</script>" },
   ];
   return daemon.client();
 }
@@ -60,7 +79,7 @@ it("version history of a kept doc refreshes the open title and answer on a new r
   expect(screen.getByTestId("visual-frame")).not.toBe(refreshed);
 });
 
-it("version history of a kept doc opens a saved version and returns to the latest", async () => {
+it("version history of a kept doc opens a picked version beside the list and Esc returns to the latest", async () => {
   const rows = await openHistory(draft());
   await screen.findByTitle("Release flow");
   expect(page()).toContain("Published");
@@ -69,7 +88,15 @@ it("version history of a kept doc opens a saved version and returns to the lates
   fireEvent.click(rows[2]);
   await screen.findByTitle("Release flow");
   expect(page()).toContain("Reviewed");
-  fireEvent.click(screen.getByRole("button", { name: /back to the latest/i }));
+  // Down steps to the next older one, up comes back over the unsaved one.
+  fireEvent.keyDown(window, { key: "ArrowDown" });
+  expect(rows[3].getAttribute("aria-pressed")).toBe("true");
+  fireEvent.keyDown(window, { key: "ArrowUp" });
+  fireEvent.keyDown(window, { key: "ArrowUp" });
+  expect(rows[0].getAttribute("aria-pressed")).toBe("true");
+  fireEvent.click(rows[2]);
+  fireEvent.keyDown(window, { key: "Escape" });
+  expect(screen.queryByRole("region", { name: "History" })).toBeNull();
   await screen.findByTitle("Release flow");
   expect(page()).toContain("Published");
 });
@@ -84,4 +111,44 @@ it("version history of a kept doc drops a late page after another selection", as
   await screen.findByTitle("Release flow");
   await act(async () => finish("<p>Draft</p>"));
   expect(page()).toContain("Reviewed");
+});
+
+it("version history of a kept doc draws an inert picture only for a row near view", async () => {
+  const client = draft();
+  const read = vi.spyOn(client, "keptVisualPage");
+  const rows = await openHistory(client);
+  await screen.findByTitle("Release flow");
+  read.mockClear();
+  const drawn = (row: Element) => row.querySelector("iframe");
+  await scrollTo(rows[2], "view");
+  expect(read.mock.calls).toEqual([["k_1", 2]]);
+  expect(drawn(rows[2])!.getAttribute("sandbox")).toBe("");
+  expect(drawn(rows[2])!.getAttribute("srcdoc")).not.toMatch(/<script>|onclick/);
+  // Nothing but scripts would have drawn this one.
+  await scrollTo(rows[3], "view");
+  expect(drawn(rows[3])).toBeNull();
+  await scrollTo(rows[2], "near");
+  expect(drawn(rows[2])).toBeTruthy();
+  await scrollTo(rows[2], "away");
+  expect(drawn(rows[2])).toBeNull();
+});
+
+it("version history of a kept doc steps on arrows the page has no use for", () => {
+  const send = vi.fn();
+  // The prelude runs it as an expression, with its own `send`.
+  const added: Parameters<typeof window.addEventListener>[] = [];
+  const add = window.addEventListener.bind(window);
+  const spy = vi.spyOn(window, "addEventListener").mockImplementation((...args) => { added.push(args); add(...args); });
+  (0, eval)(`(${stepScript.replace(/^\/\/.*$/gm, "")})`)(send);
+  document.body.innerHTML = "<input><main style='overflow-y:auto'><p>Text</p></main><p id=taken>Text</p>";
+  const main = document.querySelector("main")!;
+  Object.defineProperties(main, { scrollHeight: { value: 900 }, clientHeight: { value: 300 } });
+  document.getElementById("taken")!.addEventListener("keydown", event => event.preventDefault());
+  for (const target of ["input", "main p", "#taken"]) fireEvent.keyDown(document.querySelector(target)!, { key: "ArrowDown" });
+  expect(send).not.toHaveBeenCalled();
+  fireEvent.keyDown(document.body, { key: "ArrowUp" });
+  expect(send.mock.calls).toEqual([[{ type: "brindle.step", dir: "up" }]]);
+  spy.mockRestore();
+  for (const [type, listener, options] of added) window.removeEventListener(type, listener, options);
+  document.body.innerHTML = "";
 });
