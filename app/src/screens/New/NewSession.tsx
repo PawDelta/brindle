@@ -110,7 +110,7 @@ export function NewSession({ client, onOpen, onStarted = onOpen, initialRepo, pi
   const [chosen, setChosen] = useState(() => initialRepo ?? draft.get().picked);
   const choose = (repo: string) => {
     setChosen(repo);
-    draft.set({ picked: repo });
+    draft.set({ picked: repo, chose: { repo } });
   };
   /* The way of adding a project this screen was opened for, until a project is added: the
      composer that mounts once there is one must not open the picker or the clone form again. */
@@ -205,10 +205,10 @@ function Composer({ client, draft, repos, sessions, reload, refresh, onOpen, onS
   useLayoutEffect(() => draft.set({ repo }), [draft, repo]);
   // Whether the draft is still for this project: another may be picked, here or in a composer opened since.
   const stillHere = () => draft.get().repo === repo;
-  // For an answer that lets a held start go on: whether the pick, too, is as it was when asked, as a project just
-  // added isn't in the list yet and `repo` alone doesn't show it. `chosen ?? repo` is what `edit` writes on typing.
-  const pickedThen = draft.get().picked;
-  const samePick = () => [pickedThen, chosen ?? repo].includes(draft.get().picked);
+  // For an answer that lets a held start go on: no project picked or added since it was asked, other than this
+  // one. A project just added isn't in the list yet, so `repo` alone doesn't show it.
+  const choseThen = draft.get().chose;
+  const samePick = () => draft.get().chose === choseThen || draft.get().chose?.repo === repo;
   const busy = underWay !== null;
   // From the click until the session opens (or the start ends without one): said at once, as a status line,
   // so a slow start never looks like a frozen screen.

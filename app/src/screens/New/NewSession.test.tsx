@@ -82,9 +82,10 @@ describe("NewSession", () => {
     expect(sent.attachments.map((a) => a.name)).toEqual(["keep.md", "late.md"]);
   });
 
-  // The fallback project is shown both times: the pick names one the list doesn't have, yet or any more.
-  it.each(["a project is added", "the picked project is gone"])("a start held for a git identity, when %s, goes on only if the pick is the same", async (which) => {
-    const added = which === "a project is added";
+  // The fallback project is shown every time: the pick names one the list doesn't have, yet or any more.
+  it.each(["a project is added", "the picked project is gone", "the picked project is gone and added again"])("a start held for a git identity, when %s, goes on only if the pick is the same", async (which) => {
+    const added = which.includes("added");
+    const again = which.endsWith("again");
     const daemon = new FakeDaemon({ repos: [{ repo_root: REPO, name: "proj" }], workspaces: [root], sessions: [] });
     daemon.gitIdentityMissing.add(REPO);
     const fetch = daemon.fetch;
@@ -99,12 +100,14 @@ describe("NewSession", () => {
     };
     const { client, store } = connectDaemon(daemon);
     const draft = createNewDraft();
-    if (!added) draft.set({ picked: "/home/u/gone" });
+    if (!added || again) draft.set({ picked: again ? "/home/u/site" : "/home/u/gone" });
     render(inTestContext(
-      <NewDraftContext.Provider value={draft}><NewSession client={client} onOpen={vi.fn()} pickFolder={() => Promise.resolve("/home/u/site")} /></NewDraftContext.Provider>,
+      <NewDraftContext.Provider value={draft}><NewSession client={client} onOpen={vi.fn()} initialRepo={again ? REPO : undefined} pickFolder={() => Promise.resolve("/home/u/site")} /></NewDraftContext.Provider>,
       { client, store }, { daemon: true, sessions: true }));
     const prompt = await screen.findByLabelText("What should brindle work on?");
-    fireEvent.change(prompt, { target: { value: "Fix login" } });
+    // Typing writes the pick down afresh: not done where the old one is to stay.
+    const type = (value: string) => again || fireEvent.change(prompt, { target: { value } });
+    type("Fix login");
     fireEvent.click(await startButton());
     const form = await screen.findByRole("region", { name: "Git identity" });
     fireEvent.change(within(form).getByLabelText("Name"), { target: { value: "A Person" } });
@@ -115,7 +118,7 @@ describe("NewSession", () => {
       fireEvent.click(screen.getByRole("menuitem", { name: "Open a folder…" }));
       await waitFor(() => expect(screen.queryByRole("region", { name: "Add a project" })).toBeNull());
     }
-    fireEvent.change(prompt, { target: { value: "Fix login and logout" } });
+    type("Fix login and logout");
     await act(async () => save());
     await waitFor(() => expect(draft.get().start).toBeNull());
     expect(posts(daemon).filter((r) => r.path === "/sessions")).toHaveLength(added ? 1 : 2);   // the one refused for the identity, then the held one
