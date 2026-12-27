@@ -1034,8 +1034,9 @@ class StillRunning(AgentError):
     """The wait ended before the worker reported; it's still working."""
 
 
-class CloseUnconfirmed(AgentError):
-    """A close could not confirm that the agent it found has stopped."""
+class CloseUnconfirmed(AgentError, processes.Busy):
+    """A close could not confirm that the agent it found has stopped. It is recorded as it was, so
+    asking again is safe: the app is told "busy"."""
 
 
 class Cancelled(Exception):

@@ -1980,7 +1980,7 @@ ASK = (f"{CHAT}/LibraryCard.test.tsx::l2 Ask a teammate excludes former members,
        "and exposes a refusal in the channel")
 TAKE = ("app/src/screens/Library/LibraryBoard.take.test.tsx::taking a card keeps it in Approved under the taker and "
         "Build moves it to Building")
-SUGGESTION = "app/src/screens/Knowledge/KnowledgeScreen.test.tsx::r2 a suggestion card adds a team rule with a scope"
+SUGGESTION = "app/src/screens/Knowledge/KnowledgeScreen.test.tsx::r2 a suggested rule in the Library adds a team rule with a scope"
 ROUTES = "tests/test_routes_chat.py::"
 POSTED = f"{ROUTES}test_c1_a_posted_message_shows_once_a_reply_is_in_its_thread_and_search_finds_only_synced"
 NOTICE = ("tests/test_native_supervisor.py::test_s2_a_teammates_message_is_a_data_notice_that_unblocks_nothing_and_a_"
