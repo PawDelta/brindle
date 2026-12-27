@@ -942,10 +942,10 @@ def dragged(control, monkeypatch, history, history_after, screen, typed=b""):
     return again, len(settled), asked
 
 
-def beside(side=29, zoomed=0):
-    """What psmux says of a 120-column window: a sidebar of ``side`` columns, and the chat."""
-    return (f"$3:.%9 root 0 {side - 1} 0 39 120 40 {zoomed} 0 0\n"
-            f"$3:.%1  {side + 1} 119 0 39 120 40 {zoomed} 1 3\n")
+def beside(side=29, zoomed=0, wide=120):
+    """What psmux says of a window ``wide`` columns across: a sidebar of ``side`` columns, and the chat."""
+    return (f"$3:.%9 root 0 {side - 1} 0 39 {wide} 40 {zoomed} 0 0\n"
+            f"$3:.%1  {side + 1} {wide - 1} 0 39 {wide} 40 {zoomed} 1 3\n")
 
 
 def test_a_chat_beside_the_sidebar_has_the_views_columns(control, psmux, monkeypatch):
@@ -982,6 +982,21 @@ def test_a_chat_beside_the_sidebar_has_the_views_columns(control, psmux, monkeyp
     assert sized() == (150, True)
     now(beside().splitlines(True)[1], b"%window-close @1\n")
     assert sized() == (150, False)
+    view.close()
+
+
+@pytest.mark.parametrize("after, sized", [
+    pytest.param({"side": 38}, True, marks=pytest.mark.variant("its border dragged: the chat stayed narrow until the next resize")),
+    pytest.param({"wide": 90}, False, marks=pytest.mark.variant("a narrower view sized the window: the two resized it in turn")),
+])
+def test_a_wider_sidebar_gives_the_chat_its_columns_back_in_the_same_window(control, psmux, monkeypatch, after, sized):
+    psmux.answers["list-panes"] = (0, beside(), "")
+    view = control.open()
+    resized = []
+    monkeypatch.setattr(view, "_resize", lambda: resized.append(1))
+    view._laid_out(beside().splitlines())      # the chat has the view's 90 columns
+    view._laid_out(beside(**after).splitlines())
+    assert bool(resized) is sized
     view.close()
 
 

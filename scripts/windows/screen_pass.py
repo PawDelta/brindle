@@ -403,6 +403,9 @@ class Pass:
                     page.wait_for_function(
                         "document.documentElement.dataset.ready !== undefined || "
                         "document.documentElement.dataset.setupError !== undefined", timeout=LONG)
+                    failed = page.evaluate("document.documentElement.dataset.setupError")
+                    if failed is not None:
+                        raise RuntimeError(f"the preview couldn't be set up: {failed}")
                 page.wait_for_timeout(4_000)
                 if then:
                     then(page)

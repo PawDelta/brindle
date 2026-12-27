@@ -910,6 +910,7 @@ class ControlView:
         self.view = f"control-{proc.pid}"
         self.last_input = 0.0
         self._width = width                         # the pane's columns now
+        self._laid: tuple[int, int] | None = None   # the pane's columns and its window's, by the last layout
         self.crop = self._crop()
         self._lock = threading.Lock()               # the client's stdin, what was asked on it, and the settling
         self._sent = 0                              # commands sent: psmux numbers its replies by them
@@ -1210,15 +1211,21 @@ class ControlView:
 
     def _laid_out(self, rows: list[str]) -> None:
         """What LAYOUT says of the window now. Its size is the view's and the sidebar's: it is sized
-        again when the sidebar came or went (or was zoomed out of sight, or shown again), or when a
-        narrower one left the pane wider than the view."""
-        if not any(row.startswith(f"{self.dialect.native(self.pane)} ") for row in rows):
+        again when the sidebar came or went (or was zoomed out of sight, or shown again), or when its
+        border was dragged: a narrower one leaves the pane wider than the view, a wider one takes
+        columns the view had. Not when the window's own width changed too: a view of another size
+        sized it, and the two would go on resizing it for each other."""
+        own = next((row for row in rows if row.startswith(f"{self.dialect.native(self.pane)} ")), None)
+        if own is None:
             return      # no answer, or the pane has gone, which its state says
+        left, right, _, _, whole = map(int, own.split(" ")[2:7])
         sidebar = sidebar_beside(rows)
         with self._lock:
             before, self._sidebar = self._sidebar, sidebar
+            had, self._laid = self._laid, (right - left + 1, whole)
+            took = before and sidebar and had == (self.size[0], whole) and self._laid < had
             came_or_went = (before and before[0]) != (sidebar and sidebar[0])
-            if came_or_went or sidebar != before and self._width > self.size[0]:
+            if came_or_went or took or sidebar != before and self._width > self.size[0]:
                 self._resize()
 
     def _settled(self, count: int) -> None:
