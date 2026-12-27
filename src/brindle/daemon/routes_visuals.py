@@ -1755,13 +1755,16 @@ def kept_versions(db: DB, request: Request) -> Any:
 
 @_page
 def kept_page(db: DB, request: Request) -> Path | bytes:
+    visuals.require_enabled()
     visuals.require_kept_visual_owner(db, request.path_params["id"])
     raw_rev = request.query_params.get("rev")
-    rev = int(raw_rev) if raw_rev and raw_rev.isdigit() else None
-    if raw_rev and rev is None:
-        raise ServiceError("invalid", "rev must be a positive integer", 400)
-    if rev is not None:
-        visuals.require_enabled()
+    rev = None
+    if raw_rev is not None:
+        digits = raw_rev.lstrip("0")
+        if (not raw_rev.isascii() or not raw_rev.isdecimal() or not digits or len(digits) > 19
+                or int(digits) > 2**63 - 1):
+            raise ServiceError("invalid", "rev must be a positive integer", 400)
+        rev = int(digits)
     return visuals.kept_page(db, request.path_params["id"], rev)
 
 

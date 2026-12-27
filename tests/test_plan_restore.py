@@ -62,6 +62,35 @@ def test_restore_appends_a_copy_and_keeps_the_history_and_comments(db, session):
         assert visuals.kept_page(db, pid, rev).decode("utf-8") == page
 
 
+def test_kept_plan_only_archives_as_built_text_after_approval(db, session):
+    boss, _ = session
+    visual_offers.person_spoke(db, boss, "Make a planning doc.")
+    pid = plans.propose(db, boss, "## Plan\n\nOriginal.")["id"]
+    visuals.keep(db, pid)
+    path = visuals.kept_page(db, pid)
+    with db.tx() as c:
+        c.executemany("INSERT INTO plan_revisions (plan_id, rev, author, source, lede, sections, markdown,"
+                      " decisions, split, changed, created_at, discarded_at)"
+                      " VALUES (?,?,'boss','as_built','','[]',?,'[]','[]','[]',1,?)",
+                      [(pid, 2, "Rejected text.", 2), (pid, 3, "Text awaiting approval.", None)])
+
+    copied = path.stat().st_ino
+    visuals.refresh_stale_kept(db)
+    after_refresh = path.stat().st_ino
+    visuals.keep(db, pid)
+    assert [row["rev"] for row in visuals.kept_versions(db, pid)] == [1]
+    assert after_refresh == copied
+
+    with db.tx() as c:
+        c.execute("INSERT INTO plan_versions (plan_id, version, rev, state, asked_by, asked_at, approved_at)"
+                  " VALUES (?,2,3,'approved','person',1,2)", (pid,))
+        c.execute("UPDATE plans SET rev=3, markdown='Text awaiting approval.' WHERE id=?", (pid,))
+    visuals.refresh_stale_kept(db)
+
+    assert [row["rev"] for row in visuals.kept_versions(db, pid)] == [3, 1]
+    assert b"Text awaiting approval." in visuals.kept_page(db, pid, 3)
+
+
 @pytest.mark.slow("exercise kept plan deletion against a concurrent refresh")
 def test_kept_plan_deletion_waits_for_failed_refresh_compensation(db, session, monkeypatch):
     from brindle import signin_pause

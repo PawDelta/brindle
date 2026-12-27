@@ -10,6 +10,7 @@ import pytest
 from brindle import agents, visuals, visual_offers
 from brindle.daemon.app import build_app
 from brindle.db import Agent, DB, Workspace
+from brindle.service.errors import ServiceError
 
 
 @pytest.fixture
@@ -56,10 +57,13 @@ def test_kept_visual_versions_outlive_pruning_and_session(db, kept_session, monk
 
 
 def test_small_kept_edit_stores_only_its_change(db, kept_session):
-    _, boss = kept_session
+    ws, boss = kept_session
     original = "<p>" + ("unchanged paragraph\n" * 1000) + "old</p>"
     current = visuals.publish(db, boss, "Large", original)
     visuals.keep(db, current["id"])
+    # An older bookmark can be the only surviving copy of its revision.
+    db.conn.execute("DELETE FROM kept_visual_versions WHERE visual_id=?", (current["id"],))
+    visuals.page_path(ws.repo_root, boss.id, current["id"], 1).unlink()
     revised = original[:-6] + "new</p>"
     visuals.publish(db, boss, "Large", revised, visual_id=current["id"])
 
@@ -67,6 +71,7 @@ def test_small_kept_edit_stores_only_its_change(db, kept_session):
                                (current["id"],)).fetchall()
     assert len(payloads[0]["payload"]) == len(original)
     assert len(payloads[1]["payload"]) < 100
+    assert visuals.kept_page(db, current["id"], 1).decode() == original
     assert visuals.kept_page(db, current["id"], 2).decode() == revised
 
 
@@ -178,11 +183,32 @@ def test_secret_revision_is_listed_without_replacing_saved_page(db, kept_session
         visuals.kept_page(db, current["id"], 2)
 
 
+def test_first_keep_of_a_secret_page_fails_without_a_bookmark(db, kept_session):
+    ws, boss = kept_session
+    current = visuals.publish(db, boss, "Board", "<p>safe</p>")
+    page = visuals.page_path(ws.repo_root, boss.id, current["id"], 1)
+    page.write_text("<p>api_key = Zq8vR2mK7pX4tL9wB3nY6cH1</p>", encoding="utf-8")
+
+    with pytest.raises(ServiceError) as error:
+        visuals.keep(db, current["id"])
+
+    assert (error.value.code, error.value.http_status) == ("secret", 400)
+    assert visuals.kept(db) == []
+    assert db.conn.execute("SELECT 1 FROM kept_visual_versions").fetchone() is None
+    assert visuals.get(db, current["id"])["kept_at"] is None
+    assert not visuals.kept_path(ws.repo_root, current["id"]).exists()
+
+
 def test_version_routes_return_exact_revisions_after_session_removal(db, kept_session, client):
     ws, boss = kept_session
     current = visuals.publish(db, boss, "Board", "<p>one</p>")
-    visuals.keep(db, current["id"])
     visuals.publish(db, boss, "Board", "<p>two</p>", visual_id=current["id"])
+    source = visuals.page_path(ws.repo_root, boss.id, current["id"], 1)
+    original = source.read_bytes()
+    source.unlink()
+    visuals.keep(db, current["id"])
+    source.write_bytes(original)
+    visuals.refresh_stale_kept(db)
     db.delete_workspace(ws.id)
 
     versions = client.get(f"/v1/kept-visuals/{current['id']}/versions")
@@ -195,7 +221,7 @@ def test_version_routes_return_exact_revisions_after_session_removal(db, kept_se
     assert client.get(f"/v1/kept-visuals/{current['id']}/html?rev=2").text == "<p>two</p>"
 
 
-def test_historical_kept_page_obeys_visuals_feature_gate(db, kept_session, client, monkeypatch):
+def test_kept_pages_obey_visuals_feature_gate(db, kept_session, client, monkeypatch):
     _, boss = kept_session
     current = visuals.publish(db, boss, "Board", "<p>one</p>")
     visuals.keep(db, current["id"])
@@ -206,7 +232,19 @@ def test_historical_kept_page_obeys_visuals_feature_gate(db, kept_session, clien
     latest = client.get(f"/v1/kept-visuals/{current['id']}/html")
 
     assert response.status_code == 404
-    assert latest.status_code == 200 and latest.text == "<p>two</p>"
+    assert latest.status_code == 404
+
+
+def test_kept_page_rejects_invalid_revision_numbers(db, kept_session, client):
+    _, boss = kept_session
+    current = visuals.publish(db, boss, "Board", "<p>one</p>")
+    visuals.keep(db, current["id"])
+    url = f"/v1/kept-visuals/{current['id']}/html"
+
+    results = {rev: client.get(url, params={"rev": rev}).status_code
+               for rev in ("", "0", "-1", "١", "²", str(2**63), "9" * 5000)}
+    assert results == dict.fromkeys(results, 400)
+    assert client.get(url, params={"rev": str(2**63 - 1)}).status_code == 404
 
 
 def test_invalid_kept_ids_do_not_create_lock_files(db):
