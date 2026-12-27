@@ -418,7 +418,7 @@ def _build_written_here(db, doc_id: str, rev: int, *, reply=None, client=None, s
         _refuse_as_built(latest)
         block = _server(BUILD, doc_id, {"rev": rev}, client=client, store=store)
         apply_ownership(db, row["id"], block)
-        _drop_own_mark(db, row["id"], block)
+        _drop_own_mark(db, row["id"])
     plans.build(db, row["id"], row["version"], approval=approval_sources.PERSON_IN_APP, reply=reply)
     return _reply_written_here(db, row)
 
@@ -2643,14 +2643,16 @@ def follow_mark(db, c, plan_id: str, held: dict, review: dict, at: float) -> Non
         _mark_version(c, plan_id, v["version"], _unshipped(db, plan_id, v), at)
 
 
-def _drop_own_mark(db, plan_id: str, block: dict) -> None:
+def _drop_own_mark(db, plan_id: str) -> None:
     """Take off a Shipped mark made here before the plan was shared, which the Library never had and so
-    can't undo (``follow_mark`` keeps it), once a person's move back or Build was taken there (``block``)."""
+    can't undo (``follow_mark`` keeps it), once a person's move back or Build was taken there. Kept when the
+    ownership stored here says shipped: a newer Ship was applied while that answer was on its way."""
     from brindle import plan_docs, plans
 
-    if _marked_shipped(block):
-        return
     with plan_docs.revision_guard(db, plan_id), db.tx() as c:
+        share = c.execute("SELECT review FROM plan_shares WHERE plan_id=?", (plan_id,)).fetchone()
+        if share is not None and _marked_shipped(_loads(share["review"])):
+            return
         v = db.latest_plan_version(plan_id)
         if v is not None and v["state"] == plans.V_SHIPPED:
             _mark_version(c, plan_id, v["version"], _unshipped(db, plan_id, v), time.time())
@@ -2668,7 +2670,7 @@ def move(db, doc_id: str, to: str, expected: str | None = None, *, rev: int | No
     pid = _local(db, doc_id)
     if pid is not None:
         if to == COLUMN_APPROVED:
-            _drop_own_mark(db, pid, block)
+            _drop_own_mark(db, pid)
         p = plans._row(db, pid)
         bus.publish_agent(db, "visual.plan_changed", p["root_id"], visual=pid, rev=p["rev"])
     return _reply(block)
@@ -2695,6 +2697,9 @@ def ship(db, ref: str, to: str, *, version: int | None = None, client=None, stor
         latest = _refuse_newer_version(db, pid, version)
         # The Library refuses it when it has a version newer than this one, synced here or not.
         rev = latest["library_rev"] if version is not None else None
+        if version is not None and rev is None:     # without it the Library would ship whichever version it has
+            raise ServiceError(CONFLICT, "The Library doesn't have this version of the plan yet, so it wasn't marked"
+                               " shipped. Try again once it has synced.", 409)
         block = move(db, doc_id, to, rev=rev, client=client, store=store)["ownership"]
         phase = "shipped" if _marked_shipped(block) else "building" if block.get("build") else "approved"
         return {"plan_id": pid, "phase": phase, "ownership": block}
@@ -2724,6 +2729,8 @@ def _ship_here(db, plan_id: str, to: str, version: int | None = None) -> None:
     visuals._unlocked(plans._row(db, plan_id)["root_id"])
     with plan_docs.revision_guard(db, plan_id), db.tx() as c:
         p = plans._row(db, plan_id)
+        if c.execute("SELECT 1 FROM plan_shares WHERE plan_id=? AND doc_id IS NOT NULL", (plan_id,)).fetchone():
+            raise ServiceError(CONFLICT, "This plan was shared while it was being moved. Try again.", 409)
         _refuse_newer_version(db, plan_id, version)
         v = db.latest_plan_version(plan_id)
         # Taking the mark off builds nothing, so a draft opened since stays open: the version goes back paused.

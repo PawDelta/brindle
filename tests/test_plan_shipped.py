@@ -89,6 +89,44 @@ def test_a_read_from_before_the_ship_does_not_undo_it(db, building, read):
     assert po.is_shipped(db, building)
 
 
+@pytest.mark.variant("A race: the answer to Undo arrives after a newer Ship was applied here.")
+def test_a_late_answer_to_undo_does_not_take_off_a_newer_ship(db, building, monkeypatch):
+    _shared(db, building, {})
+    po.apply_ownership(db, building, moved("shipped", 100))
+
+    def server(*a, **kw):
+        po.apply_ownership(db, building, moved("shipped", 300))
+        return moved("approved", 200)
+    monkeypatch.setattr(po, "_server", server)
+    po.ship(db, building, "approved")
+    assert plans.phase(db, building) == "shipped"
+
+
+@pytest.mark.variant("A race: the plan is shared after it was read as never shared.")
+def test_a_plan_shared_while_it_is_marked_shipped_is_not_marked_here_alone(db, building, monkeypatch):
+    resolve = po._resolve
+
+    def then_shared(*a):
+        found = resolve(*a)
+        _shared(db, building, {})
+        return found
+    monkeypatch.setattr(po, "_resolve", then_shared)
+    with pytest.raises(ServiceError) as refused:
+        po.ship(db, building, "shipped")
+    assert refused.value.status == 409
+    assert plans.phase(db, building) == "building"
+
+
+@pytest.mark.variant("The Library has only an older version: asked without a revision, it would ship that one.")
+def test_a_version_the_library_does_not_have_is_not_shipped_from_a_reminder(db, building, monkeypatch):
+    _shared(db, building, {})
+    monkeypatch.setattr(po, "_server", lambda *a, **kw: moved("shipped", 100))
+    with pytest.raises(ServiceError) as refused:
+        po.ship(db, building, "shipped", version=1)
+    assert refused.value.status == 409
+    assert plans.phase(db, building) == "building"
+
+
 @pytest.mark.variant("An approved final audit must not ship a plan whose cards are still queued.")
 def test_final_audit_leaves_the_plan_building(db, building, session, monkeypatch):
     boss, _ = session
