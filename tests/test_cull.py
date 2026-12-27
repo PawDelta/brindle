@@ -390,7 +390,7 @@ def test_long_running_command_reaches_the_supervisor_once(db, ws, monkeypatch, e
 @pytest.mark.parametrize("unavailable", [
     pytest.param(None, id="gone"),
     pytest.param("ps", id="process-list-unavailable"),
-    pytest.param("tmux", id="pane-list-unavailable"),
+    pytest.param("tmux", id="pane-list-unavailable", marks=pytest.mark.variant("an unread pane list passed for every pane being gone")),
 ])
 def test_finished_reviewer_not_open(db, repo, monkeypatch, unavailable):
     ws = workspaces.adopt_root(db, str(repo), private_name="pr-review-" + "a" * 32)
@@ -495,7 +495,8 @@ def test_finished_reviewer_not_open(db, repo, monkeypatch, unavailable):
 
 
 @pytest.mark.parametrize("whole_session,failure", [
-    (False, "pane"), (True, "pane"),
+    pytest.param(False, "pane", marks=pytest.mark.variant("one unreadable pane list stopped the other agents from closing")),
+    pytest.param(True, "pane", marks=pytest.mark.variant("the same, as the whole session closes")),
     pytest.param(False, "process", marks=pytest.mark.variant("Process inventory fails after the pane exits")),
     pytest.param(True, "process", marks=pytest.mark.variant("Session close continues after inventory fails")),
     pytest.param(True, "live", marks=pytest.mark.variant("Inventory fails before a live owned pane is stopped")),

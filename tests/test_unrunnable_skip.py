@@ -147,6 +147,7 @@ def test_agy_probe_uses_the_same_executable_as_launch(account, monkeypatch):
     }) is None
 
 
+@pytest.mark.variant("the spawn source measured live: every session's process ran its own sign-in check")
 def test_antigravity_login_quiet_processes_share_one_models_run(account, monkeypatch):
     now = [1_800_000_000.0]
     monkeypatch.setattr(providers.time, "time", lambda: now[0])

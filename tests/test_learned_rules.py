@@ -848,6 +848,7 @@ def test_r2_a_group_rule_longer_than_its_first_sentence_budget_keeps_whole_guida
     assert summary.split()[-1] in long_rule.split()          # cut at a whole word, not mid-word
 
 
+@pytest.mark.variant("the model copied a finding word for word into the rule: private review text was sent")
 def test_r2_a_group_rule_that_quotes_a_finding_is_not_sent(db, tmp_path, pro, team):
     """A model that copies a finding's own report into the group's rule: the report itself is not sent."""
     root = str(tmp_path)
@@ -860,6 +861,7 @@ def test_r2_a_group_rule_that_quotes_a_finding_is_not_sent(db, tmp_path, pro, te
     assert team.uploads == []
 
 
+@pytest.mark.variant("the model wrote a one-off report, with a file and branch, as the rule")
 def test_r2_a_group_rule_that_names_a_location_is_a_report_and_is_not_sent(db, tmp_path, pro, team):
     """The model put a one-off report in a group's rule field, naming a file and line: it doesn't read as
     guidance for next time, so the group's findings are not sent with it."""

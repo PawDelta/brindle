@@ -760,6 +760,7 @@ def test_c1_a_posted_message_shows_once_a_reply_is_in_its_thread_and_search_find
     assert client.get("/v1/chat/conversations/c_general/messages").json()["pending"] == []
 
 
+@pytest.mark.variant("a race: a message between the outbox and the cache was in neither, and vanished for a moment")
 def test_chat_reliability_cache_handoff_uses_one_page_snapshot(monkeypatch):
     class SendingThreadApi(ThreadApi):
         def outbox_send(self, conv, tail, body):
@@ -1422,6 +1423,7 @@ def test_c2_partial_read_keeps_mentions_until_the_head(db, monkeypatch):
     assert (full["read_seq"], full["mentions"], full["unread"]) == (100, 0, False)
 
 
+@pytest.mark.variant("your own messages and edits from another computer marked a read conversation unread")
 def test_c2_unread_messages_counts_what_someone_else_said_and_did_not_take_back(db, monkeypatch):
     signed_in(monkeypatch, MarksApi(convs={"d_jon": []}))
     jon = {"kind": "person", "sub": "usr_jon"}
@@ -1453,8 +1455,10 @@ def test_c2_unread_messages_counts_what_someone_else_said_and_did_not_take_back(
 
 
 @pytest.mark.parametrize(("rule", "unread"), [
-    ({"suggestion": "sg_1", "repo": "github.com/acme/search"}, False),     # brindle's own card: quiet, not unread
-    ({"proposal": "wr_2", "area": "learnings"}, True),                      # an outside agent's proposal: unread
+    pytest.param({"suggestion": "sg_1", "repo": "github.com/acme/search"}, False,
+                 marks=pytest.mark.variant("a card the page no longer shows left its channel unread for good")),
+    pytest.param({"proposal": "wr_2", "area": "learnings"}, True,
+                 marks=pytest.mark.variant("an outside agent's proposal, still shown, must not go quiet with those cards")),
 ])
 def test_c2_a_suggestion_card_leaves_a_channel_unread_and_a_proposal_does(db, monkeypatch, rule, unread):
     signed_in(monkeypatch, MarksApi(convs={"c_general": []}))
@@ -1465,6 +1469,7 @@ def test_c2_a_suggestion_card_leaves_a_channel_unread_and_a_proposal_does(db, mo
     assert (row["unread"], row["unread_messages"]) == (unread, 1 if unread else 0)
 
 
+@pytest.mark.variant("hidden cards used up the search limit, and the match behind them was not found")
 def test_search_skips_team_suggestions_before_limiting_proposals(db):
     rules = [{"proposal": "wr_1"}, {"suggestion": "sg_1"}]
     synced(db, "c_general", [{"t": "message", "seq": seq, "id": f"c_general:{seq}", "at": seq,

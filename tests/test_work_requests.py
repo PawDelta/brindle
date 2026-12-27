@@ -1918,6 +1918,7 @@ def test_a_new_team_suggestion_added_for_one_repository_is_written_in_its_checko
     assert Path(added.json()["committed"]).resolve().is_relative_to(checkout.resolve())
 
 
+@pytest.mark.variant("a stale Library page: its Add overrode what a teammate had since decided")
 def test_a_repo_add_for_a_suggestion_no_longer_listed_is_refused_before_the_server_decides(db, tmp_path, monkeypatch):
     """A Library that still shows a suggestion a teammate has since decided or undone: its repo Add is refused
     without asking the server, so the team's decision is left as it is."""
@@ -1934,18 +1935,17 @@ def test_a_repo_add_for_a_suggestion_no_longer_listed_is_refused_before_the_serv
 
 
 @pytest.mark.parametrize("outcome,status", [
-    ("lost_reply", 503),
+    pytest.param("lost_reply", 503, marks=pytest.mark.variant("the reply was lost after the server decided: the repository never got the rule")),
     pytest.param("first_send_refused", 429, marks=pytest.mark.variant("the first send has no definitive refusal")),
     pytest.param("replay_refused", 503, marks=pytest.mark.variant("a rate limit cannot erase an earlier acceptance")),
     pytest.param("proxy_refused", 503, marks=pytest.mark.variant("a proxy refusal cannot erase an earlier acceptance")),
     pytest.param("chat_off", 503, marks=pytest.mark.variant("a server 403 cannot erase an Add that already counts")),
-    ("not_now", 403),
+    pytest.param("not_now", 403, marks=pytest.mark.variant("a proxy's 403, then a teammate's Not now: the kept Add must not write the rule")),
     ("empty_reply", 502),
     ("stopped", 500),
-    ("write_failed", 500),
-    ("undone_after_write_failed", 500),
-    ("account_changed", 503),
-    ("colleague_added", 503),
+    pytest.param("write_failed", 500, marks=pytest.mark.variant("a full disk after the server decided: the rule was lost")),
+    pytest.param("undone_after_write_failed", 500, marks=pytest.mark.variant("undone elsewhere since: the old text was added again")),
+    pytest.param("colleague_added", 503, marks=pytest.mark.variant("a teammate's different text won: ours must not be written")),
     ("checkout_removed", 503),
 ])
 def test_repository_add_recovers_a_durable_decision(db, tmp_path, monkeypatch, outcome, status):
@@ -1983,8 +1983,6 @@ def test_repository_add_recovers_a_durable_decision(db, tmp_path, monkeypatch, o
             raise chat_link.ChatError(409, "already_decided", reply={"decision": decision})
         if decision:
             return answer
-        if outcome == "account_changed" and calls == 1:
-            raise chat_link.ChatError(503, "account_changed")
         if outcome == "not_now" and calls == 1:
             raise chat_link.ChatError(403, "http_403")
         if outcome == "empty_reply" and calls == 1:

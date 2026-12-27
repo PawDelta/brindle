@@ -116,6 +116,7 @@ def test_review_reports_verdict_and_cleans_ignored_cache(db, repo, review, monke
     shutil.rmtree(Path(ws.path).parent)
 
 
+@pytest.mark.variant("a race: a file written after the first look was deleted with the checkout")
 def test_review_preserves_ignored_file_created_during_head_check(db, repo, review, monkeypatch):
     (Path(repo) / ".git" / "info" / "exclude").write_text(".late\n")
     real_head = git.head

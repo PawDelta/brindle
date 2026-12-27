@@ -4071,6 +4071,7 @@ def test_chat_reliability_a_real_socket_hears_the_answer_to_its_ping():
     assert asyncio.run(scenario()) == 1
 
 
+@pytest.mark.variant("a closed lid: the dead socket was kept, and called live, for the five minutes the ack allows")
 def test_chat_reliability_a_socket_that_dies_without_a_word_is_left_within_half_a_minute(monkeypatch):
     """The ack allows five minutes of silence, and a socket cut off by a closed lid or a change of
     network says nothing ever again. One that has answered pings is left when it stops, and until it is
@@ -4096,6 +4097,7 @@ def test_chat_reliability_an_answer_read_behind_other_frames_is_not_a_fresh_sign
     assert age - died <= 30
 
 
+@pytest.mark.variant("a server that answers no ping had its healthy socket dropped every half minute")
 def test_chat_reliability_a_socket_that_never_answers_a_ping_is_judged_by_its_keep_alives(monkeypatch):
     """Nothing says AppSync answers a ping: a missing answer proves nothing on a socket that never gave
     one. It stays while its keep-alives come, and is left once two of them are missed."""
@@ -4122,6 +4124,7 @@ def test_chat_reliability_a_socket_left_for_late_keep_alives_does_not_cost_the_n
     assert not slower.script        # and the next read to its own end, though that rhythm was three times as fast
 
 
+@pytest.mark.variant("a busy daemon: each late look asked again, which moved the limit on")
 def test_chat_reliability_a_look_that_comes_late_judges_the_ping_that_is_out(monkeypatch):
     """A busy daemon may get back to the socket long after its ping went unanswered. The ping that is
     out decides: asking again first would move the limit on with every late look."""
@@ -4173,7 +4176,8 @@ def test_chat_reliability_a_socket_that_sat_through_a_suspended_machine_is_left(
 
 
 @pytest.mark.parametrize("tail, body, page", [
-    pytest.param("/messages", {"text": "hi"}, False, id="empty-object"),
+    pytest.param("/messages", {"text": "hi"}, False, id="empty-object",
+                 marks=pytest.mark.variant("a 200 with an empty object marked the message sent, and it was lost")),
     pytest.param("/read", {"read_seq": 1}, True, id="web-page"),
 ])
 def test_chat_reliability_only_the_servers_own_answer_counts_as_sent(monkeypatch, tail, body, page):
@@ -4201,6 +4205,7 @@ def test_chat_reliability_only_the_servers_own_answer_counts_as_sent(monkeypatch
     assert plan_outbox.chat_row(db, "usr_me", f"{ORG}/", "k1")["state"] == "waiting"
 
 
+@pytest.mark.variant("a dead socket: the answer to a send is the only word of the messages missed")
 def test_chat_reliability_a_send_fetches_what_is_new_without_the_socket():
     """The server's answer to a send names the conversation's new head. With the socket dead and nobody
     the wiser, that answer is the only word of it: the person's own message and what they missed are
@@ -4236,7 +4241,8 @@ def test_chat_reliability_a_send_fetches_what_is_new_without_the_socket():
 
 
 @pytest.mark.parametrize("said_at, tries, proof, proved_at, back_at, went_by, others", [
-    pytest.param(27, 1, None, 36, 29, 41, {}, id="its-ping-is-answered"),
+    pytest.param(27, 1, None, 36, 29, 41, {}, id="its-ping-is-answered",
+                 marks=pytest.mark.variant("a send that failed on a live socket waited for the next connect")),
     pytest.param(27, 1, {"type": "ka"}, 60, 29, 62, {}, id="a-socket-that-answers-no-ping-says-a-frame",
                  marks=pytest.mark.variant("with only a ping's answer to go by, the row waited for the next connect")),
     pytest.param(27, 1, "saw_person", 45, 29, 47, {}, id="or-the-person-is-seen",
@@ -4368,7 +4374,7 @@ def test_chat_reliability_a_404_that_is_not_the_servers_own_passes_like_any_faul
 
 
 @pytest.mark.parametrize("deliver_notice", [
-    pytest.param(True, id="notice-delivered"),
+    pytest.param(True, id="notice-delivered", marks=pytest.mark.variant("a login in a terminal left chat signed out for five minutes")),
     pytest.param(False, id="notice-missed", marks=pytest.mark.variant(
         "an account read wakes the signed-out link after a missed terminal notice")),
 ])

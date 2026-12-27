@@ -72,7 +72,7 @@ def test_requests_reuse_one_connection(server):
 
 
 @pytest.mark.parametrize("jump", [
-    3600,     # the Mac slept: only the wall clock kept counting
+    pytest.param(3600, marks=pytest.mark.variant("the Mac slept: only the wall clock kept counting, and a dead connection was used again")),
     pytest.param(-3600, marks=pytest.mark.variant("a wall clock set back can't vouch for idle time")),
 ])
 def test_chat_reliability_wall_clock_jump_drops_pooled_connection(server, monkeypatch, jump):
