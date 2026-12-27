@@ -1571,8 +1571,10 @@ async def _watch(server, activity: Activity, idle_exit: bool, *,
             sweep_timing.run("daemon_health", monitor.tick, activity, due)
         except Exception:  # noqa: BLE001 - health logging must never stop the watch
             log.debug("brindle: couldn't record the daemon's health", exc_info=True)
-        with spawn.waits_for_room():                    # background work: it waits for room
-            await asyncio.to_thread(sweep_timing.run, "readiness", ready.sweep_safely)
+        recovery = getattr(activity.state, "recovery", None)
+        if recovery is None or recovery.progress() is None:
+            with spawn.waits_for_room():                # background work: it waits for room
+                await asyncio.to_thread(sweep_timing.run, "readiness", ready.sweep_safely)
         await asyncio.to_thread(_purge_typed_words)
         if clock() >= hook_due:
             hook_due = clock() + CODEX_HOOK_EVERY
