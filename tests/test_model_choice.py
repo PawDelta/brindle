@@ -1,0 +1,75 @@
+"""A model the person names in the app (the sentence rules are in test_routing)."""
+import asyncio
+import dataclasses
+
+import pytest
+
+from brindle import agents, config, identity_lock, mcp_server, tmux
+from brindle import visual_offers as offers
+from brindle.daemon.routes_actions import chat_enqueue, chat_send, message_agent
+from test_routing import boss  # noqa: F401 - fixture: a supervisor in this repo
+
+
+@pytest.mark.parametrize("send", [
+    pytest.param(message_agent, marks=pytest.mark.variant("words typed to a busy supervisor were delivered but never recorded")),
+    pytest.param(chat_enqueue, marks=pytest.mark.variant("the message box's busy route is its own path")),
+])
+def test_named_model_in_a_busy_session(db, repo, boss, monkeypatch, send):
+    monkeypatch.setattr(agents, "is_alive", lambda agent: True)
+    asked = "use fable"
+
+    def assign():
+        return asyncio.run(mcp_server.assign("dev.claude-fable", "do A", asked=asked, dry_run=True))
+
+    assert send(db, {"id": "boss"}, {"text": asked})["status"] == "queued"
+    assert "leave agent_profile out" in assign()
+    assert send(db, {"id": "boss"}, {"text": asked, "typed": True})["status"] == "queued"
+    assert assign().startswith("Dry run")
+
+
+def test_message_box_words_count_at_the_paste(db, repo, boss, monkeypatch):
+    monkeypatch.setattr(agents, "is_alive", lambda agent: True)
+    db.update_agent("boss", status="idle")
+    seen = []
+
+    def paste(*args, **kwargs):      # the supervisor can act on it from here
+        seen.append(asyncio.run(mcp_server.assign("dev.claude-fable", "do A", asked="use fable", dry_run=True)))
+
+    monkeypatch.setattr(tmux, "paste", paste)
+    monkeypatch.setattr(tmux, "pane_input", lambda *args, **kwargs: None)
+    chat_send(db, {"id": "boss"}, {"text": "use fable", "typed": True})
+    assert seen[0].startswith("Dry run")
+
+
+@pytest.mark.parametrize("send", [
+    chat_send,
+    pytest.param(message_agent, marks=pytest.mark.variant("the queued send path records on its own")),
+])
+def test_grant_follows_a_supervisor_replaced_during_the_send(db, repo, boss, monkeypatch, send):
+    monkeypatch.setattr(agents, "is_alive", lambda agent: True)
+    db.update_agent("boss", provider="native", headless=True)
+    db.add_agent(dataclasses.replace(db.get_agent("boss"), id="next"))
+    check = identity_lock.ensure
+
+    def replaced(agent):             # after the send looked the agent up
+        monkeypatch.setattr(identity_lock, "ensure", check)      # once
+        check(agent)
+        db.update_agent("boss", status="paused")
+        db.set_mark("boss", "session-transferred-to", "next")
+        with db.tx() as c:
+            c.execute("INSERT OR IGNORE INTO session_switches (root_id, to_provider, state, created_at) "
+                      "VALUES ('boss', 'native', 'handed_over', 0)")
+
+    monkeypatch.setattr(identity_lock, "ensure", replaced)
+    send(db, {"id": "boss"}, {"text": "use fable", "typed": True})
+    assert [r["root_id"] for r in db.conn.execute("SELECT root_id FROM person_model_grants")] == ["next"]
+
+
+@pytest.mark.variant("recording a queued message's words must not also answer an open offer")
+def test_queued_draft_answers_no_visual_offer(db, repo, boss, monkeypatch):
+    monkeypatch.setenv("BRINDLE_VISUALS", "1")
+    monkeypatch.delenv("BRINDLE_AGENT_ID", raising=False)
+    config.set_user("visuals", "on")
+    offered = offers.offer(db, db.get_agent("boss"), "Which layout?", "layout")["id"]
+    chat_enqueue(db, {"id": "boss"}, {"text": "use fable", "typed": True})
+    assert offers.current(db, "boss")["id"] == offered

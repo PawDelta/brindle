@@ -5279,7 +5279,7 @@ def render_unread(db: DB, messages: list) -> str:
     return "\n".join(render(m) for m in messages)
 
 
-def _note_person_message(db: DB, agent: Agent, body: str, *, fold_visuals: bool) -> None:
+def _note_person_message(db: DB, agent: Agent, body: str, *, fold_visuals: bool, typed: bool = False) -> None:
     from brindle import session_sync
     from brindle.native import supervisor as native_supervisor
 
@@ -5289,17 +5289,26 @@ def _note_person_message(db: DB, agent: Agent, body: str, *, fold_visuals: bool)
         # A native supervisor's runner does this when it claims the message.
         from brindle import visual_offers
 
-        visual_offers.person_spoke(db, agent, body, fold_visuals=fold_visuals)
+        visual_offers.person_spoke(db, agent, body, fold_visuals=fold_visuals, typed=typed)
+
+
+def _typed_to_native(db: DB, agent: Agent, typed: bool) -> bool:
+    """A native supervisor's runner can't say a message was typed, so the send records that."""
+    from brindle.native import supervisor as native_supervisor
+
+    return typed and agent.parent_id is None and native_supervisor.is_native_supervisor(agent)
 
 
 def send_message(db: DB, to_id: str, body: str, sender_id: str | None = None,
                  person: bool = False, fold_visuals: bool = True,
                  reported_at: float | None = None,
                  receipt: Callable[[str], None] | None = None,
-                 dispatch: Callable[[], AbstractContextManager] | None = None) -> str:
+                 dispatch: Callable[[], AbstractContextManager] | None = None,
+                 typed: bool = False) -> str:
     """Deliver now if the agent is idle; otherwise queue until it is.
     Returns ``"delivered"`` or ``"queued"``. ``person`` marks a message from
-    the person running brindle, which is always pushed. ``reported_at``: the
+    the person running brindle, which is always pushed. ``typed``: the app
+    watched them key in all of it (see visual_offers.person_spoke). ``reported_at``: the
     message is worker ``sender_id``'s report, or carries it, made then; a
     drawn lead credits its answer to that worker (db.enqueue). ``receipt``
     (a person's or a remote teammate's message only): told ``"sent"`` in the same transaction as the
@@ -5312,8 +5321,16 @@ def send_message(db: DB, to_id: str, body: str, sender_id: str | None = None,
 
     agent = get(db, db.live_recipient(to_id))
     identity_lock.ensure(agent)
+    if person and _typed_to_native(db, agent, typed):
+        from brindle import model_choice
+
+        # One transaction: the runner can claim the message as soon as it is
+        # visible, and a send that fails grants nothing.
+        with db.tx() as c:
+            model_choice.note_person_words(c, db.live_recipient_tx(c, agent.id), body, time.time())
+            return send_message(db, agent.id, body, person=True, fold_visuals=fold_visuals)
     if person:
-        _note_person_message(db, agent, body, fold_visuals=fold_visuals)
+        _note_person_message(db, agent, body, fold_visuals=fold_visuals, typed=typed)
     elif sender_id and sender_id != agent.id and agent.mode == "interactive" and agent.parent_id is None:
         # A peer's handoff must reach the session even when an unrelated
         # notice is outstanding. Keep the agent attribution and queue guards.
@@ -5346,7 +5363,8 @@ def send_message(db: DB, to_id: str, body: str, sender_id: str | None = None,
                          **({"dispatch": dispatch} if dispatch is not None else {}))
 
 
-def send_answer(db: DB, root_id: str, text: str, *workers: str | None, fold_visuals: bool = True) -> str:
+def send_answer(db: DB, root_id: str, text: str, *workers: str | None, fold_visuals: bool = True,
+                typed: bool = False) -> str:
     """Queue the session's and its asking workers' copies together before dispatch."""
     from brindle import antigravity, identity_lock
     from brindle.service.errors import ServiceError
@@ -5361,14 +5379,18 @@ def send_answer(db: DB, root_id: str, text: str, *workers: str | None, fold_visu
             identity_lock.ensure(worker)
             recipients.append(worker)
     if not recipients:
-        return send_message(db, root_id, text, person=True, fold_visuals=fold_visuals)
+        return send_message(db, root_id, text, person=True, fold_visuals=fold_visuals, typed=typed)
 
     root = get(db, root_id)
     identity_lock.ensure(root)
     _ensure_message_recipient(db, root)
-    _note_person_message(db, root, text, fold_visuals=fold_visuals)
+    _note_person_message(db, root, text, fold_visuals=fold_visuals, typed=typed)
     queued = []
-    with db.tx():
+    with db.tx() as c:
+        if _typed_to_native(db, root, typed):
+            from brindle import model_choice
+
+            model_choice.note_person_words(c, db.live_recipient_tx(c, root.id), text, time.time())
         for recipient in [root, *recipients]:
             body = antigravity.format_delivered_message(text) if recipient.provider == "antigravity" else text
             message_id = db.enqueue(recipient.id, body, PERSON_SENDER,

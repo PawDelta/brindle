@@ -96,8 +96,8 @@ export function ChatBox({ client, activityClient, agentId, busy, queue, droppedF
     const { text: body, files } = send;
     const started = agentId;
     const message: ChatMessageDTO = files.length ? { text: body, attachments: files } : { text: body };
-    // Only the native view's keyboard input attests a model choice (the engine decides).
-    const typed = native && send.typed === true;
+    // Only keyboard input attests a model choice (the engine decides).
+    const typed = send.typed === true;
     const result = await (busy ? client.chatEnqueue(started, message, typed) : client.chatSend(started, message, typed));
     if (activityClient) void sendActivePingOnUse(activityClient);
     if (!still(started)) return;

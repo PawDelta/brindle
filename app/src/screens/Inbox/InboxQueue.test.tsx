@@ -465,11 +465,24 @@ describe("the Inbox queue", () => {
     const box = within(row("question")).getByTestId("answer-box");
     fireEvent.change(box, { target: { value: "Use Redis." } });
     fireEvent.keyDown(box, { key: "Enter" });
-    await waitFor(() => expect(posts(daemon, "/inbox/sup1/answer").map((r) => r.body)).toEqual([{ text: "Use Redis.", request_id: asked.request_id }]));
+    await waitFor(() => expect(posts(daemon, "/inbox/sup1/answer").map((r) => r.body)).toEqual([{ text: "Use Redis.", request_id: asked.request_id, typed: true }]));
     // The row settles to its line where it stood, and the next row opens.
     await waitFor(() => expect(document.querySelector<HTMLElement>("[data-testid=inbox-line]")?.dataset.what).toBe("Answered"));
     expect(row("question")).toBeNull();
     expect(row("review_requested").dataset.open).toBe("true");
+  });
+
+  it.each([
+    ["a paste brought back by undo", [["", "deleteContentBackward"], ["Use Redis.", "historyUndo"]], false],
+    ["fresh words after undo emptied the box", [["", "historyUndo"], ["Use Redis.", "insertText"]], true],
+  ] as const)("%s: sent as typed only when the person keyed it in", async (_name, edits, typed) => {
+    const { daemon } = mount([asked]);
+    await waitFor(() => expect(row("question").dataset.open).toBe("true"));
+    const box = within(row("question")).getByTestId("answer-box");
+    fireEvent.paste(box);
+    for (const [value, inputType] of [["Use Redis.", "insertFromPaste"], ...edits]) fireEvent.input(box, { target: { value }, inputType });
+    fireEvent.keyDown(box, { key: "Enter" });
+    await waitFor(() => expect(posts(daemon, "/inbox/sup1/answer").map((r) => (r.body as { typed?: boolean }).typed)).toEqual([typed]));
   });
 
   const menu: InboxItemDTO = { ...asked, request_id: "q7", choices: [{ id: "1", label: "Redis" }, { id: "2", label: "SQLite" }] };

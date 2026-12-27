@@ -339,7 +339,7 @@ export function SessionScreen({ client, root, repo, launched, refresh, store, ag
   const dropFiles = useCallback((files: File[]) => setDropped(chatId ? { agent: chatId, files } : undefined), [chatId]);
   // Typed in the agent's pane while the box stands in for its hidden prompt: into the box, the keyboard with it.
   const typing = useRef<ChatBoxTyping>(null);
-  const composeText = useCallback((text: string) => typing.current?.type(text), []);
+  const composeText = useCallback((text: string, pasted?: boolean) => typing.current?.type(text, pasted), []);
 
   const host = useRef<HTMLElement>(null);
   useEffect(() => {
