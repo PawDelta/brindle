@@ -117,11 +117,11 @@ export function useGithub(client: DaemonClient): Github {
       write(async (stale) => {
         const flow = (await client.connectGithub({ route: "device" })).device;
         if (!flow?.device_code || !flow.user_code) return null;
-        waiting.current = flow.device_code;
-        if (stale()) {      // cancelled before there was a flow to end
-          void abandon()?.catch(() => undefined);
+        if (stale()) {      // cancelled before there was a flow to end: end this one, not whatever waits now
+          void client.connectGithub({ route: "device", device_code: flow.device_code, cancel: true }).catch(() => undefined);
           return null;
         }
+        waiting.current = flow.device_code;
         setCode(flow.user_code);
         open(flow.verification_uri ?? DEVICE_PAGE);
         const until = Date.now() + (flow.expires_in ?? 900) * 1000;
@@ -140,7 +140,7 @@ export function useGithub(client: DaemonClient): Github {
         }
         throw new DaemonError("github_device_expired", "the code ran out", 410);
       }),
-    [client, write, abandon],
+    [client, write],
   );
   const disconnect = useCallback(() => write(() => client.disconnectGithub()), [client, write]);
   /* Leaving the card: an answer still on its way is dropped. */

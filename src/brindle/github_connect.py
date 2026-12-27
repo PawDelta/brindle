@@ -670,12 +670,12 @@ def _keep(record: dict, secret: str, *, ask: bool, replacing: str | None = None,
                     else:
                         current = attempt is None or _current_attempt() == attempt
                     if current:
+                        if replacing is None:       # a flow still waiting mustn't replace this one
+                            _end_attempt()
                         _store().save(record)
                         # Past the rename nothing may fail this connect: what was staged is the connection now.
                         with contextlib.suppress(OSError):
                             (_dir() / REFUSED_FILE).unlink(missing_ok=True)
-                            if replacing is None:       # a flow still waiting mustn't replace this one
-                                (_dir() / ATTEMPT_FILE).unlink(missing_ok=True)
             except (mac_keychain.Refused, keystore.CredentialError, OSError):
                 # The connection before this one is as it was. Take back what was staged: now
                 # if that works, and if not, it stays on the list for a later change.
@@ -728,10 +728,11 @@ def connect_gh(*, file: bool = False, local: bool = False) -> dict:
 # at DEVICE_URL, and brindle polls until GitHub hands over the token. The caller drives the
 # polling (the app, or device_wait for the CLI), so nothing is held between two polls.
 #
-# A poll can be on its way to GitHub while the person cancels, starts again, connects
-# another way or disconnects. So one attempt is current (ATTEMPT_FILE, a hash of its
-# device code), each of those ends it, and a poll's token is kept only if, at the moment
-# of publishing, its attempt is still the one.
+# A start or a poll can be on its way to GitHub while the person cancels, starts again,
+# connects another way or disconnects. So one attempt is current (ATTEMPT_FILE): a start
+# claims it before asking GitHub (then holds it as a hash of its device code), each of
+# those takes it away, before changing anything else, and a start's code is given out,
+# or a poll's token kept, only if its attempt is still the one.
 
 _DEVICE_ERRORS = {
     "expired_token": ("github_device_expired", "the code ran out before GitHub was told: connect again"),
@@ -753,6 +754,11 @@ def _current_attempt() -> str | None:
         return None
 
 
+def _end_attempt() -> None:
+    """No flow is current any more. With the lock held; OSError when that can't be made so."""
+    (_dir() / ATTEMPT_FILE).unlink(missing_ok=True)
+
+
 def device_cancel(device_code: str, *, file: bool = False, local: bool = False) -> dict:
     """End the flow of ``device_code``, if it is still the current one; ``status()`` as it
     then stands (connected, when its token was published before this)."""
@@ -761,7 +767,7 @@ def device_cancel(device_code: str, *, file: bool = False, local: bool = False) 
     try:
         with _lock():
             if _current_attempt() == _attempt(device_code):
-                (_dir() / ATTEMPT_FILE).unlink(missing_ok=True)
+                _end_attempt()
     except OSError as e:
         raise ConnectError("not_stored", f"couldn't cancel the sign-in: {e}") from None
     return status()
@@ -785,8 +791,14 @@ def device_start(*, file: bool = False, local: bool = False) -> dict:
     show, where to type it, and what :func:`device_poll` needs."""
     if not local and _through_daemon(file):
         return _daemon("POST", {"route": "device"})
-    status_code, _headers, body = _http(DEVICE_CODE_URL, "",
-                                        urllib.parse.urlencode({"client_id": _device_client()}).encode())
+    asked = urllib.parse.urlencode({"client_id": _device_client()}).encode()
+    claim = secrets.token_hex(16)
+    try:
+        with _lock():       # the newest start holds it, whichever GitHub answers first
+            _write(ATTEMPT_FILE, claim)
+    except OSError as e:
+        raise ConnectError("not_stored", f"couldn't start the sign-in: {e}") from None
+    status_code, _headers, body = _http(DEVICE_CODE_URL, "", asked)
     if body.get("error"):
         raise _device_error(body["error"])
     code, shown = body.get("device_code"), body.get("user_code")
@@ -794,6 +806,8 @@ def device_start(*, file: bool = False, local: bool = False) -> dict:
         raise ConnectError("github_unreachable", f"GitHub answered the sign-in request with HTTP {status_code}")
     try:
         with _lock():
+            if _current_attempt() != claim:
+                raise _device_error("cancelled")
             _write(ATTEMPT_FILE, _attempt(code))
     except OSError as e:
         raise ConnectError("not_stored", f"couldn't start the sign-in: {e}") from None
@@ -864,11 +878,11 @@ def disconnect(*, local: bool = False) -> dict:
         return _daemon("DELETE")
     try:
         with _lock():
+            _end_attempt()          # nor may a waiting flow connect again; first, so a failure changes nothing
             _store().delete()       # from here on there is no connection
             # Past that nothing may fail this disconnect.
             with contextlib.suppress(OSError):
                 (_dir() / REFUSED_FILE).unlink(missing_ok=True)
-            (_dir() / ATTEMPT_FILE).unlink(missing_ok=True)     # nor may a waiting flow connect again
     except (keystore.CredentialError, OSError) as e:
         # Still connected, and said so: git and agents can use the credential as before.
         raise ConnectError("not_disconnected", f"couldn't forget the connection, which is still in place: {e}") from None

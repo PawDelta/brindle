@@ -272,7 +272,7 @@ def test_connection_routes_keep_the_token_and_refuse_what_github_wont_take(db, t
 def device_github(monkeypatch, github_api):
     """github.com's sign-in as the device flow meets it: ``polls`` are its answers to
     brindle's polls and renewals, in order; ``sent`` is what brindle asked with."""
-    github = {"polls": [], "sent": [], "during": lambda: None, "down": False}
+    github = {"polls": [], "sent": [], "during": lambda: None, "starting": lambda: None, "down": False}
     who = github_connect._http
 
     def http(url, token, data=None):
@@ -282,7 +282,11 @@ def device_github(monkeypatch, github_api):
             return who(url, token)
         github["sent"].append(dict(urllib.parse.parse_qsl(data.decode())))
         if url == github_connect.DEVICE_CODE_URL:
-            return 200, {}, {"device_code": "dev-code", "user_code": "WDJB-MJHT", "interval": 5, "expires_in": 900}
+            flow = {"device_code": f"dev-code-{len(github['sent'])}", "user_code": "WDJB-MJHT", "interval": 5,
+                    "expires_in": 900}
+            starting, github["starting"] = github["starting"], lambda: None
+            starting()
+            return 200, {}, flow
         github["during"]()
         return 200, {}, github["polls"].pop(0)
 
@@ -360,6 +364,33 @@ def test_device_flow_ended_while_its_last_poll_is_out_connects_nothing(brindle_h
         github_connect.device_poll(code, 5)
     assert ended.value.code == ("github_device_failed" if device_github["down"] else "github_device_cancelled")
     assert github_connect.credential() == (("octo", TOKEN) if meanwhile == "replaced" else None)
+
+
+def test_device_flow_started_first_and_answered_last_leaves_the_newer_one(brindle_home, device_github):
+    newer = []
+    device_github["starting"] = lambda: newer.append(github_connect.device_start()["device"])
+    with pytest.raises(github_connect.ConnectError) as older:
+        github_connect.device_start()
+    assert older.value.code == "github_device_cancelled"
+    device_github["polls"] = [_granted(TOKEN, "refresh-one", lasts=28800)]
+    assert github_connect.device_poll(newer[0]["device_code"], 5)["connected"]
+
+
+def test_device_flow_stays_connected_when_a_disconnect_cannot_end_the_waiting_one(brindle_home, device_github,
+                                                                                  monkeypatch):
+    github_connect.connect_token(TOKEN)
+    github_connect.device_start()
+    unlink = Path.unlink
+
+    def stuck(path, missing_ok=False):
+        if path.name == github_connect.ATTEMPT_FILE:
+            raise OSError("in use")
+        unlink(path, missing_ok=missing_ok)
+
+    monkeypatch.setattr(Path, "unlink", stuck)
+    with pytest.raises(github_connect.ConnectError) as failed:
+        github_connect.disconnect()
+    assert failed.value.code == "not_disconnected" and github_connect.credential() == ("octo", TOKEN)
 
 
 class _HelpersItem:
