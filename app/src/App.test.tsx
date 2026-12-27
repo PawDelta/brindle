@@ -1521,6 +1521,25 @@ describe("App", () => {
     await steps({ daemon, store });
   });
 
+  it("keeps what reached a covered Inbox new, though the person leaves without going back to it", async () => {
+    const daemon = new FakeDaemon({ repos: [{ repo_root: REPO, name: "proj" }], sessions: [session], workspaces: [root], inbox: [] });
+    const { client, store, sync } = connectDaemon(daemon);
+    renderApp(<App store={store} client={client} refresh={sync.refresh} initialRoute={{ screen: "inbox" }} />);
+    await inboxShown();
+    await press(/^Settings$/, nav);
+    await within(nav()).findByRole("tablist", { name: "Settings" });
+    await act(async () => {
+      daemon.data.inbox = [{ ...question, root_id: "sup1", request_id: "covered" }];
+      daemon.publish("inbox.changed", {});
+      await sync.idle();
+    });
+    await waitFor(() => expect(store.getState().inbox).toHaveLength(1));
+    fireEvent.click(nav().querySelector<HTMLElement>('[data-place="sessions"]')!);
+    await waitFor(() => expect(screen.queryByTestId("inbox-queue")).toBeNull());
+    await press(/^Inbox/, nav);
+    expect((await screen.findByTestId("inbox-row")).dataset.new).toBe("true");
+  });
+
   it("a start held for one project doesn't take the draft once it is for another", async () => {
     const { daemon, prompt, send, saveAndStart, answer } = await drafted({ identity: true });
     await saveAndStart();

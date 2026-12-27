@@ -18,7 +18,8 @@
    brindle X" once. On the whole Inbox, a quiet line (StorageNudge.tsx)
    when brindle could give back over 5 GB of disk, to Settings › Storage. */
 
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { PageOnTop } from "../../lib/inFront";
 import type { DaemonClient } from "../../api/client";
 import { openExternal, type OpenUrl } from "../../api/open";
 import type { AppUpdates } from "../../api/tauri";
@@ -174,10 +175,12 @@ export function InboxScreen({ client, refresh, onOpen, onNavigate, session = nul
 
   /* What this page showed before it opened is not new; the rest is marked "new" until the person leaves,
      and what leaves the inbox meanwhile is forgotten, so it is new again if it returns. Only what this
-     view drew is marked shown on leaving (not other sessions' items a filter hid). */
+     view drew is marked shown on leaving (not other sessions' items a filter hid), and not what reached
+     it while another page covered it. */
   const before = useRef(shownKeys());
   const drawn = useRef<string[]>([]);
-  drawn.current = [...here.filter((i) => !isChatOnly(i)).map(seenKey), ...askGroups.flatMap((g) => g.items.map(askKey))];
+  const onTop = useContext(PageOnTop);
+  if (onTop) drawn.current = [...here.filter((i) => !isChatOnly(i)).map(seenKey), ...askGroups.flatMap((g) => g.items.map(askKey))];
   useEffect(() => () => markShown(drawn.current), []);
   const fresh = useMemo(() => {
     // Before the first snapshot nothing is known to be gone.
