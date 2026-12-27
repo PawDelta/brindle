@@ -1758,11 +1758,13 @@ def _fits_windows(agent_id: str, argv: list[str]) -> bool:
 
 
 def _task_folder() -> Path:
-    """Tasks too long for Windows' command line, one private file per launch."""
+    """Tasks too long for Windows' command line, one private file per launch, in a folder
+    per agent. Files brindle 0.6.24 wrote are in this folder itself, and stay there: the
+    conversations that name them may resume."""
     return brindle_home() / "tasks"
 
 
-def _long_task(ctx: LaunchContext, argv: list[str], text: str, *, own_folder: bool = False) -> str | None:
+def _long_task(ctx: LaunchContext, argv: list[str], text: str) -> str | None:
     """The task file (_task_file) holding ``text``, when Windows couldn't start
     ``argv`` with it as one more argument; else None. Refused for a document
     question, which has no tool to read a file with."""
@@ -1773,20 +1775,19 @@ def _long_task(ctx: LaunchContext, argv: list[str], text: str, *, own_folder: bo
 
         raise AgentError("This task is too long for Windows' command line, and a document question has no tool "
                          "to read it from a file, so brindle won't start it")
-    return _task_file(ctx.agent_id, text, own_folder=own_folder)
+    return _task_file(ctx.agent_id, text)
 
 
-def _task_file(agent_id: str, text: str, *, own_folder: bool = False) -> str:
+def _task_file(agent_id: str, text: str) -> str:
     """A new file only this user can read (brindle.private_file) holding ``text``
-    byte for byte as UTF-8, with no newline translated. ``own_folder``: in a
-    folder of the agent's own, for a CLI that can only be given a folder to
-    read (the shared one holds every agent's task)."""
+    byte for byte as UTF-8, with no newline translated. In a folder of the
+    agent's own, so a launch lets it read them all with one short grant."""
     import uuid
 
     from brindle import private_file
 
     private_file.make_dir(_task_folder())
-    folder = _task_folder() / agent_id if own_folder else _task_folder()
+    folder = _task_folder() / agent_id
     private_file.make_dir(folder)
     path = str(folder / f"{agent_id}-{uuid.uuid4().hex[:12]}.md")
     fd = private_file.create(path)
@@ -2394,12 +2395,13 @@ class ClaudeCode(Provider):
         # hook text, which Claude Code cuts to a 2,000-character preview past 10,000.
         # A document question runs with no tools to read it with: it stays inline.
         if ctx.mode != "doc_question":
-            allowed = argv.index("--allowedTools") + 1
-            # Outside the worktree: never a prompt to answer. A resumed conversation names an earlier one.
-            argv[allowed] += "".join(f",Read({_rule_path(p)})" for p in agent_task_files(ctx.agent_id))
             if path := _long_task(ctx, argv, prompt):
-                argv[allowed] += f",Read({_rule_path(path)})"
                 prompt = _task_pointer(path)
+            if agent_task_files(ctx.agent_id):
+                # Outside the worktree: never a prompt to answer. Whenever there is one, as a resumed
+                # conversation names an earlier one; one rule for them all, so the line stays short.
+                argv[argv.index("--allowedTools") + 1] += \
+                    f",Read({_rule_path(str(_task_folder()))}/**/{ctx.agent_id}-*.md)"
         if prompt:
             argv.append(prompt)
         return argv
@@ -3716,19 +3718,21 @@ class Codex(Provider):
 
         def readable(argv: list[str], path: str) -> list[str]:
             # Codex's sandbox reads any file by default; the person's own
-            # profile under brindle's may not, so name this one file.
+            # profile under brindle's may not, so name this file or folder.
             table = f"permissions.{CODEX_PROFILE}.filesystem="
             return [f"{a[:-1]}{'' if a.endswith('{}') else ','}{json.dumps(path)}=\"read\"}}"
                     if a.startswith(table) else a for a in argv]
 
-        for path in agent_task_files(ctx.agent_id):     # a resumed conversation names an earlier one
-            argv = readable(argv, path)
-        if first:
-            if path := _long_task(ctx, argv, first):
+        if path := _long_task(ctx, argv, first):
+            first = _task_pointer(path)
+        # Whenever there is one: a resumed conversation names an earlier one.
+        own = _task_folder() / ctx.agent_id
+        if own.is_dir():
+            argv = readable(argv, str(own))
+        for path in agent_task_files(ctx.agent_id):     # 0.6.24's, each on its own
+            if Path(path).parent == _task_folder():
                 argv = readable(argv, path)
-                first = _task_pointer(path)
-            argv.append(first)
-        return argv
+        return [*argv, first] if first else argv
 
     TRUST_DIALOG = re.compile(r"Trust this folder\?", re.I)
     TRUST_SELECTED = re.compile(r"›\s*1\.\s*Trust and continue")
@@ -4031,7 +4035,7 @@ class OpenCode(Provider):
             argv += ["--session", ctx.resume]
         if prompt := ctx.initial_prompt:
             # Sent as the first message once the TUI is up, MCP servers connected.
-            if path := _long_task(ctx, [*argv, "--prompt"], prompt, own_folder=True):
+            if path := _long_task(ctx, [*argv, "--prompt"], prompt):
                 argv[1] = settings()
                 prompt = _task_pointer(path)
             argv += ["--prompt", prompt]
