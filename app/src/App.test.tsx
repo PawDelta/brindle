@@ -1517,6 +1517,19 @@ describe("App", () => {
     ["Esc on the Library over a session's visual, to that visual", { screen: "session", repo: REPO, root: "sup1", sheet: { kind: "visual", id: "v_1" } } as const, async () => {
       await escBackTo("visual-reader");
     }],
+    // The card is drawn on the body, outside the hidden page, so it has to go itself.
+    ["the Library over a person's card, which leaves with its page", { screen: "chat", conv: "c_general" } as const, async () => {
+      const name = await waitFor(() => {
+        const button = screen.getByRole("main").querySelector<HTMLButtonElement>('button[aria-haspopup="dialog"][aria-expanded]');
+        expect(button).toBeTruthy();
+        return button!;
+      });
+      fireEvent.click(name);
+      await screen.findByTestId("person-card");
+      await act(async () => { fireEvent.keyDown(window, { key: "l", metaKey: true }); });
+      screen.getByRole("navigation", { name: "Library" });
+      expect(screen.queryByTestId("person-card")).toBeNull();
+    }],
   ])("goes back to where it was opened: %s", async (_, initial, steps) => {
     const state = { on: true, org: "team", link: "live" as const, me: { sub: "me" },
       conversations: [{ conv: "c_general", type: "channel" as const, name: "general", visibility: "open" as const, state: "active" as const, head: 1, read_seq: 1, version: 1, links: [{ kind: "repo", address: "example/proj", repo_root: REPO }] }] };

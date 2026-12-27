@@ -2,6 +2,7 @@ import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testi
 import { afterEach, expect, it, vi } from "vitest";
 import { inboxMain } from "../../../shots/inbox";
 import type { InboxItemDTO } from "../../api/schema";
+import { PageOnTop } from "../../lib/inFront";
 import { FakeDaemon } from "../../test/fakeDaemon";
 import { REPO, root } from "../../test/fixtures";
 import { connectDaemon, inTestContext } from "../../test/harness";
@@ -64,11 +65,12 @@ function mountFailedPr() {
   const onOpen = vi.fn();
   store.dispatch({ type: "chat_state", state: { on: false } });
   daemon.readyForPr("sup1");
-  render(inTestContext(
-    <InboxScreen client={client} refresh={sync.refresh} onOpen={onOpen} />,
+  const tree = (onTop: boolean) => inTestContext(
+    <PageOnTop.Provider value={onTop}><InboxScreen client={client} refresh={sync.refresh} onOpen={onOpen} /></PageOnTop.Provider>,
     { client, store }, { daemon: true, sessions: true },
-  ));
-  return { client, daemon, onOpen, sync };
+  );
+  const view = render(tree(true));
+  return { client, daemon, onOpen, sync, page: (onTop: boolean) => view.rerender(tree(onTop)) };
 }
 
 async function openFailedPrReview() {
@@ -100,6 +102,20 @@ it("keeps the failed item's root review open when opening the PR removes its Inb
 
   const opened = await within(screen.getByTestId("review-sheet")).findByTestId("pr-opened");
   expect(within(opened).getByRole("link").getAttribute("href")).toBe(daemon.prs[0].url);
+});
+
+// The sheet is drawn on the body, so hiding the Inbox's page under another doesn't hide it by itself.
+it("hides the PR review while its Inbox is covered, and keeps what was typed", async () => {
+  const { page } = mountFailedPr();
+  const sheet = await openFailedPrReview();
+  const title = await sheet.findByDisplayValue(goal);
+  fireEvent.change(title, { target: { value: "Typed title" } });
+
+  page(false);
+  expect(title.closest("[hidden]")).toBeTruthy();
+  page(true);
+  expect(sheet.getByDisplayValue("Typed title")).toBe(title);
+  expect(title.closest("[hidden]")).toBeNull();
 });
 
 it("keeps Inbox shortcuts out of failed PR review after focus leaves the dialog", async () => {
