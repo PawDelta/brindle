@@ -69,9 +69,12 @@ class Driver:
 
     def decision(self, body: dict) -> dict:
         """A decision recorded on the owner's machine (``brindle decide``), queued for the Library: found in
-        the Library from both daemons before it is linked in a message."""
+        the Library from both daemons before it is linked in a message. Its repository is linked to the
+        channel ``conv`` first: a decision is shared only for a repository a live channel links
+        (knowledge.share_decision)."""
         topic = f"{body.get('topic') or 'cache plan'} {uuid.uuid4().hex[:6]}"
         root = checkout(self.run.work, "journey-library", "github.com/acme-search/search-lib")
+        self.owner.api("PUT", f"/chat/conversations/{body['conv']}/links", {"repos": [str(root)]})
         self.owner.api("POST", "/decisions", {"repo": str(root), "topic": topic, "decision": "Keep the cache in Redis",
                                               "rationale": "it is deployed"})
 
