@@ -572,14 +572,12 @@ test.describe("direct messages", () => {
 
   test("UC-35 [dm] a direct conversation of the member's with the third person is not the owner's to read, though the owner is the organization's admin", async () => {
     const member = page("member");
-    // Note the conversation in front, so the one read below is the new one.
-    await toChat(member);
-    const before = await current("member");
+    // A channel in front, so no direct conversation is current until the new one opens.
+    await openConv("member", await channel("front"));
     await member.getByRole("button", { name: "New message" }).click();
     const form = member.getByTestId("create-channel");
     await choose(form.getByTestId("principal-picker"), "person:outsider", "outsider");
     await form.getByRole("button", { name: "Start" }).click();
-    await expect.poll(() => current("member")).not.toBe(before);
     await expect(member.getByRole("list", { name: "Direct messages" }).locator('button[aria-current="page"]')).toHaveCount(1);
     const theirs = await current("member");
     const said = `just you and me ${tag()}`;
@@ -595,13 +593,13 @@ test.describe("direct messages", () => {
   test("UC-35 [dm] a direct conversation started while another is open takes what is typed in it: the owner's first words to the third person reach them, not the member in the open one", async () => {
     const owner = page("owner"), member = page("member");
     // The owner's direct conversation with the member, open (New message to them opens it).
-    await toChat(owner);
-    const before = await current("owner");
+    const front = await channel("front");
+    await openConv("owner", front);
     await owner.getByRole("button", { name: "New message" }).click();
     let form = owner.getByTestId("create-channel");
     await choose(form.getByTestId("principal-picker"), "person:member", "member");
     await form.getByRole("button", { name: "Start" }).click();
-    await expect.poll(() => current("owner")).not.toBe(before);
+    await expect.poll(() => current("owner")).not.toBe(front);
     // A direct conversation is named for the other person.
     await expect(owner.getByRole("region", { name: /member/ })).toBeVisible();
     const theirs = await current("owner");
