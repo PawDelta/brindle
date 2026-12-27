@@ -16,7 +16,7 @@
    snapshot; until one is free the text is read only. When the channel closes the text stays on
    screen, read only, unless the daemon replaced the text (LIVE_RELOAD): then it opens again. */
 
-import { Annotation, Compartment, EditorState, type Extension, type Range } from "@codemirror/state";
+import { Annotation, Compartment, EditorState, Prec, type Extension, type Range } from "@codemirror/state";
 import { Decoration, EditorView, ViewPlugin, WidgetType, keymap, type DecorationSet, type ViewUpdate } from "@codemirror/view";
 import { defaultKeymap, history, historyKeymap } from "@codemirror/commands";
 import { EphemeralStore, LoroDoc, UndoManager } from "loro-crdt";
@@ -206,6 +206,13 @@ function markdownLook(hide: boolean): Extension {
   }, { decorations: (v) => v.decorations });
 }
 
+/* The formatting toolbar's target and keys, before CodeMirror's own: its Mod-i selects more of the text. */
+const formatEvents = (target: { current: ReturnType<typeof useFormatTarget> }) =>
+  Prec.highest(EditorView.domEventHandlers({
+    focus: () => { target.current.focused(); },
+    keydown: (e) => target.current.keyDown(e),
+  }));
+
 export function DocEditor({ client, visual, section, name, label, isAuthor = false, variant = "page" }: {
   client: LiveClient;
   /* The shared doc's visual id, and the section edited (its id, "lede" for the overview). */
@@ -228,8 +235,8 @@ export function DocEditor({ client, visual, section, name, label, isAuthor = fal
   // command becomes one CodeMirror change, which goes into the Loro draft as typing does.
   const command = useRef<(c: FormatCommand) => void>(() => {});
   const format = useFormatTarget({ apply: (c) => command.current(c) });
-  const focused = useRef(format.focused);
-  focused.current = format.focused;
+  const target = useRef(format);
+  target.current = format;
   useEffect(() => {
     const doc = new LoroDoc();
     const presence = new EphemeralStore<EphemeralState>(PRESENCE_TTL);
@@ -266,7 +273,7 @@ export function DocEditor({ client, visual, section, name, label, isAuthor = fal
             ]),
             EditorView.lineWrapping,
             EditorView.contentAttributes.of({ "aria-label": label, "aria-multiline": "true" }),
-            EditorView.domEventHandlers({ focus: () => { focused.current(); } }),
+            formatEvents(target),
             editable.of(editability()),
             variant === "page" ? pageLook : sourceLook,
             markdownLook(variant === "page"),
@@ -418,8 +425,8 @@ export function SuggestEditor({ source, text, select, label, onText }: {
   const host = useRef<HTMLDivElement>(null);
   const command = useRef<(c: FormatCommand) => void>(() => {});
   const format = useFormatTarget({ apply: (c) => command.current(c) });
-  const focused = useRef(format.focused);
-  focused.current = format.focused;
+  const target = useRef(format);
+  target.current = format;
   const told = useRef(onText);
   told.current = onText;
   useEffect(() => {
@@ -434,7 +441,7 @@ export function SuggestEditor({ source, text, select, label, onText }: {
           keymap.of([...historyKeymap, ...defaultKeymap]),
           EditorView.lineWrapping,
           EditorView.contentAttributes.of({ "aria-label": label, "aria-multiline": "true" }),
-          EditorView.domEventHandlers({ focus: () => { focused.current(); } }),
+          formatEvents(target),
           EditorView.updateListener.of((u) => { if (u.docChanged) told.current(u.state.doc.toString()); }),
           pageLook,
           markdownLook(true),

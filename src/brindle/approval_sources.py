@@ -54,7 +54,12 @@ class PersonInApp:
     name = APP
 
     def vouches(self, release: Release) -> bool:
-        return release.approval is not None and release.approval.source == self.name
+        return from_person(release.approval)
+
+
+def from_person(approval: Approval | None) -> bool:
+    """Whether the verdict came through the guarded app route for a person."""
+    return isinstance(approval, Approval) and approval.source == APP
 
 
 SOURCES: tuple[ApprovalSource, ...] = (PersonInApp(),)

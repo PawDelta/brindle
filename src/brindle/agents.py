@@ -36,7 +36,8 @@ from brindle.assembler import DECISIONS, DOCUMENT_CHUNKS, OTHER_SESSIONS, TASK_A
 from brindle.config import RepoConfig
 from brindle.db import (ANSWERED_PERMISSION_PANE, ANSWERED_QUESTION_PANE, ARGV_HOOK_SEEN, ARGV_PENDING,
                         ARGV_PROMPT_SUBMITTED, CLAUDE_LAUNCH,
-                        NATIVE_RECOVERY, PERSON_SENDER, RELAUNCH_WAIT_NOTICE, DB, Agent, GoalArchiveError,
+                        NATIVE_RECOVERY, PERSON_LABEL, PERSON_LEAD, PERSON_SENDER, RELAUNCH_WAIT_NOTICE,
+                        DB, Agent, GoalArchiveError, Message,
                         Review, Workspace, request_subagent)
 from brindle.model_availability import (
     ModelAvailabilityChecker, PROVISIONING_TIMEOUT, VERSION_DISCOVERY_PROVIDERS, provisioning_context,
@@ -3837,7 +3838,7 @@ def run_headless(db: DB, agent_id: str, resume: str | None = None, *,
             model = _claude_launch_model(profile, ws, agent=agent)
             if agent.mode in REPORTING_MODES:
                 _check_launch_model(ws.repo_root, agent.provider, model)
-        ctx = LaunchContext(agent_id, profile, msg.body, resume=session,
+        ctx = LaunchContext(agent_id, profile, text_delivery(msg.body, getattr(msg, "sender_id", None)), resume=session,
                             cwd=ws.path, session_id=new_session, mode=agent.mode,
                             plan_first=bool(agent.plan_first), resolved_model=model)
         print(f"\n── brindle: turn {turn} ──\n{_preview(msg.body)}\n", flush=True)
@@ -5161,7 +5162,7 @@ def message_lead(db: DB, agent: Agent, sender_id: str | None) -> str | None:
     if agent.provider == "shell":
         return None
     if sender_id == PERSON_SENDER:
-        return "brindle delivered this message from the person running brindle:"
+        return PERSON_LEAD
     if not sender_id:
         return "brindle delivered this message:"
     from brindle import wake
@@ -5171,6 +5172,13 @@ def message_lead(db: DB, agent: Agent, sender_id: str | None) -> str | None:
     sender = db.get_agent(sender_id)
     who = f"{sender.profile} agent {sender_id}" if sender else f"agent {sender_id}"
     return f"brindle delivered this message from {who}:"
+
+
+def text_delivery(body: str, sender_id: str | None) -> str:
+    """Supply attribution where the transport takes only a body."""
+    if sender_id == PERSON_SENDER:
+        return f"{PERSON_LEAD}\n{body}"
+    return body
 
 
 def pulls_messages(db: DB, agent: Agent) -> bool:
@@ -5236,7 +5244,7 @@ def render_unread(db: DB, messages: list) -> str:
         if wake.remote_name(m.sender_id) is not None:
             return one_line(db, m.id, m.body, m.sender_id)
         if not m.held:
-            return m.body if m.sender_id else f"[brindle] {m.body}"
+            return text_delivery(m.body, m.sender_id) if m.sender_id else f"[brindle] {m.body}"
         if m.sender_id and len(m.body) <= 4000:
             sender = db.get_agent(m.sender_id)
             if _is_peer(sender, db.get_agent(m.agent_id)):
@@ -5338,17 +5346,16 @@ def send_answer(db: DB, root_id: str, text: str, *workers: str | None, fold_visu
     with db.tx():
         for recipient in [root, *recipients]:
             body = antigravity.format_delivered_message(text) if recipient.provider == "antigravity" else text
-            sender = PERSON_SENDER if recipient.parent_id or (recipient.headless and recipient.provider == "native") else None
-            message_id = db.enqueue(recipient.id, body, sender,
+            message_id = db.enqueue(recipient.id, body, PERSON_SENDER,
                                     fold_visuals=recipient.id == root_id and fold_visuals)
-            queued.append((recipient, message_id, body, sender))
+            queued.append((recipient, message_id, body))
     status = "queued"
-    for recipient, message_id, body, sender in queued:
+    for recipient, message_id, body in queued:
         if recipient.headless:
             outcome = "delivered" if recipient.status == "idle" else "queued"
         else:
             try:
-                outcome = _hand_over(db, recipient, message_id, body, sender)
+                outcome = _hand_over(db, recipient, message_id, body, PERSON_SENDER)
             except (AgentError, ServiceError, tmux.TmuxError):
                 outcome = "queued"
             except Exception:  # noqa: BLE001 - the answer is already durably queued
@@ -5486,14 +5493,13 @@ def _send_message(db: DB, agent: Agent, body: str, sender_id: str | None,
             text = _message_text(db, agent, body, sender_id, condensed=True, notice=notice)
             message_id = db.enqueue(agent.id, text, sender_id, notice=notice)
         return _try_hand_over(db, agent, message_id, text, sender_id)
-    text = _message_text(db, agent, body, sender_id, condensed=condensed, notice=notice)
-    if person and (agent.parent_id or (agent.headless and agent.provider == "native")):
+    if person:
         sender_id = PERSON_SENDER
+    # Person mail stays raw until the transport supplies its sender or delivery line.
+    text = _message_text(db, agent, body, None if person else sender_id, condensed=condensed, notice=notice)
     if agent.headless:
         # Its runner starts the next turn with this, or the Stop hook hands it
-        # over if a turn is still running. A native runner tells the person's
-        # words from brindle's by the sender (PERSON_SENDER);
-        # the text, all its model reads, is the same either way. A native
+        # over if a turn is still running. A native
         # supervisor reads ``fold_visuals`` back when it claims the message.
         with _receipted(db, receipt, dispatch):
             db.enqueue(agent.id, text, sender_id, reported_at=reported_at,
@@ -6099,11 +6105,15 @@ def _resume_pane_delivery(db: DB, agent: Agent, saved: str) -> bool:
     return True
 
 
-def _send_to_inbox(db: DB, agent: Agent, text: str, sender: str) -> bool:
+def _send_to_inbox(db: DB, agent: Agent, text: str, sender_id: str | None) -> bool:
     from brindle import identity_lock, inbox
 
     identity_lock.ensure(get(db, agent.id))
-    return inbox.send(agent, text, sender=sender)
+    if sender_id == PERSON_SENDER:
+        return inbox.send(agent, text, sender=PERSON_LABEL)
+    sender = db.get_agent(sender_id) if sender_id else None
+    who = f"brindle {sender.profile} {sender.id}" if sender else "brindle"
+    return inbox.send(agent, text, sender=who)
 
 
 def _deliver_to_inbox(db: DB, agent: Agent, message_id: int, text: str,
@@ -6122,11 +6132,9 @@ def _deliver_to_inbox(db: DB, agent: Agent, message_id: int, text: str,
         # Delivered by another path, or a pane delivery owns it: the caller's
         # flush resumes that one, which delivers it there and nowhere else.
         return db.message_delivered(message_id)
-    sender = db.get_agent(sender_id) if sender_id else None
-    who = f"brindle {sender.profile} {sender.id}" if sender else "brindle"
     sent = False
     try:
-        sent = _send_to_inbox(db, agent, text, who)
+        sent = _send_to_inbox(db, agent, text, sender_id)
     finally:
         if sent:
             db.finish_delivery(message_id)   # no longer in flight (a supervisor restart waits for that)
@@ -6182,7 +6190,7 @@ def _flush_messages(db: DB, agent_id: str) -> bool:
         while (msg := db.pop_pending(agent_id)) is not None:
             try:
                 baseline = launch_health.before_delivery(db, agent)
-                sent = _send_to_inbox(db, agent, msg.body, "brindle")
+                sent = _send_to_inbox(db, agent, msg.body, msg.sender_id)
             except BaseException:
                 db.release_pending(msg.id, agent_id)
                 raise
@@ -7304,7 +7312,8 @@ def delegate(
     decisions its brief carries. With ``isolate``, the worker gets a new worktree whose
     branch starts from the caller's current branch, so it sees the caller's
     committed work, and nobody edits the same files; ``start`` names another
-    commit to start it from (it still merges into the caller's branch).
+    commit to start it from (it still merges into the caller's branch); for a
+    queued task (``task_id``) it is chosen again if that branch has changed.
     ``agent_name``: the agent it works as, joined to ``profile`` (its model)
     at launch (``spawn``). Refuses beyond the repo's ``max_agents`` workers
     running at once."""
@@ -7361,7 +7370,7 @@ def delegate(
             return launch()
 
     if isolate:
-        from brindle import pipeline
+        from brindle import pipeline, tasks
 
         # The name create makes, so the checks below see the branch it reuses.
         branch = workspaces.branch_name(caller_ws.repo_root, branch or _branch_from_task(profile, task, new_id()[:4]))
@@ -7373,7 +7382,11 @@ def delegate(
                              "pick another branch name") from None
         with held:   # until the worker's row says whose worktree this is
             _check_branch_owner(db, caller, caller_ws.repo_root, branch)
+            chosen_on = caller_ws.branch
             caller_ws = workspaces.refresh_branch(db, caller_ws)
+            queued = db.get_task(task_id) if task_id and caller_ws.branch != chosen_on else None
+            if queued:   # the checkout switched branch: ``start`` was chosen against the old one
+                start = tasks._holder_start(db, caller_ws, tasks._loads(queued.depends_on), queued.caller_id)
             base = delegation_base(db, caller, caller_ws)
             start = start or (base if git.branch_exists(caller_ws.repo_root, base) else "HEAD")
             created = workspaces.create(
@@ -9684,14 +9697,15 @@ def _claim_unread_reminder(db: DB, agent: Agent, *, repeat_autopilot: bool) -> s
 
 def _stop_decision(db: DB, agent: Agent, payload: dict, via_inbox: bool = False,
                    waiter: bool = False, *, ended_at: float | None = None,
-                   permission_pending: bool = False) -> dict | None:
+                   permission_pending: bool = False) -> dict | Message | None:
     """What the Stop hook decides: a "block" with the reason to carry on, or
     None to let the agent stop. ``via_inbox``: the reason will be sent as an
     inbox message (or handed to its waiter) rather than block the stop, so
     ``stop_hook_active`` never caps a repeat; the unread-mail reminder is
     then limited to one per NOTICE_TTL (DB.claim_stop_reminder). ``waiter``:
     the agent runs brindle's waiter (brindle.wake), which this Stop has just
-    started: queued messages stay queued for it."""
+    started: queued messages stay queued for it. A direct inbox send gets
+    the claimed Message so a failed send can release the same row."""
     if agent.mode == "doc_question":
         from brindle.pro import doc_questions
 
@@ -9704,7 +9718,7 @@ def _stop_decision(db: DB, agent: Agent, payload: dict, via_inbox: bool = False,
             message = None if capped else db.pop_pending(agent.id)
         if message is not None:
             db.set_status(agent.id, "processing")
-            return {"decision": "block", "reason": message.body}
+            return {"decision": "block", "reason": text_delivery(message.body, message.sender_id)}
         return None
     raw_bg = payload.get("background_tasks")
     running_bg = [t for t in (raw_bg if isinstance(raw_bg, list) else [])
@@ -9755,7 +9769,9 @@ def _stop_decision(db: DB, agent: Agent, payload: dict, via_inbox: bool = False,
     msg = None if waiter or capped else db.pop_pending(agent.id)
     if msg:
         db.set_status(agent.id, "processing")
-        return {"decision": "block", "reason": msg.body}
+        if via_inbox:
+            return msg
+        return {"decision": "block", "reason": text_delivery(msg.body, msg.sender_id)}
     # If this Stop was already blocked once, leave its mail for pane delivery.
     if agent_state(db, agent) == "waiting" and db.stop_for_agent_wait(
         agent.id, allow_legacy=agent.mode != "interactive" or bool(running_bg),
@@ -10373,6 +10389,18 @@ def _handle_hook(db: DB, agent_id: str, event: str, payload: dict) -> dict | Non
         if agent.mode == "interactive" and inbox.usable(agent):
             decision = _stop_decision(db, agent, payload, via_inbox=True, ended_at=ended_at,
                                       permission_pending=permission_pending)
+            if isinstance(decision, Message):
+                try:
+                    if _send_to_inbox(db, agent, decision.body, decision.sender_id):
+                        return None
+                except BaseException:
+                    db.release_pending(decision.id, agent_id)
+                    raise
+                if not payload.get("stop_hook_active"):
+                    return {"decision": "block", "reason": text_delivery(decision.body, decision.sender_id)}
+                db.release_pending(decision.id, agent_id)
+                db.set_status(agent_id, "idle")
+                return None
             if decision and inbox.send(agent, decision["reason"]):
                 return None
             if decision and payload.get("stop_hook_active"):
