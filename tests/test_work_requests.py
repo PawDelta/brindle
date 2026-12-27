@@ -1935,6 +1935,7 @@ def test_a_repo_add_for_a_suggestion_no_longer_listed_is_refused_before_the_serv
 
 @pytest.mark.parametrize("outcome,status", [
     ("lost_reply", 503),
+    pytest.param("replay_refused", 503, marks=pytest.mark.variant("a rate limit cannot erase an earlier acceptance")),
     ("not_now", 403),
     ("empty_reply", 502),
     ("stopped", 500),
@@ -1960,6 +1961,8 @@ def test_repository_add_recovers_a_durable_decision(db, tmp_path, monkeypatch, o
     def decide(key, body):
         nonlocal calls, decision
         calls += 1
+        if outcome == "replay_refused" and calls == 2:
+            raise chat_link.ChatError(429, "rate_limited")
         if decision and body.get("expect_undecided"):
             raise chat_link.ChatError(409, "already_decided", reply={"decision": decision})
         if outcome == "account_changed" and calls == 1:
@@ -1969,7 +1972,7 @@ def test_repository_add_recovers_a_durable_decision(db, tmp_path, monkeypatch, o
         if outcome == "empty_reply" and calls == 1:
             return {}
         decision = "add:repo"
-        if outcome == "lost_reply":
+        if outcome in ("lost_reply", "replay_refused"):
             raise TransportError("lost reply")
         if outcome == "stopped":
             raise OSError("daemon stopped before recording the reply")
@@ -2000,6 +2003,9 @@ def test_repository_add_recovers_a_durable_decision(db, tmp_path, monkeypatch, o
         read = client.get("/v1/chat/suggestions")
     assert read.status_code == 200, read.text
     assert bool(read.json()["suggestions"]) == (outcome == "account_changed")
+    if outcome == "replay_refused":
+        assert not learned_rules.written_team_rule(str(checkout), "sg_1")
+        assert client.get("/v1/chat/suggestions").status_code == 200
     if outcome == "write_failed":
         assert not learned_rules.written_team_rule(str(checkout), "sg_1")
         added = client.post("/v1/chat/suggestions/sg_1/decide", json={**body, "text": "Another edit."})
@@ -2011,7 +2017,7 @@ def test_repository_add_recovers_a_durable_decision(db, tmp_path, monkeypatch, o
     else:
         assert path and path.read_text().count("Pin the parser." if outcome == "stopped" else applied_text) == 1
     assert client.get("/v1/chat/suggestions").status_code == 200
-    assert calls == (1 if outcome in ("account_changed", "write_failed") else 2)
+    assert calls == {"account_changed": 1, "write_failed": 1, "replay_refused": 3}.get(outcome, 2)
 
 
 def test_a_team_suggestion_is_listed_until_decided_and_undone(db, tmp_path, monkeypatch):
@@ -2067,6 +2073,16 @@ def test_a_team_suggestion_is_listed_until_decided_and_undone(db, tmp_path, monk
     assert press(action="undo", expect="add:org").status_code == 409       # decided otherwise since
     assert press(action="undo", expect="not_now").status_code == 200
     assert undecided()
+
+    def disk_full(path, data):
+        raise OSError("disk full")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(learned_rules, "_replace_file", disk_full)
+        assert press(**add).status_code == 500
+    assert press(action="undo", expect="add:repo").status_code == 200
+    assert undecided()
+    assert not learned_rules.written_team_rule(str(checkout), "sg_1")
 
     added = press(**add)
     assert added.status_code == 200, added.text

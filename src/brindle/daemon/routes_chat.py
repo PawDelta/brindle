@@ -1842,8 +1842,9 @@ def chat_suggestions(db: DB, params: Params, body: Body) -> dict:
         try:
             with _decision_lock((org, sub, suggestion)):
                 _add_repo_suggestion(db, sub, link, suggestion)
-        except Exception:
-            logging.getLogger(__name__).debug("brindle: couldn't finish a repository suggestion", exc_info=True)
+        except Exception as e:
+            logging.getLogger(__name__).warning("brindle: couldn't finish repository suggestion %s (%s)",
+                                                suggestion, getattr(e, "code", type(e).__name__))
     try:
         got = link.api.suggestions()
     except ChatError as e:
@@ -1888,6 +1889,8 @@ def _decide_locked(db: DB, org: str, sub: str, link: Any, want: Any, conv: str |
     if want.action == "add" and want.scope == "repo":
         return _add_repo_suggestion(db, sub, link, suggestion, want)
     got = _server(link.api.decide, suggestion, want.model_dump(exclude_none=True, exclude={"conv"}))
+    if "decided" in got and got["decided"] == (None if want.action == "undo" else want.action):
+        db.drop_chat_intent(org, sub, _SUGGESTION_INTENT + suggestion)
     if got.get("rule"):
         _refetch_library(org)
     return ChatDecidedDTO(decided=got.get("decided"), rule=got.get("rule")).to_json()
@@ -1932,11 +1935,12 @@ def _add_repo_suggestion(db: DB, sub: str, link: Any, suggestion: str, want: Cha
         except TransportError as e:
             raise (network_error(e) or ServiceError("unavailable", "Could not read the decision reply.", 503)) from None
         except ChatError as e:
-            # Only a previously unresolved send could have settled the card before this refusal.
-            if not (replay and e.status == 409 and e.code == "already_decided" and e.reply.get("decision") == "add:repo"):
-                if e.code == "account_changed":
+            settled = e.reply.get("decision") if e.status == 409 and e.code == "already_decided" else None
+            if not (replay and settled == "add:repo"):
+                if not replay and e.code == "account_changed":
                     db.drop_unconfirmed_chat_intent(org, sub, request, intent["attempt"])
-                elif not e.code.startswith("http_"):
+                # A temporary refusal on replay says nothing about the earlier send.
+                elif not e.code.startswith("http_") and (not replay or settled or e.status in (400, 404, 422)):
                     _abandon_intent(db, org, sub, request, intent["attempt"], e)
                 raise _refusal(e) from None
         else:
