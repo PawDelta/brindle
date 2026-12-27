@@ -37,6 +37,9 @@ SERVERS = {
     ".lua": ("lua", (("lua-language-server",),)),
 }
 
+# Seconds a server has to answer the shutdown, and then to leave, before it is ended.
+SHUTDOWN_GRACE = 1.0
+
 
 class Client:
     """One server. Calls are serialized by the native loop; a reader thread
@@ -180,9 +183,9 @@ class Client:
         try:
             if self.proc.poll() is None:
                 try:
-                    self.request("shutdown", None, timeout=1)
+                    self.request("shutdown", None, timeout=SHUTDOWN_GRACE)
                     self.notify("exit", {})
-                    self.proc.wait(timeout=1)
+                    self.proc.wait(timeout=SHUTDOWN_GRACE)
                 except (OSError, TimeoutError, subprocess.TimeoutExpired):
                     self.proc.terminate()
                     try:
