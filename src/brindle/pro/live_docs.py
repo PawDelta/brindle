@@ -1214,6 +1214,7 @@ class WsConnection:
         self._reader, self._writer, self._ws = reader, writer, ws
         self._parts: list[str] = []
         self.closed_code: int | None = None
+        self.pongs = 0      # answers to ``ping`` heard so far, counted by ``recv`` as it reads
 
     @classmethod
     async def open(cls, reader, writer, host: str, target: str, token: str, *,
@@ -1249,8 +1250,15 @@ class WsConnection:
         self._writer.write(self._ws.send(TextMessage(data=text)))
         await self._writer.drain()
 
+    async def ping(self) -> None:
+        """Ask the peer to prove it is there. Its answer is no frame of ``recv``'s: ``pongs`` goes up."""
+        from wsproto.events import Ping
+
+        self._writer.write(self._ws.send(Ping()))
+        await self._writer.drain()
+
     async def recv(self) -> str | None:
-        from wsproto.events import CloseConnection, Ping, TextMessage
+        from wsproto.events import CloseConnection, Ping, Pong, TextMessage
 
         while True:
             for event in self._ws.events():
@@ -1261,6 +1269,8 @@ class WsConnection:
                         return text
                 elif isinstance(event, Ping):
                     self._writer.write(self._ws.send(event.response()))
+                elif isinstance(event, Pong):
+                    self.pongs += 1
                 elif isinstance(event, CloseConnection):
                     self.closed_code = event.code
                     try:

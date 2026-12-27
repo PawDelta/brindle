@@ -106,8 +106,9 @@ NOTES = [
     "whole journey at a machine's pace is more than one person's screens make in a minute (the owner's, about "
     "130 calls in 40 seconds), so it runs in two parts, steps 1-6 and 7-10, each against a server and daemons "
     "of its own, as the sections above do. Neither is a difference from the spec.",
-    "**Not drawn by the spec.** A direct message's title is \"Direct message\" on both screens, not the other "
-    "person's name (`convTitle` in `ChannelHeader.tsx`); spec.md names no title for one.",
+    "**Not drawn by the spec.** A direct message's title is the other person's name on each screen, or "
+    "\"Direct message\" until their name is read (`convTitle` in `sidebarPeople.tsx`); spec.md names no title "
+    "for one.",
 ]
 
 

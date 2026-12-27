@@ -67,6 +67,9 @@ TEAMMATE = "teammate:"       # + their account: comments and votes pulled from t
 # A new draft opened from a version (plans.start_draft): its revision's source, and the history
 # event (key "draft:<rev>") that says who opened it until the draft's first edit stores it.
 DRAFT = "draft"
+# The history event (key "discard:<next rev>", kind DRAFT, so no timeline lists it) a discarded draft
+# leaves: its rev is the one the plan went back to, which the plan's next revision is written from.
+DISCARD = "discard"
 # A teammate's pick on a decision, on the history (pick_key). One made after they had approved the
 # revision ends in ":after": the author's Approvals sheet says so on their row (plans._gate).
 PICK = "pick"
@@ -452,10 +455,12 @@ REVISION = ("(source<>'as_built' OR EXISTS (SELECT 1 FROM plan_versions v"
 def _history(db: DB, p: dict) -> list[dict]:
     rows = [_decode(r) for r in db.conn.execute(
         f"SELECT * FROM plan_revisions WHERE plan_id=? AND {REVISION} ORDER BY rev", (p["id"],))]
-    if not rows or rows[-1]["rev"] != p["rev"]:
+    # Discarding a draft makes an earlier revision current again: it isn't always the last row.
+    current = next((r for r in rows if r["rev"] == p["rev"]), None)
+    if current is None:
         rows.append(revision(db, p["id"]))
-    elif rows[-1]["title"] is None:
-        rows[-1]["title"] = _current_visual_title(db, p["id"], p["rev"])
+    elif current["title"] is None:
+        current["title"] = _current_visual_title(db, p["id"], p["rev"])
     return rows
 
 
@@ -1574,9 +1579,16 @@ def record_event(c, plan_id: str, key: str, kind: str, actor: str, at: float,
 def timeline(db: DB, plan_id: str) -> dict:
     """One timeline, newest first. Historical sign-offs survive withdrawal."""
     p = _plan(db, plan_id)
+    revisions = {r["rev"]: r for r in _history(db, p)}
     events = [{"id": f"revision:{r['rev']}", "kind": "revision", "actor": r["author"],
                "rev": r["rev"], "version": None, "at": r["created_at"], "source": r["source"],
-               "changed": r["changed"]} for r in _history(db, p)]
+               "changed": r["changed"], **({"discarded": True} if r.get("discarded_at") is not None else {})}
+              for r in revisions.values()]
+    for event in events:
+        n = event["rev"]
+        previous = revisions.get(_baseline_rev(db, plan_id, n))
+        if previous:
+            event["summary"] = _change_summary(compare_revisions(revisions[n], previous)["changes"])
     events += [{"id": r["event_key"], "observed": bool(r["observed"]),
                 **{k: r[k] for k in ("kind", "actor", "rev", "version", "at")},
                 **({**dict(zip(("decision", "option"), r["event_key"].split(":")[1:3])),
@@ -1586,9 +1598,19 @@ def timeline(db: DB, plan_id: str) -> dict:
     return {"events": sorted(events, key=lambda e: (e["at"], e["id"]), reverse=True)}
 
 
-def comparison(db: DB, plan_id: str, rev: Any) -> dict:
+def require_earlier(rev: int, against: int) -> None:
+    """Refuse a comparison baseline that isn't earlier than the revision compared with it."""
+    if against >= rev:
+        raise ServiceError("invalid", "choose an earlier revision to compare with", 400)
+
+
+def comparison(db: DB, plan_id: str, rev: Any, against: int | None = None) -> dict:
     """A revision against the preceding retained one, with spans the reader can mark in place.
 
+    ``against`` names the baseline instead: any earlier revision that can be read, a discarded one too.
+
+    A discarded draft is no baseline for a later revision, which wasn't written from it. Within a
+    discarded draft each revision still compares with the one before it.
     Include removed sections and structural changes, even when the text is identical.
     A legacy revision with no retained baseline opens without invented additions.
     No draft or plan state changes while reading history.
@@ -1596,10 +1618,92 @@ def comparison(db: DB, plan_id: str, rev: Any) -> dict:
     p = _plan(db, plan_id)
     current = revision_dto(db, p["id"], rev)
     n = current["rev"]
-    retained = db.conn.execute(f"SELECT MAX(rev) FROM plan_revisions WHERE plan_id=? AND rev<? AND {REVISION}",
-                               (p["id"], n)).fetchone()[0]
+    if against is not None:
+        baseline = revision_dto(db, p["id"], str(against))
+        require_earlier(n, against)
+        return compare_revisions(current, baseline)
+    retained = _baseline_rev(db, plan_id, n)
     previous = revision_dto(db, plan_id, str(retained)) if retained is not None else None
     return compare_revisions(current, previous)
+
+
+def _baseline_rev(db: DB, plan_id: str, n: int) -> int | None:
+    # After a discard, the next revision was written from the one the plan went back to (record_discard).
+    # A discard from before that was recorded: a draft's first revision was written from the version it
+    # was opened on (plans.start_draft).
+    return db.conn.execute(
+        "SELECT COALESCE((SELECT rev FROM plan_history_events WHERE plan_id=? AND event_key=?),"
+        " (SELECT v.rev FROM plan_history_events e JOIN plan_versions v ON v.plan_id=e.plan_id"
+        " AND v.version=e.version WHERE e.plan_id=? AND e.event_key=?),"
+        f" (SELECT MAX(rev) FROM plan_revisions WHERE plan_id=? AND rev<? AND {REVISION}"
+        " AND (discarded_at IS NULL OR EXISTS"
+        " (SELECT 1 FROM plan_revisions WHERE plan_id=? AND rev=? AND discarded_at IS NOT NULL))))",
+        (plan_id, f"{DISCARD}:{n}", plan_id, f"{DRAFT}:{n}", plan_id, n, plan_id, n)).fetchone()[0]
+
+
+def _line_at(body: str, offset: int) -> tuple[int, str]:
+    start = body.rfind("\n", 0, offset) + 1
+    end = body.find("\n", offset)
+    return start, body[start:end if end >= 0 else None]
+
+
+def _span_lines(body: str, start: int, end: int):
+    """Nonblank lines touched by one edit, with the position of its first changed word."""
+    for match in re.finditer(r"[^\n]+", body[start:end]):
+        part = match.group()
+        if not part.strip():
+            continue
+        offset = start + match.start() + len(part) - len(part.lstrip())
+        line_start, line = _line_at(body, offset)
+        yield line_start, offset, line, line.strip() == part.strip()
+
+
+def _change_summary(changes: list[dict]) -> list[dict]:
+    """Name whole sections by title and show the edited line for a word-level change."""
+    summary = []
+
+    def add(kind: str, text: str) -> None:
+        text = " ".join(text.split())
+        summary.append({"kind": kind, "text": text[:159] + "…" if len(text) > 160 else text})
+
+    for change in changes:
+        old, new = change["before"], change["after"]
+        if not old or not new:
+            section = new or old
+            add("added" if new else "removed", section["title"] or section["markdown"])
+            continue
+        if old["title"] != new["title"] or not change["spans"]:
+            add("changed", new["title"])
+        excerpts = {}
+        for span in change["spans"]:
+            size = max(len(span["before"].strip()), len(span["after"].strip()))
+            before = list(_span_lines(old["markdown"], span["before_start"], span["before_end"]))
+            after = list(_span_lines(new["markdown"], span["start"], span["end"]))
+            for i in range(max(len(before), len(after))):
+                if i < len(after):
+                    start, offset, line, whole = after[i]
+                    kind = "added" if whole and i >= len(before) else "changed"
+                else:
+                    start, offset, line, whole = before[i]
+                    kind = "removed" if whole else "changed"
+                    if not whole:
+                        # Deleting part of a surviving line describes the resulting text.
+                        offset = span["start"]
+                        start, line = _line_at(new["markdown"], offset)
+                if kind == "changed" and offset - start > 24:
+                    # Prefer a nearby sentence boundary, otherwise start on a whole word.
+                    context = new["markdown"][offset - 24:offset]
+                    boundary = max(context.rfind(". "), context.rfind("! "), context.rfind("? "))
+                    cut = boundary + 2 if boundary >= 0 else context.find(" ") + 1
+                    if cut:
+                        line = "…" + line[offset - 24 + cut - start:].strip()
+                # Keep lines in document order and center each excerpt on its largest edit.
+                key = kind, start
+                if key not in excerpts or size >= excerpts[key][0]:
+                    excerpts[key] = size, line or new["title"]
+        for (kind, _), (_, line) in excerpts.items():
+            add(kind, line)
+    return summary
 
 
 def compare_revisions(current: dict, previous: dict | None) -> dict:
@@ -1649,7 +1753,11 @@ def revision_dto(db: DB, plan_id: str, rev: Any) -> dict:
     """One revision's full content, for reading an earlier one."""
     p = _plan(db, plan_id)
     n = int(rev) if isinstance(rev, str) and rev.isdigit() else 0
-    r = revision(db, p["id"], n) if 1 <= n <= p["rev"] else None
+    # Discarding a draft moves the head back but keeps its later revisions readable.
+    # Restore has a separate, strictly earlier source check in restore_source.
+    r = revision(db, p["id"], n) if 1 <= n < 2**63 else None
+    if r and n > p["rev"] and r.get("discarded_at") is None:
+        r = None
     if r is None or db.conn.execute(f"SELECT 1 FROM plan_revisions WHERE plan_id=? AND rev=? AND NOT {REVISION}",
                                     (p["id"], n)).fetchone():
         raise ServiceError("not_found", "no such revision", 404)
@@ -1737,6 +1845,14 @@ def discard_draft_revisions(c: sqlite3.Connection, plan_id: str, keep_rev: int, 
     return sorted(r[0] for r in c.execute(
         "UPDATE plan_revisions SET discarded_at=? WHERE plan_id=? AND rev>? AND discarded_at IS NULL RETURNING rev",
         (at, plan_id, keep_rev)).fetchall())
+
+
+def record_discard(c: sqlite3.Connection, plan_id: str, next_rev: int, keep_rev: int, at: float) -> None:
+    """Keep, in the discard's transaction, that revision ``next_rev`` will be written from ``keep_rev``.
+    A second discard before any new revision (its version withdrawn meanwhile) replaces the first's."""
+    c.execute("INSERT INTO plan_history_events (plan_id, event_key, kind, actor, rev, at) VALUES (?,?,?,?,?,?)"
+              " ON CONFLICT(plan_id, event_key) DO UPDATE SET rev=excluded.rev, at=excluded.at",
+              (plan_id, f"{DISCARD}:{next_rev}", DRAFT, PERSON, keep_rev, at))
 
 
 def _version_summary(v: dict, latest: bool) -> dict:

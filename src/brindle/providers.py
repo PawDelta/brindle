@@ -22,7 +22,7 @@ import sys
 import threading
 import time
 from collections.abc import Callable, Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 
 from brindle import chat_storage, codemap, entry, pidctl, tmux
@@ -3116,8 +3116,10 @@ def _auth_probe(argv: list[str], env: dict[str, str] | None = None) -> tuple[int
 
     # A read: no room, a request deadline passed or the client gone is "can't tell", like a timeout.
     models = argv[1:] == ["models"]
+    # `agy models` reads the project's settings: always the same folder, whichever process asks.
     try:
-        out = spawn.read(argv, env=env, timeout=AUTH_PROBE_LIMIT, **({"reap": True} if models else {}))
+        out = spawn.read(argv, env=env, timeout=AUTH_PROBE_LIMIT,
+                         **({"reap": True, "cwd": str(Path.home())} if models else {}))
     except (OSError, ValueError, subprocess.TimeoutExpired, spawn.Busy):
         return None
     if models and out.returncode == 0:
@@ -3126,24 +3128,31 @@ def _auth_probe(argv: list[str], env: dict[str, str] | None = None) -> tuple[int
 
 
 _no_probes: contextvars.ContextVar[bool] = contextvars.ContextVar("no_sign_in_probes", default=False)
+_process_probes = True
 
 
 @contextlib.contextmanager
-def no_sign_in_probes():
+def no_sign_in_probes(*, whole_process: bool = False):
     """Within this block no provider's status command runs (each can take up
     to its timeout, and a signed-out answer is never kept): signed_out
     answers from an earlier probe, else None, as for any sign-in that can't
-    be told. For a read that must answer at once and is read again after."""
-    token = _no_probes.set(True)
+    be told. For a read that must answer at once and is read again after.
+    ``whole_process``: on every thread, for a process that never starts a
+    provider's CLI (a sidebar: there is one per session)."""
+    global _process_probes
+    token, before = _no_probes.set(True), _process_probes
+    if whole_process:
+        _process_probes = False
     try:
         yield
     finally:
+        _process_probes = before
         _no_probes.reset(token)
 
 
 def probing() -> bool:
     """Whether a sign-in may be probed here (not inside no_sign_in_probes)."""
-    return not _no_probes.get()
+    return _process_probes and not _no_probes.get()
 
 
 def signed_out(provider: str, env: dict[str, str] | None = None) -> str | None:
@@ -3223,11 +3232,98 @@ class _AgyProbe:
     confirmed: bool
     reason: str | None = None
     models: frozenset[str] = frozenset()
+    models_at: float = 0.0      # when ``models`` was read: a later sign-in check that lists none keeps them
 
 
 _AGY_PROBES = SingleFlight()
-_AGY_CATALOG_LOCK = threading.Lock()
-_AGY_CATALOGS: dict[bytes, _AgyProbe] = {}
+SIGNED_OUT_TTL = 60     # seconds a definite "agy isn't signed in" is shared; a launch asks again (it invalidates)
+LOGIN_CHECK_TTL = 3     # the same during a sign-in: the app checks 3 s after each answer (ProviderSignIn's CHECK_MS)
+_AGY_NO_KEY = ("Antigravity is set to the Gemini API (modelProvider \"gemini\" in "
+               f"{AGY_SETTINGS}) but GEMINI_API_KEY isn't set: set it in the "
+               "environment or a profile's `env`, or remove modelProvider and run "
+               "`agy` to sign in, then try again")
+
+
+def _agy_login_file() -> Path:
+    return Path(brindle_home()) / ".agy_login_started"
+
+
+def agy_login_opened() -> None:
+    """A sign-in to agy is starting in brindle, for this process's home folder."""
+    path = _agy_login_file()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(str(Path.home()))
+
+
+def _signed_out_fresh(kept: _AgyProbe, env: Mapping[str, str]) -> bool:
+    """Whether a signed-out answer still stands. A sign-in opened in brindle since voids it, and
+    ends in the keychain, which brindle doesn't watch (agy itself stays open): while its card is
+    on screen a new answer is shared for less than the app's wait between two checks of it."""
+    from brindle.daemon import terminal
+
+    age, limit = time.time() - kept.checked_at, SIGNED_OUT_TTL
+    if kept.reason != _AGY_NO_KEY:      # signing in doesn't supply a missing key
+        try:
+            opened = _agy_login_file().stat().st_mtime
+            same_home = _agy_login_file().read_text() == env.get("HOME", str(Path.home()))
+        except OSError:
+            same_home = False
+        if same_home and kept.checked_at <= opened:
+            return False
+        if (same_home and LOGIN_CHECK_TTL <= age < limit and time.time() - opened < SIGNED_IN_TTL
+                and terminal.action_shown("login antigravity")):
+            limit = LOGIN_CHECK_TTL
+    return 0 <= age < limit
+
+
+# What picks agy's account and models. The rest of an environment (its terminal, its session)
+# differs between processes on the same account; ANTIGRAVITY_* is what agy sets for its own children.
+_AGY_ACCOUNT_ENV = re.compile(r"HOME|USERPROFILE|XDG_CONFIG_HOME|(HTTPS?|ALL|NO)_PROXY"
+                              r"|(AGY|BRINDLE_AGY|CLOUDSDK|GCLOUD|GEMINI|GOOGLE)_\w+", re.I)
+
+
+def _read_agy_probe(path: Path, revision: str | None) -> _AgyProbe | None:
+    """The answer kept in ``path``, unless the login or settings changed since."""
+    from brindle import model_availability
+    from brindle.pro import _files
+
+    try:
+        data = json.loads(_files.read_private(path, model_availability.MAX_BYTES) or b"")
+        if data["revision"] != revision or data["checked_at"] <= _last_invalidated("antigravity"):
+            return None
+        return _AgyProbe(data["checked_at"], data["confirmed"], data["reason"],
+                         frozenset(data["models"]), data["models_at"])
+    except Exception:  # noqa: BLE001 - none yet, or unreadable: agy is asked
+        return None
+
+
+def _keep_agy_probe(path: Path, revision: str | None, probe: _AgyProbe) -> None:
+    from brindle.pro import _files
+
+    try:
+        _files.write_private(path, json.dumps(
+            {"revision": revision, "checked_at": probe.checked_at, "confirmed": probe.confirmed,
+             "reason": probe.reason, "models": sorted(probe.models), "models_at": probe.models_at}).encode())
+    except Exception:  # noqa: BLE001 - an answer that can't be kept only means asking again
+        pass
+
+
+@contextlib.contextmanager
+def _agy_turn(path: Path):
+    """Hold the lock every process takes to ask about ``path``'s account: False when
+    another one still held it after a probe's time. An unusable lock holds nobody back."""
+    from brindle import filelock, spawn
+
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        fd = os.open(path.with_suffix(".lock"), os.O_CREAT | os.O_RDWR, 0o600)  # mode-ok: an empty lock file, no secret
+    except OSError:
+        yield True
+        return
+    try:
+        yield filelock.acquire_within(fd, spawn.left(AUTH_PROBE_LIMIT))
+    finally:
+        os.close(fd)     # closing lets the lock go
 
 
 def agy_account_models(env: Mapping[str, str]) -> frozenset[str]:
@@ -3235,6 +3331,10 @@ def agy_account_models(env: Mapping[str, str]) -> frozenset[str]:
 
 
 def _agy_probe(env: Mapping[str, str], *, sign_in: bool = False) -> _AgyProbe:
+    """What `agy models` says of the account ``env`` selects. The answer is kept in brindle's
+    home, so all its processes (one or more per session) share a run: a sign-in is confirmed
+    again after SIGNED_IN_TTL, a signed-out one after SIGNED_OUT_TTL, and the models are read
+    again at the usage refresh's pace."""
     from brindle import antigravity, launch_health, model_availability, quota
 
     binary = antigravity.binary()
@@ -3243,63 +3343,69 @@ def _agy_probe(env: Mapping[str, str], *, sign_in: bool = False) -> _AgyProbe:
         binary = which_cli(binary)
         if binary is None:
             return _AgyProbe(0, confirmed=False)
-    identity = sorted((k, v) for k, v in env.items() if k not in launch_health._LAUNCH_ENV)
-    rev = launch_health.account_revision("antigravity", env)
-    key = hashlib.sha256(json.dumps([binary, identity, rev]).encode()).digest()
+    identity = sorted((k, v) for k, v in env.items() if _AGY_ACCOUNT_ENV.fullmatch(k))
+    account = hashlib.sha256(json.dumps([binary, identity]).encode()).hexdigest()
+    path = brindle_home() / f"agy-models.{account[:32]}.json"
+    rev = (f"{launch_health.account_revision('antigravity', env)}:"
+           f"{model_availability.provisioning_context('antigravity', str(Path.home()), env)}")
 
-    def cached_catalog() -> _AgyProbe | None:
-        previous = _AGY_CATALOGS.get(key)
-        if (previous and _last_invalidated("antigravity") < previous.checked_at
-                and 0 <= time.time() - previous.checked_at < quota.CLAUDE_USAGE_REFRESH_SECONDS):
-            return previous
-        return None
+    def models_fresh(kept: _AgyProbe) -> bool:
+        return 0 <= time.time() - kept.models_at < quota.CLAUDE_USAGE_REFRESH_SECONDS
 
-    def reusable(previous: _AgyProbe) -> bool:
-        return not sign_in or (previous.confirmed and time.time() - previous.checked_at < SIGNED_IN_TTL)
+    def reusable(kept: _AgyProbe) -> bool:
+        if not sign_in:
+            return models_fresh(kept)
+        if kept.reason:     # definitely signed out (no answer is never reused)
+            return _signed_out_fresh(kept, env)
+        return kept.confirmed and 0 <= time.time() - kept.checked_at < SIGNED_IN_TTL
 
     def ask() -> _AgyProbe:
-        previous = cached_catalog()
-        if previous is not None and reusable(previous):
-            return previous
+        before = _read_agy_probe(path, rev)
+        with _agy_turn(path) as mine:
+            # Another process may have asked meanwhile: its answer stands, whatever it is.
+            previous = _read_agy_probe(path, rev)
+            if previous is not None and (reusable(previous) or previous != before):
+                return previous
+            if not mine:
+                return _AgyProbe(0, confirmed=False)
+            result = run()
+            if not result.models and previous is not None and models_fresh(previous):
+                # Sign-in can need a fresher answer while routing's snapshot is still valid.
+                result = replace(result, models=previous.models, models_at=previous.models_at)
+            _keep_agy_probe(path, rev, result)
+            return result
+
+    def run() -> _AgyProbe:
         at = time.time()
         # `models` fails with login instructions on stderr on a signed-out
         # CLI. The probe has no terminal or stdin and never runs `agy` alone.
         res = _auth_probe([binary, "models"], dict(env))
-        result = _AgyProbe(at, confirmed=bool(res) and res[0] == 0)
+        result = _AgyProbe(at, confirmed=bool(res) and res[0] == 0, models_at=at)
         if result.confirmed:
             try:
                 catalog = model_availability._parse_antigravity(res[1])
             except (ValueError, model_availability._DiscoveryError):
                 pass
             else:
-                result = _AgyProbe(at, confirmed=True, models=catalog.models)
+                result = replace(result, models=catalog.models)
         elif res:
             reason = None
             text = res[1].lower()
             if "gemini_api_key" in text and "not set" in text:
-                reason = ("Antigravity is set to the Gemini API (modelProvider \"gemini\" in "
-                          f"{AGY_SETTINGS}) but GEMINI_API_KEY isn't set: set it in the "
-                          "environment or a profile's `env`, or remove modelProvider and run "
-                          "`agy` to sign in, then try again")
+                reason = _AGY_NO_KEY
             elif "please sign in" in text or "not logged in" in text:
                 reason = ("Antigravity isn't signed in: run `agy` and sign in with your Google "
                           "account (or set GEMINI_API_KEY with modelProvider \"gemini\" in "
                           f"{AGY_SETTINGS}), then try again")
-            result = _AgyProbe(at, confirmed=False, reason=reason)
-        # Sign-in can need a fresher answer while routing's snapshot is still valid.
-        if previous is None:
-            with _AGY_CATALOG_LOCK:
-                if len(_AGY_CATALOGS) >= 128:
-                    _AGY_CATALOGS.pop(next(iter(_AGY_CATALOGS)))
-                _AGY_CATALOGS[key] = result
+            result = replace(result, reason=reason)
         return result
 
-    previous = cached_catalog()
-    if previous is not None and reusable(previous):
-        return previous
+    kept = _read_agy_probe(path, rev)
+    if kept is not None and reusable(kept):
+        return kept
     if not probing():
         return _AgyProbe(0, confirmed=False)
-    return _AGY_PROBES.call(key, ask)
+    return _AGY_PROBES.call((path, rev), ask)
 
 
 def _signed_out_probe(provider: str, full_env: dict[str, str], key) -> str | None:

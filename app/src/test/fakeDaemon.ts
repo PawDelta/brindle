@@ -1222,6 +1222,7 @@ export class FakeDaemon {
   visualRows: import("../api/client").VisualDTO[] = [];
   /* Visuals kept from sessions (GET /kept-visuals). */
   keptVisualRows: import("../api/client").KeptVisualDTO[] = [];
+  keptVisualPages: Record<string, (Omit<import("../api/client").KeptVisualVersion, "saved"> & { html: string | null })[]> = {};
   readonly visualDismissals: { id: string; rev: number }[] = [];
   /* The permission requests POST /inbox/{id}/permission answered, in order. */
   readonly permissionAnswers: { agent: string; request: string; choice: string }[] = [];
@@ -4566,6 +4567,15 @@ export class FakeDaemon {
     if ((m = path.match(/^\/providers\/([^/]+)\/connection$/))) return this.connectionOf(m[1]);
     if ((m = path.match(/^\/sessions\/([^/]+)\/visuals$/))) return json(this.visualRows.filter((v) => v.session === m![1]));
     if (path === "/kept-visuals") return json(this.keptVisualRows);
+    const keptPage = /^\/kept-visuals\/([^/]+)\/(versions|html)$/.exec(path);
+    if (keptPage) {
+      const pages = this.keptVisualPages[decodeURIComponent(keptPage[1])];
+      if (!pages) return error("not_found", "No kept doc", 404);
+      if (keptPage[2] === "versions") return json({ versions: pages.map(({ html, ...version }) => ({ ...version, saved: html !== null })) });
+      const page = query.rev === undefined ? pages[0] : pages.find(({ rev }) => rev === Number(query.rev));
+      return page?.html == null ? error("not_found", "No saved page", 404)
+        : new Response(page.html, { headers: { "Content-Type": "text/html" } });
+    }
     // A Library design shared from here: its plan's visual (routes_visuals.library_design_plan).
     if ((m = path.match(/^\/library\/designs\/([^/]+)\/plan$/))) {
       const plan = this.libraryPlans.get(m[1]);
@@ -4635,6 +4645,8 @@ export class FakeDaemon {
   chatStaged = new Map<string, { conv: string; name: string; bytes: Uint8Array<ArrayBuffer> }>();
   /* r2: each decision on a rule suggestion or an outside agent's proposal (POST /chat/suggestions/{id}/decide). */
   chatDecisions: { suggestion: string; action: string; scope?: string; conv: string; expect_undecided?: boolean }[] = [];
+  /* The team's undecided rule suggestions, as GET /chat/suggestions lists them. */
+  chatSuggestions: { suggestion: string; text: string; repo: string | null; branches: number; people: string[] | number; at: number | null }[] = [];
   /* What each rule suggestion's card reads as, by "suggestion conv". */
   chatRuled = new Map<string, { decision: string; rule: string | null; committed: string | null }>();
   /* Conversations this device made whose member event (which sets joined_at) the server has not sent yet. */
@@ -4654,12 +4666,14 @@ export class FakeDaemon {
   }
 
   /* A conversation as routes_chat._conv_dto answers it: every field, `unread` from its head and read marker,
-     and each link with this machine's checkout of it (repo_root) when the machine has one. */
+     `unread_messages` from the messages by someone else past that marker, and each link with this machine's
+     checkout of it (repo_root) when the machine has one. */
   private chatConvOut(chat: FakeChat, c: ChatConvDTO): Record<string, unknown> {
     const known = (address: string) => (this.data.repos ?? []).find((r) => chatAddress(chat, r.repo_root) === address)?.repo_root ?? null;
+    const theirs = (chat.messages[c.conv] ?? []).filter((m) => m.seq > (c.read_seq ?? 0) && !m.deleted && m.by?.sub !== chat.state.me?.sub).length;
     return filled({ type: null, visibility: null, name: null, topic: null, state: null, head: 0, floor: 0, read_seq: 0,
       mentions: 0, muted: false, joined_at: null, ended_at: null, slack: false, slack_channel: null, version: null,
-      unread: (c.head ?? 0) > (c.read_seq ?? 0), behind: false, company: false }, {
+      unread: (c.head ?? 0) > (c.read_seq ?? 0), unread_messages: theirs, behind: false, company: false }, {
       ...c, links: (c.links ?? []).map((l) => ({ address: l.address, repo_root: l.repo_root ?? known(l.address) })) });
   }
 
@@ -4905,13 +4919,10 @@ export class FakeDaemon {
       Object.assign(rules, { version: rules.version + 1, updated_by: me ?? null, updated_at: now() });
       return { name, version: rules.version };
     };
-    // r2: what a channel decided on a rule suggestion's card, as the server keeps it.
-    const card = path.match(/^\/chat\/suggestions\/([^/]+)$/);
-    if (card && method === "GET") {
-      if (!inConv(query.conv ?? "")) return notMember();
-      const made = this.chatRuled.get(`${decodeURIComponent(card[1])} ${query.conv}`);
-      const rule = chat.rules?.rules.find((r) => r.name === made?.rule);
-      return json({ decision: made?.decision ?? null, rule: rule ?? null, waiting: !made, committed: made?.committed ?? null });
+    // r2: the team's undecided rule suggestions (GET /chat/suggestions): a decided one is no longer listed.
+    if (path === "/chat/suggestions" && method === "GET") {
+      const decided = [...this.chatRuled.keys()].map((key) => key.split(" ")[0]);
+      return json({ suggestions: this.chatSuggestions.filter((s) => !decided.includes(s.suggestion)) });
     }
     // r2: a rule suggestion's decision (Add, with a scope, Not now, or undo), or an outside agent's proposal's (Add
     // accepts it, Not now rejects it). What lands in a checkout (scope repo, a learning) needs one here.

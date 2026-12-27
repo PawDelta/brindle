@@ -4,6 +4,7 @@ import { afterEach, expect, it, vi } from "vitest";
 import type { AccountInfo, DaemonClient, LibraryPerson } from "../../api/client";
 import { DocsView } from "../Knowledge/DocsView";
 import { docs, library } from "./libraryFake";
+import { Face } from "./parts";
 
 afterEach(() => {
   cleanup();
@@ -15,7 +16,7 @@ const REVIEWS: Record<string, object> = {
   cloud: { rev: 3, ready: false, reviewers: [{ sub: "u_dana" }, { sub: "u_sam" }], sign_offs: [{ sub: "u_dana", rev: 3 }] },
   outbox: { ready: false, reviewers: [{ sub: "u_sam" }] },
   // Its author is named by the plan's own ownership block.
-  release: { ready: false, ownership: { author: { id: "u_ada", name: "Ada Park" }, owner: null } },
+  release: { ready: false, ownership: { author: { id: "u_ada", name: "Ada Jane Park" }, owner: null } },
 };
 const DANA: LibraryPerson = { sub: "u_dana", display_name: "Dana Kim", email: "dana@x.com" };
 /* The daemon names a comment's author where the record does, and else sends its placeholder. */
@@ -48,11 +49,13 @@ it("names the people in the filters, on the cards and in the reader, and shows n
   const client = daemon();
   render(<DocsView client={client} />);
   fireEvent.click(within(screen.getByRole("group", { name: "View" })).getByRole("button", { name: "Board" }));
-  await waitFor(() => expect(options("Author")).toEqual(["A teammate", "A teammate (2)", "Ada Park", "You"]));
+  await waitFor(() => expect(options("Author")).toEqual(["A teammate", "A teammate (2)", "Ada Jane Park", "You"]));
   await waitFor(() => expect(options("Reviewer")).toEqual(["A teammate", "Dana Kim"]));
   const card = (id: string) => screen.getByTestId("library-board").querySelector<HTMLElement>(`[data-doc="${id}"]`)!;
-  expect(card("release").textContent).toContain("Ada Park");
+  expect(card("release").textContent).toContain("Ada Jane Park");
   expect(within(card("cloud")).getByTitle("Dana Kim")).toBeTruthy();
+  // The first and last names' letters, as every other avatar has them.
+  expect(within(card("release")).getByTitle("Ada Jane Park").textContent).toBe("AP");
   expect(readable()).not.toContain("u_");
 
   // The option's value is still the id: picking a name filters by that person.
@@ -68,6 +71,11 @@ it("names the people in the filters, on the cards and in the reader, and shows n
   const comments = screen.getByRole("region", { name: "Comments" });
   expect([...comments.querySelectorAll("b")].map((b) => b.textContent)).toEqual(["Dana Kim", "Eve Stone"]);
   expect(readable()).not.toContain("u_");
+});
+
+it("names the people in a plan opened in the design reader", async () => {
+  render(<DocsView client={daemon()} doc="cloud" design designReader={() => <Face sub="u_dana" />} />);
+  expect(await screen.findByTitle("Dana Kim")).toBeTruthy();
 });
 
 it("reads the member list again with the next listing after a read that failed", async () => {

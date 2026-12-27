@@ -146,6 +146,8 @@ const SCENES: Record<string, Route> = {
   "knowledge-map": { screen: "knowledge", view: "map" },
   "knowledge-record": { screen: "knowledge", view: "decisions" },
   "knowledge-search": { screen: "knowledge", view: "decisions" },
+  // Team rules with two undecided suggestions: one for a repository, one for the whole team.
+  "knowledge-suggested": { screen: "knowledge", view: "rules" },
   settings: { screen: "settings" },
   // Settings › Library for the Library and sharing UX review (shots/libraryUx.ts).
   "settings-library": { screen: "settings" },
@@ -333,7 +335,18 @@ if (scene === "plan-versions") {
   } });
 }
 if (scene === "library-kept") {
-  daemon.keptVisualRows = [{ id: "k_1", title: "Release flow", from_session_name: "Ship it", repo: REPO, answer: null, kept_at: Date.now() / 1000 }];
+  const at = Date.now() / 1000;
+  daemon.keptVisualRows = [{ id: "k_1", title: "Release flow", from_session_name: "Ship it", repo: REPO, answer: null, kept_at: at }];
+  const flow = (heading: string, steps: string[]) => `<style>
+    body{background:#191b20;color:#eee;font:16px/1.6 system-ui;margin:8% auto;padding:0 8%;max-width:640px}
+    small{color:#a1cbb5;letter-spacing:.12em}h1{font:36px Georgia}li{padding:16px 8px;border-top:1px solid #41454c}
+    </style><small>DESKTOP RELEASE</small><h1>${heading}</h1><ol>${steps.map(step => `<li>${step}</li>`).join("")}</ol>`;
+  daemon.keptVisualPages.k_1 = [
+    { rev: 4, at, by: "Dana", html: flow("Gate the release on CI", ["Build and test the release candidate.", "Tag the passing commit.", "Publish the signed installers."]) },
+    { rev: 3, at: at - 3600, by: "Alex", html: null },
+    { rev: 2, at: at - 86400, by: "Alex", html: flow("Tag the candidate first", ["Tag the release commit.", "Run CI against the tag.", "Publish when all checks pass."]) },
+    { rev: 1, at: at - 90000, by: "Dana", html: flow("Manual release", ["Build the installers locally.", "Upload the release."]) },
+  ];
 }
 if (scene === "knowledge-map") {
   // The reported 0.5.12 account has no hosted docs in any of its scopes.
@@ -443,6 +456,16 @@ if (scene.startsWith("media-")) {
 }
 // The a6 demo pause lives in the fixtures only: the live engine starts with none.
 if (scene === "media-pause" || scene === "media-accounts") daemon.mediaPauses = { a6: PAUSES.a6 };
+// The Library's Team rules with two undecided suggestions: one for a repository, one for the whole team.
+if (scene === "knowledge-suggested") {
+  Object.assign(daemon.data, teamChatScene());
+  daemon.data.chat!.rules = { rules: [{ name: "team/check-inputs", text: "Validate every input at the edge of the service.", scope: { kind: "org" } }], version: 1 };
+  daemon.chatSuggestions = [
+    { suggestion: "sg_timeout", text: "Set a timeout on every HTTP call.", repo: "github.com/acme/search", branches: 3, people: ["Maya Chen", "Sam Ortiz"], at: Date.now() / 1000 - 3600 },
+    { suggestion: "sg_names", text: "Name test files after the module they cover.", repo: null, branches: 0, people: ["Maya Chen"], at: Date.now() / 1000 - 7200 },
+  ];
+}
+
 // A repo with no knowledge yet: the empty state that says how it gets there.
 if (scene === "knowledge-empty") {
   daemon.data.decisions = [];

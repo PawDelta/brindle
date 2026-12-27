@@ -236,15 +236,33 @@ def test_native_lead_claims_a_generated_follow_up_without_folding_visuals(db, ro
     assert supervisor.take_turn_input(db, "boss").person
     assert visuals.to_dto(db, visuals.get(db, v["id"]))["answered_in_chat"] is False
 
+    def person_turn():
+        return db.conn.execute("SELECT COALESCE(MAX(turn),0) FROM visual_person_turns WHERE root_id='boss'").fetchone()[0]
+
+    # A visual answer counts as input. Accepting an offer queues the
+    # supervisor's own question, which must not count as another chat turn.
+    assert person_turn() == 1
+    monkeypatch.setattr(visual_offers.config, "visuals_setting", lambda: "on")
+    offer = visual_offers.offer(db, db.get_agent("boss"), "Which layout?", "layout")
+    visual_offers.resolve(db, "boss", offer["id"], True)
+    assert supervisor.take_turn_input(db, "boss").person
+    assert person_turn() == 1
+
+    # A plan decision carries the person's identity, but its generated text
+    # is not a chat reply to an unrelated visual.
+    with db.tx() as c:
+        mid = db.enqueue("boss", "Tag first", supervisor.PERSON_SENDER)
+        c.execute("INSERT INTO plan_messages (message_id) VALUES (?)", (mid,))
+    assert supervisor.take_turn_input(db, "boss").person
+    assert visuals.to_dto(db, visuals.get(db, v["id"]))["answered_in_chat"] is False
+
     agents.send_message(db, "boss", "Tag first", person=True)
     assert supervisor.take_turn_input(db, "boss").person
     assert visuals.to_dto(db, visuals.get(db, v["id"]))["answered_in_chat"] is True
 
 
 def test_worker_inbox_keeps_who_sent_each_message(db, root, monkeypatch):
-    """A native worker's drawn view tells brindle's messages from the person's, between turns and
-    mid-turn, as they are really sent (a pipeline task with no sending agent, the app's message
-    box); what its model reads is the queued text, as before."""
+    """Both the model and the drawn view distinguish app messages from pipeline tasks."""
     db.add_workspace(Workspace("wsw", root.repo_root, "wsw", "worktree", "feat/farewell", "main", root.repo_root,
                                None, "wsw", 1))
     db.add_agent(Agent("w1", "wsw", "developer", "native", "boss", "assign", "idle", "@1", None, time.time(),
@@ -283,7 +301,8 @@ def test_worker_inbox_keeps_who_sent_each_message(db, root, monkeypatch):
     log = events.read(db.get_agent("w1").transcript_path)["events"]
     said = [(e["type"], e.get("sender")) for e in log if e["type"] == "turn_start" or e.get("kind") == "message"]
     assert said == [("turn_start", "brindle"), ("note", supervisor.PERSON_SENDER), ("turn_start", supervisor.PERSON_SENDER)]
-    assert read == [task, "brindle delivered this message:\n\nKeep it on stderr.", "Why stderr?"]
+    lead = "brindle delivered this message from the person running brindle:\n"
+    assert read == [task, lead + "Keep it on stderr.", lead + "Why stderr?"]
 
 
 class _NoTools:

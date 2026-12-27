@@ -1791,9 +1791,16 @@ class ProposalsApi(FakeApi):
             reply["create_in_library"] = {"what": "backlog_item", "title": "Nightly fuzzing", "text": "Fuzz it nightly."}
         return reply
 
+    def suggestions(self) -> dict:
+        """The team's undecided suggestions: the one the repo-add tests decide, with its repository."""
+        return {"suggestions": [{"suggestion": "sg_1", "text": "Pin the parser.", "repo": "github.com/acme/search",
+                                 "branches": 1, "people": [], "at": 1}]}
+
     def decide(self, suggestion: str, body: dict) -> dict:
         """A pooled finding's suggestion added with scope ``repo``: the text, for the person's checkout."""
-        return {"decided": "added", "apply_in_repo": {"kind": "rule", "repo": "github.com/acme/search", "text": body["text"]}}
+        if "conv" in body:
+            raise chat_link.ChatError(409, "conv_not_allowed")          # a team suggestion names no conversation
+        return {"decided": "add", "apply_in_repo": {"repo": "github.com/acme/search", "text": body["text"]}}
 
 
 def _checkout(db, tmp_path) -> Path:
@@ -1864,11 +1871,25 @@ def test_r2_a_suggestion_added_for_one_repository_is_written_in_its_checkout(db,
     answers where (it answered 400: its reply was changed after it was made, and the DTO is frozen)."""
     from brindle import chat_cache
 
-    signed_in(monkeypatch, ProposalsApi())
+    api = ProposalsApi()
+    signed_in(monkeypatch, api)
     chat_cache.apply_events(db, ORG, CONV, [{"t": "message", "seq": 1, "id": f"{CONV}:1", "at": 1, "kind": "suggestion",
                                              "text": "Pin the parser.", "by": {"kind": "brindle"},
                                              "rule": {"suggestion": "sg_1", "repo": "github.com/acme/search"}}])
     checkout = _checkout(db, tmp_path)
+    address = "github.com/acme/search"
+    assert chat_cache.keep_conv(db, ORG, CONV, {"links": [address]})
+
+    def upload(sender, index):
+        sender.indexed_rules = index["rules"]
+        if chat_link.cache_lock.acquire(blocking=False):
+            try:
+                chat_cache.set_person(db, ORG, "me", {"sub": "another-member"})
+            finally:
+                chat_link.cache_lock.release()
+
+    monkeypatch.setattr(chat_link.ChatApi, "push_index", upload)
+    monkeypatch.setattr(api, "push_index", functools.partial(upload, api), raising=False)
     client = TestClient(Starlette(routes=CHAT_ROUTES))
     added = client.post("/v1/chat/suggestions/sg_1/decide",
                         json={"action": "add", "scope": "repo", "text": "Pin the parser.", "conv": CONV})
@@ -1876,21 +1897,194 @@ def test_r2_a_suggestion_added_for_one_repository_is_written_in_its_checkout(db,
     committed = Path(added.json()["committed"])
     assert committed.resolve().is_relative_to(checkout.resolve())
     assert "Pin the parser." in committed.read_text()
+    assert chat_cache.person(db, ORG, "me")["sub"] == "another-member"
+    assert [rule["id"] for rule in api.indexed_rules] == ["sg_1"]
+    assert chat_cache.person(db, ORG, f"index:{address}") is None
 
 
-def test_a_suggestion_is_read_as_the_server_has_it_and_undone(db, tmp_path, monkeypatch):
-    """A card shows what the server says was decided. A first decision never replaces a colleague's, this
-    machine's file is named once the rule is in it, a repo add whose answer was lost is finished by undoing
-    it and adding again, and adding again with other text leaves one entry, the new one."""
+def test_a_new_team_suggestion_added_for_one_repository_is_written_in_its_checkout(db, tmp_path, monkeypatch):
+    """A team suggestion has no cached card on this machine: its repository comes from the server's list, so a
+    repo-scope Add is written in the checkout the list names (it answered no_checkout while it read the card)."""
+    api = ProposalsApi()
+    signed_in(monkeypatch, api)
+    listed = {"suggestions": [{"suggestion": "sg_new", "text": "Pin the parser.", "repo": "github.com/acme/search",
+                               "branches": 2, "people": [], "at": 1}]}
+    monkeypatch.setattr(api, "suggestions", lambda: listed, raising=False)
+    checkout = _checkout(db, tmp_path)
+    client = TestClient(Starlette(routes=CHAT_ROUTES))
+    added = client.post("/v1/chat/suggestions/sg_new/decide",
+                        json={"action": "add", "scope": "repo", "text": "Pin the parser.", "expect_undecided": True})
+    assert added.status_code == 200, added.text
+    assert Path(added.json()["committed"]).resolve().is_relative_to(checkout.resolve())
+
+
+@pytest.mark.variant("a stale Library page: its Add overrode what a teammate had since decided")
+def test_a_repo_add_for_a_suggestion_no_longer_listed_is_refused_before_the_server_decides(db, tmp_path, monkeypatch):
+    """A Library that still shows a suggestion a teammate has since decided or undone: its repo Add is refused
+    without asking the server, so the team's decision is left as it is."""
+    api = ProposalsApi()
+    signed_in(monkeypatch, api)
+    monkeypatch.setattr(api, "suggestions", lambda: {"suggestions": []}, raising=False)
+    asked: list[dict] = []
+    monkeypatch.setattr(api, "decide", lambda suggestion, body: asked.append(body) or {"decided": "added"})
+    client = TestClient(Starlette(routes=CHAT_ROUTES))
+    refused = client.post("/v1/chat/suggestions/sg_gone/decide",
+                          json={"action": "add", "scope": "repo", "text": "Pin the parser.", "expect_undecided": True})
+    assert (refused.status_code, refused.json()["error"]["code"]) == (409, "already_decided")
+    assert asked == []
+
+
+@pytest.mark.parametrize("outcome,status", [
+    pytest.param("lost_reply", 503, marks=pytest.mark.variant("the reply was lost after the server decided: the repository never got the rule")),
+    pytest.param("first_send_refused", 429, marks=pytest.mark.variant("the first send has no definitive refusal")),
+    pytest.param("replay_refused", 503, marks=pytest.mark.variant("a rate limit cannot erase an earlier acceptance")),
+    pytest.param("proxy_refused", 503, marks=pytest.mark.variant("a proxy refusal cannot erase an earlier acceptance")),
+    pytest.param("chat_off", 503, marks=pytest.mark.variant("a server 403 cannot erase an Add that already counts")),
+    pytest.param("not_now", 403, marks=pytest.mark.variant("a proxy's 403, then a teammate's Not now: the kept Add must not write the rule")),
+    ("empty_reply", 502),
+    ("stopped", 500),
+    pytest.param("write_failed", 500, marks=pytest.mark.variant("a full disk after the server decided: the rule was lost")),
+    pytest.param("undone_after_write_failed", 500, marks=pytest.mark.variant("undone elsewhere since: the old text was added again")),
+    pytest.param("colleague_added", 503, marks=pytest.mark.variant("a teammate's different text won: ours must not be written")),
+    ("checkout_removed", 503),
+])
+def test_repository_add_recovers_a_durable_decision(db, tmp_path, monkeypatch, outcome, status):
+    from brindle import learned_rules
+    from brindle.pro.auth import TransportError
+
+    api = ProposalsApi()
+    signed_in(monkeypatch, api)
+    checkout = _checkout(db, tmp_path)
+    listed = api.suggestions()
+    decision = None
+    accepted_body = None
+    calls = 0
+    text = "Edited rule."
+    applied_text = "Accepted server text." if outcome in ("write_failed", "undone_after_write_failed") else text
+    answer = None
+
+    def suggestions():
+        return {"suggestions": []} if decision else listed
+
+    def decide(key, body):
+        nonlocal calls, decision, accepted_body, answer
+        calls += 1
+        if (outcome, calls) in (("first_send_refused", 1), ("replay_refused", 2)):
+            raise chat_link.ChatError(429, "rate_limited")
+        if outcome == "proxy_refused" and calls == 2:
+            raise chat_link.ChatError(404, "http_404")
+        if outcome == "chat_off" and calls == 1:
+            raise TransportError("lost reply")
+        if outcome == "chat_off" and calls == 2:  # the first request lands after the second listed the suggestion
+            decision, accepted_body = "our_add", dict(body)
+            answer = {"decided": "add", "apply_in_repo": {"repo": listed["suggestions"][0]["repo"], "text": text}}
+            raise chat_link.ChatError(403, "chat_off")
+        if decision and (decision != "our_add" or body != accepted_body):
+            raise chat_link.ChatError(409, "already_decided", reply={"decision": decision})
+        if decision:
+            return answer
+        if outcome == "not_now" and calls == 1:
+            raise chat_link.ChatError(403, "http_403")
+        if outcome == "empty_reply" and calls == 1:
+            return {}
+        if outcome == "colleague_added" and calls == 1:
+            raise TransportError("lost reply")
+        decision, accepted_body = "our_add", dict(body)
+        rule = listed["suggestions"][0]
+        answer = {"decided": "add", "apply_in_repo": {"repo": rule["repo"],
+                  "text": applied_text if outcome == "write_failed" or (outcome == "undone_after_write_failed" and calls == 1)
+                  else body.get("text", rule["text"])}}
+        if outcome in ("lost_reply", "replay_refused", "proxy_refused", "colleague_added", "checkout_removed") and calls == 1:
+            raise TransportError("lost reply")
+        if outcome == "stopped" and calls == 1:
+            raise OSError("daemon stopped before recording the reply")
+        return answer
+
+    def disk_full(path, data):
+        raise OSError("disk full")
+
+    monkeypatch.setattr(api, "suggestions", suggestions)
+    monkeypatch.setattr(api, "decide", decide)
+    client = TestClient(Starlette(routes=CHAT_ROUTES))
+    body = {"action": "add", "scope": "repo", **({"text": text} if outcome != "stopped" else {})}
+    with monkeypatch.context() as patch:
+        if outcome in ("write_failed", "undone_after_write_failed"):
+            patch.setattr(learned_rules, "_replace_file", disk_full)
+        response = client.post("/v1/chat/suggestions/sg_1/decide", json=body)
+    assert response.status_code == status, response.text
+    assert calls == 1 and not learned_rules.written_team_rule(str(checkout), "sg_1")
+
+    if outcome == "not_now":
+        decision = "not_now"  # a teammate decided while the daemon had no answer
+    if outcome == "colleague_added":
+        decision = "add:repo"  # a teammate added different text after our request was lost
+    if outcome == "undone_after_write_failed":
+        decision = None
+    signed_in(monkeypatch, api)  # a new link reads the same durable state
+    read = client.get("/v1/chat/suggestions")
+    assert read.status_code == 200, read.text
+    cards = read.json()["suggestions"]
+    assert cards
+    if outcome in ("write_failed", "checkout_removed"):
+        assert len(cards) == 1
+        assert cards[0]["suggestion"] == "sg_1"
+        assert cards[0]["repo"] == listed["suggestions"][0]["repo"]
+        assert cards[0]["text"] == (applied_text if outcome == "write_failed" else text)
+    assert calls == 1 and not learned_rules.written_team_rule(str(checkout), "sg_1")
+    if outcome == "undone_after_write_failed":
+        added = client.post("/v1/chat/suggestions/sg_1/decide", json={**body, "text": "A new edit."})
+        assert added.status_code == 200, added.text
+        assert "A new edit." in learned_rules.written_team_rule(str(checkout), "sg_1").read_text()
+        assert client.get("/v1/chat/suggestions").json()["suggestions"] == []
+        return
+    with monkeypatch.context() as patch:
+        if outcome == "checkout_removed":
+            patch.setattr("brindle.daemon.routes_chat._repo_roots", lambda db, addresses: {})
+        added = client.post("/v1/chat/suggestions/sg_1/decide", json={**body, "text": "Another edit."} if outcome == "write_failed" else body)
+    if outcome == "checkout_removed":
+        assert added.status_code == 409
+        assert calls == 1 and not learned_rules.written_team_rule(str(checkout), "sg_1")
+        assert db.chat_intent(ORG, api.sub, "suggestion:sg_1") is not None
+        return
+    if outcome == "replay_refused":
+        assert added.status_code == 429
+        assert not learned_rules.written_team_rule(str(checkout), "sg_1")
+        added = client.post("/v1/chat/suggestions/sg_1/decide", json=body)
+    if outcome in ("proxy_refused", "chat_off"):
+        assert added.status_code == (404 if outcome == "proxy_refused" else 403)
+        assert client.get("/v1/chat/suggestions").json()["suggestions"]
+        assert not learned_rules.written_team_rule(str(checkout), "sg_1")
+        added = client.post("/v1/chat/suggestions/sg_1/decide", json=body)
+    if outcome not in ("not_now", "colleague_added"):
+        assert added.status_code == 200, added.text
+    else:
+        assert added.status_code == 409
+
+    path = learned_rules.written_team_rule(str(checkout), "sg_1")
+    if outcome in ("not_now", "colleague_added"):
+        assert path is None
+    else:
+        assert path and path.read_text().count("Pin the parser." if outcome == "stopped" else applied_text) == 1
+    assert client.get("/v1/chat/suggestions").json()["suggestions"] == []
+    if outcome == "colleague_added":
+        assert db.chat_intent(ORG, api.sub, "suggestion:sg_1") is None
+    assert calls == {"replay_refused": 3, "proxy_refused": 3, "chat_off": 3}.get(outcome, 2)
+
+
+def test_a_team_suggestion_is_listed_until_decided_and_undone(db, tmp_path, monkeypatch):
     from brindle import chat_cache, learned_rules
 
     api = ProposalsApi()
     signed_in(monkeypatch, api)
-    server = {"decided": None, "lose": False}
+    server = {"decided": None}
 
     def call(method, tail, body=None):
         if method == "GET":
-            return {"decision": server["decided"], "rule": None, "waiting": not server["decided"]}
+            card = {"suggestion": "sg_1", "text": "Pin the parser.", "repo": "github.com/acme/search",
+                    "branches": 1, "people": [], "at": 1}
+            return {"suggestions": [] if server["decided"] else [card]}
+        if "conv" in body:
+            raise chat_link.ChatError(409, "conv_not_allowed")          # a team suggestion names no conversation
         if body["action"] == "undo":
             if server["decided"] not in (None, body["expect"]):
                 raise chat_link.ChatError(409, "already_decided", reply={"decision": server["decided"]})
@@ -1899,48 +2093,52 @@ def test_a_suggestion_is_read_as_the_server_has_it_and_undone(db, tmp_path, monk
         if "expect_undecided" in body and server["decided"]:
             raise chat_link.ChatError(409, "already_decided", reply={"decision": server["decided"]})
         server["decided"] = "not_now" if body["action"] == "not_now" else f"add:{body['scope']}"
-        if server["lose"]:
-            server["lose"] = False
-            raise chat_link.ChatError(503, "unavailable")
-        return {"decided": body["action"], **({"apply_in_repo": {"text": body["text"]}} if body.get("text") else {})}
+        return {"decided": body["action"], **({"apply_in_repo": {"repo": "github.com/acme/search", "text": body["text"]}}
+                                             if body.get("text") else {})}
 
     monkeypatch.setattr(api, "_call", call, raising=False)
     monkeypatch.setattr(api, "decide", functools.partial(chat_link.ChatApi.decide, api))
-    monkeypatch.setattr(api, "suggestion", functools.partial(chat_link.ChatApi.suggestion, api), raising=False)
+    monkeypatch.setattr(api, "suggestions", functools.partial(chat_link.ChatApi.suggestions, api), raising=False)
     chat_cache.apply_events(db, ORG, CONV, [{"t": "message", "seq": 1, "id": f"{CONV}:1", "at": 1, "kind": "suggestion",
                                              "text": "Pin the parser.", "by": {"kind": "brindle"},
                                              "rule": {"suggestion": "sg_1", "repo": "github.com/acme/search"}}])
     checkout = _checkout(db, tmp_path)
     client = TestClient(Starlette(routes=CHAT_ROUTES))
 
-    def read() -> tuple:
-        got = client.get("/v1/chat/suggestions/sg_1", params={"conv": CONV})
+    def undecided() -> bool:
+        got = client.get("/v1/chat/suggestions")
         assert got.status_code == 200, got.text
-        return got.json()["decision"], got.json()["committed"]
+        return any(s["suggestion"] == "sg_1" for s in got.json()["suggestions"])
 
     def press(**body):
-        return client.post("/v1/chat/suggestions/sg_1/decide", json={"conv": CONV, **body})
+        return client.post("/v1/chat/suggestions/sg_1/decide", json=body)     # as the Library sends it: no conv
 
     add = {"action": "add", "scope": "repo", "text": "Pin the parser.", "expect_undecided": True}
     learned_rules.write_team_rule(db, str(checkout), "sg_0", "Keep this one.")
     declined = press(action="not_now", expect_undecided=True)
     assert declined.status_code == 200, declined.text
-    assert read() == ("not_now", None)
+    assert not undecided()
 
     theirs = press(**add)
     assert (theirs.status_code, theirs.json()["error"]["code"]) == (409, "already_decided")
     assert press(action="undo", expect="add:org").status_code == 409       # decided otherwise since
     assert press(action="undo", expect="not_now").status_code == 200
-    assert read() == (None, None)
+    assert undecided()
 
-    server["lose"] = True
-    assert press(**add).status_code == 503
-    assert read() == ("add:repo", None)                                    # decided, and not written here
+    def disk_full(path, data):
+        raise OSError("disk full")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(learned_rules, "_replace_file", disk_full)
+        assert press(**add).status_code == 500
     assert press(action="undo", expect="add:repo").status_code == 200
+    assert undecided()
+    assert not learned_rules.written_team_rule(str(checkout), "sg_1")
+
     added = press(**add)
     assert added.status_code == 200, added.text
     assert Path(added.json()["committed"]).resolve().is_relative_to(checkout.resolve())
-    assert read() == ("add:repo", added.json()["committed"])
+    assert not undecided()
     assert press(action="undo", expect="add:repo").status_code == 200
     assert press(**{**add, "text": "Pin the parser version."}).status_code == 200
     pack = Path(added.json()["committed"]).read_text()

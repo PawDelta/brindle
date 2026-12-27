@@ -28,6 +28,9 @@ export interface NewDraft {
   repo?: string;
   /* The project the person chose, to come back to: the last one picked, added or written for. Not one only shown. */
   picked?: string;
+  /* The latest pick or add itself, a new object each time: tells a held start that one was made since it was
+     held, which `picked` can't (typing writes it too, and it may name the same project from before). */
+  chose?: { repo: string };
   /* What is said of files that weren't attached: the draft's, like its files, whichever project is shown. */
   filesError: string | null;
   attempt: number;

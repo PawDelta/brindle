@@ -194,18 +194,9 @@ def _org(repo_root: str | None, lim: budget.Limits | None) -> Org | None:
 
 
 def collect(repo_root: str | None) -> Remote:
-    """Everything that may touch the network. Each part fails on its own."""
+    """Everything that may touch the network. Each part fails on its own. The
+    providers' usage isn't asked for here (the daemon does, for every session)."""
     out = Remote(at=time.time())
-    try:
-        from brindle import quota
-
-        quota.refresh_claude_usage()     # throttled; slow, so only ever on this thread
-    except Exception:  # noqa: BLE001
-        log.debug("brindle watch: no claude /usage", exc_info=True)
-    try:
-        quota.refresh_antigravity_usage()
-    except Exception:  # noqa: BLE001
-        log.debug("brindle watch: no agy /usage", exc_info=True)
     if repo_root:
         try:
             from brindle.config import load_repo_config

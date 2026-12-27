@@ -73,5 +73,6 @@ def test_recover_plan_delivery_pulls_only_unclaimed_messages(db, session, monkey
     assert db.message_delivered(decision) and not db.message_delivered(offer["id"])
     # A pane-only supervisor can still recover the unclaimed offer without a native inbox.
     db.update_agent(boss.id, provider="claude")
-    assert json.loads(recover_plan_delivery())["messages"] == [offer["body"]]
+    assert json.loads(recover_plan_delivery())["messages"] == [
+        "brindle delivered this message from the person running brindle:\n" + offer["body"]]
     assert db.message_delivered(offer["id"])
