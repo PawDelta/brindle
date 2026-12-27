@@ -131,6 +131,13 @@ it("version history of a kept doc draws an inert picture only for a row near vie
   expect(drawn(rows[2])).toBeTruthy();
   await scrollTo(rows[2], "away");
   expect(drawn(rows[2])).toBeNull();
+  // A record queued before History closed still reaches a disconnected observer.
+  const queued = observers.filter(o => !o.margin && rows[2].contains(o.target!));
+  fireEvent.keyDown(window, { key: "Escape" });
+  read.mockClear();
+  await act(async () => queued.forEach(o => o.callback([{ isIntersecting: true } as IntersectionObserverEntry], {} as IntersectionObserver)));
+  expect(queued.length).toBe(1);
+  expect(read).not.toHaveBeenCalled();
 });
 
 it("version history of a kept doc never reads the picture of a row scrolled off while it waited", async () => {

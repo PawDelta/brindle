@@ -72,9 +72,11 @@ function Picture({ client, id, rev, load, root }: { client: KeptVisualsClient; i
     // that frees before React renders can't start one the row has already given up.
     type Read = { begun: boolean; cancel(): void };
     let read: Read | null = null;
+    // disconnect() still delivers a record already queued: a row that is gone asks for nothing.
+    let gone = false;
     const drop = () => { read?.cancel(); read = null; setPage(null); };
     const want = () => {
-      if (read) return;
+      if (gone || read) return;
       const mine: Read = { begun: false, cancel: () => {} };
       read = mine;
       mine.cancel = load(() => {
@@ -90,7 +92,7 @@ function Picture({ client, id, rev, load, root }: { client: KeptVisualsClient; i
     const near = new IntersectionObserver(entries => { if (!entries.at(-1)!.isIntersecting) drop(); }, { root: root.current, rootMargin: "400px 0px" });
     seen.observe(element);
     near.observe(element);
-    return () => { seen.disconnect(); near.disconnect(); drop(); };
+    return () => { gone = true; seen.disconnect(); near.disconnect(); drop(); };
   }, [client, id, rev, load, root]);
   return <span ref={box} aria-hidden data-testid="kept-picture"
     className="pointer-events-none block h-[72px] w-28 shrink-0 overflow-hidden rounded-[3px] bg-canvas ring-1 ring-line group-aria-pressed:ring-line-strong">
