@@ -2637,15 +2637,17 @@ def _unshipped(db, plan_id: str, v: dict) -> str:
 
 def follow_mark(db, c, plan_id: str, held: dict, review: dict, at: float) -> None:
     """The Library's shipped mark, on the latest version, in the transaction that stores its
-    ownership fields (``review``, over ``held``). A mark made here before the plan was shared stays
-    until the Library moves the plan."""
+    ownership fields (``review``, over ``held``). The Library keeps its mark until a Build or a move
+    back, so one already held isn't put on a version approved since. A mark made here before the plan
+    was shared stays until the Library moves the plan."""
     from brindle import plans
 
     v = db.latest_plan_version(plan_id)
     if v is None:
         return
     if _marked_shipped(review):
-        if v["state"] in (plans.V_APPROVED, plans.V_BUILDING, plans.V_PAUSED):
+        new = not _marked_shipped(held) or held.get("moved") != review.get("moved")
+        if new and v["state"] in (plans.V_APPROVED, plans.V_BUILDING, plans.V_PAUSED):
             _mark_version(c, plan_id, v["version"], plans.V_SHIPPED, at)
     elif v["state"] == plans.V_SHIPPED and (_marked_shipped(held) or _moved_back(review)):
         _mark_version(c, plan_id, v["version"], _unshipped(db, plan_id, v), at)
