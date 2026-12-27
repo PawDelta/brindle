@@ -19,6 +19,7 @@
 import { randomInt } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import { expect, test, type Browser, type BrowserContext, type Locator, type Page } from "@playwright/test";
+import { leaveRail } from "./rail";
 
 type Who = "owner" | "member";
 
@@ -183,7 +184,7 @@ async function level(who: Who, value: "all" | "mentions") {
   await choice.click();
   await expect(choice).toBeChecked();
   await expect(choice).toBeEnabled();
-  await sidebar(p).getByRole("button", { name: "← Sessions" }).click();
+  await leaveRail(p);
   await toInbox(p);
 }
 
@@ -735,6 +736,8 @@ test.describe("house style", () => {
     // Settings: a rail down the side, not tabs across the top.
     await openSettings(owner, "Notifications");
     await expect(owner.getByRole("tablist", { name: "Settings" })).toHaveAttribute("aria-orientation", "vertical");
-    await sidebar(owner).getByRole("button", { name: "← Sessions" }).click();
+    await leaveRail(owner);
+    // Settings was opened from the channel, so that is where Back goes.
+    await expect(owner.getByTestId("channel-header")).toBeVisible();
   });
 });

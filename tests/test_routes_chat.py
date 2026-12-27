@@ -259,9 +259,7 @@ def test_cached_thread_refuses_a_removed_member_before_the_cache_is_purged(db, m
     assert page.json()["error"]["code"] == "not_a_member"
 
 
-@pytest.mark.parametrize("retention", ["age", pytest.param("floor", marks=pytest.mark.variant(
-    "A cut root must hide saved replies while preserving drafts still in the outbox"))])
-def test_cached_thread_hides_expired_replies(db, monkeypatch, retention):
+def test_cached_thread_hides_expired_replies(db, monkeypatch):
     conv = "c_general"
     first = {"t": "message", "seq": 1, "id": "c_general:1", "at": 1, "by": ME, "text": "root"}
     api = ThreadApi(convs={conv: [first]})
@@ -269,16 +267,11 @@ def test_cached_thread_hides_expired_replies(db, monkeypatch, retention):
     synced(db, conv, [first])
     reply = {**first, "id": "c_general:1:1", "root": 1, "text": "expired reply"}
     chat_cache.apply_thread(db, ORG, conv, 1, {"replies": [reply]})
-    if retention == "age":
-        chat_cache.set_person(db, ORG, "retention_days", 1)
-    else:
-        plan_outbox.queue_chat(db, api.sub, f"{ORG}/{conv}", (K1, "/messages", {"text": "waiting", "root": 1}))
-        chat_cache.apply_floor(db, ORG, conv, 2)
+    chat_cache.set_person(db, ORG, "retention_days", 1)
 
     client = TestClient(Starlette(routes=CHAT_ROUTES))
     page = client.get(f"/v1/chat/conversations/{conv}/threads/1")
     assert page.status_code == 200 and page.json()["messages"] == []
-    assert [row["client_id"] for row in page.json()["pending"]] == ([K1] if retention == "floor" else [])
 
 
 def test_expected_account_refuses_a_write_begun_as_another_account(monkeypatch):

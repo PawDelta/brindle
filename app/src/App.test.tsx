@@ -2,7 +2,7 @@ import { connectDaemon, renderApp, trackedSync as startSync } from "./test/harne
 import { act, cleanup, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import * as shell from "@tauri-apps/api/core";
 import { deepLinkRoute } from "./lib/deeplink";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { openWalkthrough } from "./components/Walkthrough";
 import App, { landing } from "./App";
 import { startupStep } from "./api/startup";
@@ -11,6 +11,7 @@ import type { GoalDTO, SessionDTO } from "./api/schema";
 import { LAST_SESSION_KEY } from "./routes";
 import { ONBOARDED_KEY } from "./api/providers";
 import { createAppStore, initialState } from "./store/store";
+import { threadKey } from "./store/chat";
 import { PLAN_EVENTS_SETTLE_MS } from "./store/libraryReader";
 import { DaemonClient, DaemonError } from "./api/client";
 import { BASE_URL, FakeDaemon, TOKEN, flush, freshProviders } from "./test/fakeDaemon";
@@ -1427,15 +1428,35 @@ describe("App", () => {
     fireEvent.click(await within(within_()).findByRole("button", { name }));
   const railLibrary = () => press(/^Library/, () => screen.getByTestId("place-rail"));
   const inboxShown = () => screen.findByRole("region", { name: "Inbox" });
+  type Ctx = { daemon: FakeDaemon; store: ReturnType<typeof createAppStore> };
 
   it.each([
-    ["a plan opened from a thread, to that thread", { screen: "chat", conv: "c_general", thread: 1 } as const, async () => {
+    ["a plan opened from a thread, to that thread, which reads nothing while covered", { screen: "chat", conv: "c_general", thread: 1 } as const, async ({ daemon, store }: Ctx) => {
+      const focus = vi.spyOn(document, "hasFocus").mockReturnValue(true);
+      // Wide enough for the channel and its thread side by side.
+      const width = window.innerWidth;
+      window.innerWidth = 1400;
+      onTestFinished(() => { focus.mockRestore(); window.innerWidth = width; });
       const thread = await screen.findByTestId("thread-panel");
       fireEvent.click(await within(thread).findByRole("button", { name: "Cache design" }));
-      await press(/^Back/, () => screen.getByRole("main"));
+      const back = () => press(/^Back/, () => screen.getByRole("main"));
+      // The channel's read marks and the thread's (the fake daemon keeps only the channel's in chatReads).
+      const reads = () => daemon.requests.filter((r) => r.method === "PUT" && r.path === "/chat/conversations/c_general/read").map((r) => (r.body as { seq: number }).seq).sort();
+      await within(screen.getByRole("main")).findByRole("button", { name: /^Back/ });
+      // A channel message and a reply to the thread arrive under the plan.
+      await act(async () => {
+        const { gen, open, threads } = store.getState().chat;
+        for (const [root, opened, seq] of [[undefined, open.c_general.opened, 2], [1, threads[threadKey("c_general", 1)].opened, 3]] as const) {
+          store.dispatch({ type: "chat_page", conv: "c_general", root, gen, opened, asked: seq,
+            page: { messages: [{ id: `m${seq}`, seq, root, at: 1765238460, by: { kind: "person", sub: "them", device: "d" }, text: "new", kind: "message" }], have: seq, head: seq, more: false } });
+        }
+      });
+      expect(reads()).toEqual([]);
+      await back();
       // The same page, not another of its route: what was open or scrolled in it is as it was left.
       expect(await screen.findByTestId("thread-panel")).toBe(thread);
       await waitFor(() => expect(thread.closest("[hidden]")).toBeNull());
+      await waitFor(() => expect(reads()).toEqual([2, 3]));
     }],
     ["the Library, on the channel picked in it", { screen: "inbox" } as const, async () => {
       const picker = () => screen.findByRole<HTMLSelectElement>("combobox", { name: "Board channel" });
@@ -1497,7 +1518,26 @@ describe("App", () => {
       chatLibraryLinks: async () => ({ links: posted.library }),
     });
     renderApp(<App store={store} client={client} refresh={sync.refresh} initialRoute={initial} />);
-    await steps();
+    await steps({ daemon, store });
+  });
+
+  it("keeps what reached a covered Inbox new, though the person leaves without going back to it", async () => {
+    const daemon = new FakeDaemon({ repos: [{ repo_root: REPO, name: "proj" }], sessions: [session], workspaces: [root], inbox: [] });
+    const { client, store, sync } = connectDaemon(daemon);
+    renderApp(<App store={store} client={client} refresh={sync.refresh} initialRoute={{ screen: "inbox" }} />);
+    await inboxShown();
+    await press(/^Settings$/, nav);
+    await within(nav()).findByRole("tablist", { name: "Settings" });
+    await act(async () => {
+      daemon.data.inbox = [{ ...question, root_id: "sup1", request_id: "covered" }];
+      daemon.publish("inbox.changed", {});
+      await sync.idle();
+    });
+    await waitFor(() => expect(store.getState().inbox).toHaveLength(1));
+    fireEvent.click(nav().querySelector<HTMLElement>('[data-place="sessions"]')!);
+    await waitFor(() => expect(screen.queryByTestId("inbox-queue")).toBeNull());
+    await press(/^Inbox/, nav);
+    expect((await screen.findByTestId("inbox-row")).dataset.new).toBe("true");
   });
 
   it("a start held for one project doesn't take the draft once it is for another", async () => {

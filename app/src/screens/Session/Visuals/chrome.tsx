@@ -10,6 +10,7 @@ import { ArrowLeftIcon, BookmarkIcon } from "../../../components/icons";
 import { StateMark } from "../../../components/StateMark";
 import { button } from "../../../components/ui";
 import { useEscapeOwner } from "../../../escape";
+import { PageOnTop } from "../../../lib/inFront";
 import { StoreContext } from "../../../store/useStore";
 import type { VisualsClient } from "./client";
 
@@ -26,7 +27,9 @@ export const fileName = (path: string) => path.split(/[\\/]/).pop() || path;
 export function useMarkVisualRead(client: Pick<VisualsClient, "markVisualRead">, visual: VisualDTO | null, onRead?: (id: string, rev: number) => void) {
   const id = visual?.id;
   const rev = visual?.rev ?? 0;
-  const unread = !!visual?.unread;
+  // A revision published while the page is covered hasn't been seen: it is marked on the way back.
+  const onTop = useContext(PageOnTop);
+  const unread = onTop && !!visual?.unread;
   const store = useContext(StoreContext);
   const readRef = useRef(onRead);
   readRef.current = onRead;

@@ -86,6 +86,7 @@ import { IndexedDocument } from "./screens/Knowledge/IndexedDocument";
 import { DocLinkReader } from "./screens/Session/Visuals/DocLinkReader";
 import { SharedLinkReader } from "./screens/Session/Visuals/SharedLinkReader";
 import { deepLinkRoute, useDeepLinks, type DeepLinkInbox } from "./lib/deeplink";
+import { PageOnTop } from "./lib/inFront";
 import { chatListed } from "./store/chatAccount";
 import { isPaused } from "./store/overview";
 import { SessionsProvider, useCloseSession, useSessions } from "./store/sessions";
@@ -629,7 +630,9 @@ function Shell({ store, client, refresh, initialRoute, openUrl = openExternal, p
               route ? (
                 pages.map((p) => (
                   <div key={p.depth} hidden={p.hidden} className={p.hidden ? "hidden" : pages.length > 1 ? "contents" :`relative flex min-h-0 flex-1 flex-col ${shown.screen === "inbox" ? "gap-s2 p-s3" : ""}`}>
-                    <Screen route={p.route} visit={p.visit} navigate={navigate} back={back} cameFrom={p.cameFrom} client={client} refresh={refresh ?? noop} store={store} openUrl={openUrl} pickFolder={pickFolder} installCli={installCli} appUpdater={appUpdater} appUpdates={appUpdates} releaseBuildUpdater={releaseBuildUpdater} readAbout={readAbout} onLibraryCounts={noteLibraryCounts} onLibraryReading={setLibraryReading} calendar={calendar} />
+                    <PageOnTop.Provider value={!p.hidden}>
+                      <Screen route={p.route} visit={p.visit} navigate={navigate} back={back} cameFrom={p.cameFrom} client={client} refresh={refresh ?? noop} store={store} openUrl={openUrl} pickFolder={pickFolder} installCli={installCli} appUpdater={appUpdater} appUpdates={appUpdates} releaseBuildUpdater={releaseBuildUpdater} readAbout={readAbout} onLibraryCounts={noteLibraryCounts} onLibraryReading={setLibraryReading} calendar={calendar} />
+                    </PageOnTop.Provider>
                   </div>
                 ))
               ) : feedError ? (

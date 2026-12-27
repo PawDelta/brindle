@@ -1,9 +1,20 @@
-import { useState } from "react";
+import { useState, type ReactNode } from "react";
 import type { DaemonClient } from "../../api/client";
 import { OrgSwitchPrompt } from "../../components/OrgSwitchPrompt";
-import { BackButton } from "../Session/Visuals/chrome";
+import { BackButton, useEscBack } from "../Session/Visuals/chrome";
 import { LibraryDesign } from "../Session/Visuals/LibraryDesign";
 import { useInboxDesignRepo } from "./useInboxDesignRepo";
+
+/* Before the plan is open, and when it can't be: its reader isn't there yet to take Esc. */
+function NotOpen({ onBack, label, children }: { onBack(): void; label: string; children: ReactNode }) {
+  useEscBack(onBack);
+  return (
+    <div className="p-s3">
+      <BackButton onBack={onBack} label={label} />
+      {children}
+    </div>
+  );
+}
 
 export function InboxDesign({ client, docId, title, repo, sessionRoot, fromWorkRequest, backLabel = "Inbox", onBack, onOpenAccount, refresh }: {
   client: DaemonClient;
@@ -26,8 +37,7 @@ export function InboxDesign({ client, docId, title, repo, sessionRoot, fromWorkR
   const error = result?.kind === "failed" ? result.error : null;
   const unavailable = result?.kind === "unavailable" ? result.message : null;
   return (
-    <div className="p-s3">
-      <BackButton onBack={onBack} label={backLabel} />
+    <NotOpen onBack={onBack} label={backLabel}>
       {error || unavailable ? (
         <div className="mt-9 max-w-[780px]">
           {unavailable ? <p className="text-sm text-ink-3" role="status" data-state="plan-unavailable">{unavailable}</p>
@@ -36,6 +46,6 @@ export function InboxDesign({ client, docId, title, repo, sessionRoot, fromWorkR
             onOpenAccount={onOpenAccount} onSwitched={() => setOrgVersion(version => version + 1)} />
         </div>
       ) : <p className="text-sm text-ink-3" role="status">Opening…</p>}
-    </div>
+    </NotOpen>
   );
 }
