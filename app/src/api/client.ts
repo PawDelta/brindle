@@ -2145,7 +2145,7 @@ export interface MediaReleaseLink {
   keychainFailed: boolean;
 }
 
-export type GithubConnect = { route: "gh" } | { route: "token"; token: string } | { route: "device"; device_code?: string; interval?: number };
+export type GithubConnect = { route: "gh" } | { route: "token"; token: string } | { route: "device"; device_code?: string; interval?: number; cancel?: boolean };
 
 /* `store` is the daemon's opaque name for the store Media uses now, and `enabled` that store's own switch: null when it
    can't say. An older daemon sends neither, or only the store. */

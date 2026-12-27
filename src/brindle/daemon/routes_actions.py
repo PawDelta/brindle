@@ -4303,7 +4303,7 @@ def delete_key(db: DB, params: dict, body: Body) -> Any:
 def connect_github(db: DB, params: dict, body: Body) -> Any:
     """Give brindle its own GitHub sign-in (brindle.github_connect): ``route`` "gh"
     copies the GitHub CLI's, "token" takes ``token``, "device" starts GitHub's device
-    flow, or with ``device_code`` polls it once. The reply is the connection (and the
+    flow, or with ``device_code`` polls it once (``cancel``: ends it). The reply is the connection (and the
     flow's ``device`` while it isn't done), never the token, which is neither logged
     nor put on the bus. Agent callers are refused, as for every route here."""
     from brindle import github_connect
@@ -4319,6 +4319,8 @@ def connect_github(db: DB, params: dict, body: Body) -> Any:
             state = github_connect.connect_token(token, local=True)
         elif route == "device" and device_code is None:
             state = github_connect.device_start(local=True)
+        elif route == "device" and isinstance(device_code, str) and body.get("cancel") is True:
+            state = github_connect.device_cancel(device_code, local=True)
         elif route == "device":
             interval = body.get("interval")
             if not isinstance(device_code, str) or not isinstance(interval, int):
@@ -4329,7 +4331,7 @@ def connect_github(db: DB, params: dict, body: Body) -> Any:
     except github_connect.ConnectError as e:
         status = {"github_token_invalid": 422, "github_gh_unavailable": 409, "github_device_unavailable": 409,
                   "github_device_expired": 410, "github_device_denied": 409,
-                  "github_device_disabled": 409}.get(e.code, 502)
+                  "github_device_disabled": 409, "github_device_cancelled": 409}.get(e.code, 502)
         raise ServiceError(e.code, str(e), status) from None
     except ServiceError:
         raise

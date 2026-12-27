@@ -64,6 +64,15 @@ export function useGithub(client: DaemonClient): Github {
   const seq = useRef(0);
   /* A write is in flight (so cancel has something to drop). */
   const writing = useRef(false);
+  /* The device code of a flow still waiting. */
+  const waiting = useRef<string | null>(null);
+
+  /* End that flow in the engine too: a poll already on its way there mustn't connect. */
+  const abandon = useCallback(() => {
+    const device_code = waiting.current;
+    waiting.current = null;
+    return device_code ? client.connectGithub({ route: "device", device_code, cancel: true }) : null;
+  }, [client]);
 
   useEffect(() => {
     const at = ++seq.current;
@@ -73,8 +82,9 @@ export function useGithub(client: DaemonClient): Github {
     );
     return () => {
       seq.current++;
+      void abandon()?.catch(() => undefined);
     };
-  }, [client]);
+  }, [client, abandon]);
 
   const write = useCallback(
     async (send: (stale: () => boolean) => Promise<GithubConnection | null>) => {
@@ -106,7 +116,12 @@ export function useGithub(client: DaemonClient): Github {
     (open: (url: string) => void) =>
       write(async (stale) => {
         const flow = (await client.connectGithub({ route: "device" })).device;
-        if (stale() || !flow?.device_code || !flow.user_code) return null;
+        if (!flow?.device_code || !flow.user_code) return null;
+        waiting.current = flow.device_code;
+        if (stale()) {      // cancelled before there was a flow to end
+          void abandon()?.catch(() => undefined);
+          return null;
+        }
         setCode(flow.user_code);
         open(flow.verification_uri ?? DEVICE_PAGE);
         const until = Date.now() + (flow.expires_in ?? 900) * 1000;
@@ -125,7 +140,7 @@ export function useGithub(client: DaemonClient): Github {
         }
         throw new DaemonError("github_device_expired", "the code ran out", 410);
       }),
-    [client, write],
+    [client, write, abandon],
   );
   const disconnect = useCallback(() => write(() => client.disconnectGithub()), [client, write]);
   /* Leaving the card: an answer still on its way is dropped. */
@@ -135,7 +150,13 @@ export function useGithub(client: DaemonClient): Github {
     setBusy(false);
     setError(null);
     setCode(null);
-  }, []);
+    /* The reply says where that left things, should the sign-in have landed first. */
+    const at = seq.current;
+    abandon()?.then(
+      (c) => seq.current === at && setConn(c),
+      () => undefined,
+    );
+  }, [abandon]);
   return { conn, busy, error, code, connect, signIn, disconnect, cancel };
 }
 

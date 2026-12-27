@@ -272,11 +272,13 @@ def test_connection_routes_keep_the_token_and_refuse_what_github_wont_take(db, t
 def device_github(monkeypatch, github_api):
     """github.com's sign-in as the device flow meets it: ``polls`` are its answers to
     brindle's polls and renewals, in order; ``sent`` is what brindle asked with."""
-    github = {"polls": [], "sent": [], "during": lambda: None}
+    github = {"polls": [], "sent": [], "during": lambda: None, "down": False}
     who = github_connect._http
 
     def http(url, token, data=None):
         if data is None:
+            if github["down"]:
+                raise github_connect.ConnectError("github_unreachable", "couldn't reach GitHub")
             return who(url, token)
         github["sent"].append(dict(urllib.parse.parse_qsl(data.decode())))
         if url == github_connect.DEVICE_CODE_URL:
@@ -341,6 +343,23 @@ def test_device_flow_that_github_refuses_gives_git_nothing(brindle_home, device_
         device_github["polls"] = [{"error": error}]
         github_connect.credential()
         assert github_connect.status()["needs_reconnect"] and github_connect.credential() is None
+
+
+@pytest.mark.parametrize("meanwhile", ["cancelled", pytest.param("replaced", marks=pytest.mark.variant(
+    "another connection saved during the poll must survive it, not just a cancel")), "account lookup fails"])
+def test_device_flow_ended_while_its_last_poll_is_out_connects_nothing(brindle_home, device_github, meanwhile):
+    code = github_connect.device_start()["device"]["device_code"]
+    device_github["polls"] = [_granted(OTHER, "refresh-one")]
+    if meanwhile == "cancelled":
+        device_github["during"] = lambda: github_connect.device_cancel(code)
+    elif meanwhile == "replaced":
+        device_github["during"] = lambda: github_connect.connect_token(TOKEN)
+    else:       # the code is used up: an end to the flow, not one more poll
+        device_github["down"] = True
+    with pytest.raises(github_connect.ConnectError) as ended:
+        github_connect.device_poll(code, 5)
+    assert ended.value.code == ("github_device_failed" if device_github["down"] else "github_device_cancelled")
+    assert github_connect.credential() == (("octo", TOKEN) if meanwhile == "replaced" else None)
 
 
 class _HelpersItem:

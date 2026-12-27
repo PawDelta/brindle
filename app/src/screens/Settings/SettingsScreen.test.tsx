@@ -240,8 +240,16 @@ describe("settings screen", () => {
     const row = await screen.findByTestId("github-row");
     fireEvent.click(await within(row).findByRole("button", { name: "Connect" }));
     fireEvent.click(await screen.findByRole("button", { name: "Connect GitHub" }));
+    expect((await screen.findByTestId("github-code")).textContent).toBe("WDJB-MJHT");
+    expect(ipc.invoke).toHaveBeenCalledWith("open_url", { url: "https://github.com/login/device" });
+    fireEvent.click(screen.getByRole("button", { name: "Cancel sign-in" }));
+    await waitFor(() => expect(daemon.deviceCancels).toBe(1));
+    expect(screen.queryByTestId("github-code")).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Connect GitHub" }));
+    await screen.findByTestId("github-code");
+    expect(row.getAttribute("data-connected")).toBe("false");
+    daemon.deviceApproved = true;
     await waitFor(() => expect(row.getAttribute("data-connected")).toBe("true"));
-    expect(daemon.githubRoutes).toEqual(["device", "device"]);
     expect(within(row).getByRole("button", { name: /Choose repositories/ })).toBeTruthy();
   });
 
