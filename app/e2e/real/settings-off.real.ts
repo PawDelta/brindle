@@ -709,7 +709,7 @@ test("UC-92 [org-settings] the owner switches Team chat off: the member's sideba
   const owner = page("owner"), member = page("member");
   try {
     await leaveSettings(member);
-    await sidebar(member).getByRole("button", { name: "Inbox" }).click();
+    await expect(sidebarRow("member", conv)).toBeVisible();
     await settings(owner, "Organization");
     await orgSet(owner, "team_chat", "Team chat", "Off");
 

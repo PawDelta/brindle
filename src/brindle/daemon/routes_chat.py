@@ -1827,6 +1827,12 @@ def chat_library_links(db: DB, params: Params, body: Body) -> dict:
 LINKS_MAX = 20      # docs in one card-links request
 
 
+def _pinned_account(db: DB, params: Params, body: Body) -> Params:
+    """``params`` naming the account they are answered for, so that every part of a batch is held to it."""
+    org, sub, _link = _expected_account(db, params)
+    return {**params, "expected_org": org, "expected_sub": sub}
+
+
 async def chat_library_links_route(params: Params, body: Body) -> Any:
     """``chat_library_links`` for the path's doc, or, with ``?also=`` (more doc ids, comma-separated), for
     all of them at once as ``{"docs": {doc: answer}}``. A doc that could not be read is left out. An
@@ -1837,8 +1843,10 @@ async def chat_library_links_route(params: Params, body: Body) -> Any:
     docs = list(dict.fromkeys([params.get("doc", ""), *also]))
     if len(docs) > LINKS_MAX:
         raise ServiceError("invalid", f"at most {LINKS_MAX} documents at once")
+    params = await asyncio.to_thread(_call, _pinned_account, params, body)
     got = await asyncio.gather(*(_dispatch_server(chat_library_links, {**params, "doc": d}, body) for d in docs),
                                return_exceptions=True)
+    await asyncio.to_thread(_call, _pinned_account, params, body)   # refused if the account changed meanwhile
     answered = {d: a for d, a in zip(docs, got) if not isinstance(a, BaseException)}
     if not answered:
         raise got[0]    # nothing to answer with: chat off or another account answers as one doc's would

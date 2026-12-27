@@ -436,6 +436,30 @@ def test_card_links_for_several_docs_answer_the_others_when_one_fails(db, monkey
     assert {d: a["links"][0]["access"] for d, a in docs.items()} == {"doc_a": False, "doc_c": False}
 
 
+def test_card_links_for_several_docs_are_refused_when_the_account_changes_midway(db, monkeypatch):
+    from concurrent.futures import ThreadPoolExecutor
+
+    from brindle.daemon import routes_chat
+
+    class Api(LibraryApi):
+        def library_links(self, doc):
+            got = super().library_links(doc)
+            if doc == "doc_a":      # the next doc is read as someone else
+                later = LibraryApi(convs={CONV: []})
+                later.sub = "usr_next"
+                chat_cache.forget_org(DB(), ORG)
+                signed_in(monkeypatch, later)
+            return got
+
+    signed_in(monkeypatch, Api(convs={CONV: []}))
+    monkeypatch.setattr(analysis_docs, "api", _refused)
+    client = TestClient(Starlette(routes=CHAT_ROUTES))
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        monkeypatch.setattr(routes_chat, "_server_pool", pool)
+        got = client.get("/v1/chat/library/doc_a/links", params={"also": "doc_b"})
+    assert (got.status_code, got.json()["error"]["code"]) == (409, "account_changed")
+
+
 def test_linked_plan_summary_people_and_progress_require_library_access(db, monkeypatch):
     snapshot = {"doc": "doc_plan", "title": "Billing plan", "kind": "design"}
     plan = {"t": "message", "seq": 1, "id": f"{CONV}:1", "at": 1, "by": ME, "library": snapshot}
