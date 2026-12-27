@@ -1547,6 +1547,9 @@ CREATE TABLE IF NOT EXISTS visuals (
     updated_at REAL NOT NULL
 );
 CREATE INDEX IF NOT EXISTS visuals_root ON visuals(root_id, created_at);
+CREATE TABLE IF NOT EXISTS pending_visual_removals (
+    visual_id TEXT PRIMARY KEY REFERENCES visuals(id) ON DELETE CASCADE
+);
 CREATE TABLE IF NOT EXISTS inbox_visual_questions (
     visual_id TEXT PRIMARY KEY REFERENCES visuals(id) ON DELETE CASCADE,
     rev INTEGER NOT NULL,

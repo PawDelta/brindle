@@ -1045,6 +1045,12 @@ def refresh_stale_kept(db: DB) -> None:
         except Exception:  # noqa: BLE001 - one copy's failure doesn't stop the rest; the next pass tries again
             log.debug("brindle: couldn't update the kept copy of %s", row["id"], exc_info=True)
 
+    for row in db.conn.execute("SELECT visual_id FROM pending_visual_removals").fetchall():
+        try:
+            _finish_pending_removal(db, row[0])
+        except Exception:
+            log.warning("brindle: couldn't finish removing visual %s", row[0], exc_info=True)
+
 
 def keep(db: DB, visual_id: str, *, refresh: bool = False) -> dict:
     """Keep or refresh a page while serializing file compensation with Unkeep."""
@@ -1318,9 +1324,50 @@ def require_kept_visual_owner(db: DB, visual_id: str) -> None:
         raise ServiceError("not_found", "no such visual", 404)
 
 
-def delete_kept_plan_visuals(c, plan: dict, links: set[str]) -> list[tuple[dict, str | None]]:
+def _defer_unarchived(db: DB, visual_id: str) -> bool:
+    """Under the deletion transaction, protect every source still needed by the bookmark."""
+    row = db.conn.execute(
+        "SELECT v.*, COALESCE(p.rev, v.rev) AS current_rev FROM visuals v"
+        " JOIN kept_visuals k ON k.id=v.id LEFT JOIN plans p ON p.id=v.id WHERE v.id=?",
+        (visual_id,)).fetchone()
+    if row is None:
+        return False
+    try:
+        if not _unarchived_revisions(db, row, row["current_rev"]):
+            return False
+    except OSError:
+        log.warning("brindle: couldn't inspect revisions for %s", visual_id, exc_info=True)
+    db.conn.execute("INSERT OR IGNORE INTO pending_visual_removals VALUES (?)", (visual_id,))
+    return True
+
+
+def _finish_pending_removal(db: DB, visual_id: str) -> None:
+    from brindle import plan_docs
+
+    with kept_mutation_lock(db, visual_id):
+        with db.tx() as c:
+            row = c.execute("SELECT v.* FROM visuals v JOIN pending_visual_removals d ON d.visual_id=v.id"
+                            " WHERE v.id=?", (visual_id,)).fetchone()
+            if row is None or _defer_unarchived(db, visual_id):
+                return
+            if visual_id in plan_visual_links(c):
+                c.execute("DELETE FROM pending_visual_removals WHERE visual_id=?", (visual_id,))
+                return
+            plan = c.execute("DELETE FROM plans WHERE id=? RETURNING id", (visual_id,)).fetchone()
+            c.execute("DELETE FROM visuals WHERE id=?", (visual_id,))
+        if plan:
+            plan_docs.forget_guards(db, [visual_id])
+        remove_visual_files(row, None)
+        bus.publish(db, "visual.removed", repo_root=row["repo_root"], root_id=row["root_id"], visual=visual_id)
+
+
+def delete_kept_plan_visuals(db: DB, plan: dict, links: set[str]) -> list[tuple[dict, str | None]]:
     """Remove the deleted plan's visual and any visuals retained only by it."""
+    c = db.conn
     candidates = plan_visual_deletion_candidates(c, plan, links)
+    independent = c.execute("SELECT id FROM kept_visuals WHERE id IN (SELECT value FROM json_each(?))"
+                            " AND from_session<>?", (json.dumps(list(candidates)), plan["root_id"]))
+    candidates -= {row[0] for row in independent if _defer_unarchived(db, row[0])}
     rows = c.execute("DELETE FROM visuals WHERE id IN (SELECT value FROM json_each(?))"
                      " RETURNING id, root_id, repo_root", (json.dumps(list(candidates)),)).fetchall()
     removed = []
@@ -1340,16 +1387,27 @@ def forget_sessions(db: DB, repo_root: str, root_ids: list[str], *, keep_plans: 
     for root_id in root_ids:
         if not _SEGMENT.fullmatch(root_id or "") or root_id in (".", ".."):
             continue
+        bookmarks = ("SELECT v.id FROM visuals v JOIN kept_visuals k ON k.id=v.id"
+                     " LEFT JOIN plans p ON p.id=v.id WHERE v.root_id=? AND (NOT ? OR COALESCE(p.rev,0)=0)")
+        candidates = {r[0] for r in db.conn.execute(bookmarks, (root_id, keep_plans))}
+        if candidates and keep_plans:
+            candidates -= plan_visual_links(db.conn)
+        for vid in candidates:
+            refresh_kept(db, vid)
         with db.tx() as c:
             # Revision zero is an empty writing placeholder. Deleting a written
             # plan would cascade to its revision history and discussion.
-            plan_ids = [r["id"] for r in c.execute(
-                "DELETE FROM plans WHERE root_id=? AND (NOT ? OR rev=0) RETURNING id", (root_id, keep_plans))]
             linked = plan_visual_links(c) if keep_plans else set()
+            kept = c.execute(bookmarks, (root_id, keep_plans))
+            deferred = {r[0] for r in kept if r[0] not in linked and _defer_unarchived(db, r[0])}
+            plan_ids = [r["id"] for r in c.execute(
+                "DELETE FROM plans WHERE root_id=? AND (NOT ? OR rev=0)"
+                " AND id NOT IN (SELECT value FROM json_each(?)) RETURNING id",
+                (root_id, keep_plans, json.dumps(list(deferred))))]
             gone = [r["id"] for r in c.execute(
                 "DELETE FROM visuals WHERE root_id=? AND id NOT IN (SELECT id FROM plans WHERE root_id=?)"
                 " AND id NOT IN (SELECT value FROM json_each(?)) RETURNING id",
-                (root_id, root_id, json.dumps(list(linked))))]
+                (root_id, root_id, json.dumps(list(linked | deferred))))]
             retained = c.execute(
                 "SELECT 1 FROM visuals WHERE root_id=? UNION ALL SELECT 1 FROM plans WHERE root_id=? LIMIT 1",
                 (root_id, root_id)).fetchone()

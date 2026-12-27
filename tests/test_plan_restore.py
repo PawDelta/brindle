@@ -182,7 +182,8 @@ def test_kept_plan_deletion_waits_for_failed_refresh_compensation(db, session, m
 
 @pytest.mark.variant("shared linked visuals stay locked when eligibility expands before plan deletion")
 @pytest.mark.slow("exercise linked visual cleanup after another plan stops referencing it")
-def test_plan_deletion_locks_shared_links_before_library_delete(db, session, monkeypatch):
+@pytest.mark.parametrize("independent", [False, True])
+def test_plan_deletion_locks_shared_links_before_library_delete(db, session, monkeypatch, independent):
     from brindle import signin_pause
 
     boss, _ = session
@@ -207,6 +208,12 @@ def test_plan_deletion_locks_shared_links_before_library_delete(db, session, mon
                   " lede, sections, markdown, decisions, split, ask, changed, created_at, discarded_at"
                   " FROM plan_revisions WHERE plan_id=?", (second, first))
     db.delete_workspace(boss.workspace_id)
+    if independent:
+        # The deleted plan belongs to another ended session. Its linked page has
+        # an older bookmark whose source still needs to be backfilled.
+        db.conn.execute("UPDATE plans SET root_id='other' WHERE id=?", (first,))
+        db.conn.execute("UPDATE visuals SET root_id='other' WHERE id=?", (first,))
+        db.conn.execute("DELETE FROM kept_visual_versions WHERE visual_id=?", (linked["id"],))
     monkeypatch.setattr(plans, "kept_owner_ok", lambda *_: True)
     monkeypatch.setattr(plans, "_kept_identity", lambda *, cached: None)
     monkeypatch.setattr(plans, "_kept_for_delete", lambda db_arg, plan_arg: plans._row(db_arg, plan_arg))
@@ -239,8 +246,11 @@ def test_plan_deletion_locks_shared_links_before_library_delete(db, session, mon
 
     assert result == {"deleted": first}
     assert copied == [True] and removed_second == [second]
+    if independent:
+        visuals.refresh_stale_kept(db)
+        assert visuals.kept_page(db, linked["id"], 1).decode() == "<p>linked</p>"
     assert db.conn.execute("SELECT 1 FROM visuals WHERE id=?", (linked["id"],)).fetchone() is None
-    assert db.conn.execute("SELECT 1 FROM kept_visuals WHERE id=?", (linked["id"],)).fetchone() is None
+    assert bool(db.conn.execute("SELECT 1 FROM kept_visuals WHERE id=?", (linked["id"],)).fetchone()) == independent
 
 
 def test_a_kept_plan_stays_where_it_was_kept_and_never_remakes_a_deleted_project(db, session, tmp_path):
