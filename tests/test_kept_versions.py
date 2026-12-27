@@ -155,6 +155,31 @@ def test_unkeep_deletes_kept_versions(db, kept_session):
     assert db.conn.execute("SELECT COUNT(*) FROM kept_visual_versions WHERE visual_id=?", (current["id"],)).fetchone()[0] == 0
 
 
+def test_kept_page_does_not_substitute_an_earlier_version_after_rekeep(db, kept_session):
+    ws, boss = kept_session
+    vid = visuals.publish(db, boss, "Board", "<p>one</p>")["id"]
+    visuals.keep(db, vid)
+    visuals.publish(db, boss, "Board", "<p>two</p>", visual_id=vid)
+    visuals.publish(db, boss, "Board", "<p>three</p>", visual_id=vid)
+    visuals.page_path(ws.repo_root, boss.id, vid, 2).unlink()
+    writer = DB(db.path)
+
+    def replace_archive(sql):
+        if "kept_visual_versions" in sql and "payload" in sql:
+            visuals.unkeep(writer, vid)
+            visuals.keep(writer, vid)
+
+    db.conn.set_trace_callback(replace_archive)
+    try:
+        with pytest.raises(ServiceError) as error:
+            visuals.kept_page(db, vid, 2)
+        assert error.value.http_status == 404
+    finally:
+        db.conn.set_trace_callback(None)
+        writer.conn.close()
+    assert [item["rev"] for item in visuals.kept_versions(db, vid)] == [3, 1]
+
+
 @pytest.mark.parametrize("remove_session", [False, True])
 def test_matching_pre_version_bookmark_backfills_its_available_archive(db, kept_session, remove_session):
     ws, boss = kept_session
@@ -253,6 +278,16 @@ def test_kept_writing_plan_archives_its_first_proposal(db, kept_session):
     assert [item["rev"] for item in visuals.kept_versions(db, visual_id)] == [1]
     assert b"First proposal" in path.read_bytes()
     assert visuals.kept_page(db, visual_id, 1) == path.read_bytes()
+
+    visuals.unkeep(db, visual_id)
+    plans.ask_for_approval(db, visual_id, 1, asked_by=plan_docs.SUPERVISOR)
+    plans.start_draft(db, visual_id, author=plan_docs.PERSON)
+    visuals.keep(db, visual_id)
+    assert [item["rev"] for item in visuals.kept_versions(db, visual_id)] == [2, 1]
+    assert visuals.kept_page(db, visual_id, 2) == visuals.kept_page(db, visual_id, 1)
+    db.conn.execute("DELETE FROM kept_visual_versions WHERE visual_id=? AND rev=2", (visual_id,))
+    visuals.refresh_stale_kept(db)
+    assert visuals.kept_page(db, visual_id, 2) == path.read_bytes()
 
 
 @pytest.mark.parametrize("refused", [False, True], ids=["safe-draft", "refused-draft"])

@@ -452,14 +452,17 @@ REVISION = ("(source<>'as_built' OR EXISTS (SELECT 1 FROM plan_versions v"
             " WHERE v.plan_id=plan_revisions.plan_id AND v.rev=plan_revisions.rev))")
 
 
-def _history(db: DB, p: dict) -> list[dict]:
-    rows = [_decode(r) for r in db.conn.execute(
-        f"SELECT * FROM plan_revisions WHERE plan_id=? AND {REVISION} ORDER BY rev", (p["id"],))]
+def _history(db: DB, p: dict, *, numbers_only: bool = False) -> list[dict]:
+    # Background archive checks need membership without loading every document.
+    columns = "rev" if numbers_only else "*"
+    decode = dict if numbers_only else _decode
+    rows = [decode(r) for r in db.conn.execute(
+        f"SELECT {columns} FROM plan_revisions WHERE plan_id=? AND {REVISION} ORDER BY rev", (p["id"],))]
     # Discarding a draft makes an earlier revision current again: it isn't always the last row.
     current = next((r for r in rows if r["rev"] == p["rev"]), None)
     if current is None:
-        rows.append(revision(db, p["id"]))
-    elif current["title"] is None:
+        rows.append({"rev": p["rev"]} if numbers_only else revision(db, p["id"]))
+    elif not numbers_only and current["title"] is None:
         current["title"] = _current_visual_title(db, p["id"], p["rev"])
     return rows
 
