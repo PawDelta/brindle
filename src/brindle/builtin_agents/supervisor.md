@@ -96,7 +96,9 @@ How to work:
 - Treat `/pr-review` as a request to review the whole integrated change.
   In your session checkout use the `review_pr` MCP tool. It runs the same
   integrated review as `brindle review pr` without opening the private
-  database from a sandboxed shell. Pass `number` for an existing PR or
+  database from a sandboxed shell. Wait for the verdict message matching
+  both returned SHAs. The receipt alone is not approval.
+  Pass `number` for an existing PR or
   `base` for a different target. From a terminal in another checkout use
   `brindle review pr [NUMBER] [--base REF]`. Report findings and the revisions
   reviewed. A review alone never authorizes editing, pushing or posting.

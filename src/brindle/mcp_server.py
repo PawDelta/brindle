@@ -2871,16 +2871,21 @@ async def check_milestone(milestone: int | None = None) -> str:
     return await asyncio.to_thread(run)
 
 
+_pr_reviews: set[tuple[str, str, str]] = set()
+_pr_reviews_lock = threading.Lock()
+
+
 @mcp.tool()
 async def review_pr(number: int | None = None, base: str | None = None) -> dict:
     """Review the committed diff in this supervisor's checkout with the configured PR reviewer.
     Equivalent to brindle review pr [NUMBER] [--base REF]. Omit number for local HEAD.
-    Returns the pinned base and head, approval and findings. An error is an incomplete review.
+    Returns a receipt with the pinned base and head. Wait for the verdict and findings
+    by message. A receipt alone never approves a change.
     """
-    from brindle import paths, pr_review
+    from brindle import gates, paths, pr_review
     from brindle.redact import mask
 
-    def run() -> dict:
+    def resolve():
         db = DB()
         caller = db.get_agent(os.environ.get("BRINDLE_AGENT_ID", ""))
         if not caller or caller.parent_id is not None or caller.mode != "interactive":
@@ -2895,14 +2900,44 @@ async def review_pr(number: int | None = None, base: str | None = None) -> dict:
                 git.main_repo_root(ws.path), ws.repo_root
             ):
                 raise ToolError("Review incomplete: the session checkout has changed.")
-            target = pr_review.resolve_target(ws.path, number, base)
-            verdict = pr_review.run_reviewer(target)
+            return caller.id, pr_review.resolve_target(ws.path, number, base)
         except (OSError, RuntimeError, ValueError) as exc:
             raise ToolError(mask(str(exc))) from None
-        return {"base": target.base_sha, "head": target.head_sha,
-                "approved": bool(verdict.approved), "summary": verdict.summary}
 
-    return await asyncio.to_thread(run)
+    caller_id, target = await asyncio.to_thread(resolve)
+    key = (caller_id, target.base_sha, target.head_sha)
+
+    def deliver():
+        try:
+            try:
+                verdict = pr_review.run_reviewer(target)
+                status = "approved" if verdict.approved else "changes requested"
+                summary = verdict.summary or ""
+            except Exception as exc:
+                status, summary = "incomplete", mask(str(exc))[:600]
+            gates.tell(DB(), caller_id, f"PR review {status} for {target.base_sha}...{target.head_sha}\n{summary}")
+        finally:
+            with _pr_reviews_lock:
+                _pr_reviews.discard(key)
+
+    def settle(written: bool):
+        if not written:
+            return
+        # Repeated receipts for this supervisor share one eventual message.
+        with _pr_reviews_lock:
+            if key in _pr_reviews:
+                return
+            _pr_reviews.add(key)
+            try:
+                mcp_stdio.spawn_settlement(deliver, name="brindle-pr-review")
+            except BaseException:
+                _pr_reviews.discard(key)
+                raise
+
+    rid = _reply_to.get()
+    if rid is None or not mcp_stdio.after_reply(rid, settle):
+        raise ToolError("Review requires an MCP connection that can confirm delivery of the receipt.")
+    return {"base": target.base_sha, "head": target.head_sha, "status": "pending"}
 
 
 @mcp.tool()

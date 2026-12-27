@@ -77,12 +77,13 @@ def test_a_client_is_answered(db, monkeypatch, pipes):
 
 
 @pytest.mark.variant("a blocked write stalls the loop, so the cancel is read only after the response settled as sent")
-@pytest.mark.parametrize("tool", ["recover", "switch"])
-def test_a_cancel_is_read_while_a_response_waits_for_a_slow_client(pipes, db, monkeypatch, tool):
-    from brindle import plans, supervisor_recovery
+@pytest.mark.parametrize("tool", ["recover", "switch", "review"])
+def test_a_cancel_is_read_while_a_response_waits_for_a_slow_client(pipes, db, monkeypatch, tool, repo):
+    from brindle import plans, pr_review, supervisor_recovery
     from brindle.db import Agent, Workspace
 
-    db.add_workspace(Workspace("ws", "/repo", "main", "main", "main", None, "/repo", None, "", 0))
+    path = str(repo) if tool == "review" else "/repo"
+    db.add_workspace(Workspace("ws", path, "main", "main", "main", None, path, None, "", 0))
     db.add_agent(Agent("boss", "ws", "supervisor", "codex", None, "interactive", "idle", "%1", None, 0))
     monkeypatch.setenv("BRINDLE_AGENT_ID", "boss")
     with db.tx() as c:
@@ -91,6 +92,8 @@ def test_a_cancel_is_read_while_a_response_waits_for_a_slow_client(pipes, db, mo
     conn = mcp_stdio.Connection(to_server, to_client, wants_reload=lambda reloaded: False, replace=lambda: False)
     settled, done, got = [], threading.Event(), []
     detached = []
+    if tool == "review":
+        monkeypatch.setattr(pr_review, "run_reviewer", detached.append)
     if tool == "switch":
         monkeypatch.setattr("brindle.session_switch.targets", lambda *_: [
             {"provider": "claude", "available": True, "per_token": False, "billing_revision": "free"}])
@@ -102,8 +105,12 @@ def test_a_cancel_is_read_while_a_response_waits_for_a_slow_client(pipes, db, mo
                 if isinstance(message.message, mcp_types.JSONRPCRequest):
                     token = mcp_server._reply_to.set(1)
                     try:
-                        reply = (await mcp_server.switch_provider("claude") if tool == "switch"
-                                 else supervisor_recovery.recover_plan_delivery())
+                        if tool == "review":
+                            reply = await mcp_server.review_pr(base="HEAD")
+                        elif tool == "switch":
+                            reply = await mcp_server.switch_provider("claude")
+                        else:
+                            reply = supervisor_recovery.recover_plan_delivery()
                     finally:
                         mcp_server._reply_to.reset(token)
                     def settle(written):
@@ -128,6 +135,7 @@ def test_a_cancel_is_read_while_a_response_waits_for_a_slow_client(pipes, db, mo
                 got.append(chunk)
 
     _talk(conn, run, client)
+    mcp_stdio.drain_settlements()
     assert settled == [False]
     assert not detached
     assert not db.message_delivered(mid)

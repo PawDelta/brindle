@@ -5,6 +5,7 @@ import json
 import os
 import shlex
 import shutil
+import threading
 import time
 from dataclasses import replace
 from pathlib import Path
@@ -92,17 +93,43 @@ def review(db, repo, tmp_path, monkeypatch):
 
 
 def test_supervisor_reviews_its_own_committed_range_through_mcp(db, repo, review, monkeypatch):
-    from brindle import mcp_server
+    from brindle import mcp_server, mcp_stdio
     from test_merge_order import add
 
     ws = workspaces.adopt_root(db, str(repo))
     add(db, ws, "boss", "interactive", "supervisor")
     monkeypatch.setenv("BRINDLE_AGENT_ID", "boss")
     review.seen["mode"] = "approve"
-    result = asyncio.run(mcp_server.mcp.call_tool("review_pr", {"base": review.pin.base_sha}))
-    verdict = json.loads(result.content[0].text)
-    assert verdict["approved"] is True and "on-pr" in verdict["summary"]
-    assert (verdict["base"], verdict["head"]) == (review.pin.base_sha, review.pin.head_sha)
+    db.update_agent("boss", headless=1)
+    monkeypatch.setattr(mcp_stdio, "_serving", 1)
+    started, release = threading.Event(), threading.Event()
+    wait = agents.wait_for_result
+
+    def hold(*args):
+        started.set()
+        assert release.wait(10)
+        return wait(*args)
+
+    def call(rid):
+        ctx = SimpleNamespace(request_context=SimpleNamespace(request_id=rid))
+        result = asyncio.run(mcp_server.mcp.call_tool("review_pr", {"base": review.pin.base_sha}, ctx))
+        return json.loads(result.content[0].text)
+
+    receipt = call(701)
+    assert "approved" not in receipt and "ws" not in review.seen
+    assert (receipt["base"], receipt["head"]) == (review.pin.base_sha, review.pin.head_sha)
+    monkeypatch.setattr(agents, "wait_for_result", hold)
+    try:
+        mcp_stdio._settle(701, True)
+        assert started.wait(10)
+        assert call(702) == receipt
+        mcp_stdio._settle(702, True)
+    finally:
+        release.set()
+        mcp_stdio.drain_settlements()
+    message = db.pop_pending("boss")
+    assert "on-pr" in message.body and review.pin.head_sha in message.body
+    assert db.pop_pending("boss") is None
     assert _left_behind(db, repo, review.seen) == (None, False, False)
 
     add(db, ws, "child", "assign", parent="boss")
