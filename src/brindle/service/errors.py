@@ -73,6 +73,13 @@ def network_error(exc: BaseException | None) -> ServiceError | None:
 def from_exception(exc: BaseException) -> ServiceError:
     if isinstance(exc, ServiceError):
         return exc
+    from pydantic import ValidationError     # here: slow to load, and every command loads this module
+
+    if isinstance(exc, ValidationError):
+        # Its text quotes the request, which may hold a file's contents or a secret: only where and what is wrong.
+        said = (f"{'.'.join(map(str, e['loc']))}: {e['msg']}".removeprefix(": ")
+                for e in exc.errors(include_input=False, include_context=False, include_url=False))
+        return ServiceError("invalid", "; ".join(said), 400)
     if network := network_error(exc):
         return network
     if isinstance(exc, agents.PreflightBlocked):   # a job's launch: the items, as POST answers them

@@ -1208,7 +1208,7 @@ def _attachment(body: Body) -> tuple[str, bytes]:
                  and isinstance(body.get("data_base64"), str))
     if not local and not clipboard:
         raise ServiceError("invalid", "give path, or name and data_base64")
-    name = attachments._safe_name(body["path"] if local else body["name"])
+    name = attachments.safe_name(body["path"] if local else body["name"])
     if local:
         source = Path(os.path.abspath(os.path.expanduser(body["path"])))
         rewritten = attachments._system_path(source)
