@@ -434,6 +434,7 @@ export function Composer({ value: text, onText, onSend, busy = false, disabled =
   return (
     <div
       className="relative shrink-0"
+      data-doc-finder-anchor=""
       data-testid={testId}
       data-busy={busy || undefined}
       // Esc closes the open preview from wherever the focus is: the draft (where it stays), the chip or the preview.

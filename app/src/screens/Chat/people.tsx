@@ -114,13 +114,15 @@ export function ShareLinkedPlan({ client, conv, doc }: { client: DaemonClient; c
     setUnknown(true);
     void shared(client, key, () => client.chatMembers(conv, account, doc)).then(({ members }) => {
       if (live && request === reads.current && !writing.current && currentAccount()) {
-        const others = members.filter((m) => m.sub && m.sub !== account.sub && m.member !== false && !m.ai && (m.kind ?? "person") === "person");
-        setUnknown(others.some((m) => m.can_open_plan == null));
+        const active = members.filter((m) => m.member !== false && !m.ai && (m.kind ?? "person") === "person");
+        const others = active.filter((m) => m.sub && m.sub !== account.sub);
+        setUnknown(!active.length || (chatPeople?.memberCount != null && chatPeople.memberCount !== active.length)
+          || active.some((m) => !m.sub || m.can_open_plan == null || (m.sub === account.sub && m.can_open_plan === false)));
         setMissing(others.flatMap((m) => m.can_open_plan === false && m.sub ? [m.sub] : []));
       }
     }, () => { if (live && request === reads.current) setUnknown(true); });
     return () => { live = false; };
-  }, [client, conv, doc, archived, membership, memberKey, docChange, shares, currentAccount, readMissing]);
+  }, [client, conv, doc, archived, membership, memberKey, chatPeople?.memberCount, docChange, shares, currentAccount, readMissing]);
   const share = async () => {
     const account = currentAccount();
     if (!account || writing.current || !missing.length) return;
@@ -171,7 +173,7 @@ export function ShareLinkedPlan({ client, conv, doc }: { client: DaemonClient; c
     }
   };
   if (archived || (!missing.length && !failed && !unknown)) return null;
-  return <div className="text-xs text-ink-2" aria-live="polite">
+  return <div className="text-xs text-ink-2" aria-live="polite" data-testid="linked-doc-access" data-access={unknown ? "unknown" : missing.length ? "missing" : "all"}>
     {!!missing.length && <>
       <span>{missing.length === 1 ? "1 person in this conversation can’t open this document." : `${missing.length} people in this conversation can’t open this document.`}</span>{" "}
       <button type="button" data-action="share-linked-doc" className="underline underline-offset-2" disabled={busy} onClick={() => void share()}>{chatPeople?.channel ? "Share with channel" : "Share with conversation"}</button>

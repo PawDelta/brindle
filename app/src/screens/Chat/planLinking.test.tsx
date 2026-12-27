@@ -80,7 +80,6 @@ it("lists a plan attached to a message in the channel's Plans panel and Board, w
   const { client, daemon } = await openPicker();
   const post = vi.spyOn(client, "chatPost");
   fireEvent.click(screen.getByRole("option", { name: /Rebuild indexes/ }));
-  fireEvent.click(screen.getByRole("button", { name: "Link document" }));
   const box = screen.getByTestId("composer").querySelector("textarea")!;
   fireEvent.change(box, { target: { value: "Here is the plan" } });
   await act(async () => { fireEvent.keyDown(box, { key: "Enter" }); });
@@ -163,7 +162,6 @@ async function shareWhileMembersChange() {
     return result;
   });
   fireEvent.click(screen.getByRole("option", { name: /Rebuild indexes/ }));
-  fireEvent.click(screen.getByRole("button", { name: "Link document" }));
   const share = await screen.findByRole("button", { name: "Share with channel" });
   expect(access.size).toBe(0);
   fireEvent.click(share);

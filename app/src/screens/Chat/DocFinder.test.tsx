@@ -39,6 +39,12 @@ async function picker() {
 it("doc finder searches, links and sends the selected document", async () => {
   const { daemon } = open();
   const input = await picker();
+  expect(screen.getByRole("button", { name: "Add to message" }).getAttribute("aria-expanded")).toBe("false");
+  const tabs = screen.getAllByRole("tab");
+  expect(tabs).toHaveLength(5);
+  fireEvent.click(tabs[1]);
+  expect(screen.queryByRole("option", { name: /Alpha architecture/ })).toBeNull();
+  fireEvent.click(tabs[0]);
   fireEvent.change(input, { target: { value: "brindle://doc/second" } });
   fireEvent.keyDown(input, { key: "Enter" });
   const composer = within(screen.getByTestId("composer"));
@@ -96,6 +102,21 @@ it("doc finder warns when a direct-message recipient cannot open a note", async 
   const composer = within(screen.getByTestId("composer"));
   expect(composer.getByTestId("library-linked").getAttribute("data-doc")).toBe("first");
   await waitFor(() => expect(composer.getByTestId("chat-composer").querySelector('[data-action="share-linked-doc"]')).toBeTruthy());
+});
+
+it("doc finder leaves access unknown when the member list is empty", async () => {
+  const { client } = open();
+  const members = client.chatMembers.bind(client);
+  let release!: () => void;
+  const held = new Promise<{ members: [] }>((resolve) => { release = () => resolve({ members: [] }); });
+  vi.spyOn(client, "chatMembers").mockImplementation((conv, account, doc) => doc ? held : members(conv, account, doc));
+  const input = await picker();
+  fireEvent.change(input, { target: { value: "Alpha" } });
+  await act(async () => release());
+  expect(screen.getByTestId("doc-finder-access").getAttribute("data-access")).toBe("unknown");
+  fireEvent.keyDown(input, { key: "Enter" });
+  await act(async () => {});
+  expect(screen.getByTestId("linked-doc-access").getAttribute("data-access")).toBe("unknown");
 });
 
 it("doc finder opens the existing share flow for a local plan without losing the draft", async () => {
