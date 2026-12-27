@@ -70,6 +70,7 @@ def synced(db: DB, conv: str, events: list[dict]) -> None:
 
 def test_saved_messages_do_not_wait_on_the_server(db, monkeypatch):
     from brindle import spawn
+    from brindle.daemon import routes_chat
 
     conv = "c_general"
     first = {"t": "message", "seq": 1, "id": "c_general:1", "at": 1, "by": ME, "text": "saved"}
@@ -98,13 +99,17 @@ def test_saved_messages_do_not_wait_on_the_server(db, monkeypatch):
                 await asyncio.wait_for(entered.wait(), 2)
                 saved = await asyncio.wait_for(client.get(f"{base}/messages"), 2)
                 assert [m["text"] for m in saved.json()["messages"]] == ["saved"]
+                found = await asyncio.wait_for(client.get("/v1/chat/search", params={"q": "saved"}), 2)
+                assert [hit["seq"] for hit in found.json()["hits"]] == [1]
                 assert not server.done()
             finally:
                 release.set()
                 await server
             assert server.result().status_code == 200
 
-    asyncio.run(read())
+    with ThreadPoolExecutor(max_workers=1) as pool:      # the members read above takes all of it
+        monkeypatch.setattr(routes_chat, "_server_pool", pool)
+        asyncio.run(read())
 
 
 @pytest.mark.parametrize("during_refresh", ["nothing", "offline", "partial", pytest.param("removed", marks=pytest.mark.variant(

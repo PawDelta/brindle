@@ -118,6 +118,17 @@ async def _dispatch_server(fn, params: Params, body: Body) -> Any:
     return await asyncio.wrap_future(_submit_server(_call, fn, params, body))
 
 
+def _searches_server(params: Params) -> bool:
+    """``thread=none`` leaves replies out, and replies are all the server could add."""
+    return params.get("server") == "1" and bool(params.get("q", "").strip()) and params.get("thread") != "none"
+
+
+async def _dispatch_search(fn, params: Params, body: Body) -> Any:
+    if _searches_server(params):
+        return await _dispatch_server(fn, params, body)
+    return await asyncio.to_thread(_call, fn, params, body)
+
+
 def _link(db: DB) -> tuple[Any, dict | None]:
     """Return the current link and its verified cache owner, absent until the first bootstrap."""
     from brindle.pro import analysis_docs, chat_link
@@ -1034,8 +1045,7 @@ def chat_search(db: DB, params: Params, body: Body) -> dict:
     query, conv, sender = params.get("q", ""), params.get("conv") or None, params.get("sender") or None
     after, before = _int(params, "after"), _int(params, "before")
     source = "device"
-    # ``thread=none`` leaves replies out, and replies are all the server could add.
-    if params.get("server") == "1" and query.strip() and thread != "none":
+    if _searches_server(params):
         from brindle.chat_verbs import VerbError, _parse
         from brindle.pro.chat_link import ChatError
 
@@ -3076,7 +3086,7 @@ CHAT_ROUTES = [
     _r("/people", chat_people, "GET"),
     _r("/people/{sub}/photo", chat_person_photo, "GET"),
     _r("/repos", chat_repos, "GET", local=True),
-    _r("/search", chat_search, "GET"),
+    Route("/v1/chat/search", _endpoint(chat_search, dispatch=_dispatch_search), methods=["GET"]),
     _r("/outbox/{client_id}", chat_outbox_discard, "DELETE", local=True),
     _r("/outbox/{client_id}/send", chat_outbox_send, "POST"),
     # c2
