@@ -993,6 +993,25 @@ describe("Chat kept_windows", () => {
     expect(Object.keys(store.getState().chat.kept)).toEqual(left);
     expect(Object.keys(store.getState().chat.directory)).toEqual(left);
   });
+
+  it("a reopened thread the engine refuses shows none of its saved replies, before any removal event", async () => {
+    const store = createAppStore();
+    store.dispatch({ type: "chat_state", state: state() });
+    const { client } = fakeChat([message(1, "the question", { replies: 1 }), message(2, "private reply", { root: 1 })]);
+    const view = <StoreContext.Provider value={store}><ChannelView client={client} conv="c_general" thread={1} navigate={vi.fn()} /></StoreContext.Provider>;
+    const { unmount } = render(view);
+    await screen.findByText("private reply");
+    unmount();
+    let refuse!: (error: unknown) => void;
+    client.chatThread = () => new Promise((_, reject) => { refuse = reject; });
+    client.chatMessages = () => new Promise(() => {});
+    render(view);
+    expect(screen.getByText("private reply")).toBeTruthy();       // kept, until the engine answers
+    await act(async () => refuse(new DaemonError("not_a_member", "removed", 403)));
+    expect(screen.queryByText("private reply")).toBeNull();
+    const { kept, threads, open } = store.getState().chat;
+    expect(Object.keys({ ...kept, ...threads, ...open })).toEqual([]);
+  });
 });
 
 describe("Chat event_reads", () => {

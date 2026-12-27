@@ -6,6 +6,7 @@
 
 import { createElement, useContext, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import type { DaemonClient } from "../../api/client";
+import { DaemonError } from "../../api/errors";
 import type { BusEvent } from "../../api/events";
 import { chatWindow, gapAt, isHeld, type ChatPageDTO, type ChatPostDTO, type ChatWindow } from "../../store/chat";
 import { chatAccountFresh, verifiedChatAccount } from "../../store/chatAccount";
@@ -221,8 +222,12 @@ export function useChatWindow(client: DaemonClient, conv: string, root?: number)
       store.dispatch({ type: "chat_page", conv, root, page, gen, asked, opened: key, changed: current() !== window, through,
         replace, fill, keep: WINDOW });
       setFailedAt(null);
-    } catch {
-      if (current() === window) setFailedAt(window);
+    } catch (error) {
+      // Refused: the person is out of the conversation, so nothing kept of it stays on screen, ahead of the
+      // event that says so. Any other failure leaves the rows shown.
+      if (error instanceof DaemonError && error.code === "not_a_member" && current()?.opened === key) {
+        store.dispatch({ type: "chat_conv", conv, row: null });
+      } else if (current() === window) setFailedAt(window);
     } finally {
       if (inflight.current === key) inflight.current = null;
       setSettled((n) => n + 1);
