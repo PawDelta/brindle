@@ -1885,7 +1885,10 @@ def _decide_locked(db: DB, org: str, sub: str, link: Any, want: Any, conv: str |
     try:
         got = _server(link.api.decide, suggestion, want.model_dump(exclude_none=True, exclude={"conv"}))
     except ServiceError as e:
-        if 400 <= e.http_status < 500:
+        # A proxy can return a 4xx after the decision was saved.
+        if 400 <= e.http_status < 500 and e.code in {
+            "already_decided", "version_conflict", "conv_not_allowed", "not_a_member", "chat_off",
+        }:
             on_refusal.close()
         raise
     if got.get("rule"):

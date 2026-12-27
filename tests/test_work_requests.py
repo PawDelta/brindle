@@ -1941,7 +1941,11 @@ def test_failed_repository_write_leaves_suggestion_open(db, tmp_path, monkeypatc
     assert [card["suggestion"] for card in client.get("/v1/chat/suggestions").json()["suggestions"]] == ["sg_1"]
 
 
-def test_a_team_suggestion_is_listed_until_decided_and_undone(db, tmp_path, monkeypatch):
+@pytest.mark.parametrize("lost_status,lost_code", [
+    (503, "unavailable"),
+    pytest.param(403, "http_403", marks=pytest.mark.variant("An intermediary's 4xx can follow a saved Add")),
+])
+def test_a_team_suggestion_is_listed_until_decided_and_undone(db, tmp_path, monkeypatch, lost_status, lost_code):
     """The Library lists a suggestion only while it is undecided. A first decision never replaces a colleague's,
     the local rule survives a lost answer, and adding again with other text leaves one entry, the new one."""
     from brindle import chat_cache, learned_rules
@@ -1967,7 +1971,7 @@ def test_a_team_suggestion_is_listed_until_decided_and_undone(db, tmp_path, monk
         server["decided"] = "not_now" if body["action"] == "not_now" else f"add:{body['scope']}"
         if server["lose"]:
             server["lose"] = False
-            raise chat_link.ChatError(503, "unavailable")
+            raise chat_link.ChatError(lost_status, lost_code)
         return {"decided": body["action"], **({"apply_in_repo": {"text": body["text"]}} if body.get("text") else {})}
 
     monkeypatch.setattr(api, "_call", call, raising=False)
@@ -2011,7 +2015,7 @@ def test_a_team_suggestion_is_listed_until_decided_and_undone(db, tmp_path, monk
         assert learned_rules.written_team_rule(str(checkout), "sg_2")
 
     server["lose"] = True
-    assert press(**add).status_code == 503
+    assert press(**add).status_code == lost_status
     assert not undecided()
     assert learned_rules.written_team_rule(str(checkout), "sg_1")
     assert press(action="undo", expect="add:repo").status_code == 200
