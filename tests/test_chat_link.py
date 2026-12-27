@@ -3022,6 +3022,7 @@ def test_login_after_signed_out_startup_wakes_chat_before_the_periodic_check(mon
     monkeypatch.setattr(routes_actions, "_pro_account", lambda out: SimpleNamespace(cmd_login=login))
     monkeypatch.setattr(routes_actions, "_spawn", lambda run: run())
     monkeypatch.setattr(lifecycle, "_poll_review_queue", lambda: None)
+    monkeypatch.setattr(lifecycle, "_poll_team_waits", lambda: None)
 
     async def scenario():
         loop = asyncio.get_running_loop()

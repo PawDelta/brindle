@@ -1977,9 +1977,14 @@ export interface InboxItemDTO {
   read?: boolean | null;
   reason: string;
   related?: InboxRelatedDTO[] | null;
+  repository?: string | null;
   request_id?: string | null;
   root_id?: string | null;
   section?: string | null;
+  set_aside?: boolean | null;
+  set_aside_at?: string | null;
+  set_aside_note?: string | null;
+  set_aside_until?: string | null;
   share_role?: ("view" | "comment" | "edit" | "reviewer") | null;
   signoff?: SignoffDTO | null;
   thread_id?: number | null;

@@ -4616,7 +4616,10 @@ export class FakeDaemon {
     const key = message.root ? threadKey(conv, message.root) : conv;
     const table = message.root ? chat.threads : chat.messages;
     table[key] = [...(table[key] ?? []).filter((m) => m.seq !== message.seq), message].sort((a, b) => a.seq - b.seq);
-    if (message.client_id) chat.pending = chat.pending.filter((p) => p.client_id !== message.client_id);
+    if (message.client_id) {
+      chat.pending = chat.pending.filter((p) => p.client_id !== message.client_id);
+      this.chatKeysArrived.add(message.client_id);
+    }
     const row = chat.state.conversations?.find((c) => c.conv === conv);
     if (row && !message.root) row.head = Math.max(row.head ?? 0, message.seq);
     return this.publish("chat.changed", { payload: { org: chat.state.org ?? "", what: "message", conv, seq: message.seq,
@@ -4628,6 +4631,8 @@ export class FakeDaemon {
   chatFollows: { conv: string; root: number; on: boolean }[] = [];
   /* s3: the messages the app posted, with their mentions. */
   chatSent: { conv: string; text: string; mentions: NonNullable<ChatSendDTO["mentions"]>; library?: string | null }[] = [];
+  /* The keys delivered: the daemon's kept outbox row answers a replay of one `sent`. */
+  private chatKeysArrived = new Set<string>();
   /* Presence: how often the app said the person is using it (POST /chat/presence). */
   chatPresenceSent = 0;
   /* l2: what the app asked a teammate to take (UC-48), and the files it staged, by their key. */
@@ -4998,8 +5003,9 @@ export class FakeDaemon {
         if (state !== (body.expect ?? "submitted")) return json({ error: { code: "request_settled", message: `the request is ${state}`, state } }, 409);
         const settleInbox = () => {
           const items = this.data.inbox ?? [];
-          const remaining = items.filter((item) => item.kind !== "chat_work_request" || item.chat?.org !== org
-            || item.chat.request !== request.request || (request.conv && item.chat.conv !== request.conv));
+          const remaining = items.filter((item) => !(item.kind === "sent_work_request" && item.request_id === request.request)
+            && (item.kind !== "chat_work_request" || item.chat?.org !== org
+              || item.chat.request !== request.request || (request.conv && item.chat.conv !== request.conv)));
           if (remaining.length === items.length) return;
           this.data.inbox = remaining;
           this.publish("inbox.changed");
@@ -5117,6 +5123,22 @@ export class FakeDaemon {
     if (part === "ask-teammate" && !item && method === "POST") {
       const to = String(body.to ?? ""), doc = String(body.doc ?? ""), title = String(body.title ?? "").trim().slice(0, 200);
       const clientId = String(body.client_id ?? "");
+      if (typeof body.request === "string") {
+        const original = chat.requests?.find((r) => r.request === body.request);
+        if (!original || original.from?.sub !== me) return error("forbidden", "only the sender can ask someone else", 403);
+        const id = `replacement:${clientId}`;
+        if (!chat.requests!.some((r) => r.request === id)) {
+          if (!chat.members[conv]?.some((p) => p.sub === to && p.member !== false)) {
+            return error("recipient_not_a_member", "that teammate is no longer in this conversation", 403);
+          }
+          const { session: _session, ...about } = original.about ?? {};
+          chat.requests!.push({
+            request: id, conv, from: original.from, to: { sub: to }, state: "submitted",
+            title: original.title, text: original.text, about, offer: original.offer,
+          });
+        }
+        return json({ client_id: clientId, conv, state: "sent" });
+      }
       if (!to || !doc || doc.length > 128 || !title) return error("invalid", "to, doc and title are required", 422);
       if (!/^[A-Za-z0-9_-]{8,64}$/.test(clientId)) return error("invalid", "client_id is 8 to 64 letters, digits, _ or -", 422);
       this.chatAsks.push({ conv, to, doc, title, client_id: clientId });
@@ -5183,6 +5205,7 @@ export class FakeDaemon {
       return json(page(replies, conv, Number(item), replies[replies.length - 1]?.seq ?? 0));
     }
     if (part === "messages" && !item && method === "POST") {
+      if (this.chatKeysArrived.has(body.client_id as string)) return json({ client_id: body.client_id, conv, state: "sent" });
       this.chatSent.push({ conv, text: body.text as string, mentions: (body.mentions as ChatSendDTO["mentions"]) ?? [],
         ...(body.library ? { library: body.library as string } : {}) });
       return queued({ client_id: body.client_id as string, conv, root: (body.root as number) || null,
