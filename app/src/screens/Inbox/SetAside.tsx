@@ -50,7 +50,7 @@ export function useSetAside(account?: ChatAccount | null) {
 type Person = ChatPrincipalDTO & { sub: string };
 type Replacement = {
   person: Person; conv: string; id: string; phase: "sending" | "created" | "settled" | "done";
-  title?: string; assignee?: SentWorkItem["to_person"]; ended?: boolean;
+  title?: string; assignee?: SentWorkItem["to_person"]; ended?: boolean; asideAt?: string | null;
 };
 const changes = new Set<string>();
 const replacementKey = (account: ChatAccount, item: Pick<SentWorkItem, "request_id">) => storageKey({
@@ -233,7 +233,7 @@ export function SetAsideActions({ item, noteId, alert, chat, onResolved }: {
         }
         if (!rowCurrent()) return;
         attempt = record({ person, conv, id: newClientId(), phase: "sending",
-          title: original.title || item.detail || item.reason, assignee: item.to_person });
+          title: original.title || item.detail || item.reason, assignee: item.to_person, asideAt: item.set_aside_at });
       }
       if (attempt.phase === "done" || attempt.phase === "settled") {
         setReplacement(attempt);
@@ -320,8 +320,8 @@ export function SetAsideActions({ item, noteId, alert, chat, onResolved }: {
         : replacement.phase === "created" ? `${name(replacement.person)} was asked.` : `Waiting to confirm the request to ${name(replacement.person)}.`}</p>
       {replacement.phase === "settled" && <button type="button" className="btn btn-quiet text-xs" onClick={(event) => {
         try {
-          alert?.accept();
-          saveDurably(key, { ...replacement, phase: "done" });
+          if (item.set_aside_at === replacement.asideAt) alert?.accept();   // a later set-aside still shows
+          saveDurably(key, null);
           setReplacement(undefined);
           onResolved();
           event.currentTarget.closest(".inbox-shelf-item")?.querySelector<HTMLButtonElement>(".inbox-shelf-row")?.focus();

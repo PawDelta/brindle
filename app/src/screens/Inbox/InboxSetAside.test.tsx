@@ -218,6 +218,10 @@ it("lets the sender dismiss the notice if the original was taken up before withd
   fireEvent.click(dismiss);
   expect(shelf.queryByRole("button", { name: "Finish withdrawal" })).toBeNull();
   expect(shelf.queryByRole("button", { name: "Dismiss" })).toBeNull();
+  // Dismissing that notice answers one set-aside, not every later one on the same request.
+  daemon.data.inbox = [{ ...request, set_aside_at: "2026-12-27T09:00:00Z" }];
+  await act(() => sync.refresh());
+  expect(shelf.getByRole("button", { name: /Tidy the export docs/ }).closest("[data-alert]")).toBeTruthy();
 });
 
 it("keeps the original while queued and restores its actions after a definitive refusal", async () => {
