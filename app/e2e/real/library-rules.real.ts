@@ -51,13 +51,13 @@ async function inbox(who: Who) {
   }
   if (!(await button.isVisible())) await leaveRail(page(who));
   await button.click();
-  await page(who).locator('[data-place="chat"]').click();
-  await expect(page(who).getByTestId("chat-groups")).toBeVisible();
+  await expect(page(who).getByRole("main").getByRole("region", { name: "Inbox" })).toBeVisible();
 }
 
 /* Open a conversation from the sidebar: from the Inbox first, so a conversation already open is read again. */
 async function openConv(who: Who, conv: string) {
   await inbox(who);
+  await page(who).locator('[data-place="chat"]').click();
   await sidebarRow(who, conv).click();
   await expect(page(who).getByTestId("channel-header")).toBeVisible();
 }
@@ -392,8 +392,9 @@ step(3, "UC-38, UC-36 [channel, library-link] the owner links a shared plan into
   await expect(theirs).toHaveAttribute("data-access", "open");
   await expect(theirs).toContainText(shared.title);
   await theirs.getByRole("button", { name: "Open plan", exact: true }).click();
-  await expect(page("member").getByText(shared.title).first()).toBeVisible();
-  await expect(page("member").getByTestId("chat-library-card")).toHaveCount(0);
+  // The conversation stays under the open plan, hidden.
+  await expect(page("member").getByRole("main").getByRole("heading", { name: shared.title }).first()).toBeVisible();
+  await expect(theirs).toBeHidden();
 });
 
 step(3, "UC-36 [library-link] a member who may not read the linked plan sees its title in plain text and asks for access; the owner grants it from the Inbox, and the member can open the plan", async () => {
@@ -418,7 +419,8 @@ step(3, "UC-36 [library-link] a member who may not read the linked plan sees its
 
   await inbox("owner");
   const request = page("owner").locator('[data-testid="inbox-row"][data-kind="access_requested"]').filter({ hasText: closed.title });
-  await expect(request).toHaveCount(1);
+  // The machine reads the server's Inbox feed every 30 seconds.
+  await expect(request).toHaveCount(1, { timeout: 45_000 });
   // An Inbox row opens to show what it offers (the first waiting row opens by itself).
   const summary = request.getByTestId("row-summary");
   if ((await summary.getAttribute("aria-expanded")) !== "true") await summary.click();
@@ -428,8 +430,8 @@ step(3, "UC-36 [library-link] a member who may not read the linked plan sees its
   await openConv("member", made.conv!);
   await expect(theirs).toHaveAttribute("data-access", "open");
   await theirs.getByRole("button", { name: "Open plan", exact: true }).click();
-  await expect(page("member").getByTestId("chat-library-card")).toHaveCount(0);
-  await expect(page("member").getByText(closed.title).first()).toBeVisible();
+  await expect(theirs).toBeHidden();
+  await expect(page("member").getByRole("main").getByRole("heading", { name: closed.title }).first()).toBeVisible();
 });
 
 /* Ask a teammate on an approved plan's card: the owner asks the member in the run's channel. */

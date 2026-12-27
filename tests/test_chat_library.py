@@ -444,7 +444,7 @@ def test_linked_plan_summary_people_and_progress_require_library_access(db, monk
     synced(db, CONV, [plan])
     detail = {
         "title": "Billing plan", "kind": "design", "created_by": "usr_maya",
-        "design": {"rev": 2, "author": "usr_last_editor", "lede": "Reconcile invoices.\n\nThe full plan starts here.",
+        "design": {"rev": 2, "author": "usr_last_editor", "lede": "# Billing plan\n\nReconcile invoices.\n\nThe full plan starts here.",
                    "ownership": {"author": {"id": "usr_maya", "name": "Maya"},
                                  "build": {"by": {"id": "usr_jon", "name": "Jon"}, "merged": 2, "total": 5}}},
     }

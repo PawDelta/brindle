@@ -1729,7 +1729,9 @@ def _is_plan_doc(doc: dict, design: dict | None) -> bool:
 
 def _library_plan_details(doc: dict, design: dict) -> dict:
     lede = design.get("lede")
-    summary = next((line.strip() for line in lede.splitlines() if line.strip()), None) if isinstance(lede, str) else None
+    # A lede can open with the plan's own title as a markdown heading, which the card already shows.
+    lines = [line.strip() for line in lede.splitlines()] if isinstance(lede, str) else []
+    summary = next((line for line in lines if line and not line.startswith("#")), None)
     ownership = design["ownership"] if isinstance(design.get("ownership"), dict) else {}
     build = ownership["build"] if isinstance(ownership.get("build"), dict) else {}
     author = (ownership.get("author") or {}).get("id") or doc.get("created_by")
