@@ -1,6 +1,7 @@
-import { useEffect, useRef, useState, type ReactElement } from "react";
+import { useCallback, useEffect, useRef, useState, type ReactElement } from "react";
 import { createPortal } from "react-dom";
 import type { AnalysisDoc, AnalysisDocDetail, DaemonClient } from "../../api/client";
+import { DaemonError } from "../../api/errors";
 import { sharedDocs } from "../../api/libraryReads";
 import { CheckIcon, FileIcon, SearchIcon } from "../../components/icons";
 import { parseDeepLink, parseDocLink } from "../../lib/deeplink";
@@ -22,6 +23,7 @@ export interface LinkableDocs {
   sharing: AnalysisDoc | null;
   share(doc: AnalysisDoc): void;
   closeShare(): void;
+  invalidate(): void;
   refresh(): void;
 }
 
@@ -44,31 +46,50 @@ export function useLinkableDocs(client: DaemonClient, conv: string, enabled: boo
   const [sharing, setSharing] = useState<AnalysisDoc | null>(null);
   const [channelDocs, setChannelDocs] = useState<ReadonlySet<string>>(new Set());
   const [channelStages, setChannelStages] = useState<ReadonlyMap<string, string>>(new Map());
+  const invalid = useRef(false);
+  const invalidate = useCallback(() => {
+    invalid.current = true;
+    setDocs("failed");
+    setSharing(null);
+    setChannelDocs(new Set());
+    setChannelStages(new Map());
+  }, []);
   const head = useAppState((s) => s.chat.convs[conv]?.head);
   useEffect(() => {
-    if (!enabled) return;
+    if (!enabled || invalid.current) return;
     const account = currentAccount();
     if (!account) { setDocs("failed"); return; }
     let live = true;
     void sharedDocs(client, { drafts: true, expected_org: account.org, expected_sub: account.sub }, `${signIn.generation(changes, plans)}:${attempt}`).then(
-      (got) => { if (live && currentAccount() && signIn.current()) setDocs(got.docs.filter((d) => !onThisMac(d) || isPlan(d))); },
-      () => { if (live && currentAccount()) setDocs((shown) => Array.isArray(shown) ? shown : "failed"); });
+      (got) => { if (live && !invalid.current && currentAccount() && signIn.current()) setDocs(got.docs.filter((d) => !onThisMac(d) || isPlan(d))); },
+      (error: unknown) => {
+        if (!live || !currentAccount()) return;
+        if (error instanceof DaemonError && error.code === "account_changed") invalidate();
+        else if (!invalid.current) setDocs((shown) => Array.isArray(shown) ? shown : "failed");
+      });
     return () => { live = false; };
-  }, [client, enabled, currentAccount, changes, attempt, plans, signIn]);
+  }, [client, enabled, currentAccount, changes, attempt, plans, signIn, invalidate]);
   useEffect(() => {
     const account = currentAccount();
-    if (!enabled || !account) return;
+    if (!enabled || !account || invalid.current) return;
+    if (typeof client.chatChannelPlans !== "function") {
+      setChannelDocs((had) => had.size ? new Set() : had);
+      setChannelStages((had) => had.size ? new Map() : had);
+      return;
+    }
     let live = true;
     void client.chatChannelPlans(conv, account).then(({ plans: found }) => {
-      if (live && currentAccount()) {
+      if (live && !invalid.current && currentAccount()) {
         const open = (found ?? []).filter((p) => p.can_open);
         setChannelDocs(new Set(open.map((p) => p.id)));
         setChannelStages(new Map(open.map((p) => [p.id, p.stage.replace("_", "-")])));
       }
-    }, () => undefined);
+    }, (error: unknown) => {
+      if (live && currentAccount() && error instanceof DaemonError && error.code === "account_changed") invalidate();
+    });
     return () => { live = false; };
-  }, [client, conv, enabled, currentAccount, head, changes]);
-  return { docs: currentAccount() ? docs : "failed", channelDocs, channelStages, sharing, share: (doc) => { if (currentAccount()) setSharing(doc); },
+  }, [client, conv, enabled, currentAccount, head, changes, invalidate]);
+  return { docs: currentAccount() && !invalid.current ? docs : "failed", channelDocs, channelStages, sharing, invalidate, share: (doc) => { if (!invalid.current && currentAccount()) setSharing(doc); },
     closeShare: () => { setSharing(null); setAttempt((n) => n + 1); }, refresh: () => setAttempt((n) => n + 1) };
 }
 
@@ -82,13 +103,30 @@ function editedAgo(at?: number) {
   return `edited ${value} ${unit}${value === 1 ? "" : "s"} ago`;
 }
 function distance(a: string, b: string): number {
-  let row = Array.from({ length: b.length + 1 }, (_, i) => i);
+  let previous = Array.from({ length: b.length + 1 }, (_, i) => i);
+  let beforePrevious = previous;
   for (let i = 0; i < a.length; i++) {
     const next = [i + 1];
-    for (let j = 0; j < b.length; j++) next.push(Math.min(next[j] + 1, row[j + 1] + 1, row[j] + Number(a[i] !== b[j])));
-    row = next;
+    for (let j = 0; j < b.length; j++) {
+      const swap = i > 0 && j > 0 && a[i] === b[j - 1] && a[i - 1] === b[j] ? beforePrevious[j - 1] + 1 : Infinity;
+      next.push(Math.min(next[j] + 1, previous[j + 1] + 1, previous[j] + Number(a[i] !== b[j]), swap));
+    }
+    beforePrevious = previous;
+    previous = next;
   }
-  return row[b.length];
+  return previous[b.length];
+}
+function closeness(query: string, doc: AnalysisDoc): number {
+  const terms = query.toLowerCase().split(/[^a-z0-9]+/).filter(Boolean);
+  const words = (doc.title ?? doc.id).toLowerCase().split(/[^a-z0-9]+/).filter(Boolean);
+  if (!terms.length || !words.length) return Infinity;
+  let score = 0;
+  for (const term of terms) {
+    const best = Math.min(...words.map((word) => distance(term, word)));
+    if (best > (term.length < 3 ? 0 : Math.max(1, Math.floor(term.length / 3)))) return Infinity;
+    score += best;
+  }
+  return score;
 }
 
 interface LibraryLinkProps extends LinkableDocs {
@@ -100,7 +138,7 @@ interface LibraryLinkProps extends LinkableDocs {
   disabled?: boolean;
 }
 
-export function LibraryLink({ client, conv, channelDocs, channelStages, docs, refresh, share, onClose, onLink, disabled = false }: LibraryLinkProps): ReactElement {
+export function LibraryLink({ client, conv, channelDocs, channelStages, docs, refresh, share, invalidate, onClose, onLink, disabled = false }: LibraryLinkProps): ReactElement {
   const [open, setOpen] = useState(false);
   const [query, setQuery] = useState("");
   const [kind, setKind] = useState("All");
@@ -122,7 +160,8 @@ export function LibraryLink({ client, conv, channelDocs, channelStages, docs, re
     : planLink && resolved?.query === query ? resolved.id : null;
   const matching = eligible.filter((d) => linkQuery ? !!linkId && d.id === linkId : !needle || `${d.title ?? ""} ${d.id}`.toLowerCase().includes(needle));
   const rows = matching.length || !needle || linkQuery ? matching.sort((a, b) => Number(!!channelDocs?.has(b.id)) - Number(!!channelDocs?.has(a.id)))
-    : [...eligible].sort((a, b) => distance(needle, (a.title ?? a.id).toLowerCase()) - distance(needle, (b.title ?? b.id).toLowerCase())).slice(0, 5);
+    : eligible.map((doc) => ({ doc, score: closeness(needle, doc) })).filter((row) => Number.isFinite(row.score))
+      .sort((a, b) => a.score - b.score).slice(0, 3).map((row) => row.doc);
   const current = rows.find((d) => d.id === selected) ?? rows[0];
   const docChange = useLibraryDocChanges(current?.id ?? "");
   useEffect(() => {
@@ -131,17 +170,21 @@ export function LibraryLink({ client, conv, channelDocs, channelStages, docs, re
     let live = true;
     void client.shareLinkDesign(link.token).then((doc) => {
       if (live && currentAccount()) setResolved({ query, id: doc.id });
-    }, () => undefined);
+    }, (error: unknown) => { if (live && error instanceof DaemonError && error.code === "account_changed") invalidate(); });
     return () => { live = false; };
-  }, [client, query, open, currentAccount]);
+  }, [client, query, open, currentAccount, invalidate]);
   useEffect(() => {
     if (!open || !current || onThisMac(current)) return;
     const id = current.id;
     let live = true;
     setDetail(undefined);
-    void client.doc(id).then((value) => { if (live && currentAccount()) setDetail({ id, value }); }, () => { if (live) setDetail({ id, value: null }); });
+    void client.doc(id).then((value) => { if (live && currentAccount()) setDetail({ id, value }); }, (error: unknown) => {
+      if (!live) return;
+      if (error instanceof DaemonError && error.code === "account_changed") invalidate();
+      else setDetail({ id, value: null });
+    });
     return () => { live = false; };
-  }, [client, current?.id, open, currentAccount]);
+  }, [client, current?.id, open, currentAccount, invalidate]);
   useEffect(() => {
     if (!open || !current || onThisMac(current)) return;
     const account = currentAccount();
@@ -154,14 +197,19 @@ export function LibraryLink({ client, conv, channelDocs, channelStages, docs, re
       const active = members.filter((m) => m.member !== false && !m.ai && (m.kind ?? "person") === "person");
       setAccess({ id, missing: !active.length || (people?.memberCount != null && people.memberCount !== active.length)
         || active.some((m) => !m.sub || m.can_open_plan == null) ? null : active.filter((m) => m.can_open_plan === false).length });
-    }, () => { if (live) setAccess({ id, missing: null }); });
+    }, (error: unknown) => {
+      if (!live) return;
+      if (error instanceof DaemonError && error.code === "account_changed") invalidate();
+      else setAccess({ id, missing: null });
+    });
     return () => { live = false; };
-  }, [client, conv, current?.id, open, currentAccount, people?.memberKey, people?.memberCount, docChange]);
+  }, [client, conv, current?.id, open, currentAccount, people?.memberKey, people?.memberCount, docChange, invalidate]);
   const pick = (doc: AnalysisDoc) => {
     if (onThisMac(doc)) { share(doc); return; }
     const read = detail?.id === doc.id ? detail.value : null;
     const stage = stageLabel(read ? stageOf(doc, new Map(), read) : channelStages.get(doc.id));
     onLink(stage ? { ...doc, chat_stage: stage } : doc); setOpen(false); onClose();
+    trigger.current?.closest<HTMLElement>("[data-doc-finder-anchor]")?.querySelector<HTMLTextAreaElement>("textarea")?.focus();
   };
   const record = current && detail?.id === current.id ? detail.value : undefined;
   const previewAccess = current && access?.id === current.id ? access.missing : null;
@@ -187,7 +235,7 @@ export function LibraryLink({ client, conv, channelDocs, channelStages, docs, re
         {docs === "loading" ? <p role="status">Loading the Library…</p> : docs === "failed" ? <p role="alert">The Library couldn't be read.</p> : <>
           {!!needle && !matching.length && <p className="px-[14px] pb-2 pt-[18px] text-[13.5px] text-ink-2">Nothing in the Library matches. Closest names:</p>}
           {rows.map((d, i) => <div key={d.id}>
-            {(needle ? i === 0 : (!i || !!channelDocs?.has(d.id) !== !!channelDocs?.has(rows[i - 1].id))) && <div className="px-[14px] pb-[5px] pt-3 text-[11px] font-semibold uppercase tracking-[.09em] text-ink-3">{needle ? matching.length ? `${rows.length} docs` : "Closest" : channelDocs?.has(d.id) ? people?.channel ? `In #${people.channel}` : "In this conversation" : "Recent"}</div>}
+            {(needle ? matching.length > 0 && i === 0 : (!i || !!channelDocs?.has(d.id) !== !!channelDocs?.has(rows[i - 1].id))) && <div data-group-heading="" className="px-[14px] pb-[5px] pt-3 text-[11px] font-semibold uppercase tracking-[.09em] text-ink-3">{needle ? `${rows.length} docs` : channelDocs?.has(d.id) ? people?.channel ? `In #${people.channel}` : "In this conversation" : "Recent"}</div>}
             <button type="button" role="option" data-doc={d.id} aria-selected={current?.id === d.id} className="mx-1 grid w-[calc(100%-8px)] grid-cols-[18px_minmax(0,1fr)_auto] items-center gap-[10px] rounded-[4px] px-[10px] py-[6px] text-left text-sm aria-selected:bg-surface-2" onMouseEnter={() => setSelected(d.id)} onFocus={() => setSelected(d.id)} onClick={() => pick(d)}><FileIcon size={16} className="text-ink-3" /><span className="min-w-0"><span className="block truncate leading-5">{d.title || d.id}</span><span className="block truncate text-xs leading-[17px] text-ink-3">{kindOf(d)}{d.created_by && people?.rows.get(d.created_by) ? ` · ${people.rows.get(d.created_by)?.name || people.rows.get(d.created_by)?.handle}` : ""}{onThisMac(d) ? <> · <span className="text-sap">Only on this Mac</span></> : stageLabel(d.id === current?.id && record ? stageOf(d, new Map(), record) : channelStages.get(d.id)) ? ` · ${stageLabel(d.id === current?.id && record ? stageOf(d, new Map(), record) : channelStages.get(d.id))}` : ""}</span></span><span className="font-mono text-[11px] text-ink-3">{changedAgo(d.updated_at)}</span></button>
           </div>)}
         </>}
@@ -197,7 +245,7 @@ export function LibraryLink({ client, conv, channelDocs, channelStages, docs, re
         <p className="text-xs text-ink-3">{[owner?.name || owner?.handle || "Owner unknown", editedAgo(current.updated_at), approvals && `${approvals.signed} of ${approvals.required} approvals`].filter(Boolean).join(" · ")}</p>
         <p className="whitespace-pre-line font-serif text-[13.5px] leading-[21px] text-ink-2">{record?.files?.map((f) => f.md).join("\n").slice(0, 500) || current.summary || "Preview unavailable"}</p>
         <div data-testid="doc-finder-access" data-access={previewAccess === null ? "unknown" : previewAccess ? "missing" : "all"} className="mt-auto flex items-start gap-2 border-t border-line pt-3 text-[12.5px] leading-[19px] text-ink-2">{!onThisMac(current) && previewAccess === 0 && <CheckIcon size={14} className="mt-0.5 shrink-0 text-pass" />}<span>{onThisMac(current) ? "Only on this Mac" : previewAccess === null ? "Access unknown" : previewAccess ? `${previewAccess} people can’t open this` : `Everyone in ${people?.channel ? `#${people.channel}` : "this conversation"} can open it.`}</span></div>
-        {onThisMac(current) && <button type="button" data-action="doc-finder-pick" className="self-start rounded border border-line-strong px-3 py-1 text-xs" onClick={() => pick(current)}>Share…</button>}
+        {onThisMac(current) && <button type="button" data-action="doc-finder-pick" className="self-start rounded border border-line-strong px-3 py-1 text-xs" onClick={() => pick(current)}>Share plan…</button>}
       </>}</aside>
     </div>, anchor)}
   </>;

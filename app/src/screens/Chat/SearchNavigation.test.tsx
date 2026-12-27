@@ -54,6 +54,7 @@ function fakeClient(hit: ChatHitDTO, data: Record<string, ReturnType<typeof conv
   let listener: ((event: { kind: string; payload: Record<string, unknown> }) => void) | null = null;
   const client = {
     docs: async () => ({ docs: [] }),
+    chatChannelPlans: async () => ({ plans: [] }),
     chatState: async () => ({ on: true, link: "live", org: "org_a", me: { sub: "usr_me", handle: "me" },
       conversations: Object.keys(data).map((conv) => ({ conv, type: "channel", name: conv.slice(2), head: 130, floor: data[conv].floor })) }),
     chatMessages: async (conv: string, query: Query = {}) => {
@@ -93,6 +94,13 @@ const threadLog = () => within(screen.getByTestId("thread-panel")).getByLabelTex
 const rowIn = (log: HTMLElement, seq: number) => log.querySelector(`[data-seq="${seq}"]`);
 
 describe("search beside the channel name", () => {
+  it("opens a conversation when the client has no channel plan feed", async () => {
+    const { client } = fakeClient({ conv: "c_a", seq: 1, snippet: "matching result" }, { c_a: conversation("c_a", 1, 0) });
+    delete (client as Partial<DaemonClient>).chatChannelPlans;
+    render(<Routed client={client} start="c_a" />);
+    expect(await screen.findByTestId("channel-header")).toBeTruthy();
+  });
+
   it("leaves focus alone on open and lets the field find results, move focus and clear with Escape", async () => {
     const { client } = fakeClient({ conv: "c_a", seq: 1, snippet: "matching result" },
       { c_a: conversation("c_a", 1, 0) });
