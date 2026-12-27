@@ -64,8 +64,29 @@ interface Draft {
 const empty: Draft = { text: "", choice: null, start: 0, end: 0, direction: "none" };
 const memory = new Map<string, unknown>();
 
+const draftPrefix = "brindle.inbox.draft:";
 export function storageKey(identity: InboxDraftKey) {
-  return `brindle.inbox.draft:${JSON.stringify([identity.owner ?? null, identity.item, identity.revision ?? null])}`;
+  return draftPrefix + JSON.stringify([identity.owner ?? null, identity.item, identity.revision ?? null]);
+}
+
+export function savedItemIds(owner: string, prefix: string): string[] {
+  const ids: string[] = [];
+  try {
+    for (const key of Object.keys(localStorage)) {
+      if (!key.startsWith(draftPrefix)) continue;
+      try {
+        const [, item] = JSON.parse(key.slice(draftPrefix.length));
+        if (typeof item === "string" && item.startsWith(prefix) && key === storageKey({ owner, item })) {
+          ids.push(item.slice(prefix.length));
+        }
+      } catch {
+        // Ignore malformed keys.
+      }
+    }
+  } catch {
+    // Durable storage is unavailable.
+  }
+  return ids;
 }
 
 export function readSaved<T>(key: string): T | undefined {
