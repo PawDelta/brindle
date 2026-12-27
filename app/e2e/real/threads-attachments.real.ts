@@ -45,10 +45,11 @@ async function daemon(who: Who, path: string): Promise<number> {
 const sidebar = (p: Page) => p.getByRole("complementary", { name: "Sidebar" });
 
 /* The Inbox, where the whole sidebar is (a fresh daemon with no project shows the first run's slim rail),
-   with Chat's lists beside it. */
+   with Chat's lists beside it: Chat first, which opens the page last read there. */
 async function toInbox(p: Page) {
   await sidebar(p).getByRole("button", { name: "Inbox" }).click();
   await sidebar(p).locator('[data-place="chat"]').click();
+  await sidebar(p).getByRole("button", { name: "Inbox" }).click();
   await expect(p.getByTestId("chat-groups")).toBeVisible();
 }
 
