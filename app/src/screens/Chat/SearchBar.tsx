@@ -209,7 +209,7 @@ export function SearchBar({ client, conv, onOpen, drop }: SearchBarProps): React
   const here = conv ? names[conv] : undefined;
   const placeText = place === "" ? "Everywhere" : `In ${names[place] ? label(names[place]) : "this conversation"}`;
   const who = people.find((p) => p.sub === sender);
-  const senderText = `From ${who ? who.name || who.handle || who.sub : "anyone"}`;
+  const senderText = `From ${who ? who.name || who.handle || "someone" : "anyone"}`;
   const sinceText = SINCE.find(([value]) => value === since)?.[1] ?? "Any time";
   const threadText = THREADS.find(([value]) => value === thread)?.[1] ?? "Messages and replies";
   const pick = (key: string, text: string, checked: boolean, onSelect: () => void): ChipMenuItem => ({ key: key || "any", label: text, checked, onSelect });
@@ -223,7 +223,7 @@ export function SearchBar({ client, conv, onOpen, drop }: SearchBarProps): React
       ] },
     { name: "From", text: senderText, on: !!sender, clear: () => setSender(""), width: 240,
       items: [pick("", "Anyone", !sender, () => setSender("")),
-        ...people.map((p) => pick(p.sub!, p.name || p.handle || p.sub!, sender === p.sub, () => setSender(p.sub!)))],
+        ...people.map((p) => pick(p.sub!, p.name || p.handle || "Someone", sender === p.sub, () => setSender(p.sub!)))],
       footer: people.length ? undefined : "People show once you're back online." },
     { name: "When", text: sinceText, on: !!since, clear: () => setSince(""), width: 180,
       items: SINCE.map(([value, text]) => pick(value, text, since === value, () => setSince(value))) },

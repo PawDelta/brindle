@@ -168,7 +168,7 @@ CARDS: dict[str, dict] = {
                   "app/src/screens/Settings/Organization.test.tsx", "tests/test_learned_rules.py", E2E],
         "test": "app/src/screens/Library/libraryStages.test.ts::r2 a card moved within its column keeps its place "
                 "after reload and a drop on another column is refused",
-        "also": ["app/src/screens/Knowledge/KnowledgeScreen.test.tsx::r2 a suggestion card adds a team rule with a scope",
+        "also": ["app/src/screens/Knowledge/KnowledgeScreen.test.tsx::r2 a suggested rule in the Library adds a team rule with a scope",
                  "app/src/screens/Settings/Organization.test.tsx::r2 the chat switches save",
                  "tests/test_learned_rules.py::test_r2_a_rule_change_pushes_the_index",
                  "tests/test_learned_rules.py::test_r2_findings_upload_with_a_stable_key",

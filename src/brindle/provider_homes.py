@@ -257,6 +257,10 @@ def login_env(provider: str) -> dict[str, str]:
     signed in. Empty for Antigravity."""
     where = home(provider)
     if where is None:
+        if provider == "antigravity":
+            from brindle import providers
+
+            providers.agy_login_opened()
         return {}
     env = _prepared(provider, where)
     if provider != "opencode" and not (where / SIGNED_IN).exists():

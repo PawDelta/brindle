@@ -65,8 +65,12 @@ class StandIns(Driver):
             after = max(e["seq"] for e in events)
 
     def team(self, body: dict) -> dict:
-        """A team of the organization, made by its admin, with the third person in it (as c1's members add)."""
+        """A team of the organization, made by its admin, with the third person in it (as c1's members add).
+        The third person has opened Team chat once (their machine's first read of it, as a daemon's start
+        makes): the server gives a person their handle then, and Members names a person with no name of
+        their own by that handle."""
         self.third({})
+        self.server("outsider", "GET", "")
         made = self._org("owner", "POST", "/teams", {"name": body["name"]})
         team = made.get("team_id") or made.get("id") or (made.get("team") or {}).get("id")
         self._org("owner", "PUT", "/members/outsider/team", {"team": team})

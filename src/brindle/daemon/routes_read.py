@@ -1308,6 +1308,9 @@ def _account_details(ent: license.Entitlement, generation: int | None,
             return stale
         offer = seat.offer
         if seat.switched is not None:
+            from brindle.pro import chat_link
+
+            chat_link.recheck_account()     # the sign-in changed here: Team chat follows it now
             # The switch's own entitlement is the answer: the list read before it, now current there.
             ent = seat.switched
             orgs = [{**o, "current": o["id"] == ent.org_id} for o in orgs]
@@ -1320,6 +1323,9 @@ license._clear_hooks.append(_account_details.cache_clear)
 
 @_json
 def account(db: DB, request: Request) -> Any:
+    from brindle.pro import chat_link
+
+    chat_link.recheck_account(if_changed=True)
     try:
         ent = license.current(refresh=False)
     except license.LicenseError:

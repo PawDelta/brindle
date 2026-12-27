@@ -15,6 +15,7 @@ import { RailShell, railIconButton } from "../Session/Visuals/ReviewRail";
 import { LinkNotice, useReadMarker } from "./ChannelView";
 import { LibraryLink, isLinkablePlan, planMentions, type LinkableDocs } from "./LibraryLink";
 import { MessageList, type Chosen } from "./MessageList";
+import { isTeamSuggestion } from "./RuleSuggestion";
 import { MessageRow } from "./MessageRow";
 import { PendingRow, useAccountGuard, useChatSend } from "./Pending";
 import { ShareLinkedPlan } from "./people";
@@ -74,7 +75,7 @@ export function ThreadPanel({ client, conv, root, people, linkable, at, onClose,
         label="Replies"
         thread
         intro={first && <div>
-          <div className="border-b border-line pb-4"><MessageRow message={first} me={me} client={client} navigate={navigate} thread /></div>
+          {!isTeamSuggestion(first) && <div className="border-b border-line pb-4"><MessageRow message={first} me={me} client={client} navigate={navigate} thread /></div>}
           {!!count && <p className="mt-4 text-xs text-ink-3">{count} {count === 1 ? "reply" : "replies"}</p>}
         </div>}
         messages={w?.messages ?? []}

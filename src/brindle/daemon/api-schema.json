@@ -3235,7 +3235,7 @@
           "type": "object"
         }
       },
-      "description": "A ``ConvRow`` (or a ``Conv``), with brindle's ``unread`` (``head > read_seq``), ``behind``\n(``head > have``: still catching up) and ``links`` with the local checkout. ``slack``: linked to\na Slack channel, ``slack_channel`` (b2). ``company``: the organization's company channel, with\neveryone in it: nobody leaves it, or is added or removed by hand.",
+      "description": "A ``ConvRow`` (or a ``Conv``), with brindle's ``unread`` (``head > read_seq``), ``behind``\n(``head > have``: still catching up) and ``links`` with the local checkout. ``unread_messages``:\nthe messages by someone else past ``read_seq`` that the cache holds, a deleted one not counted;\na minimum while ``behind``, and none when the cache was not read. ``slack``: linked to\na Slack channel, ``slack_channel`` (b2). ``company``: the organization's company channel, with\neveryone in it: nobody leaves it, or is added or removed by hand.",
       "properties": {
         "behind": {
           "default": false,
@@ -3376,6 +3376,18 @@
           "default": false,
           "title": "Unread",
           "type": "boolean"
+        },
+        "unread_messages": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Unread Messages"
         },
         "version": {
           "anyOf": [
@@ -3601,7 +3613,7 @@
       "type": "object"
     },
     "ChatDecideDTO": {
-      "description": "``POST /v1/chat/suggestions/{suggestion}/decide``: Add as a team rule (with a scope), Not now, or\nundo the channel's decision.",
+      "description": "``POST /v1/chat/suggestions/{suggestion}/decide``: Add as a team rule (with a scope), Not now, or\nundo. A team suggestion takes no ``conv`` (the Library decides it); an outside agent's proposal names\nthe conversation its card is in.",
       "properties": {
         "action": {
           "enum": [
@@ -3613,8 +3625,16 @@
           "type": "string"
         },
         "conv": {
-          "title": "Conv",
-          "type": "string"
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Conv"
         },
         "expect": {
           "anyOf": [
@@ -3672,8 +3692,7 @@
         }
       },
       "required": [
-        "action",
-        "conv"
+        "action"
       ],
       "title": "ChatDecideDTO",
       "type": "object"
@@ -8558,7 +8577,7 @@
     "ChatStateDTO": {
       "$defs": {
         "ChatConvDTO": {
-          "description": "A ``ConvRow`` (or a ``Conv``), with brindle's ``unread`` (``head > read_seq``), ``behind``\n(``head > have``: still catching up) and ``links`` with the local checkout. ``slack``: linked to\na Slack channel, ``slack_channel`` (b2). ``company``: the organization's company channel, with\neveryone in it: nobody leaves it, or is added or removed by hand.",
+          "description": "A ``ConvRow`` (or a ``Conv``), with brindle's ``unread`` (``head > read_seq``), ``behind``\n(``head > have``: still catching up) and ``links`` with the local checkout. ``unread_messages``:\nthe messages by someone else past ``read_seq`` that the cache holds, a deleted one not counted;\na minimum while ``behind``, and none when the cache was not read. ``slack``: linked to\na Slack channel, ``slack_channel`` (b2). ``company``: the organization's company channel, with\neveryone in it: nobody leaves it, or is added or removed by hand.",
           "properties": {
             "behind": {
               "default": false,
@@ -8699,6 +8718,18 @@
               "default": false,
               "title": "Unread",
               "type": "boolean"
+            },
+            "unread_messages": {
+              "anyOf": [
+                {
+                  "type": "integer"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "title": "Unread Messages"
             },
             "version": {
               "anyOf": [
@@ -8970,81 +9001,133 @@
       "title": "ChatStateDTO",
       "type": "object"
     },
-    "ChatSuggestionDTO": {
-      "$defs": {
-        "ChatTeamRuleDTO": {
-          "description": "A team rule in the org library: ``scope`` is ``{\"kind\": \"org\"}`` or ``{\"kind\": \"repos\",\n\"repos\": [address]}``. ``PUT /v1/chat/rules/{name}`` takes ``text`` and ``scope``.",
-          "properties": {
-            "name": {
-              "pattern": "^[a-z0-9][a-z0-9._-]{0,63}(/[a-z0-9][a-z0-9._-]{0,63}){0,3}$",
-              "title": "Name",
+    "ChatSuggestionCardDTO": {
+      "description": "One undecided team rule suggestion (``GET /v1/chat/suggestions``): ``repo`` is the repository it is\nabout, ``branches`` and ``people`` say where the finding was seen.",
+      "properties": {
+        "at": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "At"
+        },
+        "branches": {
+          "default": 0,
+          "title": "Branches",
+          "type": "integer"
+        },
+        "people": {
+          "default": [],
+          "items": {
+            "type": "string"
+          },
+          "title": "People",
+          "type": "array"
+        },
+        "repo": {
+          "anyOf": [
+            {
               "type": "string"
             },
-            "scope": {
-              "additionalProperties": true,
-              "title": "Scope",
-              "type": "object"
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Repo"
+        },
+        "suggestion": {
+          "title": "Suggestion",
+          "type": "string"
+        },
+        "text": {
+          "default": "",
+          "title": "Text",
+          "type": "string"
+        }
+      },
+      "required": [
+        "suggestion"
+      ],
+      "title": "ChatSuggestionCardDTO",
+      "type": "object"
+    },
+    "ChatSuggestionsDTO": {
+      "$defs": {
+        "ChatSuggestionCardDTO": {
+          "description": "One undecided team rule suggestion (``GET /v1/chat/suggestions``): ``repo`` is the repository it is\nabout, ``branches`` and ``people`` say where the finding was seen.",
+          "properties": {
+            "at": {
+              "anyOf": [
+                {
+                  "type": "number"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "title": "At"
+            },
+            "branches": {
+              "default": 0,
+              "title": "Branches",
+              "type": "integer"
+            },
+            "people": {
+              "default": [],
+              "items": {
+                "type": "string"
+              },
+              "title": "People",
+              "type": "array"
+            },
+            "repo": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "title": "Repo"
+            },
+            "suggestion": {
+              "title": "Suggestion",
+              "type": "string"
             },
             "text": {
-              "maxLength": 2000,
-              "minLength": 1,
+              "default": "",
               "title": "Text",
               "type": "string"
             }
           },
           "required": [
-            "name",
-            "text",
-            "scope"
+            "suggestion"
           ],
-          "title": "ChatTeamRuleDTO",
+          "title": "ChatSuggestionCardDTO",
           "type": "object"
         }
       },
-      "description": "``GET /v1/chat/suggestions/{suggestion}?conv=``: what the channel decided on a rule suggestion's card,\nas the server says it. ``rule`` is the team rule its Add wrote, while the library has it; ``committed``\nis this machine's: the file a repository add was written to.",
+      "description": "``GET /v1/chat/suggestions``: the team's undecided rule suggestions; none when the server has no list.",
       "properties": {
-        "committed": {
-          "anyOf": [
-            {
-              "type": "string"
-            },
-            {
-              "type": "null"
-            }
-          ],
-          "default": null,
-          "title": "Committed"
-        },
-        "decision": {
-          "anyOf": [
-            {
-              "type": "string"
-            },
-            {
-              "type": "null"
-            }
-          ],
-          "default": null,
-          "title": "Decision"
-        },
-        "rule": {
-          "anyOf": [
-            {
-              "$ref": "#/$defs/ChatTeamRuleDTO"
-            },
-            {
-              "type": "null"
-            }
-          ],
-          "default": null
-        },
-        "waiting": {
-          "default": false,
-          "title": "Waiting",
-          "type": "boolean"
+        "suggestions": {
+          "default": [],
+          "items": {
+            "$ref": "#/$defs/ChatSuggestionCardDTO"
+          },
+          "title": "Suggestions",
+          "type": "array"
         }
       },
-      "title": "ChatSuggestionDTO",
+      "title": "ChatSuggestionsDTO",
       "type": "object"
     },
     "ChatTeamRuleDTO": {
@@ -34957,6 +35040,10 @@
     },
     {
       "method": "POST",
+      "path": "/v1/account/changed"
+    },
+    {
+      "method": "POST",
       "path": "/v1/account/login"
     },
     {
@@ -35365,7 +35452,7 @@
     },
     {
       "method": "GET",
-      "path": "/v1/chat/suggestions/{suggestion}"
+      "path": "/v1/chat/suggestions"
     },
     {
       "method": "POST",

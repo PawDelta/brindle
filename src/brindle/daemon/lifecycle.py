@@ -1847,6 +1847,19 @@ def _provider_update_sweep(refresh_policy: bool) -> None:
             db.conn.close()
     except Exception:  # background maintenance can leave the update pending
         log.debug("brindle: couldn't run the provider update sweep", exc_info=True)
+    _refresh_provider_usage()       # here, so no CLI is asked while it is being updated
+
+
+def _refresh_provider_usage() -> None:
+    """Ask claude and agy for the plan's usage when it is due (quota paces both), for
+    every session: the sidebars only show what is recorded."""
+    from brindle import quota
+
+    for refresh in (quota.refresh_claude_usage, quota.refresh_antigravity_usage):
+        try:
+            refresh()
+        except Exception:  # noqa: BLE001 - a sweep must never stop the watch
+            log.debug("brindle: couldn't refresh a provider's usage", exc_info=True)
 
 
 @sweep_timing.timed("purge_typed_words")

@@ -877,6 +877,7 @@ class Installation:
             "BRINDLE_PRO_DEV": "1",
             "BRINDLE_VISUALS": "1",
             "BRINDLE_CLAUDE_CONFIG_HOME": str(claude_home()),
+            "BRINDLE_AGY_BIN": "/nonexistent/agy",      # it would use the person's own sign-in
             "PYTHONPATH": os.pathsep.join([str(self.pin_dir), str(self.source or BRINDLE_ROOT / "src")]),
             "PATH": checkout_path(env.get("PATH", "")),
         })
