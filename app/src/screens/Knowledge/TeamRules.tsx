@@ -326,8 +326,9 @@ function AccountRules({ client, repos, canEdit, account }: TeamRulesProps & { ac
         </section>
       )}
       {load.state === "loaded" && rules.length === 0 && suggestions.length === 0 && editing === null && <p className="text-sm text-ink-2">No team rules yet. Add one here.</p>}
+      {rows.length > 0 && suggestions.length > 0 && <h3 className="pt-s3 text-sm font-medium">In use</h3>}
       {rows.length > 0 && (
-        <ul className="grid gap-s2 lg:grid-cols-2">
+        <ul className={`grid gap-s2 lg:grid-cols-2${suggestions.length > 0 ? " mt-s1" : ""}`}>
           {rows.map((rule) => editing && editing.name === rule.name
             ? <li key={rule.name}><RuleForm rule={rule} repos={repos} busy={busy} deleted={!!deleted} onSave={(text, scope) => save(rule, text, scope)}
                 onKeep={changed && !deleted ? () => { setEditing(rule); setError(null); } : undefined}
