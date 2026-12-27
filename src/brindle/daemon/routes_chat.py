@@ -266,7 +266,9 @@ def _post(row: dict, sub: str) -> dict:
     message["files"] = [{**f, "file": f.get("file") or f.get("id")} for f in files
                         if isinstance(f, dict) and (f.get("file") or f.get("id"))]
     library = message.get("library")
-    message["library"] = [library] if isinstance(library, dict) and library.get("doc") else []
+    message["library"] = [
+        {key: library[key] for key in ("doc", "title", "kind", "stage", "access") if key in library}
+    ] if isinstance(library, dict) and library.get("doc") else []
     by = message.get("by") if isinstance(message.get("by"), dict) else {}
     message["mine"] = by.get("sub") == sub and by.get("kind") in ("person", "supervisor")
     return ChatPostDTO.model_validate(message).to_json()
@@ -1538,10 +1540,24 @@ def _is_plan_doc(doc: dict, design: dict | None) -> bool:
     return any(isinstance(version, (int, float)) and version > 0 for version in versions)
 
 
+def _library_plan_details(doc: dict, design: dict) -> dict:
+    lede = design.get("lede")
+    summary = next((line.strip() for line in lede.splitlines() if line.strip()), None) if isinstance(lede, str) else None
+    ownership = design["ownership"] if isinstance(design.get("ownership"), dict) else {}
+    build = ownership["build"] if isinstance(ownership.get("build"), dict) else {}
+    author = (ownership.get("author") or {}).get("id") or doc.get("created_by")
+    builder = (build.get("by") or {}).get("id")
+    details = {"summary": summary, "author": author, "builder": builder}
+    if isinstance(total := build.get("total"), int) and total > 0:
+        details.update(parts_built=build.get("merged") or 0, parts_total=total)
+    return {key: value for key, value in details.items() if value is not None}
+
+
 def _library_access(doc: str, link: Any, sub: str) -> dict | None:
     """The Library item as the person may read it, or None when the Library
     refuses them: the content may be opened only then (server.md, "Settle 5"). Each request is made
     with the credentials of the link's own person, or not at all."""
+    from brindle import plans
     from brindle.daemon.routes_actions import _doc_has_shares
     from brindle.pro import analysis_docs, auth, shared_docs, shared_reader
     from brindle.pro.chat_link import ChatError
@@ -1566,15 +1582,19 @@ def _library_access(doc: str, link: Any, sub: str) -> dict | None:
     design = got.get("design")
     if not isinstance(design, dict) or design.get("rev") is None:
         design = ask(shared_docs._path(doc), (403, 404))  # older detail responses omit the design
+    design = design if isinstance(design, dict) else {}
     kind = got.get("kind")
     review = None
-    if isinstance(design, dict) and isinstance(rev := design.get("rev"), int):
+    if isinstance(rev := design.get("rev"), int):
         reviewers = [{"sub": r["sub"], "required": r.get("required") is not False}
                      for r in design.get("reviewers") or [] if isinstance(r, dict) and isinstance(r.get("sub"), str)]
         sign_offs = [{"sub": s["sub"], "rev": s["rev"] if isinstance(s.get("rev"), int) else rev}
                      for s in design.get("sign_offs") or [] if isinstance(s, dict) and isinstance(s.get("sub"), str)]
-        review = ChatLibraryReviewDTO(rev=rev, reviewers=reviewers, sign_offs=sign_offs,
-                                      can_sign_off=shared_reader._can_sign(design, sub))
+        review = ChatLibraryReviewDTO(
+            rev=rev, reviewers=reviewers, sign_offs=sign_offs,
+            can_sign_off=shared_reader._can_sign(design, sub),
+            changes_requested=bool(shared_docs.active_change_requests(design, plans._signed(design))),
+        )
     stage = _stage(design)
     if kind not in ("decision", "backlog_item") and (review is not None or stage or _is_plan_doc(got, design)):
         kind = "plan"
@@ -1583,7 +1603,8 @@ def _library_access(doc: str, link: Any, sub: str) -> dict | None:
             stage = "in-review"
         elif kind == "plan":
             stage = "drafting"
-    return {"title": got.get("title"), "kind": kind, "stage": stage, "review": review}
+    details = _library_plan_details(got, design) if kind == "plan" else {}
+    return {"title": got.get("title"), "kind": kind, "stage": stage, "review": review, **details}
 
 
 def chat_library_links(db: DB, params: Params, body: Body) -> dict:
@@ -1596,18 +1617,22 @@ def chat_library_links(db: DB, params: Params, body: Body) -> dict:
     if not backs:
         return {"links": []}
     with _cache_read(db, sub, link):    # the message reads and the Library's answer are one account's
-        snapshot = next((s for s in (_library_snapshot(db, org, link, b) for b in backs) if s), None) or {}
+        snapshots = (_library_snapshot(db, org, link, b) for b in backs)
+        snapshot = next((s for s in snapshots if s and s["doc"] == doc), {})
+        kind = snapshot.get("kind")
         if _account(db) != (org, sub, link):    # the Library answers as the signed-in account: not a new one
             raise ServiceError("chat_connecting", "Team chat is still connecting", 503)
         readable = _library_access(doc, link, sub)
         if readable is None:
-            item = ChatLibraryLinkDTO(doc=doc, title=snapshot.get("title"), kind=snapshot.get("kind"), access=False)
+            item = ChatLibraryLinkDTO(doc=doc, title=snapshot.get("title"),
+                                      kind="plan" if kind == "design" else kind, access=False)
             return ChatLibraryLinksDTO(links=[item]).model_dump(mode="json", exclude_unset=True)
-        item = ChatLibraryLinkDTO(doc=doc, title=readable.get("title") or snapshot.get("title"),
-                                  kind=readable.get("kind") or snapshot.get("kind"),
-                                  stage=readable.get("stage"), access=True)
-    review = readable.get("review")
-    return ChatLibraryLinksDTO(links=[item], review=review).model_dump(mode="json", exclude={"review"} if review is None else None)
+        review = readable.pop("review", None)
+        readable["title"] = readable.get("title") or snapshot.get("title")
+        readable["kind"] = readable.get("kind") or kind
+        item = ChatLibraryLinkDTO(doc=doc, access=True, **readable)
+    return ChatLibraryLinksDTO(links=[item], review=review).model_dump(
+        mode="json", exclude_unset=True, exclude={"review"} if review is None else None)
 
 
 # Ask for access is not a chat route: the app calls the existing

@@ -93,8 +93,10 @@ it("lists a plan attached to a message in the channel's Plans panel and Board, w
       client_id: post.mock.calls[0][1].client_id, library: [{ doc: plan.doc_id, title: plan.title, access: true }] });
   });
 
-  const planCard = await screen.findByRole("button", { name: plan.title });
-  expect(planCard.closest("[data-doc]")?.getAttribute("data-doc")).toBe(plan.doc_id);
+  const posted = within((await screen.findByText("Here is the plan")).closest<HTMLElement>('[data-testid="message-row"]')!);
+  const planCard = posted.getByTestId("chat-library-card");
+  expect(planCard.dataset.doc).toBe(plan.doc_id);
+  expect(await within(planCard).findByRole("button", { name: "Open plan" })).toBeTruthy();
   expect(screen.queryByTestId("plans-panel")).toBeNull();
   fireEvent.click(screen.getByRole("button", { name: "Plans" }));
   const panel = within(await screen.findByTestId("plans-panel"));
