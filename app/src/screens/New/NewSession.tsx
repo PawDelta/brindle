@@ -414,10 +414,13 @@ function Composer({ client, draft, repos, sessions, reload, refresh, onOpen, onS
     if (identity?.repo !== repo || busy) return;
     const mine = identity;
     const here = stay();
-    draft.set({ start: "waiting" });
+    // The pick too: a project just added isn't in the list yet, so `repo` alone doesn't show it. Written
+    // down now as `edit` writes it, so typing during the wait doesn't read as another pick.
+    const picked = chosen ?? repo;
+    draft.set({ start: "waiting", picked });
     try {
       await client.setRepoGitIdentity(mine.repo, gitName, gitEmail);
-      if (!stillHere()) return;
+      if (!stillHere() || draft.get().picked !== picked) return;
       draft.set({ outcome: null });
       await start(mine.on, mine.how, here);
     } catch (e) {
