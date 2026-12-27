@@ -1222,6 +1222,7 @@ export class FakeDaemon {
   visualRows: import("../api/client").VisualDTO[] = [];
   /* Visuals kept from sessions (GET /kept-visuals). */
   keptVisualRows: import("../api/client").KeptVisualDTO[] = [];
+  keptVisualPages: Record<string, (Omit<import("../api/client").KeptVisualVersion, "saved"> & { html: string | null })[]> = {};
   readonly visualDismissals: { id: string; rev: number }[] = [];
   /* The permission requests POST /inbox/{id}/permission answered, in order. */
   readonly permissionAnswers: { agent: string; request: string; choice: string }[] = [];
@@ -4566,6 +4567,15 @@ export class FakeDaemon {
     if ((m = path.match(/^\/providers\/([^/]+)\/connection$/))) return this.connectionOf(m[1]);
     if ((m = path.match(/^\/sessions\/([^/]+)\/visuals$/))) return json(this.visualRows.filter((v) => v.session === m![1]));
     if (path === "/kept-visuals") return json(this.keptVisualRows);
+    const keptPage = /^\/kept-visuals\/([^/]+)\/(versions|html)$/.exec(path);
+    if (keptPage) {
+      const pages = this.keptVisualPages[decodeURIComponent(keptPage[1])];
+      if (!pages) return error("not_found", "No kept doc", 404);
+      if (keptPage[2] === "versions") return json({ versions: pages.map(({ html, ...version }) => ({ ...version, saved: html !== null })) });
+      const page = query.rev === undefined ? pages[0] : pages.find(({ rev }) => rev === Number(query.rev));
+      return page?.html == null ? error("not_found", "No saved page", 404)
+        : new Response(page.html, { headers: { "Content-Type": "text/html" } });
+    }
     // A Library design shared from here: its plan's visual (routes_visuals.library_design_plan).
     if ((m = path.match(/^\/library\/designs\/([^/]+)\/plan$/))) {
       const plan = this.libraryPlans.get(m[1]);
