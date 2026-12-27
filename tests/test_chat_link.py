@@ -4030,6 +4030,8 @@ def lived(monkeypatch, link: ChatLink, *conns: TimedConnection) -> list[float]:
     async def scenario() -> list[float]:
         loop = link._loop = asyncio.get_running_loop()
         monkeypatch.setattr(loop, "time", conns[0].clock)
+        # Windows' real clock ticks every 16 ms, so its loop runs a timer that much early: a whole turn here.
+        monkeypatch.setattr(loop, "_clock_resolution", 1e-9)
         ages = []
         try:
             for conn in conns:
