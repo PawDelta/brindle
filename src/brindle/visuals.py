@@ -517,7 +517,6 @@ def _publish(db: DB, caller: Agent | None, title: str, html: str, question: str 
     # Archive a kept revision before pruning its source. If the copy cannot
     # be updated, retain any source that has not yet received a saved/refused row.
     refresh_kept(db, vid)
-    _prune_source_revisions(db, get(db, vid))
     bus.publish(db, "visual.published", repo_root=ws.repo_root, root_id=root.id, agent_id=caller.id,
                 visual=vid, rev=rev)
     return get(db, vid)
@@ -924,8 +923,8 @@ def _unarchived_revisions(db: DB, v: dict) -> bool:
     return any(rev not in archived for rev in revisions)
 
 
-def _prune_source_revisions(db: DB, v: dict) -> None:
-    """Prune revisions outside the source window once their archive status is committed."""
+def _prune_source_revisions_locked(db: DB, v: dict) -> None:
+    """Prune existing source files outside the retention window under the kept mutation lock."""
     last_old = v["rev"] - KEEP_REVISIONS
     if last_old < 1:
         return
@@ -934,9 +933,15 @@ def _prune_source_revisions(db: DB, v: dict) -> None:
         archived = {row[0] for row in db.conn.execute(
             "SELECT rev FROM kept_visual_versions WHERE visual_id=? AND rev<=?", (v["id"], last_old))}
     else:
-        archived = set(range(1, last_old + 1))
-    for rev in archived:
-        page_path(v["repo_root"], v["root_id"], v["id"], rev).unlink(missing_ok=True)
+        archived = None
+    directory = page_path(v["repo_root"], v["root_id"], v["id"], 1).parent
+    for source in directory.glob("r*.html"):
+        match = re.fullmatch(r"r([1-9][0-9]*)\.html", source.name)
+        if match is None:
+            continue
+        rev = int(match[1])
+        if rev <= last_old and (archived is None or rev in archived):
+            source.unlink(missing_ok=True)
 
 
 def _save_kept_versions(db: DB, c, v: dict, repo: str, current_html: str, at: float) -> None:
@@ -978,7 +983,9 @@ def refresh_kept(db: DB, visual_id: str) -> None:
     try:
         if db.conn.execute("SELECT 1 FROM kept_visuals WHERE id=?", (visual_id,)).fetchone() is not None:
             keep(db, visual_id, refresh=True)
-        _prune_source_revisions(db, get(db, visual_id))
+        else:
+            with kept_mutation_lock(db, visual_id):
+                _prune_source_revisions_locked(db, get(db, visual_id))
     except Exception:  # noqa: BLE001 - see above
         log.warning("brindle: couldn't update the kept copy of %s", visual_id, exc_info=True)
 
@@ -1000,7 +1007,6 @@ def refresh_stale_kept(db: DB) -> None:
             behind = behind or _unarchived_revisions(db, v)
             if behind:
                 keep(db, row["id"], refresh=True)
-                _prune_source_revisions(db, get(db, row["id"]))
         except Exception:  # noqa: BLE001 - one copy's failure doesn't stop the rest; the next pass tries again
             log.debug("brindle: couldn't update the kept copy of %s", row["id"], exc_info=True)
 
@@ -1008,7 +1014,9 @@ def refresh_stale_kept(db: DB) -> None:
 def keep(db: DB, visual_id: str, *, refresh: bool = False) -> dict:
     """Keep or refresh a page while serializing file compensation with Unkeep."""
     with kept_mutation_lock(db, visual_id):
-        return _keep_locked(db, visual_id, refresh=refresh)
+        result = _keep_locked(db, visual_id, refresh=refresh)
+        _prune_source_revisions_locked(db, get(db, visual_id))
+        return result
 
 
 def _keep_locked(db: DB, visual_id: str, *, refresh: bool = False) -> dict:
@@ -1166,7 +1174,8 @@ def remove_visual_files(visual: dict, kept_repo: str | None) -> None:
 
 
 def _plan_visual_links(c, plan_id: str | None = None, *, kept_only: bool = False,
-                       wanted: set[str] | None = None) -> dict[str, set[str]]:
+                       wanted: set[str] | None = None,
+                       excluding_plan_id: str | None = None) -> dict[str, set[str]]:
     from brindle.plans import ENDED_SESSION_SQL
 
     # Include written plans from other sessions, which can link to this one's
@@ -1175,10 +1184,12 @@ def _plan_visual_links(c, plan_id: str | None = None, *, kept_only: bool = False
     ended = f" AND {ENDED_SESSION_SQL}" if kept_only else ""
     rows = c.execute(
         f"WITH written AS (SELECT p.* FROM plans p{session}"
-        f" WHERE p.rev>0 AND (:plan_id IS NULL OR p.id=:plan_id){ended})"
+        f" WHERE p.rev>0 AND (:plan_id IS NULL OR p.id=:plan_id)"
+        " AND (:excluded_plan_id IS NULL OR p.id<>:excluded_plan_id)" f"{ended})"
         " SELECT id, markdown, decisions, split, ask, NULL, NULL, NULL FROM written"
         " UNION ALL SELECT r.plan_id, r.markdown, r.decisions, r.split, r.ask, r.title, r.lede, r.sections"
-        " FROM plan_revisions r JOIN written p ON p.id=r.plan_id", {"plan_id": plan_id})
+        " FROM plan_revisions r JOIN written p ON p.id=r.plan_id",
+        {"plan_id": plan_id, "excluded_plan_id": excluding_plan_id})
     links: dict[str, set[str]] = {}
     for source_id, *fields in rows:
         for text in fields:
@@ -1190,6 +1201,19 @@ def _plan_visual_links(c, plan_id: str | None = None, *, kept_only: bool = False
 
 def plan_visual_links(c, plan_id: str | None = None) -> set[str]:
     return set(_plan_visual_links(c, plan_id))
+
+
+def plan_visual_deletion_candidates(c, plan: dict, links: set[str] | None = None) -> set[str]:
+    """Visual rows a kept-plan deletion will remove, including linked visuals no longer in use."""
+    links = plan_visual_links(c, plan["id"]) if links is None else links
+    other_links = set(_plan_visual_links(c, excluding_plan_id=plan["id"]))
+    unused = links - other_links
+    rows = c.execute(
+        "SELECT id FROM visuals WHERE id=? OR (id IN (SELECT value FROM json_each(?))"
+        " AND kind<>'plan' AND NOT EXISTS (SELECT 1 FROM agents a WHERE a.id=visuals.root_id))",
+        (plan["id"], json.dumps(list(unused))),
+    )
+    return {row[0] for row in rows}
 
 
 def hidden_kept_visuals(db: DB, visual_ids: list[str]) -> set[str]:
@@ -1223,12 +1247,9 @@ def require_kept_visual_owner(db: DB, visual_id: str) -> None:
 
 def delete_kept_plan_visuals(c, plan: dict, links: set[str]) -> list[tuple[dict, str | None]]:
     """Remove the deleted plan's visual and any visuals retained only by it."""
-    unused = links - plan_visual_links(c) if links else set()
-    rows = c.execute(
-        "DELETE FROM visuals WHERE id=? OR (id IN (SELECT value FROM json_each(?))"
-        " AND kind<>'plan' AND NOT EXISTS (SELECT 1 FROM agents a WHERE a.id=visuals.root_id))"
-        " RETURNING id, root_id, repo_root", (plan["id"], json.dumps(list(unused))),
-    ).fetchall()
+    candidates = plan_visual_deletion_candidates(c, plan, links)
+    rows = c.execute("DELETE FROM visuals WHERE id IN (SELECT value FROM json_each(?))"
+                     " RETURNING id, root_id, repo_root", (json.dumps(list(candidates)),)).fetchall()
     removed = []
     for row in rows:
         # A bookmark from another session is independent of this plan's archive.

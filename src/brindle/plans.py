@@ -47,7 +47,7 @@ import re
 import threading
 import time
 from collections.abc import Callable
-from contextlib import closing, nullcontext, suppress
+from contextlib import ExitStack, closing, nullcontext, suppress
 from functools import cache, partial
 from pathlib import Path
 from sqlite3 import Row
@@ -422,11 +422,17 @@ def delete_kept(db: DB, plan_id: str, delete_library_copy: Callable[[dict, str, 
             raise ServiceError("stale", "This plan changed. Reload it and try again.", 409)
         visual = visuals.get(db, plan_id)
         delete_library_copy(p, visual["repo_root"], account)
-        with visuals.kept_mutation_lock(db, plan_id):
+        candidate_ids = visuals.plan_visual_deletion_candidates(db.conn, p)
+        with ExitStack() as locks:
+            for visual_id in sorted(candidate_ids):
+                locks.enter_context(visuals.kept_mutation_lock(db, visual_id))
             with db.tx() as c:
                 if _kept_for_delete(db, plan_id) != p:
                     raise ServiceError("stale", "This plan changed. Reload it and try again.", 409)
                 links = visuals.plan_visual_links(c, plan_id)
+                current_candidates = visuals.plan_visual_deletion_candidates(c, p, links)
+                if not current_candidates.issubset(candidate_ids):
+                    raise ServiceError("stale", "This plan changed. Reload it and try again.", 409)
                 c.execute("DELETE FROM plans WHERE id=?", (plan_id,))
                 removed = visuals.delete_kept_plan_visuals(c, p, links)
             try:
