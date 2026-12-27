@@ -1227,7 +1227,7 @@ def pane_input(pane: str, server: object = _THIS_SERVER) -> float | None:
         # A view isn't among these clients: it can show a window that isn't its session's active one.
         typed = _tmux("display-message", "-p", "-t", pane, f"#{{pane_id}}\t#{{{DIALECT.TYPED}}}", server=server)
         at, _, when = typed.stdout.strip().partition("\t")
-        if at == pane and when.isdigit():      # a pane that is gone answers as the active one
+        if at == pane and when.isdigit():      # a pane that is gone raised above (Psmux._asked)
             times.append(float(when))
     return max(times) if times else None
 
@@ -1820,8 +1820,8 @@ def capture(target: str, lines: int = 200, escapes: bool = False,
                  server=server).stdout
     if join and isinstance(DIALECT, Psmux):
         width = _tmux("display-message", "-p", "-t", target, "#{pane_width}", server=server).stdout.strip()
-        # psmux answers an empty field for a pane it doesn't have (tmux errors): with no
-        # width there is no wrapping to undo, so the rows stay as captured.
+        # A pane that has gone since raised, as it does on tmux. With no width
+        # there is no wrapping to undo, so the rows stay as captured.
         return DIALECT.join(text, int(width)) if width.isdigit() else text
     return text
 

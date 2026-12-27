@@ -916,7 +916,8 @@ def _npm_program(shim: Path) -> list[str] | None:
         return [str(target)] if target.suffix.lower() == ".exe" else None
     beside = shim.parent / "node.exe"     # npm's own order: the node beside it, else the one on PATH
     node = str(beside) if beside.is_file() else shutil.which("node")
-    return [node, str(target)] if node else None
+    # A version manager's `node` can be a batch file itself, which cmd.exe would run.
+    return [node, str(target)] if node and node.lower().endswith(".exe") else None
 
 
 def in_console(argv: list[str]) -> int:

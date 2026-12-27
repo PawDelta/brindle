@@ -692,14 +692,18 @@ CALL :find_dp0\r
                  marks=pytest.mark.variant("a package's script, which node runs, as Codex's")),
     pytest.param('"%dp0%\\node_modules\\pkg\\bin\\tool.exe" --flag %*\r\n', None, id="not-npm's",
                  marks=pytest.mark.variant("a batch file that does more than npm's is still refused")),
+    pytest.param('"%_prog%"  "%dp0%\\node_modules\\pkg\\bin\\tool.js" %*\r\n', None, id="node.cmd",
+                 marks=pytest.mark.variant("a version manager's node is a batch file: cmd.exe would run it, prompt and all")),
 ])
-def test_an_npm_batch_file_starts_the_program_it_names_not_cmd_exe(tmp_path, monkeypatch, last, runs):
+def test_an_npm_batch_file_starts_the_program_it_names_not_cmd_exe(request, tmp_path, monkeypatch, last, runs):
     """`npm install -g` puts a .cmd on PATH, which cmd.exe would run, acting on
     the & and % of a prompt: brindle starts what it names, the prompt untouched."""
     package = tmp_path / "node_modules" / "pkg" / "bin"
     package.mkdir(parents=True)
-    for path in (package / "tool.exe", package / "tool.js", tmp_path / "node.exe"):
+    node = tmp_path / ("node.cmd" if request.node.callspec.id == "node.cmd" else "node.exe")
+    for path in (package / "tool.exe", package / "tool.js", node):
         path.write_text("")
+    monkeypatch.setattr(spawn.shutil, "which", lambda name, *a, **k: str(node) if name == "node" else name)
     shim = tmp_path / "tool.cmd"
     shim.write_text(NPM_SHIM + last, newline="")
     started = []
