@@ -33,7 +33,7 @@ export type ShareLinkClient = Pick<DaemonClient, "designShareLink" | "copyDesign
 /* The same, for the author's plan by its id. */
 export type PlanShareLinkClient = Pick<DaemonClient, "planShareLink" | "copyPlanShareLink" | "revokePlanShareLink"> & Partial<Pick<DaemonClient, "docScopes" | "updatePlanShareLink">>;
 
-export type KeptVisualsClient = Pick<DaemonClient, "keptVisuals">;
+export type KeptVisualsClient = Pick<DaemonClient, "keptVisuals" | "keptVisualVersions" | "keptVisualPage">;
 
 /* An id as the engine makes them (v_8f2c): letters, digits, _ and -, nothing a path could use. */
 const ID = /^[A-Za-z0-9_-]{1,64}$/;

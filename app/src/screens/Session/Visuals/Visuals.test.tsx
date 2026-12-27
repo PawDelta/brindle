@@ -2211,7 +2211,7 @@ describe("export snapshot", () => {
     else {
       const client = new FakeDaemon().client();
       vi.spyOn(client, "keptVisuals").mockResolvedValue([keptRow]);
-      render(<KeptVisuals client={client} />);
+      render(<StoreContext.Provider value={createAppStore()}><KeptVisuals client={client} /></StoreContext.Provider>);
       fireEvent.click(await screen.findByTestId("kept-k_1"));
     }
   };
