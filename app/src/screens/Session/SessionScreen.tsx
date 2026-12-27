@@ -588,7 +588,7 @@ function SessionBar({ client, root, repo, node, sessionProvider, alive, sessionS
         </button>
       )}
       {practice}
-      <SessionUsage repo={repo} agent={node?.agent} sessionProvider={sessionProvider} onOpen={onUsage} />
+      <SessionUsage repo={repo} root={root} agent={node?.agent} sessionProvider={sessionProvider} onOpen={onUsage} />
       <TokenSavingSwitch
         client={client}
         root={root}
