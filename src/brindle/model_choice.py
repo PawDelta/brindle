@@ -35,12 +35,11 @@ _DIRECTIVE = re.compile(_LEAD + "(?:" + _POLITE + r"[\s,]+" + _LEAD + r")?"
                         + _PREFERENCE + r"(?:\s+(?:the|a|an|only|just|claude|gpt)){0,4})\s+", re.I)
 # "Render some options with Fable": work, a short object, then the model, ending the sentence. The object
 # can't be a fault or a fit ("the issues with", "make it work with"), which talk about the model. In
-# "review my chat with Fable" the model can say which chat, so "review" takes only a piece of code.
+# "review my chat with Fable" the model can say which chat, so "review" takes only a bare code noun.
 _WORK_WITH = re.compile(_LEAD + "(?:" + _POLITE + r"[\s,]+" + _LEAD + r")?"
                         r"(?:" + _PREFERENCE + r"\s+(?:you\s+)?to\s+)?"
-                        r"(?:review\s+(?:this|these|the|my|our)(?:\s+[\w-]+)?\s+"
-                        r"(?:patch(?:es)?|branch(?:es)?|(?:diff|change|commit|code|pr|pull\s+request|function|"
-                        r"file|module)s?)|"
+                        r"(?:review\s+(?:this|these|the|my|our)\s+"
+                        r"(?:patch(?:es)?|branch(?:es)?|(?:diff|change|commit|code|pr|pull\s+request|function)s?)|"
                         r"(?:render|draw|sketch|design|prototype|mock(?:\s+up)?|make|create|build|write|draft|"
                         r"generate|do|redo|implement|plan)"
                         r"(?:\s+(?:me|us))?"
