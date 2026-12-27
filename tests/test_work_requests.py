@@ -1973,7 +1973,11 @@ def test_repository_add_recovers_a_durable_decision(db, tmp_path, monkeypatch, o
             raise chat_link.ChatError(429, "rate_limited")
         if outcome == "proxy_refused" and calls == 2:
             raise chat_link.ChatError(404, "http_404")
-        if outcome == "chat_off" and calls == 2:
+        if outcome == "chat_off" and calls == 1:
+            raise TransportError("lost reply")
+        if outcome == "chat_off" and calls == 2:  # the first request lands after the second listed the suggestion
+            decision, accepted_body = "our_add", dict(body)
+            answer = {"decided": "add", "apply_in_repo": {"repo": listed["suggestions"][0]["repo"], "text": text}}
             raise chat_link.ChatError(403, "chat_off")
         if decision and (decision != "our_add" or body != accepted_body):
             raise chat_link.ChatError(409, "already_decided", reply={"decision": decision})
@@ -1992,7 +1996,7 @@ def test_repository_add_recovers_a_durable_decision(db, tmp_path, monkeypatch, o
         answer = {"decided": "add", "apply_in_repo": {"repo": rule["repo"],
                   "text": applied_text if outcome == "write_failed" or (outcome == "undone_after_write_failed" and calls == 1)
                   else body.get("text", rule["text"])}}
-        if outcome in ("lost_reply", "replay_refused", "proxy_refused", "chat_off", "colleague_added", "checkout_removed") and calls == 1:
+        if outcome in ("lost_reply", "replay_refused", "proxy_refused", "colleague_added", "checkout_removed") and calls == 1:
             raise TransportError("lost reply")
         if outcome == "stopped" and calls == 1:
             raise OSError("daemon stopped before recording the reply")

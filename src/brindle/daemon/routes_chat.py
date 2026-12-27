@@ -1905,6 +1905,7 @@ def _add_repo_suggestion(db: DB, sub: str, link: Any, suggestion: str, want: Cha
     org = link.org
     request = _SUGGESTION_INTENT + suggestion
     intent = db.chat_intent(org, sub, request)
+    earlier = intent is not None
     listed = _team_suggestion(link, suggestion)
     if listed:
         repo = listed.get("repo")
@@ -1930,8 +1931,9 @@ def _add_repo_suggestion(db: DB, sub: str, link: Any, suggestion: str, want: Cha
     except TransportError as e:
         raise (network_error(e) or ServiceError("unavailable", "Could not read the decision reply.", 503)) from None
     except ChatError as e:
-        # Unlisted, the Add may already count for the team: a 403 (Team chat is off, access is gone for now) keeps it.
-        final = (400, 403, 404, 422) if listed else (400, 404, 422)
+        # An earlier Add may already count for the team, or do so yet: a 403 (Team chat is off, access is gone
+        # for now) keeps it, even if the suggestion was just listed.
+        final = (400, 404, 422) if earlier else (400, 403, 404, 422)
         if e.code == "already_decided" or (e.status in final and not e.code.startswith("http_")):
             db.drop_chat_intent(org, sub, request)
         raise _refusal(e) from None
