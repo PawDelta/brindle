@@ -1077,6 +1077,7 @@ class ChatLink:
         self._bootstrap_accepted = 0
         self._bootstrap_lock = asyncio.Lock()
         self._epoch: dict[str, int] = {}            # moves on when one conversation's cache is deleted
+        self.failed_threads: dict[str, set[tuple[str, int]]] = {}  # conversation -> (account, root)
         self._catching: dict[str, asyncio.Task] = {}
         self._again: set[str] = set()                # conversations whose head rose during a catch-up
         self._serials: dict[str, tuple[Any, asyncio.Lock]] = {}     # one page applied and reread at a time
@@ -1773,6 +1774,7 @@ class ChatLink:
         self.off = code
         self._follow_presence()
         self.members.clear()
+        self.failed_threads.clear()
         self.created.clear()
         self._again.clear()
         self._refused.clear()       # switched on again on this connection: subscribed again
@@ -1984,6 +1986,7 @@ class ChatLink:
     def _moved_on(self, conv: str) -> None:
         self.members.discard(conv)
         self.created.discard(conv)
+        self.failed_threads.pop(conv, None)
         self._refused.pop(conv, None)   # joining again subscribes again
         self._epoch[conv] = self._epoch.get(conv, 0) + 1
         self._again.discard(conv)
@@ -3043,6 +3046,7 @@ class ChatLink:
         self._stopping = True
         with cache_lock:
             self.photos.clear()
+            self.failed_threads.clear()
         self.disk_epoch = object()
         if self._ended is not None:
             self._ended.set()
