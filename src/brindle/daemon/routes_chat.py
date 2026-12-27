@@ -1830,21 +1830,9 @@ def chat_proposals(db: DB, params: Params, body: Body) -> dict:
 def chat_suggestions(db: DB, params: Params, body: Body) -> dict:
     """The team's undecided rule suggestions, for the Library's Suggested group. A server without the list
     (404) has none to show, not an error."""
-    import logging
-
     from brindle.pro.chat_link import ChatError
 
     org, sub, link = _expected_account(db, params)
-    pending = db.conn.execute("SELECT request FROM chat_decision_intents WHERE org=? AND owner=? AND request GLOB ?",
-                              (org, sub, f"{_SUGGESTION_INTENT}*")).fetchall()
-    for row in pending:
-        suggestion = row["request"].removeprefix(_SUGGESTION_INTENT)
-        try:
-            with _decision_lock((org, sub, suggestion)):
-                _add_repo_suggestion(db, sub, link, suggestion)
-        except Exception as e:
-            logging.getLogger(__name__).warning("brindle: couldn't finish repository suggestion %s (%s)",
-                                                suggestion, getattr(e, "code", type(e).__name__))
     try:
         got = link.api.suggestions()
     except ChatError as e:
@@ -1909,7 +1897,7 @@ def _decide_locked(db: DB, org: str, sub: str, link: Any, want: Any, conv: str |
     return ChatDecidedDTO(decided=got.get("decided"), rule=got.get("rule")).to_json()
 
 
-def _add_repo_suggestion(db: DB, sub: str, link: Any, suggestion: str, want: ChatDecideDTO | None = None) -> dict:
+def _add_repo_suggestion(db: DB, sub: str, link: Any, suggestion: str, want: ChatDecideDTO) -> dict:
     from brindle.pro.auth import TransportError
     from brindle.pro.chat_link import ChatError
     from brindle.service.errors import network_error
@@ -1917,14 +1905,8 @@ def _add_repo_suggestion(db: DB, sub: str, link: Any, suggestion: str, want: Cha
     org = link.org
     request = _SUGGESTION_INTENT + suggestion
     intent = db.chat_intent(org, sub, request)
-    replay = intent is not None
-    if intent is None:
-        if want is None:
-            return {}  # another decision finished it while this read was waiting
-        listed = _team_suggestion(link, suggestion)
-        if not listed:
-            raise ServiceError("already_decided", "this suggestion is no longer open: the Library shows the "
-                                                  "team's current list", 409)
+    listed = _team_suggestion(link, suggestion)
+    if listed:
         repo = listed.get("repo")
         if not isinstance(repo, str) or _repo_roots(db, [repo]).get(repo) is None:
             raise ServiceError("no_checkout", "this machine has no checkout of that repository: open it here, "
@@ -1935,38 +1917,29 @@ def _add_repo_suggestion(db: DB, sub: str, link: Any, suggestion: str, want: Cha
         body = want.model_dump(exclude_none=True, exclude={"conv"})
         # The same body must be safe to send if a teammate decides while the outcome is unknown.
         body["expect_undecided"] = True
-        _begin_intent(db, org, sub, request, {"body": body, "rule": {
-            "repo": repo, "text": text, "reviews": listed.get("branches")}})
-        intent = db.chat_intent(org, sub, request)
-        if intent is None:
-            raise ServiceError("conflict", "The suggestion decision changed. Check the Library again.", 409)
-
-    got: dict = {}
-    if not intent["confirmed"]:
-        repo = intent["rule"]["repo"]
-        if replay and _repo_roots(db, [repo]).get(repo) is None:
-            raise ServiceError("no_checkout", "this machine has no checkout of that repository: open it here to "
-                                              "finish adding the rule", 409)
-        try:
-            got = link.api.decide(suggestion, intent["body"])
-        except TransportError as e:
-            raise (network_error(e) or ServiceError("unavailable", "Could not read the decision reply.", 503)) from None
-        except ChatError as e:
-            if e.code == "already_decided" or (not replay and e.code == "account_changed"):
-                db.drop_unconfirmed_chat_intent(org, sub, request, intent["attempt"])
-            # A temporary refusal leaves the outcome unknown; permanent refusals discard the saved body.
-            elif (not e.code.startswith("http_") and e.status not in (401, 408, 429)
-                  and (not replay or e.status in (400, 404, 422))):
-                _abandon_intent(db, org, sub, request, intent["attempt"], e)
-            raise _refusal(e) from None
-        else:
-            apply = got.get("apply_in_repo")
-            text = apply.get("text") if isinstance(apply, dict) else None
-            if (got.get("decided") != "add" or not isinstance(text, str) or not text.strip()
-                    or apply.get("repo") != intent["rule"]["repo"]):
-                raise ServiceError("bad_reply", "Could not read the repository rule from the decision reply.", 502)
-            intent["rule"]["text"] = text
-        _confirm_intent(db, org, sub, request, intent)
+        intent = {"body": body, "rule": {"repo": repo, "text": text, "reviews": listed.get("branches")}}
+        db.save_chat_intent(org, sub, request, intent)
+    elif intent is None:
+        raise ServiceError("already_decided", "this suggestion is no longer open: the Library shows the "
+                                              "team's current list", 409)
+    elif _repo_roots(db, [intent["rule"]["repo"]]).get(intent["rule"]["repo"]) is None:
+        raise ServiceError("no_checkout", "this machine has no checkout of that repository: open it here to "
+                                          "finish adding the rule", 409)
+    try:
+        got = link.api.decide(suggestion, intent["body"])
+    except TransportError as e:
+        raise (network_error(e) or ServiceError("unavailable", "Could not read the decision reply.", 503)) from None
+    except ChatError as e:
+        if e.code == "already_decided" or (e.status in (400, 403, 404, 422) and not e.code.startswith("http_")):
+            db.drop_chat_intent(org, sub, request)
+        raise _refusal(e) from None
+    apply = got.get("apply_in_repo")
+    text = apply.get("text") if isinstance(apply, dict) else None
+    if (got.get("decided") != "add" or not isinstance(text, str) or not text.strip()
+            or apply.get("repo") != intent["rule"]["repo"]):
+        raise ServiceError("bad_reply", "Could not read the repository rule from the decision reply.", 502)
+    intent["rule"]["text"] = text
+    db.save_chat_intent(org, sub, request, intent)
     committed, _ = _apply_intent(db, org, sub, link, request, intent)
     return ChatDecidedDTO(decided="add", rule=got.get("rule"), committed=committed).to_json()
 
