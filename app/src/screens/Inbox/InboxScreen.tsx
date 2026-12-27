@@ -25,7 +25,8 @@ import type { AppUpdates } from "../../api/tauri";
 import type { InboxItemDTO } from "../../api/schema";
 import { PageHeader } from "../../components/PageHeader";
 import type { SheetRef } from "../../routes";
-import { button, quiet } from "../../components/ui";
+import { button, panel, quiet } from "../../components/ui";
+import { useDismiss } from "../../media/useDismiss";
 import { agentName, rootOf } from "../../store/overview";
 import { useSessions } from "../../store/sessions";
 import { useAppState } from "../../store/useStore";
@@ -67,6 +68,25 @@ export interface InboxScreenProps {
   appUpdates?: AppUpdates;
   /* Opens a page in the system browser (an update's What's new). */
   openUrl?: OpenUrl;
+}
+
+/* The queue's keys (InboxQueue.tsx), behind "?". */
+function KeyHints() {
+  const [open, setOpen] = useState(false);
+  const host = useRef<HTMLDivElement>(null);
+  useDismiss(open, () => setOpen(false), host);
+  return (
+    <div ref={host} className="relative">
+      <button type="button" aria-label="Keyboard shortcuts" title="Keyboard shortcuts" aria-expanded={open}
+        className="grid size-7 place-items-center rounded-md border border-line text-xs text-ink-2 hover:text-ink"
+        onClick={() => setOpen(!open)}>?</button>
+      {open && (
+        <div data-popover role="group" aria-label="Keys" className={`${panel} iq-keys absolute right-0 top-full z-20 mt-1 w-max p-s2 shadow-lg`}>
+          <span><kbd>J</kbd><kbd>K</kbd> move</span><span><kbd>⏎</kbd> send or open</span><span><kbd>E</kbd> done</span><span><kbd>H</kbd> later</span><span><kbd>U</kbd> put back</span>
+        </div>
+      )}
+    </div>
+  );
 }
 
 export function InboxScreen({ client, refresh, onOpen, onNavigate, session = null, workRequest, visit, onShowAll, onOpenRule, appUpdates, openUrl = openExternal }: InboxScreenProps) {
@@ -270,7 +290,7 @@ export function InboxScreen({ client, refresh, onOpen, onNavigate, session = nul
   );
 
   const content = (
-    <section hidden={planCoversInbox} className={planCoversInbox ? "hidden" : "relative flex min-h-0 min-w-0 flex-1 flex-col gap-[18px]"} aria-label="Inbox">
+    <section hidden={planCoversInbox} className={planCoversInbox ? "hidden" : "inbox-page relative flex min-h-0 min-w-0 flex-1 flex-col gap-[18px]"} aria-label="Inbox">
       <PageHeader title="Inbox">
         {incoming && (
           <button type="button" className={quiet} data-testid="permission-notice"
@@ -302,6 +322,7 @@ export function InboxScreen({ client, refresh, onOpen, onNavigate, session = nul
             )}
           </p>
         )}
+        <KeyHints />
       </PageHeader>
       {error && (
         <div role="alert" className="flex items-center justify-between gap-s2 rounded-md bg-surface-2 px-s2 py-s1 text-sm text-fail">
@@ -320,7 +341,7 @@ export function InboxScreen({ client, refresh, onOpen, onNavigate, session = nul
           else if (!permissionArea.current?.contains(event.target)) editor.current = null;
         }}>
         {update && appUpdates && (
-          <section className="flex max-w-[920px] flex-col gap-s1" aria-label="This app">
+          <section className="flex flex-col gap-s1" aria-label="This app">
             <AppUpdateCard key={`${update.kind}:${update.version}`} item={update} updates={appUpdates} openUrl={openUrl} />
           </section>
         )}

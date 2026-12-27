@@ -43,7 +43,7 @@ const resetSettings = () => drive("settings", SEED_SETTINGS);
 
 /* The app's first screen, made ready as a person who has been here before would: a fresh daemon asks for
    a permission preset and New session offers its walkthrough, which they skip; then the Inbox, where the
-   whole sidebar is. */
+   whole rail is, and Chat from it. */
 async function ready(page: Page) {
   const skip = page.getByRole("button", { name: "Skip for now" });
   const sidebar = page.getByRole("complementary", { name: "Sidebar" });
@@ -115,12 +115,19 @@ async function settings(p: Page, tab: string) {
   await sidebar(p).getByRole("tablist", { name: "Settings" }).getByRole("tab", { name: tab, exact: true }).click();
 }
 
-/* To the Inbox, where the whole sidebar is: from Settings through its "← Sessions", from anywhere else
-   directly. */
+/* Chat's lists, from the rail: the Inbox stands alone, with none beside it. */
+async function toChat(p: Page) {
+  const chat = sidebar(p).locator('[data-place="chat"]');
+  if ((await chat.getAttribute("aria-expanded")) !== "true") await chat.click();
+}
+
+/* Out to Chat and its lists: from Settings through its "← Sessions", then by way of the Inbox, so a
+   conversation is read again. */
 async function leaveSettings(p: Page) {
   const back = sidebar(p).getByRole("button", { name: "← Sessions" });
   if (await back.isVisible()) await back.click();
   await sidebar(p).getByRole("button", { name: "Inbox" }).click();
+  await toChat(p);
   await expect(p.getByTestId("chat-groups").or(sidebar(p).getByText("Team chat is off")).first()).toBeVisible();
 }
 
@@ -347,6 +354,7 @@ test("UC-60 [sidebar] the owner's message bolds the channel on the member's side
   await expect(row).toHaveAttribute("data-mark", "mention");
   await expect(row.getByTestId("conv-count")).toHaveText("1");
 
+  await toChat(member);
   await row.click();
   await expect(messageRow(member, words)).toHaveCount(1);
   await expect(row).toHaveAttribute("data-mark", "none");
@@ -387,6 +395,7 @@ test("UC-61, UC-60 [channel, sidebar] the member mutes the channel from its head
   await expect(row.getByTestId("conv-count")).toHaveText("1");
 
   // Unmute, from the header: the second click.
+  await toChat(member);
   await row.click();
   await expect(messageRow(member, words)).toHaveCount(1);
   await toggle.click();
@@ -404,6 +413,8 @@ test("UC-62 [notifications, sidebar] the member pauses notifications; the owner'
   await state.getByRole("button", { name: "For an hour" }).click();
   await expect(state).toHaveAttribute("data-state", "paused");
   await leaveSettings(member);
+  // Back on the Inbox, with no conversation open to read the mention as it arrives.
+  await sidebar(member).getByRole("button", { name: "Inbox" }).click();
 
   await sidebarRow("owner", conv).click();
   const words = `while you are paused ${tag()}`;
@@ -697,8 +708,8 @@ test("UC-92 [org-settings] the owner switches Team chat off: the member's sideba
   const { conv } = await channel();
   const owner = page("owner"), member = page("member");
   try {
+    await leaveSettings(member);
     await sidebar(member).getByRole("button", { name: "Inbox" }).click();
-    await expect(member.getByTestId("chat-groups")).toBeVisible();
     await settings(owner, "Organization");
     await orgSet(owner, "team_chat", "Team chat", "Off");
 
@@ -711,6 +722,7 @@ test("UC-92 [org-settings] the owner switches Team chat off: the member's sideba
 
     // On again, from the same row: the groups and the channel come back on the member's screen.
     await orgSet(owner, "team_chat", "Team chat", "On");
+    await toChat(member);
     await expect(member.getByTestId("chat-groups")).toBeVisible();
     await expect(sidebarRow("member", conv)).toHaveCount(1);
   } finally {

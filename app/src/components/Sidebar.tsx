@@ -1015,8 +1015,8 @@ export function Sidebar({ route, navigate, refresh, openUrl, onBackFromSettings,
   const [split, setSplit] = useState(readSplit);
   const [pausedOpen, setPausedOpen] = useState(readPausedOpen);
   const list = useRef<HTMLElement>(null);
-  // The place that is on in the rail, and the list in the panel (the last of Chat and Sessions: the Inbox
-  // keeps it beside its page). Both follow the page until the person picks another.
+  // The place that is on in the rail, and the list in the panel (the last of Chat and Sessions: on the Inbox
+  // it is hidden, still mounted). Both follow the page until the person picks another.
   const [picked, setPlace] = useState<Place | null>(() => placeOf(route) ?? null);
   const [lastPanel, setPanel] = useState<List>(() => (placeOf(route) === "chat" ? "chat" : "sessions"));
   // The pages last open in Chat and in Sessions, without what was open over them.
@@ -1214,8 +1214,10 @@ export function Sidebar({ route, navigate, refresh, openUrl, onBackFromSettings,
 
   if (firstRunRail(repos, route, chatPlace.shown)) return <SlimRail route={route} navigate={navigate} />;
 
+  // The Inbox stands alone: no list beside its page (Settings and the Library still show their own).
+  const alone = place === "inbox" && !swapped;
   // The list on screen: beside the page, or in a narrow window opened over it.
-  const visible = swapped || (narrow && !peek) ? null : panel;
+  const visible = swapped || alone || (narrow && !peek) ? null : panel;
   let index = 0;
   return (
     <aside ref={frame} className="side flex min-h-0 max-w-full shrink-0 flex-col bg-canvas-2 text-[13px] text-ink" aria-label="Sidebar" data-testid="sidebar">
@@ -1235,7 +1237,7 @@ export function Sidebar({ route, navigate, refresh, openUrl, onBackFromSettings,
         <PlaceButton place="sessions" label="Sessions" icon={<SessionsPlaceIcon />} on={place === "sessions"} aria-expanded={visible === "sessions"} onClick={showPanel("sessions")} />
         <LibraryPlace open={libraryOpen} on={place === "library"} waiting={plansWaiting} onToggle={toggleLibrary} />
       </div>
-      <div className={`side-panel flex min-h-0 shrink-0 flex-col gap-[10px] px-2 ${swapped ? "pt-[18px]" : ""}`} data-testid="side-panel" data-panel={swapped ? undefined : panel} data-peek={swapped ? undefined : peek ? "open" : "closed"}>
+      <div className={`side-panel flex min-h-0 shrink-0 flex-col gap-[10px] px-2 ${swapped ? "pt-[18px]" : ""}`} data-testid="side-panel" data-panel={swapped ? undefined : panel} data-peek={swapped ? undefined : peek ? "open" : "closed"} data-alone={alone ? "" : undefined}>
       {railOpen && <SettingsRail tab={tab} page={railPage(route)} onBack={back} onTab={(tab) => navigate({ screen: "settings", tab, repo: "repo" in route ? route.repo : undefined })} onPage={(page) => navigate({ screen: page })} />}
       {route.screen === "knowledge" && <LibraryRail route={route} counts={{ ...libraryCounts, all: libraryDocs.docs.length, stages: docStageCounts }} folders={folders} docs={libraryDocs.docs} records={libraryDocs.records} repos={repos} onCreateFolder={folderClient ? createFolder : undefined} onMoveDoc={folderClient ? moveDoc : undefined} navigate={navigate} onBack={back} />}
       <div hidden={swapped} className={swapped ? "hidden" : "contents"}>
