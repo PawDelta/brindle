@@ -300,11 +300,29 @@ def test_newer_feed_answer_takes_precedence_over_an_old_clarification(db, server
     assert not card.chat.waiting
 
 
+def test_working_request_keeps_set_aside_when_a_later_event_arrives(db, server):
+    chat_cache.set_person(db, "team", "me", {"sub": "me"})
+    server.received = [dict(work("audit", set_aside=True, set_aside_until="2026-12-30", set_aside_note="After close"),
+                            request_state="working")]
+    server.feed = [request_card("audit", "assignee", waiting=True)]
+    lifecycle._poll_review_queue()
+    chat_cache.apply_events(db, "team", "channel", [
+        {"t": "request", "request": "audit", "state": "working", "action": "answer", "seq": 1, "at": 1798286700},
+    ])
+    lifecycle._poll_team_waits()
+
+    card, = [item for item in inbox.items(db, None) if item.chat and item.chat.request == "audit"]
+    assert (card.chat.waiting, card.set_aside, card.set_aside_until, card.set_aside_note) == (
+        False, True, "2026-12-30", "After close",
+    )
+
+
 def test_completed_sent_work_leaves_the_shelf_despite_a_failed_waits_read(db, server):
     chat_cache.set_person(db, "team", "me", {"sub": "me"})
-    server.sent = [dict(work("audit"), request_state="working")]
+    server.sent = [dict(work("audit", set_aside=True), request_state="working")]
     lifecycle._poll_team_waits()
-    assert [item.request_id for item in sent(db)] == ["audit"]
+    pending, = sent(db)
+    assert pending.request_id == "audit" and pending.created_at is None
 
     chat_cache.apply_events(db, "team", "channel", [
         {"t": "request", "request": "audit", "state": "completed", "action": "complete", "seq": 1, "at": 1798286700},

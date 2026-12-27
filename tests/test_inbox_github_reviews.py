@@ -144,6 +144,23 @@ def test_search_keeps_rows_beyond_githubs_search_limit(db, signed_in):
     assert {i.request_id for i in rows(db)} == {"kept", *(f"E{number}" for number in range(1, 1001))}
 
 
+def test_review_stays_visible_when_its_pr_is_updated_between_pages(db, signed_in):
+    older = request("older")
+    refresh(db, reader=lambda _: answer(older))
+    newer = [{**request(f"E{number}"), "url": f"https://github.com/Acme/App/pull/{number}"}
+             for number in range(100, 200)]
+
+    def ask(query):
+        if 'after: "next"' not in query:
+            return search_page(*newer, cursor="next")
+        # The older PR was updated during the read. In update order it moves to the
+        # first page, displacing its last result to the continuation page.
+        return search_page(newer[-1] if "sort:updated" in query else older)
+
+    refresh(db, reader=lambda repos: inbox_github.read_github(repos, ask=ask))
+    assert {"older", "E100"} <= {item.request_id for item in rows(db)}
+
+
 def test_a_closed_repository_leaves_even_when_github_is_unreachable(db, signed_in, tmp_path):
     other = open_repo(db, tmp_path, "tool")
     refresh(db, reader=lambda _: answer(request("E1"), request("E9", "acme/tool")))

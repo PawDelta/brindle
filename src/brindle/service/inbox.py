@@ -19,6 +19,7 @@ import time
 import uuid
 from collections.abc import Callable
 from dataclasses import dataclass
+from datetime import datetime
 from pathlib import Path
 
 from brindle import (agents, autopilot, bus, git, identity_lock, inbox_github, inbox_related, inbox_team, jobs,
@@ -623,8 +624,14 @@ def _merge_team_waits(db, me, org, shared, reviews, team_items, *, show_sent):
     from brindle import chat_cache, inbox_team_work
 
     since = [wait.since for wait in shared.incoming or () if wait.kind == "work_request"]
-    if show_sent:
-        since.extend(item.created_at or 0 for item in shared.sent)
+    sent_since = {}
+    for item in shared.sent if show_sent else ():
+        start = item.created_at or 0
+        if not start and item.set_aside_at:
+            # Older servers may omit the original ask time when set aside.
+            start = int(datetime.fromisoformat(item.set_aside_at).timestamp())
+        sent_since[item.request_id] = start
+    since.extend(sent_since.values())
     ended = chat_cache.request_wait_endings(db, org, me, min(since)) if since else {}
     if shared.incoming is not None:
         plans = {}
@@ -634,7 +641,8 @@ def _merge_team_waits(db, me, org, shared, reviews, team_items, *, show_sent):
                 plans.setdefault(wait.id, wait)
             # Terminal events settle this request ID. A subsequent clarification can reuse it.
             elif (ended.get((wait.id, "terminal"), wait.since - 1) >= wait.since
-                  or ended.get((wait.id, wait.need), wait.since) > wait.since):
+                  or ((wait.need == "question" or wait.state == "submitted")
+                      and ended.get((wait.id, wait.need), wait.since) > wait.since)):
                 continue
             elif wait.need == "question":
                 received[wait.id] = wait
@@ -693,7 +701,7 @@ def _merge_team_waits(db, me, org, shared, reviews, team_items, *, show_sent):
     # open sent request, even when the feed has news about that same request.
     needs_answer = {item.chat.request for item in team_items if item.chat and item.chat.org == org and item.chat.waiting}
     sent = [item for item in shared.sent if item.request_id not in needs_answer
-            and ended.get((item.request_id, "terminal"), -1) < (item.created_at or 0)]
+            and ended.get((item.request_id, "terminal"), -1) < sent_since[item.request_id]]
     sent_ids = {item.request_id for item in sent}
     return reviews, [item for item in team_items
                      if item.chat is None or item.chat.org != org or item.chat.request not in sent_ids], sent

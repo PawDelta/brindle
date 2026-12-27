@@ -29,7 +29,8 @@ log = logging.getLogger(__name__)
 KIND = "github_review"
 GH_SECONDS = 20.0
 # Direct requests only (not a team's), in the repositories open here.
-SEARCH = "is:pr is:open draft:false archived:false user-review-requested:@me sort:updated-desc"
+# Creation order keeps a PR on the same side of the cursor when it gets an update.
+SEARCH = "is:pr is:open draft:false archived:false user-review-requested:@me sort:created-desc"
 SEARCH_PAGE_SIZE = 100
 SEARCH_LIMIT = 1000
 # A pull request's review requests, newest page first; %s: ", before: <cursor>" for an earlier one.
