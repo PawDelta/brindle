@@ -4,6 +4,7 @@ import subprocess
 import threading
 import time
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 from starlette.requests import Request
@@ -55,7 +56,7 @@ def test_antigravity_login_quiet_sidebar_starts_no_provider_cli(monkeypatch):
             thread.start()
             thread.join()
 
-    monkeypatch.setattr(watch.curses, "wrapper", screen)
+    monkeypatch.setattr(watch, "curses", SimpleNamespace(wrapper=screen))    # Windows has no curses
     watch._run(None, sidebar=False)
     assert started == []
     assert asked == ["/entitlement?org_id=org_1"]     # renewed all the same, with nothing to report
