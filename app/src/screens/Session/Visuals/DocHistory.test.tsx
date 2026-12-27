@@ -86,6 +86,11 @@ it("says what each version changed and expands the selected version in place", a
     result.revision.sections.push(table);
     result.changes.push({ section: table.id, before: { ...table, markdown: table.markdown.replace("4", "3") }, after: table,
       spans: [{ kind: "replace", before_start: start, before_end: start + 1, start, end: start + 1, before: "3", after: "4" }] });
+    const plain = { id: "format", title: "Formatting", markdown: "Queue events" };
+    result.revision.sections.push(plain);
+    result.changes.push({ section: plain.id, before: { ...plain, markdown: "**Queue** events" }, after: plain,
+      spans: [0, 5].map((start, i) => ({ kind: "delete", start, end: start,
+        before_start: start + i * 2, before_end: start + i * 2 + 2, before: "**", after: "" })) });
     return result;
   };
   const client: HistoryClient = {
@@ -111,6 +116,10 @@ it("says what each version changed and expands the selected version in place", a
   expect(body.querySelector("ins table td")?.textContent).toBe("4");
   expect(within(body).getByText("Delivery limits").closest("ins, del")).toBeNull();
   expect(within(body).getByRole("heading", { name: "Delivery" })).toBeTruthy();
+  const format = body.querySelector('[data-section="format"]')!;
+  expect(format.querySelector("del strong")?.textContent).toBe("Queue");
+  expect(format.querySelector("ins")?.textContent).toBe("Queue events");
+  expect(format.querySelector("ins strong")).toBeNull();
 });
 
 it("loads one timeline and lets a revision show its changes and its read-only original", async () => {

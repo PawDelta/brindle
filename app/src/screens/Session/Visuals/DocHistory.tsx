@@ -266,7 +266,10 @@ function passage(section: PlanSectionDTO, change?: Change) {
   const diagram = (part: typeof before) => part.kind === "svg" || part.kind === "mermaid";
   const drawing = diagram(before) || diagram(after);
   const table = (body: string) => body.split("\n").some(line => line.includes("|") && TABLE_SEP.test(line));
-  if (drawing || table(before.markdown) || table(markdown) || spans.some(s => s.before && s.after && /[\n`*]/.test(s.before + s.after))) {
+  // Even a one-sided edit can change the parse. A deleted delimiter spliced back
+  // into the new source would be consumed as formatting instead of marked text.
+  const structural = (text: string) => /[\n`*_~#>\[\]]|^\s*(?:[-+]|\d+[.)])(?:\s|$)/.test(text);
+  if (drawing || table(before.markdown) || table(markdown) || spans.some(s => structural(s.before) || structural(s.after))) {
     const prior = priorSection(id + "-before", before);
     const next = { ...section };
     // Keep unchanged paragraphs outside the marked block.
