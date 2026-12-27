@@ -114,3 +114,44 @@ def test_watch_and_git_feed_do_not_wait_on_recovery_record_write(db, monkeypatch
 
     assert attempted == [False]
     assert recovery.sweeps_ready.is_set()
+
+
+def test_git_sweep_is_released_when_recovery_gives_up_on_a_hung_session(db, tmp_path, monkeypatch):
+    import time
+
+    db.add_workspace(Workspace("w", "/repo", "w", "worktree", "w", "main", str(tmp_path), None, "w", 0))
+    recovery = lifecycle.Recovery()
+    clock = [100.0]
+    monkeypatch.setattr(lifecycle, "time", SimpleNamespace(monotonic=lambda: clock[0], time=time.time))
+    batches = []
+    monkeypatch.setattr(events, "_sweep_git", lambda *args, **kwargs: batches.append(args[-1]))
+
+    class HungLane:
+        def is_alive(self):
+            return True
+
+        def join(self, seconds):
+            clock[0] += seconds
+
+    def resume(rec):
+        rec.idle.clear()
+        rec.total = 1
+        rec.pending = [{"id": "hung"}]
+        lifecycle._join([HungLane()], rec, lambda: False)
+
+    monkeypatch.setattr(lifecycle, "_recover_jobs", lambda: None)
+    monkeypatch.setattr(lifecycle, "resume_after_start", resume)
+
+    async def settle():
+        task = await lifecycle._recover_after_start(lifecycle.Activity(SimpleNamespace(state=SimpleNamespace())),
+                                                    recovery, idle_exit=True)
+        assert task is not None
+        await task
+
+    asyncio.run(settle())
+
+    assert recovery.progress() is not None
+    assert recovery.sweeps_ready.is_set()
+    feed = events.Feed(db, panes=list, recovery=recovery)
+    feed._git_sweep(clock[0])
+    assert batches == [["w"]]
