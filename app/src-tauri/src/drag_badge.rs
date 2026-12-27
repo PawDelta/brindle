@@ -165,7 +165,8 @@ fn is_tile(part: &NSDraggingImageComponent) -> bool {
     part.key().to_string() == KEY
 }
 
-/// A picture's parts while the tile shows. Keep the originals for restoration.
+/// A picture's parts while the tile shows: in a pile without its name, unless the name is all there is.
+/// Keep the originals for restoration.
 fn shown_parts(
     parts: &NSArray<NSDraggingImageComponent>,
     tile: Option<Retained<NSDraggingImageComponent>>,
@@ -173,9 +174,11 @@ fn shown_parts(
 ) -> Parts {
     // SAFETY: AppKit's constant key for the name component.
     let label = unsafe { NSDraggingImageComponentLabelKey };
+    let is_label = |part: &NSDraggingImageComponent| part.key().isEqualToString(label);
+    let hide_label = in_stack && parts.iter().any(|part| !is_tile(&part) && !is_label(&part));
     let mut all: Vec<_> = parts
         .iter()
-        .filter(|part| !is_tile(part) && !(in_stack && part.key().isEqualToString(label)))
+        .filter(|part| !is_tile(part) && !(hide_label && is_label(part)))
         .collect();
     all.extend(tile);
     NSArray::from_retained_slice(&all)
@@ -893,6 +896,10 @@ mod tests {
         assert_eq!(keys(&twice), ["icon", "custom", KEY]);
         assert_eq!(keys(&shown_parts(&picture, None, true)), ["icon", "custom"]);
         assert_eq!(keys(&shown_parts(&picture, Some(part(KEY)), false)), ["icon", "label", "custom", KEY]);
+        // An item that is nothing but its name keeps it: the count alone would be no picture.
+        let named = NSArray::from_retained_slice(&[part("label")]);
+        assert_eq!(keys(&shown_parts(&named, Some(part(KEY)), true)), ["label", KEY]);
+        assert_eq!(keys(&shown_parts(&named, None, true)), ["label"]);
         // Restoration reuses the original array, including the name at its original position.
         assert_eq!(keys(&picture), ["icon", "label", "custom"]);
     }
