@@ -101,13 +101,12 @@ function Picture({ client, id, rev, load, root }: { client: KeptVisualsClient; i
   </span>;
 }
 
-export function KeptHistory({ client, id, versions, selected, currentRev, generation, onSelect, onStep }: {
+export function KeptHistory({ client, id, versions, selected, currentRev, onSelect, onStep }: {
   client: KeptVisualsClient; id: string;
   /* Newest first. */
   versions: KeptVisualVersion[];
   selected?: number;
   currentRev?: number;
-  generation: number;
   onSelect(rev: number): void;
   onStep(dir: "up" | "down"): void;
 }) {
@@ -150,8 +149,7 @@ export function KeptHistory({ client, id, versions, selected, currentRev, genera
           return <li key={rev} data-revision={rev}>
             <button type="button" disabled={!saved} aria-pressed={rev === selected} onClick={() => onSelect(rev)}
               className="group flex w-full cursor-pointer items-start gap-3.5 rounded border-0 bg-transparent px-2.5 py-2 text-left text-ink-2 hover:bg-surface-2 disabled:cursor-default disabled:text-ink-3 disabled:hover:bg-transparent aria-pressed:bg-here">
-              {saved ? <Picture key={current ? generation : "archive"} client={client} id={id}
-                rev={current ? undefined : rev} load={load} root={scroll} />
+              {saved ? <Picture client={client} id={id} rev={rev} load={load} root={scroll} />
                 : <span aria-hidden className="block h-[72px] w-28 shrink-0 rounded-[3px] ring-1 ring-line" />}
               <span className="min-w-0 flex-1 pt-3 text-[13.5px] leading-[22px]">
                 <span className="flex justify-between gap-2">
