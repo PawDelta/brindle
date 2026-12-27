@@ -355,7 +355,7 @@ export function DocHistoryComparison({ comparison, title, zoom, preview = false,
   return <section aria-label="Revision comparison" data-revision={revision.rev} data-state={!baselineAvailable ? "unavailable-baseline" : original ? "original" : "changes"}>
     {preview ? <p className="my-2 text-sm text-ink-2">
       {previous ? `Changes since revision ${previous.rev}` : baselineAvailable ? "First revision" : "Earlier revision unavailable"}
-    </p> : !baselineAvailable && <p role="status" className="px-5 py-3 text-sm text-ink-2">There’s no earlier version available to compare with.</p>}
+    </p> : (!previous || !baselineAvailable) && <p role="status" className="px-5 py-3 text-sm text-ink-2">There’s no earlier version available to compare with.</p>}
     <div data-testid="revision-body" data-zoom={zoom?.level ?? 1} style={zoom?.style}
       className={preview ? "[&_del]:text-fail [&_ins]:text-pass" : "mx-auto max-w-[720px] px-10 py-14 font-sans text-[15px] leading-[1.7] text-ink max-[600px]:px-5 [&_del]:text-ink-3 [&_ins]:rounded-sm [&_ins]:bg-here [&_ins]:decoration-ink-3 [&_ins]:underline-offset-2"}>
     {title && <h1 className="mb-5 break-words font-serif text-[36px] font-semibold leading-tight">{title}</h1>}

@@ -222,7 +222,8 @@ if (history) {
       ...historyRows.map((r) => ({ id: `r${r.rev}`, kind: "revision" as const, actor: r.actor, at: r.at, rev: r.rev, version: null, source: r.source,
         summary: r.rev > 1 ? comparison(r.rev).changes.map(({ before, after, spans }) => {
           if (!before || !after) return { kind: after ? "added" : "removed", text: (after ?? before)!.title };
-          const offset = spans.at(-1)?.start ?? 0;
+          const size = (span: typeof spans[number]) => Math.max(span.before.trim().length, span.after.trim().length);
+          const offset = spans.length ? spans.reduce((a, b) => size(a) > size(b) ? a : b).start : 0;
           const sentence = after.markdown.lastIndexOf(". ", offset);
           return { kind: "changed", text: sentence < 0 ? after.markdown : "…" + after.markdown.slice(sentence + 2) };
         }) : undefined })),

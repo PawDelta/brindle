@@ -1640,6 +1640,23 @@ def _baseline_rev(db: DB, plan_id: str, n: int) -> int | None:
         (plan_id, f"{DISCARD}:{n}", plan_id, f"{DRAFT}:{n}", plan_id, n, plan_id, n)).fetchone()[0]
 
 
+def _line_at(body: str, offset: int) -> tuple[int, str]:
+    start = body.rfind("\n", 0, offset) + 1
+    end = body.find("\n", offset)
+    return start, body[start:end if end >= 0 else None]
+
+
+def _span_lines(body: str, start: int, end: int):
+    """Nonblank lines touched by one edit, with the position of its first changed word."""
+    for match in re.finditer(r"[^\n]+", body[start:end]):
+        part = match.group()
+        if not part.strip():
+            continue
+        offset = start + match.start() + len(part) - len(part.lstrip())
+        line_start, line = _line_at(body, offset)
+        yield line_start, offset, line, line.strip() == part.strip()
+
+
 def _change_summary(changes: list[dict]) -> list[dict]:
     """Name whole sections by title and show the edited line for a word-level change."""
     summary = []
@@ -1658,37 +1675,32 @@ def _change_summary(changes: list[dict]) -> list[dict]:
             add("changed", new["title"])
         excerpts = {}
         for span in change["spans"]:
-            # A single edited line can have many separate word substitutions.
-            inserted = bool(span["after"].strip())
-            body = new["markdown"] if inserted else old["markdown"]
-            offset = span["start"] if inserted else span["before_start"]
-            fragment = span["after"] if inserted else span["before"]
-            offset += len(fragment) - len(fragment.lstrip())
-            start = body.rfind("\n", 0, offset) + 1
-            end = body.find("\n", offset)
-            line = body[start:end if end >= 0 else None].strip()
-            kind = "changed"
-            if not span["before"].strip() and line == fragment.strip():
-                kind = "added"
-            elif not inserted and line == fragment.strip():
-                kind = "removed"
-            elif not inserted:
-                # A deletion inside a surviving line still describes the resulting text.
-                body = new["markdown"]
-                offset = span["start"]
-                start = body.rfind("\n", 0, offset) + 1
-                end = body.find("\n", offset)
-                line = body[start:end if end >= 0 else None].strip()
-            if kind == "changed" and offset - start > 24:
-                # Prefer a nearby sentence boundary, otherwise start on a whole word.
-                context = body[offset - 24:offset]
-                boundary = max(context.rfind(". "), context.rfind("! "), context.rfind("? "))
-                cut = boundary + 2 if boundary >= 0 else context.find(" ") + 1
-                if cut:
-                    line = "…" + body[offset - 24 + cut:end if end >= 0 else None].strip()
-            # Use the final edit on the line, keeping lines in document order.
-            excerpts[kind, start] = line or new["title"]
-        for (kind, _), line in excerpts.items():
+            size = max(len(span["before"].strip()), len(span["after"].strip()))
+            before = list(_span_lines(old["markdown"], span["before_start"], span["before_end"]))
+            after = list(_span_lines(new["markdown"], span["start"], span["end"]))
+            for i in range(max(len(before), len(after))):
+                if i < len(after):
+                    start, offset, line, whole = after[i]
+                    kind = "added" if whole and i >= len(before) else "changed"
+                else:
+                    start, offset, line, whole = before[i]
+                    kind = "removed" if whole else "changed"
+                    if not whole:
+                        # Deleting part of a surviving line describes the resulting text.
+                        offset = span["start"]
+                        start, line = _line_at(new["markdown"], offset)
+                if kind == "changed" and offset - start > 24:
+                    # Prefer a nearby sentence boundary, otherwise start on a whole word.
+                    context = new["markdown"][offset - 24:offset]
+                    boundary = max(context.rfind(". "), context.rfind("! "), context.rfind("? "))
+                    cut = boundary + 2 if boundary >= 0 else context.find(" ") + 1
+                    if cut:
+                        line = "…" + line[offset - 24 + cut - start:].strip()
+                # Keep lines in document order and center each excerpt on its largest edit.
+                key = kind, start
+                if key not in excerpts or size >= excerpts[key][0]:
+                    excerpts[key] = size, line or new["title"]
+        for (kind, _), (_, line) in excerpts.items():
             add(kind, line)
     return summary
 
@@ -1740,7 +1752,11 @@ def revision_dto(db: DB, plan_id: str, rev: Any) -> dict:
     """One revision's full content, for reading an earlier one."""
     p = _plan(db, plan_id)
     n = int(rev) if isinstance(rev, str) and rev.isdigit() else 0
-    r = revision(db, p["id"], n) if 1 <= n <= p["rev"] else None
+    # Discarding a draft moves the head back but keeps its later revisions readable.
+    # Restore has a separate, strictly earlier source check in restore_source.
+    r = revision(db, p["id"], n) if 1 <= n < 2**63 else None
+    if r and n > p["rev"] and r.get("discarded_at") is None:
+        r = None
     if r is None or db.conn.execute(f"SELECT 1 FROM plan_revisions WHERE plan_id=? AND rev=? AND NOT {REVISION}",
                                     (p["id"], n)).fetchone():
         raise ServiceError("not_found", "no such revision", 404)

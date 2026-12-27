@@ -2153,7 +2153,7 @@ function DesignDocBody({ source, author, teammate: receivedTeammate, plan: recei
   </span> : versionPicker;
   const historyActions = <>
     {!historyOpen && toolbarActions}
-    <span className="inline-flex items-center gap-2 empty:hidden">
+    <span className="ml-2 inline-flex items-center gap-2 empty:hidden">
       {historyOpen && historical && chrome?.exportPlan?.(historical.comparison.revision)}
       {source.history && <>
         <span ref={setRestoreHost} className="empty:hidden" />

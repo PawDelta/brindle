@@ -1,7 +1,7 @@
 import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
 import type { DocHistoryEntry, DocRevisionComparison } from "../../../api/client";
-import { DocumentHistory, LastRelease, type HistoryClient } from "./DocHistory";
+import { DocHistoryComparison, DocumentHistory, LastRelease, type HistoryClient } from "./DocHistory";
 
 afterEach(cleanup);
 
@@ -115,7 +115,7 @@ it("says what each version changed and expands the selected version in place", a
 
 it("loads one timeline and lets a revision show its changes and its read-only original", async () => {
   const client: HistoryClient = { planHistory: async () => ({ events }), planRevisionChanges: async (_, rev) => comparison(rev) };
-  const { container } = render(<DocumentHistory client={client} planId="doc" latest={4} />);
+  const { container, rerender } = render(<DocumentHistory client={client} planId="doc" latest={4} />);
   await settle();
   const timeline = screen.getByTestId("doc-history");
   expect([...timeline.querySelectorAll("li")].map((li) => li.dataset.kind)).toEqual(["reopen", "revision", "sign_off", "freeze", "revision"]);
@@ -138,6 +138,16 @@ it("loads one timeline and lets a revision show its changes and its read-only or
   expect(container.querySelector('[data-section="summary"] p')?.textContent).toBe("🦊 The new text.");
   expect(container.querySelectorAll("ins, del")).toHaveLength(0);
   expect(screen.getByRole("status").textContent).toBeTruthy();
+
+  const first = comparison(1).revision;
+  const section = first.sections[0];
+  const end = Array.from(section.markdown).length;
+  rerender(<DocHistoryComparison comparison={{ revision: first, previous: null, baseline_available: true,
+    changes: [{ section: section.id, before: null, after: section, spans: [
+      { kind: "insert", start: 0, end, before_start: 0, before_end: 0, before: "", after: section.markdown },
+    ] }] }} />);
+  expect(screen.getByRole("status").textContent).toBeTruthy();
+  expect(container.querySelector("ins p")?.textContent).toBe(section.markdown);
 });
 
 it("discards out-of-order revision responses and responses for a document that was closed", async () => {

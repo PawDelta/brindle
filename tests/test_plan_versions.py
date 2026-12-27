@@ -516,6 +516,7 @@ def test_a_discarded_draft_stays_in_history_but_is_no_default_baseline(db, plan,
     assert listed() == ([3, 2, 1], [1, 2, 3])
     plans.discard_draft(db, plan, approval=PERSON_IN_APP, now=clock.tick())
     assert listed() == ([3, 2, 1], [1, 2, 3])       # back on revision 1, still listed once
+    assert compared(3) == (3, 2) and compared(2) == (2, 1)
     plans.start_draft(db, plan, author="person", now=clock.tick())
 
     assert listed() == ([4, 3, 2, 1], [1, 2, 3, 4])
@@ -548,6 +549,16 @@ def test_a_discarded_draft_stays_in_history_but_is_no_default_baseline(db, plan,
     revise(db, clock, 7, prefix + "Use a repo policy. Allow four overrides.")
     latest = next(e for e in plan_docs.timeline(db, plan)["events"] if e["rev"] == 7)
     assert latest["summary"] == [{"kind": "changed", "text": "…Allow four overrides."}]
+    extra = ["Share presets.", "Allow offline editing."]
+    text = prefix + "Use a repo policy. Allow four overrides."
+    revise(db, clock, 8, "\n".join([text, *extra]))
+    revise(db, clock, 9, text)
+    summaries = {e["rev"]: e.get("summary") for e in plan_docs.timeline(db, plan)["events"] if e["kind"] == "revision"}
+    assert summaries[8] == [{"kind": "added", "text": line} for line in extra]
+    assert summaries[9] == [{"kind": "removed", "text": line} for line in extra]
+    revise(db, clock, 10, prefix + "Use a repo policy. Reject unsigned local edits immediately. Allow five overrides.")
+    latest = next(e for e in plan_docs.timeline(db, plan)["events"] if e["rev"] == 10)
+    assert latest["summary"][0]["text"].startswith("…Reject unsigned local edits")
 
 
 def withdrawn_there(db) -> None:
