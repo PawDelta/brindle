@@ -237,6 +237,8 @@ export interface DaemonData {
      shows in the next read; a new file joins the list, a deleted one
      leaves it); without one, sessionReview's fixed patch is served. */
   sessionBase: Record<string, Record<string, string>>;
+  /* session_tokens on GET /sessions/{root}/view?tokens=1, by root; none: an engine that doesn't send it. */
+  sessionTokens: Record<string, number>;
   /* The person's permission store (permissions.Store, GET /permissions):
      the preset, the unmatched setting, every rule and saved action, and
      per-rule prompt counts over the last day. */
@@ -1334,6 +1336,7 @@ export class FakeDaemon {
       sessionReview: {},
       sessionFiles: {},
       sessionBase: {},
+      sessionTokens: {},
       policy: { preset: "autonomous", unmatched: "allow", rules: FAKE_PRESETS.autonomous.rules(), saved: [], prompts: {} },
       asks: [],
       ...data,
@@ -1394,7 +1397,7 @@ export class FakeDaemon {
       const ws = d.workspaces.find((w) => w.agents?.some((a) => a.id === root));
       if (!ws) return error("not_found", "the session has no checkout", 404);
       this.sessionViews.push(root);
-      return json({ ...ws, agents: ws.agents?.filter((a) => a.id === root) });
+      return json({ ...ws, agents: ws.agents?.filter((a) => a.id === root), ...(query.tokens ? { session_tokens: d.sessionTokens[root] } : {}) });
     }
     // The checkout's files as `git ls-files` lists them: sessionFiles' paths, sorted.
     if (what === "tree") return json({ root_id: root, branch: review.branch, files: Object.keys(d.sessionFiles[root] ?? {}).sort() });
