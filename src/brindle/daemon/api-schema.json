@@ -10719,10 +10719,90 @@
       "type": "object"
     },
     "GitHubConnectionDTO": {
-      "description": "brindle's own GitHub sign-in (brindle.github_connect), as every\n/v1/github/connection route answers. ``route``: how the person connected (a\ncopy of the GitHub CLI's sign-in, or a token they pasted). ``needs_reconnect``:\nGitHub no longer takes it. ``gh_available``: a copy of gh's sign-in can be\noffered. Never the token.",
+      "$defs": {
+        "GitHubDeviceDTO": {
+          "description": "A device flow that isn't done. Starting one gives all of it; a poll only\n``interval``, the seconds to wait before the next.",
+          "properties": {
+            "device_code": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "title": "Device Code"
+            },
+            "expires_in": {
+              "anyOf": [
+                {
+                  "type": "integer"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "title": "Expires In"
+            },
+            "interval": {
+              "title": "Interval",
+              "type": "integer"
+            },
+            "user_code": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "title": "User Code"
+            },
+            "verification_uri": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "title": "Verification Uri"
+            }
+          },
+          "required": [
+            "interval"
+          ],
+          "title": "GitHubDeviceDTO",
+          "type": "object"
+        }
+      },
+      "description": "brindle's own GitHub sign-in (brindle.github_connect), as every\n/v1/github/connection route answers. ``route``: how the person connected (a\ncopy of the GitHub CLI's sign-in, a token they pasted, or GitHub's device\nflow). ``needs_reconnect``: GitHub no longer takes it. ``gh_available``: a\ncopy of gh's sign-in can be offered; ``device_available``: the device flow\ncan. ``install_url``: where a device flow's repositories are chosen.\n``device``: a flow still waiting on the person. Never the token.",
       "properties": {
         "connected": {
           "title": "Connected",
+          "type": "boolean"
+        },
+        "device": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/GitHubDeviceDTO"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "device_available": {
+          "default": false,
+          "title": "Device Available",
           "type": "boolean"
         },
         "expires_at": {
@@ -10741,6 +10821,18 @@
           "default": false,
           "title": "Gh Available",
           "type": "boolean"
+        },
+        "install_url": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Install Url"
         },
         "login": {
           "anyOf": [
@@ -10764,7 +10856,8 @@
             {
               "enum": [
                 "gh",
-                "token"
+                "token",
+                "device"
               ],
               "type": "string"
             },
@@ -10796,6 +10889,68 @@
         "connected"
       ],
       "title": "GitHubConnectionDTO",
+      "type": "object"
+    },
+    "GitHubDeviceDTO": {
+      "description": "A device flow that isn't done. Starting one gives all of it; a poll only\n``interval``, the seconds to wait before the next.",
+      "properties": {
+        "device_code": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Device Code"
+        },
+        "expires_in": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Expires In"
+        },
+        "interval": {
+          "title": "Interval",
+          "type": "integer"
+        },
+        "user_code": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "User Code"
+        },
+        "verification_uri": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Verification Uri"
+        }
+      },
+      "required": [
+        "interval"
+      ],
+      "title": "GitHubDeviceDTO",
       "type": "object"
     },
     "GoalDTO": {

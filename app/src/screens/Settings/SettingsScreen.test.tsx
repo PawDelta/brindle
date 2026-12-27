@@ -233,6 +233,18 @@ describe("settings screen", () => {
     expect(daemon.requests.some((r) => r.method === "DELETE" && r.path === "/github/connection")).toBe(true);
   });
 
+  it("github: with an app to sign in with, Connect GitHub runs the device flow and then offers the repositories", async () => {
+    const { daemon } = setup();
+    daemon.github = { ...daemon.github, device_available: true };
+    fireEvent.click(await screen.findByRole("tab", { name: "Workers & providers" }));
+    const row = await screen.findByTestId("github-row");
+    fireEvent.click(await within(row).findByRole("button", { name: "Connect" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Connect GitHub" }));
+    await waitFor(() => expect(row.getAttribute("data-connected")).toBe("true"));
+    expect(daemon.githubRoutes).toEqual(["device", "device"]);
+    expect(within(row).getByRole("button", { name: /Choose repositories/ })).toBeTruthy();
+  });
+
   it("edits your settings and saves them to the user scope, and leaves the repo's checks and rules to Project settings", async () => {
     const { daemon } = setup();
     const mine = await screen.findByTestId("your-settings");

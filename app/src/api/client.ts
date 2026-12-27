@@ -2122,11 +2122,17 @@ export { fromBase64, toBase64 };
 export interface GithubConnection {
   connected: boolean;
   login: string | null;
-  route: "gh" | "token" | null;
+  route: "gh" | "token" | "device" | null;
   storage: "keychain" | "file" | null;
   expires_at: string | number | null;
   needs_reconnect: boolean;
   gh_available: boolean;
+  /* GitHub's device flow can be offered (absent from an older engine). */
+  device_available?: boolean;
+  /* Where a device flow's repositories are chosen. */
+  install_url?: string | null;
+  /* A device flow still waiting on the person: all of it when started, then only the interval. */
+  device?: { interval: number; user_code?: string | null; verification_uri?: string | null; device_code?: string | null; expires_in?: number | null } | null;
 }
 
 export interface MediaReleaseLink {
@@ -2139,7 +2145,7 @@ export interface MediaReleaseLink {
   keychainFailed: boolean;
 }
 
-export type GithubConnect = { route: "gh" } | { route: "token"; token: string };
+export type GithubConnect = { route: "gh" } | { route: "token"; token: string } | { route: "device"; device_code?: string; interval?: number };
 
 /* `store` is the daemon's opaque name for the store Media uses now, and `enabled` that store's own switch: null when it
    can't say. An older daemon sends neither, or only the store. */

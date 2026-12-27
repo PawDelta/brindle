@@ -1865,19 +1865,34 @@ class OrgLinkDTO(_DTO):
     offer: list[str] = []
 
 
+class GitHubDeviceDTO(_DTO):
+    """A device flow that isn't done. Starting one gives all of it; a poll only
+    ``interval``, the seconds to wait before the next."""
+    interval: int
+    user_code: str | None = None
+    verification_uri: str | None = None
+    device_code: str | None = None
+    expires_in: int | None = None
+
+
 class GitHubConnectionDTO(_DTO):
     """brindle's own GitHub sign-in (brindle.github_connect), as every
     /v1/github/connection route answers. ``route``: how the person connected (a
-    copy of the GitHub CLI's sign-in, or a token they pasted). ``needs_reconnect``:
-    GitHub no longer takes it. ``gh_available``: a copy of gh's sign-in can be
-    offered. Never the token."""
+    copy of the GitHub CLI's sign-in, a token they pasted, or GitHub's device
+    flow). ``needs_reconnect``: GitHub no longer takes it. ``gh_available``: a
+    copy of gh's sign-in can be offered; ``device_available``: the device flow
+    can. ``install_url``: where a device flow's repositories are chosen.
+    ``device``: a flow still waiting on the person. Never the token."""
     connected: bool
     login: str | None = None
-    route: Literal["gh", "token"] | None = None
+    route: Literal["gh", "token", "device"] | None = None
     storage: Literal["keychain", "file"] | None = None
     expires_at: float | None = None
     needs_reconnect: bool = False
     gh_available: bool = False
+    device_available: bool = False
+    install_url: str | None = None
+    device: GitHubDeviceDTO | None = None
 
 
 class ActionTerminalDTO(_DTO):

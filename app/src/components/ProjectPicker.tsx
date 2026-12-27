@@ -16,7 +16,7 @@ import type { OpenUrl, PickFolder } from "../api/open";
 import { plain } from "../api/wording";
 import { machine } from "../lib/platform";
 import { useJob } from "../screens/Branch/useJob";
-import { GithubConnectCard, githubReady, useGithub } from "./GithubConnect";
+import { GithubConnectCard, GithubRepositories, githubReady, useGithub } from "./GithubConnect";
 import { FolderIcon, LinkIcon } from "./icons";
 import { ProgressCard } from "./ProgressCard";
 import { notice, button, card, field, main, mono, quiet } from "./ui";
@@ -186,7 +186,7 @@ export function ProjectPicker({ client, pickFolder, onPicked, offerGithub = fals
       )}
       {offerGithub && ready && (
         <p className="text-sm text-ink-2" data-testid="github-connected">
-          GitHub is connected{gh.conn?.login ? ` as @${gh.conn.login}` : ""}.
+          GitHub is connected{gh.conn?.login ? ` as @${gh.conn.login}` : ""}. {gh.conn && <GithubRepositories conn={gh.conn} openUrl={openUrl} />}
         </p>
       )}
       {layout === "rows" ? (

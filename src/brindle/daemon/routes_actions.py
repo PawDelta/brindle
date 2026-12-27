@@ -4302,23 +4302,34 @@ def delete_key(db: DB, params: dict, body: Body) -> Any:
 
 def connect_github(db: DB, params: dict, body: Body) -> Any:
     """Give brindle its own GitHub sign-in (brindle.github_connect): ``route`` "gh"
-    copies the GitHub CLI's, "token" takes ``token``. The reply is the connection,
-    never the token, which is neither logged nor put on the bus. Agent callers are
-    refused, as for every route here."""
+    copies the GitHub CLI's, "token" takes ``token``, "device" starts GitHub's device
+    flow, or with ``device_code`` polls it once. The reply is the connection (and the
+    flow's ``device`` while it isn't done), never the token, which is neither logged
+    nor put on the bus. Agent callers are refused, as for every route here."""
     from brindle import github_connect
     from brindle.service.dto import GitHubConnectionDTO
 
     token = body.pop("token", None)
+    device_code = body.pop("device_code", None)
     route = _get(body, "route", required=True)
     try:
         if route == "gh":
             state = github_connect.connect_gh(local=True)
         elif route == "token":
             state = github_connect.connect_token(token, local=True)
+        elif route == "device" and device_code is None:
+            state = github_connect.device_start(local=True)
+        elif route == "device":
+            interval = body.get("interval")
+            if not isinstance(device_code, str) or not isinstance(interval, int):
+                raise ServiceError("invalid", "device_code and interval are what the device flow gave")
+            state = github_connect.device_poll(device_code, interval, local=True)
         else:
-            raise ServiceError("invalid", 'route must be "gh" or "token"')
+            raise ServiceError("invalid", 'route must be "gh", "token" or "device"')
     except github_connect.ConnectError as e:
-        status = {"github_token_invalid": 422, "github_gh_unavailable": 409}.get(e.code, 502)
+        status = {"github_token_invalid": 422, "github_gh_unavailable": 409, "github_device_unavailable": 409,
+                  "github_device_expired": 410, "github_device_denied": 409,
+                  "github_device_disabled": 409}.get(e.code, 502)
         raise ServiceError(e.code, str(e), status) from None
     except ServiceError:
         raise

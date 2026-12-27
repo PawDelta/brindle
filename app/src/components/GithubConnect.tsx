@@ -1,5 +1,6 @@
 /* Connect GitHub (optional): how brindle reaches private repositories over
-   HTTPS. Either the GitHub CLI's own sign-in (`gh`; the same access gh has),
+   HTTPS. GitHub's sign-in with a code (the device flow, once the engine has an
+   app to use), the GitHub CLI's own sign-in (`gh`; the same access gh has),
    or a fine-grained token pasted here. Used by the first launch's project
    step, the project picker's clone failures and Settings. The token is
    cleared the moment it is sent and never logged. */
@@ -14,12 +15,27 @@ import { notice, button, card, field, main, quiet } from "./ui";
 /* GitHub's form, already filled in: the person picks the repositories and copies the token. */
 export const TOKEN_PAGE = "https://github.com/settings/personal-access-tokens/new?name=brindle&expires_in=90&contents=write&pull_requests=write&workflows=write";
 
+const DEVICE_PAGE = "https://github.com/login/device";
+
 const link = "text-ink underline underline-offset-2";
+
+/* A device flow reaches only the repositories brindle's app is installed on. */
+export function GithubRepositories({ conn, openUrl = openExternal }: { conn: GithubConnection; openUrl?: OpenUrl }) {
+  const url = conn.install_url;
+  if (!url) return null;
+  return (
+    <button type="button" className={link} onClick={() => void openUrl(url).catch(() => undefined)}>
+      Choose repositories by installing the app on GitHub
+    </button>
+  );
+}
 
 /* What each refusal means to the person, in plain words. */
 function describe(e: unknown): string {
   if (e instanceof DaemonError && e.code === "github_token_invalid") return "GitHub didn't accept that token. Check that you copied all of it and that it hasn't expired.";
   if (e instanceof DaemonError && e.code === "github_gh_unavailable") return `The GitHub CLI isn't signed in on this ${machine()}. Run gh auth login in Terminal, or paste a token instead.`;
+  if (e instanceof DaemonError && e.code === "github_device_expired") return "The code ran out. Press Connect GitHub for a new one.";
+  if (e instanceof DaemonError && e.code === "github_device_denied") return "The sign-in was cancelled on GitHub.";
   return plain(e instanceof Error ? e.message : String(e));
 }
 
@@ -30,6 +46,10 @@ export interface Github {
   error: string | null;
   /* The new connection, or null when it was refused (`error` says why) or went stale. */
   connect(body: GithubConnect): Promise<GithubConnection | null>;
+  /* The code to type on GitHub, while a device flow waits for it. */
+  code: string | null;
+  /* The device flow, start to finish: `open` gets GitHub's page for the code. */
+  signIn(open: (url: string) => void): Promise<GithubConnection | null>;
   disconnect(): Promise<GithubConnection | null>;
   cancel(): void;
 }
@@ -40,6 +60,7 @@ export function useGithub(client: DaemonClient): Github {
   const [conn, setConn] = useState<GithubConnection | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [code, setCode] = useState<string | null>(null);
   const seq = useRef(0);
   /* A write is in flight (so cancel has something to drop). */
   const writing = useRef(false);
@@ -56,14 +77,15 @@ export function useGithub(client: DaemonClient): Github {
   }, [client]);
 
   const write = useCallback(
-    async (send: () => Promise<GithubConnection>) => {
+    async (send: (stale: () => boolean) => Promise<GithubConnection | null>) => {
       const at = ++seq.current;
       writing.current = true;
       setBusy(true);
       setError(null);
+      setCode(null);
       try {
-        const c = await send();
-        if (seq.current !== at) return null;
+        const c = await send(() => seq.current !== at);
+        if (seq.current !== at || !c) return null;
         setConn(c);
         return c;
       } catch (e) {
@@ -73,12 +95,38 @@ export function useGithub(client: DaemonClient): Github {
         if (seq.current === at) {
           writing.current = false;
           setBusy(false);
+          setCode(null);
         }
       }
     },
     [],
   );
   const connect = useCallback((body: GithubConnect) => write(() => client.connectGithub(body)), [client, write]);
+  const signIn = useCallback(
+    (open: (url: string) => void) =>
+      write(async (stale) => {
+        const flow = (await client.connectGithub({ route: "device" })).device;
+        if (stale() || !flow?.device_code || !flow.user_code) return null;
+        setCode(flow.user_code);
+        open(flow.verification_uri ?? DEVICE_PAGE);
+        const until = Date.now() + (flow.expires_in ?? 900) * 1000;
+        let interval = flow.interval;
+        while (Date.now() < until) {
+          await new Promise((next) => window.setTimeout(next, interval * 1000));
+          if (stale()) return null;
+          try {
+            const c = await client.connectGithub({ route: "device", device_code: flow.device_code, interval });
+            if (!c.device) return c;
+            interval = c.device.interval;
+          } catch (e) {
+            // GitHub out of reach for one look ends nothing.
+            if (!(e instanceof DaemonError && e.code === "github_unreachable")) throw e;
+          }
+        }
+        throw new DaemonError("github_device_expired", "the code ran out", 410);
+      }),
+    [client, write],
+  );
   const disconnect = useCallback(() => write(() => client.disconnectGithub()), [client, write]);
   /* Leaving the card: an answer still on its way is dropped. */
   const cancel = useCallback(() => {
@@ -86,8 +134,9 @@ export function useGithub(client: DaemonClient): Github {
     writing.current = false;
     setBusy(false);
     setError(null);
+    setCode(null);
   }, []);
-  return { conn, busy, error, connect, disconnect, cancel };
+  return { conn, busy, error, code, connect, signIn, disconnect, cancel };
 }
 
 /* Whether brindle can use GitHub now: connected and not asking to be reconnected. */
@@ -102,14 +151,16 @@ export function GithubConnectCard({ gh, openUrl = openExternal, onConnected, onS
   skipLabel?: string;
 }) {
   const hasGh = gh.conn?.gh_available === true;
+  const hasDevice = gh.conn?.device_available === true;
   const [pasting, setPasting] = useState(false);
   const [token, setToken] = useState("");
-  const showToken = pasting || !hasGh;
+  const showToken = pasting || (!hasGh && !hasDevice);
 
   const done = (c: GithubConnection | null) => {
     if (c) onConnected?.(c);
   };
   const useCli = () => void gh.connect({ route: "gh" }).then(done);
+  const signIn = () => void gh.signIn((url) => void openUrl(url).catch(() => undefined)).then(done);
   const submit = (e: FormEvent) => {
     e.preventDefault();
     const value = token.trim();
@@ -122,9 +173,29 @@ export function GithubConnectCard({ gh, openUrl = openExternal, onConnected, onS
     <section className={`${card} flex flex-col gap-s1 p-s2`} aria-label="Connect GitHub" data-testid="github-connect">
       <p className="font-semibold">Connect GitHub</p>
       <p className="text-sm text-ink-2">Optional. It lets brindle clone and work in your private repositories over HTTPS. You can skip this and do it later in Settings.</p>
+      {hasDevice && (
+        <div className="flex flex-col items-start gap-1">
+          <button type="button" className={main} disabled={gh.busy} onClick={signIn}>
+            Connect GitHub
+          </button>
+          {gh.code && (
+            <div className="flex flex-col items-start gap-1 text-sm text-ink-2" role="status">
+              <p>
+                Enter this code on GitHub: <strong className="select-all font-mono text-ink" data-testid="github-code">{gh.code}</strong>
+              </p>
+              <button type="button" className={link} onClick={() => void openUrl(DEVICE_PAGE).catch(() => undefined)}>
+                Open github.com/login/device
+              </button>
+              <button type="button" className={quiet} onClick={gh.cancel}>
+                Cancel sign-in
+              </button>
+            </div>
+          )}
+        </div>
+      )}
       {hasGh && (
         <div className="flex flex-col items-start gap-1">
-          <button type="button" className={main} disabled={gh.busy} onClick={useCli}>
+          <button type="button" className={hasDevice ? button : main} disabled={gh.busy} onClick={useCli}>
             Use my GitHub CLI sign-in
           </button>
           <p className="text-xs text-ink-3">This gives brindle the same access the gh command has on this {machine()}.</p>
@@ -160,7 +231,7 @@ export function GithubConnectCard({ gh, openUrl = openExternal, onConnected, onS
               disabled={gh.busy}
               onChange={(e) => setToken(e.target.value)}
             />
-            <button type="submit" className={hasGh ? button : main} disabled={!token.trim() || gh.busy}>
+            <button type="submit" className={hasGh || hasDevice ? button : main} disabled={!token.trim() || gh.busy}>
               Save token
             </button>
           </div>

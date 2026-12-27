@@ -1,7 +1,8 @@
 """Connect GitHub: brindle's own sign-in to github.com.
 
-A person connects once, either with a copy of their GitHub CLI sign-in (taken at
-their click, the one moment gh's keychain item is read) or a fine-grained token
+A person connects once: with GitHub's device flow (:func:`device_start`, once
+brindle's GitHub App has a client ID), a copy of their GitHub CLI sign-in (taken
+at their click, the one moment gh's keychain item is read) or a fine-grained token
 they paste. brindle keeps that credential itself, and git signs in to
 ``https://github.com`` through brindle's credential helper alone (:func:`answer`,
 wired in by :mod:`brindle.git`): in the fetches brindle starts on its own, a clone
@@ -30,7 +31,9 @@ person: a command brindle's rules don't recognise can read the file, or ask the
 daemon the way git's helper in their own pane must be able to. The rules are not
 a sandbox. What a taken credential is worth is set by its kind: a fine-grained
 token reaches the repositories and permissions it was made for until it expires;
-a copy of gh's sign-in reaches everything gh does and doesn't expire.
+a copy of gh's sign-in reaches everything gh does and doesn't expire; a device
+flow's token reaches the repositories the person installed the app on, for eight
+hours, and is renewed (:func:`_renew`) with a refresh token kept beside it.
 
 Nothing here logs or raises a token. The credential helper writes the token to
 stdout only as Git's credential-protocol reply, which Git consumes to sign in.
@@ -53,6 +56,7 @@ import sys
 import threading
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 from datetime import datetime, timezone
 from pathlib import Path
@@ -67,7 +71,19 @@ ORIGIN = ("https", "github.com")
 # The helper's word to git that nobody else is to be asked: no other helper, askpass or terminal.
 QUIT = "quit=true\n"
 API = "https://api.github.com"
-ROUTES = ("gh", "token")
+ROUTES = ("gh", "token", "device")
+# brindle's GitHub App, both public. Empty until it is registered: with no client ID
+# there is no device flow. The slug only makes the link for choosing repositories.
+CLIENT_ID = ""
+CLIENT_ID_ENV = "BRINDLE_GITHUB_CLIENT_ID"
+APP_SLUG = ""
+APP_SLUG_ENV = "BRINDLE_GITHUB_APP_SLUG"
+DEVICE_CODE_URL = "https://github.com/login/device/code"
+TOKEN_URL = "https://github.com/login/oauth/access_token"
+DEVICE_URL = "https://github.com/login/device"
+RENEW_EARLY_SECONDS = 300.0      # a token this close to its end is renewed before git is given it
+RENEW_LOCK_FILE = "renew.lock"
+_renewing = threading.Lock()
 STORE_ENV = "BRINDLE_GITHUB_STORE"
 REFUSED_FILE = "refused"            # holds the generation GitHub (or the keychain) no longer takes
 ITEMS_FILE = "items"                # every generation that may have a keychain item (see "the store")
@@ -185,14 +201,15 @@ def store_paths() -> list[str]:
 
 
 @contextlib.contextmanager
-def _lock():
-    """Alone among brindle's threads and processes in changing what is committed. Never
-    taken twice by one thread, and never held across anything that can wait on a person."""
+def _lock(name: str = LOCK_FILE, threads: threading.Lock = _threads):
+    """Alone among brindle's threads and processes in changing what is committed (or, by
+    another ``name``, in renewing a token). Never taken twice by one thread, and never
+    held across anything that can wait on a person."""
     folder = _dir()
     private_file.make_dir(folder)
-    fd = os.open(folder / LOCK_FILE, os.O_RDWR | os.O_CREAT, 0o600)
+    fd = os.open(folder / name, os.O_RDWR | os.O_CREAT, 0o600)
     try:
-        with _threads:
+        with threads:
             filelock.acquire(fd)
             yield
     finally:
@@ -316,9 +333,18 @@ def _clean_up() -> None:
             _remove_item(generation)
 
 
+def _past(when: object) -> bool:
+    return isinstance(when, (int, float)) and when <= time.time()
+
+
+def _ends_at(record: dict) -> float | None:
+    """When the person has to connect again: for a token that renews, when its refresh
+    token runs out, not the token itself."""
+    return record.get("refresh_expires_at") or record.get("expires_at")
+
+
 def _expired(record: dict) -> bool:
-    expires = record.get("expires_at")
-    return isinstance(expires, (int, float)) and expires <= time.time()
+    return _past(_ends_at(record))
 
 
 def _committed() -> tuple[dict, str | None] | None:
@@ -360,10 +386,63 @@ def credential() -> tuple[str, str] | None:
     record = _load()
     if record is None or _refused(record) or _expired(record):
         return None
+    _renew(record)
     got = _committed()
-    if got is None or not got[1] or _refused(got[0]) or _expired(got[0]):
+    if got is None or not got[1] or _refused(got[0]) or _past(got[0].get("expires_at")):
         return None
-    return got[0].get("login") or "x-access-token", got[1]
+    return got[0].get("login") or "x-access-token", _token_of(got[1])
+
+
+def _token_of(secret: str) -> str:
+    """The token in what is stored: a renewable one has its refresh token after a space."""
+    return secret.partition(" ")[0]
+
+
+def _grant(record: dict, token: str, grant: dict, client: str) -> str:
+    """Put a device flow (or renewal) answer's times on ``record``; what to store for it."""
+    now = time.time()
+    lasts, refresh, renews = (grant.get(k) for k in ("expires_in", "refresh_token", "refresh_token_expires_in"))
+    if isinstance(lasts, (int, float)):
+        record["expires_at"] = now + lasts
+    if not isinstance(refresh, str) or not refresh or not isinstance(renews, (int, float)):
+        return token
+    record.update(refresh_expires_at=now + renews, client_id=client)
+    return f"{token} {refresh}"
+
+
+def _renewable(record: dict) -> bool:
+    """Whether ``record``'s token is at its end and there is a refresh token to use."""
+    return (bool(record.get("refresh_expires_at")) and not _refused(record) and not _expired(record)
+            and _past((record.get("expires_at") or 0) - RENEW_EARLY_SECONDS))
+
+
+def _renew(record: dict) -> None:
+    """Renew a device flow's token that is running out. A refresh token works once, so one
+    renewal runs at a time, across processes, and reads the connection again once it is
+    its turn. Never raises and never asks the person anything: a renewal that fails leaves
+    the connection as it is, on record as refused only when GitHub refuses the refresh
+    token."""
+    if not _renewable(record):
+        return
+    with contextlib.suppress(ConnectError, mac_keychain.Refused, keystore.CredentialError, OSError), \
+            _lock(RENEW_LOCK_FILE, _renewing):
+        got = _committed()
+        if got is None or not got[1] or not _renewable(got[0]):
+            return
+        record, secret = got
+        _code, _headers, body = _http(TOKEN_URL, "", urllib.parse.urlencode({
+            "client_id": record["client_id"], "grant_type": "refresh_token",
+            "refresh_token": secret.partition(" ")[2]}).encode())
+        token = body.get("access_token")
+        if body.get("error") == "bad_refresh_token":
+            note_refused(record)
+        elif isinstance(token, str) and token:
+            renewed = {**record, "generation": secrets.token_hex(8)}
+            del renewed["refresh_expires_at"]
+            renewed.pop("token", None)
+            # Not over a connect or disconnect made while GitHub was answering.
+            _keep(renewed, _grant(renewed, token, body, record["client_id"]), ask=False,
+                  replacing=_generation(record))
 
 
 # -- what the app, the CLI and doctor show ---------------------------------------------------------
@@ -386,10 +465,24 @@ def status() -> dict:
         "login": record.get("login") if record else None,
         "route": record["route"] if record else None,
         "storage": (record.get("storage") or "file") if record else None,
-        "expires_at": record.get("expires_at") if record else None,
+        "expires_at": _ends_at(record) if record else None,
         "needs_reconnect": record is not None and (_refused(record) or _expired(record)),
         "gh_available": gh_available(),
+        "device_available": bool(client_id()),
+        "install_url": install_url() if record and record["route"] == "device" else None,
     }
+
+
+def client_id() -> str:
+    """The GitHub App's client ID; "" while there is none."""
+    return os.environ.get(CLIENT_ID_ENV, "").strip() or CLIENT_ID
+
+
+def install_url() -> str:
+    """Where the person chooses which repositories a device flow's token reaches: those
+    they install brindle's GitHub App on."""
+    slug = os.environ.get(APP_SLUG_ENV, "").strip() or APP_SLUG
+    return f"https://github.com/apps/{slug}/installations/new" if slug else "https://github.com/settings/installations"
 
 
 def describe(state: dict) -> str:
@@ -398,12 +491,17 @@ def describe(state: dict) -> str:
         return "not connected: git uses your own credentials" + (
             " (`brindle github connect` can copy your GitHub CLI sign-in)" if state["gh_available"]
             else " (`brindle github connect --token` gives brindle its own sign-in)")
-    how = "a copy of your GitHub CLI sign-in" if state["route"] == "gh" else "a token you pasted"
+    how = {"gh": "a copy of your GitHub CLI sign-in", "token": "a token you pasted",
+           "device": "GitHub's sign-in for brindle's app"}[state["route"]]
     where = "brindle's keychain item" if state["storage"] == "keychain" else "a 0600 file"
     line = f"connected as {state['login']} with {how}, kept in {where}"
     if state["expires_at"]:
         line += f", expires {time.strftime('%Y-%m-%d', time.localtime(state['expires_at']))}"
-    return line + ("; it no longer works: connect again" if state["needs_reconnect"] else "")
+    if state["needs_reconnect"]:
+        return line + "; it no longer works: connect again"
+    if state.get("install_url"):
+        line += f". It reaches the repositories you install the app on: {state['install_url']}"
+    return line
 
 
 # -- asking the daemon ----------------------------------------------------------------------------
@@ -465,21 +563,26 @@ def graphql(query: str) -> dict | None:
 
 def _http(url: str, token: str, data: bytes | None = None, *,
           limit: int = keystore.MAX_BLOB) -> tuple[int, dict[str, str], dict]:
-    """GET ``url`` as ``token`` (POST with ``data``): (status, headers, JSON body).
-    ConnectError when GitHub can't be reached, or air-gap mode forbids asking."""
+    """GET ``url`` as ``token`` (POST with ``data``; with no token, as brindle's app, to
+    github.com's sign-in): (status, headers, JSON body). ConnectError when GitHub can't be reached, or air-gap mode forbids asking."""
     from brindle import airgap
 
     try:
         airgap.guard(url, "GitHub sign-in check")
     except airgap.AirGapError as e:
         raise ConnectError("github_unreachable", str(e)) from None
-    request = urllib.request.Request(url, data=data, headers={
-        "Authorization": f"Bearer {token}", "Accept": "application/vnd.github+json", "User-Agent": "brindle"})
+    sent = {"Accept": "application/vnd.github+json" if token else "application/json", "User-Agent": "brindle"}
+    if token:
+        sent["Authorization"] = f"Bearer {token}"
+    request = urllib.request.Request(url, data=data, headers=sent)
     try:
         with urllib.request.urlopen(request, timeout=HTTP_SECONDS, context=ssl.create_default_context()) as resp:
             status_code, headers, raw = resp.status, resp.headers, resp.read(limit)
     except urllib.error.HTTPError as e:
         status_code, headers, raw = e.code, e.headers, b""
+        if not token:       # the sign-in names what went wrong in the body
+            with contextlib.suppress(OSError):
+                raw = e.read(limit)
     except (urllib.error.URLError, OSError, ValueError):
         raise ConnectError("github_unreachable", "couldn't reach GitHub to check the sign-in") from None
     try:
@@ -501,7 +604,7 @@ def _expiry(header: str | None) -> float | None:
     return None
 
 
-def _connect(route: str, token: str, file: bool) -> dict:
+def _connect(route: str, token: str, file: bool, grant: dict | None = None) -> dict:
     """Check ``token`` with GitHub, then keep it as the connection. The old one stays
     until the new one is known to work."""
     token = token.strip()
@@ -518,8 +621,23 @@ def _connect(route: str, token: str, file: bool) -> dict:
     record = {"route": route, "login": login, "saved_at": time.time(), "generation": secrets.token_hex(8),
               "storage": "keychain" if in_keychain else "file",
               "expires_at": _expiry(headers.get("github-authentication-token-expiration"))}
+    secret = token if grant is None else _grant(record, token, grant, client_id())
+    try:
+        _keep(record, secret, ask=True)
+    except (mac_keychain.Refused, keystore.CredentialError, OSError) as e:
+        if isinstance(e, mac_keychain.Refused):
+            raise ConnectError("not_stored", "the keychain didn't take the sign-in (locked, or its dialog was "
+                                             "dismissed): unlock it and connect again") from None
+        raise ConnectError("not_stored", f"couldn't keep the connection: {e}") from None
+    return status()
+
+
+def _keep(record: dict, secret: str, *, ask: bool, replacing: str | None = None) -> None:
+    """Make ``record``, with ``secret``, the connection (see "the store"). ``ask``: the
+    keychain may have the person unlock it. ``replacing``: only if that generation is
+    still the committed one."""
     generation = _generation(record)
-    staged = _item(record) if in_keychain else None
+    staged = _item(record) if record["storage"] == "keychain" else None
     try:
         # This connect's own lock on its generation, for as long as it may yet make or publish
         # the item: clearing away, here or in another process, leaves the generation alone meanwhile.
@@ -532,18 +650,20 @@ def _connect(route: str, token: str, file: bool) -> dict:
                 if staged is not None:
                     _list_item(generation)
                     listed = True
-                    staged.save(token.encode(), ask=True)
+                    staged.save(secret.encode(), ask=ask)
                 else:
-                    record["token"] = token
+                    record["token"] = secret
                 # Publish: from this rename on, this is the connection.
                 with _lock():
                     with contextlib.suppress(OSError):
                         for abandoned in _dir().glob(".connection.*.tmp"):  # a write that died half way: no writer is in here now
                             abandoned.unlink(missing_ok=True)
-                    _store().save(record)
-                    # Past the rename nothing may fail this connect: what was staged is the connection now.
-                    with contextlib.suppress(OSError):
-                        (_dir() / REFUSED_FILE).unlink(missing_ok=True)
+                    committed = _load() if replacing is not None else None
+                    if replacing is None or committed is not None and _generation(committed) == replacing:
+                        _store().save(record)
+                        # Past the rename nothing may fail this connect: what was staged is the connection now.
+                        with contextlib.suppress(OSError):
+                            (_dir() / REFUSED_FILE).unlink(missing_ok=True)
             except (mac_keychain.Refused, keystore.CredentialError, OSError):
                 # The connection before this one is as it was. Take back what was staged: now
                 # if that works, and if not, it stays on the list for a later change.
@@ -551,15 +671,9 @@ def _connect(route: str, token: str, file: bool) -> dict:
                     with contextlib.suppress(OSError):
                         _remove_item(generation)
                 raise
-    except (mac_keychain.Refused, keystore.CredentialError, OSError) as e:
+    finally:
+        # Only now the token of the generation before, if it has one of its own, and any left from earlier.
         _clean_up()
-        if isinstance(e, mac_keychain.Refused):
-            raise ConnectError("not_stored", "the keychain didn't take the sign-in (locked, or its dialog was "
-                                             "dismissed): unlock it and connect again") from None
-        raise ConnectError("not_stored", f"couldn't keep the connection: {e}") from None
-    # Only now the token of the generation before, if it has one of its own, and any left from earlier.
-    _clean_up()
-    return status()
 
 
 def connect_token(token: str, *, file: bool = False, local: bool = False) -> dict:
@@ -593,6 +707,90 @@ def connect_gh(*, file: bool = False, local: bool = False) -> dict:
     if not token:
         raise unavailable
     return _connect("gh", token, file)
+
+
+# -- the device flow ------------------------------------------------------------------------------
+#
+# GitHub's sign-in for an app with no secret: brindle asks for a code, the person types it
+# at DEVICE_URL, and brindle polls until GitHub hands over the token. The caller drives the
+# polling (the app, or device_wait for the CLI), so nothing is held between two polls.
+
+_DEVICE_ERRORS = {
+    "expired_token": ("github_device_expired", "the code ran out before GitHub was told: connect again"),
+    "access_denied": ("github_device_denied", "the sign-in was cancelled on GitHub"),
+    "device_flow_disabled": ("github_device_disabled", "brindle's GitHub app doesn't allow this sign-in: "
+                                                       "paste a token instead"),
+}
+
+
+def _device_error(error: object) -> ConnectError:
+    return ConnectError(*_DEVICE_ERRORS.get(str(error), (
+        "github_device_failed", "GitHub refused the sign-in: connect again, or paste a token instead")))
+
+
+def _device_client() -> str:
+    client = client_id()
+    if not client:
+        raise ConnectError("github_device_unavailable", "this brindle has no GitHub app to sign in with: "
+                                                        "connect with a token instead")
+    return client
+
+
+def device_start(*, file: bool = False, local: bool = False) -> dict:
+    """Ask GitHub for a code: ``status()`` with ``device``, holding the ``user_code`` to
+    show, where to type it, and what :func:`device_poll` needs."""
+    if not local and _through_daemon(file):
+        return _daemon("POST", {"route": "device"})
+    status_code, _headers, body = _http(DEVICE_CODE_URL, "",
+                                        urllib.parse.urlencode({"client_id": _device_client()}).encode())
+    if body.get("error"):
+        raise _device_error(body["error"])
+    code, shown = body.get("device_code"), body.get("user_code")
+    if not isinstance(code, str) or not code or not isinstance(shown, str) or not shown:
+        raise ConnectError("github_unreachable", f"GitHub answered the sign-in request with HTTP {status_code}")
+    return {**status(), "device": {"user_code": shown, "verification_uri": DEVICE_URL, "device_code": code,
+                                   "interval": int(body.get("interval") or 5),
+                                   "expires_in": int(body.get("expires_in") or 900)}}
+
+
+def device_poll(device_code: str, interval: int, *, file: bool = False, local: bool = False) -> dict:
+    """Ask GitHub once whether the person entered the code. Connected: ``status()`` with
+    no ``device``. Not yet: ``device.interval``, the seconds to wait before asking again."""
+    if not local and _through_daemon(file):
+        return _daemon("POST", {"route": "device", "device_code": device_code, "interval": interval})
+    status_code, _headers, body = _http(TOKEN_URL, "", urllib.parse.urlencode({
+        "client_id": _device_client(), "device_code": device_code,
+        "grant_type": "urn:ietf:params:oauth:grant-type:device_code"}).encode())
+    error = body.get("error")
+    if error == "slow_down":
+        interval = int(body.get("interval") or interval + 5)
+    if error in ("authorization_pending", "slow_down"):
+        return {**status(), "device": {"interval": interval}}
+    if error:
+        raise _device_error(error)
+    token = body.get("access_token")
+    if not isinstance(token, str) or not token:
+        raise ConnectError("github_unreachable", f"GitHub answered the sign-in check with HTTP {status_code}")
+    return _connect("device", token, file, body)
+
+
+def device_wait(flow: dict, *, file: bool = False, wait=None) -> dict:
+    """Poll for ``flow`` (``device_start``'s ``device``), as often as GitHub allows, until
+    connected, refused or the code runs out. GitHub being unreachable once ends nothing."""
+    wait = wait or threading.Event().wait
+    interval, deadline = flow["interval"], time.monotonic() + flow["expires_in"]
+    while time.monotonic() < deadline:
+        wait(interval)
+        try:
+            state = device_poll(flow["device_code"], interval, file=file)
+        except ConnectError as e:
+            if e.code != "github_unreachable":
+                raise
+            continue
+        if not state.get("device"):
+            return state
+        interval = state["device"]["interval"]
+    raise _device_error("expired_token")
 
 
 def disconnect(*, local: bool = False) -> dict:
@@ -667,7 +865,7 @@ def answer(action: str, request: str, *, local: bool = False) -> str:
         return f"username={got[0]}\npassword={got[1]}\n" if got else stop
     if action == "erase":
         got = _committed()
-        if got is not None and got[1] and fields.get("password") == got[1]:
+        if got is not None and got[1] and fields.get("password") == _token_of(got[1]):
             note_refused(got[0])
     return ""
 

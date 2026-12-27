@@ -1828,7 +1828,11 @@ export class FakeDaemon {
   private githubConnection(method: string, body: Record<string, unknown>): Response {
     if (method === "POST") {
       this.githubRoutes.push(String(body.route));
-      if (body.route === "gh") {
+      /* The device flow: a code, then a poll that finds it was entered. */
+      if (body.route === "device") {
+        if (!body.device_code) return json({ ...this.github, device: { user_code: "WDJB-MJHT", device_code: "dev-code", interval: 0, expires_in: 900 } });
+        this.github = { ...this.github, connected: true, login: "sam", route: "device", storage: "keychain", expires_at: null, needs_reconnect: false, install_url: "https://github.com/apps/x/installations/new" };
+      } else if (body.route === "gh") {
         if (!this.github.gh_available) return error("github_gh_unavailable", "The GitHub CLI isn't installed or signed in.", 409);
         this.github = { ...this.github, connected: true, login: "sam", route: "gh", storage: null, expires_at: null, needs_reconnect: false };
       } else if (body.route === "token" && typeof body.token === "string") {
