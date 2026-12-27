@@ -245,8 +245,8 @@ export function ChatPeopleProvider({ client, conv, channel, head, behind, childr
     const account = currentAccount();
     if (!account || !read.reads) return;
     const { rows, memberCount, memberKey } = read;
-    store.dispatch({ type: "chat_directory", conv, gen: account.gen, membership, rows, memberCount, memberKey });
-  }, [store, conv, membership, read, currentAccount]);
+    store.dispatch({ type: "chat_directory", conv, gen: account.gen, swept: readAt, membership, rows, memberCount, memberKey });
+  }, [store, conv, membership, read, readAt, currentAccount]);
   const missing = useCallback((sub: string) => {
     if (asked.current.has(sub)) return;
     asked.current.add(sub);

@@ -475,7 +475,8 @@ export type ChatAction =
   /* A row shown that the person picked (a search hit): held, so the live tail's bound never drops it. */
   | { type: "chat_hold"; conv: string; root?: number; opened: number; seq: number }
   | { type: "chat_close"; conv: string; root?: number }
-  | ({ type: "chat_directory"; conv: string; gen: number; membership: number | undefined } & ChatDirectory)
+  /* `swept`: ChatState.swept when the rows were read. */
+  | ({ type: "chat_directory"; conv: string; gen: number; swept: number; membership: number | undefined } & ChatDirectory)
   | { type: "chat_pending"; pending: ChatPendingDTO; mode?: "insert" | "resend" | "discard" }
   | { type: "chat_read"; conv: string; read_seq: number; mentions: number; root?: number; head?: number; unread?: boolean; unread_messages?: number | null; behind?: boolean }
   | { type: "chat_me"; me: ChatMeDTO };
@@ -879,8 +880,8 @@ export function reduceChat(state: ChatState, action: ChatAction | { type: string
       return closeWindows(state, [...Object.keys(state.threads).filter((k) => k.startsWith(`${action.conv}:`)), action.conv]);
     }
     case "chat_directory": {
-      const { conv, gen, membership, rows, memberCount, memberKey } = action;
-      if (gen !== state.gen || !state.convs[conv] || state.rejoins.get(conv) !== membership) return state;
+      const { conv, gen, swept, membership, rows, memberCount, memberKey } = action;
+      if (gen !== state.gen || swept !== state.swept || !state.convs[conv] || state.rejoins.get(conv) !== membership) return state;
       return { ...state, directory: { ...state.directory, [conv]: { rows, memberCount, memberKey } } };
     }
     case "chat_pending": {

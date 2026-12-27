@@ -932,6 +932,15 @@ describe("Chat kept_windows", () => {
     expect(document.querySelector('[data-state="loading"]')).toBeNull();
   });
 
+  it("refuses a people write made before events were lost that arrives after", () => {
+    const store = createAppStore();
+    store.dispatch({ type: "chat_state", state: state() });
+    const { gen, swept } = store.getState().chat;
+    store.dispatch({ type: "stream", message: { type: "resnapshot", reason: "events_lost" } });
+    store.dispatch({ type: "chat_directory", conv: "c_general", gen, swept, membership: undefined, rows: new Map() });
+    expect(store.getState().chat.directory).toEqual({});
+  });
+
   it("drops people read before events were lost, and reads them again", async () => {
     const store = createAppStore();
     store.dispatch({ type: "chat_state", state: state() });
