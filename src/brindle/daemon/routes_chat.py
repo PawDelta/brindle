@@ -198,9 +198,13 @@ def _cache_read(db: DB, sub: str, link: Any):
 
 
 def _conv(db: DB, org: str, params: Params) -> dict:
-    """The cached conversation the path names: one the person is not in is refused."""
+    """The cached conversation the path names: one the person is not in is refused, also before the link
+    has deleted one the server just refused."""
+    from brindle.pro import chat_link
+
     row = chat_cache.conv_row(db, org, params.get("conv", ""))
-    if row is None or row.get("ended_at"):
+    link = chat_link.active()
+    if row is None or row.get("ended_at") or (link is not None and link.org == org and link.denied(row["conv"])):
         raise ServiceError("not_a_member", "you are not in this conversation", 403)
     return row
 

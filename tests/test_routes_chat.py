@@ -182,6 +182,11 @@ def test_cached_thread_opens_while_one_refresh_checks_the_server(db, monkeypatch
                     monkeypatch.setattr(link, "drop", purged)
                     release.set()
                     await asyncio.wrap_future(pool.submit(lambda: None))
+                    for saved_read in (path, f"/v1/chat/conversations/{conv}/messages"):
+                        assert (await client.get(saved_read)).status_code == 403
+                    # The socket hears the same refusal before the purge: still closed.
+                    link._subs["sub"] = conv
+                    await link.handle('{"type": "subscribe_error", "id": "sub"}')
                     assert (await client.get(path)).status_code == 403
                     purge.set()
             finally:
