@@ -89,6 +89,18 @@ def test_a_read_from_before_the_ship_does_not_undo_it(db, building, read):
     assert po.is_shipped(db, building)
 
 
+@pytest.mark.variant("Shipped by hand without ever being built: there is no build whose work is left to record.")
+def test_a_shipped_plan_never_built_takes_no_completion(db, git_session):
+    boss = git_session[0]
+    visual_offers.person_spoke(db, boss, "Make a planning doc.")
+    pid = mcp_server.propose_plan(PLAN, split=[{"id": "one", "title": "First", "test": "check one"}]).split()[2]
+    plans.decide(db, pid, 1, True, approval=PERSON_IN_APP, then_build=False)
+    po.ship(db, pid, "shipped")
+    with pytest.raises(ServiceError) as refused:
+        plan_completion.complete_plan_card(db, boss, pid, "one", 1, "finished")
+    assert refused.value.code == "not_building"
+
+
 @pytest.mark.variant("A race: the answer to Undo arrives after a newer Ship was applied here.")
 def test_a_late_answer_to_undo_does_not_take_off_a_newer_ship(db, building, monkeypatch):
     _shared(db, building, {})

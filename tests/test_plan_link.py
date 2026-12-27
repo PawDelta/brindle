@@ -414,17 +414,21 @@ def test_a_build_reply_older_than_a_ship_applied_meanwhile_is_not_kept(db, sessi
     pytest.param("unshared", po.CONFLICT, [("boss", 1)], id="sharing-stopped"),
     pytest.param("closed", po.NOT_FOUND, [("boss", 1)], id="the-session-closed"),
     pytest.param("closed-importing", po.NOT_FOUND, [], id="the-session-closed-before-an-import"),
+    pytest.param("detached", po.NOT_CLONED, [("boss", 1)], id="the-session-dropped-the-repository"),
+    pytest.param("detached-importing", po.NOT_CLONED, [], id="the-session-dropped-the-repository-before-an-import"),
 ])
 def test_a_link_checks_again_what_changed_during_the_claim(db, session, board, monkeypatch, meanwhile, code, left):
     boss, _ = session
     other = supervisor(db, boss, "other")
     pid = po.import_plan(db, DOC, VIEW, ownership("build"), root_id=boss.id) if meanwhile in (
-        "draft", "closed", "updated", "unshared") else None
+        "draft", "closed", "updated", "unshared", "detached") else None
     real = po._server
 
     def while_claiming(*a, **kw):
         if meanwhile.startswith("closed"):
             db.conn.execute("UPDATE agents SET dismissed_at=? WHERE id='other'", (time.time(),))
+        elif meanwhile.startswith("detached"):
+            monkeypatch.setattr(po, "_session_repos", lambda *_: ["/elsewhere"])
         elif meanwhile == "updated":
             as_built(db, pid)
         elif meanwhile == "unshared":

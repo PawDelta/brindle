@@ -524,6 +524,7 @@ def import_plan(db, doc_id: str, view: dict, ownership: dict, *, root_id: str, o
             return again            # another Build imported it meanwhile
         if link:    # again, under the write lock: it may have closed, or taken a plan, during the Library calls
             _open_session(db, root_id)
+            _refuse_other_repo(db, None, root_id, repo_root)
             _refuse_other_plan(db, root_id, None)
         visuals._write_atomic(path, plans._page(title, new["markdown"]).encode("utf-8"))
         try:
@@ -2893,11 +2894,13 @@ def _session_repos(db, root_id: str) -> list[str]:
     return [root for _, root in repos.session_roots(db, root_id)]
 
 
-def _refuse_other_repo(db, plan_id: str, root_id: str) -> None:
-    """Refuse to link plan ``plan_id``, here already, to a session not working in its repository."""
-    row = db.conn.execute("SELECT repo_root FROM visuals WHERE id=?", (plan_id,)).fetchone()
-    if row["repo_root"] not in _session_repos(db, root_id):
-        raise ServiceError(NOT_CLONED, f"This plan is for {row['repo_root']}: link it to a session there.", 409)
+def _refuse_other_repo(db, plan_id: str | None, root_id: str, repo_root: str | None = None) -> None:
+    """Refuse to link plan ``plan_id``, here already or else imported for ``repo_root``, to a session
+    not working in its repository."""
+    if plan_id is not None:
+        repo_root = db.conn.execute("SELECT repo_root FROM visuals WHERE id=?", (plan_id,)).fetchone()["repo_root"]
+    if repo_root not in _session_repos(db, root_id):
+        raise ServiceError(NOT_CLONED, f"This plan is for {repo_root}: link it to a session there.", 409)
 
 
 def _refuse_open_draft(db, p: dict, v: dict | None) -> None:
@@ -3131,7 +3134,8 @@ def _attach(db, plan_id: str, root_id: str, *, view: dict | None = None, block: 
     new = _content(view) if view is not None else None
     queued = linked = None
     with sessions.pages_put_back() as pages, plan_docs.revision_guard(db, plan_id), db.tx() as c:
-        _open_session(db, root_id)      # again: it may have closed during the Library calls
+        _open_session(db, root_id)      # again: it may have closed, or dropped the repository, during the Library calls
+        _refuse_other_repo(db, plan_id, root_id)
         p = plans._row(db, plan_id)
         old = p["root_id"]
         if seen is not None and old != seen and old != root_id:
