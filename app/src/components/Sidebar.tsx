@@ -119,7 +119,8 @@ function AccountPill({ route, navigate }: Pick<SidebarProps, "route" | "navigate
   const name = !account ? "" : account.signed_in ? account.name?.trim() || account.email?.trim() || "Signed in" : "Sign in";
   const [editing, setEditing] = useState(false);
   // The avatar is its own button laid over the pill's (a button can't hold one): it opens the photo's
-  // sheet, the rest goes on to Account › Usage.
+  // sheet, the rest goes on to Account › Usage. Under the rail alone the avatar is all of the pill, so it
+  // opens Account.
   return (
     <>
       <span className="relative flex min-w-0">
@@ -136,7 +137,7 @@ function AccountPill({ route, navigate }: Pick<SidebarProps, "route" | "navigate
           <AccountAvatar small />
           {name && <span className="hidden min-w-0 truncate text-[12.5px] @[200px]/foot:block" data-testid="profile-name">{name}</span>}
         </button>
-        <button type="button" aria-label="Profile photo" title="Profile photo" data-testid="profile-photo-button" className="absolute left-1 top-1/2 size-6 -translate-y-1/2 rounded-full focus-visible:outline-2 focus-visible:outline-ink" onClick={() => setEditing(true)} />
+        <button type="button" aria-label="Profile photo" title="Profile photo" data-testid="profile-photo-button" className="absolute left-1 top-1/2 hidden size-6 -translate-y-1/2 rounded-full @[200px]/foot:block focus-visible:outline-2 focus-visible:outline-ink" onClick={() => setEditing(true)} />
       </span>
       {editing && client && <ProfilePhotoSheet client={client} onClose={() => setEditing(false)} />}
     </>
