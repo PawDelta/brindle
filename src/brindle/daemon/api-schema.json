@@ -35040,6 +35040,10 @@
     },
     {
       "method": "POST",
+      "path": "/v1/account/changed"
+    },
+    {
+      "method": "POST",
       "path": "/v1/account/login"
     },
     {

@@ -4233,41 +4233,49 @@ def test_chat_reliability_a_send_fetches_what_is_new_without_the_socket():
     assert cached(db, conv) == [1, 2, 3]
 
 
-def test_chat_reliability_a_send_that_failed_on_the_network_goes_again_in_seconds():
+@pytest.mark.parametrize("answers_until, frames, back_at, went_by", [
+    pytest.param(TimedConnection.END, [], 26, 34, id="its-ping-is-answered"),
+    pytest.param(None, [(60, {"type": "ka"})], 26, 62, id="a-socket-that-answers-no-ping-says-a-frame",
+                 marks=pytest.mark.variant("with only a ping's answer to go by, the row waited for the next connect")),
+    pytest.param(TimedConnection.END, [], 100, 122, id="the-server-stays-away",
+                 marks=pytest.mark.variant("a ping asked for at every failure sent the row again each round trip")),
+])
+def test_chat_reliability_a_send_that_failed_on_the_network_goes_again_in_seconds(
+        monkeypatch, answers_until, frames, back_at, went_by):
+    """The person sends 24 seconds into a socket that is up, and the server can't be reached until
+    ``back_at``. No wait of the link's own sends the row again: the socket's proof that the path works
+    does. That is the answer to the ping the failure asks for (sooner than the uploader's pass, ten
+    seconds apart, would send it), then each regular ping's while the server stays away, and the next
+    frame of a socket that answers none."""
     from brindle import plan_outbox
     from brindle.pro import auth
 
-    class Flaky(FakeApi):
-        tries = 0
+    conv, said_at = "c_general", 24     # no ping is out: the socket's last one was answered
+    doc = f"{ORG}/{conv}"
+    tried: list[float] = []
 
+    class Flaky(FakeApi):
         def outbox_send(self, conv: str, tail: str, body: dict) -> dict:
-            self.tries += 1
-            if self.tries == 1:
+            tried.append(conn.age)
+            if conn.age < back_at:
                 raise auth.TransportError("no route to the server", network=auth.NETWORK_OFFLINE)
             return {"seq": 1}
 
-    waits: list[float] = []
+    def say() -> None:
+        plan_outbox.queue_chat(db, "usr_me", doc, ("k1", "/messages", {"text": "hi"}))
+        link._kick_outbox(conv)
 
-    async def wait(seconds: float) -> None:
-        waits.append(seconds)
+    async def on_loop(fn, *args, **kwargs):     # every step is a turn of the loop, none a thread's: the
+        return fn(*args, **kwargs)              # socket's clock, a second a turn, stands still meanwhile
 
-    api = Flaky(convs={"c_general": []})
-    link = ChatLink(api, FakeTransport(), clock=FakeClock(), wait=wait)
-    link.me = {"sub": "usr_me"}
+    conn = TimedConnection([(said_at, say), *frames, (back_at + 60, None)], answers_until=answers_until)
+    link = ChatLink(Flaky(convs={conv: []}), FakeTransport(conn), clock=conn.wall)
     db = DB()
-    doc = f"{ORG}/c_general"
-    plan_outbox.queue_chat(db, "usr_me", doc, ("k1", "/messages", {"text": "hi"}))
-
-    async def scenario() -> None:
-        link._ended, link.live = asyncio.Event(), True      # the socket is up, or still says so
-        try:
-            await link.drain_outbox()
-        finally:
-            await link.stop()
-
-    asyncio.run(scenario())
-    assert api.tries == 2 and sum(waits) <= 2
-    assert not plan_outbox.chat_rows(db, "usr_me", doc)
+    monkeypatch.setattr(asyncio, "to_thread", on_loop)
+    monkeypatch.setattr(link, "_db", lambda fn, *args, **kwargs: on_loop(fn, db, *args, **kwargs))
+    lived(monkeypatch, link, conn)
+    assert not plan_outbox.chat_rows(db, "usr_me", doc) and tried[-1] <= went_by
+    assert len(tried) <= 3 + (back_at - said_at) / chat_link.PING_EVERY     # about one for every ping
 
 
 def test_chat_reliability_the_person_acting_ends_a_long_wait_to_connect_but_not_every_time():
@@ -4338,33 +4346,62 @@ def test_chat_reliability_a_404_that_is_not_the_servers_own_passes_like_any_faul
 
 
 def test_chat_reliability_a_sign_in_from_another_process_brings_the_link_up_in_seconds(monkeypatch):
-    """``brindle login`` in a terminal kicks nothing in the daemon, which rests ``RECHECK`` seconds
-    after finding nobody signed in. The sign-in marker that login moved is what ends the rest."""
+    """``brindle login`` in a terminal is another process than the daemon, which rests ``RECHECK``
+    seconds after finding nobody signed in. The command that changed the sign-in says so over the
+    daemon's socket, and that ends the rest: no look of the daemon's own at the sign-in does."""
+    from test_daemon_actions import TOKEN, _send
+
+    from brindle.daemon import holds, lifecycle
+    from brindle.pro import account, auth
+
     clock = FakeClock()
     start = clock.now
-    there: dict = {"signin": "nobody", "account": None}
+    there: dict = {"account": None}
     made_at: list[float] = []
 
     async def inline(fn, *args):        # the reads run on the loop: every step is a turn of it, none a thread's
         return fn(*args)
 
+    def login(self, base, device=False) -> int:
+        with auth.refresh_lock():
+            auth._note_signin()
+        there["account"] = (ORG, "usr_me")
+        return 0
+
+    class Socket:
+        """The daemon's, as the terminal's process finds it: what is sent goes through the daemon's app."""
+
+        def request(self, method: str, path: str, body: str, headers: dict) -> None:
+            token = headers["Authorization"].removeprefix("Bearer ")
+            asked = threading.Thread(target=_send, args=(method, path, json.loads(body)), kwargs={"token": token})
+            asked.start()       # the app runs on a loop of its own, as the daemon's does
+            asked.join()
+
+        def getresponse(self):
+            return SimpleNamespace(read=lambda: b"{}")
+
+        def close(self) -> None:
+            pass
+
     async def wait(seconds: float) -> None:
-        if seconds == RECHECK:
-            if made_at:
-                await asyncio.get_running_loop().create_future()
-            there.update(signin="somebody", account=(ORG, "usr_me"))    # the login, as this rest begins
-            await turns(50)
+        if seconds != RECHECK or made_at:
+            await asyncio.get_running_loop().create_future()
+        account.ProAccount().run(["login"])     # the terminal's, as this rest begins
+        await turns(50)
         clock.now += seconds
 
     async def scenario() -> None:
         monkeypatch.setattr(asyncio, "to_thread", inline)
+        monkeypatch.setattr(account.ProAccount, "cmd_login", login)
+        monkeypatch.setattr(lifecycle, "read_info", lambda: {"pid": 1, "token": TOKEN})
+        monkeypatch.setattr(holds, "daemon_connection", lambda seconds: Socket())
         idle, make = offline_links(ORG)
 
         def create(org: str) -> ChatLink:
             made_at.append(clock.now)
             return make(org)
 
-        acct = AccountLink(account=lambda: there["account"], signin=lambda: there["signin"], make=create, wait=wait)
+        acct = AccountLink(account=lambda: there["account"], make=create, wait=wait)
         acct.start()
         try:
             await idle[ORG]

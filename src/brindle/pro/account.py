@@ -122,6 +122,28 @@ USAGE = """usage: brindle account [<command>] [--base-url URL]
   license remove    remove the installed offline license"""
 
 
+def tell_daemon() -> None:
+    """This process changed the stored sign-in (a login, a logout, an org switch): say so to this user's
+    daemon (``routes_actions.account_changed``), which holds what it read at its last look, the Team chat
+    link's account among it, and would otherwise find out at its next periodic one. Best effort: where no
+    daemon runs, the next one reads the sign-in as it starts, and one that refuses this caller (an
+    agent's) or can't be reached is left to that periodic look."""
+    import http.client
+
+    from brindle.daemon import holds, lifecycle
+
+    token = (lifecycle.read_info() or {}).get("token")
+    conn = holds.daemon_connection(holds.CALL_SECONDS)
+    try:
+        conn.request("POST", "/v1/account/changed", "{}",
+                     {"Content-Type": "application/json", "Authorization": f"Bearer {token}"})
+        conn.getresponse().read()
+    except (OSError, http.client.HTTPException):
+        pass
+    finally:
+        conn.close()
+
+
 def _take(args: list[str], flag: str, value: bool = True):
     """Remove ``flag`` (and its value) from ``args``; return the value, True
     for a bare flag, or None if absent. Raises ValueError if the value is missing."""
@@ -670,6 +692,7 @@ class ProAccount(_OrgCommands):
         if not ok or any(v is not None and k not in flags_ok for k, v in opts.items()):
             print(USAGE, file=self.err)
             return 2
+        signin = auth.signin_generation_or_none()
         try:
             if cmd == "license":
                 return getattr(self, "cmd_license_" + sub)(base, *rest[1:])
@@ -704,6 +727,11 @@ class ProAccount(_OrgCommands):
         except (Refused, auth.AuthError, license.LicenseError, credentials.CredentialError) as e:
             print(f"brindle account: {e}", file=self.err)
             return 1
+        finally:
+            # Run from a terminal, not in the daemon (its routes call the commands themselves): a
+            # command that changed the sign-in, however it ended, says so.
+            if auth.signin_generation_or_none() != signin:
+                tell_daemon()
 
     def _open(self, url: str) -> None:
         """Print ``url``; also open it in the browser when talking to a terminal."""
