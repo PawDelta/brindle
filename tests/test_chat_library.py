@@ -421,6 +421,78 @@ def test_l2_linked_plan_review_details_follow_library_access(db, monkeypatch):
     assert allowed["review"]["can_sign_off"] is True
 
 
+def test_card_links_for_several_docs_answer_the_others_when_one_fails(db, monkeypatch):
+    class Api(LibraryApi):
+        def library_links(self, doc):
+            if doc == "doc_bad":
+                raise chat_link.ChatError(500, "server_error", "it broke")
+            return super().library_links(doc)
+
+    signed_in(monkeypatch, Api(convs={CONV: []}))
+    synced(db, CONV, [])
+    monkeypatch.setattr(analysis_docs, "api", _refused)
+    client = TestClient(Starlette(routes=CHAT_ROUTES))
+    docs = client.get("/v1/chat/library/doc_a/links", params={"also": "doc_bad,doc_c"}).json()["docs"]
+    assert {d: a["links"][0]["access"] for d, a in docs.items()} == {"doc_a": False, "doc_c": False}
+
+
+def test_card_links_for_several_docs_are_refused_when_the_account_changes_midway(db, monkeypatch):
+    from concurrent.futures import ThreadPoolExecutor
+
+    from brindle.daemon import routes_chat
+
+    class Api(LibraryApi):
+        def library_links(self, doc):
+            got = super().library_links(doc)
+            if doc == "doc_a":      # the next doc is read as someone else
+                later = LibraryApi(convs={CONV: []})
+                later.sub = "usr_next"
+                chat_cache.forget_org(DB(), ORG)
+                signed_in(monkeypatch, later)
+            return got
+
+    signed_in(monkeypatch, Api(convs={CONV: []}))
+    monkeypatch.setattr(analysis_docs, "api", _refused)
+    client = TestClient(Starlette(routes=CHAT_ROUTES))
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        monkeypatch.setattr(routes_chat, "_server_pool", pool)
+        got = client.get("/v1/chat/library/doc_a/links", params={"also": "doc_b"})
+    assert (got.status_code, got.json()["error"]["code"]) == (409, "account_changed")
+
+
+def test_linked_plan_summary_people_and_progress_require_library_access(db, monkeypatch):
+    snapshot = {"doc": "doc_plan", "title": "Billing plan", "kind": "design"}
+    plan = {"t": "message", "seq": 1, "id": f"{CONV}:1", "at": 1, "by": ME, "library": snapshot}
+    api = LibraryApi(convs={CONV: [plan]})
+    signed_in(monkeypatch, api)
+    synced(db, CONV, [plan])
+    detail = {
+        "title": "Billing plan", "kind": "design", "created_by": "usr_maya",
+        "design": {"rev": 2, "author": "usr_last_editor", "lede": "# Billing plan\n\nReconcile invoices.\n\nThe full plan starts here.",
+                   "ownership": {"author": {"id": "usr_maya", "name": "Maya"},
+                                 "build": {"by": {"id": "usr_jon", "name": "Jon"}, "merged": 2, "total": 5}}},
+    }
+    monkeypatch.setattr(analysis_docs, "api", lambda *a, **kw: detail)
+    client = TestClient(Starlette(routes=CHAT_ROUTES))
+    url = "/v1/chat/library/doc_plan/links"
+    (allowed,) = client.get(url).json()["links"]
+    assert (allowed["summary"], allowed["author"], allowed["builder"]) == (
+        "Reconcile invoices.", "usr_maya", "usr_jon",
+    )
+    assert (allowed["parts_built"], allowed["parts_total"]) == (2, 5)
+
+    detail["design"].pop("ownership")
+    detail["design"]["active_change_requests"] = [42]
+    edited = client.get(url).json()
+    (legacy,) = edited["links"]
+    assert legacy["author"] == "usr_maya"
+    assert "parts_built" not in legacy and "parts_total" not in legacy
+    assert edited["review"]["changes_requested"] is True
+
+    monkeypatch.setattr(analysis_docs, "api", _refused)
+    assert client.get(url).json() == {"links": [{**snapshot, "kind": "plan", "access": False}]}
+
+
 def test_team_rules_cache_is_for_viewing_only(monkeypatch):
     from brindle.daemon import routes_chat
     from brindle.pro import org_profiles

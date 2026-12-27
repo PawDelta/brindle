@@ -38,44 +38,21 @@ const groups = {
     ["doc=spine&history=1", async (page, snap) => {
       await openPlan(page);
       await page.locator('[data-testid="plan-rev"]').click();
-      const menu = page.locator('[data-testid="plan-history-menu"]');
-      await menu.getByRole("button", { name: "Restore" }).first().waitFor();
-      await snap("history-menu");
-      await menu.getByRole("button", { name: "Restore" }).first().click();
-      await page.getByRole("dialog", { name: /Restore rev/ }).waitFor();
-      await snap("history-restore-confirm");
-      await page.getByRole("button", { name: "Cancel" }).click();
-      await menu.getByRole("button", { name: "View" }).nth(1).click();
-      await page.locator('[aria-label="Revision comparison"]').waitFor();
+      await page.locator('[aria-label="Revision comparison"][data-revision="4"]').waitFor();
+      await snap("history-latest");
+      await page.locator('[data-testid="doc-history"] [data-revision="2"] button').click();
+      await page.locator('[aria-label="Revision comparison"][data-revision="2"]').waitFor();
       await snap("history-view-revision");
-    }],
-    ["doc=spine&history=1&live=1", async (page, snap) => {
-      await openPlan(page);
-      await page.locator('[data-testid="plan-rev"]').click();
-      await page.locator('[data-testid="plan-history-menu"]').getByRole("button", { name: "Restore" }).first().waitFor();
-      await snap("history-restore-disabled-live");
-    }],
-    ["doc=spine&history=1", async (page, snap) => {
-      await openPlan(page);
-      await page.locator('[data-testid="plan-rev"]').click();
-      await page.getByRole("button", { name: "Open full history" }).click();
-      await page.getByRole("heading", { name: "History" }).waitFor();
-      await page.locator('[aria-label="Revision preview"]').getByText("Changes since").or(page.locator('[aria-label="Revision preview"]').getByText("First revision")).waitFor();
-      await snap("history-page");
-      await page.getByRole("button", { name: /rev 2/ }).click();
-      await page.locator('[aria-label="Revision preview"]').getByText("Revision 2").waitFor();
-      await page.locator('[aria-label="Revision preview"]').getByText("Changes since revision 1").waitFor();
       await page.getByRole("button", { name: "Restore" }).click();
-      await page.getByRole("dialog", { name: /Restore rev/ }).waitFor();
-      await snap("history-page-restore-confirm");
+      await page.getByRole("dialog").waitFor();
+      await snap("history-restore-confirm");
     }],
     ["doc=spine&history=1&live=1", async (page, snap) => {
       await openPlan(page);
       await page.locator('[data-testid="plan-rev"]').click();
-      await page.getByRole("button", { name: "Open full history" }).click();
-      await page.getByRole("button", { name: /rev 2/ }).click();
-      await page.locator('[aria-label="Revision preview"]').getByText("Revision 2").waitFor();
-      await snap("history-page-restore-disabled-live");
+      await page.locator('[data-testid="doc-history"] [data-revision="2"] button').click();
+      await page.getByRole("button", { name: "Restore" }).waitFor();
+      await snap("history-restore-disabled-live");
     }],
   ],
   resolved: [

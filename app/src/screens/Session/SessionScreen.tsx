@@ -11,6 +11,7 @@
    alone (tests) the view keeps that itself. */
 
 import { useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { useTopEffect } from "../../lib/inFront";
 import type { DaemonClient } from "../../api/client";
 import { logDebug } from "../../api/debug";
 import type { OpenUrl } from "../../api/open";
@@ -268,7 +269,7 @@ export function SessionScreen({ client, root, repo, launched, refresh, store, ag
     setChangesOpened(root);
     reloadChanges();
   }, [showChanges, reloadChanges, root]);
-  useEffect(() => {
+  useTopEffect(() => {
     if (!showChanges) return;
     // Esc goes back to the chat, unless an edit box took it first.
     const back = (e: KeyboardEvent) => {
@@ -588,7 +589,7 @@ function SessionBar({ client, root, repo, node, sessionProvider, alive, sessionS
         </button>
       )}
       {practice}
-      <SessionUsage repo={repo} agent={node?.agent} sessionProvider={sessionProvider} onOpen={onUsage} />
+      <SessionUsage repo={repo} root={root} agent={node?.agent} sessionProvider={sessionProvider} onOpen={onUsage} />
       <TokenSavingSwitch
         client={client}
         root={root}

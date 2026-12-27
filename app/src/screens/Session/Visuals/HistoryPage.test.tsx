@@ -13,7 +13,7 @@ const plan: SharedDesign = {
   revisions: [{ rev: 2, title: "Move delivery to a queue", author: "supervisor", source: "edit", changed: ["context"], at: 2 }],
 };
 const events: DocHistoryEntry[] = [
-  { id: "r2", kind: "revision", actor: "supervisor", at: 2, rev: 2, version: null },
+  { id: "r2", kind: "revision", actor: "supervisor", at: 2, rev: 2, version: null, summary: [{ kind: "changed", text: "<svg>Queued</svg>" }] },
   { id: "r3", kind: "revision", actor: "person", at: 200_000, rev: 3, version: null },
   { id: "f3", kind: "freeze", actor: "person", at: 200_001, rev: 3, version: 1 },
 ];
@@ -44,34 +44,32 @@ const client = (canEdit: boolean) => ({
 
 async function openHistory() {
   fireEvent.click((await screen.findByTestId("plan-rev")).closest("button")!);
-  const menu = screen.getByTestId("plan-history-menu");
-  await act(async () => fireEvent.click(within(menu).getByRole("button", { name: "Open full history" })));
+  await screen.findByTestId("revision-body");
   return screen.getByRole("region", { name: "History" });
 }
 
 async function selectOlder(history: HTMLElement) {
-  const list = within(history).getByRole("region", { name: "Revision history" });
+  const list = within(history).getByRole("list");
   const older = list.querySelector<HTMLButtonElement>('[data-revision="2"] button')!;
   await act(async () => fireEvent.click(older));
   expect(older.getAttribute("aria-pressed")).toBe("true");
-  return within(history).getByRole("region", { name: "Revision preview" });
+  return screen.getByTestId("plan-doc");
 }
 
-it("opens full history below the reader bar, compares the selected revision, and returns to the plan", async () => {
+it("opens history beside the plan below the reader bar, compares the selected revision, and returns to the plan", async () => {
   render(<SharedDesignReader client={client(true)} docId={plan.id} onBack={() => {}} />);
   await screen.findByText("Current delivery.");
   const doc = screen.getByTestId("plan-doc");
   doc.scrollTop = 123;
   const history = await openHistory();
-  expect(screen.getByTestId("plan-history-menu").hidden).toBe(true);
+  expect(screen.getByTestId("plan-rev").getAttribute("aria-pressed")).toBe("true");
   expect(screen.getByTestId("plan-rev").closest("header")).toBeTruthy();
-  expect(doc.closest("[hidden]")).toBeTruthy();
-  const list = within(history).getByRole("region", { name: "Revision history" });
-  expect(within(list).getAllByRole("list").map((day) => [...day.querySelectorAll("li")].map((row) => row.dataset.kind))).toEqual([
-    ["freeze", "revision"], ["revision"],
-  ]);
-  expect(list.querySelector('[data-revision="2"]')?.textContent).toContain(plan.revisions![0].title);
-  expect(list.querySelector('[data-revision="2"] svg')).toBeNull();
+  expect(doc.closest("[hidden]")).toBeNull();
+  const list = within(history).getByRole("list");
+  expect([...list.querySelectorAll("li")].map(row => row.dataset.kind)).toEqual(["freeze", "revision", "revision"]);
+  const excerpt = list.querySelector('[data-revision="2"] [data-change]')!;
+  expect(excerpt.textContent).toBe(events[0].summary![0].text);
+  expect(excerpt.querySelector("svg")).toBeNull();
 
   expect(list.querySelector('[aria-pressed="true"]')?.closest("li")?.dataset.revision).toBe("3");
   const preview = await selectOlder(history);
@@ -79,16 +77,17 @@ it("opens full history below the reader bar, compares the selected revision, and
   expect(changed.dataset.revision).toBe("2");
   expect(changed.querySelector("del")?.textContent).toBe("Direct");
   expect(changed.querySelector("ins")?.textContent).toBe("Queued");
-  expect(changed.querySelector('[data-section="same"]')).toBeNull();
-  expect(within(preview).getByRole("button", { name: "Restore" })).toHaveProperty("disabled", false);
+  expect(changed.querySelector('[data-section="same"]')).toBeTruthy();
+  expect(changed.textContent).toContain(plan.revisions![0].title);
+  expect(within(screen.getByTestId("plan-rev").closest("header")!).getByRole("button", { name: "Restore" })).toHaveProperty("disabled", false);
 
-  fireEvent.click(within(history).getByRole("button", { name: "Back to the plan" }));
+  fireEvent.keyDown(document, { key: "Escape" });
   expect(screen.queryByRole("region", { name: "History" })).toBeNull();
   expect(doc.closest("[hidden]")).toBeNull();
   expect(doc.scrollTop).toBe(123);
 
-  const reopenedPreview = await selectOlder(await openHistory());
-  fireEvent.click(within(reopenedPreview).getByRole("button", { name: "View" }));
+  await selectOlder(await openHistory());
+  fireEvent.click(screen.getByRole("switch"));
   const original = within(doc).getByRole("region", { name: "Revision comparison" });
   expect(original.dataset.state).toBe("original");
   expect(original.querySelector('[data-section="same"]')).toBeTruthy();
@@ -97,7 +96,8 @@ it("opens full history below the reader bar, compares the selected revision, and
 it("offers View only to someone with viewing access even when the host supports restore", async () => {
   render(<SharedDesignReader client={client(false)} docId={plan.id} onBack={() => {}} />);
   const preview = await selectOlder(await openHistory());
-  expect(within(preview).getAllByRole("button")).toEqual([within(preview).getByRole("button", { name: "View" })]);
+  expect(within(preview).getByTestId("revision-body")).toBeTruthy();
+  expect(screen.queryByRole("button", { name: "Restore" })).toBeNull();
 });
 
 it("keeps View active and associates disabled Restore with the freeze reason", async () => {
@@ -113,13 +113,13 @@ it("keeps View active and associates disabled Restore with the freeze reason", a
   const preview = await selectOlder(await openHistory());
   // DocPresence is loaded lazily: the frozen state reaches the reader only once its module has.
   const restore = await waitFor(() => {
-    const button = within(preview).getByRole("button", { name: "Restore" });
+    const button = within(screen.getByTestId("plan-rev").closest("header")!).getByRole("button", { name: "Restore" });
     expect(button).toHaveProperty("disabled", true);
     return button;
   });
-  expect(within(preview).getByRole("button", { name: "View" })).toHaveProperty("disabled", false);
+  expect(within(preview).getByTestId("revision-body")).toBeTruthy();
   const reason = document.getElementById(restore.getAttribute("aria-describedby")!);
-  expect(preview.contains(reason)).toBe(true);
+  expect(screen.getByRole("region", { name: "History" }).contains(reason)).toBe(true);
   expect(reason?.textContent?.trim()).toBeTruthy();
 });
 
@@ -143,5 +143,5 @@ it("opens on the newest revision that wasn't discarded, and still opens a discar
   await act(async () => fireEvent.click(row(4)));
   expect(row(4).getAttribute("aria-pressed")).toBe("true");
   expect(asked).toEqual([3, 4]);
-  expect(within(history).getByRole("region", { name: "Revision comparison" }).dataset.revision).toBe("4");
+  expect(within(screen.getByTestId("plan-doc")).getByRole("region", { name: "Revision comparison" }).dataset.revision).toBe("4");
 });

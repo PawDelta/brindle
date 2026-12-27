@@ -12,20 +12,21 @@ import { isTauri } from "@tauri-apps/api/core";
 import { NativeFrame } from "./NativeFrame";
 
 /* What the frame shows: a session's visual at a revision, or a kept copy (Knowledge › Kept visuals). */
-export type VisualSource = { kind: "session"; id: string; rev: number } | { kind: "kept"; id: string };
+export type VisualSource = { kind: "session"; id: string; rev: number } | { kind: "kept"; id: string; rev?: number };
 
 /* The scheme's URL for a source (WebView2 maps it to http://brindle-visual.localhost/…). */
 export function visualSrc(source: VisualSource): string {
-  return source.kind === "kept" ? `brindle-visual://kept/${source.id}` : `brindle-visual://${source.id}/r${source.rev}`;
+  const path = source.kind === "kept" ? `kept/${source.id}` : source.id;
+  return `brindle-visual://${path}${source.rev == null ? "" : `/r${source.rev}`}`;
 }
 
 export const sameSource = (a: VisualSource, b: VisualSource): boolean =>
-  a.kind === b.kind && a.id === b.id && (a.kind === "kept" || (b.kind === "session" && a.rev === b.rev));
+  a.kind === b.kind && a.id === b.id && a.rev === b.rev;
 
 /* What a page may post to the host (the wave-1 contract's frame → host). A snapshot is worker 5's (export). */
 /* A snapshot, or word that it can't come (too big to post, or the post failed), answers the host's
    ask numbered `attempt` (the frame's snapshotRequest). */
-export type FrameMessage = { type: "choice"; option: string } | { type: "brindle.esc" } | { type: "brindle.snapshot"; attempt: number; html: string }
+export type FrameMessage = { type: "choice"; option: string } | { type: "brindle.esc" } | { type: "brindle.step"; dir: "up" | "down" } |{ type: "brindle.snapshot"; attempt: number; html: string }
   | { type: "brindle.snapshot.failed"; attempt: number } | ({ type: "brindle.zoom" } & ZoomAsk);
 
 export function frameMessage(data: unknown): FrameMessage | null {
@@ -39,6 +40,7 @@ export function frameMessage(data: unknown): FrameMessage | null {
   if (m.type === "brindle.snapshot" && attempt !== null && typeof m.html === "string") return { type: "brindle.snapshot", attempt, html: m.html };
   if (m.type === "brindle.snapshot.failed" && attempt !== null) return { type: "brindle.snapshot.failed", attempt };
   if (m.type === "brindle.esc") return { type: "brindle.esc" };
+  if (m.type === "brindle.step" && (m.dir === "up" || m.dir === "down")) return { type: "brindle.step", dir: m.dir };
   if (m.type === "choice" && typeof m.option === "string") return { type: "choice", option: m.option };
   return null;
 }

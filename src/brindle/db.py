@@ -45,6 +45,19 @@ NATIVE_SUBAGENT_PRUNE_AFTER = 3600
 # Additive tables stay compatible with installed helpers launched from worktrees.
 SCHEMA_VERSION = 1
 
+_KEPT_VISUAL_VERSIONS_SCHEMA = """
+CREATE TABLE IF NOT EXISTS kept_visual_versions (
+    visual_id TEXT NOT NULL REFERENCES kept_visuals(id) ON DELETE CASCADE,
+    rev INTEGER NOT NULL,
+    at REAL,
+    by TEXT,
+    saved INTEGER NOT NULL,
+    checksum TEXT,
+    payload TEXT,
+    PRIMARY KEY (visual_id, rev)
+);
+"""
+
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS workspaces (
     id TEXT PRIMARY KEY,
@@ -648,6 +661,12 @@ CREATE TABLE IF NOT EXISTS chat_decision_intents (
     body TEXT NOT NULL,             -- JSON {"attempt", "confirmed", "rule": {"repo", "text", "reviews"}?, "library": {...}?}
     PRIMARY KEY (org, owner, request)
 );
+-- The session (its topmost agent) each agent with history belonged to, kept
+-- after the agent's row is gone (history.session_tokens). No foreign keys.
+CREATE TABLE IF NOT EXISTS history_owner (
+    agent_id TEXT PRIMARY KEY,
+    root_id TEXT NOT NULL
+);
 -- Each agent's cumulative usage as of its latest history row, so the next row
 -- stores only the difference and summing rows never double counts. Separate
 -- from history so capping history doesn't lose it. transcript_path is the
@@ -661,6 +680,13 @@ CREATE TABLE IF NOT EXISTS history_usage_mark (
     output_tokens INTEGER NOT NULL,
     cache_read_tokens INTEGER NOT NULL,
     cache_creation_tokens INTEGER NOT NULL
+);
+-- The tokens of each agent's history rows that the per-repo cap has dropped, so
+-- history.session_tokens never goes down. Its own table because a released
+-- brindle refuses a history_usage_mark with another column.
+CREATE TABLE IF NOT EXISTS history_carried (
+    agent_id TEXT PRIMARY KEY,
+    tokens INTEGER NOT NULL
 );
 -- A coordination task declared through assign/handoff: the files it expects
 -- to touch and any earlier tasks (by agent id or branch name) that must be
@@ -1528,6 +1554,9 @@ CREATE TABLE IF NOT EXISTS visuals (
     updated_at REAL NOT NULL
 );
 CREATE INDEX IF NOT EXISTS visuals_root ON visuals(root_id, created_at);
+CREATE TABLE IF NOT EXISTS pending_visual_removals (
+    visual_id TEXT PRIMARY KEY REFERENCES visuals(id) ON DELETE CASCADE
+);
 CREATE TABLE IF NOT EXISTS inbox_visual_questions (
     visual_id TEXT PRIMARY KEY REFERENCES visuals(id) ON DELETE CASCADE,
     rev INTEGER NOT NULL,
@@ -1542,7 +1571,13 @@ CREATE TABLE IF NOT EXISTS kept_visuals (
     repo TEXT NOT NULL,            -- its page is under this repo's .brindle/kept/visuals/
     rev INTEGER NOT NULL,
     answer TEXT,
-    kept_at REAL NOT NULL
+    kept_at REAL NOT NULL,
+    refused_checksum TEXT
+);
+""" + _KEPT_VISUAL_VERSIONS_SCHEMA + """
+CREATE TABLE IF NOT EXISTS kept_visual_stages (
+    visual_id TEXT PRIMARY KEY REFERENCES kept_visuals(id) ON DELETE CASCADE,
+    checksum TEXT NOT NULL
 );
 -- Planning docs (brindle.plans): a plan is a visuals row of kind 'plan' with
 -- this row beside it. While one is open or redirected, the session's queued
@@ -3652,6 +3687,7 @@ class DB:
             self.conn.execute("ALTER TABLE visuals ADD COLUMN answered_in_chat_rev INTEGER NOT NULL DEFAULT 0")
         if "consented_by" not in visual_cols:
             self.conn.execute("ALTER TABLE visuals ADD COLUMN consented_by TEXT")
+        self._migrate_kept_visual_versions()
         plan_cols = {r["name"] for r in self.conn.execute("PRAGMA table_info(plans)")}
         for col in ("ask", "approval_notice"):
             if col not in plan_cols:
@@ -3905,6 +3941,24 @@ class DB:
         except sqlite3.OperationalError:
             pass
         self._migrate_related_search()
+
+    def _migrate_kept_visual_versions(self) -> None:
+        def needs_migration(c):
+            columns = c.execute("PRAGMA table_info(kept_visuals)").fetchall()
+            return all(r["name"] != "refused_checksum" for r in columns)
+
+        if needs_migration(self.conn):
+            with self.tx() as c:
+                if needs_migration(c):
+                    c.execute("ALTER TABLE kept_visuals ADD COLUMN refused_checksum TEXT")
+                    c.execute("ALTER TABLE kept_visual_versions RENAME TO kept_visual_versions_old")
+                    c.execute(_KEPT_VISUAL_VERSIONS_SCHEMA)
+                    # The old dates were archive times. Keep the deltas and recover plan dates where available.
+                    c.execute("INSERT INTO kept_visual_versions (visual_id, rev, at, by, saved, checksum, payload)"
+                              " SELECT k.visual_id, k.rev, p.created_at, k.by, k.saved, k.checksum, k.payload"
+                              " FROM kept_visual_versions_old k LEFT JOIN plan_revisions p"
+                              " ON p.plan_id=k.visual_id AND p.rev=k.rev")
+                    c.execute("DROP TABLE kept_visual_versions_old")
 
     def _migrate_related_search(self) -> None:
         # Document writers replace the chunks and FTS rows in the same transaction
@@ -7997,6 +8051,15 @@ class DB:
                 "result, tokens) VALUES (?,?,?,?,?,?,?,?,?)",
                 (paths.native(repo_root), time.time(), kind, agent_id, branch, profile, mask(task), mask(result), tokens),
             )
+            if agent_id is not None:
+                # Nothing when the agent's row is already gone; the first answer stands.
+                c.execute(
+                    "INSERT OR IGNORE INTO history_owner (agent_id, root_id) "
+                    "WITH RECURSIVE up(id, parent_id, depth) AS ("
+                    "SELECT id, parent_id, 0 FROM agents WHERE id=? UNION ALL "
+                    "SELECT a.id, a.parent_id, up.depth+1 FROM agents a JOIN up ON a.id=up.parent_id "
+                    "WHERE up.depth<20) "
+                    "SELECT ?, id FROM up ORDER BY depth DESC LIMIT 1", (agent_id, agent_id))
             if mark is not None:
                 transcript_path, input_tokens, output_tokens, cache_read_tokens, cache_creation_tokens = mark
                 c.execute(
@@ -8117,21 +8180,77 @@ class DB:
     @staticmethod
     def _prune_usage_marks(c: sqlite3.Connection) -> None:
         """Drop marks for agents that are gone from ``agents`` *and* have no
-        surviving ``history`` row either: nothing will ever read them again."""
+        surviving ``history`` row either: nothing will ever read them again.
+        Their ``history_owner`` rows go with them. A carried total outlives its
+        agent and rows while the session that owns it is still here, and keeps
+        that owner and mark with it."""
         c.execute(
-            "DELETE FROM history_usage_mark WHERE agent_id NOT IN (SELECT id FROM agents) "
-            "AND agent_id NOT IN (SELECT agent_id FROM history WHERE agent_id IS NOT NULL)"
+            "DELETE FROM history_carried WHERE agent_id NOT IN (SELECT id FROM agents) "
+            "AND agent_id IN (SELECT agent_id FROM history_owner WHERE root_id NOT IN (SELECT id FROM agents))"
         )
-
-    def prune_history(self, repo_root: str, cap: int) -> int:
-        """Keep only the ``cap`` newest rows for ``repo_root``. Returns how many
-        were dropped."""
-        with self.tx() as c:
-            cur = c.execute(
-                f"DELETE FROM history WHERE {_same_path('repo_root')} AND id NOT IN "
-                f"(SELECT id FROM history WHERE {_same_path('repo_root')} ORDER BY id DESC LIMIT ?)",
-                (_path_arg(repo_root), _path_arg(repo_root), cap),
+        for table in ("history_usage_mark", "history_owner"):
+            c.execute(
+                f"DELETE FROM {table} WHERE agent_id NOT IN (SELECT id FROM agents) "
+                "AND agent_id NOT IN (SELECT agent_id FROM history WHERE agent_id IS NOT NULL) "
+                "AND agent_id NOT IN (SELECT agent_id FROM history_carried)"
             )
+
+    @staticmethod
+    def _find_history_owner(c: sqlite3.Connection, agent_id: str,
+                            archived: dict[str, str]) -> str | None:
+        """The session an agent with no ``history_owner`` row belonged to: its
+        topmost ancestor by parent, tasks' caller or ``archived`` parents, or
+        the first owner or event log entry on the way there."""
+        current, seen = agent_id, set()
+        while current not in seen:
+            seen.add(current)
+            owned = c.execute(
+                "SELECT root_id FROM history_owner WHERE agent_id=? UNION ALL "
+                "SELECT root_id FROM events WHERE agent_id=? AND root_id IS NOT NULL LIMIT 1",
+                (current, current)).fetchone()
+            if owned:
+                return owned["root_id"]
+            agent = c.execute("SELECT parent_id FROM agents WHERE id=?", (current,)).fetchone()
+            parent = agent["parent_id"] if agent else None
+            if not parent:
+                task = c.execute("SELECT caller_id FROM tasks WHERE agent_id=? AND caller_id IS NOT NULL",
+                                 (current,)).fetchone()
+                parent = task["caller_id"] if task else archived.get(current)
+            if not parent:
+                # The top of a chain is the session; an agent nothing knows of has none.
+                return current if agent or current != agent_id else None
+            current = parent
+        return None
+
+    def prune_history(self, repo_root: str, cap: int,
+                      archived_parents: Callable[[], dict[str, str]] = dict) -> int:
+        """Keep only the ``cap`` newest rows for ``repo_root``, adding the
+        tokens of the dropped ones to their agents' carried totals. An agent
+        with no recorded owner gets one first (``archived_parents`` is only
+        read then); with none to be found, no session counts it and nothing is
+        carried. Returns how many were dropped."""
+        doomed = (f"{_same_path('repo_root')} AND id NOT IN "
+                  f"(SELECT id FROM history WHERE {_same_path('repo_root')} ORDER BY id DESC LIMIT ?)")
+        args = (_path_arg(repo_root), _path_arg(repo_root), cap)
+        count = "+".join(f"COALESCE(json_extract(tokens, '$.{part}'), 0)"
+                         for part in ("input", "output", "cache_read", "cache_creation"))
+        with self.tx() as c:
+            ownerless = c.execute(
+                f"SELECT DISTINCT agent_id FROM history WHERE {doomed} AND agent_id IS NOT NULL "
+                "AND tokens IS NOT NULL AND agent_id NOT IN (SELECT agent_id FROM history_owner)", args).fetchall()
+            archived = archived_parents() if ownerless else {}
+            for row in ownerless:
+                if root := self._find_history_owner(c, row["agent_id"], archived):
+                    c.execute("INSERT OR IGNORE INTO history_owner (agent_id, root_id) VALUES (?,?)",
+                              (row["agent_id"], root))
+            # CASE: json_extract raises on text that isn't JSON, which counts as none.
+            c.execute(
+                "INSERT INTO history_carried (agent_id, tokens) "
+                f"SELECT agent_id, SUM(CASE WHEN json_valid(tokens) THEN {count} ELSE 0 END) FROM history "
+                f"WHERE {doomed} AND agent_id IN (SELECT agent_id FROM history_owner) "
+                "AND tokens IS NOT NULL GROUP BY agent_id "
+                "ON CONFLICT(agent_id) DO UPDATE SET tokens=tokens+excluded.tokens", args)
+            cur = c.execute(f"DELETE FROM history WHERE {doomed}", args)
             self._prune_usage_marks(c)
             return cur.rowcount
 
@@ -8144,14 +8263,35 @@ class DB:
             after = c.execute("SELECT COUNT(*) FROM history_usage_mark").fetchone()[0]
             return before - after
 
-    def history_tokens(self, repo_root: str, agent_ids: list[str]) -> dict[str, list[str]]:
-        """The tokens JSON of every history row of each of ``agent_ids``."""
+    def history_owned(self, root_id: str) -> set[str]:
+        """The agents whose history was written under session ``root_id``, and
+        any the short-lived event log still places in it (which covers one
+        removed, unarchived, just before owners were recorded)."""
+        rows = self.conn.execute(
+            "SELECT agent_id FROM history_owner WHERE root_id=? UNION "
+            "SELECT agent_id FROM events WHERE root_id=? AND agent_id IS NOT NULL", (root_id, root_id))
+        return {r["agent_id"] for r in rows}
+
+    def carried_tokens(self, agent_ids: list[str]) -> int:
+        """Tokens of these agents' rows that ``prune_history`` has dropped."""
+        total = 0
+        for i in range(0, len(agent_ids), 500):
+            chunk = agent_ids[i:i + 500]
+            total += self.conn.execute(
+                f"SELECT COALESCE(SUM(tokens), 0) FROM history_carried WHERE agent_id IN ({','.join('?' * len(chunk))})",
+                chunk).fetchone()[0]
+        return total
+
+    def history_tokens(self, repo_root: str | None, agent_ids: list[str]) -> dict[str, list[str]]:
+        """Tokens JSON for these agents, across all repos when repo_root is None."""
+        scope = f"{_same_path('repo_root')} AND " if repo_root is not None else ""
+        args = (_path_arg(repo_root),) if repo_root is not None else ()
         out: dict[str, list[str]] = {}
         for i in range(0, len(agent_ids), 500):
             chunk = agent_ids[i:i + 500]
             rows = self.conn.execute(
-                f"SELECT agent_id, tokens FROM history WHERE {_same_path('repo_root')} AND tokens IS NOT NULL "
-                f"AND agent_id IN ({','.join('?' * len(chunk))})", (_path_arg(repo_root), *chunk))
+                f"SELECT agent_id, tokens FROM history WHERE {scope}tokens IS NOT NULL "
+                f"AND agent_id IN ({','.join('?' * len(chunk))})", (*args, *chunk))
             for r in rows:
                 out.setdefault(r["agent_id"], []).append(r["tokens"])
         return out

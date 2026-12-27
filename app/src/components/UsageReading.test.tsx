@@ -61,18 +61,18 @@ function Settled() {
 type Shown = string | { provider: string; route: string } | null;
 
 /* The header's reading alone, for that agent. */
-function reader(daemon: FakeDaemon, agent: Shown, { pollMs = 60_000, client: daemonClient = daemon.client(), sessionProvider }: {
-  pollMs?: number; client?: DaemonClient; sessionProvider?: string;
+function reader(daemon: FakeDaemon, agent: Shown, { pollMs = 60_000, client: daemonClient = daemon.client(), sessionProvider, root: sessionRoot }: {
+  pollMs?: number; client?: DaemonClient; sessionProvider?: string; root?: string;
 } = {}) {
   const { client, store, sync } = connectDaemon(daemon, daemonClient);
   store.dispatch({ type: "account", account: daemon.data.account });
   const open = vi.fn();
-  const tree = (of: Shown) => inTestContext(<><UsageProvider client={client} pollMs={pollMs}>
-          <SessionUsage repo={REPO} agent={typeof of === "string" ? { provider: of } : of} sessionProvider={sessionProvider} onOpen={open} />
+  const tree = (of: Shown, root = sessionRoot) => inTestContext(<><UsageProvider client={client} pollMs={pollMs}>
+          <SessionUsage repo={REPO} root={root} agent={typeof of === "string" ? { provider: of } : of} sessionProvider={sessionProvider} onOpen={open} />
           <Settled />
         </UsageProvider></>, { client, store }, { daemon: true, sessions: true, providers: true });
   const view = render(tree(agent));
-  return { open, show: (of: Shown) => view.rerender(tree(of)), stop: () => sync.stop() };
+  return { open, show: (of: Shown, root?: string) => view.rerender(tree(of, root)), stop: () => sync.stop() };
 }
 const reading = (data: Partial<DaemonData>, agent: Shown = "claude", fetch?: (daemon: FakeDaemon) => typeof globalThis.fetch, sessionProvider?: string) => {
   const daemon = new FakeDaemon({ repos: [{ repo_root: REPO, name: "proj" }], ...data });
@@ -291,6 +291,53 @@ describe("the open session's usage reading", () => {
     await waitFor(() => expect(state()).toBe("reading"));
     expect(bar()!.dataset.provider).toBe("claude");
     expect(bar()!.dataset.tone).toBe("warn");
+  });
+
+  it.each([
+    ["filling", "5-hour", 98, false],
+    ["at its limit", "5-hour", 100, true],
+    ["high for the week", "weekly", 88, false],
+  ] as const)("a window %s: the hover says when it resets, the header doesn't", async (_, name, used, limited) => {
+    const usage = usageScenario("normal");
+    const claude = usage.providers.find((p) => p.provider === "claude")!;
+    const window = claude.windows.find((w) => w.name === name)!;
+    window.used = used;
+    if (limited) Object.assign(claude, { limited: true, limited_until: window.resets_at });
+    reading({ usage });
+    await loadedReading();
+    const reset = when(window.resets_at!, Date.now() / 1000);
+    await waitFor(() => expect(row("claude")?.textContent).toContain(reset));
+    expect(bar()!.firstElementChild!.nextElementSibling!.textContent).not.toContain(reset);
+    if (name === "5-hour") {
+      expect(row("claude")?.textContent).toContain(`5-hour limit resets ${reset}`);
+      expect(bar()!.getAttribute("aria-label")).not.toContain(reset);
+    }
+  });
+
+  it("the hover counts the session's tokens, never another session's late answer", async () => {
+    const daemon = new FakeDaemon({
+      repos: [{ repo_root: REPO, name: "proj" }], sessions: [session, { ...session, id: "sup2" }], workspaces: [root, { ...root, id: "two", agents: root.agents?.map((a) => ({ ...a, id: "sup2" })) }],
+      usage: usageScenario("normal"), sessionTokens: { sup1: 12_400_000 },
+    });
+    const client = daemon.client();
+    const read = vi.spyOn(client, "sessionTokens");
+    const { show } = reader(daemon, "claude", { client, root: "sup1" });
+    await loadedReading();
+    expect(read).not.toHaveBeenCalled();
+    fireEvent.mouseEnter(bar()!);
+    expect((await screen.findByTestId("usage-tokens")).textContent).toContain("12.4M");
+
+    // An engine that sends no count: no line, and the first session's is not left up.
+    show("claude", "sup2");
+    expect(screen.queryByTestId("usage-tokens")).toBeNull();
+    fireEvent.mouseLeave(bar()!);
+    let answer!: (tokens: number) => void;
+    read.mockReturnValueOnce(new Promise<number>((resolve) => { answer = resolve; }));
+    show("claude", "sup1");
+    fireEvent.mouseEnter(bar()!);
+    show("claude", "sup2");
+    await act(async () => answer(999));
+    expect(screen.queryByTestId("usage-tokens")).toBeNull();
   });
 
   it("a confirmed limit is shown in red, ahead of a fuller reading, over a forecast that says otherwise, with its reset", async () => {

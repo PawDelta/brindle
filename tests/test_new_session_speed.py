@@ -159,13 +159,17 @@ def test_a_malformed_attachment_is_refused_without_quoting_it(db):
 
 @pytest.mark.parametrize("data", ["not base64", pytest.param(
     base64.b64encode(b"12345").decode(), marks=pytest.mark.variant("each file fits, and the request does, but not together")), pytest.param(
-    None, marks=pytest.mark.variant("small enough together, but too many"))])
+    None, marks=pytest.mark.variant("too many files, even when one item is malformed"))])
 def test_files_that_cannot_be_attached_start_nothing(db, repo, monkeypatch, data):
     monkeypatch.setattr(attachments, "MAX_START_BYTES", 8)
     monkeypatch.setattr(attachments, "MAX_START_FILES", 2)
-    files = [{"name": "a.pdf", "data_base64": data}] * 2 if data else [{"name": "a.pdf", "data_base64": "eA=="}] * 3
-    with pytest.raises(ServiceError):
+    files = [{"name": "a.pdf", "data_base64": data or "eA=="}] * 2
+    if data is None:
+        files.insert(0, {})
+    with pytest.raises(ServiceError) as error:
         _start(db, repo, monkeypatch, attachments=files)
+    if data is None:
+        assert (error.value.http_status, error.value.code) == (413, "too_large")
     assert db.list_agents() == []
 
 

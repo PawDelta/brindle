@@ -67,19 +67,24 @@ function open(thread = false, failFirstRead = false) {
 
 async function openPicker(failFirstRead = false) {
   const app = open(false, failFirstRead);
-  if (failFirstRead) await act(async () => {});
   fireEvent.click(screen.getByRole("button", { name: "Add to message" }));
   fireEvent.click(screen.getByRole("button", { name: "Link a Library document" }));
-  const picker = await screen.findByRole<HTMLSelectElement>("combobox", { name: "Library document to link" });
-  await waitFor(() => expect(picker.disabled).toBe(false));
+  if (failFirstRead) {
+    await within(screen.getByRole("dialog", { name: "Find a Library document" })).findByRole("alert");
+    fireEvent.keyDown(screen.getByRole("combobox", { name: "Library document to link" }), { key: "Escape" });
+    fireEvent.click(screen.getByRole("button", { name: "Add to message" }));
+    fireEvent.click(screen.getByRole("button", { name: "Link a Library document" }));
+  }
+  const picker = await screen.findByRole<HTMLInputElement>("combobox", { name: "Library document to link" });
+  await screen.findByRole("option", { name: /Rebuild indexes/ });
   return { ...app, picker };
 }
 
 it("lists a plan attached to a message in the channel's Plans panel and Board, whatever its share scope", async () => {
   savePlansPanelOpen(false);
-  const { client, daemon, picker } = await openPicker();
+  const { client, daemon } = await openPicker();
   const post = vi.spyOn(client, "chatPost");
-  fireEvent.change(picker, { target: { value: plan.doc_id } });
+  fireEvent.click(screen.getByRole("option", { name: /Rebuild indexes/ }));
   const box = screen.getByTestId("composer").querySelector("textarea")!;
   fireEvent.change(box, { target: { value: "Here is the plan" } });
   await act(async () => { fireEvent.keyDown(box, { key: "Enter" }); });
@@ -89,8 +94,10 @@ it("lists a plan attached to a message in the channel's Plans panel and Board, w
       client_id: post.mock.calls[0][1].client_id, library: [{ doc: plan.doc_id, title: plan.title, access: true }] });
   });
 
-  const planCard = await screen.findByRole("button", { name: plan.title });
-  expect(planCard.closest("[data-doc]")?.getAttribute("data-doc")).toBe(plan.doc_id);
+  const posted = within((await screen.findByText("Here is the plan")).closest<HTMLElement>('[data-testid="message-row"]')!);
+  const planCard = posted.getByTestId("chat-library-card");
+  expect(planCard.dataset.doc).toBe(plan.doc_id);
+  expect(await within(planCard).findByRole("button", { name: "Open plan" })).toBeTruthy();
   expect(screen.queryByTestId("plans-panel")).toBeNull();
   fireEvent.click(screen.getByRole("button", { name: "Plans" }));
   const panel = within(await screen.findByTestId("plans-panel"));
@@ -103,15 +110,11 @@ it("lists a plan attached to a message in the channel's Plans panel and Board, w
     .toEqual([plan.doc_id, older.doc_id].sort()));
 });
 
-it("offers plans before other documents after reopening an unavailable Library list", async () => {
+it("offers local and shared documents after reopening an unavailable Library list", async () => {
   savePlansPanelOpen(false);
-  const { picker } = await openPicker(true);
-  const options = [...picker.options].slice(1);
-  expect(options.filter((option) => !option.disabled).map((option) => option.value))
-    .toEqual([plan.doc_id, older.doc_id, unlinked.doc_id, notes.doc_id]);
-  const unshared = options.filter((option) => option.disabled);
-  expect(unshared.map((option) => option.value)).toEqual([draft.doc_id]);
-  expect(unshared[0].text).toContain(draft.title);
+  await openPicker(true);
+  expect(screen.getByRole("option", { name: /Split the writer/ })).toBeTruthy();
+  expect(screen.getByRole("option", { name: /Latency notes/ })).toBeTruthy();
 });
 
 it("offers a document added to the Library while the channel was open", async () => {
@@ -121,8 +124,7 @@ it("offers a document added to the Library while the channel was open", async ()
   daemon.data.libraryDocs = [...daemon.data.libraryDocs!, { ...plan, doc_id: "added-later", title: "Added later" }];
   fireEvent.click(screen.getByRole("button", { name: "Add to message" }));
   fireEvent.click(screen.getByRole("button", { name: "Link a Library document" }));
-  const picker = await screen.findByRole<HTMLSelectElement>("combobox", { name: "Library document to link" });
-  await waitFor(() => expect([...picker.options].map((option) => option.value)).toContain("added-later"));
+  await screen.findByRole("option", { name: /Added later/ });
 });
 
 it("offers a readable private plan in the panel's own picker", async () => {
@@ -157,7 +159,7 @@ it("sends a loose plan mention as text and attaches only the picked plan in a th
 /** Share the attached plan; while the first grant is still being saved, one member leaves and another joins. */
 async function shareWhileMembersChange() {
   const opened = await openPicker();
-  const { client, daemon, store, access, absentMembers, picker } = opened;
+  const { client, daemon, store, access, absentMembers } = opened;
   const grant = vi.mocked(client.inviteDesignPerson).getMockImplementation()!;
   let release!: () => void;
   const hold = new Promise<void>((resolve) => { release = resolve; });
@@ -166,7 +168,7 @@ async function shareWhileMembersChange() {
     if (args[1] === "u_maya") await hold;
     return result;
   });
-  fireEvent.change(picker, { target: { value: plan.doc_id } });
+  fireEvent.click(screen.getByRole("option", { name: /Rebuild indexes/ }));
   const share = await screen.findByRole("button", { name: "Share with channel" });
   expect(access.size).toBe(0);
   fireEvent.click(share);

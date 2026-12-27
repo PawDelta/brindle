@@ -31,7 +31,7 @@ export function QuotaWaits({ session }: { session: string | null }) {
   }, [next]);
 
   return shown.map((w) => (
-    <aside key={w.root} className={`max-w-[920px] ${notice}`} aria-label={`${w.name} is waiting for quota`} data-testid="quota-wait" data-session={w.root} data-state="waiting">
+    <aside key={w.root} className={notice} aria-label={`${w.name} is waiting for quota`} data-testid="quota-wait" data-session={w.root} data-state="waiting">
       <span className="font-medium">{w.name}</span>: {w.stays ? "This session works on a request accepted in Team chat, so it stays on its provider and waits for the reset."
         : "No eligible subscription has quota available. Waiting for a reset or another connection."} {w.reset === 0 ? "The reset time isn't known."
         : `Resets ${new Date(w.reset * 1000).toLocaleString("en-US", { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" })}.`}

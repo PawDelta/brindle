@@ -271,18 +271,18 @@ async def visual_live(socket: WebSocket) -> None:
             pool.shutdown(wait=False)
 
 
-def _page(fn: Callable[[DB, Request], Path]) -> Callable[[Request], Response]:
+def _page(fn: Callable[[DB, Request], Path | bytes]) -> Callable[[Request], Response]:
     """A sync handler returning a page's file, sent as HTML with the visuals CSP."""
     @wraps(fn)
     def handler(request: Request) -> Response:
         from brindle.pro import credentials
 
         try:
-            visuals.require_enabled()
             db = DB()
             try:
                 with credentials.reading():
-                    body = fn(db, request).read_bytes()
+                    result = fn(db, request)
+                    body = result if isinstance(result, bytes) else result.read_bytes()
             finally:
                 db.conn.close()
         except Exception as e:  # noqa: BLE001 - every engine error maps to a ServiceError
@@ -371,6 +371,7 @@ def visual_input(db: DB, params: dict, body: dict) -> Any:
 
 @_page
 def visual_page(db: DB, request: Request) -> Path:
+    visuals.require_enabled()
     visuals.require_kept_visual_owner(db, request.path_params["id"])
     return visuals.page(db, request.path_params["id"], request.path_params["n"])
 
@@ -1783,10 +1784,26 @@ def kept_one(db: DB, request: Request) -> Any:
     return visuals.kept_to_dto(visuals.get_kept(db, request.path_params["id"]))
 
 
-@_page
-def kept_page(db: DB, request: Request) -> Path:
+@_json
+def kept_versions(db: DB, request: Request) -> Any:
+    visuals.require_enabled()
     visuals.require_kept_visual_owner(db, request.path_params["id"])
-    return visuals.kept_page(db, request.path_params["id"])
+    return visuals.kept_history(db, request.path_params["id"])
+
+
+@_page
+def kept_page(db: DB, request: Request) -> Path | bytes:
+    visuals.require_enabled()
+    visuals.require_kept_visual_owner(db, request.path_params["id"])
+    raw_rev = request.query_params.get("rev")
+    rev = None
+    if raw_rev is not None:
+        digits = raw_rev.lstrip("0")
+        if (not raw_rev.isascii() or not raw_rev.isdecimal() or not digits or len(digits) > 19
+                or int(digits) > 2**63 - 1):
+            raise ServiceError("invalid", "rev must be a positive integer", 400)
+        rev = int(digits)
+    return visuals.kept_page(db, request.path_params["id"], rev, read=True)
 
 
 ROUTES = [
@@ -1909,5 +1926,6 @@ ROUTES = [
     Route("/v1/shared-designs/{doc_id}/access-requests/{sub}/decline", _endpoint(shared_design_access_decline), methods=["POST"]),
     Route("/v1/kept-visuals", kept_list),
     Route("/v1/kept-visuals/{id}", kept_one),
+    Route("/v1/kept-visuals/{id}/versions", kept_versions),
     Route("/v1/kept-visuals/{id}/html", kept_page),
 ]

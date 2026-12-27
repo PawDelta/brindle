@@ -214,6 +214,8 @@ class WorkspaceDTO(_DTO):
     review_state: str | None = None
     autopilot: bool = False
     asking: str | None = None
+    # Only on GET /v1/sessions/{root}/view?tokens=1 (history.session_tokens).
+    session_tokens: int | None = None
 
 
 class QuotaWaitDTO(_DTO):
@@ -2367,6 +2369,11 @@ class ChatLibraryLinkDTO(_DTO):
     kind: str | None = None
     stage: str | None = None
     access: bool | None = None
+    summary: str | None = None
+    author: str | None = None
+    builder: str | None = None
+    parts_built: int | None = None
+    parts_total: int | None = None
 
 
 class ChatLibrarySignOffDTO(_DTO):
@@ -2379,6 +2386,7 @@ class ChatLibraryReviewDTO(_DTO):
     reviewers: list[PlanDraftReviewerDTO]
     sign_offs: list[ChatLibrarySignOffDTO]
     can_sign_off: bool | None = None
+    changes_requested: bool = False
 
 
 class ChatLibraryLinksDTO(_DTO):

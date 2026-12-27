@@ -9,6 +9,7 @@
    its comment in the rail. */
 
 import { useEffect, useLayoutEffect, useRef, type MouseEvent, type PointerEvent, type ReactNode } from "react";
+import { useTopEffect } from "../../../lib/inFront";
 import type { PlanSectionDTO } from "../../../api/schema";
 import type { PlanAnchor } from "../../../api/client";
 import { useEscapeOwner } from "../../../escape";
@@ -47,7 +48,7 @@ export function DiagramViewer({ section, figure, pins, onClose, onComment, activ
   // Esc closes the viewer before the plan's own Esc (Back) sees it: a capture listener on the window
   // runs first. In a field Esc is the field's (a mention list, then letting go of the field).
   useEscapeOwner();
-  useEffect(() => {
+  useTopEffect(() => {
     const esc = (e: KeyboardEvent) => {
       if (e.key !== "Escape" || e.defaultPrevented) return;
       if (e.target instanceof HTMLElement && e.target.closest("input, textarea, [contenteditable=true]")) return;

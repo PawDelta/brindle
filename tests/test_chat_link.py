@@ -977,7 +977,7 @@ def test_a_new_at_here_is_announced_once_and_a_reply_keeps_it_only_where_its_poi
         "replies": [{**message(conv, s, f"reply {s}", to=here), "root": 1} for s in (1, 2)], "more": False}
     monkeypatch.setattr(chat_link, "_active", link)
     monkeypatch.setattr(chat_link, "signed_in_account", lambda: (api.org, api.sub))
-    page = routes_chat.chat_thread(db, {"conv": conv, "root": "1"}, {})
+    page = asyncio.run(routes_chat.chat_thread({"conv": conv, "root": "1"}, {}))
     assert [m["to"] for m in page["messages"]] == [here, []]
 
 
@@ -1024,6 +1024,7 @@ def test_an_at_here_missed_while_the_link_was_down_is_announced_but_not_one_from
 ])
 def test_opening_a_long_thread_reads_no_more_pages_once_the_person_left_the_conversation(monkeypatch, leave):
     from brindle.daemon import routes_chat
+    from brindle.service.errors import ServiceError
 
     conv = "c_general"
     api, db, link, replies = _long_thread(monkeypatch, conv)
@@ -1041,8 +1042,10 @@ def test_opening_a_long_thread_reads_no_more_pages_once_the_person_left_the_conv
         return {"replies": later[:limit], "more": len(later) > limit}
 
     api.thread = thread
-    routes_chat.chat_thread(db, {"conv": conv, "root": "1"}, {})
+    with pytest.raises(ServiceError) as refused:
+        asyncio.run(routes_chat.chat_thread({"conv": conv, "root": "1"}, {}))
 
+    assert refused.value.code == "not_a_member"
     assert reads == [0]
     assert chat_cache.thread_head(db, ORG, conv, 1) == 0
 
@@ -1060,7 +1063,7 @@ def test_opening_a_long_thread_announces_the_pages_it_cached_before_a_later_one_
         return {"replies": replies[:limit], "more": True}
 
     api.thread = thread
-    page = routes_chat.chat_thread(db, {"conv": conv, "root": "1"}, {})
+    page = asyncio.run(routes_chat.chat_thread({"conv": conv, "root": "1"}, {}))
 
     assert page["stale"] and chat_cache.thread_head(db, ORG, conv, 1) == 100
     changed = [e["payload"] for e in bus.tail(db, kinds=("chat.changed",))]
@@ -1087,7 +1090,7 @@ def test_an_edit_applied_while_the_first_thread_page_is_read_is_not_lost_to_that
     loop = asyncio.new_event_loop()
     link._loop = loop                       # the link's own loop, which the route asks to read the edit again
     try:
-        routes_chat.chat_thread(db, {"conv": conv, "root": "1"}, {})
+        asyncio.run(routes_chat.chat_thread({"conv": conv, "root": "1"}, {}))
 
         async def scheduled() -> None:      # a request of the route's ran first on the loop: a catch-up started
             if conv in link._catching:

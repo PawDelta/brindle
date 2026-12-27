@@ -2,6 +2,7 @@
    and the rule the person set for it (Always use, if busy, Avoid). */
 
 import { Fragment, useEffect, useRef, useState, type ReactNode } from "react";
+import { useTopEffect } from "../../lib/inFront";
 import type { RoutingPickDTO, RoutingRule } from "../../api/schema";
 import { button, card, field, h2, main, notice as alert, panel, quiet } from "../../components/ui";
 import { KIND_INFO, SIZES, type Choice } from "./agents";
@@ -274,7 +275,7 @@ function RuleButton({ name, row, info, disabled, onSave }: {
     setOpen(false);
     trigger.current?.focus();
   };
-  useEffect(() => {
+  useTopEffect(() => {
     if (!open) return;
     const outside = (e: MouseEvent) => {
       if (!wrap.current?.contains(e.target as Node)) setOpen(false);

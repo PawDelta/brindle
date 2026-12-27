@@ -36,7 +36,7 @@ import type { DaemonClient } from "../api/client";
 import { DaemonContext } from "../api/context";
 import { openExternal, type OpenUrl } from "../api/open";
 import type { AgentDTO, GoalDTO, SessionDTO, WorkspaceDTO } from "../api/schema";
-import { inLibrary, inProfileRail, inRail, railPage, readLastSession, routeSession, settingsTab, visibleSettingsTab, type Route, type SessionRef } from "../routes";
+import { inLibrary, inProfileRail, inRail, pageThere, railPage,readLastSession, routeSession, settingsTab, visibleSettingsTab, type Route, type SessionRef } from "../routes";
 import { BellOffIcon, GearIcon, InboxIcon } from "./icons";
 import { ChatPlaceIcon, InboxPlaceIcon, LibraryPlaceIcon, NewSessionIcon, PausedBellIcon, PrivateLockIcon, SessionsPlaceIcon, SettingsToolIcon } from "./placeIcons";
 import { StateMark, stateAppearance, type DotTone, type Mark, type StateAppearance } from "./StateMark";
@@ -78,6 +78,10 @@ import { TerminalToggle, useTerminals } from "./TerminalPanel";
 
 export interface SidebarProps {
   onBackFromSettings?(): void;
+  /* A place clicked over its own page under Settings or the Library: back to that page. */
+  onLeaveRail?(): void;
+  /* The place Settings' and the Library's Back goes to, when they were opened from a page. */
+  backTo?: string;
   /* The rail's Library button and ⌘L: opens the Library, or from it, goes back (the app's own;
      without one the button opens the Library and goes back as "← Sessions" does). */
   onToggleLibrary?(): void;
@@ -115,7 +119,8 @@ function AccountPill({ route, navigate }: Pick<SidebarProps, "route" | "navigate
   const name = !account ? "" : account.signed_in ? account.name?.trim() || account.email?.trim() || "Signed in" : "Sign in";
   const [editing, setEditing] = useState(false);
   // The avatar is its own button laid over the pill's (a button can't hold one): it opens the photo's
-  // sheet, the rest goes on to Account › Usage.
+  // sheet, the rest goes on to Account › Usage. Under the rail alone the avatar is all of the pill, so it
+  // opens Account.
   return (
     <>
       <span className="relative flex min-w-0">
@@ -132,7 +137,7 @@ function AccountPill({ route, navigate }: Pick<SidebarProps, "route" | "navigate
           <AccountAvatar small />
           {name && <span className="hidden min-w-0 truncate text-[12.5px] @[200px]/foot:block" data-testid="profile-name">{name}</span>}
         </button>
-        <button type="button" aria-label="Profile photo" title="Profile photo" data-testid="profile-photo-button" className="absolute left-1 top-1/2 size-6 -translate-y-1/2 rounded-full focus-visible:outline-2 focus-visible:outline-ink" onClick={() => setEditing(true)} />
+        <button type="button" aria-label="Profile photo" title="Profile photo" data-testid="profile-photo-button" className="absolute left-1 top-1/2 hidden size-6 -translate-y-1/2 rounded-full @[200px]/foot:block focus-visible:outline-2 focus-visible:outline-ink" onClick={() => setEditing(true)} />
       </span>
       {editing && client && <ProfilePhotoSheet client={client} onClose={() => setEditing(false)} />}
     </>
@@ -986,7 +991,7 @@ const samePage = (a: Route, b: Route) =>
    beside it is no card). Someone with a Chat place (`chat`, chatListed) keeps the sidebar: their channels are in it. */
 export const firstRunRail = (repos: readonly unknown[] | null, route: Route, chat: boolean) => repos !== null && repos.length === 0 && route.screen === "new" && !chat;
 
-export function Sidebar({ route, navigate, refresh, openUrl, onBackFromSettings, onToggleLibrary, libraryCounts }: SidebarProps) {
+export function Sidebar({ route, navigate, refresh, openUrl, onBackFromSettings, onLeaveRail, backTo, onToggleLibrary, libraryCounts }: SidebarProps) {
   const tab = settingsTab(route);
   const chat = useAppState((s) => chatServed(s.chat));
   // Drops an open New message on an account change.
@@ -1015,8 +1020,8 @@ export function Sidebar({ route, navigate, refresh, openUrl, onBackFromSettings,
   const [split, setSplit] = useState(readSplit);
   const [pausedOpen, setPausedOpen] = useState(readPausedOpen);
   const list = useRef<HTMLElement>(null);
-  // The place that is on in the rail, and the list in the panel (the last of Chat and Sessions: the Inbox
-  // keeps it beside its page). Both follow the page until the person picks another.
+  // The place that is on in the rail, and the list in the panel (the last of Chat and Sessions: on the Inbox
+  // it is hidden, still mounted). Both follow the page until the person picks another.
   const [picked, setPlace] = useState<Place | null>(() => placeOf(route) ?? null);
   const [lastPanel, setPanel] = useState<List>(() => (placeOf(route) === "chat" ? "chat" : "sessions"));
   // The pages last open in Chat and in Sessions, without what was open over them.
@@ -1042,17 +1047,20 @@ export function Sidebar({ route, navigate, refresh, openUrl, onBackFromSettings,
   const swapped = railOpen || libraryOpen;
   const showPanel = (next: List) => (e: ReactMouseEvent<HTMLButtonElement>) => {
     opener.current = e.currentTarget;
-    // With Team chat off its list only says so: there is no page to open.
-    if (placeOf(swapped ? under.current : route) === next || (next === "chat" && !chatOn)) {
+    const from = placeOf(swapped ? under.current : route);
+    // With Team chat off its list only says so: there is no page to open. It shows beside the page, or
+    // beside the session's from the Inbox, which stands alone.
+    const off = next === "chat" && !chatOn;
+    if (from === next || (off && from !== "inbox")) {
       setPlace(next);
       setPanel(next);
       if (swapped) {
         asked.current = { list: next };
-        back();
+        (onLeaveRail ?? back)();
       } else setPeek(narrow && !(peek && place === next));
       return;
     }
-    const to = pageOf(next);
+    const to = pageOf(off ? "sessions" : next);
     asked.current = { list: next, to };
     navigate(to);
   };
@@ -1079,8 +1087,9 @@ export function Sidebar({ route, navigate, refresh, openUrl, onBackFromSettings,
   const convs = useAppState((s) => s.chat.convs);
   const pageOf = (next: List): Route => {
     const last = lastPages.current[next];
-    if (next === "chat") return last && (last.screen !== "chat" || convs[last.conv]) ? last : { screen: "channels" };
-    if (last && (last.screen !== "session" || all.some((r) => r.session.id === last.root && r.repo === last.repo))) return last;
+    const there = last && pageThere(last, convs, (ref) => all.some((r) => r.session.id === ref.root && r.repo === ref.repo));
+    if (there) return last;
+    if (next === "chat") return { screen: "channels" };
     return selected ? { screen: "session", ...selected, agent: selected.root } : { screen: "new" };
   };
 
@@ -1214,8 +1223,10 @@ export function Sidebar({ route, navigate, refresh, openUrl, onBackFromSettings,
 
   if (firstRunRail(repos, route, chatPlace.shown)) return <SlimRail route={route} navigate={navigate} />;
 
+  // The Inbox stands alone: no list beside its page (Settings and the Library still show their own).
+  const alone = place === "inbox" && !swapped;
   // The list on screen: beside the page, or in a narrow window opened over it.
-  const visible = swapped || (narrow && !peek) ? null : panel;
+  const visible = swapped || alone || (narrow && !peek) ? null : panel;
   let index = 0;
   return (
     <aside ref={frame} className="side flex min-h-0 max-w-full shrink-0 flex-col bg-canvas-2 text-[13px] text-ink" aria-label="Sidebar" data-testid="sidebar">
@@ -1235,9 +1246,9 @@ export function Sidebar({ route, navigate, refresh, openUrl, onBackFromSettings,
         <PlaceButton place="sessions" label="Sessions" icon={<SessionsPlaceIcon />} on={place === "sessions"} aria-expanded={visible === "sessions"} onClick={showPanel("sessions")} />
         <LibraryPlace open={libraryOpen} on={place === "library"} waiting={plansWaiting} onToggle={toggleLibrary} />
       </div>
-      <div className={`side-panel flex min-h-0 shrink-0 flex-col gap-[10px] px-2 ${swapped ? "pt-[18px]" : ""}`} data-testid="side-panel" data-panel={swapped ? undefined : panel} data-peek={swapped ? undefined : peek ? "open" : "closed"}>
-      {railOpen && <SettingsRail tab={tab} page={railPage(route)} onBack={back} onTab={(tab) => navigate({ screen: "settings", tab, repo: "repo" in route ? route.repo : undefined })} onPage={(page) => navigate({ screen: page })} />}
-      {route.screen === "knowledge" && <LibraryRail route={route} counts={{ ...libraryCounts, all: libraryDocs.docs.length, stages: docStageCounts }} folders={folders} docs={libraryDocs.docs} records={libraryDocs.records} repos={repos} onCreateFolder={folderClient ? createFolder : undefined} onMoveDoc={folderClient ? moveDoc : undefined} navigate={navigate} onBack={back} />}
+      <div className={`side-panel flex min-h-0 shrink-0 flex-col gap-[10px] px-2 ${swapped ? "pt-[18px]" : ""}`} data-testid="side-panel" data-panel={swapped ? undefined : panel} data-peek={swapped ? undefined : peek ? "open" : "closed"} data-alone={alone ? "" : undefined}>
+      {railOpen && <SettingsRail tab={tab} page={railPage(route)} onBack={back} backTo={backTo}onTab={(tab) => navigate({ screen: "settings", tab, repo: "repo" in route ? route.repo : undefined })} onPage={(page) => navigate({ screen: page })} />}
+      {route.screen === "knowledge" && <LibraryRail route={route} counts={{ ...libraryCounts, all: libraryDocs.docs.length, stages: docStageCounts }} folders={folders} docs={libraryDocs.docs} records={libraryDocs.records} repos={repos} onCreateFolder={folderClient ? createFolder : undefined} onMoveDoc={folderClient ? moveDoc : undefined} navigate={navigate} onBack={back} backTo={backTo} />}
       <div hidden={swapped} className={swapped ? "hidden" : "contents"}>
       <div className="-mb-1.5 flex h-[60px] shrink-0 items-center gap-1.5 pl-2 pt-2">
         <h1 className="min-w-0 truncate text-[20px] font-[650] leading-7 tracking-[-0.02em]">{panel === "chat" ? orgName ?? "Chat" : "Sessions"}</h1>

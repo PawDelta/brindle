@@ -12,7 +12,8 @@
    (cards: rounded-card); type 15/24, 13/20, 12.5/20 mono, 12/19; spacing
    4 / 8 / 12 / 16 (inside a turn) / 32 (between turns). */
 
-import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { useLayoutEffect,useMemo, useRef, useState, type ReactNode } from "react";
+import { useTopEffect } from "../../../lib/inFront";
 import { CheckIcon, ChevronDownIcon, ChevronRightIcon } from "../../../components/icons";
 import { StateMark } from "../../../components/StateMark";
 import Logo from "../../../components/Logo";
@@ -726,7 +727,7 @@ function Permission({ step, agent, where, port }: { step: Step; agent: string; w
   const answerRef = useRef(answer);
   answerRef.current = answer;
   const card = useRef<HTMLDivElement>(null);
-  useEffect(() => {
+  useTopEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if (e.defaultPrevented || e.metaKey || e.ctrlKey || e.altKey || e.shiftKey) return;
       // Hidden behind an open doc or the changes (SessionScreen's chat area): the key is for what's on screen.

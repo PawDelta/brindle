@@ -13,7 +13,7 @@ import { BULLET, FENCE, HEADING, INLINE, NUMBERED, RULE, TABLE_SEP } from "../..
 export interface Mark {
   start: number;
   end: number;
-  kind: "anchor" | "del" | "sel";
+  kind: "anchor" | "del" | "sel" | "added" | "removed";
   thread?: number;
   ins?: string;
   /* The thread's number, shown just after the range (the same number its card carries). */
@@ -87,7 +87,8 @@ function leaves(marks: Mark[]): Leaf {
         : glow ? glow
         : anchor?.quiet ? `cursor-pointer rounded-[1px] border-b ${hovered ? "border-ink-2" : "border-ink-3"} bg-[color-mix(in_srgb,var(--ink)_9%,transparent)]`
         : anchor ? "cursor-pointer rounded-[1px] border-b-[1.5px] border-line-strong bg-here-block" : undefined;
-      const Tag = del ? "del" : "span";
+      const Tag = del || here.some(m => m.kind === "removed") ? "del"
+        : here.some(m => m.kind === "added") ? "ins" : "span";
       insert(o);
       out.push(<Tag key={`${key}.${from}`} data-o={o} data-thread={active?.thread} data-threads={threads.length ? threads.join(" ") : undefined} data-lit={lit ? true : undefined} data-hovered={hovered ? true : undefined} data-sel={sel || undefined} className={tone}>{text.slice(from, to)}</Tag>);
       insert(at[to - 1] + 1);

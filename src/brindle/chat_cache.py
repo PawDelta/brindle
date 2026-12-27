@@ -496,11 +496,14 @@ def messages(db: DB, org: str, conv: str, after: int = 0, limit: int = 100, thre
 
 
 def window(db: DB, org: str, conv: str, *, before: int | None = None, after: int | None = None,
-           limit: int = 50, thread: int = 0) -> tuple[list[dict[str, Any]], bool]:
+           limit: int = 50, thread: int = 0, since: int | None = None) -> tuple[list[dict[str, Any]], bool]:
     """The cached messages (kind ``message``) of a log, ascending: those after ``after``, else the
     newest ``limit`` below ``before`` (or the newest of all). And whether older ones are cached."""
     where = "org=? AND conv=? AND thread=? AND kind='message'"
     args: list[Any] = [org, conv, int(thread)]
+    if since is not None:
+        where += " AND (at<=0 OR at>=?)"
+        args.append(since)
     if after is not None:
         rows = db.conn.execute(f"SELECT * FROM chat_messages WHERE {where} AND seq>? ORDER BY seq LIMIT ?",
                                (*args, int(after), int(limit))).fetchall()
@@ -521,10 +524,12 @@ def here_replies(db: DB, org: str, conv: str, root: int) -> set[int]:
     return {int(r[0]) for r in rows if r[1] and json.loads(r[1]).get("here") is True}
 
 
-def thread_head(db: DB, org: str, conv: str, root: int) -> int:
+def thread_head(db: DB, org: str, conv: str, root: int, *, since: int | None = None) -> int:
     """The newest reply of thread ``root`` the cache holds (its thread sequence), 0 for none."""
-    row = db.conn.execute("SELECT MAX(seq) FROM chat_messages WHERE org=? AND conv=? AND thread=?",
-                          (org, conv, int(root))).fetchone()
+    retention = "" if since is None else " AND (at<=0 OR at>=?)"
+    args = (org, conv, int(root)) if since is None else (org, conv, int(root), since)
+    row = db.conn.execute("SELECT MAX(seq) FROM chat_messages WHERE org=? AND conv=? AND thread=?" + retention,
+                          args).fetchone()
     return int(row[0] or 0)
 
 

@@ -2,7 +2,7 @@ import { connectDaemon, renderApp, trackedSync as startSync } from "./test/harne
 import { act, cleanup, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import * as shell from "@tauri-apps/api/core";
 import { deepLinkRoute } from "./lib/deeplink";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { openWalkthrough } from "./components/Walkthrough";
 import App, { landing } from "./App";
 import { startupStep } from "./api/startup";
@@ -11,6 +11,7 @@ import type { GoalDTO, SessionDTO } from "./api/schema";
 import { LAST_SESSION_KEY } from "./routes";
 import { ONBOARDED_KEY } from "./api/providers";
 import { createAppStore, initialState } from "./store/store";
+import { threadKey } from "./store/chat";
 import { PLAN_EVENTS_SETTLE_MS } from "./store/libraryReader";
 import { DaemonClient, DaemonError } from "./api/client";
 import { BASE_URL, FakeDaemon, TOKEN, flush, freshProviders } from "./test/fakeDaemon";
@@ -169,9 +170,10 @@ describe("App", () => {
       fireEvent.click(within(card).getByTestId("review-in-library"));
     }
     if (sessionLinked) await act(async () => releaseRepos());
-    const words = (await screen.findByText("Workers run here.")).firstChild!;
+    // The Inbox it was opened from stays mounted, hidden, with its own copy of the words.
+    const reader = await screen.findByTestId("shared-design-reader");
+    const words = (await within(reader).findByText("Workers run here.")).firstChild!;
     if (!sessionLinked) await act(async () => releaseRepos());
-    const reader = screen.getByTestId("shared-design-reader");
     if (fromInbox) {
       expect(reader.classList.contains("w-full")).toBe(true);
       expect(screen.queryByRole("complementary", { name: "Sidebar" })).toBeNull();
@@ -1422,6 +1424,154 @@ describe("App", () => {
     return { daemon, prompt, send, saveAndStart, asked: wasAsked, answer: () => act(async () => { answer(); await held; }) };
   };
 
+  const press = async (name: RegExp, within_: () => HTMLElement = () => document.body) =>
+    fireEvent.click(await within(within_()).findByRole("button", { name }));
+  const railLibrary = () => press(/^Library/, () => screen.getByTestId("place-rail"));
+  const inboxShown = () => screen.findByRole("region", { name: "Inbox" });
+  type Ctx = { daemon: FakeDaemon; store: ReturnType<typeof createAppStore> };
+  /* The Library over the page showing `testId`, then Esc: that page again, as it was. */
+  const escBackTo = async (testId: string) => {
+    const shown = await screen.findByTestId(testId);
+    /* ⌘L: a visual fills the window, with no rail to click. Esc follows at once, before anything re-renders,
+       so what was listening on the covered page is still ahead of the app's own Esc. */
+    act(() => { fireEvent.keyDown(window, { key: "l", metaKey: true }); });
+    screen.getByRole("navigation", { name: "Library" });
+    await act(async () => { fireEvent.keyDown(window, { key: "Escape" }); });
+    await waitFor(() => expect(screen.queryByRole("navigation", { name: "Library" })).toBeNull());
+    expect(screen.getByTestId(testId)).toBe(shown);
+    expect(shown.closest("[hidden]")).toBeNull();
+  };
+
+  it.each([
+    ["a plan opened from a thread, to that thread, which reads nothing while covered", { screen: "chat", conv: "c_general", thread: 1 } as const, async ({ daemon, store }: Ctx) => {
+      const focus = vi.spyOn(document, "hasFocus").mockReturnValue(true);
+      // Wide enough for the channel and its thread side by side.
+      const width = window.innerWidth;
+      window.innerWidth = 1400;
+      onTestFinished(() => { focus.mockRestore(); window.innerWidth = width; });
+      const thread = await screen.findByTestId("thread-panel");
+      fireEvent.click(await within(thread).findByRole("button", { name: "Cache design" }));
+      const back = () => press(/^Back/, () => screen.getByRole("main"));
+      // The channel's read marks and the thread's (the fake daemon keeps only the channel's in chatReads).
+      const reads = () => daemon.requests.filter((r) => r.method === "PUT" && r.path === "/chat/conversations/c_general/read").map((r) => (r.body as { seq: number }).seq).sort();
+      await within(screen.getByRole("main")).findByRole("button", { name: /^Back/ });
+      // A channel message and a reply to the thread arrive under the plan.
+      await act(async () => {
+        const { gen, open, threads } = store.getState().chat;
+        for (const [root, opened, seq] of [[undefined, open.c_general.opened, 2], [1, threads[threadKey("c_general", 1)].opened, 3]] as const) {
+          store.dispatch({ type: "chat_page", conv: "c_general", root, gen, opened, asked: seq,
+            page: { messages: [{ id: `m${seq}`, seq, root, at: 1765238460, by: { kind: "person", sub: "them", device: "d" }, text: "new", kind: "message" }], have: seq, head: seq, more: false } });
+        }
+      });
+      expect(reads()).toEqual([]);
+      await back();
+      // The same page, not another of its route: what was open or scrolled in it is as it was left.
+      expect(await screen.findByTestId("thread-panel")).toBe(thread);
+      await waitFor(() => expect(thread.closest("[hidden]")).toBeNull());
+      await waitFor(() => expect(reads()).toEqual([2, 3]));
+    }],
+    ["the Library, on the channel picked in it", { screen: "inbox" } as const, async () => {
+      const picker = () => screen.findByRole<HTMLSelectElement>("combobox", { name: "Board channel" });
+      await inboxShown();
+      await railLibrary();
+      fireEvent.change(await picker(), { target: { value: "c_general" } });
+      await press(/^Inbox/, nav);
+      await inboxShown();
+      await railLibrary();
+      expect((await picker()).value).toBe("c_general");
+    }],
+    ["an indexed doc, to the session's Inbox it was opened from", { screen: "inbox", session: "sup1" } as const, async () => {
+      await press(/Privacy notes/);
+      await screen.findByText("Account terms.");
+      fireEvent.click(screen.getByTestId("visual-back"));
+      expect((await screen.findByRole<HTMLSelectElement>("combobox", { name: "Filter Inbox by session" })).value).toBe("sup1");
+    }],
+    ["the Library's Back names the place it goes to", { screen: "inbox" } as const, async () => {
+      await inboxShown();
+      await railLibrary();
+      await press(/^← Inbox$/, nav);
+      expect(await inboxShown()).toBeTruthy();
+    }],
+    ["the Library, on the view it was left on", { screen: "inbox" } as const, async () => {
+      await inboxShown();
+      await railLibrary();
+      await press(/^In review/, nav);
+      await press(/^Inbox/, nav);
+      await inboxShown();
+      await railLibrary();
+      expect((await within(nav()).findByRole("button", { name: /^In review/ })).getAttribute("aria-current")).toBe("page");
+    }],
+    ["Settings over the Library closes to it, and it to the page under it", { screen: "inbox" } as const, async () => {
+      await inboxShown();
+      await railLibrary();
+      await press(/^Settings$/, nav);
+      await within(nav()).findByRole("tablist", { name: "Settings" });
+      await press(/^Settings$/, nav);
+      await within(nav()).findByRole("navigation", { name: "Library" });
+      await press(/^← Inbox$/, nav);
+      expect(await inboxShown()).toBeTruthy();
+    }],
+    ["Esc on the Library over a session's changes, to the changes", { screen: "session", repo: REPO, root: "sup1", sheet: { kind: "changes" } } as const, async () => {
+      await escBackTo("session-changes");
+    }],
+    ["Esc on the Library over a session's visual, to that visual", { screen: "session", repo: REPO, root: "sup1", sheet: { kind: "visual", id: "v_1" } } as const, async () => {
+      await escBackTo("visual-reader");
+    }],
+    // The card is drawn on the body, outside the hidden page, so it has to go itself.
+    ["the Library over a person's card, which leaves with its page", { screen: "chat", conv: "c_general" } as const, async () => {
+      const name = await waitFor(() => {
+        const button = screen.getByRole("main").querySelector<HTMLButtonElement>('button[aria-haspopup="dialog"][aria-expanded]');
+        expect(button).toBeTruthy();
+        return button!;
+      });
+      fireEvent.click(name);
+      await screen.findByTestId("person-card");
+      await act(async () => { fireEvent.keyDown(window, { key: "l", metaKey: true }); });
+      screen.getByRole("navigation", { name: "Library" });
+      expect(screen.queryByTestId("person-card")).toBeNull();
+    }],
+  ])("goes back to where it was opened: %s", async (_, initial, steps) => {
+    const state = { on: true, org: "team", link: "live" as const, me: { sub: "me" },
+      conversations: [{ conv: "c_general", type: "channel" as const, name: "general", visibility: "open" as const, state: "active" as const, head: 1, read_seq: 1, version: 1, links: [{ kind: "repo", address: "example/proj", repo_root: REPO }] }] };
+    const posted = { id: "m1", seq: 1, at: 1765238400, by: { kind: "person" as const, sub: "me", device: "d" }, text: "the plan", kind: "message" as const,
+      library: [{ doc: "lib-1", title: "Cache design", kind: "doc", access: true }] };
+    const daemon = new FakeDaemon({ repos: [{ repo_root: REPO, name: "proj" }], sessions: [session], workspaces: [root],
+      // A plan, so the Library has a board and its channel picker.
+      libraryDocs: initial.screen === "inbox" ?[{ doc_id: "lib-1", title: "Cache design", kind: "design" }] : [],
+      inbox: [{ ...question, root_id: "sup1", request_id: "1",
+        related: [{ kind: "document", title: "Privacy notes", snippet: "Terms.", target: { kind: "document", id: 12, repo: REPO } }] }],
+      chat: { state, messages: { c_general: [posted] }, threads: {}, pending: [], members: {}, people: [] } });
+    daemon.visualRows = [{ id: "v_1", session: "sup1", title: "Release flow", by: "supervisor", kind: "visual", rev: 1, answer: null, kept: false, unread: false, created_at: 1765238400 }];
+    const { client, store, sync } = connectDaemon(daemon);
+    store.dispatch({ type: "account", account: { signed_in: true, subject: "me" } });
+    store.dispatch({ type: "chat_state", state });
+    Object.assign(client, {
+      kbDoc: async () => ({ id: 12, url: null, title: "Privacy notes", text: "Account terms." }),
+      chatLibraryLinks: async () => ({ links: posted.library }),
+    });
+    renderApp(<App store={store} client={client} refresh={sync.refresh} initialRoute={initial} />);
+    await steps({ daemon, store });
+  });
+
+  it("keeps what reached a covered Inbox new, though the person leaves without going back to it", async () => {
+    const daemon = new FakeDaemon({ repos: [{ repo_root: REPO, name: "proj" }], sessions: [session], workspaces: [root], inbox: [] });
+    const { client, store, sync } = connectDaemon(daemon);
+    renderApp(<App store={store} client={client} refresh={sync.refresh} initialRoute={{ screen: "inbox" }} />);
+    await inboxShown();
+    await press(/^Settings$/, nav);
+    await within(nav()).findByRole("tablist", { name: "Settings" });
+    await act(async () => {
+      daemon.data.inbox = [{ ...question, root_id: "sup1", request_id: "covered" }];
+      daemon.publish("inbox.changed", {});
+      await sync.idle();
+    });
+    await waitFor(() => expect(store.getState().inbox).toHaveLength(1));
+    fireEvent.click(nav().querySelector<HTMLElement>('[data-place="sessions"]')!);
+    await waitFor(() => expect(screen.queryByTestId("inbox-queue")).toBeNull());
+    await press(/^Inbox/, nav);
+    expect((await screen.findByTestId("inbox-row")).dataset.new).toBe("true");
+  });
+
   it("a start held for one project doesn't take the draft once it is for another", async () => {
     const { daemon, prompt, send, saveAndStart, answer } = await drafted({ identity: true });
     await saveAndStart();
@@ -1470,6 +1620,56 @@ describe("App", () => {
     fireEvent.click(link("Settings"));
     await waitFor(async () => expect((await prompt()).value).toBe(""));
     expect(screen.queryByTestId("attachment-chip")).toBeNull();
+  });
+
+  it("the Inbox stands alone: the lists are hidden there and come back as they were, on the same session and channel", async () => {
+    const state = { on: true, link: "live" as const, org: "org_a", me: { sub: "u_me" },
+      conversations: [{ conv: "c_general", type: "channel" as const, name: "general", visibility: "open" as const }] };
+    const daemon = new FakeDaemon({ repos: [{ repo_root: REPO, name: "proj" }], sessions: [session, paused], workspaces: [root], inbox: [],
+      chat: { state, messages: {}, threads: {}, pending: [], members: {}, people: [], requests: [] } });
+    const { client, store, sync } = connectDaemon(daemon);
+    renderApp(<App store={store} client={client} refresh={sync.refresh} />);
+    await screen.findByRole("region", { name: "Session" });
+    const panel = screen.getByTestId("side-panel");
+    const alone = () => panel.hasAttribute("data-alone");
+    fireEvent.click(within(nav()).getByRole("button", { name: /Paused · 1/ }));
+    const sessions = within(nav()).getByRole("navigation", { name: "Sessions" });
+    const shown = screen.getByTestId("session-context").textContent;
+
+    fireEvent.click(link(/^Inbox/));
+    await screen.findByRole("region", { name: "Inbox" });
+    expect(alone()).toBe(true);
+    expect(link(/^Sessions/).getAttribute("aria-expanded")).toBe("false");
+
+    fireEvent.click(link(/^Sessions/));
+    await screen.findByRole("region", { name: "Session" });
+    expect(alone()).toBe(false);
+    expect(within(nav()).getByRole("navigation", { name: "Sessions" })).toBe(sessions);
+    expect(treeSession("sup0")).toBeTruthy();
+    expect(screen.getByTestId("session-context").textContent).toBe(shown);
+
+    fireEvent.click(await within(nav()).findByRole("button", { name: /^Chat/ }));
+    fireEvent.click(within(await screen.findByRole("list", { name: "Channels" })).getByRole("button", { name: /general/ }));
+    fireEvent.click(link(/^Inbox/));
+    await screen.findByRole("region", { name: "Inbox" });
+    expect(alone()).toBe(true);
+    expect(link(/^Chat/).getAttribute("aria-expanded")).toBe("false");
+    fireEvent.click(link(/^Chat/));
+    await waitFor(() => expect(alone()).toBe(false));
+    expect(screen.queryByRole("region", { name: "Inbox" })).toBeNull();
+    expect(within(screen.getByRole("list", { name: "Channels" })).getByRole("button", { name: /general/ }).getAttribute("aria-current")).toBeTruthy();
+
+    // Chat switched off for the team: its list only says so, beside the session and never beside the Inbox.
+    act(() => store.dispatch({ type: "chat_state", state: { on: false, why_off: "chat_off", org: "org_a", was_on: true, conversations: [] } }));
+    for (const over of [null, /^Library/]) {
+      fireEvent.click(link(/^Inbox/));
+      await screen.findByRole("region", { name: "Inbox" });
+      if (over) fireEvent.click(link(over));
+      fireEvent.click(link(/^Chat/));
+      await screen.findByRole("region", { name: "Session" });
+      expect(within(panel).getByTestId("chat-off")).toBeTruthy();
+      expect(screen.queryByRole("region", { name: "Inbox" })).toBeNull();
+    }
   });
 
   it.each(["went through", "was refused"])("a draft survives a look at the Inbox, and can't be sent again from there while its start is out: one that %s", async (end) => {
@@ -1538,7 +1738,7 @@ describe("App", () => {
     fireEvent.click(screen.getByRole("tab", { name: "Permissions" }));
     fireEvent.click(link(/^Open Account Usage/));
     await waitFor(() => expect(screen.getByRole("tab", { name: "Usage" }).getAttribute("aria-selected")).toBe("true"));
-    for (const leave of [() => fireEvent.keyDown(window, { key: "Escape" }), () => fireEvent.click(link("← Sessions"))]) {
+    for (const leave of [() => fireEvent.keyDown(window, { key: "Escape" }), () => fireEvent.click(link("← Inbox"))]) {
       main.scrollTop = 0;
       leave();
       expect(screen.getByRole("region", { name: "Inbox" })).toBe(previousPage);

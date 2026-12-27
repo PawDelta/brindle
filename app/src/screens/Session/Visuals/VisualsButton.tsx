@@ -6,6 +6,7 @@
    button already. */
 
 import { useEffect, useRef, useState } from "react";
+import { useTopEffect } from "../../../lib/inFront";
 import type { VisualDTO } from "../../../api/client";
 import { FileIcon } from "../../../components/icons";
 import { StateMark } from "../../../components/StateMark";
@@ -23,7 +24,7 @@ export function VisualsButton({ visuals: read, expected = false, failed = false,
   useEffect(() => {
     if (hidden) setOpen(false);
   }, [hidden]);
-  useEffect(() => {
+  useTopEffect(() => {
     if (!open) return;
     const away = (e: MouseEvent) => {
       if (!box.current?.contains(e.target as Node)) setOpen(false);

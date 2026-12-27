@@ -191,7 +191,7 @@ it.each(["author", "shared"])("opens %s history through the reader and shows the
   fireEvent.keyDown(pane, { key: "=", metaKey: true });
   const body = within(shown).getByTestId("revision-body");
   expect(body.dataset.zoom).toBe("1.25");
-  expect(body.contains(within(shown).getByRole("button", { name: "Back to the latest" }))).toBe(false);
+  expect(body.contains(screen.getByTestId("plan-rev"))).toBe(false);
   expect(body.contains(shown.querySelector("[data-section]"))).toBe(true);
   fireEvent.keyDown(pane, { key: "0", metaKey: true });
   expect(body.dataset.zoom).toBe("1");
@@ -205,7 +205,7 @@ it.each(["author", "shared"])("opens %s history through the reader and shows the
   // Nor should another read replace the comparison once it is displayed.
   await refresh();
   expect(within(pane).getByRole("region", { name: "Revision comparison" })).toBe(shown);
-  fireEvent.click(within(shown).getByRole("button", { name: "Back to the latest" }));
+  fireEvent.click(screen.getByTestId("plan-rev"));
   expect(within(pane).queryByRole("region", { name: "Revision comparison" })).toBeNull();
   expect(within(pane).getByText("Latest passage.")).toBeTruthy();
   expect(verdictButton().disabled).toBe(false);
@@ -1495,7 +1495,7 @@ it("a waiver begun on one revision can't be sent over a newer one", async () => 
 
   plan = policyDoc(2);
   await act(async () => view.rerender(reader({ ...visual, rev: 2 })));
-  expect(screen.getByTestId("plan-rev").textContent).toBe("rev 2");
+  expect(screen.getByTestId("plan-doc").dataset.revision).toBe("2");
   const draft = screen.getByTestId("plan-policy-override-security");
   expect(draft.dataset.stale).toBe("true");
   await act(async () => fireEvent.click(within(draft).getByRole("button", { name: "Waive once" })));
@@ -1548,7 +1548,7 @@ it("a design doc edit or comment begun on older text isn't sent over a newer rev
   // The supervisor's revision 2 rewrites the section under both.
   now = doc(2, "Workers run on a machine the customer controls.", { phase: "draft" });
   await act(async () => view.rerender(reader({ ...visual, rev: 2 })));
-  expect(screen.getByTestId("plan-rev").textContent).toBe("rev 2");
+  expect(screen.getByTestId("plan-doc").dataset.revision).toBe("2");
   expect(screen.getByTestId("plan-edit-box").getAttribute("data-stale")).toBe("true");
   expect(screen.getByTestId("thread-draft").getAttribute("data-stale")).toBe("true");
   await act(async () => fireEvent.click(screen.getByRole("button", { name: "Save" })));

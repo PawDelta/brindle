@@ -7,8 +7,11 @@ import errno
 import json
 import os
 import sqlite3
+import threading
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
+import httpx2 as httpx
 import pytest
 from starlette.applications import Starlette
 from starlette.testclient import TestClient
@@ -63,6 +66,280 @@ def link_repo(db: DB, monkeypatch, conv: str) -> None:
 def synced(db: DB, conv: str, events: list[dict]) -> None:
     """What the chat link writes when the server's events arrive (card f3)."""
     chat_cache.apply_events(db, ORG, conv, events)
+
+
+@pytest.mark.variant("saved messages and search answer while a slow server request fills its pool")
+def test_saved_messages_do_not_wait_on_the_server(db, monkeypatch):
+    from brindle import spawn
+    from brindle.daemon import routes_chat
+
+    conv = "c_general"
+    first = {"t": "message", "seq": 1, "id": "c_general:1", "at": 1, "by": ME, "text": "saved"}
+    api = ThreadApi(convs={conv: [first]})
+    signed_in(monkeypatch, api)
+    synced(db, conv, [first])
+
+    async def read():
+        loop = asyncio.get_running_loop()
+        loop.set_default_executor(ThreadPoolExecutor(max_workers=1))
+        entered, release = asyncio.Event(), threading.Event()
+
+        def members(conv, plan=None):
+            loop.call_soon_threadsafe(entered.set)
+            release.wait()
+            assert spawn.current() is deadline
+            return {"members": []}
+
+        monkeypatch.setattr(api, "members", members)
+        app = Starlette(routes=CHAT_ROUTES)
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://daemon") as client:
+            base = f"/v1/chat/conversations/{conv}"
+            with spawn.deadline(5) as deadline:
+                server = asyncio.create_task(client.get(f"{base}/members", params={"plan": "doc"}))
+            try:
+                await asyncio.wait_for(entered.wait(), 2)
+                saved = await asyncio.wait_for(client.get(f"{base}/messages"), 2)
+                assert [m["text"] for m in saved.json()["messages"]] == ["saved"]
+                found = await asyncio.wait_for(client.get("/v1/chat/search", params={"q": "saved"}), 2)
+                assert [hit["seq"] for hit in found.json()["hits"]] == [1]
+                assert not server.done()
+            finally:
+                release.set()
+                await server
+            assert server.result().status_code == 200
+
+    with ThreadPoolExecutor(max_workers=1) as pool:      # the members read above takes all of it
+        monkeypatch.setattr(routes_chat, "_server_pool", pool)
+        asyncio.run(read())
+
+
+@pytest.mark.parametrize("during_refresh", [
+    pytest.param("nothing", marks=pytest.mark.variant("Two opens of a saved thread must share one server check")),
+    pytest.param("offline", marks=pytest.mark.variant("A failed refresh keeps the saved replies, says so once, and recovers")),
+    pytest.param("partial", marks=pytest.mark.variant("A first open cut off between pages must keep what arrived as stale")),
+    pytest.param("removed", marks=pytest.mark.variant(
+    "A refresh refusal must withdraw access to the saved thread for subsequent opens")),
+    pytest.param("new_reply", marks=pytest.mark.variant(
+        "A conversation update during a refresh must fetch a reply the first server answer missed"))])
+def test_cached_thread_opens_while_one_refresh_checks_the_server(db, monkeypatch, during_refresh):
+    from brindle import bus
+    from brindle.daemon import routes_chat
+
+    conv = "c_general"
+    first = {"t": "message", "seq": 1, "id": "c_general:1", "at": 1, "by": ME, "text": "root"}
+    saved = {**first, "id": "c_general:1:1", "root": 1, "text": "saved reply"}
+    fresh = {**saved, "id": "c_general:1:2", "seq": 2, "text": "new reply"}
+    api = ThreadApi(convs={conv: [first]})
+    link = signed_in(monkeypatch, api)
+    synced(db, conv, [first])
+    cold = during_refresh == "partial"
+    if not cold:
+        chat_cache.apply_thread(db, ORG, conv, 1, {"replies": [saved]})
+    api.threads[conv, 1] = [saved] if during_refresh in ("new_reply", "offline") else [saved, fresh]
+
+    async def read():
+        loop = asyncio.get_running_loop()
+        link._loop = loop
+        entered, changed, release = asyncio.Event(), asyncio.Event(), threading.Event()
+        thread, publish = api.thread, bus.publish
+        offline = cold or during_refresh == "offline"
+        changes = []
+
+        def held(ident, root, after, limit):
+            response = thread(ident, root, after, 1 if cold else limit)
+            if cold and not after:
+                return response  # The first reply is cached before the second page blocks.
+            loop.call_soon_threadsafe(entered.set)
+            release.wait()
+            if during_refresh == "removed":
+                raise chat_link.ChatError(403, "not_a_member")
+            if offline:
+                raise OSError("offline")
+            return response
+
+        def announced(db, kind, **payload):
+            published = publish(db, kind, **payload)
+            if kind == "chat.changed" and (payload.get("root") == 1 or payload.get("removed")):
+                changes.append(payload)
+                loop.call_soon_threadsafe(changed.set)
+            return published
+
+        monkeypatch.setattr(api, "thread", held)
+        monkeypatch.setattr(bus, "publish", announced)
+        app = Starlette(routes=CHAT_ROUTES)
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://daemon") as client:
+            path = f"/v1/chat/conversations/{conv}/threads/1"
+            opened = asyncio.create_task(client.get(path))
+            try:
+                await asyncio.wait_for(entered.wait(), 2)
+                first_page = await asyncio.wait_for(client.get(path) if cold else asyncio.shield(opened), 2)
+                if during_refresh == "new_reply":
+                    api.threads[conv, 1].append(fresh)
+                    synced(db, conv, [{"t": "thread", "seq": 2, "at": 2, "by": ME, "root": 1, "thread_seq": 2}])
+                second_page = await asyncio.wait_for(client.get(path), 2)
+                if cold:
+                    assert not opened.done()
+                for page in (first_page, second_page):
+                    assert [m["text"] for m in page.json()["messages"]] == ["saved reply"]
+                if during_refresh == "removed":
+                    # A page fetched before the refusal is applied right after it. Neither wait yields, so
+                    # nothing the refusal leaves for the link's loop has run by then.
+                    asked = link._epoch_of(conv)
+                    late = {"events": [first], "head": 1}
+                    release.set()
+                    pool.submit(lambda: None).result()
+                    link._pool.submit(lambda: link._apply(DB(), conv, asked, late)).result()
+                    assert chat_cache.messages(db, ORG, conv) == []
+                    for saved_read in (path, f"/v1/chat/conversations/{conv}/messages"):
+                        assert (await client.get(saved_read)).status_code == 403
+                    assert (await client.get("/v1/chat")).json()["conversations"] == []
+                    assert (await client.get("/v1/chat/search", params={"q": "root"})).json()["hits"] == []
+                    assert chat_cache.messages(db, ORG, conv, thread=1) == []
+            finally:
+                release.set()
+                await opened
+            if cold:
+                assert opened.result().json()["stale"]
+                assert len(changes) == 1
+                offline = False
+                assert (await client.get(path)).json()["stale"]
+                await asyncio.wrap_future(pool.submit(lambda: None))
+                assert len(changes) == 2
+                return
+            if offline:
+                # Drain the single worker after each open, including when no event is expected.
+                for fail_next, stale, count in [(True, True, 1), (False, True, 1), (False, False, 2)]:
+                    await asyncio.wrap_future(pool.submit(lambda: None))
+                    assert len(changes) == count
+                    offline = fail_next
+                    assert (await client.get(path)).json()["stale"] is stale
+                await asyncio.wrap_future(pool.submit(lambda: None))
+                assert len(changes) == 2
+                return
+            await asyncio.wait_for(changed.wait(), 2)
+            if during_refresh == "removed":
+                assert (await client.get(path)).status_code == 403
+
+    with ThreadPoolExecutor(max_workers=1 if cold or during_refresh in ("offline", "removed") else 2) as pool:
+        monkeypatch.setattr(routes_chat, "_server_pool", pool, raising=False)
+        asyncio.run(read())
+    if during_refresh == "offline":
+        return
+    expected = [] if during_refresh == "removed" else ["saved reply", "new reply"]
+    assert [m["message"]["text"] for m in chat_cache.messages(db, ORG, conv, thread=1)] == expected
+    if cold:
+        return
+    assert [c for c in api.calls if c[0] == "thread"] == [("thread", conv, 1, 1)] * (
+        2 if during_refresh == "new_reply" else 1)
+
+
+@pytest.mark.parametrize("membership", [
+    pytest.param("created", marks=pytest.mark.variant("A channel just made here opens without asking the server again")),
+    pytest.param("starting", marks=pytest.mark.variant(
+    "A restarted link must confirm membership before reading a previous link's cached replies")),
+    pytest.param("offline", marks=pytest.mark.variant(
+        "A failed bootstrap must leave earlier cached replies private and report a connecting state"))])
+def test_cached_thread_checks_membership_before_the_first_bootstrap(db, monkeypatch, membership):
+    from brindle.daemon import routes_chat
+
+    conv = "c_general"
+    first = {"t": "message", "seq": 1, "id": "c_general:1", "at": 1, "by": ME, "text": "root"}
+    api = ThreadApi(convs={conv: [first]})
+    signed_in(monkeypatch, api)
+    synced(db, conv, [first])
+    reply = {**first, "id": "c_general:1:1", "root": 1, "text": "saved reply"}
+    chat_cache.apply_thread(db, ORG, conv, 1, {"replies": [reply]})
+    link = chat_link.ChatLink(api, FakeTransport())
+    monkeypatch.setattr(chat_link, "_active", link)
+    api.calls.clear()
+    if membership == "created":
+        link.created.add(conv)
+    if membership == "offline":
+        def unavailable():
+            raise OSError("offline")
+
+        monkeypatch.setattr(api, "bootstrap", unavailable)
+
+    client = TestClient(Starlette(routes=CHAT_ROUTES))
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        monkeypatch.setattr(routes_chat, "_server_pool", pool)
+        page = client.get(f"/v1/chat/conversations/{conv}/threads/1")
+    if membership == "offline":
+        assert page.status_code == 503 and page.json()["error"]["code"] == "chat_connecting"
+    else:
+        assert page.status_code == 200 and [m["text"] for m in page.json()["messages"]] == ["saved reply"]
+        assert (("bootstrap",) in api.calls) == (membership == "starting")
+
+
+def test_threads_opened_together_after_a_restart_share_one_bootstrap(db, monkeypatch):
+    conv = "c_general"
+    first = {"t": "message", "seq": 1, "id": "c_general:1", "at": 1, "by": ME, "text": "root"}
+    api = ThreadApi(convs={conv: [first]})
+    signed_in(monkeypatch, api)
+    synced(db, conv, [first])
+    reply = {**first, "id": "c_general:1:1", "root": 1, "text": "saved reply"}
+    chat_cache.apply_thread(db, ORG, conv, 1, {"replies": [reply]})
+    monkeypatch.setattr(chat_link, "_active", chat_link.ChatLink(api, FakeTransport()))
+    api.calls.clear()
+    bootstrap, release = api.bootstrap, threading.Event()
+
+    async def read():
+        loop = asyncio.get_running_loop()
+        loop.set_default_executor(ThreadPoolExecutor(max_workers=2))
+        entered = asyncio.Event()
+
+        def held():
+            loop.call_soon_threadsafe(entered.set)
+            release.wait()
+            return bootstrap()
+
+        monkeypatch.setattr(api, "bootstrap", held)
+        app = Starlette(routes=CHAT_ROUTES)
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://daemon") as client:
+            base = f"/v1/chat/conversations/{conv}"
+            opens = [asyncio.create_task(client.get(f"{base}/threads/1")) for _ in range(3)]
+            try:
+                await asyncio.wait_for(entered.wait(), 2)
+                for _ in range(3):      # past the opens' own first reads
+                    saved = await asyncio.wait_for(client.get(f"{base}/messages"), 2)
+                assert [m["text"] for m in saved.json()["messages"]] == ["root"]
+            finally:
+                release.set()
+                pages = await asyncio.gather(*opens)
+        assert [page.json()["messages"][0]["text"] for page in pages] == ["saved reply"] * 3
+
+    asyncio.run(read())
+    assert api.calls.count(("bootstrap",)) == 1
+
+
+@pytest.mark.variant("a removed member must not read saved replies in the moment before they are deleted")
+def test_cached_thread_refuses_a_removed_member_before_the_cache_is_purged(db, monkeypatch):
+    conv = "c_general"
+    api = ThreadApi(convs={conv: []})
+    link = signed_in(monkeypatch, api)
+    reply = {"seq": 1, "id": "c_general:1:1", "root": 1, "at": 1, "by": ME, "text": "private reply"}
+    chat_cache.apply_thread(db, ORG, conv, 1, {"replies": [reply]})
+    link._moved_on(conv)
+
+    client = TestClient(Starlette(routes=CHAT_ROUTES))
+    page = client.get(f"/v1/chat/conversations/{conv}/threads/1")
+    assert page.status_code == 403
+    assert page.json()["error"]["code"] == "not_a_member"
+
+
+def test_cached_thread_hides_expired_replies(db, monkeypatch):
+    conv = "c_general"
+    first = {"t": "message", "seq": 1, "id": "c_general:1", "at": 1, "by": ME, "text": "root"}
+    api = ThreadApi(convs={conv: [first]})
+    signed_in(monkeypatch, api)
+    synced(db, conv, [first])
+    reply = {**first, "id": "c_general:1:1", "root": 1, "text": "expired reply"}
+    chat_cache.apply_thread(db, ORG, conv, 1, {"replies": [reply]})
+    chat_cache.set_person(db, ORG, "retention_days", 1)
+
+    client = TestClient(Starlette(routes=CHAT_ROUTES))
+    page = client.get(f"/v1/chat/conversations/{conv}/threads/1")
+    assert page.status_code == 200 and page.json()["messages"] == []
 
 
 def test_expected_account_refuses_a_write_begun_as_another_account(monkeypatch):
