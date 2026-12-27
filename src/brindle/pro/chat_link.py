@@ -1077,6 +1077,7 @@ class ChatLink:
         self._bootstrap_accepted = 0
         self._bootstrap_lock = asyncio.Lock()
         self._epoch: dict[str, int] = {}            # moves on when one conversation's cache is deleted
+        self._refused: dict[str, tuple[int, int]] = {}      # the epoch the server refused, until its cache is deleted
         self.failed_threads: dict[str, set[tuple[str, int]]] = {}  # conversation -> (account, root)
         self._catching: dict[str, asyncio.Task] = {}
         self._again: set[str] = set()                # conversations whose head rose during a catch-up
@@ -1384,13 +1385,18 @@ class ChatLink:
             pass
 
     def drop_soon(self, conv: str, live: Callable[[], bool]) -> None:
-        """Hand a server refusal on a route worker to the link that owns membership."""
+        """Hand a server refusal on a route worker to the link that owns membership. Nothing saved is
+        read again from now on (``still_member``), even before the link gets to delete it."""
+        epoch = self._epoch_of(conv)
+        if not live():
+            return          # refused for an earlier membership
+        self._refused[conv] = epoch
         loop = self._loop
         if loop is None or self._stopping or loop.is_closed():
             return
 
         async def drop_current() -> None:
-            if active() is self and live():
+            if active() is self and self._epoch_of(conv) == epoch:
                 await self.drop(conv)
 
         try:
@@ -2017,7 +2023,7 @@ class ChatLink:
 
         # A purge may already have advanced the epoch while its old row is still visible.
         known = eligible()
-        return lambda: known and self._epoch_of(conv) == epoch and eligible()
+        return lambda: known and self._epoch_of(conv) == epoch != self._refused.get(conv) and eligible()
 
     def membership_unconfirmed(self, conv: str) -> bool:
         """The first bootstrap has yet to settle and this link has no removal for the conversation."""

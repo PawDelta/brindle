@@ -171,6 +171,19 @@ def test_cached_thread_opens_while_one_refresh_checks_the_server(db, monkeypatch
                     assert not opened.done()
                 for page in (first_page, second_page):
                     assert [m["text"] for m in page.json()["messages"]] == ["saved reply"]
+                if during_refresh == "removed":
+                    # The purge waits: the refusal alone must close the saved thread.
+                    purge, drop = asyncio.Event(), link.drop
+
+                    async def purged(ident):
+                        await purge.wait()
+                        await drop(ident)
+
+                    monkeypatch.setattr(link, "drop", purged)
+                    release.set()
+                    await asyncio.wrap_future(pool.submit(lambda: None))
+                    assert (await client.get(path)).status_code == 403
+                    purge.set()
             finally:
                 release.set()
                 await opened
@@ -196,7 +209,7 @@ def test_cached_thread_opens_while_one_refresh_checks_the_server(db, monkeypatch
             if during_refresh == "removed":
                 assert (await client.get(path)).status_code == 403
 
-    with ThreadPoolExecutor(max_workers=1 if cold or during_refresh == "offline" else 2) as pool:
+    with ThreadPoolExecutor(max_workers=1 if cold or during_refresh in ("offline", "removed") else 2) as pool:
         monkeypatch.setattr(routes_chat, "_server_pool", pool, raising=False)
         asyncio.run(read())
     if during_refresh == "offline":
