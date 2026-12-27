@@ -1907,7 +1907,7 @@ def _add_repo_suggestion(db: DB, sub: str, link: Any, suggestion: str, want: Any
         else:
             if open_rule:
                 raise failure
-        got = {"decided": "added"}
+        got = {"decided": want.action}
 
     apply = got.get("apply_in_repo")
     text = (apply.get("text") if isinstance(apply, dict) else None) or want.text or rule["text"]

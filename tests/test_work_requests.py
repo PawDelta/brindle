@@ -1956,7 +1956,7 @@ def test_repository_add_recovers_an_uncertain_decision(db, tmp_path, monkeypatch
     if written:
         assert "Edited rule." in path.read_text()
     if status == 200:
-        assert Path(response.json()["committed"]) == path
+        assert response.json()["decided"] == "add" and Path(response.json()["committed"]) == path
 
 
 def test_a_team_suggestion_is_listed_until_decided_and_undone(db, tmp_path, monkeypatch):
