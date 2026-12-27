@@ -229,7 +229,7 @@ function Screen({ route, visit, navigate, back, cameFrom, client, refresh, store
     case "knowledge":
       if (typeof route.doc === "number" && route.repo) {
         return <IndexedDocument key={JSON.stringify([route.repo, route.doc, route.section])} client={client}
-          repo={route.repo} id={route.doc} section={route.section} onBack={() => back({ screen: "inbox" })} />;
+          repo={route.repo} id={route.doc} section={route.section} backLabel={backLabel()} onBack={() => back({ screen: "inbox" })} />;
       }
       return (
         <KnowledgeScreen
