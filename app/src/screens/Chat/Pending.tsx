@@ -15,8 +15,9 @@ import { personName, useChatPeople } from "./people";
 /* A send's idempotency key: the daemon's outbox sends it once, and its message carries it back. */
 export function newClientId(): string {
   const c = globalThis.crypto;
-  if (c && typeof c.randomUUID === "function") return c.randomUUID();
-  return `k${Date.now().toString(36)}${Math.random().toString(36).slice(2, 10)}`;
+  if (typeof c.randomUUID === "function") return c.randomUUID();
+  // randomUUID is missing on a plain http page; getRandomValues is not.
+  return Array.from(c.getRandomValues(new Uint8Array(16)), (b) => b.toString(16).padStart(2, "0")).join("");
 }
 
 /* Capture the rendered account. The store may change before cleanup, or the daemon may switch
