@@ -781,6 +781,8 @@ class Recovery:
         self.stopping = threading.Event()
         self.idle = threading.Event()
         self.idle.set()
+        self.sweeps_ready = threading.Event()
+        self.sweeps_ready.set()      # the event loop reads this without taking recovery.lock
         self.record: list[dict] = []    # what is on disk: sessions not confirmed back yet
         self.pending: list[dict] = []   # those whose turn in this start isn't over
         self.returning: set[str] = set()  # eligible sessions queued or launching in this start
@@ -1574,7 +1576,7 @@ async def _watch(server, activity: Activity, idle_exit: bool, *,
         except Exception:  # noqa: BLE001 - health logging must never stop the watch
             log.debug("brindle: couldn't record the daemon's health", exc_info=True)
         recovery = getattr(activity.state, "recovery", None)
-        if recovery is None or recovery.progress() is None:
+        if recovery is None or recovery.sweeps_ready.is_set():
             with spawn.waits_for_room():                # background work: it waits for room
                 await asyncio.to_thread(sweep_timing.run, "readiness", ready.sweep_safely)
         await asyncio.to_thread(_purge_typed_words)
@@ -1767,6 +1769,7 @@ async def _recover_after_start(
     await asyncio.to_thread(_recover_jobs)
     if not idle_exit:
         return None
+    recovery.sweeps_ready.clear()
 
     async def resume() -> None:
         try:
@@ -1774,6 +1777,7 @@ async def _recover_after_start(
         finally:
             activity.state.recovered_at = time.time()
             activity.state.resuming = False
+            recovery.sweeps_ready.set()
 
     return asyncio.create_task(resume())
 
