@@ -4,6 +4,7 @@ import json
 import os
 import threading
 import time
+from contextlib import contextmanager
 from pathlib import Path
 
 import pytest
@@ -76,9 +77,13 @@ def test_small_kept_edit_stores_only_its_change(db, kept_session):
     assert visuals.kept_page(db, current["id"], 2).decode() == revised
 
 
-def test_interrupted_refresh_keeps_the_original_revision(db, kept_session, monkeypatch):
+@pytest.mark.variant("read across commit and promotion, including a stage moved just before opening it")
+@pytest.mark.parametrize("stop_at", ["before-commit", "after-commit", "after-move", "while-reading"])
+def test_interrupted_refresh_keeps_the_original_revision(db, kept_session, monkeypatch, client, stop_at):
     ws, boss = kept_session
-    visual_id = visuals.publish(db, boss, "Board", "<p>one</p>")["id"]
+    visual_id = visuals.publish(db, boss, "First", "<p>one</p>")["id"]
+    answer = {"option": "A", "note": "original answer", "at": time.time(), "attachments": []}
+    db.conn.execute("UPDATE visuals SET answer=? WHERE id=?", (json.dumps(answer), visual_id))
     visuals.keep(db, visual_id)
     path = visuals.kept_page(db, visual_id)
     db.conn.execute("DELETE FROM kept_visual_versions WHERE visual_id=?", (visual_id,))
@@ -88,23 +93,66 @@ def test_interrupted_refresh_keeps_the_original_revision(db, kept_session, monke
         pass
 
     real_write = visuals._write_atomic
+    real_tx = db.tx
+    real_replace = Path.replace
 
-    def stop_after_replace(target, data):
+    def stop_after_stage(target, data):
         real_write(target, data)
+        if target.parent == path.parent:
+            raise EngineStopped
+
+    @contextmanager
+    def stop_after_commit():
+        with real_tx() as c:
+            yield c
+            new_bookmark = c.execute("SELECT rev FROM kept_visuals WHERE id=?", (visual_id,)).fetchone()[0] == 2
+        if new_bookmark:
+            raise EngineStopped
+
+    def stop_after_move(staged, target):
+        real_replace(staged, target)
         if target == path:
-            # Stop before the caller can compensate for the uncommitted update.
             raise EngineStopped
 
     with monkeypatch.context() as m:
-        m.setattr(visuals, "_write_atomic", stop_after_replace)
+        if stop_at == "before-commit":
+            m.setattr(visuals, "_write_atomic", stop_after_stage)
+        elif stop_at in {"after-commit", "while-reading"}:
+            m.setattr(db, "tx", stop_after_commit)
+        else:
+            m.setattr(Path, "replace", stop_after_move)
         with pytest.raises(EngineStopped):
-            visuals.publish(db, boss, "Board", "<p>two</p>", visual_id=visual_id)
+            visuals.publish(db, boss, "Second", "<p>two</p>", visual_id=visual_id)
 
     reopened = DB(db.path)
     try:
-        assert visuals.get_kept(reopened, visual_id)["rev"] == 1
-        assert path.read_bytes() == b"<p>two</p>"
+        committed = stop_at != "before-commit"
+        url = f"/v1/kept-visuals/{visual_id}"
+        with monkeypatch.context() as m:
+            if stop_at == "while-reading":
+                staged = visuals.kept_page(reopened, visual_id)
+                read = Path.read_bytes
+
+                def move_before_open(target):
+                    if target == staged:
+                        target.replace(path)
+                    return read(target)
+
+                m.setattr(Path, "read_bytes", move_before_open)
+            assert client.get(f"{url}/html").content == (b"<p>two</p>" if committed else b"<p>one</p>")
+        assert visuals.get_kept(reopened, visual_id)["rev"] == (2 if committed else 1)
+        if committed:
+            assert client.get(f"{url}/versions").json()["current_rev"] == 2
+        details = client.get(url).json()
+        assert details["title"] == ("Second" if committed else "First")
+        if committed:
+            assert details.get("answer") is None
+        else:
+            assert {key: details["answer"][key] for key in answer} == answer
+        assert path.read_bytes() == (b"<p>two</p>" if stop_at in {"after-move", "while-reading"} else b"<p>one</p>")
         visuals.refresh_stale_kept(reopened)
+        assert path.read_bytes() == b"<p>two</p>"
+        assert list(path.parent.iterdir()) == [path]
         assert visuals.kept_page(reopened, visual_id, 1) == b"<p>one</p>"
         assert visuals.kept_page(reopened, visual_id, 2) == b"<p>two</p>"
 
@@ -145,14 +193,100 @@ def test_source_prune_failure_does_not_fail_a_committed_keep(db, kept_session, m
     assert not old_source.exists()
 
 
-def test_unkeep_deletes_kept_versions(db, kept_session):
+@pytest.mark.variant("a denied file removal rolls back the bookmark and its history")
+@pytest.mark.parametrize("denied", [False, True], ids=["removed", "open-file"])
+def test_unkeep_deletes_kept_versions(db, kept_session, monkeypatch, denied):
     _, boss = kept_session
     current = visuals.publish(db, boss, "Board", "<p>one</p>")
     visuals.keep(db, current["id"])
     visuals.publish(db, boss, "Board", "<p>two</p>", visual_id=current["id"])
 
+    if denied:
+        path = visuals.kept_page(db, current["id"])
+        unlink = Path.unlink
+
+        def deny_open_file(target, *args, **kwargs):
+            if target == path:
+                raise PermissionError(target)
+            return unlink(target, *args, **kwargs)
+
+        monkeypatch.setattr(Path, "unlink", deny_open_file)
+        with pytest.raises(PermissionError):
+            visuals.unkeep(db, current["id"])
+        assert visuals.get_kept(db, current["id"])["rev"] == 2
+        assert visuals.kept_page(db, current["id"], read=True) == b"<p>two</p>"
+        assert [row["rev"] for row in visuals.kept_versions(db, current["id"])] == [2, 1]
+        return
+
     visuals.unkeep(db, current["id"])
     assert db.conn.execute("SELECT COUNT(*) FROM kept_visual_versions WHERE visual_id=?", (current["id"],)).fetchone()[0] == 0
+
+
+def test_removing_session_cleans_up_an_interrupted_first_keep(db, kept_session, monkeypatch):
+    ws, boss = kept_session
+    vid = visuals.publish(db, boss, "Board", "<p>one</p>")["id"]
+    folder = visuals.kept_path(ws.repo_root, vid).parent
+    write = visuals._write_atomic
+
+    class EngineStopped(BaseException):
+        pass
+
+    def stop_after_stage(target, data):
+        write(target, data)
+        if target.parent == folder:
+            raise EngineStopped
+
+    monkeypatch.setattr(visuals, "_write_atomic", stop_after_stage)
+    with pytest.raises(EngineStopped):
+        visuals.keep(db, vid)
+    assert list(folder.iterdir())
+    assert db.delete_workspace(ws.id)
+    assert not list(folder.iterdir())
+
+
+def test_keep_succeeds_when_stage_row_cleanup_is_busy(db, kept_session, monkeypatch):
+    _, boss = kept_session
+    vid = visuals.publish(db, boss, "Board", "<p>one</p>")["id"]
+    path = visuals.kept_path(visuals.get(db, vid)["repo_root"], vid)
+    replace = Path.replace
+    other = DB(db.path)
+
+    def move_then_hold_writer(staged, target):
+        result = replace(staged, target)
+        if target == path:
+            other.conn.execute("BEGIN IMMEDIATE")
+        return result
+
+    db.conn.execute("PRAGMA busy_timeout = OFF")
+    try:
+        with monkeypatch.context() as m:
+            m.setattr(Path, "replace", move_then_hold_writer)
+            visuals.keep(db, vid)
+    finally:
+        other.conn.close()
+
+    assert visuals.kept_page(db, vid, read=True) == b"<p>one</p>"
+    visuals.refresh_stale_kept(db)
+    assert visuals.kept_page(db, vid) == path
+
+
+def test_kept_reads_can_finish_during_plan_deletion(db, kept_session, client, monkeypatch):
+    _, boss = kept_session
+    vid = _new_plan(db, boss)
+    visuals.keep(db, vid)
+    acquire = visuals.filelock.acquire
+
+    def acquire_without_waiting(fd, *, shared=False, blocking=True):
+        return acquire(fd, shared=shared, blocking=False)
+
+    db_path = Path(db.path).resolve()
+    lock = db_path.with_name(f".{db_path.name}.kept-visuals") / f"{vid}.lock"
+    # Plan deletion holds this file lock while deleting the Library copy.
+    with visuals.filelock.locked(lock):
+        monkeypatch.setattr(visuals.filelock, "acquire", acquire_without_waiting)
+        url = f"/v1/kept-visuals/{vid}"
+        assert b"Safe" in client.get(f"{url}/html").content
+        assert client.get(f"{url}/versions").json()["current_rev"] == 1
 
 
 def test_kept_page_does_not_substitute_an_earlier_version_after_rekeep(db, kept_session):
@@ -232,22 +366,42 @@ def test_unarchived_revisions_survive_pruning_until_recovery(db, kept_session, m
     assert visuals.kept_page(db, current["id"], 4).decode() == "<p>revision 4</p>"
 
 
-def test_stale_kept_refresh_repairs_missing_file_and_metadata(db, kept_session):
+@pytest.mark.variant("recover a lost committed stage while the old final file is still present")
+@pytest.mark.parametrize("pending", [False, True], ids=["missing-final", "missing-stage"])
+def test_stale_kept_refresh_repairs_missing_file_and_metadata(db, kept_session, monkeypatch, pending):
     _, boss = kept_session
     current = visuals.publish(db, boss, "Board", "<p>one</p>")
     visuals.keep(db, current["id"])
     path = visuals.kept_page(db, current["id"])
-    path.unlink()
+    expected = "<p>one</p>"
+    if pending:
+        expected = "<p>two</p>"
+
+        def destination_open(staged, target):
+            raise PermissionError(target)
+
+        with monkeypatch.context() as m:
+            m.setattr(Path, "replace", destination_open)
+            visuals.publish(db, boss, "Board", expected, visual_id=current["id"])
+        staged = visuals.kept_page(db, current["id"])
+        assert staged.read_text(encoding="utf-8") == expected
+        assert path.read_text(encoding="utf-8") == "<p>one</p>"
+        staged.unlink()
+        with pytest.raises(ServiceError) as error:
+            visuals.kept_page(db, current["id"], read=True)
+        assert error.value.code == "not_found"
+    else:
+        path.unlink()
     assert visuals.kept_history(db, current["id"])["current_rev"] is None
     db.conn.execute("UPDATE visuals SET title='Renamed', answer=? WHERE id=?",
                     ('{"option":"A","note":"updated"}', current["id"]))
 
     visuals.refresh_stale_kept(db)
 
-    assert path.read_text(encoding="utf-8") == "<p>one</p>"
+    assert path.read_text(encoding="utf-8") == expected
     kept = visuals.get_kept(db, current["id"])
     assert kept["title"] == "Renamed" and json.loads(kept["answer"]) == {"option": "A", "note": "updated"}
-    assert [item["rev"] for item in visuals.kept_versions(db, current["id"])] == [1]
+    assert [item["rev"] for item in visuals.kept_versions(db, current["id"])] == ([2, 1] if pending else [1])
 
 
 def _new_plan(db, boss):
@@ -308,13 +462,14 @@ def test_legacy_plan_bookmark_survives_same_revision_draft(db, kept_session, mon
 
     monkeypatch.setattr(plan_docs, "draft", lambda db, p: Draft())
     reopened = DB(db.path)
-    real_write = visuals._write_atomic
+    real_replace = Path.replace
 
-    def check_archive_before_replace(target, data):
-        assert visuals.kept_page(reopened, visual_id, 1) == original
-        real_write(target, data)
+    def check_archive_before_replace(staged, target):
+        if target == path:
+            assert visuals.kept_page(reopened, visual_id, 1) == original
+        return real_replace(staged, target)
 
-    monkeypatch.setattr(visuals, "_write_atomic", check_archive_before_replace)
+    monkeypatch.setattr(Path, "replace", check_archive_before_replace)
     try:
         visuals.keep(db, visual_id, refresh=True)
         assert visuals.kept_page(reopened, visual_id, 1) == original
@@ -521,7 +676,7 @@ def test_invalid_kept_ids_do_not_create_lock_files(db):
     assert not lock_dir.exists()
 
 
-def test_failed_kept_row_commit_restores_the_file(db, kept_session, monkeypatch):
+def test_failed_kept_row_commit_leaves_the_file_for_unkeep(db, kept_session, monkeypatch):
     _, boss = kept_session
     current = visuals.publish(db, boss, "Board", "<p>one</p>")
     visuals.keep(db, current["id"])
@@ -538,7 +693,6 @@ def test_failed_kept_row_commit_restores_the_file(db, kept_session, monkeypatch)
     finished = threading.Event()
     other = DB(db.path)
     real_write = visuals._write_atomic
-    writes = []
 
     def remove_after_lock():
         started.set()
@@ -546,18 +700,14 @@ def test_failed_kept_row_commit_restores_the_file(db, kept_session, monkeypatch)
         finished.set()
 
     thread = threading.Thread(target=remove_after_lock)
-    original_html = path.read_bytes()
-
-    def write_then_check(path_arg, data):
-        writes.append(data)
-        if data == original_html:
-            with pytest.raises(BlockingIOError):
-                with visuals.filelock.locked(lock, blocking=False):
-                    pass
-        real_write(path_arg, data)
-        if data != before:
-            thread.start()
-            assert started.wait()
+    def write_then_check(staged, data):
+        real_write(staged, data)
+        assert path.read_bytes() == before
+        with pytest.raises(BlockingIOError):
+            with visuals.filelock.locked(lock, blocking=False):
+                pass
+        thread.start()
+        assert started.wait()
 
     monkeypatch.setattr(visuals, "_write_atomic", write_then_check)
 
@@ -566,7 +716,7 @@ def test_failed_kept_row_commit_restores_the_file(db, kept_session, monkeypatch)
     thread.join()
     other.conn.close()
 
-    assert writes == [b"<p>two</p>", before]
     assert finished.is_set()
     assert not path.exists()
+    assert not list(path.parent.iterdir())
     assert db.conn.execute("SELECT 1 FROM kept_visuals WHERE id=?", (current["id"],)).fetchone() is None

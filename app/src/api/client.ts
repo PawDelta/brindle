@@ -2557,6 +2557,15 @@ export class DaemonClient {
       `/chat/library/${encodeURIComponent(doc)}/links`, expectedAccount(account));
   }
 
+  /* The same for several documents in one request: `docs` answers each one the engine could read. An engine
+     without `also` answers for the first alone, with no `docs` (api/libraryReads). */
+  chatLibraryLinksMany(docs: string[], account?: ChatAccount) {
+    const [first, ...also] = docs;
+    return this.get<Awaited<ReturnType<DaemonClient["chatLibraryLinks"]>>
+      & { docs?: Record<string, Awaited<ReturnType<DaemonClient["chatLibraryLinks"]>>> }>(
+      `/chat/library/${encodeURIComponent(first)}/links`, { ...expectedAccount(account), also: also.join(",") });
+  }
+
   /* Team chat r2: a channel's board order (saved whole from the version read; 409 `conflict` carries the
      current one as `order`), a rule suggestion's decision, and the org's team rules. */
   chatOrder(conv: string, account?: ChatAccount) {
