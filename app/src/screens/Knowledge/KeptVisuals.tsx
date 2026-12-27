@@ -6,7 +6,7 @@ import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react
 import { isTauri } from "@tauri-apps/api/core";
 import type { KeptVisualDTO } from "../../api/client";
 import { DaemonError } from "../../api/errors";
-import { useAppState } from "../../store/useStore";
+import { useStore } from "../../store/useStore";
 import type { HistoryEvent } from "../Session/Visuals/DocHistory";
 import { HistoryPage } from "../Session/Visuals/HistoryPage";
 import { inertSource } from "../Session/Visuals/frame";
@@ -23,9 +23,24 @@ const ago = (at: number) => {
 };
 
 function useKeptChange(id?: string) {
-  return useAppState(s => `${s.snapshotVersion}:${s.recent.filter(e =>
-    (e.kind === "visual.kept" || e.kind === "visual.published" || e.kind === "visual.answered")
-    && (id == null || e.payload.visual == null || e.payload.visual === id)).at(-1)?.id ?? 0}`);
+  const store = useStore();
+  const [generation, advance] = useState(0);
+  // Observe each dispatch, including bursts between renders. Evicting an old
+  // notification from recent must never invalidate a page that's still open.
+  useLayoutEffect(() => {
+    let previous = store.getState();
+    return store.subscribe(() => {
+      const current = store.getState();
+      const event = current.recent.at(-1);
+      const changed = current.snapshotVersion !== previous.snapshotVersion ||
+        (event && event !== previous.recent.at(-1) &&
+          (event.kind === "visual.kept" || event.kind === "visual.published" || event.kind === "visual.answered") &&
+          (id == null || event.payload.visual == null || event.payload.visual === id));
+      previous = current;
+      if (changed) advance(n => n + 1);
+    });
+  }, [store, id]);
+  return generation;
 }
 
 export function KeptVisuals({ client, onOpenChange }: { client: KeptVisualsClient; onOpenChange?(open: boolean): void }) {

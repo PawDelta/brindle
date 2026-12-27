@@ -47,7 +47,17 @@ it("version history of a kept doc refreshes the open title and answer on a new r
   await act(async () => store.dispatch({ type: "stream", message: { type: "event", id: 2, ts: 300, kind: "visual.kept",
     repo_root: "/repo", root_id: "sup1", agent_id: null, workspace_id: null, task_id: null, payload: { visual: row.id, kept: true } } }));
   expect(screen.getByRole("heading").textContent).toBe("Final flow");
-  expect(screen.getByTestId("visual-frame")).not.toBe(previous);
+  const refreshed = screen.getByTestId("visual-frame");
+  expect(refreshed).not.toBe(previous);
+  // Enough unrelated events to retire the re-keep from the notification buffer.
+  await act(async () => {
+    for (let id = 3; id < 63; id++) store.dispatch({ type: "stream", message: { type: "event", id, ts: 300 + id,
+      kind: "visual.published", repo_root: "/repo", root_id: "sup1", agent_id: null, workspace_id: null, task_id: null,
+      payload: { visual: "other" } } });
+  });
+  expect(screen.getByTestId("visual-frame")).toBe(refreshed);
+  await act(async () => store.dispatch({ type: "snapshot", workspaces: [] }));
+  expect(screen.getByTestId("visual-frame")).not.toBe(refreshed);
 });
 
 it("version history of a kept doc opens a saved version and returns to the latest", async () => {
