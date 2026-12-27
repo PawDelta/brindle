@@ -2,7 +2,7 @@ import { act, cleanup, fireEvent, render, renderHook, screen, waitFor, within } 
 import { useState } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import App from "../../App";
-import { DaemonClient, DaemonError, type SharedDesign } from "../../api/client";
+import { DaemonClient, DaemonError, type AnalysisDocDetail, type SharedDesign } from "../../api/client";
 import { ONBOARDED_KEY } from "../../api/providers";
 import type { AppUpdates } from "../../api/tauri";
 import { AppUpdateProvider } from "../../components/AppUpdateBanner";
@@ -43,6 +43,7 @@ function fakeChat(messages: ChatPostDTO[]) {
   const reads: string[] = [];
   const client = {
     docs: async () => ({ docs: [] }),
+    chatChannelPlans: async () => ({ plans: [] }),
     chatState: async () => ({ on: true, link: "live", org: "org_a", me: { sub: "usr_me", handle: "me" },
                               conversations: [{ conv: "c_general", type: "channel", name: "general", head: messages.length }] }),
     chatMessages: async (conv: string, query: { after?: number } = {}): Promise<ChatPageDTO> => {
@@ -637,15 +638,26 @@ describe("Chat draft_isolation", () => {
 
   it("picker_account a mounted channel cannot list the next person's Library", async () => {
     const { store, chat, daemon, client } = sender();
+    daemon.data.libraryDocs = [{ doc_id: "doc_a", title: "Private A" }];
+    const preview = deferred<AnalysisDocDetail>();
+    let requested = false;
+    vi.spyOn(client, "doc").mockImplementation(() => { requested = true; return preview.promise; });
     render(<StoreContext.Provider value={store}><ChannelView client={client} conv="c_general" navigate={vi.fn()} /></StoreContext.Provider>);
     const add = await screen.findByRole("button", { name: "Add to message" });
+    fireEvent.click(add);
+    fireEvent.click(screen.getByRole("button", { name: "Link a Library document" }));
+    await screen.findByRole("option", { name: /Private A/ });
+    await waitFor(() => expect(requested).toBe(true));
+    fireEvent.keyDown(screen.getByRole("combobox", { name: "Library document to link" }), { key: "Escape" });
     chat.state = as("usr_b");
     daemon.data.libraryDocs = [{ doc_id: "doc_b", title: "Private B" }];
     fireEvent.click(add);
     await act(async () => { fireEvent.click(screen.getByRole("button", { name: "Link a Library document" })); });
-    const picker = screen.getByRole("combobox", { name: "Library document to link" });
-    expect(within(picker).queryByRole("option", { name: "Private B" })).toBeNull();
-    expect((picker as HTMLSelectElement).disabled).toBe(true);
+    const finder = screen.getByRole("dialog", { name: "Find a Library document" });
+    await within(finder).findByRole("alert");
+    await act(async () => { preview.done({ id: "doc_a", files: [{ name: "body", md: "Private preview" }], mentions: [], shared_with: [] }); });
+    expect(within(finder).queryByRole("option", { name: /Private [AB]/ })).toBeNull();
+    expect(within(finder).queryByText("Private preview")).toBeNull();
   });
 
   it("a leave answered after you opened another channel leaves you there", async () => {
@@ -992,6 +1004,7 @@ describe("Chat event_reads", () => {
     const reads: { seq: number; root?: number }[] = [];
     const client = {
       docs: async () => ({ docs: [] }),
+      chatChannelPlans: async () => ({ plans: [] }),
       chatMessages: async (): Promise<ChatPageDTO> => opts.channelPage ?? {
         messages: [message(1, "first", { replies: 1 })], pending: [], more: false, have: opts.have, head: opts.head, floor: 0,
       },
@@ -1092,6 +1105,7 @@ describe("Chat event_reads", () => {
     let cached = 1;                                   // events the daemon holds; the log is all messages
     const client = {
       docs: async () => ({ docs: [] }),
+      chatChannelPlans: async () => ({ plans: [] }),
       chatMessages: async (_conv: string, q: { after?: number; limit?: number } = {}): Promise<ChatPageDTO> => {
         const from = (q.after ?? 0) + 1;
         const to = Math.min(cached, from + (q.limit ?? 50) - 1);
@@ -1337,9 +1351,7 @@ describe("Chat screens", () => {
     if (kind === "document") {
       fireEvent.click(screen.getByRole("button", { name: "Add to message" }));
       fireEvent.click(screen.getByRole("button", { name: "Link a Library document" }));
-      const pick = await screen.findByRole("combobox", { name: "Library document to link" });
-      await waitFor(() => expect(pick.querySelector('option[value="doc_plan"]')).toBeTruthy());
-      fireEvent.change(pick, { target: { value: "doc_plan" } });
+      fireEvent.click(await screen.findByRole("option", { name: /Cache plan/ }));
     }
     const text = kind === "mention" ? "@maya see attached" : "see attached";
     fireEvent.change(box, { target: { value: text } });
@@ -1976,9 +1988,7 @@ describe("Chat screens", () => {
     await waitFor(() => expect(daemon.chatSent).toHaveLength(1));
     fireEvent.click(screen.getByRole("button", { name: "Add to message" }));
     fireEvent.click(screen.getByRole("button", { name: "Link a Library document" }));
-    const pick = await screen.findByRole("combobox", { name: "Library document to link" });
-    await waitFor(() => expect(within(pick).queryByRole("option", { name: "Cache plan" })).toBeTruthy());
-    fireEvent.change(pick, { target: { value: "doc_plan" } });
+    fireEvent.click(await screen.findByRole("option", { name: /Cache plan/ }));
     await act(async () => { release.done(); });
     expect(screen.getByTestId("library-linked").dataset.doc).toBe("doc_plan");
     const text = "Reviewed by @jon. and @ana.lee. Thanks @maya.";

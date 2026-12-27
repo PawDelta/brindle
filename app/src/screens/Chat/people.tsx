@@ -86,7 +86,8 @@ export function ShareLinkedPlan({ client, conv, doc }: { client: DaemonClient; c
   const currentAccount = useDirectoryAccount(conv);
   const archived = useAppState((s) => s.chat.convs[conv]?.state === "archived");
   const membership = useAppState((s) => s.chat.rejoins.get(conv));
-  const memberKey = useChatPeople()?.memberKey;
+  const chatPeople = useChatPeople();
+  const memberKey = chatPeople?.memberKey;
   const docChange = useLibraryDocChanges(doc);
   const readMissing = useCallback(async (account: ChatAccount) => {
     const { members } = await client.chatMembers(conv, account, doc);
@@ -100,6 +101,7 @@ export function ShareLinkedPlan({ client, conv, doc }: { client: DaemonClient; c
   const [busy, setBusy] = useState(false);
   const [shares, setShares] = useState(0);   // finished shares: each reads who lacks access again
   const [failed, setFailed] = useState(false);
+  const [unknown, setUnknown] = useState(true);
   useLayoutEffect(() => {
     active.current = {};
     return () => { active.current = null; };
@@ -110,11 +112,18 @@ export function ShareLinkedPlan({ client, conv, doc }: { client: DaemonClient; c
     let live = true;
     const request = ++reads.current;
     const key = JSON.stringify(["plan-members", account, conv, doc, membership, memberKey, docChange, shares]);
-    void shared(client, key, () => readMissing(account)).then((people) => {
-      if (live && request === reads.current && !writing.current && currentAccount()) setMissing([...people]);
-    }, () => undefined);
+    setUnknown(true);
+    void shared(client, key, () => client.chatMembers(conv, account, doc)).then(({ members }) => {
+      if (live && request === reads.current && !writing.current && currentAccount()) {
+        const active = members.filter((m) => m.member !== false && !m.ai && (m.kind ?? "person") === "person");
+        const others = active.filter((m) => m.sub && m.sub !== account.sub);
+        setUnknown(!active.length || (chatPeople?.memberCount != null && chatPeople.memberCount !== active.length)
+          || active.some((m) => !m.sub || m.can_open_plan == null || (m.sub === account.sub && m.can_open_plan === false)));
+        setMissing(others.flatMap((m) => m.can_open_plan === false && m.sub ? [m.sub] : []));
+      }
+    }, () => { if (live && request === reads.current) setUnknown(true); });
     return () => { live = false; };
-  }, [client, conv, doc, archived, membership, memberKey, docChange, shares, currentAccount, readMissing]);
+  }, [client, conv, doc, archived, membership, memberKey, chatPeople?.memberCount, docChange, shares, currentAccount, readMissing]);
   const share = async () => {
     const account = currentAccount();
     if (!account || writing.current || !missing.length) return;
@@ -164,13 +173,14 @@ export function ShareLinkedPlan({ client, conv, doc }: { client: DaemonClient; c
       }
     }
   };
-  if (archived || (!missing.length && !failed)) return null;
-  return <div className="text-xs text-ink-2" aria-live="polite">
+  if (archived || (!missing.length && !failed && !unknown)) return null;
+  return <div className="text-xs text-ink-2" aria-live="polite" data-testid="linked-doc-access" data-access={unknown ? "unknown" : missing.length ? "missing" : "all"}>
     {!!missing.length && <>
-      <span>{missing.length === 1 ? "1 person in this channel can’t open this plan." : `${missing.length} people in this channel can’t open this plan.`}</span>{" "}
-      <button type="button" className="underline underline-offset-2" disabled={busy} onClick={() => void share()}>Share with channel</button>
+      <span>{missing.length === 1 ? "1 person in this conversation can’t open this document." : `${missing.length} people in this conversation can’t open this document.`}</span>{" "}
+      <button type="button" data-action="share-linked-doc" className="underline underline-offset-2" disabled={busy} onClick={() => void share()}>{chatPeople?.channel ? "Share with channel" : "Share with conversation"}</button>
     </>}
-    {failed && <p role="alert">Couldn’t give everyone access to the plan.</p>}
+    {unknown && <p>Access for this document is unknown.</p>}
+    {failed && <p role="alert">Couldn’t give everyone access to the document.</p>}
   </div>;
 }
 
