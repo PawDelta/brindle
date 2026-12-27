@@ -1849,9 +1849,22 @@ def chat_suggestions(db: DB, params: Params, body: Body) -> dict:
         got = link.api.suggestions()
     except ChatError as e:
         if e.status == 404:
-            return ChatSuggestionsDTO().to_json()
-        raise _refusal(e) from None
-    return ChatSuggestionsDTO.model_validate(got).to_json()
+            got = {}
+        else:
+            raise _refusal(e) from None
+    result = ChatSuggestionsDTO.model_validate(got).to_json()
+    cards = result["suggestions"]
+    shown = {card["suggestion"] for card in cards}
+    pending = db.conn.execute("SELECT request FROM chat_decision_intents WHERE org=? AND owner=? AND request GLOB ?",
+                              (org, sub, f"{_SUGGESTION_INTENT}*")).fetchall()
+    for row in pending:
+        suggestion = row["request"].removeprefix(_SUGGESTION_INTENT)
+        intent = db.chat_intent(org, sub, row["request"])
+        if intent and suggestion not in shown:
+            rule = intent["rule"]
+            cards.append({"suggestion": suggestion, "repo": rule["repo"], "text": rule["text"],
+                          "branches": rule.get("reviews") or 0, "people": [], "at": None})
+    return result
 
 
 def chat_decide(db: DB, params: Params, body: Body) -> dict:
@@ -1930,21 +1943,22 @@ def _add_repo_suggestion(db: DB, sub: str, link: Any, suggestion: str, want: Cha
 
     got: dict = {}
     if not intent["confirmed"]:
+        repo = intent["rule"]["repo"]
+        if replay and _repo_roots(db, [repo]).get(repo) is None:
+            raise ServiceError("no_checkout", "this machine has no checkout of that repository: open it here to "
+                                              "finish adding the rule", 409)
         try:
             got = link.api.decide(suggestion, intent["body"])
         except TransportError as e:
             raise (network_error(e) or ServiceError("unavailable", "Could not read the decision reply.", 503)) from None
         except ChatError as e:
-            settled = e.reply.get("decision") if e.status == 409 and e.code == "already_decided" else None
-            if not (replay and settled == "add:repo"):
-                if not replay and e.code == "account_changed":
-                    db.drop_unconfirmed_chat_intent(org, sub, request, intent["attempt"])
-                # A temporary refusal leaves the outcome unknown. Other replay refusals only settle
-                # the intent when they report another decision or permanently reject the saved body.
-                elif (not e.code.startswith("http_") and e.status not in (401, 408, 429)
-                      and (not replay or settled or e.status in (400, 404, 422))):
-                    _abandon_intent(db, org, sub, request, intent["attempt"], e)
-                raise _refusal(e) from None
+            if e.code == "already_decided" or (not replay and e.code == "account_changed"):
+                db.drop_unconfirmed_chat_intent(org, sub, request, intent["attempt"])
+            # A temporary refusal leaves the outcome unknown; permanent refusals discard the saved body.
+            elif (not e.code.startswith("http_") and e.status not in (401, 408, 429)
+                  and (not replay or e.status in (400, 404, 422))):
+                _abandon_intent(db, org, sub, request, intent["attempt"], e)
+            raise _refusal(e) from None
         else:
             apply = got.get("apply_in_repo")
             text = apply.get("text") if isinstance(apply, dict) else None

@@ -1942,6 +1942,8 @@ def test_a_repo_add_for_a_suggestion_no_longer_listed_is_refused_before_the_serv
     ("stopped", 500),
     ("write_failed", 500),
     ("account_changed", 503),
+    ("colleague_added", 503),
+    ("checkout_removed", 503),
 ])
 def test_repository_add_recovers_a_durable_decision(db, tmp_path, monkeypatch, outcome, status):
     from brindle import learned_rules
@@ -1952,6 +1954,7 @@ def test_repository_add_recovers_a_durable_decision(db, tmp_path, monkeypatch, o
     checkout = _checkout(db, tmp_path)
     listed = api.suggestions()
     decision = None
+    accepted_body = None
     calls = 0
     text = "Edited rule."
     applied_text = "Accepted server text." if outcome == "write_failed" else text
@@ -1960,11 +1963,11 @@ def test_repository_add_recovers_a_durable_decision(db, tmp_path, monkeypatch, o
         return {"suggestions": []} if decision else listed
 
     def decide(key, body):
-        nonlocal calls, decision
+        nonlocal calls, decision, accepted_body
         calls += 1
         if (outcome, calls) in (("first_send_refused", 1), ("replay_refused", 2)):
             raise chat_link.ChatError(429, "rate_limited")
-        if decision and body.get("expect_undecided"):
+        if decision and (decision != "our_add" or body != accepted_body):
             raise chat_link.ChatError(409, "already_decided", reply={"decision": decision})
         if outcome == "account_changed" and calls == 1:
             raise chat_link.ChatError(503, "account_changed")
@@ -1972,14 +1975,16 @@ def test_repository_add_recovers_a_durable_decision(db, tmp_path, monkeypatch, o
             raise chat_link.ChatError(403, "http_403")
         if outcome == "empty_reply" and calls == 1:
             return {}
-        decision = "add:repo"
-        if outcome in ("lost_reply", "replay_refused"):
+        if outcome == "colleague_added" and calls == 1:
             raise TransportError("lost reply")
-        if outcome == "stopped":
+        decision, accepted_body = "our_add", dict(body)
+        if outcome in ("lost_reply", "replay_refused", "colleague_added", "checkout_removed") and calls == 1:
+            raise TransportError("lost reply")
+        if outcome == "stopped" and calls == 1:
             raise OSError("daemon stopped before recording the reply")
         rule = listed["suggestions"][0]
         return {"decided": "add", "apply_in_repo": {"repo": rule["repo"],
-                                                    "text": applied_text if outcome == "write_failed" else body["text"]}}
+                                                    "text": applied_text if outcome == "write_failed" else body.get("text", rule["text"])}}
 
     def disk_full(path, data):
         raise OSError("disk full")
@@ -1997,13 +2002,25 @@ def test_repository_add_recovers_a_durable_decision(db, tmp_path, monkeypatch, o
 
     if outcome == "not_now":
         decision = "not_now"  # a teammate decided while the daemon had no answer
+    if outcome == "colleague_added":
+        decision = "add:repo"  # a teammate added different text after our request was lost
     signed_in(monkeypatch, api)  # a new link reads the same durable state
     with monkeypatch.context() as patch:
         if outcome == "write_failed":
             patch.setattr(learned_rules, "_replace_file", disk_full)
+        if outcome == "checkout_removed":
+            patch.setattr("brindle.daemon.routes_chat._repo_roots", lambda db, addresses: {})
         read = client.get("/v1/chat/suggestions")
     assert read.status_code == 200, read.text
-    assert bool(read.json()["suggestions"]) == (outcome == "account_changed")
+    cards = read.json()["suggestions"]
+    assert bool(cards) == (outcome in ("account_changed", "write_failed", "checkout_removed", "replay_refused"))
+    if outcome in ("write_failed", "checkout_removed"):
+        assert cards[0]["repo"] == listed["suggestions"][0]["repo"]
+        assert cards[0]["text"] == (applied_text if outcome == "write_failed" else text)
+    if outcome == "checkout_removed":
+        assert calls == 1 and not learned_rules.written_team_rule(str(checkout), "sg_1")
+        assert db.chat_intent(ORG, api.sub, "suggestion:sg_1") is not None
+        return
     if outcome == "replay_refused":
         assert not learned_rules.written_team_rule(str(checkout), "sg_1")
         assert client.get("/v1/chat/suggestions").status_code == 200
@@ -2013,11 +2030,13 @@ def test_repository_add_recovers_a_durable_decision(db, tmp_path, monkeypatch, o
         assert added.status_code == 200, added.text
 
     path = learned_rules.written_team_rule(str(checkout), "sg_1")
-    if outcome in ("not_now", "account_changed"):
+    if outcome in ("not_now", "account_changed", "colleague_added"):
         assert path is None
     else:
         assert path and path.read_text().count("Pin the parser." if outcome == "stopped" else applied_text) == 1
     assert client.get("/v1/chat/suggestions").status_code == 200
+    if outcome == "colleague_added":
+        assert db.chat_intent(ORG, api.sub, "suggestion:sg_1") is None
     assert calls == {"account_changed": 1, "write_failed": 1, "replay_refused": 3}.get(outcome, 2)
 
 
