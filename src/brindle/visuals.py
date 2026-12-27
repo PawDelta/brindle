@@ -884,9 +884,7 @@ def _version_payload(before: str | None, after: str) -> str:
     return json.dumps(changes, ensure_ascii=False, separators=(",", ":"))
 
 
-def _saved_text(db: DB, visual_id: str) -> str | None:
-    rows = db.conn.execute("SELECT saved, checksum, payload FROM kept_visual_versions WHERE visual_id=? ORDER BY rev",
-                           (visual_id,)).fetchall()
+def _saved_texts(rows):
     value = None
     for row in rows:
         if not row["saved"]:
@@ -904,13 +902,16 @@ def _saved_text(db: DB, visual_id: str) -> str | None:
             value = "".join(out)
         if hashlib.sha256(value.encode("utf-8")).hexdigest() != row["checksum"]:
             raise RuntimeError("kept visual version checksum mismatch")
-    return value
+        yield value
 
 
 def _unarchived_revisions(db: DB, v: dict) -> bool:
     """Whether a source page still available has no saved or refused archive row."""
     if v["kind"] == "plan":
-        revisions = [row[0] for row in db.conn.execute("SELECT rev FROM plan_revisions WHERE plan_id=?", (v["id"],))]
+        from brindle import plan_docs
+
+        revisions = [row[0] for row in db.conn.execute(
+            f"SELECT rev FROM plan_revisions WHERE plan_id=? AND {plan_docs.REVISION}", (v["id"],))]
         if not revisions and v["rev"]:
             revisions = [v["rev"]]
     else:
@@ -947,36 +948,53 @@ def _prune_source_revisions_locked(db: DB, v: dict) -> None:
         log.warning("brindle: couldn't prune old revisions for %s", v["id"], exc_info=True)
 
 
-def _save_kept_versions(db: DB, c, v: dict, repo: str, current_html: str, at: float) -> None:
-    """Append all still-available source revisions, refusing each secret-bearing page."""
+def _save_kept_versions(c, v: dict, current_html: str, at: float, bookmark: tuple[int, bytes] | None) -> None:
+    """Archive available revisions and the old bookmark, refusing each secret-bearing page."""
+    rows = c.execute("SELECT rev, saved, checksum, payload FROM kept_visual_versions WHERE visual_id=? ORDER BY rev",
+                     (v["id"],)).fetchall()
+    existing = {row["rev"]: row["saved"] for row in rows}
+    revisions = {}
     if v["kind"] == "plan":
         from brindle import plan_docs, plans
 
-        revisions = []
         for r in c.execute("SELECT rev, author, COALESCE(title, ?) AS title, markdown"
-                           " FROM plan_revisions WHERE plan_id=? ORDER BY rev", (v["title"], v["id"])):
-            revisions.append((r["rev"], r["author"], plans._page(r["title"], r["markdown"])))
+                           f" FROM plan_revisions WHERE plan_id=? AND {plan_docs.REVISION}", (v["title"], v["id"])):
+            revisions[r["rev"]] = (r["author"], plans._page(r["title"], r["markdown"]))
         if not revisions and v["rev"]:
-            revisions.append((v["rev"], v["by_agent"], current_html))
+            revisions[v["rev"]] = (v["by_agent"], current_html)
     else:
-        revisions = []
         for rev in range(1, v["rev"] + 1):
             source = page_path(v["repo_root"], v["root_id"], v["id"], rev)
-            if source.is_file():
+            if rev not in existing and source.is_file():
                 author = v["by_agent"] if rev == v["rev"] else None
-                revisions.append((rev, author, source.read_text(encoding="utf-8")))
-    existing = {row[0] for row in c.execute("SELECT rev FROM kept_visual_versions WHERE visual_id=?", (v["id"],))}
-    previous = _saved_text(db, v["id"])
-    for rev, author, content in revisions:
+                revisions[rev] = (author, source.read_text(encoding="utf-8"))
+        # HTML uses the card revision. Plans have their own revision numbers and stored text.
+        if bookmark is not None and bookmark[0] not in existing:
+            rev, content = bookmark
+            author, _ = revisions.get(rev, (None, None))
+            revisions[rev] = (author, content.decode("utf-8"))
+
+    saved_texts = _saved_texts(rows)
+    previous = None
+    rebase = False
+    for rev in sorted(revisions.keys() | existing.keys()):
         if rev in existing:
+            if existing[rev]:
+                content = next(saved_texts)
+                if rebase:
+                    # This delta used the old predecessor. Later deltas still have theirs.
+                    c.execute("UPDATE kept_visual_versions SET payload=? WHERE visual_id=? AND rev=?",
+                              (_version_payload(previous, content), v["id"], rev))
+                previous, rebase = content, False
             continue
+        author, content = revisions[rev]
         refused = secret_finding(content, "the page") is not None
         checksum = hashlib.sha256(content.encode("utf-8")).hexdigest() if not refused else None
         payload = _version_payload(previous, content) if not refused else None
         c.execute("INSERT INTO kept_visual_versions (visual_id, rev, at, by, saved, checksum, payload)"
                   " VALUES (?,?,?,?,?,?,?)", (v["id"], rev, at, author, int(not refused), checksum, payload))
         if not refused:
-            previous = content
+            previous, rebase = content, True
 
 
 def refresh_kept(db: DB, visual_id: str) -> None:
@@ -1048,24 +1066,26 @@ def _keep_locked(db: DB, visual_id: str, *, refresh: bool = False) -> dict:
                     and not _unarchived_revisions(db, v)):
                 return v
             name = _session_name(db, v["root_id"])
+            if not refresh:
+                _refuse_secrets([("the page", html)])
             _refuse_secrets([("the title", v["title"]),
                              ("the answer's note", (v["answer"] or {}).get("note")), ("the session's name", name)])
-            refused_page = secret_finding(html, "the page") is not None
+            refused_page = refresh and secret_finding(html, "the page") is not None
             old_page = path.read_bytes() if path.is_file() else None
             now = time.time()
+            if had is None:
+                c.execute("INSERT INTO kept_visuals (id, title, from_session, from_session_name, repo, rev, answer,"
+                          " kept_at) VALUES (?,?,?,?,?,?,?,?)",
+                          (v["id"], v["title"], v["root_id"], name, repo, v["rev"], answer, now))
+            bookmark = (had["rev"], old_page) if had is not None and old_page is not None else None
+            _save_kept_versions(c, v, html, now, bookmark)
             _private_dir(kept_root(repo).parent)
             if not refused_page:
                 _write_atomic(path, html.encode("utf-8"))
                 wrote_page = True
-            if not refused_page or had is None:
-                # The unsafe revision is recorded below, but an existing
-                # bookmark's metadata and last saved page stay together.
-                c.execute("INSERT INTO kept_visuals (id, title, from_session, from_session_name, repo, rev, answer,"
-                          " kept_at) VALUES (?,?,?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET title=excluded.title,"
-                          " rev=excluded.rev, answer=excluded.answer",
-                          (v["id"], v["title"], v["root_id"], name, repo,
-                           v["rev"], answer, now))
-            _save_kept_versions(db, c, v, repo, html, now)
+                if had is not None:
+                    c.execute("UPDATE kept_visuals SET title=?, rev=?, answer=? WHERE id=?",
+                              (v["title"], v["rev"], answer, v["id"]))
             c.execute("UPDATE visuals SET kept_at=COALESCE(kept_at, ?) WHERE id=?", (now, v["id"]))
     except BaseException:
         if wrote_page and path is not None:
@@ -1138,20 +1158,8 @@ def kept_page(db: DB, kept_id: str, rev: int | None = None) -> Path | bytes:
         rows = db.conn.execute("SELECT rev, saved, checksum, payload FROM kept_visual_versions"
                                " WHERE visual_id=? AND rev<=? ORDER BY rev", (kept_id, rev)).fetchall()
         value = None
-        for item in rows:
-            if not item["saved"]:
-                continue
-            if value is None:
-                value = item["payload"]
-            else:
-                out, at = [], 0
-                for start, end, replacement in json.loads(item["payload"]):
-                    out.extend((value[at:start], replacement))
-                    at = end
-                out.append(value[at:])
-                value = "".join(out)
-            if hashlib.sha256(value.encode("utf-8")).hexdigest() != item["checksum"]:
-                raise RuntimeError("kept visual version checksum mismatch")
+        for value in _saved_texts(rows):
+            pass
         if value is None:
             raise ServiceError("not_found", "no such saved kept version", 404)
         return value.encode("utf-8")
