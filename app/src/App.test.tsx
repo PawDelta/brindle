@@ -1658,6 +1658,18 @@ describe("App", () => {
     await waitFor(() => expect(alone()).toBe(false));
     expect(screen.queryByRole("region", { name: "Inbox" })).toBeNull();
     expect(within(screen.getByRole("list", { name: "Channels" })).getByRole("button", { name: /general/ }).getAttribute("aria-current")).toBeTruthy();
+
+    // Chat switched off for the team: its list only says so, beside the session and never beside the Inbox.
+    act(() => store.dispatch({ type: "chat_state", state: { on: false, why_off: "chat_off", org: "org_a", was_on: true, conversations: [] } }));
+    for (const over of [null, /^Library/]) {
+      fireEvent.click(link(/^Inbox/));
+      await screen.findByRole("region", { name: "Inbox" });
+      if (over) fireEvent.click(link(over));
+      fireEvent.click(link(/^Chat/));
+      await screen.findByRole("region", { name: "Session" });
+      expect(within(panel).getByTestId("chat-off")).toBeTruthy();
+      expect(screen.queryByRole("region", { name: "Inbox" })).toBeNull();
+    }
   });
 
   it.each(["went through", "was refused"])("a draft survives a look at the Inbox, and can't be sent again from there while its start is out: one that %s", async (end) => {

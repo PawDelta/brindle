@@ -1046,8 +1046,11 @@ export function Sidebar({ route, navigate, refresh, openUrl, onBackFromSettings,
   const swapped = railOpen || libraryOpen;
   const showPanel = (next: List) => (e: ReactMouseEvent<HTMLButtonElement>) => {
     opener.current = e.currentTarget;
-    // With Team chat off its list only says so: there is no page to open.
-    if (placeOf(swapped ? under.current : route) === next || (next === "chat" && !chatOn)) {
+    const from = placeOf(swapped ? under.current : route);
+    // With Team chat off its list only says so: there is no page to open. It shows beside the page, or
+    // beside the session's from the Inbox, which stands alone.
+    const off = next === "chat" && !chatOn;
+    if (from === next || (off && from !== "inbox")) {
       setPlace(next);
       setPanel(next);
       if (swapped) {
@@ -1056,7 +1059,7 @@ export function Sidebar({ route, navigate, refresh, openUrl, onBackFromSettings,
       } else setPeek(narrow && !(peek && place === next));
       return;
     }
-    const to = pageOf(next);
+    const to = pageOf(off ? "sessions" : next);
     asked.current = { list: next, to };
     navigate(to);
   };
