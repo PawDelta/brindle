@@ -8,7 +8,7 @@ import { chatAccountFresh, chatCreationFresh, type ChatAccount } from "../../sto
 import { useStore } from "../../store/useStore";
 import { newClientId } from "../Chat/Pending";
 import { useDraftLink, useDraftText } from "../Session/Chat/Composer";
-import { readSaved, saveDurably, storageKey } from "./inboxDrafts";
+import { readSaved, savedItemIds, saveDurably, storageKey } from "./inboxDrafts";
 import type { SentWorkItem } from "./items";
 
 function dateLabel(value?: string | null) {
@@ -27,7 +27,8 @@ function dateLabel(value?: string | null) {
 
 export function useSetAside(account?: ChatAccount | null) {
   const [, redraw] = useState(0);
-  return (item: SentWorkItem) => {
+  const refreshAside = () => redraw((n) => n + 1);
+  const setAside = (item: SentWorkItem) => {
     if (!item.set_aside || !item.set_aside_at || !account) return;
     const key = storageKey({
       owner: JSON.stringify([account.org, account.sub]),
@@ -39,21 +40,35 @@ export function useSetAside(account?: ChatAccount | null) {
       date: dateLabel(item.set_aside_until),
       accept() {
         saveDurably(key, true);
-        redraw((n) => n + 1);
+        refreshAside();
       },
     };
   };
+  return { setAside, refreshAside };
 }
 
 type Person = ChatPrincipalDTO & { sub: string };
-type Replacement = { person: Person; conv: string; id: string; phase: "sending" | "created" | "settled" | "done" };
+type Replacement = {
+  person: Person; conv: string; id: string; phase: "sending" | "created" | "settled" | "done";
+  title?: string; assignee?: SentWorkItem["to_person"]; ended?: boolean;
+};
 const changes = new Set<string>();
-const replacementKey = (account: ChatAccount, item: SentWorkItem) => storageKey({
+const replacementKey = (account: ChatAccount, item: Pick<SentWorkItem, "request_id">) => storageKey({
   owner: JSON.stringify([account.org, account.sub]), item: `replacement:${item.request_id}`,
 });
 export function hasUnfinishedReplacement(account: ChatAccount, item: SentWorkItem) {
   const saved = readSaved<Replacement>(replacementKey(account, item));
   return !!saved && saved.phase !== "done";
+}
+export function missingReplacements(account: ChatAccount, present: Set<string>): SentWorkItem[] {
+  const rows: SentWorkItem[] = [];
+  for (const request_id of savedItemIds(JSON.stringify([account.org, account.sub]), "replacement:")) {
+    if (!request_id || present.has(request_id)) continue;
+    const saved = readSaved<Replacement>(replacementKey(account, { request_id }));
+    if (!saved?.person?.sub || !saved.id || !saved.conv || saved.phase === "done") continue;
+    rows.push({ kind: "sent_work_request", request_id, reason: saved.title || request_id, to_person: saved.assignee });
+  }
+  return rows;
 }
 type Name = { name?: string | null; handle?: string | null };
 const name = (p: Name) => p.name || p.handle || "A teammate";
@@ -85,7 +100,8 @@ export interface SetAsideChat {
   navigate?: (route: Route) => void;
 }
 
-export function SetAsideActions({ item, noteId, alert, chat }: {
+export function SetAsideActions({ item, noteId, alert, chat, onResolved }: {
+  onResolved(): void;
   item: SentWorkItem;
   noteId: string;
   alert?: { date: string | null; accept(): void };
@@ -109,9 +125,9 @@ export function SetAsideActions({ item, noteId, alert, chat }: {
   const returnFocus = useRef(false);
   const mounted = useRef(false);
   const current = () => mounted.current && chatAccountFresh(store.getState().chat, account);
-  const rowCurrent = (requireAside = false) => current() && store.getState().inbox.some((row) => row.kind === item.kind
+  const rowCurrent = () => current() && store.getState().inbox.some((row) => row.kind === item.kind
     && row.request_id === item.request_id && row.to_person?.sub === item.to_person?.sub
-    && (!requireAside || (row.set_aside && row.set_aside_at === item.set_aside_at)));
+    && row.set_aside && row.set_aside_at === item.set_aside_at);
   useLayoutEffect(() => {
     mounted.current = true;
     return () => { mounted.current = false; };
@@ -126,14 +142,17 @@ export function SetAsideActions({ item, noteId, alert, chat }: {
     if (replacement && document.activeElement === document.body) progress.current?.focus();
   }, [replacement]);
 
-  async function loadSource() {
+  async function loadSource(attempt?: Replacement) {
     const got = await client.chatRequest(item.request_id, account);
+    // Older attempts only have the original request ID when the feed row is gone.
+    const assignee = attempt?.assignee?.sub ?? item.to_person?.sub;
     if (got.request !== item.request_id || got.mine !== "sender" || got.from?.sub !== account.sub
-      || got.to?.sub !== item.to_person?.sub) throw new Error("This request has changed.");
+      || (assignee ? got.to?.sub !== assignee : !attempt)) throw new Error("This request has changed.");
     return got;
   }
 
   useEffect(() => {
+    if (replacement) return;
     let live = true;
     void loadSource().then((got) => {
       if (live && current()) setSource(got);
@@ -141,10 +160,10 @@ export function SetAsideActions({ item, noteId, alert, chat }: {
       if (live && current()) setSourceUnavailable(true);
     });
     return () => { live = false; };
-  }, [client, key, item.set_aside_at]);
+  }, [client, key, item.set_aside_at, replacement]);
 
   useLayoutEffect(() => {
-    if (!message || !rowCurrent(true)) return;
+    if (!message || !rowCurrent()) return;
     if (message.doc && linked && linked.id !== message.doc) {
       setError("This conversation already has a different link in its draft.");
     } else {
@@ -160,7 +179,7 @@ export function SetAsideActions({ item, noteId, alert, chat }: {
     const before = store.getState().chat.rejoins;
     const made = await client.chatCreate({ type: "dm", members: [{ kind: "person", id: sub }] }, account);
     const now = store.getState().chat;
-    if (!rowCurrent(true) || !chatCreationFresh(now, before, made.conv)) throw new Error("That conversation changed.");
+    if (!rowCurrent() || !chatCreationFresh(now, before, made.conv)) throw new Error("That conversation changed.");
     store.dispatch({ type: "chat_conv", conv: made.conv, row: { ...made, ...now.convs[made.conv] } });
     return made.conv;
   }
@@ -174,14 +193,14 @@ export function SetAsideActions({ item, noteId, alert, chat }: {
       setPicking(false);
       return;
     }
-    if (!rowCurrent(!attempt) || changes.has(key)) return;
+    if (changes.has(key) || !(attempt ? current() : rowCurrent())) return;
     changes.add(key);
     setBusy(true);
     setError("");
     try {
       if (!person) {
         const original = await loadSource();
-        if (!rowCurrent(true)) return;
+        if (!rowCurrent()) return;
         const conv = await openDirect(item.to_person!.sub);
         setMessage({ conv, title: original.title || item.detail || item.reason, doc: planOf(original) });
         return;
@@ -193,27 +212,28 @@ export function SetAsideActions({ item, noteId, alert, chat }: {
       };
       if (!attempt) {
         const original = await loadSource();
-        if (!rowCurrent(true)) return;
+        if (!rowCurrent()) return;
         if (!original.conv || original.state !== "submitted" || original.offer === "part" || original.via) {
           throw new Error("The original request is no longer available to move.");
         }
         const asked = await previouslyAsked(client, account, original);
-        if (!rowCurrent(true)) return;
+        if (!rowCurrent()) return;
         if (asked.has(person.sub)) throw new Error(`${name(person)} already has this request.`);
         const roster = await client.chatMembers(original.conv, account);
-        if (!rowCurrent(true)) return;
+        if (!rowCurrent()) return;
         const inConversation = roster.members.some((member) => member.sub === person.sub && member.member !== false);
         const conv = inConversation ? original.conv : await openDirect(person.sub);
         const plan = planOf(original);
         if (plan) {
           const eligible = await client.chatMembers(conv, account, plan);
-          if (!rowCurrent(true)) return;
+          if (!rowCurrent()) return;
           if (!eligible.members.some((member) => member.sub === person.sub && member.member !== false && member.can_take_plan === true)) {
             throw new Error(`${name(person)} can’t take this request.`);
           }
         }
-        if (!rowCurrent(true)) return;
-        attempt = record({ person, conv, id: newClientId(), phase: "sending" });
+        if (!rowCurrent()) return;
+        attempt = record({ person, conv, id: newClientId(), phase: "sending",
+          title: original.title || item.detail || item.reason, assignee: item.to_person });
       }
       if (attempt.phase === "done" || attempt.phase === "settled") {
         setReplacement(attempt);
@@ -238,26 +258,27 @@ export function SetAsideActions({ item, noteId, alert, chat }: {
         }
         attempt = record({ ...attempt, phase: "created" });
       }
-      if (!rowCurrent()) return;
-      const original = await loadSource();
-      if (!rowCurrent()) return;
-      if (original.state !== "submitted" && original.state !== "canceled") {
-        record({ ...attempt, phase: "settled" });
+      if (!current()) return;
+      const original = await loadSource(attempt);
+      if (!current()) return;
+      if (!original.state) throw new Error("This request has changed.");
+      if (original.state !== "submitted") {
+        record({ ...attempt, phase: "settled", ended: ["canceled", "completed", "failed"].includes(original.state) });
         return;
       }
-      if (original.state !== "canceled") {
-        const result = await client.chatAct(item.request_id, { action: "delete" }, account);
-        if (result.pending || result.request.request !== item.request_id || result.request.state !== "canceled") {
-          throw new Error("The withdrawal hasn’t been confirmed.");
-        }
+      const result = await client.chatAct(item.request_id, { action: "delete" }, account);
+      if (result.pending || result.request.request !== item.request_id || result.request.state !== "canceled") {
+        throw new Error("The withdrawal hasn’t been confirmed.");
       }
       record({ ...attempt, phase: "done" });
+      if (current()) onResolved();
       await refresh();
     } catch (failure) {
       if (!current()) return;
       const saved = readSaved<Replacement>(key);
       if (saved?.phase === "created") setError(`${name(saved.person)} was asked. The original withdrawal hasn’t been confirmed.`);
-      else if (saved?.phase === "sending") setError("The new request hasn’t been confirmed. The original is still in place.");
+      else if (saved?.phase === "sending") setError(rowCurrent()
+        ? "The new request hasn’t been confirmed. The original is still in place." : "The new request hasn’t been confirmed.");
       else setError(failure instanceof Error ? failure.message : "Couldn’t update the request.");
     } finally {
       changes.delete(key);
@@ -271,7 +292,7 @@ export function SetAsideActions({ item, noteId, alert, chat }: {
     setError("");
   };
   const startPicking = async () => {
-    if (busy || !rowCurrent(true)) return;
+    if (busy || !rowCurrent()) return;
     setError("");
     if (source) {
       setPicking(true);
@@ -280,12 +301,12 @@ export function SetAsideActions({ item, noteId, alert, chat }: {
     setBusy(true);
     try {
       const got = await loadSource();
-      if (!rowCurrent(true)) return;
+      if (!rowCurrent()) return;
       setSource(got);
       if (got.conv && !got.via && got.offer !== "part" && got.state === "submitted") setPicking(true);
       else setError("The original request is no longer available to move.");
     } catch (failure) {
-      if (rowCurrent(true)) setError(failure instanceof Error ? failure.message : "Couldn’t read the request.");
+      if (rowCurrent()) setError(failure instanceof Error ? failure.message : "Couldn’t read the request.");
     } finally {
       if (current()) setBusy(false);
     }
@@ -294,6 +315,7 @@ export function SetAsideActions({ item, noteId, alert, chat }: {
     {alert && item.set_aside_note && <p id={noteId}><q>{item.set_aside_note}</q></p>}
     {replacement ? <div className="iq-acts">
       <p ref={progress} role="status" tabIndex={-1}>{replacement.phase === "done" ? `Asked ${name(replacement.person)} and withdrew the original.`
+        : replacement.ended ? `${name(replacement.person)} was asked. The original request had already ended.`
         : replacement.phase === "settled" ? `${name(replacement.person)} was asked. The original request can no longer be withdrawn.`
         : replacement.phase === "created" ? `${name(replacement.person)} was asked.` : `Waiting to confirm the request to ${name(replacement.person)}.`}</p>
       {replacement.phase === "settled" && <button type="button" className="btn btn-quiet text-xs" onClick={(event) => {
@@ -301,6 +323,7 @@ export function SetAsideActions({ item, noteId, alert, chat }: {
           alert?.accept();
           saveDurably(key, { ...replacement, phase: "done" });
           setReplacement(undefined);
+          onResolved();
           event.currentTarget.closest(".inbox-shelf-item")?.querySelector<HTMLButtonElement>(".inbox-shelf-row")?.focus();
         } catch {
           setError("Couldn’t dismiss this notice.");
@@ -341,7 +364,7 @@ function AskElse({ client, account, source, assignee, busy, close, confirm }: {
   const id = useId();
   const [query, setQuery] = useState("");
   const [choice, choose] = useState<Person>();
-  const [index, setIndex] = useState(0);
+  const [index, setIndex] = useState(-1);
   const [data, setData] = useState<{ members: Person[]; asked: Set<string> }>();
   const [results, setResults] = useState<{ q: string; people: Person[] }>();
   const [problem, setProblem] = useState("");
@@ -370,7 +393,7 @@ function AskElse({ client, account, source, assignee, busy, close, confirm }: {
 
   const ready = !!data && (!q || results?.q === q);
   const people = ready ? (q ? results!.people : data.members).filter((p) => !data.asked.has(p.sub)) : [];
-  const selected = q && people.length ? Math.min(index, people.length - 1) : -1;
+  const selected = Math.min(index, people.length - 1);
   const channel = source.conv ? store.getState().chat.convs[source.conv] : undefined;
   const origin = channel?.name ? `in #${channel.name}` : "in this conversation";
   useLayoutEffect(() => {
@@ -398,16 +421,17 @@ function AskElse({ client, account, source, assignee, busy, close, confirm }: {
           aria-activedescendant={selected < 0 ? undefined : `${id}-person-${selected}`}
           value={query} onChange={(event) => {
             setQuery(event.currentTarget.value);
-            setIndex(0);
+            setIndex(event.currentTarget.value.trim() ? 0 : -1);
             setProblem("");
           }} onKeyDown={(event) => {
-            if (selected < 0) return;
-            if (event.key === "Enter") {
+            if (!people.length) return;
+            if (event.key === "Enter" && selected >= 0) {
               event.preventDefault();
               choose(people[selected]);
             } else if (event.key === "ArrowDown" || event.key === "ArrowUp") {
               event.preventDefault();
-              setIndex((selected + (event.key === "ArrowDown" ? 1 : people.length - 1)) % people.length);
+              setIndex(event.key === "ArrowDown" ? (selected + 1) % people.length
+                : selected <= 0 ? people.length - 1 : selected - 1);
             }
           }} />
         <button type="button" className="btn btn-quiet text-xs" onClick={close}>Cancel</button>

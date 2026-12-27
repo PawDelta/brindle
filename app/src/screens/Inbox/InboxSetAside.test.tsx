@@ -92,9 +92,13 @@ it("confirms a keyboard-selected replacement once and can finish a failed withdr
   await shelf.findByRole("option", { name: /Ana Ruiz/ });
   fireEvent.keyDown(input, { key: "Enter" });
   expect(shelf.queryByRole("button", { name: /Ask Ana/ })).toBeNull();
-  fireEvent.change(input, { target: { value: "dan" } });
-  await shelf.findByRole("option", { name: /Daniel Osei/ });
+  fireEvent.keyDown(input, { key: "ArrowDown" });
   fireEvent.keyDown(input, { key: "Enter" });
+  fireEvent.click(shelf.getByRole("button", { name: /Remove Ana/ }));
+  const search = shelf.getByRole("combobox");
+  fireEvent.change(search, { target: { value: "dan" } });
+  await shelf.findByRole("option", { name: /Daniel Osei/ });
+  fireEvent.keyDown(search, { key: "Enter" });
   expect(daemon.data.chat!.requests).toHaveLength(1);
   expect(daemon.data.chat!.state.conversations).toHaveLength(1);
 
@@ -124,6 +128,42 @@ it("confirms a keyboard-selected replacement once and can finish a failed withdr
   const reopened = await openShelf();
   fireEvent.click(reopened.getByRole("button", { name: "Finish withdrawal" }));
   await waitFor(() => expect(daemon.data.chat!.requests?.map((r) => r.state)).toEqual(["canceled", "submitted"]));
+});
+
+it("recovers a lost ask reply after the canceled original leaves the shelf", async () => {
+  const { client, daemon, sync, open } = setup();
+  const realAsk = client.chatAskTeammate.bind(client);
+  vi.spyOn(client, "chatAskTeammate").mockImplementationOnce(async (...args) => {
+    await realAsk(...args);
+    throw new Error("The reply was lost");
+  });
+  const first = open();
+  const shelf = await openShelf();
+  fireEvent.click(await shelf.findByRole("button", { name: "Ask someone else" }));
+  fireEvent.click(await shelf.findByRole("option", { name: /Ana Ruiz/ }));
+  fireEvent.click(shelf.getByRole("button", { name: "Ask Ana" }));
+  await shelf.findByRole("alert");
+  first.unmount();
+  daemon.data.chat!.requests![0].state = "canceled";
+  daemon.data.inbox = [];
+  await act(() => sync.refresh());
+  for (const other of [setup("other-org"), setup("org", "other-owner")]) {
+    other.daemon.data.inbox = [];
+    await act(() => other.sync.refresh());
+    const view = other.open();
+    expect(screen.queryByText(request.detail!)).toBeNull();
+    view.unmount();
+  }
+  const resumed = open();
+  const checking = await openShelf();
+  expect(checking.getByText(request.detail!)).toBeTruthy();
+  fireEvent.click(checking.getByRole("button", { name: "Check and finish" }));
+  fireEvent.click(await checking.findByRole("button", { name: "Dismiss" }));
+  expect(daemon.data.chat!.requests?.map((r) => r.state)).toEqual(["canceled", "submitted"]);
+  expect(screen.queryByText(request.detail!)).toBeNull();
+  resumed.unmount();
+  open();
+  expect(screen.queryByText(request.detail!)).toBeNull();
 });
 
 it("opens the assignee’s direct message with a draft about the request", async () => {
