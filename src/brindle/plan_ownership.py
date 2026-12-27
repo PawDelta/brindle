@@ -3212,7 +3212,7 @@ def _attach(db, plan_id: str, root_id: str, *, view: dict | None = None, block: 
             except OSError as e:
                 raise ServiceError("plan_pages", f"Couldn't move the saved pages of plan {plan_id}, so it stays "
                                    f"in session {old}. Link it again.", 409) from e
-        if old != root_id or feedback is not None:
+        if old != root_id or feedback is not None or title is not None:    # or its text was replaced
             linked = _queue_linked(db, c, plan_id, root_id, block, feedback)
         # Milestone work the session queued before the plan was building there, as a Build links it.
         plans._link_queued_milestones(db, c, root_id)

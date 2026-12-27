@@ -251,6 +251,18 @@ def test_a_running_milestone_task_counts_as_the_plans_work(db, session, monkeypa
     assert po.ship(db, pid, "approved")["phase"] == "building"
 
 
+@pytest.mark.variant("already in this session, but at an older version: its supervisor must hear the text changed")
+def test_a_link_that_brings_a_newer_version_tells_the_session_holding_the_plan(db, session, board):
+    boss, _ = session
+    pid = po.import_plan(db, DOC, {**VIEW, "rev": 2, "markdown": VIEW["markdown"] + "\n\nOlder."}, ownership("build"),
+                         root_id=boss.id)
+    for _ in range(2):      # a repeat says nothing again
+        po.link_session(db, DOC, boss.id)
+    assert "Older." not in plans.get(db, pid)["markdown"]
+    assert db.conn.execute("SELECT COUNT(*) FROM inbox WHERE agent_id=? AND body LIKE '%Read it with read_plan%'",
+                           (boss.id,)).fetchone()[0] == 1
+
+
 @pytest.mark.variant("imported by the link: the work this session queued before it goes on its card too")
 def test_a_milestone_task_queued_before_an_import_goes_on_its_card(db, session, board):
     boss, _ = session
