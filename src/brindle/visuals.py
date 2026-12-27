@@ -928,20 +928,23 @@ def _prune_source_revisions_locked(db: DB, v: dict) -> None:
     last_old = v["rev"] - KEEP_REVISIONS
     if last_old < 1:
         return
-    is_kept = db.conn.execute("SELECT 1 FROM kept_visuals WHERE id=?", (v["id"],)).fetchone() is not None
-    if is_kept:
-        archived = {row[0] for row in db.conn.execute(
-            "SELECT rev FROM kept_visual_versions WHERE visual_id=? AND rev<=?", (v["id"], last_old))}
-    else:
-        archived = None
-    directory = page_path(v["repo_root"], v["root_id"], v["id"], 1).parent
-    for source in directory.glob("r*.html"):
-        match = re.fullmatch(r"r([1-9][0-9]*)\.html", source.name)
-        if match is None:
-            continue
-        rev = int(match[1])
-        if rev <= last_old and (archived is None or rev in archived):
-            source.unlink(missing_ok=True)
+    try:
+        is_kept = db.conn.execute("SELECT 1 FROM kept_visuals WHERE id=?", (v["id"],)).fetchone() is not None
+        if is_kept:
+            archived = {row[0] for row in db.conn.execute(
+                "SELECT rev FROM kept_visual_versions WHERE visual_id=? AND rev<=?", (v["id"], last_old))}
+        else:
+            archived = None
+        directory = page_path(v["repo_root"], v["root_id"], v["id"], 1).parent
+        for source in directory.glob("r*.html"):
+            match = re.fullmatch(r"r([1-9][0-9]*)\.html", source.name)
+            if match is None:
+                continue
+            rev = int(match[1])
+            if rev <= last_old and (archived is None or rev in archived):
+                source.unlink(missing_ok=True)
+    except Exception:  # the kept rows already committed; a later pass can prune the backlog
+        log.warning("brindle: couldn't prune old revisions for %s", v["id"], exc_info=True)
 
 
 def _save_kept_versions(db: DB, c, v: dict, repo: str, current_html: str, at: float) -> None:
@@ -1015,7 +1018,7 @@ def keep(db: DB, visual_id: str, *, refresh: bool = False) -> dict:
     """Keep or refresh a page while serializing file compensation with Unkeep."""
     with kept_mutation_lock(db, visual_id):
         result = _keep_locked(db, visual_id, refresh=refresh)
-        _prune_source_revisions_locked(db, get(db, visual_id))
+        _prune_source_revisions_locked(db, result)
         return result
 
 
@@ -1213,6 +1216,16 @@ def plan_visual_deletion_candidates(c, plan: dict, links: set[str] | None = None
         " AND kind<>'plan' AND NOT EXISTS (SELECT 1 FROM agents a WHERE a.id=visuals.root_id))",
         (plan["id"], json.dumps(list(unused))),
     )
+    return {row[0] for row in rows}
+
+
+def plan_visual_deletion_lock_ids(c, plan_id: str) -> set[str]:
+    """Existing rows to lock before a plan's Library copy is deleted."""
+    possible = plan_visual_links(c, plan_id) | {plan_id}
+    if not possible:
+        return set()
+    rows = c.execute("SELECT id FROM visuals WHERE id IN (SELECT value FROM json_each(?))",
+                     (json.dumps(list(possible)),))
     return {row[0] for row in rows}
 
 

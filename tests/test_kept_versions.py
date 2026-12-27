@@ -70,6 +70,33 @@ def test_small_kept_edit_stores_only_its_change(db, kept_session):
     assert visuals.kept_page(db, current["id"], 2).decode() == revised
 
 
+@pytest.mark.slow("exercise a kept write with a denied source-file prune")
+def test_source_prune_failure_does_not_fail_a_committed_keep(db, kept_session, monkeypatch):
+    ws, boss = kept_session
+    current = visuals.publish(db, boss, "Board", "<p>one</p>")
+    visuals.publish(db, boss, "Board", "<p>two</p>", visual_id=current["id"])
+    monkeypatch.setattr(visuals, "KEEP_REVISIONS", 1)
+    old_source = visuals.page_path(ws.repo_root, boss.id, current["id"], 1)
+    real_unlink = Path.unlink
+
+    def fail_old_source(path, *args, **kwargs):
+        if path == old_source:
+            raise PermissionError("source revision is read-only")
+        return real_unlink(path, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "unlink", fail_old_source)
+
+    visuals.keep(db, current["id"])
+
+    assert visuals.get_kept(db, current["id"])["rev"] == 2
+    assert [row["rev"] for row in visuals.kept_versions(db, current["id"])] == [2, 1]
+    assert visuals.kept_page(db, current["id"], 1).decode() == "<p>one</p>"
+    assert old_source.is_file()
+    monkeypatch.setattr(Path, "unlink", real_unlink)
+    visuals.keep(db, current["id"], refresh=True)
+    assert not old_source.exists()
+
+
 def test_unkeep_deletes_kept_versions(db, kept_session):
     _, boss = kept_session
     current = visuals.publish(db, boss, "Board", "<p>one</p>")

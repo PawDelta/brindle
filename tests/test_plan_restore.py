@@ -2,7 +2,7 @@ import copy
 import os
 import shutil
 import threading
-from contextlib import closing
+from contextlib import closing, contextmanager
 from pathlib import Path
 
 import pytest
@@ -149,6 +149,69 @@ def test_kept_plan_deletion_waits_for_failed_refresh_compensation(db, session, m
     assert not kept.exists()
     assert not kept_plan.exists()
     assert db.conn.execute("SELECT 1 FROM kept_visuals WHERE id=?", (pid,)).fetchone() is None
+
+
+@pytest.mark.variant("shared linked visuals stay locked when eligibility expands before plan deletion")
+@pytest.mark.slow("exercise linked visual cleanup after another plan stops referencing it")
+def test_plan_deletion_locks_shared_links_before_library_delete(db, session, monkeypatch):
+    from brindle import signin_pause
+
+    boss, _ = session
+    visual_offers.person_spoke(db, boss, "Show me a visual.")
+    linked = visuals.publish(db, boss, "Linked", "<p>linked</p>")
+    visuals.keep(db, linked["id"])
+    visual_offers.person_spoke(db, boss, "Make a planning doc.")
+    first = plans.propose(db, boss, f"## Plan\n\nFirst. brindle://visual/{linked['id']}")["id"]
+    second = "v_aaaaaaaaaaaa"
+    with db.tx() as c:
+        c.execute("INSERT INTO visuals (id, root_id, repo_root, by_agent, kind, title, rev, question, options, answer,"
+                  " read_rev, dismissed_rev, answered_in_chat_rev, consented_by, kept_at, created_at, updated_at)"
+                  " SELECT ?, root_id, repo_root, by_agent, kind, title, rev, question, options, answer, read_rev,"
+                  " dismissed_rev, answered_in_chat_rev, consented_by, kept_at, created_at, updated_at"
+                  " FROM visuals WHERE id=?", (second, first))
+        c.execute("INSERT INTO plans (id, root_id, rev, markdown, decisions, split, state, decision, created_at,"
+                  " updated_at, ask, approval_notice, library_doc_id, owner) SELECT ?, root_id, rev, markdown,"
+                  " decisions, split, state, decision, created_at, updated_at, ask, approval_notice, library_doc_id,"
+                  " owner FROM plans WHERE id=?", (second, first))
+        c.execute("INSERT INTO plan_revisions (plan_id, rev, author, source, title, lede, sections, markdown,"
+                  " decisions, split, ask, changed, created_at, discarded_at) SELECT ?, rev, author, source, title,"
+                  " lede, sections, markdown, decisions, split, ask, changed, created_at, discarded_at"
+                  " FROM plan_revisions WHERE plan_id=?", (second, first))
+    db.delete_workspace(boss.workspace_id)
+    monkeypatch.setattr(plans, "kept_owner_ok", lambda *_: True)
+    monkeypatch.setattr(plans, "_kept_identity", lambda *, cached: None)
+    monkeypatch.setattr(plans, "_kept_for_delete", lambda db_arg, plan_arg: plans._row(db_arg, plan_arg))
+    monkeypatch.setattr(shared_docs, "account", lambda: None)
+    monkeypatch.setattr(signin_pause, "recorded_identity", lambda *_: None)
+    monkeypatch.setattr(signin_pause, "forget_removed_session", lambda *_: None)
+    other = DB(db.path)
+    real_lock = visuals.kept_mutation_lock
+    locked_ids = []
+    removed_second = []
+
+    @contextmanager
+    def remove_other_plan_after_lock(db_arg, visual_id):
+        with real_lock(db_arg, visual_id):
+            locked_ids.append(visual_id)
+            if not removed_second:
+                other.conn.execute("DELETE FROM plans WHERE id=?", (second,))
+                removed_second.append(second)
+            yield
+
+    monkeypatch.setattr(visuals, "kept_mutation_lock", remove_other_plan_after_lock)
+    copied = []
+
+    def delete_library_copy(*args):
+        assert locked_ids == sorted({first, linked["id"]})
+        copied.append(True)
+
+    result = plans.delete_kept(db, first, delete_library_copy)
+    other.conn.close()
+
+    assert result == {"deleted": first}
+    assert copied == [True] and removed_second == [second]
+    assert db.conn.execute("SELECT 1 FROM visuals WHERE id=?", (linked["id"],)).fetchone() is None
+    assert db.conn.execute("SELECT 1 FROM kept_visuals WHERE id=?", (linked["id"],)).fetchone() is None
 
 
 def test_a_kept_plan_stays_where_it_was_kept_and_never_remakes_a_deleted_project(db, session, tmp_path):

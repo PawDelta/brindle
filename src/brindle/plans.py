@@ -421,17 +421,17 @@ def delete_kept(db: DB, plan_id: str, delete_library_copy: Callable[[dict, str, 
         if _kept_for_delete(db, plan_id) != p:
             raise ServiceError("stale", "This plan changed. Reload it and try again.", 409)
         visual = visuals.get(db, plan_id)
-        delete_library_copy(p, visual["repo_root"], account)
-        candidate_ids = visuals.plan_visual_deletion_candidates(db.conn, p)
+        lock_ids = visuals.plan_visual_deletion_lock_ids(db.conn, plan_id)
         with ExitStack() as locks:
-            for visual_id in sorted(candidate_ids):
+            for visual_id in sorted(lock_ids):
                 locks.enter_context(visuals.kept_mutation_lock(db, visual_id))
+            delete_library_copy(p, visual["repo_root"], account)
             with db.tx() as c:
                 if _kept_for_delete(db, plan_id) != p:
                     raise ServiceError("stale", "This plan changed. Reload it and try again.", 409)
                 links = visuals.plan_visual_links(c, plan_id)
                 current_candidates = visuals.plan_visual_deletion_candidates(c, p, links)
-                if not current_candidates.issubset(candidate_ids):
+                if not current_candidates.issubset(lock_ids):
                     raise ServiceError("stale", "This plan changed. Reload it and try again.", 409)
                 c.execute("DELETE FROM plans WHERE id=?", (plan_id,))
                 removed = visuals.delete_kept_plan_visuals(c, p, links)
