@@ -1,13 +1,15 @@
 """Kept docs retain append-only, checksummed versions after source pruning."""
 
 import json
+import threading
 import time
+from pathlib import Path
 
 import pytest
 
 from brindle import agents, visuals, visual_offers
 from brindle.daemon.app import build_app
-from brindle.db import Agent, Workspace
+from brindle.db import Agent, DB, Workspace
 
 
 @pytest.fixture
@@ -37,6 +39,8 @@ def test_kept_visual_versions_outlive_pruning_and_session(db, kept_session, monk
     monkeypatch.setattr(visuals, "KEEP_REVISIONS", 5)
     current = visuals.publish(db, boss, "Board", "<p>revision 1</p>")
     visuals.keep(db, current["id"])
+    with db.tx() as c:
+        c.execute("DELETE FROM kept_visual_versions WHERE visual_id=?", (current["id"],))
     expected = ["<p>revision 1</p>"]
     for number in range(2, 56):
         text = f"<p>revision {number}</p>"
@@ -74,6 +78,42 @@ def test_unkeep_deletes_kept_versions(db, kept_session):
 
     visuals.unkeep(db, current["id"])
     assert db.conn.execute("SELECT COUNT(*) FROM kept_visual_versions WHERE visual_id=?", (current["id"],)).fetchone()[0] == 0
+
+
+def test_matching_pre_version_bookmark_backfills_its_available_archive(db, kept_session):
+    _, boss = kept_session
+    current = visuals.publish(db, boss, "Board", "<p>still current</p>")
+    visuals.keep(db, current["id"])
+    db.conn.execute("DELETE FROM kept_visual_versions WHERE visual_id=?", (current["id"],))
+
+    visuals.refresh_stale_kept(db)
+
+    assert [(item["rev"], item["saved"]) for item in visuals.kept_versions(db, current["id"])] == [(1, True)]
+    assert visuals.kept_page(db, current["id"], 1).decode() == "<p>still current</p>"
+
+
+def test_unarchived_revisions_survive_pruning_until_recovery(db, kept_session, monkeypatch):
+    ws, boss = kept_session
+    monkeypatch.setattr(visuals, "KEEP_REVISIONS", 2)
+    current = visuals.publish(db, boss, "Board", "<p>revision 1</p>")
+    visuals.keep(db, current["id"])
+    with db.tx() as c:
+        c.execute("DELETE FROM kept_visual_versions WHERE visual_id=?", (current["id"],))
+
+    def no_kept_directory(repo_root):
+        raise OSError("kept store unavailable")
+
+    with monkeypatch.context() as m:
+        m.setattr(visuals, "kept_root", no_kept_directory)
+        for number in range(2, 6):
+            visuals.publish(db, boss, "Board", f"<p>revision {number}</p>", visual_id=current["id"])
+        assert visuals.page_path(ws.repo_root, boss.id, current["id"], 1).is_file()
+
+    visuals.refresh_kept(db, current["id"])
+    assert [item["rev"] for item in visuals.kept_versions(db, current["id"])] == [5, 4, 3, 2, 1]
+    visuals.publish(db, boss, "Board", "<p>revision 6</p>", visual_id=current["id"])
+    assert not visuals.page_path(ws.repo_root, boss.id, current["id"], 4).exists()
+    assert visuals.kept_page(db, current["id"], 4).decode() == "<p>revision 4</p>"
 
 
 def test_stale_kept_refresh_repairs_missing_file_and_metadata(db, kept_session):
@@ -126,18 +166,64 @@ def test_version_routes_return_exact_revisions_after_session_removal(db, kept_se
     assert client.get(f"/v1/kept-visuals/{current['id']}/html?rev=2").text == "<p>two</p>"
 
 
+def test_historical_kept_page_obeys_visuals_feature_gate(db, kept_session, client, monkeypatch):
+    _, boss = kept_session
+    current = visuals.publish(db, boss, "Board", "<p>one</p>")
+    visuals.keep(db, current["id"])
+    visuals.publish(db, boss, "Board", "<p>two</p>", visual_id=current["id"])
+    monkeypatch.setenv("BRINDLE_VISUALS", "off")
+
+    response = client.get(f"/v1/kept-visuals/{current['id']}/html?rev=1")
+
+    assert response.status_code == 404
+
+
 def test_failed_kept_row_commit_restores_the_file(db, kept_session, monkeypatch):
     _, boss = kept_session
     current = visuals.publish(db, boss, "Board", "<p>one</p>")
     visuals.keep(db, current["id"])
+    visuals.publish(db, boss, "Board", "<p>two</p>", visual_id=current["id"])
+    path = visuals.kept_page(db, current["id"])
+    path.write_bytes(b"<p>one</p>")
     db.conn.execute("UPDATE visuals SET title='Changed' WHERE id=?", (current["id"],))
-    before = visuals.kept_page(db, current["id"]).read_bytes()
+    before = b"<p>one</p>"
     db.conn.execute("CREATE TRIGGER fail_kept_version BEFORE UPDATE ON kept_visuals"
                     " BEGIN SELECT RAISE(ABORT, 'test write failure'); END")
+    db_path = Path(db.path).resolve()
+    lock = db_path.with_name(f".{db_path.name}.kept-visuals") / f"{current['id']}.lock"
+    started = threading.Event()
+    finished = threading.Event()
+    other = DB(db.path)
+    real_write = visuals._write_atomic
+    writes = []
+
+    def remove_after_lock():
+        started.set()
+        visuals.unkeep(other, current["id"])
+        finished.set()
+
+    thread = threading.Thread(target=remove_after_lock)
+    original_html = path.read_bytes()
+
+    def write_then_check(path_arg, data):
+        writes.append(data)
+        if data == original_html:
+            with pytest.raises(BlockingIOError):
+                with visuals.filelock.locked(lock, blocking=False):
+                    pass
+        real_write(path_arg, data)
+        if data != before:
+            thread.start()
+            assert started.wait()
+
+    monkeypatch.setattr(visuals, "_write_atomic", write_then_check)
 
     with pytest.raises(Exception):
         visuals.keep(db, current["id"], refresh=True)
+    thread.join()
+    other.conn.close()
 
-    assert visuals.kept_page(db, current["id"]).read_bytes() == before
-    assert visuals.get_kept(db, current["id"])["rev"] == 1
-    assert [item["rev"] for item in visuals.kept_versions(db, current["id"])] == [1]
+    assert writes == [b"<p>two</p>", before]
+    assert finished.is_set()
+    assert not path.exists()
+    assert db.conn.execute("SELECT 1 FROM kept_visuals WHERE id=?", (current["id"],)).fetchone() is None

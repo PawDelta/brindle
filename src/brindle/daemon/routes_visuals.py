@@ -1731,6 +1731,7 @@ def kept_versions(db: DB, request: Request) -> Any:
 
 @_page
 def kept_page(db: DB, request: Request) -> Path | bytes:
+    visuals.require_enabled()
     visuals.require_kept_visual_owner(db, request.path_params["id"])
     raw_rev = request.query_params.get("rev")
     rev = int(raw_rev) if raw_rev and raw_rev.isdigit() else None

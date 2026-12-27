@@ -25,6 +25,9 @@ def test_restore_appends_a_copy_and_keeps_the_history_and_comments(db, session):
                         decisions=DECISIONS, ask="Review the first plan", title="First title")["id"]
     plans.propose(db, boss, "# Second title\n\n## Plan\n\nSecond.", plan_id=pid, title="Second title")
     visuals.keep(db, pid)
+    assert [row["rev"] for row in visuals.kept_versions(db, pid)] == [2, 1]
+    assert "First overview" in visuals.kept_page(db, pid, 1).decode("utf-8")
+    assert "Second." in visuals.kept_page(db, pid, 2).decode("utf-8")
     plan_docs.edit(db, pid, 2, "s1", 0, "Second", "Third")
     # The kept copy follows an edit, which makes no page of its own, and the restore below.
     assert "Third." in visuals.kept_page(db, pid).read_text(encoding="utf-8")
@@ -50,6 +53,11 @@ def test_restore_appends_a_copy_and_keeps_the_history_and_comments(db, session):
         assert latest[field] == earlier[0][field]
     assert (p["markdown"], p["decisions"], p["split"], p["ask"], restored["title"]) == (
         earlier[0]["markdown"], earlier[0]["decisions"], earlier[0]["split"], earlier[0]["ask"], earlier[0]["title"])
+    expected = {row["rev"]: plans._page(row["title"] or plans.get(db, pid)["title"], row["markdown"])
+                for row in db.conn.execute("SELECT rev, title, markdown FROM plan_revisions WHERE plan_id=?", (pid,))}
+    db.delete_workspace(boss.workspace_id)
+    for rev, page in expected.items():
+        assert visuals.kept_page(db, pid, rev).decode("utf-8") == page
 
 
 def test_a_kept_plan_stays_where_it_was_kept_and_never_remakes_a_deleted_project(db, session, tmp_path):

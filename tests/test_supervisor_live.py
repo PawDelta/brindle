@@ -58,6 +58,7 @@ def test_a_sentence_added_after_the_supervisor_read_is_still_there_after_its_rev
 def test_a_kept_copy_follows_what_is_typed_in_the_live_draft(db, sent_back, monkeypatch):
     pid, *_ = sent_back
     visuals.keep(db, pid)
+    versions = visuals.kept_versions(db, pid)
     window = DraftReplica.open(db, DOC)
     window.insert("summary", 0, "Typed live. ")     # stored in the draft: no revision, no event
 
@@ -69,6 +70,7 @@ def test_a_kept_copy_follows_what_is_typed_in_the_live_draft(db, sent_back, monk
     lifecycle._sync_shared_docs()
 
     assert "Typed live. " in visuals.kept_page(db, pid).read_text(encoding="utf-8")
+    assert visuals.kept_versions(db, pid) == versions
 
 
 def test_supervisor_rebase_runs_before_publish_and_refuses_a_stale_draft(db, session, sent_back, monkeypatch):

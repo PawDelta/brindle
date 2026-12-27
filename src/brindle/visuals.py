@@ -19,21 +19,23 @@ capability) until it ships: tools and routes refuse, the Inbox shows nothing."""
 
 from __future__ import annotations
 
-import json
 import hashlib
+import json
 import logging
 import os
 import re
 import secrets
 import shutil
 import tempfile
+import threading
 import time
 from collections.abc import Callable
+from contextlib import contextmanager
 from html.parser import HTMLParser
 from pathlib import Path
 from typing import Any
 
-from brindle import bus, paths, providers, redact, textdiff
+from brindle import bus, filelock, paths, providers, redact, textdiff
 from brindle.db import DB, Agent, Workspace
 from brindle.service.errors import ServiceError
 
@@ -47,6 +49,27 @@ MAX_DETAIL = 500
 MAX_NOTE = 2000
 
 log = logging.getLogger(__name__)
+_kept_lock_state = threading.local()
+
+
+@contextmanager
+def _kept_mutation_lock(db: DB, visual_id: str):
+    """Serialize kept-file mutations across processes, allowing same-thread nesting."""
+    path = Path(db.path).resolve()
+    lock = path.with_name(f".{path.name}.kept-visuals") / f"{visual_id}.lock"
+    active = getattr(_kept_lock_state, "paths", set())
+    if lock in active:
+        yield
+        return
+    with filelock.locked(lock):
+        active = set(active)
+        active.add(lock)
+        _kept_lock_state.paths = active
+        try:
+            yield
+        finally:
+            active.remove(lock)
+            _kept_lock_state.paths = active
 
 ID = re.compile(r"v_[0-9a-f]{12}")
 _REFERENCE = re.compile(rf"(?<![\w-]){ID.pattern}(?![\w-])")
@@ -485,12 +508,15 @@ def _publish(db: DB, caller: Agent | None, title: str, html: str, question: str 
         except BaseException:
             path.unlink(missing_ok=True)
             raise
-        # Revisions are unlimited, but only the latest KEEP_REVISIONS pages stay
-        # on disk; numbering carries on, and a pruned revision's page 404s.
-        old = rev - KEEP_REVISIONS
-        if old >= 1:
-            page_path(ws.repo_root, root.id, vid, old).unlink(missing_ok=True)
+    # Archive a kept revision before pruning its source. If the copy cannot
+    # be updated, retain any source that has not yet received a saved/refused row.
     refresh_kept(db, vid)
+    old = rev - KEEP_REVISIONS
+    if old >= 1:
+        archived = db.conn.execute("SELECT 1 FROM kept_visual_versions WHERE visual_id=? AND rev=?", (vid, old)).fetchone()
+        is_kept = db.conn.execute("SELECT 1 FROM kept_visuals WHERE id=?", (vid,)).fetchone() is not None
+        if not is_kept or archived:
+            page_path(ws.repo_root, root.id, vid, old).unlink(missing_ok=True)
     bus.publish(db, "visual.published", repo_root=ws.repo_root, root_id=root.id, agent_id=caller.id,
                 visual=vid, rev=rev)
     return get(db, vid)
@@ -881,6 +907,22 @@ def _saved_text(db: DB, visual_id: str) -> str | None:
     return value
 
 
+def _unarchived_revisions(db: DB, v: dict) -> bool:
+    """Whether a source page still available has no saved or refused archive row."""
+    if v["kind"] == "plan":
+        revisions = [row[0] for row in db.conn.execute("SELECT rev FROM plan_revisions WHERE plan_id=?", (v["id"],))]
+        if not revisions and v["rev"]:
+            revisions = [v["rev"]]
+    else:
+        revisions = [rev for rev in range(1, v["rev"] + 1)
+                     if page_path(v["repo_root"], v["root_id"], v["id"], rev).is_file()]
+    if not revisions:
+        return False
+    archived = {row[0] for row in db.conn.execute(
+        "SELECT rev FROM kept_visual_versions WHERE visual_id=?", (v["id"],))}
+    return any(rev not in archived for rev in revisions)
+
+
 def _save_kept_versions(db: DB, c, v: dict, repo: str, current_html: str, at: float) -> None:
     """Append all still-available source revisions, refusing each secret-bearing page."""
     if v["kind"] == "plan":
@@ -938,6 +980,7 @@ def refresh_stale_kept(db: DB) -> None:
             answer = json.dumps(v["answer"]) if v["answer"] else None
             behind = (not path.is_file() or row["kept_title"] != row["title"] or row["kept_rev"] != row["rev"]
                       or row["kept_answer"] != answer or path.read_bytes() != current.encode("utf-8"))
+            behind = behind or _unarchived_revisions(db, v)
             if behind:
                 keep(db, row["id"], refresh=True)
         except Exception:  # noqa: BLE001 - one copy's failure doesn't stop the rest; the next pass tries again
@@ -945,6 +988,12 @@ def refresh_stale_kept(db: DB) -> None:
 
 
 def keep(db: DB, visual_id: str, *, refresh: bool = False) -> dict:
+    """Keep or refresh a page while serializing file compensation with Unkeep."""
+    with _kept_mutation_lock(db, visual_id):
+        return _keep_locked(db, visual_id, refresh=refresh)
+
+
+def _keep_locked(db: DB, visual_id: str, *, refresh: bool = False) -> dict:
     """Copy the visual's current content to the kept store. ``refresh``: only
     if it is still kept, so an Unkeep meanwhile stands, and its repo's folder is
     still there, so a project the person deleted or moved isn't made again. One
@@ -966,7 +1015,8 @@ def keep(db: DB, visual_id: str, *, refresh: bool = False) -> dict:
             answer = json.dumps(v["answer"]) if v["answer"] else None
             path = kept_path(repo, v["id"])
             if (refresh and (had["title"], had["rev"], had["answer"]) == (v["title"], v["rev"], answer)
-                    and path.is_file() and path.read_bytes() == html.encode("utf-8")):
+                    and path.is_file() and path.read_bytes() == html.encode("utf-8")
+                    and not _unarchived_revisions(db, v)):
                 return v
             name = _session_name(db, v["root_id"])
             _refuse_secrets([("the title", v["title"]),
@@ -1000,6 +1050,11 @@ def keep(db: DB, visual_id: str, *, refresh: bool = False) -> dict:
 
 
 def unkeep(db: DB, visual_id: str) -> dict:
+    with _kept_mutation_lock(db, visual_id):
+        return _unkeep_locked(db, visual_id)
+
+
+def _unkeep_locked(db: DB, visual_id: str) -> dict:
     v = get(db, visual_id)
     _unlocked(v["root_id"])
     with db.tx() as c:
