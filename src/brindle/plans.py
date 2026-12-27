@@ -47,7 +47,7 @@ import re
 import threading
 import time
 from collections.abc import Callable
-from contextlib import closing, nullcontext, suppress
+from contextlib import ExitStack, closing, nullcontext, suppress
 from functools import cache, partial
 from pathlib import Path
 from sqlite3 import Row
@@ -421,22 +421,29 @@ def delete_kept(db: DB, plan_id: str, delete_library_copy: Callable[[dict, str, 
         if _kept_for_delete(db, plan_id) != p:
             raise ServiceError("stale", "This plan changed. Reload it and try again.", 409)
         visual = visuals.get(db, plan_id)
-        delete_library_copy(p, visual["repo_root"], account)
-        with db.tx() as c:
-            if _kept_for_delete(db, plan_id) != p:
-                raise ServiceError("stale", "This plan changed. Reload it and try again.", 409)
-            links = visuals.plan_visual_links(c, plan_id)
-            c.execute("DELETE FROM plans WHERE id=?", (plan_id,))
-            removed = visuals.delete_kept_plan_visuals(c, p, links)
-    try:
-        for removed_visual, kept_repo in removed:
-            visuals.remove_visual_files(removed_visual, kept_repo)
-    finally:
-        plan_docs.forget_guards(db, [plan_id])
-        signin_pause.forget_removed_session(db, root_id)
-        for removed_visual, _ in removed:
-            bus.publish(db, "visual.removed", repo_root=removed_visual["repo_root"],
-                        root_id=removed_visual["root_id"], visual=removed_visual["id"])
+        lock_ids = visuals.plan_visual_deletion_lock_ids(db.conn, plan_id)
+        with ExitStack() as locks:
+            for visual_id in sorted(lock_ids):
+                locks.enter_context(visuals.kept_mutation_lock(db, visual_id))
+            delete_library_copy(p, visual["repo_root"], account)
+            with db.tx() as c:
+                if _kept_for_delete(db, plan_id) != p:
+                    raise ServiceError("stale", "This plan changed. Reload it and try again.", 409)
+                links = visuals.plan_visual_links(c, plan_id)
+                current_candidates = visuals.plan_visual_deletion_candidates(c, p, links)
+                if not current_candidates.issubset(lock_ids):
+                    raise ServiceError("stale", "This plan changed. Reload it and try again.", 409)
+                c.execute("DELETE FROM plans WHERE id=?", (plan_id,))
+                removed = visuals.delete_kept_plan_visuals(c, p, links)
+            try:
+                for removed_visual, kept_repo in removed:
+                    visuals.remove_visual_files(removed_visual, kept_repo)
+            finally:
+                plan_docs.forget_guards(db, [plan_id])
+                signin_pause.forget_removed_session(db, root_id)
+                for removed_visual, _ in removed:
+                    bus.publish(db, "visual.removed", repo_root=removed_visual["repo_root"],
+                                root_id=removed_visual["root_id"], visual=removed_visual["id"])
     return {"deleted": plan_id}
 
 

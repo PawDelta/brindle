@@ -1545,6 +1545,16 @@ CREATE TABLE IF NOT EXISTS kept_visuals (
     answer TEXT,
     kept_at REAL NOT NULL
 );
+CREATE TABLE IF NOT EXISTS kept_visual_versions (
+    visual_id TEXT NOT NULL REFERENCES kept_visuals(id) ON DELETE CASCADE,
+    rev INTEGER NOT NULL,
+    at REAL NOT NULL,
+    by TEXT,
+    saved INTEGER NOT NULL,
+    checksum TEXT,
+    payload TEXT,
+    PRIMARY KEY (visual_id, rev)
+);
 -- Planning docs (brindle.plans): a plan is a visuals row of kind 'plan' with
 -- this row beside it. While one is open or redirected, the session's queued
 -- tasks wait; the person's approval releases them. Written plans survive workspace removal.
@@ -5218,20 +5228,29 @@ class DB:
             bus.publish_agent(self, "agent.status", agent.id, status="idle")
         return bool(changed)
 
-    def claim_exited(self, agent_id: str, from_status: str, failed_why: str) -> str | None:
+    def claim_exited(self, agent_id: str, from_status: str, failed_why: str, *,
+                     observed: Agent | None = None) -> str | None:
         """Atomically mark an agent whose process is gone stopped, if it is
         still in ``from_status`` and not dismissed: 'done' when it has a
         result (read in the same statement, so a report that just landed
         counts), else 'failed' with ``failed_why``. Returns the status set,
         or None when another caller changed the row first: only the caller
-        that gets a status back may act on the change."""
+        that gets a status back may act on the change. An ``observed`` row
+        can already be dismissed; its launch, status timestamp, dismissal
+        and result must still match."""
+        guard, args = " AND dismissed_at IS NULL", ()
+        if observed is not None:
+            guard = (" AND created_at=? AND status_since IS ? AND tmux_window IS ? AND tmux_server IS ?"
+                     " AND dismissed_at IS ? AND result IS ?")
+            args = (observed.created_at, observed.status_since, observed.tmux_window, observed.tmux_server,
+                    observed.dismissed_at, observed.result)
         with self.tx() as c:
             changed = c.execute(
                 "UPDATE agents SET status_since=?, "
                 "failed_why = CASE WHEN result IS NULL THEN ? ELSE failed_why END, "
                 "status = CASE WHEN result IS NULL THEN 'failed' ELSE 'done' END "
-                "WHERE id=? AND status=? AND dismissed_at IS NULL",
-                (time.time(), failed_why, agent_id, from_status),
+                f"WHERE id=? AND status=?{guard}",
+                (time.time(), failed_why, agent_id, from_status, *args),
             ).rowcount
             status = (c.execute("SELECT status FROM agents WHERE id=?", (agent_id,)).fetchone()[0]
                       if changed else None)

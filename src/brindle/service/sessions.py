@@ -1061,7 +1061,13 @@ def close_session(db: DB, root_id: str) -> list[tuple[Agent, bool]]:
     Then each of its workspaces' terminals left holding only an idle shell is
     ended (session_terminals.end_idle: on Windows each is a psmux server)."""
     root = agents.get(db, root_id)
-    closed = [close(db, a.id) for a in agents.tree(db, root.id) if a.dismissed_at is None]
+    closed = []
+    for a in agents.tree(db, root.id):
+        if a.dismissed_at is None:
+            try:
+                closed.append(close(db, a.id))
+            except agents.CloseUnconfirmed:
+                continue
     session_terminals.end_idle(db, root.id)
     return closed
 
@@ -1070,10 +1076,15 @@ def close_exited(db: DB, repo_root: str | None = None) -> list[Agent]:
     """Close every agent (in ``repo_root``, else every repo) that has stopped or finished."""
     panes = tmux.list_panes()
     alive = view.live_agents(db, panes)
-    closed = [a for ws in db.find_workspaces(repo_root) for a in db.list_agents(ws.id)
-              if a.dismissed_at is None and (a.id not in alive or a.status == "done")]
-    for a in closed:
-        agents.close(db, a.id, panes)
+    candidates = [a for ws in db.find_workspaces(repo_root) for a in db.list_agents(ws.id)
+                  if a.dismissed_at is None and (a.id not in alive or a.status == "done")]
+    closed = []
+    for a in candidates:
+        try:
+            agents.close(db, a.id, panes)
+        except agents.CloseUnconfirmed:
+            continue
+        closed.append(a)
     return closed
 
 

@@ -270,18 +270,18 @@ async def visual_live(socket: WebSocket) -> None:
             pool.shutdown(wait=False)
 
 
-def _page(fn: Callable[[DB, Request], Path]) -> Callable[[Request], Response]:
+def _page(fn: Callable[[DB, Request], Path | bytes]) -> Callable[[Request], Response]:
     """A sync handler returning a page's file, sent as HTML with the visuals CSP."""
     @wraps(fn)
     def handler(request: Request) -> Response:
         from brindle.pro import credentials
 
         try:
-            visuals.require_enabled()
             db = DB()
             try:
                 with credentials.reading():
-                    body = fn(db, request).read_bytes()
+                    result = fn(db, request)
+                    body = result if isinstance(result, bytes) else result.read_bytes()
             finally:
                 db.conn.close()
         except Exception as e:  # noqa: BLE001 - every engine error maps to a ServiceError
@@ -370,6 +370,7 @@ def visual_input(db: DB, params: dict, body: dict) -> Any:
 
 @_page
 def visual_page(db: DB, request: Request) -> Path:
+    visuals.require_enabled()
     visuals.require_kept_visual_owner(db, request.path_params["id"])
     return visuals.page(db, request.path_params["id"], request.path_params["n"])
 
@@ -1431,6 +1432,7 @@ def shared_design_sign_off(db: DB, params: dict, body: dict) -> Any:
 
 
 def shared_design_access(db: DB, params: dict, body: dict) -> Any:
+    from brindle.daemon import lifecycle
     from brindle.daemon.library_listings import expected_identity
 
     repo = _get(body, "repo")
@@ -1445,12 +1447,19 @@ def shared_design_access(db: DB, params: dict, body: dict) -> Any:
             pin = dict(client=identity.client, store=identity.store, expect=identity.owns)
         return reader.request_access(params["doc_id"], body.get("role"), params.get("sub"), **pin)
 
-    return _shared_design(repo, request)
+    design = _shared_design(repo, request)
+    if params.get("sub") is not None:
+        lifecycle._poll_review_queue()
+    return design
 
 
 def shared_design_access_decline(db: DB, params: dict, body: dict) -> Any:
-    return _shared_design(_get(body, "repo"), lambda r: r.request_access(
+    from brindle.daemon import lifecycle
+
+    design = _shared_design(_get(body, "repo"), lambda r: r.request_access(
         params["doc_id"], body.get("role"), params["sub"], action="decline"))
+    lifecycle._poll_review_queue()
+    return design
 
 
 def share_link_design(db: DB, params: dict, body: dict) -> Any:
@@ -1737,10 +1746,23 @@ def kept_one(db: DB, request: Request) -> Any:
     return visuals.kept_to_dto(visuals.get_kept(db, request.path_params["id"]))
 
 
-@_page
-def kept_page(db: DB, request: Request) -> Path:
+@_json
+def kept_versions(db: DB, request: Request) -> Any:
+    visuals.require_enabled()
     visuals.require_kept_visual_owner(db, request.path_params["id"])
-    return visuals.kept_page(db, request.path_params["id"])
+    return {"versions": visuals.kept_versions(db, request.path_params["id"])}
+
+
+@_page
+def kept_page(db: DB, request: Request) -> Path | bytes:
+    visuals.require_kept_visual_owner(db, request.path_params["id"])
+    raw_rev = request.query_params.get("rev")
+    rev = int(raw_rev) if raw_rev and raw_rev.isdigit() else None
+    if raw_rev and rev is None:
+        raise ServiceError("invalid", "rev must be a positive integer", 400)
+    if rev is not None:
+        visuals.require_enabled()
+    return visuals.kept_page(db, request.path_params["id"], rev)
 
 
 ROUTES = [
@@ -1860,5 +1882,6 @@ ROUTES = [
     Route("/v1/shared-designs/{doc_id}/access-requests/{sub}/decline", _endpoint(shared_design_access_decline), methods=["POST"]),
     Route("/v1/kept-visuals", kept_list),
     Route("/v1/kept-visuals/{id}", kept_one),
+    Route("/v1/kept-visuals/{id}/versions", kept_versions),
     Route("/v1/kept-visuals/{id}/html", kept_page),
 ]

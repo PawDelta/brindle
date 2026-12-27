@@ -104,7 +104,7 @@ it("opens the refused pick on its card with its previous choice marked", async (
   expect(card.getByText("Not sent")).toBeTruthy();
   expect(card.getByRole("radio").querySelector(".border-dashed")).toBeTruthy();
   fireEvent.click(card.getByRole("button", { name: "See what changed" }));
-  expect(screen.getByTestId("plan-history-menu").hidden).toBe(false);
+  expect(screen.getByRole("region", { name: "History" })).toBeTruthy();
 });
 
 it("places the design decision's refusal details between the question and choices", async () => {
@@ -116,5 +116,5 @@ it("places the design decision's refusal details between the question and choice
   const details = card.getByTestId("plan-refusal-details");
   expect(question.nextElementSibling).toBe(details);
   fireEvent.click(within(details).getByRole("button"));
-  expect(screen.getByTestId("plan-history-menu").hidden).toBe(false);
+  expect(screen.getByRole("region", { name: "History" })).toBeTruthy();
 });

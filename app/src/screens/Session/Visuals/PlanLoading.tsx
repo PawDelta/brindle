@@ -50,7 +50,7 @@ export function PlanLoading({ lead, title, version, history, actions }: {
   const [commentsHidden] = useCommentsHidden();
   const versionLabel = version === undefined ? "rev 1" : `rev ${version}`;
   const versionSlot = history
-    ? <span className={`${quiet} px-[9px] text-xs !cursor-default !text-ink-3`}>{versionLabel} · History</span>
+    ? <span className={`${quiet} px-[9px] text-xs !cursor-default !text-ink-3`}>History</span>
     : <span className="whitespace-nowrap px-[9px] text-xs text-ink-3">{versionLabel}</span>;
   return <>
     <ReaderBar planningDoc lead={lead} title={title} pendingSections version={version === undefined

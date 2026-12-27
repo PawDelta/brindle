@@ -113,10 +113,24 @@ def _tmux_format(fmt: str) -> str:
         return ""
 
 
-def viewer() -> str:
-    """The tty of the terminal showing this pane, "" while none is."""
+def viewer() -> str | None:
+    """Who is showing this pane: the clients' names, "" while nobody is, None
+    when tmux can't say (not in a pane, no answer, a tmux without the formats).
+
+    Both counts matter: the app's views link the pane's window into a session
+    of their own, which the pane's session_attached doesn't see, and a
+    control-mode client (iTerm2's) shows windows other than the current one."""
+    if not os.environ.get("TMUX_PANE"):
+        return None     # tmux would answer for whichever session is most recent
     # Without a client of its own, tmux names whichever client is most recent.
-    return _tmux_format("#{?session_attached,#{client_tty},}")
+    out = _tmux_format("#{window_active_clients}|#{session_attached}|"
+                       "#{?session_attached,#{client_tty},}|#{window_active_clients_list}").split("|")
+    if len(out) != 4:
+        return None
+    viewing, attached, tty, names = out
+    if viewing not in ("", "0") or attached not in ("", "0"):
+        return f"{tty}|{names}"
+    return "" if viewing == attached == "0" else None
 
 
 def _shows_sixel() -> bool:

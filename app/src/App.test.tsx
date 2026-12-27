@@ -2489,6 +2489,29 @@ describe("the sign-in gate", () => {
     expect(providersAsked(daemon)).toBe(0);
   });
 
+  it("picks up a sign-in made elsewhere when the signed-out window regains focus", async () => {
+    localStorage.setItem(ONBOARDED_KEY, "1");
+    const daemon = new FakeDaemon({ account: SIGNED_OUT, repos: [{ repo_root: REPO, name: "proj" }] });
+    start(daemon);
+    const signIn = await gate();
+
+    fireEvent.focus(window);
+    await flush();
+    expect(screen.getByTestId("signin-gate")).toBe(signIn);
+
+    daemon.data.account = { signed_in: true, plan: "free" };
+    fireEvent.focus(window);
+
+    expect(await screen.findByRole("form", { name: "Start a session" })).toBeTruthy();
+    expect(screen.queryByTestId("signin-gate")).toBeNull();
+    await flush();
+    const accountReads = () => daemon.requests.filter((r) => r.path === "/account").length;
+    const before = accountReads();
+    fireEvent.focus(window);
+    await flush();
+    expect(accountReads()).toBe(before);
+  });
+
   it("loads meta and the snapshot while the account read is pending", async () => {
     const daemon = new FakeDaemon({ account: SIGNED_OUT });
     let releaseAccount!: () => void;
