@@ -157,7 +157,7 @@ function ShelfContent({ items: feed, renderDetail, sectionRef, remind, openWork,
   }, [open, selectedKey]);
 
   const status = unavailable && <p className="inbox-shelf-empty" role="status">Can't reach Team chat right now</p>;
-  if (!visible) return status || <p className="inbox-shelf-empty">Nothing sent to teammates right now</p>;
+  if (!visible) return status || null;
 
   // A feed update can arrive before an action's response. Keep the same keyed
   // detail mounted so it can show the response even after its row has left the feed.
@@ -194,7 +194,7 @@ function ShelfContent({ items: feed, renderDetail, sectionRef, remind, openWork,
     setOpen(!open);
   };
   // Reserve space for the disclosure when another card would leave it outside the shelf.
-  const previews = shelfWidth === 0 ? 3 : [3, 2].find((count) =>
+  const previews = shelfWidth === 0 ? 3 : [4, 3, 2].find((count) =>
     shelfWidth >= 190 * count + 8 * (count - 1) + (items.length > count ? 48 : 0)) ?? 1;
   const more = items.length - previews;
   const row = (item: ShelfRow) => {

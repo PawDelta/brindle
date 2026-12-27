@@ -1472,6 +1472,44 @@ describe("App", () => {
     expect(screen.queryByTestId("attachment-chip")).toBeNull();
   });
 
+  it("the Inbox stands alone: the lists are hidden there and come back as they were, on the same session and channel", async () => {
+    const state = { on: true, link: "live" as const, org: "org_a", me: { sub: "u_me" },
+      conversations: [{ conv: "c_general", type: "channel" as const, name: "general", visibility: "open" as const }] };
+    const daemon = new FakeDaemon({ repos: [{ repo_root: REPO, name: "proj" }], sessions: [session, paused], workspaces: [root], inbox: [],
+      chat: { state, messages: {}, threads: {}, pending: [], members: {}, people: [], requests: [] } });
+    const { client, store, sync } = connectDaemon(daemon);
+    renderApp(<App store={store} client={client} refresh={sync.refresh} />);
+    await screen.findByRole("region", { name: "Session" });
+    const panel = screen.getByTestId("side-panel");
+    const alone = () => panel.hasAttribute("data-alone");
+    fireEvent.click(within(nav()).getByRole("button", { name: /Paused · 1/ }));
+    const sessions = within(nav()).getByRole("navigation", { name: "Sessions" });
+    const shown = screen.getByTestId("session-context").textContent;
+
+    fireEvent.click(link(/^Inbox/));
+    await screen.findByRole("region", { name: "Inbox" });
+    expect(alone()).toBe(true);
+    expect(link(/^Sessions/).getAttribute("aria-expanded")).toBe("false");
+
+    fireEvent.click(link(/^Sessions/));
+    await screen.findByRole("region", { name: "Session" });
+    expect(alone()).toBe(false);
+    expect(within(nav()).getByRole("navigation", { name: "Sessions" })).toBe(sessions);
+    expect(treeSession("sup0")).toBeTruthy();
+    expect(screen.getByTestId("session-context").textContent).toBe(shown);
+
+    fireEvent.click(await within(nav()).findByRole("button", { name: /^Chat/ }));
+    fireEvent.click(within(await screen.findByRole("list", { name: "Channels" })).getByRole("button", { name: /general/ }));
+    fireEvent.click(link(/^Inbox/));
+    await screen.findByRole("region", { name: "Inbox" });
+    expect(alone()).toBe(true);
+    expect(link(/^Chat/).getAttribute("aria-expanded")).toBe("false");
+    fireEvent.click(link(/^Chat/));
+    await waitFor(() => expect(alone()).toBe(false));
+    expect(screen.queryByRole("region", { name: "Inbox" })).toBeNull();
+    expect(within(screen.getByRole("list", { name: "Channels" })).getByRole("button", { name: /general/ }).getAttribute("aria-current")).toBeTruthy();
+  });
+
   it.each(["went through", "was refused"])("a draft survives a look at the Inbox, and can't be sent again from there while its start is out: one that %s", async (end) => {
     const refused = end === "was refused";
     const { daemon, prompt, send, asked, answer } = await drafted({ refused });
