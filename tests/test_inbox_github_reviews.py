@@ -19,9 +19,13 @@ def request(event: str, repo: str = "Acme/App") -> dict:
                                          "requestedReviewer": {"login": "Me"}}]}}
 
 
+def search_page(*prs: dict, login: str = "me", cursor: str | None = None) -> dict:
+    search = {"pageInfo": {"hasNextPage": cursor is not None, "endCursor": cursor}, "nodes": list(prs)}
+    return {"data": {"viewer": {"login": login}, "search": search}}
+
+
 def answer(*prs: dict, login: str = "me", more: bool = False) -> inbox_github.Reading:
-    search = {"pageInfo": {"hasNextPage": more}, "nodes": list(prs)}
-    return inbox_github.parse({"data": {"viewer": {"login": login}, "search": search}})
+    return inbox_github.parse(search_page(*prs, login=login, cursor="next" if more else None))
 
 
 def open_repo(db, tmp_path, name: str) -> str:
@@ -102,6 +106,61 @@ def test_a_failed_or_incomplete_read_keeps_the_last_rows(db, signed_in, incomple
     assert len(rows(db)) == 1 and changes(db) == 1
 
 
+@pytest.mark.parametrize("last_page, expected", [
+    pytest.param(search_page(request("later"), login="Me"), {"first", "later"}, id="complete"),
+    pytest.param(None, {"kept"}, id="failed",
+                 marks=pytest.mark.variant("a failed continuation leaves all kept rows intact")),
+    pytest.param(search_page(login="someone-else"), {"kept"}, id="wrong-account",
+                 marks=pytest.mark.variant("a continuation for another viewer invalidates the whole read")),
+])
+def test_search_reads_later_pages_before_replacing_kept_reviews(db, signed_in, last_page, expected):
+    refresh(db, reader=lambda _: answer({**request("kept"), "url": "https://github.com/Acme/App/pull/2"}))
+    first = {**request("first"), "url": "https://github.com/Acme/App/pull/3"}
+
+    def ask(query):
+        if 'after: "next"' in query:
+            return last_page
+        return search_page(first, cursor="next")
+
+    refresh(db, reader=lambda repos: inbox_github.read_github(repos, ask=ask))
+    assert {i.request_id for i in rows(db)} == expected
+    assert changes(db) == (2 if "later" in expected else 1)
+
+
+def test_search_keeps_rows_beyond_githubs_search_limit(db, signed_in):
+    kept = {**request("kept"), "url": "https://github.com/Acme/App/pull/1001"}
+    refresh(db, reader=lambda _: answer(kept))
+
+    def ask(query):
+        _, delim, cursor = query.partition('after: "page-')
+        page = int(cursor.split('"', 1)[0]) if delim else 1
+        prs = [{**request(f"E{number}"), "url": f"https://github.com/Acme/App/pull/{number}"}
+               for number in range(100 * (page - 1) + 1, 100 * page + 1)]
+        body = search_page(*prs, cursor=f"page-{page + 1}" if page < 10 else None)
+        body["data"]["search"]["issueCount"] = 1001
+        return body
+
+    refresh(db, reader=lambda repos: inbox_github.read_github(repos, ask=ask))
+    assert {i.request_id for i in rows(db)} == {"kept", *(f"E{number}" for number in range(1, 1001))}
+
+
+def test_review_stays_visible_when_its_pr_is_updated_between_pages(db, signed_in):
+    older = request("older")
+    refresh(db, reader=lambda _: answer(older))
+    newer = [{**request(f"E{number}"), "url": f"https://github.com/Acme/App/pull/{number}"}
+             for number in range(100, 200)]
+
+    def ask(query):
+        if 'after: "next"' not in query:
+            return search_page(*newer, cursor="next")
+        # The older PR was updated during the read. In update order it moves to the
+        # first page, displacing its last result to the continuation page.
+        return search_page(newer[-1] if "sort:updated" in query else older)
+
+    refresh(db, reader=lambda repos: inbox_github.read_github(repos, ask=ask))
+    assert {"older", "E100"} <= {item.request_id for item in rows(db)}
+
+
 def test_a_closed_repository_leaves_even_when_github_is_unreachable(db, signed_in, tmp_path):
     other = open_repo(db, tmp_path, "tool")
     refresh(db, reader=lambda _: answer(request("E1"), request("E9", "acme/tool")))
@@ -165,8 +224,8 @@ def test_a_request_buried_in_the_timeline_is_looked_back_for(db, signed_in, even
     others[0]["requestedReviewer"] = {"login": "bo"}
     newer["timelineItems"], earlier = ({"pageInfo": {"hasPreviousPage": True, "startCursor": "c1"}, "nodes": others},
                                        newer["timelineItems"])
-    bodies = [{"data": {"viewer": {"login": "me"}, "search": {"nodes": [newer]}}},
-              {"data": {"p0": {"timelineItems": earlier} if event else None}}]
+    bodies = [search_page(newer), {"data": {"viewer": {"login": "me"},
+                                          "p0": {"timelineItems": earlier} if event else None}}]
     refresh(db, reader=lambda repos: inbox_github.read_github(repos, ask=lambda _: bodies.pop(0)))
     assert [i.request_id for i in rows(db)] == shown
 

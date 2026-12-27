@@ -28,14 +28,18 @@ log = logging.getLogger(__name__)
 
 KIND = "github_review"
 GH_SECONDS = 20.0
-# Direct requests only (not a team's), in the repositories open here: one page of the newest 100.
-SEARCH = "is:pr is:open draft:false archived:false user-review-requested:@me sort:updated-desc"
+# Direct requests only (not a team's), in the repositories open here.
+# Creation order keeps a PR on the same side of the cursor when it gets an update.
+SEARCH = "is:pr is:open draft:false archived:false user-review-requested:@me sort:created-desc"
+SEARCH_PAGE_SIZE = 100
+SEARCH_LIMIT = 1000
 # A pull request's review requests, newest page first; %s: ", before: <cursor>" for an earlier one.
 TIMELINE = """timelineItems(itemTypes: [REVIEW_REQUESTED_EVENT], last: 100%s) {
   pageInfo { hasPreviousPage startCursor }
   nodes { ... on ReviewRequestedEvent { id createdAt actor { login } requestedReviewer { ... on User { login } } } } }"""
-QUERY = """query { viewer { login } search(type: ISSUE, first: 100, query: %s) {
-  pageInfo { hasNextPage }
+QUERY = """query { viewer { login } search(type: ISSUE, first: %d, query: %s%s) {
+  issueCount
+  pageInfo { hasNextPage endCursor }
   nodes { ... on PullRequest { id url title isDraft state repository { nameWithOwner } """ + TIMELINE % "" + "} } } }"
 EARLIER_PAGES = 10    # how far back through the timelines one read looks, one query per page for all of them
 _GITHUB_ORIGIN = re.compile(r"(?:(?:https?|ssh|git)://(?:[^@/]+@)?(?:ssh\.)?github\.com(?::\d+)?/|(?:[^@/]+@)?github\.com:)"
@@ -56,9 +60,13 @@ def parse(body: dict) -> Reading | None:
     """``QUERY``'s answer, or None when it isn't one."""
     try:
         login = body["data"]["viewer"]["login"]
+        search = body["data"]["search"]
+        nodes = search["nodes"]
+        if not isinstance(login, str) or not login or not isinstance(nodes, list):
+            return None
         rows = []
-        more = (body["data"]["search"].get("pageInfo") or {}).get("hasNextPage")
-        for pr in body["data"]["search"]["nodes"]:
+        more = (search.get("pageInfo") or {}).get("hasNextPage")
+        for pr in nodes:
             if not pr or pr["isDraft"] or pr["state"] != "OPEN":
                 continue
             row = {"url": pr["url"], "title": pr["title"], "repository": pr["repository"]["nameWithOwner"]}
@@ -114,20 +122,71 @@ def _ask(query: str) -> dict | None:
 
 def read_github(repos: list[str], *, ask: Callable[[str], dict | None] = _ask) -> Reading | None:
     """Ask GitHub about ``repos``; None when it couldn't be asked or didn't answer (offline, signed out)."""
-    body = ask(QUERY % json.dumps(" ".join([SEARCH, *(f"repo:{name}" for name in repos)])))
-    reading = parse(body) if body else None
-    if reading is None:
+    login = local_account()
+    if not login:
         return None
+
+    def checked_ask(query: str) -> dict | None:
+        if (local_account() or "").casefold() != login.casefold():
+            return None
+        body = ask(query)
+        try:
+            if body["data"]["viewer"]["login"].casefold() == login.casefold():
+                return body
+        except (AttributeError, KeyError, TypeError):
+            pass
+        return None
+
+    query = json.dumps(" ".join([SEARCH, *(f"repo:{name}" for name in repos)]))
+    rows = {}
+    cursors = set()
+    after = ""
+    partial = False
+    for _ in range(SEARCH_LIMIT // SEARCH_PAGE_SIZE):
+        body = checked_ask(QUERY % (SEARCH_PAGE_SIZE, query, after))
+        page = parse(body) if body else None
+        if page is None:
+            return None
+        search = body["data"]["search"]
+        info = search.get("pageInfo") or {}
+        more = info.get("hasNextPage")
+        count = search.get("issueCount", 0)
+        if not isinstance(more, bool) or type(count) is not int:
+            return None
+        # Keep known requests outside GitHub's searchable window provisional.
+        partial |= bool(body.get("errors")) or count > SEARCH_LIMIT
+        timeline_partial = _read_timelines(page, checked_ask)
+        if timeline_partial is None:
+            return None
+        partial |= timeline_partial
+        for row in page.rows:
+            old = rows.get(row["url"])
+            if old is None or ("request_id" not in old and "request_id" in row):
+                rows[row["url"]] = row
+        if not more:
+            break
+        cursor = info.get("endCursor")
+        if not isinstance(cursor, str) or not cursor or cursor in cursors:
+            return None
+        cursors.add(cursor)
+        after = f", after: {json.dumps(cursor)}"
+    return Reading(login, list(rows.values()), partial=partial or more)
+
+
+def _read_timelines(reading: Reading, ask: Callable[[str], dict | None]) -> bool | None:
+    """Fill in buried requests for one search page, or return None if a lookup failed."""
     # A request further back than the first page: look back for it, for every such pull request at once.
+    partial = False
     for _ in range(EARLIER_PAGES):
         pending = [row for row in reading.rows if "earlier" in row]
         if not pending:
             break
-        body = ask("query { %s }" % " ".join(
+        body = ask("query { viewer { login } %s }" % " ".join(
             f"p{i}: node(id: {json.dumps(pr)}) {{ ... on PullRequest {{ {TIMELINE % f', before: {json.dumps(before)}'} }} }}"
             for i, (pr, before) in enumerate(row["earlier"] for row in pending)))
         try:
             data = body["data"]
+            partial |= bool(body.get("errors"))
             for i, row in enumerate(pending):
                 pr, _before = row.pop("earlier")
                 if not (timeline := (data[f"p{i}"] or {}).get("timelineItems")):
@@ -140,7 +199,7 @@ def read_github(repos: list[str], *, ask: Callable[[str], dict | None] = _ask) -
             return None     # a failed read: the last rows stay as they are
     for row in reading.rows:
         row.pop("earlier", None)
-    return reading
+    return partial
 
 
 def local_account() -> str | None:
