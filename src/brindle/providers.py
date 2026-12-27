@@ -3723,15 +3723,15 @@ class Codex(Provider):
             return [f"{a[:-1]}{'' if a.endswith('{}') else ','}{json.dumps(path)}=\"read\"}}"
                     if a.startswith(table) else a for a in argv]
 
+        # Whenever there are any: a resumed conversation names an earlier one.
+        for path in agent_task_files(ctx.agent_id):     # 0.6.24's, each on its own: first, so _long_task counts them
+            if Path(path).parent == _task_folder():
+                argv = readable(argv, path)
         if path := _long_task(ctx, argv, first):
             first = _task_pointer(path)
-        # Whenever there is one: a resumed conversation names an earlier one.
         own = _task_folder() / ctx.agent_id
         if own.is_dir():
             argv = readable(argv, str(own))
-        for path in agent_task_files(ctx.agent_id):     # 0.6.24's, each on its own
-            if Path(path).parent == _task_folder():
-                argv = readable(argv, path)
         return [*argv, first] if first else argv
 
     TRUST_DIALOG = re.compile(r"Trust this folder\?", re.I)
