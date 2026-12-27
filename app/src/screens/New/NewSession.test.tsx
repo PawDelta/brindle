@@ -121,6 +121,33 @@ describe("NewSession", () => {
     expect(posts(daemon).filter((r) => r.path === "/sessions")).toHaveLength(added ? 1 : 2);   // the one refused for the identity, then the held one
   });
 
+  it("a sign-in re-check that answers after a project was added doesn't enable the old project's Start", async () => {
+    const daemon = new FakeDaemon({ repos: [{ repo_root: REPO, name: "proj" }], workspaces: [root], sessions: [], preflight: { claude: [{ id: "consent", kind: "consent", label: "Agree to Claude Code's terms", done: false }] } });
+    const fetch = daemon.fetch;
+    let answer!: () => void;
+    const checking = new Promise<void>((resolve) => (answer = resolve));
+    daemon.fetch = async (input, init) => {
+      const path = new URL(String(input)).pathname;
+      if (path.endsWith("/preflight/consent")) await checking;
+      else if (daemon.opened.length && (init?.method ?? "GET") === "GET" && path.endsWith("/repos")) return new Promise<Response>(() => {});
+      return fetch(input, init);
+    };
+    const { client, store } = connectDaemon(daemon);
+    render(inTestContext(
+      <NewDraftContext.Provider value={createNewDraft()}><NewSession client={client} onOpen={vi.fn()} pickFolder={() => Promise.resolve("/home/u/site")} /></NewDraftContext.Provider>,
+      { client, store }, { daemon: true, sessions: true }));
+    fireEvent.change(await screen.findByLabelText("What should brindle work on?"), { target: { value: "Fix login" } });
+    fireEvent.click(await startButton());
+    const card = await screen.findByTestId("preflight");
+    fireEvent.click(within(card).getByRole("checkbox", { name: /Agree/ }));
+    fireEvent.click(screen.getByRole("button", { name: "Project: proj" }));
+    fireEvent.click(screen.getByRole("menuitem", { name: "Open a folder…" }));
+    await waitFor(() => expect(screen.queryByRole("region", { name: "Add a project" })).toBeNull());
+    await act(async () => answer());
+    await waitFor(() => expect(within(card).getByRole("checkbox", { name: /Agree/ })).toHaveProperty("disabled", false));   // the answer is in
+    expect(within(card).getByRole("button", { name: "Start" })).toHaveProperty("disabled", true);
+  });
+
   it("a sign-in card for one project does nothing to another's draft", async () => {
     const daemon = new FakeDaemon({ repos: [{ repo_root: REPO, name: "proj" }, { repo_root: OTHER, name: "other" }], workspaces: [root], sessions: [], providers: freshProviders({ claude: { path: "/bin/claude", version: "1" }, codex: { path: "/bin/codex", version: "1" } }) });
     const fetch = daemon.fetch;

@@ -205,6 +205,10 @@ function Composer({ client, draft, repos, sessions, reload, refresh, onOpen, onS
   useLayoutEffect(() => draft.set({ repo }), [draft, repo]);
   // Whether the draft is still for this project: another may be picked, here or in a composer opened since.
   const stillHere = () => draft.get().repo === repo;
+  // For an answer that lets a held start go on: whether the pick, too, is as it was when asked, as a project just
+  // added isn't in the list yet and `repo` alone doesn't show it. `chosen ?? repo` is what `edit` writes on typing.
+  const pickedThen = draft.get().picked;
+  const samePick = () => [pickedThen, chosen ?? repo].includes(draft.get().picked);
   const busy = underWay !== null;
   // From the click until the session opens (or the start ends without one): said at once, as a status line,
   // so a slow start never looks like a frozen screen.
@@ -414,13 +418,10 @@ function Composer({ client, draft, repos, sessions, reload, refresh, onOpen, onS
     if (identity?.repo !== repo || busy) return;
     const mine = identity;
     const here = stay();
-    // The pick too: a project just added isn't in the list yet, so `repo` alone doesn't show it. Written
-    // down now as `edit` writes it, so typing during the wait doesn't read as another pick.
-    const picked = chosen ?? repo;
-    draft.set({ start: "waiting", picked });
+    draft.set({ start: "waiting" });
     try {
       await client.setRepoGitIdentity(mine.repo, gitName, gitEmail);
-      if (!stillHere() || draft.get().picked !== picked) return;
+      if (!stillHere() || !samePick()) return;
       draft.set({ outcome: null });
       await start(mine.on, mine.how, here);
     } catch (e) {
@@ -685,7 +686,7 @@ function Composer({ client, draft, repos, sessions, reload, refresh, onOpen, onS
           const mine = preflight.attempt;
           // Only while this card's start is still the latest one, and its card still shows.
           const current = draft.get().outcome;
-          if (current?.repo === repo && current.attempt === mine && current.preflight) draft.set({ outcome: { ...current, preflight: { ...current.preflight, items } } });
+          if (samePick() && current?.repo === repo && current.attempt === mine && current.preflight) draft.set({ outcome: { ...current, preflight: { ...current.preflight, items } } });
         }}
         onLaunch={() => void start(preflight.on, preflight.how)}
         onUseInstead={(other) => {
