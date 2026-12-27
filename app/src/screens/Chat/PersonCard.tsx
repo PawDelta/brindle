@@ -2,7 +2,8 @@
    their name on it: their name, @handle and place in the channel, and Message, which opens the direct
    conversation with them. It closes on Escape or a click outside. */
 
-import { useEffect, useLayoutEffect, useRef, useState, type ReactElement } from "react";
+import { useLayoutEffect,useRef, useState, type ReactElement } from "react";
+import { useTopEffect } from "../../lib/inFront";
 import { createPortal } from "react-dom";
 import type { DaemonClient } from "../../api/client";
 import { PersonAvatar } from "../../components/PersonAvatar";
@@ -91,7 +92,7 @@ export function PersonCard({ client, navigate, sub, name, handle, role, ai, pres
 
   const close = useRef(onClose);
   close.current = onClose;
-  useEffect(() => {
+  useTopEffect(() => {
     card.current?.focus();
     const outside = (e: Event) => {
       const at = e.target as Node;

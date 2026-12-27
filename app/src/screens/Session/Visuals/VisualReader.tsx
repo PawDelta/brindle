@@ -9,6 +9,7 @@
    text. Messages from any other visual, or an older revision, are dropped. */
 
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ComponentType, type ReactNode, type RefObject } from "react";
+import { useTopEffect } from "../../../lib/inFront";
 import { DaemonError, type DaemonClient, type VisualDTO } from "../../../api/client";
 import { isTauri } from "@tauri-apps/api/core";
 import { clipboardAttachments, listenForDrops, type Attachment } from "../../../api/attachments";
@@ -356,7 +357,7 @@ function AnswerBar({ sendRef, client, visual, picked, picks, onPick, onAnswered 
     sendRef.current = visual.answer || visual.answered_in_chat ? null : () => void send();
     return () => { sendRef.current = null; };
   });
-  useEffect(() => {
+  useTopEffect(() => {
     if (visual.answer || visual.answered_in_chat) return;
     const keydown = (event: KeyboardEvent) => {
       if (event.defaultPrevented || event.repeat || event.isComposing || event.ctrlKey || event.metaKey || event.altKey || event.shiftKey) return;

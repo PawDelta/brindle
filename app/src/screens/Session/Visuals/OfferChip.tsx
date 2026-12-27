@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from "react";
+import { useTopEffect } from "../../../lib/inFront";
 import type { DaemonClient, VisualOffer } from "../../../api/client";
 import { useAppState } from "../../../store/useStore";
 
@@ -36,7 +37,7 @@ export function OfferChip({ client, root }: { client: Client; root: string }) {
   }, [client, root, changed]);
   // A person's own request needs no second press: an older engine's "request" card is never shown.
   const offer = state?.root === root && state.offer?.kind !== "request" ? state.offer : null;
-  useEffect(() => {
+  useTopEffect(() => {
     let timer: ReturnType<typeof setTimeout>;
     const delay = () => {
       setQuiet(false);

@@ -10,7 +10,7 @@ import { ArrowLeftIcon, BookmarkIcon } from "../../../components/icons";
 import { StateMark } from "../../../components/StateMark";
 import { button } from "../../../components/ui";
 import { useEscapeOwner } from "../../../escape";
-import { PageOnTop } from "../../../lib/inFront";
+import { PageOnTop, useTopEffect } from "../../../lib/inFront";
 import { StoreContext } from "../../../store/useStore";
 import type { VisualsClient } from "./client";
 
@@ -61,7 +61,7 @@ export function useEscBack(onBack: () => void) {
   const back = useRef(onBack);
   back.current = onBack;
   useEscapeOwner();
-  useEffect(() => {
+  useTopEffect(() => {
     const esc = (e: KeyboardEvent) => {
       if (e.key !== "Escape" || e.defaultPrevented) return;
       e.preventDefault();

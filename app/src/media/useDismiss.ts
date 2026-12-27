@@ -1,4 +1,5 @@
-import { useEffect, useRef, type RefObject } from "react";
+import { useRef, type RefObject } from "react";
+import { useTopEffect } from "../lib/inFront";
 
 /* How every menu, popover and panel in Media goes away: a click outside it, or Escape. Focus goes back to what opened
    it (a ref that is a button or field itself, else the one with aria-expanded inside it), unless the person clicked on
@@ -29,7 +30,7 @@ export function useDismiss(open: boolean, dismissal: Dismiss | {
   const beforeOutsideClick = typeof dismissal !== "function" && dismissal.beforeOutsideClick;
   const latest = useRef<{ close(how: Dismissal): false | void; inside: typeof inside }>({ close, inside });
   latest.current = { close, inside };
-  useEffect(() => {
+  useTopEffect(() => {
     if (!open) return;
     const me = {};
     stack.push(me);
