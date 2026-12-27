@@ -172,36 +172,21 @@ def test_cached_thread_opens_while_one_refresh_checks_the_server(db, monkeypatch
                 for page in (first_page, second_page):
                     assert [m["text"] for m in page.json()["messages"]] == ["saved reply"]
                 if during_refresh == "removed":
-                    # The purge waits, first to start and then in the database: the refusal alone must close
-                    # everything saved until the rows are gone.
-                    purge, drop = asyncio.Event(), link.drop
-                    purging, deleted, forget = asyncio.Event(), threading.Event(), chat_cache.forget_conv
+                    # The link's own removal waits: the refusal alone must leave nothing saved to read.
+                    removal, drop = asyncio.Event(), link.drop
 
-                    async def purged(ident):
-                        await purge.wait()
+                    async def held_drop(ident):
+                        await removal.wait()
                         await drop(ident)
 
-                    def forgotten(*args):
-                        loop.call_soon_threadsafe(purging.set)
-                        deleted.wait(5)
-                        return forget(*args)
-
-                    monkeypatch.setattr(link, "drop", purged)
-                    monkeypatch.setattr(chat_cache, "forget_conv", forgotten)
+                    monkeypatch.setattr(link, "drop", held_drop)
                     release.set()
                     await asyncio.wrap_future(pool.submit(lambda: None))
-                    saved_reads = (path, f"/v1/chat/conversations/{conv}/messages")
-                    assert [(await client.get(p)).status_code for p in saved_reads] == [403, 403]
-                    # The socket hears the same refusal before the purge.
-                    api.members[conv] = False
-                    link._subs["sub"] = conv
-                    await link.handle('{"type": "subscribe_error", "id": "sub"}')
-                    purge.set()
-                    try:
-                        await asyncio.wait_for(purging.wait(), 2)
-                        assert [(await client.get(p)).status_code for p in saved_reads] == [403, 403]
-                    finally:
-                        deleted.set()
+                    for saved_read in (path, f"/v1/chat/conversations/{conv}/messages"):
+                        assert (await client.get(saved_read)).status_code == 403
+                    assert (await client.get("/v1/chat")).json()["conversations"] == []
+                    assert chat_cache.messages(db, ORG, conv, thread=1) == []
+                    removal.set()
             finally:
                 release.set()
                 await opened

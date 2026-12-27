@@ -198,13 +198,9 @@ def _cache_read(db: DB, sub: str, link: Any):
 
 
 def _conv(db: DB, org: str, params: Params) -> dict:
-    """The cached conversation the path names: one the person is not in is refused, also before the link
-    has deleted one the server just refused."""
-    from brindle.pro import chat_link
-
+    """The cached conversation the path names: one the person is not in is refused."""
     row = chat_cache.conv_row(db, org, params.get("conv", ""))
-    link = chat_link.active()
-    if row is None or row.get("ended_at") or (link is not None and link.org == org and link.denied(row["conv"])):
+    if row is None or row.get("ended_at"):
         raise ServiceError("not_a_member", "you are not in this conversation", 403)
     return row
 
@@ -533,6 +529,10 @@ def _refresh_thread(read: _ThreadRead, params: Params, body: Body, *, have: int,
                                   refresh=refresh)
             refused = isinstance(failed, ChatError) and failed.code == "not_a_member"
             if refused:
+                # Its saved rows go here and now, so no read of any kind finds them; the link then ends the rest.
+                with _cache_write(db, read.sub, read.link):
+                    if read.live():
+                        chat_cache.forget_conv(db, read.org, read.conv)
                 read.link.drop_soon(read.conv, read.live)
             with _cache_write(db, read.sub, read.link):
                 with _thread_reads_lock:
