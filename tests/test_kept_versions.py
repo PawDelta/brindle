@@ -113,19 +113,25 @@ def test_unkeep_deletes_kept_versions(db, kept_session):
     assert db.conn.execute("SELECT COUNT(*) FROM kept_visual_versions WHERE visual_id=?", (current["id"],)).fetchone()[0] == 0
 
 
-def test_matching_pre_version_bookmark_backfills_its_available_archive(db, kept_session):
-    _, boss = kept_session
+@pytest.mark.parametrize("remove_session", [False, True])
+def test_matching_pre_version_bookmark_backfills_its_available_archive(db, kept_session, remove_session):
+    ws, boss = kept_session
     current = visuals.publish(db, boss, "Board", "<p>still current</p>")
     visuals.keep(db, current["id"])
     db.conn.execute("DELETE FROM kept_visual_versions WHERE visual_id=?", (current["id"],))
 
-    visuals.refresh_stale_kept(db)
+    if remove_session:
+        db.delete_workspace(ws.id)
+        assert not visuals.page_path(ws.repo_root, boss.id, current["id"], 1).parent.exists()
+    else:
+        visuals.refresh_stale_kept(db)
 
     assert [(item["rev"], item["saved"]) for item in visuals.kept_versions(db, current["id"])] == [(1, True)]
     assert visuals.kept_page(db, current["id"], 1).decode() == "<p>still current</p>"
 
 
-def test_unarchived_revisions_survive_pruning_until_recovery(db, kept_session, monkeypatch):
+@pytest.mark.parametrize("remove_session", [False, True])
+def test_unarchived_revisions_survive_pruning_until_recovery(db, kept_session, monkeypatch, remove_session):
     ws, boss = kept_session
     monkeypatch.setattr(visuals, "KEEP_REVISIONS", 2)
     current = visuals.publish(db, boss, "Board", "<p>revision 1</p>")
@@ -140,14 +146,22 @@ def test_unarchived_revisions_survive_pruning_until_recovery(db, kept_session, m
         m.setattr(visuals, "kept_root", no_kept_directory)
         for number in range(2, 6):
             visuals.publish(db, boss, "Board", f"<p>revision {number}</p>", visual_id=current["id"])
-        assert visuals.page_path(ws.repo_root, boss.id, current["id"], 1).is_file()
+        source = visuals.page_path(ws.repo_root, boss.id, current["id"], 1)
+        assert source.is_file()
+        if remove_session:
+            assert db.delete_workspace(ws.id)
+            assert source.is_file()
 
-    visuals.refresh_kept(db, current["id"])
+    visuals.refresh_stale_kept(db)
     assert [item["rev"] for item in visuals.kept_versions(db, current["id"])] == [5, 4, 3, 2, 1]
-    assert not visuals.page_path(ws.repo_root, boss.id, current["id"], 3).exists()
-    assert visuals.page_path(ws.repo_root, boss.id, current["id"], 4).is_file()
-    visuals.publish(db, boss, "Board", "<p>revision 6</p>", visual_id=current["id"])
-    assert not visuals.page_path(ws.repo_root, boss.id, current["id"], 4).exists()
+    if remove_session:
+        assert not source.parent.exists()
+        assert db.conn.execute("SELECT 1 FROM visuals WHERE id=?", (current["id"],)).fetchone() is None
+    else:
+        assert not visuals.page_path(ws.repo_root, boss.id, current["id"], 3).exists()
+        assert visuals.page_path(ws.repo_root, boss.id, current["id"], 4).is_file()
+        visuals.publish(db, boss, "Board", "<p>revision 6</p>", visual_id=current["id"])
+        assert not visuals.page_path(ws.repo_root, boss.id, current["id"], 4).exists()
     assert visuals.kept_page(db, current["id"], 4).decode() == "<p>revision 4</p>"
 
 
@@ -256,6 +270,8 @@ def test_secret_revision_is_listed_without_replacing_saved_page(db, kept_session
     assert visuals.kept_page(db, visual_id).read_bytes() == draft_page
     assert visuals.kept_page(db, visual_id, 1) == archived_page
     assert visuals.kept_history(db, visual_id)["current_rev"] is None
+    db.delete_workspace(ws.id)
+    assert not visuals.page_path(ws.repo_root, boss.id, board_id, 2).parent.exists()
 
 
 def test_backfilled_versions_use_source_dates(db, kept_session):
