@@ -8126,8 +8126,12 @@ class DB:
             return before - after
 
     def history_owned(self, root_id: str) -> set[str]:
-        """The agents whose history was written under session ``root_id``."""
-        rows = self.conn.execute("SELECT agent_id FROM history_owner WHERE root_id=?", (root_id,))
+        """The agents whose history was written under session ``root_id``, and
+        any the short-lived event log still places in it (which covers one
+        removed, unarchived, just before owners were recorded)."""
+        rows = self.conn.execute(
+            "SELECT agent_id FROM history_owner WHERE root_id=? UNION "
+            "SELECT agent_id FROM events WHERE root_id=? AND agent_id IS NOT NULL", (root_id, root_id))
         return {r["agent_id"] for r in rows}
 
     def history_tokens(self, repo_root: str, agent_ids: list[str]) -> dict[str, list[str]]:

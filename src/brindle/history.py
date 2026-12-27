@@ -299,13 +299,32 @@ def _provider(profile: str | None, repo_root: str) -> str | None:
         return None
 
 
+def _archived_parents(repo_roots: list[str], since: float) -> dict[str, str]:
+    """Each agent ``archive`` kept from these repos since ``since``, and its
+    parent's id: whose a removed agent was, when ``history_owner`` hasn't it."""
+    parents = {}
+    for name in {os.path.basename(r.rstrip(os.sep)) or "unknown" for r in repo_roots}:
+        try:
+            with open(archive_dir() / f"{name}.jsonl", encoding="utf-8", errors="replace") as lines:
+                for line in lines:
+                    try:
+                        entry = json.loads(line)
+                        if entry["ts"] >= since:
+                            parents.update((a["id"], a["parent_id"]) for a in entry["agents"] if a["parent_id"])
+                    except (ValueError, KeyError, TypeError):
+                        continue
+        except OSError:
+            continue
+    return parents
+
+
 def session_tokens(db: DB, root: Agent) -> int:
     """Tokens the session led by ``root`` has used so far (cache reads and
     writes included): its supervisor, workers and reviewers, finished ones
     too, in its repo and any attached one. Counted by agent id, never by
     branch (a name any session can take again): the agents whose history was
     written under this session (``history_owner``, which outlives their
-    rows), those still here, and its tasks' workers."""
+    rows), those still here, its tasks' workers and archived descendants."""
     from brindle import identity_lock
 
     ws = db.get_workspace(root.workspace_id)
@@ -319,7 +338,8 @@ def session_tokens(db: DB, root: Agent) -> int:
             queue.append(child.id)
     ids |= db.history_owned(root.id)
     tasks = [t for repo_root in repos for t in db.list_tasks(repo_root) if t.agent_id]
-    while found := {t.agent_id for t in tasks if t.caller_id in ids} - ids:   # a removed worker may have assigned
+    edges = [*_archived_parents(repos, root.created_at).items(), *((t.agent_id, t.caller_id) for t in tasks)]
+    while found := {child for child, parent in edges if parent in ids} - ids:   # a removed worker may have assigned
         ids |= found
     total = sum(tokens_total(t) for repo_root in repos
                 for rows in db.history_tokens(repo_root, sorted(ids)).values() for t in rows)

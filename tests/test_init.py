@@ -203,8 +203,16 @@ def test_session_tokens_count_finished_workers_and_no_other_session(db, repo, tm
         db.add_agent(Agent(aid, ws.id, "developer", "claude", parent, "assign", "done", "", None, 2.0))
         db.add_history(str(repo), kind, agent_id=aid, branch="feat/a", tokens=json.dumps({"input": n}))
         db.delete_agent(aid)
+    # Removed before owners were recorded: only the archive says whose they were.
+    for aid, parent, n in (("r0", "sup", 5), ("r3", "other", 600)):
+        a = Agent(aid, ws.id, "reviewer", "claude", parent, "review", "done", "", None, 2.0)
+        db.add_agent(a)
+        db.add_history(str(repo), "review", agent_id=aid, branch="feat/a", tokens=json.dumps({"input": n}))
+        assert history.archive(db, ws, [a], "workspace removed")
+        db.delete_agent(aid)
+        db.conn.execute("DELETE FROM history_owner WHERE agent_id=?", (aid,))
 
-    assert history.session_tokens(db, db.get_agent("sup")) == 127
+    assert history.session_tokens(db, db.get_agent("sup")) == 132
 
 
 def test_demo_repo_has_failing_goal(brindle_home):
