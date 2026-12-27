@@ -966,8 +966,12 @@ def _save_kept_versions(c, v: dict, current_rev: int, current_html: str,
         for r in plan_rows:
             if r["rev"] not in existing:
                 revisions[r["rev"]] = (r["author"], plans._page(r["title"], r["markdown"]), r["created_at"])
+        # A legacy bookmark may be the only record of the page before a live draft edit.
+        if bookmark is not None and bookmark[0] not in existing and bookmark[0] not in revisions:
+            rev, content, at = bookmark
+            revisions[rev] = (None, content.decode("utf-8"), at)
         if not plan_rows and current_rev and current_rev not in existing:
-            revisions[current_rev] = (v["by_agent"], current_html, None)
+            revisions.setdefault(current_rev, (v["by_agent"], current_html, None))
     else:
         for rev in range(1, v["rev"] + 1):
             source = page_path(v["repo_root"], v["root_id"], v["id"], rev)
@@ -1056,15 +1060,19 @@ def keep(db: DB, visual_id: str, *, refresh: bool = False) -> dict:
     """Keep or refresh a page while serializing file compensation with Unkeep."""
     with kept_mutation_lock(db, visual_id):
         result = _keep_locked(db, visual_id, refresh=refresh)
+        while result is None:
+            # The archive committed. Re-read the source under the next writer lock.
+            result = _keep_locked(db, visual_id, refresh=refresh)
         _prune_source_revisions_locked(db, result)
         return result
 
 
-def _keep_locked(db: DB, visual_id: str, *, refresh: bool = False) -> dict:
+def _keep_locked(db: DB, visual_id: str, *, refresh: bool = False) -> dict | None:
     """Copy the visual's current content to the kept store. ``refresh``: only
     if it is still kept, so an Unkeep meanwhile stands, and its repo's folder is
     still there, so a project the person deleted or moved isn't made again. One
-    that already matches is left as it is: a comment on a plan changes no text."""
+    that already matches is left as it is: a comment on a plan changes no text.
+    Return None if this transaction only committed the archive before replacement."""
     # Read and copy under the same writer lock as answers, revisions and
     # Unkeep, so the page and row always describe the same saved state.
     path = None
@@ -1105,7 +1113,14 @@ def _keep_locked(db: DB, visual_id: str, *, refresh: bool = False) -> dict:
                           " kept_at) VALUES (?,?,?,?,?,?,?,?)",
                           (v["id"], v["title"], v["root_id"], name, repo, rev, answer, now))
             bookmark = (had["rev"], old_page, old_stat.st_mtime) if had is not None and old_stat is not None else None
+            archive_first = (bookmark is not None and old_page != data and not refused_page
+                             and c.execute("SELECT 1 FROM kept_visual_versions WHERE visual_id=? AND rev=?",
+                                           (v["id"], bookmark[0])).fetchone() is None)
             archive_changed = _save_kept_versions(c, v, rev, html, bookmark)
+            if archive_first:
+                # Once the file is replaced it may no longer match had["rev"],
+                # even if the transaction updating the bookmark rolls back.
+                return None
             if refused_page and not already_refused:
                 # Match the attempted page by content: a live draft can change at the same revision.
                 c.execute("UPDATE kept_visuals SET refused_checksum=? WHERE id=?", (checksum, v["id"]))

@@ -76,6 +76,48 @@ def test_small_kept_edit_stores_only_its_change(db, kept_session):
     assert visuals.kept_page(db, current["id"], 2).decode() == revised
 
 
+def test_interrupted_refresh_keeps_the_original_revision(db, kept_session, monkeypatch):
+    ws, boss = kept_session
+    visual_id = visuals.publish(db, boss, "Board", "<p>one</p>")["id"]
+    visuals.keep(db, visual_id)
+    path = visuals.kept_page(db, visual_id)
+    db.conn.execute("DELETE FROM kept_visual_versions WHERE visual_id=?", (visual_id,))
+    first_source = visuals.page_path(ws.repo_root, boss.id, visual_id, 1)
+
+    class EngineStopped(BaseException):
+        pass
+
+    real_write = visuals._write_atomic
+
+    def stop_after_replace(target, data):
+        real_write(target, data)
+        if target == path:
+            # Stop before the caller can compensate for the uncommitted update.
+            raise EngineStopped
+
+    with monkeypatch.context() as m:
+        m.setattr(visuals, "_write_atomic", stop_after_replace)
+        with pytest.raises(EngineStopped):
+            visuals.publish(db, boss, "Board", "<p>two</p>", visual_id=visual_id)
+
+    reopened = DB(db.path)
+    try:
+        assert visuals.get_kept(reopened, visual_id)["rev"] == 1
+        assert path.read_bytes() == b"<p>two</p>"
+        visuals.refresh_stale_kept(reopened)
+        assert visuals.kept_page(reopened, visual_id, 1) == b"<p>one</p>"
+        assert visuals.kept_page(reopened, visual_id, 2) == b"<p>two</p>"
+
+        monkeypatch.setattr(visuals, "KEEP_REVISIONS", 1)
+        visuals.publish(reopened, boss, "Board", "<p>three</p>", visual_id=visual_id)
+        assert not first_source.exists()
+        assert not visuals.page_path(ws.repo_root, boss.id, visual_id, 2).exists()
+        assert visuals.kept_page(reopened, visual_id, 1) == b"<p>one</p>"
+        assert visuals.kept_page(reopened, visual_id, 2) == b"<p>two</p>"
+    finally:
+        reopened.conn.close()
+
+
 @pytest.mark.slow("exercise a kept write with a denied source-file prune")
 def test_source_prune_failure_does_not_fail_a_committed_keep(db, kept_session, monkeypatch):
     ws, boss = kept_session
@@ -197,6 +239,42 @@ def _edit_plan(db, visual_id, markdown):
         c.execute("UPDATE plans SET rev=2, markdown=? WHERE id=?", (markdown, visual_id))
         c.execute("UPDATE visuals SET rev=2 WHERE id=?", (visual_id,))
         plan_docs.insert_revision(c, visual_id, 2, "person", "edit", markdown, [], markdown, [], [], None, [], 20)
+
+
+@pytest.mark.parametrize("refused", [False, True], ids=["safe-draft", "refused-draft"])
+def test_legacy_plan_bookmark_survives_same_revision_draft(db, kept_session, monkeypatch, refused):
+    _, boss = kept_session
+    visual_id = _new_plan(db, boss)
+    visuals.keep(db, visual_id)
+    path = visuals.kept_page(db, visual_id)
+    original = path.read_bytes()
+    db.conn.execute("DELETE FROM kept_visual_versions WHERE visual_id=?", (visual_id,))
+    db.conn.execute("DELETE FROM plan_revisions WHERE plan_id=?", (visual_id,))
+
+    draft_text = "api_key = Zq8vR2mK7pX4tL9wB3nY6cH1" if refused else "Safe live edit"
+
+    class Draft:
+        def sections(self):
+            return {plan_docs.LEDE: draft_text}
+
+    monkeypatch.setattr(plan_docs, "draft", lambda db, p: Draft())
+    reopened = DB(db.path)
+    real_write = visuals._write_atomic
+
+    def check_archive_before_replace(target, data):
+        assert visuals.kept_page(reopened, visual_id, 1) == original
+        real_write(target, data)
+
+    monkeypatch.setattr(visuals, "_write_atomic", check_archive_before_replace)
+    try:
+        visuals.keep(db, visual_id, refresh=True)
+        assert visuals.kept_page(reopened, visual_id, 1) == original
+        if refused:
+            assert path.read_bytes() == original
+        else:
+            assert draft_text.encode() in path.read_bytes()
+    finally:
+        reopened.conn.close()
 
 
 def test_secret_revision_is_listed_without_replacing_saved_page(db, kept_session, monkeypatch):
