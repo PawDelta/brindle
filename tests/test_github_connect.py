@@ -314,7 +314,12 @@ def test_device_flow_connects_and_renews_its_token_without_a_secret(brindle_home
     assert github_connect.status()["needs_reconnect"]
 
 
-@pytest.mark.parametrize("error", ["access_denied", "expired_token", "bad_refresh_token", "disconnected"])
+_POLL_ENDS = pytest.mark.variant("each GitHub answer ends the flow with the code the app words for the person")
+
+
+@pytest.mark.parametrize("error", [pytest.param("access_denied", marks=_POLL_ENDS),
+                                   pytest.param("expired_token", marks=_POLL_ENDS),
+                                   "bad_refresh_token", "disconnected"])
 def test_device_flow_that_github_refuses_gives_git_nothing(brindle_home, device_github, error):
     flow = github_connect.device_start()["device"]
     if error in ("access_denied", "expired_token"):
