@@ -42,6 +42,8 @@ MAX_CALLS = 3     # model calls per launch, across after_launch and sweeps
 MAX_MOVES = 12    # arrow keys per launch before giving up on finding the option
 CALL_TIMEOUT = 60.0
 BRIEF_LINE = 12   # shortest screen line taken as part of the pasted brief
+# The line brindle types before a message it delivers (agents.message_lead); group 1 is the sender.
+DELIVERY_LEAD = re.compile(r"\Abrindle delivered this message(?: from ([^:\n]+))?:\s*")
 
 ANSI = re.compile(r"\x1b\[[0-9;?]*[A-Za-z]")
 CURSOR = "❯›>▸→"
@@ -179,7 +181,7 @@ def brief_draft(screen: str, brief: str) -> bool:
     if cursors:
         lines = lines[cursors[-1]:]
         lines[0] = re.sub(rf"^\s*[{CURSOR}]\s*", "", lines[0])
-        lines[0] = re.sub(r"^brindle delivered this message(?: from [^:]+)?:\s*", "", lines[0])
+        lines[0] = DELIVERY_LEAD.sub("", lines[0])
     end = next((i for i, line in enumerate(lines) if INPUT_BOX.search(line)), len(lines))
     parts = [" ".join(line.split()) for line in lines[:end]
              if line.strip() and not re.fullmatch(r"[\s─━╭╮╰╯│]+", line)]

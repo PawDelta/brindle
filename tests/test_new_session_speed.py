@@ -12,6 +12,7 @@ and what the launch behind the answer took, step by step."""
 import ast
 import asyncio
 import base64
+import json
 import threading
 import time
 from pathlib import Path
@@ -68,13 +69,14 @@ def test_private_launch_is_private_before_the_pane_exists(db, repo, monkeypatch)
     assert observed == [True]
 
 
+@pytest.mark.variant("the bytes given are the ones saved, and the first message names that very file")
 def test_a_new_session_starts_with_its_attached_files_in_its_checkout(db, repo, monkeypatch):
     launched = {}
     _start(db, repo, monkeypatch, launched=launched, prompt="Build the spec",
            attachments=[{"name": "../the spec.pdf", "data_base64": base64.b64encode(b"%PDF").decode()}])
     [saved] = (Path(launched["ws"].path) / ".brindle" / "attachments").iterdir()
     assert saved.read_bytes() == b"%PDF"
-    assert launched["prompt"] == f'Build the spec\n@"{saved.resolve()}"'
+    assert launched["prompt"] == "Build the spec\n@" + json.dumps(str(saved.resolve()))     # a Windows path's \\ escaped
 
 
 def test_a_refused_launch_leaves_no_files(db, repo, monkeypatch):
@@ -130,6 +132,7 @@ def test_a_file_that_cannot_be_saved_leaves_the_session_started_and_says_so(db, 
     assert "ok.md" in launched["prompt"].splitlines()[1] and "big_file.pdf" in launched["prompt"].splitlines()[2]
 
 
+@pytest.mark.variant("this route's own limit, and nothing read past it")
 def test_a_start_over_the_size_limit_is_refused_before_it_is_read_whole(db, monkeypatch):
     monkeypatch.setattr(attachments, "MAX_START_BYTES", 1)
     limit = attachments.start_limit()

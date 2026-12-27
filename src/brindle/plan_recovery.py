@@ -37,7 +37,7 @@ def recover_plan_delivery(db: DB, caller: Agent, plan_id: str | None = None) -> 
                     claimed = db.claim_delivery(row["id"], recipient=agent.id)
                     if claimed is not None:
                         claims.append((row["id"], claimed))
-                        messages.append(row["body"])
+                        messages.append(agents.text_delivery(row["body"], row["sender_id"]))
                 rid = _reply_to.get()
                 if rid is None or not mcp_stdio.after_reply(rid, settle):
                     settle(True)
