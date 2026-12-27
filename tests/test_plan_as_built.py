@@ -12,7 +12,7 @@ from brindle import (agents, disk, git, mcp_server, plan_as_built, plan_docs, pl
                      plan_progress, plan_reattach, plans, tasks, view, visual_offers)
 from brindle.approval_sources import PERSON_IN_APP
 from brindle.daemon.app import build_app
-from brindle.db import Agent
+from brindle.db import PERSON_SENDER, Agent
 from brindle.pro import analysis_docs, auth, shared_docs
 from brindle.service import sessions
 from brindle.service.errors import ServiceError
@@ -138,6 +138,20 @@ def test_compare_reaches_a_running_session_once_and_the_build_goes_on(db, worktr
     assert building(db, plan_id) == BUILDING_1
 
 
+@pytest.mark.variant("A compare requested by another supervisor must never be attributed to the person.")
+def test_other_supervisors_compare_request_queues_a_system_notice(db, worktree_session, monkeypatch):  # noqa: F811
+    root, plan_id = worktree_session
+    build_version_1(db, plan_id)
+    other = Agent("other", root.workspace_id, "supervisor", "claude", None, "interactive", "idle", "%5",
+                  None, time.time())
+    db.add_agent(other)
+    monkeypatch.setattr(plan_find, "_live", lambda *args: True)
+    monkeypatch.setattr(agents, "flush", lambda *args: False)
+    assert plan_as_built.compare(db, plan_id, 1, 0, supervisor=other)["changed"]
+    assert db.conn.execute("SELECT i.sender_id FROM inbox i JOIN plan_messages p ON p.message_id=i.id "
+                           "WHERE p.plan_id=? ORDER BY i.id DESC LIMIT 1", (plan_id,)).fetchone()["sender_id"] is None
+
+
 @pytest.mark.parametrize("stopped", [
     pytest.param(False, marks=pytest.mark.variant("Send back's one-open-plan rule would refuse a running session")),
     pytest.param(True, marks=pytest.mark.variant("Send back's one-open-plan rule would replace a paused session")),
@@ -255,6 +269,8 @@ def test_review_sends_the_persons_choices_and_only_theirs(db, pid, session):  # 
     assert comparison(db, pid)["state"] == "comparing"
     [told] = messages(db, boss.id)[before:]
     assert "Keep it in one file." in told and "a: two files." in told and "b: two files." not in told
+    assert db.conn.execute("SELECT sender_id FROM inbox WHERE agent_id=? AND body=?",
+                           (boss.id, told)).fetchone()["sender_id"] == PERSON_SENDER
     assert building(db, pid) == BUILDING_1
 
 

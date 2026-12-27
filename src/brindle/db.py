@@ -156,6 +156,11 @@ CREATE TABLE IF NOT EXISTS inbox_workers (
 CREATE TABLE IF NOT EXISTS inbox_unfolded (
     message_id INTEGER PRIMARY KEY REFERENCES inbox(id) ON DELETE CASCADE
 );
+-- Accepting an offer queues the supervisor's question on the person's behalf.
+-- Unlike a visual answer it carries no new chat input.
+CREATE TABLE IF NOT EXISTS inbox_visual_offers (
+    message_id INTEGER PRIMARY KEY REFERENCES inbox(id) ON DELETE CASCADE
+);
 -- Autopilot: one row per session (keyed by its supervisor) that has it on.
 CREATE TABLE IF NOT EXISTS autopilot (
     root_id TEXT PRIMARY KEY REFERENCES agents(id) ON DELETE CASCADE,
@@ -2502,6 +2507,8 @@ WAIT_KINDS = ("background", "declared", "job")
 DECLARED_WAIT_MARK = "declared-wait"
 RELAUNCH_WAIT_NOTICE = "relaunch-wait-notice"
 PERSON_SENDER = "person"
+PERSON_LABEL = "the person running brindle"
+PERSON_LEAD = f"brindle delivered this message from {PERSON_LABEL}:"
 ENDED_WAIT_MARK = "ended-background-wait"   # a background wait its agent's next step ended (end_background_wait)
 OWNED_JOB_KEY_VERSION = "v1"
 OWNED_JOB_KEY_PREFIX = f"job:{OWNED_JOB_KEY_VERSION}:"
@@ -3574,6 +3581,13 @@ class DB:
             with self.tx() as c:
                 if not any(r["name"] == "at" for r in c.execute("PRAGMA table_info(chat_files)")):
                     c.execute("ALTER TABLE chat_files ADD COLUMN at INTEGER NOT NULL DEFAULT 0")
+        # Tables from before the Inbox kept each wait's organization. Their rows can't say whose they are, and one
+        # left without an organization would block its design's next request, so they go.
+        if not any(r["name"] == "org_id" for r in self.conn.execute("PRAGMA table_info(inbox_revision_waits)")):
+            with self.tx() as c:
+                if not any(r["name"] == "org_id" for r in c.execute("PRAGMA table_info(inbox_revision_waits)")):
+                    c.execute("ALTER TABLE inbox_revision_waits ADD COLUMN org_id TEXT")
+                    c.execute("DELETE FROM inbox_revision_waits")
         switch_cols = {r["name"] for r in self.conn.execute("PRAGMA table_info(provider_switches)")}
         if "pause_pending" not in switch_cols:
             self.conn.execute("ALTER TABLE provider_switches ADD COLUMN pause_pending TEXT")
@@ -5405,9 +5419,9 @@ class DB:
             "AND k.value=CAST(m.id AS TEXT))) "
             "AND s.id<>a.id AND s.mode='interactive' AND s.parent_id IS NULL "
             "AND NOT EXISTS (SELECT 1 FROM inbox q WHERE q.agent_id=a.id AND q.delivered_at IS NULL "
-            "AND COALESCE(q.held,0)=0 AND ((q.noticed_at IS NULL AND q.sender_id IS NULL) "
+            "AND COALESCE(q.held,0)=0 AND ((q.noticed_at IS NULL AND (q.sender_id IS NULL OR q.sender_id=?)) "
             "OR (q.noticed_at IS NOT NULL AND q.created_at>?))) ORDER BY m.id LIMIT 1",
-            (agent_id, before, before),
+            (agent_id, before, PERSON_SENDER, before),
         ).fetchone()
         return _load(Message, row) if row else None
 

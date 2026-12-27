@@ -24,7 +24,7 @@ const paused: SessionDTO = { ...live, id: "sup0", status: "paused", status_since
 const child = { ...worker.agents![0], id: "c1", parent_id: "w1" };
 const goal: GoalDTO = { root_id: "sup1", enabled: true, goal: "Ship ls --json", state: "running", progress: 3, milestones: [{ id: 1, position: 1, title: "Parse flags", status: "passed", check_cmd: "npm test" }, { id: 2, position: 2, title: "Print JSON", status: "running", check_cmd: "npm run build" }] };
 
-function mount(data: Partial<DaemonData>, route: Route = { screen: "new" }, fetch?: (daemon: FakeDaemon) => typeof globalThis.fetch, openUrl?: (url: string) => Promise<void>) {
+function mount(data: Partial<DaemonData>, route: Route = { screen: "new" }, fetch?: (daemon: FakeDaemon) => typeof globalThis.fetch, openUrl?: (url: string) => Promise<void>, back?: () => void) {
   const daemon = new FakeDaemon({ repos: [{ repo_root: REPO, name: "proj" }], sessions: [live, paused], ...data });
   const client = new DaemonClient({ baseUrl: BASE_URL, token: TOKEN, fetch: fetch?.(daemon) ?? daemon.fetch });
   const { store, sync } = connectDaemon(daemon, client);
@@ -34,7 +34,7 @@ function mount(data: Partial<DaemonData>, route: Route = { screen: "new" }, fetc
             <SessionsProvider client={client}>
               <UsageProvider client={client}>
                 <DirectPeopleProvider client={client}>
-                  <Sidebar route={route} navigate={navigate} refresh={sync.refresh} openUrl={openUrl} />
+                  <Sidebar route={route} navigate={navigate} refresh={sync.refresh} openUrl={openUrl} onBackFromSettings={back} />
                 </DirectPeopleProvider>
               </UsageProvider>
             </SessionsProvider>
@@ -56,7 +56,7 @@ describe("Sidebar", () => {
     let started!: () => void;
     const pending = new Promise<Response>((resolve) => { finish = resolve; });
     const requested = new Promise<void>((resolve) => { started = resolve; });
-    const { daemon, store } = mount({ chat: { state, messages: {}, threads: {}, pending: [], people: [],
+    const { daemon, store, navigate, go } = mount({ chat: { state, messages: {}, threads: {}, pending: [], people: [],
       members: { pair: [{ sub: "one", name: "Self Person" }, { sub: "maya", name: "Maya Chen" }] },
     } }, { screen: "new" }, (daemon) => (input, init) => {
       const url = new URL(String(input));
@@ -68,6 +68,7 @@ describe("Sidebar", () => {
     });
     await act(async () => store.dispatch({ type: "chat_state", state }));
     fireEvent.click(place("chat"));
+    go(navigate.mock.lastCall![0]);
     const list = screen.getByRole("list", { name: "Direct messages" });
     const pair = await within(list).findByRole("button", { name: "Maya Chen" });
     expect(within(pair).getByText("MC")).toBeTruthy();
@@ -152,9 +153,43 @@ describe("Sidebar", () => {
     expect(store.getState().chat.order).toEqual(["c_all", "c_alpha"]);
   });
 
-  it("running agents count includes supervisors and workers, describes the count on hover, and hides at zero", async () => {
-    const { store } = mount({ workspaces: [{ ...root, agents: [{ ...root.agents![0], mode: "interactive" }] }, worker] });
+  it("a place whose page is not opened (the person stays with unsaved changes) leaves no trace on the next move", async () => {
+    const { navigate, go } = mount({}, { screen: "inbox" });
+    const on = () => [...document.querySelectorAll("[data-place][data-on]")].map((b) => b.getAttribute("data-place"));
+    await waitFor(() => expect(on()).toEqual(["inbox"]));
+    fireEvent.click(document.querySelector('[data-place="sessions"]')!);
+    expect(navigate).toHaveBeenCalledTimes(1);
+    expect(on()).toEqual(["inbox"]);
+    go({ screen: "knowledge" });
+    go({ screen: "inbox" });
+    expect(on()).toEqual(["inbox"]);
+  });
+
+  it("from Settings, the place it was opened from goes back to that very page; from elsewhere, to the page last open there", async () => {
+    const back = vi.fn();
+    const state = { on: true, org: "team", link: "live" as const, me: { sub: "me" }, conversations: [] };
+    const request: Route = { screen: "chat-request", request: "wr1" };
+    const { navigate, go, store } = mount({ chat: { state, messages: {}, threads: {}, pending: [], members: {}, people: [] } }, request, undefined, undefined, back);
+    act(() => store.dispatch({ type: "chat_state", state }));
+    const chat = await waitFor(() => { const at = document.querySelector('[data-place="chat"]'); expect(at).toBeTruthy(); return at!; });
+    go({ screen: "settings" });
+    fireEvent.click(chat);
+    expect(back).toHaveBeenCalledTimes(1);
+    expect(navigate).not.toHaveBeenCalled();
+
+    go({ screen: "inbox" });
+    fireEvent.click(chat);
+    expect(navigate).toHaveBeenLastCalledWith(request);
+  });
+
+  it("running agents count is the agents its rows show at work: no idle one, and none that belongs to no session", async () => {
+    const at = (status: string) => ({ ...root, agents: [{ ...root.agents![0], status }] });
+    const review = { ...worker, id: "pr-review", agents: [{ ...worker.agents![0], id: "r1", mode: "review", parent_id: null }] };
+    const { store } = mount({ workspaces: [at("processing"), worker, review] });
     await screen.findByLabelText("2 agents running");
+
+    act(() => store.dispatch({ type: "snapshot", workspaces: [at("idle"), worker, review] }));
+    expect(screen.getByLabelText("1 agent running")).toBeTruthy();
 
     act(() => store.dispatch({ type: "snapshot", workspaces: [{ ...root, agents: [{ ...root.agents![0], status: "paused" }] }, worker] }));
     expect(screen.getByLabelText("1 agent running").getAttribute("title")).toBe("1 agent running");

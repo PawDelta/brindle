@@ -479,7 +479,8 @@ def launch(db: DB, ws: Workspace, *, provider: str | None = None, prompt: str | 
            defer: Callable[[], None] | None = None, route=None,
            carried: dict[str, str] | None = None, preset: str | None = None,
            write_files: bool = False,
-           on_row: Callable[[Agent], None] | None = None) -> Started:
+           on_row: Callable[[Agent], None] | None = None,
+           on_created: Callable[[], None] | None = None) -> Started:
     """Start the supervisor chat in ``ws`` with the goal driver always on.
     ``on_row``: called with the agent once its row exists, before its CLI starts
     (after the preset's record, when there is one).
@@ -506,6 +507,8 @@ def launch(db: DB, ws: Workspace, *, provider: str | None = None, prompt: str | 
         restricted = {"claim_goals": False}
 
     def row_made(agent: Agent) -> None:
+        if on_created is not None:
+            on_created()
         if preset is not None:
             from brindle import permissions
 
@@ -515,7 +518,7 @@ def launch(db: DB, ws: Workspace, *, provider: str | None = None, prompt: str | 
 
     a = agents.spawn(db, ws, agents.SUPERVISOR, prompt=prompt, provider_name=provider,
                      watch_pane=watch, background_setup=True, autopilot=True, person_prompt=True,
-                     **({"on_row": row_made} if preset is not None or on_row is not None else {}),
+                     **({"on_row": row_made} if preset is not None or on_row is not None or on_created is not None else {}),
                      **({"route": route, "carried": carried} if route is not None else {}), **restricted,
                      **({"defer_launch": True, "launched": launched} if defer else {}))
     if defer is None and ready is not None:
@@ -730,6 +733,32 @@ def _launch_checks(db: DB, ws: Workspace, provider: str | None, model: str | Non
     return provider, lead
 
 
+def _with_files(db: DB, ws: Workspace, provider: str, prompt: str | None, attachments: list[dict[str, str]],
+                notes: list[Note], saved: list[str]) -> str:
+    """The first message with its files, saved in ``ws``, as the CLI's file references. The session is placed by
+    now (another may be paused for it), so one that can't be saved doesn't stop the start: the message says so."""
+    from brindle import attachments as files
+    from brindle import identity_lock, providers
+
+    identity_lock.ensure_workspace(db, ws)
+    cli = providers.get_provider(provider)
+    references, lost = [], []
+    for a in attachments:
+        try:
+            attached = files.attach(ws.path, cli, a)
+            saved.extend(attached["paths"])
+            references.append(attached["text"])
+        except ServiceError as exc:
+            lost.append(files.safe_name(a["name"]))
+            notes.append(Note(f"! {exc}", "warn"))
+    lines = [prompt or "Look at the attached files."]
+    if references:
+        lines.append(" ".join(references))
+    if lost:
+        lines.append(f"(brindle couldn't save these attached files: {', '.join(lost)}. Ask me for them if you need them.)")
+    return "\n".join(lines)
+
+
 def start(db: DB, repo_root: str, *, provider: str | None = None, prompt: str | None = None,
           watch: bool = True, autopilot: bool | None = None, branch: str | None = None,
           worktree: str | None = None, choice: str | None = None,
@@ -738,7 +767,8 @@ def start(db: DB, repo_root: str, *, provider: str | None = None, prompt: str | 
           preset: str | None = None, write_files: bool = False,
           before_launch: Callable[[], None] | None = None,
           on_row: Callable[[Agent], None] | None = None,
-          new_branch: bool = False) -> Started | Opened | Conflict:
+          new_branch: bool = False,
+          attachments: list[dict[str, str]] | None = None) -> Started | Opened | Conflict:
     """A fresh supervisor session in ``repo_root``'s checkout, or (with
     ``branch``/``worktree``) in that worktree. With a session already running
     in the repo, a Conflict until ``choice`` and ``session_id`` say what to do
@@ -759,7 +789,9 @@ def start(db: DB, repo_root: str, *, provider: str | None = None, prompt: str | 
     root there, so a stop after the launch can resume on it); if it raises, the
     session is marked failed and nothing launches. ``new_branch`` (with
     ``branch``): the session gets a new worktree on a new branch, never a
-    checkout that is there already (workspaces.checkout_for)."""
+    checkout that is there already (workspaces.checkout_for). ``attachments``:
+    files ({name, data_base64}) the first message comes with, saved in the
+    session's checkout and named at its end."""
     with create_timing() as steps, codemap.refreshes_held() as refreshes:
         notes: list[Note] = []
         finish, fresh = None, False
@@ -794,9 +826,18 @@ def start(db: DB, repo_root: str, *, provider: str | None = None, prompt: str | 
         if not fresh:
             with create_step("pull_main_s"):
                 notes += pull_main(db, ws)
+        saved: list[str] = []
+        owned = False
+
+        def row_created() -> None:
+            nonlocal owned
+            owned = True
+
         launch_steps: dict[str, float] = {}
         token = agents._launch_steps.set(launch_steps)
         try:
+            if attachments:
+                prompt = _with_files(db, ws, provider, prompt, attachments, notes, saved)
             with create_step("launch_s"):
                 # After the chat's window exists and is recorded: the cull's session
                 # retention closes dropped sessions' windows by their stored pane ids,
@@ -807,7 +848,14 @@ def start(db: DB, repo_root: str, *, provider: str | None = None, prompt: str | 
                                  **({"route": route, "carried": lead["credentials"]} if route is not None else {}),
                                  **({"preset": preset, "write_files": write_files} if preset else {}),
                                  **({"on_row": on_row} if on_row is not None else {}),
+                                 **({"on_created": row_created} if attachments else {}),
                                  defer=(lambda: cull_detached(ws.repo_root)) if defer else None)
+        except BaseException:
+            if not owned:
+                for path in saved:
+                    with contextlib.suppress(OSError):
+                        Path(path).unlink()
+            raise
         finally:
             agents._launch_steps.reset(token)
         steps["root"] = started.agent.id

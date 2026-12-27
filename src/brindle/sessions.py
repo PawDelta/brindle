@@ -368,9 +368,11 @@ def _move_plans(c, old_root_id: str, new_root_id: str, *, plan_id: str | None = 
                   "ELSE 'open' END WHERE id=?", (new_root_id, moved_id))
         c.execute("UPDATE visuals SET root_id=?, repo_root=COALESCE(?, repo_root) WHERE id=?",
                   (new_root_id, repo_root, moved_id))
-        # A plan's verdicts and notices queued for the old supervisor would reach nobody.
-        c.execute("UPDATE inbox SET agent_id=? WHERE agent_id=? AND sender_id IS NULL AND delivered_at IS NULL "
-                  "AND instr(body, ?) > 0", (new_root_id, old_root_id, moved_id))
+        # Linked mail follows its plan. Older messages used the plan id in the body.
+        c.execute("UPDATE inbox SET agent_id=? WHERE agent_id=? AND delivered_at IS NULL "
+                  "AND (id IN (SELECT message_id FROM plan_messages WHERE plan_id=?) "
+                  "OR (sender_id IS NULL AND id NOT IN (SELECT message_id FROM plan_messages) "
+                  "AND instr(body, ?) > 0))", (new_root_id, old_root_id, moved_id, moved_id))
     # The one revision a draft or a Redirect allows: the new supervisor writes it now.
     if (plan_id is None or moves_draft) and c.execute(
             "UPDATE OR IGNORE visual_scoped_grants SET root_id=? WHERE root_id=? AND scope='plan'",
