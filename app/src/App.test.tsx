@@ -1435,13 +1435,17 @@ describe("App", () => {
       await press(/^Back/, () => screen.getByRole("main"));
       // The same page, not another of its route: what was open or scrolled in it is as it was left.
       expect(await screen.findByTestId("thread-panel")).toBe(thread);
+      await waitFor(() => expect(thread.closest("[hidden]")).toBeNull());
     }],
-    ["the Library, on the channel picked in it", { screen: "knowledge", view: "docs", channelPlans: "c_general" } as const, async () => {
-      await screen.findByRole("navigation", { name: "Library" });
+    ["the Library, on the channel picked in it", { screen: "inbox" } as const, async () => {
+      const picker = () => screen.findByRole<HTMLSelectElement>("combobox", { name: "Board channel" });
+      await inboxShown();
+      await railLibrary();
+      fireEvent.change(await picker(), { target: { value: "c_general" } });
       await press(/^Inbox/, nav);
       await inboxShown();
       await railLibrary();
-      expect((await within(nav()).findByRole("button", { name: /^All plans/ })).getAttribute("aria-current")).toBeNull();
+      expect((await picker()).value).toBe("c_general");
     }],
     ["an indexed doc, to the session's Inbox it was opened from", { screen: "inbox", session: "sup1" } as const, async () => {
       await press(/Privacy notes/);
@@ -1476,10 +1480,12 @@ describe("App", () => {
     }],
   ])("goes back to where it was opened: %s", async (_, initial, steps) => {
     const state = { on: true, org: "team", link: "live" as const, me: { sub: "me" },
-      conversations: [{ conv: "c_general", type: "channel" as const, name: "general", visibility: "open" as const, state: "active" as const, head: 1, read_seq: 1, version: 1, links: [] }] };
+      conversations: [{ conv: "c_general", type: "channel" as const, name: "general", visibility: "open" as const, state: "active" as const, head: 1, read_seq: 1, version: 1, links: [{ kind: "repo", address: "example/proj", repo_root: REPO }] }] };
     const posted = { id: "m1", seq: 1, at: 1765238400, by: { kind: "person" as const, sub: "me", device: "d" }, text: "the plan", kind: "message" as const,
       library: [{ doc: "lib-1", title: "Cache design", kind: "doc", access: true }] };
     const daemon = new FakeDaemon({ repos: [{ repo_root: REPO, name: "proj" }], sessions: [session], workspaces: [root],
+      // A plan, so the Library has a board and its channel picker.
+      libraryDocs: initial.screen === "inbox" ?[{ doc_id: "lib-1", title: "Cache design", kind: "design" }] : [],
       inbox: [{ ...question, root_id: "sup1", request_id: "1",
         related: [{ kind: "document", title: "Privacy notes", snippet: "Terms.", target: { kind: "document", id: 12, repo: REPO } }] }],
       chat: { state, messages: { c_general: [posted] }, threads: {}, pending: [], members: {}, people: [] } });
