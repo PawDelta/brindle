@@ -82,6 +82,7 @@ def changes(db) -> int:
     return db.conn.execute("SELECT COUNT(*) FROM events WHERE kind = 'inbox.changed'").fetchone()[0]
 
 
+@pytest.mark.variant("the main path: what the row says, and no repeat event for the same rows")
 def test_a_request_for_an_open_repository_is_a_needs_you_row(db, signed_in):
     repo, _ = signed_in
     found = answer(request("E1"), request("E9", "other/elsewhere"))
@@ -96,18 +97,16 @@ def test_a_request_for_an_open_repository_is_a_needs_you_row(db, signed_in):
     assert asked == [["acme/app"]]
 
 
-@pytest.mark.parametrize("incomplete", [
-    None,
-    pytest.param(answer(more=True), marks=pytest.mark.variant("requests past the page aren't gone")),
-])
-def test_a_failed_or_incomplete_read_keeps_the_last_rows(db, signed_in, incomplete):
+@pytest.mark.variant("requests past the page aren't gone")
+def test_an_incomplete_read_keeps_the_last_rows(db, signed_in):
     refresh(db, reader=lambda _: answer(request("E1")))
-    refresh(db, reader=lambda _: incomplete)
+    refresh(db, reader=lambda _: answer(more=True))
     assert len(rows(db)) == 1 and changes(db) == 1
 
 
 @pytest.mark.parametrize("last_page, expected", [
-    pytest.param(search_page(request("later"), login="Me"), {"first", "later"}, id="complete"),
+    pytest.param(search_page(request("later"), login="Me"), {"first", "later"}, id="complete",
+                 marks=pytest.mark.variant("a request past page one shows, and a kept one that is gone leaves")),
     pytest.param(None, {"kept"}, id="failed",
                  marks=pytest.mark.variant("a failed continuation leaves all kept rows intact")),
     pytest.param(search_page(login="someone-else"), {"kept"}, id="wrong-account",
@@ -144,6 +143,7 @@ def test_search_keeps_rows_beyond_githubs_search_limit(db, signed_in):
     assert {i.request_id for i in rows(db)} == {"kept", *(f"E{number}" for number in range(1, 1001))}
 
 
+@pytest.mark.variant("an order that moves between pages would skip a request")
 def test_review_stays_visible_when_its_pr_is_updated_between_pages(db, signed_in):
     older = request("older")
     refresh(db, reader=lambda _: answer(older))
@@ -179,6 +179,7 @@ def test_temporary_checkout_loses_reviews_when_its_chat_exits(db, signed_in, clo
     assert [i.repository for i in rows(db)] == ["Acme/App"]
 
 
+@pytest.mark.variant("the list of open repositories is read again, not only their origins")
 def test_temporary_checkout_that_leaves_during_read_is_not_saved(db, signed_in, close_temporary_chat):
     def read(repos):
         assert "acme/tool" in repos
@@ -219,6 +220,7 @@ def test_a_request_buried_in_the_timeline_is_looked_back_for(db, signed_in, even
     refresh(db, reader=lambda _: answer(request("E1")))
     if dismissed:
         inbox.dismiss_item(db, rows(db)[0].to_json())
+        assert rows(db) == []
     newer = request(event or "E1")
     others = request("E3")["timelineItems"]["nodes"]
     others[0]["requestedReviewer"] = {"login": "bo"}
@@ -230,22 +232,15 @@ def test_a_request_buried_in_the_timeline_is_looked_back_for(db, signed_in, even
     assert [i.request_id for i in rows(db)] == shown
 
 
-def test_another_account_never_sees_the_earlier_rows(db, signed_in):
-    _, sign_in = signed_in
-    refresh(db, reader=lambda _: answer(request("E1")))
-    sign_in("someone-else")
-    assert rows(db) == []        # before any refresh
-    refresh(db, reader=lambda _: None)
-    assert rows(db) == [] and changes(db) == 2
-
-
-def test_signing_out_hides_cached_rows_until_the_same_account_returns(db, signed_in):
+def test_cached_rows_show_only_to_the_account_they_were_read_for(db, signed_in):
     repo, sign_in = signed_in
     refresh(db, reader=lambda _: answer(request("E1")))
     sign_in(None)
     assert rows(db) == rows(db, repo) == []
     refresh(db, reader=lambda _: None)
     assert changes(db) == 2
+    sign_in("someone-else")
+    assert rows(db) == []        # before any refresh
 
     sign_in("Me")
     assert [item.request_id for item in rows(db, repo)] == ["E1"]
@@ -253,15 +248,8 @@ def test_signing_out_hides_cached_rows_until_the_same_account_returns(db, signed
     assert changes(db) == 3
 
 
+@pytest.mark.variant("brindle's own GitHub login wins over the command line's")
 def test_connecting_brindle_as_someone_else_hides_the_cli_accounts_rows(db, signed_in, monkeypatch):
     refresh(db, reader=lambda _: answer(request("E1")))
     monkeypatch.setattr(github_connect, "login", lambda: "bob")
     assert rows(db) == []
-
-
-def test_dismissing_hides_that_request_not_a_later_one(db, signed_in):
-    refresh(db, reader=lambda _: answer(request("E1")))
-    inbox.dismiss_item(db, rows(db)[0].to_json())
-    assert rows(db) == []
-    refresh(db, reader=lambda _: answer(request("E2")))
-    assert [i.request_id for i in rows(db)] == ["E2"]

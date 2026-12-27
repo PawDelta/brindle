@@ -159,6 +159,7 @@ def test_failed_and_incomplete_reads_keep_the_last_complete_rows(db, server):
     assert not unavailable()
 
 
+@pytest.mark.variant("an answer that lands after a switch is dropped, and rows never show to another account")
 def test_waits_are_private_to_the_captured_account_and_org(db, server):
     server.sent = [work("export")]
     lifecycle._poll_team_waits()
@@ -229,6 +230,7 @@ def test_server_without_wait_route_keeps_the_legacy_review_queue(db, server):
     assert not any(i.kind in (inbox_team.SENT_WORK, inbox_team.WAITS_UNAVAILABLE) for i in items)
 
 
+@pytest.mark.variant("a complete but older waits read must not hide a newer request")
 def test_live_inbox_feed_can_advance_beyond_the_last_shared_read(db, server):
     lifecycle._poll_team_waits()
     server.feed = [request_card("new", "assignee", waiting=True)]
@@ -300,6 +302,7 @@ def test_newer_feed_answer_takes_precedence_over_an_old_clarification(db, server
     assert not card.chat.waiting
 
 
+@pytest.mark.variant("ending the wait must not drop the set aside details")
 def test_working_request_keeps_set_aside_when_a_later_event_arrives(db, server):
     chat_cache.set_person(db, "team", "me", {"sub": "me"})
     server.received = [dict(work("audit", set_aside=True, set_aside_until="2026-12-30", set_aside_note="After close"),
@@ -317,6 +320,7 @@ def test_working_request_keeps_set_aside_when_a_later_event_arrives(db, server):
     )
 
 
+@pytest.mark.variant("sent work settles from the feed when the waits read is down")
 def test_completed_sent_work_leaves_the_shelf_despite_a_failed_waits_read(db, server):
     chat_cache.set_person(db, "team", "me", {"sub": "me"})
     server.sent = [dict(work("audit", set_aside=True), request_state="working")]
@@ -332,6 +336,7 @@ def test_completed_sent_work_leaves_the_shelf_despite_a_failed_waits_read(db, se
     assert sent(db) == []
 
 
+@pytest.mark.variant("a new wait must not undo a dismissal")
 def test_wait_metadata_does_not_restore_a_dismissed_work_request(db, server):
     server.feed = [request_card("audit", "assignee", waiting=True)]
     inbox_team.poll(db, signed=(server, server.sub, "tok"))

@@ -751,6 +751,7 @@ def test_required_reviewers_are_synced_in_the_background(monkeypatch):
     assert synced
 
 
+@pytest.mark.variant("a held read must not delay the next approval refresh")
 def test_a_blocked_github_refresh_does_not_hold_up_the_shared_plan_sweep(monkeypatch):
     """Hold both GitHub and Team chat waits across two complete approval refreshes."""
     from brindle import inbox_github, inbox_team, inbox_team_work, inbox_waiting
