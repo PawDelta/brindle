@@ -1803,7 +1803,7 @@ def kept_page(db: DB, request: Request) -> Path | bytes:
                 or int(digits) > 2**63 - 1):
             raise ServiceError("invalid", "rev must be a positive integer", 400)
         rev = int(digits)
-    return visuals.kept_page(db, request.path_params["id"], rev)
+    return visuals.kept_page(db, request.path_params["id"], rev, read=True)
 
 
 ROUTES = [

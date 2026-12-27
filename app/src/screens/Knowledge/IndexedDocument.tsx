@@ -4,7 +4,8 @@ import { card } from "../../components/ui";
 import { BackButton, message } from "../Session/Visuals/chrome";
 import { Markdown } from "./Markdown";
 
-export function IndexedDocument({ client, repo, id, section, onBack }: {
+export function IndexedDocument({ client, repo, id, section, onBack, backLabel = "Inbox" }: {
+  backLabel?: string;
   client: DaemonClient;
   repo: string;
   id: number;
@@ -23,7 +24,7 @@ export function IndexedDocument({ client, repo, id, section, onBack }: {
   }, [client, repo, id]);
 
   return <div className="flex min-h-0 flex-1 flex-col gap-s2 overflow-auto p-s3">
-    <BackButton onBack={onBack} label="Inbox" />
+    <BackButton onBack={onBack} label={backLabel} />
     {error && <p role="alert">{error}</p>}
     {!doc && !error && <p role="status">Opening…</p>}
     {doc && <article className={`${card} flex min-w-0 flex-col gap-s2 px-s3 py-s2`}>
