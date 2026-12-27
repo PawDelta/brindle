@@ -1694,6 +1694,7 @@ def _decision_refused(status: int, code: str) -> bool:
     # A gateway can return a 4xx after the server saved the decision.
     return 400 <= status < 500 and code in {
         "request_settled", "already_decided", "version_conflict", "conv_not_allowed", "not_a_member", "chat_off",
+        "forbidden", "conflict",
     }
 
 
@@ -1885,15 +1886,21 @@ def _decide_locked(db: DB, org: str, sub: str, link: Any, want: Any, conv: str |
         if root is None:
             raise ServiceError("no_checkout", "this machine has no checkout of that repository: open it here, "
                                               "or choose the channel or org scope", 409)
-        reviews = rule.get("branches")
-        committed = str(learned_rules.write_team_rule(db, root, suggestion, want.text or rule["text"],
-                                                      reviews if isinstance(reviews, int) else 0, on_refusal=on_refusal))
+        branches = rule.get("branches")
+        reviews = branches if isinstance(branches, int) else 0
+        text = want.text or rule["text"]
+        committed = str(learned_rules.write_team_rule(db, root, suggestion, text, reviews, on_refusal=on_refusal))
     try:
         got = _server(link.api.decide, suggestion, want.model_dump(exclude_none=True, exclude={"conv"}))
     except ServiceError as e:
         if _decision_refused(e.http_status, e.code):
             on_refusal.close()
         raise
+    if committed is not None:
+        apply = got.get("apply_in_repo")
+        canonical = apply.get("text") if isinstance(apply, dict) else None
+        if isinstance(canonical, str) and canonical and canonical != text:
+            learned_rules.write_team_rule(db, root, suggestion, canonical, reviews)
     if got.get("rule"):
         _refetch_library(org)
     return ChatDecidedDTO(decided=got.get("decided"), rule=got.get("rule"), committed=committed).to_json()

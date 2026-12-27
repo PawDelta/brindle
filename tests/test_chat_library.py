@@ -553,6 +553,10 @@ class SettlingApi(FakeApi):
     def request(self, request: str) -> dict:
         return {"request": {"request": request, "kind": "proposal", "state": self.states[request], "conv": CONV}}
 
+    def suggestions(self) -> dict:
+        card = {"suggestion": "sg_1", "repo": "github.com/acme/search", "text": "Pin the parser."}
+        return {"suggestions": [] if "sg_1" in self.decided else [card]}
+
     def act(self, request: str, body: dict) -> dict:
         if self.states[request] != body["expect"]:
             raise chat_link.ChatError(409, "request_settled", "already decided")
@@ -881,9 +885,8 @@ def test_proposal_recovery_two_overlapping_replays_add_one_pack_entry(db, tmp_pa
 
 @pytest.mark.variant("two adds overlap and the winner's reply is lost: the second must not settle first")
 def test_proposal_recovery_a_second_decision_waits_for_the_first_and_recovers_its_lost_reply(db, recovering, monkeypatch):
-    """Two adds of one card overlap and the winner's reply is lost: the second must not settle it ahead of
-    the first, but wait, and then add again, which the server answers like the first and which writes the
-    rule once."""
+    """Two adds overlap and the first settles despite a lost reply. The second waits, sees the suggestion
+    has left the open list, and leaves the first call's rule in place."""
     from brindle.daemon import routes_chat
     from brindle.service.errors import ServiceError
 
@@ -918,7 +921,8 @@ def test_proposal_recovery_a_second_decision_waits_for_the_first_and_recovers_it
     go.set()
     first.join(WAIT)
     second.join(WAIT)
-    assert api.settled_by == ["first"] and list(raised) == ["first"]       # the second did not settle it
+    assert api.settled_by == ["first"]
+    assert raised["first"].http_status == 503 and raised["second"].code == "already_decided"
     assert _learned_text(root).count("Pin the parser.") == 1 and db.chat_intent(ORG, api.sub, "sg_1") is None
 
 
