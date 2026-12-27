@@ -293,7 +293,7 @@ it("a teammate signs off through the Library, keeps a draft across a stale write
   await act(async () => fireEvent.click(within(screen.getByTestId("thread-draft")).getByRole("button", { name: "Comment" })));
   expect(screen.getByRole("alert")).toBeTruthy();
   expect((box() as HTMLTextAreaElement).value).toBe("Which VM?");
-  expect(screen.getByTestId("plan-rev").textContent).toBe("rev 2");
+  expect(screen.getByTestId("plan-doc").dataset.revision).toBe("2");
 
   answer = async () => (doc = { ...doc, signed_off: true });
   await act(async () => fireEvent.click(screen.getByTestId("plan-sign-off")));

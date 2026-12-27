@@ -1,6 +1,6 @@
 /* The readers' shared chrome: Back (Esc) and Keep, for a framed visual and a plan alike. */
 
-import { useContext, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { createContext, useContext, useEffect, useLayoutEffect, useRef, useState } from "react";
 import type { Attachment } from "../../../api/attachments";
 import type { VisualDTO } from "../../../api/client";
 import { plain } from "../../../api/wording";
@@ -73,13 +73,16 @@ export function useEscBack(onBack: () => void) {
   return back;
 }
 
+export const BackOwnsEscape = createContext(true);
+
 /* Back (Esc), with the sap badge when the agent asks something new while this is open. */
 export function BackButton({ onBack, label = "Back", asking }: { onBack(): void; label?: string; asking?: boolean }) {
+  const escape = useContext(BackOwnsEscape);
   return (
-    <button type="button" className={`${button} relative pl-2 pr-2`} onClick={onBack} title={`${label} (Esc)`} data-testid="visual-back">
+    <button type="button" className={`${button} relative pl-2 pr-2`} onClick={onBack} title={escape ? `${label} (Esc)` : label} data-testid="visual-back">
       <ArrowLeftIcon size={15} className="text-ink-2" />
       {label}
-      <kbd className="ml-0.5 rounded-[3px] border border-line bg-surface-2 px-1 font-mono text-[10px] font-medium leading-4 text-ink-3">Esc</kbd>
+      {escape && <kbd className="ml-0.5 rounded-[3px] border border-line bg-surface-2 px-1 font-mono text-[10px] font-medium leading-4 text-ink-3">Esc</kbd>}
       {asking && <StateMark mark="waiting" className="absolute -right-1 -top-1" label="the agent asks something new" />}
     </button>
   );

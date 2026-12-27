@@ -142,7 +142,7 @@ it.each([
     await act(async () => resolve(plan));
 
     expect(screen.getAllByTestId("plan-decision").length).toBeGreaterThan(0);
-    expect(screen.getByTestId("plan-history-menu")).toBeTruthy();
+    expect(screen.getByTestId("plan-rev").getAttribute("aria-pressed")).toBe("false");
     expect(within(screen.getByTestId("plan-doc")).getByTestId("rail-queue")).toBeTruthy();
     expect(structure()).toEqual(loading);
     const footer = within(screen.getByTestId("plan-verdict"));
@@ -716,7 +716,7 @@ it("the plan's title in the toolbar goes to a section, and is plain in the Markd
   }
 });
 
-it("keeps a past revision on the page once the history menu closes, with Approve off until back at the latest", async () => {
+it("keeps a past revision on the page while history is open, with Approve off until back at the latest", async () => {
   const plan = spine({ decisions: [], threads: [], rev: 2 });
   const comparison: DocRevisionComparison = {
     revision: { ...plan, rev: 1, sections: [{ id: "context", title: "Context", markdown: "Teams polled." }] },
@@ -734,10 +734,10 @@ it("keeps a past revision on the page once the history menu closes, with Approve
   await act(async () => {});
   await act(async () => fireEvent.click(within(screen.getByTestId("doc-history")).getByRole("button")));
   const pane = screen.getByTestId("plan-doc");
-  expect(screen.getByTestId("plan-history-menu").hidden).toBe(true);
-  const shown = within(pane).getByRole("region", { name: "Revision comparison" });
+  expect(screen.getByTestId("plan-rev").getAttribute("aria-pressed")).toBe("true");
+  expect(within(pane).getByRole("region", { name: "Revision comparison" })).toBeTruthy();
   expect((screen.getByTestId("plan-approve") as HTMLButtonElement).disabled).toBe(true);
-  fireEvent.click(within(shown).getByRole("button", { name: "Back to the latest" }));
+  fireEvent.click(screen.getByTestId("plan-rev"));
   expect(within(pane).queryByRole("region", { name: "Revision comparison" })).toBeNull();
   expect((screen.getByTestId("plan-approve") as HTMLButtonElement).disabled).toBe(false);
 });
@@ -758,8 +758,10 @@ it("keeps the older revision viewable and explains why an open Library draft blo
   fireEvent.click(screen.getByTestId("plan-rev").closest("button")!);
   await act(async () => {});
 
-  const history = screen.getByTestId("plan-history-menu");
-  const [view, restore] = within(history).getAllByRole<HTMLButtonElement>("button");
+  const history = screen.getByRole("region", { name: "History" });
+  const view = within(history).getByRole<HTMLButtonElement>("button");
+  await act(async () => fireEvent.click(view));
+  const restore = screen.getByRole<HTMLButtonElement>("button", { name: "Restore" });
   expect(view.disabled).toBe(false);
   expect(restore.disabled).toBe(true);
   const reason = document.getElementById(restore.getAttribute("aria-describedby")!);
@@ -786,8 +788,10 @@ it("enables restore on a live draft when the Library offers live_restore", async
   fireEvent.click(screen.getByTestId("plan-rev").closest("button")!);
   await act(async () => {});
 
-  const history = screen.getByTestId("plan-history-menu");
-  const [, restore] = within(history).getAllByRole<HTMLButtonElement>("button");
+  const history = screen.getByRole("region", { name: "History" });
+  const view = within(history).getByRole<HTMLButtonElement>("button");
+  await act(async () => fireEvent.click(view));
+  const restore = screen.getByRole<HTMLButtonElement>("button", { name: "Restore" });
   expect(restore.disabled).toBe(false);
   expect(restore.getAttribute("aria-describedby")).toBeNull();
   fireEvent.click(restore);
@@ -812,8 +816,10 @@ it("a Library editor who isn't the author can restore into a live draft that off
   fireEvent.click(screen.getByTestId("plan-rev").closest("button")!);
   await act(async () => {});
 
-  const history = screen.getByTestId("plan-history-menu");
-  const [, restore] = within(history).getAllByRole<HTMLButtonElement>("button");
+  const history = screen.getByRole("region", { name: "History" });
+  const view = within(history).getByRole<HTMLButtonElement>("button");
+  await act(async () => fireEvent.click(view));
+  const restore = screen.getByRole<HTMLButtonElement>("button", { name: "Restore" });
   expect(restore.disabled).toBe(false);
   fireEvent.click(restore);
   const dialog = within(history).getByRole("dialog");

@@ -712,6 +712,7 @@ export interface DocHistoryEntry {
   version: number | null;
   source?: string;
   changed?: string[];
+  summary?: { kind: "added" | "removed" | "changed"; text: string }[];
   /* A revision of a draft that was discarded: kept in history. */
   discarded?: boolean;
   observed?: boolean;
@@ -729,8 +730,8 @@ export interface DocRevisionComparison {
   document?: { id: string; title: string; markdown: string }[];
   changes: {
     section: string;
-    before: { title: string; markdown: string; kind?: string; caption?: string } | null;
-    after: { title: string; markdown: string; kind?: string; caption?: string } | null;
+    before: { title: string; markdown: string; kind?: string; caption?: string | null } | null;
+    after: { title: string; markdown: string; kind?: string; caption?: string | null } | null;
     spans: { kind: string; before_start: number; before_end: number; start: number; end: number; before: string; after: string }[];
   }[];
 }
