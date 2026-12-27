@@ -1,6 +1,6 @@
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
-import { DaemonError, type AnalysisDocDetail } from "../../api/client";
+import { DaemonError, type AnalysisDocDetail, type Plan } from "../../api/client";
 import { FakeDaemon } from "../../test/fakeDaemon";
 import { connectDaemon, inTestStore } from "../../test/harness";
 import { libraryChanged } from "../../store/libraryReader";
@@ -54,6 +54,59 @@ it("doc finder searches, links and sends the selected document", async () => {
   fireEvent.change(box, { target: { value: "Please read" } });
   await act(async () => { fireEvent.keyDown(box, { key: "Enter" }); });
   await waitFor(() => expect(daemon.chatSent[0]?.library).toBe("second"));
+});
+
+it("doc finder resolves a pasted link outside the selected kind", async () => {
+  open();
+  const input = await picker();
+  fireEvent.click(screen.getAllByRole("tab")[1]);
+  fireEvent.change(input, { target: { value: "brindle://doc/first" } });
+  fireEvent.keyDown(input, { key: "Enter" });
+  expect(screen.getByTestId("library-linked").getAttribute("data-doc")).toBe("first");
+});
+
+it("doc finder keeps keyboard selection visible and exposes the active option", async () => {
+  open();
+  const input = await picker();
+  const options = screen.getAllByRole("option");
+  const next = options[1];
+  const list = screen.getByRole("listbox");
+  Object.defineProperty(next, "scrollIntoView", { configurable: true, value: () => { list.scrollTop = 40; } });
+  fireEvent.keyDown(input, { key: "ArrowDown" });
+  expect(list.scrollTop).toBe(40);
+  expect(input.getAttribute("aria-activedescendant")).toBe(next.id);
+  expect(next.getAttribute("aria-selected")).toBe("true");
+});
+
+it("doc finder previews local plan content and discards it after moving away", async () => {
+  const { client } = open();
+  let answer!: (plan: Plan) => void;
+  const held = new Promise<Plan>((resolve) => { answer = resolve; });
+  vi.spyOn(client, "plan").mockResolvedValueOnce({ id: "v_local", markdown: "Local plan first lines", sections: [] } as unknown as Plan).mockReturnValueOnce(held);
+  const input = await picker();
+  fireEvent.change(input, { target: { value: "Local draft" } });
+  await screen.findByText("Local plan first lines");
+  fireEvent.change(input, { target: { value: "Beta" } });
+  fireEvent.change(input, { target: { value: "Local draft" } });
+  fireEvent.change(input, { target: { value: "Beta" } });
+  await act(async () => answer({ id: "v_local", markdown: "Old local preview", sections: [] } as unknown as Plan));
+  expect(screen.queryByText("Local plan first lines")).toBeNull();
+  expect(screen.queryByText("Old local preview")).toBeNull();
+});
+
+it("doc finder preserves a channel plan stage in mentions and the picked chip", async () => {
+  const { daemon } = open();
+  daemon.data.chat!.channelPlans = { c_finder: [{ id: "second", title: "Beta rollout", stage: "approved", can_open: true }] };
+  act(() => libraryChanged());
+  const composer = within(screen.getByTestId("composer"));
+  const box = composer.getByRole("textbox");
+  box.focus();
+  fireEvent.change(box, { target: { value: "@Beta" } });
+  const row = await composer.findByRole("option", { name: "Beta rollout" });
+  await waitFor(() => expect(row.getAttribute("data-stage")).toBeTruthy());
+  const stage = row.getAttribute("data-stage");
+  fireEvent.click(row);
+  expect(composer.getByTestId("library-linked").getAttribute("data-stage")).toBe(stage);
 });
 
 it("doc finder opens and closes from the keyboard", async () => {

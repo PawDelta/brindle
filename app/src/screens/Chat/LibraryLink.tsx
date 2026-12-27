@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState, type ReactElement } from "react";
+import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState, type ReactElement } from "react";
 import { createPortal } from "react-dom";
 import type { AnalysisDoc, AnalysisDocDetail, DaemonClient } from "../../api/client";
 import { DaemonError } from "../../api/errors";
@@ -27,12 +27,13 @@ export interface LinkableDocs {
   refresh(): void;
 }
 
-export function planMentions(people: MentionScope | undefined, { docs, share }: LinkableDocs, pick: (doc: AnalysisDoc) => void): MentionScope | undefined {
+export function planMentions(people: MentionScope | undefined, { docs, share, channelStages }: LinkableDocs, pick: (doc: AnalysisDoc) => void): MentionScope | undefined {
   const available = Array.isArray(docs) ? docs : [];
   if (!available.length) return people;
   return { ...(people ?? { people: [], repliesReach: false }), plans: available.map((doc) => ({
     key: doc.id, name: doc.title || doc.id, kind: `${kindOf(doc)}${onThisMac(doc) ? " · Only on this Mac" : ""}`,
-    owner: people?.people.find((p) => p.key === doc.created_by)?.full, changed: changedAgo(doc.updated_at), pick: () => onThisMac(doc) ? share(doc) : pick(doc),
+    owner: people?.people.find((p) => p.key === doc.created_by)?.full, changed: changedAgo(doc.updated_at), stage: stageLabel(channelStages.get(doc.id)),
+    pick: () => onThisMac(doc) ? share(doc) : pick(withStage(doc, stageLabel(channelStages.get(doc.id)))),
   })) };
 }
 
@@ -95,6 +96,7 @@ export function useLinkableDocs(client: DaemonClient, conv: string, enabled: boo
 
 const kindOf = (doc: AnalysisDoc) => isPlan(doc) ? "Plan" : doc.kind === "analysis" ? "Note" : (doc.kind || "Document").replace(/^./, (c) => c.toUpperCase());
 const stageLabel = (stage?: string | null) => BOARD_STAGES.find((s) => s.id === stage)?.label;
+const withStage = (doc: AnalysisDoc, stage?: string) => stage ? { ...doc, chat_stage: stage } : doc;
 const tabOf = (doc: AnalysisDoc) => isPlan(doc) ? "Plans" : doc.kind === "decision" ? "Decisions" : doc.kind === "design" ? "Designs" : "Docs";
 function editedAgo(at?: number) {
   if (!at) return null;
@@ -150,6 +152,9 @@ export function LibraryLink({ client, conv, channelDocs, channelStages, docs, re
   const people = useChatPeople();
   const input = useRef<HTMLInputElement>(null);
   const trigger = useRef<HTMLButtonElement>(null);
+  const selectedRow = useRef<HTMLButtonElement>(null);
+  const keyboardMove = useRef(false);
+  const listId = useId();
   const all = newestFirst(Array.isArray(docs) ? docs : []);
   const eligible = all.filter((d) => kind === "All" || tabOf(d) === kind);
   const docLink = parseDocLink(query.trim());
@@ -158,11 +163,16 @@ export function LibraryLink({ client, conv, channelDocs, channelStages, docs, re
   const linkQuery = !!docLink || !!planLink;
   const linkId = docLink ? (!docLink.org || docLink.org === currentAccount()?.org ? docLink.doc : null)
     : planLink && resolved?.query === query ? resolved.id : null;
-  const matching = eligible.filter((d) => linkQuery ? !!linkId && d.id === linkId : !needle || `${d.title ?? ""} ${d.id}`.toLowerCase().includes(needle));
+  const matching = (linkQuery ? all : eligible).filter((d) => linkQuery ? !!linkId && d.id === linkId : !needle || `${d.title ?? ""} ${d.id}`.toLowerCase().includes(needle));
   const rows = matching.length || !needle || linkQuery ? matching.sort((a, b) => Number(!!channelDocs?.has(b.id)) - Number(!!channelDocs?.has(a.id)))
     : eligible.map((doc) => ({ doc, score: closeness(needle, doc) })).filter((row) => Number.isFinite(row.score))
       .sort((a, b) => a.score - b.score).slice(0, 3).map((row) => row.doc);
   const current = rows.find((d) => d.id === selected) ?? rows[0];
+  const currentIndex = current ? rows.indexOf(current) : -1;
+  useLayoutEffect(() => {
+    if (keyboardMove.current) selectedRow.current?.scrollIntoView?.({ block: "nearest" });
+    keyboardMove.current = false;
+  }, [current?.id, open]);
   const docChange = useLibraryDocChanges(current?.id ?? "");
   useEffect(() => {
     const link = parseDeepLink(query.trim());
@@ -174,17 +184,22 @@ export function LibraryLink({ client, conv, channelDocs, channelStages, docs, re
     return () => { live = false; };
   }, [client, query, open, currentAccount, invalidate]);
   useEffect(() => {
-    if (!open || !current || onThisMac(current)) return;
+    if (!open || !current) return;
     const id = current.id;
     let live = true;
     setDetail(undefined);
-    void client.doc(id).then((value) => { if (live && currentAccount()) setDetail({ id, value }); }, (error: unknown) => {
+    const read = onThisMac(current)
+      ? client.plan(current.local_plan_id ?? current.kept_plan_id ?? id).then((plan): AnalysisDocDetail => ({
+        ...current, files: [{ name: "plan", md: plan.markdown || (plan.sections ?? []).map((section) => section.markdown).join("\n\n") }], mentions: [], shared_with: [],
+      }))
+      : client.doc(id);
+    void read.then((value) => { if (live && currentAccount()) setDetail({ id, value }); }, (error: unknown) => {
       if (!live) return;
       if (error instanceof DaemonError && error.code === "account_changed") invalidate();
       else setDetail({ id, value: null });
     });
     return () => { live = false; };
-  }, [client, current?.id, open, currentAccount, invalidate]);
+  }, [client, current?.id, current?.local_plan_id, current?.kept_plan_id, open, currentAccount, invalidate, docChange]);
   useEffect(() => {
     if (!open || !current || onThisMac(current)) return;
     const account = currentAccount();
@@ -208,14 +223,14 @@ export function LibraryLink({ client, conv, channelDocs, channelStages, docs, re
     if (onThisMac(doc)) { share(doc); return; }
     const read = detail?.id === doc.id ? detail.value : null;
     const stage = stageLabel(read ? stageOf(doc, new Map(), read) : channelStages.get(doc.id));
-    onLink(stage ? { ...doc, chat_stage: stage } : doc); setOpen(false); onClose();
+    onLink(withStage(doc, stage)); setOpen(false); onClose();
     trigger.current?.closest<HTMLElement>("[data-doc-finder-anchor]")?.querySelector<HTMLTextAreaElement>("textarea")?.focus();
   };
   const record = current && detail?.id === current.id ? detail.value : undefined;
   const previewAccess = current && access?.id === current.id ? access.missing : null;
   const owner = current?.created_by ? people?.rows.get(current.created_by) : undefined;
   const phase = current?.draft?.phase ?? current?.plan_phase;
-  const stage = current && (record ? stageOf(current, new Map(), record) : onThisMac(current) ? (phase === "building" || phase === "shipped" ? phase : "drafting") : channelStages.get(current.id));
+  const stage = current && (onThisMac(current) ? (phase === "building" || phase === "shipped" ? phase : "drafting") : record ? stageOf(current, new Map(), record) : channelStages.get(current.id));
   const approvals = signOffs(record?.design);
   const anchor = trigger.current?.closest<HTMLElement>("[data-doc-finder-anchor]");
   return <>
@@ -224,19 +239,19 @@ export function LibraryLink({ client, conv, channelDocs, channelStages, docs, re
     {open && anchor && createPortal(<div role="dialog" aria-label="Find a Library document" className="absolute bottom-full left-0 z-30 mb-2 flex h-[min(452px,60vh)] w-[min(860px,100%)] overflow-hidden rounded-[4px] border border-line-strong bg-surface shadow-[var(--popover-shadow)]" onKeyDown={(e) => { if (e.key === "Escape") { e.preventDefault(); e.stopPropagation(); setOpen(false); onClose(); } }}>
       <div className="flex min-w-0 flex-1 flex-col">
       <div className="flex items-center gap-2 border-b border-line px-[14px] py-[10px] text-ink-3"><SearchIcon size={15} />
-      <input ref={input} autoFocus role="combobox" aria-label="Library document to link" aria-expanded="true" aria-controls="doc-finder-list" value={query}
+      <input ref={input} autoFocus role="combobox" aria-label="Library document to link" aria-expanded="true" aria-controls={listId} aria-activedescendant={currentIndex < 0 ? undefined : `${listId}-${currentIndex}`} value={query}
         className="min-w-0 flex-1 bg-transparent text-sm text-ink outline-none placeholder:text-ink-3" placeholder="Find a doc, or paste a link" onChange={(e) => { setQuery(e.target.value); setSelected(undefined); }}
         onKeyDown={(e) => {
-          if (e.key === "ArrowDown" || e.key === "ArrowUp") { e.preventDefault(); if (rows.length) setSelected(rows[(Math.max(0, rows.indexOf(current)) + (e.key === "ArrowDown" ? 1 : rows.length - 1)) % rows.length].id); }
+          if (e.key === "ArrowDown" || e.key === "ArrowUp") { e.preventDefault(); if (rows.length > 1) { keyboardMove.current = true; setSelected(rows[(Math.max(0, currentIndex) + (e.key === "ArrowDown" ? 1 : rows.length - 1)) % rows.length].id); } }
           if (e.key === "Enter" && current) { e.preventDefault(); pick(current); }
         }} /></div>
       <div className="flex gap-[18px] px-[14px] pt-[9px] text-[12.5px] text-ink-3" role="tablist" aria-label="Document kind">{["All", "Plans", "Decisions", "Designs", "Docs"].map((k) => <button key={k} type="button" role="tab" aria-selected={kind === k} onClick={() => { setKind(k); setSelected(undefined); input.current?.focus(); }} className="border-b-[1.5px] border-transparent pb-[5px] aria-selected:border-ink aria-selected:text-ink">{k}</button>)}</div>
-      <div id="doc-finder-list" role="listbox" className="min-h-0 min-w-0 flex-1 overflow-auto">
+      <div id={listId} role="listbox" className="min-h-0 min-w-0 flex-1 overflow-auto">
         {docs === "loading" ? <p role="status">Loading the Library…</p> : docs === "failed" ? <p role="alert">The Library couldn't be read.</p> : <>
           {!!needle && !matching.length && <p className="px-[14px] pb-2 pt-[18px] text-[13.5px] text-ink-2">Nothing in the Library matches. Closest names:</p>}
           {rows.map((d, i) => <div key={d.id}>
             {(needle ? matching.length > 0 && i === 0 : (!i || !!channelDocs?.has(d.id) !== !!channelDocs?.has(rows[i - 1].id))) && <div data-group-heading="" className="px-[14px] pb-[5px] pt-3 text-[11px] font-semibold uppercase tracking-[.09em] text-ink-3">{needle ? `${rows.length} docs` : channelDocs?.has(d.id) ? people?.channel ? `In #${people.channel}` : "In this conversation" : "Recent"}</div>}
-            <button type="button" role="option" data-doc={d.id} aria-selected={current?.id === d.id} className="mx-1 grid w-[calc(100%-8px)] grid-cols-[18px_minmax(0,1fr)_auto] items-center gap-[10px] rounded-[4px] px-[10px] py-[6px] text-left text-sm aria-selected:bg-surface-2" onMouseEnter={() => setSelected(d.id)} onFocus={() => setSelected(d.id)} onClick={() => pick(d)}><FileIcon size={16} className="text-ink-3" /><span className="min-w-0"><span className="block truncate leading-5">{d.title || d.id}</span><span className="block truncate text-xs leading-[17px] text-ink-3">{kindOf(d)}{d.created_by && people?.rows.get(d.created_by) ? ` · ${people.rows.get(d.created_by)?.name || people.rows.get(d.created_by)?.handle}` : ""}{onThisMac(d) ? <> · <span className="text-sap">Only on this Mac</span></> : stageLabel(d.id === current?.id && record ? stageOf(d, new Map(), record) : channelStages.get(d.id)) ? ` · ${stageLabel(d.id === current?.id && record ? stageOf(d, new Map(), record) : channelStages.get(d.id))}` : ""}</span></span><span className="font-mono text-[11px] text-ink-3">{changedAgo(d.updated_at)}</span></button>
+            <button ref={current?.id === d.id ? selectedRow : undefined} id={`${listId}-${i}`} type="button" role="option" data-doc={d.id} aria-selected={current?.id === d.id} className="mx-1 grid w-[calc(100%-8px)] grid-cols-[18px_minmax(0,1fr)_auto] items-center gap-[10px] rounded-[4px] px-[10px] py-[6px] text-left text-sm aria-selected:bg-surface-2" onMouseEnter={() => setSelected(d.id)} onFocus={() => setSelected(d.id)} onClick={() => pick(d)}><FileIcon size={16} className="text-ink-3" /><span className="min-w-0"><span className="block truncate leading-5">{d.title || d.id}</span><span className="block truncate text-xs leading-[17px] text-ink-3">{kindOf(d)}{d.created_by && people?.rows.get(d.created_by) ? ` · ${people.rows.get(d.created_by)?.name || people.rows.get(d.created_by)?.handle}` : ""}{onThisMac(d) ? <> · <span className="text-sap">Only on this Mac</span></> : stageLabel(d.id === current?.id && record ? stageOf(d, new Map(), record) : channelStages.get(d.id)) ? ` · ${stageLabel(d.id === current?.id && record ? stageOf(d, new Map(), record) : channelStages.get(d.id))}` : ""}</span></span><span className="font-mono text-[11px] text-ink-3">{changedAgo(d.updated_at)}</span></button>
           </div>)}
         </>}
       </div><div className="mt-[6px] flex items-center gap-4 border-t border-line px-[14px] py-2 text-[11.5px] text-ink-3">{[["↑↓", "move"], ["↵", "link"], ["esc", "close"]].map(([key, label]) => <span key={key}><kbd className="inline-block rounded-[3px] border border-line-strong px-1 font-mono text-[11px] leading-4 text-ink-2">{key}</kbd> {label}</span>)}</div></div>

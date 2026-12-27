@@ -470,7 +470,7 @@ export function Composer({ value: text, onText, onSend, busy = false, disabled =
             {above}
             {compact && linked && (
               <div>
-                <span data-testid="library-linked" data-doc={linked.id}
+                <span data-testid="library-linked" data-doc={linked.id} data-stage={linked.chat_stage}
                   className="inline-flex max-w-full items-center gap-1 rounded-md border border-line px-1.5 py-0.5 text-xs text-ink-2">
                   <FileIcon size={13} className="flex-none text-ink-3" />
                   <span className="min-w-0 truncate">{linked.title || "Untitled"}</span>

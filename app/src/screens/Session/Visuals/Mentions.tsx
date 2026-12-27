@@ -57,7 +57,7 @@ export interface MentionScope {
   askElsewhere?: boolean;
   replyQuestions?: boolean;
   /* Team chat: selecting a plan attaches the document to this draft. */
-  plans?: { key: string; name: string; kind?: string; owner?: string; changed?: string; pick(): void }[];
+  plans?: { key: string; name: string; kind?: string; owner?: string; changed?: string; stage?: string; pick(): void }[];
 }
 
 export const Mentions = createContext<MentionScope>({ people: [], repliesReach: false });
@@ -307,7 +307,7 @@ export function MentionBox({ multiline = false, reply = false, value, picked = [
    handle or full name; Enter, Tab or a click picks; Esc leaves a plain "@". Where @brindle is a member
    it is listed with the people, marked an AI agent; a direct conversation says to ask it in a channel. */
 
-type PickRow = { key: string; name: string; group: "here" | "member" | "outside" | "plan"; full?: string; kind?: string; owner?: string; changed?: string; ai?: boolean; self?: boolean; pick?(): void };
+type PickRow = { key: string; name: string; group: "here" | "member" | "outside" | "plan"; full?: string; kind?: string; owner?: string; changed?: string; stage?: string; ai?: boolean; self?: boolean; pick?(): void };
 
 const words = (text: string) => text.toLowerCase().split(/[\s._-]+/).filter(Boolean);
 const EVERYONE = ["here", "channel", "everyone", "all"];
@@ -443,7 +443,7 @@ export function useChatMentions({ scope, value, onText, box }: {
         const heading = i === 0 || group !== section(rows[i - 1]);
         return [
           heading && <li key={`h:${group}`} role="presentation" className="px-2 pb-0.5 pt-1.5 text-[11px] font-semibold uppercase leading-[1.4] tracking-[0.08em] text-ink-3" data-group-heading={group}>{group === "here" ? "Everyone" : group === "plan" ? "Documents" : "People"}</li>,
-          <li key={row.key} role="option" aria-label={row.group === "plan" ? row.name : undefined} aria-selected={i === chosen} data-mention={row.group} data-key={row.key}
+          <li key={row.key} role="option" aria-label={row.group === "plan" ? row.name : undefined} aria-selected={i === chosen} data-mention={row.group} data-key={row.key} data-stage={row.stage}
             className="grid cursor-pointer grid-cols-[22px_minmax(0,1fr)_auto] items-center gap-2.5 rounded-[4px] px-2 py-1 text-sm text-ink hover:bg-surface-2 aria-selected:bg-here"
             onMouseEnter={() => setActive(row.key)} onClick={() => pick(row)}>
             {row.group === "here" ? <span className="inline-grid size-5 place-items-center rounded-full bg-surface-2 font-mono text-ink-3">@</span>
@@ -452,7 +452,7 @@ export function useChatMentions({ scope, value, onText, box }: {
             <span className="truncate">
               {(row.ai || row.full) && <><span className="font-semibold">{row.ai ? "brindle" : row.full}</span><span className="text-ink-2"> · </span></>}
               {row.group === "plan" ? row.name : <span className="font-mono font-medium">@{row.name}</span>}
-              {row.group === "plan" && <span className="block text-xs text-ink-3">{row.kind}{row.owner ? ` · ${row.owner}` : ""}</span>}
+              {row.group === "plan" && <span className="block text-xs text-ink-3">{row.kind}{row.owner ? ` · ${row.owner}` : ""}{row.stage ? ` · ${row.stage}` : ""}</span>}
               {row.group === "here" && <span className="text-ink-2">{hereLine}</span>}
             </span>
             <span className="font-mono text-[11px] text-ink-2">
