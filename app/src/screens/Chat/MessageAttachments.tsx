@@ -112,6 +112,8 @@ function Library({ shown, client, navigate, author }: { shown: ChatLibraryLinkDT
     const kept = conv ? store?.getState().chat.cards[`${conv}:${doc}`] : undefined;
     return kept && { ...kept, doc, client };
   });
+  const showing = useRef(details);
+  showing.current = details;
   // Keep the current card and its focused controls mounted while the same account reads again.
   const latest = current && details?.client === client && details.doc === doc ? details : undefined;
   const access = latest?.link && (latest.link.access ?? true);
@@ -135,22 +137,18 @@ function Library({ shown, client, navigate, author }: { shown: ChatLibraryLinkDT
     const same = (previous: typeof details) => previous?.client === client && previous.doc === doc ? previous : undefined;
     sharedChatLibraryLinks(client, doc, generation, account).then((got) => {
       if (!freshRead()) return;
-      const link = got.links.find((l) => l.doc === doc);
-      if (link) {
-        const card = { link, review: link.access !== false ? got.review : undefined };
-        setDetails({ doc, client, ...card });
-        keep(card);
-      } else {
-        // An answer that vouches for no card: only a locked one stays.
-        setDetails((previous) => same(previous)?.link?.access === false ? previous : { doc, client });
-        if (!conv || store.getState().chat.cards[`${conv}:${doc}`]?.link.access !== false) keep();
-      }
+      // No link left for a card that was shown: nothing the person is in links the doc, so it locks.
+      const link = got.links.find((l) => l.doc === doc)
+        ?? (same(showing.current)?.link && { doc, title, kind, access: false });
+      const card = link && { link, review: link.access !== false ? got.review : undefined };
+      setDetails({ doc, client, ...card });
+      keep(card);
     }, () => {
       // Couldn't check: the last card stays as it was.
       if (freshRead()) setDetails((previous) => ({ ...(same(previous) ?? { doc, client }), failed: true }));
     });
     return () => { live = false; };
-  }, [client, doc, conv, generation, store, account, current]);
+  }, [client, doc, conv, title, kind, generation, store, account, current]);
   return (
     <LibraryCard link={link} postedPlan={postedPlan} me={account?.sub} review={latest?.review} request={request}
       loading={current && !latest} unavailable={!!latest && (!latest.link || !!latest.failed)}

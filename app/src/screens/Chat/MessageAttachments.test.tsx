@@ -57,7 +57,8 @@ function docCards() {
       <MessageAttachments message={message} client={client} navigate={() => undefined} />
     </ChatPeopleProvider>
   </StoreContext.Provider>);
-  return { store, state, open, answer: (link: object) => act(async () => answer({ links: [{ doc: "d1", ...link }] })) };
+  return { store, state, open, answer: (link: object) => act(async () => answer({ links: [{ doc: "d1", ...link }] })),
+    unlinked: () => act(async () => answer({ links: [] })) };
 }
 
 const card = () => screen.getByTestId("chat-library-card");
@@ -90,6 +91,34 @@ it("a kept doc card locks when access is gone, and another account is shown noth
   });
   chat.open();
   expect(card().dataset.access).toBe("unknown");
+});
+
+it("a kept doc card locks when nothing links the doc any more", async () => {
+  const chat = docCards();
+  const first = chat.open();
+  await chat.answer(open);
+  first.unmount();
+  const second = chat.open();
+  await chat.unlinked();
+  expect(card().dataset.access).toBe("closed");
+  second.unmount();
+  chat.open();
+  expect(card().dataset.access).toBe("closed");
+});
+
+it("keeps a doc card only while an open or kept row links the doc", () => {
+  const { store } = docCards();
+  const { gen, swept } = store.getState().chat;
+  store.dispatch({ type: "chat_open", conv: "c" });
+  const opened = store.getState().chat.open.c!.opened;
+  const rows = Array.from({ length: 60 }, (_, i) => ({ seq: i + 1, id: `c:${i + 1}`, at: 1,
+    by: { kind: "person" }, library: [{ doc: `d${i + 1}` }] }));
+  store.dispatch({ type: "chat_page", conv: "c", gen, opened, asked: 60, page: { messages: rows, more: false, pending: [] } });
+  for (const doc of ["d1", "d60"]) {
+    store.dispatch({ type: "chat_card", conv: "c", doc, gen, swept, membership: undefined, card: { link: { doc } } });
+  }
+  store.dispatch({ type: "chat_close", conv: "c" });
+  expect(Object.keys(store.getState().chat.cards)).toEqual(["c:d60"]);
 });
 
 it.each([

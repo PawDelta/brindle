@@ -656,7 +656,11 @@ function closeWindows(state: ChatState, keys: string[]): ChatState {
     if (w.loaded) kept[key] = toKeep(w);
   }
   for (const key of Object.keys(kept).slice(0, -KEPT)) delete kept[key];
-  return { ...state, open, threads, kept };
+  // A card is kept only while a row still held links its doc.
+  const linked = new Set(Object.entries({ ...open, ...threads, ...kept }).flatMap(([key, w]) =>
+    w.messages.flatMap((m) => (m.library ?? []).map((l) => `${key.split(":")[0]}:${l.doc}`))));
+  const cards = Object.fromEntries(Object.entries(state.cards).filter(([k]) => linked.has(k)));
+  return { ...state, open, threads, kept, cards };
 }
 
 /* A page the daemon answered, merged into its window: rows by seq (a changed row replaces its copy),
