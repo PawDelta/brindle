@@ -111,6 +111,8 @@ def test_unarchived_revisions_survive_pruning_until_recovery(db, kept_session, m
 
     visuals.refresh_kept(db, current["id"])
     assert [item["rev"] for item in visuals.kept_versions(db, current["id"])] == [5, 4, 3, 2, 1]
+    assert not visuals.page_path(ws.repo_root, boss.id, current["id"], 3).exists()
+    assert visuals.page_path(ws.repo_root, boss.id, current["id"], 4).is_file()
     visuals.publish(db, boss, "Board", "<p>revision 6</p>", visual_id=current["id"])
     assert not visuals.page_path(ws.repo_root, boss.id, current["id"], 4).exists()
     assert visuals.kept_page(db, current["id"], 4).decode() == "<p>revision 4</p>"
@@ -174,8 +176,22 @@ def test_historical_kept_page_obeys_visuals_feature_gate(db, kept_session, clien
     monkeypatch.setenv("BRINDLE_VISUALS", "off")
 
     response = client.get(f"/v1/kept-visuals/{current['id']}/html?rev=1")
+    latest = client.get(f"/v1/kept-visuals/{current['id']}/html")
 
     assert response.status_code == 404
+    assert latest.status_code == 200 and latest.text == "<p>two</p>"
+
+
+def test_invalid_kept_ids_do_not_create_lock_files(db):
+    db_path = Path(db.path).resolve()
+    lock_dir = db_path.with_name(f".{db_path.name}.kept-visuals")
+
+    for operation in (visuals.keep, visuals.unkeep):
+        for visual_id in ("../../outside", "v_000000000000"):
+            with pytest.raises(Exception):
+                operation(db, visual_id)
+
+    assert not lock_dir.exists()
 
 
 def test_failed_kept_row_commit_restores_the_file(db, kept_session, monkeypatch):

@@ -1,5 +1,6 @@
 import copy
 import shutil
+import threading
 from contextlib import closing
 from pathlib import Path
 
@@ -58,6 +59,74 @@ def test_restore_appends_a_copy_and_keeps_the_history_and_comments(db, session):
     db.delete_workspace(boss.workspace_id)
     for rev, page in expected.items():
         assert visuals.kept_page(db, pid, rev).decode("utf-8") == page
+
+
+def test_kept_plan_deletion_waits_for_failed_refresh_compensation(db, session, monkeypatch):
+    from brindle import signin_pause
+
+    boss, _ = session
+    visual_offers.person_spoke(db, boss, "Make a planning doc.")
+    pid = plans.propose(db, boss, "## Plan\n\nOriginal.")["id"]
+    visuals.keep(db, pid)
+    kept = visuals.kept_page(db, pid)
+    original = kept.read_bytes()
+    with monkeypatch.context() as m:
+        m.setattr(visuals, "refresh_kept", lambda *_: None)
+        plans.propose(db, boss, "## Plan\n\nChanged.", plan_id=pid)
+    changed = visuals._current_page(db, visuals.get(db, pid)).encode("utf-8")
+    db.conn.execute("CREATE TRIGGER fail_kept_version BEFORE UPDATE ON kept_visuals"
+                    " BEGIN SELECT RAISE(ABORT, 'test write failure'); END")
+    monkeypatch.setattr(plans, "kept_owner_ok", lambda *_: True)
+    monkeypatch.setattr(plans, "_kept_identity", lambda *, cached: None)
+    monkeypatch.setattr(plans, "_kept_for_delete", lambda db_arg, plan_arg: plans._row(db_arg, plan_arg))
+    monkeypatch.setattr(shared_docs, "account", lambda: None)
+    monkeypatch.setattr(signin_pause, "recorded_identity", lambda *_: None)
+    monkeypatch.setattr(signin_pause, "forget_removed_session", lambda *_: None)
+    other = DB(db.path)
+    lock_path = Path(db.path).resolve().with_name(f".{Path(db.path).name}.kept-visuals") / f"{pid}.lock"
+    attempt_checked = threading.Event()
+    lock_was_held = []
+    deleted = threading.Event()
+    deletion_result = []
+    real_acquire = visuals.filelock.acquire
+    real_release = visuals.filelock.release
+
+    def tracked_acquire(fd, *, shared=False, blocking=True):
+        if threading.current_thread().name == "plan-deletion" and blocking:
+            try:
+                real_acquire(fd, blocking=False)
+            except BlockingIOError:
+                lock_was_held.append(True)
+            else:
+                lock_was_held.append(False)
+                real_release(fd)
+            attempt_checked.set()
+        return real_acquire(fd, shared=shared, blocking=blocking)
+
+    def delete_plan():
+        deletion_result.append(plans.delete_kept(other, pid, lambda *_: None))
+        deleted.set()
+
+    worker = threading.Thread(target=delete_plan, name="plan-deletion")
+    real_write = visuals._write_atomic
+
+    def replace_then_start_delete(path, data):
+        real_write(path, data)
+        if data == changed:
+            worker.start()
+            assert attempt_checked.wait()
+
+    monkeypatch.setattr(visuals.filelock, "acquire", tracked_acquire)
+    monkeypatch.setattr(visuals, "_write_atomic", replace_then_start_delete)
+    with pytest.raises(Exception):
+        visuals.keep(db, pid, refresh=True)
+    worker.join()
+    other.conn.close()
+
+    assert lock_was_held == [True]
+    assert deleted.is_set() and deletion_result == [{"deleted": pid}]
+    assert not kept.exists()
+    assert db.conn.execute("SELECT 1 FROM kept_visuals WHERE id=?", (pid,)).fetchone() is None
 
 
 def test_a_kept_plan_stays_where_it_was_kept_and_never_remakes_a_deleted_project(db, session, tmp_path):

@@ -53,8 +53,12 @@ _kept_lock_state = threading.local()
 
 
 @contextmanager
-def _kept_mutation_lock(db: DB, visual_id: str):
+def kept_mutation_lock(db: DB, visual_id: str):
     """Serialize kept-file mutations across processes, allowing same-thread nesting."""
+    if not isinstance(visual_id, str) or not ID.fullmatch(visual_id):
+        raise ServiceError("not_found", "no such visual", 404)
+    if db.conn.execute("SELECT 1 FROM visuals WHERE id=?", (visual_id,)).fetchone() is None:
+        raise ServiceError("not_found", "no such visual", 404)
     path = Path(db.path).resolve()
     lock = path.with_name(f".{path.name}.kept-visuals") / f"{visual_id}.lock"
     active = getattr(_kept_lock_state, "paths", set())
@@ -62,6 +66,8 @@ def _kept_mutation_lock(db: DB, visual_id: str):
         yield
         return
     with filelock.locked(lock):
+        if db.conn.execute("SELECT 1 FROM visuals WHERE id=?", (visual_id,)).fetchone() is None:
+            raise ServiceError("not_found", "no such visual", 404)
         active = set(active)
         active.add(lock)
         _kept_lock_state.paths = active
@@ -511,12 +517,7 @@ def _publish(db: DB, caller: Agent | None, title: str, html: str, question: str 
     # Archive a kept revision before pruning its source. If the copy cannot
     # be updated, retain any source that has not yet received a saved/refused row.
     refresh_kept(db, vid)
-    old = rev - KEEP_REVISIONS
-    if old >= 1:
-        archived = db.conn.execute("SELECT 1 FROM kept_visual_versions WHERE visual_id=? AND rev=?", (vid, old)).fetchone()
-        is_kept = db.conn.execute("SELECT 1 FROM kept_visuals WHERE id=?", (vid,)).fetchone() is not None
-        if not is_kept or archived:
-            page_path(ws.repo_root, root.id, vid, old).unlink(missing_ok=True)
+    _prune_source_revisions(db, get(db, vid))
     bus.publish(db, "visual.published", repo_root=ws.repo_root, root_id=root.id, agent_id=caller.id,
                 visual=vid, rev=rev)
     return get(db, vid)
@@ -923,6 +924,21 @@ def _unarchived_revisions(db: DB, v: dict) -> bool:
     return any(rev not in archived for rev in revisions)
 
 
+def _prune_source_revisions(db: DB, v: dict) -> None:
+    """Prune revisions outside the source window once their archive status is committed."""
+    last_old = v["rev"] - KEEP_REVISIONS
+    if last_old < 1:
+        return
+    is_kept = db.conn.execute("SELECT 1 FROM kept_visuals WHERE id=?", (v["id"],)).fetchone() is not None
+    if is_kept:
+        archived = {row[0] for row in db.conn.execute(
+            "SELECT rev FROM kept_visual_versions WHERE visual_id=? AND rev<=?", (v["id"], last_old))}
+    else:
+        archived = set(range(1, last_old + 1))
+    for rev in archived:
+        page_path(v["repo_root"], v["root_id"], v["id"], rev).unlink(missing_ok=True)
+
+
 def _save_kept_versions(db: DB, c, v: dict, repo: str, current_html: str, at: float) -> None:
     """Append all still-available source revisions, refusing each secret-bearing page."""
     if v["kind"] == "plan":
@@ -962,6 +978,7 @@ def refresh_kept(db: DB, visual_id: str) -> None:
     try:
         if db.conn.execute("SELECT 1 FROM kept_visuals WHERE id=?", (visual_id,)).fetchone() is not None:
             keep(db, visual_id, refresh=True)
+        _prune_source_revisions(db, get(db, visual_id))
     except Exception:  # noqa: BLE001 - see above
         log.warning("brindle: couldn't update the kept copy of %s", visual_id, exc_info=True)
 
@@ -983,13 +1000,14 @@ def refresh_stale_kept(db: DB) -> None:
             behind = behind or _unarchived_revisions(db, v)
             if behind:
                 keep(db, row["id"], refresh=True)
+                _prune_source_revisions(db, get(db, row["id"]))
         except Exception:  # noqa: BLE001 - one copy's failure doesn't stop the rest; the next pass tries again
             log.debug("brindle: couldn't update the kept copy of %s", row["id"], exc_info=True)
 
 
 def keep(db: DB, visual_id: str, *, refresh: bool = False) -> dict:
     """Keep or refresh a page while serializing file compensation with Unkeep."""
-    with _kept_mutation_lock(db, visual_id):
+    with kept_mutation_lock(db, visual_id):
         return _keep_locked(db, visual_id, refresh=refresh)
 
 
@@ -1050,7 +1068,7 @@ def _keep_locked(db: DB, visual_id: str, *, refresh: bool = False) -> dict:
 
 
 def unkeep(db: DB, visual_id: str) -> dict:
-    with _kept_mutation_lock(db, visual_id):
+    with kept_mutation_lock(db, visual_id):
         return _unkeep_locked(db, visual_id)
 
 

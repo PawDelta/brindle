@@ -422,21 +422,22 @@ def delete_kept(db: DB, plan_id: str, delete_library_copy: Callable[[dict, str, 
             raise ServiceError("stale", "This plan changed. Reload it and try again.", 409)
         visual = visuals.get(db, plan_id)
         delete_library_copy(p, visual["repo_root"], account)
-        with db.tx() as c:
-            if _kept_for_delete(db, plan_id) != p:
-                raise ServiceError("stale", "This plan changed. Reload it and try again.", 409)
-            links = visuals.plan_visual_links(c, plan_id)
-            c.execute("DELETE FROM plans WHERE id=?", (plan_id,))
-            removed = visuals.delete_kept_plan_visuals(c, p, links)
-    try:
-        for removed_visual, kept_repo in removed:
-            visuals.remove_visual_files(removed_visual, kept_repo)
-    finally:
-        plan_docs.forget_guards(db, [plan_id])
-        signin_pause.forget_removed_session(db, root_id)
-        for removed_visual, _ in removed:
-            bus.publish(db, "visual.removed", repo_root=removed_visual["repo_root"],
-                        root_id=removed_visual["root_id"], visual=removed_visual["id"])
+        with visuals.kept_mutation_lock(db, plan_id):
+            with db.tx() as c:
+                if _kept_for_delete(db, plan_id) != p:
+                    raise ServiceError("stale", "This plan changed. Reload it and try again.", 409)
+                links = visuals.plan_visual_links(c, plan_id)
+                c.execute("DELETE FROM plans WHERE id=?", (plan_id,))
+                removed = visuals.delete_kept_plan_visuals(c, p, links)
+            try:
+                for removed_visual, kept_repo in removed:
+                    visuals.remove_visual_files(removed_visual, kept_repo)
+            finally:
+                plan_docs.forget_guards(db, [plan_id])
+                signin_pause.forget_removed_session(db, root_id)
+                for removed_visual, _ in removed:
+                    bus.publish(db, "visual.removed", repo_root=removed_visual["repo_root"],
+                                root_id=removed_visual["root_id"], visual=removed_visual["id"])
     return {"deleted": plan_id}
 
 

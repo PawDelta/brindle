@@ -277,7 +277,6 @@ def _page(fn: Callable[[DB, Request], Path | bytes]) -> Callable[[Request], Resp
         from brindle.pro import credentials
 
         try:
-            visuals.require_enabled()
             db = DB()
             try:
                 with credentials.reading():
@@ -371,6 +370,7 @@ def visual_input(db: DB, params: dict, body: dict) -> Any:
 
 @_page
 def visual_page(db: DB, request: Request) -> Path:
+    visuals.require_enabled()
     visuals.require_kept_visual_owner(db, request.path_params["id"])
     return visuals.page(db, request.path_params["id"], request.path_params["n"])
 
@@ -1731,12 +1731,13 @@ def kept_versions(db: DB, request: Request) -> Any:
 
 @_page
 def kept_page(db: DB, request: Request) -> Path | bytes:
-    visuals.require_enabled()
     visuals.require_kept_visual_owner(db, request.path_params["id"])
     raw_rev = request.query_params.get("rev")
     rev = int(raw_rev) if raw_rev and raw_rev.isdigit() else None
     if raw_rev and rev is None:
         raise ServiceError("invalid", "rev must be a positive integer", 400)
+    if rev is not None:
+        visuals.require_enabled()
     return visuals.kept_page(db, request.path_params["id"], rev)
 
 
