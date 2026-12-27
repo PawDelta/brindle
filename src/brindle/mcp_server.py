@@ -2871,10 +2871,6 @@ async def check_milestone(milestone: int | None = None) -> str:
     return await asyncio.to_thread(run)
 
 
-_pr_reviews: set[tuple[str, str, str]] = set()
-_pr_reviews_lock = threading.Lock()
-
-
 @mcp.tool()
 async def review_pr(number: int | None = None, base: str | None = None) -> dict:
     """Review the committed diff in this supervisor's checkout with the configured PR reviewer.
@@ -2882,7 +2878,7 @@ async def review_pr(number: int | None = None, base: str | None = None) -> dict:
     Returns a receipt with the pinned base and head. Wait for the verdict and findings
     by message. A receipt alone never approves a change.
     """
-    from brindle import gates, paths, pr_review
+    from brindle import paths, pr_review
     from brindle.redact import mask
 
     def resolve():
@@ -2905,34 +2901,10 @@ async def review_pr(number: int | None = None, base: str | None = None) -> dict:
             raise ToolError(mask(str(exc))) from None
 
     caller_id, target = await asyncio.to_thread(resolve)
-    key = (caller_id, target.base_sha, target.head_sha)
-
-    def deliver():
-        try:
-            try:
-                verdict = pr_review.run_reviewer(target)
-                status = "approved" if verdict.approved else "changes requested"
-                summary = verdict.summary or ""
-            except Exception as exc:
-                status, summary = "incomplete", mask(str(exc))[:600]
-            gates.tell(DB(), caller_id, f"PR review {status} for {target.base_sha}...{target.head_sha}\n{summary}")
-        finally:
-            with _pr_reviews_lock:
-                _pr_reviews.discard(key)
 
     def settle(written: bool):
-        if not written:
-            return
-        # Repeated receipts for this supervisor share one eventual message.
-        with _pr_reviews_lock:
-            if key in _pr_reviews:
-                return
-            _pr_reviews.add(key)
-            try:
-                mcp_stdio.spawn_settlement(deliver, name="brindle-pr-review")
-            except BaseException:
-                _pr_reviews.discard(key)
-                raise
+        if written:
+            mcp_stdio.spawn_settlement(pr_review.launch, caller_id, target, name="brindle-pr-review")
 
     rid = _reply_to.get()
     if rid is None or not mcp_stdio.after_reply(rid, settle):

@@ -79,7 +79,7 @@ def test_a_client_is_answered(db, monkeypatch, pipes):
 @pytest.mark.variant("a blocked write stalls the loop, so the cancel is read only after the response settled as sent")
 @pytest.mark.parametrize("tool", ["recover", "switch", "review"])
 def test_a_cancel_is_read_while_a_response_waits_for_a_slow_client(pipes, db, monkeypatch, tool, repo):
-    from brindle import plans, pr_review, supervisor_recovery
+    from brindle import plans, supervisor_recovery
     from brindle.db import Agent, Workspace
 
     path = str(repo) if tool == "review" else "/repo"
@@ -92,12 +92,10 @@ def test_a_cancel_is_read_while_a_response_waits_for_a_slow_client(pipes, db, mo
     conn = mcp_stdio.Connection(to_server, to_client, wants_reload=lambda reloaded: False, replace=lambda: False)
     settled, done, got = [], threading.Event(), []
     detached = []
-    if tool == "review":
-        monkeypatch.setattr(pr_review, "run_reviewer", detached.append)
+    monkeypatch.setattr("brindle.spawn.orphan", detached.append)
     if tool == "switch":
         monkeypatch.setattr("brindle.session_switch.targets", lambda *_: [
             {"provider": "claude", "available": True, "per_token": False, "billing_revision": "free"}])
-        monkeypatch.setattr("brindle.spawn.orphan", detached.append)
 
     async def run(recv, send):
         async with recv, send:

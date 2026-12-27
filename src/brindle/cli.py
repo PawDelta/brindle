@@ -4388,6 +4388,13 @@ def launch_health_cmd(agent_id: str, startup: bool = typer.Option(False),
     launch_health.inspect(db, agent_id, wait=not startup, token=token)
 
 
+@app.command("_review-pr", hidden=True)
+def review_pr_helper(caller_id: str, token: str) -> None:
+    from brindle import pr_review
+
+    pr_review.deliver(_helper_db(), caller_id, token)
+
+
 @app.command("_recover-reviewer", hidden=True)
 def recover_reviewer_cmd(agent_id: str) -> None:
     from brindle import launch_health

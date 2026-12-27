@@ -7,7 +7,7 @@ import re
 import sqlite3
 import sys
 import uuid
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass
 from importlib import resources
 from pathlib import Path
 
@@ -69,6 +69,59 @@ def resolve_target(path: str, number: int | None = None, base: str | None = None
             raise git.GitError(f"Expected a commit for PR #{number} at {oid}")
     description = json.dumps({"number": number, "title": info.get("title"), "body": info.get("body")})
     return Target(root, base_sha, head, description)
+
+
+def launch(caller_id: str, target: Target) -> None:
+    """Hand the pinned request to a helper that outlives an MCP reload."""
+    from brindle import gates, spawn
+    from brindle.providers import brindle_invocation
+
+    db = DB()
+    token = uuid.uuid4().hex
+    key = f"pr-review:{token}"
+    # The description can exceed the command line limit and contains private PR text.
+    try:
+        db.set_mark(caller_id, key, json.dumps(asdict(target)))
+        if spawn.orphan([*brindle_invocation(), "_review-pr", caller_id, token]):
+            raise RuntimeError("Could not start the review helper")
+    except Exception as exc:
+        db.set_mark(caller_id, key, None)
+        gates.tell(db, caller_id, f"PR review incomplete for {target.base_sha}...{target.head_sha}: "
+                   f"{mask(str(exc))[:600]}")
+
+
+def deliver(db: DB, caller_id: str, token: str) -> None:
+    """Consume one launch, sharing the verdict for duplicate requests by this supervisor."""
+    from brindle import gates
+
+    with db.tx() as c:
+        row = c.execute("DELETE FROM agent_marks WHERE agent_id=? AND kind=? RETURNING value",
+                        (caller_id, f"pr-review:{token}")).fetchone()
+    if not row:
+        return
+    target = Target(**json.loads(row[0]))
+    revision = f"{target.base_sha}...{target.head_sha}"
+    acquired = False
+    try:
+        # The CLI range lock covers all callers. Only duplicates for the same
+        # recipient can safely rely on the other helper's notification.
+        key = uuid.uuid5(uuid.NAMESPACE_URL, f"{caller_id}:{revision}").hex
+        lock = repo_cache_dir(git.main_repo_root(target.repo_root)) / "locks" / f"pr-notify-{key}"
+        with filelock.locked(lock, blocking=False):
+            acquired = True
+            caller = db.get_agent(caller_id)
+            ws = db.get_workspace(caller.workspace_id) if caller else None
+            if not ws or not paths.same(ws.path, target.repo_root) or not paths.same(
+                ws.repo_root, git.main_repo_root(ws.path)
+            ):
+                raise RuntimeError("The supervisor checkout changed before review")
+            verdict = run_reviewer(target)
+            status = "approved" if verdict.approved else "changes requested"
+            gates.tell(db, caller_id, f"PR review {status} for {revision}\n{verdict.summary or ''}")
+    except Exception as exc:
+        if not acquired and isinstance(exc, BlockingIOError):
+            return
+        gates.tell(db, caller_id, f"PR review incomplete for {revision}: {mask(str(exc))[:600]}")
 
 
 def run_reviewer(target: Target) -> Review:

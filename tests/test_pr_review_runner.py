@@ -93,7 +93,7 @@ def review(db, repo, tmp_path, monkeypatch):
 
 
 def test_supervisor_reviews_its_own_committed_range_through_mcp(db, repo, review, monkeypatch):
-    from brindle import mcp_server, mcp_stdio
+    from brindle import cli, mcp_server, mcp_stdio, spawn
     from test_merge_order import add
 
     ws = workspaces.adopt_root(db, str(repo))
@@ -104,6 +104,15 @@ def test_supervisor_reviews_its_own_committed_range_through_mcp(db, repo, review
     monkeypatch.setattr(mcp_stdio, "_serving", 1)
     started, release = threading.Event(), threading.Event()
     wait = agents.wait_for_result
+    helpers = []
+
+    def detach(argv):
+        helper = threading.Thread(target=cli.review_pr_helper, args=argv[-2:])
+        helpers.append(helper)
+        helper.start()
+        return 0
+
+    monkeypatch.setattr(spawn, "orphan", detach)
 
     def hold(*args):
         started.set()
@@ -122,11 +131,19 @@ def test_supervisor_reviews_its_own_committed_range_through_mcp(db, repo, review
     try:
         mcp_stdio._settle(701, True)
         assert started.wait(10)
+        # A reload can now serve the next request even with a reviewer in flight.
+        mcp_stdio.drain_settlements(limit_seconds=1)
+        assert not mcp_stdio.has_pending_settlements()
         assert call(702) == receipt
         mcp_stdio._settle(702, True)
+        mcp_stdio.drain_settlements()
+        for helper in helpers[1:]:
+            helper.join()
     finally:
         release.set()
         mcp_stdio.drain_settlements()
+        for helper in helpers:
+            helper.join()
     message = db.pop_pending("boss")
     assert "on-pr" in message.body and review.pin.head_sha in message.body
     assert db.pop_pending("boss") is None
