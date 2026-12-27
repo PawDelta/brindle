@@ -303,7 +303,9 @@ def _session_rows(db: DB, root: Agent, repo_root: str) -> tuple[list, list[Histo
     """``root``'s session in ``repo_root``: its tasks, its history rows and
     the ids of its agents. Built from the tasks and history rows, which
     outlive the workers' and reviewers' agent rows (removed with their
-    worktrees); a reviewer's rows are found by the branch it reviewed."""
+    worktrees). A reviewer (or a replacement worker) has no task: its rows go
+    with the task last started on that branch, since a removed branch's name
+    can be taken again, by any session."""
     ids, queue = {root.id}, [root.id]
     while queue:
         for child in db.children(queue.pop()):
@@ -317,10 +319,19 @@ def _session_rows(db: DB, root: Agent, repo_root: str) -> tuple[list, list[Histo
         tasks += found
         ids |= {t.agent_id for t in found if t.agent_id}
     # An unisolated task works on its caller's branch, which other sessions share.
-    branches = {t.branch for t in tasks if t.branch and t.isolate}
+    starts = sorted(((t.started_at or t.created_at, t) for t in every if t.agent_id and t.branch and t.isolate),
+                    key=lambda s: s[0])
     on_branch = ("worker_result", "review", "review_turn", "archived")
-    rows = [r for r in db.list_history(repo_root, None, CAP_PER_REPO)
-            if r.ts >= root.created_at and (r.agent_id in ids or (r.kind in on_branch and r.branch in branches))]
+
+    def ours(r: HistoryEntry) -> bool:
+        if r.agent_id in ids:
+            return True
+        if r.kind not in on_branch:
+            return False
+        owner = next((t for at, t in reversed(starts) if t.branch == r.branch and at <= r.ts), None)
+        return owner is not None and owner in tasks
+
+    rows = [r for r in db.list_history(repo_root, None, CAP_PER_REPO) if r.ts >= root.created_at and ours(r)]
     return tasks, rows, ids
 
 

@@ -183,6 +183,7 @@ def test_history_share_card(db, repo):
 
 def test_session_tokens_count_finished_workers_and_no_other_session(db, repo, tmp_path):
     import json
+    import time
 
     from brindle import history, workspaces
     from brindle.db import Agent, Task
@@ -201,6 +202,12 @@ def test_session_tokens_count_finished_workers_and_no_other_session(db, repo, tm
     for aid, kind, branch, n in (("w1", "worker_result", "feat/a", 100), ("r1", "review", "feat/a", 20),
                                  ("w2", "worker_result", "feat/b", 5000), ("other", "merge", "feat/b", 9000)):
         db.add_history(str(repo), kind, agent_id=aid, branch=branch, tokens=json.dumps({"input": n}))
+    # Once feat/a is gone, the other session takes the name again: its rows are its own.
+    now = time.time()
+    db.add_task(Task("t3", str(repo), "w3", "other", ws.id, "developer", "x", "assign", 1, "feat/a",
+                     None, None, None, "merged", now, now))
+    for aid, kind, n in (("w3", "worker_result", 700), ("r2", "review", 80)):
+        db.add_history(str(repo), kind, agent_id=aid, branch="feat/a", tokens=json.dumps({"input": n}))
 
     assert history.session_tokens(db, db.get_agent("sup")) == 127
 

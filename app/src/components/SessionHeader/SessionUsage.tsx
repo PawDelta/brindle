@@ -48,6 +48,8 @@ function groupedWeekly(provider: ProviderUsage): WeeklyReading | undefined {
 interface Bound {
   provider: string;
   name: string;
+  /* % used of it; null for a limit no window accounts for. */
+  used: number | null;
   resetsAt: number;
 }
 
@@ -58,22 +60,22 @@ function boundWindow(own: ShownProvider | undefined, live: ProviderUsage | undef
     const at = live.limited_until ?? own.resetsAt;
     window = planWindows(live).find((w) => w.resets_at === at) ?? null;
     // No window resets then: the limit's own time still has to be said.
-    if (!window && at != null && at !== own.resetsAt) return { provider: own.provider, name: "Limit", resetsAt: at };
+    if (!window && at != null && at !== own.resetsAt) return { provider: own.provider, name: "Limit", used: null, resetsAt: at };
   } else {
     const top = fullest(live);
     if (top && top.used >= WARN) window = top;
   }
   if (window?.resets_at == null || (window.name === "weekly" && window.resets_at === own.resetsAt)) return null;
-  return { provider: own.provider, name: `${window.name} limit`, resetsAt: window.resets_at };
+  return { provider: own.provider, name: `${window.name} limit`, used: window.used, resetsAt: window.resets_at };
 }
 
 const boundWords = (bound: Bound, now: number) => `${bound.name} resets ${when(bound.resetsAt, now)}`;
 
 /* The reading's accessible name: each provider's name, status and % used, the window the reading is about
-   when that isn't the weekly one, then where a click goes. */
+   when that isn't the weekly one, then where a click goes. Resets are the hover's, its description. */
 const usageLabel = (shown: ShownProvider[], bound: Bound | null) => [
   ...shown.map((s) => `${providerName(s.provider)} ${STATUS_LABEL[s.status]}${s.used != null ? `, ${Math.round(s.used)}% used` : ""}`),
-  ...(bound ? [boundWords(bound, nowSeconds())] : []),
+  ...(bound?.used != null ? [`${bound.name} ${Math.round(bound.used)}% used`] : []),
   "Open Account Usage",
 ].join(". ");
 

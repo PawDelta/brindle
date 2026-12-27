@@ -310,7 +310,7 @@ describe("the open session's usage reading", () => {
     expect(bar()!.firstElementChild!.nextElementSibling!.textContent).not.toContain(reset);
     if (name === "5-hour") {
       expect(row("claude")?.textContent).toContain(`5-hour limit resets ${reset}`);
-      expect(bar()!.getAttribute("aria-label")).toContain(`5-hour limit resets ${reset}`);
+      expect(bar()!.getAttribute("aria-label")).not.toContain(reset);
     }
   });
 
