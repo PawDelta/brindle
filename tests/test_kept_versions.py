@@ -8,7 +8,7 @@ from pathlib import Path
 
 import pytest
 
-from brindle import agents, bus, plan_docs, visuals, visual_offers
+from brindle import agents, bus, plan_docs, plans, visuals, visual_offers
 from brindle.daemon.app import build_app
 from brindle.db import Agent, DB, Workspace
 from brindle.service.errors import ServiceError
@@ -76,6 +76,48 @@ def test_small_kept_edit_stores_only_its_change(db, kept_session):
     assert visuals.kept_page(db, current["id"], 2).decode() == revised
 
 
+def test_interrupted_refresh_keeps_the_original_revision(db, kept_session, monkeypatch):
+    ws, boss = kept_session
+    visual_id = visuals.publish(db, boss, "Board", "<p>one</p>")["id"]
+    visuals.keep(db, visual_id)
+    path = visuals.kept_page(db, visual_id)
+    db.conn.execute("DELETE FROM kept_visual_versions WHERE visual_id=?", (visual_id,))
+    first_source = visuals.page_path(ws.repo_root, boss.id, visual_id, 1)
+
+    class EngineStopped(BaseException):
+        pass
+
+    real_write = visuals._write_atomic
+
+    def stop_after_replace(target, data):
+        real_write(target, data)
+        if target == path:
+            # Stop before the caller can compensate for the uncommitted update.
+            raise EngineStopped
+
+    with monkeypatch.context() as m:
+        m.setattr(visuals, "_write_atomic", stop_after_replace)
+        with pytest.raises(EngineStopped):
+            visuals.publish(db, boss, "Board", "<p>two</p>", visual_id=visual_id)
+
+    reopened = DB(db.path)
+    try:
+        assert visuals.get_kept(reopened, visual_id)["rev"] == 1
+        assert path.read_bytes() == b"<p>two</p>"
+        visuals.refresh_stale_kept(reopened)
+        assert visuals.kept_page(reopened, visual_id, 1) == b"<p>one</p>"
+        assert visuals.kept_page(reopened, visual_id, 2) == b"<p>two</p>"
+
+        monkeypatch.setattr(visuals, "KEEP_REVISIONS", 1)
+        visuals.publish(reopened, boss, "Board", "<p>three</p>", visual_id=visual_id)
+        assert not first_source.exists()
+        assert not visuals.page_path(ws.repo_root, boss.id, visual_id, 2).exists()
+        assert visuals.kept_page(reopened, visual_id, 1) == b"<p>one</p>"
+        assert visuals.kept_page(reopened, visual_id, 2) == b"<p>two</p>"
+    finally:
+        reopened.conn.close()
+
+
 @pytest.mark.slow("exercise a kept write with a denied source-file prune")
 def test_source_prune_failure_does_not_fail_a_committed_keep(db, kept_session, monkeypatch):
     ws, boss = kept_session
@@ -113,19 +155,25 @@ def test_unkeep_deletes_kept_versions(db, kept_session):
     assert db.conn.execute("SELECT COUNT(*) FROM kept_visual_versions WHERE visual_id=?", (current["id"],)).fetchone()[0] == 0
 
 
-def test_matching_pre_version_bookmark_backfills_its_available_archive(db, kept_session):
-    _, boss = kept_session
+@pytest.mark.parametrize("remove_session", [False, True])
+def test_matching_pre_version_bookmark_backfills_its_available_archive(db, kept_session, remove_session):
+    ws, boss = kept_session
     current = visuals.publish(db, boss, "Board", "<p>still current</p>")
     visuals.keep(db, current["id"])
     db.conn.execute("DELETE FROM kept_visual_versions WHERE visual_id=?", (current["id"],))
 
-    visuals.refresh_stale_kept(db)
+    if remove_session:
+        db.delete_workspace(ws.id)
+        assert not visuals.page_path(ws.repo_root, boss.id, current["id"], 1).parent.exists()
+    else:
+        visuals.refresh_stale_kept(db)
 
     assert [(item["rev"], item["saved"]) for item in visuals.kept_versions(db, current["id"])] == [(1, True)]
     assert visuals.kept_page(db, current["id"], 1).decode() == "<p>still current</p>"
 
 
-def test_unarchived_revisions_survive_pruning_until_recovery(db, kept_session, monkeypatch):
+@pytest.mark.parametrize("remove_session", [False, True])
+def test_unarchived_revisions_survive_pruning_until_recovery(db, kept_session, monkeypatch, remove_session):
     ws, boss = kept_session
     monkeypatch.setattr(visuals, "KEEP_REVISIONS", 2)
     current = visuals.publish(db, boss, "Board", "<p>revision 1</p>")
@@ -140,14 +188,22 @@ def test_unarchived_revisions_survive_pruning_until_recovery(db, kept_session, m
         m.setattr(visuals, "kept_root", no_kept_directory)
         for number in range(2, 6):
             visuals.publish(db, boss, "Board", f"<p>revision {number}</p>", visual_id=current["id"])
-        assert visuals.page_path(ws.repo_root, boss.id, current["id"], 1).is_file()
+        source = visuals.page_path(ws.repo_root, boss.id, current["id"], 1)
+        assert source.is_file()
+        if remove_session:
+            assert db.delete_workspace(ws.id)
+            assert source.is_file()
 
-    visuals.refresh_kept(db, current["id"])
+    visuals.refresh_stale_kept(db)
     assert [item["rev"] for item in visuals.kept_versions(db, current["id"])] == [5, 4, 3, 2, 1]
-    assert not visuals.page_path(ws.repo_root, boss.id, current["id"], 3).exists()
-    assert visuals.page_path(ws.repo_root, boss.id, current["id"], 4).is_file()
-    visuals.publish(db, boss, "Board", "<p>revision 6</p>", visual_id=current["id"])
-    assert not visuals.page_path(ws.repo_root, boss.id, current["id"], 4).exists()
+    if remove_session:
+        assert not source.parent.exists()
+        assert db.conn.execute("SELECT 1 FROM visuals WHERE id=?", (current["id"],)).fetchone() is None
+    else:
+        assert not visuals.page_path(ws.repo_root, boss.id, current["id"], 3).exists()
+        assert visuals.page_path(ws.repo_root, boss.id, current["id"], 4).is_file()
+        visuals.publish(db, boss, "Board", "<p>revision 6</p>", visual_id=current["id"])
+        assert not visuals.page_path(ws.repo_root, boss.id, current["id"], 4).exists()
     assert visuals.kept_page(db, current["id"], 4).decode() == "<p>revision 4</p>"
 
 
@@ -183,6 +239,56 @@ def _edit_plan(db, visual_id, markdown):
         c.execute("UPDATE plans SET rev=2, markdown=? WHERE id=?", (markdown, visual_id))
         c.execute("UPDATE visuals SET rev=2 WHERE id=?", (visual_id,))
         plan_docs.insert_revision(c, visual_id, 2, "person", "edit", markdown, [], markdown, [], [], None, [], 20)
+
+
+def test_kept_writing_plan_archives_its_first_proposal(db, kept_session):
+    _, boss = kept_session
+    visual_id = plans.begin(db, boss.id)
+    visuals.keep(db, visual_id)
+    path = visuals.kept_page(db, visual_id)
+    assert visuals.kept_versions(db, visual_id) == []
+
+    plans.propose(db, boss, "First proposal", plan_id=visual_id)
+
+    assert [item["rev"] for item in visuals.kept_versions(db, visual_id)] == [1]
+    assert b"First proposal" in path.read_bytes()
+    assert visuals.kept_page(db, visual_id, 1) == path.read_bytes()
+
+
+@pytest.mark.parametrize("refused", [False, True], ids=["safe-draft", "refused-draft"])
+def test_legacy_plan_bookmark_survives_same_revision_draft(db, kept_session, monkeypatch, refused):
+    _, boss = kept_session
+    visual_id = _new_plan(db, boss)
+    visuals.keep(db, visual_id)
+    path = visuals.kept_page(db, visual_id)
+    original = path.read_bytes()
+    db.conn.execute("DELETE FROM kept_visual_versions WHERE visual_id=?", (visual_id,))
+    db.conn.execute("DELETE FROM plan_revisions WHERE plan_id=?", (visual_id,))
+
+    draft_text = "api_key = Zq8vR2mK7pX4tL9wB3nY6cH1" if refused else "Safe live edit"
+
+    class Draft:
+        def sections(self):
+            return {plan_docs.LEDE: draft_text}
+
+    monkeypatch.setattr(plan_docs, "draft", lambda db, p: Draft())
+    reopened = DB(db.path)
+    real_write = visuals._write_atomic
+
+    def check_archive_before_replace(target, data):
+        assert visuals.kept_page(reopened, visual_id, 1) == original
+        real_write(target, data)
+
+    monkeypatch.setattr(visuals, "_write_atomic", check_archive_before_replace)
+    try:
+        visuals.keep(db, visual_id, refresh=True)
+        assert visuals.kept_page(reopened, visual_id, 1) == original
+        if refused:
+            assert path.read_bytes() == original
+        else:
+            assert draft_text.encode() in path.read_bytes()
+    finally:
+        reopened.conn.close()
 
 
 def test_secret_revision_is_listed_without_replacing_saved_page(db, kept_session, monkeypatch):
@@ -256,6 +362,8 @@ def test_secret_revision_is_listed_without_replacing_saved_page(db, kept_session
     assert visuals.kept_page(db, visual_id).read_bytes() == draft_page
     assert visuals.kept_page(db, visual_id, 1) == archived_page
     assert visuals.kept_history(db, visual_id)["current_rev"] is None
+    db.delete_workspace(ws.id)
+    assert not visuals.page_path(ws.repo_root, boss.id, board_id, 2).parent.exists()
 
 
 def test_backfilled_versions_use_source_dates(db, kept_session):

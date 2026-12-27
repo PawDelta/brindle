@@ -434,7 +434,7 @@ def delete_kept(db: DB, plan_id: str, delete_library_copy: Callable[[dict, str, 
                 if not current_candidates.issubset(lock_ids):
                     raise ServiceError("stale", "This plan changed. Reload it and try again.", 409)
                 c.execute("DELETE FROM plans WHERE id=?", (plan_id,))
-                removed = visuals.delete_kept_plan_visuals(c, p, links)
+                removed = visuals.delete_kept_plan_visuals(db, p, links)
             try:
                 for removed_visual, kept_repo in removed:
                     visuals.remove_visual_files(removed_visual, kept_repo)

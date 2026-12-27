@@ -381,7 +381,21 @@ export interface ChatWindow {
   held: [number, number][];
   /* Gaps, ascending: after each of these seqs (a row shown) rows are missing up to the next row shown. */
   gaps: number[];
+  /* Opened from a kept copy (ChatState.kept) and not read since: the rows are shown, but the read mark stays put. */
+  restored?: boolean;
 }
+
+/* The people of a conversation as last read, shown by name while they are read again. Never grounds to allow
+   an action: every action asks the server. */
+export interface ChatDirectory {
+  rows: ReadonlyMap<string, ChatPrincipalDTO>;
+  memberCount?: number;
+  memberKey?: string;
+}
+
+/* How many windows are kept after their screens close, and the most rows each keeps. */
+export const KEPT = 8;
+const KEPT_ROWS = 50;
 
 /** Whether `seq` is a row the person asked for (ChatWindow.held). */
 export function isHeld(w: Pick<ChatWindow, "held">, seq: number): boolean {
@@ -420,6 +434,10 @@ export interface ChatState {
   order: string[];                           // sidebar order: channels by name, then DMs by newest
   open: Record<string, ChatWindow>;          // conversations with a loaded window, by conv id
   threads: Record<string, ChatWindow>;       // by `${conv}:${root}`
+  /* Windows whose screens closed, by the same keys as `open` and `threads`, oldest first (at most KEPT). No screen
+     or read sees one until chat_open moves it back. Dropped with their account, their membership and lost rows. */
+  kept: Record<string, ChatWindow>;
+  directory: Record<string, ChatDirectory>;  // by conv id, under the same rules as `kept`
   threadReads: Record<string, number>;       // highest read thread_seq by `${conv}:${root}`
   gen: number;                               // bumped on sign-out, org switch and chat off
   opened: number;                            // windows opened so far: each new window's `opened`
@@ -441,9 +459,9 @@ export interface ChatHere {
   at: number;
 }
 
-/* `chat_open` makes an empty window (or keeps the one already open, and the reads in flight for it);
-   the screen then reads it and sends `chat_page` with that window's `opened`. A page whose window has
-   since been closed (left, or another thread opened), or closed and opened again, is dropped. */
+/* `chat_open` makes an empty window, brings back a kept one, or keeps the one already open (and the reads in
+   flight for it); the screen then reads it and sends `chat_page` with that window's `opened`. A page whose
+   window has since been closed (left, or another thread opened), or closed and opened again, is dropped. */
 export type ChatAction =
   | { type: "chat_state"; state: ChatStateDTO }
   | { type: "chat_state_failed" }
@@ -462,17 +480,19 @@ export type ChatAction =
   /* A row shown that the person picked (a search hit): held, so the live tail's bound never drops it. */
   | { type: "chat_hold"; conv: string; root?: number; opened: number; seq: number }
   | { type: "chat_close"; conv: string; root?: number }
+  /* `swept`: ChatState.swept when the rows were read. */
+  | ({ type: "chat_directory"; conv: string; gen: number; swept: number; membership: number | undefined } & ChatDirectory)
   | { type: "chat_pending"; pending: ChatPendingDTO; mode?: "insert" | "resend" | "discard" }
   | { type: "chat_read"; conv: string; read_seq: number; mentions: number; root?: number; head?: number; unread?: boolean; unread_messages?: number | null; behind?: boolean }
   | { type: "chat_me"; me: ChatMeDTO };
 
 export const initialChat: ChatState = {
   stateRead: "pending", on: false, whyOff: null, link: "offline", org: null, me: null, settings: null,
-  features: [], convs: {}, removed: new Map(), rejoins: new Map(), order: [], open: {}, threads: {}, threadReads: {}, gen: 0, opened: 0, reread: 0, swept: 0, avatarRevision: 0, libraryDelivery: 0, delivery: 0, here: [],
+  features: [], convs: {}, removed: new Map(), rejoins: new Map(), order: [], open: {}, threads: {}, kept: {}, directory: {}, threadReads: {}, gen: 0, opened: 0, reread: 0, swept: 0, avatarRevision: 0, libraryDelivery: 0, delivery: 0, here: [],
 };
 
 const CHAT_ACTIONS = new Set(["chat_state", "chat_state_failed", "chat_conv", "chat_open", "chat_page", "chat_hold", "chat_close", "chat_pending",
-  "chat_read", "chat_me"]);
+  "chat_read", "chat_me", "chat_directory"]);
 
 export function isChatAction(action: { type: string }): action is ChatAction {
   return CHAT_ACTIONS.has(action.type);
@@ -551,7 +571,7 @@ const EMPTY: Omit<ChatWindow, "opened"> = {
   messages: [], pending: [], oldest: 0, newest: 0, more: false, loaded: false, stale: true, asked: 0, named: 0, watermark: 0, unconfirmed: false, held: [], gaps: [],
 };
 
-/* Every window marked stale, or only those of `conv`. `seq` (a conversation's sequence) is noted on
+/* Every window marked stale, kept ones too, or only those of `conv`. `seq` (a conversation's sequence) is noted on
    the conversation's own window; a thread counts its replies by thread_seq, so a thread window is only
    marked stale, and its next read clears it. */
 function markStale(state: ChatState, conv: string | null, seq: number): ChatState {
@@ -561,36 +581,70 @@ function markStale(state: ChatState, conv: string | null, seq: number): ChatStat
     for (const k of keys) if (out[k]) out[k] = { ...out[k], stale: true, named: Math.max(out[k].named, named) };
     return out;
   };
-  const threads = Object.keys(state.threads).filter((k) => conv === null || k.startsWith(`${conv}:`));
-  return { ...state, open: mark(state.open, conv === null ? Object.keys(state.open) : [conv], seq),
-    threads: mark(state.threads, threads, 0) };
+  const threads = (table: Record<string, ChatWindow>) =>
+    Object.keys(table).filter((k) => k.includes(":") && (conv === null || k.startsWith(`${conv}:`)));
+  const own = (table: Record<string, ChatWindow>) =>
+    conv === null ? Object.keys(table).filter((k) => !k.includes(":")) : [conv];
+  return { ...state, open: mark(state.open, own(state.open), seq), threads: mark(state.threads, threads(state.threads), 0),
+    kept: mark(mark(state.kept, own(state.kept), seq), threads(state.kept), 0) };
 }
 
-/* Reopen affected windows so the screen rereads the cache and drops in-flight pages. A sweep affects
-   every window. With previous rows, only an advancing floor and roots below it need replacement. */
+/* Reopen affected windows so the screen rereads the cache and drops in-flight pages; an affected kept one is
+   dropped. A sweep affects every window. With previous rows, only an advancing floor and roots below it need
+   replacement. */
 function replaceWindows(state: ChatState, previous?: ChatState["convs"]): ChatState {
   let opened = state.opened;
+  const affected = (key: string) => {
+    if (!previous) return true;
+    const [conv, root] = key.split(":");
+    const floor = state.convs[conv].floor ?? 0;
+    return floor > (previous[conv]?.floor ?? 0) && (root === undefined || Number(root) < floor);
+  };
   const fresh = (table: Record<string, ChatWindow>) =>
-    Object.fromEntries(Object.entries(table).map(([key, window]) => {
-      if (previous) {
-        const [conv, root] = key.split(":");
-        const floor = state.convs[conv].floor ?? 0;
-        if (floor <= (previous[conv]?.floor ?? 0) || (root !== undefined && Number(root) >= floor)) return [key, window];
-      }
-      return [key, { ...EMPTY, pending: window.pending, opened: ++opened }];
-    }));
+    Object.fromEntries(Object.entries(table).map(([key, window]) =>
+      [key, affected(key) ? { ...EMPTY, pending: window.pending, opened: ++opened } : window]));
   const open = fresh(state.open);
   const threads = fresh(state.threads);
-  return opened === state.opened ? state : { ...state, open, threads, opened };
+  const dropped = Object.keys(state.kept).filter(affected);
+  const forget = !previous && Object.keys(state.directory).length > 0;
+  if (opened === state.opened && !dropped.length && !forget) return state;
+  const kept = dropped.length ? Object.fromEntries(Object.entries(state.kept).filter(([k]) => !dropped.includes(k))) : state.kept;
+  return { ...state, open, threads, kept, directory: forget ? {} : state.directory, opened };
 }
 
-/* `conv`'s window and its threads dropped. */
-function withoutConv(state: ChatState, conv: string): Pick<ChatState, "open" | "threads" | "threadReads"> {
+/* `table` less `conv`'s entry and those of its threads. */
+function without<T>(table: Record<string, T>, conv: string): Record<string, T> {
+  return Object.fromEntries(Object.entries(table).filter(([k]) => k !== conv && !k.startsWith(`${conv}:`)));
+}
+
+/* Everything read of `conv` dropped. */
+function withoutConv(state: ChatState, conv: string): Pick<ChatState, "open" | "threads" | "kept" | "directory" | "threadReads"> {
+  return { open: without(state.open, conv), threads: without(state.threads, conv), kept: without(state.kept, conv),
+    directory: without(state.directory, conv), threadReads: without(state.threadReads, conv) };
+}
+
+/* The rows of `w` worth showing again at once: the newest, past any gap, which is where reopening lands. */
+function toKeep(w: ChatWindow): ChatWindow {
+  const gap = w.gaps[w.gaps.length - 1];
+  const messages = (gap === undefined ? w.messages : w.messages.filter((m) => m.seq > gap)).slice(-KEPT_ROWS);
+  return { ...w, messages, oldest: messages[0]?.seq ?? 0, more: w.more || messages.length < w.messages.length, held: [], gaps: [] };
+}
+
+/* The screens of these windows closed: each that was read moves to `kept`, the newest last. */
+function closeWindows(state: ChatState, keys: string[]): ChatState {
   const open = { ...state.open };
-  delete open[conv];
-  const threads = Object.fromEntries(Object.entries(state.threads).filter(([k]) => !k.startsWith(`${conv}:`)));
-  const threadReads = Object.fromEntries(Object.entries(state.threadReads).filter(([k]) => !k.startsWith(`${conv}:`)));
-  return { open, threads, threadReads };
+  const threads = { ...state.threads };
+  const kept = { ...state.kept };
+  for (const key of keys) {
+    const table = key.includes(":") ? threads : open;
+    const w = table[key];
+    if (!w) continue;
+    delete table[key];
+    delete kept[key];
+    if (w.loaded) kept[key] = toKeep(w);
+  }
+  for (const key of Object.keys(kept).slice(0, -KEPT)) delete kept[key];
+  return { ...state, open, threads, kept };
 }
 
 /* A page the daemon answered, merged into its window: rows by seq (a changed row replaces its copy),
@@ -617,7 +671,8 @@ function merge(w: ChatWindow, { page, asked, root, changed, through, replace, fi
   let held = w.held;
   // Seqs after which rows are missing: the window's gaps, and wherever rows are dropped below.
   const missing = [...w.gaps];
-  const dropped = replace ? w.messages.filter((m) => !isHeld(w, m.seq)).map((m) => m.seq) : [];
+  // A kept copy's rows are not missing when the page leaves them out: they are just not carried over.
+  const dropped = replace && !w.restored ? w.messages.filter((m) => !isHeld(w, m.seq)).map((m) => m.seq) : [];
   if (fill !== undefined) {
     const last = rows[rows.length - 1]?.seq;
     const at = missing.indexOf(fill);
@@ -672,6 +727,8 @@ function merge(w: ChatWindow, { page, asked, root, changed, through, replace, fi
   // Only a read that reached the foot says how far the window is read; an older page says nothing of it.
   const watermark = through === undefined ? w.watermark : Math.max(w.watermark, through, newest);
   return { ...w, messages, pending, oldest, newest, more, loaded: true, watermark, held, gaps,
+    // A daemon answering from its cache (`stale`) has confirmed nothing.
+    restored: through === undefined || page.stale ? w.restored : false,
     head: through === undefined ? w.head : page.head ?? w.head,
     asked: askedNow, stale: !!changed || w.named > Math.max(askedNow, newest), unconfirmed: !!page.stale };
 }
@@ -770,7 +827,8 @@ export function reduceChat(state: ChatState, action: ChatAction | { type: string
         : Object.fromEntries(Object.entries(table).filter(([k]) => convs[k.split(":")[0]] !== undefined));
       return replaceWindows({ ...state, stateRead: "ready", on: s.on, whyOff: s.on ? null : s.why_off ?? null, wasOn: !s.on && !!s.was_on, link: s.link ?? "offline", org,
         me: s.me ?? null, settings: s.settings ?? null, features: s.features ?? [], convs, removed, rejoins, order: sidebarOrder(rows),
-        open: keep(state.open), threads: keep(state.threads), threadReads: keep(state.threadReads), here: reset ? initialChat.here : state.here,
+        open: keep(state.open), threads: keep(state.threads), kept: keep(state.kept), directory: keep(state.directory),
+        threadReads: keep(state.threadReads), here: reset ? initialChat.here : state.here,
         gen: state.gen + Number(reset) }, state.convs);
     }
     case "chat_state_failed":
@@ -791,10 +849,13 @@ export function reduceChat(state: ChatState, action: ChatAction | { type: string
     }
     case "chat_open": {
       if (!state.convs[action.conv] || chatWindow(state, action.conv, action.root)) return state;
-      const w: ChatWindow = { ...EMPTY, opened: state.opened + 1 };
+      const key = action.root ? threadKey(action.conv, action.root) : action.conv;
+      const { [key]: before, ...kept } = state.kept;
+      const opened = state.opened + 1;
+      const w: ChatWindow = before ? { ...before, opened, stale: true, restored: true } : { ...EMPTY, opened };
       return action.root
-        ? { ...state, opened: w.opened, threads: { ...state.threads, [threadKey(action.conv, action.root)]: w } }
-        : { ...state, opened: w.opened, open: { ...state.open, [action.conv]: w } };
+        ? { ...state, opened, kept, threads: { ...state.threads, [key]: w } }
+        : { ...state, opened, kept, open: { ...state.open, [key]: w } };
     }
     case "chat_page": {
       // Asked before a sign-out or switch, for a conversation since left, or for a window since closed
@@ -818,12 +879,15 @@ export function reduceChat(state: ChatState, action: ChatAction | { type: string
     case "chat_close": {
       if (action.root) {
         const key = threadKey(action.conv, action.root);
-        if (!state.threads[key]) return state;
-        const threads = { ...state.threads };
-        delete threads[key];
-        return { ...state, threads };
+        return state.threads[key] ? closeWindows(state, [key]) : state;
       }
-      return state.open[action.conv] ? { ...state, ...withoutConv(state, action.conv), threadReads: state.threadReads } : state;
+      if (!state.open[action.conv]) return state;
+      return closeWindows(state, [...Object.keys(state.threads).filter((k) => k.startsWith(`${action.conv}:`)), action.conv]);
+    }
+    case "chat_directory": {
+      const { conv, gen, swept, membership, rows, memberCount, memberKey } = action;
+      if (gen !== state.gen || swept !== state.swept || !state.convs[conv] || state.rejoins.get(conv) !== membership) return state;
+      return { ...state, directory: { ...state.directory, [conv]: { rows, memberCount, memberKey } } };
     }
     case "chat_pending": {
       const p = action.pending;

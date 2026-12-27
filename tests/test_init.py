@@ -5,6 +5,7 @@ import shutil
 import subprocess
 from pathlib import Path
 
+import pytest
 from typer.testing import CliRunner
 
 from brindle import detect, doctor, pidctl
@@ -182,9 +183,9 @@ def test_history_share_card(db, repo):
 
 
 def test_session_tokens_count_finished_workers_and_no_other_session(db, repo, tmp_path):
-    import json
+    from dataclasses import replace
 
-    from brindle import history, workspaces
+    from brindle import history, repos, workspaces
     from brindle.db import Agent, Task
 
     ws = workspaces.adopt_root(db, str(repo))
@@ -194,25 +195,95 @@ def test_session_tokens_count_finished_workers_and_no_other_session(db, repo, tm
     for sup, path in (("sup", str(transcript)), ("other", None)):
         db.add_agent(Agent(sup, ws.id, "supervisor", "claude", None, "interactive", "idle", "", None, 1.0,
                            transcript_path=path))
-    db.add_task(Task("t1", str(repo), "w1", "sup", ws.id, "developer", "x", "assign", 1, "feat/a",
+    web = str(tmp_path / "web")
+    db.add_session_repo("sup", "web", web)
+    db.add_task(Task("t1", web, "w1", "sup", ws.id, "developer", "x", "assign", 1, "feat/a",
                      None, None, None, "merged", 2.0, 2.0))
     # The worker and its reviewer finish and are removed. The other session then takes
     # feat/a again, with no task of its own (a worker in place): its rows are its own.
     for aid, parent, kind, n in (("w1", "sup", "worker_result", 100), ("r1", "sup", "review", 20),
                                  ("w2", "other", "worker_result", 700), ("r2", "other", "review", 80)):
         db.add_agent(Agent(aid, ws.id, "developer", "claude", parent, "assign", "done", "", None, 2.0))
-        db.add_history(str(repo), kind, agent_id=aid, branch="feat/a", tokens=json.dumps({"input": n}))
+        if aid == "r1":
+            db.add_history(str(repo), "review_turn", agent_id=aid, tokens=json.dumps({"input": 10}))
+        db.add_history(web, kind, agent_id=aid, branch="feat/a", tokens=json.dumps({"input": n}))
         db.delete_agent(aid)
     # Removed before owners were recorded: only the archive says whose they were.
     for aid, parent, n in (("r0", "sup", 5), ("r3", "other", 600)):
         a = Agent(aid, ws.id, "reviewer", "claude", parent, "review", "done", "", None, 2.0)
         db.add_agent(a)
-        db.add_history(str(repo), "review", agent_id=aid, branch="feat/a", tokens=json.dumps({"input": n}))
-        assert history.archive(db, ws, [a], "workspace removed")
+        db.add_history(web, "review", agent_id=aid, branch="feat/a", tokens=json.dumps({"input": n}))
+        assert history.archive(db, replace(ws, repo_root=web), [a], "workspace removed")
         db.delete_agent(aid)
+    for aid in ("w1", "r0", "r3"):  # only task or archive links remain
         db.conn.execute("DELETE FROM history_owner WHERE agent_id=?", (aid,))
+        db.conn.execute("DELETE FROM events WHERE agent_id=?", (aid,))
 
-    assert history.session_tokens(db, db.get_agent("sup")) == 132
+    assert history.session_tokens(db, db.get_agent("sup")) == 142
+    repos.detach(db, "sup", "web")
+    assert history.session_tokens(db, db.get_agent("sup")) == 142
+
+
+@pytest.mark.variant("A turn commits between reading history and the live usage mark")
+def test_session_tokens_during_turn_end(db, repo, monkeypatch):
+    from brindle import history, workspaces
+    from brindle.db import Agent, DB
+    from brindle.usage import Usage
+
+    ws = workspaces.adopt_root(db, str(repo))
+    root = Agent("sup", ws.id, "supervisor", "claude", None, "interactive", "idle", "", None, 1.0)
+    db.add_agent(root)
+    history.record(db, str(repo), "supervisor_turn", agent_id=root.id, usage=Usage(3, 4))
+    usage = Usage(10, 5)
+    monkeypatch.setattr(history, "agent_usage", lambda db, agent: usage)
+    read_tokens = db.history_tokens
+    writer = DB(db.path)
+
+    def finish_turn(*args, **kwargs):
+        rows = read_tokens(*args, **kwargs)
+        history.record(writer, str(repo), "supervisor_turn", agent_id=root.id, usage=usage)
+        return rows
+
+    monkeypatch.setattr(db, "history_tokens", finish_turn)
+    assert history.session_tokens(db, root) == usage.total
+    assert history.session_tokens(db, root) == usage.total
+
+
+def test_session_tokens_survive_history_pruning(db, repo, monkeypatch):
+    from brindle import history, workspaces
+    from brindle.db import Agent
+    from brindle.usage import Usage
+
+    ws = workspaces.adopt_root(db, str(repo))
+    for aid, parent in (("sup", None), ("w1", "sup"), ("other", None)):
+        db.add_agent(Agent(aid, ws.id, "developer", "claude", parent, "assign", "idle", "", None, 1.0))
+    monkeypatch.setattr(history, "agent_usage",
+                        lambda db, agent: Usage(10, 5) if agent.id == "sup" else None)
+    history.record(db, str(repo), "supervisor_turn", agent_id="sup", usage=Usage(3, 4))
+    history.record(db, str(repo), "worker_result", agent_id="w1", usage=Usage(100, 20))
+    db.delete_agent("w1")
+    assert history.session_tokens(db, db.get_agent("sup")) == 135
+    # History from before owners were recorded: only the archive says w0 was sup's.
+    # Nothing says whose "stray" was.
+    w0 = Agent("w0", ws.id, "developer", "claude", "sup", "assign", "done", "", None, 2.0)
+    db.add_agent(w0)
+    for aid, n in (("w0", 7), ("stray", 9)):
+        db.add_history(str(repo), "worker_result", agent_id=aid, tokens=json.dumps({"input": n}))
+    assert history.archive(db, ws, [w0], "workspace removed")
+    db.delete_agent("w0")
+    db.conn.execute("DELETE FROM history_owner WHERE agent_id='w0'")
+    db.conn.execute("DELETE FROM events WHERE agent_id='w0'")
+
+    monkeypatch.setattr(history, "CAP_PER_REPO", 1)
+    for n in (50, 60):      # another session's rows push this one's out, twice over
+        history.record(db, str(repo), "worker_result", agent_id="other", usage=Usage(n, 0))
+    assert [r.agent_id for r in db.list_history(str(repo))] == ["other"]
+    assert history.session_tokens(db, db.get_agent("sup")) == 142
+    assert history.session_tokens(db, db.get_agent("other")) == 60
+
+    db.delete_agent("sup")      # the session is forgotten: its carried totals go too
+    db.prune_usage_marks()
+    assert {r[0] for r in db.conn.execute("SELECT agent_id FROM history_carried")} == {"other"}
 
 
 def test_demo_repo_has_failing_goal(brindle_home):

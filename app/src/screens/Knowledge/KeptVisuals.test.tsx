@@ -141,11 +141,23 @@ it("version history follows the kept copy when newer archive rows were discarded
       versions: [{ rev: 4, at: 400, by: null, saved }, { rev: 2, at: 200, by: null, saved: true }],
     };
     vi.spyOn(client, "keptVisualVersions").mockResolvedValue(history);
+    let live = "<p>Current</p>";
     vi.spyOn(client, "keptVisualPage").mockImplementation(async (_id, rev) =>
-      rev === 4 ? "<p>Discarded</p>" : rev === 2 ? "<p>Earlier snapshot</p>" : "<p>Current</p>");
-    const [newest, current] = await openHistory(client);
+      rev === 4 ? "<p>Discarded</p>" : rev === 2 ? "<p>Earlier snapshot</p>" : live);
+    const store = createAppStore();
+    const [newest, current] = await openHistory(client, store);
     await screen.findByTitle("Release flow");
     expect(page()).toContain("Current");
+    // Picking the current row shows its own saved copy, and a live edit leaves reader and picture on it.
+    fireEvent.click(current);
+    await screen.findByTitle("Release flow");
+    expect(page()).toContain("Earlier snapshot");
+    live = "<p>Edited</p>";
+    await act(async () => store.dispatch({ type: "stream", message: { type: "event", id: 1, ts: 500, kind: "visual.kept",
+      repo_root: "/repo", root_id: "sup1", agent_id: null, workspace_id: null, task_id: null, payload: { visual: "k_1", kept: true } } }));
+    expect(page()).toContain("Earlier snapshot");
+    await scrollTo(current, "view");
+    expect(current.querySelector("iframe")?.getAttribute("srcdoc")).toContain("Earlier snapshot");
     if (saved) {
       fireEvent.click(newest);
       await screen.findByTitle("Release flow");
@@ -157,11 +169,11 @@ it("version history follows the kept copy when newer archive rows were discarded
       expect(newest.querySelector("iframe")?.getAttribute("srcdoc")).toContain("Discarded");
       fireEvent.keyDown(window, { key: "ArrowDown" });
       await screen.findByTitle("Release flow");
-      expect(page()).toContain("Current");
+      expect(page()).toContain("Earlier snapshot");
     }
     expect(current.getAttribute("aria-pressed")).toBe("true");
     await scrollTo(current, "view");
-    expect(current.querySelector("iframe")?.getAttribute("srcdoc")).toContain("Current");
+    expect(current.querySelector("iframe")?.getAttribute("srcdoc")).toContain("Earlier snapshot");
     fireEvent.keyDown(window, { key: "ArrowUp" });
     expect(newest.getAttribute("aria-pressed")).toBe(String(saved));
     expect(current.getAttribute("aria-pressed")).toBe(String(!saved));
