@@ -1055,7 +1055,8 @@ class _Done:
 def test_not_yet_does_not_hide_a_later_ship_reminder_at_the_same_merged_count(db, monkeypatch):
     def ready(*not_done):
         return InboxItemDTO(kind="plan_ship_ready", reason="ready to ship?", plan_id="v_1",
-                            merged=3, total=3 + len(not_done), not_done=list(not_done))
+                            merged=3, total=3 + len(not_done), not_done=list(not_done),
+                            request_id=json.dumps(not_done))
 
     shown = [ready("a", "b", "c")]
     monkeypatch.setattr(inbox, "_ship_ready_items", lambda db, repo_root, me: list(shown))

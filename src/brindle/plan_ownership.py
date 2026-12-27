@@ -2725,7 +2725,10 @@ def _ship_here(db, plan_id: str, to: str, version: int | None = None) -> None:
     with plan_docs.revision_guard(db, plan_id), db.tx() as c:
         p = plans._row(db, plan_id)
         _refuse_newer_version(db, plan_id, version)
-        v = _require_approved(db, p)
+        v = db.latest_plan_version(plan_id)
+        # Taking the mark off builds nothing, so a draft opened since stays open: the version goes back paused.
+        undo = to == COLUMN_APPROVED and v is not None and v["state"] == plans.V_SHIPPED
+        v = _require_approved(db, p, draft=undo)
         if (v["state"] == plans.V_SHIPPED) == (to == COLUMN_SHIPPED):
             return
         state = plans.V_SHIPPED if to == COLUMN_SHIPPED else _unshipped(db, plan_id, v)
@@ -2786,26 +2789,28 @@ def ship_inbox_items(db, repo_root: str | None, me: str | None) -> list:
         if not (plan_parts.ready_to_ship(db, p["id"]) if split else reached or _cards_done(db, built)):
             continue
         cards = plans._board(db, built)
-        not_done = [w.get("title") or w["id"] for w in cards if w["state"] != "merged"]
+        left = [w for w in cards if w["state"] != "merged"]
+        not_done = [w.get("title") or w["id"] for w in left]
         if not (split or reached or (cards and not not_done)):
             continue
         merged, total = len(cards) - len(not_done), len(cards)
         out.append(InboxItemDTO(
             kind=SHIP_READY, reason="ready to ship?", plan_id=p["id"], doc_id=r["doc_id"], title=r["title"],
             merged=merged, total=total, not_done=not_done, plan_version=latest["version"],
+            request_id=json.dumps(sorted(w["id"] for w in left)),       # titles can repeat: Not yet goes by the ids
             detail=f"{merged} of {total} merged" + (f"; not done: {', '.join(not_done)}" if not_done else ""),
             agent_id=root.id, workspace_id=root.workspace_id, root_id=root.id,
             action=InboxActionDTO(method="POST", path=f"/v1/plans/{p['id']}/ship")))
     return out
 
 
-def _require_approved(db, p: dict) -> dict:
+def _require_approved(db, p: dict, *, draft: bool = False) -> dict:
     """Never-shared plan ``p``'s latest version, when its current revision is approved (a draft
-    open on it, or a plan cancelled, is not)."""
+    open on it, unless ``draft`` allows one, or a plan cancelled, is not)."""
     from brindle import plans
 
     v = db.latest_plan_version(p["id"])
-    if (p["state"] not in ("open", "approved", plans.CLOSED) or v is None or plans._draft_open(p, v)
+    if (p["state"] not in ("open", "approved", plans.CLOSED) or v is None or (plans._draft_open(p, v) and not draft)
             or v["state"] not in (plans.V_APPROVED, plans.V_BUILDING, plans.V_SHIPPED)):
         raise ServiceError(NOT_APPROVED, "This plan's current revision isn't approved.", 409)
     return v
@@ -2922,6 +2927,10 @@ def _moved_meanwhile(holder: str) -> ServiceError:
                         holder={"id": holder, "name": f"session {holder}"}, since=None)
 
 
+# The states of a shared plan's local copy that a link brings along: any but cancelled or superseded.
+LINKABLE = ("open", "redirected", "approved", TAKEN, "closed")
+
+
 def _copy(db, doc_id: str, me: str, root_id: str) -> str | None:
     """Account ``me``'s local copy of the plan of ``doc_id`` that a link brings into ``root_id``:
     one it holds already, else a live one, one taken from this person, or an approved one whose
@@ -2930,9 +2939,9 @@ def _copy(db, doc_id: str, me: str, root_id: str) -> str | None:
 
     for row in db.conn.execute(
             "SELECT p.id, p.state FROM plans p JOIN plan_shares s ON s.plan_id=p.id WHERE s.doc_id=? AND s.owner=?"
-            " AND p.state IN ('open','redirected','approved',?,?)"
+            f" AND p.state IN ({','.join('?' * len(LINKABLE))})"
             " ORDER BY (p.root_id=?) DESC, p.state=?, p.created_at DESC, p.rowid DESC",
-            (doc_id, me, TAKEN, plans.CLOSED, root_id, plans.CLOSED)).fetchall():
+            (doc_id, me, *LINKABLE, root_id, plans.CLOSED)).fetchall():
         if row["state"] != plans.CLOSED or any(
                 v["state"] not in (plans.V_ASKING, plans.V_ARCHIVED) for v in db.plan_versions(row["id"])):
             return row["id"]
@@ -2983,6 +2992,15 @@ def _link_here(db, plan_id: str, root_id: str) -> dict:
     _attach(db, plan_id, root_id, seen=p["root_id"])
     return {"plan_id": plan_id, "rev": plans._row(db, plan_id)["rev"], "done": _done(db, plan_id, None),
             "session": root_id}
+
+
+def _shared_row(c, plan_id: str) -> dict:
+    """The owner and ownership fields a shared plan is linked with, refused once sharing has stopped."""
+    row = c.execute("SELECT owner, review FROM plan_shares WHERE plan_id=? AND doc_id IS NOT NULL",
+                    (plan_id,)).fetchone()
+    if row is None:
+        raise ServiceError(CONFLICT, "This plan stopped being shared while it was being linked.", 409)
+    return row
 
 
 def _refuse_as_built(v: dict | None) -> None:
@@ -3066,7 +3084,7 @@ def _link_shared(db, doc_id: str, root_id: str, *, client=None, store=None) -> d
             repo_root = _checkout(db, detail.get("repo_key"), org, roots=_session_repos(db, root_id), client=client,
                                   store=store)
         else:      # approved here and not signed on the Library yet: signed first, as its own Build does
-            row = db.conn.execute("SELECT owner, review FROM plan_shares WHERE plan_id=?", (pid,)).fetchone()
+            row = _shared_row(db.conn, pid)     # again: sharing may have stopped during the Library calls
             if (_approved_version(db, pid)[1] == view["rev"]
                     and _sign_off_owed(db, pid, _loads(row["review"]), row["owner"], view["rev"])):
                 try:
@@ -3099,7 +3117,7 @@ def _attach(db, plan_id: str, root_id: str, *, view: dict | None = None, block: 
     and a ``taken`` copy brought back. A session it moves to, or whose build it starts, is told in the
     same transaction.
     ``seen``: refuse when the holder is no longer that session; refused too while a draft is open,
-    or when ``block`` is older than what this copy holds (the plan was shipped, say, while the
+    when the plan was cancelled, or began or stopped being shared, since it was read, or when ``block`` is older than what this copy holds (the plan was shipped, say, while the
     link waited for it). A failure leaves the plan, its pages included, where it was.
     Writes nothing that already holds."""
     from brindle import agents, bus, plan_docs, plans, sessions
@@ -3115,9 +3133,14 @@ def _attach(db, plan_id: str, root_id: str, *, view: dict | None = None, block: 
             raise _moved_meanwhile(old)
         v = db.latest_plan_version(plan_id)
         _refuse_open_draft(db, p, v)    # again: one may have been opened during the Library calls
-        if block is not None:
-            share = c.execute("SELECT review FROM plan_shares WHERE plan_id=?", (plan_id,)).fetchone()
-            if older(block, _loads(share["review"])):
+        if block is None:               # never shared when it was read
+            _require_approved(db, p)
+            if c.execute("SELECT 1 FROM plan_shares WHERE plan_id=? AND doc_id IS NOT NULL", (plan_id,)).fetchone():
+                raise ServiceError(CONFLICT, "This plan was shared while it was being linked. Link it again.", 409)
+        else:
+            if p["state"] not in LINKABLE:
+                raise ServiceError(CONFLICT, "This plan was cancelled while it was being linked.", 409)
+            if older(block, _loads(_shared_row(c, plan_id)["review"])):
                 raise ServiceError(CONFLICT, "This plan changed on the Library while it was being linked.", 409)
         repo_root = c.execute("SELECT repo_root FROM visuals WHERE id=?", (plan_id,)).fetchone()["repo_root"]
         held: list = []

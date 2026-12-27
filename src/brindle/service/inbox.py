@@ -396,9 +396,9 @@ def _dismiss_key(item: InboxItemDTO) -> str:
         # One per plan, version and approver, whatever name the approver is shown under later.
         return json.dumps([item.kind, item.visual_id, item.request_id])
     if item.kind == "plan_ship_ready":
-        # "Not yet": hidden until what's left of the plan changes. Counts repeat, so the plan's
-        # revision and the titles of the cards not done say what was put off.
-        return json.dumps([item.kind, item.plan_id, item.plan_version, sorted(item.not_done or [])])
+        # "Not yet": hidden until what's left of the plan changes. Counts and titles repeat, so the plan's
+        # version and the ids of the cards not done (request_id) say what was put off.
+        return json.dumps([item.kind, item.plan_id, item.plan_version, item.request_id])
     if item.kind == inbox_team.WAITING_APPROVAL and (waiting := item.waiting_approval) is not None:
         # A dismissal belongs to the version shown, even as approval progress changes.
         if waiting.needs == "revision":

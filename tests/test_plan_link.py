@@ -18,7 +18,7 @@ from brindle.service import inbox
 from brindle.service.errors import ServiceError
 from test_plan_take import DOC, KEY, VIEW, Crash, board  # noqa: F401 - board is a fixture
 from test_plan_taken import approved_shared_plan, library, mine, ownership  # noqa: F401 - library is a fixture
-from test_plans import AUTH, PLAN, TOKEN, session  # noqa: F401 - session is a fixture
+from test_plans import AUTH, PLAN, TOKEN, _shared, session  # noqa: F401 - session is a fixture
 
 CARDS = [{"id": "schema", "title": "Schema"}, {"id": "ui", "title": "UI"}]
 
@@ -133,6 +133,8 @@ def test_cli_links_the_calling_session_through_the_daemon(db, session, monkeypat
         "a plan that records the code as it is has nothing to build: a link must not start its build")),
     pytest.param("updated-built", "as_built", id="as-built-once-built", marks=pytest.mark.variant(
         "its build is over: a link must not start another")),
+    pytest.param("cancelled", po.NOT_APPROVED, id="cancelled-before-the-write"),
+    pytest.param("shared", po.CONFLICT, id="shared-before-the-write"),
 ])
 def test_a_never_shared_link_is_refused_and_leaves_the_plan(db, session, monkeypatch, meanwhile, code):
     boss, _ = session
@@ -143,6 +145,17 @@ def test_a_never_shared_link_is_refused_and_leaves_the_plan(db, session, monkeyp
         as_built(db, pid)
     elif meanwhile == "planning":
         written_plan(db, other)
+    elif meanwhile in ("cancelled", "shared"):
+        real = po._attach
+
+        def changed_first(*a, **kw):
+            if meanwhile == "shared":
+                _shared(db, pid, {})
+            else:
+                db.conn.execute("UPDATE plans SET state='cancelled' WHERE id=?", (pid,))
+            real(*a, **kw)
+
+        monkeypatch.setattr(po, "_attach", changed_first)
     else:
         real = po._attach
 
@@ -155,6 +168,7 @@ def test_a_never_shared_link_is_refused_and_leaves_the_plan(db, session, monkeyp
         holder, phase = "third", "building"
     refused(code, lambda: po.link_session(db, pid, "other"))
     assert (plans.get(db, pid)["root_id"], plans.phase(db, pid)) == (holder, phase)
+    assert (plans.get(db, pid)["state"] == "cancelled") == (meanwhile == "cancelled")
 
 
 def test_a_never_shared_plan_ships_moves_back_and_a_link_clears_the_mark(db, session, monkeypatch):
@@ -214,6 +228,9 @@ def test_a_never_shared_plan_ships_moves_back_and_a_link_clears_the_mark(db, ses
     plans.start_draft(db, pid, author=plan_docs.PERSON)
     assign(monkeypatch, "other", pid, "ui")                 # waits behind the draft
     assert started == ["schema"]
+    draft = plans.get(db, pid)["rev"]
+    assert po.ship(db, pid, "approved")["phase"] == "paused"        # undone under the draft, which stays open
+    assert plans.get(db, pid)["rev"] == draft and started == ["schema"]
     plans.discard_draft(db, pid, approval=PERSON_IN_APP)
     assert started == ["schema", "ui"]
 
@@ -394,13 +411,16 @@ def test_a_build_reply_older_than_a_ship_applied_meanwhile_is_not_kept(db, sessi
     pytest.param("draft", po.NOT_APPROVED, [("boss", 2)], id="a-draft-was-opened"),
     pytest.param("planned", po.SESSION_HAS_PLAN, [("other", 1)], id="the-session-took-another-plan"),
     pytest.param("updated", "as_built", [("boss", 1)], id="it-was-updated-to-as-built"),
+    pytest.param("cancelled", po.CONFLICT, [("boss", 1)], id="it-was-cancelled"),
+    pytest.param("unshared", po.CONFLICT, [("boss", 1)], id="sharing-stopped"),
     pytest.param("closed", po.NOT_FOUND, [("boss", 1)], id="the-session-closed"),
     pytest.param("closed-importing", po.NOT_FOUND, [], id="the-session-closed-before-an-import"),
 ])
 def test_a_link_checks_again_what_changed_during_the_claim(db, session, board, monkeypatch, meanwhile, code, left):
     boss, _ = session
     other = supervisor(db, boss, "other")
-    pid = po.import_plan(db, DOC, VIEW, ownership("build"), root_id=boss.id) if meanwhile in ("draft", "closed", "updated") else None
+    pid = po.import_plan(db, DOC, VIEW, ownership("build"), root_id=boss.id) if meanwhile in (
+        "draft", "closed", "updated", "cancelled", "unshared") else None
     real = po._server
 
     def while_claiming(*a, **kw):
@@ -408,6 +428,10 @@ def test_a_link_checks_again_what_changed_during_the_claim(db, session, board, m
             db.conn.execute("UPDATE agents SET dismissed_at=? WHERE id='other'", (time.time(),))
         elif meanwhile == "updated":
             as_built(db, pid)
+        elif meanwhile == "cancelled":
+            db.conn.execute("UPDATE plans SET state='cancelled' WHERE id=?", (pid,))
+        elif meanwhile == "unshared":
+            db.conn.execute("DELETE FROM plan_shares WHERE plan_id=?", (pid,))
         elif pid:
             db.conn.execute("UPDATE plans SET rev=rev+1, state='open' WHERE id=?", (pid,))     # a draft opens
         else:
@@ -655,6 +679,23 @@ def test_ready_to_ship_lists_what_is_left_and_not_yet_lasts_until_a_merge(db, se
     assert [(i.merged, i.not_done) for i in ready()] == [(2, [])]
     po.ship(db, pid, "shipped", version=1)
     assert ready() == []
+
+
+@pytest.mark.variant("two cards of one title: the one merges and the other opens again, so the titles left are the same")
+def test_not_yet_goes_by_the_cards_left_not_their_titles(db, session, monkeypatch):
+    for card in CARDS:
+        monkeypatch.setitem(card, "title", "Same")
+    pid = written_plan(db, session[0], build=True)
+    for card in ("schema", "ui"):
+        assign(monkeypatch, "boss", pid, card)
+    reach_goal(db, "boss")
+    db.update_task(task_of(db, pid, "schema"), state="merged")
+    (item,) = ship_ready(db)
+    inbox.dismiss_item(db, item.to_json())
+    assert ship_ready(db) == []
+    db.update_task(task_of(db, pid, "schema"), state="started")
+    db.update_task(task_of(db, pid, "ui"), state="merged")
+    assert [i.not_done for i in ship_ready(db)] == [["Same"]]
 
 
 @pytest.mark.parametrize("target", [
