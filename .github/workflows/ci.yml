@@ -59,7 +59,7 @@ jobs:
           persist-credentials: false
       - name: Leave git's line ends to the runner's own config again
         run: git config --global --unset core.autocrlf
-      - uses: astral-sh/setup-uv@v10.2.0
+      - uses: astral-sh/setup-uv@v10.4.2
         with:
           python-version: "3.12"
           enable-cache: true
@@ -186,7 +186,7 @@ jobs:
           if [ "$EVENT" != "pull_request" ] || ! git diff --quiet "$BASE_SHA"...HEAD -- deploy; then
             echo "run=true" >> "$GITHUB_OUTPUT"
           fi
-      - uses: astral-sh/setup-uv@v10.2.0
+      - uses: astral-sh/setup-uv@v10.4.2
         if: steps.touched.outputs.run == 'true'
       - name: cfn-lint
         if: steps.touched.outputs.run == 'true'
@@ -234,7 +234,7 @@ jobs:
           persist-credentials: false
       - name: Leave git's line ends to the runner's own config again
         run: git config --global --unset core.autocrlf
-      - uses: astral-sh/setup-uv@v10.2.0
+      - uses: astral-sh/setup-uv@v10.4.2
         with:
           python-version: "3.12"
           enable-cache: true
@@ -322,7 +322,7 @@ jobs:
         if: env.CODE == 'true'
         with:
           persist-credentials: false
-      - uses: astral-sh/setup-uv@v10.2.0
+      - uses: astral-sh/setup-uv@v10.4.2
         if: env.CODE == 'true'
         with:
           python-version: "3.12"
@@ -369,7 +369,7 @@ jobs:
         run: |
           if [ "$RUNNER_OS" = "Linux" ]; then sudo apt-get update -q && sudo apt-get install -yq tmux
           else brew install tmux; fi
-      - uses: astral-sh/setup-uv@v10.2.0
+      - uses: astral-sh/setup-uv@v10.4.2
         if: env.CODE == 'true'
         with:
           python-version: "3.12"
@@ -411,7 +411,7 @@ jobs:
         with:
           fetch-depth: 0
           persist-credentials: false
-      - uses: astral-sh/setup-uv@v10.2.0
+      - uses: astral-sh/setup-uv@v10.4.2
         with:
           python-version: "3.12"
       - run: uv sync
