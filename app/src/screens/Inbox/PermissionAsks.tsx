@@ -151,7 +151,7 @@ export function PermissionAsks({ client, groups, fresh, onDone, onOpenRule }: Pe
     <section className="flex flex-col gap-s1" aria-label="Permissions waiting">
       {groups.length > 0 && <StallBanner groups={groups} />}
       {said && (
-        <p role={said.failed ? "alert" : "status"} className={`max-w-[960px] rounded-md px-s2 py-s1 text-[12.5px] ${said.failed ? "bg-surface-2 text-fail" : "bg-pass-soft text-pass"}`} data-testid="permission-resolution">
+        <p role={said.failed ? "alert" : "status"} className={`rounded-md px-s2 py-s1 text-[12.5px] ${said.failed ? "bg-surface-2 text-fail" : "bg-pass-soft text-pass"}`} data-testid="permission-resolution">
           {said.text}
         </p>
       )}
@@ -202,7 +202,7 @@ export function PermissionCard({ label, source, isNew, id, dataKey, who, what, c
   children?: ReactNode;
 }) {
   return (
-    <article id={id} tabIndex={-1} aria-label={label} data-testid="permission-card" data-source={source} data-key={dataKey} data-new={isNew || undefined} className={`${isNew ? "inbox-new " : ""}${card} relative flex max-w-[960px] scroll-mt-s3 flex-col gap-s1 rounded-md bg-here-block py-s2 pl-5 pr-4 outline-none focus:ring-2 focus:ring-ink`}>
+    <article id={id} tabIndex={-1} aria-label={label} data-testid="permission-card" data-source={source} data-key={dataKey} data-new={isNew || undefined} className={`${isNew ? "inbox-new " : ""}${card} relative flex scroll-mt-s3 flex-col gap-s1 rounded-md bg-here-block py-s2 pl-5 pr-4 outline-none focus:ring-2 focus:ring-ink`}>
       <div className="flex items-start justify-between gap-3">
         <div className="min-w-0">
           <h3 className="text-[15px] font-semibold leading-[1.4]">
@@ -582,7 +582,7 @@ function StallBanner({ groups }: { groups: AskGroupDTO[] }) {
     el?.focus();
   };
   return (
-    <div className="flex max-w-[960px] items-center gap-2 rounded-lg border border-line bg-here-block py-1.5 pl-3 pr-2 text-[13px]" role="status" data-testid="stall-notice">
+    <div className="flex items-center gap-2 rounded-lg border border-line bg-here-block py-1.5 pl-3 pr-2 text-[13px]" role="status" data-testid="stall-notice">
       <span className="text-ink" aria-hidden>
         ●
       </span>

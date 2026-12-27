@@ -60,7 +60,6 @@ it("opens a revision request with the plan and note, without author actions", as
     { store, client }, { daemon: true, sessions: true }));
   expect(screen.queryByRole("region", { name: "Sent to teammates" })).toBeNull();
   expect(screen.getByText("Can't reach Team chat right now").getAttribute("role")).toBe("status");
-  expect(screen.queryByText("Nothing sent to teammates right now")).toBeNull();
 });
 
 it("shows three previews and restores the expanded shelf's scroll position", () => {

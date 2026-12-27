@@ -111,6 +111,7 @@ const SCENES: Record<string, Route> = {
   "inbox-many": { screen: "inbox" },
   "inbox-thread": { screen: "inbox" },
   "inbox-rest": { screen: "inbox" },
+  "inbox-quiet": { screen: "inbox" },
   "inbox-plan": { screen: "inbox" },
   "inbox-related": { screen: "inbox" },
   "inbox-shelf": { screen: "inbox" },
@@ -631,10 +632,15 @@ if (inboxScene) {
   if (scene === "inbox-empty" || scene === "inbox-clear") daemon.data.inbox = [];
   else if (inboxDesignSteps[scene]) prepareInboxDesign(daemon, setAsideScene, scene === "inbox-set-aside-message");
   else daemon.data.inbox = scene === "inbox-news" ? inboxNews : scene === "inbox-many" ? inboxMany : inboxMain;
+  if (scene === "inbox-quiet") {
+    prepareInboxDesign(daemon, false, false);
+    localStorage.removeItem("brindle.inbox.chatHintDismissed");
+    daemon.data.inbox = [inboxMain[0]!, { ...inboxMain[2]!, kind: "proposed_checks", reason: "Proposed checks", agent_id: "sup-0", root_id: "sup-0", detail: "Proposed checks for acme-api" } as never, ...inboxNews.slice(2)];
+  }
   if (scene === "inbox-empty" && daemon.data.account?.signed_in) {
     daemon.data.account = { ...daemon.data.account, orgs: [] };
   }
-  if (scene === "inbox" || scene === "inbox-clear" || scene === "inbox-thread") seedDoneToday();
+  if (scene === "inbox" || scene === "inbox-quiet" || scene === "inbox-clear" || scene === "inbox-thread") seedDoneToday();
   else localStorage.removeItem("brindle.inbox.triage");
 }
 // Team chat (shots/teamChat.ts; app/e2e/chat.e2e.ts): a mention in #general, listed in the Inbox.
@@ -656,7 +662,7 @@ if (libraryUxScene(scene)) installLibraryUx(client, scene);
 if (libraryScene) installLibrary(client);
 if (planPartsScene(scene)) installPlanParts(client, scene);
 if (inboxScene) installThreads(client);
-if (inboxDesignSteps[scene] && scene !== "inbox-empty" && !setAsideScene) installInboxThreads(client);
+if ((inboxDesignSteps[scene] || scene === "inbox-quiet") && scene !== "inbox-empty" && !setAsideScene) installInboxThreads(client);
 // Loading: the first inbox never arrives.
 if (scene === "inbox-loading") Object.assign(client, { inbox: () => new Promise(() => {}) });
 const sync = startSync({ client, store, connect: daemon.connect });
