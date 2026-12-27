@@ -6,6 +6,7 @@
    and the script counts a skipped step as failed. */
 
 import { expect, test, type Browser, type BrowserContext, type Locator, type Page } from "@playwright/test";
+import { linkDoc } from "./doc-finder";
 
 type Who = "owner" | "member";
 
@@ -262,12 +263,7 @@ step(2, "UC-38, UC-36 [channel, library-link] the owner links a Library document
     await toChat(page(who));
     await sidebarRow(who, made.conv!).click();
   }
-  await owner.getByRole("button", { name: "Add to message" }).click();
-  await owner.getByRole("button", { name: "Link a Library document" }).click();
-  const pick = owner.getByRole("combobox", { name: "Library document to link" });
-  await expect(pick.locator(`option[value="${doc.doc}"]`)).toHaveCount(1);
-  await pick.selectOption(doc.doc);
-  await expect(owner.getByTestId("library-linked")).toHaveAttribute("data-doc", doc.doc);
+  await linkDoc(owner, doc.doc);
   const composer = owner.getByTestId("composer");
   const draft = composer.getByRole("textbox");
   await expect(draft).toHaveValue("");
