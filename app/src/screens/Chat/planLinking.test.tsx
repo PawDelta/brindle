@@ -67,9 +67,13 @@ function open(thread = false, failFirstRead = false) {
 
 async function openPicker(failFirstRead = false) {
   const app = open(false, failFirstRead);
-  if (failFirstRead) await act(async () => {});
   fireEvent.click(screen.getByRole("button", { name: "Add to message" }));
   fireEvent.click(screen.getByRole("button", { name: "Link a Library document" }));
+  if (failFirstRead) {
+    await act(async () => {});
+    fireEvent.blur(screen.getByRole("combobox", { name: "Library document to link" }));
+    fireEvent.click(screen.getByRole("button", { name: "Link a Library document" }));
+  }
   const picker = await screen.findByRole<HTMLSelectElement>("combobox", { name: "Library document to link" });
   await waitFor(() => expect(picker.disabled).toBe(false));
   return { ...app, picker };

@@ -25,6 +25,8 @@ export interface MessageListProps {
   /* The newest event (an edit or a delete as well as a message) read from the server's cache: the foot is read
      through it, though the rows end at an earlier message. */
   watermark?: number;
+  /* The rows are a kept copy not read since: reaching their end reads nothing. */
+  restored?: boolean;
   /* A pending row; plain text with its state when absent. */
   renderPending?(pending: ChatPendingDTO): ReactNode;
   /* A message to bring into view (ChannelView's `at`). Each explicit pick is a new object, so picking the
@@ -58,7 +60,7 @@ function sameSender(a?: ChatBy, b?: ChatBy) {
 /* Use proximity for a tail that has no measurable message row. */
 const NEAR = 48;
 
-export function MessageList({ messages: stored, pending, more, onOlder, gaps = [], onNewer, renderRow, readSeq, openingUnread, onEnd, watermark = 0, renderPending, at, empty, intro, label, thread = false, visible = true }: MessageListProps): ReactElement {
+export function MessageList({ messages: stored, pending, more, onOlder, gaps = [], onNewer, renderRow, readSeq, openingUnread, onEnd, watermark = 0, restored = false, renderPending, at, empty, intro, label, thread = false, visible = true }: MessageListProps): ReactElement {
   // brindle's own rule suggestions are decided under Team rules, so the channel shows none of them.
   const messages = stored.filter((m) => !isTeamSuggestion(m));
   const host = useRef<HTMLDivElement>(null);
@@ -93,7 +95,7 @@ export function MessageList({ messages: stored, pending, more, onOlder, gaps = [
     const top = el.getBoundingClientRect().top;
     // At the foot the reader has reached the end even if outbox rows fill the viewport.
     const inView = atFoot || (end?.height ? end.bottom > top && end.bottom <= top + clientHeight + 1 : remaining() <= NEAR);
-    onEnd(inView && foot > readSeq ? foot : null);
+    onEnd(!restored && inView && foot > readSeq ? foot : null);
   };
   const checkEnd = useEffectEvent(check);
 
@@ -114,7 +116,7 @@ export function MessageList({ messages: stored, pending, more, onOlder, gaps = [
     }
     check(true);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [newest, foot, oldest, pending.length, hasIntro, at, atLoaded, visible]);
+  }, [newest, foot, oldest, pending.length, hasIntro, at, atLoaded, visible, restored]);
 
   useLayoutEffect(() => {
     if (!visible) return;
