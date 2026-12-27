@@ -626,6 +626,13 @@ export interface VisualDTO {
 }
 
 /* Knowledge › Kept visuals: a copy kept from a session, readable after the session is gone. */
+export interface KeptVisualVersion {
+  rev: number;
+  at: number;
+  by: string | null;
+  saved: boolean;
+}
+
 export interface KeptVisualDTO {
   id: string;
   title: string;
@@ -2908,8 +2915,12 @@ export class DaemonClient {
   }
 
   /* One revision's page, as the engine serves it: the list leaves pages out. */
-  async visualPage(id: string, rev: number): Promise<string> {
-    const response = await this.fetchImpl(this.url(`/visuals/${encodeURIComponent(id)}/r/${rev}`), {
+  visualPage(id: string, rev: number): Promise<string> {
+    return this.pageHtml(`/visuals/${encodeURIComponent(id)}/r/${rev}`);
+  }
+
+  private async pageHtml(path: string, query?: Query): Promise<string> {
+    const response = await this.fetchImpl(this.url(path, query), {
       headers: { Authorization: `Bearer ${this.token}` },
     });
     if (!response.ok) throw new DaemonError("not_found", response.statusText, response.status);
@@ -3567,6 +3578,14 @@ export class DaemonClient {
 
   keptVisual(id: string) {
     return this.get<KeptVisualDTO>(`/kept-visuals/${encodeURIComponent(id)}`);
+  }
+
+  keptVisualVersions(id: string) {
+    return this.get<{ versions: KeptVisualVersion[] }>(`/kept-visuals/${encodeURIComponent(id)}/versions`);
+  }
+
+  keptVisualPage(id: string, rev?: number) {
+    return this.pageHtml(`/kept-visuals/${encodeURIComponent(id)}/html`, { rev });
   }
 
   /* The Library's saved plans, with local session drafts when requested. */

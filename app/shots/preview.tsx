@@ -333,7 +333,18 @@ if (scene === "plan-versions") {
   } });
 }
 if (scene === "library-kept") {
-  daemon.keptVisualRows = [{ id: "k_1", title: "Release flow", from_session_name: "Ship it", repo: REPO, answer: null, kept_at: Date.now() / 1000 }];
+  const at = Date.now() / 1000;
+  daemon.keptVisualRows = [{ id: "k_1", title: "Release flow", from_session_name: "Ship it", repo: REPO, answer: null, kept_at: at }];
+  const flow = (heading: string, steps: string[]) => `<style>
+    body{background:#191b20;color:#eee;font:16px/1.6 system-ui;margin:8% auto;padding:0 8%;max-width:640px}
+    small{color:#a1cbb5;letter-spacing:.12em}h1{font:36px Georgia}li{padding:16px 8px;border-top:1px solid #41454c}
+    </style><small>DESKTOP RELEASE</small><h1>${heading}</h1><ol>${steps.map(step => `<li>${step}</li>`).join("")}</ol>`;
+  daemon.keptVisualPages.k_1 = [
+    { rev: 4, at, by: "Dana", html: flow("Gate the release on CI", ["Build and test the release candidate.", "Tag the passing commit.", "Publish the signed installers."]) },
+    { rev: 3, at: at - 3600, by: "Alex", html: null },
+    { rev: 2, at: at - 86400, by: "Alex", html: flow("Tag the candidate first", ["Tag the release commit.", "Run CI against the tag.", "Publish when all checks pass."]) },
+    { rev: 1, at: at - 90000, by: "Dana", html: flow("Manual release", ["Build the installers locally.", "Upload the release."]) },
+  ];
 }
 if (scene === "knowledge-map") {
   // The reported 0.5.12 account has no hosted docs in any of its scopes.

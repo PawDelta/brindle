@@ -17,16 +17,17 @@ export function revisionCount(events: HistoryEvent[]): string {
 const dayOf = (date: Date) => date.toDateString();
 const timeOf = (date: Date) => date.toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
 
-export function HistoryPage({ title, revisions, onBack, events, latest, selected, onSelect, actions, blocked, preview, error, compareError }: HistoryPageOptions & {
+export function HistoryPage({ title, revisions, onBack, events, latest, selected, onSelect, actions, blocked, preview, error, compareError, keptReader }: HistoryPageOptions & {
   events: HistoryEvent[] | null;
   latest: number;
   selected?: HistoryEvent;
   onSelect(rev: number): void;
-  actions: ReactNode;
-  blocked: ReactNode;
-  preview: ReactNode;
-  error: boolean;
-  compareError: boolean;
+  actions?: ReactNode;
+  blocked?: ReactNode;
+  preview?: ReactNode;
+  error?: boolean;
+  compareError?: boolean;
+  keptReader?: ReactNode;
 }) {
   const headingId = useId();
   const today = new Date();
@@ -52,10 +53,10 @@ export function HistoryPage({ title, revisions, onBack, events, latest, selected
         <div className="min-w-0">
           <h1 id={headingId} className="m-0 font-serif text-[28px] font-semibold text-ink">History</h1>
           <p className="mt-1 break-words text-sm text-ink-2">
-            {title}{events && ` · ${revisionCount(events)} · rev ${latest} is the plan you are reading`}
+            {title}{events && ` · ${revisionCount(events)}`}{events && !keptReader && ` · rev ${latest} is the plan you are reading`}
           </p>
         </div>
-        <button type="button" className={button} onClick={onBack} autoFocus>Back to the plan</button>
+        <button type="button" className={button} onClick={onBack} autoFocus>{keptReader ? "Back to the doc" : "Back to the plan"}</button>
       </header>
       <div className="grid min-h-0 flex-1 grid-rows-[minmax(0,2fr)_minmax(0,3fr)] @min-[700px]/history:grid-cols-[minmax(260px,27%)_minmax(0,1fr)] @min-[700px]/history:grid-rows-1 @min-[1250px]/history:grid-cols-[380px_minmax(0,1fr)]">
         <div aria-label="Revision history" role="region" className="min-h-0 overflow-y-auto border-b border-line bg-canvas-2 p-3.5 @min-[700px]/history:border-b-0 @min-[700px]/history:border-r">
@@ -74,11 +75,14 @@ export function HistoryPage({ title, revisions, onBack, events, latest, selected
                       {event.lead}<span className="font-medium text-ink">{event.lead && event.who === "You" ? "you" : event.who}</span>{`${event.what ? ` ${event.what}` : ""} · ${[time, event.detail].filter(Boolean).join(" · ")}`}
                     </p>
                   ) : (
-                    <button type="button" aria-pressed={rev === selectedRev} onClick={() => onSelect(rev)}
+                    <button type="button" disabled={event.saved === false} aria-pressed={rev === selectedRev} onClick={() => onSelect(rev)}
                       className="grid w-full cursor-pointer grid-cols-[3rem_minmax(0,1fr)] items-baseline rounded border-0 bg-transparent px-2 py-2.5 text-left hover:bg-surface-2 aria-pressed:bg-here aria-pressed:font-medium">
                       <span className="font-mono text-xs text-ink-2">{`rev ${rev}`}</span>
-                      <span className="truncate text-sm text-ink" title={summary(rev)}>{summary(rev)}</span>
-                      <span className="col-start-2 truncate text-xs text-ink-2"><span className="font-medium text-ink">{event.who}</span>{` · ${time}${rev === latest ? " · Current" : ""}`}</span>
+                      <span className="truncate text-sm text-ink" title={keptReader ? event.who : summary(rev)}>{keptReader ? event.who : summary(rev)}</span>
+                      <span className="col-start-2 truncate text-xs text-ink-2">
+                        {!keptReader && <><span className="font-medium text-ink">{event.who}</span> · </>}
+                        {time}{rev === latest && " · Current"}{event.saved === false && " · Not saved"}
+                      </span>
                     </button>
                   )}
                 </li>;
@@ -86,7 +90,7 @@ export function HistoryPage({ title, revisions, onBack, events, latest, selected
             </ol>
           </section>)}
         </div>
-        <div key={selectedRev} aria-label="Revision preview" role="region" className="min-h-0 min-w-0 overflow-y-auto">
+        {keptReader ?? <div key={selectedRev} aria-label="Revision preview" role="region" className="min-h-0 min-w-0 overflow-y-auto">
           {selected && selectedRev != null && <div className="mx-auto grid max-w-[820px] gap-4 px-5 py-5 @min-[900px]/history:px-7 @min-[900px]/history:py-7">
             <div className="flex flex-wrap items-start justify-between gap-3">
               <div className="min-w-0 break-words">
@@ -101,7 +105,7 @@ export function HistoryPage({ title, revisions, onBack, events, latest, selected
             {compareError ? <p role="alert" className="text-sm text-fail">This revision could not be loaded.</p>
               : preview ?? <p role="status" className="text-sm text-ink-3">Loading revision…</p>}
           </div>}
-        </div>
+        </div>}
       </div>
     </section>
   );

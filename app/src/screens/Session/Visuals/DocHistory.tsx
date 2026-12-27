@@ -28,6 +28,7 @@ export interface HistoryEvent {
   detail?: string;
   /* A revision's number: picking it shows what it changed in the doc. */
   rev?: number;
+  saved?: boolean;
 }
 
 export interface WorkItem {

@@ -89,7 +89,7 @@ pub fn handler_origin() -> String {
 #[serde(tag = "kind", rename_all = "lowercase")]
 pub enum VisualRef {
     Revision { id: String, rev: u32 },
-    Kept { id: String },
+    Kept { id: String, #[serde(skip_serializing_if = "Option::is_none")] rev: Option<u32> },
 }
 
 impl VisualRef {
@@ -97,7 +97,8 @@ impl VisualRef {
     pub fn daemon_route(&self) -> String {
         match self {
             VisualRef::Revision { id, rev } => format!("/v1/visuals/{id}/r/{rev}"),
-            VisualRef::Kept { id } => format!("/v1/kept-visuals/{id}/html"),
+            VisualRef::Kept { id, rev: None } => format!("/v1/kept-visuals/{id}/html"),
+            VisualRef::Kept { id, rev: Some(rev) } => format!("/v1/kept-visuals/{id}/html?rev={rev}"),
         }
     }
 
@@ -105,7 +106,8 @@ impl VisualRef {
     pub fn path(&self) -> String {
         match self {
             VisualRef::Revision { id, rev } => format!("/{id}/r{rev}"),
-            VisualRef::Kept { id } => format!("/kept/{id}"),
+            VisualRef::Kept { id, rev: None } => format!("/kept/{id}"),
+            VisualRef::Kept { id, rev: Some(rev) } => format!("/kept/{id}/r{rev}"),
         }
     }
 
@@ -118,13 +120,14 @@ impl VisualRef {
     pub fn label(&self) -> String {
         match self {
             VisualRef::Revision { id, rev } => format!("visual:{id}:r{rev}"),
-            VisualRef::Kept { id } => format!("visual:kept:{id}"),
+            VisualRef::Kept { id, rev: None } => format!("visual:kept:{id}"),
+            VisualRef::Kept { id, rev: Some(rev) } => format!("visual:kept:{id}:r{rev}"),
         }
     }
 
     pub fn id(&self) -> &str {
         match self {
-            VisualRef::Revision { id, .. } | VisualRef::Kept { id } => id,
+            VisualRef::Revision { id, .. } | VisualRef::Kept { id, .. } => id,
         }
     }
 
@@ -141,7 +144,7 @@ impl VisualRef {
         if !Self::valid_id(self.id()) {
             return Err(format!("not a visual id: {:?}", self.id()));
         }
-        if let VisualRef::Revision { rev, .. } = &self {
+        if let VisualRef::Revision { rev, .. } | VisualRef::Kept { rev: Some(rev), .. } = &self {
             if *rev == 0 || *rev > 999_999_999 {
                 return Err(format!("not a revision: {rev}"));
             }
@@ -160,7 +163,7 @@ pub enum Ask {
 }
 
 /// Parse a request's method and URL as the handler receives it: the path is
-/// `/<id>/r<n>` or `/kept/<id>`, optionally followed by `/message` for a
+/// `/<id>/r<n>` or `/kept/<id>` (also `/kept/<id>/r<n>` for GET only), optionally followed by `/message` for a
 /// POST, with nothing else: no `..`, no further segment, no query. Only the
 /// handler's origin (Windows' page spelling never reaches it, see
 /// [`handler_origin`]; arriving unreverted it would be a spoof).
@@ -173,21 +176,26 @@ pub fn parse_request(method: &str, url: &Url) -> Result<Ask, String> {
     }
     let segments: Vec<&str> = url.path().trim_start_matches('/').split('/').collect();
     let (target, rest) = match segments.as_slice() {
-        ["kept", id, rest @ ..] => (VisualRef::Kept { id: (*id).to_string() }, rest),
-        [id, rev, rest @ ..] => {
+        ["kept", id] | ["kept", id, "message"] => (VisualRef::Kept { id: (*id).to_string(), rev: None }, &segments[2..]),
+        ["kept", id, rev, rest @ ..] | [id, rev, rest @ ..] => {
             let digits = rev.strip_prefix('r').ok_or_else(|| format!("not a revision: {rev:?}"))?;
             if digits.is_empty() || !digits.bytes().all(|b| b.is_ascii_digit()) || digits.starts_with('0') {
                 return Err(format!("not a revision: {rev:?}"));
             }
             let rev: u32 = digits.parse().map_err(|_| format!("not a revision: {rev:?}"))?;
-            (VisualRef::Revision { id: (*id).to_string(), rev }, rest)
+            let id = (*id).to_string();
+            if segments[0] == "kept" {
+                (VisualRef::Kept { id, rev: Some(rev) }, rest)
+            } else {
+                (VisualRef::Revision { id, rev }, rest)
+            }
         }
         _ => return Err(format!("not a visual path: {:?}", url.path())),
     };
     let target = target.checked()?;
     match (method, rest) {
         ("GET", []) => Ok(Ask::Page(target)),
-        ("POST", ["message"]) => Ok(Ask::Message(target)),
+        ("POST", ["message"]) if !matches!(target, VisualRef::Kept { rev: Some(_), .. }) => Ok(Ask::Message(target)),
         _ => Err(format!("not a visual request: {method} {:?}", url.path())),
     }
 }
@@ -778,7 +786,7 @@ pub fn deliver_to_main<R: Runtime>(app: Arc<OnceLock<AppHandle<R>>>) -> impl Fn(
 
 // ---- the commands the reader (app/src) calls ----
 
-/// Open a visual (`rev` given) or a kept visual (`rev` absent) in the window
+/// Open a visual (`rev` given) or a kept visual (optionally at `kept_rev`) in the window
 /// that asked, at `bounds`. Answers the child's label. Async: creating a
 /// webview from a synchronous command deadlocks on Windows.
 #[tauri::command]
@@ -787,11 +795,12 @@ pub async fn visual_open<R: Runtime>(
     sandbox: State<'_, Sandbox>,
     id: String,
     rev: Option<u32>,
+    kept_rev: Option<u32>,
     bounds: Bounds,
 ) -> Result<String, String> {
     let visual = match rev {
         Some(rev) => VisualRef::Revision { id, rev },
-        None => VisualRef::Kept { id },
+        None => VisualRef::Kept { id, rev: kept_rev },
     };
     let webview = open(&window, &sandbox, visual, bounds)?;
     Ok(webview.label().to_string())
@@ -1421,9 +1430,10 @@ mod tests {
         let v = |id: &str, rev| VisualRef::Revision { id: id.into(), rev };
         let accepted = [
             ("GET", "/v_8f2c/r2", Ask::Page(v("v_8f2c", 2))),
-            ("GET", "/kept/v_8f2c", Ask::Page(VisualRef::Kept { id: "v_8f2c".into() })),
+            ("GET", "/kept/v_8f2c", Ask::Page(VisualRef::Kept { id: "v_8f2c".into(), rev: None })),
+            ("GET", "/kept/v_8f2c/r1", Ask::Page(VisualRef::Kept { id: "v_8f2c".into(), rev: Some(1) })),
             ("POST", "/v_8f2c/r2/message", Ask::Message(v("v_8f2c", 2))),
-            ("POST", "/kept/v_8f2c/message", Ask::Message(VisualRef::Kept { id: "v_8f2c".into() })),
+            ("POST", "/kept/v_8f2c/message", Ask::Message(VisualRef::Kept { id: "v_8f2c".into(), rev: None })),
         ];
         for (method, path, want) in accepted {
             assert_eq!(parse_request(method, &url(path)), Ok(want), "{method} {path}");
@@ -1439,7 +1449,10 @@ mod tests {
             ("GET", "/v_8f2c/r9999999999"),
             ("GET", "/v_8f2c"),                  // no revision
             ("GET", "/kept"),                    // no id
-            ("GET", "/kept/v_8f2c/r1"),
+            ("GET", "/kept/v_8f2c/r0"),
+            ("GET", "/kept/v_8f2c/rx"),
+            ("GET", "/kept/v_8f2c/r1/extra"),
+            ("POST", "/kept/v_8f2c/r1/message"),
             ("GET", "/v.8f2c/r1"),               // an id is [A-Za-z0-9_-]
             ("GET", "/v_8f2c/r2?d=secret"),      // never a query
             ("GET", "/kept/kept"),
@@ -1543,7 +1556,7 @@ mod tests {
         let delivered: Arc<Mutex<Vec<Delivery>>> = Default::default();
         let log = delivered.clone();
         let sandbox = Sandbox::new(move |d| log.lock().unwrap().push(d));
-        let kept = VisualRef::Kept { id: "k_1".into() };
+        let kept = VisualRef::Kept { id: "k_1".into(), rev: None };
         arm_with(sandbox.sink.clone(), &kept, || panic!("loaded with no blocker"), |_armed| Err("gone".into()));
         told_once_of_failure(&delivered.lock().unwrap(), &kept);
     }
