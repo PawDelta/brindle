@@ -2,6 +2,7 @@
 
 import json
 import os
+import shutil
 import threading
 import time
 from contextlib import contextmanager
@@ -352,6 +353,18 @@ def test_unarchived_revisions_survive_pruning_until_recovery(db, kept_session, m
         if remove_session:
             assert db.delete_workspace(ws.id)
             assert source.is_file()
+            rmtree = shutil.rmtree
+
+            def fail_partway(directory, *args, **kwargs):
+                m.setattr(shutil, "rmtree", rmtree)
+                source.unlink()
+                raise OSError("busy")
+
+    if remove_session:
+        with monkeypatch.context() as m:
+            m.setattr(shutil, "rmtree", fail_partway)
+            visuals.refresh_stale_kept(db)
+        assert not source.exists() and source.parent.exists()
 
     visuals.refresh_stale_kept(db)
     assert [item["rev"] for item in visuals.kept_versions(db, current["id"])] == [5, 4, 3, 2, 1]

@@ -1477,12 +1477,13 @@ def _finish_pending_removal(db: DB, visual_id: str) -> None:
             if visual_id in plan_visual_links(c):
                 c.execute("DELETE FROM pending_visual_removals WHERE visual_id=?", (visual_id,))
                 return
+            # Files first: a removal that fails or is cut short leaves the row for the next pass.
+            remove_visual_files(row, None)
             plan = c.execute("DELETE FROM plans WHERE id=? RETURNING id", (visual_id,)).fetchone()
             c.execute("DELETE FROM visuals WHERE id=?", (visual_id,))
             has_bookmark = c.execute("SELECT 1 FROM kept_visuals WHERE id=?", (visual_id,)).fetchone() is not None
         if plan:
             plan_docs.forget_guards(db, [visual_id])
-        remove_visual_files(row, None)
         if not has_bookmark:
             _finish_kept_page(db, visual_id, kept_path(row["repo_root"], visual_id), None)
         bus.publish(db, "visual.removed", repo_root=row["repo_root"], root_id=row["root_id"], visual=visual_id)
