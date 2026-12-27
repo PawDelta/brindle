@@ -411,7 +411,6 @@ def test_a_build_reply_older_than_a_ship_applied_meanwhile_is_not_kept(db, sessi
     pytest.param("draft", po.NOT_APPROVED, [("boss", 2)], id="a-draft-was-opened"),
     pytest.param("planned", po.SESSION_HAS_PLAN, [("other", 1)], id="the-session-took-another-plan"),
     pytest.param("updated", "as_built", [("boss", 1)], id="it-was-updated-to-as-built"),
-    pytest.param("cancelled", po.CONFLICT, [("boss", 1)], id="it-was-cancelled"),
     pytest.param("unshared", po.CONFLICT, [("boss", 1)], id="sharing-stopped"),
     pytest.param("closed", po.NOT_FOUND, [("boss", 1)], id="the-session-closed"),
     pytest.param("closed-importing", po.NOT_FOUND, [], id="the-session-closed-before-an-import"),
@@ -420,7 +419,7 @@ def test_a_link_checks_again_what_changed_during_the_claim(db, session, board, m
     boss, _ = session
     other = supervisor(db, boss, "other")
     pid = po.import_plan(db, DOC, VIEW, ownership("build"), root_id=boss.id) if meanwhile in (
-        "draft", "closed", "updated", "cancelled", "unshared") else None
+        "draft", "closed", "updated", "unshared") else None
     real = po._server
 
     def while_claiming(*a, **kw):
@@ -428,8 +427,6 @@ def test_a_link_checks_again_what_changed_during_the_claim(db, session, board, m
             db.conn.execute("UPDATE agents SET dismissed_at=? WHERE id='other'", (time.time(),))
         elif meanwhile == "updated":
             as_built(db, pid)
-        elif meanwhile == "cancelled":
-            db.conn.execute("UPDATE plans SET state='cancelled' WHERE id=?", (pid,))
         elif meanwhile == "unshared":
             db.conn.execute("DELETE FROM plan_shares WHERE plan_id=?", (pid,))
         elif pid:

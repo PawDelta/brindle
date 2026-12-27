@@ -2927,10 +2927,6 @@ def _moved_meanwhile(holder: str) -> ServiceError:
                         holder={"id": holder, "name": f"session {holder}"}, since=None)
 
 
-# The states of a shared plan's local copy that a link brings along: any but cancelled or superseded.
-LINKABLE = ("open", "redirected", "approved", TAKEN, "closed")
-
-
 def _copy(db, doc_id: str, me: str, root_id: str) -> str | None:
     """Account ``me``'s local copy of the plan of ``doc_id`` that a link brings into ``root_id``:
     one it holds already, else a live one, one taken from this person, or an approved one whose
@@ -2939,9 +2935,9 @@ def _copy(db, doc_id: str, me: str, root_id: str) -> str | None:
 
     for row in db.conn.execute(
             "SELECT p.id, p.state FROM plans p JOIN plan_shares s ON s.plan_id=p.id WHERE s.doc_id=? AND s.owner=?"
-            f" AND p.state IN ({','.join('?' * len(LINKABLE))})"
+            " AND p.state IN ('open','redirected','approved',?,?)"
             " ORDER BY (p.root_id=?) DESC, p.state=?, p.created_at DESC, p.rowid DESC",
-            (doc_id, me, *LINKABLE, root_id, plans.CLOSED)).fetchall():
+            (doc_id, me, TAKEN, plans.CLOSED, root_id, plans.CLOSED)).fetchall():
         if row["state"] != plans.CLOSED or any(
                 v["state"] not in (plans.V_ASKING, plans.V_ARCHIVED) for v in db.plan_versions(row["id"])):
             return row["id"]
@@ -2995,11 +2991,12 @@ def _link_here(db, plan_id: str, root_id: str) -> dict:
 
 
 def _shared_row(c, plan_id: str) -> dict:
-    """The owner and ownership fields a shared plan is linked with, refused once sharing has stopped."""
+    """The owner and ownership fields a shared plan is linked with, refused once it was cancelled here
+    or is no longer shared: either drops its share."""
     row = c.execute("SELECT owner, review FROM plan_shares WHERE plan_id=? AND doc_id IS NOT NULL",
                     (plan_id,)).fetchone()
     if row is None:
-        raise ServiceError(CONFLICT, "This plan stopped being shared while it was being linked.", 409)
+        raise ServiceError(CONFLICT, "This plan was cancelled or stopped being shared while it was being linked.", 409)
     return row
 
 
@@ -3117,8 +3114,9 @@ def _attach(db, plan_id: str, root_id: str, *, view: dict | None = None, block: 
     and a ``taken`` copy brought back. A session it moves to, or whose build it starts, is told in the
     same transaction.
     ``seen``: refuse when the holder is no longer that session; refused too while a draft is open,
-    when the plan was cancelled, or began or stopped being shared, since it was read, or when ``block`` is older than what this copy holds (the plan was shipped, say, while the
-    link waited for it). A failure leaves the plan, its pages included, where it was.
+    when the plan was cancelled, or began or stopped being shared, since it was read, or when
+    ``block`` is older than what this copy holds (the plan was shipped, say, while the link waited
+    for it). A failure leaves the plan, its pages included, where it was.
     Writes nothing that already holds."""
     from brindle import agents, bus, plan_docs, plans, sessions
 
@@ -3137,11 +3135,8 @@ def _attach(db, plan_id: str, root_id: str, *, view: dict | None = None, block: 
             _require_approved(db, p)
             if c.execute("SELECT 1 FROM plan_shares WHERE plan_id=? AND doc_id IS NOT NULL", (plan_id,)).fetchone():
                 raise ServiceError(CONFLICT, "This plan was shared while it was being linked. Link it again.", 409)
-        else:
-            if p["state"] not in LINKABLE:
-                raise ServiceError(CONFLICT, "This plan was cancelled while it was being linked.", 409)
-            if older(block, _loads(_shared_row(c, plan_id)["review"])):
-                raise ServiceError(CONFLICT, "This plan changed on the Library while it was being linked.", 409)
+        elif older(block, _loads(_shared_row(c, plan_id)["review"])):
+            raise ServiceError(CONFLICT, "This plan changed on the Library while it was being linked.", 409)
         repo_root = c.execute("SELECT repo_root FROM visuals WHERE id=?", (plan_id,)).fetchone()["repo_root"]
         held: list = []
         if old != root_id:
