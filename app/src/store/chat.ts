@@ -106,6 +106,11 @@ export interface ChatLibraryLinkDTO {
   kind?: string;
   stage?: string;
   access?: boolean;
+  summary?: string | null;
+  author?: string | null;
+  builder?: string | null;
+  parts_built?: number | null;
+  parts_total?: number | null;
 }
 
 export interface ChatMention {

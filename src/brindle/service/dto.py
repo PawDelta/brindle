@@ -2369,6 +2369,11 @@ class ChatLibraryLinkDTO(_DTO):
     kind: str | None = None
     stage: str | None = None
     access: bool | None = None
+    summary: str | None = None
+    author: str | None = None
+    builder: str | None = None
+    parts_built: int | None = None
+    parts_total: int | None = None
 
 
 class ChatLibrarySignOffDTO(_DTO):

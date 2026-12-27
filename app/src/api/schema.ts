@@ -1031,9 +1031,14 @@ export interface ChatSenderDTO {
  */
 export interface ChatLibraryLinkDTO {
   access?: boolean | null;
+  author?: string | null;
+  builder?: string | null;
   doc: string;
   kind?: string | null;
+  parts_built?: number | null;
+  parts_total?: number | null;
   stage?: string | null;
+  summary?: string | null;
   title?: string | null;
 }
 /**

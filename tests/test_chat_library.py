@@ -421,6 +421,31 @@ def test_l2_linked_plan_review_details_follow_library_access(db, monkeypatch):
     assert allowed["review"]["can_sign_off"] is True
 
 
+def test_linked_plan_summary_people_and_progress_require_library_access(db, monkeypatch):
+    snapshot = {"doc": "doc_plan", "title": "Billing plan", "kind": "design"}
+    plan = {"t": "message", "seq": 1, "id": f"{CONV}:1", "at": 1, "by": ME, "library": snapshot}
+    api = LibraryApi(convs={CONV: [plan]})
+    signed_in(monkeypatch, api)
+    synced(db, CONV, [plan])
+    detail = {
+        "title": "Billing plan", "kind": "design",
+        "design": {"rev": 2, "lede": "Reconcile invoices.\n\nThe full plan starts here.",
+                   "ownership": {"author": {"id": "usr_maya", "name": "Maya"},
+                                 "build": {"by": {"id": "usr_jon", "name": "Jon"}, "merged": 2, "total": 5}}},
+    }
+    monkeypatch.setattr(analysis_docs, "api", lambda *a, **kw: detail)
+    client = TestClient(Starlette(routes=CHAT_ROUTES))
+    url = "/v1/chat/library/doc_plan/links"
+    (allowed,) = client.get(url).json()["links"]
+    assert (allowed["summary"], allowed["author"], allowed["builder"]) == (
+        "Reconcile invoices.", "usr_maya", "usr_jon",
+    )
+    assert (allowed["parts_built"], allowed["parts_total"]) == (2, 5)
+
+    monkeypatch.setattr(analysis_docs, "api", _refused)
+    assert client.get(url).json() == {"links": [{**snapshot, "kind": "plan", "access": False}]}
+
+
 def test_team_rules_cache_is_for_viewing_only(monkeypatch):
     from brindle.daemon import routes_chat
     from brindle.pro import org_profiles
