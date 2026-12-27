@@ -12,7 +12,7 @@ import { button, card, field, h2, main, notice, quiet } from "../../components/u
 import { chatConvs } from "../../store/chat";
 import { chatAccountFresh, verifiedChatAccount, type ChatAccount } from "../../store/chatAccount";
 import { StoreContext, useStore } from "../../store/useStore";
-import { ADDED_FOR, ALREADY_DECIDED, RULE_SCOPES, seenOn } from "../Chat/RuleSuggestion";
+import { ADDED_FOR, ALREADY_DECIDED, seenOn } from "../Chat/RuleSuggestion";
 import { DecisionCard } from "./KnowledgeScreen";
 
 export interface TeamRulesProps {
@@ -105,8 +105,14 @@ function RuleForm({ rule, repos, busy, onSave, onCancel, onKeep, deleted }: {
   );
 }
 
-/* A rule brindle suggests from the team's findings, not yet decided. Its scope choices are the card's, minus the
-   channel: a suggestion is decided here, for the whole team. */
+/* The Library's short scope choices for a suggestion (the chat card keeps its own labels): a suggestion is decided
+   here, for the whole team, so the channel is not offered. */
+const SUGGESTION_SCOPES: { id: TeamRuleScopeKind; label: (repo: string) => string }[] = [
+  { id: "repo", label: (repo) => (repo ? `Only ${repo}` : "Only this repository") },
+  { id: "org", label: () => "Every repository" },
+];
+
+/* A rule brindle suggests from the team's findings, not yet decided. */
 function SuggestedRule({ suggestion: s, busy, onAdd, onNotNow }: {
   suggestion: ChatSuggestionCard; busy: boolean;
   onAdd(scope: TeamRuleScopeKind): void;
@@ -121,13 +127,13 @@ function SuggestedRule({ suggestion: s, busy, onAdd, onNotNow }: {
       <div className="flex flex-wrap items-center gap-1.5">
         <select className="min-h-6 max-w-full rounded-[var(--r)] border border-transparent bg-surface-2 px-1.5 py-px text-xs text-ink focus-visible:border-ink"
           aria-label="Applies to" value={scope} disabled={busy} onChange={(e) => setScope(e.target.value as TeamRuleScopeKind)}>
-          {RULE_SCOPES.filter((o) => o.id !== "channel").map((o) => <option key={o.id} value={o.id}>{o.label(s.repo ?? "")}</option>)}
+          {SUGGESTION_SCOPES.map((o) => <option key={o.id} value={o.id}>{o.label(s.repo ?? "")}</option>)}
         </select>
         <button type="button" className={`${main} px-[9px] text-xs`} disabled={busy} onClick={() => onAdd(scope)}>Add</button>
         <button type="button" className={`${quiet} px-[9px] text-xs`} disabled={busy} onClick={onNotNow}>Not now</button>
       </div>
       {scope === "repo"
-        ? <p className="text-xs text-ink-3">Adding it writes it into this machine's checkout, for you to commit. Widen it if it holds everywhere.</p>
+        ? <p className="text-xs text-ink-3">Adds it to your copy of the repository for you to commit.</p>
         : <p className="text-xs text-ink-3">Adding it shares it with every member's agents.</p>}
     </li>
   );
@@ -311,7 +317,7 @@ function AccountRules({ client, repos, canEdit, account }: TeamRulesProps & { ac
       {load.state === "failed" && <div role="alert" className={notice}>Team rules couldn't be loaded: {load.error} <button type="button" className={button} onClick={read}>Try again</button></div>}
       {added && <p role="status" className={notice} data-testid="team-rules-added">{added}.</p>}
       {canEdit && suggestions.length > 0 && (
-        <section className="flex flex-col gap-s1" aria-label="Suggested rules" data-testid="team-rules-suggested">
+        <section className="flex flex-col gap-s1 pt-s3" aria-label="Suggested rules" data-testid="team-rules-suggested">
           <h3 className="text-sm font-medium">Suggested</h3>
           <ul className="grid gap-s2 lg:grid-cols-2">
             {suggestions.map((s) => <SuggestedRule key={s.suggestion} suggestion={s} busy={busy}
@@ -319,7 +325,7 @@ function AccountRules({ client, repos, canEdit, account }: TeamRulesProps & { ac
           </ul>
         </section>
       )}
-      {load.state === "loaded" && rules.length === 0 && editing === null && <p className="text-sm text-ink-2">No team rules yet. Add one here.</p>}
+      {load.state === "loaded" && rules.length === 0 && suggestions.length === 0 && editing === null && <p className="text-sm text-ink-2">No team rules yet. Add one here.</p>}
       {rows.length > 0 && (
         <ul className="grid gap-s2 lg:grid-cols-2">
           {rows.map((rule) => editing && editing.name === rule.name

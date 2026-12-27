@@ -448,6 +448,7 @@ if (scene === "media-pause" || scene === "media-accounts") daemon.mediaPauses = 
 // The Library's Team rules with two undecided suggestions: one for a repository, one for the whole team.
 if (scene === "knowledge-suggested") {
   Object.assign(daemon.data, teamChatScene());
+  daemon.data.chat!.rules = { rules: [{ name: "team/check-inputs", text: "Validate every input at the edge of the service.", scope: { kind: "org" } }], version: 1 };
   daemon.chatSuggestions = [
     { suggestion: "sg_timeout", text: "Set a timeout on every HTTP call.", repo: "github.com/acme/search", branches: 3, people: ["Maya Chen", "Sam Ortiz"], at: Date.now() / 1000 - 3600 },
     { suggestion: "sg_names", text: "Name test files after the module they cover.", repo: null, branches: 0, people: ["Maya Chen"], at: Date.now() / 1000 - 7200 },
