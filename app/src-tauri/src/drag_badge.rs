@@ -46,7 +46,7 @@ const KEY: &str = "drag-badge";
 /// What one item on the drag pasteboard offers.
 pub struct Offer {
     pub types: Vec<String>,
-    /// Its `public.url`, when it has one.
+    /// Its `public.url`, when it has one that can be read.
     pub url: Option<String>,
 }
 
@@ -57,14 +57,17 @@ fn is_web_or_promise(kind: &str) -> bool {
 }
 
 /// Whether the drag is nothing but files that exist already: every item a file URL, no web
-/// address and no promise anywhere. `types` are the pasteboard's own.
+/// address (nor one that can't be read) and no promise anywhere. `types` are the pasteboard's own.
 pub fn plain_files(types: &[String], items: &[Offer]) -> bool {
     !items.is_empty()
         && !types.iter().any(|t| is_web_or_promise(t))
         && items.iter().all(|item| {
             item.types.iter().any(|t| t == "public.file-url")
                 && !item.types.iter().any(|t| is_web_or_promise(t))
-                && item.url.as_deref().is_none_or(|url| url.starts_with("file:"))
+                && match item.url.as_deref() {
+                    Some(url) => url.starts_with("file:"),
+                    None => !item.types.iter().any(|t| t == "public.url"),
+                }
         })
 }
 
@@ -494,8 +497,8 @@ thread_local! {
     static DRAG: RefCell<Drag> = RefCell::default();
 }
 
-/// The answer to give for an update WebKit answered `webkit`.
-fn update(view: &NSView, info: &ProtocolObject<dyn NSDraggingInfo>, webkit: NSDragOperation) -> NSDragOperation {
+/// The answer to give for an update WebKit answered `webkit`. `dark`: whether the view is.
+fn update(dark: impl FnOnce() -> bool, info: &ProtocolObject<dyn NSDraggingInfo>, webkit: NSDragOperation) -> NSDragOperation {
     DRAG.with_borrow_mut(|drag| {
         let sequence = Some(info.draggingSequenceNumber());
         if drag.sequence != sequence {
@@ -503,7 +506,7 @@ fn update(view: &NSView, info: &ProtocolObject<dyn NSDraggingInfo>, webkit: NSDr
         }
         let files = drag.files;
         let wanted = may_badge(webkit, info.draggingSourceOperationMask(), files > 0);
-        let tiled = drag.show(wanted, || add_tile(info, files, is_dark(view)), |badge| remove_tile(info, badge));
+        let tiled = drag.show(wanted, || add_tile(info, files, dark()), |badge| remove_tile(info, badge));
         if !tiled {
             return webkit;
         }
@@ -553,7 +556,7 @@ unsafe fn answer(original: Answer, this: *mut NSView, cmd: Sel, info: Info) -> N
         return webkit;
     }
     catch_unwind(AssertUnwindSafe(|| match (this.as_ref(), info.as_ref()) {
-        (Some(view), Some(info)) => update(view, info, webkit),
+        (Some(view), Some(info)) => update(|| is_dark(view), info, webkit),
         _ => webkit,
     }))
     .unwrap_or(webkit)
@@ -642,7 +645,7 @@ pub unsafe fn install(view: *mut c_void) -> Result<(), &'static str> {
 mod tests {
     use super::*;
     use block2::DynBlock;
-    use objc2::{define_class, DefinedClass, MainThreadMarker, MainThreadOnly};
+    use objc2::{define_class, DefinedClass};
     use objc2_app_kit::NSPasteboard;
     use objc2_foundation::NSObject;
 
@@ -711,8 +714,6 @@ mod tests {
 
     #[test]
     fn drag_badge_counts_dragged_files_on_the_front_picture_alone_and_leaves_no_trace() {
-        // SAFETY: nothing here is shown or shared: the view only says light or dark.
-        let view = NSView::initWithFrame(NSView::alloc(unsafe { MainThreadMarker::new_unchecked() }), rect(0.0, 0.0, 9.0, 9.0));
         let board = NSPasteboard::pasteboardWithUniqueName();
         let files: Vec<_> = (0..3)
             .map(|n| {
@@ -748,7 +749,7 @@ mod tests {
         let before = shown();
 
         for _ in 0..2 {
-            assert_eq!(update(&view, info, NSDragOperation::Copy), NSDragOperation::Generic);
+            assert_eq!(update(|| false, info, NSDragOperation::Copy), NSDragOperation::Generic);
             assert_eq!(shown()[0], [names[0].as_str(), KEY]);
             assert!(shown()[1..].iter().flatten().all(|key| key != KEY && *key != names[1]));
             assert_eq!(drag.ivars().valid.get(), 1, "the Mac's own count would be a second one");
@@ -770,6 +771,7 @@ mod tests {
             ("a Finder file", vec![file()], true),
             ("several files", vec![file(), file()], true),
             ("a browser's image", vec![offer(&["public.file-url", "public.url"], Some("https://x.test/a.png"))], false),
+            ("an address that can't be read", vec![offer(&["public.file-url", "public.url"], None)], false),
             ("a web page's list of addresses", vec![offer(&["public.file-url", "WebURLsWithTitlesPboardType"], None)], false),
             ("a promised file", vec![offer(&["public.file-url", "com.apple.pasteboard.promised-file-url"], None)], false),
             ("text, or an in-page drag", vec![offer(&["public.utf8-plain-text"], None)], false),
