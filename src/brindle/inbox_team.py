@@ -58,12 +58,14 @@ OWNERSHIP_REASON = {TAKEN: "Took your plan", RELEASED: "Released the plan", ASSI
 FEED_KINDS = (REVIEW, SIGNED, COMMENT, CHANGES, SHARED, ACCESS, *OWNERSHIP)
 # Team chat (docs/design/team-chat/spec.md 5.9, card c2): rows that point at no design, each holding the
 # message's organization, conversation, sequence and sender. The server's kind -> the Inbox's.
+# A team rule suggestion is decided in the Library's Suggested group, never as an Inbox row: the feed sends
+# no "rule_suggestion" rows, and an unknown kind is dropped like any other.
 CHAT_KINDS = {"mention": "chat_mention", "direct": "chat_direct", "thread_reply": "chat_thread_reply",
               "question": "chat_question", "answer": "chat_answer", "told": "chat_told",
-              "work_request": "chat_work_request", "permission": "permission", "rule_suggestion": "chat_rule_suggestion"}
+              "work_request": "chat_work_request", "permission": "permission"}
 CHAT_REASON = {"mention": "Mentioned you", "direct": "Sent you a message", "thread_reply": "Replied in a thread",
                "question": "Asked you", "answer": "Answered", "told": "Sent you a request",
-               "work_request": "Asked for work", "permission": "Asks permission", "rule_suggestion": "Suggests a rule"}
+               "work_request": "Asked for work", "permission": "Asks permission"}
 NEW_KINDS = (PROGRESS, COMMENT, SHARED, ACCESS, *OWNERSHIP)     # Inbox kinds that only exist with the team Inbox
 # Rows that ask nothing of the person: a teammate's action, or an admin's notice
 # (the owner-approved Inbox lists notices under From the team). Every other kind

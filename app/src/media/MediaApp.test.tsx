@@ -7,7 +7,7 @@ import type { SessionDTO } from "../api/schema";
 import { ONBOARDED_KEY } from "../api/providers";
 import { FakeDaemon } from "../test/fakeDaemon";
 import { REPO, root } from "../test/fixtures";
-import { MEDIA_KEY } from "./enabled";
+import { MEDIA_KEY, syncMediaStore } from "./enabled";
 import { handleMediaConnectLink } from "./connect/officialConnect";
 import { holdMediaStore } from "./serverClient";
 import { disconnectMediaServer } from "./serverSignIn";
@@ -293,7 +293,11 @@ it("keeps the sidebar when a screen fails to draw, and Back leaves it for one th
 
 it("searches what Media holds from its sidebar, and a hit opens the view it lives in", async () => {
   localStorage.setItem(MEDIA_KEY, "1");
-  const daemon = show({ screen: "media" });
+  const daemon = mediaDaemon();
+  const client = daemon.client();
+  // The app takes the search away until the engine has said which store it uses: said before anything is typed.
+  await syncMediaStore(client);
+  show({ screen: "media" }, daemon, client);
   daemon.mediaHeldLaunches = [{
     id: "beta", title: "Beta", dateLabel: "", pinnedBy: "", pinnedOn: "", rule: "After release v2",
     handles: {}, release: { repo: "product", tag: "v2", state: "waiting", checkedAt: null, nextCheckAt: 0 },
