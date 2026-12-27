@@ -45,9 +45,11 @@ def claim_of(review: Any) -> int | None:
 
 
 def _in_force(db: DB, plan_id: str) -> dict | None:
-    """The newest version building here (or paused), one updated to as-built included."""
+    """The newest version building here (or paused), one updated to as-built included. One marked shipped
+    before it was built comes after any that was: that one's build still runs."""
     versions = [v for v in db.plan_versions(plan_id) if v["state"] in BUILDING]
-    return versions[-1] if versions else None
+    return max(versions, key=lambda v: (v["built_at"] is not None or v["as_built_commit"] is not None,
+                                        v["version"]), default=None)
 
 
 def building(db: DB, plan_id: str) -> dict | None:

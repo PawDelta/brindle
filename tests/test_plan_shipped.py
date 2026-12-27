@@ -3,7 +3,7 @@ import asyncio
 import pytest
 from typer.testing import CliRunner
 
-from brindle import autopilot, cli, mcp_server, plan_completion, plan_docs, plans, tasks, visual_offers
+from brindle import autopilot, cli, mcp_server, plan_completion, plan_docs, plan_progress, plans, tasks, visual_offers
 from brindle import plan_ownership as po
 from brindle.approval_sources import PERSON_IN_APP
 from brindle.service.errors import ServiceError
@@ -87,6 +87,15 @@ def test_a_read_from_before_the_ship_does_not_undo_it(db, building, read):
     po.apply_ownership(db, building, moved("shipped", 100))
     po.apply_ownership(db, building, {"moved": None, "last_move": None, **read})
     assert po.is_shipped(db, building)
+
+
+@pytest.mark.variant("A newer version is marked shipped unbuilt while the earlier one's workers run.")
+def test_progress_stays_the_running_builds_when_an_unbuilt_version_is_shipped(db, building):
+    rev = plans.start_draft(db, building, author=plan_docs.PERSON)["draft_rev"]
+    plans.decide(db, building, rev, True, approval=PERSON_IN_APP, then_build=False)
+    po.ship(db, building, "shipped")
+    assert db.latest_plan_version(building)["version"] == 2
+    assert plan_progress.building(db, building)["version"] == 1
 
 
 @pytest.mark.variant("Shipped by hand without ever being built: there is no build whose work is left to record.")

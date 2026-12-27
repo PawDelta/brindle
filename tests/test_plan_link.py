@@ -251,6 +251,18 @@ def test_a_running_milestone_task_counts_as_the_plans_work(db, session, monkeypa
     assert po.ship(db, pid, "approved")["phase"] == "building"
 
 
+@pytest.mark.variant("imported by the link: the work this session queued before it goes on its card too")
+def test_a_milestone_task_queued_before_an_import_goes_on_its_card(db, session, board):
+    boss, _ = session
+    written_plan(db, boss)
+    db.add_autopilot("boss", enabled=False)
+    db.set_milestones("boss", [("Schema", None, None)])
+    asyncio.run(mcp_server.assign("developer", "work", milestone=1))    # queued behind the unbuilt plan
+    db.conn.execute("DELETE FROM plans")
+    pid = po.link_session(db, DOC, boss.id)["plan_id"]
+    assert plans._board(db, plans.get(db, pid))[0].get("task_id") == db.list_tasks()[0].id
+
+
 @pytest.mark.variant("an older record marks a shipped plan on its build claim alone, with no `moved`")
 def test_a_plan_the_library_records_as_shipped_leaves_its_session_free(db, session, board):
     boss, _ = session
@@ -313,7 +325,8 @@ def test_a_private_library_copy_leaves_a_plan_unshared(db, session):
 def test_linking_a_shared_plan_brings_the_copy_already_here(db, session, board, state):
     boss, _ = session
     supervisor(db, boss, "other")
-    old = {**VIEW, "rev": 2, "markdown": VIEW["markdown"].replace("Presets per org", "Presets per team")}
+    old = {**VIEW, "rev": 2, "markdown": VIEW["markdown"].replace("Presets per org", "Presets per team"),
+           "decisions": [{**VIEW["decisions"][0], "votes": {"org": ["u_maya"]}}]}
     pid = po.import_plan(db, DOC, old, ownership("build"), root_id=boss.id)
     if state == "as-built":
         as_built(db, pid, library_rev=2)
@@ -323,7 +336,8 @@ def test_linking_a_shared_plan_brings_the_copy_already_here(db, session, board, 
     assert (got["plan_id"], got["session"]) == (pid, "other")
     assert db.conn.execute("SELECT COUNT(*) FROM plans").fetchone()[0] == 1
     assert (plans.get(db, pid)["root_id"], plans.get(db, pid)["state"]) == ("other", "approved")
-    # The Library's newer text, adopted by the link, is the page the app opens.
+    # The Library's newer text and what its author chose, adopted by the link, are what the app opens.
+    assert plans.to_dto(db, plans.get(db, pid))["verdict"]["picks"] == {"d1": "repo"}
     assert "Presets per org" in visuals.page(db, pid, str(visuals.get(db, pid)["rev"])).read_text()
 
 
@@ -414,6 +428,7 @@ def test_a_build_reply_older_than_a_ship_applied_meanwhile_is_not_kept(db, sessi
     pytest.param("unshared", po.CONFLICT, [("boss", 1)], id="sharing-stopped"),
     pytest.param("closed", po.NOT_FOUND, [("boss", 1)], id="the-session-closed"),
     pytest.param("closed-importing", po.NOT_FOUND, [], id="the-session-closed-before-an-import"),
+    pytest.param("superseded", po.CONFLICT, [("boss", 1)], id="a-newer-version-was-approved"),
     pytest.param("detached", po.NOT_CLONED, [("boss", 1)], id="the-session-dropped-the-repository"),
     pytest.param("detached-importing", po.NOT_CLONED, [], id="the-session-dropped-the-repository-before-an-import"),
 ])
@@ -421,12 +436,15 @@ def test_a_link_checks_again_what_changed_during_the_claim(db, session, board, m
     boss, _ = session
     other = supervisor(db, boss, "other")
     pid = po.import_plan(db, DOC, VIEW, ownership("build"), root_id=boss.id) if meanwhile in (
-        "draft", "closed", "updated", "unshared", "detached") else None
+        "draft", "closed", "updated", "unshared", "detached",
+        "superseded") else None
     real = po._server
 
     def while_claiming(*a, **kw):
         if meanwhile.startswith("closed"):
             db.conn.execute("UPDATE agents SET dismissed_at=? WHERE id='other'", (time.time(),))
+        elif meanwhile == "superseded":
+            db.conn.execute("UPDATE plan_versions SET library_rev=? WHERE plan_id=?", (VIEW["rev"] + 1, pid))
         elif meanwhile.startswith("detached"):
             monkeypatch.setattr(po, "_session_repos", lambda *_: ["/elsewhere"])
         elif meanwhile == "updated":

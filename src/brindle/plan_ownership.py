@@ -513,8 +513,7 @@ def import_plan(db, doc_id: str, view: dict, ownership: dict, *, root_id: str, o
     if ws is None:
         raise ServiceError("not_found", "the session to build this plan in is gone", 404)
     vid, now = "v_" + secrets.token_hex(6), time.time()
-    decision = {"approved": True, "picks": picks, "comments": [], "note": None, "at": now, "rev": 1,
-                "attachments": [], "answers": {}, "by": me, "via": VIA_BOARD}
+    decision = _built_verdict(picks, me, now, 1)
     repo_root = repo_root or ws.repo_root
     path = visuals.page_path(repo_root, root_id, vid, 1)
     visuals._private_dir(visuals.store_root(repo_root))
@@ -550,6 +549,8 @@ def import_plan(db, doc_id: str, view: dict, ownership: dict, *, root_id: str, o
             c.execute("UPDATE plan_shares SET review=? WHERE plan_id=?", (json.dumps(review, sort_keys=True), vid))
             follow_mark(db, c, vid, held, review, now)
             queued = _queue_linked(db, c, vid, root_id, ownership) if link else None
+            if link:    # as _attach does
+                plans._link_queued_milestones(db, c, root_id)
         except BaseException:
             path.unlink(missing_ok=True)
             raise
@@ -571,6 +572,12 @@ def _link_share(db, c, plan_id: str, doc_id: str, owner: str, view: dict, org_id
     c.execute("INSERT INTO plan_shares (plan_id, doc_id, owner, remote_rev, local_rev, org_id)"
               " VALUES (?,?,?,?,1,?)", (plan_id, doc_id, owner, view["rev"] if remote_rev is None else remote_rev, org_id))
     shared_docs._remember(db, plan_id, view, connection=c)
+
+
+def _built_verdict(picks: dict[str, str], me: str, at: float, rev: int) -> dict:
+    """The verdict of a Library revision built here: approved, following ``picks``."""
+    return {"approved": True, "picks": picks, "comments": [], "note": None, "at": at, "rev": rev,
+            "attachments": [], "answers": {}, "by": me, "via": VIA_BOARD}
 
 
 def _insert_import(c, vid: str, doc_id: str, content: dict, title: str, root_id: str, repo_root: str, owner: str,
@@ -3162,6 +3169,9 @@ def _attach(db, plan_id: str, root_id: str, *, view: dict | None = None, block: 
         revised = view is not None and _revised_since(v, view["rev"])
         if stale and not revised:
             _refuse_unsent(p, v, new)   # again: it may have been approved during the Library calls
+            if (v is not None and v["as_built_commit"] is None and type(v["library_rev"]) is int
+                    and v["library_rev"] > view["rev"]):
+                raise ServiceError(CONFLICT, "A newer version of this plan was approved while it was being linked.", 409)
         if stale and not revised and v is not None and not plans._draft_open(p, v) and _same_text(p, new):
             c.execute("UPDATE plan_versions SET library_rev=? WHERE plan_id=? AND version=?",
                       (view["rev"], plan_id, v["version"]))
@@ -3238,8 +3248,16 @@ def _adopt(db, c, p: dict, view: dict, new: dict, block: dict, at: float) -> tup
     c.execute("INSERT INTO plan_versions (plan_id, version, rev, state, asked_by, asked_at, approved_at, built_at,"
               " library_rev) SELECT ?, 1 + COALESCE(MAX(version), 0), ?, ?, ?, ?, ?, ?, ? FROM plan_versions"
               " WHERE plan_id=?", (p["id"], rev, plans.V_BUILDING, author, at, at, at, view["rev"], p["id"]))
-    c.execute("UPDATE plans SET rev=?, markdown=?, decisions=?, split=?, ask=? WHERE id=?",
-              (rev, new["markdown"], json.dumps(new["decisions"]), json.dumps(new["split"]), new["ask"], p["id"]))
+    # The verdict and votes of the text it replaces are not this one's: the author's picks are, as in import_plan.
+    writer = author.removeprefix(plan_docs.TEAMMATE)
+    me = c.execute("SELECT owner FROM plan_shares WHERE plan_id=?", (p["id"],)).fetchone()["owner"]
+    picks = _author_picks(view, new["decisions"], writer)
+    c.execute("UPDATE plans SET rev=?, markdown=?, decisions=?, split=?, ask=?, decision=? WHERE id=?",
+              (rev, new["markdown"], json.dumps(new["decisions"]), json.dumps(new["split"]), new["ask"],
+               json.dumps(_built_verdict(picks, me, at, rev)), p["id"]))
+    voter = plan_docs.PERSON if writer == me else author
+    c.executemany("INSERT OR REPLACE INTO plan_votes (plan_id, decision_id, voter, option_id, rev, at)"
+                  " VALUES (?,?,?,?,?,?)", [(p["id"], d, voter, option, rev, at) for d, option in picks.items()])
     c.execute("UPDATE plan_shares SET remote_rev=?, local_rev=? WHERE plan_id=?", (view["rev"], rev, p["id"]))
     shared_docs._remember(db, p["id"], view, connection=c)
     return rev, title
