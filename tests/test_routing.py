@@ -382,6 +382,8 @@ def test_model_choice_needs_person_cancelling_terminal_prompt_is_not_quotable(db
 @pytest.mark.parametrize(("words", "granted", "withdrawn"), [
     ("Use Opus and fix the login bug", {"opus"}, set()),
     ("please render some options with opus", {"opus"}, set()),
+    pytest.param("Render a chat mockup with Opus", {"opus"}, set(),
+                 marks=pytest.mark.variant("an exchange word can just describe the thing to make")),
     ("Can you mock up the settings page with Opus?", {"opus"}, set()),
     pytest.param("Render some options, not with Opus", set(), {"opus"},
                  marks=pytest.mark.variant("a refusal in the with-a-model form withdraws")),

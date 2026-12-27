@@ -117,12 +117,13 @@ def _validate_message(message: ChatMessageDTO) -> None:
         raise ServiceError("invalid", "give text or attachments")
 
 
-def _note_typed(c, agent: Agent, holder: str, message: ChatMessageDTO) -> None:
+def _note_typed(db: DB, c, agent: Agent, message: ChatMessageDTO) -> None:
     """Words the person keyed into the box can name a model, so they are kept
-    before the message can reach the CLI. Only that: a queued draft answers
-    no visual offer, which is for the CLI's own report of it to say."""
+    before the message can reach the CLI, for whoever gets mail sent to
+    ``agent`` in this transaction. Only that: a queued draft answers no visual
+    offer, which is for the CLI's own report of it to say."""
     if agent.parent_id is None:
-        model_choice.note_person_words(c, holder, message.text, time.time())
+        model_choice.note_person_words(c, db.live_recipient_tx(c, agent.id), message.text, time.time())
 
 
 def send(db: DB, agent_id: str, message: ChatMessageDTO, *, typed: bool = False) -> ChatResultDTO:
@@ -140,7 +141,7 @@ def send(db: DB, agent_id: str, message: ChatMessageDTO, *, typed: bool = False)
         if supervisor.is_native_supervisor(agent):
             with db.tx() as c:      # the runner can claim it as soon as it is visible
                 if typed:
-                    _note_typed(c, agent, agent.id, message)
+                    _note_typed(db, c, agent, message)
                 _queue_native(db, agent, message)
             return ChatResultDTO(status="delivered")
         if _ready(db, agent) and not _items(db, agent.id):
@@ -201,7 +202,7 @@ def _deliver(db: DB, agent_id: str, message: ChatMessageDTO, *, typed: bool = Fa
     authorize()
     if typed:
         with db.tx() as c:
-            _note_typed(c, agent, agent.id, message)
+            _note_typed(db, c, agent, message)
 
     state = {}
 
@@ -298,7 +299,7 @@ def enqueue(db: DB, agent_id: str, message: ChatMessageDTO, *, typed: bool = Fal
         holder = db.live_recipient_tx(c, agent.id)
         _store(c, holder, [*_items(db, holder), item])
         if typed:
-            _note_typed(c, agent, holder, message)
+            _note_typed(db, c, agent, message)
     _changed(db, holder)
     return ChatResultDTO(status="queued", message_id=item["id"])
 

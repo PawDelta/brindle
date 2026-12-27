@@ -1,9 +1,10 @@
 """A model the person names in the app (the sentence rules are in test_routing)."""
 import asyncio
+import dataclasses
 
 import pytest
 
-from brindle import agents, config, mcp_server, tmux
+from brindle import agents, config, identity_lock, mcp_server, tmux
 from brindle import visual_offers as offers
 from brindle.daemon.routes_actions import chat_enqueue, chat_send, message_agent
 from test_routing import boss  # noqa: F401 - fixture: a supervisor in this repo
@@ -38,6 +39,30 @@ def test_message_box_words_count_at_the_paste(db, repo, boss, monkeypatch):
     monkeypatch.setattr(tmux, "pane_input", lambda *args, **kwargs: None)
     chat_send(db, {"id": "boss"}, {"text": "use fable", "typed": True})
     assert seen[0].startswith("Dry run")
+
+
+@pytest.mark.parametrize("send", [
+    chat_send,
+    pytest.param(message_agent, marks=pytest.mark.variant("the queued send path records on its own")),
+])
+def test_grant_follows_a_supervisor_replaced_during_the_send(db, repo, boss, monkeypatch, send):
+    monkeypatch.setattr(agents, "is_alive", lambda agent: True)
+    db.update_agent("boss", provider="native", headless=True)
+    db.add_agent(dataclasses.replace(db.get_agent("boss"), id="next"))
+    check = identity_lock.ensure
+
+    def replaced(agent):             # after the send looked the agent up
+        monkeypatch.setattr(identity_lock, "ensure", check)      # once
+        check(agent)
+        db.update_agent("boss", status="paused")
+        db.set_mark("boss", "session-transferred-to", "next")
+        with db.tx() as c:
+            c.execute("INSERT OR IGNORE INTO session_switches (root_id, to_provider, state, created_at) "
+                      "VALUES ('boss', 'native', 'handed_over', 0)")
+
+    monkeypatch.setattr(identity_lock, "ensure", replaced)
+    send(db, {"id": "boss"}, {"text": "use fable", "typed": True})
+    assert [r["root_id"] for r in db.conn.execute("SELECT root_id FROM person_model_grants")] == ["next"]
 
 
 def test_queued_draft_answers_no_visual_offer(db, repo, boss, monkeypatch):

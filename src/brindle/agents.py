@@ -5327,7 +5327,7 @@ def send_message(db: DB, to_id: str, body: str, sender_id: str | None = None,
         # One transaction: the runner can claim the message as soon as it is
         # visible, and a send that fails grants nothing.
         with db.tx() as c:
-            model_choice.note_person_words(c, agent.id, body, time.time())
+            model_choice.note_person_words(c, db.live_recipient_tx(c, agent.id), body, time.time())
             return send_message(db, agent.id, body, person=True, fold_visuals=fold_visuals)
     if person:
         _note_person_message(db, agent, body, fold_visuals=fold_visuals, typed=typed)
@@ -5390,7 +5390,7 @@ def send_answer(db: DB, root_id: str, text: str, *workers: str | None, fold_visu
         if _typed_to_native(db, root, typed):
             from brindle import model_choice
 
-            model_choice.note_person_words(c, root.id, text, time.time())
+            model_choice.note_person_words(c, db.live_recipient_tx(c, root.id), text, time.time())
         for recipient in [root, *recipients]:
             body = antigravity.format_delivered_message(text) if recipient.provider == "antigravity" else text
             message_id = db.enqueue(recipient.id, body, PERSON_SENDER,
