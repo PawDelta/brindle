@@ -2026,8 +2026,18 @@ def test_a_team_suggestion_is_listed_until_decided_and_undone(db, tmp_path, monk
     assert press(action="undo", expect="add:repo").status_code == 200
     with monkeypatch.context() as patch:
         patch.setattr(api, "decide", refuse)
-        assert press(**add).status_code == 409
-        assert learned_rules.written_team_rule(str(checkout), "sg_1")
+        path = learned_rules.written_team_rule(str(checkout), "sg_1")
+        prior = path.read_bytes()
+        assert press(**{**add, "text": "Use a different parser."}).status_code == 409
+        assert path.read_bytes() == prior
+
+        def edit_then_refuse(key, body):
+            learned_rules.write_team_rule(db, str(checkout), key, "Keep the later edit.")
+            refuse(key, body)
+
+        patch.setattr(api, "decide", edit_then_refuse)
+        assert press(**{**add, "text": "Use a different parser."}).status_code == 409
+        assert "Keep the later edit." in path.read_text()
     added = press(**add)
     assert added.status_code == 200, added.text
     assert Path(added.json()["committed"]).resolve().is_relative_to(checkout.resolve())

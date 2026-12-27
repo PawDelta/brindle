@@ -46,6 +46,7 @@ import uuid
 from collections.abc import Iterator
 from contextlib import ExitStack, contextmanager
 from dataclasses import dataclass, field
+from functools import partial
 from pathlib import Path
 from typing import Callable
 
@@ -671,11 +672,12 @@ def write_rule(repo_root: str, r: LearnedRule) -> Path:
     """Add ``r`` to learned.md: its text as an entry of the pack's prose, its
     mechanical checks merged into the pack's frontmatter lists."""
     with _pack_writer(repo_root) as path:
-        return _write_rule(path, r)
+        _write_rule(path, r)
+        return path
 
 
-def _write_rule(path: Path, r: LearnedRule, replaces: str | None = None) -> Path:
-    """``replaces``: the rule id whose entry this one takes the place of, in the same write."""
+def _write_rule(path: Path, r: LearnedRule, replaces: str | None = None) -> str:
+    """Write and return the new bullet, replacing the entry for ``replaces`` in the same write."""
     from brindle.profiles import _frontmatter, _list, _without_comment
 
     old = path.read_bytes().decode("utf-8") if path.is_file() else ""
@@ -738,7 +740,7 @@ def _write_rule(path: Path, r: LearnedRule, replaces: str | None = None) -> Path
         body = old.strip() or "Rules brindle learned from review findings that kept recurring in this repo:"
         text = "---\n" + "\n".join(header_lines) + "\n---\n" + body + "\n" + entry + "\n"
     _replace_file(path, text.encode("utf-8"))
-    return path
+    return entry
 
 
 # -- for the supervisor ---------------------------------------------------------------------
@@ -1082,17 +1084,19 @@ def rules_index(repo_root: str, address: str) -> dict:
     return {"repo": address, "hash": digest, "rules": rules}
 
 
-def remove_team_rule(db: DB, repo_root: str, suggestion: str) -> None:
-    """Remove the refused suggestion's entry while preserving the rest of the current pack."""
+def _restore_team_rule(db: DB, repo_root: str, written: bytes, prior: bytes | None) -> None:
+    """Undo this entry's write only while the pack still contains the exact line we wrote."""
     with _pack_writer(repo_root) as path:
         if not path.is_file():
             return
-        current = path.read_bytes()
-        entry = rb"^- .*; rule " + re.escape(suggestion.encode()) + rb"\)[ \t\r]*(?:\n|\Z)"
-        updated = re.sub(entry, b"", current, flags=re.M)
-        if updated == current:
+        lines = path.read_bytes().splitlines(keepends=True)
+        for i, line in enumerate(lines):
+            if line.rstrip(b"\r\n") == written:
+                lines[i] = prior + line[len(written):] if prior is not None else b""
+                break
+        else:
             return
-        _replace_file(path, updated)
+        _replace_file(path, b"".join(lines))
     push_index_quietly(db, repo_root)
 
 
@@ -1101,24 +1105,28 @@ def write_team_rule(db: DB, repo_root: str, suggestion: str, text: str, reviews:
     return path
 
 
-def write_team_rule_entry(db: DB, repo_root: str, suggestion: str, text: str, reviews: int = 0) -> tuple[Path, bool]:
+def write_team_rule_entry(db: DB, repo_root: str, suggestion: str, text: str,
+                          reviews: int = 0) -> tuple[Path, Callable[[], None] | None]:
     """A suggestion a person added with scope ``repo``: written to learned.md for them to commit
     (never committed or pushed here), then the index pushed. Safe to run again for the same suggestion:
     its entry is named by the whole id. One already in the pack with this text is left as it is (a replay
     after a stop between the write and the daemon's record of it); with other text (added again after an
-    Undo, or from another channel) it is replaced."""
+    Undo, or from another channel) it is replaced. Return the pack path and, if changed, a callback
+    that restores the prior entry on a definitive refusal."""
     now = time.time()
     r = LearnedRule(repo_root=repo_root, key=suggestion, profile="team", title="suggested in Team chat",
                     rule=text, checks=None, findings="[]", branches=json.dumps(list(range(max(0, reviews)))),
                     status="accepted", created_at=now, decided_at=now)
+    restore = None
     with _pack_writer(repo_root) as path:
-        created = written_team_rule(repo_root, suggestion) is None
-        written = [] if created else path.read_text(encoding="utf-8").splitlines()
-        same = f"- {_one_line(text)} (learned "
-        if not any(line.startswith(same) and line.endswith(f"; rule {suggestion})") for line in written):
-            _write_rule(path, r, replaces=suggestion)
+        lines = path.read_bytes().splitlines() if path.is_file() else []
+        suffix = f"; rule {suggestion})".encode()
+        prior = next((line for line in lines if line.startswith(b"- ") and line.rstrip(b" \t").endswith(suffix)), None)
+        if prior is None or not prior.startswith(f"- {_one_line(text)} (learned ".encode()):
+            written = _write_rule(path, r, replaces=suggestion)
+            restore = partial(_restore_team_rule, db, repo_root, written.encode(), prior)
     push_index_quietly(db, repo_root)
-    return path, created
+    return path, restore
 
 
 def written_team_rule(repo_root: str, suggestion: str) -> Path | None:

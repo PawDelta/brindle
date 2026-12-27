@@ -1870,7 +1870,7 @@ def _decide_locked(db: DB, org: str, sub: str, link: Any, want: Any, conv: str |
     # needs its repository from the server's undecided list and a checkout here before the server decides,
     # so a decision made meanwhile (or a stale Library) is refused without touching the server's record.
     committed = None
-    created = False
+    restore = None
     if want.action == "add" and want.scope == "repo":
         rule = _team_suggestion(link, suggestion)
         if not rule:
@@ -1883,14 +1883,14 @@ def _decide_locked(db: DB, org: str, sub: str, link: Any, want: Any, conv: str |
         branches = rule.get("branches")
         reviews = branches if isinstance(branches, int) else 0
         text = want.text or rule["text"]
-        path, created = learned_rules.write_team_rule_entry(db, root, suggestion, text, reviews)
+        path, restore = learned_rules.write_team_rule_entry(db, root, suggestion, text, reviews)
         committed = str(path)
     try:
         got = link.api.decide(suggestion, want.model_dump(exclude_none=True, exclude={"conv"}))
     except ChatError as e:
-        if created and e.status == 409 and e.code == "already_decided" and e.reply.get("decision") in (
+        if restore and e.status == 409 and e.code == "already_decided" and e.reply.get("decision") in (
                 "not_now", "add:org", "add:channel"):
-            learned_rules.remove_team_rule(db, root, suggestion)
+            restore()
         raise _refusal(e) from None
     if got.get("rule"):
         _refetch_library(org)
