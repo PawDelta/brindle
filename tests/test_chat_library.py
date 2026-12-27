@@ -421,6 +421,21 @@ def test_l2_linked_plan_review_details_follow_library_access(db, monkeypatch):
     assert allowed["review"]["can_sign_off"] is True
 
 
+def test_card_links_for_several_docs_answer_the_others_when_one_fails(db, monkeypatch):
+    class Api(LibraryApi):
+        def library_links(self, doc):
+            if doc == "doc_bad":
+                raise chat_link.ChatError(500, "server_error", "it broke")
+            return super().library_links(doc)
+
+    signed_in(monkeypatch, Api(convs={CONV: []}))
+    synced(db, CONV, [])
+    monkeypatch.setattr(analysis_docs, "api", _refused)
+    client = TestClient(Starlette(routes=CHAT_ROUTES))
+    docs = client.get("/v1/chat/library/doc_a/links", params={"also": "doc_bad,doc_c"}).json()["docs"]
+    assert {d: a["links"][0]["access"] for d, a in docs.items()} == {"doc_a": False, "doc_c": False}
+
+
 def test_linked_plan_summary_people_and_progress_require_library_access(db, monkeypatch):
     snapshot = {"doc": "doc_plan", "title": "Billing plan", "kind": "design"}
     plan = {"t": "message", "seq": 1, "id": f"{CONV}:1", "at": 1, "by": ME, "library": snapshot}
