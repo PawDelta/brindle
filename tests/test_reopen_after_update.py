@@ -2,10 +2,13 @@ import asyncio
 import threading
 from types import SimpleNamespace
 
+import pytest
+
 from brindle.daemon import events, lifecycle
 from brindle.db import Agent, Workspace
 
 
+@pytest.mark.variant("background checks must not compete with the sessions coming back after an update")
 def test_readiness_sweep_waits_until_session_recovery_finishes(monkeypatch):
     recovery = lifecycle.Recovery()
     recovery.sweeps_ready.clear()
@@ -68,6 +71,7 @@ def test_git_sweep_waits_for_recovery_then_processes_open_session_first_in_batch
     assert len(read_order) == 10
 
 
+@pytest.mark.variant("a sweep in batches must not forget the workspaces outside its batch")
 def test_git_observations_survive_batched_sweeps_for_idle_workspaces(db, tmp_path, monkeypatch):
     from brindle import status_cache
 
@@ -93,6 +97,7 @@ def test_git_observations_survive_batched_sweeps_for_idle_workspaces(db, tmp_pat
     assert "w" not in feed._changes.observed
 
 
+@pytest.mark.variant("a stuck recovery write must neither block the checks nor hold them past the deadline")
 def test_watch_and_git_feed_do_not_wait_on_recovery_record_write(db, tmp_path, monkeypatch):
     db.add_workspace(Workspace("w", "/repo", "w", "worktree", "w", "main", str(tmp_path), None, "w", 0))
     recovery = lifecycle.Recovery()

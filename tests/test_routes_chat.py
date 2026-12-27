@@ -68,6 +68,7 @@ def synced(db: DB, conv: str, events: list[dict]) -> None:
     chat_cache.apply_events(db, ORG, conv, events)
 
 
+@pytest.mark.variant("saved messages and search answer while a slow server request fills its pool")
 def test_saved_messages_do_not_wait_on_the_server(db, monkeypatch):
     from brindle import spawn
     from brindle.daemon import routes_chat
@@ -112,7 +113,11 @@ def test_saved_messages_do_not_wait_on_the_server(db, monkeypatch):
         asyncio.run(read())
 
 
-@pytest.mark.parametrize("during_refresh", ["nothing", "offline", "partial", pytest.param("removed", marks=pytest.mark.variant(
+@pytest.mark.parametrize("during_refresh", [
+    pytest.param("nothing", marks=pytest.mark.variant("Two opens of a saved thread must share one server check")),
+    pytest.param("offline", marks=pytest.mark.variant("A failed refresh keeps the saved replies, says so once, and recovers")),
+    pytest.param("partial", marks=pytest.mark.variant("A first open cut off between pages must keep what arrived as stale")),
+    pytest.param("removed", marks=pytest.mark.variant(
     "A refresh refusal must withdraw access to the saved thread for subsequent opens")),
     pytest.param("new_reply", marks=pytest.mark.variant(
         "A conversation update during a refresh must fetch a reply the first server answer missed"))])
@@ -228,7 +233,9 @@ def test_cached_thread_opens_while_one_refresh_checks_the_server(db, monkeypatch
         2 if during_refresh == "new_reply" else 1)
 
 
-@pytest.mark.parametrize("membership", ["created", pytest.param("starting", marks=pytest.mark.variant(
+@pytest.mark.parametrize("membership", [
+    pytest.param("created", marks=pytest.mark.variant("A channel just made here opens without asking the server again")),
+    pytest.param("starting", marks=pytest.mark.variant(
     "A restarted link must confirm membership before reading a previous link's cached replies")),
     pytest.param("offline", marks=pytest.mark.variant(
         "A failed bootstrap must leave earlier cached replies private and report a connecting state"))])
@@ -305,6 +312,7 @@ def test_threads_opened_together_after_a_restart_share_one_bootstrap(db, monkeyp
     assert api.calls.count(("bootstrap",)) == 1
 
 
+@pytest.mark.variant("a removed member must not read saved replies in the moment before they are deleted")
 def test_cached_thread_refuses_a_removed_member_before_the_cache_is_purged(db, monkeypatch):
     conv = "c_general"
     api = ThreadApi(convs={conv: []})

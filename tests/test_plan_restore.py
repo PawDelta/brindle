@@ -62,6 +62,7 @@ def test_restore_appends_a_copy_and_keeps_the_history_and_comments(db, session):
         assert visuals.kept_page(db, pid, rev).decode("utf-8") == page
 
 
+@pytest.mark.variant("rejected or unapproved as-built text must not become a saved version")
 def test_kept_plan_only_archives_as_built_text_after_approval(db, session):
     boss, _ = session
     visual_offers.person_spoke(db, boss, "Make a planning doc.")
@@ -91,6 +92,7 @@ def test_kept_plan_only_archives_as_built_text_after_approval(db, session):
     assert b"Text awaiting approval." in visuals.kept_page(db, pid, 3)
 
 
+@pytest.mark.variant("deleting a plan while a linked visual refreshes must leave no kept file behind")
 @pytest.mark.slow("exercise kept plan deletion against a concurrent refresh")
 def test_kept_plan_deletion_waits_for_failed_refresh_compensation(db, session, monkeypatch):
     from brindle import signin_pause

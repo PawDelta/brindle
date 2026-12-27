@@ -586,6 +586,7 @@ def test_a_visual_can_be_revised_past_the_old_cap_and_old_pages_are_pruned(db, s
     assert e.value.code == "not_found"
 
 
+@pytest.mark.variant("a full disk must not undo the published revision or damage the earlier copy")
 def test_a_kept_copy_that_cannot_be_updated_leaves_the_revision_and_the_earlier_copy(db, session, monkeypatch):
     _, boss, _ = session
     v = visuals.publish(db, boss, "Board", "<p>r1</p>")

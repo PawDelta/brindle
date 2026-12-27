@@ -38,6 +38,7 @@ def client():
         yield c
 
 
+@pytest.mark.variant("every version still reads back after its source page is pruned and its session deleted")
 def test_kept_visual_versions_outlive_pruning_and_session(db, kept_session, monkeypatch):
     ws, boss = kept_session
     monkeypatch.setattr(visuals, "KEEP_REVISIONS", 5)
@@ -59,6 +60,7 @@ def test_kept_visual_versions_outlive_pruning_and_session(db, kept_session, monk
         assert visuals.kept_page(db, current["id"], rev).decode() == content
 
 
+@pytest.mark.variant("a small edit to a large page is saved as the change, not as another whole page")
 def test_small_kept_edit_stores_only_its_change(db, kept_session):
     ws, boss = kept_session
     original = "<p>" + ("unchanged paragraph\n" * 1000) + "old</p>"
@@ -223,6 +225,7 @@ def test_unkeep_deletes_kept_versions(db, kept_session, monkeypatch, denied):
     assert db.conn.execute("SELECT COUNT(*) FROM kept_visual_versions WHERE visual_id=?", (current["id"],)).fetchone()[0] == 0
 
 
+@pytest.mark.variant("a first Keep the engine died in leaves a file no row names, which must go with the session")
 def test_removing_session_cleans_up_an_interrupted_first_keep(db, kept_session, monkeypatch):
     ws, boss = kept_session
     vid = visuals.publish(db, boss, "Board", "<p>one</p>")["id"]
@@ -275,6 +278,7 @@ def test_keep_succeeds_when_stage_row_cleanup_is_busy(db, kept_session, monkeypa
     assert visuals.kept_page(db, vid) == path
 
 
+@pytest.mark.variant("reading a kept doc must not wait on the lock a deletion holds")
 def test_kept_reads_can_finish_during_plan_deletion(db, kept_session, client, monkeypatch):
     _, boss = kept_session
     vid = _new_plan(db, boss)
@@ -294,6 +298,7 @@ def test_kept_reads_can_finish_during_plan_deletion(db, kept_session, client, mo
         assert client.get(f"{url}/versions").json()["current_rev"] == 1
 
 
+@pytest.mark.variant("an Unkeep and Keep part-way through a read must not serve another version in its place")
 def test_kept_page_does_not_substitute_an_earlier_version_after_rekeep(db, kept_session):
     ws, boss = kept_session
     vid = visuals.publish(db, boss, "Board", "<p>one</p>")["id"]
@@ -319,6 +324,7 @@ def test_kept_page_does_not_substitute_an_earlier_version_after_rekeep(db, kept_
     assert [item["rev"] for item in visuals.kept_versions(db, vid)] == [3, 1]
 
 
+@pytest.mark.variant("a doc kept before versions existed gains its first one without its text changing")
 @pytest.mark.parametrize("remove_session", [False, True])
 def test_matching_pre_version_bookmark_backfills_its_available_archive(db, kept_session, remove_session):
     ws, boss = kept_session
@@ -336,6 +342,7 @@ def test_matching_pre_version_bookmark_backfills_its_available_archive(db, kept_
     assert visuals.kept_page(db, current["id"], 1).decode() == "<p>still current</p>"
 
 
+@pytest.mark.variant("a revision that could not be saved must outlive pruning until it is")
 @pytest.mark.parametrize("remove_session", [False, True])
 def test_unarchived_revisions_survive_pruning_until_recovery(db, kept_session, monkeypatch, remove_session):
     ws, boss = kept_session
@@ -461,6 +468,7 @@ def test_kept_writing_plan_archives_its_first_proposal(db, kept_session):
     assert visuals.kept_page(db, visual_id, 2) == path.read_bytes()
 
 
+@pytest.mark.variant("a live draft at the same revision must not overwrite the only copy of the approved text")
 @pytest.mark.parametrize("refused", [False, True], ids=["safe-draft", "refused-draft"])
 def test_legacy_plan_bookmark_survives_same_revision_draft(db, kept_session, monkeypatch, refused):
     _, boss = kept_session
@@ -693,6 +701,7 @@ def test_invalid_kept_ids_do_not_create_lock_files(db):
     assert not lock_dir.exists()
 
 
+@pytest.mark.variant("an Unkeep waiting on a refresh whose commit fails still removes every file")
 def test_failed_kept_row_commit_leaves_the_file_for_unkeep(db, kept_session, monkeypatch):
     _, boss = kept_session
     current = visuals.publish(db, boss, "Board", "<p>one</p>")
