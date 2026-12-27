@@ -598,6 +598,41 @@ def _one_line(text: str) -> str:
     return " ".join(text.split())
 
 
+_REPORT_MARKS = re.compile(r"(?:[\w.-]+/){2,}[\w.-]+|[\w-]+\.(?:py|tsx?|jsx?|md|go|rs|json|ya?ml)\b|:\d+\b")
+
+
+def _reads_as_guidance(text: str) -> bool:
+    """False for wording that names a location (a path, a file, a line): that is a one-off report, not
+    guidance for next time."""
+    return not _REPORT_MARKS.search(text)
+
+
+def _copies(rule_text: str, finding: str) -> bool:
+    """Whether a group's rule quotes a finding's own words (normalised), which makes it the report itself."""
+    rule, words = _norm(rule_text), _norm(finding)
+    return len(rule) >= 20 and rule in words
+
+
+def _summary(title: str, rule_text: str) -> str | None:
+    """``Rule for next time: <title>. <rule>`` within SUMMARY_CHARS. The title is capped, and the rule is
+    filled in whole words into the room left, so a long first sentence can't push it out. None when no
+    word of the rule fits."""
+    head = mask(f"Rule for next time: {_words(mask(_one_line(title)), TITLE_CHARS)}.") + " "
+    body = _words(mask(_one_line(rule_text)), SUMMARY_CHARS - len(head))
+    return head + body if body else None
+
+
+def _words(text: str, limit: int) -> str:
+    """The whole words of ``text`` that fit in ``limit`` characters, in order; never a word cut in two."""
+    out = ""
+    for word in text.split():
+        grown = f"{out} {word}" if out else word
+        if len(grown) > limit:
+            break
+        out = grown
+    return out
+
+
 _pack_lock = threading.Lock()
 
 
@@ -746,6 +781,7 @@ def refresh_later(repo_root: str) -> None:
 
 FINDINGS_PER_CALL = 50
 SUMMARY_CHARS = 500
+TITLE_CHARS = 120
 INDEX_TEXT = 4000
 
 
@@ -864,7 +900,7 @@ class Team:
         except Exception:  # noqa: BLE001 -- the grouping goes on with the local groups alone
             log.debug("brindle: couldn't read the pooled findings", exc_info=True)
             return []
-        return [{"key": f["key"], "summary": _one_line(str(f.get("summary") or ""))[:SUMMARY_CHARS]}
+        return [{"key": f["key"], "summary": _words(_one_line(str(f.get("summary") or "")), SUMMARY_CHARS)}
                 for f in got if isinstance(f, dict) and isinstance(f.get("key"), str)
                 and re.fullmatch(r"[0-9a-f]{16,64}", f["key"])]
 
@@ -874,8 +910,12 @@ class Team:
         repository is still linked (checked before each call). Returns how many were sent. A group's title and rule were worded from findings beyond its own: the grouping copies one
         wording to a group per profile, and a later match carries an existing group's wording to another
         profile's. So the wording's sources are the findings of every group in the repository with the
-        same title, as titles are saved (masked); when any of them isn't known to be shareable, or the
-        group isn't saved to trace them by, a finding goes up in its own words."""
+        same title, as titles are saved (masked). The summary is the group's title and rule, phrased as
+        guidance for next time, and only when every one of those sources is known to be shareable. A
+        finding whose group can't be traced, or whose wording came from a finding that isn't shareable, is
+        not sent at all: its own words are never sent, since they can carry a private session's detail
+        (paths, branch names, a one-off report) and the group's wording is the only text that reads as a
+        rule."""
         def as_saved(title: str) -> str:
             return _norm(mask(title or ""))   # saved titles are masked: mask both sides so they compare alike
 
@@ -889,6 +929,9 @@ class Team:
             grouped[f.id] = None if own is None else (
                 worded.get(as_saved(own.title), set()) | worded.get(as_saved(rule.title), set())
                 | {i for i in _ids(rule.findings) if isinstance(i, int)} | {f.id})
+        texts: dict[str, list[str]] = {}       # each group's findings' own words, to refuse a rule that quotes them
+        for f, rule, _matched in filed:
+            texts.setdefault(rule.key, []).append(f.text)
         sent = 0
         for start in range(0, len(filed), FINDINGS_PER_CALL):
             batch = filed[start:start + FINDINGS_PER_CALL]
@@ -898,12 +941,16 @@ class Team:
             with _shareable(self.db, ids, self.org) as shareable:
                 rows = []
                 for f, rule, matched in batch:
-                    if f.id not in shareable:
-                        continue
                     sources = grouped[f.id]
-                    words = f"{rule.title}: {rule.rule}" if sources is not None and sources <= shareable else f.text
+                    if f.id not in shareable or sources is None or not sources <= shareable:
+                        continue
+                    guided = bool(rule.rule) and _reads_as_guidance(rule.title) and _reads_as_guidance(rule.rule)
+                    quoted = any(_copies(rule.rule, text) for text in texts.get(rule.key, []))
+                    summary = _summary(rule.title, rule.rule) if guided and not quoted else None
+                    if summary is None:
+                        continue
                     rows.append({"key": matched or finding_key(self.address, anchor_of(rule)), "branch": f.branch,
-                                 "summary": mask(_one_line(words))[:SUMMARY_CHARS], "seen_at": int(time.time())})
+                                 "summary": summary, "seen_at": int(time.time())})
                 if not rows:
                     continue
                 if not self.linked():
@@ -917,6 +964,7 @@ class Team:
         still linked when it is sent (read after the index is built, which can outlast the link): True
         when sent."""
         from brindle import chat_cache
+        from brindle.pro.chat_link import cache_lock
 
         if not self.linked():
             return False
@@ -927,7 +975,9 @@ class Team:
         if not self.linked():
             return False
         self.api.push_index(index)
-        chat_cache.set_person(self.db, org, f"index:{self.address}", index["hash"])
+        with cache_lock:
+            if self.linked():
+                chat_cache.set_person(self.db, org, f"index:{self.address}", index["hash"])
         return True
 
 
@@ -958,7 +1008,7 @@ def _team(db: DB, repo_root: str, api=None) -> Team | None:
         if not account:
             return None
         org, sub = account
-        if api is not None and api.org != org:
+        if api is not None and (api.org != org or getattr(api, "pinned_sub", None) not in (None, sub)):
             return None
         if not _same_account(db, org, sub):
             return None
@@ -1036,8 +1086,14 @@ def rules_index(repo_root: str, address: str) -> dict:
 
 
 def write_team_rule(db: DB, repo_root: str, suggestion: str, text: str, reviews: int = 0) -> Path:
+    path = write_team_rule_file(repo_root, suggestion, text, reviews)
+    push_index_quietly(db, repo_root)
+    return path
+
+
+def write_team_rule_file(repo_root: str, suggestion: str, text: str, reviews: int = 0) -> Path:
     """A suggestion a person added with scope ``repo``: written to learned.md for them to commit
-    (never committed or pushed here), then the index pushed. Safe to run again for the same suggestion:
+    (never committed or pushed here). Safe to run again for the same suggestion:
     its entry is named by the whole id. One already in the pack with this text is left as it is (a replay
     after a stop between the write and the daemon's record of it); with other text (added again after an
     Undo, or from another channel) it is replaced."""
@@ -1050,7 +1106,6 @@ def write_team_rule(db: DB, repo_root: str, suggestion: str, text: str, reviews:
         same = f"- {_one_line(text)} (learned "
         if not any(line.startswith(same) and line.endswith(f"; rule {suggestion})") for line in written):
             _write_rule(path, r, replaces=suggestion)
-    push_index_quietly(db, repo_root)
     return path
 
 

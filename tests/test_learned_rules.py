@@ -524,7 +524,7 @@ def test_r2_a_repo_no_channel_of_the_org_links_shares_nothing(db, tmp_path, pro,
     assert f"rule {s.key}" in learned_pack_path(root).read_text()
 
 
-def _public_reviews(db, root, branches=("feat/a", "feat/b", "feat/c")):
+def _public_reviews(db, root, branches=("feat/a", "feat/b", "feat/c"), summary="bare except"):
     """A public session's reviewer on each branch, each asking for the same change: findings known to be
     shareable."""
     from brindle.db import Agent, Workspace
@@ -536,7 +536,7 @@ def _public_reviews(db, root, branches=("feat/a", "feat/b", "feat/c")):
     for b in branches:
         db.add_agent(Agent(f"r-{b}", "ws-public", "reviewer", "claude", "lead-public", "review", "done", "",
                            None, 0))
-        review(db, root, b, "bare except", reviewer=f"r-{b}")
+        review(db, root, b, summary, reviewer=f"r-{b}")
 
 
 @pytest.mark.variant("Channel membership can disappear during grouping without an account change")
@@ -708,9 +708,10 @@ def test_r2_private_batch_rechecks_findings_and_shared_wording(db, tmp_path, pro
     monkeypatch.setattr(team, "upload_findings", send)
     learned_rules.refresh(db, root, FakeModel(
         lambda ids: bare_except(ids[:2]) + bare_except(ids[2:], title="secret billing issue")))
-    [(_, first), (_, second)] = team.uploads
+    # The second batch's group was worded by "changing", which went private during the first upload: the
+    # public finding in that group is not sent, in its own words or otherwise.
+    [(_, first)] = team.uploads
     assert [r["branch"] for r in first] == ["a", "b"]
-    assert [(r["branch"], r["summary"]) for r in second] == [("public", "issue on public")]
 
 
 def _switch_private_elsewhere(db_path, root_id, barrier, conn):
@@ -801,7 +802,8 @@ def _private_session(db, root, branch):
 def test_r2_private_cleanup_after_failed_grouping_keeps_findings_back(db, tmp_path, pro, team, gone):
     """The grouping failed while a private session was live; by the next refresh its workspace (or its lead) is
     gone. Its finding has no known owner now and stays on this machine; a public one the grouping put with it
-    still goes up, in its own words, not the group's, which the private finding helped word."""
+    is not sent either: the group's wording came partly from the private finding, and the public finding's own
+    words are never sent."""
     from brindle.db import Agent, Workspace
 
     root = str(tmp_path)
@@ -826,9 +828,52 @@ def test_r2_private_cleanup_after_failed_grouping_keeps_findings_back(db, tmp_pa
     # A title the saved group holds masked: the wording is traced by its saved form, not the model's.
     title = "bare except in secret-billing-svc https://user:demo@example.org"
     learned_rules.refresh(db, root, FakeModel(lambda ids: bare_except(ids, title=title)))
-    [(_repo, uploaded)] = team.uploads
-    assert [r["branch"] for r in uploaded] == ["feat/pub"]
-    assert "secret-billing-svc" not in uploaded[0]["summary"]
+    assert team.uploads == []
+
+
+def test_r2_a_group_rule_longer_than_its_first_sentence_budget_keeps_whole_guidance_words(db, tmp_path, pro, team):
+    """A first sentence longer than the room after the title is cut at a word, and the guidance survives: the
+    title's own full stop is not taken as the cut."""
+    root = str(tmp_path)
+    _public_reviews(db, root)
+    long_rule = "Always guard the shared cache with a lock and " + "release it before any slow call " * 30 + "."
+    title = "handler errors " * 30                  # longer than the title cap
+
+    learned_rules.refresh(db, root, FakeModel(lambda ids: [{"title": title, "rule": long_rule, "findings": ids}]))
+
+    [(_repo, rows)] = team.uploads
+    summary = rows[0]["summary"]
+    assert len(summary) <= learned_rules.SUMMARY_CHARS
+    assert summary.startswith("Rule for next time: handler errors")
+    assert summary.split()[-1] in long_rule.split()          # cut at a whole word, not mid-word
+
+
+@pytest.mark.variant("the model copied a finding word for word into the rule: private review text was sent")
+def test_r2_a_group_rule_that_quotes_a_finding_is_not_sent(db, tmp_path, pro, team):
+    """A model that copies a finding's own report into the group's rule: the report itself is not sent."""
+    root = str(tmp_path)
+    report = "The second Add immediately commits the stale draft after Undo."
+    _public_reviews(db, root, summary=report)
+
+    learned_rules.refresh(db, root, FakeModel(lambda ids: [{"title": "stale draft", "rule": report,
+                                                            "findings": ids}]))
+
+    assert team.uploads == []
+
+
+@pytest.mark.variant("the model wrote a one-off report, with a file and branch, as the rule")
+def test_r2_a_group_rule_that_names_a_location_is_a_report_and_is_not_sent(db, tmp_path, pro, team):
+    """The model put a one-off report in a group's rule field, naming a file and line: it doesn't read as
+    guidance for next time, so the group's findings are not sent with it."""
+    root = str(tmp_path)
+    _public_reviews(db, root)
+
+    def report(ids):
+        return [{"title": "bare except", "rule": "Fix src/brindle/learned_rules.py:12 in feat/a.",
+                 "findings": ids}]
+    learned_rules.refresh(db, root, FakeModel(report))
+
+    assert team.uploads == []
 
 
 def test_r2_private_cleanup_a_reused_branch_shares_only_its_public_finding(db, tmp_path, pro, team,
@@ -871,8 +916,8 @@ def test_r2_private_cleanup_a_reused_branch_shares_only_its_public_finding(db, t
 def test_r2_a_session_older_than_activation_shares_only_with_consent(db, tmp_path, pro, team, shared):
     """A session that finished before Team chat came on here was never offered and has no chat row: the
     person never shared it, so its finding stays on this machine, and a public finding the grouping put with
-    it goes up in its own words, not the group's, which the old finding helped word. Shared by the person for
-    this activation, it goes up like any other."""
+    it is not sent either, since the old finding helped word the group. Shared by the person for this
+    activation, both go up like any other."""
     from brindle import chat_cache
     from brindle.db import Agent, Workspace
     from brindle.pro import session_log
@@ -893,9 +938,8 @@ def test_r2_a_session_older_than_activation_shares_only_with_consent(db, tmp_pat
     team.uploads.clear()
 
     learned_rules.refresh(db, root, FakeModel(lambda ids: bare_except(ids, title="bare except in secret-billing-svc")))
-    [(_repo, uploaded)] = team.uploads
-    assert sorted(r["branch"] for r in uploaded) == (["feat/new", "feat/old"] if shared else ["feat/new"])
-    assert any("secret-billing-svc" in r["summary"] for r in uploaded) == shared
+    sent = [r for _repo, rows in team.uploads for r in rows]
+    assert sorted(r["branch"] for r in sent) == (["feat/new", "feat/old"] if shared else [])
 
 
 def test_rules_index_skips_linked_pack_and_linked_directories(tmp_path):

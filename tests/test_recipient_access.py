@@ -81,20 +81,27 @@ def test_access_request_reaches_author(db, lib, app, monkeypatch, action):
     response = app.post(f"/v1/shared-designs/{DOC}/access-requests", json={"role": "edit"})
     assert response.status_code == 200
 
-    class Feed:
-        def call(self, *args, **kwargs):
-            return 200, {"items": queued}
+    def resolve(form, headers):
+        queued.clear()
+        lib.permissions["user_1"] = {"can_edit": action == "grant"}
+        return 200, lib.view()
 
-    monkeypatch.setattr(review_queue, "account", lambda *a: (Feed(), "u_author", "token"))
+    _, store = analysis_docs._session()
+    monkeypatch.setattr(credentials, "default_store", lambda: store)
+    _signed_in(lib.calls, store, sub=lib.author, features=list(TEAM_LOGIN))
+    lib.calls.routes[f"GET {inbox_team.FEED}"] = lambda f, h: (200, {"items": list(queued)})
     inbox_team.clear()
     try:
         inbox_team.poll(db)
-        row, = inbox_team.items("u_author")
-        assert row.from_person.sub == "user_1" and row.access_role == "edit"
-        assert row.inbox_group == "needs_you"
-        lib.calls.routes[f"POST {DESIGN}/access-requests/user_1/{action}"] = lambda f, h: (
-            lib.permissions.update({"user_1": {"can_edit": action == "grant"}}) or 200, lib.view())
-        resolved = app.post(f"/v1/shared-designs/{DOC}/access-requests/user_1/{action}", json={"role": row.access_role})
-        assert resolved.status_code == 200 and resolved.json()["can_edit"] is (action == "grant")
+        [row] = [item for item in app.get("/v1/inbox").json() if item["kind"] == inbox_team.ACCESS]
+        assert row["from_person"]["sub"] == "user_1" and row["access_role"] == "edit"
+        assert row["inbox_group"] == "needs_you"
+        lib.calls.routes[f"POST {DESIGN}/access-requests/user_1/{action}"] = resolve
+        resolved = app.post(f"/v1/shared-designs/{DOC}/access-requests/user_1/{action}", json={"role": row["access_role"]})
+        assert resolved.status_code == 200
+        assert row["item_key"] not in {item["item_key"] for item in app.get("/v1/inbox").json()}
+
+        _signed_in(lib.calls, store, sub="user_1", features=list(TEAM_LOGIN))
+        assert app.get(f"/v1/shared-designs/{DOC}").json()["can_edit"] is (action == "grant")
     finally:
         inbox_team.clear()

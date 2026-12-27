@@ -81,7 +81,6 @@ const tag = () => Math.random().toString(36).slice(2, 8);
 
 const sidebar = (p: Page) => p.getByRole("complementary", { name: "Sidebar" });
 const sidebarRow = (who: Who, conv: string): Locator => page(who).locator(`[data-testid="chat-groups"] button[data-conv="${conv}"]`);
-const inboxBadge = (p: Page) => sidebar(p).getByTestId("inbox-badge");
 
 /* The open conversation's message whose words are `text`. */
 const messageRow = (p: Page, text: string): Locator =>
@@ -131,7 +130,8 @@ async function orgSet(p: Page, id: string, name: string, value: string) {
   await row.getByRole("button", { name: `Change ${name}` }).click();
   await expect(row).toHaveAttribute("data-state", "editing");
   await row.getByRole("radio", { name: new RegExp(`^${value}\\b`) }).check();
-  await row.getByRole("button", { name: "Save for everyone" }).click();
+  // Turning Team chat off is confirmed by a button of its own.
+  await row.getByRole("button", { name: /^(Save for everyone|Turn team chat off)$/ }).click();
   await expect(row).toHaveAttribute("data-state", "reading");
   await expect(row).toContainText(value);
 }
@@ -216,16 +216,19 @@ test.afterAll(async () => {
   for (const who of ["owner", "member"] as const) await people[who]?.context.close();
 });
 
-/* The member's create form, opened from the sidebar. */
-async function createForm(member: Page): Promise<Locator> {
+/* The member's Channels page, from the sidebar's "+" beside Channels, with `name` typed for a new channel:
+   it offers the kinds of channel they may ask for. */
+async function newChannel(member: Page, name: string): Promise<Locator> {
   await leaveSettings(member);
-  await sidebar(member).getByRole("button", { name: "Create a channel" }).click();
-  const form = member.getByTestId("create-channel");
-  await expect(form.getByRole("radio", { name: /Open/ })).toBeVisible();
-  return form;
+  await sidebar(member).getByRole("button", { name: "Find or create a channel" }).click();
+  const channels = member.getByRole("region", { name: "Channels" });
+  await channels.getByRole("button", { name: "New channel" }).click();
+  await channels.getByRole("textbox", { name: "Name the new channel" }).fill(name);
+  await expect(channels.getByRole("button", { name: "Create open channel" })).toBeVisible();
+  return channels;
 }
 
-test("UC-34 [org-settings, channel-policy] the owner, behind their name, limits channels to admins and turns private channels off with Save, kept after a reload; the member has no Organization settings and creating a channel is refused", async () => {
+test("UC-34 [org-settings, channel-policy] the owner, behind their name, limits channels to admins and turns private channels off with Save, kept after a reload; the member can change no organization setting and creating a channel is refused", async () => {
   const owner = page("owner"), member = page("member");
   try {
     await settings(owner, "Organization");
@@ -238,17 +241,18 @@ test("UC-34 [org-settings, channel-policy] the owner, behind their name, limits 
     await expect(owner.getByTestId("org-setting-create_channels")).toContainText("Admins only");
     await expect(owner.getByTestId("org-setting-private_channels")).toContainText("Off");
 
-    // The member is no admin: Settings has no Organization for them.
-    await settings(member, "Notifications");
-    await expect(sidebar(member).getByRole("tablist", { name: "Settings" }).getByRole("tab", { name: "Organization" })).toHaveCount(0);
+    // The member is no admin: their Organization tab only reads them a policy, with none of these rows.
+    await settings(member, "Organization");
+    const theirs = member.getByRole("tabpanel", { name: "Organization" });
+    await expect(theirs.locator("[data-state]").first()).toBeVisible();
+    for (const id of ["create_channels", "private_channels"]) await expect(theirs.getByTestId(`org-setting-${id}`)).toHaveCount(0);
+    await expect(theirs.getByRole("button", { name: /^Change / })).toHaveCount(0);
 
-    // The member creates an open channel: refused in the form, and no such channel on either sidebar.
-    const form = await createForm(member);
+    // The member creates an open channel: refused on the page, and no such channel on either sidebar.
     const name = `not-allowed-${tag()}`;
-    await form.getByPlaceholder("e.g. search").fill(name);
-    await form.getByRole("button", { name: "Create" }).click();
-    await expect(form.getByRole("alert")).toBeVisible();
-    await form.getByRole("button", { name: "Cancel" }).click();
+    const channels = await newChannel(member, name);
+    await channels.getByRole("button", { name: "Create open channel" }).click();
+    await expect(channels.getByRole("alert")).toBeVisible();
     for (const who of ["member", "owner"] as const) {
       await expect(page(who).getByRole("list", { name: "Channels" }).getByRole("button", { name: new RegExp(name) })).toHaveCount(0);
     }
@@ -261,7 +265,7 @@ test("UC-34 [org-settings, channel-policy] the owner, behind their name, limits 
   }
 });
 
-test("UC-34 [org-settings, channel-policy] with private channels switched off by the owner, the member's create form offers no Private", async () => {
+test("UC-34 [org-settings, channel-policy] with private channels switched off by the owner, the member is offered no Private channel", async () => {
   const owner = page("owner"), member = page("member");
   try {
     await settings(owner, "Organization");
@@ -269,9 +273,8 @@ test("UC-34 [org-settings, channel-policy] with private channels switched off by
     // The member's screen opened again, as a person comes back to it.
     await member.reload();
     await ready(member);
-    const form = await createForm(member);
-    await expect(form.getByRole("radio", { name: /Private/ })).toHaveCount(0);
-    await form.getByRole("button", { name: "Cancel" }).click();
+    const channels = await newChannel(member, `open-only-${tag()}`);
+    await expect(channels.getByRole("button", { name: "Create private channel" })).toHaveCount(0);
   } finally {
     await resetSettings();
   }
@@ -391,7 +394,7 @@ test("UC-61, UC-60 [channel, sidebar] the member mutes the channel from its head
   await expect(row).not.toHaveAttribute("data-muted", "true");
 });
 
-test("UC-62 [notifications, sidebar] the member pauses notifications; the owner's @mention still marks the channel and raises the Inbox number; Resume now ends the pause", async () => {
+test("UC-62 [notifications, sidebar] the member pauses notifications; the owner's @mention still marks the channel, the pause survives a reload and Resume now ends it", async () => {
   const { conv } = await channel();
   const owner = page("owner"), member = page("member");
   await leaveSettings(member);
@@ -402,14 +405,12 @@ test("UC-62 [notifications, sidebar] the member pauses notifications; the owner'
   await expect(state).toHaveAttribute("data-state", "paused");
   await leaveSettings(member);
 
-  const before = Number((await inboxBadge(member).textContent().catch(() => "0")) || 0);
   await sidebarRow("owner", conv).click();
   const words = `while you are paused ${tag()}`;
   await mention(owner, await handleOf("member"), words);
   const row = sidebarRow("member", conv);
   await expect(row).toHaveAttribute("data-mark", "mention");
-  await expect(inboxBadge(member)).toHaveText(String(before + 1));
-  await expect(member.locator('[data-testid="chat-row"][data-kind="chat_mention"]').filter({ hasText: words })).toHaveCount(1);
+  await expect(row.getByTestId("conv-count")).toHaveText("1");
 
   // Kept after a reload, then ended.
   await member.reload();
@@ -429,13 +430,20 @@ test("UC-62 [notifications, sidebar] while notifications are paused, a Paused ma
   await leaveSettings(member);
   await settings(member, "Notifications");
   const state = member.getByTestId("pause-state");
+  // A step before this one that failed may have left the pause on.
+  await expect(state).toHaveAttribute("data-state", /^(on|paused)$/);
+  if ((await state.getAttribute("data-state")) === "paused") await state.getByRole("button", { name: "Resume now" }).click();
+  await expect(state).toHaveAttribute("data-state", "on");
   await state.getByRole("button", { name: "For an hour" }).click();
   await expect(state).toHaveAttribute("data-state", "paused");
+  // The foot's marker is an icon; its word shows only where the foot is wide enough.
+  const marker = sidebar(member).getByRole("group", { name: "Sidebar foot" }).locator("[data-paused]");
   try {
-    await expect(sidebar(member).getByText("Paused", { exact: true })).toBeVisible();
+    await expect(marker).toBeVisible();
   } finally {
     await state.getByRole("button", { name: "Resume now" }).click();
     await expect(state).toHaveAttribute("data-state", "on");
+    await expect(marker).toHaveCount(0);
     await leaveSettings(member);
   }
 });
@@ -671,6 +679,7 @@ test("UC-30 [session-tag] the owner's session, selected in the sidebar's Session
   const s = await session();
   const owner = page("owner"), member = page("member");
   await leaveSettings(owner);
+  await sidebar(owner).locator('[data-place="sessions"]').click();
   const entry = sidebar(owner).getByTestId(`tree-session-${s.root}`);
   await expect(entry).toBeVisible();
   await entry.getByTestId("session-title").click();
