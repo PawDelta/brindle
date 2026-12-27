@@ -912,10 +912,8 @@ def _unarchived_revisions(db: DB, v: dict, current_rev: int) -> bool:
     if v["kind"] == "plan":
         from brindle import plan_docs
 
-        revisions = [row[0] for row in db.conn.execute(
-            f"SELECT rev FROM plan_revisions WHERE plan_id=? AND {plan_docs.REVISION}", (v["id"],))]
-        if not revisions and current_rev:
-            revisions = [current_rev]
+        plan = {"id": v["id"], "rev": current_rev}
+        revisions = [r["rev"] for r in plan_docs._history(db, plan, numbers_only=True) if r["rev"]]
     else:
         revisions = [rev for rev in range(1, v["rev"] + 1)
                      if page_path(v["repo_root"], v["root_id"], v["id"], rev).is_file()]
@@ -950,9 +948,10 @@ def _prune_source_revisions_locked(db: DB, v: dict) -> None:
         log.warning("brindle: couldn't prune old revisions for %s", v["id"], exc_info=True)
 
 
-def _save_kept_versions(c, v: dict, current_rev: int, current_html: str,
+def _save_kept_versions(db: DB, v: dict, current_rev: int,
                         bookmark: tuple[int, bytes, float] | None) -> bool:
     """Archive available revisions and the old bookmark, refusing each secret-bearing page."""
+    c = db.conn
     rows = c.execute("SELECT rev, saved, checksum, payload FROM kept_visual_versions WHERE visual_id=? ORDER BY rev",
                      (v["id"],)).fetchall()
     existing = {row["rev"]: row["saved"] for row in rows}
@@ -960,18 +959,14 @@ def _save_kept_versions(c, v: dict, current_rev: int, current_html: str,
     if v["kind"] == "plan":
         from brindle import plan_docs, plans
 
-        plan_rows = c.execute("SELECT rev, author, COALESCE(title, ?) AS title, markdown, created_at"
-                              f" FROM plan_revisions WHERE plan_id=? AND {plan_docs.REVISION}",
-                              (v["title"], v["id"])).fetchall()
-        for r in plan_rows:
-            if r["rev"] not in existing:
-                revisions[r["rev"]] = (r["author"], plans._page(r["title"], r["markdown"]), r["created_at"])
+        for r in plan_docs._history(db, {"id": v["id"], "rev": current_rev}):
+            if r["rev"] and r["rev"] not in existing:
+                title = r["title"] if r["title"] is not None else v["title"]
+                revisions[r["rev"]] = (r["author"], plans._page(title, r["markdown"]), r["created_at"])
         # A legacy bookmark may be the only record of the page before a live draft edit.
         if bookmark is not None and bookmark[0] not in existing and bookmark[0] not in revisions:
             rev, content, at = bookmark
             revisions[rev] = (None, content.decode("utf-8"), at)
-        if not plan_rows and current_rev and current_rev not in existing:
-            revisions.setdefault(current_rev, (v["by_agent"], current_html, None))
     else:
         for rev in range(1, v["rev"] + 1):
             source = page_path(v["repo_root"], v["root_id"], v["id"], rev)
@@ -1121,7 +1116,7 @@ def _keep_locked(db: DB, visual_id: str, *, refresh: bool = False) -> dict | Non
             archive_first = (bookmark is not None and old_page != data and not refused_page
                              and c.execute("SELECT 1 FROM kept_visual_versions WHERE visual_id=? AND rev=?",
                                            (v["id"], bookmark[0])).fetchone() is None)
-            archive_changed = _save_kept_versions(c, v, rev, html, bookmark)
+            archive_changed = _save_kept_versions(db, v, rev, bookmark)
             if archive_first:
                 # Once the file is replaced it may no longer match had["rev"],
                 # even if the transaction updating the bookmark rolls back.
@@ -1229,12 +1224,10 @@ def kept_history(db: DB, kept_id: str) -> dict:
 def kept_page(db: DB, kept_id: str, rev: int | None = None) -> Path | bytes:
     k = get_kept(db, kept_id)
     if rev is not None:
-        row = db.conn.execute("SELECT saved FROM kept_visual_versions WHERE visual_id=? AND rev=?",
-                              (kept_id, rev)).fetchone()
-        if row is None or not row["saved"]:
-            raise ServiceError("not_found", "no such saved kept version", 404)
         rows = db.conn.execute("SELECT rev, saved, checksum, payload FROM kept_visual_versions"
                                " WHERE visual_id=? AND rev<=? ORDER BY rev", (kept_id, rev)).fetchall()
+        if not rows or rows[-1]["rev"] != rev or not rows[-1]["saved"]:
+            raise ServiceError("not_found", "no such saved kept version", 404)
         value = None
         for value in _saved_texts(rows):
             pass
