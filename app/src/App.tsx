@@ -38,7 +38,7 @@
 
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { reportFunnelStep, sendActivePingOnOpen } from "./api/activePing";
-import { DaemonError, type DaemonClient, type Meta, type ProviderInstalled } from "./api/client";
+import { DaemonError, type DaemonClient, type Meta, type Note, type ProviderInstalled } from "./api/client";
 import { plain } from "./api/wording";
 import { startupStep } from "./api/startup";
 import { DaemonContext } from "./api/context";
@@ -58,6 +58,7 @@ import { readWalkthroughDone, Walkthrough, type WalkthroughStep } from "./compon
 import { TerminalPanel, TerminalProvider, shellPlace } from "./components/TerminalPanel";
 import { alert, button } from "./components/ui";
 import { escapeOwned } from "./escape";
+import { StayContext, WarnContext } from "./stay";
 import { HOME, inLibrary, inProfileRail, inRail, libraryView, readLastSession, settingsTab, writeLastSession, type Route, type SessionRef, type SheetRef } from "./routes";
 import { ChannelView } from "./screens/Chat/ChannelView";
 import { ChannelsPage } from "./screens/Chat/ChannelsPage";
@@ -69,6 +70,7 @@ import { InboxScreen } from "./screens/Inbox";
 import { InboxDesign } from "./screens/Inbox/InboxDesign";
 import { KnowledgeScreen } from "./screens/Knowledge";
 import { NewSession } from "./screens/New";
+import { createNewDraft, NewDraftContext } from "./screens/New/draft";
 import { BrindleSignIn, Onboarding, Permissions, Starting, markOnboarded, onboarded, readOnboarded } from "./screens/Onboarding";
 import { AgentsScreen } from "./screens/Agents";
 import { MediaScreen, MediaSidebar, useMediaEnabled } from "./media";
@@ -393,10 +395,24 @@ function Shell({ store, client, refresh, initialRoute, openUrl = openExternal, p
       setSettingsFrom(null);
     }
     if (inLibrary(to) && (!from || !inLibrary(from))) libraryFrom.current = from && inProfileRail(from) ? from : null;
+    moves.current += 1;
     setVisit((n) => n + 1);
     setRoute(to.screen === "shared-design" && to.workRequest && !to.from && from
       ? { ...to, from: from.screen === "inbox" ? { ...from, workRequest: to.workRequest } : from }
       : to);
+  }, []);
+  // Counted as each move is made, not as it is drawn: one just made is already a move.
+  const moves = useRef(0);
+  const stay = useCallback(() => {
+    const at = moves.current;
+    return () => moves.current === at;
+  }, []);
+  const [newDraft] = useState(createNewDraft);
+  // Warnings of starts and resumes that went through, until dismissed: they stay across pages.
+  const [warnings, setWarnings] = useState<string[]>([]);
+  const warn = useCallback((notes: Note[]) => {
+    const said = notes.filter((n) => n.tone === "warn").map((n) => n.text);
+    if (said.length) setWarnings((now) => [...now, ...said]);
   }, []);
   /* An open post editor with changes that are not saved asks first; every way out of it comes through here. */
   const dropWaitingLink = useRef(() => {});
@@ -440,7 +456,7 @@ function Shell({ store, client, refresh, initialRoute, openUrl = openExternal, p
       case "new-session":
       case "project-picker":
         // Keep the selected project and draft when both steps describe the composer.
-        setRoute((current) => current?.screen === "new" ? current : HOME);
+        if (routeNow.current?.screen !== "new") navigate(HOME);
         break;
       case "inbox":
         navigate({ screen: "inbox" });
@@ -498,6 +514,9 @@ function Shell({ store, client, refresh, initialRoute, openUrl = openExternal, p
   const workspaces = useAppState((s) => s.workspaces);
   const here = useMemo(() => shellPlace(shown, repos ?? [], workspaces, shown.screen === "session" ? sessions[shown.repo]?.find((s) => s.id === shown.root) : null), [shown, repos, workspaces, sessions]);
   return (
+    <StayContext.Provider value={stay}>
+    <WarnContext.Provider value={warn}>
+    <NewDraftContext.Provider value={newDraft}>
     <TerminalProvider client={client} here={here}>
       <AppUpdateProvider updates={appUpdates}>
       {/* A visual's native page sits above the page: under the overlay it steps aside too. */}
@@ -527,9 +546,19 @@ function Shell({ store, client, refresh, initialRoute, openUrl = openExternal, p
               While the engine is away after having answered, the overlay speaks for it instead (no raw error strip). */}
           {away ? null : client ? <Banner status={bannerStatus(engine, connection)} connection={connection} onRetry={check} client={client} store={store} /> : <EngineBanner status={bannerStatus(engine, connection)} connection={connection} onRetry={check} />}
           <main ref={page} data-walkthrough="session-view" className={`relative flex min-h-0 flex-1 flex-col ${fills ? "overflow-hidden" : "gap-s2 overflow-auto p-s3"}`}>
-            {(mediaSwitchFailure !== undefined || (error && !away)) && (
+            {(mediaSwitchFailure !== undefined || warnings.length > 0 || (error && !away)) && (
               <div className={`${alert} ${fills ? "m-s2 mb-0" : ""}`}>
                 {error && !away && <p>{error}</p>}
+                {warnings.length > 0 && (
+                  <div role="alert" data-start-warnings className="flex flex-wrap items-center gap-s2">
+                    <div className="min-w-0">
+                      {warnings.map((text, i) => <p key={i}>{text}</p>)}
+                    </div>
+                    <button type="button" className={button} onClick={() => setWarnings([])}>
+                      Dismiss
+                    </button>
+                  </div>
+                )}
                 {mediaSwitchFailure !== undefined && (
                   <div role="alert" data-media-switch-failure className="flex flex-wrap items-center gap-s2">
                     <span>Couldn't turn Encore {mediaSwitchFailure ? "on" : "off"}.</span>
@@ -579,6 +608,9 @@ function Shell({ store, client, refresh, initialRoute, openUrl = openExternal, p
       </AppCovered.Provider>
       </AppUpdateProvider>
     </TerminalProvider>
+    </NewDraftContext.Provider>
+    </WarnContext.Provider>
+    </StayContext.Provider>
   );
 }
 

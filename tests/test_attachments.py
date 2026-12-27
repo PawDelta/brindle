@@ -57,7 +57,7 @@ def test_attachment_system_alias(repo, tmp_path, monkeypatch):
     pytest.param("value_error", "invalid", marks=pytest.mark.variant("Malformed path instead of OS failure")),
 ])
 def test_attachment_refusal_reason(repo, tmp_path, monkeypatch, reason, expected):
-    # Windows cannot name a file with a control character: another character _safe_name replaces.
+    # Windows cannot name a file with a control character: another character safe_name replaces.
     source = tmp_path / f"unsafe{';' if sys.platform == 'win32' else chr(10)}name.{reason}"
     if reason == "folder":
         source.mkdir()

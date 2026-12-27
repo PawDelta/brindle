@@ -19,6 +19,8 @@ from brindle import chat_storage, git, permissions, providers, safe_dir
 from brindle.service.errors import ServiceError
 
 MAX_BYTES = 10 * 1024 * 1024
+MAX_START_BYTES = 50 * 1024 * 1024     # every file of one session start together (the app's composer says it too)
+MAX_START_FILES = 20                    # and how many: each is a file written and a path in the CLI's command line
 SYSTEM_ALIASES = {Path(f"/{name}"): Path(f"/private/{name}") for name in ("tmp", "var", "etc")}
 
 # Windows locations for the same CLI credentials and the profile's OS vaults.
@@ -37,7 +39,12 @@ def request_limit() -> int:
     return 4 * ((MAX_BYTES + 2) // 3) + 4096
 
 
-def _safe_name(name: str) -> str:
+def start_limit() -> int:
+    # A session start: its files in base64, and room for its first message and the rest of the JSON.
+    return 4 * ((MAX_START_BYTES + 2) // 3) + 2 * 1024 * 1024
+
+
+def safe_name(name: str) -> str:
     # Keep extensions, strip traversal, control characters and CLI metacharacters.
     name = re.sub(r"[^A-Za-z0-9._-]", "_", name.replace("\\", "/").split("/")[-1])
     return name.strip("._")[:160] or "attachment"
@@ -51,7 +58,7 @@ def _too_large(name: str, size: int) -> ServiceError:
 
 def decode_clipboard(name: str, encoded: str) -> bytes:
     """Validate a byte attachment before creating any destination files."""
-    name = _safe_name(name)
+    name = safe_name(name)
     if len(encoded) > 4 * ((MAX_BYTES + 2) // 3):
         size = len(encoded) // 4 * 3 - min(2, len(encoded) - len(encoded.rstrip("=")))
         raise _too_large(name, size)
@@ -188,7 +195,7 @@ def attach(worktree: str, provider: providers.Provider, body: dict,
                  and isinstance(body["name"], str) and isinstance(body["data_base64"], str))
     if not local and not clipboard:
         raise ServiceError("invalid", "give path or name and data_base64")
-    name = _safe_name(body["path"] if local else body["name"])
+    name = safe_name(body["path"] if local else body["name"])
     root = Path(worktree).resolve()
     try:
         with contextlib.ExitStack() as stack:
@@ -233,6 +240,6 @@ def attach(worktree: str, provider: providers.Provider, body: dict,
                     directory.unlink(temporary)
             path = str(destination / final)
             return {"paths": [path], "text": provider.format_attachment(path)}
-    except (OSError, ValueError):
+    except (OSError, ValueError, git.GitError):
         # OS errors may contain paths; never expose source contents or internal details.
         raise ServiceError("invalid", f"{name} could not be copied; use a readable regular file.") from None

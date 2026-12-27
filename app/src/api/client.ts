@@ -1802,6 +1802,8 @@ export interface StartSession {
   /* The supervisor's CLI (claude, codex ...); the repo's default when omitted. */
   provider?: string;
   prompt?: string;
+  /* Files the first message comes with. */
+  attachments?: { name: string; data_base64: string }[];
   /* The new session's name, kept with it (listed instead of its goal). */
   name?: string;
   watch?: boolean;
