@@ -17,6 +17,8 @@
     return false;
   };
   const step = (event) => {
+    // A page that stopped an arrow on the way here leaves this waiting for whatever key is next.
+    if (event.key !== "ArrowUp" && event.key !== "ArrowDown") return;
     if (event.defaultPrevented || event.metaKey || event.ctrlKey || event.altKey || event.shiftKey) return;
     if (event.target instanceof Element && event.target.closest(own)) return;
     if (scrolls(event.target) || scrolls(pressed) || scrolls(document.scrollingElement)) return;

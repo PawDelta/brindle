@@ -22,7 +22,7 @@ export const longDay = (at: number) => {
 
 /* The engine names a version's author by its agent; every agent is brindle to the person. */
 function who(by: string | null) {
-  if (!by) return null;
+  if (!by) return "Unknown author";
   if (by === "person") return "You";
   if (by === "supervisor" || /^[0-9a-f]{8}$/.test(by)) return "brindle";
   return by.replace(/^teammate:/, "");
@@ -67,9 +67,15 @@ function Picture({ client, id, rev, load, root }: { client: KeptVisualsClient; i
   const box = useRef<HTMLSpanElement>(null);
   const [wanted, setWanted] = useState(false);
   const [page, setPage] = useState<string | null>(null);
+  // Its read has left the queue: from here the row keeps it until it is far away.
+  const begun = useRef(false);
   useEffect(() => {
     const element = box.current!;
-    const seen = new IntersectionObserver(entries => { if (entries.at(-1)!.isIntersecting) setWanted(true); }, { root: root.current });
+    // Off screen with its read still waiting, the row gives up its turn.
+    const seen = new IntersectionObserver(entries => {
+      if (entries.at(-1)!.isIntersecting) setWanted(true);
+      else if (!begun.current) setWanted(false);
+    }, { root: root.current });
     const near = new IntersectionObserver(entries => { if (!entries.at(-1)!.isIntersecting) setWanted(false); }, { root: root.current, rootMargin: "400px 0px" });
     seen.observe(element);
     near.observe(element);
@@ -78,10 +84,11 @@ function Picture({ client, id, rev, load, root }: { client: KeptVisualsClient; i
   useEffect(() => {
     if (!wanted) return;
     let active = true;
-    const cancel = load(() => active
-      ? client.keptVisualPage(id, rev).then(html => { if (active) setPage(picture(html)); }).catch(() => undefined)
-      : Promise.resolve());
-    return () => { active = false; cancel(); setPage(null); };
+    const cancel = load(() => {
+      begun.current = true;
+      return client.keptVisualPage(id, rev).then(html => { if (active) setPage(picture(html)); }).catch(() => undefined);
+    });
+    return () => { active = false; begun.current = false; cancel(); setPage(null); };
   }, [client, id, rev, wanted, load]);
   return <span ref={box} aria-hidden data-testid="kept-picture"
     className="pointer-events-none block h-[72px] w-28 shrink-0 overflow-hidden rounded-[3px] bg-canvas ring-1 ring-line group-aria-pressed:ring-line-strong">

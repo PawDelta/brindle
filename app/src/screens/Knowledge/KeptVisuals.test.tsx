@@ -133,6 +133,20 @@ it("version history of a kept doc draws an inert picture only for a row near vie
   expect(drawn(rows[2])).toBeNull();
 });
 
+it("version history of a kept doc never reads the picture of a row scrolled off while it waited", async () => {
+  const client = draft();
+  vi.spyOn(client, "keptVisualVersions").mockResolvedValue({ versions: [5, 4, 3, 2, 1].map(rev => ({ rev, at: rev, by: null, saved: true })) });
+  const rows = await openHistory(client);
+  await screen.findByTitle("Release flow");
+  const finish: ((html: string) => void)[] = [];
+  const read = vi.spyOn(client, "keptVisualPage").mockClear().mockImplementation(() => new Promise(resolve => { finish.push(resolve); }));
+  for (const row of rows) await scrollTo(row, "view");
+  // Three at a time: the other two wait, and one of them leaves the screen.
+  await scrollTo(rows[3], "near");
+  await act(async () => finish.forEach(resolve => resolve("<p>Page</p>")));
+  expect(read.mock.calls.map(([, rev]) => rev)).toEqual([5, 4, 3, 1]);
+});
+
 it("version history of a kept doc steps on arrows the page has no use for", () => {
   const send = vi.fn();
   // The prelude runs it as an expression, with its own `send`.
@@ -145,6 +159,10 @@ it("version history of a kept doc steps on arrows the page has no use for", () =
   Object.defineProperties(main, { scrollHeight: { value: 900 }, clientHeight: { value: 300 } });
   document.getElementById("taken")!.addEventListener("keydown", event => event.preventDefault());
   for (const target of ["input", "main p", "#taken"]) fireEvent.keyDown(document.querySelector(target)!, { key: "ArrowDown" });
+  // An arrow the page stopped must not make the next key a step.
+  document.getElementById("taken")!.addEventListener("keydown", event => event.stopPropagation());
+  fireEvent.keyDown(document.getElementById("taken")!, { key: "ArrowDown" });
+  fireEvent.keyDown(document.body, { key: "a" });
   expect(send).not.toHaveBeenCalled();
   fireEvent.keyDown(document.body, { key: "ArrowUp" });
   expect(send.mock.calls).toEqual([[{ type: "brindle.step", dir: "up" }]]);
