@@ -789,6 +789,7 @@ class Recovery:
         self.expected: set[str] | None = None
         self.released: set[str] = set()   # those whose chat runs: shown back while their workers come
         self.members: set[str] = set()    # all this start brings back, released or finished too (brought)
+        self.lead_id: str | None = None   # the session opened before the update, for startup sweep priority
         self.outcomes: dict[str, str] = {}   # per expected root: released, failed, skipped or finished
         self.root_ids: set[str] = set()      # roots tracked in progress()["roots"] for this start
         self.head = threading.Event()   # the first session is back (or its turn ended): the rest may start
@@ -1342,6 +1343,7 @@ def _resume_after_start(recovery: Recovery | None = None) -> list[str]:
         # its chat's pane runs, its turn ends, or _join detects a stall.
         # The daemon stopping opens the gate too, so those threads can exit.
         lead_id = viewed if first is not None and viewed in recovery.resuming() else None
+        recovery.lead_id = lead_id
         if lead_id is None:
             recovery.head.set()
 

@@ -35,6 +35,7 @@ GIT_IDLE_SECONDS = 60.0
 # Completed worktrees still track their own Git changes every sweep. Shared
 # refs and unstaged changes have a longer cadence once all agents are done.
 GIT_FINISHED_SECONDS = 900.0
+GIT_RECOVERY_BATCH = 4
 # A checkout whose status can't be read (its folder or git files gone: a
 # benchmark's temp repo the OS cleaned up, say) is looked at again after twice
 # as long each time it fails, up to this, and at once when its .git changes.
@@ -142,6 +143,7 @@ class _SessionChanges:
         # this database, so N clients don't each ask git about a broken checkout again.
         self.failing: dict[str, _Failing] = {}
         self.sweeping = False
+        self.git_pending: list[str] = []
 
 
 _changes_lock = Lock()
@@ -180,7 +182,7 @@ def _read_status(shared: _SessionChanges, status, ws, now: float, marker: _Check
 
 @sweep_timing.timed("event_git_status")
 def _sweep_git(shared: _SessionChanges, db, now: float, git_status,
-               alive: dict[str, bool], panes) -> None:
+               alive: dict[str, bool], panes, workspace_ids: list[str] | None = None) -> None:
     """Count every workspace into ``shared.git``, each as soon as it is read: a slow
     checkout never holds back another's count until a client has a newer one."""
     from brindle import agents, status_cache
@@ -202,7 +204,11 @@ def _sweep_git(shared: _SessionChanges, db, now: float, git_status,
         else:
             candidates.setdefault(agent.workspace_id, []).append(agent)
     observed = {}
-    for ws in db.find_workspaces():
+    workspaces = db.find_workspaces()
+    if workspace_ids is not None:
+        selected = set(workspace_ids)
+        workspaces = [ws for ws in workspaces if ws.id in selected]
+    for ws in workspaces:
         previous = shared.observed.get(ws.id)
         root_ids = tuple(roots.get(ws.id, ()))
         held = shared.failing.get(ws.id)
@@ -254,7 +260,7 @@ def _sweep_git(shared: _SessionChanges, db, now: float, git_status,
             if before is not None and before != signature:
                 bus.publish_ws(db, "session.changed", ws, root_id=root)
             shared.signatures[root] = signature
-    shared.observed = observed
+    shared.observed.update(observed)
     if changed:
         from brindle import view
 
@@ -272,7 +278,7 @@ class Feed:
 
     def __init__(self, db, since: int = 0, repo_root: str | None = None, poller=None,
                  panes=None, git_status=None, follow: tuple[str, int] | None = None,
-                 *, background_git: bool = False, clock=None) -> None:
+                 *, background_git: bool = False, clock=None, recovery=None) -> None:
         # The database keeps folders in one spelling (paths.native); a client may spell its filter otherwise.
         self.db, self.poller = db, poller
         self.repo_root = None if repo_root is None else paths.native(repo_root)
@@ -284,6 +290,7 @@ class Feed:
         self._git_status = git_status
         self._background_git = background_git
         self._clock = clock
+        self._recovery = recovery
         self._alive: dict[str, bool] | None = None
         self._debug_enabled: bool | None = None
         self._changes = _session_changes(db)
@@ -401,22 +408,43 @@ class Feed:
     def _git_sweep(self, now: float) -> list[dict]:
         shared = self._changes
         start_sweep = False
+        batch: list[str] | None = None
+        more = False
+        recovery = self._recovery
+        if recovery is not None and recovery.progress() is not None:
+            return []
         with shared.lock:
             if now >= shared.git_due and not shared.sweeping:
-                shared.sweeping = True
-                start_sweep = True
-                shared.git = {}     # a client that joins mid-sweep hears only what this one has read
+                if not shared.git_pending:
+                    workspaces = self.db.find_workspaces()
+                    lead_id = getattr(recovery, "lead_id", None)
+                    lead = self.db.get_agent(lead_id) if lead_id else None
+                    if lead is not None:
+                        workspaces.sort(key=lambda ws: ws.id != lead.workspace_id)
+                    shared.git_pending = [ws.id for ws in workspaces]
+                    shared.observed = {}
+                    shared.git = {}     # a client that joins mid-sweep hears only this new sweep
+                if shared.git_pending:
+                    count = GIT_RECOVERY_BATCH if recovery is not None else len(shared.git_pending)
+                    batch = shared.git_pending[:count]
+                    del shared.git_pending[:count]
+                    more = bool(shared.git_pending)
+                    shared.sweeping = True
+                    start_sweep = True
+                else:
+                    shared.git_due = now + GIT_SECONDS
             snapshot = shared.git
         if start_sweep:
             if self._background_git and self.db.path != ":memory:":
                 try:
-                    self._start_git_sweep(now)
+                    self._start_git_sweep(now, batch or [], more)
                 except BaseException:
                     with shared.lock:
                         shared.sweeping = False
+                        shared.git_pending = (batch or []) + shared.git_pending
                     raise
             else:
-                snapshot = self._finish_sync_git_sweep(now)
+                snapshot = self._finish_sync_git_sweep(now, batch or [], more)
         if self._git_seen is snapshot:
             return []
         self._git_seen = snapshot
@@ -427,18 +455,24 @@ class Feed:
                 out.append({"type": "git", "workspace_id": ws_id, "status": st})
         return out
 
-    def _finish_sync_git_sweep(self, now: float) -> dict[str, tuple[str, dict]]:
+    def _finish_sync_git_sweep(self, now: float, batch: list[str], more: bool) -> dict[str, tuple[str, dict]]:
         shared = self._changes
         try:
-            _sweep_git(shared, self.db, now, self._git_status, self._alive or {}, self._last_panes)
+            _sweep_git(shared, self.db, now, self._git_status, self._alive or {}, self._last_panes, batch)
             with shared.lock:
+                shared.git_due = now if more else now + GIT_SECONDS
+                return shared.git
+        except Exception:  # noqa: BLE001 - a missed count is retried on the next sweep
+            log.exception("brindle: git sweep failed")
+            with shared.lock:
+                shared.git_pending = batch + shared.git_pending
                 shared.git_due = now + GIT_SECONDS
                 return shared.git
         finally:
             with shared.lock:
                 shared.sweeping = False
 
-    def _start_git_sweep(self, now: float) -> None:
+    def _start_git_sweep(self, now: float, batch: list[str], more: bool) -> None:
         shared = self._changes
         db_path = self.db.path
         git_status = self._git_status
@@ -450,9 +484,11 @@ class Feed:
             from brindle.db import DB
 
             sweep_db = None
+            succeeded = False
             try:
                 sweep_db = DB(db_path)
-                _sweep_git(shared, sweep_db, now, git_status, alive, panes)
+                _sweep_git(shared, sweep_db, now, git_status, alive, panes, batch)
+                succeeded = True
             except Exception:  # noqa: BLE001 - a sweep error never kills the feed
                 log.exception("brindle: git sweep failed")
             finally:
@@ -462,10 +498,12 @@ class Feed:
                     except Exception:  # noqa: BLE001
                         log.exception("brindle: couldn't close git sweep db")
                 try:
-                    due = (max(now, clock()) if clock is not None else now) + GIT_SECONDS
+                    due = ((max(now, clock()) if clock is not None else now) + (0 if more and succeeded else GIT_SECONDS))
                 except Exception:  # noqa: BLE001
                     due = now + GIT_SECONDS
                 with shared.lock:
+                    if not succeeded:
+                        shared.git_pending = batch + shared.git_pending
                     shared.git_due = due
                     shared.sweeping = False
 
@@ -530,7 +568,8 @@ async def events(ws: WebSocket) -> None:
         nonlocal db
         db = DB()
         return Feed(db, since, ws.query_params.get("repo"), getattr(ws.app.state, "poller", None),
-                    follow=follow, background_git=True, clock=loop.time)
+                    follow=follow, background_git=True, clock=loop.time,
+                    recovery=getattr(ws.app.state, "recovery", None))
 
     def close_db() -> None:
         if db is not None:

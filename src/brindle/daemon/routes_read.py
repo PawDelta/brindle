@@ -387,11 +387,25 @@ def _snapshot_rows(db: DB, repo: str | None, read_screens: bool = True) -> list[
     # capture held the rendering and every read queued behind it (the
     # rendering holds SnapshotView's lock). The statuses are as recorded;
     # one the screen corrects is published (view.read_screens_later).
+    cpu_clock = getattr(time, "thread_time", time.monotonic)
+    began = time.monotonic()
+    known_began = time.monotonic()
+    known_cpu = cpu_clock()
     known = view.KnownGit(db)
+    known_wall_ms = (time.monotonic() - known_began) * 1000
+    known_cpu_ms = (cpu_clock() - known_cpu) * 1000
+    render_began = time.monotonic()
+    render_cpu = cpu_clock()
     rows = view.snapshot(db, repo, read_screens=False, known_git=known)
+    render_wall_ms = (time.monotonic() - render_began) * 1000
+    render_cpu_ms = (cpu_clock() - render_cpu) * 1000
     view.warm_later(known.pending)
     if read_screens:
         view.read_screens_later(rows)
+    if (time.monotonic() - began) >= SLOW_SNAPSHOT_READ:
+        log.warning("brindle: snapshot render phases known_git_wall_ms=%.1f known_git_cpu_ms=%.1f "
+                    "view_wall_ms=%.1f view_cpu_ms=%.1f workspaces=%d pending_git=%d",
+                    known_wall_ms, known_cpu_ms, render_wall_ms, render_cpu_ms, len(rows), len(known.pending))
     return rows
 
 
