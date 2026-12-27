@@ -186,12 +186,18 @@ def test_a_long_first_message_reaches_the_other_clis_on_windows(db, ws, tmp_path
         assert f.read() == whole
     folder = os.path.dirname(path)
     # Resumed with nothing new to say, it can read the file its conversation names.
-    argv = cli.command(dataclasses.replace(ctx, initial_prompt="", resume="s1"))
+    resumed = dataclasses.replace(ctx, initial_prompt="", resume="s1")
+    argv = cli.command(resumed)
     assert not providers.task_files(argv)
     if name == "codex":
-        [table] = [a.split("=", 1)[1] for a in argv
+        old = os.path.join(os.path.dirname(folder), "w1-0123456789ab.md")     # where 0.6.24 kept it
+        for kept in (old, os.path.join(folder, "w1-ba9876543210.md")):
+            with open(kept, "w", encoding="utf-8") as f:
+                f.write("an earlier task")
+        [table] = [a.split("=", 1)[1] for a in cli.command(resumed)
                    if a.startswith(f"permissions.{providers.CODEX_PROFILE}.filesystem=")]
-        assert tomllib.loads(f"t={table}")["t"][path] == "read"
+        # The folder once, however many files it holds: a line naming each would in time not start.
+        assert {p for p, access in tomllib.loads(f"t={table}")["t"].items() if access == "read"} == {folder, old}
         ctx.mode = "doc_question"     # it may run no command, so it couldn't read the file
         with pytest.raises(agents.AgentError):
             cli.command(ctx)
@@ -238,10 +244,14 @@ def test_a_task_of_any_length_reaches_claude_code_on_windows(db, ws, monkeypatch
     [path] = files
     with open(path, encoding="utf-8", newline="") as f:
         assert f.read() == task
-    # Read without a permission prompt nobody would answer.
+    # Read without a permission prompt nobody would answer, by one rule however many there are:
+    # a line naming each would in time not start.
+    providers._task_file("w1", "a later task")
     resumed = ClaudeCode().command(LaunchContext("w1", profile, "", mode="assign", cwd=ws.path, resume="s1"))
+    tasks = providers._rule_path(str(providers._task_folder()))
     for launch in (argv, resumed):
-        assert f"Read({providers._rule_path(path)})" in launch[launch.index("--allowedTools") + 1].split(",")
+        rules = [r for r in launch[launch.index("--allowedTools") + 1].split(",") if tasks in r]
+        assert rules == [f"Read({tasks}/**/w1-*.md)"]
     # The CLI exits (the session pauses): a resume says only to continue, so the file stays.
     monkeypatch.setattr(spawn.signal, "signal", lambda *a: None)
     assert pane_run.main("-", [sys.executable, "-c", "", *argv[1:]]) == 0
