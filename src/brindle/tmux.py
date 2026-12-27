@@ -2632,28 +2632,6 @@ class Psmux(Dialect):
     # What cmd.exe, which runs a .cmd or .bat, reads in an argument whatever Popen's quoting.
     CMD_READS = frozenset('\r\n"%&|<>^')
 
-    @staticmethod
-    def find_program(name: str, env: dict[str, str]) -> str:
-        """``name`` as given when it has a folder, else the file it names in ``env``'s
-        PATH. Only absolute folders are looked in, never the worktree the pane is
-        in: CreateProcess and 3.11's shutil.which both try that one first."""
-        if os.path.dirname(name):
-            return name
-        named = {k.upper(): v for k, v in env.items()}
-        endings = [""]
-        if sys.platform == "win32":     # an npm folder has ``claude``, a shell script, beside ``claude.cmd``
-            # an empty entry (a trailing ";") would stand for a name that has no ending
-            pathext = [e for e in (named.get("PATHEXT") or ".COM;.EXE;.BAT;.CMD").split(";") if e]
-            if os.path.splitext(name)[1].upper() not in [e.upper() for e in pathext]:
-                endings = pathext
-        for folder in named.get("PATH", "").split(os.pathsep):
-            if os.path.isabs(folder):
-                for ending in endings:
-                    path = os.path.join(folder, name + ending)
-                    if os.path.isfile(path) and os.access(path, os.X_OK):
-                        return path
-        raise FileNotFoundError(f"{name} is not on PATH")
-
     def run_child(self, argv: list[str], cwd: str, env: dict[str, str], stderr: IO[str] | None = None) -> int:
         """Run ``argv`` in this console to its end, its stderr in the file ``stderr``
         when given. psmux starts its server with CREATE_NEW_PROCESS_GROUP, so every
@@ -2673,7 +2651,7 @@ class Psmux(Dialect):
         try:
             if kernel32:
                 kernel32.SetConsoleCtrlHandler(None, False)
-            program = self.find_program(argv[0], env)
+            program = spawn.find_program(argv[0], env)
             if program.lower().endswith((".cmd", ".bat")) and any(self.CMD_READS.intersection(a) for a in argv[1:]):
                 print(f"brindle: not starting {program}: cmd.exe runs it and would change its arguments, or run "
                       "part of them. Install the program's own .exe instead.", file=sys.stderr)

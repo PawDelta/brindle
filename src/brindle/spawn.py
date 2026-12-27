@@ -56,6 +56,7 @@ import contextlib
 import contextvars
 import ctypes
 import ctypes.util
+import errno
 import io
 import math
 import os
@@ -896,10 +897,36 @@ def command_line_units(argv: list[str]) -> int:
     return len(command_line(argv).encode("utf-16-le", "surrogatepass")) // 2
 
 
-# The last line of the batch file `npm install -g` puts on PATH: the package's own .exe, or its script run by node.
-# It may set npm's own variables (_NPM_SETS) and no other, which the program would then lack.
-_NPM_SHIM = re.compile(r'(?P<node>"%_prog%"\s+)?"%(?:~dp0|dp0%)\\(?P<path>[^"%]+)"\s+%\*\s*\Z')
-_NPM_SETS = {"dp0", "_prog", "pathext"}
+def find_program(name: str, env: dict[str, str]) -> str:
+    """``name`` as given when it has a folder, else the file it names in ``env``'s
+    PATH. Only absolute folders are looked in, never the worktree the pane is
+    in: CreateProcess and 3.11's shutil.which both try that one first."""
+    if os.path.dirname(name):
+        return name
+    named = {k.upper(): v for k, v in env.items()}
+    endings = [""]
+    if sys.platform == "win32":     # an npm folder has ``claude``, a shell script, beside ``claude.cmd``
+        # an empty entry (a trailing ";") would stand for a name that has no ending
+        pathext = [e for e in (named.get("PATHEXT") or ".COM;.EXE;.BAT;.CMD").split(";") if e]
+        if os.path.splitext(name)[1].upper() not in [e.upper() for e in pathext]:
+            endings = pathext
+    for folder in named.get("PATH", "").split(os.pathsep):
+        if os.path.isabs(folder):
+            for ending in endings:
+                path = os.path.join(folder, name + ending)
+                if os.path.isfile(path) and os.access(path, os.X_OK):
+                    return path
+    raise FileNotFoundError(errno.ENOENT, "not on PATH", name)
+
+
+# The batch file `npm install -g` puts on PATH, line by line (npm's cmd-shim): the package's own .exe,
+# or its script run by node. A file with any other line isn't npm's: what that line does would be lost.
+_NPM_HEAD = ["@ECHO off", "GOTO start", ":find_dp0", "SET dp0=%~dp0", "EXIT /b", ":start", "SETLOCAL",
+             "CALL :find_dp0"]
+_NPM_NODE = [r'IF EXIST "%dp0%\node.exe" (', r'SET "_prog=%dp0%\node.exe"', ") ELSE (", 'SET "_prog=node"',
+             "SET PATHEXT=%PATHEXT:;.JS;=;%", ")"]
+_NPM_LAST = re.compile(r'(?P<node>(?:endLocal & goto #_undefined_# 2>NUL \|\| title %COMSPEC% & )?"%_prog%"\s+)?'
+                       r'"%dp0%\\(?P<path>[^"%]+)"\s+%\*')
 
 
 def _npm_program(shim: Path) -> list[str] | None:
@@ -909,20 +936,22 @@ def _npm_program(shim: Path) -> list[str] | None:
         text = shim.read_text(encoding="utf-8", errors="replace")
     except OSError:
         return None
-    found = _NPM_SHIM.search(text)
-    if found is None or {name.lower() for name in re.findall(r'(?i)\bSET\s+"?(\w+)=', text)} - _NPM_SETS:
+    lines = [line.strip() for line in text.splitlines() if line.strip()]
+    found = _NPM_LAST.fullmatch(lines[-1]) if lines else None
+    if found is None or lines[:-1] != _NPM_HEAD + (_NPM_NODE if found["node"] else []):
         return None
-    if found["node"] and not re.search(r'(?i)\bSET\s+"?_prog=node"?\s*$', text, re.M):
-        return None                       # a script for something else: bash, python
     target = shim.parent.joinpath(*found["path"].split("\\"))
     if not target.is_file():
         return None
     if found["node"] is None:
         return [str(target)] if target.suffix.lower() == ".exe" else None
     beside = shim.parent / "node.exe"     # npm's own order: the node beside it, else the one on PATH
-    node = str(beside) if beside.is_file() else shutil.which("node")
+    try:
+        node = str(beside) if beside.is_file() else find_program("node", dict(os.environ))
+    except FileNotFoundError:
+        return None
     # A version manager's `node` can be a batch file itself, which cmd.exe would run.
-    return [node, str(target)] if node and node.lower().endswith(".exe") else None
+    return [node, str(target)] if node.lower().endswith(".exe") else None
 
 
 def in_console(argv: list[str]) -> int:
@@ -930,7 +959,12 @@ def in_console(argv: list[str]) -> int:
     else to do, and return its exit status (127: it didn't start). Ctrl-C
     reaches it by itself, and leaves this process waiting."""
     signal.signal(signal.SIGINT, lambda *_: None)
-    program = shutil.which(argv[0]) or argv[0]
+    try:
+        program = (shutil.which(argv[0]) or argv[0]) if os.path.dirname(argv[0]) \
+            else find_program(argv[0], dict(os.environ))
+    except FileNotFoundError as e:
+        print(f"brindle: could not start {argv[0]}: {e.strerror}", file=sys.stderr)
+        return 127
     command = [program]
     if program.lower().endswith((".cmd", ".bat")):
         # cmd.exe would run it, and act on characters in a prompt or settings (&, |, %).

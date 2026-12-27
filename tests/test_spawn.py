@@ -701,6 +701,10 @@ NODE = """IF EXIST "%dp0%\\node.exe" (\r
                  marks=pytest.mark.variant("a batch file that does more than npm's is still refused")),
     pytest.param('SET "TOOL_HOME=C:\\x"\r\n"%dp0%\\node_modules\\pkg\\bin\\tool.exe" %*\r\n', None, id="own-settings",
                  marks=pytest.mark.variant("a batch file written by hand: the program would start without its settings")),
+    pytest.param('call work-account.cmd\r\n"%dp0%\\node_modules\\pkg\\bin\\tool.exe" %*\r\n', None, id="own-call",
+                 marks=pytest.mark.variant("what another batch file sets up would be skipped")),
+    pytest.param('wrapper --strict "%dp0%\\node_modules\\pkg\\bin\\tool.exe" %*\r\n', None, id="own-wrapper",
+                 marks=pytest.mark.variant("the program would start without the one meant to run it")),
     pytest.param('SET "_prog=bash"\r\n"%_prog%"  "%dp0%\\node_modules\\pkg\\bin\\tool.js" %*\r\n', None, id="bash",
                  marks=pytest.mark.variant("npm's for a script that isn't node's: node can't run it")),
     pytest.param(NODE + '"%_prog%"  "%dp0%\\node_modules\\pkg\\bin\\tool.js" %*\r\n', None, id="node.cmd",
@@ -708,24 +712,32 @@ NODE = """IF EXIST "%dp0%\\node.exe" (\r
 ])
 def test_an_npm_batch_file_starts_the_program_it_names_not_cmd_exe(request, tmp_path, monkeypatch, last, runs):
     """`npm install -g` puts a .cmd on PATH, which cmd.exe would run, acting on
-    the & and % of a prompt: brindle starts what it names, the prompt untouched."""
-    package = tmp_path / "node_modules" / "pkg" / "bin"
-    package.mkdir(parents=True)
-    node = tmp_path / ("node.cmd" if request.node.callspec.id == "node.cmd" else "node.exe")
-    for path in (package / "tool.exe", package / "tool.js", node):
+    the & and % of a prompt: brindle starts what it names, the prompt untouched,
+    and never a program of that name in the folder it is in, a checked-out branch."""
+    npm, nodes, worktree = (tmp_path / name for name in ("npm", "nodes", "worktree"))
+    package = npm / "node_modules" / "pkg" / "bin"
+    for folder in (package, nodes, worktree):
+        folder.mkdir(parents=True)
+    node = nodes / ("node.cmd" if request.node.callspec.id == "node.cmd" else "node.exe")
+    shim = npm / "tool.cmd"
+    theirs = [worktree / name for name in ("tool.exe", "tool", "node.exe", "node")]     # as either system names one
+    for path in (package / "tool.exe", package / "tool.js", node, shim, *theirs):
         path.write_text("")
-    monkeypatch.setattr(spawn.shutil, "which", lambda name, *a, **k: str(node) if name == "node" else name)
-    shim = tmp_path / "tool.cmd"
+        path.chmod(0o755)
+    monkeypatch.chdir(worktree)     # Windows looks here first by itself; "." has every system do so
+    monkeypatch.setenv("PATH", os.pathsep.join([".", str(npm), str(nodes)]))
+    monkeypatch.setenv("PATHEXT", ".exe;.cmd")
+    monkeypatch.setattr(spawn, "sys", SimpleNamespace(platform="win32", stderr=sys.stderr))
     shim.write_text(NPM_SHIM + last, newline="")
     started = []
     monkeypatch.setattr(signal, "signal", lambda *a: None)
     monkeypatch.setattr(spawn, "start", lambda argv, **k: started.append(argv) or SimpleNamespace(wait=lambda: 0))
 
-    code = spawn.in_console([str(shim), "a & b %PATH%"])
+    code = spawn.in_console(["tool", "a & b %PATH%"])
 
     if runs is None:
         assert code == 127 and not started
     else:
         [argv] = started
         assert code == 0 and [os.path.basename(a) for a in argv[:-1]] == runs and argv[-1] == "a & b %PATH%"
-        assert all(os.path.isfile(a) for a in argv[:-1])
+        assert all(os.path.isabs(a) and os.path.isfile(a) and str(worktree) not in a for a in argv[:-1])
