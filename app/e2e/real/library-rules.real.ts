@@ -15,6 +15,7 @@
 
 import { expect, test, type BrowserContext, type Locator, type Page } from "@playwright/test";
 import { drive, open, type Who } from "./library-journey";
+import { leaveRail, railBack } from "./rail";
 
 const people: Partial<Record<Who, { context: BrowserContext; page: Page }>> = {};
 const page = (who: Who) => people[who]!.page;
@@ -35,19 +36,19 @@ const messageRow = (p: Page, text: string): Locator =>
 const suggested = (rules: Locator, text: string): Locator =>
   rules.getByRole("region", { name: "Suggested rules" }).locator("li[data-suggestion]").filter({ hasText: text });
 
-/* The Inbox, from wherever the person is: the Library's rail takes the sidebar's place, and "← Sessions"
+/* The Inbox, from wherever the person is: the Library's rail takes the sidebar's place, and its Back
    brings the sidebar back. */
 async function inbox(who: Who) {
   const button = sidebar(who).getByRole("button", { name: "Inbox" });
-  const back = page(who).getByRole("button", { name: "← Sessions" });
-  // A shared design (UC-38's Open) fills the window; its own Inbox button goes back.
-  const design = page(who).getByRole("main").getByRole("button", { name: /^Inbox/ });
+  const back = railBack(page(who));
+  // A shared design (UC-38's Open) fills the window; its own Back (or Inbox) button goes back.
+  const design = page(who).getByRole("main").getByRole("button", { name: /^(Back|Inbox)/ });
   await expect(button.or(back).or(design).first()).toBeVisible();
   if (await design.isVisible()) {
     await design.click();
     await expect(button.or(back).first()).toBeVisible();
   }
-  if (!(await button.isVisible())) await back.click();
+  if (!(await button.isVisible())) await leaveRail(page(who));
   await button.click();
   await page(who).locator('[data-place="chat"]').click();
   await expect(page(who).getByTestId("chat-groups")).toBeVisible();
