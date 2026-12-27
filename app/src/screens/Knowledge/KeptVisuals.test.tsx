@@ -38,8 +38,8 @@ function draft() {
   return daemon.client();
 }
 
-async function openHistory(client: ReturnType<typeof draft>) {
-  render(<StoreContext.Provider value={createAppStore()}><KeptVisuals client={client} /></StoreContext.Provider>);
+async function openHistory(client: ReturnType<typeof draft>, store = createAppStore()) {
+  render(<StoreContext.Provider value={store}><KeptVisuals client={client} /></StoreContext.Provider>);
   fireEvent.click(await screen.findByTestId("kept-k_1"));
   fireEvent.click(await screen.findByRole("button", { name: "History" }));
   return Array.from(document.querySelectorAll<HTMLButtonElement>("[data-revision] button"));
@@ -99,6 +99,30 @@ it("version history of a kept doc opens a picked version beside the list and Esc
   expect(screen.queryByRole("region", { name: "History" })).toBeNull();
   await screen.findByTitle("Release flow");
   expect(page()).toContain("Published");
+});
+
+it("version history of a kept doc reloads the latest page when its draft is typed in, never an older one", async () => {
+  const client = draft();
+  const store = createAppStore();
+  const rows = await openHistory(client, store);
+  await screen.findByTitle("Release flow");
+  let html = "<p>Typed once</p>";
+  const read = vi.spyOn(client, "keptVisualPage").mockImplementation(async (_id, rev) => rev == null ? html : "<p>Reviewed</p>");
+  // The kept page changes under the same revision.
+  const typed = (id: number) => act(async () => store.dispatch({ type: "stream", message: { type: "event", id, ts: 400 + id, kind: "visual.kept",
+    repo_root: "/repo", root_id: "sup1", agent_id: null, workspace_id: null, task_id: null, payload: { visual: "k_1", kept: true } } }));
+  await typed(1);
+  expect(page()).toContain("Typed once");
+  fireEvent.click(rows[2]);
+  const older = await screen.findByTitle("Release flow");
+  read.mockClear();
+  html = "<p>Typed twice</p>";
+  await typed(2);
+  expect(screen.getByTitle("Release flow")).toBe(older);
+  expect(read).not.toHaveBeenCalled();
+  fireEvent.click(rows[0]);
+  await screen.findByTitle("Release flow");
+  expect(page()).toContain("Typed twice");
 });
 
 it("version history of a kept doc drops a late page after another selection", async () => {

@@ -137,10 +137,11 @@ function KeptReader({ client, doc, onBack }: { client: KeptVisualsClient; doc: K
   }, [client, doc]);
   const latest = versions[0]?.rev;
   const older = versions.find(v => v.rev === rev);
-  // Re-keeping replaces the page without changing kept_at. Older engines only
-  // signal that replacement through the event stream or a recovery snapshot.
+  // Re-keeping, or typing in a plan's live draft, replaces the latest page without a new
+  // revision or kept_at: only the event stream or a recovery snapshot says so. An older
+  // version never changes, so it stays as it is.
   const changed = useKeptChange(doc.id);
-  const page = rev == null ? `latest-${latest ?? changed}` : `r${rev}`;
+  const page = rev == null ? `latest-${latest}-${changed}` : `r${rev}`;
   const open = (next: number) => select(next === latest ? undefined : next);
   const close = () => { setHistory(false); select(undefined); };
   // Up is newer. A version that wasn't saved is stepped over.
