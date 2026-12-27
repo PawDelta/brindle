@@ -4233,49 +4233,69 @@ def test_chat_reliability_a_send_fetches_what_is_new_without_the_socket():
     assert cached(db, conv) == [1, 2, 3]
 
 
-@pytest.mark.parametrize("answers_until, frames, back_at, went_by", [
-    pytest.param(TimedConnection.END, [], 26, 34, id="its-ping-is-answered"),
-    pytest.param(None, [(60, {"type": "ka"})], 26, 62, id="a-socket-that-answers-no-ping-says-a-frame",
+@pytest.mark.parametrize("said_at, tries, proof, proved_at, back_at, went_by, others", [
+    pytest.param(27, 1, None, 36, 29, 41, {}, id="its-ping-is-answered"),
+    pytest.param(27, 1, {"type": "ka"}, 60, 29, 62, {}, id="a-socket-that-answers-no-ping-says-a-frame",
                  marks=pytest.mark.variant("with only a ping's answer to go by, the row waited for the next connect")),
-    pytest.param(TimedConnection.END, [], 100, 122, id="the-server-stays-away",
+    pytest.param(27, 1, "saw_person", 45, 29, 47, {}, id="or-the-person-is-seen",
+                 marks=pytest.mark.variant("only a write in the same conversation started the rows that waited")),
+    pytest.param(27, 1, None, 36, 100, 122, {}, id="the-server-stays-away",
                  marks=pytest.mark.variant("a ping asked for at every failure sent the row again each round trip")),
+    pytest.param(27, 1, None, 36, 100, 122, {41: "c_two", 53: "c_three", 65: "c_four"},
+                 id="more-conversations-fail-as-it-stays-away",
+                 marks=pytest.mark.variant("each conversation's first failure pinged, and every answer sent all again")),
+    pytest.param(24, 2, None, 36, 30, 41, {}, id="a-ping-was-out-as-it-failed",
+                 marks=pytest.mark.variant("the answer to a ping from before the failure passed for the one it asks for")),
 ])
 def test_chat_reliability_a_send_that_failed_on_the_network_goes_again_in_seconds(
-        monkeypatch, answers_until, frames, back_at, went_by):
-    """The person sends 24 seconds into a socket that is up, and the server can't be reached until
-    ``back_at``. No wait of the link's own sends the row again: the socket's proof that the path works
-    does. That is the answer to the ping the failure asks for (sooner than the uploader's pass, ten
-    seconds apart, would send it), then each regular ping's while the server stays away, and the next
-    frame of a socket that answers none."""
+        monkeypatch, said_at, tries, proof, proved_at, back_at, went_by, others):
+    """The person sends on a socket that is up, and the server can't be reached until ``back_at``. No
+    wait of the link's own sends the row again: it stays queued, tried ``tries`` times, until the
+    socket shows at ``proved_at`` that the path works. That is the answer, read seven seconds on
+    (longer than the wait there used to be), to the one ping the failures ask for, then each regular
+    ping's while the server stays away, however many conversations fail meanwhile. A ping from before
+    the failure (the send at 24 has one out, answered at 23 and seen at 26) starts the row once more
+    and is not that ping. A socket that answers no ping says it by its next frame, and the person seen
+    at the app starts the rows too."""
     from brindle import plan_outbox
     from brindle.pro import auth
 
-    conv, said_at = "c_general", 24     # no ping is out: the socket's last one was answered
-    doc = f"{ORG}/{conv}"
-    tried: list[float] = []
+    conv = "c_general"
+    tried: dict[str, list[float]] = {}
+    before: list[tuple] = []
 
     class Flaky(FakeApi):
         def outbox_send(self, conv: str, tail: str, body: dict) -> dict:
-            tried.append(conn.age)
+            tried.setdefault(conv, []).append(conn.age)
             if conn.age < back_at:
                 raise auth.TransportError("no route to the server", network=auth.NETWORK_OFFLINE)
             return {"seq": 1}
 
-    def say() -> None:
-        plan_outbox.queue_chat(db, "usr_me", doc, ("k1", "/messages", {"text": "hi"}))
+    def waiting(conv: str) -> bool:
+        return bool(plan_outbox.chat_rows(db, "usr_me", f"{ORG}/{conv}"))
+
+    def say(conv: str) -> None:
+        plan_outbox.queue_chat(db, "usr_me", f"{ORG}/{conv}", ("k1", "/messages", {"text": "hi"}))
         link._kick_outbox(conv)
 
     async def on_loop(fn, *args, **kwargs):     # every step is a turn of the loop, none a thread's: the
         return fn(*args, **kwargs)              # socket's clock, a second a turn, stands still meanwhile
 
-    conn = TimedConnection([(said_at, say), *frames, (back_at + 60, None)], answers_until=answers_until)
-    link = ChatLink(Flaky(convs={conv: []}), FakeTransport(conn), clock=conn.wall)
+    conn = TimedConnection(answers_until=None if proof else TimedConnection.END, answer_takes=7.0)
+    link = ChatLink(Flaky(convs={c: [] for c in (conv, *others.values())}), FakeTransport(conn), clock=conn.wall)
+    conn.script = sorted([
+        (said_at, lambda: say(conv)), *((at, lambda other=other: say(other)) for at, other in others.items()),
+        (proved_at - 1, lambda: before.append((len(tried[conv]), waiting(conv)))),
+        *([(proved_at, proof if isinstance(proof, dict) else getattr(link, proof))] if proof else []),
+        (back_at + 60, None)], key=lambda entry: entry[0])
     db = DB()
     monkeypatch.setattr(asyncio, "to_thread", on_loop)
     monkeypatch.setattr(link, "_db", lambda fn, *args, **kwargs: on_loop(fn, db, *args, **kwargs))
     lived(monkeypatch, link, conn)
-    assert not plan_outbox.chat_rows(db, "usr_me", doc) and tried[-1] <= went_by
-    assert len(tried) <= 3 + (back_at - said_at) / chat_link.PING_EVERY     # about one for every ping
+    assert before == [(tries, True)]        # not sent again, and waiting, right up to the proof
+    assert not any(waiting(c) for c in tried) and tried[conv][-1] <= went_by
+    # Those, the one the proof starts, and about one for every ping while the server stays away.
+    assert len(tried[conv]) <= tries + 1 + (back_at - said_at) / chat_link.PING_EVERY
 
 
 def test_chat_reliability_the_person_acting_ends_a_long_wait_to_connect_but_not_every_time():

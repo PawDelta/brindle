@@ -1092,8 +1092,9 @@ class ChatLink:
         self._outbound: dict[str, asyncio.Task] = {}  # conversation -> its one delivery in flight
         self._outbound_again: set[str] = set()      # conversations woken while their delivery was in flight
         # A send that failed for the moment on a live socket (``_await_proof``):
-        self._stalled: set[str] = set()             # conversations whose rows wait for the socket to show life
-        self._pinged_for: set[str] = set()          # those the socket was pinged for, until their rows go through
+        self._failing: set[str] = set()             # conversations whose last send stopped on that
+        self._stalled: set[str] = set()             # those of them whose rows wait for the socket to show life
+        self._ask_owed = False                      # the socket is still to be pinged for these failures
         self._proved_at: float | None = None        # when a sign of life last started such rows again
         self._plan_syncs: dict[str, asyncio.Task] = {}
         self._plans_again: set[str] = set()
@@ -1340,12 +1341,15 @@ class ChatLink:
 
     def _nudge(self) -> None:
         """On the link's loop: the person just did something that needs the server. A wait before the
-        next connection attempt is cut short, at most once every ``NUDGE_EVERY`` seconds, and a socket
+        next connection attempt is cut short, and rows that wait since a send failed for the moment on
+        a socket that is up go again, either at most once every ``NUDGE_EVERY`` seconds; and a socket
         that sat through a suspended machine is looked at now, not at its next ping."""
         now = asyncio.get_running_loop().time()
-        if self._resting and (self._nudged_at is None or now - self._nudged_at >= NUDGE_EVERY):
+        if (self._resting or self._stalled) and (self._nudged_at is None or now - self._nudged_at >= NUDGE_EVERY):
             self._nudged_at = now
-            self._nudged.set()
+            if self._resting:
+                self._nudged.set()
+            self._start_stalled()
         if self._clock_jumped():
             self._look_now()
 
@@ -1526,7 +1530,8 @@ class ChatLink:
             self._beat = self._clocks = None
             ended.set()                 # a delivery waiting out chat_busy stops: the next connect sends it
             self._stalled.clear()       # and so do rows waiting on this socket's proof
-            self._pinged_for.clear()
+            self._failing.clear()
+            self._ask_owed = False
             self._subs.clear()
             self.subscribed.clear()
             self._joining.clear()
@@ -2674,6 +2679,7 @@ class ChatLink:
         """On the link's loop: the conversation's one delivery. One already in flight is not started
         again (that would send the same waiting row twice at once): it makes one more pass when its
         current one ends, for whatever was queued meanwhile."""
+        self._stalled.discard(conv)     # started, whatever for: its rows wait for nothing now
         return self._one_delivery(self._outbound, self._outbound_again, conv, self._deliver_rows)
 
     def _one_delivery(self, running: dict[str, asyncio.Task], again: set[str], key: str,
@@ -2808,44 +2814,59 @@ class ChatLink:
                     self._await_proof(conv)
                 else:
                     self._stalled.discard(conv)
-                    self._pinged_for.discard(conv)
+                    self._failing.discard(conv)
                 return
             if not await self._busy_wait(result["busy"]):
                 return
 
     def _await_proof(self, conv: str) -> None:
         """On the link's loop: the server could not be reached for a moment while the socket says all is
-        well. The conversation's rows wait for the socket to show it is alive (``_proved``), and it is
-        asked to now, once: a server that keeps failing is not pinged for every send it fails. A
-        connection that ends sends them at its next connect, as ever, and so does one that is not up."""
+        well. The conversation's rows wait for the socket to show it is alive (``_proved``). The socket
+        is asked to, now, once for all the conversations that fail together: while any still fails, the
+        server is taken as still away, and a ping for every send it fails (or for every conversation
+        that joins them) would send each waiting row again a round trip later. A connection that ends
+        sends the rows at its next connect, as ever, and so does one that is not up."""
         ended = self._ended
         if self._stopping or not self._up or ended is None or ended.is_set():
             return
+        # Still failing: waiting here, or being sent again right now. Not one whose delivery ended some
+        # other way (it raised), which would keep every later failure from asking.
+        self._failing = {c for c in self._failing
+                         if c in self._stalled or (c in self._outbound and not self._outbound[c].done())}
+        if not self._failing:
+            self._ask_owed = True
+        self._failing.add(conv)
         self._stalled.add(conv)
-        if conv not in self._pinged_for and self._check_socket():
-            self._pinged_for.add(conv)
+        # Owed until it is sent: a ping that was out as the failures began was asked before them, so
+        # its answer starts the rows once and proves nothing about now.
+        if self._ask_owed and self._check_socket():
+            self._ask_owed = False
 
     def _proved(self, answer: bool = False) -> None:
         """On the link's loop: the open socket showed it is alive, by a frame or by the ``answer`` to a
         ping. The path to the server works, so the rows that wait since a send failed for the moment go
-        again, each conversation's in its own order on its one delivery. An answer always starts them:
-        pings are ``PING_EVERY`` apart, but for the one asked for at the failure. Frames can come many a
-        second, so one starts them only that long after the last start. A server that keeps failing is
-        thus asked again about as often as its socket is pinged, and a socket that never answers a ping
-        starts them by its next frame (a ``ka``, an event)."""
-        if not self._stalled or not self._up or self._stopping:
+        again. An answer always starts them: pings are ``PING_EVERY`` apart, but for the one asked for
+        as the failures began. Frames can come many a second, so one starts them only that long after
+        the last start. A server that keeps failing is thus asked again about as often as its socket is
+        pinged, and a socket that never answers a ping starts them by its next frame (a ``ka``, an
+        event)."""
+        if not self._stalled or not self._up:
             return
         now = asyncio.get_running_loop().time()
         if not answer and self._proved_at is not None and now - self._proved_at < PING_EVERY:
             return
         self._proved_at = now
-        waiting, self._stalled = sorted(self._stalled), set()
-        for conv in waiting:
+        self._start_stalled()
+
+    def _start_stalled(self) -> None:
+        """On the link's loop: every conversation whose rows wait since a send failed for the moment
+        sends them again, each in its own order on its one delivery."""
+        for conv in sorted(self._stalled):
             self._kick_outbox(conv)
 
     def _check_socket(self) -> bool:
         """On the link's loop: ping the open socket now, not at its next turn. False when a ping is out
-        already (its answer says as much) or there is no socket to ask."""
+        already, or there is no socket to ask."""
         beat = self._beat
         if beat is None or beat.pinged is not None:
             return False
