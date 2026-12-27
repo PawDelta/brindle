@@ -138,12 +138,13 @@ function KeptReader({ client, doc, onBack }: { client: KeptVisualsClient; doc: K
     });
     return () => { active = false; };
   }, [client, doc]);
-  const archived = versions.find(v => v.rev === rev);
+  // The current row is a version too: picked, it shows its own saved revision, not the live page.
+  const archived = rev == null || rev === currentRev ? undefined : versions.find(v => v.rev === rev);
   // A live draft can replace the kept page without a new revision or kept_at.
   // Archive reads stay on the chosen revision across those events.
   const changed = useKeptChange(doc.id);
   const page = rev == null ? `current-${changed}` : `r${rev}`;
-  const open = (next: number) => select(next === currentRev ? undefined : next);
+  const open = (next: number) => select(next);
   const close = () => { setHistory(false); select(undefined); };
   // Up is newer. A version that wasn't saved is stepped over.
   const step = (dir: "up" | "down") => {
@@ -181,9 +182,9 @@ function KeptReader({ client, doc, onBack }: { client: KeptVisualsClient; doc: K
       </button>}
     </>}
     panel={shown && <KeptHistory client={client} id={doc.id} versions={versions} selected={rev ?? currentRev}
-      currentRev={currentRev} generation={changed} onSelect={open} onStep={step} />}
+      currentRev={currentRev} onSelect={open} onStep={step} />}
     inline={!isTauri() && hasHistory ? zoom => <DemoPage key={page} client={client} doc={doc} rev={rev} zoom={zoom} /> : undefined}
-    footer={rev == null && doc.answer && (
+    footer={(rev == null || rev === currentRev) && doc.answer && (
       <p className="border-t border-line px-s2 py-s1 text-sm" role="status">
         Answered <span className="font-semibold">{doc.answer.option}</span>
         {doc.answer.note && <span className="text-ink-2"> · {doc.answer.note}</span>}
