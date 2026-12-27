@@ -1015,6 +1015,8 @@ export interface LocalPlanDraft {
 
 export interface AnalysisDoc {
   id: string;
+  /** Stage captured when a chat draft links this document. */
+  chat_stage?: string;
   draft?: LocalPlanDraft;
   /* The plan this device can archive or restore from the Library. */
   local_plan_id?: string;

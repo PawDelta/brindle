@@ -101,6 +101,11 @@ const SCENES: Record<string, Route> = {
   "new-runs-on-none": { screen: "new" },
   inbox: { screen: "inbox" },
   chat: { screen: "inbox" },
+  "chat-doc-finder": { screen: "chat", conv: "c_general" },
+  "chat-doc-finder-search": { screen: "chat", conv: "c_general" },
+  "chat-doc-finder-local": { screen: "chat", conv: "c_general" },
+  "chat-doc-finder-picked": { screen: "chat", conv: "c_general" },
+  "chat-doc-finder-empty": { screen: "chat", conv: "c_general" },
   "chat-shared-plan": { screen: "chat", conv: "c_general" },
   "chat-off": { screen: "inbox" },
   "team-brindle": { screen: "inbox" },
@@ -644,7 +649,25 @@ if (inboxScene) {
   else localStorage.removeItem("brindle.inbox.triage");
 }
 // Team chat (shots/teamChat.ts; app/e2e/chat.e2e.ts): a mention in #general, listed in the Inbox.
-if (scene === "chat") Object.assign(daemon.data, teamChatScene());
+if (scene === "chat" || scene.startsWith("chat-doc-finder")) Object.assign(daemon.data, teamChatScene());
+if (scene.startsWith("chat-doc-finder")) {
+  const now = Date.now() / 1000;
+  daemon.data.libraryDocs = [
+    { doc_id: "warmup", title: "Cold-start cache warm-up", kind: "plan", summary: "A cold start spends ninety seconds filling the cache before the first request is served. This plan warms the three hottest key ranges first and lets the rest fill in the background.\n\nGoal: first request under thirty seconds, with no change to steady-state memory.", created_by: "u_maya", updated_at: now - 7200 },
+    { doc_id: "release", title: "Release 0.9 checklist", kind: "plan", created_by: "u_jon", updated_at: now - 86400 },
+    { doc_id: "v_budget", title: "Warm-up budget per region", kind: "design", draft: { repo: REPO, session: "sup-42" }, summary: "How many seconds of warm-up each region can spend before it starts taking traffic.", created_by: "u_david", updated_at: now - 90000 },
+    { doc_id: "index", title: "Index rebuild moves to nightly", kind: "decision", created_by: "u_jon", updated_at: now - 4 * 86400 },
+    { doc_id: "notes", title: "First-run screens", kind: "design", created_by: "u_maya", updated_at: now - 5 * 86400 },
+  ];
+  daemon.data.chat!.channelPlans = { c_general: [
+    { id: "warmup", title: "Cold-start cache warm-up", stage: "in_review", can_open: true },
+    { id: "release", title: "Release 0.9 checklist", stage: "approved", can_open: true },
+  ] };
+  daemon.data.chat!.members.c_general = [
+    { sub: "u_david", name: "David", can_open_plan: true }, { sub: "u_maya", name: "Maya", can_open_plan: true },
+    { sub: "u_jon", name: "Jon", can_open_plan: true },
+  ];
+}
 // A plan's parts shared out between people (shots/planParts.ts), on the Board and in a channel's Plans panel.
 if (planPartsScene(scene)) preparePlanParts(daemon.data);
 // UC-92: the same organization with Team chat switched off; the daemon's cache was deleted with it.
@@ -652,6 +675,13 @@ if (scene === "chat-off") daemon.data.chat = { ...teamChatScene().chat, state: {
 // Settings › Library (shots/libraryUx.ts): the person's Library switches, which the fake daemon doesn't serve.
 if (libraryUxScene(scene)) prepareLibraryUx(daemon, scene);
 const client = daemon.client();
+if (scene.startsWith("chat-doc-finder")) {
+  const readDoc = client.doc.bind(client);
+  client.doc = async (id, ...args) => {
+    const doc = await readDoc(id, ...args);
+    return id === "warmup" ? { ...doc, design: { rev: 1, reviewers: [{ sub: "u_maya" }, { sub: "u_jon" }], sign_offs: [{ sub: "u_maya", rev: 1 }] } } : doc;
+  };
+}
 if (scene === "chat-shared-plan") {
   sharedPlanScene(daemon, client);
   if (daemon.data.account?.signed_in) daemon.data.account = { ...daemon.data.account, name: "David Rivera" };
@@ -825,7 +855,44 @@ const THEN: Record<string, () => void> = {
 // sceneSteps.ts (the page-only scenes) or in OPENS and THEN above; sceneReady.ts runs it and marks the page ready
 // only once the scene's screen shows what it is named after.
 void sync.idle().then(() => {
-  const step = inboxDesignSteps[scene] ?? planPartsSteps[scene] ?? STEPS[scene] ?? {};
+  const step = scene.startsWith("chat-doc-finder") ? {
+    open: "css:[aria-label='Add to message']",
+    then: () => {
+      press("css:[aria-label='Link a Library document']");
+      requestAnimationFrame(() => {
+        const input = need(document.querySelector<HTMLInputElement>('[aria-label="Library document to link"]'), "document search");
+        const search = scene === "chat-doc-finder-search" || scene === "chat-doc-finder-local" ? "warm" : scene === "chat-doc-finder-empty" ? "wram-up" : "";
+        if (search) {
+          Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")?.set?.call(input, search);
+          input.dispatchEvent(new Event("input", { bubbles: true }));
+        }
+        requestAnimationFrame(() => {
+          if (scene === "chat-doc-finder-local") {
+            const row = [...document.querySelectorAll<HTMLElement>('[role="option"]')].find((el) => el.textContent?.includes("Warm-up budget"));
+            need(row, "local plan row").dispatchEvent(new MouseEvent("mouseover", { bubbles: true }));
+          }
+          if (scene === "chat-doc-finder-picked") {
+            const row = [...document.querySelectorAll<HTMLElement>('[role="option"]')].find((el) => el.textContent?.includes("Cold-start"));
+            need(row, "plan row").click();
+            requestAnimationFrame(() => {
+              const box = need(document.querySelector<HTMLTextAreaElement>('[data-testid="composer"] textarea'), "message box");
+              Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")?.set?.call(box, "Draft is up for the warm-up. Thoughts before Thursday?");
+              box.dispatchEvent(new Event("input", { bubbles: true }));
+            });
+          }
+        });
+      });
+    },
+    shows: () => {
+      need(document.querySelector(scene === "chat-doc-finder-picked" ? '[data-testid="library-linked"]' : '[aria-label="Find a Library document"]'), "document finder state");
+      if (scene === "chat-doc-finder-picked" && !document.querySelector<HTMLTextAreaElement>('[data-testid="composer"] textarea')?.value) throw new Error("message draft was not applied");
+      if (scene === "chat-doc-finder-local") need(document.querySelector('[role="option"][data-doc="v_budget"][aria-selected="true"]'), "local plan preview");
+      if (scene === "chat-doc-finder-search" || scene === "chat-doc-finder-empty") {
+        const input = need(document.querySelector<HTMLInputElement>('[aria-label="Library document to link"]'), "document search");
+        if (input.value !== (scene === "chat-doc-finder-search" ? "warm" : "wram-up")) throw new Error("document search was not applied");
+      }
+    },
+  } : inboxDesignSteps[scene] ?? planPartsSteps[scene] ?? STEPS[scene] ?? {};
   runScene(
     scene,
     {
