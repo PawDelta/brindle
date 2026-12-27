@@ -30,7 +30,8 @@
 //!
 //! What a visual says comes back through one bridge: the prelude forwards the
 //! page's `parent.postMessage({type: "choice", option})` (a top-level webview
-//! is its own parent, so the message lands on the page itself), `brindle.esc`
+//! is its own parent, so the message lands on the page itself), `brindle.esc`,
+//! `brindle.step`
 //! and `brindle.snapshot` as a POST to `<own URL>/message`, which this handler
 //! relays to the app's main webview as a `visual:message` event. The host
 //! talks to the page with [`post`], a `message` event whose origin is
@@ -54,7 +55,7 @@ pub const MAX_BYTES: usize = 2 * 1024 * 1024;
 
 /// The message types a page may send the host. Anything else is dropped.
 /// `brindle.snapshot.failed` is the page saying the snapshot asked for can't be posted.
-const FORWARDED: [&str; 5] = ["choice", "brindle.esc", "brindle.snapshot", "brindle.snapshot.failed", "brindle.zoom"];
+const FORWARDED: [&str; 6] = ["choice", "brindle.esc", "brindle.step", "brindle.snapshot", "brindle.snapshot.failed", "brindle.zoom"];
 /// The messages that answer the host's ask for a snapshot, and only once it asked.
 const SNAPSHOT_ANSWERS: [&str; 2] = ["brindle.snapshot", "brindle.snapshot.failed"];
 
@@ -275,6 +276,7 @@ pub fn prelude(own: &VisualRef) -> String {
     let zoom_script = include_str!("visual_zoom.js").trim();
     let theme_script = include_str!("visual_theme.js").trim();
     let bridge_script = include_str!("visual_bridge.js").trim();
+    let step_script = include_str!("visual_step.js").trim();
     format!(
         r#"(() => {{
   "use strict";
@@ -301,6 +303,8 @@ pub fn prelude(own: &VisualRef) -> String {
   document.addEventListener("keydown", (event) => {{ if (event.key === "Escape") send({{ type: "brindle.esc" }}); }}, true);
   // Zoom: keys, wheel and pinch inside the page, and keeping the zoomed-around point in place (visual_zoom.js).
   ({zoom_script})(send);
+  // Up and down the page has no use for go to the host, for History (visual_step.js).
+  ({step_script})(send);
   // The app's light or dark, not the system's: the host's brindle.theme says which (visual_theme.js).
   ({theme_script})();
 }})();"#,

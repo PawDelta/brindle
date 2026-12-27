@@ -27,7 +27,6 @@ export interface HistoryEvent {
   /* A revision's number: picking it shows what it changed in the doc. */
   rev?: number;
   summary?: DocHistoryEntry["summary"];
-  saved?: boolean;
   discarded?: boolean;
 }
 
@@ -89,6 +88,14 @@ function Timeline({ events, latest, selected, onSelect, saving }: {
       </li>;
     })}
   </ol>;
+}
+
+/* History's panel, a plan's and a kept doc's: beside the page, or under it where the reader is
+   narrow. Its reader is the `@container/history`. */
+export function HistoryPanel({ children }: { children: ReactNode }) {
+  return <section aria-label="History" className="flex min-h-0 min-w-0 flex-col border-line bg-canvas-2 text-[12.5px] max-h-[40%] border-t @min-[900px]/history:max-h-none @min-[900px]/history:w-[min(40%,416px)] @min-[900px]/history:shrink-0 @min-[900px]/history:border-l @min-[900px]/history:border-t-0">
+    {children}
+  </section>;
 }
 
 /* The plan's last release, from its Library ownership block (the reader's ownership strip): the
@@ -209,7 +216,7 @@ export function DocumentHistory({ client, planId, latest, refresh, enabled = tru
     aria-describedby={restore.blocked ? blockedId : undefined} aria-expanded={!!confirmation}
     onClick={() => setConfirmation({ latest, from: rev })}>Restore</button>;
   return <>
-    <section aria-label="History" className="flex min-h-0 min-w-0 flex-col border-line bg-canvas-2 text-[12.5px] max-h-[40%] border-t @min-[900px]/history:max-h-none @min-[900px]/history:w-[min(40%,416px)] @min-[900px]/history:shrink-0 @min-[900px]/history:border-l @min-[900px]/history:border-t-0">
+    <HistoryPanel>
       <div className="mx-5 flex items-center justify-between border-b border-line py-3.5">
         <label htmlFor={blockedId + "-marks"}>Show what changed</label>
         <button type="button" id={blockedId + "-marks"} role="switch" aria-checked={marks} onClick={() => setMarks(!marks)}
@@ -235,7 +242,7 @@ export function DocumentHistory({ client, planId, latest, refresh, enabled = tru
           onSelect={value => setSelection(value === latest ? null : value)} />
           : !error && <p role="status" data-testid="doc-history" data-state={namedEvents ? "empty" : "pending"} className="p-5 text-ink-3">{namedEvents ? "No versions yet." : "Loading history…"}</p>}
       </div>
-    </section>
+    </HistoryPanel>
     {!onCompare && shown && <DocHistoryComparison comparison={shown} original={!marks} />}
   </>;
 }
