@@ -2471,12 +2471,13 @@ export class DaemonClient {
 
   /* Chat stubs (501 until implemented). The queue is AgentDTO.chat_queue in
      snapshots. Byte attachments are part of the message, with no source path. */
-  chatSend(id: string, message: ChatMessageDTO) {
-    return this.post<ChatResultDTO>(`/agents/${encodeURIComponent(id)}/chat/send`, message);
+  /* `typed`: the person keyed the whole message in (see Composer). */
+  chatSend(id: string, message: ChatMessageDTO, typed = false) {
+    return this.post<ChatResultDTO>(`/agents/${encodeURIComponent(id)}/chat/send`, typed ? { ...message, typed } : message);
   }
 
-  chatEnqueue(id: string, message: ChatMessageDTO) {
-    return this.post<ChatResultDTO>(`/agents/${encodeURIComponent(id)}/chat/queue`, message);
+  chatEnqueue(id: string, message: ChatMessageDTO, typed = false) {
+    return this.post<ChatResultDTO>(`/agents/${encodeURIComponent(id)}/chat/queue`, typed ? { ...message, typed } : message);
   }
 
   chatRemove(id: string, messageId: string) {

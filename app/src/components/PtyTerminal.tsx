@@ -195,7 +195,7 @@ export interface PtyTerminalProps {
      another field standing in for it): text keys and pastes as their text, keys that would edit or submit the
      pane's hidden input taken, IME composition handed over as "". Escape, Ctrl and ⌘ keys, the mouse and the
      terminal's own replies still reach the pane. */
-  typeElsewhere?(text: string): void;
+  typeElsewhere?(text: string, pasted?: boolean): void;
   /* The agent's pane as the view's client draws it, its rows' text top to bottom (the crop's columns shown, the
      cropped rows under the foot too), after each write once tmux has the terminal: for reading what its foot is. */
   onRows?(rows: string[]): void;
@@ -609,7 +609,7 @@ export function PtyTerminal({ at, open, activityClient, copy, paste, attachments
       if (!away || e.target !== term.textarea || e.isComposing || !e.data || !e.inputType.startsWith("insert")) return;
       e.stopPropagation();
       if (term.textarea) term.textarea.value = "";
-      away(e.data);
+      away(e.data, e.inputType !== "insertText");
     };
     el.addEventListener("input", inserted, true);
     const binary = term.onBinary((data) => send(data));
@@ -694,7 +694,7 @@ export function PtyTerminal({ at, open, activityClient, copy, paste, attachments
       if (!!away !== wentAway) return dropPaste("where typing goes changed while it was read", bytes);
       if (away) {
         // Typing goes elsewhere: so does a paste, as the person's text, line ends theirs.
-        if (!gone) away(wellFormed(unbracketed(pasting)));
+        if (!gone) away(wellFormed(unbracketed(pasting)), true);
         return;
       }
       if (!attached && !gone && !ended) {

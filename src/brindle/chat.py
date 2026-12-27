@@ -24,7 +24,7 @@ from contextlib import contextmanager
 from pathlib import Path
 from threading import Lock
 
-from brindle import agents, attachments as files, identity_lock, providers, session_switch, tmux
+from brindle import agents, attachments as files, identity_lock, model_choice, providers, session_switch, tmux
 from brindle.db import DB, Agent
 from brindle.native import supervisor
 from brindle.service.dto import ChatAttachmentDTO, ChatMessageDTO, ChatResultDTO, QueuedChatMessageDTO
@@ -117,7 +117,16 @@ def _validate_message(message: ChatMessageDTO) -> None:
         raise ServiceError("invalid", "give text or attachments")
 
 
-def send(db: DB, agent_id: str, message: ChatMessageDTO) -> ChatResultDTO:
+def _note_typed(db: DB, c, agent: Agent, message: ChatMessageDTO) -> None:
+    """Words the person keyed into the box can name a model, so they are kept
+    before the message can reach the CLI, for whoever gets mail sent to
+    ``agent`` in this transaction. Only that: a queued draft answers no visual
+    offer, which is for the CLI's own report of it to say."""
+    if agent.parent_id is None:
+        model_choice.note_person_words(c, db.live_recipient_tx(c, agent.id), message.text, time.time())
+
+
+def send(db: DB, agent_id: str, message: ChatMessageDTO, *, typed: bool = False) -> ChatResultDTO:
     """Idle: deliver; busy, asking permission or being replaced by a provider
     switch: enqueue. No generated lead. Behind messages already queued it waits
     its turn too, and an idle agent then gets the oldest.
@@ -130,12 +139,15 @@ def send(db: DB, agent_id: str, message: ChatMessageDTO) -> ChatResultDTO:
         agent = _live_agent(db, agent_id, native=True)
         _validate_message(message)
         if supervisor.is_native_supervisor(agent):
-            _queue_native(db, agent, message)
+            with db.tx() as c:      # the runner can claim it as soon as it is visible
+                if typed:
+                    _note_typed(db, c, agent, message)
+                _queue_native(db, agent, message)
             return ChatResultDTO(status="delivered")
         if _ready(db, agent) and not _items(db, agent.id):
-            _deliver(db, agent.id, message)
+            _deliver(db, agent.id, message, typed=typed)
             return ChatResultDTO(status="delivered")
-        queued = enqueue(db, agent.id, message)
+        queued = enqueue(db, agent.id, message, typed=typed)
     release(db, agent.id)
     return queued
 
@@ -171,7 +183,7 @@ def _queue_native(db: DB, agent: Agent, message: ChatMessageDTO) -> None:
     supervisor.queue_person_message(db, agent.id, _with_references(db, agent, message))
 
 
-def _deliver(db: DB, agent_id: str, message: ChatMessageDTO) -> None:
+def _deliver(db: DB, agent_id: str, message: ChatMessageDTO, *, typed: bool = False) -> None:
     agent = _live_agent(db, agent_id)
     _validate_message(message)
     if not _ready(db, agent):
@@ -188,6 +200,9 @@ def _deliver(db: DB, agent_id: str, message: ChatMessageDTO) -> None:
             raise ServiceError("conflict", "the agent's CLI changed before delivery", 409)
 
     authorize()
+    if typed:
+        with db.tx() as c:
+            _note_typed(db, c, agent, message)
 
     state = {}
 
@@ -264,7 +279,7 @@ def _message(item: dict) -> ChatMessageDTO:
     return ChatMessageDTO(text=item["text"], attachments=[ChatAttachmentDTO(**a) for a in item["attachments"]])
 
 
-def enqueue(db: DB, agent_id: str, message: ChatMessageDTO) -> ChatResultDTO:
+def enqueue(db: DB, agent_id: str, message: ChatMessageDTO, *, typed: bool = False) -> ChatResultDTO:
     """Hold text and bytes in brindle, FIFO per agent; no CLI input yet.
 
     Return status=queued and message_id. Publish snapshot invalidation after
@@ -283,6 +298,8 @@ def enqueue(db: DB, agent_id: str, message: ChatMessageDTO) -> ChatResultDTO:
     with db.tx() as c:
         holder = db.live_recipient_tx(c, agent.id)
         _store(c, holder, [*_items(db, holder), item])
+        if typed:
+            _note_typed(db, c, agent, message)
     _changed(db, holder)
     return ChatResultDTO(status="queued", message_id=item["id"])
 

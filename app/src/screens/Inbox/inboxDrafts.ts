@@ -48,8 +48,10 @@ export interface InboxDraftKey {
 interface InboxDraft {
   text: string;
   choice: string | null;
+  /* Nothing in the text was pasted or dropped: only then may it grant what the person has to ask for. */
+  typed: boolean;
   choose(choice: string): void;
-  textarea: Pick<ComponentPropsWithRef<"textarea">, "value" | "onChange" | "onSelect" | "onBlur" | "ref">;
+  textarea: Pick<ComponentPropsWithRef<"textarea">, "value" | "onChange" | "onSelect" | "onBlur" | "onPaste" | "onDrop" | "ref">;
   clear(): void;
 }
 
@@ -59,6 +61,7 @@ interface Draft {
   start: number;
   end: number;
   direction: "forward" | "backward" | "none";
+  pasted?: boolean;
 }
 
 const empty: Draft = { text: "", choice: null, start: 0, end: 0, direction: "none" };
@@ -158,14 +161,18 @@ export function useInboxDraft(identity?: InboxDraftKey): InboxDraft {
   const capture = (node: HTMLTextAreaElement) => {
     const next = { ...editing.current, text: node.value, start: node.selectionStart, end: node.selectionEnd,
       direction: node.selectionDirection };
+    if (!next.text) next.pasted = false;
     update(next);
   };
+  const paste = () => update({ ...editing.current, pasted: true });
   return {
     text: draft.text,
     choice: draft.choice,
+    typed: !draft.pasted,
     choose: (choice) => update({ ...editing.current, choice }),
     textarea: { value: draft.text, ref: restoreSelection, onChange: (event) => capture(event.currentTarget),
-      onSelect: (event) => capture(event.currentTarget), onBlur: (event) => capture(event.currentTarget) },
+      onSelect: (event) => capture(event.currentTarget), onBlur: (event) => capture(event.currentTarget),
+      onPaste: paste, onDrop: paste },
     clear() {
       if (!key) {
         update(empty);

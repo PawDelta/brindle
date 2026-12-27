@@ -69,7 +69,7 @@ export interface ComposerProps {
 /** Text typed elsewhere (the agent's pane) put in the box at its caret, the keyboard moved to the box with it:
  * "" only moves the keyboard (a composition or dead key, whose text the box's own field then takes). */
 export interface ChatBoxTyping {
-  type(text: string): void;
+  type(text: string, pasted?: boolean): void;
 }
 
 /* A paste over either limit becomes a chip; at or under both it is ordinary text. */
@@ -313,7 +313,7 @@ export function Composer({ value: text, onText, onSend, busy = false, disabled =
     onText(el.value.slice(0, from) + pasted + el.value.slice(to));
   };
   useImperativeHandle(typing, () => ({
-    type(typed: string) {
+    type(typed: string, pasted = false) {
       const el = editor.current;
       if (!el) return;
       if (document.activeElement !== el) {
@@ -321,6 +321,7 @@ export function Composer({ value: text, onText, onSend, busy = false, disabled =
         el.setSelectionRange(el.value.length, el.value.length);
       }
       if (typed) insert(typed);
+      if (pasted) markPasted();
     },
   }));
   const onPaste = (e: ClipboardEvent<HTMLTextAreaElement>) => {
