@@ -47,7 +47,12 @@ function docCards() {
   const store = createAppStore();
   const state = { on: true, org: "org", me: { sub: "one" }, conversations: [{ conv: "c", type: "channel" as const }] };
   store.dispatch({ type: "chat_state", state });
-  const message = { library: [{ doc: "d1", title: "Billing plan", kind: "plan" }] } as ChatPostDTO;
+  const message = { seq: 1, id: "c:1", at: 1, by: { kind: "person" },
+    library: [{ doc: "d1", title: "Billing plan", kind: "plan" }] } as ChatPostDTO;
+  // A card is kept only while a window's row links its doc.
+  store.dispatch({ type: "chat_open", conv: "c" });
+  store.dispatch({ type: "chat_page", conv: "c", gen: store.getState().chat.gen, asked: 1,
+    opened: store.getState().chat.open.c!.opened, page: { messages: [message], more: false, pending: [] } });
   let answer!: (got: unknown) => void;
   const chatLibraryLinks = vi.fn(() => new Promise((resolve) => { answer = resolve; }));
   const client = { chatLibraryLinks, chatPeople: async () => ({ people: [] }),
@@ -109,16 +114,23 @@ it("a kept doc card locks when nothing links the doc any more", async () => {
 it("keeps a doc card only while an open or kept row links the doc", () => {
   const { store } = docCards();
   const { gen, swept } = store.getState().chat;
-  store.dispatch({ type: "chat_open", conv: "c" });
-  const opened = store.getState().chat.open.c!.opened;
-  const rows = Array.from({ length: 60 }, (_, i) => ({ seq: i + 1, id: `c:${i + 1}`, at: 1,
-    by: { kind: "person" }, library: [{ doc: `d${i + 1}` }] }));
-  store.dispatch({ type: "chat_page", conv: "c", gen, opened, asked: 60, page: { messages: rows, more: false, pending: [] } });
-  for (const doc of ["d1", "d60"]) {
-    store.dispatch({ type: "chat_card", conv: "c", doc, gen, swept, membership: undefined, card: { link: { doc } } });
-  }
+  const row = (seq: number) => ({ seq, id: `c:${seq}`, at: 1, by: { kind: "person" }, library: [{ doc: `d${seq}` }] });
+  const page = (seqs: number[], tail?: { through: number; keep: number }) => store.dispatch({ type: "chat_page",
+    conv: "c", gen, opened: store.getState().chat.open.c!.opened, asked: seqs.at(-1)!, ...tail,
+    page: { messages: seqs.map(row), more: false, pending: [] } });
+  const answered = (doc: string) => store.dispatch({ type: "chat_card", conv: "c", doc, gen, swept,
+    membership: undefined, card: { link: { doc } } });
+  const cards = () => Object.keys(store.getState().chat.cards);
+  page(Array.from({ length: 60 }, (_, i) => i + 1));
+  ["d1", "d60"].forEach(answered);
   store.dispatch({ type: "chat_close", conv: "c" });
-  expect(Object.keys(store.getState().chat.cards)).toEqual(["c:d60"]);
+  expect(cards()).toEqual(["c:d60"]);
+  // The window stays open and its live tail moves past the only row linking the doc.
+  store.dispatch({ type: "chat_open", conv: "c" });
+  page([61], { through: 61, keep: 1 });
+  expect(cards()).toEqual([]);
+  answered("d60");     // a late answer
+  expect(cards()).toEqual([]);
 });
 
 it.each([

@@ -656,11 +656,20 @@ function closeWindows(state: ChatState, keys: string[]): ChatState {
     if (w.loaded) kept[key] = toKeep(w);
   }
   for (const key of Object.keys(kept).slice(0, -KEPT)) delete kept[key];
-  // A card is kept only while a row still held links its doc.
+  return { ...state, open, threads, kept };
+}
+
+/* A card is kept only while a row of an open or kept window links its doc, however the row went (a close, the
+   live tail, a floor) and also against an answer that lands after it did. */
+function linkedCards(previous: ChatState, next: ChatState): ChatState {
+  const { open, threads, kept, cards } = next;
+  if (open === previous.open && threads === previous.threads && kept === previous.kept && cards === previous.cards) return next;
+  const held = Object.keys(cards);
+  if (!held.length) return next;
   const linked = new Set(Object.entries({ ...open, ...threads, ...kept }).flatMap(([key, w]) =>
     w.messages.flatMap((m) => (m.library ?? []).map((l) => `${key.split(":")[0]}:${l.doc}`))));
-  const cards = Object.fromEntries(Object.entries(state.cards).filter(([k]) => linked.has(k)));
-  return { ...state, open, threads, kept, cards };
+  return held.every((k) => linked.has(k)) ? next
+    : { ...next, cards: Object.fromEntries(Object.entries(cards).filter(([k]) => linked.has(k))) };
 }
 
 /* A page the daemon answered, merged into its window: rows by seq (a changed row replaces its copy),
@@ -810,6 +819,11 @@ function keepNewerRead(row: ChatConvDTO, previous: ChatConvDTO | undefined): Cha
 }
 
 export function reduceChat(state: ChatState, action: ChatAction | { type: string }): ChatState {
+  const next = reduceAction(state, action);
+  return next === state ? state : linkedCards(state, next);
+}
+
+function reduceAction(state: ChatState, action: ChatAction | { type: string }): ChatState {
   if (action.type === "stream") return applyStream(state, (action as { type: "stream"; message: StreamMessage }).message);
   if (!isChatAction(action)) return state;
   switch (action.type) {
