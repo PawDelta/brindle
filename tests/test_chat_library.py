@@ -544,7 +544,7 @@ class SettlingApi(FakeApi):
         self.acts: list[str] = []
         self.decided: list[str] = []
         self.dismissed: set[str] = set()        # suggestions whose add the server refuses for good (a 403)
-        self.lose_reply: set[str] = set()       # settled, but the answer never arrives (the server then 503s)
+        self.lose_reply: dict[str, chat_link.ChatError] = {}  # errors returned after settlement
         self.conflicts: set[str] = set()        # a 409 once: the server was busy, and settled nothing
         self.rule_text: str | None = None       # what the server answers as the rule's text, if not the one sent
         self.settled_by: list[str] = []         # the thread of each decide that settled one
@@ -559,8 +559,7 @@ class SettlingApi(FakeApi):
         self.acts.append(request)
         self.states[request] = "accepted"
         if request in self.lose_reply:
-            self.lose_reply.discard(request)
-            raise chat_link.ChatError(503, "unavailable", "the answer was lost")
+            raise self.lose_reply.pop(request)
         reply: dict = {"request": {"request": request, "kind": "proposal", "state": "accepted"}}
         if request == "wr_learn":
             reply["apply_in_repo"] = {"kind": "learning", "repo": "github.com/acme/search", "text": "Pin the parser."}
@@ -579,8 +578,7 @@ class SettlingApi(FakeApi):
             self.decided.append(suggestion)
             self.settled_by.append(threading.current_thread().name)
             if suggestion in self.lose_reply:
-                self.lose_reply.discard(suggestion)
-                raise chat_link.ChatError(503, "unavailable", "the answer was lost")
+                raise self.lose_reply.pop(suggestion)
         if body.get("scope") != "repo":
             return {"decided": "add"}
         return {"decided": "add", "apply_in_repo": {"repo": "github.com/acme/search", "text": self.rule_text or body["text"]}}
@@ -748,7 +746,11 @@ def test_proposal_recovery_a_refused_accept_leaves_nothing_owed_and_writes_nothi
     assert "wr_doc" not in [p["proposal"] for p in routes_chat.chat_proposals(db, {"conv": CONV}, {})["proposals"]]
 
 
-def test_proposal_recovery_a_lost_settlement_reply_is_finished_from_the_kept_intent(db, recovering):
+@pytest.mark.parametrize("status,code", [
+    (503, "unavailable"),
+    pytest.param(403, "http_403", marks=pytest.mark.variant("A gateway response can follow a settled proposal")),
+])
+def test_proposal_recovery_a_lost_settlement_reply_is_finished_from_the_kept_intent(db, recovering, status, code):
     """The server settles the request and the answer never arrives: it is finished from the intent kept
     before asking, once the server shows it accepted. (A suggestion keeps none: its card reads what was
     decided, and Undo then Add writes it.)"""
@@ -758,10 +760,10 @@ def test_proposal_recovery_a_lost_settlement_reply_is_finished_from_the_kept_int
     api, root = recovering
     params, body = _add("proposal")
     key = params["suggestion"]
-    api.lose_reply.add(key)
+    api.lose_reply[key] = chat_link.ChatError(status, code)
     with pytest.raises(ServiceError) as lost:
         routes_chat.chat_decide(db, params, body)
-    assert lost.value.http_status == 503 and not (root / ".brindle" / "rules" / "learned.md").exists()
+    assert lost.value.http_status == status and not (root / ".brindle" / "rules" / "learned.md").exists()
     assert db.chat_intent(ORG, api.sub, key) is not None                      # kept: the outcome is unknown
 
     got = routes_chat.chat_decide(db, params, body)
@@ -897,7 +899,7 @@ def test_proposal_recovery_a_second_decision_waits_for_the_first_and_recovers_it
             arrived.set()                 # past the lock already: it was not held
 
     api.during_decide = during
-    api.lose_reply.add("sg_1")
+    api.lose_reply["sg_1"] = chat_link.ChatError(503, "unavailable")
     monkeypatch.setattr(routes_chat, "_decision_lock", lambda key, gate=_Watched(threading.Lock(), arrived.set): gate)
     raised: dict = {}
 

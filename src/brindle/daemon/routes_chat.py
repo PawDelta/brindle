@@ -1690,10 +1690,16 @@ def _begin_intent(db: DB, org: str, sub: str, request: str, guess: dict) -> str 
     return None
 
 
+def _decision_refused(status: int, code: str) -> bool:
+    # A gateway can return a 4xx after the server saved the decision.
+    return 400 <= status < 500 and code in {
+        "request_settled", "already_decided", "version_conflict", "conv_not_allowed", "not_a_member", "chat_off",
+    }
+
+
 def _abandon_intent(db: DB, org: str, sub: str, request: str, attempt: str | None, e: Any) -> None:
-    """The server refused for good (a 4xx): what this attempt wrote down was never owed. A refusal that
-    leaves the outcome unknown (a server error) keeps it, and so does one that follows another attempt's."""
-    if attempt and 400 <= e.status < 500:
+    """Release only this attempt's intent when the server definitively refuses its decision."""
+    if attempt and _decision_refused(e.status, e.code):
         db.drop_unconfirmed_chat_intent(org, sub, request, attempt)
 
 
@@ -1885,10 +1891,7 @@ def _decide_locked(db: DB, org: str, sub: str, link: Any, want: Any, conv: str |
     try:
         got = _server(link.api.decide, suggestion, want.model_dump(exclude_none=True, exclude={"conv"}))
     except ServiceError as e:
-        # A proxy can return a 4xx after the decision was saved.
-        if 400 <= e.http_status < 500 and e.code in {
-            "already_decided", "version_conflict", "conv_not_allowed", "not_a_member", "chat_off",
-        }:
+        if _decision_refused(e.http_status, e.code):
             on_refusal.close()
         raise
     if got.get("rule"):
