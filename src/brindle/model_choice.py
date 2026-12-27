@@ -34,10 +34,13 @@ _DIRECTIVE = re.compile(_LEAD + "(?:" + _POLITE + r"[\s,]+" + _LEAD + r")?"
                         r"task|job|review|reviewer|worker|developer)){0,4})|"
                         + _PREFERENCE + r"(?:\s+(?:the|a|an|only|just|claude|gpt)){0,4})\s+", re.I)
 # "Render some options with Fable": work, a short object, then the model, ending the sentence. The object
-# can't be a fault or a fit ("the issues with", "make it work with"), which talk about the model. Not
-# "review": in "review my chat with Fable" the model can say which chat, whatever the object's words.
+# can't be a fault or a fit ("the issues with", "make it work with"), which talk about the model. In
+# "review my chat with Fable" the model can say which chat, so "review" takes only a piece of code.
 _WORK_WITH = re.compile(_LEAD + "(?:" + _POLITE + r"[\s,]+" + _LEAD + r")?"
                         r"(?:" + _PREFERENCE + r"\s+(?:you\s+)?to\s+)?"
+                        r"(?:review\s+(?:this|these|the|my|our)(?:\s+[\w-]+)?\s+"
+                        r"(?:patch(?:es)?|branch(?:es)?|(?:diff|change|commit|code|pr|pull\s+request|function|"
+                        r"file|module)s?)|"
                         r"(?:render|draw|sketch|design|prototype|mock(?:\s+up)?|make|create|build|write|draft|"
                         r"generate|do|redo|implement|plan)"
                         r"(?:\s+(?:me|us))?"
@@ -48,7 +51,7 @@ _WORK_WITH = re.compile(_LEAD + "(?:" + _POLITE + r"[\s,]+" + _LEAD + r")?"
                         # ("review my chat log with"); one that only describes it is fine ("a chat mockup")
                         r"(?!(?:conversation|chat|call|meeting|discussion|talk|session|thread|exchange|"
                         r"interaction|transcript|recording|log|history|summary|summaries|recap|note)s?\s+with\b)"
-                        r"[\w-]+){1,3}"
+                        r"[\w-]+){1,3})"
                         r"\s+with\s+(?:(?:claude|gpt)\s+)?", re.I)
 _WORK_END = re.compile(r"(?:\s+for\s+(?:me|us|this|that))?(?:,?\s*please)?\s*[.!?]*", re.I)
 _MODEL_QUALIFIERS =re.compile(r"\A(?:\s+(?:model|\d+(?:\.\d+)*)(?![\w-]|\.\w))+", re.I)
