@@ -39,6 +39,7 @@ test. Refactors, renames, docs, config, wording and pure glue need no new tests.
 ## Code
 - With an optional filter, None means "any" only if the caller means any; a missing value must never match a live resource of another identity. A second trigger of an action respects the in-flight work instead of cancelling or replacing it; test it through the real dispatch code. (8967a6e2, 6bd8a8a9)
 - Apply a new guard or predicate to every path that reads that state (status reconciliation, sweeps, live and paused sessions alike), sharing one function (for example, session recovery clearing a credential block on both live and paused sessions), and test the full sweep. (f5acb9e9, 1a2ca134, 5a9063bb)
+- When a value's shape or meaning changes, update everything that reads it (comparisons, regexes, parsers, fallbacks), and make sure placeholders like "-" aren't accepted as real values. (42d91844, bb2ed8dd, d6b14e1f)
 - Check state and claim the transition in one atomic step under the same per-worker lock, revalidate, and publish a result only once the decision is owned. (15ac2877)
 - A result computed from an earlier snapshot, including an async UI response, records its base: if live state moved, discard it or rebase onto the current state. Test a concurrent edit while it is pending. (c784ecbb, 58312e78)
 - Deny by default. A hook or check allows only on explicit success: killed by a signal, timed out, nonzero or no usable output all deny (test the signal kill too). A denied policy propagates, never falls back to a default or looser one. (c12d66a1, 2bbd4c30)
