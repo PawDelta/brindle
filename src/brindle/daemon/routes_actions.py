@@ -911,16 +911,12 @@ def chat_enqueue(db: DB, params: dict, body: Body) -> Any:
 
 
 def _chat_message(db: DB, params: dict, body: Body, take) -> Any:
-    """``take`` the box's message; one the person keyed in is recorded as their typed words."""
-    from brindle import visual_offers
+    """``take`` the box's message, saying whether the person keyed all of it in."""
     from brindle.service.dto import ChatMessageDTO
 
     typed = bool(_get(body, "typed", bool))
     message = ChatMessageDTO.model_validate({k: v for k, v in body.items() if k != "typed"})
-    result = take(db, params["id"], message)
-    if typed:
-        visual_offers.person_spoke(db, _agent(db, db.live_recipient(params["id"])), message.text, typed=True)
-    return result.to_json()
+    return take(db, params["id"], message, typed=typed).to_json()
 
 
 def chat_remove(db: DB, params: dict, body: Body) -> Any:

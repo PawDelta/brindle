@@ -42,10 +42,10 @@ _WORK_WITH = re.compile(_LEAD + "(?:" + _POLITE + r"[\s,]+" + _LEAD + r")?"
                         r"(?:\s+(?:me|us))?"
                         r"(?:\s+(?!(?:about|of|on|for|in|to|from|and|vs|versus|between|like|not|problems?|issues?|"
                         r"bugs?|errors?|troubles?|differences?|comparisons?|experiences?|failures?|works?|runs?|"
-                        r"compatible|wrong)\b)"
-                        # nor an exchange had with the model ("review my chat with")
-                        r"(?!(?:conversation|chat|call|meeting|discussion|talk|session|thread|exchange|"
-                        r"interaction)s?\s+with\b)[\w-]+){1,3}"
+                        r"compatible|wrong|"
+                        # nor an exchange had with the model, however it's qualified ("review my chat log with")
+                        r"(?:conversation|chat|call|meeting|discussion|talk|session|thread|exchange|"
+                        r"interaction|transcript)s?)\b)[\w-]+){1,3}"
                         r"\s+with\s+(?:(?:claude|gpt)\s+)?", re.I)
 _WORK_END = re.compile(r"(?:\s+for\s+(?:me|us|this|that))?(?:,?\s*please)?\s*[.!?]*", re.I)
 _MODEL_QUALIFIERS =re.compile(r"\A(?:\s+(?:model|\d+(?:\.\d+)*)(?![\w-]|\.\w))+", re.I)
