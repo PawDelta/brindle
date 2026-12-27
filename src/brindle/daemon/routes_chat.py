@@ -475,6 +475,8 @@ class _ThreadRefresh:
     live: Callable[[], bool]
     have: int
     answer: Future | None = None
+    new_replies: bool = False
+    failures: set[tuple[str, int]] | None = None
 
 
 _thread_reads: dict[tuple, _ThreadRefresh] = {}
@@ -509,10 +511,12 @@ def _thread_page(db: DB, params: Params, body: Body, *, read: _ThreadRead | None
     return page, read, int(conv_row["have"])
 
 
-def _refresh_thread(read: _ThreadRead, params: Params, body: Body, *, have: int, background: bool) -> Future:
+def _refresh_thread(read: _ThreadRead, params: Params, body: Body, *, have: int, page: dict) -> Future:
     from brindle.pro.chat_link import ChatError
 
     key = (read.link, read.sub, read.conv, read.root)
+    background = bool(page["head"])
+    thread = (read.sub, read.root)
 
     def load(db: DB, params: Params, body: Body) -> Exception | None:
         with _thread_reads_lock:
@@ -521,19 +525,33 @@ def _refresh_thread(read: _ThreadRead, params: Params, body: Body, *, have: int,
             with _cache_write(db, read.sub, read.link):
                 if not read.live():
                     return None
-            failed = _load_thread(db, read.org, read.sub, read.link, read.conv, read.root, live=read.live)
-            if isinstance(failed, ChatError) and failed.code == "not_a_member":
+            failed = _load_thread(db, read.org, read.sub, read.link, read.conv, read.root, live=read.live,
+                                  refresh=refresh)
+            refused = isinstance(failed, ChatError) and failed.code == "not_a_member"
+            if refused:
                 read.link.drop_soon(read.conv, read.live)
-            with _thread_reads_lock:
-                current = _thread_reads.get(key)
-                if current is not refresh:
-                    return failed
-                # A later open saw the log advance while this page was on the wire. Keep the
-                # same future open for its read, even if the first page had no new replies.
-                if failed is None and refresh.have > asked and read.live():
-                    asked = refresh.have
-                    continue
-                del _thread_reads[key]
+            with _cache_write(db, read.sub, read.link):
+                with _thread_reads_lock:
+                    if _thread_reads.get(key) is not refresh:
+                        return failed
+                    # A later open saw the log advance while this page was on the wire. Keep the
+                    # same future open for its read, even if the first page had no new replies.
+                    if failed is None and refresh.have > asked and read.live():
+                        asked = refresh.have
+                        continue
+                    del _thread_reads[key]
+                    if not read.live():
+                        return failed
+                    changed = refresh.new_replies
+                    if refresh.failures is not None:
+                        was_stale = thread in refresh.failures
+                        if failed is None or refused:
+                            refresh.failures.discard(thread)
+                        else:
+                            refresh.failures.add(thread)
+                        changed |= was_stale != (failed is not None)
+                if changed and not refused:
+                    _publish(db, read.org, "message", conv=read.conv, root=read.root)
                 return failed
 
     def finished(answer: Future) -> None:
@@ -544,11 +562,16 @@ def _refresh_thread(read: _ThreadRead, params: Params, body: Body, *, have: int,
             log.debug("brindle: thread refresh failed", exc_info=error)
 
     with _thread_reads_lock:
-        pending = _thread_reads.get(key)
-        if pending is not None and pending.answer is not None and not pending.answer.done() and pending.live():
-            pending.have = max(pending.have, have)
-            return pending.answer
-        refresh = _ThreadRefresh(read.live, have)
+        refresh = _thread_reads.get(key)
+        if refresh is None or refresh.answer is None or refresh.answer.done() or not refresh.live():
+            refresh = _ThreadRefresh(read.live, have)
+        if background:
+            # A cached open can join a cold read between pages. Leaving detaches this membership's set.
+            refresh.failures = read.link.failed_threads.setdefault(read.conv, set())
+            page["stale"] = thread in refresh.failures
+        if refresh.answer is not None:
+            refresh.have = max(refresh.have, have)
+            return refresh.answer
         # A cache hit ends the request before the refresh may even start. Keep auth's I/O limits
         # there, and inherit the request deadline on a cold open that is waiting for the server.
         with spawn.after_response() if background else nullcontext():
@@ -575,7 +598,7 @@ async def chat_thread(params: Params, body: Body) -> dict:
             raise ServiceError("chat_connecting", "Team chat is still connecting", 503)
     if read.root < page["floor"]:
         return page
-    refresh = _refresh_thread(read, params, body, have=have, background=bool(page["head"]))
+    refresh = _refresh_thread(read, params, body, have=have, page=page)
     if page["head"]:
         return page
     failed = await asyncio.shield(asyncio.wrap_future(refresh))
@@ -588,7 +611,8 @@ async def chat_thread(params: Params, body: Body) -> dict:
 
 
 def _load_thread(db: DB, org: str, sub: str, link: Any, conv: str, root: int,
-                 through: int | None = None, *, live: Callable[[], bool] | None = None) -> Exception | None:
+                 through: int | None = None, *, live: Callable[[], bool] | None = None,
+                 refresh: _ThreadRefresh | None = None) -> Exception | None:
     """Read thread ``root`` from the server into the cache (``fill_thread``) and announce what was new.
     What stopped the reading, if the server could not be asked or refused; an account change raises."""
     from brindle.pro.chat_link import fill_thread
@@ -617,7 +641,10 @@ def _load_thread(db: DB, org: str, sub: str, link: Any, conv: str, root: int,
         raise
     except Exception as e:  # noqa: BLE001 - refused, offline or slow: the caller answers from the cache
         failed = e
-    if new:
+    if new and refresh is not None:
+        # Announce once with the final refresh outcome, even if the log advanced mid-read.
+        refresh.new_replies = True
+    elif new:
         with _cache_write(db, sub, link):
             if live():
                 _publish(db, org, "message", conv=conv, root=root)
