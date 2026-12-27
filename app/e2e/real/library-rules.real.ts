@@ -48,8 +48,10 @@ async function inbox(who: Who) {
     await expect(button.or(back).first()).toBeVisible();
   }
   if (!(await button.isVisible())) await back.click();
+  // Chat's lists beside the Inbox: Chat opens the page last read there, so the Inbox comes after it.
   await button.click();
   await page(who).locator('[data-place="chat"]').click();
+  await button.click();
   await expect(page(who).getByTestId("chat-groups")).toBeVisible();
 }
 
@@ -423,7 +425,8 @@ step(3, "UC-36 [library-link] a member who may not read the linked plan sees its
 
   await inbox("owner");
   const request = page("owner").locator('[data-testid="inbox-row"][data-kind="access_requested"]').filter({ hasText: closed.title });
-  await expect(request).toHaveCount(1);
+  // The machine reads the server's Inbox feed every 30 seconds, and a busy one takes a moment more.
+  await expect(request).toHaveCount(1, { timeout: 45_000 });
   // An Inbox row opens to show what it offers (the first waiting row opens by itself).
   const summary = request.getByTestId("row-summary");
   if ((await summary.getAttribute("aria-expanded")) !== "true") await summary.click();
