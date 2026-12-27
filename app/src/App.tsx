@@ -1397,54 +1397,65 @@ function SignInGate({ client, openUrl = openExternal, onAgentRefused, onCheckEng
 }) {
   const store = useStore();
   const [signed, setSigned] = useState<Signed>(client ? { kind: "checking" } : { kind: "in" });
-  /* Explicit reads asked so far: retrying and finishing sign-in ask again. */
+  /* Reads asked so far: Retry and a finished sign-in ask again. */
   const [asked, setAsked] = useState(0);
   const checking = signed.kind === "checking";
   const signedOut = signed.kind === "out";
   useEffect(() => {
-    if (!client || (!checking && !signedOut)) return;
+    if (!client || !checking) return;
+    onCheckEngine();
     let live = true;
-    let reading = false;
-    const readAccount = async () => {
-      if (reading) return;
-      reading = true;
-      const began = accountTicket();
-      try {
-        const a = await client.account();
+    const began = accountTicket();
+    client.account().then(
+      (a) => {
         if (!live) return;
         // The store's copy first: the sidebar and the sign-out watch below read it.
         store.dispatch({ type: "account", account: a, began });
         setSigned(a.signed_in ? { kind: "in" } : { kind: "out" });
-      } catch (e) {
+      },
+      (e: unknown) => {
         if (!live) return;
         // Identity is checked against process ancestry. This launch cannot
         // recover through sign-in or by clearing its inherited environment.
         if (e instanceof DaemonError && e.code === "agent_caller") {
           onAgentRefused?.();
           setSigned({ kind: "refused" });
-        } else if (checking) {
+        } else {
           setSigned({ kind: "error", error: plain(e instanceof Error ? e.message : String(e)) });
         }
-      } finally {
-        reading = false;
-      }
-    };
-    if (checking) {
-      onCheckEngine();
-      void readAccount();
-    } else {
-      window.addEventListener("focus", readAccount);
-    }
+      },
+    );
     return () => {
       live = false;
-      window.removeEventListener("focus", readAccount);
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [client, asked, checking, signedOut, onCheckEngine]);
+  }, [client, asked, onCheckEngine]);
   const ask = useCallback(() => {
     setSigned({ kind: "checking" });
     setAsked((n) => n + 1);
   }, []);
+  useEffect(() => {
+    if (!client || !signedOut) return;
+    let live = true;
+    let reading = false;
+    const onFocus = async () => {
+      if (reading) return;
+      reading = true;
+      try {
+        const account = await client.account();
+        if (live && account.signed_in) ask();
+      } catch {
+        // Keep the current sign-in screen when a background read fails.
+      } finally {
+        reading = false;
+      }
+    };
+    window.addEventListener("focus", onFocus);
+    return () => {
+      live = false;
+      window.removeEventListener("focus", onFocus);
+    };
+  }, [ask, client, signedOut]);
   // Signed out from inside the app: back to the gate.
   const out = useAppState((s) => s.account?.signed_in === false);
   useEffect(() => {

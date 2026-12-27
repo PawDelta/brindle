@@ -2271,7 +2271,11 @@ describe("the sign-in gate", () => {
     localStorage.setItem(ONBOARDED_KEY, "1");
     const daemon = new FakeDaemon({ account: SIGNED_OUT, repos: [{ repo_root: REPO, name: "proj" }] });
     start(daemon);
-    await gate();
+    const signIn = await gate();
+
+    fireEvent.focus(window);
+    await flush();
+    expect(screen.getByTestId("signin-gate")).toBe(signIn);
 
     daemon.data.account = { signed_in: true, plan: "free" };
     fireEvent.focus(window);
