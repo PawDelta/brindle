@@ -114,6 +114,17 @@ it("offers plans before other documents after reopening an unavailable Library l
   expect(unshared[0].text).toContain(draft.title);
 });
 
+it("offers a document added to the Library while the channel was open", async () => {
+  savePlansPanelOpen(false);
+  const { daemon } = open();
+  await act(async () => {});
+  daemon.data.libraryDocs = [...daemon.data.libraryDocs!, { ...plan, doc_id: "added-later", title: "Added later" }];
+  fireEvent.click(screen.getByRole("button", { name: "Add to message" }));
+  fireEvent.click(screen.getByRole("button", { name: "Link a Library document" }));
+  const picker = await screen.findByRole<HTMLSelectElement>("combobox", { name: "Library document to link" });
+  await waitFor(() => expect([...picker.options].map((option) => option.value)).toContain("added-later"));
+});
+
 it("offers a readable private plan in the panel's own picker", async () => {
   open();
   const panel = within(await screen.findByTestId("plans-panel"));
