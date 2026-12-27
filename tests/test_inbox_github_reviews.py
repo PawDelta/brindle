@@ -1,15 +1,19 @@
 """The Inbox's GitHub review requests (brindle.inbox_github), read with a fake GitHub."""
 
+import shutil
+import subprocess
+import sys
 from functools import partial
 
 import pytest
 
-from brindle import git, github_connect, inbox_github, tmux
+from brindle import git, github_connect, inbox_github, spawn, tmux
 from brindle.daemon import routes_read
 from brindle.db import Agent, Workspace
 from brindle.service import inbox
 
 refresh = partial(inbox_github.refresh, listed_repos=routes_read.listed_repos)
+_real_gh_file_check = git.gh_token_in_file    # conftest replaces it for every test
 
 
 def request(event: str, repo: str = "Acme/App") -> dict:
@@ -246,6 +250,28 @@ def test_cached_rows_show_only_to_the_account_they_were_read_for(db, signed_in):
     assert [item.request_id for item in rows(db, repo)] == ["E1"]
     refresh(db, reader=lambda _: None)
     assert changes(db) == 3
+
+
+@pytest.mark.parametrize("token", [
+    pytest.param("", id="token-in-keychain", marks=pytest.mark.variant("gh would ask the keychain: it isn't started")),
+    pytest.param("    oauth_token: gho_0123456789abcdefghij\n", id="token-in-gh-config"),
+])
+def test_on_macos_the_poll_starts_gh_only_where_the_keychain_cannot_be_reached(signed_in, tmp_path, monkeypatch, token):
+    (tmp_path / "hosts.yml").write_text(f"github.com:\n    user: me\n{token}")
+    monkeypatch.setattr(sys, "platform", "darwin")
+    monkeypatch.setattr(git, "gh_token_in_file", _real_gh_file_check)
+    monkeypatch.setattr(git, "_SANDBOX_EXEC", sys.executable)    # any executable stands in
+    monkeypatch.setattr(shutil, "which", lambda name: f"/opt/{name}")
+    ran = []
+
+    def read(argv, **kwargs):
+        ran.append(argv)
+        return subprocess.CompletedProcess(argv, 0, "{}", "")
+
+    monkeypatch.setattr(spawn, "read", read)
+    inbox_github.read_github(["acme/app"])
+    sandbox = [sys.executable, "-p", git._NO_KEYCHAIN, "/opt/gh", "api"]
+    assert [argv[:5] for argv in ran] == ([sandbox] if token else [])
 
 
 @pytest.mark.variant("brindle's own GitHub login wins over the command line's")
