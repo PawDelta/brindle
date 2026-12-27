@@ -229,7 +229,8 @@ export function SessionUsage({ repo, root, agent, sessionProvider = agent?.provi
   // A provider with no weekly reading says nothing while all is well: the header already names its model.
   const said = own && (own.used != null || tone !== "ok") ? reading(own, live, nowSeconds()) : null;
   const state = said ? "reading" : checking ? "checking" : failed ? "failed" : shown.length ? "details" : "none";
-  if (state === "none") return null;
+  // With no session there is nothing to count; with one, the button stays for its tokens on hover.
+  if (state === "none" && root == null) return null;
   return (
     <UsageButton shown={shown} bound={boundWindow(own, live)} root={root} provider={own?.provider ?? shown[0]?.provider ?? provider}
       state={state} tone={said ? tone : undefined} onOpen={onOpen}>
@@ -257,7 +258,7 @@ function UsageButton({ shown, bound, root, provider, state, tone, onOpen, childr
   bound: Bound | null;
   root?: string;
   provider?: string;
-  state: "reading" | "checking" | "failed" | "details";
+  state: "reading" | "checking" | "failed" | "details" | "none";
   tone?: Tone;
   onOpen?(): void;
   children: ReactNode;
@@ -265,14 +266,15 @@ function UsageButton({ shown, bound, root, provider, state, tone, onOpen, childr
   const tipId = useId();
   const [hovered, setHovered] = useState(false);
   const [focused, setFocused] = useState(false);
-  const hasTip = shown.length > 0;
+  // A session's tokens are a tip of their own, so the button has one even with no plan reading.
+  const tipped = shown.length > 0 || root != null;
   return (
     <button
       type="button"
       className={`relative inline-flex h-7 flex-none items-center gap-2 whitespace-nowrap rounded-md px-2 text-[12.5px] tabular-nums hover:bg-surface-2 focus-visible:outline-2 focus-visible:outline-ink ${tone ? TONE_TEXT[tone] : "text-ink-3"}`}
       aria-label={state === "reading" || state === "details" ? usageLabel(shown, bound) : undefined}
-      aria-describedby={hasTip ? tipId : undefined}
-      title={hasTip ? undefined : "Open Account Usage"}
+      aria-describedby={tipped ? tipId : undefined}
+      title={tipped ? undefined : "Open Account Usage"}
       data-testid="session-usage"
       data-provider={provider}
       data-state={state}
@@ -284,7 +286,7 @@ function UsageButton({ shown, bound, root, provider, state, tone, onOpen, childr
       onBlur={() => setFocused(false)}
     >
       {children}
-      {hasTip && <UsageTip id={tipId} shown={shown} bound={bound} root={root} open={hovered || focused} />}
+      {tipped && <UsageTip id={tipId} shown={shown} bound={bound} root={root} open={hovered || focused} />}
     </button>
   );
 }
