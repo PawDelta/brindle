@@ -169,9 +169,10 @@ describe("App", () => {
       fireEvent.click(within(card).getByTestId("review-in-library"));
     }
     if (sessionLinked) await act(async () => releaseRepos());
-    const words = (await screen.findByText("Workers run here.")).firstChild!;
+    // The Inbox it was opened from stays mounted, hidden, with its own copy of the words.
+    const reader = await screen.findByTestId("shared-design-reader");
+    const words = (await within(reader).findByText("Workers run here.")).firstChild!;
     if (!sessionLinked) await act(async () => releaseRepos());
-    const reader = screen.getByTestId("shared-design-reader");
     if (fromInbox) {
       expect(reader.classList.contains("w-full")).toBe(true);
       expect(screen.queryByRole("complementary", { name: "Sidebar" })).toBeNull();
@@ -1422,6 +1423,83 @@ describe("App", () => {
     return { daemon, prompt, send, saveAndStart, asked: wasAsked, answer: () => act(async () => { answer(); await held; }) };
   };
 
+  const press = async (name: RegExp, within_: () => HTMLElement = () => document.body) =>
+    fireEvent.click(await within(within_()).findByRole("button", { name }));
+  const railLibrary = () => press(/^Library/, () => screen.getByTestId("place-rail"));
+  const inboxShown = () => screen.findByRole("region", { name: "Inbox" });
+
+  it.each([
+    ["a plan opened from a thread, to that thread", { screen: "chat", conv: "c_general", thread: 1 } as const, async () => {
+      const thread = await screen.findByTestId("thread-panel");
+      fireEvent.click(await within(thread).findByRole("button", { name: "Cache design" }));
+      await press(/^Back/, () => screen.getByRole("main"));
+      // The same page, not another of its route: what was open or scrolled in it is as it was left.
+      expect(await screen.findByTestId("thread-panel")).toBe(thread);
+      await waitFor(() => expect(thread.closest("[hidden]")).toBeNull());
+    }],
+    ["the Library, on the channel picked in it", { screen: "inbox" } as const, async () => {
+      const picker = () => screen.findByRole<HTMLSelectElement>("combobox", { name: "Board channel" });
+      await inboxShown();
+      await railLibrary();
+      fireEvent.change(await picker(), { target: { value: "c_general" } });
+      await press(/^Inbox/, nav);
+      await inboxShown();
+      await railLibrary();
+      expect((await picker()).value).toBe("c_general");
+    }],
+    ["an indexed doc, to the session's Inbox it was opened from", { screen: "inbox", session: "sup1" } as const, async () => {
+      await press(/Privacy notes/);
+      await screen.findByText("Account terms.");
+      fireEvent.click(screen.getByTestId("visual-back"));
+      expect((await screen.findByRole<HTMLSelectElement>("combobox", { name: "Filter Inbox by session" })).value).toBe("sup1");
+    }],
+    ["the Library's Back names the place it goes to", { screen: "inbox" } as const, async () => {
+      await inboxShown();
+      await railLibrary();
+      await press(/^← Inbox$/, nav);
+      expect(await inboxShown()).toBeTruthy();
+    }],
+    ["the Library, on the view it was left on", { screen: "inbox" } as const, async () => {
+      await inboxShown();
+      await railLibrary();
+      await press(/^In review/, nav);
+      await press(/^Inbox/, nav);
+      await inboxShown();
+      await railLibrary();
+      expect((await within(nav()).findByRole("button", { name: /^In review/ })).getAttribute("aria-current")).toBe("page");
+    }],
+    ["Settings over the Library closes to it, and it to the page under it", { screen: "inbox" } as const, async () => {
+      await inboxShown();
+      await railLibrary();
+      await press(/^Settings$/, nav);
+      await within(nav()).findByRole("tablist", { name: "Settings" });
+      await press(/^Settings$/, nav);
+      await within(nav()).findByRole("navigation", { name: "Library" });
+      await press(/^← Inbox$/, nav);
+      expect(await inboxShown()).toBeTruthy();
+    }],
+  ])("goes back to where it was opened: %s", async (_, initial, steps) => {
+    const state = { on: true, org: "team", link: "live" as const, me: { sub: "me" },
+      conversations: [{ conv: "c_general", type: "channel" as const, name: "general", visibility: "open" as const, state: "active" as const, head: 1, read_seq: 1, version: 1, links: [{ kind: "repo", address: "example/proj", repo_root: REPO }] }] };
+    const posted = { id: "m1", seq: 1, at: 1765238400, by: { kind: "person" as const, sub: "me", device: "d" }, text: "the plan", kind: "message" as const,
+      library: [{ doc: "lib-1", title: "Cache design", kind: "doc", access: true }] };
+    const daemon = new FakeDaemon({ repos: [{ repo_root: REPO, name: "proj" }], sessions: [session], workspaces: [root],
+      // A plan, so the Library has a board and its channel picker.
+      libraryDocs: initial.screen === "inbox" ?[{ doc_id: "lib-1", title: "Cache design", kind: "design" }] : [],
+      inbox: [{ ...question, root_id: "sup1", request_id: "1",
+        related: [{ kind: "document", title: "Privacy notes", snippet: "Terms.", target: { kind: "document", id: 12, repo: REPO } }] }],
+      chat: { state, messages: { c_general: [posted] }, threads: {}, pending: [], members: {}, people: [] } });
+    const { client, store, sync } = connectDaemon(daemon);
+    store.dispatch({ type: "account", account: { signed_in: true, subject: "me" } });
+    store.dispatch({ type: "chat_state", state });
+    Object.assign(client, {
+      kbDoc: async () => ({ id: 12, url: null, title: "Privacy notes", text: "Account terms." }),
+      chatLibraryLinks: async () => ({ links: posted.library }),
+    });
+    renderApp(<App store={store} client={client} refresh={sync.refresh} initialRoute={initial} />);
+    await steps();
+  });
+
   it("a start held for one project doesn't take the draft once it is for another", async () => {
     const { daemon, prompt, send, saveAndStart, answer } = await drafted({ identity: true });
     await saveAndStart();
@@ -1576,7 +1654,7 @@ describe("App", () => {
     fireEvent.click(screen.getByRole("tab", { name: "Permissions" }));
     fireEvent.click(link(/^Open Account Usage/));
     await waitFor(() => expect(screen.getByRole("tab", { name: "Usage" }).getAttribute("aria-selected")).toBe("true"));
-    for (const leave of [() => fireEvent.keyDown(window, { key: "Escape" }), () => fireEvent.click(link("← Sessions"))]) {
+    for (const leave of [() => fireEvent.keyDown(window, { key: "Escape" }), () => fireEvent.click(link("← Inbox"))]) {
       main.scrollTop = 0;
       leave();
       expect(screen.getByRole("region", { name: "Inbox" })).toBe(previousPage);
