@@ -11,7 +11,7 @@ from test_routing import boss  # noqa: F401 - fixture: a supervisor in this repo
 
 
 @pytest.mark.parametrize("send", [
-    message_agent,   # the Inbox answer box and the drawn view
+    pytest.param(message_agent, marks=pytest.mark.variant("words typed to a busy supervisor were delivered but never recorded")),
     pytest.param(chat_enqueue, marks=pytest.mark.variant("the message box's busy route is its own path")),
 ])
 def test_named_model_in_a_busy_session(db, repo, boss, monkeypatch, send):
@@ -65,6 +65,7 @@ def test_grant_follows_a_supervisor_replaced_during_the_send(db, repo, boss, mon
     assert [r["root_id"] for r in db.conn.execute("SELECT root_id FROM person_model_grants")] == ["next"]
 
 
+@pytest.mark.variant("recording a queued message's words must not also answer an open offer")
 def test_queued_draft_answers_no_visual_offer(db, repo, boss, monkeypatch):
     monkeypatch.setenv("BRINDLE_VISUALS", "1")
     monkeypatch.delenv("BRINDLE_AGENT_ID", raising=False)

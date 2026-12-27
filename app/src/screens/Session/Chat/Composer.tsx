@@ -14,6 +14,7 @@ import type { AnalysisDoc } from "../../../api/client";
 import type { ChatAttachmentDTO } from "../../../api/schema";
 import { CloseIcon, FileIcon, PaperclipIcon, PlusIcon, TextLinesIcon } from "../../../components/icons";
 import { button, main } from "../../../components/ui";
+import { notKeyed } from "../../../lib/typedText";
 import { useDismiss } from "../../../media/useDismiss";
 import type { ChatMention } from "../../../store/chat";
 import { useChatMentions, type MentionScope } from "../Visuals/Mentions";
@@ -370,7 +371,7 @@ export function Composer({ value: text, onText, onSend, busy = false, disabled =
       spellCheck
       onChange={(e) => {
         onText(e.target.value);
-        if (/^(?:insertFromPaste|insertFromDrop|historyUndo|historyRedo)$/.test((e.nativeEvent as InputEvent).inputType)) markPasted();
+        if (notKeyed(e.nativeEvent)) markPasted();
         mentions.onCaret(e.target);
       }}
       onKeyUp={(e) => mentions.onCaret(e.currentTarget)}

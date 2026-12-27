@@ -472,6 +472,18 @@ describe("the Inbox queue", () => {
     expect(row("review_requested").dataset.open).toBe("true");
   });
 
+  it("an answer brought back by undo is not sent as words the person typed", async () => {
+    const { daemon } = mount([asked]);
+    await waitFor(() => expect(row("question").dataset.open).toBe("true"));
+    const box = within(row("question")).getByTestId("answer-box");
+    fireEvent.paste(box);
+    fireEvent.input(box, { target: { value: "Use Redis." }, inputType: "insertFromPaste" });
+    fireEvent.input(box, { target: { value: "" }, inputType: "deleteContentBackward" });
+    fireEvent.input(box, { target: { value: "Use Redis." }, inputType: "historyUndo" });
+    fireEvent.keyDown(box, { key: "Enter" });
+    await waitFor(() => expect(posts(daemon, "/inbox/sup1/answer").map((r) => (r.body as { typed?: boolean }).typed)).toEqual([false]));
+  });
+
   const menu: InboxItemDTO = { ...asked, request_id: "q7", choices: [{ id: "1", label: "Redis" }, { id: "2", label: "SQLite" }] };
 
   it("a question with menu choices lists them in order and sends the selected choice on Answer", async () => {

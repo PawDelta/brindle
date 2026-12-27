@@ -53,7 +53,7 @@ _WORK_WITH = re.compile(_LEAD + "(?:" + _POLITE + r"[\s,]+" + _LEAD + r")?"
                         r"[\w-]+){1,3})"
                         r"\s+with\s+(?:(?:claude|gpt)\s+)?", re.I)
 _WORK_END = re.compile(r"(?:\s+for\s+(?:me|us|this|that))?(?:,?\s*please)?\s*[.!?]*", re.I)
-_MODEL_QUALIFIERS =re.compile(r"\A(?:\s+(?:model|\d+(?:\.\d+)*)(?![\w-]|\.\w))+", re.I)
+_MODEL_QUALIFIERS = re.compile(r"\A(?:\s+(?:model|\d+(?:\.\d+)*)(?![\w-]|\.\w))+", re.I)
 _POSSESSIVE_SUFFIX = re.compile(r"['’](?:s\b|(?!\w))", re.I)
 _ARTIFACT_SUFFIX = re.compile(r"\s+(?:(?:output|answer|review|plan|version|"
                               r"result|draft|note|code|work)s?|summar(?:y|ies))\b", re.I)

@@ -1,5 +1,6 @@
 import { useCallback, useLayoutEffect, useRef, useState, type ComponentPropsWithRef } from "react";
 import type { DaemonClient } from "../../api/client";
+import { notKeyed } from "../../lib/typedText";
 import type { AppState } from "../../store/store";
 
 export function inboxDraftOwner(state: AppState): string | null {
@@ -170,7 +171,10 @@ export function useInboxDraft(identity?: InboxDraftKey): InboxDraft {
     choice: draft.choice,
     typed: !draft.pasted,
     choose: (choice) => update({ ...editing.current, choice }),
-    textarea: { value: draft.text, ref: restoreSelection, onChange: (event) => capture(event.currentTarget),
+    textarea: { value: draft.text, ref: restoreSelection, onChange: (event) => {
+        capture(event.currentTarget);
+        if (notKeyed(event.nativeEvent)) paste();
+      },
       onSelect: (event) => capture(event.currentTarget), onBlur: (event) => capture(event.currentTarget),
       onPaste: paste, onDrop: paste },
     clear() {
