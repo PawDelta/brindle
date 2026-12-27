@@ -10,6 +10,7 @@ import os
 import sys
 import threading
 import time
+import urllib.parse
 from pathlib import Path
 
 import pytest
@@ -167,7 +168,8 @@ def test_connection_routes_keep_the_token_and_refuse_what_github_wont_take(db, t
     read = routes_read.github_connection.__wrapped__
     monkeypatch.setattr(git, "gh_credential_helper", lambda: None)      # no gh signed in
     assert read(db, None) == {"connected": False, "login": None, "route": None, "storage": None,
-                              "expires_at": None, "needs_reconnect": False, "gh_available": False}
+                              "expires_at": None, "needs_reconnect": False, "gh_available": False,
+                              "device_available": False, "install_url": None, "device": None}
     with pytest.raises(ServiceError) as refused:
         routes_actions.connect_github(db, {}, {"route": "gh"})
     assert refused.value.code == "github_gh_unavailable"
@@ -264,6 +266,131 @@ def test_connection_routes_keep_the_token_and_refuse_what_github_wont_take(db, t
     assert github_connect.connected()
     assert routes_actions.disconnect_github(db, {}, {})["connected"] is False
     assert github_connect.credential() is None and not github_connect.connected()
+
+
+@pytest.fixture
+def device_github(monkeypatch, github_api):
+    """github.com's sign-in as the device flow meets it: ``polls`` are its answers to
+    brindle's polls and renewals, in order; ``sent`` is what brindle asked with."""
+    github = {"polls": [], "sent": [], "during": lambda: None, "starting": lambda: None, "down": False}
+    who = github_connect._http
+
+    def http(url, token, data=None):
+        if data is None:
+            if github["down"]:
+                raise github_connect.ConnectError("github_unreachable", "couldn't reach GitHub")
+            return who(url, token)
+        github["sent"].append(dict(urllib.parse.parse_qsl(data.decode())))
+        if url == github_connect.DEVICE_CODE_URL:
+            flow = {"device_code": f"dev-code-{len(github['sent'])}", "user_code": "WDJB-MJHT", "interval": 5,
+                    "expires_in": 900}
+            starting, github["starting"] = github["starting"], lambda: None
+            starting()
+            return 200, {}, flow
+        github["during"]()
+        return 200, {}, github["polls"].pop(0)
+
+    monkeypatch.setattr(github_connect, "_http", http)
+    monkeypatch.setenv(github_connect.CLIENT_ID_ENV, "Iv1.fixture")
+    monkeypatch.setattr(git, "gh_credential_helper", lambda: None)
+    return github
+
+
+def _granted(token, refresh, lasts=60):
+    """A grant whose token, by default, is already due for renewal."""
+    return {"access_token": token, "expires_in": lasts, "refresh_token": refresh, "refresh_token_expires_in": 9999}
+
+
+def test_device_flow_connects_and_renews_its_token_without_a_secret(brindle_home, device_github):
+    device_github["polls"] = [{"error": "authorization_pending"}, {"error": "slow_down"},
+                              _granted(TOKEN, "refresh-one")]
+    flow = github_connect.device_start()["device"]
+    waits = []
+    state = github_connect.device_wait(flow, wait=waits.append)
+    assert waits == [5, 5, 10]      # slow_down: GitHub's five seconds more
+    assert (state["connected"], state["route"], state["needs_reconnect"]) == (True, "device", False)
+    assert TOKEN not in str(state) and "refresh-one" not in str(state)
+
+    device_github["polls"] = [_granted(OTHER, "refresh-two", lasts=28800)]
+    assert github_connect.answer("get", ASK) == f"username=octo\npassword={OTHER}\n"
+    assert device_github["sent"][-1] == {"client_id": "Iv1.fixture", "grant_type": "refresh_token",
+                                         "refresh_token": "refresh-one"}
+    assert github_connect.credential() == ("octo", OTHER) and not device_github["polls"]
+    github_connect.answer("erase", f"{ASK}password={OTHER}\n")      # GitHub refused it: not to be given again
+    assert github_connect.status()["needs_reconnect"]
+
+
+_POLL_ENDS = pytest.mark.variant("each GitHub answer ends the flow with the code the app words for the person")
+
+
+@pytest.mark.parametrize("error", [pytest.param("access_denied", marks=_POLL_ENDS),
+                                   pytest.param("expired_token", marks=_POLL_ENDS),
+                                   "bad_refresh_token", "disconnected"])
+def test_device_flow_that_github_refuses_gives_git_nothing(brindle_home, device_github, error):
+    flow = github_connect.device_start()["device"]
+    if error in ("access_denied", "expired_token"):
+        device_github["polls"] = [{"error": error}]
+        with pytest.raises(ServiceError) as refused:
+            routes_actions.connect_github(None, {}, {"route": "device", "device_code": flow["device_code"],
+                                                     "interval": 5})
+        assert refused.value.code == {"access_denied": "github_device_denied",
+                                      "expired_token": "github_device_expired"}[error]
+        assert not github_connect.connected()
+        return
+    device_github["polls"] = [_granted(TOKEN, "refresh-one")]
+    github_connect.device_poll(flow["device_code"], 5)
+    if error == "disconnected":     # a disconnect while GitHub answers the renewal stays one
+        device_github["during"] = github_connect.disconnect
+        device_github["polls"] = [_granted(OTHER, "refresh-two", lasts=28800)]
+        assert github_connect.credential() is None and not github_connect.connected()
+    else:
+        device_github["polls"] = [{"error": error}]
+        github_connect.credential()
+        assert github_connect.status()["needs_reconnect"] and github_connect.credential() is None
+
+
+@pytest.mark.parametrize("meanwhile", ["cancelled", pytest.param("replaced", marks=pytest.mark.variant(
+    "another connection saved during the poll must survive it, not just a cancel")), "account lookup fails"])
+def test_device_flow_ended_while_its_last_poll_is_out_connects_nothing(brindle_home, device_github, meanwhile):
+    code = github_connect.device_start()["device"]["device_code"]
+    device_github["polls"] = [_granted(OTHER, "refresh-one")]
+    if meanwhile == "cancelled":
+        device_github["during"] = lambda: github_connect.device_cancel(code)
+    elif meanwhile == "replaced":
+        device_github["during"] = lambda: github_connect.connect_token(TOKEN)
+    else:       # the code is used up: an end to the flow, not one more poll
+        device_github["down"] = True
+    with pytest.raises(github_connect.ConnectError) as ended:
+        github_connect.device_poll(code, 5)
+    assert ended.value.code == ("github_device_failed" if device_github["down"] else "github_device_cancelled")
+    assert github_connect.credential() == (("octo", TOKEN) if meanwhile == "replaced" else None)
+
+
+def test_device_flow_started_first_and_answered_last_leaves_the_newer_one(brindle_home, device_github):
+    newer = []
+    device_github["starting"] = lambda: newer.append(github_connect.device_start()["device"])
+    with pytest.raises(github_connect.ConnectError) as older:
+        github_connect.device_start()
+    assert older.value.code == "github_device_cancelled"
+    device_github["polls"] = [_granted(TOKEN, "refresh-one", lasts=28800)]
+    assert github_connect.device_poll(newer[0]["device_code"], 5)["connected"]
+
+
+def test_device_flow_stays_connected_when_a_disconnect_cannot_end_the_waiting_one(brindle_home, device_github,
+                                                                                  monkeypatch):
+    github_connect.connect_token(TOKEN)
+    github_connect.device_start()
+    unlink = Path.unlink
+
+    def stuck(path, missing_ok=False):
+        if path.name == github_connect.ATTEMPT_FILE:
+            raise OSError("in use")
+        unlink(path, missing_ok=missing_ok)
+
+    monkeypatch.setattr(Path, "unlink", stuck)
+    with pytest.raises(github_connect.ConnectError) as failed:
+        github_connect.disconnect()
+    assert failed.value.code == "not_disconnected" and github_connect.credential() == ("octo", TOKEN)
 
 
 class _HelpersItem:
