@@ -20,7 +20,7 @@ import type { PlanReaderClient } from "../Session/Visuals/readerClient";
 import { BOARD_STAGES, changedAgo, signOffs, stageOf, taskProgress, type DesignRecord, type Queue } from "./libraryStages";
 import { givenName, useWho } from "./people";
 import type { AskTeammateProps } from "./AskTeammate";
-import { nameOf, partsOf, refusalText, type Ownership } from "./PlanOwnership";
+import { buildRevOf, nameOf, partsOf, refusalText, type Ownership } from "./PlanOwnership";
 import { PlanParts } from "./PlanParts";
 import { TaskAttachments, type TaskAttachmentClient } from "./TaskAttachments";
 
@@ -220,7 +220,7 @@ export function BoardTaskWindow({ client, doc, repo, record, queue, folder, mean
               </div>
             </div>}
           </div>
-          {parts ? <PlanParts docId={doc.id} title={planTitle(doc)} parts={parts} means={means} ask={ask} focus={part} build onOpen={onOpen} />
+          {parts ? <PlanParts docId={doc.id} title={planTitle(doc)} parts={parts} means={means} ask={ask} focus={part} build buildRev={ownership && buildRevOf(ownership, record?.design?.rev)} onOpen={onOpen} />
             : steps.length > 0 && <section aria-label="Steps">
             <h3 className="mb-2 flex justify-between gap-2 text-xs font-medium text-ink-3">Steps <span>{steps.length}</span></h3>
             <ul className="space-y-2">

@@ -25,7 +25,7 @@ function stateWord(part: PlanPartDTO): string | null {
   }
 }
 
-export function PlanParts({ docId, title, parts, means, ask, conversation, focus, asking, build, onOpen, className = "" }: {
+export function PlanParts({ docId, title, parts, means, ask, conversation, focus, asking, build, buildRev, onOpen, className = "" }: {
   docId: string;
   title: string;
   parts: PlanPartsDTO;
@@ -39,6 +39,8 @@ export function PlanParts({ docId, title, parts, means, ask, conversation, focus
   asking?: string;
   /* Offer Build here: the surface shows no other. */
   build?: boolean;
+  /* The revision it builds (buildRevOf). */
+  buildRev?: number | null;
   onOpen(): void;
   className?: string;
 }) {
@@ -117,7 +119,7 @@ export function PlanParts({ docId, title, parts, means, ask, conversation, focus
       })}
     </ul>
     {build && routes && client?.takeParts && canBuildParts(parts) && <button type="button" data-action="build" className={`${button} mt-3`} disabled={!!busy}
-      onClick={() => run("build", () => client.takeParts!(docId, parts.rev))}>{buildLabel(parts, means!.viewer)}</button>}
+      onClick={() => run("build", () => client.takeParts!(docId, buildRev ?? parts.rev))}>{buildLabel(parts, means!.viewer)}</button>}
     {build && refused?.action === "build" && <p role="alert" data-state="refused" data-code={refused.code} className="mt-2 text-xs text-ink-2">{refusalText(refused)}</p>}
   </section>;
 }

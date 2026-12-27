@@ -11,7 +11,7 @@ import { QuestionMenu } from "../Inbox/QuestionMenu";
 import type { InboxActions } from "../Inbox/useInboxActions";
 import { asksTeammate, changedAgo, isAsBuilt, signOffRows, signOffs, stageOf, taskProgress, temporaryPlanReadFailure, versionLine, type DesignRecord } from "../Library/libraryStages";
 import { AskTeammate, useAskTeammate } from "../Library/AskTeammate";
-import { OwnershipActions, partsOf, type Ownership } from "../Library/PlanOwnership";
+import { buildRevOf, OwnershipActions, partsOf, type Ownership } from "../Library/PlanOwnership";
 import { PlanParts } from "../Library/PlanParts";
 import { RailShell, railIconButton } from "../Session/Visuals/ReviewRail";
 import { useAppState } from "../../store/useStore";
@@ -166,7 +166,7 @@ export function PlanDetail({ client, plan, record, source, mine, me, question, w
       {design === null && <p role="status" className="mt-4 text-xs text-ink-3">Couldn't read the full plan.</p>}
       {parts ? <PlanParts className="mt-6" docId={id} title={planTitle(plan)} parts={parts} means={means} ask={ask} conversation={conversation}
         asking={question?.agent_id ? design?.split.find((step) => step.agent_id === question.agent_id)?.id : undefined}
-        build={!approved && !held} onOpen={onOpen} />
+        build={!approved && !held} buildRev={ownership && buildRevOf(ownership, record.design?.rev)} onOpen={onOpen} />
         : (steps.length > 0 || progress) && <section className="mt-6" aria-label="Steps">
         <h3 className={`flex items-center justify-between gap-2 ${heading}`}>
           <span className="flex items-center gap-2">{!mine && building && <PlanMark record={record} building />}Steps</span>

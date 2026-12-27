@@ -2188,6 +2188,10 @@ class ApprovalReply:
     def __init__(self) -> None:
         self._finish: Callable[[], None] | None = None
 
+    @property
+    def held(self) -> bool:
+        return self._finish is not None
+
     def hold(self, db: DB, plan_id: str, root_id: str) -> None:
         # Others open it by name, which Windows refuses for a delete-on-close file:
         # _finish_approval_reply removes it.

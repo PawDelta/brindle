@@ -373,6 +373,11 @@ function OwnershipSignIn({ signIn }: { signIn(): Promise<Job> }) {
 /* Whether Build takes the parts nobody has. A plan with no parts yet is built whole, as before. */
 export const canBuildParts = (parts?: PlanPartsDTO | null): boolean => !!parts?.items?.length && !!parts.can?.build;
 
+/* The revision Build sends. On a shipped plan the Library takes the newest approved one, `rev`, not the one
+   that was built, which is what the parts and the build name. */
+export const buildRevOf = (ownership: PlanOwnershipDTO, rev?: number | null): number | null =>
+  (ownership.moved ? null : ownership.parts?.rev ?? ownership.build?.rev) ?? rev ?? null;
+
 /* Build's own name: it takes only what is left once other people hold some parts. */
 export const buildLabel = (parts: PlanPartsDTO | null | undefined, viewer: Viewer) =>
   parts?.items?.some(({ holder }) => holder && holder.id !== viewer.id) ? "Build the rest" : "Build";
@@ -426,16 +431,17 @@ export function OwnershipActions({ docId, ownership, parts, rev, asBuilt = false
   const can = ownership.can ?? {};
   const state = ownershipState(ownership);
   const mine = isMine(ownership, viewer);
-  const buildRev = ownership.build?.rev ?? rev ?? null;
+  const buildRev = buildRevOf(ownership, rev);
   const run = (action: Action, call: () => Promise<PlanOwnershipReplyDTO>, sent?: Sent) => means.run(docId, action, call, sent);
 
   const take = () => run("take", () => client.takePlan(docId));
-  const move = (to: "approved" | "shipped") => run("move", () => client.movePlan!(docId, to, columnOf(ownership)));
+  const move = (to: "approved" | "shipped") => run("move", () => client.movePlan!(docId, to, columnOf(ownership), to === "shipped" ? rev : null));
   const movable = client.movePlan ? can.move ?? [] : [];
   const free = means.partsAvailable && canBuildParts(parts) && client.takeParts ? parts : null;
   const build = () => {
-    if (free) run("build", () => client.takeParts!(docId, free.rev));
-    else if (buildRev != null) run("build", () => client.buildFromBoard(docId, buildRev));
+    if (buildRev == null) return;
+    if (free) run("build", () => client.takeParts!(docId, buildRev));
+    else run("build", () => client.buildFromBoard(docId, buildRev));
   };
   const builders = [...new Map((parts?.items ?? []).flatMap(({ holder }) => holder ? [[holder.id, holder] as const] : [])).values()];
   const otherBuilders = builders.filter((person) => person.id !== viewer.id);

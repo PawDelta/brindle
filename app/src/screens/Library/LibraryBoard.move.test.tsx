@@ -3,7 +3,7 @@
 
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import type { AnalysisDoc, DaemonClient } from "../../api/client";
+import { DaemonError, type AnalysisDoc, type DaemonClient } from "../../api/client";
 import type { PlanOwnershipDTO, PlanOwnershipReplyDTO } from "../../api/schema";
 import { libraryChanged } from "../../store/libraryReader";
 import { DocsView, type DocsClient } from "../Knowledge/DocsView";
@@ -25,24 +25,34 @@ afterEach(() => {
   localStorage.clear();
 });
 
-function daemon(start: PlanOwnershipDTO, design: object = {}) {
-  const state = { ownership: start };
+const BUILD = (buildReply.body as unknown as PlanOwnershipReplyDTO).ownership.build!;
+const BUILDING = block({ build: BUILD, moved: null, can: { ...NOTHING, move: ["shipped"] } });
+
+/* `back`: where the Library puts the plan when Shipped is undone or it is built again. */
+function daemon(start: PlanOwnershipDTO, design: object = {}, back = APPROVED) {
+  const state = { ownership: start, rev: 3 };
   const client = {
     docs: vi.fn(async () => ({ docs: docs.map((d) => ({ ...d })) })),
     doc: vi.fn(async (id: string) => ({ ...docs.find((d) => d.id === id), files: [], mentions: [], shared_with: [],
-      design: { rev: 3, ready: true, sign_offs: [{ sub: "u_maya", rev: 3 }], ownership: state.ownership, ...design } })),
+      design: { rev: state.rev, ready: true, sign_offs: [{ sub: "u_maya", rev: state.rev }], ownership: state.ownership, ...design } })),
     docScopes: async () => ({ scopes: [] }),
     docResults: async () => ({ days: 30, minimum: 5, enough: false, briefed: 0, large: 0, compared: 0, similar: 0, with_brief: null, without_brief: null }),
     meta: async () => ({ api_version: "1.1" }),
     account: async () => ({ signed_in: true, subject: "u_priya", org_id: "org_1" }),
     takePlan: vi.fn(),
-    buildFromBoard: vi.fn(),
+    buildFromBoard: vi.fn(async (_id: string, rev: number) => {
+      if (rev !== state.rev) throw new DaemonError("conflict", "a newer version", 409);
+      return { ownership: (state.ownership = back) };
+    }),
     assignPlan: vi.fn(),
     releasePlan: vi.fn(),
     adminReleasePlan: vi.fn(),
     designPeople: vi.fn(),
-    movePlan: vi.fn(async (_id: string, to: "approved" | "shipped") => {
-      state.ownership = to === "shipped" ? SHIPPED : APPROVED;
+    movePlan: vi.fn(async (_id: string, to: "approved" | "shipped", expected?: string, rev?: number | null) => {
+      const { moved, build } = state.ownership;
+      const newer = to === "shipped" && (rev ?? 0) < state.rev;
+      if (newer || expected !== (moved ? "shipped" : build ? "building" : "approved")) throw new DaemonError("conflict", "it moved", 409);
+      state.ownership = to === "shipped" ? SHIPPED : back;
       return { ownership: state.ownership };
     }),
   };
@@ -64,25 +74,38 @@ it("marks a card shipped, naming who did, and moves it back to Approved", async 
 
   press("move-shipped");
   await waitFor(() => expect(column()).toBe("shipped"));
-  expect(d.client.movePlan).toHaveBeenLastCalledWith(DOC, "shipped", "approved");
   expect(card().querySelector("[data-field=shipped-by]")!.getAttribute("data-by")).toBe("u_maya");
 
   press("move-approved");
   await waitFor(() => expect(column()).toBe("approved"));
-  expect(d.client.movePlan).toHaveBeenLastCalledWith(DOC, "approved", "shipped");
   expect(card().querySelector("[data-field=shipped-by]")).toBeNull();
 });
 
 it("puts a built plan back in Building when Shipped is undone", async () => {
-  const building = block({ build: (buildReply.body as unknown as PlanOwnershipReplyDTO).ownership.build, moved: null, can: { ...NOTHING, move: ["shipped"] } });
-  const d = daemon({ ...building, moved: SHIPPED.moved, can: SHIPPED.can });
-  d.client.movePlan.mockImplementation(async () => ({ ownership: (d.state.ownership = building) }));
+  const d = daemon({ ...BUILDING, moved: SHIPPED.moved, can: SHIPPED.can }, {}, BUILDING);
   await board(d);
   expect(column()).toBe("shipped");
 
   press("move-approved");
   await waitFor(() => expect(column()).toBe("building"));
-  expect(d.client.movePlan).toHaveBeenLastCalledWith(DOC, "approved", "shipped");
+});
+
+it("builds the newest approved version of a shipped plan, not the one that was built", async () => {
+  const shipped = { ...BUILDING, build: { ...BUILD, rev: 1 }, moved: SHIPPED.moved, can: { ...NOTHING, build: true } };
+  await board(daemon(shipped, {}, BUILDING));
+  expect(column()).toBe("shipped");
+
+  press("build");
+  await waitFor(() => expect(column()).toBe("building"));
+});
+
+it("doesn't ship a version approved after the card was read", async () => {
+  const d = daemon(APPROVED);
+  await board(d);
+  d.state.rev = 4;
+  press("move-shipped");
+  await waitFor(() => expect(card().querySelector("[data-state=refused]")).not.toBeNull());
+  expect(column()).toBe("approved");
 });
 
 it("shows a card moved back elsewhere where the Library has it, not where this card last moved it", async () => {
@@ -109,8 +132,7 @@ it("shows a teammate's as-built plan as built, with no Build, and a built one st
   expect(card().querySelector("[data-action=build]")).toBeNull();
   cleanup();
 
-  const { build } = (buildReply.body as unknown as PlanOwnershipReplyDTO).ownership;
-  await board(daemon(block({ moved: null, build, can }), { sign_offs: [], as_built: true }));
+  await board(daemon(block({ moved: null, build: BUILD, can }), { sign_offs: [], as_built: true }));
   expect(column()).toBe("building");
   expect(card().querySelector("[data-action=build]")).toBeNull();
 });

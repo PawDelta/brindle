@@ -76,6 +76,7 @@ def test_undoing_shipped_puts_the_version_back_where_it_was(db, building, assign
     assert db.latest_plan_version(building)["state"] == back
 
 
+@pytest.mark.variant("a mark already stored here comes again after a newer approval: it shipped the new version too")
 def test_a_version_approved_after_the_ship_is_not_marked_by_the_same_mark(db, building, monkeypatch):
     """The Library keeps the mark until a Build: a sync that reads it again must leave the new version to build."""
     monkeypatch.setattr(plans, "_library_draft", lambda *a, **k: None)
