@@ -2,7 +2,7 @@ import time
 
 import pytest
 
-from brindle import agents, autopilot, bus, inbox as claude_inbox, mcp_server, tmux, visuals, wake, workspaces
+from brindle import agents, autopilot, bus, inbox as claude_inbox, inbox_related, mcp_server, tmux, visuals, wake, workspaces
 from brindle.daemon import routes_actions, routes_visuals
 from brindle.db import Agent, DB
 from brindle.service import inbox
@@ -37,6 +37,9 @@ Enter to select · ↑/↓ to navigate · Esc to cancel
     pytest.param("visual_legacy_newer", marks=pytest.mark.variant("the legacy exact match must ignore a later identical question")),
 ])
 def test_inbox_answer_delivers_and_clears_the_question(db, repo, monkeypatch, distinct_clock, kind):
+    # Whole items are compared across reads: a busy machine must not cut one read's lookup of related work short.
+    monkeypatch.setattr(inbox_related, "_BUDGET", 60)
+    monkeypatch.setattr(inbox_related, "_SEARCH_BUDGET", 60)
     ws = workspaces.create(db, str(repo), "feat/inbox-answer").workspace
     agent = Agent("boss", ws.id, "supervisor", "claude", None, "interactive", "idle", "%boss", None, time.time())
     db.add_agent(agent)
