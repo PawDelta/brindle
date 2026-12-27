@@ -543,13 +543,12 @@ function Shell({ store, client, refresh, initialRoute, openUrl = openExternal, p
   const shown = route ?? HOME;
   const cameFrom = stack.at(-1)?.route;
   const backName = useAppState((s) => cameFrom && placeName(cameFrom, s.chat.convs));
-  // Under Settings or the Library the page they were opened from stays mounted, hidden.
-  const under = inRail(shown) || stack.some((p) => inRail(p.route)) ? lastPage(stack) : -1;
-  // Keyed by depth, so a page keeps its place in the tree (drafts, scroll, terminal) as others open over it and close.
-  const pages = route ? [
-    ...(under >= 0 ? [{ depth: under, route: stack[under].route, visit: stack[under].visit, hidden: true }] : []),
-    { depth: stack.length, route, visit, hidden: false },
-  ] : [];
+  /* The pages covered by what was opened over them stay mounted, hidden (Settings and the Library aside).
+     Keyed by depth, so each keeps its place in the tree (drafts, scroll, terminal) as others open and close. */
+  const pages = route ? [...stack, { route, visit }].flatMap((p, depth) => {
+    const hidden = depth < stack.length;
+    return hidden && inRail(p.route) ? [] : [{ ...p, depth, hidden, cameFrom: stack[depth - 1]?.route }];
+  }) : [];
   // Media open: its own sidebar stands in the Dev sidebar's place (which stays mounted, hidden, for its folds and scroll).
   const mediaEnabled = useMediaEnabled();
   const mediaChanging = useMediaStoreChanging(client);
@@ -629,8 +628,8 @@ function Shell({ store, client, refresh, initialRoute, openUrl = openExternal, p
             {client ? (
               route ? (
                 pages.map((p) => (
-                  <div key={p.depth} hidden={p.hidden} className={p.hidden ? "hidden" : under >= 0 ? "contents" : `relative flex min-h-0 flex-1 flex-col ${shown.screen === "inbox" ? "gap-s2 p-s3" : ""}`}>
-                    <Screen route={p.route} visit={p.visit} navigate={navigate} back={back} cameFrom={cameFrom} client={client} refresh={refresh ?? noop} store={store} openUrl={openUrl} pickFolder={pickFolder} installCli={installCli} appUpdater={appUpdater} appUpdates={appUpdates} releaseBuildUpdater={releaseBuildUpdater} readAbout={readAbout} onLibraryCounts={noteLibraryCounts} onLibraryReading={setLibraryReading} calendar={calendar} />
+                  <div key={p.depth} hidden={p.hidden} className={p.hidden ? "hidden" : pages.length > 1 ? "contents" :`relative flex min-h-0 flex-1 flex-col ${shown.screen === "inbox" ? "gap-s2 p-s3" : ""}`}>
+                    <Screen route={p.route} visit={p.visit} navigate={navigate} back={back} cameFrom={p.cameFrom} client={client} refresh={refresh ?? noop} store={store} openUrl={openUrl} pickFolder={pickFolder} installCli={installCli} appUpdater={appUpdater} appUpdates={appUpdates} releaseBuildUpdater={releaseBuildUpdater} readAbout={readAbout} onLibraryCounts={noteLibraryCounts} onLibraryReading={setLibraryReading} calendar={calendar} />
                   </div>
                 ))
               ) : feedError ? (

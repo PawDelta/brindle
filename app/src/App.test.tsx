@@ -169,9 +169,10 @@ describe("App", () => {
       fireEvent.click(within(card).getByTestId("review-in-library"));
     }
     if (sessionLinked) await act(async () => releaseRepos());
-    const words = (await screen.findByText("Workers run here.")).firstChild!;
+    // The Inbox it was opened from stays mounted, hidden, with its own copy of the words.
+    const reader = await screen.findByTestId("shared-design-reader");
+    const words = (await within(reader).findByText("Workers run here.")).firstChild!;
     if (!sessionLinked) await act(async () => releaseRepos());
-    const reader = screen.getByTestId("shared-design-reader");
     if (fromInbox) {
       expect(reader.classList.contains("w-full")).toBe(true);
       expect(screen.queryByRole("complementary", { name: "Sidebar" })).toBeNull();
@@ -1429,9 +1430,18 @@ describe("App", () => {
 
   it.each([
     ["a plan opened from a thread, to that thread", { screen: "chat", conv: "c_general", thread: 1 } as const, async () => {
-      fireEvent.click(await within(await screen.findByTestId("thread-panel")).findByRole("button", { name: "Cache design" }));
+      const thread = await screen.findByTestId("thread-panel");
+      fireEvent.click(await within(thread).findByRole("button", { name: "Cache design" }));
       await press(/^Back/, () => screen.getByRole("main"));
-      expect(await screen.findByTestId("thread-panel")).toBeTruthy();
+      // The same page, not another of its route: what was open or scrolled in it is as it was left.
+      expect(await screen.findByTestId("thread-panel")).toBe(thread);
+    }],
+    ["the Library, on the channel picked in it", { screen: "knowledge", view: "docs", channelPlans: "c_general" } as const, async () => {
+      await screen.findByRole("navigation", { name: "Library" });
+      await press(/^Inbox/, nav);
+      await inboxShown();
+      await railLibrary();
+      expect((await within(nav()).findByRole("button", { name: /^All plans/ })).getAttribute("aria-current")).toBeNull();
     }],
     ["an indexed doc, to the session's Inbox it was opened from", { screen: "inbox", session: "sup1" } as const, async () => {
       await press(/Privacy notes/);

@@ -206,11 +206,11 @@ export function overlay(route: Route): { kind: "settings" | "library" | "reader"
 }
 
 /* What the Library reopens on: the view it was left on, without what one visit asked for (a doc, a
-   session's or a channel's plans, a card). */
+   session's plans, a card). */
 export function libraryPage(route: Route): Route | null {
   if (route.screen !== "knowledge" || indexedDoc(route)) return null;
-  const { view, stage, folder, repo, archived } = route;
-  return { screen: "knowledge", view, stage, folder, repo, archived };
+  const { view, stage, folder, repo, archived, channelPlans } = route;
+  return { screen: "knowledge", view, stage, folder, repo, archived, channelPlans };
 }
 
 /* A page as Back's label names it. */
