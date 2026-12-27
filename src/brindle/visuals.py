@@ -10,8 +10,9 @@ picks and the person's own note go back to the supervisor and the worker who
 published it, if the worker is still available.
 
 Keep copies the page to ``<repo>/.brindle/kept/visuals/<id>.html`` and a
-``kept_visuals`` row, which outlive the session. Removing the session
-(its workspace row going, ``DB.delete_workspace``) deletes the rest.
+``kept_visuals`` row, which follow later revisions (:func:`refresh_kept`) and
+outlive the session. Removing the session (its workspace row going,
+``DB.delete_workspace``) deletes the rest.
 
 The whole feature is hidden behind :func:`enabled` (the engine's visuals
 capability) until it ships: tools and routes refuse, the Inbox shows nothing."""
@@ -19,6 +20,7 @@ capability) until it ships: tools and routes refuse, the Inbox shows nothing."""
 from __future__ import annotations
 
 import json
+import logging
 import os
 import re
 import secrets
@@ -42,6 +44,8 @@ MAX_QUESTION = 500
 MAX_LABEL = 120
 MAX_DETAIL = 500
 MAX_NOTE = 2000
+
+log = logging.getLogger(__name__)
 
 ID = re.compile(r"v_[0-9a-f]{12}")
 _REFERENCE = re.compile(rf"(?<![\w-]){ID.pattern}(?![\w-])")
@@ -485,6 +489,7 @@ def _publish(db: DB, caller: Agent | None, title: str, html: str, question: str 
         old = rev - KEEP_REVISIONS
         if old >= 1:
             page_path(ws.repo_root, root.id, vid, old).unlink(missing_ok=True)
+    refresh_kept(db, vid)
     bus.publish(db, "visual.published", repo_root=ws.repo_root, root_id=root.id, agent_id=caller.id,
                 visual=vid, rev=rev)
     return get(db, vid)
@@ -649,8 +654,8 @@ def answer(db: DB, visual_id: str, rev: Any, option: Any = None, note: Any = Non
         # Delivered: only now can the answer exempt a goal from planning (until then it may still roll back).
         c.execute("UPDATE visuals SET answer=json_set(answer, '$.delivered', 1) WHERE id=? AND answer=?",
                   (v["id"], record))
-        # Only a kept copy of this same revision takes the answer: a copy of
-        # an earlier revision keeps what it was saved with until Keep again.
+        # Only a kept copy of this same revision takes the answer: one whose
+        # refresh was refused still shows an earlier revision.
         c.execute("UPDATE kept_visuals SET answer=? WHERE id=? AND rev=?", (record, v["id"], rev))
         if occurrence is not None:
             autopilot.settle_question(db, v["root_id"], occurrence)
@@ -832,28 +837,81 @@ def _session_name(db: DB, root_id: str) -> str:
     return (root.name if root and root.name else None) or (ap.goal if ap and ap.goal else None) or root_id
 
 
-def keep(db: DB, visual_id: str) -> dict:
-    """Copy the visual's current revision to the kept store. Keeping a kept
-    visual again keeps the revision now on screen."""
+def _current_page(db: DB, v: dict) -> str:
+    """What Keep copies. A plan's text also changes without a new page here (the
+    person's edits, a teammate's, a restore), so its page is made from the plan."""
+    if v["kind"] == "plan":
+        from brindle import plan_docs, plans
+
+        p = plans._row(db, v["id"])
+        if p["rev"]:        # 0: still being written, so only its placeholder page exists
+            return plans._page(v["title"], plan_docs.current(db, p)["markdown"])
+    return page(db, v["id"], str(v["rev"])).read_text(encoding="utf-8")
+
+
+def refresh_kept(db: DB, visual_id: str) -> None:
+    """Bring a kept copy up to the visual's current content; one that isn't
+    kept is left alone. Called once a change is saved, which a copy that can't
+    be written must not undo: the earlier copy stays, and :func:`refresh_stale_kept` tries again."""
+    try:
+        if db.conn.execute("SELECT 1 FROM kept_visuals WHERE id=?", (visual_id,)).fetchone() is not None:
+            keep(db, visual_id, refresh=True)
+    except Exception:  # noqa: BLE001 - see above
+        log.warning("brindle: couldn't update the kept copy of %s", visual_id, exc_info=True)
+
+
+def refresh_stale_kept(db: DB) -> None:
+    """Bring every kept copy that is behind up to date, for the daemon's background pass:
+    text typed in a plan's live draft (too often to copy at each keystroke), a draft
+    discarded, an as-built version, and a copy an earlier refresh couldn't write."""
+    for row in db.conn.execute("SELECT k.id, k.repo, k.rev AS kept_rev, v.rev, v.kind FROM kept_visuals k"
+                               " JOIN visuals v ON v.id=k.id").fetchall():
+        try:
+            if row["kind"] == "plan":       # its text changes without a new revision of its page
+                path = kept_path(row["repo"], row["id"])
+                behind = (not path.is_file()
+                          or path.read_bytes() != _current_page(db, get(db, row["id"])).encode("utf-8"))
+            else:
+                behind = row["kept_rev"] != row["rev"]
+            if behind:
+                keep(db, row["id"], refresh=True)
+        except Exception:  # noqa: BLE001 - one copy's failure doesn't stop the rest; the next pass tries again
+            log.debug("brindle: couldn't update the kept copy of %s", row["id"], exc_info=True)
+
+
+def keep(db: DB, visual_id: str, *, refresh: bool = False) -> dict:
+    """Copy the visual's current content to the kept store. ``refresh``: only
+    if it is still kept, so an Unkeep meanwhile stands, and its repo's folder is
+    still there, so a project the person deleted or moved isn't made again. One
+    that already matches is left as it is: a comment on a plan changes no text."""
     # Read and copy under the same writer lock as answers, revisions and
     # Unkeep, so the page and row always describe the same saved state.
     with db.tx() as c:
         v = get(db, visual_id)
         _unlocked(v["root_id"])
-        html = page(db, v["id"], str(v["rev"])).read_text(encoding="utf-8")
+        had = c.execute("SELECT repo, title, rev, answer FROM kept_visuals WHERE id=?", (v["id"],)).fetchone()
+        if refresh and (had is None or not Path(had["repo"]).is_dir()):
+            return v
+        # A plan can move to another repo; its kept copy stays where its row says.
+        repo = had["repo"] if had else v["repo_root"]
+        html = _current_page(db, v)
+        answer = json.dumps(v["answer"]) if v["answer"] else None
+        path = kept_path(repo, v["id"])
+        if (refresh and (had["title"], had["rev"], had["answer"]) == (v["title"], v["rev"], answer)
+                and path.is_file() and path.read_bytes() == html.encode("utf-8")):
+            return v
         # Everything the kept copy stores, scanned again before anything is written.
         # The session's name is resolved once, scanned, and that same value stored.
         name = _session_name(db, v["root_id"])
         _refuse_secrets([("the page", html), ("the title", v["title"]),
                          ("the answer's note", (v["answer"] or {}).get("note")), ("the session's name", name)])
-        _private_dir(kept_root(v["repo_root"]).parent)
-        _write_atomic(kept_path(v["repo_root"], v["id"]), html.encode("utf-8"))
+        _private_dir(kept_root(repo).parent)
+        _write_atomic(path, html.encode("utf-8"))
         now = time.time()
-        answer = json.dumps(v["answer"]) if v["answer"] else None
         c.execute("INSERT INTO kept_visuals (id, title, from_session, from_session_name, repo, rev, answer,"
                   " kept_at) VALUES (?,?,?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET title=excluded.title,"
                   " rev=excluded.rev, answer=excluded.answer",
-                  (v["id"], v["title"], v["root_id"], name, v["repo_root"],
+                  (v["id"], v["title"], v["root_id"], name, repo,
                    v["rev"], answer, now))
         c.execute("UPDATE visuals SET kept_at=COALESCE(kept_at, ?) WHERE id=?", (now, v["id"]))
     bus.publish(db, "visual.kept", repo_root=v["repo_root"], root_id=v["root_id"], visual=v["id"], kept=True)
@@ -864,9 +922,9 @@ def unkeep(db: DB, visual_id: str) -> dict:
     v = get(db, visual_id)
     _unlocked(v["root_id"])
     with db.tx() as c:
-        c.execute("DELETE FROM kept_visuals WHERE id=?", (v["id"],))
+        had = c.execute("DELETE FROM kept_visuals WHERE id=? RETURNING repo", (v["id"],)).fetchone()
         c.execute("UPDATE visuals SET kept_at=NULL WHERE id=?", (v["id"],))
-        kept_path(v["repo_root"], v["id"]).unlink(missing_ok=True)
+        kept_path(had["repo"] if had else v["repo_root"], v["id"]).unlink(missing_ok=True)
     bus.publish(db, "visual.kept", repo_root=v["repo_root"], root_id=v["root_id"], visual=v["id"], kept=False)
     return get(db, v["id"])
 

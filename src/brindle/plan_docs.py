@@ -845,6 +845,7 @@ def _attachments_again(db: DB, p: dict, paths: list[str]) -> list[dict]:
 
 
 def _changed(db: DB, p: dict, rev: int) -> None:
+    visuals.refresh_kept(db, p["id"])
     bus.publish(db, "visual.plan_changed", repo_root=p["visual"]["repo_root"], root_id=p["root_id"],
                 visual=p["id"], rev=rev)
 

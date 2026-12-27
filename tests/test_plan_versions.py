@@ -12,7 +12,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from brindle import bus, paths, plans
+from brindle import bus, paths, plans, visuals
 from brindle.approval_sources import PERSON_IN_APP
 from brindle.db import DB, Agent, Task, Workspace
 from brindle.pro import analysis_docs, local_library, shared_docs
@@ -401,13 +401,18 @@ def test_new_draft_pauses_and_tells_the_person(db, plan, clock, told):
 
 @pytest.mark.variant("discarding the draft must resume the paused version without a new approval and never reuse "
                      "the discarded revision number")
-def test_discard_draft_resumes_without_new_approval(db, plan, clock):
+def test_discard_draft_resumes_without_new_approval(db, plan, clock, tmp_path):
+    db.conn.execute("UPDATE visuals SET repo_root=?", (str(tmp_path),))      # the kept copy is written there
     building(db, clock)
     plans.start_draft(db, plan, author="person", now=clock.tick())
     revise(db, clock, 2, "Presets per team.")
+    visuals.keep(db, plan)
+    assert "Presets per team." in visuals.kept_page(db, plan).read_text(encoding="utf-8")
 
     plans.discard_draft(db, plan, approval=PERSON_IN_APP, now=clock.tick())
 
+    visuals.refresh_stale_kept(db)      # the daemon's pass
+    assert "Presets per org." in visuals.kept_page(db, plan).read_text(encoding="utf-8")
     assert plans.phase(db, plan) == plans.P_BUILDING
     assert db.latest_plan_version(plan)["state"] == plans.V_BUILDING
     assert db.conn.execute("SELECT rev FROM plans WHERE id=?", (plan,)).fetchone()["rev"] == 1
