@@ -424,7 +424,7 @@ def test_f3_a_chat_send_goes_through_the_plan_outbox(db):
     assert result == {"rows": [], "busy": None}
     assert sent == [("/messages", {"text": "hello", "idempotency_key": "k1"})]
     row = again.conn.execute("SELECT state, payload FROM plan_outbox WHERE client_id='k1'").fetchone()
-    assert (row["state"], row["payload"]) == ("sent", "{}")
+    assert (row["state"], row["payload"]) == ("sent", '{"text": "hello"}')
 
     # The same key written again (a double click) is not a second message.
     plan_outbox.deliver_chat(again, "usr_me", doc, lambda tail, body: sent.append((tail, body)), item=item)
@@ -464,7 +464,7 @@ def test_legacy_bad_message_sequences_are_refused_without_blocking_delivery(db):
     class Api(ChatApi):
         def _call(self, method, path, body=None):
             sent.append(body["idempotency_key"])
-            return {}
+            return {"seq": 1}       # the server's answer to a message it took: only that counts as sent
 
     api = Api("org_a")
     doc = "org_a/c_general"
@@ -495,28 +495,61 @@ def test_withdrawn_batch_skips_refused_rows_but_still_deletes_the_log(db):
     assert [(r["client_id"], r["state"]) for r in rows] == [("status", "refused"), ("log", "refused")]
 
 
-def test_hold659_a_row_refused_without_a_code_does_not_block_the_rows_after_it(db):
-    doc = "org_a/c_general"
-    for key in ("k1", "k2", "k3"):
-        plan_outbox.queue_chat(db, "usr_me", doc, (key, "/messages", {"text": key}))
-    refusals = {"k1": analysis_docs.Refused("unprocessable", 422),
-                "k2": analysis_docs.Refused("slow down", 429, "rate_limited")}
+def test_chat_reliability_unnamed_gateway_errors_preserve_stream_order_with_a_limit(db, monkeypatch):
+    now = [100.0]
+    monkeypatch.setattr(plan_outbox, "time", SimpleNamespace(time=lambda: now[0]))
+    doc, other = "org_a/c_general", "org_a/c_other"
+    plan_outbox.queue_chat(db, "usr_me", doc, ("k1", "/messages", {"text": "first"}))
+    plan_outbox.queue_chat(db, "usr_me", doc, ("k2", "/messages", {"text": "second"}))
+    plan_outbox.queue_chat(db, "usr_me", doc, ("s1", "/log", {"text": "log"}), kind="session")
+    plan_outbox.queue_chat(db, "usr_me", doc, ("s2", "/status", {"text": "status"}), kind="session")
+    plan_outbox.queue_chat(db, "usr_me", doc, ("thread", "/messages", {"text": "reply", "root": 1}))
+    plan_outbox.queue_chat(db, "usr_me", other, ("other", "/messages", {"text": "other"}))
+    errors = {"k1": (403, None), "s1": (404, None), "s2": (403, "not_a_member")}
     sent = []
 
     def send(tail, body):
-        if body["idempotency_key"] in refusals:
-            raise refusals.pop(body["idempotency_key"])
-        sent.append(body["idempotency_key"])
+        key = body["idempotency_key"]
+        if key in errors:
+            status, code = errors[key]
+            raise analysis_docs.Refused("gateway", status, code)
+        sent.append(key)
         return {}
 
-    # A 4xx the server named no code for is refused for good; a 429 stops the pass and leaves it waiting.
     rows = plan_outbox.deliver_chat(db, "usr_me", doc, send)["rows"]
     assert [(r["client_id"], r["state"], r["code"]) for r in rows] == [
-        ("k1", "refused", "http_422"), ("k2", "waiting", None), ("k3", "waiting", None)]
+        ("k1", "waiting", None), ("k2", "waiting", None), ("s1", "waiting", None),
+        ("s2", "refused", "not_a_member")]
+    assert sent == ["thread"]
+    assert plan_outbox.deliver_chat(db, "usr_me", other, send)["rows"] == []
+    assert sent == ["thread", "other"]
 
-    rows = plan_outbox.deliver_chat(db, "usr_me", doc, send)["rows"]
-    assert sent == ["k2", "k3"]
-    assert [(r["client_id"], r["state"]) for r in rows] == [("k1", "refused")]
+    count, = db.conn.execute("SELECT attempted FROM plan_outbox WHERE client_id='k1'").fetchone()
+    assert count == 1
+    now[0] += 86400
+    restarted = type(db)(db.path)
+    plan_outbox.deliver_chat(restarted, "usr_me", doc, send)
+    count, = restarted.conn.execute("SELECT attempted FROM plan_outbox WHERE client_id='k1'").fetchone()
+    assert count == 2
+    errors["k1"] = (429, "chat_busy")
+    plan_outbox.deliver_chat(restarted, "usr_me", doc, send)
+    count, = restarted.conn.execute("SELECT attempted FROM plan_outbox WHERE client_id='k1'").fetchone()
+    assert count == 0
+    assert sent == ["thread", "other"]
+
+    errors["k1"] = (403, None)
+    plan_outbox.deliver_chat(restarted, "usr_me", doc, send)
+    for _ in range(58):
+        plan_outbox.deliver_chat(restarted, "usr_me", doc, send)
+    count, = restarted.conn.execute("SELECT attempted FROM plan_outbox WHERE client_id='k1'").fetchone()
+    assert count == 59
+    assert sent == ["thread", "other"]
+
+    rows = plan_outbox.deliver_chat(restarted, "usr_me", doc, send)["rows"]
+    assert sent == ["thread", "other", "k2"]
+    assert [(r["client_id"], r["state"], r["code"]) for r in rows] == [
+        ("k1", "refused", "unconfirmed"), ("s1", "waiting", None),
+        ("s2", "refused", "not_a_member")]
 
 
 @pytest.mark.parametrize("bytes_kept", [
@@ -620,6 +653,9 @@ def test_sent_retention_drops_obsolete_receipts_and_keeps_what_is_read_again(db)
         (chat, "unfollow", "chat", "/prefs", "sent", {}, None, old),
         (chat, "recent", "chat", "/messages", "sent", {}, None, fresh),                # a double click may follow
         (chat, "noticed", "chat", "/messages", "sent", {"notices": [{"sub": "usr_x"}]}, None, old),
+        (chat, "display", "chat", "/messages", "sent", {"text": "hello", "root": 1}, None, now - 180),
+        (chat, "display_notice", "chat", "/messages", "sent",
+         {"text": "hello", "root": 1, "notices": [{"sub": "usr_y"}]}, None, now - 180),
         (chat, "muted", "chat", "/prefs", "sent", {"mute_changed": True}, None, old),
         ("org_a/library", "dec1", "decision", "/library", "sent", {}, None, old),      # its key is the decision's
         (chat, "act-accept-r1", "request", "/requests/r1/act", "sent", {"launch_recorded": True},
@@ -638,8 +674,11 @@ def test_sent_retention_drops_obsolete_receipts_and_keeps_what_is_read_again(db)
     chat_cache.apply_retention(db, "org_a", None, now)      # no retention policy: receipts are still bounded
 
     kept = {r["client_id"] for r in db.conn.execute("SELECT client_id FROM plan_outbox")}
-    assert kept == {"delete", "recent", "noticed", "muted", "dec1", "act-accept-r1", "f_named", "m_refused",
-                    "waiting"}
+    assert kept == {"delete", "recent", "noticed", "display", "display_notice", "muted", "dec1",
+                    "act-accept-r1", "f_named", "m_refused", "waiting"}
+    payloads = {r["client_id"]: json.loads(r["payload"]) for r in db.conn.execute(
+        "SELECT client_id,payload FROM plan_outbox WHERE client_id IN ('display','display_notice')")}
+    assert payloads == {"display": {}, "display_notice": {"notices": [{"sub": "usr_y"}]}}
 
 
 @pytest.mark.variant("which index a query uses is invisible to line coverage: only the pass's SQLite step count "

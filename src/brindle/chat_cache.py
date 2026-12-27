@@ -252,13 +252,26 @@ def convs(db: DB, org: str) -> list[dict[str, Any]]:
                                              (org,))]
 
 
-def only_plan_events(db: DB, org: str, conv: str, after: int, head: int) -> bool:
-    """Only a fully cached run of plan notices can be ignored for the unread badge."""
+# json_valid guards a deleted row's empty text.
+_TEAM_SUGGESTION = ("(CASE WHEN json_valid(message) THEN json_extract(message, '$.rule.suggestion') IS NOT NULL "
+                    "AND json_extract(message, '$.rule.proposal') IS NULL ELSE 0 END)")
+
+
+def unread_tail(db: DB, org: str, conv: str, after: int, head: int) -> tuple[bool, int]:
+    """Whether the complete tail consists of plan notices and the account's own message activity, and how
+    many live messages by someone else the tail contains. While the cache is short of ``head`` that
+    count is a minimum. brindle's own rule-suggestion cards are quiet: the Library decides them, not chat."""
     row = conv_row(db, org, conv)
     after = max(after, int(row["floor"]) - 1) if row else after
-    count = db.conn.execute("SELECT count(*) FROM chat_messages WHERE org=? AND conv=? AND thread=0 "
-                            "AND seq>? AND seq<=? AND kind='plan'", (org, conv, after, head)).fetchone()[0]
-    return count == head - after
+    me = person(db, org, "me")
+    sub = me.get("sub") if isinstance(me, dict) else None
+    quiet, messages = db.conn.execute(
+        "SELECT COALESCE(SUM(kind='plan' OR (kind IN ('message', 'thread', 'edit', 'delete') "
+        f"AND by_kind IN ('person', 'supervisor') AND by_sub=?) OR (kind='message' AND {_TEAM_SUGGESTION})), 0), "
+        f"COALESCE(SUM(kind='message' AND deleted=0 AND by_sub!=? AND NOT {_TEAM_SUGGESTION}), 0) "
+        "FROM chat_messages WHERE org=? AND conv=? AND thread=0 AND seq>? AND seq<=?",
+        (sub, sub or "", org, conv, after, head)).fetchone()
+    return quiet == head - after, int(messages) if sub else 0
 
 
 def orgs(db: DB) -> list[str]:
@@ -306,7 +319,13 @@ def _floor(c: sqlite3.Connection, org: str, conv: str, floor: int) -> list[str]:
 
 
 def _drop_message_files(c: sqlite3.Connection, org: str, conv: str, thread: int, seq: int) -> list[str]:
+    from brindle import plan_outbox
+
     args = (conv, thread, seq)
+    sent = c.execute("SELECT by_sub, json_extract(message, '$.client_id') FROM chat_messages WHERE org=? AND conv=? "
+                     "AND thread=? AND seq=? AND kind='message' AND message!=''", (org, *args)).fetchone()
+    if sent and sent[1]:        # its cached copy was all that said the sent row had arrived
+        plan_outbox.clear_cached_messages(c, sent[0], f"{org}/{conv}", [sent[1]])
     paths = _drop_files(c, org, "conv=? AND thread=? AND seq=? AND kind='message'", args)
     paths.extend(r[0] for r in c.execute("DELETE FROM chat_files WHERE org=? AND conv=? AND thread=? AND seq=? "
                                          "RETURNING path", (org, *args)))
@@ -1151,7 +1170,7 @@ def apply_retention(db: DB, org: str, days: int, now: float) -> int:
     with db.tx() as c:
         # Delivered receipts nothing reads again hold no content: they go a day after sending, whatever
         # the policy (an organization with none would otherwise keep every automatic update for good).
-        plan_outbox.prune_sent(c, f"{org}/", now - DAY)
+        plan_outbox.prune_sent(c, f"{org}/", now - DAY, display_before=now - 120)
     before = retention_cutoff(days, now)
     if before is None:
         sweep_files(db, org)
@@ -1265,7 +1284,8 @@ def search(db: DB, org: str, query: str, conv: str | None = None, sender: str | 
         return []
     sql = ("SELECT m.conv, m.thread, m.seq, m.at, m.by_kind, m.by_sub, m.message, "
            "snippet(chat_fts, 0, '', '', '…', 12) AS snippet "
-           "FROM chat_fts JOIN chat_messages m ON m.rowid = chat_fts.rowid WHERE chat_fts MATCH ? AND m.org = ?")
+           "FROM chat_fts JOIN chat_messages m ON m.rowid = chat_fts.rowid WHERE chat_fts MATCH ? AND m.org = ? "
+           f"AND NOT {_TEAM_SUGGESTION}")
     args: list[Any] = [match, org]
     if conv:
         sql += " AND m.conv = ?"

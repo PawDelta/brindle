@@ -84,7 +84,11 @@ async function reopen(who: Who): Promise<Page> {
   return toInbox(who);
 }
 
+/* A conversation from the sidebar's Chat lists. The rail's Chat brings them back when another place has the
+   sidebar (accepting a request opens the session it starts, and the sidebar then lists Sessions). */
 async function toConv(who: Who, conv: string): Promise<Page> {
+  const chat = sidebar(page(who)).locator('[data-place="chat"]');
+  if ((await chat.getAttribute("aria-expanded")) !== "true") await chat.click();
   const row = sidebarRow(who, conv);
   await row.click();
   await expect(row).toHaveAttribute("aria-current", "page");

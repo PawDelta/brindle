@@ -45,10 +45,11 @@ async function daemon(who: Who, path: string): Promise<number> {
 const sidebar = (p: Page) => p.getByRole("complementary", { name: "Sidebar" });
 
 /* The Inbox, where the whole sidebar is (a fresh daemon with no project shows the first run's slim rail),
-   with Chat's lists beside it. */
+   with Chat's lists beside it: Chat first, which opens the page last read there. */
 async function toInbox(p: Page) {
   await sidebar(p).getByRole("button", { name: "Inbox" }).click();
   await sidebar(p).locator('[data-place="chat"]').click();
+  await sidebar(p).getByRole("button", { name: "Inbox" }).click();
   await expect(p.getByTestId("chat-groups")).toBeVisible();
 }
 
@@ -211,26 +212,36 @@ test.describe("channels and their members", () => {
   test.describe.configure({ mode: "serial" });
   let conv = "";
 
-  test("UC-11 [sidebar, members] the owner creates an open channel from the sidebar with the member named in the form; with no name it can't be created; it is open on the member's screen", async () => {
+  test("UC-11 [sidebar, members] the owner creates an open channel from the sidebar's Channels page and names the member in its Members; with no name it can't be created; it is open on the member's screen", async () => {
     const owner = page("owner");
-    await owner.getByRole("button", { name: "Create a channel" }).click();
-    const form = owner.getByTestId("create-channel");
-    const create = form.getByRole("button", { name: "Create" });
-    await expect(create).toBeDisabled();
+    // The sidebar's "+" beside Channels opens the Channels page; New channel there names one.
+    await owner.getByTestId("chat-groups").getByRole("button", { name: "Find or create a channel" }).click();
+    const channels = owner.getByRole("region", { name: "Channels" });
+    await channels.getByRole("button", { name: "New channel" }).click();
+    // With no name there is nothing to create with: the page asks for one.
+    const create = channels.getByRole("button", { name: /^Create (open|private) channel$/ });
+    await expect(channels).toContainText("Type a name for the new channel.");
+    await expect(create).toHaveCount(0);
     const typed = `Journey Threads ${tag()}`;
-    await form.getByPlaceholder("e.g. search").fill(typed);
+    await channels.getByRole("textbox", { name: "Name the new channel" }).fill(typed);
     // The name as the channel keeps it: lower case, words joined by dashes.
     const name = typed.toLowerCase().replace(/ /g, "-");
-    await expect(form).toContainText(`#${name}`);
-    await expect(form.getByRole("radio", { name: /^Open/ })).toBeChecked();
-    await choose(form.getByTestId("principal-picker"), "person:member", "member");
-    await create.click();
+    await expect(channels).toContainText(`#${name}`);
+    // Open is the first of the two kinds offered.
+    await expect(channels.getByRole("list", { name: "Channel visibility" }).getByRole("listitem").first()).toContainText("Open");
+    await channels.getByRole("button", { name: "Create open channel" }).click();
     const header = owner.getByTestId("channel-header");
     await expect(header).toContainText(name);
     await expect(header.locator('[data-visibility="private"]')).toHaveCount(0);
     conv = await current("owner");
+    // The page that creates a channel names nobody: the owner names the member in the new channel's Members.
+    const sheet = await members(owner);
+    await choose(sheet.getByTestId("principal-picker"), "person:member", "member");
+    await sheet.getByRole("button", { name: "Add 1 to the channel" }).click();
+    await expect(sheet.getByRole("list", { name: "Members" }).locator('li[data-kind="person"]')).toHaveCount(2);
+    await sheet.getByRole("button", { name: "Close sheet" }).click();
 
-    // The member, named in the form, has it under Channels, and it is open (not marked private).
+    // The member, named in Members, has it under Channels, and it is open (not marked private).
     const member = page("member");
     const row = member.getByRole("list", { name: "Channels" }).locator(`button[data-conv="${conv}"]`);
     await expect(row).toContainText(name);
@@ -249,7 +260,8 @@ test.describe("channels and their members", () => {
     await sidebarRow("member", conv).click();
     await expect(messageRow(member, before)).toHaveCount(1);
     const sheet = await members(member);
-    await expect(sheet.getByRole("list", { name: "Members" }).locator("li")).toHaveCount(2);
+    // The people in it (the list also has brindle's own row, which is in every channel).
+    await expect(sheet.getByRole("list", { name: "Members" }).locator('li[data-kind="person"]')).toHaveCount(2);
     await choose(sheet.getByTestId("principal-picker"), `team:${team.team}`, team.name);
     await sheet.getByRole("button", { name: "Add 1 to the channel" }).click();
     await expect(sheet.getByRole("list", { name: "Members" })).toContainText("outsider");
@@ -570,7 +582,8 @@ test.describe("direct messages", () => {
     let form = owner.getByTestId("create-channel");
     await choose(form.getByTestId("principal-picker"), "person:member", "member");
     await form.getByRole("button", { name: "Start" }).click();
-    await expect(owner.getByRole("region", { name: "Direct message" })).toBeVisible();
+    // A direct conversation is named for the other person.
+    await expect(owner.getByRole("region", { name: /member/ })).toBeVisible();
     const theirs = await current("owner");
 
     // New message, to the third person alone, from there.
@@ -625,9 +638,10 @@ test.describe("attachments", () => {
     // The owner takes the member out of the channel: it leaves the member's screen, and their machine no
     // longer gives the file.
     const sheet = await members(owner);
-    const them = sheet.getByRole("list", { name: "Members" }).locator("li").filter({ hasText: /member/ });
-    await them.getByRole("button", { name: /^Remove / }).click();
-    await expect(sheet.getByRole("list", { name: "Members" }).locator("li")).toHaveCount(1);
+    // The people in it: the list also has brindle's own row, which nobody removes.
+    const persons = sheet.getByRole("list", { name: "Members" }).locator('li[data-kind="person"]');
+    await persons.filter({ hasText: /member/ }).getByRole("button", { name: /^Remove / }).click();
+    await expect(persons).toHaveCount(1);
     await sheet.getByRole("button", { name: "Close sheet" }).click();
     await expect(sidebarRow("member", conv)).toHaveCount(0);
     await expect(member.getByTestId("channel-view")).toHaveAttribute("data-state", "missing");
@@ -659,7 +673,7 @@ test.describe("an attachment's card", () => {
 test.describe("house style", () => {
   test.describe.configure({ mode: "serial" });
 
-  test("UC-89 [channel] the house style: the message box grows with its text, a message's age reads like 'just now', the body is in Prose's type scale, delete is confirmed in place, settings are a rail", async () => {
+  test("UC-89 [channel] the house style: the message box grows with its text, a message's time is the clock's, the body is in Prose's compact type scale, delete is confirmed in place, settings are a rail", async () => {
     const conv = await channel("style");
     const owner = page("owner"), member = page("member");
     await sidebarRow("owner", conv).click();
@@ -673,13 +687,14 @@ test.describe("house style", () => {
     const said = `a note to take back ${tag()}`;
     await send(owner, said);
     const row = messageRow(owner, said);
-    await expect(row.locator("time")).toHaveText(/^(just now|\d+ min)$/);
-    // Prose's type scale (15px on 24px), as the session view's messages.
+    // A message sent today shows when, by the clock (messageTime.ts): hours and minutes, with no day.
+    await expect(row.locator("time")).toHaveText(/^\d{2}:\d{2}$/);
+    // Prose's compact type scale (14px on 21px): the session view's Prose, a size down for a channel's rows.
     const scale = await row.locator("p").first().evaluate((p) => {
       const s = getComputedStyle(p.parentElement!);
       return `${s.fontSize}/${s.lineHeight}`;
     });
-    expect(scale).toBe("15px/24px");
+    expect(scale).toBe("14px/21px");
 
     // Delete asks in place, under the message, with no dialog; Keep keeps it, Delete takes it out on the
     // member's screen too.

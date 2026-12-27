@@ -1083,40 +1083,6 @@ describe("the Inbox queue", () => {
     await waitFor(() => expect(daemon.data.chat!.pending).toHaveLength(0));
   });
 
-  it("decides a rule suggestion on its row, leaving the server to keep the card's full text", async () => {
-    const key = "chat-rule:sg_1:c_general";
-    const state = { on: true, org: "o_acme", me: { sub: "u_me" }, conversations: [{ conv: "c_general" }] };
-    const item: InboxItemDTO = {
-      kind: "chat_rule_suggestion", reason: "Suggests a rule", inbox_group: "needs_you", item_key: key, read: false, excerpt: "run the segment tests…",
-      chat: { key, org: state.org, conv: "c_general", seq: 7, suggestion: "sg_1", waiting: true, sender_kind: "brindle" },
-    };
-    const { client, daemon, sync, onNavigate, store } = mount([item], { chat: { state, messages: {}, threads: {}, pending: [], members: {}, people: [] } });
-    let answer!: (got: Awaited<ReturnType<typeof client.chatDecide>>) => void;
-    const decide = vi.spyOn(client, "chatDecide").mockReturnValue(new Promise((resolve) => { answer = resolve; }));
-    act(() => store.dispatch({ type: "chat_state", state }));
-    const found = await screen.findByTestId("chat-row");
-    expect(found.closest("[data-testid=inbox-waiting]")).toBeTruthy();
-    const card = await within(found).findByTestId("rule-suggestion");
-    await waitFor(() => expect(card.dataset.state).toBe("open"));
-    fireEvent.change(within(found).getByRole("combobox"), { target: { value: "org" } });
-    await act(async () => { fireEvent.click(within(found).getByRole("button", { name: "Add as a team rule" })); });
-    expect(decide).toHaveBeenCalledWith("sg_1", { action: "add", scope: "org", conv: "c_general", expect_undecided: true }, expect.anything());
-    fireEvent.click(within(found).getByTestId("row-go"));
-    expect(onNavigate).toHaveBeenCalledWith({ screen: "chat", conv: "c_general", at: 7 });
-
-    // Decided, it moves to From the team, here before the answer to the press is back: the card there reads
-    // what was decided, with its Undo.
-    daemon.data.chat!.rules = { rules: [{ name: "team/sg_1-org", text: "Run the segment tests.", scope: { kind: "org" } }], version: 2 };
-    daemon.chatRuled.set("sg_1 c_general", { decision: "add:org", rule: "team/sg_1-org", committed: null });
-    daemon.data.inbox = [{ ...item, inbox_group: "from_team", read: true, chat: { ...item.chat!, waiting: false } }];
-    await act(async () => { daemon.publish("inbox.changed"); await sync.idle(); });
-    const moved = screen.getByTestId("chat-row");
-    await waitFor(() => expect(within(moved).getByTestId("rule-suggestion").dataset.state).toBe("added"));
-    await act(async () => answer({ decided: "add", rule: { name: "team/sg_1-org" } }));
-    expect([moved.dataset.part, within(moved).getByTestId("rule-suggestion").dataset.state]).toEqual(["team", "added"]);
-    expect(moved.querySelector("[data-action=undo]")).toBeTruthy();
-  });
-
   it("lists a followed thread with no reply waiting, to open or unfollow", async () => {
     const state = { on: true, org: "o_acme", me: { sub: "u_me" }, conversations: [{ conv: "c_general" }] };
     const account = { org: "o_acme", sub: "u_me", gen: 0 };
