@@ -106,8 +106,11 @@ it("version history of a kept doc reloads the latest page when its draft is type
   const store = createAppStore();
   const rows = await openHistory(client, store);
   await screen.findByTitle("Release flow");
+  const { versions } = await client.keptVisualVersions("k_1");
+  vi.spyOn(client, "keptVisualVersions").mockResolvedValue({ versions, current_rev: null });
   let html = "<p>Typed once</p>";
-  const read = vi.spyOn(client, "keptVisualPage").mockImplementation(async (_id, rev) => rev == null ? html : "<p>Reviewed</p>");
+  const read = vi.spyOn(client, "keptVisualPage").mockImplementation(async (_id, rev) =>
+    rev == null ? html : rev === 4 ? "<p>Published</p>" : "<p>Reviewed</p>");
   // The kept page changes under the same revision.
   const typed = (id: number) => act(async () => store.dispatch({ type: "stream", message: { type: "event", id, ts: 400 + id, kind: "visual.kept",
     repo_root: "/repo", root_id: "sup1", agent_id: null, workspace_id: null, task_id: null, payload: { visual: "k_1", kept: true } } }));
@@ -122,7 +125,49 @@ it("version history of a kept doc reloads the latest page when its draft is type
   expect(read).not.toHaveBeenCalled();
   fireEvent.click(rows[0]);
   await screen.findByTitle("Release flow");
+  expect(page()).toContain("Published");
+  await scrollTo(rows[0], "view");
+  expect(rows[0].querySelector("iframe")?.getAttribute("srcdoc")).toContain("Published");
+  fireEvent.keyDown(window, { key: "ArrowUp" });
+  await screen.findByTitle("Release flow");
   expect(page()).toContain("Typed twice");
+});
+
+it("version history follows the kept copy when newer archive rows were discarded or refused", async () => {
+  for (const saved of [true, false]) {
+    const client = draft();
+    const history = {
+      current_rev: 2,
+      versions: [{ rev: 4, at: 400, by: null, saved }, { rev: 2, at: 200, by: null, saved: true }],
+    };
+    vi.spyOn(client, "keptVisualVersions").mockResolvedValue(history);
+    vi.spyOn(client, "keptVisualPage").mockImplementation(async (_id, rev) =>
+      rev === 4 ? "<p>Discarded</p>" : rev === 2 ? "<p>Earlier snapshot</p>" : "<p>Current</p>");
+    const [newest, current] = await openHistory(client);
+    await screen.findByTitle("Release flow");
+    expect(page()).toContain("Current");
+    if (saved) {
+      fireEvent.click(newest);
+      await screen.findByTitle("Release flow");
+      expect(page()).toContain("Discarded");
+      expect(newest.getAttribute("aria-pressed")).toBe("true");
+      fireEvent.keyDown(window, { key: "ArrowUp" });
+      expect(page()).toContain("Discarded");
+      await scrollTo(newest, "view");
+      expect(newest.querySelector("iframe")?.getAttribute("srcdoc")).toContain("Discarded");
+      fireEvent.keyDown(window, { key: "ArrowDown" });
+      await screen.findByTitle("Release flow");
+      expect(page()).toContain("Current");
+    }
+    expect(current.getAttribute("aria-pressed")).toBe("true");
+    await scrollTo(current, "view");
+    expect(current.querySelector("iframe")?.getAttribute("srcdoc")).toContain("Current");
+    fireEvent.keyDown(window, { key: "ArrowUp" });
+    expect(newest.getAttribute("aria-pressed")).toBe(String(saved));
+    expect(current.getAttribute("aria-pressed")).toBe(String(!saved));
+    expect(newest.disabled).toBe(!saved);
+    cleanup();
+  }
 });
 
 it("version history of a kept doc drops a late page after another selection", async () => {

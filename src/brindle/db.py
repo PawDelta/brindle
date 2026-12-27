@@ -45,6 +45,19 @@ NATIVE_SUBAGENT_PRUNE_AFTER = 3600
 # Additive tables stay compatible with installed helpers launched from worktrees.
 SCHEMA_VERSION = 1
 
+_KEPT_VISUAL_VERSIONS_SCHEMA = """
+CREATE TABLE IF NOT EXISTS kept_visual_versions (
+    visual_id TEXT NOT NULL REFERENCES kept_visuals(id) ON DELETE CASCADE,
+    rev INTEGER NOT NULL,
+    at REAL,
+    by TEXT,
+    saved INTEGER NOT NULL,
+    checksum TEXT,
+    payload TEXT,
+    PRIMARY KEY (visual_id, rev)
+);
+"""
+
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS workspaces (
     id TEXT PRIMARY KEY,
@@ -1548,18 +1561,10 @@ CREATE TABLE IF NOT EXISTS kept_visuals (
     repo TEXT NOT NULL,            -- its page is under this repo's .brindle/kept/visuals/
     rev INTEGER NOT NULL,
     answer TEXT,
-    kept_at REAL NOT NULL
+    kept_at REAL NOT NULL,
+    refused_checksum TEXT
 );
-CREATE TABLE IF NOT EXISTS kept_visual_versions (
-    visual_id TEXT NOT NULL REFERENCES kept_visuals(id) ON DELETE CASCADE,
-    rev INTEGER NOT NULL,
-    at REAL NOT NULL,
-    by TEXT,
-    saved INTEGER NOT NULL,
-    checksum TEXT,
-    payload TEXT,
-    PRIMARY KEY (visual_id, rev)
-);
+""" + _KEPT_VISUAL_VERSIONS_SCHEMA + """
 -- Planning docs (brindle.plans): a plan is a visuals row of kind 'plan' with
 -- this row beside it. While one is open or redirected, the session's queued
 -- tasks wait; the person's approval releases them. Written plans survive workspace removal.
@@ -3668,6 +3673,7 @@ class DB:
             self.conn.execute("ALTER TABLE visuals ADD COLUMN answered_in_chat_rev INTEGER NOT NULL DEFAULT 0")
         if "consented_by" not in visual_cols:
             self.conn.execute("ALTER TABLE visuals ADD COLUMN consented_by TEXT")
+        self._migrate_kept_visual_versions()
         plan_cols = {r["name"] for r in self.conn.execute("PRAGMA table_info(plans)")}
         for col in ("ask", "approval_notice"):
             if col not in plan_cols:
@@ -3921,6 +3927,24 @@ class DB:
         except sqlite3.OperationalError:
             pass
         self._migrate_related_search()
+
+    def _migrate_kept_visual_versions(self) -> None:
+        def needs_migration(c):
+            columns = c.execute("PRAGMA table_info(kept_visuals)").fetchall()
+            return all(r["name"] != "refused_checksum" for r in columns)
+
+        if needs_migration(self.conn):
+            with self.tx() as c:
+                if needs_migration(c):
+                    c.execute("ALTER TABLE kept_visuals ADD COLUMN refused_checksum TEXT")
+                    c.execute("ALTER TABLE kept_visual_versions RENAME TO kept_visual_versions_old")
+                    c.execute(_KEPT_VISUAL_VERSIONS_SCHEMA)
+                    # The old dates were archive times. Keep the deltas and recover plan dates where available.
+                    c.execute("INSERT INTO kept_visual_versions (visual_id, rev, at, by, saved, checksum, payload)"
+                              " SELECT k.visual_id, k.rev, p.created_at, k.by, k.saved, k.checksum, k.payload"
+                              " FROM kept_visual_versions_old k LEFT JOIN plan_revisions p"
+                              " ON p.plan_id=k.visual_id AND p.rev=k.rev")
+                    c.execute("DROP TABLE kept_visual_versions_old")
 
     def _migrate_related_search(self) -> None:
         # Document writers replace the chunks and FTS rows in the same transaction

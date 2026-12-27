@@ -113,51 +113,57 @@ export function KeptVisuals({ client, onOpenChange }: { client: KeptVisualsClien
 
 function KeptReader({ client, doc, onBack }: { client: KeptVisualsClient; doc: KeptVisualDTO; onBack(): void }) {
   const [versions, setVersions] = useState<KeptVisualVersion[]>([]);
+  const [currentRev, setCurrentRev] = useState<number>();
   const [history, setHistory] = useState(false);
-  // The older version on screen; none is the latest.
+  // The archived version on screen. Undefined reads the mutable kept copy.
   const [rev, select] = useState<number>();
   const [failed, setFailed] = useState(false);
   const historyButton = useRef<HTMLButtonElement>(null);
   useEffect(() => {
     let active = true;
-    void client.keptVisualVersions(doc.id).then(({ versions }) => {
+    void client.keptVisualVersions(doc.id).then(({ versions, current_rev }) => {
       if (!active) return;
       setFailed(false);
       setVersions(versions);
+      setCurrentRev(current_rev ?? undefined);
       select(current => versions.some(v => v.rev === current && v.saved) ? current : undefined);
     }, error => {
       if (!active) return;
       if (error instanceof DaemonError && error.status === 404) {
         setVersions([]);
+        setCurrentRev(undefined);
         setHistory(false);
         select(undefined);
       } else setFailed(true);
     });
     return () => { active = false; };
   }, [client, doc]);
-  const latest = versions[0]?.rev;
-  const older = versions.find(v => v.rev === rev);
-  // Re-keeping, or typing in a plan's live draft, replaces the latest page without a new
-  // revision or kept_at: only the event stream or a recovery snapshot says so. An older
-  // version never changes, so it stays as it is.
+  const archived = versions.find(v => v.rev === rev);
+  // A live draft can replace the kept page without a new revision or kept_at.
+  // Archive reads stay on the chosen revision across those events.
   const changed = useKeptChange(doc.id);
-  const page = rev == null ? `latest-${latest}-${changed}` : `r${rev}`;
-  const open = (next: number) => select(next === latest ? undefined : next);
+  const page = rev == null ? `current-${changed}` : `r${rev}`;
+  const open = (next: number) => select(next === currentRev ? undefined : next);
   const close = () => { setHistory(false); select(undefined); };
   // Up is newer. A version that wasn't saved is stepped over.
   const step = (dir: "up" | "down") => {
-    const at = rev ?? latest!;
+    const at = rev ?? currentRev;
     const saved = versions.filter(v => v.saved);
-    const next = dir === "up" ? saved.filter(v => v.rev > at).at(-1) : saved.find(v => v.rev < at);
+    const next = at == null ? (dir === "down" ? saved[0] : undefined)
+      : dir === "up" ? saved.filter(v => v.rev > at).at(-1) : saved.find(v => v.rev < at);
     if (next) open(next.rev);
-    else if (dir === "up") select(undefined);
+    else if (dir === "up" && currentRev == null) select(undefined);
   };
-  const shown = history && latest != null;
+  const hasHistory = versions.length > 0;
+  const shown = history && hasHistory;
+  const currentLabel = currentRev === versions[0]?.rev ? "Latest version" : "Current version";
+  const meta = archived ? archived.at == null ? "Saved version" : `As it was on ${longDay(archived.at)}`
+    : shown ? currentLabel : `kept ${ago(doc.kept_at)} · from ${doc.from_session_name}`;
   return <ReaderChrome
     title={doc.title}
     source={{ kind: "kept", id: doc.id, rev }}
     frameKey={page}
-    meta={older ? `As it was on ${longDay(older.at)}` : shown ? "Latest version" : `kept ${ago(doc.kept_at)} · from ${doc.from_session_name}`}
+    meta={meta}
     bleed
     onBack={onBack}
     backLabel="Kept docs"
@@ -169,13 +175,14 @@ function KeptReader({ client, doc, onBack }: { client: KeptVisualsClient; doc: K
     } : undefined}
     actions={<>
       {failed && <span role="alert" className="text-xs text-fail">History unavailable</span>}
-      {latest != null && <button ref={historyButton} type="button" aria-pressed={history} className={`${button} gap-2 text-xs aria-pressed:bg-here`}
+      {hasHistory && <button ref={historyButton} type="button" aria-pressed={history} className={`${button} gap-2 text-xs aria-pressed:bg-here`}
         onClick={() => history ? close() : setHistory(true)}>
         History {history && <kbd aria-hidden className="rounded border border-line-strong px-1 font-mono text-[10px] text-ink-2">Esc</kbd>}
       </button>}
     </>}
-    panel={shown && <KeptHistory client={client} id={doc.id} versions={versions} selected={rev ?? latest} onSelect={open} onStep={step} />}
-    inline={!isTauri() && latest != null ? zoom => <DemoPage key={page} client={client} doc={doc} rev={rev} zoom={zoom} /> : undefined}
+    panel={shown && <KeptHistory client={client} id={doc.id} versions={versions} selected={rev ?? currentRev}
+      currentRev={currentRev} generation={changed} onSelect={open} onStep={step} />}
+    inline={!isTauri() && hasHistory ? zoom => <DemoPage key={page} client={client} doc={doc} rev={rev} zoom={zoom} /> : undefined}
     footer={rev == null && doc.answer && (
       <p className="border-t border-line px-s2 py-s1 text-sm" role="status">
         Answered <span className="font-semibold">{doc.answer.option}</span>

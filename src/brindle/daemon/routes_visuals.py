@@ -1788,7 +1788,7 @@ def kept_one(db: DB, request: Request) -> Any:
 def kept_versions(db: DB, request: Request) -> Any:
     visuals.require_enabled()
     visuals.require_kept_visual_owner(db, request.path_params["id"])
-    return {"versions": visuals.kept_versions(db, request.path_params["id"])}
+    return visuals.kept_history(db, request.path_params["id"])
 
 
 @_page
