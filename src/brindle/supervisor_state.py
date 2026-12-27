@@ -32,8 +32,8 @@ import time
 from contextlib import contextmanager
 from pathlib import Path
 
-from brindle import bus
-from brindle.db import DB, RESTART_HOLD, Agent, _deliveries_in_flight, _restart_holds
+from brindle import bus, prompt_answer
+from brindle.db import DB, PERSON_LABEL, RESTART_HOLD, Agent, _deliveries_in_flight, _restart_holds
 
 log = logging.getLogger(__name__)
 
@@ -365,18 +365,24 @@ def context_tokens(path: Path) -> int | None:
     return None
 
 
-_SYSTEM_INPUT = ("[brindle", "<details><summary>Message from", "<task-notification>", "<system-reminder>",
-                 "<command-", "<local-command-")
+_SYSTEM_ENVELOPES = ("[brindle", "<details><summary>Message from", "<task-notification>", "<system-reminder>",
+                     "<command-", "<local-command-")
 
 
-def _from_person(who: str, text: str) -> bool:
-    """Whether a typed-in message may be the person's own. Their messages from
-    the app arrive with brindle's delivery line too (agents.message_lead), so
-    only input known to come from an agent or brindle itself is ruled out."""
-    if who != "message" or text.startswith("brindle delivered this message from "):
+def _keep_input(who: str, text: str) -> bool:
+    """Reserve space for the latest person delivery or direct input.
+
+    Older transcripts lack sender metadata. Keep their existing retention
+    fallback without assigning an identity to those messages.
+    """
+    if who != "message":
         return False
-    body = text.removeprefix("brindle delivered this message:").lstrip()
-    return not body.startswith(_SYSTEM_INPUT)
+    match = prompt_answer.DELIVERY_LEAD.match(text)
+    if match is not None:
+        if match.group(1) is not None:
+            return match.group(1) == PERSON_LABEL
+        text = text[match.end():]
+    return not text.startswith(_SYSTEM_ENVELOPES)
 
 
 def _line(who: str, text: str) -> str:
@@ -399,7 +405,7 @@ def latest_messages(path: Path | None, max_bytes: int = MESSAGES_BYTES) -> list[
         text = " ".join(_text_of(message.get("content")).split())
         if text and not text.startswith(RESTART_HEAD):
             found.append(("you" if entry["type"] == "assistant" else "message", text))
-    person = next((i for i in range(len(found) - 1, -1, -1) if _from_person(*found[i])), None)
+    person = next((i for i in range(len(found) - 1, -1, -1) if _keep_input(*found[i])), None)
     keep = {person} if person is not None else set()
     used = len(_line(*found[person]).encode()) + 1 if person is not None else 0
     for i in range(len(found) - 1, -1, -1):
