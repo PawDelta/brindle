@@ -303,6 +303,8 @@ def test_a_link_starts_its_work_only_once_its_reply_is_written(db, session, boar
     asyncio.run(mcp_server.assign("developer", "work", milestone=1))    # queued behind the unbuilt plan
     if imported:
         db.conn.execute("DELETE FROM plans")
+    else:       # left by a daemon that died before an earlier reply
+        db.conn.execute("INSERT INTO plan_reply_holds (plan_id, lease) VALUES (?, 'gone')", (pid,))
     daemon, replying = build_app(TOKEN), []
 
     async def transport(scope, receive, send):

@@ -2198,7 +2198,8 @@ class ApprovalReply:
         lease = NamedTemporaryFile(dir=Path(db.path).parent, prefix="plan-reply-", delete=False)
         self._finish = partial(_finish_approval_reply, db.path, plan_id, root_id, lease)
         filelock.acquire(lease)
-        db.conn.execute("INSERT INTO plan_reply_holds (plan_id, lease) VALUES (?,?)", (plan_id, lease.name))
+        # A daemon that died before its reply left its row, which holds nothing by now.
+        db.conn.execute("INSERT OR REPLACE INTO plan_reply_holds (plan_id, lease) VALUES (?,?)", (plan_id, lease.name))
 
     def finish(self) -> None:
         if self._finish is not None:
