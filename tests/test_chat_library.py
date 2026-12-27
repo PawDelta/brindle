@@ -543,6 +543,7 @@ class SettlingApi(FakeApi):
         self.states = {"wr_learn": "submitted", "wr_doc": "submitted"}
         self.acts: list[str] = []
         self.decided: list[str] = []
+        self.suggestion_answers: dict[str, tuple[dict, dict]] = {}
         self.dismissed: set[str] = set()        # suggestions whose add the server refuses for good (a 403)
         self.lose_reply: set[str] = set()       # settled, but the answer never arrives (the server then 503s)
         self.conflicts: set[str] = set()        # a 409 once: the server was busy, and settled nothing
@@ -580,15 +581,20 @@ class SettlingApi(FakeApi):
             self.conflicts.discard(suggestion)
             raise chat_link.ChatError(409, "conflict", "try again")
         if suggestion in self.decided:
+            saved_body, answer = self.suggestion_answers[suggestion]
+            if body == saved_body:
+                return answer
             raise chat_link.ChatError(409, "already_decided", reply={"decision": "add:repo"})
         self.decided.append(suggestion)
         self.settled_by.append(threading.current_thread().name)
+        answer = {"decided": "add"}
+        if body.get("scope") == "repo":
+            answer["apply_in_repo"] = {"repo": "github.com/acme/search", "text": self.rule_text or body["text"]}
+        self.suggestion_answers[suggestion] = (dict(body), answer)
         if suggestion in self.lose_reply:
             self.lose_reply.discard(suggestion)
             raise chat_link.ChatError(503, "unavailable", "the answer was lost")
-        if body.get("scope") != "repo":
-            return {"decided": "add"}
-        return {"decided": "add", "apply_in_repo": {"repo": "github.com/acme/search", "text": self.rule_text or body["text"]}}
+        return answer
 
 
 def _learned_text(root: Path) -> str:
