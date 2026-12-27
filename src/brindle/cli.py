@@ -4612,9 +4612,11 @@ def github_connect_cmd(
             state = github_connect.connect_gh(file=file)
         else:
             if sys.stdin.isatty():
-                typer.echo("Make a fine-grained token at https://github.com/settings/personal-access-tokens/new "
-                           "for the repositories brindle should reach, with Contents, Pull requests and "
-                           "Workflows read and write.")
+                typer.echo("Make a fine-grained token with this filled-in form:\n"
+                           "https://github.com/settings/personal-access-tokens/new?name=brindle&expires_in=90"
+                           "&contents=write&pull_requests=write&workflows=write\n"
+                           "For an organization's repositories, set Resource owner to the organization. "
+                           "Choose the repositories, then paste the token here.")
             pasted = getpass.getpass("Token: ") if sys.stdin.isatty() else sys.stdin.readline()
             state = github_connect.connect_token(pasted, file=file)
     except github_connect.ConnectError as e:

@@ -1314,7 +1314,7 @@ function chatApp(conversations: ChatConvDTO[] = [], extra: Partial<ConstructorPa
   store.dispatch({ type: "chat_state", state });
   client.chatOpenChannels = async () => ({ conversations: [] });
   function Shell() {
-    const [route, setRoute] = useState<Route>({ screen: "new" });
+    const [route, setRoute] = useState<Route>({ screen: "channels" });
     return (
       <DirectPeopleProvider client={client}>
         <Sidebar route={route} navigate={setRoute} refresh={sync.refresh} />
@@ -1328,7 +1328,6 @@ function chatApp(conversations: ChatConvDTO[] = [], extra: Partial<ConstructorPa
     <AppUpdateProvider updates={{} as AppUpdates}><SessionsProvider client={client}><UsageProvider client={client}>
       <Shell />
     </UsageProvider></SessionsProvider></AppUpdateProvider>, { client, store }, { daemon: true, providers: true }));
-  fireEvent.click(place("chat"));
   const created = () => daemon.requests.filter((r) => r.method === "POST" && r.path === "/chat/conversations").map((r) => r.body);
   return { daemon, client, store, created };
 }

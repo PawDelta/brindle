@@ -166,8 +166,8 @@ describe("App", () => {
       const card = await screen.findByTestId("inbox-row");
       if (!holdRepos) await waitFor(() => expect(treeSession("sup1")).toBeTruthy());
       if (!card.dataset.open) fireEvent.click(within(card).getByTestId("row-summary"));
-      if (!sessionLinked) await within(card).findByText("Workers run here.");
-      fireEvent.click(within(card).getByTestId("review-in-library"));
+      expect(within(card).queryByText("Workers run here.")).toBeNull();
+      fireEvent.click(within(card).getByRole("button", { name: /^Open plan/ }));
     }
     if (sessionLinked) await act(async () => releaseRepos());
     // The Inbox it was opened from stays mounted, hidden, with its own copy of the words.
@@ -1325,6 +1325,9 @@ describe("App", () => {
     await screen.findByTestId("channel-header");
     await waitFor(() => expect(nav().querySelector('[data-tree-session="sup1"]')).toBeTruthy());
 
+    // Left from the channels page, the place still reopens the chat, not that page.
+    fireEvent.click(within(nav()).getByRole("button", { name: "Find or create a channel" }));
+    await waitFor(() => expect(screen.queryByTestId("channel-header")).toBeNull());
     fireEvent.click(place("sessions"));
     expect(await screen.findByRole("region", { name: "Session" })).toBeTruthy();
     expect(screen.queryByTestId("channel-header")).toBeNull();

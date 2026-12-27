@@ -11,7 +11,8 @@ import { plain } from "../api/wording";
 import { machine } from "../lib/platform";
 import { notice, button, card, field, main, quiet } from "./ui";
 
-export const TOKEN_PAGE = "https://github.com/settings/personal-access-tokens/new";
+/* GitHub's form, already filled in: the person picks the repositories and copies the token. */
+export const TOKEN_PAGE = "https://github.com/settings/personal-access-tokens/new?name=brindle&expires_in=90&contents=write&pull_requests=write&workflows=write";
 
 const link = "text-ink underline underline-offset-2";
 
@@ -138,12 +139,15 @@ export function GithubConnectCard({ gh, openUrl = openExternal, onConnected, onS
       )}
       {showToken && (
         <form className="flex flex-col gap-s1" onSubmit={submit} aria-label="Paste a GitHub token">
-          <p className="text-sm text-ink-2">
-            <button type="button" className={link} onClick={() => void openUrl(TOKEN_PAGE).catch(() => undefined)}>
-              Make a fine-grained token on GitHub
-            </button>{" "}
-            with these permissions: Contents, Metadata, Pull requests and Workflows. Then paste it here.
-          </p>
+          <ol className="m-0 flex list-decimal flex-col gap-1 pl-5 text-sm text-ink-2">
+            <li>
+              <button type="button" className={link} onClick={() => void openUrl(TOKEN_PAGE).catch(() => undefined)}>
+                Open the filled-in token form on GitHub
+              </button>
+            </li>
+            <li>For an organization&rsquo;s repositories, set Resource owner to the organization. Then choose the repositories.</li>
+            <li>Press Generate token, copy it and paste it here.</li>
+          </ol>
           <div className="flex flex-wrap gap-s1">
             <input
               className={`${field} min-w-0 flex-1 font-mono`}
