@@ -710,6 +710,16 @@ def test_a_spare_a_client_connected_to_is_left_running(psmux, monkeypatch, tmp_p
 # ---- views ----
 
 @workaround
+def test_a_terminal_already_in_the_chats_session_needs_no_move(psmux, monkeypatch):
+    """Enter in the sidebar on a chat in its own session shows it: that is no refusal to report."""
+    monkeypatch.setenv("TMUX_PANE", "%1")
+    monkeypatch.setenv("PSMUX_SESSION", "brindle_a")
+    assert tmux.switch_client("@300001") and tmux.switch_client("=brindle_a")
+    with pytest.raises(tmux.TmuxError):
+        tmux.switch_client("@400001")
+
+
+@workaround
 def test_attaching_selects_the_window_first(psmux):
     command = tmux.attach_command("brindle_a", "%300001")
     assert command[-1] == "=brindle_a" and psmux.sent("select-window")

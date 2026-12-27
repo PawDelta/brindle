@@ -897,18 +897,23 @@ def command_line_units(argv: list[str]) -> int:
 
 
 # The last line of the batch file `npm install -g` puts on PATH: the package's own .exe, or its script run by node.
+# It may set npm's own variables (_NPM_SETS) and no other, which the program would then lack.
 _NPM_SHIM = re.compile(r'(?P<node>"%_prog%"\s+)?"%(?:~dp0|dp0%)\\(?P<path>[^"%]+)"\s+%\*\s*\Z')
+_NPM_SETS = {"dp0", "_prog", "pathext"}
 
 
 def _npm_program(shim: Path) -> list[str] | None:
     """What npm's batch file ``shim`` runs, to start without cmd.exe; None if
     it isn't npm's or what it names is missing."""
     try:
-        found = _NPM_SHIM.search(shim.read_text(encoding="utf-8", errors="replace"))
+        text = shim.read_text(encoding="utf-8", errors="replace")
     except OSError:
         return None
-    if found is None:
+    found = _NPM_SHIM.search(text)
+    if found is None or {name.lower() for name in re.findall(r'(?i)\bSET\s+"?(\w+)=', text)} - _NPM_SETS:
         return None
+    if found["node"] and not re.search(r'(?i)\bSET\s+"?_prog=node"?\s*$', text, re.M):
+        return None                       # a script for something else: bash, python
     target = shim.parent.joinpath(*found["path"].split("\\"))
     if not target.is_file():
         return None

@@ -2019,8 +2019,12 @@ def switch_client(target: str) -> bool:
     (a session, ``=name``, or a window or pane id). Returns False, switching
     nothing, when that session has no client: a bare ``switch-client`` would
     pick the most recently active client, i.e. someone else's terminal.
-    Off on psmux (TmuxError): moving a terminal between sessions is untried there."""
+    On psmux it goes nowhere: True when the terminal is in that session already, else
+    TmuxError, as moving one between sessions is untried there."""
     if isinstance(DIALECT, Psmux):
+        session = target[1:] if target.startswith("=") else pane_session(target)
+        if session and session == current_session():
+            return True
         raise TmuxError("brindle can't move this terminal to another session on Windows: "
                         "attach from a terminal outside brindle's panes")
     client = own_client()
