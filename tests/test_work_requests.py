@@ -1935,6 +1935,7 @@ def test_a_repo_add_for_a_suggestion_no_longer_listed_is_refused_before_the_serv
 
 @pytest.mark.parametrize("outcome,status", [
     ("lost_reply", 503),
+    pytest.param("first_send_refused", 429, marks=pytest.mark.variant("the first send has no definitive refusal")),
     pytest.param("replay_refused", 503, marks=pytest.mark.variant("a rate limit cannot erase an earlier acceptance")),
     ("not_now", 403),
     ("empty_reply", 502),
@@ -1961,7 +1962,7 @@ def test_repository_add_recovers_a_durable_decision(db, tmp_path, monkeypatch, o
     def decide(key, body):
         nonlocal calls, decision
         calls += 1
-        if outcome == "replay_refused" and calls == 2:
+        if (outcome, calls) in (("first_send_refused", 1), ("replay_refused", 2)):
             raise chat_link.ChatError(429, "rate_limited")
         if decision and body.get("expect_undecided"):
             raise chat_link.ChatError(409, "already_decided", reply={"decision": decision})

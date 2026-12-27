@@ -1939,8 +1939,10 @@ def _add_repo_suggestion(db: DB, sub: str, link: Any, suggestion: str, want: Cha
             if not (replay and settled == "add:repo"):
                 if not replay and e.code == "account_changed":
                     db.drop_unconfirmed_chat_intent(org, sub, request, intent["attempt"])
-                # A temporary refusal on replay says nothing about the earlier send.
-                elif not e.code.startswith("http_") and (not replay or settled or e.status in (400, 404, 422)):
+                # A temporary refusal leaves the outcome unknown. Other replay refusals only settle
+                # the intent when they report another decision or permanently reject the saved body.
+                elif (not e.code.startswith("http_") and e.status not in (401, 408, 429)
+                      and (not replay or settled or e.status in (400, 404, 422))):
                     _abandon_intent(db, org, sub, request, intent["attempt"], e)
                 raise _refusal(e) from None
         else:
