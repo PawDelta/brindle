@@ -14,6 +14,7 @@
    setting puts it back through the driver in `finally`, so the next step starts from the seed's. */
 
 import { expect, test, type Browser, type BrowserContext, type Locator, type Page } from "@playwright/test";
+import { leaveRail, railBack } from "./rail";
 
 type Who = "owner" | "member";
 
@@ -121,11 +122,10 @@ async function toChat(p: Page) {
   if ((await chat.getAttribute("aria-expanded")) !== "true") await chat.click();
 }
 
-/* Out to Chat and its lists: from Settings through its "← Sessions", then by way of the Inbox, so a
+/* Out to Chat and its lists: from Settings through its rail's Back, then by way of the Inbox, so a
    conversation is read again. */
 async function leaveSettings(p: Page) {
-  const back = sidebar(p).getByRole("button", { name: "← Sessions" });
-  if (await back.isVisible()) await back.click();
+  if (await railBack(p).isVisible()) await leaveRail(p);
   await sidebar(p).getByRole("button", { name: "Inbox" }).click();
   await toChat(p);
   await expect(p.getByTestId("chat-groups").or(sidebar(p).getByText("Team chat is off")).first()).toBeVisible();

@@ -3,7 +3,8 @@
    docs/design/team-chat/spec.md, section 5.8). It stays at the foot while new rows arrive if the person was
    there, and says when they reach the end (`onEnd`, which c2 turns into a read marker). */
 
-import { useEffectEvent, useLayoutEffect, useRef, useState, type ReactElement, type ReactNode } from "react";
+import { PageOnTop } from "../../lib/inFront";
+import { useContext, useEffectEvent, useLayoutEffect,useRef, useState, type ReactElement, type ReactNode } from "react";
 import { quiet } from "../../components/ui";
 import type { ChatBy, ChatPendingDTO, ChatPostDTO } from "../../store/chat";
 import { dayLabel } from "./messageTime";
@@ -60,7 +61,9 @@ function sameSender(a?: ChatBy, b?: ChatBy) {
 /* Use proximity for a tail that has no measurable message row. */
 const NEAR = 48;
 
-export function MessageList({ messages: stored, pending, more, onOlder, gaps = [], onNewer, renderRow, readSeq, openingUnread, onEnd, watermark = 0, restored = false, renderPending, at, empty, intro, label, thread = false, visible = true }: MessageListProps): ReactElement {
+export function MessageList({ messages: stored, pending, more, onOlder, gaps = [], onNewer, renderRow, readSeq, openingUnread, onEnd, watermark = 0, restored = false, renderPending, at, empty, intro, label, thread = false, visible: shown = true }: MessageListProps): ReactElement {
+  const onTop = useContext(PageOnTop);
+  const visible = shown && onTop;
   // brindle's own rule suggestions are decided under Team rules, so the channel shows none of them.
   const messages = stored.filter((m) => !isTeamSuggestion(m));
   const host = useRef<HTMLDivElement>(null);
