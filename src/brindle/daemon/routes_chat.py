@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import logging
 import os
 import re
 import threading
@@ -79,6 +80,7 @@ from brindle.service.errors import ServiceError
 
 Body = dict[str, Any]
 Params = dict[str, str]
+log = logging.getLogger(__name__)
 
 
 # -- c1: state, messages, conversations, members, people, search, outbox -----------------------------
@@ -341,7 +343,8 @@ def _page_snapshot(db: DB, org: str, sub: str, conv: dict, params: Params, threa
                    stale: bool = False) -> dict:
     limit = max(1, min(_int(params, "limit", PAGE) or PAGE, PAGE_MAX))
     if thread and thread < int(conv["floor"]):
-        return ChatPageDTO(floor=int(conv["floor"]), stale=stale).to_json()
+        return ChatPageDTO(pending=_pending(db, org, sub, conv["conv"], thread),
+                           floor=int(conv["floor"]), stale=stale).to_json()
     since = chat_cache.retention_cutoff(chat_cache.person(db, org, "retention_days"), time.time()) if thread else None
     rows, more = chat_cache.window(db, org, conv["conv"], before=_int(params, "before"), after=_int(params, "after"),
                                    limit=limit, thread=thread, since=since)
@@ -465,57 +468,91 @@ class _ThreadRead:
     live: Callable[[], bool]
 
 
-_thread_reads: dict[tuple, tuple[_ThreadRead, Future]] = {}
+@dataclass
+class _ThreadRefresh:
+    live: Callable[[], bool]
+    have: int
+    answer: Future | None = None
+
+
+_thread_reads: dict[tuple, _ThreadRefresh] = {}
 _thread_reads_lock = threading.Lock()
 
 
 def _thread_page(db: DB, params: Params, body: Body, *, read: _ThreadRead | None = None,
-                 stale: bool = False) -> tuple[dict, _ThreadRead]:
+                 stale: bool = False) -> tuple[dict | None, _ThreadRead, int]:
     org, sub, link = _expected_account(db, params)
     if read is None:
         conv = params.get("conv", "")
-        read = _ThreadRead(org, sub, link, conv, _message_seq(params, "root"), link.still_member(conv))
+        live = link.still_member(conv, cached=True)
+        if not live() and link.membership_unconfirmed(conv):
+            unchanged = link.unchanged_epoch()
+
+            def confirmed() -> bool:
+                return unchanged(conv) and link.still_member(conv, cached=True)()
+
+            live = confirmed
+        read = _ThreadRead(org, sub, link, conv, _message_seq(params, "root"), live)
     elif (org, sub, link) != (read.org, read.sub, read.link):
         raise ServiceError("chat_connecting", "Team chat is still connecting", 503)
     with _cache_read(db, sub, link):
         conv_row = _conv(db, org, params)
         if not read.live():
+            if link.membership_unconfirmed(read.conv):
+                return None, read, int(conv_row["have"])
             raise ServiceError("not_a_member", "you are not in this conversation", 403)
         page = _page(db, org, sub, conv_row, params, thread=read.root, stale=stale)
         if not read.live():
             raise ServiceError("not_a_member", "your membership in this conversation changed", 403)
-    return page, read
+    return page, read, int(conv_row["have"])
 
 
-def _refresh_thread(read: _ThreadRead, params: Params, body: Body, *, background: bool) -> Future:
+def _refresh_thread(read: _ThreadRead, params: Params, body: Body, *, have: int, background: bool) -> Future:
     from brindle.pro.chat_link import ChatError
 
     key = (read.link, read.sub, read.conv, read.root)
 
     def load(db: DB, params: Params, body: Body) -> Exception | None:
-        with _cache_write(db, read.sub, read.link):
-            if not read.live():
-                return None
-        failed = _load_thread(db, read.org, read.sub, read.link, read.conv, read.root, live=read.live)
-        if isinstance(failed, ChatError) and failed.code == "not_a_member":
-            read.link.drop_soon(read.conv, read.live)
-        return failed
+        with _thread_reads_lock:
+            asked = refresh.have
+        while True:
+            with _cache_write(db, read.sub, read.link):
+                if not read.live():
+                    return None
+            failed = _load_thread(db, read.org, read.sub, read.link, read.conv, read.root, live=read.live)
+            if isinstance(failed, ChatError) and failed.code == "not_a_member":
+                read.link.drop_soon(read.conv, read.live)
+            with _thread_reads_lock:
+                current = _thread_reads.get(key)
+                if current is not refresh:
+                    return failed
+                # A later open saw the log advance while this page was on the wire. Keep the
+                # same future open for its read, even if the first page had no new replies.
+                if failed is None and refresh.have > asked and read.live():
+                    asked = refresh.have
+                    continue
+                del _thread_reads[key]
+                return failed
 
     def finished(answer: Future) -> None:
         with _thread_reads_lock:
-            current = _thread_reads.get(key)
-            if current is not None and current[1] is answer:
+            if _thread_reads.get(key) is refresh:
                 del _thread_reads[key]
+        if not answer.cancelled() and (error := answer.exception()) is not None:
+            log.debug("brindle: thread refresh failed", exc_info=error)
 
     with _thread_reads_lock:
         pending = _thread_reads.get(key)
-        if pending is not None and pending[0].live() and not pending[1].done():
-            return pending[1]
+        if pending is not None and pending.answer is not None and not pending.answer.done() and pending.live():
+            pending.have = max(pending.have, have)
+            return pending.answer
+        refresh = _ThreadRefresh(read.live, have)
         # A cache hit ends the request before the refresh may even start. Keep auth's I/O limits
         # there, and inherit the request deadline on a cold open that is waiting for the server.
         with spawn.after_response() if background else nullcontext():
             answer = _submit_server(_call, load, params, body)
-        _thread_reads[key] = (read, answer)
+        refresh.answer = answer
+        _thread_reads[key] = refresh
     answer.add_done_callback(finished)
     return answer
 
@@ -524,16 +561,27 @@ async def chat_thread(params: Params, body: Body) -> dict:
     """Answer from a verified local thread while a shared refresh fills in any newer replies."""
     from brindle.pro.chat_link import ChatError
 
-    page, read = await asyncio.to_thread(_call, _thread_page, params, body)
+    page, read, have = await asyncio.to_thread(_call, _thread_page, params, body)
+    if page is None:
+        try:
+            await read.link.refresh()
+        except Exception as exc:  # noqa: BLE001 - a bootstrap that could not confirm membership
+            if not read.live():
+                raise ServiceError("chat_connecting", "Team chat is still connecting", 503) from exc
+        page, read, have = await asyncio.to_thread(_call, partial(_thread_page, read=read), params, body)
+        if page is None:
+            raise ServiceError("chat_connecting", "Team chat is still connecting", 503)
     if read.root < page["floor"]:
         return page
-    refresh = _refresh_thread(read, params, body, background=bool(page["head"]))
+    refresh = _refresh_thread(read, params, body, have=have, background=bool(page["head"]))
     if page["head"]:
         return page
     failed = await asyncio.shield(asyncio.wrap_future(refresh))
     if isinstance(failed, ChatError) and failed.status < 500:
         raise ServiceError(failed.code, str(failed), failed.status)
-    page, _ = await asyncio.to_thread(_call, partial(_thread_page, read=read, stale=failed is not None), params, body)
+    page, _, _ = await asyncio.to_thread(_call, partial(_thread_page, read=read, stale=failed is not None), params, body)
+    if page is None:
+        raise ServiceError("chat_connecting", "Team chat is still connecting", 503)
     return page
 
 

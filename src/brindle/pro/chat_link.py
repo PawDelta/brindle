@@ -2016,6 +2016,10 @@ class ChatLink:
         known = eligible()
         return lambda: known and self._epoch_of(conv) == epoch and eligible()
 
+    def membership_unconfirmed(self, conv: str) -> bool:
+        """The first bootstrap has yet to settle and this link has no removal for the conversation."""
+        return not self._epoch.get(conv) and (not self._bootstrap_accepted or self._bootstrap_lock.locked())
+
     def _kick(self, conv: str) -> None:
         running = self._catching.get(conv)
         if running is not None and not running.done():

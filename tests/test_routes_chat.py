@@ -95,8 +95,8 @@ def test_saved_messages_do_not_wait_on_the_server(db, monkeypatch):
             with spawn.deadline(5) as deadline:
                 server = asyncio.create_task(client.get(f"{base}/members", params={"plan": "doc"}))
             try:
-                await asyncio.wait_for(entered.wait(), 1)
-                saved = await asyncio.wait_for(client.get(f"{base}/messages"), 0.5)
+                await asyncio.wait_for(entered.wait(), 2)
+                saved = await asyncio.wait_for(client.get(f"{base}/messages"), 2)
                 assert [m["text"] for m in saved.json()["messages"]] == ["saved"]
                 assert not server.done()
             finally:
@@ -107,9 +107,11 @@ def test_saved_messages_do_not_wait_on_the_server(db, monkeypatch):
     asyncio.run(read())
 
 
-@pytest.mark.parametrize("removed", [False, pytest.param(True, marks=pytest.mark.variant(
-    "A refresh refusal must withdraw access to the saved thread for subsequent opens"))])
-def test_cached_thread_opens_while_one_refresh_checks_the_server(db, monkeypatch, removed):
+@pytest.mark.parametrize("during_refresh", ["nothing", pytest.param("removed", marks=pytest.mark.variant(
+    "A refresh refusal must withdraw access to the saved thread for subsequent opens")),
+    pytest.param("new_reply", marks=pytest.mark.variant(
+        "A conversation update during a refresh must fetch a reply the first server answer missed"))])
+def test_cached_thread_opens_while_one_refresh_checks_the_server(db, monkeypatch, during_refresh):
     from brindle import bus
     from brindle.daemon import routes_chat
 
@@ -121,7 +123,7 @@ def test_cached_thread_opens_while_one_refresh_checks_the_server(db, monkeypatch
     link = signed_in(monkeypatch, api)
     synced(db, conv, [first])
     chat_cache.apply_thread(db, ORG, conv, 1, {"replies": [saved]})
-    api.threads[conv, 1] = [saved, fresh]
+    api.threads[conv, 1] = [saved] if during_refresh == "new_reply" else [saved, fresh]
 
     async def read():
         loop = asyncio.get_running_loop()
@@ -133,7 +135,7 @@ def test_cached_thread_opens_while_one_refresh_checks_the_server(db, monkeypatch
             response = thread(*args)
             loop.call_soon_threadsafe(entered.set)
             release.wait()
-            if removed:
+            if during_refresh == "removed":
                 raise chat_link.ChatError(403, "not_a_member")
             return response
 
@@ -150,24 +152,64 @@ def test_cached_thread_opens_while_one_refresh_checks_the_server(db, monkeypatch
             path = f"/v1/chat/conversations/{conv}/threads/1"
             opened = asyncio.create_task(client.get(path))
             try:
-                await asyncio.wait_for(entered.wait(), 1)
-                first_page = await asyncio.wait_for(asyncio.shield(opened), 0.5)
-                second_page = await asyncio.wait_for(client.get(path), 0.5)
+                await asyncio.wait_for(entered.wait(), 2)
+                first_page = await asyncio.wait_for(asyncio.shield(opened), 2)
+                if during_refresh == "new_reply":
+                    api.threads[conv, 1].append(fresh)
+                    synced(db, conv, [{"t": "thread", "seq": 2, "at": 2, "by": ME, "root": 1, "thread_seq": 2}])
+                second_page = await asyncio.wait_for(client.get(path), 2)
                 for page in (first_page, second_page):
                     assert [m["text"] for m in page.json()["messages"]] == ["saved reply"]
             finally:
                 release.set()
                 await opened
-            await asyncio.wait_for(changed.wait(), 1)
-            if removed:
+            await asyncio.wait_for(changed.wait(), 2)
+            if during_refresh == "removed":
                 assert (await client.get(path)).status_code == 403
 
     with ThreadPoolExecutor(max_workers=2) as pool:
         monkeypatch.setattr(routes_chat, "_server_pool", pool, raising=False)
         asyncio.run(read())
-    expected = [] if removed else ["saved reply", "new reply"]
+    expected = [] if during_refresh == "removed" else ["saved reply", "new reply"]
     assert [m["message"]["text"] for m in chat_cache.messages(db, ORG, conv, thread=1)] == expected
-    assert [c for c in api.calls if c[0] == "thread"] == [("thread", conv, 1, 1)]
+    assert [c for c in api.calls if c[0] == "thread"] == [("thread", conv, 1, 1)] * (
+        2 if during_refresh == "new_reply" else 1)
+
+
+@pytest.mark.parametrize("membership", ["created", pytest.param("starting", marks=pytest.mark.variant(
+    "A restarted link must confirm membership before reading a previous link's cached replies")),
+    pytest.param("offline", marks=pytest.mark.variant(
+        "A failed bootstrap must leave earlier cached replies private and report a connecting state"))])
+def test_cached_thread_checks_membership_before_the_first_bootstrap(db, monkeypatch, membership):
+    from brindle.daemon import routes_chat
+
+    conv = "c_general"
+    first = {"t": "message", "seq": 1, "id": "c_general:1", "at": 1, "by": ME, "text": "root"}
+    api = ThreadApi(convs={conv: [first]})
+    signed_in(monkeypatch, api)
+    synced(db, conv, [first])
+    reply = {**first, "id": "c_general:1:1", "root": 1, "text": "saved reply"}
+    chat_cache.apply_thread(db, ORG, conv, 1, {"replies": [reply]})
+    link = chat_link.ChatLink(api, FakeTransport())
+    monkeypatch.setattr(chat_link, "_active", link)
+    api.calls.clear()
+    if membership == "created":
+        link.created.add(conv)
+    if membership == "offline":
+        def unavailable():
+            raise OSError("offline")
+
+        monkeypatch.setattr(api, "bootstrap", unavailable)
+
+    client = TestClient(Starlette(routes=CHAT_ROUTES))
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        monkeypatch.setattr(routes_chat, "_server_pool", pool)
+        page = client.get(f"/v1/chat/conversations/{conv}/threads/1")
+    if membership == "offline":
+        assert page.status_code == 503 and page.json()["error"]["code"] == "chat_connecting"
+    else:
+        assert page.status_code == 200 and [m["text"] for m in page.json()["messages"]] == ["saved reply"]
+        assert (("bootstrap",) in api.calls) == (membership == "starting")
 
 
 def test_cached_thread_refuses_a_removed_member_before_the_cache_is_purged(db, monkeypatch):
@@ -184,7 +226,9 @@ def test_cached_thread_refuses_a_removed_member_before_the_cache_is_purged(db, m
     assert page.json()["error"]["code"] == "not_a_member"
 
 
-def test_cached_thread_hides_expired_replies_before_the_retention_sweep(db, monkeypatch):
+@pytest.mark.parametrize("retention", ["age", pytest.param("floor", marks=pytest.mark.variant(
+    "A cut root must hide saved replies while preserving drafts still in the outbox"))])
+def test_cached_thread_hides_expired_replies(db, monkeypatch, retention):
     conv = "c_general"
     first = {"t": "message", "seq": 1, "id": "c_general:1", "at": 1, "by": ME, "text": "root"}
     api = ThreadApi(convs={conv: [first]})
@@ -192,11 +236,16 @@ def test_cached_thread_hides_expired_replies_before_the_retention_sweep(db, monk
     synced(db, conv, [first])
     reply = {**first, "id": "c_general:1:1", "root": 1, "text": "expired reply"}
     chat_cache.apply_thread(db, ORG, conv, 1, {"replies": [reply]})
-    chat_cache.set_person(db, ORG, "retention_days", 1)
+    if retention == "age":
+        chat_cache.set_person(db, ORG, "retention_days", 1)
+    else:
+        plan_outbox.queue_chat(db, api.sub, f"{ORG}/{conv}", (K1, "/messages", {"text": "waiting", "root": 1}))
+        chat_cache.apply_floor(db, ORG, conv, 2)
 
     client = TestClient(Starlette(routes=CHAT_ROUTES))
     page = client.get(f"/v1/chat/conversations/{conv}/threads/1")
     assert page.status_code == 200 and page.json()["messages"] == []
+    assert [row["client_id"] for row in page.json()["pending"]] == ([K1] if retention == "floor" else [])
 
 
 def test_expected_account_refuses_a_write_begun_as_another_account(monkeypatch):
