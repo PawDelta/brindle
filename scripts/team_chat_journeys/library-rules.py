@@ -14,10 +14,13 @@ screens does, at /library-rules/<action>:
   or building (approved, its build claimed by the owner on the server), read so by the member's daemon
   (``access``: the organization's role on it, edit for Take it, which the owner's app then syncs, as
   opening the plan does, so it may change hands, and the owner releases, as a plan with an owner can't
-  be taken; the Library's default is comment);
+  be taken, unless ``owned`` keeps it the owner's to offer; the Library's default is comment);
+  ``in_channel``: the owner links it in a message of the channel, so the channel lists it for the member;
   unshare: the owner stops sharing it, so the member may no longer read it.
 - findings: the owner's machine uploads one review finding seen on three branches of the linked
-  repository, as learned_rules.refresh does: the server posts its rule suggestion in the channel.
+  repository, as learned_rules.refresh does, and the member's machine the same finding on a branch of
+  theirs: seen by two people on three branches, the server saves its rule suggestion for the Library's
+  Team rules (nothing is posted in the channel).
 - agent, propose: an outside agent the owner registers for the channel that may propose to the Library
   and the rules, and its proposal.
 """
@@ -186,7 +189,7 @@ print(plan["id"])
             status, got = self._lr_daemon(owner, "POST", f"/plans/{plan}/sync", {})
             if status != 200:
                 raise tc.Failed(f"syncing the plan: HTTP {status} {got}")
-            if split is None:
+            if split is None and not body.get("owned"):
                 # UC-50 takes the whole plan after its author releases it.
                 status, got = self._lr_daemon(owner, "POST", f"/library/designs/{doc}/ownership/release",
                                               {"note": "free for whoever has room", "expected_owner": "owner"})
@@ -207,11 +210,26 @@ print(plan["id"])
                 return None
             mine = design.get("ownership") or {}
             if body.get("access") == "edit" and stage == "approved" and split is None and (
-                    mine.get("awaiting_owner_sync") or mine.get("owner") or not (mine.get("can") or {}).get("take")):
+                    mine.get("awaiting_owner_sync") or (not body.get("owned") and (
+                        mine.get("owner") or not (mine.get("can") or {}).get("take")))):
                 return None
             return got
 
         tc.look(f"the member's daemon to read the plan at {stage}", read, step=tc.SERVER_STEP)
+        if body.get("in_channel"):
+            # The owner links the plan in a message of the channel: its Plans and its board list, for everyone
+            # in it, the plans its messages link (the repository's match alone shows a plan only on the Mac
+            # that made it).
+            status, got = self._lr_daemon(owner, "POST", f"/chat/conversations/{body['conv']}/messages",
+                                          {"text": f"The plan: {title}", "client_id": uuid.uuid4().hex, "library": doc})
+            if status not in (200, 202):
+                raise tc.Failed(f"linking the plan in the channel: HTTP {status} {got}")
+
+            def listed() -> bool:
+                status, got = self._lr_daemon(member, "GET", f"/chat/conversations/{body['conv']}/plans")
+                return status == 200 and any(p.get("id") == doc and p.get("can_open") for p in got.get("plans") or [])
+
+            tc.look("the member's daemon to list the plan in the channel", listed, step=tc.SERVER_STEP)
         return {"doc": doc, "plan": plan, "title": title, "root": made["root"], "address": made["address"]}
 
     def parts_plan(self, body: dict) -> dict:
@@ -291,11 +309,18 @@ print(plan["id"])
     def lr_findings(self, body: dict) -> dict:
         address = self.lr_link(body)["address"]
         key, now = uuid.uuid4().hex, int(time.time())
-        got = self.server("owner", "POST", "/findings", {"repo": address, "findings": [
-            {"key": key, "branch": f"journey/{n}-{key[:6]}", "summary": body["summary"], "seen_at": now}
-            for n in range(3)]})
+
+        def seen(who: str, branches: list[str]) -> dict:
+            return self.server(who, "POST", "/findings", {"repo": address, "findings": [
+                {"key": key, "branch": branch, "summary": body["summary"], "seen_at": now} for branch in branches]})
+
+        seen("owner", [f"journey/{n}-{key[:6]}" for n in range(3)])
+        # The member's machine has the repository open too (what a daemon reports of its checkouts): the server
+        # takes findings, and lists suggestions, only for a repository one of the person's machines reported.
+        self.server("member", "POST", "/repos", {"repos": [address]})
+        got = seen("member", [f"journey/member-{key[:6]}"])
         if not got.get("suggested"):
-            raise tc.Failed(f"three branches posted no suggestion: {got}")
+            raise tc.Failed(f"two people's reviews on three branches posted no suggestion: {got}")
         return {"suggestion": got["suggested"][0], "address": address}
 
     def lr_agent(self, body: dict) -> dict:
