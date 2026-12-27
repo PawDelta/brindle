@@ -15,6 +15,7 @@ import os
 import re
 import shutil
 import subprocess
+import sys
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass
 from datetime import datetime
@@ -106,12 +107,16 @@ def _ask(query: str) -> dict | None:
         airgap.guard(f"{github_connect.API}/graphql", "GitHub review requests")
         if github_connect.connected():
             return github_connect.graphql(query)    # never gh's in its place: that could be another account
-        exe = shutil.which("gh")
-        if exe is None:
+        # Nobody asked for this poll: on macOS gh mustn't raise a keychain dialog (see git.py).
+        if sys.platform == "darwin":
+            gh = git.sandboxed_gh()
+        else:
+            gh = [exe] if (exe := shutil.which("gh")) else None
+        if gh is None:
             return None
         # gh's stored sign-in, the one local_account names, not a token from this process's environment.
         env = {k: v for k, v in os.environ.items() if k not in ("GH_TOKEN", "GITHUB_TOKEN")}
-        out = spawn.read([exe, "api", "graphql", "--hostname", "github.com", "-f", f"query={query}"],
+        out = spawn.read([*gh, "api", "graphql", "--hostname", "github.com", "-f", f"query={query}"],
                          env=env, timeout=GH_SECONDS)
         return json.loads(out.stdout)    # gh exits 1 on a partial answer and still prints it
     except (airgap.AirGapError, github_connect.ConnectError, OSError, subprocess.SubprocessError, spawn.Busy,

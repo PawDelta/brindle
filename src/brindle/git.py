@@ -329,6 +329,15 @@ def _batch_ssh(cwd: str | Path) -> str | None:
     return f"{ssh} -o BatchMode=yes"
 
 
+def sandboxed_gh() -> list[str] | None:
+    """The words that start gh where it can't reach the keychain, for a call nobody
+    asked for. None without gh, the sandbox or a token in gh's file."""
+    exe = shutil.which("gh")
+    if exe is None or not os.access(_SANDBOX_EXEC, os.X_OK) or not gh_token_in_file():
+        return None
+    return [_SANDBOX_EXEC, "-p", _NO_KEYCHAIN, exe]
+
+
 def _background_gh_helper(cwd: str | Path) -> str | None:
     """gh's helper for a network call nobody asked for, in its sandbox: nothing gh
     does on starting or answering (a migration, a token moved since) can reach the
@@ -338,10 +347,8 @@ def _background_gh_helper(cwd: str | Path) -> str | None:
     refused = _gh_refused.get(str(cwd))
     if refused is not None and time.monotonic() - refused < GH_SEEN_SECONDS:
         return None
-    exe = shutil.which("gh")
-    if exe is None or not os.access(_SANDBOX_EXEC, os.X_OK) or not gh_token_in_file():
-        return None
-    return f"!{shlex.quote(_SANDBOX_EXEC)} -p {shlex.quote(_NO_KEYCHAIN)} {shlex.quote(exe)} auth git-credential"
+    gh = sandboxed_gh()
+    return f"!{shlex.join(gh)} auth git-credential" if gh else None
 
 
 def background(args: list[str], cwd: str | Path,
