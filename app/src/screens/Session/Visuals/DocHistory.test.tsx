@@ -91,6 +91,11 @@ it("says what each version changed and expands the selected version in place", a
     result.changes.push({ section: plain.id, before: { ...plain, markdown: "**Queue** events" }, after: plain,
       spans: [0, 5].map((start, i) => ({ kind: "delete", start, end: start,
         before_start: start + i * 2, before_end: start + i * 2 + 2, before: "**", after: "" })) });
+    const sample = { id: "sample", title: "Sample", markdown: "```js\nconst rate = 2;\n\nrate * count\n```\n\nTotal cost." };
+    const star = sample.markdown.indexOf("*");
+    result.revision.sections.push(sample);
+    result.changes.push({ section: sample.id, before: { ...sample, markdown: sample.markdown.replace("*", "") }, after: sample,
+      spans: [{ kind: "insert", start: star, end: star + 1, before_start: star, before_end: star, before: "", after: "*" }] });
     return result;
   };
   const client: HistoryClient = {
@@ -120,6 +125,9 @@ it("says what each version changed and expands the selected version in place", a
   expect(format.querySelector("del strong")?.textContent).toBe("Queue");
   expect(format.querySelector("ins")?.textContent).toBe("Queue events");
   expect(format.querySelector("ins strong")).toBeNull();
+  const sample = body.querySelector('[data-section="sample"]')!;
+  expect(sample.querySelector("ins pre")?.textContent).toBe("const rate = 2;\n\nrate * count");
+  expect(sample.querySelector("p")?.textContent).toBe("Total cost.");
 });
 
 it("loads one timeline and lets a revision show its changes and its read-only original", async () => {

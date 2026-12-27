@@ -4,7 +4,7 @@ import type { DocHistoryEntry, DocRevisionComparison } from "../../../api/client
 import type { PlanLastReleaseDTO, PlanSectionDTO } from "../../../api/schema";
 import { button, label, main } from "../../../components/ui";
 import { StateMark } from "../../../components/StateMark";
-import { inline, TABLE_SEP } from "../../Knowledge/Markdown";
+import { FENCE, inline, TABLE_SEP } from "../../Knowledge/Markdown";
 import { useDrawing } from "./DocDiagram";
 import { DocText, type Mark } from "./DocText";
 import { docLayout } from "./PlanDesignDoc";
@@ -272,9 +272,11 @@ function passage(section: PlanSectionDTO, change?: Change) {
   if (drawing || table(before.markdown) || table(markdown) || spans.some(s => structural(s.before) || structural(s.after))) {
     const prior = priorSection(id + "-before", before);
     const next = { ...section };
-    // Keep unchanged paragraphs outside the marked block.
+    // Only trim shared paragraphs when blank lines are safe boundaries. Inside a
+    // fence they are literal code, so let DocText parse both complete versions.
+    const fenced = (body: string) => body.split("\n").some(line => FENCE.test(line));
     let prefix = "", suffix = "";
-    if (!drawing && spans.length) {
+    if (!drawing && spans.length && !fenced(before.markdown) && !fenced(markdown)) {
       const chars = Array.from(markdown);
       const head = chars.slice(0, spans[0].start).join("");
       const tail = chars.slice(spans.at(-1)!.end).join("");
