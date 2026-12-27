@@ -81,6 +81,21 @@ def refused(code: str, call) -> None:
     assert e.value.code == code
 
 
+def test_linking_a_plan_leaves_the_work_queued_behind_the_sessions_other_plan(db, session):
+    boss, started = session
+    supervisor(db, boss, "other")
+    building = written_plan(db, boss, build=True)
+    waiting = written_plan(db, boss)
+    db.add_autopilot("boss", enabled=False)
+    db.set_milestones("boss", [("Work for the second", None, None)])
+    asyncio.run(mcp_server.assign("developer", "second's work", milestone=1))
+    assert started == []
+
+    po.link_session(db, building, "other")
+    plans.build(db, waiting, 1, approval=PERSON_IN_APP)
+    assert started == ["second's work"]
+
+
 def test_cli_links_the_calling_session_through_the_daemon(db, session, monkeypatch):
     boss, started = session
     supervisor(db, boss, "other")

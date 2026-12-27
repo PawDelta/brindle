@@ -942,6 +942,8 @@ _PLAN_WORK = (
     " OR (EXISTS (SELECT 1 FROM task_milestones WHERE task_id=t.id)"
     " AND NOT EXISTS (SELECT 1 FROM plan_alongside WHERE task_id=t.id)))"
 )
+_PLAN_LINKS = ("(SELECT plan_id, task_id FROM plan_tasks"
+               " UNION ALL SELECT plan_id, task_id FROM plan_milestone_tasks)")
 _CANCELLED_HOLD = "EXISTS (SELECT 1 FROM plan_cancel_holds WHERE task_id=t.id)"
 
 
@@ -2562,15 +2564,21 @@ def _hold_for_supervisor(c, root: str, plan_id: str, at: float) -> list[Row]:
     them. Call it in the write transaction that ends the plan, before its
     state changes: a task queued by an assign whose reply is still going out
     (unanswered) is held too, and nothing committed after this read can slip
-    past."""
+    past. The plan the queue waits behind holds all of it; one past that (building,
+    say) holds what is linked to it, and work linked to no plan only when the
+    queue waits behind no other."""
     from brindle import tasks
 
+    waits = c.execute("SELECT state FROM plans WHERE id=?", (plan_id,)).fetchone()["state"] in HOLDING
     held = c.execute(
         _SESSION_CALLERS +
         "SELECT t.id, t.branch, t.task_text FROM tasks t"
         " WHERE t.state IN ('pending', ?) AND t.caller_id IN (SELECT id FROM callers)"
-        f" AND {_PLAN_WORK} ORDER BY t.state, t.created_at",
-        (root, tasks.UNANSWERED, plan_id),
+        f" AND {_PLAN_WORK} AND (? OR EXISTS (SELECT 1 FROM {_PLAN_LINKS} WHERE task_id=t.id AND plan_id=?)"
+        f" OR (NOT EXISTS (SELECT 1 FROM {_PLAN_LINKS} WHERE task_id=t.id) AND NOT EXISTS"
+        f" (SELECT 1 FROM plans WHERE root_id=? AND state IN ({','.join('?' * len(HOLDING))}))))"
+        " ORDER BY t.state, t.created_at",
+        (root, tasks.UNANSWERED, plan_id, waits, plan_id, root, *HOLDING),
     ).fetchall()
     c.executemany("INSERT OR REPLACE INTO plan_cancel_holds (task_id, plan_id, created_at) VALUES (?,?,?)",
                   [(t["id"], plan_id, at) for t in held])
