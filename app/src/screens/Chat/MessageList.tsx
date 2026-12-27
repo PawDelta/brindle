@@ -3,7 +3,8 @@
    docs/design/team-chat/spec.md, section 5.8). It stays at the foot while new rows arrive if the person was
    there, and says when they reach the end (`onEnd`, which c2 turns into a read marker). */
 
-import { useEffectEvent, useLayoutEffect, useRef, useState, type ReactElement, type ReactNode } from "react";
+import { PageOnTop } from "../../lib/inFront";
+import { useContext, useEffectEvent, useLayoutEffect,useRef, useState, type ReactElement, type ReactNode } from "react";
 import { quiet } from "../../components/ui";
 import type { ChatBy, ChatPendingDTO, ChatPostDTO } from "../../store/chat";
 import { dayLabel } from "./messageTime";
@@ -25,6 +26,8 @@ export interface MessageListProps {
   /* The newest event (an edit or a delete as well as a message) read from the server's cache: the foot is read
      through it, though the rows end at an earlier message. */
   watermark?: number;
+  /* The rows are a kept copy not read since: reaching their end reads nothing. */
+  restored?: boolean;
   /* A pending row; plain text with its state when absent. */
   renderPending?(pending: ChatPendingDTO): ReactNode;
   /* A message to bring into view (ChannelView's `at`). Each explicit pick is a new object, so picking the
@@ -58,7 +61,9 @@ function sameSender(a?: ChatBy, b?: ChatBy) {
 /* Use proximity for a tail that has no measurable message row. */
 const NEAR = 48;
 
-export function MessageList({ messages: stored, pending, more, onOlder, gaps = [], onNewer, renderRow, readSeq, openingUnread, onEnd, watermark = 0, renderPending, at, empty, intro, label, thread = false, visible = true }: MessageListProps): ReactElement {
+export function MessageList({ messages: stored, pending, more, onOlder, gaps = [], onNewer, renderRow, readSeq, openingUnread, onEnd, watermark = 0, restored = false, renderPending, at, empty, intro, label, thread = false, visible: shown = true }: MessageListProps): ReactElement {
+  const onTop = useContext(PageOnTop);
+  const visible = shown && onTop;
   // brindle's own rule suggestions are decided under Team rules, so the channel shows none of them.
   const messages = stored.filter((m) => !isTeamSuggestion(m));
   const host = useRef<HTMLDivElement>(null);
@@ -93,7 +98,7 @@ export function MessageList({ messages: stored, pending, more, onOlder, gaps = [
     const top = el.getBoundingClientRect().top;
     // At the foot the reader has reached the end even if outbox rows fill the viewport.
     const inView = atFoot || (end?.height ? end.bottom > top && end.bottom <= top + clientHeight + 1 : remaining() <= NEAR);
-    onEnd(inView && foot > readSeq ? foot : null);
+    onEnd(!restored && inView && foot > readSeq ? foot : null);
   };
   const checkEnd = useEffectEvent(check);
 
@@ -114,7 +119,7 @@ export function MessageList({ messages: stored, pending, more, onOlder, gaps = [
     }
     check(true);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [newest, foot, oldest, pending.length, hasIntro, at, atLoaded, visible]);
+  }, [newest, foot, oldest, pending.length, hasIntro, at, atLoaded, visible, restored]);
 
   useLayoutEffect(() => {
     if (!visible) return;
@@ -163,7 +168,7 @@ export function MessageList({ messages: stored, pending, more, onOlder, gaps = [
           const unread = m.seq === firstUnread;
           const continued = gap === undefined && !divider && !unread && !pause && sameSender(previous?.by, m.by);
           return <div key={m.seq} ref={m.seq === newest ? lastEntry : undefined} data-message-entry data-lit={lit?.seq === m.seq || undefined} onAnimationEnd={(e) => { if (e.target === e.currentTarget) setLit(undefined); }}
-            className={`flex flex-col ${continued ? "mt-1" : pause && !divider ? "mt-6" : spacing}`}>
+            className={`flex flex-col ${continued ? "mt-1 [[data-message-entry]:has([data-attachment=plan])+&]:mt-4" : pause && !divider ? "mt-6" : spacing}`}>
             {gap !== undefined && <div className="flex justify-center py-2" data-testid="message-gap"><button type="button" className={`${quiet} text-xs`} onClick={() => onNewer?.(gap)}>Show newer messages</button></div>}
             {divider && <div className="mb-4">{divider}</div>}
             {unread && <div role="separator" aria-label="New" className="mb-4 flex items-center gap-3 text-xs font-semibold text-ink">

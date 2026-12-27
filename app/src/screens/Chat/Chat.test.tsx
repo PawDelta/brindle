@@ -2,7 +2,7 @@ import { act, cleanup, fireEvent, render, renderHook, screen, waitFor, within } 
 import { useState } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import App from "../../App";
-import { DaemonClient, DaemonError, type SharedDesign } from "../../api/client";
+import { DaemonClient, DaemonError, type AnalysisDocDetail, type SharedDesign } from "../../api/client";
 import { ONBOARDED_KEY } from "../../api/providers";
 import type { AppUpdates } from "../../api/tauri";
 import { AppUpdateProvider } from "../../components/AppUpdateBanner";
@@ -43,6 +43,7 @@ function fakeChat(messages: ChatPostDTO[]) {
   const reads: string[] = [];
   const client = {
     docs: async () => ({ docs: [] }),
+    chatChannelPlans: async () => ({ plans: [] }),
     chatState: async () => ({ on: true, link: "live", org: "org_a", me: { sub: "usr_me", handle: "me" },
                               conversations: [{ conv: "c_general", type: "channel", name: "general", head: messages.length }] }),
     chatMessages: async (conv: string, query: { after?: number } = {}): Promise<ChatPageDTO> => {
@@ -637,15 +638,26 @@ describe("Chat draft_isolation", () => {
 
   it("picker_account a mounted channel cannot list the next person's Library", async () => {
     const { store, chat, daemon, client } = sender();
+    daemon.data.libraryDocs = [{ doc_id: "doc_a", title: "Private A" }];
+    const preview = deferred<AnalysisDocDetail>();
+    let requested = false;
+    vi.spyOn(client, "doc").mockImplementation(() => { requested = true; return preview.promise; });
     render(<StoreContext.Provider value={store}><ChannelView client={client} conv="c_general" navigate={vi.fn()} /></StoreContext.Provider>);
     const add = await screen.findByRole("button", { name: "Add to message" });
+    fireEvent.click(add);
+    fireEvent.click(screen.getByRole("button", { name: "Link a Library document" }));
+    await screen.findByRole("option", { name: /Private A/ });
+    await waitFor(() => expect(requested).toBe(true));
+    fireEvent.keyDown(screen.getByRole("combobox", { name: "Library document to link" }), { key: "Escape" });
     chat.state = as("usr_b");
     daemon.data.libraryDocs = [{ doc_id: "doc_b", title: "Private B" }];
     fireEvent.click(add);
     await act(async () => { fireEvent.click(screen.getByRole("button", { name: "Link a Library document" })); });
-    const picker = screen.getByRole("combobox", { name: "Library document to link" });
-    expect(within(picker).queryByRole("option", { name: "Private B" })).toBeNull();
-    expect((picker as HTMLSelectElement).disabled).toBe(true);
+    const finder = screen.getByRole("dialog", { name: "Find a Library document" });
+    await within(finder).findByRole("alert");
+    await act(async () => { preview.done({ id: "doc_a", files: [{ name: "body", md: "Private preview" }], mentions: [], shared_with: [] }); });
+    expect(within(finder).queryByRole("option", { name: /Private [AB]/ })).toBeNull();
+    expect(within(finder).queryByText("Private preview")).toBeNull();
   });
 
   it("a leave answered after you opened another channel leaves you there", async () => {
@@ -857,6 +869,151 @@ describe("Chat draft_isolation", () => {
 
 /* A log whose newest events are not messages (an edit): the daemon's `have` and `head` count events, the
    rows it returns are only the messages. The read marker has to follow the events, not the rows. */
+describe("Chat kept_windows", () => {
+  const state = (sub = "usr_me"): ChatStateDTO => ({ on: true, link: "live", org: "org_a", me: { sub, handle: sub },
+    conversations: [{ conv: "c_general", type: "channel", name: "general", head: 1 }, { conv: "c_random", type: "channel", name: "random", head: 1 }] });
+
+  it("shows a chat again at once, and reads nothing as read until it has been read again", async () => {
+    vi.spyOn(document, "hasFocus").mockReturnValue(true);
+    try {
+      const { client } = fakeChat([message(1, "kept words")]);
+      // The marker is never taken, so the conversation stays unread.
+      const marked = vi.spyOn(client, "chatRead").mockRejectedValue(new Error("offline"));
+      const store = createAppStore();
+      store.dispatch({ type: "chat_state", state: state() });
+      const view = (conv: string) => <StoreContext.Provider value={store}><ChannelView client={client} conv={conv} navigate={vi.fn()} /></StoreContext.Provider>;
+      const { rerender } = render(view("c_general"));
+      await screen.findByText("kept words");
+      await waitFor(() => expect(marked).toHaveBeenCalled());
+      rerender(view("c_random"));
+      await screen.findByText("kept words");
+
+      const held = deferred<ChatPageDTO>();
+      vi.spyOn(client, "chatMessages").mockReturnValue(held.promise);
+      marked.mockClear();
+      rerender(view("c_general"));
+      expect(screen.getByText("kept words")).toBeTruthy();
+      expect(document.querySelector('[data-state="loading"]')).toBeNull();
+      await act(async () => {});
+      expect(marked).not.toHaveBeenCalled();
+      await act(async () => held.done({ messages: [message(1, "kept words")], pending: [], more: false, head: 1, have: 1 }));
+      await waitFor(() => expect(marked).toHaveBeenCalled());
+    } finally {
+      vi.restoreAllMocks();
+    }
+  });
+
+  it("a kept thread stays unread through a stale answer, and a kept window hears of changes", () => {
+    const store = createAppStore();
+    store.dispatch({ type: "chat_state", state: state() });
+    const open = () => store.dispatch({ type: "chat_open", conv: "c_general", root: 1 });
+    const page = (stale: boolean) => {
+      const { gen, threads } = store.getState().chat;
+      store.dispatch({ type: "chat_page", conv: "c_general", root: 1, gen, asked: 0, through: 2, opened: threads[threadKey("c_general", 1)].opened,
+        page: { messages: [message(2, "a reply", { root: 1 })], stale } });
+    };
+    open();
+    page(false);
+    store.dispatch({ type: "chat_open", conv: "c_general" });
+    store.dispatch({ type: "chat_page", conv: "c_general", gen: store.getState().chat.gen, asked: 1, through: 1,
+      opened: store.getState().chat.open.c_general.opened, page: { messages: [message(1, "root")] } });
+    store.dispatch({ type: "chat_close", conv: "c_general" });
+    store.dispatch({ type: "stream", message: { type: "event", id: 1, ts: 0, kind: "chat.changed", payload: { org: "org_a", what: "message", conv: "c_general", seq: 9 },
+      repo_root: null, root_id: null, agent_id: null, workspace_id: null, task_id: null } });
+    expect(store.getState().chat.kept.c_general.named).toBe(9);
+    open();
+    page(true);
+    expect(store.getState().chat.threads[threadKey("c_general", 1)].restored).toBe(true);
+    page(false);
+    expect(store.getState().chat.threads[threadKey("c_general", 1)].restored).toBe(false);
+  });
+
+  it("shows a chat again at once when it was empty and has moved on since", async () => {
+    const { client } = fakeChat([]);
+    const store = createAppStore();
+    const empty = state();
+    empty.conversations![0].head = 0;
+    store.dispatch({ type: "chat_state", state: empty });
+    const view = (conv: string) => <StoreContext.Provider value={store}><ChannelView client={client} conv={conv} navigate={vi.fn()} /></StoreContext.Provider>;
+    const { rerender } = render(view("c_general"));
+    await waitFor(() => expect(document.querySelector('[data-state="empty"]')).not.toBeNull());
+    rerender(view("c_random"));
+    act(() => store.dispatch({ type: "chat_conv", conv: "c_general", row: { ...state().conversations![0], head: 3, behind: true } }));
+    vi.spyOn(client, "chatMessages").mockReturnValue(deferred<ChatPageDTO>().promise);
+    rerender(view("c_general"));
+    expect(document.querySelector('[data-state="loading"]')).toBeNull();
+  });
+
+  it("refuses a people write made before events were lost that arrives after", () => {
+    const store = createAppStore();
+    store.dispatch({ type: "chat_state", state: state() });
+    const { gen, swept } = store.getState().chat;
+    store.dispatch({ type: "stream", message: { type: "resnapshot", reason: "events_lost" } });
+    store.dispatch({ type: "chat_directory", conv: "c_general", gen, swept, membership: undefined, rows: new Map() });
+    expect(store.getState().chat.directory).toEqual({});
+  });
+
+  it("drops people read before events were lost, and reads them again", async () => {
+    const store = createAppStore();
+    store.dispatch({ type: "chat_state", state: state() });
+    const { client } = fakeChat([message(1, "hello")]);
+    const old = deferred<{ people: ChatPrincipalDTO[] }>();
+    let asked = 0;
+    client.chatPeople = () => ++asked === 1 ? old.promise : Promise.resolve({ people: [{ kind: "person", sub: "u_maya", name: "Maya Now" }] });
+    client.chatMembers = async () => ({ members: [] });
+    render(<StoreContext.Provider value={store}><ChannelView client={client} conv="c_general" navigate={vi.fn()} /></StoreContext.Provider>);
+    await screen.findByText("hello");
+    await act(async () => { store.dispatch({ type: "stream", message: { type: "resnapshot", reason: "events_lost" } }); });
+    await act(async () => old.done({ people: [{ kind: "person", sub: "u_maya", name: "Maya Before" }] }));
+    await screen.findByText("Maya Now");
+    expect(screen.queryByText("Maya Before")).toBeNull();
+    expect(store.getState().chat.directory.c_general.rows.get("u_maya")?.name).toBe("Maya Now");
+  });
+
+  it.each([
+    ["an account switch", { type: "chat_state", state: state("usr_b") }, []],
+    ["a sign-out", { type: "account", account: { signed_in: false } }, []],
+    ["lost events", { type: "stream", message: { type: "resnapshot", reason: "events_lost" } }, []],
+    ["a lost membership", { type: "chat_conv", conv: "c_general", row: null }, ["c_random"]],
+  ] as const)("keeps nothing it may no longer show after %s", async (_how, lost, left) => {
+    const store = createAppStore();
+    store.dispatch({ type: "chat_state", state: state() });
+    const { client } = fakeChat([message(1, "private words")]);
+    client.chatPeople = async () => ({ people: [{ kind: "person", sub: "u_maya", name: "Maya" }] });
+    client.chatMembers = async () => ({ members: [] });
+    const view = (conv: string) => <StoreContext.Provider value={store}><ChannelView client={client} conv={conv} navigate={vi.fn()} /></StoreContext.Provider>;
+    const { rerender, unmount } = render(view("c_general"));
+    await screen.findByText("Maya");
+    rerender(view("c_random"));
+    await screen.findByText("Maya");
+    unmount();
+    expect(Object.keys(store.getState().chat.kept)).toEqual(["c_general", "c_random"]);
+    expect(Object.keys(store.getState().chat.directory)).toEqual(["c_general", "c_random"]);
+    act(() => store.dispatch(lost as Parameters<typeof store.dispatch>[0]));
+    expect(Object.keys(store.getState().chat.kept)).toEqual(left);
+    expect(Object.keys(store.getState().chat.directory)).toEqual(left);
+  });
+
+  it("a reopened thread the engine refuses shows none of its saved replies, before any removal event", async () => {
+    const store = createAppStore();
+    store.dispatch({ type: "chat_state", state: state() });
+    const { client } = fakeChat([message(1, "the question", { replies: 1 }), message(2, "private reply", { root: 1 })]);
+    const view = <StoreContext.Provider value={store}><ChannelView client={client} conv="c_general" thread={1} navigate={vi.fn()} /></StoreContext.Provider>;
+    const { unmount } = render(view);
+    await screen.findByText("private reply");
+    unmount();
+    let refuse!: (error: unknown) => void;
+    client.chatThread = () => new Promise((_, reject) => { refuse = reject; });
+    client.chatMessages = () => new Promise(() => {});
+    render(view);
+    expect(screen.getByText("private reply")).toBeTruthy();       // kept, until the engine answers
+    await act(async () => refuse(new DaemonError("not_a_member", "removed", 403)));
+    expect(screen.queryByText("private reply")).toBeNull();
+    const { kept, threads, open } = store.getState().chat;
+    expect(Object.keys({ ...kept, ...threads, ...open })).toEqual([]);
+  });
+});
+
 describe("Chat event_reads", () => {
   const open = (opts: { head: number; have: number; planTail?: boolean; thread?: number; at?: number; threadPage?: ChatPageDTO; channelPage?: Promise<ChatPageDTO> }) => {
     const focus = vi.spyOn(document, "hasFocus").mockReturnValue(true);
@@ -866,6 +1023,7 @@ describe("Chat event_reads", () => {
     const reads: { seq: number; root?: number }[] = [];
     const client = {
       docs: async () => ({ docs: [] }),
+      chatChannelPlans: async () => ({ plans: [] }),
       chatMessages: async (): Promise<ChatPageDTO> => opts.channelPage ?? {
         messages: [message(1, "first", { replies: 1 })], pending: [], more: false, have: opts.have, head: opts.head, floor: 0,
       },
@@ -966,6 +1124,7 @@ describe("Chat event_reads", () => {
     let cached = 1;                                   // events the daemon holds; the log is all messages
     const client = {
       docs: async () => ({ docs: [] }),
+      chatChannelPlans: async () => ({ plans: [] }),
       chatMessages: async (_conv: string, q: { after?: number; limit?: number } = {}): Promise<ChatPageDTO> => {
         const from = (q.after ?? 0) + 1;
         const to = Math.min(cached, from + (q.limit ?? 50) - 1);
@@ -1211,9 +1370,7 @@ describe("Chat screens", () => {
     if (kind === "document") {
       fireEvent.click(screen.getByRole("button", { name: "Add to message" }));
       fireEvent.click(screen.getByRole("button", { name: "Link a Library document" }));
-      const pick = await screen.findByRole("combobox", { name: "Library document to link" });
-      await waitFor(() => expect(pick.querySelector('option[value="doc_plan"]')).toBeTruthy());
-      fireEvent.change(pick, { target: { value: "doc_plan" } });
+      fireEvent.click(await screen.findByRole("option", { name: /Cache plan/ }));
     }
     const text = kind === "mention" ? "@maya see attached" : "see attached";
     fireEvent.change(box, { target: { value: text } });
@@ -1850,9 +2007,7 @@ describe("Chat screens", () => {
     await waitFor(() => expect(daemon.chatSent).toHaveLength(1));
     fireEvent.click(screen.getByRole("button", { name: "Add to message" }));
     fireEvent.click(screen.getByRole("button", { name: "Link a Library document" }));
-    const pick = await screen.findByRole("combobox", { name: "Library document to link" });
-    await waitFor(() => expect(within(pick).queryByRole("option", { name: "Cache plan" })).toBeTruthy());
-    fireEvent.change(pick, { target: { value: "doc_plan" } });
+    fireEvent.click(await screen.findByRole("option", { name: /Cache plan/ }));
     await act(async () => { release.done(); });
     expect(screen.getByTestId("library-linked").dataset.doc).toBe("doc_plan");
     const text = "Reviewed by @jon. and @ana.lee. Thanks @maya.";

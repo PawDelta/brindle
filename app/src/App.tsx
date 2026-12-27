@@ -59,7 +59,7 @@ import { TerminalPanel, TerminalProvider, shellPlace } from "./components/Termin
 import { alert, button } from "./components/ui";
 import { escapeOwned } from "./escape";
 import { StayContext, WarnContext } from "./stay";
-import { HOME, inLibrary, inProfileRail, inRail, libraryView, readLastSession, settingsTab, writeLastSession, type Route, type SessionRef, type SheetRef } from "./routes";
+import { HOME, inLibrary, inRail, libraryPage, libraryView, overlay, pageThere, placeName, readLastSession, settingsTab, writeLastSession, type Route, type SessionRef, type SheetRef } from "./routes";
 import { ChannelView } from "./screens/Chat/ChannelView";
 import { ChannelsPage } from "./screens/Chat/ChannelsPage";
 import { usePresenceReport } from "./screens/Chat/presence";
@@ -86,6 +86,7 @@ import { IndexedDocument } from "./screens/Knowledge/IndexedDocument";
 import { DocLinkReader } from "./screens/Session/Visuals/DocLinkReader";
 import { SharedLinkReader } from "./screens/Session/Visuals/SharedLinkReader";
 import { deepLinkRoute, useDeepLinks, type DeepLinkInbox } from "./lib/deeplink";
+import { PageOnTop } from "./lib/inFront";
 import { chatListed } from "./store/chatAccount";
 import { isPaused } from "./store/overview";
 import { SessionsProvider, useCloseSession, useSessions } from "./store/sessions";
@@ -179,7 +180,21 @@ export function landing(repos: { repo_root: string }[], sessions: Record<string,
 /* Agents' "Connect …" links and the Inbox's rule links: each press asks Settings to scroll (and open the rule) again. */
 let providerAsks = 0;
 
-function Screen({ route, visit, navigate, client, refresh, store, openUrl, pickFolder, installCli, appUpdater, appUpdates, releaseBuildUpdater, readAbout, onLibraryCounts, onLibraryReading, calendar }: {
+/* A page another was opened from: how it was, to go back to. */
+interface Page {
+  route: Route;
+  visit: number;
+  scroll: number;
+}
+
+/* The last page in the stack that isn't Settings or the Library; -1 with none. */
+const lastPage = (stack: Page[]) => stack.reduce((found, p, at) => (inRail(p.route) ? found : at), -1);
+
+function Screen({ route, visit, navigate, back, cameFrom, client, refresh, store, openUrl, pickFolder, installCli, appUpdater, appUpdates, releaseBuildUpdater, readAbout, onLibraryCounts, onLibraryReading, calendar }: {
+  /* Close this page: back to the one it was opened from, else to `fallback`. */
+  back(fallback?: Route): void;
+  /* The page this one was opened from, if it was opened from one. */
+  cameFrom?: Route;
   calendar?: CalendarState;
   onLibraryReading?(reading: boolean): void;
   /* The Library's screen says what it holds, for its sidebar's counts. */
@@ -210,11 +225,12 @@ function Screen({ route, visit, navigate, client, refresh, store, openUrl, pickF
   const media = useMediaEnabled();
   const docsFrom = route.screen === "knowledge" ? route.from : undefined;
   const openAccount = () => navigate({ screen: "account" });
+  const backLabel = (workRequest?: string) => (!cameFrom || (cameFrom.screen === "inbox" && !workRequest) ? "Inbox" : "Back");
   switch (route.screen) {
     case "knowledge":
       if (typeof route.doc === "number" && route.repo) {
         return <IndexedDocument key={JSON.stringify([route.repo, route.doc, route.section])} client={client}
-          repo={route.repo} id={route.doc} section={route.section} onBack={() => navigate({ screen: "inbox" })} />;
+          repo={route.repo} id={route.doc} section={route.section} backLabel={backLabel()} onBack={() => back({ screen: "inbox" })} />;
       }
       return (
         <KnowledgeScreen
@@ -243,15 +259,15 @@ function Screen({ route, visit, navigate, client, refresh, store, openUrl, pickF
       );
     case "shared-design":
       if (route.localPlan) return <LibraryDesign key={route.doc} client={client} docId={route.doc} title={route.title}
-        repo={route.repo} localPlan onBack={() => navigate(route.from ?? { screen: "inbox" })} backLabel="Inbox" hideSidebar />;
-      return <InboxDesign key={route.doc} client={client} docId={route.doc} title={route.title} repo={route.repo} sessionRoot={route.sessionRoot} fromWorkRequest={!!route.workRequest} backLabel={route.from ? "Back" : "Inbox"} onBack={() => navigate(route.from ?? { screen: "inbox" })} onOpenAccount={openAccount} refresh={refresh} />;
+        repo={route.repo} localPlan onBack={() => back({ screen: "inbox" })} backLabel={backLabel()} hideSidebar />;
+      return <InboxDesign key={route.doc} client={client} docId={route.doc} title={route.title} repo={route.repo} sessionRoot={route.sessionRoot} fromWorkRequest={!!route.workRequest} backLabel={backLabel(route.workRequest)} onBack={() => back({ screen: "inbox" })} onOpenAccount={openAccount} refresh={refresh} />;
     case "doc-link":
-      return <DocLinkReader key={`${route.link.doc}|${route.link.org ?? ""}`} client={client} link={route.link} onBack={() => navigate(route.from ?? HOME)} onOpenAccount={openAccount} refresh={refresh} />;
+      return <DocLinkReader key={`${route.link.doc}|${route.link.org ?? ""}`} client={client} link={route.link} onBack={() => back(route.from)} onOpenAccount={openAccount} refresh={refresh} />;
     case "plan-link":
       // A plan's brindle:// link (lib/deeplink.ts): read through the link, in the doc reader.
       // A design also shared with this account opens as the Library opens it, with its own rights.
-      return <SharedLinkReader key={route.link?.token ?? ""} client={client} link={route.link} onBack={() => navigate(route.from ?? HOME)}
-        member={(design) => <LibraryDesign key={design.id} client={client} docId={design.id} title={design.title} onBack={() => navigate(route.from ?? HOME)} onOpenAccount={openAccount} refresh={refresh} backLabel="Back" />} />;
+      return <SharedLinkReader key={route.link?.token ?? ""} client={client} link={route.link} onBack={() => back(route.from)}
+        member={(design) => <LibraryDesign key={design.id} client={client} docId={design.id} title={design.title} onBack={() => back(route.from)} onOpenAccount={openAccount} refresh={refresh} backLabel="Back" />} />;
     case "agents":
       return <AgentsScreen client={client} onNavigate={(to) => navigate(to === "providers" ? { screen: "settings", section: "providers", ask: ++providerAsks } : { screen: "knowledge" })} />;
     case "media":
@@ -375,7 +391,10 @@ function Shell({ store, client, refresh, initialRoute, openUrl = openExternal, p
   const page = useRef<HTMLElement>(null);
   const routeNow = useRef(route);
   routeNow.current = route;
-  const [settingsFrom, setSettingsFrom] = useState<{ route: Route; visit: number; scroll: number } | null>(null);
+  /* The pages opened over each other (routes.overlay), oldest first: the current one's Back goes to the last. */
+  const [stack, setStack] = useState<Page[]>([]);
+  const stackNow = useRef(stack);
+  stackNow.current = stack;
   /* What the open Library holds, as its screen read it: the counts in its sidebar. */
   const [libraryCounts, setLibraryCounts] = useState<LibraryCounts>({});
   const noteLibraryCounts = useCallback((now: LibraryCounts) => setLibraryCounts((was) => (was.decisions === now.decisions && was.imported === now.imported && was.kept === now.kept ? was : now)), []);
@@ -384,22 +403,30 @@ function Shell({ store, client, refresh, initialRoute, openUrl = openExternal, p
   const visitNow = useRef(visit);
   visitNow.current = visit;
   const restoreScroll = useRef<number | null>(null);
-  /* The Settings page the Library was opened from, if it was: where its button and ⌘L go back to. */
-  const libraryFrom = useRef<Route | null>(null);
-  const go = useCallback((to: Route) => {
+  /* `keep`: going back, to the page that was at that place in the stack. */
+  const go = useCallback((to: Route, keep?: number) => {
     const from = routeNow.current;
-    if (inRail(to) && (!from || !inRail(from))) {
-      setSettingsFrom({ route: from ?? HOME, visit: visitNow.current, scroll: page.current?.scrollTop ?? 0 });
-      restoreScroll.current = 0;
-    } else if (!inRail(to)) {
-      setSettingsFrom(null);
+    const opened = overlay(to);
+    let next = stackNow.current;
+    if (keep !== undefined) next = next.slice(0, keep);
+    // A place's own page starts over.
+    else if (!opened) next = [];
+    else if (from) {
+      const here = overlay(from);
+      if (here?.kind !== opened.kind || here.key !== opened.key) {
+        // A work request's plan comes back to the Inbox with that request open; a conversation, without
+        // jumping to the message it was once asked for.
+        const left = from.screen === "inbox" && to.screen === "shared-design" && to.workRequest ? { ...from, workRequest: to.workRequest }
+          : from.screen === "chat" ? { ...from, at: undefined } : from;
+        next = [...next, { route: left, visit: visitNow.current, scroll: page.current?.scrollTop ?? 0 }];
+        restoreScroll.current = 0;
+      }
     }
-    if (inLibrary(to) && (!from || !inLibrary(from))) libraryFrom.current = from && inProfileRail(from) ? from : null;
+    stackNow.current = next;
+    setStack(next);
     moves.current += 1;
     setVisit((n) => n + 1);
-    setRoute(to.screen === "shared-design" && to.workRequest && !to.from && from
-      ? { ...to, from: from.screen === "inbox" ? { ...from, workRequest: to.workRequest } : from }
-      : to);
+    setRoute(to);
   }, []);
   // Counted as each move is made, not as it is drawn: one just made is already a move.
   const moves = useRef(0);
@@ -416,22 +443,43 @@ function Shell({ store, client, refresh, initialRoute, openUrl = openExternal, p
   }, []);
   /* An open post editor with changes that are not saved asks first; every way out of it comes through here. */
   const dropWaitingLink = useRef(() => {});
-  const navigate = useCallback((to: Route) => {
+  const navigate = useCallback((to: Route, keep?: number) => {
     dropWaitingLink.current();
-    if (!hasUnsaved()) { go(to); return; }
-    void confirmLeave().then((leave) => { if (leave) go(to); });
+    if (!hasUnsaved()) { go(to, keep); return; }
+    void confirmLeave().then((leave) => { if (leave) go(to, keep); });
   }, [go]);
   // A brindle:// link opens here, once the app is signed in: one that came first waits in the shell.
   dropWaitingLink.current = useDeepLinks(deepLinks, navigate, () => routeNow.current, () => store.getState().chat, (changed) => store.subscribe(changed));
-  const backFromSettings = useCallback(() => {
-    restoreScroll.current = settingsFrom?.scroll ?? 0;
-    navigate(settingsFrom?.route ?? HOME);
-  }, [navigate, settingsFrom]);
+  const { repos, sessions, error: feedError, reload } = useSessions();
+  const known = useRef({ repos, sessions });
+  known.current = { repos, sessions };
+  /* Go back to the page at `index` of the stack; with none there, to `fallback`. A page that is gone
+     since gives its place's first one. */
+  const backTo = useCallback((index: number, fallback: Route = HOME) => {
+    const kept = stackNow.current[index];
+    let to = kept?.route ?? fallback;
+    const { repos, sessions } = known.current;
+    const listed = (ref: SessionRef) => repos === null || (sessions[ref.repo] ?? []).some((s) => s.id === ref.root);
+    if (kept && !pageThere(to, store.getState().chat.convs, listed)) {
+      to = to.screen === "chat" ? { screen: "channels" } : landing(repos ?? [], sessions, readLastSession());
+    }
+    restoreScroll.current = kept?.scroll ?? 0;
+    navigate(to, Math.max(index, 0));
+  }, [navigate, store]);
+  const back = useCallback((fallback?: Route) => backTo(stackNow.current.length - 1, fallback), [backTo]);
+  const backFromSettings = useCallback(() => back(), [back]);
+  /* A place in the rail, the one under Settings or the Library: straight back to its page. */
+  const leaveRail = useCallback(() => backTo(lastPage(stackNow.current)), [backTo]);
+  /* The Library's view as it was last left, for the rail's button to reopen. */
+  const libraryLeft = useRef<Route>({ screen: "knowledge" });
+  useEffect(() => {
+    const at = route && libraryPage(route);
+    if (at) libraryLeft.current = at;
+  }, [route]);
   /* The rail's Library button and ⌘L: open the Library, or from it, go back to where the person was. */
   const toggleLibrary = useCallback(() => {
     const now = routeNow.current;
-    if (!now || !inLibrary(now)) navigate({ screen: "knowledge" });
-    else if (libraryFrom.current) navigate(libraryFrom.current);
+    if (!now || !inLibrary(now)) navigate(libraryLeft.current);
     else backFromSettings();
   }, [navigate, backFromSettings]);
   useLayoutEffect(() => {
@@ -450,7 +498,6 @@ function Shell({ store, client, refresh, initialRoute, openUrl = openExternal, p
     window.addEventListener("keydown", escape);
     return () => window.removeEventListener("keydown", escape);
   }, [route, backFromSettings]);
-  const { repos, sessions, error: feedError, reload } = useSessions();
   const showWalkthroughStep = useCallback((step: WalkthroughStep) => {
     switch (step.target) {
       case "new-session":
@@ -495,6 +542,14 @@ function Shell({ store, client, refresh, initialRoute, openUrl = openExternal, p
   // fills it, a sheet lies over it), the Inbox too (its queue scrolls, a
   // sheet lies over it); the pages scroll.
   const shown = route ?? HOME;
+  const cameFrom = stack.at(-1)?.route;
+  const backName = useAppState((s) => cameFrom && placeName(cameFrom, s.chat.convs));
+  /* The pages covered by what was opened over them stay mounted, hidden (Settings and the Library aside).
+     Keyed by depth, so each keeps its place in the tree (drafts, scroll, terminal) as others open and close. */
+  const pages = route ? [...stack, { route, visit }].flatMap((p, depth) => {
+    const hidden = depth < stack.length;
+    return hidden && inRail(p.route) ? [] : [{ ...p, depth, hidden, cameFrom: stack[depth - 1]?.route }];
+  }) : [];
   // Media open: its own sidebar stands in the Dev sidebar's place (which stays mounted, hidden, for its folds and scroll).
   const mediaEnabled = useMediaEnabled();
   const mediaChanging = useMediaStoreChanging(client);
@@ -525,7 +580,7 @@ function Shell({ store, client, refresh, initialRoute, openUrl = openExternal, p
       <div className={`relative flex h-full text-ink ${carded ? "bg-canvas-2" : "bg-canvas"}`}>
         {/* Under the reconnect overlay the app stays on screen but out of reach: no focus, no clicks. */}
         <div className="contents" hidden={reading || mediaOpen} inert={held}>
-          <Sidebar route={shown} navigate={navigate} onBackFromSettings={backFromSettings} onToggleLibrary={toggleLibrary} libraryCounts={libraryCounts} refresh={refresh ?? noop} openUrl={openUrl} />
+          <Sidebar route={shown} navigate={navigate} onBackFromSettings={backFromSettings} onLeaveRail={leaveRail} backTo={backName}onToggleLibrary={toggleLibrary} libraryCounts={libraryCounts} refresh={refresh ?? noop} openUrl={openUrl} />
         </div>
         {mediaOpen && shown.screen === "media" && (
           <div className="contents" inert={held}>
@@ -573,13 +628,13 @@ function Shell({ store, client, refresh, initialRoute, openUrl = openExternal, p
             )}
             {client ? (
               route ? (
-                <>
-                  {/* Keep the previous page mounted so its drafts, terminal and nested scroll survive Settings. */}
-                  <div hidden={settingsFrom !== null} className={settingsFrom ? "hidden" : `relative flex min-h-0 flex-1 flex-col ${shown.screen === "inbox" ? "gap-s2 p-s3" : ""}`}>
-                    <Screen route={settingsFrom?.route ?? route} visit={settingsFrom?.visit ?? visit} navigate={navigate} client={client} refresh={refresh ?? noop} store={store} openUrl={openUrl} pickFolder={pickFolder} installCli={installCli} appUpdater={appUpdater} appUpdates={appUpdates} releaseBuildUpdater={releaseBuildUpdater} readAbout={readAbout} onLibraryCounts={noteLibraryCounts} onLibraryReading={setLibraryReading} calendar={calendar} />
+                pages.map((p) => (
+                  <div key={p.depth} hidden={p.hidden} className={p.hidden ? "hidden" : pages.length > 1 ? "contents" :`relative flex min-h-0 flex-1 flex-col ${shown.screen === "inbox" ? "gap-s2 p-s3" : ""}`}>
+                    <PageOnTop.Provider value={!p.hidden}>
+                      <Screen route={p.route} visit={p.visit} navigate={navigate} back={back} cameFrom={p.cameFrom} client={client} refresh={refresh ?? noop} store={store} openUrl={openUrl} pickFolder={pickFolder} installCli={installCli} appUpdater={appUpdater} appUpdates={appUpdates} releaseBuildUpdater={releaseBuildUpdater} readAbout={readAbout} onLibraryCounts={noteLibraryCounts} onLibraryReading={setLibraryReading} calendar={calendar} />
+                    </PageOnTop.Provider>
                   </div>
-                  {settingsFrom && <Screen route={route} visit={visit} navigate={navigate} client={client} refresh={refresh ?? noop} store={store} openUrl={openUrl} pickFolder={pickFolder} installCli={installCli} appUpdater={appUpdater} appUpdates={appUpdates} releaseBuildUpdater={releaseBuildUpdater} readAbout={readAbout} onLibraryCounts={noteLibraryCounts} onLibraryReading={setLibraryReading} />}
-                </>
+                ))
               ) : feedError ? (
                 // Nothing to land on: the sessions couldn't be read (the engine itself may be fine). Ask again.
                 <div role="alert" className={`${alert} m-s3 flex items-center gap-s2`} data-testid="sessions-failed">

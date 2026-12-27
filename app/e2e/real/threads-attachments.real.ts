@@ -19,6 +19,7 @@
 import { randomInt } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import { expect, test, type Browser, type BrowserContext, type Locator, type Page } from "@playwright/test";
+import { leaveRail } from "./rail";
 
 type Who = "owner" | "member";
 
@@ -44,13 +45,25 @@ async function daemon(who: Who, path: string): Promise<number> {
 
 const sidebar = (p: Page) => p.getByRole("complementary", { name: "Sidebar" });
 
-/* The Inbox, where the whole sidebar is (a fresh daemon with no project shows the first run's slim rail),
-   with Chat's lists beside it: Chat first, which opens the page last read there. */
+/* Chat's lists, from the rail: the Inbox stands alone, with none beside it. */
+async function toChat(p: Page) {
+  const chat = sidebar(p).locator('[data-place="chat"]');
+  if ((await chat.getAttribute("aria-expanded")) !== "true") await chat.click();
+}
+
+/* The Inbox, where the whole rail is (a fresh daemon with no project shows the first run's slim rail), by way
+   of Chat, which opens the page last read there. */
 async function toInbox(p: Page) {
   await sidebar(p).getByRole("button", { name: "Inbox" }).click();
   await sidebar(p).locator('[data-place="chat"]').click();
-  await sidebar(p).getByRole("button", { name: "Inbox" }).click();
   await expect(p.getByTestId("chat-groups")).toBeVisible();
+  await sidebar(p).getByRole("button", { name: "Inbox" }).click();
+}
+
+/* Open a conversation from the sidebar's Chat lists. */
+async function openConv(who: Who, conv: string) {
+  await toChat(page(who));
+  await sidebarRow(who, conv).click();
 }
 
 async function open(browser: Browser, who: Who): Promise<{ context: BrowserContext; page: Page }> {
@@ -143,9 +156,9 @@ async function channel(name: string): Promise<string> {
    reply then reaches the member's open panel. Leaves both panels open. */
 async function thread(conv: string, root: string, first: string, reply: string) {
   const owner = page("owner"), member = page("member");
-  await sidebarRow("owner", conv).click();
+  await openConv("owner", conv);
   await send(owner, root);
-  await sidebarRow("member", conv).click();
+  await openConv("member", conv);
   const row = messageRow(member, root);
   await row.hover();
   await row.getByRole("button", { name: "Reply" }).click();
@@ -171,7 +184,7 @@ async function level(who: Who, value: "all" | "mentions") {
   await choice.click();
   await expect(choice).toBeChecked();
   await expect(choice).toBeEnabled();
-  await sidebar(p).getByRole("button", { name: "← Sessions" }).click();
+  await leaveRail(p);
   await toInbox(p);
 }
 
@@ -215,6 +228,7 @@ test.describe("channels and their members", () => {
   test("UC-11 [sidebar, members] the owner creates an open channel from the sidebar's Channels page and names the member in its Members; with no name it can't be created; it is open on the member's screen", async () => {
     const owner = page("owner");
     // The sidebar's "+" beside Channels opens the Channels page; New channel there names one.
+    await toChat(owner);
     await owner.getByTestId("chat-groups").getByRole("button", { name: "Find or create a channel" }).click();
     const channels = owner.getByRole("region", { name: "Channels" });
     await channels.getByRole("button", { name: "New channel" }).click();
@@ -243,6 +257,7 @@ test.describe("channels and their members", () => {
 
     // The member, named in Members, has it under Channels, and it is open (not marked private).
     const member = page("member");
+    await toChat(member);
     const row = member.getByRole("list", { name: "Channels" }).locator(`button[data-conv="${conv}"]`);
     await expect(row).toContainText(name);
     await row.click();
@@ -252,12 +267,12 @@ test.describe("channels and their members", () => {
 
   test("UC-12 [members] the member, who did not create the channel, adds a team from Members; its person reads the channel's history, and the owner's Members lists them", async () => {
     const before = `said before anyone was added ${tag()}`;
-    await sidebarRow("owner", conv).click();
+    await openConv("owner", conv);
     await send(page("owner"), before);
     const team = await drive<{ team: string; name: string }>("team", { name: `Journey search ${tag()}` });
 
     const member = page("member");
-    await sidebarRow("member", conv).click();
+    await openConv("member", conv);
     await expect(messageRow(member, before)).toHaveCount(1);
     const sheet = await members(member);
     // The people in it (the list also has brindle's own row, which is in every channel).
@@ -285,7 +300,7 @@ test.describe("channels and their members", () => {
     await drive("project", { who: "owner", name: `search-ui-${run}`, address: `${root}/search-ui` });
 
     const owner = page("owner");
-    await sidebarRow("owner", conv).click();
+    await openConv("owner", conv);
     const sheet = await members(owner);
     const links = sheet.getByRole("region", { name: "Linked repositories" });
     await links.getByRole("checkbox", { name: `search-${run}`, exact: true }).check();
@@ -295,7 +310,7 @@ test.describe("channels and their members", () => {
 
     const lines = [`${root} · search, search-ui`, `${root} · search-ui, search`];
     for (const who of ["owner", "member"] as const) {
-      await sidebarRow(who, conv).click();
+      await openConv(who, conv);
       const line = (await channelMenu(page(who))).locator("p").filter({ hasText: root });
       await expect.poll(async () => lines.includes(await line.textContent() ?? "")).toBe(true);
       await page(who).keyboard.press("Escape");
@@ -318,9 +333,9 @@ test.describe("threads and the Inbox", () => {
     conv = await channel("threads");
     const owner = page("owner"), member = page("member");
     root = `who owns cache invalidation ${tag()}`;
-    await sidebarRow("owner", conv).click();
+    await openConv("owner", conv);
     await send(owner, root);
-    await sidebarRow("member", conv).click();
+    await openConv("member", conv);
     const row = messageRow(member, root);
     await expect(row).toHaveCount(1);
 
@@ -374,7 +389,7 @@ test.describe("threads and the Inbox", () => {
 
   test("UC-14 [inbox, thread] the member, who replied in the thread, finds the owner's next reply under Threads you follow; after Unfollow a further reply brings no row", async () => {
     const owner = page("owner"), member = page("member");
-    await sidebarRow("owner", conv).click();
+    await openConv("owner", conv);
     await messageRow(owner, root).getByTestId("reply-box").click();
     const panel = owner.getByTestId("thread-panel");
     const next = `the index only signals ${tag()}`;
@@ -406,7 +421,7 @@ test.describe("threads and the Inbox", () => {
     // it brings no row, and the server's row for that thread (if it keeps one) is not bumped to it.
     const other = `and the writer ${tag()}`;
     await send(owner, other);
-    await sidebarRow("member", conv).click();
+    await openConv("member", conv);
     await messageRow(member, other).hover();
     await messageRow(member, other).getByRole("button", { name: "Reply" }).click();
     await type(member.getByTestId("thread-panel").getByTestId("thread-composer"), `the writer too ${tag()}`);
@@ -434,7 +449,7 @@ test.describe("threads and the Inbox", () => {
 
   test("UC-14 [inbox] a reply in a followed thread reaches the follower's machine as it happens (a person event of kind inbox, as a mention does), so it is on their Inbox at once", async () => {
     const owner = page("owner"), member = page("member");
-    await sidebarRow("member", conv).click();
+    await openConv("member", conv);
     await messageRow(member, root).getByTestId("reply-box").click();
     const said = `as it happens ${tag()}`;
     await type(member.getByTestId("thread-panel").getByTestId("thread-composer"), said);
@@ -476,7 +491,7 @@ test.describe("search", () => {
     const member = page("member");
     for (const p of [page("owner"), member]) await p.getByRole("button", { name: "Close thread" }).click();
 
-    await sidebarRow("member", elsewhere).click();
+    await openConv("member", elsewhere);
     const bar = member.getByTestId("channel-header").getByRole("search");
     const box = bar.getByRole("searchbox", { name: "Search messages" });
     const drop = member.getByTestId("search-drop");
@@ -506,7 +521,7 @@ test.describe("search", () => {
 
   test("UC-15 [search] the header search opens filters for channel, sender, date and thread", async () => {
     const member = page("member");
-    await sidebarRow("member", conv).click();
+    await openConv("member", conv);
     await member.getByTestId("channel-header").getByRole("button", { name: "Filters" }).click();
     const filters = member.getByRole("group", { name: "Filters", exact: true });
     for (const filter of [/^Where:/, /^From:/, /^When:/, /^Threads:/]) {
@@ -520,6 +535,7 @@ test.describe("direct messages", () => {
 
   test("UC-35 [dm] a direct conversation needs someone to start; adding the third person to it starts a group, under the member's Direct messages with its message, and the two-person conversation stays", async () => {
     const owner = page("owner"), member = page("member");
+    await toChat(owner);
     await owner.getByRole("button", { name: "New message" }).click();
     const form = owner.getByTestId("create-channel");
     const start = form.getByRole("button", { name: "Start" });
@@ -541,6 +557,7 @@ test.describe("direct messages", () => {
     await send(owner, said);
 
     // The member's Direct messages: the group with its message, and the two-person conversation as it was.
+    await toChat(member);
     const list = member.getByRole("list", { name: "Direct messages" });
     await list.locator(`button[data-conv="${group}"]`).click();
     await expect(messageRow(member, said)).toHaveCount(1);
@@ -556,8 +573,8 @@ test.describe("direct messages", () => {
 
   test("UC-35 [dm] a direct conversation of the member's with the third person is not the owner's to read, though the owner is the organization's admin", async () => {
     const member = page("member");
-    // From the Inbox, so the conversation that opens is the new one.
-    await toInbox(member);
+    // A channel in front, so no direct conversation is current until the new one opens.
+    await openConv("member", await channel("front"));
     await member.getByRole("button", { name: "New message" }).click();
     const form = member.getByTestId("create-channel");
     await choose(form.getByTestId("principal-picker"), "person:outsider", "outsider");
@@ -577,11 +594,13 @@ test.describe("direct messages", () => {
   test("UC-35 [dm] a direct conversation started while another is open takes what is typed in it: the owner's first words to the third person reach them, not the member in the open one", async () => {
     const owner = page("owner"), member = page("member");
     // The owner's direct conversation with the member, open (New message to them opens it).
-    await toInbox(owner);
+    const front = await channel("front");
+    await openConv("owner", front);
     await owner.getByRole("button", { name: "New message" }).click();
     let form = owner.getByTestId("create-channel");
     await choose(form.getByTestId("principal-picker"), "person:member", "member");
     await form.getByRole("button", { name: "Start" }).click();
+    await expect.poll(() => current("owner")).not.toBe(front);
     // A direct conversation is named for the other person.
     await expect(owner.getByRole("region", { name: /member/ })).toBeVisible();
     const theirs = await current("owner");
@@ -599,7 +618,7 @@ test.describe("direct messages", () => {
     // Where it went: the third person reads it in the new conversation; the member's has none of it.
     await expect.poll(async () => (await drive<{ texts: string[] }>("reads", { user: "outsider", conv: fresh })).texts).toContain(said);
     expect((await drive<{ texts: string[] }>("reads", { user: "member", conv: theirs })).texts).not.toContain(said);
-    await sidebarRow("member", theirs).click();
+    await openConv("member", theirs);
     await expect(messageRow(member, said)).toHaveCount(0);
     await expect(messageRow(owner, said)).toHaveCount(1);
   });
@@ -612,7 +631,7 @@ test.describe("attachments", () => {
   test("UC-37, UC-82 [attachment] the owner attaches a file with a secret, as their own message, no supervisor's: the member's screen shows it masked and downloads it without the secret, twice; taken out of the channel, the member can't get it", async () => {
     conv = await channel("files");
     const owner = page("owner"), member = page("member");
-    await sidebarRow("owner", conv).click();
+    await openConv("owner", conv);
     const name = `bench-${tag()}.csv`;
     const kept = `shard,ms\nsearch-1,412\ntoken,${SECRET}\n`;
     await owner.getByTestId("composer").getByTestId("chat-file-picker").setInputFiles({ name, mimeType: "text/csv", buffer: Buffer.from(kept) });
@@ -620,7 +639,7 @@ test.describe("attachments", () => {
     const said = `last night's numbers ${tag()}`;
     await send(owner, said);
 
-    await sidebarRow("member", conv).click();
+    await openConv("member", conv);
     const chip = messageRow(member, said).getByTestId("chat-file");
     await expect(chip).toContainText(name);
     await expect(member.getByTestId("supervisor-chip")).toHaveCount(0);
@@ -655,13 +674,13 @@ test.describe("an attachment's card", () => {
   test("UC-37 [attachment] a file whose secrets were masked says so on its card, on the sender's screen and the member's", async () => {
     const conv = await channel("card");
     const owner = page("owner"), member = page("member");
-    await sidebarRow("owner", conv).click();
+    await openConv("owner", conv);
     const name = `env-${tag()}.txt`;
     await owner.getByTestId("composer").getByTestId("chat-file-picker").setInputFiles({ name, mimeType: "text/plain", buffer: Buffer.from(`token=${SECRET}\n`) });
     await expect(owner.getByTestId("composer").getByTestId("attachment-chip")).toContainText(name);
     const said = `the env, masked ${tag()}`;
     await send(owner, said);
-    await sidebarRow("member", conv).click();
+    await openConv("member", conv);
     for (const p of [owner, member]) {
       const chip = messageRow(p, said).getByTestId("chat-file");
       await expect(chip).toContainText(name);
@@ -676,7 +695,7 @@ test.describe("house style", () => {
   test("UC-89 [channel] the house style: the message box grows with its text, a message's time is the clock's, the body is in Prose's compact type scale, delete is confirmed in place, settings are a rail", async () => {
     const conv = await channel("style");
     const owner = page("owner"), member = page("member");
-    await sidebarRow("owner", conv).click();
+    await openConv("owner", conv);
     const box = owner.getByTestId("composer").locator("textarea");
     await box.fill("one");
     const low = (await box.boundingBox())!.height;
@@ -698,7 +717,7 @@ test.describe("house style", () => {
 
     // Delete asks in place, under the message, with no dialog; Keep keeps it, Delete takes it out on the
     // member's screen too.
-    await sidebarRow("member", conv).click();
+    await openConv("member", conv);
     await expect(messageRow(member, said)).toHaveCount(1);
     const seq = await row.getAttribute("data-seq");
     await row.hover();
@@ -717,6 +736,8 @@ test.describe("house style", () => {
     // Settings: a rail down the side, not tabs across the top.
     await openSettings(owner, "Notifications");
     await expect(owner.getByRole("tablist", { name: "Settings" })).toHaveAttribute("aria-orientation", "vertical");
-    await sidebar(owner).getByRole("button", { name: "← Sessions" }).click();
+    await leaveRail(owner);
+    // Settings was opened from the channel, so that is where Back goes.
+    await expect(owner.getByTestId("channel-header")).toBeVisible();
   });
 });

@@ -342,14 +342,13 @@ it("follows the author's Freeze and Reopen in another window at the reader's nex
   await expect.poll(() => (screen.getByTestId("plan-sign-off") as HTMLButtonElement).disabled).toBe(false);
   expect(screen.queryAllByText(/The words frozen for sign-off/).length).toBeGreaterThan(0);
   fireEvent.click(screen.getByTestId("plan-rev").closest("button")!);
-  await act(async () => fireEvent.click(screen.getByRole("button", { name: "Open full history" })));
   const history = screen.getByRole("region", { name: "History" });
+  await within(history).findByRole("list");
   await act(async () => fireEvent.click(history.querySelector<HTMLButtonElement>('[data-revision="1"] button')!));
-  const preview = within(history).getByRole("region", { name: "Revision preview" });
-  const restore = within(preview).getByRole("button", { name: "Restore" });
+  const restore = await screen.findByRole("button", { name: "Restore" });
   expect(restore).toHaveProperty("disabled", true);
-  expect(preview.contains(document.getElementById(restore.getAttribute("aria-describedby")!))).toBe(true);
-  fireEvent.click(within(history).getByRole("button", { name: "Back to the plan" }));
+  expect(history.contains(document.getElementById(restore.getAttribute("aria-describedby")!))).toBe(true);
+  fireEvent.click(screen.getByTestId("plan-rev"));
 
   at.design = reviewing({ draft: { base_rev: 2, frozen: null } });
   at.draft = { base_rev: 2, rev: 2, frozen: null, writers: [] };

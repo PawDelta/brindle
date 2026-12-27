@@ -1076,7 +1076,9 @@ class ChatLink:
         self._bootstrap_started = 0
         self._bootstrap_accepted = 0
         self._bootstrap_lock = asyncio.Lock()
+        self._confirming: asyncio.Task | None = None    # ``confirm``'s bootstrap, shared by who asks meanwhile
         self._epoch: dict[str, int] = {}            # moves on when one conversation's cache is deleted
+        self.failed_threads: dict[str, set[tuple[str, int]]] = {}  # conversation -> (account, root)
         self._catching: dict[str, asyncio.Task] = {}
         self._again: set[str] = set()                # conversations whose head rose during a catch-up
         self._serials: dict[str, tuple[Any, asyncio.Lock]] = {}     # one page applied and reread at a time
@@ -1168,12 +1170,15 @@ class ChatLink:
 
     async def _db(self, fn: Callable[..., Any], *args: Any, **kwargs: Any) -> Any:
         """``fn(db, *args, **kwargs)`` on the link's database thread."""
+        return await asyncio.wrap_future(self._submit_db(fn, *args, **kwargs))
+
+    def _submit_db(self, fn: Callable[..., Any], *args: Any, **kwargs: Any) -> Future:
         def call() -> Any:
             if self._cache is None:
                 self._cache = self._db_factory()
             return fn(self._cache, *args, **kwargs)
 
-        return await asyncio.get_running_loop().run_in_executor(self._pool, call)
+        return self._pool.submit(call)
 
     async def _server(self, fn: Callable[..., Any], *args: Any) -> Any:
         """A blocking server call, in a worker thread under the client's own limit (section 5.1)."""
@@ -1379,6 +1384,32 @@ class ChatLink:
             return
         try:
             loop.call_soon_threadsafe(self._kick, conv)
+        except RuntimeError:      # the loop closed meanwhile
+            pass
+
+    def revoke(self, conv: str, live: Callable[[], bool]) -> None:
+        """``drop`` for a server refusal on a route worker, which waits for it. Membership ends and the cache
+        goes in one step on the database thread, where every fetched page is applied: none can follow it."""
+        def forget(db: DB) -> bool:
+            if active() is not self or not live():
+                return False
+            self._moved_on(conv)
+            self._forget(db, conv)
+            return True
+
+        async def unsubscribe() -> None:
+            if conv not in self.members:        # joined again meanwhile: the subscription is that membership's
+                await self._unsubscribe(self._conn, self._detach(conv))
+
+        try:
+            removing = self._submit_db(forget)
+        except RuntimeError:      # the link stopped meanwhile
+            return
+        loop = self._loop
+        if not removing.result() or loop is None or self._stopping or loop.is_closed():
+            return
+        try:
+            loop.call_soon_threadsafe(lambda: self._spawn(unsubscribe()))
         except RuntimeError:      # the loop closed meanwhile
             pass
 
@@ -1758,6 +1789,7 @@ class ChatLink:
         self.off = code
         self._follow_presence()
         self.members.clear()
+        self.failed_threads.clear()
         self.created.clear()
         self._again.clear()
         self._refused.clear()       # switched on again on this connection: subscribed again
@@ -1969,6 +2001,7 @@ class ChatLink:
     def _moved_on(self, conv: str) -> None:
         self.members.discard(conv)
         self.created.discard(conv)
+        self.failed_threads.pop(conv, None)
         self._refused.pop(conv, None)   # joining again subscribes again
         self._epoch[conv] = self._epoch.get(conv, 0) + 1
         self._again.discard(conv)
@@ -2000,6 +2033,16 @@ class ChatLink:
         # A purge may already have advanced the epoch while its old row is still visible.
         known = eligible()
         return lambda: known and self._epoch_of(conv) == epoch and eligible()
+
+    async def confirm(self) -> None:
+        """``refresh`` for a read that must know its memberships first: those asking together share one."""
+        if self._confirming is None or self._confirming.done():
+            self._confirming = asyncio.get_running_loop().create_task(self.refresh())
+        await asyncio.shield(self._confirming)
+
+    def membership_unconfirmed(self, conv: str) -> bool:
+        """The first bootstrap has yet to settle and this link has no removal for the conversation."""
+        return not self._epoch.get(conv) and (not self._bootstrap_accepted or self._bootstrap_lock.locked())
 
     def _kick(self, conv: str) -> None:
         running = self._catching.get(conv)
@@ -2432,12 +2475,12 @@ class ChatLink:
         # A rejoin or reconnect during the purge must keep its own subscription.
         conn, detached = self._conn, self._detach(conv)
 
-        def forget(db: DB) -> None:
-            chat_cache.forget_conv(db, self.org, conv)
-            self._conversation_removed(db, conv)
-
-        await self._db(forget)
+        await self._db(self._forget, conv)
         await self._unsubscribe(conn, detached)
+
+    def _forget(self, db: DB, conv: str) -> None:
+        chat_cache.forget_conv(db, self.org, conv)
+        self._conversation_removed(db, conv)
 
     def _kick_person(self) -> None:
         if self._person is not None and not self._person.done():
@@ -3024,6 +3067,7 @@ class ChatLink:
         self._stopping = True
         with cache_lock:
             self.photos.clear()
+            self.failed_threads.clear()
         self.disk_epoch = object()
         if self._ended is not None:
             self._ended.set()

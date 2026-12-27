@@ -17,6 +17,7 @@ import { button, main } from "../../../components/ui";
 import { notKeyed } from "../../../lib/typedText";
 import { useDismiss } from "../../../media/useDismiss";
 import type { ChatMention } from "../../../store/chat";
+import { isPlanDoc } from "../../Library/libraryStages";
 import { useChatMentions, type MentionScope } from "../Visuals/Mentions";
 
 export interface ComposerSend {
@@ -436,10 +437,16 @@ export function Composer({ value: text, onText, onSend, busy = false, disabled =
   return (
     <div
       className="relative shrink-0"
+      data-doc-finder-anchor=""
       data-testid={testId}
       data-busy={busy || undefined}
       // Esc closes the open preview from wherever the focus is: the draft (where it stays), the chip or the preview.
       onKeyDown={(e) => {
+        if (compact && !disabled && e.metaKey && e.shiftKey && e.key.toLowerCase() === "l") {
+          const link = add.current?.querySelector<HTMLButtonElement>('[data-action="library-link"]');
+          if (link && !link.disabled) { e.preventDefault(); setAddOpen(true); link.click(); }
+          return;
+        }
         if (e.key !== "Escape" || preview === null) return;
         e.preventDefault();
         e.stopPropagation();
@@ -465,10 +472,11 @@ export function Composer({ value: text, onText, onSend, busy = false, disabled =
             {above}
             {compact && linked && (
               <div>
-                <span data-testid="library-linked" data-doc={linked.id}
-                  className="inline-flex max-w-[260px] items-center gap-1 rounded-md border border-line px-1.5 py-0.5 text-xs text-ink-2">
+                <span data-testid="library-linked" data-doc={linked.id} data-stage={linked.chat_stage}
+                  className="inline-flex max-w-full items-center gap-1 rounded-md border border-line px-1.5 py-0.5 text-xs text-ink-2">
                   <FileIcon size={13} className="flex-none text-ink-3" />
-                  <span className="truncate">{linked.title || "Untitled"}</span>
+                  <span className="min-w-0 truncate">{linked.title || "Untitled"}</span>
+                  <span className="shrink-0">· {linked.kind === "plan" || isPlanDoc(linked) ? "Plan" : linked.kind ? linked.kind[0].toUpperCase() + linked.kind.slice(1) : "Document"} · {linked.chat_stage || "Stage unknown"}</span>
                   <button type="button" aria-label="Remove the Library link" className="text-ink-3 hover:text-ink"
                     onClick={() => change(draftKey, (s) => ({ ...s, linked: null }))}><CloseIcon size={12} /></button>
                 </span>
@@ -531,7 +539,7 @@ export function Composer({ value: text, onText, onSend, busy = false, disabled =
                 <div hidden={!addOpen} data-popover={addOpen ? "" : undefined}
                   className="absolute bottom-full left-0 z-20 mb-2 w-max rounded-[4px] border border-line-strong bg-surface p-1 shadow-lg">
                   {attachButton}
-                  <div hidden={!!linked}>{addSlot?.(addOpen && !linked, closeAdd)}</div>
+                  {addSlot?.(addOpen, closeAdd)}
                 </div>
               </div>
             )}

@@ -6,6 +6,7 @@ import pytest
 
 from brindle import plan_rebase, plans, visuals
 from brindle.approval_sources import PERSON_IN_APP
+from brindle.daemon import lifecycle
 from brindle.plan_drafts import DraftReplica
 from brindle.pro import shared_docs as sd
 from brindle.service.errors import ServiceError
@@ -52,6 +53,24 @@ def test_a_sentence_added_after_the_supervisor_read_is_still_there_after_its_rev
     row = db.conn.execute("SELECT peer_id, supervisor_peer FROM plan_drafts").fetchone()
     assert row["supervisor_peer"] not in (None, row["peer_id"])
     assert lib.draft._doc.oplog_vv.get_last(row["supervisor_peer"]) is not None
+
+
+def test_a_kept_copy_follows_what_is_typed_in_the_live_draft(db, sent_back, monkeypatch):
+    pid, *_ = sent_back
+    visuals.keep(db, pid)
+    versions = visuals.kept_versions(db, pid)
+    window = DraftReplica.open(db, DOC)
+    window.insert("summary", 0, "Typed live. ")     # stored in the draft: no revision, no event
+
+    def signed_out(db):
+        raise RuntimeError("signed out")
+
+    monkeypatch.setattr(sd, "sync_open", signed_out)
+    monkeypatch.setattr(lifecycle, "_poll_review_queue", lambda: None)
+    lifecycle._sync_shared_docs()
+
+    assert "Typed live. " in visuals.kept_page(db, pid).read_text(encoding="utf-8")
+    assert visuals.kept_versions(db, pid) == versions
 
 
 def test_supervisor_rebase_runs_before_publish_and_refuses_a_stale_draft(db, session, sent_back, monkeypatch):

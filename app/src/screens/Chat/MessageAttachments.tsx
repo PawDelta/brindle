@@ -1,15 +1,16 @@
 /* What a message carries beside its text (Team chat card l2; docs/design/team-chat/spec.md, section 5.8):
    its files, each a download through this machine's daemon (kept here once fetched), and its Library
    document as a LibraryCard. The card's stage and access are read from the daemon
-   (client.chatLibraryLinks); until then, and when that read fails, the message's own snapshot (title and
-   kind) is shown and Open is offered, since the Library itself still decides what the person may read. */
+   (client.chatLibraryLinks); the last answer is shown while it is read again (ChatState.cards), and stays
+   when that read fails. With no answer yet, the message's own snapshot (title and kind) is shown. Open is
+   offered unless locked, since the Library itself still decides what the person may read. */
 
 import { useContext, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore, type ReactElement } from "react";
 import type { DaemonClient } from "../../api/client";
 import { sharedChatLibraryLinks } from "../../api/libraryReads";
 import type { ChatLibraryReviewDTO } from "../../api/schema";
 import type { Route } from "../../routes";
-import type { ChatFileDTO, ChatLibraryLinkDTO, ChatPostDTO } from "../../store/chat";
+import type { ChatCard, ChatFileDTO, ChatLibraryLinkDTO, ChatPostDTO } from "../../store/chat";
 import { chatAccountFresh, verifiedChatAccount } from "../../store/chatAccount";
 import { useLibraryDocChanges } from "../../store/libraryReader";
 import { StoreContext } from "../../store/useStore";
@@ -103,15 +104,22 @@ function Library({ shown, client, navigate, author }: { shown: ChatLibraryLinkDT
   const fresh = () => !!(store && account && chatAccountFresh(store.getState().chat, account));
   const current = useSyncExternalStore(store?.subscribe ?? noSubscribe, fresh);
   const generation = useLibraryDocChanges(doc);
+  const conv = channel?.conv;
+  // Shown at once from the last answer (ChatState.cards), then read again.
   const [details, setDetails] = useState<{
-    link: ChatLibraryLinkDTO; client: DaemonClient; review?: ChatLibraryReviewDTO | null;
-  }>();
+    doc: string; client: DaemonClient; link?: ChatLibraryLinkDTO; review?: ChatLibraryReviewDTO | null; failed?: boolean;
+  } | undefined>(() => {
+    const kept = conv ? store?.getState().chat.cards[`${conv}:${doc}`] : undefined;
+    return kept && { ...kept, doc, client };
+  });
+  const showing = useRef(details);
+  showing.current = details;
   // Keep the current card and its focused controls mounted while the same account reads again.
-  const latest = current && details?.client === client && details.link.doc === doc ? details : undefined;
-  const access = latest && (latest.link.access ?? true);
+  const latest = current && details?.client === client && details.doc === doc ? details : undefined;
+  const access = latest?.link && (latest.link.access ?? true);
   const postedPlan = kind === "plan" || (!!postedStage && kind !== "decision" && kind !== "backlog_item");
-  const link = { doc, title: latest?.link.title ?? title, kind: latest?.link.kind ?? kind,
-    access, stage: access ? latest?.link.stage : undefined };
+  const link = { ...(access ? latest?.link : undefined), doc, title: latest?.link?.title ?? title,
+    kind: latest?.link?.kind ?? kind, access };
   const request = useRequestAccess(client, doc, account, fresh);
   useEffect(() => {
     if (!current || !store || !account) {
@@ -121,18 +129,29 @@ function Library({ shown, client, navigate, author }: { shown: ChatLibraryLinkDT
     let live = true;
     const freshRead = () => live && chatAccountFresh(store.getState().chat, account)
       && (store.getState().libraryDocChanges.get(doc) ?? 0) === generation;
+    const { swept, rejoins } = store.getState().chat;
+    const membership = conv ? rejoins.get(conv) : undefined;
+    const keep = (card?: ChatCard) => {
+      if (conv) store.dispatch({ type: "chat_card", conv, doc, gen: account.gen, swept, membership, card });
+    };
+    const same = (previous: typeof details) => previous?.client === client && previous.doc === doc ? previous : undefined;
     sharedChatLibraryLinks(client, doc, generation, account).then((got) => {
       if (!freshRead()) return;
-      const link = got.links.find((l) => l.doc === doc);
-      setDetails((previous) => ({ link: link ?? { ...previous?.link, doc, access: false }, client,
-        review: link && link.access !== false ? got.review : undefined }));
+      // No link left for a card that was shown: nothing the person is in links the doc, so it locks.
+      const link = got.links.find((l) => l.doc === doc)
+        ?? (same(showing.current)?.link && { doc, title, kind, access: false });
+      const card = link && { link, review: link.access !== false ? got.review : undefined };
+      setDetails({ doc, client, ...card });
+      keep(card);
     }, () => {
-      if (freshRead()) setDetails((previous) => previous?.link.access === false ? previous : undefined);
+      // Couldn't check: the last card stays as it was.
+      if (freshRead()) setDetails((previous) => ({ ...(same(previous) ?? { doc, client }), failed: true }));
     });
     return () => { live = false; };
-  }, [client, doc, generation, store, account, current]);
+  }, [client, doc, conv, title, kind, generation, store, account, current]);
   return (
-    <LibraryCard link={link} postedPlan={postedPlan} inChannel={!!channel?.channel} me={account?.sub} review={latest?.review} request={request}
+    <LibraryCard link={link} postedPlan={postedPlan} me={account?.sub} review={latest?.review} request={request}
+      loading={current && !latest} unavailable={!!latest && (!latest.link || !!latest.failed)}
       share={channel?.channel && access && author === account?.sub && <ShareLinkedPlan client={client} conv={channel.conv} doc={doc} />}
       onOpen={() => navigate({ screen: "shared-design", doc: link.doc, title: link.title ?? undefined })} />
   );

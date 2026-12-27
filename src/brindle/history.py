@@ -29,6 +29,7 @@ import io
 import json
 import logging
 import os
+import sqlite3
 import time
 from collections.abc import Iterator
 from contextlib import contextmanager
@@ -73,7 +74,7 @@ def _tokens_json(usage: Usage | None) -> str | None:
     })
 
 
-def _delta(db: DB, agent_id: str | None, transcript_path: str | None,
+def _delta(mark: sqlite3.Row | None, transcript_path: str | None,
           usage: Usage | None) -> tuple[Usage | None, tuple | None]:
     """``usage`` (an agent's cumulative total) minus what its previous rows
     already recorded, and the new mark to move up to (for the caller to
@@ -81,11 +82,10 @@ def _delta(db: DB, agent_id: str | None, transcript_path: str | None,
     no previous mark, it's for a different transcript (e.g. a new one after
     /clear), or the total went down in spite of that (some other reset),
     there's nothing to subtract: start a fresh baseline."""
-    if usage is None or agent_id is None:
+    if usage is None:
         return usage, None
     new_mark = (transcript_path, usage.input_tokens, usage.output_tokens,
                usage.cache_read_tokens, usage.cache_creation_tokens)
-    mark = db.get_usage_mark(agent_id)
     if mark is None or mark["transcript_path"] != transcript_path:
         return usage, new_mark
     prev = Usage(mark["input_tokens"], mark["output_tokens"], mark["cache_read_tokens"],
@@ -106,7 +106,9 @@ def record(db: DB, repo_root: str, kind: str, *, agent_id: str | None = None,
     row stores only the part not already in its earlier rows. The row and
     the updated mark are written together, so a mark never moves without
     the row that earned it actually landing."""
-    delta, mark = _delta(db, agent_id, transcript_path, usage)
+    delta, mark = usage, None
+    if agent_id is not None and usage is not None:
+        delta, mark = _delta(db.get_usage_mark(agent_id), transcript_path, usage)
     if kind in ("supervisor_turn", "review_turn") and (delta is None or not delta.total):
         return
     db.add_history(
@@ -114,7 +116,7 @@ def record(db: DB, repo_root: str, kind: str, *, agent_id: str | None = None,
         task=_trim(task, TASK_CHARS), result=_trim(result, RESULT_CHARS),
         tokens=_tokens_json(delta), mark=mark,
     )
-    db.prune_history(repo_root, CAP_PER_REPO)
+    db.prune_history(repo_root, CAP_PER_REPO, lambda: _archived_parents(0.0))
 
 
 def record_safely(db: DB, repo_root: str, kind: str, *, agent=None, usage: Usage | None = None,
@@ -297,6 +299,62 @@ def _provider(profile: str | None, repo_root: str) -> str | None:
         return load_profile(profile, repo_root).provider if profile else None
     except Exception:  # noqa: BLE001 - a profile since removed: unknown
         return None
+
+
+def _archived_parents(since: float) -> dict[str, str]:
+    """Each agent ``archive`` kept since ``since``, and its
+    parent's id: whose a removed agent was, when ``history_owner`` hasn't it."""
+    parents = {}
+    for path in archive_dir().glob("*.jsonl"):
+        try:
+            with path.open(encoding="utf-8", errors="replace") as lines:
+                for line in lines:
+                    try:
+                        entry = json.loads(line)
+                        if entry["ts"] >= since:
+                            parents.update((a["id"], a["parent_id"]) for a in entry["agents"] if a["parent_id"])
+                    except (ValueError, KeyError, TypeError):
+                        continue
+        except OSError:
+            continue
+    return parents
+
+
+def session_tokens(db: DB, root: Agent) -> int:
+    """Tokens the session led by ``root`` has used so far (cache reads and
+    writes included): its supervisor, workers and reviewers, finished ones
+    too, even after a repo is detached. Counted by agent id, never by
+    branch (a name any session can take again): the agents whose history was
+    written under this session (``history_owner``, which outlives their
+    rows), those still here, its tasks' workers and archived descendants."""
+    from brindle import identity_lock
+
+    if db.get_workspace(root.workspace_id) is None:
+        return 0
+    ids, queue = {root.id}, [root.id]
+    while queue:
+        for child in db.children(queue.pop()):
+            ids.add(child.id)
+            queue.append(child.id)
+    ids |= db.history_owned(root.id)
+    edges = list(_archived_parents(root.created_at).items())
+    edges.extend((t.agent_id, t.caller_id) for t in db.list_tasks() if t.agent_id and t.caller_id)
+    while found := {child for child, parent in edges if parent in ids} - ids:   # a removed worker may have assigned
+        ids |= found
+    # A turn commits its row and mark together, and pruning moves a row into the
+    # carried total in one step. Read all at the same point, then release the
+    # snapshot before walking transcripts.
+    with db.snapshot():
+        recorded = db.history_tokens(None, sorted(ids))
+        carried = db.carried_tokens(sorted(ids))
+        live = [(a, db.get_usage_mark(a.id)) for aid in ids if (a := db.get_agent(aid)) is not None]
+    total = carried + sum(tokens_total(t) for rows in recorded.values() for t in rows)
+    for a, mark in live:
+        if identity_lock.locked_by(a.id):
+            continue
+        delta, _ = _delta(mark, a.transcript_path, agent_usage(db, a))
+        total += delta.total if delta else 0
+    return total
 
 
 def share_card(db: DB, root_id: str) -> str:

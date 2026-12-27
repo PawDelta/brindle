@@ -16,12 +16,12 @@ import type { MentionScope } from "../Session/Visuals/Mentions";
 import { useRailWidth } from "../Session/Visuals/ReviewRail";
 import { ChannelHeader } from "./ChannelHeader";
 import { conflictOf } from "./conflict";
-import { LibraryLink, isLinkablePlan, planMentions, useLinkableDocs } from "./LibraryLink";
+import { LibraryLink, planMentions, ShareLocalPlan, useLinkableDocs } from "./LibraryLink";
 import { Members } from "./Members";
 import { MessageList, type Chosen } from "./MessageList";
 import { MessageRow } from "./MessageRow";
 import { PendingRow, useAccountGuard, useChatSend } from "./Pending";
-import { ChatPeopleProvider, ShareLinkedPlan, useChatFeature, useDirectoryAccount } from "./people";
+import { ChatPeopleProvider, readPeople, ShareLinkedPlan, useChatFeature, useDirectoryAccount } from "./people";
 import { convTitle, privateTo, useConvTitle, useDirectPeople } from "./sidebarPeople";
 import { useNoSessionsHere } from "./useRepoChannels";
 import { PlansPanel } from "./PlansPanel";
@@ -271,10 +271,20 @@ function Open({ client, row, thread, at, visit, navigate, folded, refresh, onLef
   const channel = row.type === "channel";
   const noSessions = useNoSessionsHere(client, row);
   const privacy = privateTo(useDirectPeople()(row));
-  const loading = !w?.loaded || w.stale || row.behind || w.watermark < Math.max(row.head ?? 0, w.head ?? 0);
+  // A kept window is shown as it is while it is read again.
+  const loading = !w?.loaded || (!w.restored && (w.stale || row.behind || w.watermark < Math.max(row.head ?? 0, w.head ?? 0)));
   const markRead = useReadMarker(client, row);
   const people = useMentionPeople(client, row);
-  const linkable = useLinkableDocs(client, conv, row.state !== "archived");
+  // The whole Library is read only once something needs it: the link picker, or an "@" that offers plans.
+  const [docsWanted, setDocsWanted] = useState(false);
+  const library = useLinkableDocs(client, conv, docsWanted && row.state !== "archived");
+  const linkable = { ...library, refresh: () => { setDocsWanted(true); library.refresh(); } };
+  const mentioning = text.includes("@");
+  useEffect(() => {
+    if (mentioning) linkable.refresh();
+    // refresh is new on each render; only the "@" asks.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [mentioning]);
   const mute = async (muted: boolean) => {
     const next = await client.chatPrefs(conv, { muted }, requireAccount());
     const latest = current();
@@ -288,6 +298,7 @@ function Open({ client, row, thread, at, visit, navigate, folded, refresh, onLef
 
   return (
     <ChatPeopleProvider client={client} conv={conv} channel={channel ? title : undefined} head={row.head} behind={row.behind}>
+      <ShareLocalPlan client={client} sharing={linkable.sharing} closeShare={linkable.closeShare} />
       <section ref={conversation} tabIndex={-1} hidden={conversationHidden} className={conversationHidden ? "hidden" : "flex min-h-0 min-w-0 flex-1 flex-col"}
         aria-label={row.type === "channel" ? `#${title}` : title}>
         <ChannelHeader conv={row} onMembers={() => setMembers(true)}
@@ -320,6 +331,7 @@ function Open({ client, row, thread, at, visit, navigate, folded, refresh, onLef
           openingUnread={openingUnread}
           onEnd={markRead}
           watermark={w?.watermark}
+          restored={w?.restored}
           at={scrollTarget}
           renderRow={(m, continued) => (
             <MessageRow message={m} me={me} continued={continued} threadOpen={root === m.seq} client={client} navigate={requestNavigate} onNotice={addFromNotice(m.seq)}
@@ -338,9 +350,9 @@ function Open({ client, row, thread, at, visit, navigate, folded, refresh, onLef
         <div className="w-full shrink-0 px-6 pb-6 pt-2">
           <Composer compact="message" value={text} onText={setText} onSend={send}
             placeholder={row.state === "archived" ? "This channel is read-only" : `Message ${row.type === "channel" ? "#" : ""}${title}`}
-            draftKey={draftKey} disabled={row.state === "archived"} people={channel ? planMentions(people, linkable, pickLink) : people}
-            above={channel && linked && isLinkablePlan(linked) && <ShareLinkedPlan key={linked.id} client={client} conv={conv} doc={linked.id} />}
-            addSlot={(visible, onClose) => <LibraryLink {...linkable} visible={visible} onClose={onClose} onLink={pickLink} disabled={row.state === "archived"} />} />
+            draftKey={draftKey} disabled={row.state === "archived"} people={planMentions(people, linkable, pickLink)}
+            above={linked && <ShareLinkedPlan key={linked.id} client={client} conv={conv} doc={linked.id} />}
+            addSlot={(visible, onClose) => <LibraryLink {...linkable} client={client} conv={conv} channelDocs={new Set([...linkable.channelDocs, ...(w?.messages ?? []).flatMap((m) => (m.library ?? []).map((d) => d.doc))])} visible={visible} onClose={onClose} onLink={pickLink} disabled={row.state === "archived"} />} />
         </div>
       </section>
       {root !== undefined && !(folded && requestPlan) && <ThreadPanel key={root} client={client} conv={conv} root={root} people={people} linkable={linkable} at={replyAt} onClose={closeThread} folded={folded} navigate={requestNavigate} />}
@@ -420,11 +432,13 @@ const PICKER_MAX = 50;
    organization outside it (a channel only: a direct conversation's members are fixed). Read once a
    conversation opens; until then the picker stays closed. */
 export function useMentionPeople(client: DaemonClient, row: ChatConvDTO): MentionScope | undefined {
-  const [scope, setScope] = useState<{ conv: string; scope: MentionScope } | null>(null);
+  const [scope, setScope] = useState<{ conv: string; swept: number; scope: MentionScope } | null>(null);
+  const swept = useAppState((s) => s.chat.swept);
   const conv = row.conv;
   const channel = row.type === "channel";
   const title = channel ? convTitle(row) : undefined;
   const currentAccount = useDirectoryAccount(conv);
+  const store = useStore();
   const me = useAppState((s) => s.chat.me?.sub);
   const brindle = useChatFeature("brindle");
   /* A member added or removed is an event in the channel's log: the daemon drops its kept directory as it
@@ -434,7 +448,7 @@ export function useMentionPeople(client: DaemonClient, row: ChatConvDTO): Mentio
     let live = true;
     Promise.resolve().then(() => {
       const account = currentAccount();
-      return live && account ? client.chatPeople("", conv, account) : null;
+      return live && account ? readPeople(store, client, conv, account) : null;
     }).then((got) => {
       if (!live || !got || !currentAccount()) return;
       // @brindle is offered in channels only, and only by a server that has it.
@@ -442,7 +456,7 @@ export function useMentionPeople(client: DaemonClient, row: ChatConvDTO): Mentio
       // Who @here reaches: everyone here but the sender. A list the server cut short can't say.
       const reached = channel && (got.people ?? []).length < PICKER_MAX
         ? rows.filter((p) => p.member !== false && !p.ai && p.sub !== me).length : undefined;
-      setScope({ conv, scope: { repliesReach: false, here: channel, channel: title, askElsewhere: !channel && brindle,
+      setScope({ conv, swept, scope: { repliesReach: false, here: channel, channel: title, askElsewhere: !channel && brindle,
         notified: reached,
         people: rows.filter((p) => p.member !== false || channel)
           .map((p) => ({ key: p.sub!, name: p.handle!, full: p.name && p.name !== p.handle ? p.name : undefined, ai: p.ai,
@@ -451,6 +465,7 @@ export function useMentionPeople(client: DaemonClient, row: ChatConvDTO): Mentio
       // The picker stays closed; a typed @handle still goes as text.
     });
     return () => { live = false; };
-  }, [client, conv, channel, title, currentAccount, me, brindle, head, behind]);
-  return scope?.conv === conv ? scope.scope : undefined;
+  }, [store, client, conv, channel, title, currentAccount, me, brindle, head, behind, swept]);
+  // People read before rows may have been lost are not offered.
+  return scope?.conv === conv && scope.swept === swept ? scope.scope : undefined;
 }

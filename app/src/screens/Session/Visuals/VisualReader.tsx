@@ -4,18 +4,19 @@
    Esc pressed inside the page reaches the host as the page's brindle.esc.
 
    The page is in a labelled "sandboxed · no network" border, so nothing it draws passes for
-   brindle's own. A choice it posts only highlights an option in the answer bar; the answer goes
+   brindle's own (a kept doc's reader, `bleed`, draws no border). A choice it posts only highlights an option in the answer bar; the answer goes
    from the bar's Send, a real click on host chrome, with an option id or the person's own
    text. Messages from any other visual, or an older revision, are dropped. */
 
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ComponentType, type ReactNode, type RefObject } from "react";
+import { useTopEffect } from "../../../lib/inFront";
 import { DaemonError, type DaemonClient, type VisualDTO } from "../../../api/client";
 import { isTauri } from "@tauri-apps/api/core";
 import { clipboardAttachments, listenForDrops, type Attachment } from "../../../api/attachments";
 import { LoadingButton } from "../../../components/LoadingButton";
 import { button, field, main, mono } from "../../../components/ui";
 import type { PlanDocClient, PlansClient, VisualsClient } from "./client";
-import { BackButton, KeepButton, VisualAuthor, fileAttachment, fileName, message, useEscBack, useMarkVisualRead } from "./chrome";
+import { BackButton, BackOwnsEscape, KeepButton, VisualAuthor,fileAttachment, fileName, message, useEscBack, useMarkVisualRead } from "./chrome";
 import { PlanReader } from "./PlanReader";
 import { VisualFrame, ZoomControls, frameMessage, sameSource, useZoom, zoomKey, zoomWheel, type VisualFrameProps, type VisualSource } from "./frame";
 import { ExportButton } from "./ExportButton";
@@ -30,10 +31,19 @@ let lastSnapshotAttempt = Date.now();
 const nextSnapshotAttempt = () => ++lastSnapshotAttempt;
 
 /* The reader's frame and chrome, the session's and Knowledge's (read-only) alike. */
-export function ReaderChrome({ title, source, missing, meta, actions, onBack, backLabel = "Back", asking, onChoice, footer, Frame = VisualFrame, exportClient, repo, bleed, inline }: {
+export function ReaderChrome({ title, source, missing, meta, actions, onBack, backLabel = "Back", asking, onChoice, footer, Frame = VisualFrame, exportClient, repo, bleed, inline, panel, frameKey, onEscape, onStep }: {
   inline?: (zoom: number, snapshotRequest: number, onSnapshot: (html: string) => void) => ReactNode;
-  /* The frame takes the whole area under the toolbar: no padding, border or rounding. */
+  /* A kept doc's own reader: the page takes the whole area under the toolbar (no padding, border
+     or label), with `meta` beside the title and the zoom in the toolbar, before the actions. */
   bleed?: boolean;
+  /* Beside the page, under it where the reader is narrow (HistoryPanel). */
+  panel?: ReactNode;
+  /* A change loads the page again where the source alone wouldn't say it changed. */
+  frameKey?: string;
+  /* What Esc does instead of going back. */
+  onEscape?(): void;
+  /* Up or down pressed inside a page that had nothing to scroll. */
+  onStep?(dir: "up" | "down"): void;
   exportClient?: ExportClient;
   repo?: string;
   title: string;
@@ -58,13 +68,14 @@ export function ReaderChrome({ title, source, missing, meta, actions, onBack, ba
   const [snapshot, setSnapshot] = useState<Snapshot | null>(null);
   const [snapshotRequest, setSnapshotRequest] = useState(0);
   const asked = useRef(0);
-  const back = useEscBack(onBack);
+  const back = useEscBack(onEscape ?? onBack);
   const [exporting, setExporting] = useState(false);
   const answered = (next: Snapshot) => { if (next.attempt === asked.current) setSnapshot(next); };
   const posted = (data: unknown, from: VisualSource) => {
     if (!source || !sameSource(from, source)) return;
     const m = frameMessage(data);
     if (m?.type === "brindle.esc") back.current();
+    else if (m?.type === "brindle.step") onStep?.(m.dir);
     else if (m?.type === "choice") onChoice?.(m.option);
     else if (m?.type === "brindle.zoom") step({ dir: m.dir, factor: m.factor, x: m.x, y: m.y });
     else if (m?.type === "brindle.snapshot") answered({ source: from, attempt: m.attempt, html: m.html });
@@ -92,8 +103,9 @@ export function ReaderChrome({ title, source, missing, meta, actions, onBack, ba
   useEffect(() => {
     if (!document.activeElement || document.activeElement === document.body) root.current?.focus({ preventScroll: true });
   }, []);
+  const zoomControls = source && <ZoomControls zoom={zoom} onZoom={step} />;
   return (
-    <div ref={root} tabIndex={-1} className="flex min-h-0 min-w-0 flex-1 flex-col outline-none" data-testid="visual-reader"
+    <div ref={root} tabIndex={-1} className="@container/history flex min-h-0 min-w-0 flex-1 flex-col outline-none" data-testid="visual-reader"
       onKeyDown={(event) => {
         const dir = zoomKey(event.nativeEvent);
         if (!dir) return;
@@ -102,9 +114,13 @@ export function ReaderChrome({ title, source, missing, meta, actions, onBack, ba
       }}>
       {/* One toolbar: Back (Esc) and the title on the left, the visual's own actions on the right. */}
       <header className={`flex flex-wrap items-center gap-x-2 gap-y-1 px-s2 ${bleed ? "py-1.5" : "pt-2.5"}`}>
-        <BackButton onBack={onBack} label={backLabel} asking={asking} />
+        <BackOwnsEscape.Provider value={!onEscape}><BackButton onBack={onBack} label={backLabel} asking={asking} /></BackOwnsEscape.Provider>
         <span className="mx-1 h-5 w-px bg-line" aria-hidden />
-        <h2 className="min-w-0 flex-1 truncate text-[15px] font-semibold tracking-[-0.01em]">{title}</h2>
+        <div className="flex min-w-0 flex-1 items-baseline gap-3">
+          <h2 className="min-w-0 truncate text-[15px] font-semibold tracking-[-0.01em]">{title}</h2>
+          {bleed && <span className="min-w-0 truncate text-[13px] text-ink-2">{meta}</span>}
+        </div>
+        {bleed && <span className={`${mono} mr-2 text-[11px] text-ink-3`}>{zoomControls}</span>}
         {actions}
         {exportClient && source?.kind === "session" && <ExportButton key={`${source.id}:${source.rev}`} client={exportClient} repo={repo}
           open={exporting} onOpenChange={setExporting}
@@ -112,17 +128,21 @@ export function ReaderChrome({ title, source, missing, meta, actions, onBack, ba
           snapshotFailed={!!current && "failed" in current}
           onRequestSnapshot={() => { asked.current = nextSnapshotAttempt(); setSnapshot(null); setSnapshotRequest(asked.current); }} />}
       </header>
-      <div className={`flex min-h-0 flex-1 flex-col ${bleed ? "" : "p-s2"}`}>
-        <div className={`flex min-h-0 flex-1 flex-col overflow-hidden ${bleed ? "border-t border-line" : "rounded-lg border border-line-strong"}`} data-testid="visual-sandbox" ref={sandbox}>
-          <div className={`${mono} flex items-center justify-between gap-s2 border-b border-line px-s2 py-0.5 text-[11px] text-ink-3`}>
-            <span>sandboxed · no network</span>
-            <span className="flex min-w-0 items-center gap-s2">
-              <span className="truncate">{meta}</span>
-              {source && <ZoomControls zoom={zoom} onZoom={step} />}
-            </span>
+      {/* `contents` with no panel, so opening one never remounts the page. */}
+      <div className={panel ? "flex min-h-0 flex-1 flex-col border-t border-line @min-[900px]/history:flex-row" : "contents"}>
+        <div className={`flex min-h-0 min-w-0 flex-1 flex-col ${bleed ? "" : "p-s2"}`}>
+          <div className={`flex min-h-0 flex-1 flex-col overflow-hidden ${bleed ? (panel ? "" : "border-t border-line") : "rounded-lg border border-line-strong"}`} data-testid="visual-sandbox" ref={sandbox}>
+            {!bleed && <div className={`${mono} flex items-center justify-between gap-s2 border-b border-line px-s2 py-0.5 text-[11px] text-ink-3`}>
+              <span>sandboxed · no network</span>
+              <span className="flex min-w-0 items-center gap-s2">
+                <span className="truncate">{meta}</span>
+                {zoomControls}
+              </span>
+            </div>}
+            {inline ? inline(zoom, snapshotRequest, html => { if (source) answered({ source, attempt: snapshotRequest, html }); }) : source ? <Frame key={`${JSON.stringify(source)}${frameKey ?? ""}`} source={source} title={title} zoom={zoom} zoomAnchor={anchor} onMessage={posted} snapshotRequest={snapshotRequest} covered={exporting} /> : <p className="p-s3 text-sm text-ink-3">{missing ?? "This doc isn't here any more."}</p>}
           </div>
-          {inline ? inline(zoom, snapshotRequest, html => { if (source) answered({ source, attempt: snapshotRequest, html }); }) : source ? <Frame key={JSON.stringify(source)} source={source} title={title} zoom={zoom} zoomAnchor={anchor} onMessage={posted} snapshotRequest={snapshotRequest} covered={exporting} /> : <p className="p-s3 text-sm text-ink-3">{missing ?? "This doc isn't here any more."}</p>}
         </div>
+        {panel}
       </div>
       {footer}
     </div>
@@ -337,7 +357,7 @@ function AnswerBar({ sendRef, client, visual, picked, picks, onPick, onAnswered 
     sendRef.current = visual.answer || visual.answered_in_chat ? null : () => void send();
     return () => { sendRef.current = null; };
   });
-  useEffect(() => {
+  useTopEffect(() => {
     if (visual.answer || visual.answered_in_chat) return;
     const keydown = (event: KeyboardEvent) => {
       if (event.defaultPrevented || event.repeat || event.isComposing || event.ctrlKey || event.metaKey || event.altKey || event.shiftKey) return;

@@ -36,6 +36,7 @@ from brindle import (
     cost,
     doctor,
     git,
+    history,
     kb,
     key_check,
     keys_cmds,
@@ -396,11 +397,25 @@ def _snapshot_rows(db: DB, repo: str | None, read_screens: bool = True) -> list[
     # capture held the rendering and every read queued behind it (the
     # rendering holds SnapshotView's lock). The statuses are as recorded;
     # one the screen corrects is published (view.read_screens_later).
+    cpu_clock = getattr(time, "thread_time", time.monotonic)
+    began = time.monotonic()
+    known_began = time.monotonic()
+    known_cpu = cpu_clock()
     known = view.KnownGit(db)
+    known_wall_ms = (time.monotonic() - known_began) * 1000
+    known_cpu_ms = (cpu_clock() - known_cpu) * 1000
+    render_began = time.monotonic()
+    render_cpu = cpu_clock()
     rows = view.snapshot(db, repo, read_screens=False, known_git=known)
+    render_wall_ms = (time.monotonic() - render_began) * 1000
+    render_cpu_ms = (cpu_clock() - render_cpu) * 1000
     view.warm_later(known.pending)
     if read_screens:
         view.read_screens_later(rows)
+    if (time.monotonic() - began) >= SLOW_SNAPSHOT_READ:
+        log.warning("brindle: snapshot render phases known_git_wall_ms=%.1f known_git_cpu_ms=%.1f "
+                    "view_wall_ms=%.1f view_cpu_ms=%.1f workspaces=%d pending_git=%d",
+                    known_wall_ms, known_cpu_ms, render_wall_ms, render_cpu_ms, len(rows), len(known.pending))
     return rows
 
 
@@ -433,7 +448,9 @@ def session_view(db: DB, request: Request) -> Any:
     """A session's chat in its workspace's row (view.session_entry): what the
     app needs to show its pane the moment the session is back after a restart.
     It never waits on the shared snapshot's rendering (SnapshotView.lock),
-    which is seconds per read while the other sessions come back."""
+    which is seconds per read while the other sessions come back.
+    ``?tokens=1`` adds ``session_tokens``, asked for when the usage hover
+    opens (it reads transcripts, so no other read does)."""
     root = db.get_agent(request.path_params["root"])
     if root is None or root.parent_id:
         raise ServiceError("not_found", "no such session", 404)
@@ -441,6 +458,8 @@ def session_view(db: DB, request: Request) -> Any:
     row = view.session_entry(db, root, panes, owners)
     if row is None:
         raise ServiceError("not_found", "the session has no checkout", 404)
+    if request.query_params.get("tokens"):
+        row["session_tokens"] = history.session_tokens(db, root)
     return WorkspaceDTO.model_validate(row).to_json()
 
 

@@ -237,6 +237,8 @@ export interface DaemonData {
      shows in the next read; a new file joins the list, a deleted one
      leaves it); without one, sessionReview's fixed patch is served. */
   sessionBase: Record<string, Record<string, string>>;
+  /* session_tokens on GET /sessions/{root}/view?tokens=1, by root; none: an engine that doesn't send it. */
+  sessionTokens: Record<string, number>;
   /* The person's permission store (permissions.Store, GET /permissions):
      the preset, the unmatched setting, every rule and saved action, and
      per-rule prompt counts over the last day. */
@@ -1222,6 +1224,7 @@ export class FakeDaemon {
   visualRows: import("../api/client").VisualDTO[] = [];
   /* Visuals kept from sessions (GET /kept-visuals). */
   keptVisualRows: import("../api/client").KeptVisualDTO[] = [];
+  keptVisualPages: Record<string, (Omit<import("../api/client").KeptVisualVersion, "saved"> & { html: string | null })[]> = {};
   readonly visualDismissals: { id: string; rev: number }[] = [];
   /* The permission requests POST /inbox/{id}/permission answered, in order. */
   readonly permissionAnswers: { agent: string; request: string; choice: string }[] = [];
@@ -1333,6 +1336,7 @@ export class FakeDaemon {
       sessionReview: {},
       sessionFiles: {},
       sessionBase: {},
+      sessionTokens: {},
       policy: { preset: "autonomous", unmatched: "allow", rules: FAKE_PRESETS.autonomous.rules(), saved: [], prompts: {} },
       asks: [],
       ...data,
@@ -1393,7 +1397,7 @@ export class FakeDaemon {
       const ws = d.workspaces.find((w) => w.agents?.some((a) => a.id === root));
       if (!ws) return error("not_found", "the session has no checkout", 404);
       this.sessionViews.push(root);
-      return json({ ...ws, agents: ws.agents?.filter((a) => a.id === root) });
+      return json({ ...ws, agents: ws.agents?.filter((a) => a.id === root), ...(query.tokens ? { session_tokens: d.sessionTokens[root] } : {}) });
     }
     // The checkout's files as `git ls-files` lists them: sessionFiles' paths, sorted.
     if (what === "tree") return json({ root_id: root, branch: review.branch, files: Object.keys(d.sessionFiles[root] ?? {}).sort() });
@@ -4574,6 +4578,18 @@ export class FakeDaemon {
     if ((m = path.match(/^\/providers\/([^/]+)\/connection$/))) return this.connectionOf(m[1]);
     if ((m = path.match(/^\/sessions\/([^/]+)\/visuals$/))) return json(this.visualRows.filter((v) => v.session === m![1]));
     if (path === "/kept-visuals") return json(this.keptVisualRows);
+    const keptPage = /^\/kept-visuals\/([^/]+)\/(versions|html)$/.exec(path);
+    if (keptPage) {
+      const pages = this.keptVisualPages[decodeURIComponent(keptPage[1])];
+      if (!pages) return error("not_found", "No kept doc", 404);
+      if (keptPage[2] === "versions") return json({
+        current_rev: pages[0]?.html != null ? pages[0].rev : null,
+        versions: pages.map(({ html, ...version }) => ({ ...version, saved: html !== null })),
+      });
+      const page = query.rev === undefined ? pages[0] : pages.find(({ rev }) => rev === Number(query.rev));
+      return page?.html == null ? error("not_found", "No saved page", 404)
+        : new Response(page.html, { headers: { "Content-Type": "text/html" } });
+    }
     // A Library design shared from here: its plan's visual (routes_visuals.library_design_plan).
     if ((m = path.match(/^\/library\/designs\/([^/]+)\/plan$/))) {
       const plan = this.libraryPlans.get(m[1]);

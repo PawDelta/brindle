@@ -32,7 +32,7 @@ export function AppUpdateCard({ item, updates, openUrl }: { item: AppUpdateItem;
   };
   const pending = item.kind === "pending";
   return (
-    <article className={`${card} relative grid max-w-[960px] gap-y-1 py-[11px] pl-[18px] pr-[14px] before:absolute before:bottom-[10px] before:left-0 before:top-[10px] before:w-[2px] before:rounded-sm before:opacity-80 before:bg-pass`} aria-label="App update" data-testid="app-update-card" data-kind={item.kind}>
+    <article className={`${card} relative grid gap-y-1 py-[11px] pl-[18px] pr-[14px] before:absolute before:bottom-[10px] before:left-0 before:top-[10px] before:w-[2px] before:rounded-sm before:opacity-80 before:bg-pass`} aria-label="App update" data-testid="app-update-card" data-kind={item.kind}>
       <div className="font-mono text-[10.5px] uppercase tracking-[0.06em] text-pass">update</div>
       <div className="text-[13.5px] font-semibold leading-[1.35]">{pending ? `brindle ${item.version} is installed` : `Updated to brindle ${item.version}`}</div>
       {pending && <div className="text-[12.5px] leading-[1.45] text-ink-2">It starts the next time brindle opens; restart whenever suits you.</div>}

@@ -1,4 +1,5 @@
-import { useEffect, useId, useRef, useState, type ReactNode, type RefObject } from "react";
+import { useId,useRef, useState, type ReactNode, type RefObject } from "react";
+import { useTopEffect } from "../../lib/inFront";
 import { useDismiss } from "../useDismiss";
 import { CheckIcon, ChevronDownIcon, SlidersIcon } from "../../components/icons";
 import { CalendarIcon, ImageIcon, MoreIcon, SparkleIcon, UndoIcon } from "../icons";
@@ -219,7 +220,7 @@ export function WhenBar({ doc, whenText, emailWhen, canChange, changing, onChang
   const chip = useRef<HTMLDivElement>(null);
   const primaryButton = useRef<HTMLButtonElement>(null);
   useDismiss(!!panel, onChange, chip, sheet);
-  useEffect(() => {
+  useTopEffect(() => {
     if (!primary) return;
     const onKey = (e: KeyboardEvent) => {
       if (e.key !== "Enter" || !(e.metaKey || e.ctrlKey) || e.repeat) return;

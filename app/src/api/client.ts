@@ -625,6 +625,13 @@ export interface VisualDTO {
 }
 
 /* Knowledge › Kept visuals: a copy kept from a session, readable after the session is gone. */
+export interface KeptVisualVersion {
+  rev: number;
+  at: number | null;
+  by: string | null;
+  saved: boolean;
+}
+
 export interface KeptVisualDTO {
   id: string;
   title: string;
@@ -705,6 +712,7 @@ export interface DocHistoryEntry {
   version: number | null;
   source?: string;
   changed?: string[];
+  summary?: { kind: "added" | "removed" | "changed"; text: string }[];
   /* A revision of a draft that was discarded: kept in history. */
   discarded?: boolean;
   observed?: boolean;
@@ -722,8 +730,8 @@ export interface DocRevisionComparison {
   document?: { id: string; title: string; markdown: string }[];
   changes: {
     section: string;
-    before: { title: string; markdown: string; kind?: string; caption?: string } | null;
-    after: { title: string; markdown: string; kind?: string; caption?: string } | null;
+    before: { title: string; markdown: string; kind?: string; caption?: string | null } | null;
+    after: { title: string; markdown: string; kind?: string; caption?: string | null } | null;
     spans: { kind: string; before_start: number; before_end: number; start: number; end: number; before: string; after: string }[];
   }[];
 }
@@ -1007,6 +1015,8 @@ export interface LocalPlanDraft {
 
 export interface AnalysisDoc {
   id: string;
+  /** Stage captured when a chat draft links this document. */
+  chat_stage?: string;
   draft?: LocalPlanDraft;
   /* The plan this device can archive or restore from the Library. */
   local_plan_id?: string;
@@ -2399,6 +2409,12 @@ export class DaemonClient {
     return this.get<WorkspaceDTO>(`${this.sessionPath(root)}/view`);
   }
 
+  /* The session's tokens so far, finished workers and reviewers included; null from an older engine.
+     Read when asked (it reads transcripts), never with the snapshot. */
+  sessionTokens(root: string) {
+    return this.get<WorkspaceDTO>(`${this.sessionPath(root)}/view`, { tokens: "1" }).then((ws) => ws.session_tokens ?? null);
+  }
+
   /* null when the session has no goal set. */
   goal(repo: string, root?: string) {
     return this.get<GoalDTO | null>("/goal", { repo, root });
@@ -2542,6 +2558,15 @@ export class DaemonClient {
   chatLibraryLinks(doc: string, account?: ChatAccount) {
     return this.get<{ links: ChatLibraryLinkDTO[]; review?: ChatLibraryReviewDTO | null }>(
       `/chat/library/${encodeURIComponent(doc)}/links`, expectedAccount(account));
+  }
+
+  /* The same for several documents in one request: `docs` answers each one the engine could read. An engine
+     without `also` answers for the first alone, with no `docs` (api/libraryReads). */
+  chatLibraryLinksMany(docs: string[], account?: ChatAccount) {
+    const [first, ...also] = docs;
+    return this.get<Awaited<ReturnType<DaemonClient["chatLibraryLinks"]>>
+      & { docs?: Record<string, Awaited<ReturnType<DaemonClient["chatLibraryLinks"]>>> }>(
+      `/chat/library/${encodeURIComponent(first)}/links`, { ...expectedAccount(account), also: also.join(",") });
   }
 
   /* Team chat r2: a channel's board order (saved whole from the version read; 409 `conflict` carries the
@@ -2922,8 +2947,12 @@ export class DaemonClient {
   }
 
   /* One revision's page, as the engine serves it: the list leaves pages out. */
-  async visualPage(id: string, rev: number): Promise<string> {
-    const response = await this.fetchImpl(this.url(`/visuals/${encodeURIComponent(id)}/r/${rev}`), {
+  visualPage(id: string, rev: number): Promise<string> {
+    return this.pageHtml(`/visuals/${encodeURIComponent(id)}/r/${rev}`);
+  }
+
+  private async pageHtml(path: string, query?: Query): Promise<string> {
+    const response = await this.fetchImpl(this.url(path, query), {
       headers: { Authorization: `Bearer ${this.token}` },
     });
     if (!response.ok) throw new DaemonError("not_found", response.statusText, response.status);
@@ -3597,6 +3626,14 @@ export class DaemonClient {
 
   keptVisual(id: string) {
     return this.get<KeptVisualDTO>(`/kept-visuals/${encodeURIComponent(id)}`);
+  }
+
+  keptVisualVersions(id: string) {
+    return this.get<{ current_rev?: number | null; versions: KeptVisualVersion[] }>(`/kept-visuals/${encodeURIComponent(id)}/versions`);
+  }
+
+  keptVisualPage(id: string, rev?: number) {
+    return this.pageHtml(`/kept-visuals/${encodeURIComponent(id)}/html`, { rev });
   }
 
   /* The Library's saved plans, with local session drafts when requested. */

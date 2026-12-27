@@ -5,6 +5,8 @@
 
 import { createRoot } from "react-dom/client";
 import App from "../src/App";
+import { content } from "../src/web/libraryView";
+import { compare } from "../src/web/revisions";
 import { PtyViewsProvider } from "../src/api/ptyView";
 import { THEME_KEY, applyTheme } from "../src/components/ThemeToggle";
 import { markOnboarded } from "../src/api/providers";
@@ -191,7 +193,7 @@ if (params.get("doc") === "spine") {
     anchor: anchored("context", plan.sections[0].markdown, "Three customers have asked for push notifications") });
 }
 // Release visual pass (shots/release-shots.mjs), with ?doc=spine: &history=1 gives the plan four
-// revisions (the History menu, its Restore, the full history page), &resolved=1 resolved comments in
+// revisions (History panel and Restore), &resolved=1 resolved comments in
 // the margin, &long=1 long titles in the left column, &gate=ready a shared plan whose approvals are in.
 // &live=1 is a Library live draft (Restore refused), set below, after the share block.
 const history = params.get("history") === "1";
@@ -203,34 +205,37 @@ if (history) {
   const back = (steps: string, attempts: number) => `Retries back off exponentially (${steps}) with jitter. After ${attempts} attempts the row moves to \`dead_letter\`.`;
   retriesAt.push(back("10s, 1m, 5m", 3), back("10s, 1m, 5m, 30m", 4), back("10s, 1m, 5m, 30m, 2h", 5), current);
   const names = ["The first proposal", "A longer backoff schedule", "Five tries before the dead-letter log", "Six tries, and 4xx fails at once"];
-  plan = { ...plan, rev: retriesAt.length, revisions: retriesAt.map((_, i) => ({ rev: i + 1, title: names[i], author: i % 2 ? "person" : "supervisor", source: i % 2 ? "edit" : "proposal", at: now - 3600 * (retriesAt.length - i), changed: ["proposed-design"] })) };
-  historyRows.push(...retriesAt.map((_, i) => ({ rev: i + 1, actor: i % 2 ? "person" : "supervisor", at: now - 3600 * (retriesAt.length - i), source: i % 2 ? "edit" : "proposal" })));
-  const proposed = plan.sections.find((s) => s.id === "proposed-design")!;
-  const sectionsAt = (rev: number) => plan.sections.map((s) => (s.id === "proposed-design" ? { ...s, markdown: `${first}\n\n${retriesAt[rev - 1]}` } : s));
-  const at = (rev: number) => ({ rev, lede: plan.lede, sections: sectionsAt(rev), markdown: "", decisions: plan.decisions, split: [], ask: plan.ask ?? "" });
+  const day = 86400;
+  const times = [now - 5 * day, now - 3 * day, now - day, now];
+  plan = { ...plan, rev: retriesAt.length, revisions: retriesAt.map((_, i) => ({ rev: i + 1, title: names[i], author: i % 2 ? "person" : "supervisor", source: i % 2 ? "edit" : "proposal", at: times[i], changed: ["proposed-design"] })) };
+  historyRows.push(...retriesAt.map((_, i) => ({ rev: i + 1, actor: i % 2 ? "person" : "supervisor", at: times[i], source: i % 2 ? "edit" : "proposal" })));
+  const sections = retriesAt.map((steps, i) => {
+    const parts = plan.sections.map(s => s.id === "proposed-design" ? { ...s, markdown: `${first}\n\n${steps}` } : s);
+    if (i === 0) parts.push({ id: "scheduled", title: "Scheduled replay", markdown: "Replay failed events every night." });
+    if (i === 1) parts.push({ id: "manual", title: "Manual replay", markdown: "Let the team replay a failed event." });
+    return parts;
+  });
+  const at = (rev: number) => ({ rev, ...content({ ...plan, sections: sections[rev - 1] }) });
+  const comparison = (rev: number) => compare(at(rev), rev > 1 ? at(rev - 1) : null);
   historyMethods = {
     planHistory: async () => ({ events: [
-      ...historyRows.map((r) => ({ id: `r${r.rev}`, kind: "revision" as const, actor: r.actor, at: r.at, rev: r.rev, version: null, source: r.source, changed: ["proposed-design"] })),
-      { id: "f1", kind: "freeze" as const, actor: "supervisor", at: now - 3600 * 2.5, rev: null, version: 1 },
-      { id: "s1", kind: "sign_off" as const, actor: "teammate:u_maya", at: now - 3600 * 2.2, rev: null, version: 1 },
+      ...historyRows.map((r) => ({ id: `r${r.rev}`, kind: "revision" as const, actor: r.actor, at: r.at, rev: r.rev, version: null, source: r.source,
+        summary: r.rev > 1 ? comparison(r.rev).changes.map(({ before, after, spans }) => {
+          if (!before || !after) return { kind: after ? "added" : "removed", text: (after ?? before)!.title };
+          const size = (span: typeof spans[number]) => Math.max(span.before.trim().length, span.after.trim().length);
+          const offset = spans.length ? spans.reduce((a, b) => size(a) > size(b) ? a : b).start : 0;
+          const sentence = after.markdown.lastIndexOf(". ", offset);
+          return { kind: "changed", text: sentence < 0 ? after.markdown : "…" + after.markdown.slice(sentence + 2) };
+        }) : undefined })),
+      { id: "f1", kind: "freeze" as const, actor: "supervisor", at: times[1] + 3600, rev: null, version: 1 },
+      { id: "s1", kind: "sign_off" as const, actor: "teammate:u_maya", at: times[1] + 7200, rev: null, version: 1 },
     ] }),
-    planRevisionChanges: async (_id: string, rev: number) => {
-      const after = sectionsAt(rev).find((s) => s.id === proposed.id)!;
-      const before = rev > 1 ? sectionsAt(rev - 1).find((s) => s.id === proposed.id)! : null;
-      let start = 0;
-      let tail = 0;
-      if (before) {
-        while (start < before.markdown.length && before.markdown[start] === after.markdown[start]) start++;
-        while (tail < before.markdown.length - start && tail < after.markdown.length - start && before.markdown.at(-1 - tail) === after.markdown.at(-1 - tail)) tail++;
-      }
-      return { revision: at(rev), previous: rev > 1 ? at(rev - 1) : null, baseline_available: true,
-        changes: before ? [{ section: after.id, before: { title: before.title, markdown: before.markdown }, after: { title: after.title, markdown: after.markdown },
-          spans: [{ kind: "replace", before_start: start, before_end: before.markdown.length - tail, start, end: after.markdown.length - tail, before: before.markdown.slice(start, before.markdown.length - tail), after: after.markdown.slice(start, after.markdown.length - tail) }] }] : [] };
-    },
-    restorePlan: async (_id: string, rev: number) => {
+    planRevisionChanges: async (_id: string, rev: number) => comparison(rev),
+    restorePlan: async (_id: string, _latest: number, rev: number) => {
+      sections.push(sections[rev - 1]);
       retriesAt.push(retriesAt[rev - 1]);
       historyRows.push({ rev: retriesAt.length, actor: "person", at: Date.now() / 1000, source: "restore" });
-      return (plan = { ...plan, rev: retriesAt.length, sections: sectionsAt(retriesAt.length), revisions: [...plan.revisions!, { rev: retriesAt.length, author: "person", source: "restore", at: Date.now() / 1000, changed: ["proposed-design"] }] });
+      return (plan = { ...plan, rev: retriesAt.length, sections: sections[rev - 1], revisions: [...plan.revisions!, { rev: retriesAt.length, author: "person", source: "restore", at: Date.now() / 1000, changed: ["proposed-design"] }] });
     },
   };
 }

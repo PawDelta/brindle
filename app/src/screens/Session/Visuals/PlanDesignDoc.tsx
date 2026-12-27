@@ -10,6 +10,7 @@
    No worker split or file lists: brindle handles the split once the plan is approved. */
 
 import { createContext, memo, useContext, useEffect, useLayoutEffect, useRef, useState, type FormEvent, type ReactNode, type RefObject } from "react";
+import { useTopEffect } from "../../../lib/inFront";
 import { createPortal } from "react-dom";
 import { usePlanDraft, useReplyDraft } from "./planDrafts";
 import type { Plan } from "../../../api/client";
@@ -124,7 +125,7 @@ export function Menu({ label, buttonClass, place, panelClass = "", open, onOpenC
       window.removeEventListener("scroll", position, true);
     };
   }, [open, avoid]);
-  useEffect(() => {
+  useTopEffect(() => {
     if (!open) return;
     const away = (e: MouseEvent) => {
       if (box.current && !box.current.contains(e.target as Node) && !panel.current?.contains(e.target as Node)) onOpenChange(false);

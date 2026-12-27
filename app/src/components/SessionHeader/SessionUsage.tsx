@@ -1,9 +1,9 @@
 /* The session header's usage reading, beside Token saving and Pause: the plan usage of the provider the
    agent on screen runs on, by name ("Claude 41%" beside a small meter), from the same reads Account › Usage
-   and Agents use. Quiet while there is room; near a limit it names the window that is filling and when it
-   resets, and at a limit says so in red. A second provider joins it only when that one is running low or at
-   its limit. Hover or focus keeps the full plan details available, even when the session has no inline
-   reading. A click opens Account › Usage. */
+   and Agents use. Quiet while there is room; near a limit it names the window that is filling, and at a
+   limit says so in red. A second provider joins it only when that one is running low or at its limit.
+   Hover or focus keeps the full plan details available, even when the session has no inline reading: when
+   each window resets, and the session's tokens so far. A click opens Account › Usage. */
 
 import { useContext, useEffect, useId, useState, type ReactNode } from "react";
 import type { ProviderUsage, Usage } from "../../api/client";
@@ -11,13 +11,11 @@ import { DaemonContext } from "../../api/context";
 import { connected } from "../../api/providers";
 import type { AgentDTO, Forecast } from "../../api/schema";
 import type { Route } from "../../routes";
-import { fullest, nowSeconds, planWindows, providerName, resets, when, WARN } from "../../screens/Account/usage";
+import { fullest, nowSeconds, planWindows, providerName, when, WARN } from "../../screens/Account/usage";
+import { tokenCount } from "../../screens/Session/Native/Header";
 import { useProviders } from "../../store/providers";
 import { UsageContext, weeklyReading, type WeeklyReading } from "../../store/usage";
 import { TIP } from "../ui";
-
-/* The reset time only matters once the weekly window is close to full. */
-const RESET_SHOWN_FROM = 80;
 
 /* A provider's status, from the same read Agents uses: on track, running low (token saving is on for it:
    a forecast alone warns of nothing), a confirmed limit, or unknown (neutral). The words go with the colour. */
@@ -45,8 +43,41 @@ function groupedWeekly(provider: ProviderUsage): WeeklyReading | undefined {
   return { provider: provider.provider, used: top.used, resetsAt: top.resets_at };
 }
 
-/* The reading's accessible name: each provider's name, status and % used, then where a click goes. */
-const usageLabel = (shown: ShownProvider[]) => [...shown.map((s) => `${providerName(s.provider)} ${STATUS_LABEL[s.status]}${s.used != null ? `, ${Math.round(s.used)}% used` : ""}`), "Open Account Usage"].join(". ");
+/* The window the inline words are about when the provider's own line doesn't name it: a 5-hour (or other)
+   window that is filling or at its limit, beside the weekly reading that line carries. */
+interface Bound {
+  provider: string;
+  name: string;
+  /* % used of it; null for a limit no window accounts for. */
+  used: number | null;
+  resetsAt: number;
+}
+
+function boundWindow(own: ShownProvider | undefined, live: ProviderUsage | undefined): Bound | null {
+  if (!own || !live) return null;
+  let window = null;
+  if (own.status === "limit") {
+    const at = live.limited_until ?? own.resetsAt;
+    window = planWindows(live).find((w) => w.resets_at === at) ?? null;
+    // No window resets then: the limit's own time still has to be said.
+    if (!window && at != null && at !== own.resetsAt) return { provider: own.provider, name: "Limit", used: null, resetsAt: at };
+  } else {
+    const top = fullest(live);
+    if (top && top.used >= WARN) window = top;
+  }
+  if (window?.resets_at == null || (window.name === "weekly" && window.resets_at === own.resetsAt)) return null;
+  return { provider: own.provider, name: `${window.name} limit`, used: window.used, resetsAt: window.resets_at };
+}
+
+const boundWords = (bound: Bound, now: number) => `${bound.name} resets ${when(bound.resetsAt, now)}`;
+
+/* The reading's accessible name: each provider's name, status and % used, the window the reading is about
+   when that isn't the weekly one, then where a click goes. Resets are the hover's, its description. */
+const usageLabel = (shown: ShownProvider[], bound: Bound | null) => [
+  ...shown.map((s) => `${providerName(s.provider)} ${STATUS_LABEL[s.status]}${s.used != null ? `, ${Math.round(s.used)}% used` : ""}`),
+  ...(bound?.used != null ? [`${bound.name} ${Math.round(bound.used)}% used`] : []),
+  "Open Account Usage",
+].join(". ");
 
 /* The run-out of the window that governs the forecast (not an overage-buffered window that doesn't bind). */
 function exhaustionOf(forecast?: Forecast): number | null {
@@ -124,18 +155,40 @@ function useSessionUsage(repo: string, provider: string | undefined, sessionProv
   return { own, second, shown, live, warning, failed: reports && failed, checking };
 }
 
-/* On hover or focus: each provider's full name, status, % used, projected run-out and reset. */
-function UsageTip({ id, shown, open }: { id: string; shown: ShownProvider[]; open: boolean }) {
+/* The session's tokens, asked for each time the hover opens. Null (no line) from an older engine or after a
+   failed read; an answer for another session is dropped. */
+function useSessionTokens(root: string | undefined, open: boolean): number | null {
+  const client = useContext(DaemonContext);
+  const [read, setRead] = useState<{ root: string; tokens: number | null } | null>(null);
+  useEffect(() => {
+    if (!client || !root || !open) return;
+    let current = true;
+    void client.sessionTokens(root).then(
+      (tokens) => { if (current) setRead({ root, tokens }); },
+      () => { if (current) setRead(null); },
+    );
+    return () => { current = false; };
+  }, [client, root, open]);
+  return read && read.root === root ? read.tokens : null;
+}
+
+/* On hover or focus: each provider's full name, status, % used, projected run-out and reset, then the
+   session's tokens. */
+function UsageTip({ id, shown, bound, root, open }: { id: string; shown: ShownProvider[]; bound: Bound | null; root?: string; open: boolean }) {
   const now = nowSeconds();
+  const tokens = useSessionTokens(root, open);
   return (
     <span role="tooltip" id={id} hidden={!open} className={`${TIP} right-0 top-full mt-2 py-2 font-normal`} data-testid="usage-tip">
       {shown.map((s) => (
         <span key={s.provider} className="block" data-testid="usage-provider" data-provider={s.provider} data-state={s.status}>
           <b className="font-semibold">{providerName(s.provider)}</b> · {STATUS_LABEL[s.status]}{s.used != null && <> · {Math.round(s.used)}% used</>}
           {s.status === "warn" && s.exhaustsAt != null && <> · May run out {when(s.exhaustsAt, now)}</>}
-          {s.resetsAt != null && <> · Resets {when(s.resetsAt, now)}</>}
+          {/* With no weekly reading, the line's only reset is the limit's, which the named window then says. */}
+          {s.resetsAt != null && !(s.used == null && bound?.provider === s.provider && bound.resetsAt === s.resetsAt) && <> · Resets {when(s.resetsAt, now)}</>}
+          {bound?.provider === s.provider && <> · {boundWords(bound, now)}</>}
         </span>
       ))}
+      {tokens != null && <span className="block" data-testid="usage-tokens">This session · {tokenCount(tokens)} tokens</span>}
     </span>
   );
 }
@@ -145,23 +198,23 @@ const TONE_TEXT: Record<Tone, string> = { ok: "text-ink-2", warn: "font-medium t
 /* The Account page's meter, smaller: grey while there is room, ink when close, red at the limit. */
 const TONE_FILL: Record<Tone, string> = { ok: "bg-ink-3", warn: "bg-ink", limit: "bg-fail" };
 
-const resetWords = (at: number | null | undefined, now: number) => (at != null ? ` · resets ${resets(at, now)}` : "");
-
 /* The reading's words and how full its meter is: the weekly window while there is room; the window that is
-   filling once one is close; the limit once it is reached. */
+   filling once one is close; the limit once it is reached. When a window resets is the hover's to say. */
 function reading(own: ShownProvider, live: ProviderUsage | undefined, now: number): { text: string; used: number | null } {
   const name = providerName(own.provider);
-  if (own.status === "limit") return { text: `${name} limit reached${resetWords(live?.limited_until ?? own.resetsAt, now)}`, used: 100 };
+  if (own.status === "limit") return { text: `${name} limit reached`, used: 100 };
   const top = live ? fullest(live) : null;
-  if (top && top.used >= WARN) return { text: `${name} ${Math.round(top.used)}% of ${top.name} limit${resetWords(top.resets_at, now)}`, used: top.used };
+  if (top && top.used >= WARN) return { text: `${name} ${Math.round(top.used)}% of ${top.name} limit`, used: top.used };
   if (own.used == null) return { text: `${name} ${STATUS_LABEL[own.status].toLowerCase()}`, used: null };
   const percent = `${name} ${Math.round(own.used)}%`;
   if (own.status === "warn" && own.exhaustsAt != null) return { text: `${percent} · may run out ${when(own.exhaustsAt, now)}`, used: own.used };
-  return { text: own.used >= RESET_SHOWN_FROM ? `${percent}${resetWords(own.resetsAt, now)}` : percent, used: own.used };
+  return { text: percent, used: own.used };
 }
 
-export function SessionUsage({ repo, agent, sessionProvider = agent?.provider, onOpen }: {
+export function SessionUsage({ repo, root, agent, sessionProvider = agent?.provider, onOpen }: {
   repo: string;
+  /* The session's root agent, whose tokens the hover counts. */
+  root?: string;
   /* The agent on screen; none while no agent is shown. */
   agent?: Pick<AgentDTO, "provider" | "route"> | null;
   /* The supervisor's provider for the card when the selected agent has no plan reading. */
@@ -176,9 +229,10 @@ export function SessionUsage({ repo, agent, sessionProvider = agent?.provider, o
   // A provider with no weekly reading says nothing while all is well: the header already names its model.
   const said = own && (own.used != null || tone !== "ok") ? reading(own, live, nowSeconds()) : null;
   const state = said ? "reading" : checking ? "checking" : failed ? "failed" : shown.length ? "details" : "none";
-  if (state === "none") return null;
+  // With no session there is nothing to count; with one, the button stays for its tokens on hover.
+  if (state === "none" && root == null) return null;
   return (
-    <UsageButton shown={shown} provider={own?.provider ?? shown[0]?.provider ?? provider}
+    <UsageButton shown={shown} bound={boundWindow(own, live)} root={root} provider={own?.provider ?? shown[0]?.provider ?? provider}
       state={state} tone={said ? tone : undefined} onOpen={onOpen}>
       {said ? (
         <>
@@ -199,10 +253,12 @@ export function SessionUsage({ repo, agent, sessionProvider = agent?.provider, o
   );
 }
 
-function UsageButton({ shown, provider, state, tone, onOpen, children }: {
+function UsageButton({ shown, bound, root, provider, state, tone, onOpen, children }: {
   shown: ShownProvider[];
+  bound: Bound | null;
+  root?: string;
   provider?: string;
-  state: "reading" | "checking" | "failed" | "details";
+  state: "reading" | "checking" | "failed" | "details" | "none";
   tone?: Tone;
   onOpen?(): void;
   children: ReactNode;
@@ -210,14 +266,15 @@ function UsageButton({ shown, provider, state, tone, onOpen, children }: {
   const tipId = useId();
   const [hovered, setHovered] = useState(false);
   const [focused, setFocused] = useState(false);
-  const hasTip = shown.length > 0;
+  // A session's tokens are a tip of their own, so the button has one even with no plan reading.
+  const tipped = shown.length > 0 || root != null;
   return (
     <button
       type="button"
       className={`relative inline-flex h-7 flex-none items-center gap-2 whitespace-nowrap rounded-md px-2 text-[12.5px] tabular-nums hover:bg-surface-2 focus-visible:outline-2 focus-visible:outline-ink ${tone ? TONE_TEXT[tone] : "text-ink-3"}`}
-      aria-label={state === "reading" || state === "details" ? usageLabel(shown) : undefined}
-      aria-describedby={hasTip ? tipId : undefined}
-      title={hasTip ? undefined : "Open Account Usage"}
+      aria-label={state === "reading" || state === "details" ? usageLabel(shown, bound) : undefined}
+      aria-describedby={tipped ? tipId : undefined}
+      title={tipped ? undefined : "Open Account Usage"}
       data-testid="session-usage"
       data-provider={provider}
       data-state={state}
@@ -229,7 +286,7 @@ function UsageButton({ shown, provider, state, tone, onOpen, children }: {
       onBlur={() => setFocused(false)}
     >
       {children}
-      {hasTip && <UsageTip id={tipId} shown={shown} open={hovered || focused} />}
+      {tipped && <UsageTip id={tipId} shown={shown} bound={bound} root={root} open={hovered || focused} />}
     </button>
   );
 }

@@ -1883,7 +1883,7 @@ describe("visuals", () => {
     view.rerender(reader({ ...row, rev: 3 }));
     await latest(settled(3));
     await act(async () => replies[1](atPhase({ ...plan, rev: 2 }, "approved")));
-    expect(screen.getByTestId("plan-rev").textContent).toBe("rev 3");
+    expect(screen.getByTestId("plan-doc").dataset.revision).toBe("3");
     expect(screen.getByTestId("plan-approve")).toBeTruthy();
     // Reopened later, a decided plan shows the alternative the person sent, not the supervisor's.
     view.unmount();
@@ -2233,7 +2233,7 @@ describe("export snapshot", () => {
     else {
       const client = new FakeDaemon().client();
       vi.spyOn(client, "keptVisuals").mockResolvedValue([keptRow]);
-      render(<KeptVisuals client={client} />);
+      render(<StoreContext.Provider value={createAppStore()}><KeptVisuals client={client} /></StoreContext.Provider>);
       fireEvent.click(await screen.findByTestId("kept-k_1"));
     }
   };

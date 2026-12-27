@@ -30,7 +30,8 @@
 //!
 //! What a visual says comes back through one bridge: the prelude forwards the
 //! page's `parent.postMessage({type: "choice", option})` (a top-level webview
-//! is its own parent, so the message lands on the page itself), `brindle.esc`
+//! is its own parent, so the message lands on the page itself), `brindle.esc`,
+//! `brindle.step`
 //! and `brindle.snapshot` as a POST to `<own URL>/message`, which this handler
 //! relays to the app's main webview as a `visual:message` event. The host
 //! talks to the page with [`post`], a `message` event whose origin is
@@ -54,9 +55,11 @@ pub const MAX_BYTES: usize = 2 * 1024 * 1024;
 
 /// The message types a page may send the host. Anything else is dropped.
 /// `brindle.snapshot.failed` is the page saying the snapshot asked for can't be posted.
-const FORWARDED: [&str; 5] = ["choice", "brindle.esc", "brindle.snapshot", "brindle.snapshot.failed", "brindle.zoom"];
+const FORWARDED: [&str; 6] = ["choice", "brindle.esc", "brindle.step", "brindle.snapshot", "brindle.snapshot.failed", "brindle.zoom"];
 /// The messages that answer the host's ask for a snapshot, and only once it asked.
 const SNAPSHOT_ANSWERS: [&str; 2] = ["brindle.snapshot", "brindle.snapshot.failed"];
+/// All an older version of a kept visual may send: what History needs. It is only looked at, never answered.
+const FROM_OLDER_KEPT: [&str; 3] = ["brindle.esc", "brindle.step", "brindle.zoom"];
 
 /// The event the main webview gets for each message a visual sends.
 pub const MESSAGE_EVENT: &str = "visual:message";
@@ -89,7 +92,7 @@ pub fn handler_origin() -> String {
 #[serde(tag = "kind", rename_all = "lowercase")]
 pub enum VisualRef {
     Revision { id: String, rev: u32 },
-    Kept { id: String },
+    Kept { id: String, #[serde(skip_serializing_if = "Option::is_none")] rev: Option<u32> },
 }
 
 impl VisualRef {
@@ -97,7 +100,8 @@ impl VisualRef {
     pub fn daemon_route(&self) -> String {
         match self {
             VisualRef::Revision { id, rev } => format!("/v1/visuals/{id}/r/{rev}"),
-            VisualRef::Kept { id } => format!("/v1/kept-visuals/{id}/html"),
+            VisualRef::Kept { id, rev: None } => format!("/v1/kept-visuals/{id}/html"),
+            VisualRef::Kept { id, rev: Some(rev) } => format!("/v1/kept-visuals/{id}/html?rev={rev}"),
         }
     }
 
@@ -105,7 +109,8 @@ impl VisualRef {
     pub fn path(&self) -> String {
         match self {
             VisualRef::Revision { id, rev } => format!("/{id}/r{rev}"),
-            VisualRef::Kept { id } => format!("/kept/{id}"),
+            VisualRef::Kept { id, rev: None } => format!("/kept/{id}"),
+            VisualRef::Kept { id, rev: Some(rev) } => format!("/kept/{id}/r{rev}"),
         }
     }
 
@@ -118,13 +123,14 @@ impl VisualRef {
     pub fn label(&self) -> String {
         match self {
             VisualRef::Revision { id, rev } => format!("visual:{id}:r{rev}"),
-            VisualRef::Kept { id } => format!("visual:kept:{id}"),
+            VisualRef::Kept { id, rev: None } => format!("visual:kept:{id}"),
+            VisualRef::Kept { id, rev: Some(rev) } => format!("visual:kept:{id}:r{rev}"),
         }
     }
 
     pub fn id(&self) -> &str {
         match self {
-            VisualRef::Revision { id, .. } | VisualRef::Kept { id } => id,
+            VisualRef::Revision { id, .. } | VisualRef::Kept { id, .. } => id,
         }
     }
 
@@ -141,7 +147,7 @@ impl VisualRef {
         if !Self::valid_id(self.id()) {
             return Err(format!("not a visual id: {:?}", self.id()));
         }
-        if let VisualRef::Revision { rev, .. } = &self {
+        if let VisualRef::Revision { rev, .. } | VisualRef::Kept { rev: Some(rev), .. } = &self {
             if *rev == 0 || *rev > 999_999_999 {
                 return Err(format!("not a revision: {rev}"));
             }
@@ -160,7 +166,7 @@ pub enum Ask {
 }
 
 /// Parse a request's method and URL as the handler receives it: the path is
-/// `/<id>/r<n>` or `/kept/<id>`, optionally followed by `/message` for a
+/// `/<id>/r<n>`, `/kept/<id>` or `/kept/<id>/r<n>`, optionally followed by `/message` for a
 /// POST, with nothing else: no `..`, no further segment, no query. Only the
 /// handler's origin (Windows' page spelling never reaches it, see
 /// [`handler_origin`]; arriving unreverted it would be a spoof).
@@ -173,14 +179,19 @@ pub fn parse_request(method: &str, url: &Url) -> Result<Ask, String> {
     }
     let segments: Vec<&str> = url.path().trim_start_matches('/').split('/').collect();
     let (target, rest) = match segments.as_slice() {
-        ["kept", id, rest @ ..] => (VisualRef::Kept { id: (*id).to_string() }, rest),
-        [id, rev, rest @ ..] => {
+        ["kept", id] | ["kept", id, "message"] => (VisualRef::Kept { id: (*id).to_string(), rev: None }, &segments[2..]),
+        ["kept", id, rev, rest @ ..] | [id, rev, rest @ ..] => {
             let digits = rev.strip_prefix('r').ok_or_else(|| format!("not a revision: {rev:?}"))?;
             if digits.is_empty() || !digits.bytes().all(|b| b.is_ascii_digit()) || digits.starts_with('0') {
                 return Err(format!("not a revision: {rev:?}"));
             }
             let rev: u32 = digits.parse().map_err(|_| format!("not a revision: {rev:?}"))?;
-            (VisualRef::Revision { id: (*id).to_string(), rev }, rest)
+            let id = (*id).to_string();
+            if segments[0] == "kept" {
+                (VisualRef::Kept { id, rev: Some(rev) }, rest)
+            } else {
+                (VisualRef::Revision { id, rev }, rest)
+            }
         }
         _ => return Err(format!("not a visual path: {:?}", url.path())),
     };
@@ -267,6 +278,7 @@ pub fn prelude(own: &VisualRef) -> String {
     let zoom_script = include_str!("visual_zoom.js").trim();
     let theme_script = include_str!("visual_theme.js").trim();
     let bridge_script = include_str!("visual_bridge.js").trim();
+    let step_script = include_str!("visual_step.js").trim();
     format!(
         r#"(() => {{
   "use strict";
@@ -293,6 +305,8 @@ pub fn prelude(own: &VisualRef) -> String {
   document.addEventListener("keydown", (event) => {{ if (event.key === "Escape") send({{ type: "brindle.esc" }}); }}, true);
   // Zoom: keys, wheel and pinch inside the page, and keeping the zoomed-around point in place (visual_zoom.js).
   ({zoom_script})(send);
+  // Up and down the page has no use for go to the host, for History (visual_step.js).
+  ({step_script})(send);
   // The app's light or dark, not the system's: the host's brindle.theme says which (visual_theme.js).
   ({theme_script})();
 }})();"#,
@@ -415,6 +429,9 @@ impl Sandbox {
                 let kind = message.get("type").and_then(Value::as_str).unwrap_or("");
                 if !FORWARDED.contains(&kind) {
                     return refuse(StatusCode::BAD_REQUEST, "not a message type the host takes");
+                }
+                if matches!(target, VisualRef::Kept { rev: Some(_), .. }) && !FROM_OLDER_KEPT.contains(&kind) {
+                    return refuse(StatusCode::FORBIDDEN, "an older version is only looked at");
                 }
                 // Only a valid answer to the standing attempt consumes the host's ask: an
                 // answer or an Esc arriving meanwhile (each request has its own thread), or a
@@ -778,7 +795,7 @@ pub fn deliver_to_main<R: Runtime>(app: Arc<OnceLock<AppHandle<R>>>) -> impl Fn(
 
 // ---- the commands the reader (app/src) calls ----
 
-/// Open a visual (`rev` given) or a kept visual (`rev` absent) in the window
+/// Open a visual (`rev` given) or a kept visual (optionally at `kept_rev`) in the window
 /// that asked, at `bounds`. Answers the child's label. Async: creating a
 /// webview from a synchronous command deadlocks on Windows.
 #[tauri::command]
@@ -787,11 +804,12 @@ pub async fn visual_open<R: Runtime>(
     sandbox: State<'_, Sandbox>,
     id: String,
     rev: Option<u32>,
+    kept_rev: Option<u32>,
     bounds: Bounds,
 ) -> Result<String, String> {
     let visual = match rev {
         Some(rev) => VisualRef::Revision { id, rev },
-        None => VisualRef::Kept { id },
+        None => VisualRef::Kept { id, rev: kept_rev },
     };
     let webview = open(&window, &sandbox, visual, bounds)?;
     Ok(webview.label().to_string())
@@ -1421,9 +1439,11 @@ mod tests {
         let v = |id: &str, rev| VisualRef::Revision { id: id.into(), rev };
         let accepted = [
             ("GET", "/v_8f2c/r2", Ask::Page(v("v_8f2c", 2))),
-            ("GET", "/kept/v_8f2c", Ask::Page(VisualRef::Kept { id: "v_8f2c".into() })),
+            ("GET", "/kept/v_8f2c", Ask::Page(VisualRef::Kept { id: "v_8f2c".into(), rev: None })),
+            ("GET", "/kept/v_8f2c/r1", Ask::Page(VisualRef::Kept { id: "v_8f2c".into(), rev: Some(1) })),
             ("POST", "/v_8f2c/r2/message", Ask::Message(v("v_8f2c", 2))),
-            ("POST", "/kept/v_8f2c/message", Ask::Message(VisualRef::Kept { id: "v_8f2c".into() })),
+            ("POST", "/kept/v_8f2c/message", Ask::Message(VisualRef::Kept { id: "v_8f2c".into(), rev: None })),
+            ("POST", "/kept/v_8f2c/r1/message", Ask::Message(VisualRef::Kept { id: "v_8f2c".into(), rev: Some(1) })),
         ];
         for (method, path, want) in accepted {
             assert_eq!(parse_request(method, &url(path)), Ok(want), "{method} {path}");
@@ -1439,7 +1459,9 @@ mod tests {
             ("GET", "/v_8f2c/r9999999999"),
             ("GET", "/v_8f2c"),                  // no revision
             ("GET", "/kept"),                    // no id
-            ("GET", "/kept/v_8f2c/r1"),
+            ("GET", "/kept/v_8f2c/r0"),
+            ("GET", "/kept/v_8f2c/rx"),
+            ("GET", "/kept/v_8f2c/r1/extra"),
             ("GET", "/v.8f2c/r1"),               // an id is [A-Za-z0-9_-]
             ("GET", "/v_8f2c/r2?d=secret"),      // never a query
             ("GET", "/kept/kept"),
@@ -1543,7 +1565,7 @@ mod tests {
         let delivered: Arc<Mutex<Vec<Delivery>>> = Default::default();
         let log = delivered.clone();
         let sandbox = Sandbox::new(move |d| log.lock().unwrap().push(d));
-        let kept = VisualRef::Kept { id: "k_1".into() };
+        let kept = VisualRef::Kept { id: "k_1".into(), rev: None };
         arm_with(sandbox.sink.clone(), &kept, || panic!("loaded with no blocker"), |_armed| Err("gone".into()));
         told_once_of_failure(&delivered.lock().unwrap(), &kept);
     }
@@ -1609,6 +1631,31 @@ mod tests {
             })
             .collect();
         assert_eq!(kinds, ["choice", "brindle.esc", "brindle.snapshot", "brindle.snapshot.failed", "brindle.snapshot"]);
+    }
+
+    #[test]
+    fn an_older_kept_version_sends_the_host_only_what_history_needs() {
+        let app = tauri::test::mock_app();
+        let delivered: Arc<Mutex<Vec<Delivery>>> = Default::default();
+        let log = delivered.clone();
+        let sandbox = Sandbox::new(move |d| log.lock().unwrap().push(d));
+        let visual = VisualRef::Kept { id: "k_1".into(), rev: Some(2) };
+        let label = visual.label();
+        sandbox.bind(&label, &visual).unwrap();
+        let no_pages = |_: &AppHandle<tauri::test::MockRuntime>, _: &VisualRef| Err::<Upstream, String>("no pages here".into());
+        let post = |path: &str, body: &str| sandbox.handle(app.handle(), &label, request("POST", path, body), &no_pages).status();
+
+        assert_eq!(post("/kept/k_1/r2/message", r#"{"type":"brindle.step","dir":"up"}"#), StatusCode::NO_CONTENT);
+        assert_eq!(post("/kept/k_1/r2/message", r#"{"type":"choice","option":"B"}"#), StatusCode::FORBIDDEN);
+        // Even one the host asked for.
+        sandbox.want_snapshot(&label, 1).unwrap();
+        assert_eq!(post("/kept/k_1/r2/message", r#"{"type":"brindle.snapshot","attempt":1,"html":"<p>old</p>"}"#), StatusCode::FORBIDDEN);
+        // Another version's path, or the latest's, isn't this webview's.
+        assert_eq!(post("/kept/k_1/r1/message", r#"{"type":"brindle.esc"}"#), StatusCode::FORBIDDEN);
+        assert_eq!(post("/kept/k_1/message", r#"{"type":"choice","option":"B"}"#), StatusCode::FORBIDDEN);
+
+        let message = serde_json::json!({ "type": "brindle.step", "dir": "up" });
+        assert_eq!(*delivered.lock().unwrap(), [Delivery::Message { label: label.clone(), visual, message }]);
     }
 
     #[test]
