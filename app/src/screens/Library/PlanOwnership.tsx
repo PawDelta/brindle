@@ -493,7 +493,7 @@ export function OwnershipActions({ docId, ownership, parts, rev, asBuilt = false
       const branches = lastRelease.branches?.length ?? 0;
       lines.push({ state: "released", text: `Released by ${nameOf(lastRelease.by, viewer, who)}: ${done} merged${branches ? `, ${branches} unfinished branch${branches === 1 ? "" : "es"} named for the next owner` : ""}.` });
       if (lastRelease.reason) lines.push({ state: "admin-reason", text: `An admin released it. Reason: ${lastRelease.reason}` });
-      if (lastRelease.note) lines.push({ state: "release-note", text: `Their note: ${lastRelease.note}` });
+      if (lastRelease.note) lines.push({ state: "release-note", text: `${lastRelease.reason ? "Note from the last holder" : "Their note"}: ${lastRelease.note}` });
     }
   }
 
