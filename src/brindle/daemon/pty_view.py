@@ -34,6 +34,7 @@ from __future__ import annotations
 
 import asyncio
 import bisect
+import contextlib
 import dataclasses
 import itertools
 import json
@@ -918,6 +919,7 @@ class ControlView:
         self._settle: threading.Timer | None = None     # the view's size waiting to stand SETTLE
         self._settle_count = 0                      # sizes that waited: the latest is the one sent
         self._sizing = False                        # a size of the view's not yet sent to psmux
+        self._taking = False                        # the window is to be sized on the layout asked for
         self._history: list[bytes] = []             # the pane's history rows, as kept
         self._narrowest = width                     # the narrowest the pane was when they were captured
         self._hidden: list[tuple[int, int]] = []    # rows of it not shown: earlier copies of a redraw
@@ -1225,15 +1227,19 @@ class ControlView:
             had, self._laid = self._laid, (right - left + 1, whole)
             took = before and sidebar and had == (self.size[0], whole) and self._laid < had
             came_or_went = (before and before[0]) != (sidebar and sidebar[0])
+            taking, self._taking = self._taking, False
             if came_or_went or took or sidebar != before and self._width > self.size[0]:
                 self._resize()
+            elif taking and not self._sizing:
+                with contextlib.suppress(OSError, ValueError):      # as _sized
+                    self._fit()
 
     def _settled(self, count: int) -> None:
         with self._lock:
             if count != self._settle_count:     # a newer size is waiting its own SETTLE
                 return
             self._settle, self._settled_writes = None, self._writes
-        self._ask("state", "before")
+        self._ask("layout", "state", "before")      # the sidebar can have gone to another window since
 
     def _sized(self) -> None:
         """The view's size to psmux, now that the history before it is kept: unless a
@@ -1263,13 +1269,15 @@ class ControlView:
             self._send(("refresh-client", "-C", f"{window}:{cols}x{rows}"))
             return
         wide, percent = self.dialect.beside_sidebar(cols, SIDEBAR_COLUMNS)
-        self._send(("refresh-client", "-C", f"{window}:{_clamp(wide)}x{rows}"),
+        self._send(("refresh-client", "-C", f"{window}:{wide}x{rows}"),
                    ("resize-pane", "-t", self._sidebar[0], "-x", str(percent)))
 
     def take(self) -> None:
-        """The person is at the view: the window is sized to it, unless a size of its own is on its way."""
+        """The person is at the view: the window is sized to it, unless a size of its own is on its way.
+        On the layout as it is by then: the sidebar follows the person, and can have left it."""
         if not self._sizing:
-            self.fit()
+            self._taking = True
+            self._ask("layout")
 
     def _crop(self) -> Crop:
         """No columns hidden: only the pane's own output is shown, never a sidebar beside it.

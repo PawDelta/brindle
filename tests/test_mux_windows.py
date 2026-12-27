@@ -980,8 +980,18 @@ def test_a_chat_beside_the_sidebar_has_the_views_columns(control, psmux, monkeyp
     control.replies["display-message"] = state(width=160)
     now(beside(side=20))                    # its border dragged: the chat is wider than the view
     assert sized() == (150, True)
-    now(beside().splitlines(True)[1], b"%window-close @1\n")
+    alone = beside().splitlines(True)[1]
+    now(alone, b"%window-close @1\n")
     assert sized() == (150, False)
+    # The sidebar follows the person: it can come or go before psmux has said so.
+    control.replies["list-panes"] = beside()
+    view.take()
+    assert sized() == (150, True)
+    view.resize(1000, 40)                   # the widest view: the window is wider still
+    assert sized() == (1000, True)
+    control.replies["list-panes"] = alone
+    view.resize(120, 40)
+    assert sized() == (120, False)
     view.close()
 
 

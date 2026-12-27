@@ -1832,7 +1832,7 @@ def task_file_agents() -> dict[Path, str]:
 
 def agent_task_files(agent_id: str) -> list[str]:
     """``agent_id``'s task files, which it may read without asking."""
-    return [str(path) for path, owner in task_file_agents().items() if owner == agent_id]
+    return sorted(str(path) for path, owner in task_file_agents().items() if owner == agent_id)
 
 
 def _replace_json(config: str, data: dict, mode: int) -> None:
@@ -2393,10 +2393,13 @@ class ClaudeCode(Provider):
         # session, and a message delivered later would reach it through the waiter's
         # hook text, which Claude Code cuts to a 2,000-character preview past 10,000.
         # A document question runs with no tools to read it with: it stays inline.
-        if ctx.mode != "doc_question" and (path := _long_task(ctx, argv, prompt)):
+        if ctx.mode != "doc_question":
             allowed = argv.index("--allowedTools") + 1
-            argv[allowed] += f",Read({_rule_path(path)})"    # outside the worktree: never a prompt to answer
-            prompt = _task_pointer(path)
+            # Outside the worktree: never a prompt to answer. A resumed conversation names an earlier one.
+            argv[allowed] += "".join(f",Read({_rule_path(p)})" for p in agent_task_files(ctx.agent_id))
+            if path := _long_task(ctx, argv, prompt):
+                argv[allowed] += f",Read({_rule_path(path)})"
+                prompt = _task_pointer(path)
         if prompt:
             argv.append(prompt)
         return argv
@@ -3710,13 +3713,19 @@ class Codex(Provider):
         # Codex has no system-prompt flag; lead each launch's message with the
         # profile, including when resuming a conversation.
         first = "\n\n".join(p for p in (ctx.profile.prompt, ctx.initial_prompt, NO_BROWSER_NOTE) if p)
+
+        def readable(argv: list[str], path: str) -> list[str]:
+            # Codex's sandbox reads any file by default; the person's own
+            # profile under brindle's may not, so name this one file.
+            table = f"permissions.{CODEX_PROFILE}.filesystem="
+            return [f"{a[:-1]}{'' if a.endswith('{}') else ','}{json.dumps(path)}=\"read\"}}"
+                    if a.startswith(table) else a for a in argv]
+
+        for path in agent_task_files(ctx.agent_id):     # a resumed conversation names an earlier one
+            argv = readable(argv, path)
         if first:
             if path := _long_task(ctx, argv, first):
-                # Codex's sandbox reads any file by default; the person's own
-                # profile under brindle's may not, so name this one file.
-                table = f"permissions.{CODEX_PROFILE}.filesystem="
-                argv = [f"{a[:-1]}{'' if a.endswith('{}') else ','}{json.dumps(path)}=\"read\"}}"
-                        if a.startswith(table) else a for a in argv]
+                argv = readable(argv, path)
                 first = _task_pointer(path)
             argv.append(first)
         return argv
@@ -3996,7 +4005,18 @@ class OpenCode(Provider):
         # One read of the person's mode and the repo's policy for the whole launch,
         # so the permission block and the flags below can never disagree.
         launch = opencode.launch_for(ctx.profile, ctx.cwd)
-        argv = ["env", "OPENCODE_CONFIG_CONTENT=" + json.dumps(opencode.config(ctx, launch))]
+
+        def settings() -> str:
+            # OpenCode asks for a file outside the project by its folder
+            # (external_directory "<folder>/*"), so the grant is the agent's own
+            # task folder, as a read dir of this launch. Whenever there is one: a
+            # resumed conversation names the file an earlier launch wrote.
+            own, profile = _task_folder() / ctx.agent_id, ctx.profile
+            if own.is_dir():
+                profile = replace(profile, read_dirs=[*(profile.read_dirs or []), os.path.realpath(own)])
+            return "OPENCODE_CONFIG_CONTENT=" + json.dumps(opencode.config(replace(ctx, profile=profile), launch))
+
+        argv = ["env", settings()]
         if launch.policy:   # the plugin asks brindle before each tool call
             argv.append("BRINDLE_OPENCODE_POLICY=1")
         if launch.unasked:
@@ -4012,12 +4032,7 @@ class OpenCode(Provider):
         if prompt := ctx.initial_prompt:
             # Sent as the first message once the TUI is up, MCP servers connected.
             if path := _long_task(ctx, [*argv, "--prompt"], prompt, own_folder=True):
-                # OpenCode asks for a file outside the project by its folder
-                # (external_directory "<folder>/*"), so the grant is the
-                # agent's own task folder, as a read dir of this launch.
-                folder = os.path.realpath(os.path.dirname(path))
-                profile = replace(ctx.profile, read_dirs=[*(ctx.profile.read_dirs or []), folder])
-                argv[1] = "OPENCODE_CONFIG_CONTENT=" + json.dumps(opencode.config(replace(ctx, profile=profile), launch))
+                argv[1] = settings()
                 prompt = _task_pointer(path)
             argv += ["--prompt", prompt]
         return argv

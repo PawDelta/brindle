@@ -2,6 +2,7 @@
 the hooks calling back, with no POSIX shell anywhere. Windows is forced, so
 these run on every platform."""
 
+import dataclasses
 import io
 import json
 import os
@@ -184,6 +185,9 @@ def test_a_long_first_message_reaches_the_other_clis_on_windows(db, ws, tmp_path
     with open(path, encoding="utf-8", newline="") as f:
         assert f.read() == whole
     folder = os.path.dirname(path)
+    # Resumed with nothing new to say, it can read the file its conversation names.
+    argv = cli.command(dataclasses.replace(ctx, initial_prompt="", resume="s1"))
+    assert not providers.task_files(argv)
     if name == "codex":
         [table] = [a.split("=", 1)[1] for a in argv
                    if a.startswith(f"permissions.{providers.CODEX_PROFILE}.filesystem=")]
@@ -235,7 +239,9 @@ def test_a_task_of_any_length_reaches_claude_code_on_windows(db, ws, monkeypatch
     with open(path, encoding="utf-8", newline="") as f:
         assert f.read() == task
     # Read without a permission prompt nobody would answer.
-    assert f"Read({providers._rule_path(path)})" in argv[argv.index("--allowedTools") + 1].split(",")
+    resumed = ClaudeCode().command(LaunchContext("w1", profile, "", mode="assign", cwd=ws.path, resume="s1"))
+    for launch in (argv, resumed):
+        assert f"Read({providers._rule_path(path)})" in launch[launch.index("--allowedTools") + 1].split(",")
     # The CLI exits (the session pauses): a resume says only to continue, so the file stays.
     monkeypatch.setattr(spawn.signal, "signal", lambda *a: None)
     assert pane_run.main("-", [sys.executable, "-c", "", *argv[1:]]) == 0
