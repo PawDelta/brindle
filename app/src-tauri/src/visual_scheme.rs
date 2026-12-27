@@ -58,6 +58,8 @@ pub const MAX_BYTES: usize = 2 * 1024 * 1024;
 const FORWARDED: [&str; 6] = ["choice", "brindle.esc", "brindle.step", "brindle.snapshot", "brindle.snapshot.failed", "brindle.zoom"];
 /// The messages that answer the host's ask for a snapshot, and only once it asked.
 const SNAPSHOT_ANSWERS: [&str; 2] = ["brindle.snapshot", "brindle.snapshot.failed"];
+/// All an older version of a kept visual may send: what History needs. It is only looked at, never answered.
+const FROM_OLDER_KEPT: [&str; 3] = ["brindle.esc", "brindle.step", "brindle.zoom"];
 
 /// The event the main webview gets for each message a visual sends.
 pub const MESSAGE_EVENT: &str = "visual:message";
@@ -164,7 +166,7 @@ pub enum Ask {
 }
 
 /// Parse a request's method and URL as the handler receives it: the path is
-/// `/<id>/r<n>` or `/kept/<id>` (also `/kept/<id>/r<n>` for GET only), optionally followed by `/message` for a
+/// `/<id>/r<n>`, `/kept/<id>` or `/kept/<id>/r<n>`, optionally followed by `/message` for a
 /// POST, with nothing else: no `..`, no further segment, no query. Only the
 /// handler's origin (Windows' page spelling never reaches it, see
 /// [`handler_origin`]; arriving unreverted it would be a spoof).
@@ -196,7 +198,7 @@ pub fn parse_request(method: &str, url: &Url) -> Result<Ask, String> {
     let target = target.checked()?;
     match (method, rest) {
         ("GET", []) => Ok(Ask::Page(target)),
-        ("POST", ["message"]) if !matches!(target, VisualRef::Kept { rev: Some(_), .. }) => Ok(Ask::Message(target)),
+        ("POST", ["message"]) => Ok(Ask::Message(target)),
         _ => Err(format!("not a visual request: {method} {:?}", url.path())),
     }
 }
@@ -427,6 +429,9 @@ impl Sandbox {
                 let kind = message.get("type").and_then(Value::as_str).unwrap_or("");
                 if !FORWARDED.contains(&kind) {
                     return refuse(StatusCode::BAD_REQUEST, "not a message type the host takes");
+                }
+                if matches!(target, VisualRef::Kept { rev: Some(_), .. }) && !FROM_OLDER_KEPT.contains(&kind) {
+                    return refuse(StatusCode::FORBIDDEN, "an older version is only looked at");
                 }
                 // Only a valid answer to the standing attempt consumes the host's ask: an
                 // answer or an Esc arriving meanwhile (each request has its own thread), or a
@@ -1438,6 +1443,7 @@ mod tests {
             ("GET", "/kept/v_8f2c/r1", Ask::Page(VisualRef::Kept { id: "v_8f2c".into(), rev: Some(1) })),
             ("POST", "/v_8f2c/r2/message", Ask::Message(v("v_8f2c", 2))),
             ("POST", "/kept/v_8f2c/message", Ask::Message(VisualRef::Kept { id: "v_8f2c".into(), rev: None })),
+            ("POST", "/kept/v_8f2c/r1/message", Ask::Message(VisualRef::Kept { id: "v_8f2c".into(), rev: Some(1) })),
         ];
         for (method, path, want) in accepted {
             assert_eq!(parse_request(method, &url(path)), Ok(want), "{method} {path}");
@@ -1456,7 +1462,6 @@ mod tests {
             ("GET", "/kept/v_8f2c/r0"),
             ("GET", "/kept/v_8f2c/rx"),
             ("GET", "/kept/v_8f2c/r1/extra"),
-            ("POST", "/kept/v_8f2c/r1/message"),
             ("GET", "/v.8f2c/r1"),               // an id is [A-Za-z0-9_-]
             ("GET", "/v_8f2c/r2?d=secret"),      // never a query
             ("GET", "/kept/kept"),
@@ -1626,6 +1631,31 @@ mod tests {
             })
             .collect();
         assert_eq!(kinds, ["choice", "brindle.esc", "brindle.snapshot", "brindle.snapshot.failed", "brindle.snapshot"]);
+    }
+
+    #[test]
+    fn an_older_kept_version_sends_the_host_only_what_history_needs() {
+        let app = tauri::test::mock_app();
+        let delivered: Arc<Mutex<Vec<Delivery>>> = Default::default();
+        let log = delivered.clone();
+        let sandbox = Sandbox::new(move |d| log.lock().unwrap().push(d));
+        let visual = VisualRef::Kept { id: "k_1".into(), rev: Some(2) };
+        let label = visual.label();
+        sandbox.bind(&label, &visual).unwrap();
+        let no_pages = |_: &AppHandle<tauri::test::MockRuntime>, _: &VisualRef| Err::<Upstream, String>("no pages here".into());
+        let post = |path: &str, body: &str| sandbox.handle(app.handle(), &label, request("POST", path, body), &no_pages).status();
+
+        assert_eq!(post("/kept/k_1/r2/message", r#"{"type":"brindle.step","dir":"up"}"#), StatusCode::NO_CONTENT);
+        assert_eq!(post("/kept/k_1/r2/message", r#"{"type":"choice","option":"B"}"#), StatusCode::FORBIDDEN);
+        // Even one the host asked for.
+        sandbox.want_snapshot(&label, 1).unwrap();
+        assert_eq!(post("/kept/k_1/r2/message", r#"{"type":"brindle.snapshot","attempt":1,"html":"<p>old</p>"}"#), StatusCode::FORBIDDEN);
+        // Another version's path, or the latest's, isn't this webview's.
+        assert_eq!(post("/kept/k_1/r1/message", r#"{"type":"brindle.esc"}"#), StatusCode::FORBIDDEN);
+        assert_eq!(post("/kept/k_1/message", r#"{"type":"choice","option":"B"}"#), StatusCode::FORBIDDEN);
+
+        let message = serde_json::json!({ "type": "brindle.step", "dir": "up" });
+        assert_eq!(*delivered.lock().unwrap(), [Delivery::Message { label: label.clone(), visual, message }]);
     }
 
     #[test]
