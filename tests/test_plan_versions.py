@@ -524,6 +524,9 @@ def test_a_discarded_draft_stays_in_history_but_is_no_default_baseline(db, plan,
     revise(db, clock, 5, "Presets per branch.")
     assert compared(4) == (4, 1) and compared(5) == (5, 4)
     assert compared(2) == (2, 1) and compared(3) == (3, 2)      # a discarded revision opens as it did
+    summaries = {e["rev"]: e.get("summary") for e in plan_docs.timeline(db, plan)["events"] if e["kind"] == "revision"}
+    assert summaries[3] == [{"kind": "changed", "text": "Presets per org."}]
+    assert summaries[4] == [{"kind": "changed", "text": "Presets per repo."}]
     for rev, word in ((2, "team."), (3, "org.")):       # asked for by number, each is still a baseline
         chosen = plan_docs.comparison(db, plan, "4", against=rev)
         assert (chosen["revision"]["rev"], chosen["previous"]["rev"]) == (4, rev)

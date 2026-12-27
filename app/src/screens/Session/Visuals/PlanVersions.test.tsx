@@ -143,7 +143,7 @@ it("a step's reply for a revision the reader has moved past is discarded", async
   plan = atPhase(base(2, "Workers run on the customer's machine."), "asking");
   await act(async () => view.rerender(<PlanReader client={client} visual={{ ...visual, rev: 2 }} onBack={() => {}} onChanged={() => {}} />));
   await act(async () => reply(atPhase(base(3), "approved")));
-  expect(screen.getByTestId("plan-rev").textContent).toBe("rev 2");
+  expect(screen.getByTestId("plan-doc").dataset.revision).toBe("2");
   expect(shown().state).toBe("asking");
   expect(screen.queryByTestId("plan-build")).toBeNull();
   expect(screen.getByTestId("plan-approve")).toBeTruthy();

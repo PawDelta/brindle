@@ -1578,10 +1578,16 @@ def record_event(c, plan_id: str, key: str, kind: str, actor: str, at: float,
 def timeline(db: DB, plan_id: str) -> dict:
     """One timeline, newest first. Historical sign-offs survive withdrawal."""
     p = _plan(db, plan_id)
+    revisions = {r["rev"]: r for r in _history(db, p)}
     events = [{"id": f"revision:{r['rev']}", "kind": "revision", "actor": r["author"],
                "rev": r["rev"], "version": None, "at": r["created_at"], "source": r["source"],
                "changed": r["changed"], **({"discarded": True} if r.get("discarded_at") is not None else {})}
-              for r in _history(db, p)]
+              for r in revisions.values()]
+    for event in events:
+        n = event["rev"]
+        previous = revisions.get(_baseline_rev(db, plan_id, n))
+        if previous:
+            event["summary"] = _change_summary(compare_revisions(revisions[n], previous)["changes"])
     events += [{"id": r["event_key"], "observed": bool(r["observed"]),
                 **{k: r[k] for k in ("kind", "actor", "rev", "version", "at")},
                 **({**dict(zip(("decision", "option"), r["event_key"].split(":")[1:3])),
@@ -1615,19 +1621,61 @@ def comparison(db: DB, plan_id: str, rev: Any, against: int | None = None) -> di
         baseline = revision_dto(db, p["id"], str(against))
         require_earlier(n, against)
         return compare_revisions(current, baseline)
+    retained = _baseline_rev(db, plan_id, n)
+    previous = revision_dto(db, plan_id, str(retained)) if retained is not None else None
+    return compare_revisions(current, previous)
+
+
+def _baseline_rev(db: DB, plan_id: str, n: int) -> int | None:
     # After a discard, the next revision was written from the one the plan went back to (record_discard).
     # A discard from before that was recorded: a draft's first revision was written from the version it
     # was opened on (plans.start_draft).
-    retained = db.conn.execute(
+    return db.conn.execute(
         "SELECT COALESCE((SELECT rev FROM plan_history_events WHERE plan_id=? AND event_key=?),"
         " (SELECT v.rev FROM plan_history_events e JOIN plan_versions v ON v.plan_id=e.plan_id"
         " AND v.version=e.version WHERE e.plan_id=? AND e.event_key=?),"
         f" (SELECT MAX(rev) FROM plan_revisions WHERE plan_id=? AND rev<? AND {REVISION}"
         " AND (discarded_at IS NULL OR EXISTS"
         " (SELECT 1 FROM plan_revisions WHERE plan_id=? AND rev=? AND discarded_at IS NOT NULL))))",
-        (p["id"], f"{DISCARD}:{n}", p["id"], f"{DRAFT}:{n}", p["id"], n, p["id"], n)).fetchone()[0]
-    previous = revision_dto(db, plan_id, str(retained)) if retained is not None else None
-    return compare_revisions(current, previous)
+        (plan_id, f"{DISCARD}:{n}", plan_id, f"{DRAFT}:{n}", plan_id, n, plan_id, n)).fetchone()[0]
+
+
+def _change_summary(changes: list[dict]) -> list[dict]:
+    """Name whole sections by title and show the edited line for a word-level change."""
+    summary = []
+
+    def add(kind: str, text: str) -> None:
+        text = " ".join(text.split())
+        summary.append({"kind": kind, "text": text[:159] + "…" if len(text) > 160 else text})
+
+    for change in changes:
+        old, new = change["before"], change["after"]
+        if not old or not new:
+            section = new or old
+            add("added" if new else "removed", section["title"] or section["markdown"])
+            continue
+        if old["title"] != new["title"] or not change["spans"]:
+            add("changed", new["title"])
+        seen = set()
+        for span in change["spans"]:
+            # A single edited line can have many separate word substitutions.
+            inserted = bool(span["after"].strip())
+            body = new["markdown"] if inserted else old["markdown"]
+            offset = span["start"] if inserted else span["before_start"]
+            fragment = span["after"] if inserted else span["before"]
+            offset += len(fragment) - len(fragment.lstrip())
+            start = body.rfind("\n", 0, offset) + 1
+            end = body.find("\n", offset)
+            line = body[start:end if end >= 0 else None].strip()
+            kind = "changed"
+            if not span["before"].strip() and line == fragment.strip():
+                kind = "added"
+            elif not inserted and line == fragment.strip():
+                kind = "removed"
+            if (kind, start) not in seen:
+                seen.add((kind, start))
+                add(kind, line or new["title"])
+    return summary
 
 
 def compare_revisions(current: dict, previous: dict | None) -> dict:

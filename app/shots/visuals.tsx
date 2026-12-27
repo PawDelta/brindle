@@ -191,7 +191,7 @@ if (params.get("doc") === "spine") {
     anchor: anchored("context", plan.sections[0].markdown, "Three customers have asked for push notifications") });
 }
 // Release visual pass (shots/release-shots.mjs), with ?doc=spine: &history=1 gives the plan four
-// revisions (the History menu, its Restore, the full history page), &resolved=1 resolved comments in
+// revisions (History panel and Restore), &resolved=1 resolved comments in
 // the margin, &long=1 long titles in the left column, &gate=ready a shared plan whose approvals are in.
 // &live=1 is a Library live draft (Restore refused), set below, after the share block.
 const history = params.get("history") === "1";
@@ -210,7 +210,8 @@ if (history) {
   const at = (rev: number) => ({ rev, lede: plan.lede, sections: sectionsAt(rev), markdown: "", decisions: plan.decisions, split: [], ask: plan.ask ?? "" });
   historyMethods = {
     planHistory: async () => ({ events: [
-      ...historyRows.map((r) => ({ id: `r${r.rev}`, kind: "revision" as const, actor: r.actor, at: r.at, rev: r.rev, version: null, source: r.source, changed: ["proposed-design"] })),
+      ...historyRows.map((r) => ({ id: `r${r.rev}`, kind: "revision" as const, actor: r.actor, at: r.at, rev: r.rev, version: null, source: r.source,
+        summary: r.rev > 1 ? [{ kind: "changed", text: retriesAt[r.rev - 1] }] : undefined })),
       { id: "f1", kind: "freeze" as const, actor: "supervisor", at: now - 3600 * 2.5, rev: null, version: 1 },
       { id: "s1", kind: "sign_off" as const, actor: "teammate:u_maya", at: now - 3600 * 2.2, rev: null, version: 1 },
     ] }),

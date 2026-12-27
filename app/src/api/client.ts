@@ -713,6 +713,7 @@ export interface DocHistoryEntry {
   version: number | null;
   source?: string;
   changed?: string[];
+  summary?: { kind: "added" | "removed" | "changed"; text: string }[];
   /* A revision of a draft that was discarded: kept in history. */
   discarded?: boolean;
   observed?: boolean;

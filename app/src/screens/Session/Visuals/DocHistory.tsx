@@ -1,16 +1,10 @@
-/* Two lists whose data comes from elsewhere:
-   - History: one timeline of what happened to the doc, newest first (revisions, freezes, reopens,
-     sign-offs, shares), each with who, when and what it touched. Until the reader is given the
-     events (`events` null), the tab says where they will come from.
-   - Work items: the tracker items (Azure Boards, Jira) linked to the design's tasks and passages,
-     under the Tasks tab. Until given (`items` null), the tab says so. */
-
-import { createContext, useCallback, useContext, useEffect, useId, useRef, useState, type CSSProperties, type ReactNode } from "react";
+import { createPortal } from "react-dom";
+import { createContext, Fragment, useContext, useEffect, useId, useRef, useState, type CSSProperties, type ReactNode } from "react";
 import type { DocHistoryEntry, DocRevisionComparison } from "../../../api/client";
 import type { PlanLastReleaseDTO } from "../../../api/schema";
-import { button, label, main, quiet } from "../../../components/ui";
+import { button, label, main } from "../../../components/ui";
 import { StateMark } from "../../../components/StateMark";
-import { HistoryPage, revisionCount, type HistoryPageOptions } from "./HistoryPage";
+import { Avatar } from "./PlanCards";
 
 export interface HistoryEvent {
   id: string;
@@ -28,6 +22,7 @@ export interface HistoryEvent {
   detail?: string;
   /* A revision's number: picking it shows what it changed in the doc. */
   rev?: number;
+  summary?: DocHistoryEntry["summary"];
   saved?: boolean;
   discarded?: boolean;
 }
@@ -44,44 +39,49 @@ export interface WorkItem {
   from?: string;
 }
 
-function DocHistory({ events, latest, actions }: {
-  events: HistoryEvent[] | null;
-  latest: number;
-  actions(rev: number): ReactNode;
+function Timeline({ events, latest, selected, onSelect, saving }: {
+  events: HistoryEvent[]; latest: number; selected: number | null; onSelect(rev: number): void; saving: boolean;
 }) {
-  if (!events) {
-    return (
-      <div className="grid gap-1.5 px-3.5 py-3 text-ink-3" data-testid="doc-history" data-state="pending">
-        <span className={`${label} text-[11px]`}>History</span>
-        <p>Every revision, freeze, reopen and approval will be listed here in order, with who and when. Pick a revision to see what changed.</p>
-      </div>
-    );
-  }
-  if (events.length === 0) return <p className="px-3.5 py-3 text-ink-3" data-testid="doc-history" data-state="empty">Nothing has happened to this plan yet.</p>;
-  return (
-    <ol className="m-0 list-none px-3.5 py-1.5" data-testid="doc-history" data-state="ready">
-      {events.map((e) => {
-        const rev = e.rev;
-        const current = rev === latest;
-        const body = (
-          <div className="grid gap-1.5 py-2.5 pr-2.5">
-            <span>{e.lead}<b className="font-medium text-ink">{e.lead && e.who === "You" ? "you" : e.who}</b>{e.what ? ` ${e.what}` : ""}</span>
-            <span className="text-[11.5px] text-ink-3">{[e.when, e.detail].filter(Boolean).join(" · ")}</span>
-            {current ? <span className="text-[11.5px] text-ink-2">Current</span> : rev != null && rev < latest && actions(rev)}
-          </div>
-        );
-        return (
-          <li key={e.id} className="grid grid-cols-[18px_minmax(0,1fr)] gap-x-2.5" data-kind={e.kind} data-revision={rev} aria-current={current || undefined}>
-            <span className="relative w-px justify-self-center bg-line-strong">
-              {e.kind === "sign_off" && <StateMark mark="done" label="Signed off" className="absolute -left-1 top-[15px]" />}
-              {e.kind === "freeze" && <StateMark mark="waiting" label="Locked for approval" className="absolute -left-1 top-[15px]" />}
-            </span>
-            {body}
-          </li>
-        );
-      })}
-    </ol>
-  );
+  const today = new Date().toDateString();
+  return <ol className="m-0 list-none p-2" data-testid="doc-history" data-state={events.length ? "ready" : "empty"}>
+    {events.map((e) => {
+      const date = new Date(e.at * 1000);
+      const rev = e.rev;
+      const active = rev === selected;
+      const day = date.toDateString() === today ? "Today" : date.toLocaleDateString([], {
+        weekday: rev == null ? undefined : "short", month: "short", day: "numeric",
+        year: date.getFullYear() === new Date().getFullYear() ? undefined : "numeric",
+      });
+      const lines = e.summary ?? [];
+      return <li key={e.id} data-kind={e.kind} data-revision={rev} aria-current={rev === latest || undefined}>
+        {rev == null ? <div className="flex items-center gap-2.5 px-3 py-2 text-ink-2">
+          <span className="grid w-5 shrink-0 place-items-center">{e.kind === "sign_off" && <StateMark mark="done" label="Approved" />}</span>
+          <span className="min-w-0 flex-1 truncate" title={[e.lead, e.who, e.what, e.detail].filter(Boolean).join(" ")}>
+            {e.lead}<b className="font-normal">{e.lead && e.who === "You" ? "you" : e.who}</b>{e.what && " " + e.what}{e.detail && " · " + e.detail}
+          </span>
+          <time className="text-xs text-ink-3" title={e.when}>{day}</time>
+        </div> : <button type="button" disabled={saving} aria-pressed={active} onClick={() => onSelect(rev)}
+          className="grid w-full cursor-pointer grid-cols-[20px_minmax(0,1fr)] gap-x-2.5 gap-y-1 rounded bg-transparent px-3 py-2.5 text-left text-ink-2 hover:bg-surface-2 aria-pressed:bg-here aria-pressed:text-ink">
+          <span className="grid place-items-center"><Avatar small who={e.brindle ? "supervisor" : e.who === "You" ? "person" : e.who} /></span>
+          <span className="flex items-baseline gap-1.5">
+            <span className="shrink-0 font-medium text-ink">{day}</span>
+            <span className="truncate text-ink-2">· {e.who}</span>
+            <time className="ml-auto shrink-0 text-xs text-ink-3" title={e.when}>
+              {rev === latest ? "Latest · " : e.discarded ? "Discarded · " : ""}{date.toLocaleTimeString([], { hour: "numeric", minute: "2-digit" })}
+            </time>
+          </span>
+          <span className="col-start-2 grid grid-cols-[62px_minmax(0,1fr)] leading-5">
+            {(active ? lines : lines.slice(0, 2)).map(({ kind, text }, i) => <Fragment key={i}>
+              <span className="text-ink-3">{kind[0].toUpperCase() + kind.slice(1)}</span>
+              <span data-change={kind} className={`${active ? "[overflow-wrap:anywhere]" : "truncate"} ${kind === "removed" ? "line-through text-ink-2" : ""}`}>{text}</span>
+            </Fragment>)}
+            {!active && lines.length > 2 && <span data-more={lines.length - 2} className="col-start-2 text-ink-3">and {lines.length - 2} more</span>}
+            {!lines.length && <span className="col-span-full truncate text-ink-3">{rev === 1 ? "First version." : e.summary ? "No passages changed." : e.detail}</span>}
+          </span>
+        </button>}
+      </li>;
+    })}
+  </ol>;
 }
 
 /* The plan's last release, from its Library ownership block (the reader's ownership strip): the
@@ -99,7 +99,7 @@ export function historyEvents(entries: DocHistoryEntry[], choiceOf?: (decision: 
   // as that revision's verdict: the first is its one line.
   const updated = new Set(entries.flatMap((e) => (e.id.startsWith("as_built:") ? [e.id.replace("as_built", "verdict")] : [])));
   return entries.filter((e) => !updated.has(e.id)).sort((a, b) => b.at - a.at || b.id.localeCompare(a.id, undefined, { numeric: true })).map((e) => ({
-    id: e.id, kind: e.kind,
+    id: e.id, kind: e.kind, summary: e.summary,
     // A build from the board is recorded under the account that built it, which is this machine's.
     who: e.id.startsWith("as_built:") ? "brindle" : e.actor === "person" || e.kind === "built" || e.kind === "returned" ? "You" : e.actor === "supervisor" ? "brindle" : e.actor.replace(/^teammate:/, ""),
     brindle: e.actor === "supervisor" || e.id.startsWith("as_built:"),
@@ -109,10 +109,10 @@ export function historyEvents(entries: DocHistoryEntry[], choiceOf?: (decision: 
       : e.kind === "built" ? "built this plan from the Library board"
       : e.kind === "returned" ? "have this plan back: it is yours again"
       : e.kind === "passed" || e.kind === "released" ? ""
-      : e.kind === "revision" ? `made revision ${e.rev} · ${e.source ?? "edit"}`
+      : e.kind === "revision" ? ""
       : e.kind === "freeze" ? `froze version ${e.version} for approval`
       : e.kind === "reopen" ? `reopened version ${e.version} · approvals withdrawn`
-      : e.kind === "sign_off" ? `approved ${e.version == null ? `revision ${e.rev}` : `version ${e.version}`}`
+      : e.kind === "sign_off" ? "approved"
       : e.kind === "pick" ? `picked ${(e.decision && e.option && choiceOf?.(e.decision, e.option)) || "an option"}${e.after_approval ? " after approving" : ""}`
       : "requested changes",
     at: e.at, when: `${e.observed ? "Observed " : ""}${new Date(e.at * 1000).toLocaleString()}`, detail: e.changed?.join(", "),
@@ -120,187 +120,129 @@ export function historyEvents(entries: DocHistoryEntry[], choiceOf?: (decision: 
   }));
 }
 
-/* Pass onCompare to show history in the document pane, or render a read-only preview here. */
-export function DocumentHistory({ client, planId, latest, refresh, enabled = true, onCompare, onOpenPage, page, nameOf, choiceOf, restore }: {
+export function DocumentHistory({ client, planId, latest, refresh, enabled = true, onCompare, restoreHost, nameOf, choiceOf, restore }: {
   client: HistoryClient; planId: string; latest: number; refresh?: unknown; enabled?: boolean;
   nameOf?(sub: string): string;
   choiceOf?(decision: string, option: string): string | undefined;
-  onCompare?(comparison: DocRevisionComparison | null, close: () => void): void;
-  onOpenPage?(): void;
-  page?: HistoryPageOptions & { onView(comparison: DocRevisionComparison): void };
+  onCompare?(comparison: DocRevisionComparison | null, at: number, original: boolean): void;
+  restoreHost?: HTMLElement | null;
   restore?: { blocked?: string; busy?: boolean; run(rev: number, from: number): Promise<boolean> };
 }) {
-  const [events, setEvents] = useState<HistoryEvent[] | null>(null);
+  const [timeline, setTimeline] = useState<{ client: HistoryClient; planId: string; refresh: unknown; events: HistoryEvent[] }>();
+  const events = timeline?.client === client && timeline.planId === planId ? timeline.events : null;
   const lastRelease = useContext(LastRelease);
   const [comparison, setComparison] = useState<DocRevisionComparison | null>(null);
   const [error, setError] = useState(false);
   const [compareError, setCompareError] = useState(false);
   const [selection, setSelection] = useState<number | null>(null);
-  const [loading, setLoading] = useState(false);
-  const [confirmation, setConfirmation] = useState<{ client: HistoryClient; planId: string; latest: number; from: number; failed?: boolean } | null>(null);
+  const [marks, setMarks] = useState(true);
+  const [confirmation, setConfirmation] = useState<{ latest: number; from: number; failed?: boolean } | null>(null);
   const restoring = useRef(false);
   const [saving, setSaving] = useState(false);
   const blockedId = useId();
   const confirmationId = useId();
-  const loaded = useRef<{ client: HistoryClient; planId: string; refresh: unknown } | null>(null);
-  const request = useRef(0);
   const compareCallback = useRef(onCompare);
   compareCallback.current = onCompare;
   const choice = useRef(choiceOf);
   choice.current = choiceOf;
-  const identity = useRef({ client, planId });
-  identity.current = { client, planId };
-  const close = useCallback(() => {
-    request.current++;
-    setLoading(false);
-    setComparison(null);
-    compareCallback.current?.(null, close);
-  }, []);
-  useEffect(() => { setConfirmation(null); }, [client, planId, latest, enabled, restore?.blocked]);
-  // Comparisons are immutable: reloading the timeline must not cancel or close one.
+  const selected = enabled ? events?.find(e => e.rev === (selection ?? latest)) : undefined;
+  const rev = selected?.rev;
+  const at = selected?.at ?? 0;
   useEffect(() => {
-    close();
     setSelection(null);
-    setCompareError(false);
-    return () => { request.current++; compareCallback.current?.(null, close); };
-  }, [client, planId, close]);
+    setMarks(true);
+    return () => compareCallback.current?.(null, 0, false);
+  }, [client, planId, enabled]);
   useEffect(() => {
-    if (!enabled || (loaded.current?.client === client && loaded.current.planId === planId && Object.is(loaded.current.refresh, refresh))) return;
+    if (!enabled || (events && Object.is(timeline?.refresh, refresh))) return;
     let active = true;
-    if (loaded.current?.client !== client || loaded.current.planId !== planId) {
-      loaded.current = null;
-      setEvents(null);
-    }
     setError(false);
     void client.planHistory(planId).then((result) => {
-      if (active && identity.current.client === client && identity.current.planId === planId) {
-        loaded.current = { client, planId, refresh };
-        setEvents(historyEvents(result.events, (decision, option) => choice.current?.(decision, option)));
-      }
-    }, () => { if (active && identity.current.client === client && identity.current.planId === planId) setError(true); });
+      if (active) setTimeline({ client, planId, refresh, events: historyEvents(result.events, (d, o) => choice.current?.(d, o)) });
+    }, () => { if (active) setError(true); });
     return () => { active = false; };
-  }, [client, planId, refresh, enabled]);
-  const pick = useCallback(async (rev: number) => {
-    const sequence = ++request.current;
-    const isCurrent = () => request.current === sequence && identity.current.client === client && identity.current.planId === planId;
-    setCompareError(false); setLoading(true);
-    try {
-      const result = await client.planRevisionChanges(planId, rev);
-      if (!isCurrent()) return;
-      setComparison(result); compareCallback.current?.(result, close);
-    } catch {
-      if (isCurrent()) setCompareError(true);
-    } finally {
-      if (isCurrent()) setLoading(false);
-    }
-  }, [client, planId, close]);
-  const selected = page ? events?.find((e) => e.rev != null && e.rev === selection)
-    ?? events?.find((e) => e.rev != null && !e.discarded) : undefined;
-  const selectedRev = selected?.rev;
+  }, [client, planId, refresh, enabled, events, timeline]);
+  // Timeline refreshes don't invalidate a comparison of immutable revisions.
   useEffect(() => {
-    if (selectedRev != null) void pick(selectedRev);
-  }, [selectedRev, pick]);
-  const confirm = async (rev: number, from: number) => {
-    if (!enabled || !restore || restore.blocked || restore.busy || restoring.current || latest !== rev) return;
-    const sequence = request.current;
+    let active = true;
+    setComparison(null);
+    setCompareError(false);
+    if (rev != null) void client.planRevisionChanges(planId, rev).then(result => {
+      if (active) setComparison(result);
+    }, () => { if (active) setCompareError(true); });
+    return () => { active = false; };
+  }, [client, planId, rev]);
+  const shown = comparison?.revision.rev === rev ? comparison : null;
+  useEffect(() => {
+    compareCallback.current?.(shown, at, !marks);
+  }, [shown, at, marks]);
+  useEffect(() => { setConfirmation(null); }, [client, planId, latest, rev, restore?.blocked]);
+  const confirm = async () => {
+    if (!restore || restore.blocked || restore.busy || restoring.current || !confirmation ||
+        confirmation.latest !== latest || confirmation.from !== rev) return;
     restoring.current = true;
     setSaving(true);
     try {
-      const done = await restore.run(rev, from);
-      if (request.current === sequence && identity.current.client === client && identity.current.planId === planId) {
-        if (done) {
-          setConfirmation(null);
-          close();
-          setSelection(null);
-        } else if (page) {
-          setConfirmation((current) => current && { ...current, failed: true });
-        }
-      }
+      const done = await restore.run(latest, rev);
+      if (done) {
+        setConfirmation(null);
+        setSelection(null);
+      } else setConfirmation(current => current === confirmation ? { ...current, failed: true } : current);
     } finally {
       restoring.current = false;
       setSaving(false);
     }
   };
-  const actions = (rev: number, view: () => void, viewDisabled = false) => {
-    const confirming = confirmation?.from === rev && confirmation.latest === latest &&
-      confirmation.client === client && confirmation.planId === planId && !restore?.blocked;
-    return <>
-      <div className="flex items-center gap-1.5">
-        <button type="button" className={`${button} text-xs`} disabled={saving || viewDisabled} aria-pressed={page ? undefined : comparison?.revision.rev === rev} onClick={() => { setConfirmation(null); view(); }}>View</button>
-        {restore && rev < latest && <button type="button" className={`${button} text-xs`} disabled={!!restore.blocked || restore.busy || saving}
-          aria-describedby={restore.blocked ? blockedId : undefined} aria-expanded={confirming}
-          onClick={() => setConfirmation({ client, planId, latest, from: rev })}>Restore</button>}
+  if (!enabled) return null;
+  const namedEvents = events?.map(e => ({ ...e, who: e.brindle || e.who === "You" ? e.who : nameOf?.(e.who) ?? "A teammate",
+    detail: e.releasedAt != null && lastRelease?.reason && lastRelease.at === e.releasedAt
+      ? [e.detail, `an admin's release · reason: ${lastRelease.reason}`].filter(Boolean).join(" · ") : e.detail }));
+  const canRestore = restore && shown && rev != null && rev < latest;
+  const restoreButton = canRestore && <button type="button" className={`${button} text-xs`} disabled={!!restore.blocked || restore.busy || saving}
+    aria-describedby={restore.blocked ? blockedId : undefined} aria-expanded={!!confirmation}
+    onClick={() => setConfirmation({ latest, from: rev })}>Restore</button>;
+  return <>
+    <section aria-label="History" className="flex min-h-0 min-w-0 flex-col border-line bg-canvas-2 text-[12.5px] max-h-[40%] border-t @min-[900px]/history:max-h-none @min-[900px]/history:w-[min(40%,416px)] @min-[900px]/history:shrink-0 @min-[900px]/history:border-l @min-[900px]/history:border-t-0">
+      <div className="mx-5 flex items-center justify-between border-b border-line py-3.5">
+        <label htmlFor={blockedId + "-marks"}>Show what changed</label>
+        <button type="button" id={blockedId + "-marks"} role="switch" aria-checked={marks} onClick={() => setMarks(!marks)}
+          className="flex h-5 w-9 cursor-pointer items-center rounded-full bg-ink-3 p-[3px] aria-checked:justify-end aria-checked:bg-pass">
+          <span className="size-3.5 rounded-full bg-canvas" />
+        </button>
       </div>
-      {restore && confirming && <div role="dialog" aria-labelledby={confirmationId} aria-busy={saving}
-        className="my-1 grid gap-2 rounded-md border border-line-strong bg-canvas p-3 shadow-md">
-        <b id={confirmationId} className="text-ink">{`Restore rev ${rev} as rev ${latest + 1}?`}</b>
-        <p className="text-ink-2">{`Rev ${latest + 1} gets the content of rev ${rev}. Earlier revisions stay in History.`}</p>
+      {restoreHost ? createPortal(restoreButton, restoreHost) : restoreButton}
+      {canRestore && restore.blocked && <p id={blockedId} className="px-5 py-2 text-ink-2">{restore.blocked}</p>}
+      {canRestore && confirmation && <div role="dialog" aria-labelledby={confirmationId} aria-busy={saving}
+        className="mx-3 my-1 grid gap-2 rounded-md border border-line-strong bg-canvas p-3 shadow-md">
+        <b id={confirmationId} className="text-ink">Restore this version?</b>
+        <p className="text-ink-2">This makes a new version with the selected text. Earlier versions stay in History.</p>
         {confirmation.failed && !saving && <p role="alert" className="text-fail">Restore could not be confirmed.</p>}
         <div className="flex justify-end gap-2">
           <button type="button" className={button} disabled={saving} onClick={() => setConfirmation(null)}>Cancel</button>
-          <button type="button" className={main} disabled={saving || restore.busy} onClick={() => void confirm(latest, rev)}>Restore</button>
+          <button type="button" className={main} disabled={saving || restore.busy} onClick={() => void confirm()}>Restore</button>
         </div>
       </div>}
-    </>;
-  };
-  const named = (e: HistoryEvent) => ({ ...e, who: e.brindle || e.who === "You" ? e.who : nameOf?.(e.who) ?? "A teammate",
-    detail: e.releasedAt != null && lastRelease?.reason && lastRelease.at === e.releasedAt
-      ? [e.detail, `an admin's release · reason: ${lastRelease.reason}`].filter(Boolean).join(" · ") : e.detail });
-  const namedEvents = events?.map(named) ?? null;
-  if (page) {
-    const preview = !loading && !compareError && comparison?.revision.rev === selectedRev ? comparison : null;
-    return <HistoryPage {...page} events={namedEvents} latest={latest} selected={selected && named(selected)}
-      onSelect={(rev) => {
-        if (rev === selectedRev) return;
-        close();
-        setCompareError(false);
-        setConfirmation(null);
-        setSelection(rev);
-      }} error={error} compareError={compareError}
-      actions={selectedRev == null ? null : actions(selectedRev, () => { if (preview) page.onView(preview); }, !preview)}
-      blocked={restore?.blocked && <p id={blockedId} className="rounded border border-line bg-canvas-2 px-3 py-2 text-sm text-ink-2">{restore.blocked}</p>}
-      preview={preview && <DocHistoryComparison key={preview.revision.rev} comparison={preview} preview />} />;
-  }
-
-  return <div className="flex min-h-0 flex-col" aria-busy={loading}>
-    <div className={onOpenPage ? "min-h-0 overflow-y-auto" : undefined} data-testid="history-scroll">
-      {(error || compareError) && <p role="alert" className="px-3.5 py-3 text-fail">History could not be loaded.</p>}
-      <DocHistory events={namedEvents} latest={latest} actions={(rev) => actions(rev, () => void pick(rev))} />
-    </div>
-    {(onOpenPage || restore?.blocked) && <div className="shrink-0 border-t border-line px-3.5 py-2.5" data-testid="history-footer">
-      {restore?.blocked && <p id={blockedId} className="pb-2 text-xs text-ink-3">{restore.blocked}</p>}
-      {onOpenPage && <div className="flex flex-wrap items-center justify-between gap-2">
-        <span className="text-xs text-ink-3">{events && revisionCount(events)}</span>
-        <button type="button" className={`${button} ml-auto text-xs`} onClick={() => { close(); onOpenPage(); }}>Open full history</button>
-      </div>}
-    </div>}
-    {comparison && (onCompare
-      ? <button type="button" className={quiet} onClick={close}>Back to the latest</button>
-      : <DocHistoryComparison key={comparison.revision.rev} comparison={comparison} onClose={close} />)}
-  </div>;
+      <div className="min-h-0 overflow-y-auto" data-testid="history-scroll">
+        {(error || compareError) && <p role="alert" className="px-5 py-3 text-fail">History could not be loaded.</p>}
+        {namedEvents?.length ? <Timeline events={namedEvents} latest={latest} selected={rev ?? null} saving={saving}
+          onSelect={value => setSelection(value === latest ? null : value)} />
+          : !error && <p role="status" data-testid="doc-history" data-state={namedEvents ? "empty" : "pending"} className="p-5 text-ink-3">{namedEvents ? "No versions yet." : "Loading history…"}</p>}
+      </div>
+    </section>
+    {!onCompare && shown && <DocHistoryComparison comparison={shown} original={!marks} />}
+  </>;
 }
 
 /* Render in the reader's document pane: the complete revision, with deletions retained in place.
    Text is escaped by React, including SVG and diagram source in historical changes. */
 /* `zoom`: the reader's zoom (DocZoom.tsx), applied to the sections below the toolbar, which stays its size. */
-export function DocHistoryComparison({ comparison, onClose, zoom, preview = false, initialOriginal = false }: {
-  comparison: DocRevisionComparison; onClose?(): void; zoom?: { level: number; style: CSSProperties | undefined };
-  preview?: boolean; initialOriginal?: boolean;
+export function DocHistoryComparison({ comparison, title, zoom, preview = false, original = false }: {
+  comparison: DocRevisionComparison; title?: string; zoom?: { level: number; style: CSSProperties | undefined };
+  preview?: boolean; original?: boolean;
 }) {
   const { revision, previous, changes } = comparison;
-  const [active, setActive] = useState(0);
   const baselineAvailable = comparison.baseline_available ?? (previous != null || revision.rev === 1);
-  const [showOriginal, setShowOriginal] = useState(initialOriginal);
-  const original = showOriginal || !baselineAvailable;
-  const blocks = useRef(new Map<string, HTMLElement>());
-  const targets = changes.flatMap((change) => change.spans.length
-    ? change.spans.map((_, span) => ({ section: change.section, span: span as number | null }))
-    : [{ section: change.section, span: null }]);
-  const jump = (index: number) => {
-    setActive(index);
-    const target = targets[index];
-    (blocks.current.get(`${target.section}:${target.span}`) ?? blocks.current.get(target.section))?.scrollIntoView?.({ block: "center" });
-  };
+  original ||= !baselineAvailable;
   const sections: { id: string; title: string; markdown: string }[] = preview ? changes.map(({ section, before, after }) => ({
     id: section, title: after?.title ?? before?.title ?? section, markdown: after?.markdown ?? before?.markdown ?? "",
   })) : [...(comparison.document ?? [
@@ -329,10 +271,9 @@ export function DocHistoryComparison({ comparison, onClose, zoom, preview = fals
       } else {
         result.push(slice(position, span.start));
       }
-      result.push(<span key={i} data-active-change={targets[active]?.section === id && targets[active]?.span === i}
-        ref={(node) => { if (node) blocks.current.set(`${id}:${i}`, node); else blocks.current.delete(`${id}:${i}`); }}>
-        {span.before && <del className="bg-fail-soft text-fail">{span.before}</del>}
-        {span.after && <ins className="bg-pass-soft text-pass no-underline">{span.after}</ins>}
+      result.push(<span key={i}>
+        {span.before && <del>{span.before}</del>}
+        {span.after && <ins>{span.after}</ins>}
       </span>);
       position = span.end;
     });
@@ -343,27 +284,24 @@ export function DocHistoryComparison({ comparison, onClose, zoom, preview = fals
   return <section aria-label="Revision comparison" data-revision={revision.rev} data-state={!baselineAvailable ? "unavailable-baseline" : original ? "original" : "changes"}>
     {preview ? <p className="my-2 text-sm text-ink-2">
       {previous ? `Changes since revision ${previous.rev}` : baselineAvailable ? "First revision" : "Earlier revision unavailable"}
-    </p> : <div className="flex flex-wrap items-center gap-2 border-b border-line p-3">
-      <b>{`Revision ${revision.rev}${previous ? ` against revision ${previous.rev}` : baselineAvailable ? " · first revision" : " · earlier revision unavailable"}`}</b>
-      <button type="button" className={quiet} disabled={original || active === 0 || !targets.length} onClick={() => jump(active - 1)}>Previous change</button>
-      <button type="button" className={quiet} disabled={original || active >= targets.length - 1} onClick={() => jump(active + 1)}>Next change</button>
-      <button type="button" className={quiet} disabled={!baselineAvailable} onClick={() => setShowOriginal(!showOriginal)}>{!baselineAvailable ? "Comparison unavailable" : original ? "Show changes" : "Open revision as it was"}</button>
-      <button type="button" className={quiet} onClick={onClose}>Back to the latest</button>
-    </div>}
-    <div data-testid="revision-body" data-zoom={zoom?.level ?? 1} style={zoom?.style}>
+    </p> : !baselineAvailable && <p role="status" className="px-5 py-3 text-sm text-ink-2">There’s no earlier version available to compare with.</p>}
+    <div data-testid="revision-body" data-zoom={zoom?.level ?? 1} style={zoom?.style}
+      className={preview ? "[&_del]:text-fail [&_ins]:text-pass" : "mx-auto max-w-[720px] px-10 py-14 font-sans text-[15px] leading-[1.7] text-ink max-[600px]:px-5 [&_del]:text-ink-3 [&_ins]:rounded-sm [&_ins]:bg-here [&_ins]:decoration-ink-3 [&_ins]:underline-offset-2"}>
+    {title && <h1 className="mb-5 break-words font-serif text-[36px] font-semibold leading-tight">{title}</h1>}
     {preview && baselineAvailable && changes.length === 0 && <p className="text-sm text-ink-3">No passages changed.</p>}
     {sections.map((s) => {
       const change = changes.find((c) => c.section === s.id);
-      return <section key={s.id} ref={(node) => { if (node) blocks.current.set(s.id, node); else blocks.current.delete(s.id); }}
-        className={preview ? "border-t border-line py-4" : "p-3"} data-section={s.id} data-changed={!!change} data-active={!preview && !original && targets[active]?.section === s.id}>
-        <h3 className={preview ? "font-serif text-lg font-semibold text-ink" : undefined}>{!original && change && change.before?.title !== change.after?.title
-          ? <>{change.before && <del className="text-fail">{change.before.title}</del>}{" "}{change.after && <ins className="text-pass no-underline">{change.after.title}</ins>}</>
-          : s.title}</h3>
-        {!original && change && <p className="text-ink-3">{!change.after ? "Section removed" : !change.before ? "Section added" : "Section changed"}</p>}
+      const lede = !preview && s.id === "lede";
+      return <section key={s.id} className={preview ? "border-t border-line py-4" : lede ? "text-base text-ink-2" : "mt-9"}
+        data-section={s.id} data-changed={!!change}>
+        {!lede && <h3 className="mb-2 font-serif text-xl font-semibold text-ink">{!original && change && change.before?.title !== change.after?.title
+          ? <>{change.before && <del>{change.before.title}</del>}{" "}{change.after && <ins>{change.after.title}</ins>}</>
+          : s.title}</h3>}
+        {preview && !original && change && <p className="text-ink-3">{!change.after ? "Section removed" : !change.before ? "Section added" : "Section changed"}</p>}
         <div className={`whitespace-pre-wrap break-words${preview ? " mt-2 font-serif leading-relaxed text-ink-2" : ""}`}>{text(s.id, s.markdown)}</div>
         {!original && change && change.before?.caption !== change.after?.caption && <p>
-          {change.before?.caption && <del className="text-fail">{change.before.caption}</del>}{" "}
-          {change.after?.caption && <ins className="text-pass no-underline">{change.after.caption}</ins>}
+          {change.before?.caption && <del>{change.before.caption}</del>}{" "}
+          {change.after?.caption && <ins>{change.after.caption}</ins>}
         </p>}
       </section>;
     })}

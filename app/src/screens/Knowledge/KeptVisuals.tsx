@@ -160,7 +160,7 @@ function KeptReader({ client, doc, onBack }: { client: KeptVisualsClient; doc: K
       </p>
     )}
   />;
-  return history && latest != null ? <HistoryPage title={doc.title} revisions={undefined} events={events} latest={latest}
+  return history && latest != null ? <HistoryPage title={doc.title} events={events} latest={latest}
     selected={events.find(event => event.rev === (rev ?? latest))} onSelect={n => select(n === latest ? undefined : n)}
     onBack={() => setHistory(false)} keptReader={reader} /> : reader;
 }
