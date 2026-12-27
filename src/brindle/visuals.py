@@ -977,8 +977,9 @@ def _save_kept_versions(c, v: dict, current_rev: int, current_html: str,
         # HTML uses the card revision. Plans have their own revision numbers and stored text.
         if bookmark is not None and bookmark[0] not in existing:
             rev, content, at = bookmark
-            author = revisions[rev][0] if rev in revisions else None
-            revisions[rev] = (author, content.decode("utf-8"), at)
+            text = content.decode("utf-8")
+            author, source_text, source_at = revisions.get(rev, (None, None, None))
+            revisions[rev] = (author, text, source_at if text == source_text else at)
 
     if not revisions:
         return False
@@ -1175,7 +1176,7 @@ def kept_versions(db: DB, kept_id: str) -> list[dict]:
 
 def kept_history(db: DB, kept_id: str) -> dict:
     rows = db.conn.execute(
-        "SELECT k.rev AS kept_rev, v.rev, v.at, v.by, v.saved FROM kept_visuals k"
+        "SELECT k.rev AS kept_rev, k.repo, v.rev, v.at, v.by, v.saved, v.checksum FROM kept_visuals k"
         " LEFT JOIN kept_visual_versions v ON v.visual_id=k.id WHERE k.id=? ORDER BY v.rev DESC",
         (kept_id,)).fetchall() if isinstance(kept_id, str) and ID.fullmatch(kept_id) else []
     if not rows:
@@ -1188,7 +1189,14 @@ def kept_history(db: DB, kept_id: str) -> dict:
         saved = bool(row["saved"])
         versions.append(dict(rev=row["rev"], at=row["at"], by=row["by"], saved=saved))
         if saved and row["rev"] == row["kept_rev"]:
-            current_rev = row["rev"]
+            # A live draft can change what Keep displays without changing the plan revision.
+            # A missing or unreadable copy still leaves the archived rows available.
+            try:
+                data = kept_path(row["repo"], kept_id).read_bytes()
+            except OSError:
+                continue
+            if hashlib.sha256(data).hexdigest() == row["checksum"]:
+                current_rev = row["rev"]
     return {"current_rev": current_rev, "versions": versions}
 
 

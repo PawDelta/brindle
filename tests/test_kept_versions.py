@@ -157,6 +157,7 @@ def test_stale_kept_refresh_repairs_missing_file_and_metadata(db, kept_session):
     visuals.keep(db, current["id"])
     path = visuals.kept_page(db, current["id"])
     path.unlink()
+    assert visuals.kept_history(db, current["id"])["current_rev"] is None
     db.conn.execute("UPDATE visuals SET title='Renamed', answer=? WHERE id=?",
                     ('{"option":"A","note":"updated"}', current["id"]))
 
@@ -185,11 +186,20 @@ def _edit_plan(db, visual_id, markdown):
 
 
 def test_secret_revision_is_listed_without_replacing_saved_page(db, kept_session, monkeypatch):
-    _, boss = kept_session
+    ws, boss = kept_session
+    secret = "api_key = Zq8vR2mK7pX4tL9wB3nY6cH1"
+    board_id = visuals.publish(db, boss, "Board", "<p>Safe</p>")["id"]
+    visuals.keep(db, board_id)
+    visuals.page_path(ws.repo_root, boss.id, board_id, 2).write_text(f"<p>{secret}</p>", encoding="utf-8")
+    db.conn.execute("UPDATE visuals SET rev=2 WHERE id=?", (board_id,))
+
     visual_id = _new_plan(db, boss)
     visuals.keep(db, visual_id)
-    _edit_plan(db, visual_id, "api_key = Zq8vR2mK7pX4tL9wB3nY6cH1")
+    _edit_plan(db, visual_id, secret)
     visuals.refresh_stale_kept(db)
+
+    assert [(row["rev"], row["saved"]) for row in visuals.kept_versions(db, board_id)] == [(2, False), (1, True)]
+    assert visuals.kept_page(db, board_id).read_bytes() == b"<p>Safe</p>"
 
     history = visuals.kept_history(db, visual_id)
     assert [(item["rev"], item["saved"]) for item in history["versions"]] == [(2, False), (1, True)]
@@ -229,6 +239,24 @@ def test_secret_revision_is_listed_without_replacing_saved_page(db, kept_session
     visuals.refresh_stale_kept(db)
     assert len(events()) == len(before) + 2
 
+    # A live edit of an already saved revision has its own content.
+    monkeypatch.setattr(plan_docs, "draft", lambda db, p: SafeDraft())
+    visuals.refresh_stale_kept(db)
+    assert visuals.kept_history(db, visual_id)["current_rev"] is None
+    draft_page = visuals.kept_page(db, visual_id).read_bytes()
+    archived_page = visuals.kept_page(db, visual_id, 1)
+    assert b"Safe live edit" in draft_page and b"Safe live edit" not in archived_page
+
+    class RefusedDraft:
+        def sections(self):
+            return {plan_docs.LEDE: secret}
+
+    monkeypatch.setattr(plan_docs, "draft", lambda db, p: RefusedDraft())
+    visuals.refresh_kept(db, visual_id)
+    assert visuals.kept_page(db, visual_id).read_bytes() == draft_page
+    assert visuals.kept_page(db, visual_id, 1) == archived_page
+    assert visuals.kept_history(db, visual_id)["current_rev"] is None
+
 
 def test_backfilled_versions_use_source_dates(db, kept_session):
     ws, boss = kept_session
@@ -250,6 +278,11 @@ def test_backfilled_versions_use_source_dates(db, kept_session):
     assert [(item["rev"], item["at"]) for item in visuals.kept_versions(db, visual_id)] == [
         (3, 300), (2, 200), (1, 100),
     ]
+    os.utime(bookmark, (400, 400))
+    db.conn.execute("DELETE FROM kept_visual_versions WHERE visual_id=? AND rev=3", (visual_id,))
+    visuals.refresh_stale_kept(db)
+    assert visuals.kept_versions(db, visual_id)[0]["at"] == 300
+
     plan_id = _new_plan(db, boss)
     _edit_plan(db, plan_id, "Revised")
     visuals.keep(db, plan_id)

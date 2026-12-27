@@ -106,8 +106,11 @@ it("version history of a kept doc reloads the latest page when its draft is type
   const store = createAppStore();
   const rows = await openHistory(client, store);
   await screen.findByTitle("Release flow");
+  const { versions } = await client.keptVisualVersions("k_1");
+  vi.spyOn(client, "keptVisualVersions").mockResolvedValue({ versions, current_rev: null });
   let html = "<p>Typed once</p>";
-  const read = vi.spyOn(client, "keptVisualPage").mockImplementation(async (_id, rev) => rev == null ? html : "<p>Reviewed</p>");
+  const read = vi.spyOn(client, "keptVisualPage").mockImplementation(async (_id, rev) =>
+    rev == null ? html : rev === 4 ? "<p>Published</p>" : "<p>Reviewed</p>");
   // The kept page changes under the same revision.
   const typed = (id: number) => act(async () => store.dispatch({ type: "stream", message: { type: "event", id, ts: 400 + id, kind: "visual.kept",
     repo_root: "/repo", root_id: "sup1", agent_id: null, workspace_id: null, task_id: null, payload: { visual: "k_1", kept: true } } }));
@@ -121,6 +124,11 @@ it("version history of a kept doc reloads the latest page when its draft is type
   expect(screen.getByTitle("Release flow")).toBe(older);
   expect(read).not.toHaveBeenCalled();
   fireEvent.click(rows[0]);
+  await screen.findByTitle("Release flow");
+  expect(page()).toContain("Published");
+  await scrollTo(rows[0], "view");
+  expect(rows[0].querySelector("iframe")?.getAttribute("srcdoc")).toContain("Published");
+  fireEvent.keyDown(window, { key: "ArrowUp" });
   await screen.findByTitle("Release flow");
   expect(page()).toContain("Typed twice");
 });
