@@ -357,7 +357,8 @@ if (scene === "library-kept" || scene === "library-kept-history") {
     body{background:#191b20;color:#eee;font:16px/1.6 system-ui;margin:8% auto;padding:0 8%;max-width:640px}
     small{color:#a1cbb5;letter-spacing:.12em}h1{font:36px Georgia}li{padding:16px 8px;border-top:1px solid #41454c}
     </style><small>DESKTOP RELEASE</small><h1>${heading}</h1><ol>${steps.map(step => `<li>${step}</li>`).join("")}</ol>`;
-  daemon.keptVisualPages.k_1 = [
+  // With a history the browser shows inert pages, which don't zoom; "library-kept" shows the frame.
+  if (scene === "library-kept-history") daemon.keptVisualPages.k_1 = [
     { rev: 6, at, by: "supervisor", html: flow("Gate the release on CI", ["Build and test the release candidate.", "Tag the passing commit.", "Publish the signed installers."]) },
     { rev: 5, at: at - 5 * day, by: "Dana", html: flow("Gate the release on CI", ["Build and test the release candidate.", "Publish the signed installers."]) },
     { rev: 4, at: at - 9 * day, by: "Alex", html: null },
