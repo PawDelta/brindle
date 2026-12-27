@@ -177,21 +177,19 @@ def test_cached_thread_opens_while_one_refresh_checks_the_server(db, monkeypatch
                 for page in (first_page, second_page):
                     assert [m["text"] for m in page.json()["messages"]] == ["saved reply"]
                 if during_refresh == "removed":
-                    # The link's own removal waits: the refusal alone must leave nothing saved to read.
-                    removal, drop = asyncio.Event(), link.drop
-
-                    async def held_drop(ident):
-                        await removal.wait()
-                        await drop(ident)
-
-                    monkeypatch.setattr(link, "drop", held_drop)
+                    # A page fetched before the refusal is applied right after it. Neither wait yields, so
+                    # nothing the refusal leaves for the link's loop has run by then.
+                    asked = link._epoch_of(conv)
+                    late = {"events": [first], "head": 1}
                     release.set()
-                    await asyncio.wrap_future(pool.submit(lambda: None))
+                    pool.submit(lambda: None).result()
+                    link._pool.submit(lambda: link._apply(DB(), conv, asked, late)).result()
+                    assert chat_cache.messages(db, ORG, conv) == []
                     for saved_read in (path, f"/v1/chat/conversations/{conv}/messages"):
                         assert (await client.get(saved_read)).status_code == 403
                     assert (await client.get("/v1/chat")).json()["conversations"] == []
+                    assert (await client.get("/v1/chat/search", params={"q": "root"})).json()["hits"] == []
                     assert chat_cache.messages(db, ORG, conv, thread=1) == []
-                    removal.set()
             finally:
                 release.set()
                 await opened

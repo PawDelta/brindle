@@ -540,11 +540,7 @@ def _refresh_thread(read: _ThreadRead, params: Params, body: Body, *, have: int,
                                   refresh=refresh)
             refused = isinstance(failed, ChatError) and failed.code == "not_a_member"
             if refused:
-                # Its saved rows go here and now, so no read of any kind finds them; the link then ends the rest.
-                with _cache_write(db, read.sub, read.link):
-                    if read.live():
-                        chat_cache.forget_conv(db, read.org, read.conv)
-                read.link.drop_soon(read.conv, read.live)
+                read.link.revoke(read.conv, read.live)
             with _cache_write(db, read.sub, read.link):
                 with _thread_reads_lock:
                     if _thread_reads.get(key) is not refresh:
