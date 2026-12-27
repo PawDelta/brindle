@@ -65,31 +65,33 @@ function queue(limit: number): Queue {
    of large pages holds only the few near view. */
 function Picture({ client, id, rev, load, root }: { client: KeptVisualsClient; id: string; rev: number; load: Queue; root: RefObject<HTMLDivElement | null> }) {
   const box = useRef<HTMLSpanElement>(null);
-  const [wanted, setWanted] = useState(false);
   const [page, setPage] = useState<string | null>(null);
-  // Its read has left the queue: from here the row keeps it until it is far away.
-  const begun = useRef(false);
   useEffect(() => {
     const element = box.current!;
+    // The read this row has asked for. The observers queue and cancel it themselves, so a slot
+    // that frees before React renders can't start one the row has already given up.
+    type Read = { begun: boolean; cancel(): void };
+    let read: Read | null = null;
+    const drop = () => { read?.cancel(); read = null; setPage(null); };
+    const want = () => {
+      if (read) return;
+      const mine: Read = { begun: false, cancel: () => {} };
+      read = mine;
+      mine.cancel = load(() => {
+        mine.begun = true;
+        return client.keptVisualPage(id, rev).then(html => { if (read === mine) setPage(picture(html)); }).catch(() => undefined);
+      });
+    };
     // Off screen with its read still waiting, the row gives up its turn.
     const seen = new IntersectionObserver(entries => {
-      if (entries.at(-1)!.isIntersecting) setWanted(true);
-      else if (!begun.current) setWanted(false);
+      if (entries.at(-1)!.isIntersecting) want();
+      else if (read && !read.begun) drop();
     }, { root: root.current });
-    const near = new IntersectionObserver(entries => { if (!entries.at(-1)!.isIntersecting) setWanted(false); }, { root: root.current, rootMargin: "400px 0px" });
+    const near = new IntersectionObserver(entries => { if (!entries.at(-1)!.isIntersecting) drop(); }, { root: root.current, rootMargin: "400px 0px" });
     seen.observe(element);
     near.observe(element);
-    return () => { seen.disconnect(); near.disconnect(); };
-  }, [root]);
-  useEffect(() => {
-    if (!wanted) return;
-    let active = true;
-    const cancel = load(() => {
-      begun.current = true;
-      return client.keptVisualPage(id, rev).then(html => { if (active) setPage(picture(html)); }).catch(() => undefined);
-    });
-    return () => { active = false; begun.current = false; cancel(); setPage(null); };
-  }, [client, id, rev, wanted, load]);
+    return () => { seen.disconnect(); near.disconnect(); drop(); };
+  }, [client, id, rev, load, root]);
   return <span ref={box} aria-hidden data-testid="kept-picture"
     className="pointer-events-none block h-[72px] w-28 shrink-0 overflow-hidden rounded-[3px] bg-canvas ring-1 ring-line group-aria-pressed:ring-line-strong">
     {page && <iframe className="h-[643px] w-[1000px] origin-top-left border-0" style={{ transform: "scale(0.112)" }}

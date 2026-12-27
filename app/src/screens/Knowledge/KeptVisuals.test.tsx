@@ -142,8 +142,11 @@ it("version history of a kept doc never reads the picture of a row scrolled off 
   const read = vi.spyOn(client, "keptVisualPage").mockClear().mockImplementation(() => new Promise(resolve => { finish.push(resolve); }));
   for (const row of rows) await scrollTo(row, "view");
   // Three at a time: the other two wait, and one of them leaves the screen.
-  await scrollTo(rows[3], "near");
-  await act(async () => finish.forEach(resolve => resolve("<p>Page</p>")));
+  // A slot frees in the same act, so before React has rendered anything for the row leaving.
+  await act(async () => {
+    await scrollTo(rows[3], "near");
+    finish.forEach(resolve => resolve("<p>Page</p>"));
+  });
   expect(read.mock.calls.map(([, rev]) => rev)).toEqual([5, 4, 3, 1]);
 });
 
