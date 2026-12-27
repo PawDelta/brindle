@@ -891,6 +891,64 @@ describe("Chat kept_windows", () => {
     }
   });
 
+  it("a kept thread stays unread through a stale answer, and a kept window hears of changes", () => {
+    const store = createAppStore();
+    store.dispatch({ type: "chat_state", state: state() });
+    const open = () => store.dispatch({ type: "chat_open", conv: "c_general", root: 1 });
+    const page = (stale: boolean) => {
+      const { gen, threads } = store.getState().chat;
+      store.dispatch({ type: "chat_page", conv: "c_general", root: 1, gen, asked: 0, through: 2, opened: threads[threadKey("c_general", 1)].opened,
+        page: { messages: [message(2, "a reply", { root: 1 })], stale } });
+    };
+    open();
+    page(false);
+    store.dispatch({ type: "chat_open", conv: "c_general" });
+    store.dispatch({ type: "chat_page", conv: "c_general", gen: store.getState().chat.gen, asked: 1, through: 1,
+      opened: store.getState().chat.open.c_general.opened, page: { messages: [message(1, "root")] } });
+    store.dispatch({ type: "chat_close", conv: "c_general" });
+    store.dispatch({ type: "stream", message: { type: "event", id: 1, ts: 0, kind: "chat.changed", payload: { org: "org_a", what: "message", conv: "c_general", seq: 9 },
+      repo_root: null, root_id: null, agent_id: null, workspace_id: null, task_id: null } });
+    expect(store.getState().chat.kept.c_general.named).toBe(9);
+    open();
+    page(true);
+    expect(store.getState().chat.threads[threadKey("c_general", 1)].restored).toBe(true);
+    page(false);
+    expect(store.getState().chat.threads[threadKey("c_general", 1)].restored).toBe(false);
+  });
+
+  it("shows a chat again at once when it was empty and has moved on since", async () => {
+    const { client } = fakeChat([]);
+    const store = createAppStore();
+    const empty = state();
+    empty.conversations![0].head = 0;
+    store.dispatch({ type: "chat_state", state: empty });
+    const view = (conv: string) => <StoreContext.Provider value={store}><ChannelView client={client} conv={conv} navigate={vi.fn()} /></StoreContext.Provider>;
+    const { rerender } = render(view("c_general"));
+    await waitFor(() => expect(document.querySelector('[data-state="empty"]')).not.toBeNull());
+    rerender(view("c_random"));
+    act(() => store.dispatch({ type: "chat_conv", conv: "c_general", row: { ...state().conversations![0], head: 3, behind: true } }));
+    vi.spyOn(client, "chatMessages").mockReturnValue(deferred<ChatPageDTO>().promise);
+    rerender(view("c_general"));
+    expect(document.querySelector('[data-state="loading"]')).toBeNull();
+  });
+
+  it("drops people read before events were lost, and reads them again", async () => {
+    const store = createAppStore();
+    store.dispatch({ type: "chat_state", state: state() });
+    const { client } = fakeChat([message(1, "hello")]);
+    const old = deferred<{ people: ChatPrincipalDTO[] }>();
+    let asked = 0;
+    client.chatPeople = () => ++asked === 1 ? old.promise : Promise.resolve({ people: [{ kind: "person", sub: "u_maya", name: "Maya Now" }] });
+    client.chatMembers = async () => ({ members: [] });
+    render(<StoreContext.Provider value={store}><ChannelView client={client} conv="c_general" navigate={vi.fn()} /></StoreContext.Provider>);
+    await screen.findByText("hello");
+    await act(async () => { store.dispatch({ type: "stream", message: { type: "resnapshot", reason: "events_lost" } }); });
+    await act(async () => old.done({ people: [{ kind: "person", sub: "u_maya", name: "Maya Before" }] }));
+    await screen.findByText("Maya Now");
+    expect(screen.queryByText("Maya Before")).toBeNull();
+    expect(store.getState().chat.directory.c_general.rows.get("u_maya")?.name).toBe("Maya Now");
+  });
+
   it.each([
     ["an account switch", { type: "chat_state", state: state("usr_b") }, []],
     ["a sign-out", { type: "account", account: { signed_in: false } }, []],

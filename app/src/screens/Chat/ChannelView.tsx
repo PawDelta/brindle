@@ -271,7 +271,8 @@ function Open({ client, row, thread, at, visit, navigate, folded, refresh, onLef
   const channel = row.type === "channel";
   const noSessions = useNoSessionsHere(client, row);
   const privacy = privateTo(useDirectPeople()(row));
-  const loading = !w?.loaded || (w.stale && !w.restored) || row.behind || w.watermark < Math.max(row.head ?? 0, w.head ?? 0);
+  // A kept window is shown as it is while it is read again.
+  const loading = !w?.loaded || (!w.restored && (w.stale || row.behind || w.watermark < Math.max(row.head ?? 0, w.head ?? 0)));
   const markRead = useReadMarker(client, row);
   const people = useMentionPeople(client, row);
   // The whole Library is read only once something needs it: the link picker, or an "@" that offers plans.
@@ -430,7 +431,8 @@ const PICKER_MAX = 50;
    organization outside it (a channel only: a direct conversation's members are fixed). Read once a
    conversation opens; until then the picker stays closed. */
 export function useMentionPeople(client: DaemonClient, row: ChatConvDTO): MentionScope | undefined {
-  const [scope, setScope] = useState<{ conv: string; scope: MentionScope } | null>(null);
+  const [scope, setScope] = useState<{ conv: string; swept: number; scope: MentionScope } | null>(null);
+  const swept = useAppState((s) => s.chat.swept);
   const conv = row.conv;
   const channel = row.type === "channel";
   const title = channel ? convTitle(row) : undefined;
@@ -453,7 +455,7 @@ export function useMentionPeople(client: DaemonClient, row: ChatConvDTO): Mentio
       // Who @here reaches: everyone here but the sender. A list the server cut short can't say.
       const reached = channel && (got.people ?? []).length < PICKER_MAX
         ? rows.filter((p) => p.member !== false && !p.ai && p.sub !== me).length : undefined;
-      setScope({ conv, scope: { repliesReach: false, here: channel, channel: title, askElsewhere: !channel && brindle,
+      setScope({ conv, swept, scope: { repliesReach: false, here: channel, channel: title, askElsewhere: !channel && brindle,
         notified: reached,
         people: rows.filter((p) => p.member !== false || channel)
           .map((p) => ({ key: p.sub!, name: p.handle!, full: p.name && p.name !== p.handle ? p.name : undefined, ai: p.ai,
@@ -462,6 +464,7 @@ export function useMentionPeople(client: DaemonClient, row: ChatConvDTO): Mentio
       // The picker stays closed; a typed @handle still goes as text.
     });
     return () => { live = false; };
-  }, [store, client, conv, channel, title, currentAccount, me, brindle, head, behind]);
-  return scope?.conv === conv ? scope.scope : undefined;
+  }, [store, client, conv, channel, title, currentAccount, me, brindle, head, behind, swept]);
+  // People read before rows may have been lost are not offered.
+  return scope?.conv === conv && scope.swept === swept ? scope.scope : undefined;
 }

@@ -565,7 +565,7 @@ const EMPTY: Omit<ChatWindow, "opened"> = {
   messages: [], pending: [], oldest: 0, newest: 0, more: false, loaded: false, stale: true, asked: 0, named: 0, watermark: 0, unconfirmed: false, held: [], gaps: [],
 };
 
-/* Every window marked stale, or only those of `conv`. `seq` (a conversation's sequence) is noted on
+/* Every window marked stale, kept ones too, or only those of `conv`. `seq` (a conversation's sequence) is noted on
    the conversation's own window; a thread counts its replies by thread_seq, so a thread window is only
    marked stale, and its next read clears it. */
 function markStale(state: ChatState, conv: string | null, seq: number): ChatState {
@@ -575,9 +575,12 @@ function markStale(state: ChatState, conv: string | null, seq: number): ChatStat
     for (const k of keys) if (out[k]) out[k] = { ...out[k], stale: true, named: Math.max(out[k].named, named) };
     return out;
   };
-  const threads = Object.keys(state.threads).filter((k) => conv === null || k.startsWith(`${conv}:`));
-  return { ...state, open: mark(state.open, conv === null ? Object.keys(state.open) : [conv], seq),
-    threads: mark(state.threads, threads, 0) };
+  const threads = (table: Record<string, ChatWindow>) =>
+    Object.keys(table).filter((k) => k.includes(":") && (conv === null || k.startsWith(`${conv}:`)));
+  const own = (table: Record<string, ChatWindow>) =>
+    conv === null ? Object.keys(table).filter((k) => !k.includes(":")) : [conv];
+  return { ...state, open: mark(state.open, own(state.open), seq), threads: mark(state.threads, threads(state.threads), 0),
+    kept: mark(mark(state.kept, own(state.kept), seq), threads(state.kept), 0) };
 }
 
 /* Reopen affected windows so the screen rereads the cache and drops in-flight pages; an affected kept one is
@@ -718,7 +721,8 @@ function merge(w: ChatWindow, { page, asked, root, changed, through, replace, fi
   // Only a read that reached the foot says how far the window is read; an older page says nothing of it.
   const watermark = through === undefined ? w.watermark : Math.max(w.watermark, through, newest);
   return { ...w, messages, pending, oldest, newest, more, loaded: true, watermark, held, gaps,
-    restored: through === undefined ? w.restored : false,
+    // A daemon answering from its cache (`stale`) has confirmed nothing.
+    restored: through === undefined || page.stale ? w.restored : false,
     head: through === undefined ? w.head : page.head ?? w.head,
     asked: askedNow, stale: !!changed || w.named > Math.max(askedNow, newest), unconfirmed: !!page.stale };
 }

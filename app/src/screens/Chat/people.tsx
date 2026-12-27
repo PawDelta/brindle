@@ -175,11 +175,12 @@ export function ShareLinkedPlan({ client, conv, doc }: { client: DaemonClient; c
 }
 
 /* The organization's people as `conv` sees them: the sender names and the mention picker ask at the same
-   moment, and share one request. A read asked for after the log moved never joins an earlier one. */
+   moment, and share one request. A read asked for after the log moved, or after rows may have been lost
+   (`swept`), never joins an earlier one. */
 export function readPeople(store: AppStore, client: DaemonClient, conv: string, account: ChatAccount) {
   const chat = store.getState().chat;
   const row = chat.convs[conv];
-  const key = JSON.stringify(["chat-people", account, conv, chat.rejoins.get(conv), row?.head, row?.behind]);
+  const key = JSON.stringify(["chat-people", account, conv, chat.rejoins.get(conv), chat.swept, row?.head, row?.behind]);
   return shared(client, key, () => client.chatPeople("", conv, account));
 }
 
@@ -192,6 +193,13 @@ export function ChatPeopleProvider({ client, conv, channel, head, behind, childr
   const [membership] = useState(() => store.getState().chat.rejoins.get(conv));
   const [read, setRead] = useState<Pick<ChatPeople, "rows" | "reads" | "memberCount" | "memberKey">>(() =>
     ({ ...(kept ?? { rows: new Map() }), reads: 0 }));
+  // Rows may have been lost: nothing read before is shown or taken in, and both lists are read again.
+  const swept = useAppState((s) => s.chat.swept);
+  const [readAt, setReadAt] = useState(swept);
+  if (readAt !== swept) {
+    setReadAt(swept);
+    setRead({ rows: new Map(), reads: 0 });
+  }
   const [again, setAgain] = useState(0);
   const asked = useRef(new Set<string>());
   const directory = useRef<Promise<ChatPrincipalDTO[] | undefined> | null>(null);
@@ -203,7 +211,7 @@ export function ChatPeopleProvider({ client, conv, channel, head, behind, childr
     directory.current = Promise.resolve().then(async () =>
       account && currentAccount() ? (await readPeople(store, client, conv, account)).people ?? [] : [],
     ).catch(() => undefined);
-  }, [store, client, conv, again, currentAccount]);
+  }, [store, client, conv, again, currentAccount, swept]);
   useEffect(() => {
     const account = currentAccount();
     if (!account) return;
@@ -232,7 +240,7 @@ export function ChatPeopleProvider({ client, conv, channel, head, behind, childr
       });
     });
     return () => { live = false; };
-  }, [client, conv, again, currentAccount, head, behind]);
+  }, [client, conv, again, currentAccount, head, behind, swept]);
   useEffect(() => {
     const account = currentAccount();
     if (!account || !read.reads) return;
