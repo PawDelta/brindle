@@ -1082,29 +1082,26 @@ def rules_index(repo_root: str, address: str) -> dict:
     return {"repo": address, "hash": digest, "rules": rules}
 
 
-def _revert_team_rule(db: DB, repo_root: str, suggestion: str, before: bytes | None, written: bytes) -> None:
-    """Undo this write after a refusal, preserving changes made while the decision was in flight."""
+def remove_team_rule(db: DB, repo_root: str, suggestion: str) -> None:
+    """Remove the refused suggestion's entry while preserving the rest of the current pack."""
     with _pack_writer(repo_root) as path:
         if not path.is_file():
             return
         current = path.read_bytes()
-        if current == written:
-            if before is None:
-                path.unlink()
-            else:
-                _replace_file(path, before)
-        else:
-            entry = re.compile(rb"^- .*; rule " + re.escape(suggestion.encode()) + rb"\)[ \t\r]*(?:\n|\Z)", re.M)
-            added, live = entry.search(written), entry.search(current)
-            if not added or not live or added.group() != live.group():
-                return
-            previous = entry.search(before or b"")
-            _replace_file(path, current[:live.start()] + (previous.group() if previous else b"") + current[live.end():])
+        entry = rb"^- .*; rule " + re.escape(suggestion.encode()) + rb"\)[ \t\r]*(?:\n|\Z)"
+        updated = re.sub(entry, b"", current, flags=re.M)
+        if updated == current:
+            return
+        _replace_file(path, updated)
     push_index_quietly(db, repo_root)
 
 
-def write_team_rule(db: DB, repo_root: str, suggestion: str, text: str, reviews: int = 0,
-                    *, on_refusal: ExitStack | None = None) -> Path:
+def write_team_rule(db: DB, repo_root: str, suggestion: str, text: str, reviews: int = 0) -> Path:
+    path, _ = write_team_rule_entry(db, repo_root, suggestion, text, reviews)
+    return path
+
+
+def write_team_rule_entry(db: DB, repo_root: str, suggestion: str, text: str, reviews: int = 0) -> tuple[Path, bool]:
     """A suggestion a person added with scope ``repo``: written to learned.md for them to commit
     (never committed or pushed here), then the index pushed. Safe to run again for the same suggestion:
     its entry is named by the whole id. One already in the pack with this text is left as it is (a replay
@@ -1115,15 +1112,13 @@ def write_team_rule(db: DB, repo_root: str, suggestion: str, text: str, reviews:
                     rule=text, checks=None, findings="[]", branches=json.dumps(list(range(max(0, reviews)))),
                     status="accepted", created_at=now, decided_at=now)
     with _pack_writer(repo_root) as path:
-        written = path.read_text(encoding="utf-8").splitlines() if written_team_rule(repo_root, suggestion) else []
+        created = written_team_rule(repo_root, suggestion) is None
+        written = [] if created else path.read_text(encoding="utf-8").splitlines()
         same = f"- {_one_line(text)} (learned "
         if not any(line.startswith(same) and line.endswith(f"; rule {suggestion})") for line in written):
-            before = path.read_bytes() if on_refusal is not None and path.is_file() else None
             _write_rule(path, r, replaces=suggestion)
-            if on_refusal is not None:
-                on_refusal.callback(_revert_team_rule, db, repo_root, suggestion, before, path.read_bytes())
     push_index_quietly(db, repo_root)
-    return path
+    return path, created
 
 
 def written_team_rule(repo_root: str, suggestion: str) -> Path | None:

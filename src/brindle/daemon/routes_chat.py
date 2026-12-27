@@ -15,7 +15,7 @@ import threading
 import time
 import uuid
 from collections.abc import Callable
-from contextlib import ExitStack, contextmanager, nullcontext
+from contextlib import contextmanager, nullcontext
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
@@ -1690,17 +1690,10 @@ def _begin_intent(db: DB, org: str, sub: str, request: str, guess: dict) -> str 
     return None
 
 
-def _decision_refused(status: int, code: str) -> bool:
-    # A gateway can return a 4xx after the server saved the decision.
-    return 400 <= status < 500 and code in {
-        "request_settled", "already_decided", "version_conflict", "conv_not_allowed", "not_a_member", "chat_off",
-        "forbidden", "conflict",
-    }
-
-
 def _abandon_intent(db: DB, org: str, sub: str, request: str, attempt: str | None, e: Any) -> None:
-    """Release only this attempt's intent when the server definitively refuses its decision."""
-    if attempt and _decision_refused(e.status, e.code):
+    """The server refused for good (a 4xx): what this attempt wrote down was never owed. A refusal that
+    leaves the outcome unknown (a server error) keeps it, and so does one that follows another attempt's."""
+    if attempt and 400 <= e.status < 500:
         db.drop_unconfirmed_chat_intent(org, sub, request, attempt)
 
 
@@ -1864,6 +1857,7 @@ def _decision_lock(key: str) -> threading.Lock:
 
 def _decide_locked(db: DB, org: str, sub: str, link: Any, want: Any, conv: str | None, suggestion: str) -> dict:
     from brindle import learned_rules
+    from brindle.pro.chat_link import ChatError
 
     card = _suggestion_rule(db, org, conv, suggestion, "proposal")
     if card:
@@ -1876,7 +1870,7 @@ def _decide_locked(db: DB, org: str, sub: str, link: Any, want: Any, conv: str |
     # needs its repository from the server's undecided list and a checkout here before the server decides,
     # so a decision made meanwhile (or a stale Library) is refused without touching the server's record.
     committed = None
-    on_refusal = ExitStack()
+    created = False
     if want.action == "add" and want.scope == "repo":
         rule = _team_suggestion(link, suggestion)
         if not rule:
@@ -1889,18 +1883,15 @@ def _decide_locked(db: DB, org: str, sub: str, link: Any, want: Any, conv: str |
         branches = rule.get("branches")
         reviews = branches if isinstance(branches, int) else 0
         text = want.text or rule["text"]
-        committed = str(learned_rules.write_team_rule(db, root, suggestion, text, reviews, on_refusal=on_refusal))
+        path, created = learned_rules.write_team_rule_entry(db, root, suggestion, text, reviews)
+        committed = str(path)
     try:
-        got = _server(link.api.decide, suggestion, want.model_dump(exclude_none=True, exclude={"conv"}))
-    except ServiceError as e:
-        if _decision_refused(e.http_status, e.code):
-            on_refusal.close()
-        raise
-    if committed is not None:
-        apply = got.get("apply_in_repo")
-        canonical = apply.get("text") if isinstance(apply, dict) else None
-        if isinstance(canonical, str) and canonical and canonical != text:
-            learned_rules.write_team_rule(db, root, suggestion, canonical, reviews)
+        got = link.api.decide(suggestion, want.model_dump(exclude_none=True, exclude={"conv"}))
+    except ChatError as e:
+        if created and e.status == 409 and e.code == "already_decided" and e.reply.get("decision") in (
+                "not_now", "add:org", "add:channel"):
+            learned_rules.remove_team_rule(db, root, suggestion)
+        raise _refusal(e) from None
     if got.get("rule"):
         _refetch_library(org)
     return ChatDecidedDTO(decided=got.get("decided"), rule=got.get("rule"), committed=committed).to_json()
