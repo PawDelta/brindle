@@ -261,6 +261,7 @@ def test_cancelled_resume_keeps_session_plan_closed(db, session, monkeypatch):
     pytest.param("approved", marks=pytest.mark.variant("an approved version takes no verdict: it needs a new draft")),
     pytest.param("sent", marks=pytest.mark.variant("already sent back, then stopped: pressed again with nothing new")),
     pytest.param("failed", marks=pytest.mark.variant("a crashed chat left the verdict waiting, as a paused one did")),
+    pytest.param("shipped", marks=pytest.mark.variant("marked shipped before its Build: its frozen version takes no verdict")),
 ])
 def test_send_back_reaches_a_running_supervisor_after_the_session_ended(db, worktree_session, monkeypatch, ended):
     root, pid = worktree_session
@@ -275,8 +276,10 @@ def test_send_back_reaches_a_running_supervisor_after_the_session_ended(db, work
     monkeypatch.setattr(plan_ownership, "_start_session", start_session)
     monkeypatch.setattr(sessions, "pull_main", lambda *args: [])
     monkeypatch.setattr(agents, "flush", lambda *args: False)
-    if ended == "approved":
+    if ended in ("approved", "shipped"):
         plans.decide(db, pid, 1, True, approval=PERSON_IN_APP)
+        if ended == "shipped":
+            plan_ownership.ship(db, pid, "shipped")
     elif ended not in ("paused", "failed"):     # sent back before, and its session ended without revising it
         plan_docs.comment(db, pid, 1, {"kind": "section", "section": "lede"}, "Name the owner.")
         plans.decide(db, pid, 1, False, note="Shorter.", approval=PERSON_IN_APP)

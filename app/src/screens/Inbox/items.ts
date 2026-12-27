@@ -44,6 +44,7 @@ export const KIND_LABEL: Record<string, string> = {
   review_requested: "Needs your approval",
   plan_paused: "Building paused",
   plan_approved: "Plan approved",
+  plan_ship_ready: "Ready to ship?",
   plan_compare: "Plan and code",
   plan_compared: "Plan checked",
   shared_with_you: "Shared with you",
@@ -119,6 +120,7 @@ export const KIND_SHORT: Record<string, string> = {
   signed_off: "ready to build",
   plan_paused: "building paused",
   plan_approved: "plan approved",
+  plan_ship_ready: "ready to ship",
   plan_compare: "plan and code",
   plan_compared: "plan checked",
   plan_taken: "plan taken",
@@ -297,6 +299,9 @@ export const itemKey = (item: InboxItemDTO) => {
   } else if (item.kind === "setup") {
     const consent = item.preflight;
     id = consent ? JSON.stringify([item.root_id, consent.id, consent.action?.body]) : item.fix ?? "";
+  } else if (item.kind === "plan_ship_ready") {
+    // One session can hold a plan after another: told apart by the plan.
+    id = item.plan_id ?? id;
   } else if (item.kind === "org_blocked") {
     id = item.reason;
   } else if (isSentWork(item)) {
@@ -327,7 +332,7 @@ export const itemDecision = (item: InboxItemDTO) => prDecision(item) ?? JSON.str
 export const FILTERS: { key: string; label: string; kinds: string[] }[] = [
   { key: "questions", label: "Questions", kinds: ["question", "waiting"] },
   { key: "permissions", label: "Permissions", kinds: ["permission"] },
-  { key: "plans", label: "Plans", kinds: ["plan_offer", "plan_paused", "plan_approved", "plan_compare", "plan_compared", ...OWNERSHIP_KINDS] },
+  { key: "plans", label: "Plans", kinds: ["plan_offer", "plan_paused", "plan_approved", "plan_compare", "plan_compared", "plan_ship_ready", ...OWNERSHIP_KINDS] },
   { key: "reviews", label: "Reviews", kinds: ["review", "merge_failed", "github_review"] },
   { key: "checks", label: "Checks", kinds: ["proposed_checks"] },
   { key: "docs", label: "Docs", kinds: ["doc", ...REVIEW_KINDS] },

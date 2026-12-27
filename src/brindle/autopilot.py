@@ -55,7 +55,8 @@ from pathlib import Path
 
 from brindle.config import CONFIG_DIR, WEIGHTS, RepoConfig, brindle_home, config_root, load_repo_config, workspace_config
 from brindle import bus, check_share, engineering, escapes, filelock, knowledge, paths, pidctl, quota, session_switch, spawn
-from brindle.db import SMALL_FIX, DB, Agent, Autopilot, GoalArchive, Milestone, Workspace, check_state
+from brindle.db import (GOAL_REACHED_MARK, SMALL_FIX, DB, Agent, Autopilot, GoalArchive, Milestone, Workspace,
+                        check_state)
 from brindle.profiles import load_profile, reading_for_routing
 
 log = logging.getLogger(__name__)
@@ -1011,6 +1012,8 @@ def set_goal(db: DB, root_id: str, goal: str,
         # Row ids change on every edit. Bind their marks in the goal transaction:
         # a gate seeing a new row must already see its after-push designation.
         current = db.milestones(root_id)
+        if replace or {(m.title, m.check_cmd) for m in current} - {(m.title, m.check_cmd) for m in previous}:
+            c.execute("DELETE FROM agent_marks WHERE agent_id=? AND kind=?", (root_id, GOAL_REACHED_MARK))
         previous_by_key = {}
         previous_by_scope = {}
         group_parts = {}
