@@ -1003,6 +1003,47 @@ def test_drift_flag_sync_resolver_once_only(db, repo, sess, other, told, monkeyp
     assert db.merged_sha(feat.id)
 
 
+def test_a_waiting_sync_resolver_no_longer_needed_never_starts(db, repo, sess, other, told, monkeypatch):
+    monkeypatch.setattr(autopilot, "choose_profile", lambda *a, **kw: ("developer", False))
+    monkeypatch.setattr(tasks, "task_wait", lambda *a: None)
+    launched = []
+    monkeypatch.setattr(tasks, "start_queued", lambda db, t: launched.append(t.id))
+    here = Path(sess.path)
+    commit(here, "app.py", "session\n")
+    commit(other, "app.py", "main\n", push=True)
+    session_sync.sync(db, sess)
+    [first] = db.list_tasks()
+    commit(other, "app.py", "main again\n", push=True)
+    session_sync.sync(db, sess)
+    [second] = [t for t in db.list_tasks() if t.id != first.id]
+    told.clear()
+
+    db.set_status("lead", "processing")         # still waiting for the session to be quiet
+    db.update_task(second.id, state="cancelled")
+    tasks.sweep(db)
+    assert db.get_task(first.id).state == "pending"     # the only one left to resolve it
+    db.update_task(second.id, state="pending")
+    after = [tasks.enqueue(db, db.get_agent("lead"), sess, "developer", "next", "assign", isolate=True, branch=None,
+                           done_when=None, files=None, depends_on=[f"task:{t.id}"], unanswered=True)
+             for t in (first, second)]
+    tasks.sweep(db)     # cancelling the first would cancel what waits on it, even one just assigned
+    tasks.answered(db, [t.id for t in after], start=set())
+    tasks.sweep(db)
+    assert [db.get_task(t.id).state for t in (first, second, *after)] == ["pending"] * 4
+    tasks.set_dependencies(db, after[0].id, [f"task:{second.id}"], [f"task:{first.id}"])
+    tasks.sweep(db)
+    assert [db.get_task(t.id).state for t in (first, second, *after)] == ["cancelled"] + ["pending"] * 3
+
+    sh("git merge -q origin/main || true", here)
+    commit(here, "app.py", "both\n")            # the session resolved it itself
+    db.set_status("lead", "idle")
+    tasks.sweep(db)
+    tasks.sweep(db)
+    assert db.get_task(second.id).state == "merged"
+    assert set(launched) == {t.id for t in after}   # what waited on it goes on
+    assert not any(first.id in str(m) or second.id in str(m) for m in told)   # the supervisor isn't woken for it
+
+
 @pytest.fixture
 def sync_resolver_session(db, monkeypatch, told):
     db.add_workspace(Workspace("session", "/repo", "session", "worktree", "sess", "main", "/repo/session", None, "", 0))

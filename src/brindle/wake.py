@@ -50,7 +50,7 @@ from pathlib import Path
 from brindle import pidctl
 from brindle.config import brindle_home
 from brindle.db import (
-    ARGV_HOOK_SEEN, ARGV_PENDING, ARGV_PROMPT_SUBMITTED, CLAUDE_LAUNCH, DB, PERSON_SENDER, WAITER_CLAIM, Agent,
+    ARGV_HOOK_SEEN, ARGV_PENDING, ARGV_PROMPT_SUBMITTED, CLAUDE_LAUNCH, DB, PERSON_LABEL, PERSON_SENDER, WAITER_CLAIM, Agent,
 )
 
 EVENT = "await-mail"
@@ -262,7 +262,7 @@ def _sender(db: DB, sender_id: str | None) -> str:
     if sender_id in (None, "brindle"):
         return "brindle"
     if sender_id == PERSON_SENDER:
-        return "the person running brindle"
+        return PERSON_LABEL
     if remote_name(sender_id) is not None:
         return re.sub(r'["<>\n]', "", remote_who(sender_id))
     sender = db.get_agent(sender_id)

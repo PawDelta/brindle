@@ -12,6 +12,7 @@ import { machine } from "../../lib/platform";
 import type { Route } from "../../routes";
 import type { ChatBy, ChatRequestDTO } from "../../store/chat";
 import { chatAccountFresh, verifiedChatAccount } from "../../store/chatAccount";
+import { useStay } from "../../stay";
 import { libraryChanged } from "../../store/libraryReader";
 import { StoreContext } from "../../store/useStore";
 import { stageOf } from "../Library/libraryStages";
@@ -112,6 +113,7 @@ async function sessionCheckout(client: DaemonClient, session: string): Promise<s
 export function WorkRequest({ request, client, repos: loaded, onDone, compact = false, inboxShowsBrindle, inboxTitle, holdInboxRow, navigate, onOpen, openLabel = "Open", onStarted }: WorkRequestProps): ReactElement {
   const repos = loaded ?? [];
   const store = useContext(StoreContext);
+  const stay = useStay();
   // useWorkRequest unmounts this card when the account that read it changes.
   const [account] = useState(() => store && verifiedChatAccount(store.getState().chat));
   const [repo, setRepo] = useState(repos[0] ?? "");
@@ -208,6 +210,7 @@ export function WorkRequest({ request, client, repos: loaded, onDone, compact = 
     const current = generation.current;
     if (busy) return;
     if (!fresh(current)) return setError("The Team chat account changed.");
+    const here = stay();
     holdInboxRow?.("acting");
     setBusy(true);
     setError(null);
@@ -226,7 +229,7 @@ export function WorkRequest({ request, client, repos: loaded, onDone, compact = 
       setQueued(acted.pending ? request : null);
       if (plan && !acted.pending) setAnswer({ before: request, after: acted.request });
       setRejecting(false);
-      if (acted.session && checkout) onStarted?.(acted.session, checkout);
+      if (acted.session && checkout && here()) onStarted?.(acted.session, checkout);
       if (plan && acted.request.state === "completed") holdInboxRow?.("completed");
       else if (!acted.session || checkout) holdInboxRow?.("release");
       if (!acted.pending) onDone();
@@ -248,13 +251,14 @@ export function WorkRequest({ request, client, repos: loaded, onDone, compact = 
   const openSession = async (session: string) => {
     const current = generation.current;
     if (busy || !fresh(current)) return;
+    const here = stay();
     setBusy(true);
     setError(null);
     const root = await sessionCheckout(client, session).catch(() => undefined);
     if (!fresh(current)) return;
     setBusy(false);
     if (root) {
-      onStarted?.(session, root);
+      if (here()) onStarted?.(session, root);
       holdInboxRow?.("release");
     }
     else setError(`Couldn't find the session's checkout on this ${machine()}.`);

@@ -39,7 +39,7 @@ from mcp import Client, StdioServerParameters
 from mcp.types import TextContent
 
 from brindle import providers, wake
-from brindle.db import DB, PERSON_SENDER, Message
+from brindle.db import DB, PERSON_LEAD, PERSON_SENDER, Message
 from brindle.native.loop import InboxInput
 from brindle.native.permissions import Permissions
 from brindle.native.tools import Tool, ToolResult
@@ -145,7 +145,7 @@ def _sender(db: DB, sender_id: str | None) -> str | None:
 def _lead(sender: str | None) -> str:
     # The line DELIVERY_NOTE tells the model to look for, naming ``sender`` as _sender resolved it.
     if sender is None:
-        return "brindle delivered this message from the person running brindle:"
+        return PERSON_LEAD
     if sender == "brindle":
         return "brindle delivered this message:"
     return f"brindle delivered this message from {sender}:"
@@ -153,7 +153,7 @@ def _lead(sender: str | None) -> str:
 
 def take_turn_input(db: DB, agent_id: str, *, mid_turn: bool = False) -> TurnInput | None:
     """Claim the oldest queued message for supervisor ``agent_id``, or None:
-    the runner's next turn. A message from PERSON_SENDER does, once, at its
+    the runner's next turn. A chat message from PERSON_SENDER does, once, at its
     claim, what the prompt-submit hook does for a CLI supervisor
     (autopilot.user_spoke, visual_offers.person_spoke). ``mid_turn``: claimed
     while a turn still runs (drain), so, as for a CLI's mid-turn prompt, it
@@ -162,7 +162,11 @@ def take_turn_input(db: DB, agent_id: str, *, mid_turn: bool = False) -> TurnInp
     if msg is None:
         return None
     person = msg.sender_id == PERSON_SENDER
-    if person:
+    # Plan decisions and accepted offers are already handled at the source.
+    if person and db.conn.execute(
+        "SELECT 1 FROM plan_messages WHERE message_id=? UNION ALL "
+        "SELECT 1 FROM inbox_visual_offers WHERE message_id=?", (msg.id, msg.id),
+    ).fetchone() is None:
         agent = db.get_agent(agent_id)
         if agent is not None:
             from brindle import autopilot, visual_offers
@@ -191,10 +195,11 @@ def take_turn_input(db: DB, agent_id: str, *, mid_turn: bool = False) -> TurnInp
     return TurnInput(source, person)
 
 
-def view_sender(db: DB, sender_id: str | None) -> str:
-    """Who sent an inbox row, as the drawn view's events name it (InboxInput.sender):
-    PERSON_SENDER, "brindle" (no sending agent), else "<profile> agent <id>"."""
-    return _sender(db, sender_id) or PERSON_SENDER
+def worker_input(db: DB, msg: Message) -> InboxInput:
+    """Worker tasks already carry their instructions. Label app input for the model too."""
+    sender = _sender(db, msg.sender_id)
+    prefix = f"{PERSON_LEAD}\n" if sender is None else ""
+    return InboxInput(msg.id, msg.body, prefix, sender or PERSON_SENDER)
 
 
 def _credit(db: DB, msg: Message) -> dict | None:

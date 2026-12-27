@@ -3,7 +3,7 @@
    In the rail, the logo; Inbox, the one place anything about attention
    shows in the sidebar (the Inbox page, in the main area, is where it is
    read and answered); Chat and Sessions, which show their list in the
-   panel and leave the page as it is; and the Library. In Chat's panel, its
+   panel and the page last open there; and the Library. In Chat's panel, its
    channels and direct messages. In Sessions', New session; the selected
    session's context (SessionContext: its goal with milestones, progress
    and checks, and the one lifecycle that carries its PR step); a handle
@@ -37,7 +37,7 @@ import { onMac, shortcut } from "../lib/platform";
 import { DaemonContext } from "../api/context";
 import { openExternal, type OpenUrl } from "../api/open";
 import type { AgentDTO, GoalDTO, SessionDTO, WorkspaceDTO } from "../api/schema";
-import { inLibrary, inProfileRail, railPage, readLastSession, routeSession, settingsTab, visibleSettingsTab, type Route, type SessionRef } from "../routes";
+import { inLibrary, inProfileRail, inRail, railPage, readLastSession, routeSession, settingsTab, visibleSettingsTab, type Route, type SessionRef } from "../routes";
 import { BellOffIcon, GearIcon, InboxIcon } from "./icons";
 import { ChatPlaceIcon, InboxPlaceIcon, LibraryPlaceIcon, NewSessionIcon, PausedBellIcon, PrivateLockIcon, SessionsPlaceIcon, SettingsToolIcon } from "./placeIcons";
 import { StateMark, stateAppearance, type DotTone, type Mark, type StateAppearance } from "./StateMark";
@@ -60,7 +60,7 @@ import { agentIds, sessionTree, type AgentNode } from "../screens/Session/tree";
 import { useContinue } from "../screens/Session/useContinue";
 import { useRailWidth } from "../screens/Session/Visuals/ReviewRail";
 import { sidebarWaitingCount, subscribeInboxAttention } from "../store/appUpdates";
-import { cliStatus, formatAge, isFinished, isPastWorker, isPaused, pausedNow, shownStatus, type CliStatus } from "../store/overview";
+import { cliStatus, formatAge, isFinished, isPaused, pausedNow, shownStatus, type CliStatus } from "../store/overview";
 import { useSessions } from "../store/sessions";
 import { useAppState, useStore } from "../store/useStore";
 import { accountTicket, type AppState } from "../store/store";
@@ -162,7 +162,7 @@ function PauseMarker() {
 }
 
 /* The rail's places. Inbox and Library open their pages; Chat and Sessions show their list in the
-   panel and leave the page as it is. */
+   panel and open the page the person last had there. */
 type Place = "inbox" | "chat" | "sessions" | "library";
 type List = "chat" | "sessions";
 
@@ -514,8 +514,9 @@ function RowClose({ root, onClose, list }: { root: string; onClose: CloseRow; li
 /* What an agent at rest is: through with its turn, stopped, or gone. */
 const AT_REST = new Set(["idle", "done", "paused", "exited"]);
 
+const busy = (status: string) => status === "processing" || status === "starting";
+
 function sessionWorking(session: SessionDTO, agents: AgentDTO[], alive: Record<string, boolean>) {
-  const busy = (status: string) => status === "processing" || status === "starting";
   return (alive[session.id] !== false && busy(session.status))
     || agents.some((a) => alive[a.id] !== false && busy(a.status));
 }
@@ -998,7 +999,7 @@ export function Sidebar({ route, navigate, refresh, openUrl, onBackFromSettings,
   const libraryDocs = useLibraryDocs(folderClient, libraryOpen, useLibraryChanges());
   const inbox = useAppState((s) => s.inbox);
   const docStageCounts = useMemo(() => stageCounts(libraryDocs.docs, docQueue(inbox), libraryDocs.records), [inbox, libraryDocs]);
-  const { repos, sessions, error: feedError, closeError, close, after } = useSessions();
+  const { repos, sessions, error: feedError, closeError, close, after, hidden } = useSessions();
   const [cursor, setCursor] = useState<string | null>(null);
   const [split, setSplit] = useState(readSplit);
   const [pausedOpen, setPausedOpen] = useState(readPausedOpen);
@@ -1007,8 +1008,13 @@ export function Sidebar({ route, navigate, refresh, openUrl, onBackFromSettings,
   // keeps it beside its page). Both follow the page until the person picks another.
   const [picked, setPlace] = useState<Place | null>(() => placeOf(route) ?? null);
   const [lastPanel, setPanel] = useState<List>(() => (placeOf(route) === "chat" ? "chat" : "sessions"));
-  // The list asked for from Settings or the Library, for when the page it goes back to is there.
-  const asked = useRef<List | null>(null);
+  // The pages last open in Chat and in Sessions, without what was open over them.
+  const lastPages = useRef<Partial<Record<List, Route>>>({});
+  // The page Settings or the Library goes back to, which stays as it was left meanwhile (a draft on it too).
+  const under = useRef(route);
+  // The place just picked in the rail, and the page asked for (none: the one Settings or the Library goes back
+  // to). It is shown once that page is, a narrow window's list over it; a move the person cancels leaves nothing.
+  const asked = useRef<{ list: List; to?: Route } | null>(null);
   // A narrow window has no room for the lists beside the page: a place opens its own over it (`peek`, never
   // set while there is room, or Escape would close nothing instead of what is open on the page).
   const { folded: narrow } = useRailWidth(LISTS_FOLD, "window");
@@ -1019,17 +1025,25 @@ export function Sidebar({ route, navigate, refresh, openUrl, onBackFromSettings,
   const opener = useRef<HTMLButtonElement>(null);
   useDismiss(peek, () => setPeek(false), opener, frame);
   const chatPlace = useChatPlace();
+  const chatOn = useAppState((s) => s.chat.on);
   const panel: List = chatPlace.shown ? lastPanel : "sessions";
   const place = picked === "chat" ? panel : picked;
   const swapped = railOpen || libraryOpen;
   const showPanel = (next: List) => (e: ReactMouseEvent<HTMLButtonElement>) => {
     opener.current = e.currentTarget;
-    setPlace(next);
-    setPanel(next);
-    if (swapped) {
-      asked.current = next;
-      back();
-    } else setPeek(narrow && !(peek && place === next));
+    // With Team chat off its list only says so: there is no page to open.
+    if (placeOf(swapped ? under.current : route) === next || (next === "chat" && !chatOn)) {
+      setPlace(next);
+      setPanel(next);
+      if (swapped) {
+        asked.current = { list: next };
+        back();
+      } else setPeek(narrow && !(peek && place === next));
+      return;
+    }
+    const to = pageOf(next);
+    asked.current = { list: next, to };
+    navigate(to);
   };
   const orgName = useAppState((s) => s.account?.orgs?.find((o) => o.id === s.chat.org)?.name);
   const noRefresh = useCallback(() => Promise.resolve(), []);
@@ -1050,11 +1064,22 @@ export function Sidebar({ route, navigate, refresh, openUrl, onBackFromSettings,
     return listed(readLastSession()) ?? (all[0] ? { root: all[0].session.id, repo: all[0].repo } : null);
   }, [route, all]);
 
+  // Where a place in the rail goes: its last page while that is still there, else its first one.
+  const convs = useAppState((s) => s.chat.convs);
+  const pageOf = (next: List): Route => {
+    const last = lastPages.current[next];
+    if (next === "chat") return last && (last.screen !== "chat" || convs[last.conv]) ? last : { screen: "channels" };
+    if (last && (last.screen !== "session" || all.some((r) => r.session.id === last.root && r.repo === last.repo))) return last;
+    return selected ? { screen: "session", ...selected, agent: selected.root } : { screen: "new" };
+  };
+
   const workspaces = useAppState((s) => s.workspaces);
   const alive = useAppState((s) => s.alive);
-  const runningAgents = useMemo(() => workspaces.flatMap((ws) => ws.agents ?? []).filter((a) =>
-    !isPastWorker(a) && !["paused", "done", "failed"].includes(a.status) && alive[a.id] !== false,
-  ).length, [workspaces, alive]);
+  // Only what a row below shows at work: not one at rest, nor one of no session (a command-line review, a question's reader).
+  const runningAgents = useMemo(() => {
+    const members = new Set(all.flatMap(({ session }) => [...agentIds(sessionTree(workspaces, session.id, hidden))]));
+    return workspaces.flatMap((ws) => ws.agents ?? []).filter((a) => members.has(a.id) && busy(a.status) && alive[a.id] !== false).length;
+  }, [workspaces, alive, all, hidden]);
 
   // The panel follows the page on each navigation; a sheet opening or closing over the session
   // (a visual, Review changes) isn't one, so Back finds the panel as it was left.
@@ -1062,11 +1087,16 @@ export function Sidebar({ route, navigate, refresh, openUrl, onBackFromSettings,
   useLayoutEffect(() => {
     const was = lastRoute.current;
     lastRoute.current = route;
-    // A list opened over the page goes with any move, a sheet's too; one just asked for opens over the page it is back on.
-    setPeek(narrow && asked.current !== null);
-    if (samePage(was, route)) return;
-    const next = asked.current ?? placeOf(route);
+    // A list opened over the page goes with any move, a sheet's too; one just asked for opens over its page.
+    const list = asked.current && (!asked.current.to || asked.current.to === route) ? asked.current.list : null;
+    const next = list ?? placeOf(route);
+    setPeek(narrow && list !== null);
     asked.current = null;
+    if (placeOf(route) === "chat") lastPages.current.chat = route.screen === "chat" ? { screen: "chat", conv: route.conv, thread: route.thread } : route;
+    // New session's project is its draft's to keep (NewDraft.picked): another may be picked on the page.
+    else if (placeOf(route) === "sessions") lastPages.current.sessions = route.screen === "session" ? { screen: "session", root: route.root, repo: route.repo, agent: route.agent } : { screen: "new" };
+    if (!inRail(route)) under.current = route;
+    if (samePage(was, route)) return;
     if (next !== undefined) setPlace(next);
     if (next === "chat" || next === "sessions") setPanel(next);
   }, [route]);
@@ -1319,7 +1349,7 @@ export function Sidebar({ route, navigate, refresh, openUrl, onBackFromSettings,
           <PauseMarker />
           <span className="flex-1" />
           <TerminalToggle foot />
-          <button type="button" className={`${FOOT_TOOL} ${railOpen ? "bg-here text-ink" : ""}`} aria-label="Settings" title="Settings" onClick={() => navigate({ screen: "settings", tab: visibleSettingsTab("notifications", chat) })}>
+          <button type="button" className={`${FOOT_TOOL} ${railOpen ? "bg-here text-ink" : ""}`} aria-label="Settings" title="Settings" onClick={() => (railOpen ? back() : navigate({ screen: "settings", tab: visibleSettingsTab("notifications", chat) }))}>
             <SettingsToolIcon className={railOpen ? "" : "text-ink-3"} />
           </button>
         </div>

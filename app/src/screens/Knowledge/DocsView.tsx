@@ -800,9 +800,9 @@ function SignedInDocs({ client, repo, session: initialSession, doc, pickFolder, 
       if (draft) libraryChanged();
     };
     const version = opened?.version;
-    return profileReader(open, "design-render", designReader(open, listed?.title, back,
+    return <WhoContext.Provider value={who}>{profileReader(open, "design-render", designReader(open, listed?.title, back,
       draft?.repo ?? inRepo ?? placements.get(open)?.repo ?? undefined,
-      draft || version ? { ...(draft ? { draft, initialShare: !!opened?.initialShare } : {}), ...(version ? { version } : {}) } : undefined));
+      draft || version ? { ...(draft ? { draft, initialShare: !!opened?.initialShare } : {}), ...(version ? { version } : {}) } : undefined))}</WhoContext.Provider>;
   }
   if (open) {
     return scroll(

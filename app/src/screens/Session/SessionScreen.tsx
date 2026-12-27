@@ -16,7 +16,6 @@ import { logDebug } from "../../api/debug";
 import type { OpenUrl } from "../../api/open";
 import type { InboxItemDTO, QueuedChatMessageDTO } from "../../api/schema";
 import { seenKey } from "../Inbox/items";
-import { machine } from "../../lib/platform";
 import { LoadingButton } from "../../components/LoadingButton";
 import { SessionUsage } from "../../components/SessionHeader/SessionUsage";
 import { TokenSavingSwitch } from "../../components/SessionHeader/TokenSavingSwitch";
@@ -48,7 +47,6 @@ import { VisualReader } from "./Visuals/VisualReader";
 import { VisualsButton } from "./Visuals/VisualsButton";
 import { OfferChip } from "./Visuals/OfferChip";
 import { PracticeActions, PracticeSteps, usePractice } from "./PracticeRun";
-import { useChatFeature } from "../Chat/people";
 import { useRepoChannels } from "../Chat/useRepoChannels";
 import { useVisuals } from "./Visuals/useVisuals";
 import { useSpareVisual } from "./Visuals/NativeFrame";
@@ -100,20 +98,6 @@ export function findNode(node: AgentNode | null, id: string): AgentNode | null {
     if (found) return found;
   }
   return null;
-}
-
-/* Your own session, in a repository a channel links: what teammates can and cannot do with it. */
-function PrivateNote({ link }: { link: "linked" | "none" | null }) {
-  const brindle = useChatFeature("brindle");
-  if (!brindle || link !== "linked") return null;
-  return (
-    <dl className="mx-auto grid w-full max-w-[736px] grid-cols-[auto_minmax(0,1fr)] gap-x-s2 gap-y-0.5 text-xs text-ink-3" data-testid="session-private">
-      <dt className="font-semibold text-ink-2">Private</dt>
-      <dd>Only you see this conversation, on your {machine()}. Teammates never address it: they ask @brindle, which answers from the Library board and brings their questions and work requests to you.</dd>
-      <dt className="font-semibold text-ink-2">Direct</dt>
-      <dd>Only you can give it instructions, change its goal or answer its permission requests.</dd>
-    </dl>
-  );
 }
 
 /* What your own supervisor's box says while empty; a session no channel holds keeps to itself. */
@@ -442,7 +426,6 @@ export function SessionScreen({ client, root, repo, launched, refresh, store, ag
         ) : (
           // Files dragged over a Claude Code session land in its message box; any other session's drags stay the terminal's.
           <ChatDrop enabled={!!chatId} onFiles={dropFiles} onDragging={setDropping} className="flex min-w-0 flex-1 flex-col gap-3">
-            <PrivateNote link={channelLink} />
             {/* In the terminal's card (TerminalFrame) for a pane; the drawn view sits on the page itself. */}
             <ProviderSurface
               // A sidebar Resume also needs a fresh pane when this session was already selected.

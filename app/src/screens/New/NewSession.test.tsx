@@ -5,6 +5,8 @@ import type { SessionDTO } from "../../api/schema";
 import { FakeDaemon, freshProviders, TOKEN } from "../../test/fakeDaemon";
 import { REPO, root, worker } from "../../test/fixtures";
 import { NewSession } from ".";
+import { WarnContext } from "../../stay";
+import { createNewDraft, NewDraftContext } from "./draft";
 
 afterEach(cleanup);
 
@@ -15,10 +17,11 @@ function setup(daemon = new FakeDaemon({ repos: [{ repo_root: REPO, name: "proj"
   const { store, sync } = connectDaemon(daemon, client);
   const onOpen = vi.fn();
   const onSignIn = vi.fn();
+  const warn = vi.fn();
   render(
-    inTestContext(<><NewSession client={client} onOpen={onOpen} onSignIn={onSignIn} /></>, { client, store }, { daemon: true, sessions: true }),
+    inTestContext(<WarnContext.Provider value={warn}><NewSession client={client} onOpen={onOpen} onSignIn={onSignIn} /></WarnContext.Provider>, { client, store }, { daemon: true, sessions: true }),
   );
-  return { daemon, store, onOpen, onSignIn, stop: () => sync.stop() };
+  return { daemon, store, onOpen, onSignIn, warn, stop: () => sync.stop() };
 }
 
 const posts = (daemon: FakeDaemon) => daemon.requests.filter((r) => r.method === "POST" && !r.path.startsWith("/active-ping/"));
@@ -27,6 +30,204 @@ const posts = (daemon: FakeDaemon) => daemon.requests.filter((r) => r.method ===
 const startButton = () => screen.findByRole("button", { name: "Send" }).then((b) => waitFor(() => expect(b).toHaveProperty("disabled", false)).then(() => b));
 
 describe("NewSession", () => {
+  it("keeps start attempts increasing when a sent draft is emptied", () => {
+    const draft = createNewDraft();
+    draft.set({ attempt: 3, prompt: "Done" });
+    draft.sent(REPO);
+    expect(draft.get()).toMatchObject({ attempt: 3, prompt: "", start: null, outcome: null });
+  });
+
+  it("starts with the files dropped on the window and picked with Attach, without one taken off", async () => {
+    const { daemon, onOpen } = setup();
+    const prompt = await screen.findByLabelText("What should brindle work on?");
+    const file = (name: string, type = "") => new File(["hi"], name, { type });
+    const files = [file("spec.pdf", "application/pdf"), file("shot.png", "image/png")];
+    fireEvent.drop(screen.getByRole("heading", { name: "Start a session" }), { dataTransfer: { types: ["Files"], files, items: [] } });
+    expect(await screen.findAllByTestId("attachment-chip")).toHaveLength(2);
+    fireEvent.change(screen.getByTestId("new-session-files"), { target: { files: [file("notes.md")] } });
+    // Still being read: nothing starts without it.
+    expect(screen.getByRole("button", { name: "Send" })).toHaveProperty("disabled", true);
+    fireEvent.keyDown(prompt, { key: "Enter", metaKey: true });
+    await waitFor(() => expect(screen.getAllByTestId("attachment-chip")).toHaveLength(3));
+    fireEvent.click(screen.getByRole("button", { name: "Remove shot.png" }));
+    fireEvent.change(prompt, { target: { value: "Build the spec" } });
+    fireEvent.click(await startButton());
+    await waitFor(() => expect(onOpen).toHaveBeenCalled());
+    const sent = posts(daemon).find((r) => r.path === "/sessions")!.body as { attachments: unknown };
+    expect(sent.attachments).toEqual([{ name: "spec.pdf", data_base64: btoa("hi") }, { name: "notes.md", data_base64: btoa("hi") }]);
+  });
+
+  it("a start held for a git identity goes on with the prompt and files as they are by then", async () => {
+    const daemon = new FakeDaemon({ repos: [{ repo_root: REPO, name: "proj" }], workspaces: [root], sessions: [] });
+    daemon.gitIdentityMissing.add(REPO);
+    const { onOpen } = setup(daemon);
+    const prompt = await screen.findByLabelText("What should brindle work on?");
+    fireEvent.change(prompt, { target: { value: "Fix login" } });
+    fireEvent.change(screen.getByTestId("new-session-files"), { target: { files: [new File(["a"], "keep.md"), new File(["b"], "drop.md")] } });
+    const remove = await screen.findByRole("button", { name: "Remove drop.md" });
+    fireEvent.click(await startButton());
+    const form = await screen.findByRole("region", { name: "Git identity" });
+    fireEvent.change(within(form).getByLabelText("Name"), { target: { value: "A Person" } });
+    fireEvent.change(within(form).getByLabelText("Email"), { target: { value: "person@example.com" } });
+    fireEvent.change(prompt, { target: { value: "Fix login and logout" } });
+    fireEvent.click(within(form).getByRole("button", { name: "Save and start" }));
+    // While the identity is being saved: one taken off, one added, and one too big to take.
+    fireEvent.click(remove);
+    const big = new File(["c"], "big.mov");
+    Object.defineProperty(big, "size", { value: 11 * 1024 * 1024 });
+    fireEvent.change(screen.getByTestId("new-session-files"), { target: { files: [new File(["d"], "late.md"), big] } });
+    await waitFor(() => expect(onOpen).toHaveBeenCalled());
+    const sent = posts(daemon).filter((r) => r.path === "/sessions").at(-1)!.body as { prompt: string; attachments: { name: string }[] };
+    expect(sent.prompt).toBe("Fix login and logout");
+    expect(sent.attachments.map((a) => a.name)).toEqual(["keep.md", "late.md"]);
+  });
+
+  it("a sign-in card for one project does nothing to another's draft", async () => {
+    const daemon = new FakeDaemon({ repos: [{ repo_root: REPO, name: "proj" }, { repo_root: OTHER, name: "other" }], workspaces: [root], sessions: [], providers: freshProviders({ claude: { path: "/bin/claude", version: "1" }, codex: { path: "/bin/codex", version: "1" } }) });
+    const fetch = daemon.fetch;
+    const starts: { repo?: string; prompt?: string; provider?: string }[] = [];
+    daemon.fetch = async (input, init) => {
+      const path = new URL(String(input)).pathname;
+      const body = init?.body ? JSON.parse(String(init.body)) : {};
+      if (path.endsWith("/sessions") && init?.method === "POST") {
+        starts.push(body);
+        if (body.repo === REPO) {
+          return Response.json({ error: { code: "preflight", message: "Sign in" }, preflight: [{ id: "claude.signin", provider: "claude", kind: "signin", title: "Sign in", detail: "", action: { method: "POST", path: "/v1/providers/claude/login" } }] }, { status: 409 });
+        }
+        return Response.json({ error: { code: "busy", message: "No room to start yet." } }, { status: 503 });
+      }
+      return fetch(input, init);
+    };
+    setup(daemon);
+    fireEvent.change(await screen.findByLabelText("What should brindle work on?"), { target: { value: "Project A work" } });
+    fireEvent.click(screen.getByRole("button", { name: /^Session runs on:/ }));
+    fireEvent.click(screen.getByRole("menuitemradio", { name: /^Claude Code/ }));
+    fireEvent.click(await startButton());
+    const card = await screen.findByTestId("preflight");
+    expect(card).toBeTruthy();
+    const oversized = new File(["x"], "too-big.bin");
+    Object.defineProperty(oversized, "size", { value: 11 * 1024 * 1024 });
+    fireEvent.change(screen.getByTestId("new-session-files"), { target: { files: [oversized] } });
+    expect(screen.getByTestId("preflight")).toBeTruthy();
+    expect(screen.getByRole("alert")).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Project: proj" }));
+    fireEvent.click(within(screen.getByRole("menu", { name: "Project" })).getByRole("menuitemradio", { name: /^other/ }));
+    expect(screen.queryByTestId("preflight")).toBeNull();
+    // What is said of a file here leaves the other project's card alone.
+    fireEvent.change(screen.getByTestId("new-session-files"), { target: { files: [oversized] } });
+    expect(screen.getByRole("alert")).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Project: other" }));
+    fireEvent.click(within(screen.getByRole("menu", { name: "Project" })).getByRole("menuitemradio", { name: /^proj/ }));
+    expect(screen.getByTestId("preflight")).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Project: proj" }));
+    fireEvent.click(within(screen.getByRole("menu", { name: "Project" })).getByRole("menuitemradio", { name: /^other/ }));
+    expect(screen.queryByTestId("preflight")).toBeNull();
+    const prompt = screen.getByLabelText("What should brindle work on?");
+    fireEvent.change(prompt, { target: { value: "Project B work" } });
+    expect(prompt).toHaveProperty("value", "Project B work");
+    await waitFor(() => expect(screen.getByRole("button", { name: /^Session runs on:/ })).toHaveProperty("disabled", false));
+    fireEvent.click(screen.getByRole("button", { name: /^Session runs on:/ }));
+    fireEvent.click(screen.getByRole("menuitemradio", { name: /^Codex/ }));
+    fireEvent.click(await startButton());
+    expect(await screen.findByRole("alert")).toBeTruthy();
+    const sent = starts.at(-1)!;
+    expect(sent).toMatchObject({ repo: OTHER, prompt: "Project B work", provider: "codex" });
+    expect(screen.queryByTestId("preflight")).toBeNull();
+    for (const name of ["too-big.bin", "also-too-big.bin"]) {
+      const oversized = new File(["x"], name);
+      Object.defineProperty(oversized, "size", { value: 11 * 1024 * 1024 });
+      fireEvent.change(screen.getByTestId("new-session-files"), { target: { files: [oversized] } });
+      expect(screen.getByRole("alert")).toBeTruthy();
+    }
+    fireEvent.change(screen.getByTestId("new-session-files"), { target: { files: [new File(["ok"], "notes.md")] } });
+    await screen.findByRole("button", { name: "Remove notes.md" });
+    expect(screen.queryByRole("alert")).toBeNull();
+  });
+
+  it("a start that goes through after another project was picked leaves an empty draft", async () => {
+    const daemon = new FakeDaemon({ repos: [{ repo_root: REPO, name: "proj" }, { repo_root: OTHER, name: "other" }], workspaces: [root], sessions: [] });
+    daemon.holdLaunch = true;
+    const { onOpen } = setup(daemon);
+    const prompt = await screen.findByLabelText("What should brindle work on?");
+    fireEvent.change(prompt, { target: { value: "Fix login" } });
+    fireEvent.click(await startButton());
+    await waitFor(() => expect(daemon.data.sessions).toHaveLength(1));
+    fireEvent.click(screen.getByRole("button", { name: "Project: proj" }));
+    fireEvent.click(within(screen.getByRole("menu", { name: "Project" })).getByRole("menuitemradio", { name: /^other/ }));
+    daemon.finishLaunch();
+    await startButton();
+    expect(prompt).toHaveProperty("value", "");
+    expect(onOpen).not.toHaveBeenCalled();
+  });
+
+  it.each(["was picked, then another's New session was opened", "was added, and the page left before the list had it"])("comes back to the project that %s", async (which) => {
+    const added = which.startsWith("was added");
+    const daemon = new FakeDaemon({ repos: [{ repo_root: REPO, name: "proj" }, { repo_root: OTHER, name: "other" }], workspaces: [root], sessions: [] });
+    const fetch = daemon.fetch;
+    let list!: () => void;
+    const held = new Promise<void>((resolve) => (list = resolve));
+    daemon.fetch = async (input, init) => {
+      if (daemon.opened.length && (init?.method ?? "GET") === "GET" && new URL(String(input)).pathname.endsWith("/repos")) await held;
+      return fetch(input, init);
+    };
+    const { client, store } = connectDaemon(daemon);
+    const draft = createNewDraft();
+    // Each visit is a composer of its own, as going elsewhere and back makes it.
+    const visit = (n: number, initialRepo?: string) => inTestContext(
+      <NewDraftContext.Provider value={draft}><NewSession key={n} client={client} onOpen={vi.fn()} initialRepo={initialRepo} pickFolder={() => Promise.resolve("/home/u/site")} /></NewDraftContext.Provider>,
+      { client, store }, { daemon: true, sessions: true });
+    const { rerender } = render(visit(1));
+    fireEvent.click(await screen.findByRole("button", { name: "Project: proj" }));
+    if (added) {
+      fireEvent.click(screen.getByRole("menuitem", { name: "Open a folder…" }));
+      await waitFor(() => expect(daemon.opened).toHaveLength(1));
+      await waitFor(() => expect(screen.queryByRole("region", { name: "Add a project" })).toBeNull());
+    } else {
+      fireEvent.click(screen.getByRole("menuitemradio", { name: /^other/ }));
+      rerender(visit(2, REPO));
+    }
+    expect(screen.getByRole("button", { name: "Project: proj" })).toBeTruthy();
+    rerender(visit(3));
+    list();
+    expect(await screen.findByRole("button", { name: added ? "Project: site" : "Project: other" })).toBeTruthy();
+  });
+
+  it("the prompt and files cannot change once the start is sent", async () => {
+    const daemon = new FakeDaemon({ repos: [{ repo_root: REPO, name: "proj" }], workspaces: [root], sessions: [] });
+    daemon.gitIdentityMissing.add(REPO);   // the held request comes back asking, so the composer stays
+    const fetch = daemon.fetch;
+    let answer!: () => void;
+    const held = new Promise<void>((resolve) => (answer = resolve));
+    let asked = false;
+    daemon.fetch = async (input, init) => {
+      if (new URL(String(input)).pathname.endsWith("/sessions") && init?.method === "POST") {
+        asked = true;
+        await held;
+      }
+      return fetch(input, init);
+    };
+    const { warn } = setup(daemon);
+    const prompt = await screen.findByLabelText("What should brindle work on?");
+    const pick = (name: string) => fireEvent.change(screen.getByTestId("new-session-files"), { target: { files: [new File(["a"], name)] } });
+    pick("keep.md");
+    const remove = await screen.findByRole("button", { name: "Remove keep.md" });
+    fireEvent.click(await startButton());
+    await waitFor(() => expect(asked).toBe(true));
+    fireEvent.change(prompt, { target: { value: "Typed too late" } });
+    expect(prompt).toHaveProperty("value", "");
+    pick("picked.md");
+    fireEvent.drop(screen.getByRole("heading", { name: "Start a session" }), { dataTransfer: { types: ["Files"], files: [new File(["b"], "dropped.md")], items: [] } });
+    fireEvent.paste(prompt, { clipboardData: { files: [new File(["c"], "pasted.md")], getData: () => "" } });
+    fireEvent.click(remove);
+    for (const name of ["picked.md", "dropped.md", "pasted.md"]) expect(warn).toHaveBeenCalledWith([{ text: expect.stringContaining(name), tone: "warn" }]);
+    answer();
+    await screen.findByRole("region", { name: "Git identity" });
+    // Files are read in the order given: with this one shown, any taken during the wait would be too.
+    pick("after.md");
+    await screen.findByRole("button", { name: "Remove after.md" });
+    expect(screen.getAllByTestId("attachment-chip").map((c) => c.textContent)).toEqual(["keep.md", "after.md"]);
+  });
+
   it("asks for a git identity when the repo has none", async () => {
     const daemon = new FakeDaemon({ repos: [{ repo_root: REPO, name: "proj" }], workspaces: [root], sessions: [] });
     daemon.gitIdentityMissing.add(REPO);
@@ -134,6 +335,7 @@ describe("NewSession", () => {
     let usableLookup: "ok" | "hold" | "fail" = "ok";
     let failLookup: (() => void) | null = null;
     const started: (string | undefined)[] = [];
+    const startBodies: { repo?: string; prompt?: string; provider?: string }[] = [];
     const missing = [{ kind: "setup", id: "claude.install", provider: "claude", title: "Install Claude Code", detail: "Claude Code (`claude`) isn't on PATH.", action: null, link: null }];
     const codexSignIn = [{ kind: "signin", id: "codex.signin", provider: "codex", title: "Sign in to Codex", detail: "", action: { name: "check", method: "POST", path: "/v1/providers/codex/preflight" } }];
     const fetch = daemon.fetch;
@@ -148,8 +350,10 @@ describe("NewSession", () => {
         return Response.json(installed ? [] : missing);
       }
       if (path.endsWith("/sessions") && init?.method === "POST") {
-        const provider = JSON.parse(String(init.body)).provider as string | undefined;
+        const body = JSON.parse(String(init.body)) as { repo?: string; prompt?: string; provider?: string };
+        const provider = body.provider;
         started.push(provider);
+        startBodies.push(body);
         if (!provider && !installed) return Response.json({ preflight: missing }, { status: 409 });
         if (instead === "race") return Response.json({ preflight: codexSignIn }, { status: 409 });
         if (instead === "fail" && provider) return Response.json({ error: { code: "internal", message: "Codex didn't start" } }, { status: 500 });
@@ -188,10 +392,17 @@ describe("NewSession", () => {
       await screen.findByText("Couldn't check which CLIs can run here.");
       expect(screen.queryByRole("button", { name: "Start on Codex instead" })).toBeNull();
       expect(started).toEqual([undefined]);
-      // A later lookup answers: Codex is offered again, and starts explicitly.
+      // A later lookup for the other project cannot revive the first project's sign-in choices.
       usableLookup = "ok";
       fireEvent.click(screen.getByRole("button", { name: "Try again" }));
-      fireEvent.click(await screen.findByRole("button", { name: "Start on Codex instead" }));
+      await waitFor(() => expect(screen.getByRole("button", { name: "Send" })).toHaveProperty("disabled", false));
+      expect(screen.queryByRole("button", { name: "Start on Codex instead" })).toBeNull();
+      fireEvent.click(screen.getByRole("button", { name: "Send" }));
+      await waitFor(() => expect(startBodies.at(-1)?.repo).toBe(OTHER));
+      expect(startBodies.at(-1)).toMatchObject({ repo: OTHER, prompt: "Fix login" });
+      expect(startBodies.at(-1)?.provider).not.toBe("claude");
+      stop();
+      return;
     } else if (instead === "fail") {
       fireEvent.click(await within(card).findByRole("button", { name: "Start on Codex instead" }));
       expect((await screen.findByRole("alert")).textContent).toContain("Codex didn't start");
@@ -199,15 +410,16 @@ describe("NewSession", () => {
     if (instead === "codex") {
       // Without Claude Code: the same start on the CLI this Mac has.
       fireEvent.click(await within(card).findByRole("button", { name: "Start on Codex instead" }));
-    } else if (instead !== "switch") {
+    } else {
       // Installed meanwhile: asked again, the card lets the start go.
       installed = true;
-      fireEvent.click(within(card).getByRole("button", { name: "Check again" }));
-      await waitFor(() => expect(within(card).getByRole("button", { name: "Start" })).toHaveProperty("disabled", false));
-      fireEvent.click(within(card).getByRole("button", { name: "Start" }));
+      const current = screen.getByTestId("preflight");
+      fireEvent.click(within(current).getByRole("button", { name: "Check again" }));
+      await waitFor(() => expect(within(current).getByRole("button", { name: "Start" })).toHaveProperty("disabled", false));
+      fireEvent.click(within(current).getByRole("button", { name: "Start" }));
     }
-    await waitFor(() => expect(onOpen).toHaveBeenCalledWith("new1", instead === "switch" ? OTHER : REPO));
-    expect(started).toEqual(instead === "fail" ? [undefined, "codex", undefined] : [undefined, instead === "switch" ? "codex" : instead]);
+    await waitFor(() => expect(onOpen).toHaveBeenCalledWith("new1", REPO));
+    expect(started).toEqual(instead === "fail" ? [undefined, "codex", undefined] : [undefined, instead]);
   });
 
   it.each(["off", "unavailable", "live"] as const)("starts a session from the composer past a running one, and opens it (Team chat: %s)", async (link) => {

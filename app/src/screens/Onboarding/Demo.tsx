@@ -15,6 +15,7 @@ import { PlayIcon } from "../../components/icons";
 import { Preflight } from "../../components/Preflight";
 import { notice, button } from "../../components/ui";
 import { useSessions } from "../../store/sessions";
+import { useStay } from "../../stay";
 
 const message = (e: unknown) => plain(e instanceof Error ? e.message : String(e));
 
@@ -22,6 +23,7 @@ const message = (e: unknown) => plain(e instanceof Error ? e.message : String(e)
    (as New session's start: a root neither knows yet reads as paused). */
 export function useDemo(client: DaemonClient, onStarted: (root: string, repo: string) => void, refresh?: () => Promise<void>) {
   const { reload } = useSessions();
+  const stay = useStay();
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   /* A start the engine's preflight held: its items, and the practice repo kept for that launch. */
@@ -31,13 +33,14 @@ export function useDemo(client: DaemonClient, onStarted: (root: string, repo: st
   const start = async () => {
     if (pending.current) return;
     pending.current = true;
+    const here = stay();
     setBusy(true);
     setError(null);
     try {
       const got = await client.startDemo();
       setHeld(null);
       await Promise.all([reload().catch(() => undefined), refresh?.().catch(() => undefined)]);
-      onStarted(got.id, got.repo);
+      if (here()) onStarted(got.id, got.repo);
     } catch (e) {
       if (e instanceof DaemonError && e.preflight) setHeld({ items: e.preflight, repo: e.repo });
       else setError(message(e));

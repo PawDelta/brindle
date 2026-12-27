@@ -22,7 +22,7 @@ import type { NetworkRules } from "../media/composer/rules";
 import type { AutomationData, AutomationOffer, OutreachData, OutreachDecision } from "../media/outreach/types";
 import type { Answer, DigestState, SendOutcome, StoredLaunch, StoredResults } from "../media/launch/model";
 import type { EndChoice, LaunchFields, LaunchOffer, MadeLaunch, MovePreview, TellReply } from "../media/launch/made";
-import { DaemonError } from "./errors";
+import { checkBaseline, DaemonError } from "./errors";
 import { LIVE_RELOAD } from "./liveProtocol";
 import type {
   ChatActedDTO,
@@ -706,6 +706,8 @@ export interface DocHistoryEntry {
   version: number | null;
   source?: string;
   changed?: string[];
+  /* A revision of a draft that was discarded: kept in history. */
+  discarded?: boolean;
   observed?: boolean;
   /* A pick's decision and the option (or own answer) picked; made after its picker approved. */
   decision?: string;
@@ -1801,6 +1803,8 @@ export interface StartSession {
   /* The supervisor's CLI (claude, codex ...); the repo's default when omitted. */
   provider?: string;
   prompt?: string;
+  /* Files the first message comes with. */
+  attachments?: { name: string; data_base64: string }[];
   /* The new session's name, kept with it (listed instead of its goal). */
   name?: string;
   watch?: boolean;
@@ -3089,8 +3093,10 @@ export class DaemonClient {
     return this.get<{ events: DocHistoryEntry[] }>(`/plans/${encodeURIComponent(id)}/history`);
   }
 
-  planRevisionChanges(id: string, rev: number) {
-    return this.get<DocRevisionComparison>(`/plans/${encodeURIComponent(id)}/revisions/${rev}/changes`);
+  /* What `rev` changed: from the earlier revision `against`, or without it from the one before. */
+  async planRevisionChanges(id: string, rev: number, against?: number) {
+    checkBaseline(against);
+    return this.get<DocRevisionComparison>(`/plans/${encodeURIComponent(id)}/revisions/${rev}/changes`, { against });
   }
 
   /* Approve or redirect the revision on screen; a newer revision, or a second verdict, is a 409. */
@@ -3438,8 +3444,9 @@ export class DaemonClient {
     return this.get<{ events: DocHistoryEntry[] }>(`/shared-designs/${encodeURIComponent(doc)}/history`, { repo });
   }
 
-  sharedDesignRevisionChanges(doc: string, rev: number, repo?: string) {
-    return this.get<DocRevisionComparison>(`/shared-designs/${encodeURIComponent(doc)}/revisions/${rev}/changes`, { repo });
+  async sharedDesignRevisionChanges(doc: string, rev: number, repo?: string, against?: number) {
+    checkBaseline(against);
+    return this.get<DocRevisionComparison>(`/shared-designs/${encodeURIComponent(doc)}/revisions/${rev}/changes`, { repo, against });
   }
 
   /* The plan a Library design was shared from, when it was shared from this machine (its visual):
