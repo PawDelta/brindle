@@ -781,6 +781,8 @@ class Recovery:
         self.stopping = threading.Event()
         self.idle = threading.Event()
         self.idle.set()
+        self.sweeps_ready = threading.Event()
+        self.sweeps_ready.set()      # the event loop reads this without taking recovery.lock
         self.record: list[dict] = []    # what is on disk: sessions not confirmed back yet
         self.pending: list[dict] = []   # those whose turn in this start isn't over
         self.returning: set[str] = set()  # eligible sessions queued or launching in this start
@@ -789,9 +791,11 @@ class Recovery:
         self.expected: set[str] | None = None
         self.released: set[str] = set()   # those whose chat runs: shown back while their workers come
         self.members: set[str] = set()    # all this start brings back, released or finished too (brought)
+        self.lead_id: str | None = None   # the session opened before the update, for startup sweep priority
         self.outcomes: dict[str, str] = {}   # per expected root: released, failed, skipped or finished
         self.root_ids: set[str] = set()      # roots tracked in progress()["roots"] for this start
         self.head = threading.Event()   # the first session is back (or its turn ended): the rest may start
+        self.head_lock = threading.Lock()  # short event bookkeeping; never held across recovery record writes
         self.lanes: deque[list[dict]] = deque()     # those whose turn hasn't begun, under lock
         self.total = 0                  # how many entries the record had
         self.handed_over = False        # stop has returned: the record is the way out's now
@@ -1197,6 +1201,7 @@ def _join(threads: list[threading.Thread], recovery: Recovery, headed: Callable[
             finished, since = left, time.monotonic()
         wait = since + RESUME_STALL - time.monotonic()
         if wait <= 0:
+            recovery.sweeps_ready.set()
             if len(alive) > 1 and headed():
                 log.warning("brindle: viewed session stalled for %gs; starting other recovery lanes", RESUME_STALL)
                 since = time.monotonic()
@@ -1342,11 +1347,12 @@ def _resume_after_start(recovery: Recovery | None = None) -> list[str]:
         # its chat's pane runs, its turn ends, or _join detects a stall.
         # The daemon stopping opens the gate too, so those threads can exit.
         lead_id = viewed if first is not None and viewed in recovery.resuming() else None
+        recovery.lead_id = lead_id
         if lead_id is None:
             recovery.head.set()
 
         def headed() -> bool:
-            with recovery.lock:
+            with recovery.head_lock:
                 if recovery.head.is_set() or recovery.stopping.is_set():
                     return False
                 marks["head"] = recovery.at()
@@ -1571,8 +1577,10 @@ async def _watch(server, activity: Activity, idle_exit: bool, *,
             sweep_timing.run("daemon_health", monitor.tick, activity, due)
         except Exception:  # noqa: BLE001 - health logging must never stop the watch
             log.debug("brindle: couldn't record the daemon's health", exc_info=True)
-        with spawn.waits_for_room():                    # background work: it waits for room
-            await asyncio.to_thread(sweep_timing.run, "readiness", ready.sweep_safely)
+        recovery = getattr(activity.state, "recovery", None)
+        if recovery is None or recovery.sweeps_ready.is_set():
+            with spawn.waits_for_room():                # background work: it waits for room
+                await asyncio.to_thread(sweep_timing.run, "readiness", ready.sweep_safely)
         await asyncio.to_thread(_purge_typed_words)
         if clock() >= hook_due:
             hook_due = clock() + CODEX_HOOK_EVERY
@@ -1763,6 +1771,7 @@ async def _recover_after_start(
     await asyncio.to_thread(_recover_jobs)
     if not idle_exit:
         return None
+    recovery.sweeps_ready.clear()
 
     async def resume() -> None:
         try:
@@ -1770,6 +1779,7 @@ async def _recover_after_start(
         finally:
             activity.state.recovered_at = time.time()
             activity.state.resuming = False
+            recovery.sweeps_ready.set()
 
     return asyncio.create_task(resume())
 
