@@ -28,7 +28,7 @@ export interface ChatPaneProps {
   composer: ReactNode;
   onDropFiles(files: File[]): void;
   /** Redirect typing to the composer only while hiding the CLI's prompt. */
-  onComposeText(text: string): void;
+  onComposeText(text: string, pasted?: boolean): void;
 }
 
 // -- frame/drop integration: whole session is a green drop target --------------

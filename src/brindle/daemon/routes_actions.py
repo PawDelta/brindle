@@ -898,18 +898,29 @@ def message_agent(db: DB, params: dict, body: Body) -> Any:
 def chat_send(db: DB, params: dict, body: Body) -> Any:
     """Full text and byte attachments; idle sends, busy queues."""
     from brindle import chat
-    from brindle.service.dto import ChatMessageDTO
 
-    return chat.send(db, params["id"], ChatMessageDTO.model_validate(body)).to_json()
+    return _chat_message(db, params, body, chat.send)
 
 
 # -- chat-queue owner: explicit add/remove/send-now; list in AgentDTO snapshot --
 def chat_enqueue(db: DB, params: dict, body: Body) -> Any:
     """Stub route: hold one user message without typing it into the CLI."""
     from brindle import chat
+
+    return _chat_message(db, params, body, chat.enqueue)
+
+
+def _chat_message(db: DB, params: dict, body: Body, take) -> Any:
+    """``take`` the box's message; one the person keyed in is recorded as their typed words."""
+    from brindle import visual_offers
     from brindle.service.dto import ChatMessageDTO
 
-    return chat.enqueue(db, params["id"], ChatMessageDTO.model_validate(body)).to_json()
+    typed = bool(_get(body, "typed", bool))
+    message = ChatMessageDTO.model_validate({k: v for k, v in body.items() if k != "typed"})
+    result = take(db, params["id"], message)
+    if typed:
+        visual_offers.person_spoke(db, _agent(db, db.live_recipient(params["id"])), message.text, typed=True)
+    return result.to_json()
 
 
 def chat_remove(db: DB, params: dict, body: Body) -> Any:

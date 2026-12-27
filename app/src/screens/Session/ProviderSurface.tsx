@@ -65,7 +65,7 @@ export interface ProviderSurfaceProps {
   hidePrompt?: boolean;
   /* Where what's typed or pasted in the pane goes while its prompt is cropped (the message box): a permission
      question or picker has the keyboard back. */
-  onComposeText?(text: string): void;
+  onComposeText?(text: string, pasted?: boolean): void;
   /* A drawn agent (surface "native") shows its conversation, not its pane, unless the person asked for
      the pane itself ("Show raw" in the ⋯ menu). */
   raw?: boolean;
