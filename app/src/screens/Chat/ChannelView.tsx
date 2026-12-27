@@ -360,35 +360,24 @@ function Open({ client, row, thread, at, visit, navigate, folded, refresh, onLef
   );
 }
 
-/* At most one read marker a second per conversation (spec.md 5.7). */
-export const READ_EVERY_MS = 1000;
-
 /* The read marker (c2, UC-60): the conversation open, in front and scrolled to its end moves it to the
-   newest message shown, never back, at most once a second; the daemon updates its cache at once and its
-   outbox sends it on, so the mark clears on every machine. Shown while the app is behind another window,
-   it waits until the app is in front again. With `root`, it is that thread's marker (the replies' own
+   newest message shown, with at most one request in flight. The daemon updates its cache at once and its
+   outbox sends it on, so the mark clears on every machine. The list checks again on window focus.
+   With `root`, it is that thread's marker (the replies' own
    numbering), which the conversation's row does not hold: what was sent is kept here. */
 export function useReadMarker(client: DaemonClient, row: Pick<ChatConvDTO, "conv">, root?: number): (seq: number | null) => void {
   const store = useStore();
   const conv = row.conv;
   const { fresh, requireAccount } = useAccountGuard(conv);
   const currentRow = () => fresh() ? store.getState().chat.convs[conv] : undefined;
-  const state = useRef({ want: 0, sent: 0, sentAt: 0, sending: false, later: undefined as ReturnType<typeof setTimeout> | undefined });
+  const state = useRef({ want: 0, sent: 0, sending: false });
 
   const flush = () => {
     const s = state.current;
-    s.later = undefined;
     const current = currentRow();
     if (!current || s.sending || s.want <= (root ? s.sent : current.read_seq ?? 0) || !inFront()) return;
-    const since = Date.now() - s.sentAt;
-    if (since < READ_EVERY_MS) {
-      const wait = READ_EVERY_MS - since;
-      s.later = setTimeout(flush, wait);
-      return;
-    }
     const seq = s.want;
     s.sending = true;
-    s.sentAt = Date.now();
     client.chatRead(conv, seq, root, requireAccount()).then((next) => {
       const latest = currentRow();
       if (!latest) return;
@@ -397,10 +386,10 @@ export function useReadMarker(client: DaemonClient, row: Pick<ChatConvDTO, "conv
         s.sent = Math.max(s.sent, seq);
         store.dispatch({ type: "chat_read", conv, root, read_seq: seq, mentions: 0 });
       } else {
-        const read_seq = Math.max(next.read_seq ?? seq, seq);
+        const read_seq = next.read_seq ?? seq;
         if (read_seq > (latest.read_seq ?? 0)) {
           const mentions = latest.mentions !== current.mentions && (latest.head ?? 0) > read_seq ? latest.mentions : next.mentions;
-          store.dispatch({ type: "chat_read", conv, read_seq, mentions: mentions ?? 0, head: next.head, unread: next.unread });
+          store.dispatch({ type: "chat_read", conv, read_seq, mentions: mentions ?? 0, head: next.head, unread: next.unread, unread_messages: next.unread_messages, behind: next.behind });
         }
       }
     }, () => {
@@ -411,19 +400,6 @@ export function useReadMarker(client: DaemonClient, row: Pick<ChatConvDTO, "conv
     });
   };
 
-  useEffect(() => {
-    const s = state.current;
-    const back = () => flush();
-    window.addEventListener("focus", back);
-    document.addEventListener("visibilitychange", back);
-    return () => {
-      window.removeEventListener("focus", back);
-      document.removeEventListener("visibilitychange", back);
-      clearTimeout(s.later);
-    };
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [conv, root]);
-
   return (seq: number | null) => {
     const s = state.current;
     if (seq === null) {
@@ -433,7 +409,7 @@ export function useReadMarker(client: DaemonClient, row: Pick<ChatConvDTO, "conv
     // The same end can still be unread after a failed PUT. flush checks acknowledgements and in-flight work.
     if (seq < s.want) return;
     s.want = seq;
-    if (!s.later) flush();
+    flush();
   };
 }
 

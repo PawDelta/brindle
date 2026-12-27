@@ -15,7 +15,7 @@ from types import SimpleNamespace
 
 import pytest
 from wsproto import ConnectionType, WSConnection
-from wsproto.events import AcceptConnection, CloseConnection, Request, TextMessage
+from wsproto.events import AcceptConnection, CloseConnection, Ping, Request, TextMessage
 
 from brindle import chat_cache
 from brindle.db import DB
@@ -2554,11 +2554,11 @@ def test_hold_a_person_log_refusal_the_bootstrap_contradicts_is_read_once():
 
 
 class NoChatApi(FakeApi):
-    """A server that doesn't serve ``GET /orgs/<org>/chat`` yet."""
+    """A server that answers ``GET /orgs/<org>/chat`` with its own 404: no Team chat here for this person."""
 
     def bootstrap(self) -> dict:
         self.calls.append(("bootstrap",))
-        raise ChatError(404, "http_404")
+        raise ChatError(404, "not_found")
 
 
 def test_hold659_a_server_without_team_chat_is_checked_again_after_recheck_and_the_cache_is_kept(monkeypatch):
@@ -2605,7 +2605,8 @@ class Rechecks:
         self._parked: asyncio.Future | None = None
 
     async def wait(self, seconds: float) -> None:
-        assert seconds == RECHECK
+        if seconds != RECHECK:      # a look at the sign-in marker while signed out: these tests move no marker
+            await asyncio.get_running_loop().create_future()
         self.count += 1
         self._go = asyncio.get_running_loop().create_future()
         if self._parked is not None and not self._parked.done():
@@ -2790,7 +2791,7 @@ def test_account_switch_io_cache_read_never_mixes_two_owners(monkeypatch, path, 
     def switched(db, org, *args, **kwargs):
         with monkeypatch.context() as patch:
             patch.setattr(chat_cache, reader, read)
-            chat_cache.forget_org(db, org)
+            chat_cache.forget_org(DB(), org)  # a sign-in is another connection's write, as the page reads in a snapshot
             signed_in(patch, new)
             return read(db, org, *args, **kwargs)
 
@@ -3960,3 +3961,496 @@ def test_busy_session_waits_alone_while_upload_ticks_and_other_roots_go_on_and_s
     assert api.sent.count("root_busy") == 1             # the second pass and the wake joined its one delivery
     states = [r["state"] for r in plan_outbox.chat_rows(db, "usr_me", session_log.doc(ORG, "root_busy"))]
     assert states == ["waiting"]                        # left for the next connect
+
+
+# -- a connection that proves it is alive, and recovers in seconds ------------------------------------
+
+
+async def turns(n: int) -> None:
+    """``n`` turns of the event loop: whatever is ready runs, and no clock is involved."""
+    loop = asyncio.get_running_loop()
+    for _ in range(n):
+        turn = asyncio.Event()
+        loop.call_soon(turn.set)
+        await turn.wait()
+
+
+class TimedConnection(FakeConnection):
+    """A delivery socket on a fake clock. It says each scripted frame at its time (seconds after it was
+    set up; a callable is called instead, None closes it) and is otherwise silent, moving the loop's
+    clock and the wall clock on a second at a time until the link leaves it."""
+
+    END = 2000.0
+
+    def __init__(self, script: list[tuple] = (), *, clock: FakeClock | None = None, wall: FakeClock | None = None,
+                 answers_until: float | None = None, answer_takes: float = 0.0) -> None:
+        super().__init__([])
+        self.script = list(script)
+        self.clock, self.wall = clock or FakeClock(), wall or FakeClock()
+        self.quiet = 300.0                      # what AppSync's ack allows
+        self.answers_until = answers_until      # a ping sent before this is answered; None: it never answers one
+        self.answer_takes = answer_takes        # seconds before the answer to a ping is read
+        self.answers_due: list[float] = []
+        self.pings = self.pongs = 0
+        self.start: float | None = None
+
+    @property
+    def age(self) -> float:
+        return 0.0 if self.start is None else self.clock.now - self.start
+
+    async def ping(self) -> None:
+        self.pings += 1
+        if self.answers_until is not None and self.age < self.answers_until:
+            self.answers_due.append(self.age + self.answer_takes)
+            self._answer()
+
+    def _answer(self) -> None:
+        while self.answers_due and self.answers_due[0] <= self.age:
+            self.answers_due.pop(0)
+            self.pongs += 1
+
+    async def recv(self) -> str | None:
+        if self.start is None:
+            self.start = self.clock.now
+        while True:
+            self._answer()
+            while self.script and self.script[0][0] <= self.age:
+                said = self.script.pop(0)[1]
+                if said is None or isinstance(said, dict):
+                    return said and json.dumps(said)
+                said()
+            assert self.age < self.END, "the link never left the silent socket"
+            self.clock.now += 1.0
+            self.wall.now += 1.0
+            await turns(1)
+
+
+def lived(monkeypatch, link: ChatLink, *conns: TimedConnection) -> list[float]:
+    """How long each of ``conns`` lasted, one after the other, as ``link``'s delivery socket."""
+    async def scenario() -> list[float]:
+        loop = link._loop = asyncio.get_running_loop()
+        monkeypatch.setattr(loop, "time", conns[0].clock)
+        # Windows' real clock ticks every 16 ms, so its loop runs a timer that much early: a whole turn here.
+        monkeypatch.setattr(loop, "_clock_resolution", 1e-9)
+        ages = []
+        try:
+            for conn in conns:
+                await link.resume()
+                ages.append(conn.age)
+            return ages
+        finally:
+            await link.stop()
+
+    return asyncio.run(scenario())
+
+
+def test_chat_reliability_a_real_socket_hears_the_answer_to_its_ping():
+    async def scenario() -> int | None:
+        reader = asyncio.StreamReader()
+        peer = WSConnection(ConnectionType.SERVER)
+
+        class Peer(FakeWriter):
+            def write(self, data):
+                peer.receive_data(data)
+                for event in peer.events():
+                    if isinstance(event, Request):
+                        reader.feed_data(peer.send(AcceptConnection()))
+                    elif isinstance(event, Ping):
+                        reader.feed_data(peer.send(event.response()))
+                        reader.feed_data(peer.send(TextMessage(data="said after the answer")))
+
+            async def drain(self):
+                pass
+
+        conn = await live_docs.WsConnection.open(reader, Peer(), "chat.example", "/chat/live", "tok")
+        socket = chat_link.DeliverySocket(conn, 300.0)
+        await socket.ping()
+        assert await socket.recv() == "said after the answer"
+        return socket.pongs
+
+    assert asyncio.run(scenario()) == 1
+
+
+@pytest.mark.variant("a closed lid: the dead socket was kept, and called live, for the five minutes the ack allows")
+def test_chat_reliability_a_socket_that_dies_without_a_word_is_left_within_half_a_minute(monkeypatch):
+    """The ack allows five minutes of silence, and a socket cut off by a closed lid or a change of
+    network says nothing ever again. One that has answered pings is left when it stops, and until it is
+    left the link's state says it is in doubt."""
+    said: dict[str, bool] = {}
+    died = 40
+    conn = TimedConnection([(20, lambda: said.update(answering=link.live)),
+                            (56, lambda: said.update(silent=link.live))], answers_until=died)
+    link = ChatLink(FakeApi(convs={"c_general": []}), FakeTransport(conn), clock=conn.wall)
+    [age] = lived(monkeypatch, link, conn)
+    assert age - died <= 30
+    assert said == {"answering": True, "silent": False}
+
+
+@pytest.mark.variant("an answer found late was taken for life at that moment: the rig's dead socket lasted 37 s")
+def test_chat_reliability_an_answer_read_behind_other_frames_is_not_a_fresh_sign_of_life(monkeypatch):
+    """The answer to the ping at set-up is read behind the frames that follow it, while nobody looks.
+    It says the socket was alive when it was asked, not when the answer is found."""
+    died = 5
+    conn = TimedConnection([(1, {"type": "ka"})], answers_until=died, answer_takes=3)
+    link = ChatLink(FakeApi(convs={"c_general": []}), FakeTransport(conn), clock=conn.wall)
+    [age] = lived(monkeypatch, link, conn)
+    assert age - died <= 30
+
+
+@pytest.mark.variant("a server that answers no ping had its healthy socket dropped every half minute")
+def test_chat_reliability_a_socket_that_never_answers_a_ping_is_judged_by_its_keep_alives(monkeypatch):
+    """Nothing says AppSync answers a ping: a missing answer proves nothing on a socket that never gave
+    one. It stays while its keep-alives come, and is left once two of them are missed."""
+    ka = {"type": "ka"}
+    said: dict[str, bool] = {}
+    conn = TimedConnection([*((60.0 * n, ka) for n in range(1, 11)),
+                            (630, lambda: said.update(in_rhythm=link.live)),
+                            (700, lambda: said.update(overdue=link.live))])
+    link = ChatLink(FakeApi(convs={"c_general": []}), FakeTransport(conn), clock=conn.wall)
+    [age] = lived(monkeypatch, link, conn)
+    assert 600 + 2 * 60 <= age <= 600 + 3 * 60
+    assert said == {"in_rhythm": True, "overdue": False}
+
+
+@pytest.mark.variant("the rhythm that drops a dead socket early must not drop the next, slower one on every connection")
+def test_chat_reliability_a_socket_left_for_late_keep_alives_does_not_cost_the_next_quiet_one(monkeypatch):
+    ka = {"type": "ka"}
+    clock, wall = FakeClock(), FakeClock()
+    dead = TimedConnection([(60, ka), (120, ka)], clock=clock, wall=wall)
+    slower = TimedConnection([(200, ka), (400, ka), (450, None)], clock=clock, wall=wall)
+    link = ChatLink(FakeApi(convs={"c_general": []}), FakeTransport(dead, slower), clock=wall)
+    ages = lived(monkeypatch, link, dead, slower)
+    assert ages[0] <= 120 + 3 * 60  # left on its own rhythm, long before the ack's five minutes
+    assert not slower.script        # and the next read to its own end, though that rhythm was three times as fast
+
+
+@pytest.mark.variant("a busy daemon: each late look asked again, which moved the limit on")
+def test_chat_reliability_a_look_that_comes_late_judges_the_ping_that_is_out(monkeypatch):
+    """A busy daemon may get back to the socket long after its ping went unanswered. The ping that is
+    out decides: asking again first would move the limit on with every late look."""
+    clock, wall = FakeClock(), FakeClock()
+
+    def stalled() -> None:
+        clock.now += 20
+        wall.now += 20
+
+    conn = TimedConnection([(18, stalled)], clock=clock, wall=wall, answers_until=10)
+    link = ChatLink(FakeApi(convs={"c_general": []}), FakeTransport(conn), clock=wall)
+    [age] = lived(monkeypatch, link, conn)
+    assert age <= 18 + 20 + 4
+
+
+def test_chat_reliability_a_server_that_hangs_up_on_a_ping_is_not_pinged_for_ever(monkeypatch):
+    """Nothing says how AppSync takes a ping. Were a server to close every socket that sent one, the
+    link would connect and be hung up on without end: after two in a row it stops asking."""
+    clock, wall = FakeClock(), FakeClock()
+    hung_up = [TimedConnection([(1, None)], clock=clock, wall=wall) for _ in range(2)]
+    spared = TimedConnection([(60, {"type": "ka"}), (100, None)], clock=clock, wall=wall)
+    link = ChatLink(FakeApi(convs={"c_general": []}), FakeTransport(*hung_up, spared), clock=wall)
+    lived(monkeypatch, link, *hung_up, spared)
+    assert [conn.pings for conn in (*hung_up, spared)] == [1, 1, 0]
+
+
+@pytest.mark.parametrize("person, within", [
+    pytest.param(True, 2, id="the-person-is-back"),
+    pytest.param(False, 6, id="nobody-there", marks=pytest.mark.variant(
+        "with no ping and no keep-alive rhythm the only look was at the ack's limit, five minutes after waking")),
+])
+def test_chat_reliability_a_socket_that_sat_through_a_suspended_machine_is_left(monkeypatch, person, within):
+    """The loop's clock stands still while the machine is suspended, so no deadline of the socket's
+    comes due on waking: the wall clock running ahead of it says what happened. At once when the person
+    is at the app, and within seconds when nobody is, whatever else the socket can be judged by."""
+    wall = FakeClock()
+
+    def lid_opened() -> None:
+        wall.now += 3600
+        if person:
+            link.saw_person()
+
+    conn = TimedConnection([(20, lid_opened)], wall=wall, answers_until=TimedConnection.END)
+    if not person:
+        conn.pongs = None       # a socket that cannot be pinged
+    link = ChatLink(FakeApi(convs={"c_general": []}), FakeTransport(conn), clock=wall)
+    [age] = lived(monkeypatch, link, conn)
+    assert age <= 20 + within
+
+
+@pytest.mark.parametrize("tail, body, page", [
+    pytest.param("/messages", {"text": "hi"}, False, id="empty-object",
+                 marks=pytest.mark.variant("a 200 with an empty object marked the message sent, and it was lost")),
+    pytest.param("/read", {"read_seq": 1}, True, id="web-page"),
+])
+def test_chat_reliability_only_the_servers_own_answer_counts_as_sent(monkeypatch, tail, body, page):
+    """A gateway, a sign-in wall or a proxy can answer 200 with something that is not the chat server's
+    answer. The row it was sent for keeps waiting: marked sent, the message would be lost for good."""
+    from brindle import plan_outbox
+    from brindle.pro import auth
+
+    html = b"<html>Sign in to continue</html>"
+    answer = {auth.TEXT_KEY: html.decode(), auth.BINARY_KEY: html, auth.CONTENT_TYPE_KEY: "text/html"} if page else {}
+    monkeypatch.setattr(auth, "authed", lambda *args, **kwargs: (200, answer))
+    api = chat_link.ChatApi(ORG, session=lambda: (object(), object()), device=lambda: "d1")
+    link = ChatLink(api, FakeTransport())
+    link.me = {"sub": "usr_me"}
+    db = DB()
+    plan_outbox.queue_chat(db, "usr_me", f"{ORG}/c_general", ("k1", tail, body))
+
+    async def scenario() -> None:
+        try:
+            await link.drain_outbox()
+        finally:
+            await link.stop()
+
+    asyncio.run(scenario())
+    assert plan_outbox.chat_row(db, "usr_me", f"{ORG}/", "k1")["state"] == "waiting"
+
+
+@pytest.mark.variant("a dead socket: the answer to a send is the only word of the messages missed")
+def test_chat_reliability_a_send_fetches_what_is_new_without_the_socket():
+    """The server's answer to a send names the conversation's new head. With the socket dead and nobody
+    the wiser, that answer is the only word of it: the person's own message and what they missed are
+    fetched on its strength."""
+    from brindle import plan_outbox
+
+    conv = "c_general"
+
+    class Server(FakeApi):
+        def outbox_send(self, conv: str, tail: str, body: dict) -> dict:
+            seq = len(self.log[conv]) + 1
+            self.log[conv].append(message(conv, seq, body["text"]))
+            return {"id": f"{conv}:{seq}", "seq": seq, "duplicate": False}
+
+    log = [message(conv, 1, "seen")]
+    api = Server(convs={conv: log})
+    db = DB()
+    chat_cache.apply_events(db, ORG, conv, log, head=1)
+    plan_outbox.queue_chat(db, "usr_me", f"{ORG}/{conv}", ("k1", "/messages", {"text": "mine"}))
+    link = ChatLink(api, FakeTransport(), clock=FakeClock())
+
+    async def scenario() -> None:
+        try:
+            await link.refresh()
+            api.log[conv].append(message(conv, 2, "said while the socket was dead"))
+            await link.drain_outbox()
+            await asyncio.gather(*link._catching.values())
+        finally:
+            await link.stop()
+
+    asyncio.run(scenario())
+    assert cached(db, conv) == [1, 2, 3]
+
+
+@pytest.mark.parametrize("said_at, tries, proof, proved_at, back_at, went_by, others", [
+    pytest.param(27, 1, None, 36, 29, 41, {}, id="its-ping-is-answered",
+                 marks=pytest.mark.variant("a send that failed on a live socket waited for the next connect")),
+    pytest.param(27, 1, {"type": "ka"}, 60, 29, 62, {}, id="a-socket-that-answers-no-ping-says-a-frame",
+                 marks=pytest.mark.variant("with only a ping's answer to go by, the row waited for the next connect")),
+    pytest.param(27, 1, "saw_person", 45, 29, 47, {}, id="or-the-person-is-seen",
+                 marks=pytest.mark.variant("only a write in the same conversation started the rows that waited")),
+    pytest.param(27, 1, None, 36, 100, 122, {}, id="the-server-stays-away",
+                 marks=pytest.mark.variant("a ping asked for at every failure sent the row again each round trip")),
+    pytest.param(27, 1, None, 36, 100, 122, {41: "c_two", 53: "c_three", 65: "c_four"},
+                 id="more-conversations-fail-as-it-stays-away",
+                 marks=pytest.mark.variant("each conversation's first failure pinged, and every answer sent all again")),
+    pytest.param(24, 2, None, 36, 30, 41, {}, id="a-ping-was-out-as-it-failed",
+                 marks=pytest.mark.variant("the answer to a ping from before the failure passed for the one it asks for")),
+])
+def test_chat_reliability_a_send_that_failed_on_the_network_goes_again_in_seconds(
+        monkeypatch, said_at, tries, proof, proved_at, back_at, went_by, others):
+    """The person sends on a socket that is up, and the server can't be reached until ``back_at``. No
+    wait of the link's own sends the row again: it stays queued, tried ``tries`` times, until the
+    socket shows at ``proved_at`` that the path works. That is the answer, read seven seconds on
+    (longer than the wait there used to be), to the one ping the failures ask for, then each regular
+    ping's while the server stays away, however many conversations fail meanwhile. A ping from before
+    the failure (the send at 24 has one out, answered at 23 and seen at 26) starts the row once more
+    and is not that ping. A socket that answers no ping says it by its next frame, and the person seen
+    at the app starts the rows too."""
+    from brindle import plan_outbox
+    from brindle.pro import auth
+
+    conv = "c_general"
+    tried: dict[str, list[float]] = {}
+    before: list[tuple] = []
+
+    class Flaky(FakeApi):
+        def outbox_send(self, conv: str, tail: str, body: dict) -> dict:
+            tried.setdefault(conv, []).append(conn.age)
+            if conn.age < back_at:
+                raise auth.TransportError("no route to the server", network=auth.NETWORK_OFFLINE)
+            return {"seq": 1}
+
+    def waiting(conv: str) -> bool:
+        return bool(plan_outbox.chat_rows(db, "usr_me", f"{ORG}/{conv}"))
+
+    def say(conv: str) -> None:
+        plan_outbox.queue_chat(db, "usr_me", f"{ORG}/{conv}", ("k1", "/messages", {"text": "hi"}))
+        link._kick_outbox(conv)
+
+    async def on_loop(fn, *args, **kwargs):     # every step is a turn of the loop, none a thread's: the
+        return fn(*args, **kwargs)              # socket's clock, a second a turn, stands still meanwhile
+
+    conn = TimedConnection(answers_until=None if proof else TimedConnection.END, answer_takes=7.0)
+    link = ChatLink(Flaky(convs={c: [] for c in (conv, *others.values())}), FakeTransport(conn), clock=conn.wall)
+    conn.script = sorted([
+        (said_at, lambda: say(conv)), *((at, lambda other=other: say(other)) for at, other in others.items()),
+        (proved_at - 1, lambda: before.append((len(tried[conv]), waiting(conv)))),
+        *([(proved_at, proof if isinstance(proof, dict) else getattr(link, proof))] if proof else []),
+        (back_at + 60, None)], key=lambda entry: entry[0])
+    db = DB()
+    monkeypatch.setattr(asyncio, "to_thread", on_loop)
+    monkeypatch.setattr(link, "_db", lambda fn, *args, **kwargs: on_loop(fn, db, *args, **kwargs))
+    lived(monkeypatch, link, conn)
+    assert before == [(tries, True)]        # not sent again, and waiting, right up to the proof
+    assert not any(waiting(c) for c in tried) and tried[conv][-1] <= went_by
+    # Those, the one the proof starts, and about one for every ping while the server stays away.
+    assert len(tried[conv]) <= tries + 1 + (back_at - said_at) / chat_link.PING_EVERY
+
+
+def test_chat_reliability_the_person_acting_ends_a_long_wait_to_connect_but_not_every_time():
+    """Offline, the link waits up to half a minute between attempts. Someone who sends a message is
+    waiting on the next one: it comes now. A second message a moment later starts no third attempt, so a
+    whole team typing at a server that is down does not hammer it."""
+    long_waits = 0
+
+    async def wait(seconds: float) -> None:
+        nonlocal long_waits
+        if seconds < live_docs.BACKOFF[-1]:
+            return                      # the short steps, and the spread after a wait that was cut short
+        long_waits += 1
+        if long_waits < 3:
+            link.wake("c_general")
+            await turns(20)             # cut short, the wait is cancelled in here
+        link._stopping = True
+
+    transport = FakeTransport()
+    link = ChatLink(FakeApi(convs={"c_general": []}), transport, clock=FakeClock(), wait=wait)
+
+    async def scenario() -> None:
+        try:
+            await link.run()
+        finally:
+            await link.stop()
+
+    asyncio.run(scenario())
+    assert len(transport.urls) == len(live_docs.BACKOFF) + 1
+
+
+def test_chat_reliability_a_404_that_is_not_the_servers_own_passes_like_any_fault():
+    """A gateway answers 404 while the server behind it is updated or away, with no error name or one
+    of its own, for longer than the whole backoff and with other faults in between. That is never a
+    server without Team chat (``NoChatApi``): the link says nothing of the kind and keeps to its short
+    backoff, so it is back as soon as the server is."""
+    outage = [ChatError(404, "http_404")] * (len(live_docs.BACKOFF) + 2)
+    outage += [ChatError(502, "http_502"), ChatError(404, "gateway_down")]
+
+    class BehindGateway(FakeApi):
+        def bootstrap(self) -> dict:
+            if outage:
+                raise outage.pop()
+            return super().bootstrap()
+
+    waits: list[float] = []
+    said: list[bool] = []
+    faults = len(outage)
+
+    async def wait(seconds: float) -> None:
+        waits.append(seconds)
+        said.append(link.unavailable)
+        if len(waits) == faults + 1:
+            link._stopping = True
+
+    transport = FakeTransport(FakeConnection([]))
+    link = ChatLink(BehindGateway(convs={"c_general": []}), transport, clock=FakeClock(), wait=wait)
+
+    async def scenario() -> None:
+        try:
+            await link.run()
+        finally:
+            await link.stop()
+
+    asyncio.run(scenario())
+    assert max(waits) < RECHECK and not any(said)
+    assert len(transport.urls) == 1     # and the first try the server answered connected
+
+
+@pytest.mark.parametrize("deliver_notice", [
+    pytest.param(True, id="notice-delivered", marks=pytest.mark.variant("a login in a terminal left chat signed out for five minutes")),
+    pytest.param(False, id="notice-missed", marks=pytest.mark.variant(
+        "an account read wakes the signed-out link after a missed terminal notice")),
+])
+def test_chat_reliability_a_sign_in_from_another_process_brings_the_link_up_in_seconds(monkeypatch, deliver_notice):
+    """``brindle login`` in a terminal is another process than the daemon, which rests ``RECHECK``
+    seconds after finding nobody signed in. Either the notice over the daemon's socket or the app's
+    account read ends that rest."""
+    from test_daemon_actions import TOKEN, _send
+
+    from brindle.daemon import holds, lifecycle
+    from brindle.pro import account, auth, license
+
+    identity = None
+    reads = []
+
+    def read_account():
+        reads.append(identity)
+        return identity
+
+    def no_entitlement(**kwargs):
+        raise license.LicenseError("signed out")
+
+    async def inline(fn, *args):        # the reads run on the loop: every step is a turn of it, none a thread's
+        return fn(*args)
+
+    def login(self, base, device=False) -> int:
+        nonlocal identity
+        with auth.refresh_lock():
+            auth._note_signin()
+        identity = (ORG, "usr_me")
+        return 0
+
+    class Socket:
+        """The daemon's, as the terminal's process finds it: what is sent goes through the daemon's app."""
+
+        def request(self, method: str, path: str, body: str, headers: dict) -> None:
+            if not deliver_notice:
+                return
+            token = headers["Authorization"].removeprefix("Bearer ")
+            asked = threading.Thread(target=_send, args=(method, path, json.loads(body)), kwargs={"token": token})
+            asked.start()       # the app runs on a loop of its own, as the daemon's does
+            asked.join()
+
+        def getresponse(self):
+            return SimpleNamespace(read=lambda: b"{}")
+
+        def close(self) -> None:
+            pass
+
+    async def scenario() -> None:
+        loop = asyncio.get_running_loop()
+        rechecks = Rechecks()
+        rechecks._parked = loop.create_future()
+        monkeypatch.setattr(asyncio, "to_thread", inline)
+        monkeypatch.setattr(account.ProAccount, "cmd_login", login)
+        monkeypatch.setattr(lifecycle, "read_info", lambda: {"pid": 1, "token": TOKEN})
+        monkeypatch.setattr(holds, "daemon_connection", lambda seconds: Socket())
+        monkeypatch.setattr(license, "current", no_entitlement)
+        idle, make = offline_links(ORG)
+        acct = AccountLink(account=read_account, make=make, wait=rechecks.wait)
+        acct.start()
+        try:
+            await rechecks._parked
+            if not deliver_notice:
+                status, _ = await loop.run_in_executor(None, _send, "GET", "/v1/account")
+                assert status == 200
+                await turns(10)
+                assert reads == [None]
+            account.ProAccount().run(["login"])
+            if not deliver_notice:
+                status, _ = await loop.run_in_executor(None, _send, "GET", "/v1/account")
+                assert status == 200
+            await turns(30)
+            assert acct.link is not None and acct.link.expected_sub == "usr_me"
+            await idle[ORG]
+        finally:
+            await acct.stop()
+
+    asyncio.run(scenario())

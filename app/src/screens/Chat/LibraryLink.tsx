@@ -4,7 +4,7 @@
    to share it first. The message carries the document's id, and the server keeps its title and kind with it,
    so a member without access still sees what it is. */
 
-import { useEffect, useState, type ReactElement } from "react";
+import { useEffect, useRef, useState, type ReactElement } from "react";
 import type { AnalysisDoc, DaemonClient } from "../../api/client";
 import { FileIcon } from "../../components/icons";
 import { field } from "../../components/ui";
@@ -48,7 +48,11 @@ export function useLinkableDocs(client: DaemonClient, conv: string, enabled: boo
   const changes = useLibraryChanges();
   const [docs, setDocs] = useState<LinkableDocs["docs"]>("loading");
   const [attempt, setAttempt] = useState(0);
+  const answered = useRef(attempt);
   useEffect(() => {
+    // Opening the picker reads the list again; the one already here stays up until the new one arrives.
+    const again = answered.current !== attempt;
+    answered.current = attempt;
     if (!enabled) return;
     const account = currentAccount();
     if (!account) {
@@ -56,13 +60,13 @@ export function useLinkableDocs(client: DaemonClient, conv: string, enabled: boo
       return;
     }
     let live = true;
-    setDocs("loading");
+    setDocs((shown) => again && Array.isArray(shown) ? shown : "loading");
     client.docs({ drafts: true, expected_org: account.org, expected_sub: account.sub }).then(
       (got) => { if (live && currentAccount()) setDocs([...got.docs.filter((d) => isPlan(d)), ...got.docs.filter((d) => !isPlan(d) && !onThisMac(d))]); },
-      () => { if (live && currentAccount()) setDocs("failed"); });
+      () => { if (live && currentAccount()) setDocs((shown) => Array.isArray(shown) ? shown : "failed"); });
     return () => { live = false; };
   }, [client, enabled, currentAccount, changes, attempt]);
-  return { docs: currentAccount() ? docs : "failed", refresh: () => { if (docs === "failed") setAttempt((n) => n + 1); } };
+  return { docs: currentAccount() ? docs : "failed", refresh: () => setAttempt((n) => n + 1) };
 }
 
 export function LibraryLink({ docs, refresh, visible, onClose, onLink, disabled = false }: LibraryLinkProps): ReactElement {

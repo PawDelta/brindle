@@ -1432,6 +1432,7 @@ function SignInGate({ client, openUrl = openExternal, onAgentRefused, onCheckEng
   /* Reads asked so far: Retry and a finished sign-in ask again. */
   const [asked, setAsked] = useState(0);
   const checking = signed.kind === "checking";
+  const signedOut = signed.kind === "out";
   useEffect(() => {
     if (!client || !checking) return;
     onCheckEngine();
@@ -1465,6 +1466,28 @@ function SignInGate({ client, openUrl = openExternal, onAgentRefused, onCheckEng
     setSigned({ kind: "checking" });
     setAsked((n) => n + 1);
   }, []);
+  useEffect(() => {
+    if (!client || !signedOut) return;
+    let live = true;
+    let reading = false;
+    const onFocus = async () => {
+      if (reading) return;
+      reading = true;
+      try {
+        const account = await client.account();
+        if (live && account.signed_in) ask();
+      } catch {
+        // Keep the current sign-in screen when a background read fails.
+      } finally {
+        reading = false;
+      }
+    };
+    window.addEventListener("focus", onFocus);
+    return () => {
+      live = false;
+      window.removeEventListener("focus", onFocus);
+    };
+  }, [ask, client, signedOut]);
   // Signed out from inside the app: back to the gate.
   const out = useAppState((s) => s.account?.signed_in === false);
   useEffect(() => {

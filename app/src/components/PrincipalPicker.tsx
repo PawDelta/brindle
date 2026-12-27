@@ -39,7 +39,7 @@ const GROUP_LABEL: Record<string, string> = { person: "People", team: "Teams" };
 
 /* What a row is called: a person's name, a team's name. */
 export function principalName(p: ChatPrincipalDTO): string {
-  return p.name || (p.handle ? `@${p.handle}` : p.sub ?? "");
+  return p.name || (p.handle ? `@${p.handle}` : p.sub ? "Someone" : "");
 }
 
 const whoKey = (w: Who) => `${w.kind}:${w.id}`;

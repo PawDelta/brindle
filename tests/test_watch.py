@@ -357,6 +357,108 @@ def test_idle_sidebar_ticks_do_no_work(brindle_home, monkeypatch):
     assert seen[2] == seen[1] and seen[3] == seen[2] + 1  # idle: nothing; the commit: a refresh
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason="who is viewing a sidebar is tmux's to say: on psmux (Windows) it is never asked, and never counts as unseen")
+def test_nobody_viewing_commits_bring_no_read_until_a_viewer_appears(brindle_home, monkeypatch):
+    """A sidebar no client shows, with a commit every tick: no view read and no
+    drawing, while its notices, come-home check and org poll pace go on; a
+    client appearing reads at once, also one coming back with nothing committed."""
+    import collections
+    import time as t
+    from types import SimpleNamespace
+
+    from brindle import tmux, watch_costs
+    from brindle.db import Agent, Workspace
+    start = 1_700_000_000.0
+    n, now, db, ticks, reads, shown_at = collections.Counter(), [start], DB(), [0], [], []
+    viewing, back, stale_touches = [""], [], []
+
+    def panes(server=None):
+        if server == "hung":
+            n["hung"] += 1
+            raise tmux.TmuxTimeout("tmux list-panes didn't answer")
+        n["listed"] += 1
+        found = tmux.PaneSnapshot(tmux.current_server())
+        found.update({"%5": True} if ticks[0] < 32 else {})
+        return found
+    hit = lambda name: lambda *a, **k: n.update([name])  # noqa: E731
+    # Another session of the repo at work, outside this sidebar's own tree.
+    db.add_workspace(Workspace("w", "/repo", "w", "main", "main", None, "/repo", None, "", 0))
+    for i in (1, 2):   # busy rows on a hung server, asked about first
+        db.add_agent(Agent(f"stuck{i}", "w", "supervisor", "claude", None, "interactive", "processing", f"%{i}",
+                           None, 0, tmux_server="hung"))
+    db.add_agent(Agent("other", "w", "supervisor", "claude", None, "interactive", "processing", "%5", None, 0,
+                       tmux_server=tmux.current_server()))
+    # An idle agent of another repo on another tmux server: not this sidebar's to ask about.
+    db.add_workspace(Workspace("x", "/else", "x", "main", "main", None, "/else", None, "", 0))
+    db.add_agent(Agent("far", "x", "supervisor", "claude", None, "interactive", "idle", "%7", None, 0,
+                       tmux_server="elsewhere"))
+
+    class Scr:
+        timeout = clear = lambda *a: None
+        getmaxyx = lambda self: (30, 60)  # noqa: E731
+
+        def getch(self):
+            ticks[0] += 1
+            now[0] += watch.REFRESH_SECONDS
+            if ticks[0] <= 30:
+                with sqlite3.connect(db.path) as other:   # an agent at work
+                    other.execute("INSERT INTO events (ts, kind) VALUES (?, 'test')", (now[0],))
+            if ticks[0] == 30:   # a client attaches
+                viewing[0] = "tty"
+                shown_at.append((now[0], len(reads), n.copy()))
+            if ticks[0] == 32:   # and leaves; nothing is committed from here on
+                viewing[0] = ""
+            if ticks[0] in (65, 125):   # the other agent's pane is long gone, its row still "processing"
+                stale_touches.append(n["touch"])
+            if ticks[0] == 126:
+                viewing[0] = "tty"
+                back.append((now[0], len(reads)))
+            return ord("q") if ticks[0] > 128 else -1
+
+    for target, value in {
+        "curses.curs_set": lambda *a: None, "curses.mousemask": lambda *a: None,
+        "brindle.watch._styles": lambda bg=None: {},
+        "brindle.watch._start_status": lambda: SimpleNamespace(saved=None),
+        "brindle.pro.status.deliver_ended": lambda *a: None, "brindle.pro.status.touch": hit("touch"),
+        "brindle.tmux.window_alive": lambda *a, **k: n.update(["remote"]) or False,
+        "brindle.watch._cull_in_background": lambda: None, "brindle.watch.DB": lambda: db,
+        "brindle.watch_costs.local": lambda *a: watch_costs.Local(), "brindle.watch.render": lambda *a, **k: [],
+        "brindle.upgrade.InstallWatch": lambda since=None: SimpleNamespace(changed=lambda: False),
+        "brindle.tmux.list_panes": panes, "brindle.tmux.shared_panes": panes,
+        "brindle.agents.sidebar_root": lambda pane: "lead", "brindle.agents.sidebar_come_home": hit("home"),
+        "brindle.agents.quit_later": lambda root: None, "brindle.check_scope.deliver_notice": hit("notice"),
+        "brindle.view.snapshot": lambda *a, **k: reads.append(now[0]) or [],
+        "brindle.view.autopilot_entry": lambda *a, **k: None,
+        "brindle.sidebar_logo.viewer": lambda: viewing[0], "brindle.watch._paint": hit("paint"),
+        "brindle.watch.time": SimpleNamespace(time=lambda: now[0], localtime=t.localtime,
+                                              strftime=lambda f, s=None: t.strftime(f, s or t.localtime(now[0]))),
+    }.items():
+        monkeypatch.setattr(target, value)
+    watch._loop(Scr(), "/repo", sidebar=True)
+    appeared, unseen_reads, unseen = shown_at[0]
+    assert unseen_reads == 0 and unseen["paint"] == 0
+    assert unseen["notice"] >= 2 and unseen["home"] >= 10 and unseen["touch"] >= 1
+    assert unseen["listed"] <= 2 and unseen["hung"] == 1 and n["remote"] == 0
+    assert reads[0] == appeared and n["paint"] >= 1
+    returned, before = back[0]
+    assert reads[before] == returned
+    assert stale_touches[0] == stale_touches[1]
+
+
+@pytest.mark.parametrize("answer, seen", [
+    pytest.param("1|0||/dev/ttys004", True, id="the app's view of a linked window"),
+    pytest.param("0|0||", False, id="no client"),
+])
+def test_nobody_viewing_is_only_what_tmux_says_it_is(monkeypatch, answer, seen):
+    from brindle import sidebar_logo
+
+    monkeypatch.setenv("TMUX_PANE", "%1")
+    monkeypatch.setattr(sidebar_logo, "_tmux_format", lambda fmt: answer if "window_active_clients_list" in fmt else "")
+    viewer = sidebar_logo.viewer()
+    assert viewer is not None
+    assert bool(viewer) is seen
+
+
 def test_nothing_changed_means_no_full_read_until_an_event_or_a_git_change(brindle_home, tmp_path, monkeypatch):
     """A quiet sidebar reads the view once, not on every 10 s tick, and the tmux look
     is out of reach here, so only what can change reads. Over a minute of ticks

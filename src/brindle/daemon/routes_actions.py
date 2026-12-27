@@ -3083,6 +3083,16 @@ def account_login(db: DB, params: dict, body: Body) -> Any:
     return start_job("account.login", work, job=flow.job, then=then)
 
 
+def account_changed(db: DB, params: dict, body: Body) -> Any:
+    """The stored sign-in changed, and whoever changed it says so: a ``brindle login`` in a terminal
+    (``ProAccount.run``), which is not this process. What the daemon holds for the sign-in it last read
+    (its Team chat link) reads who is signed in now, not at its next periodic look."""
+    from brindle.pro import chat_link
+
+    chat_link.recheck_account()
+    return {"ok": True}
+
+
 def account_logout(db: DB, params: dict, body: Body) -> Any:
     account = _pro_account()
     account.cmd_logout(None)
@@ -3091,7 +3101,10 @@ def account_logout(db: DB, params: dict, body: Body) -> Any:
 
 def account_switch_org(db: DB, params: dict, body: Body) -> Any:
     account = _pro_account()
-    account.cmd_org_use(None, _get(body, "org", required=True))
+    try:
+        account.cmd_org_use(None, _get(body, "org", required=True))
+    finally:
+        account_changed(db, params, body)
     return {"messages": _said(account)}
 
 
@@ -3117,6 +3130,8 @@ def account_org_link(db: DB, params: dict, body: Body) -> Any:
     if mine is None:
         return OrgLinkDTO(member=False).to_json()
     seat = account.settle_team_seat(account._client(None), "link", target=org, read=(seen, orgs))
+    if seat.switched is not None:
+        account_changed(db, params, body)
     if seat.stale:
         raise stale
     return OrgLinkDTO(member=True, current=mine["current"] or seat.switched is not None,
@@ -4646,6 +4661,7 @@ ROUTES = [
     _post("/permissions/asks/decide", decide_asks),
     _post("/permissions/asks/allow-all", allow_all_asks),
     _post("/permissions/asks/unblock", unblock_asks),
+    _post("/account/changed", account_changed),
     _post("/account/login", account_login),
     _post("/account/logout", account_logout),
     _post("/account/switch-org", account_switch_org),

@@ -959,6 +959,29 @@ def quit_keys(sidebar: bool) -> tuple[int, ...]:
     return (ord("q"),) if sidebar else (ord("q"), 27)
 
 
+def _agents_running(db: DB, repo_root: str | None) -> bool:
+    """Whether any agent of the view's workspaces is at work: marked busy and,
+    as a row may outlive its pane, running. Only the busy rows are checked,
+    with one pane listing for each tmux server they are on."""
+    # Each server's panes and their owners; None for one that couldn't be
+    # listed, which isn't asked again (a hung one would stall for every row).
+    listed: dict[str | None, tuple[tmux.PaneSnapshot, dict[str, str]] | None] = {}
+    for ws in view.session_workspaces(db, repo_root):
+        for a in db.list_agents(ws.id):
+            if a.status not in ("processing", "starting") or view.past_worker(a):
+                continue
+            server = agents.server_of(a)
+            if server not in listed:
+                try:
+                    panes = tmux.list_panes(server=server)
+                    listed[server] = panes, agents.pane_owners(db, panes)
+                except tmux.TmuxError:
+                    listed[server] = None
+            if (found := listed[server]) and agents.is_alive(a, found[0]) and agents.owns_pane(db, a, found[1]):
+                return True
+    return False
+
+
 def _start_status():
     """The org status poller for this sidebar, started; None when brindle isn't
     signed in (or in air-gap mode). It keeps the entitlement renewed and, for a
@@ -1016,7 +1039,10 @@ def _loop(stdscr, repo_root: str | None, sidebar: bool = False,
     stale = True
     armed: tuple[str, float] | None = None
     shown: tuple | None = None  # the braid image last sent, by pane size and sixel
-    seen_by: str | None = None  # the tty of the terminal showing this pane
+    seen_by: str | None = None  # who is showing this pane (sidebar_logo.viewer)
+    held = -1                        # a key typed into an unseen pane, for the pass that reads the view
+    unseen_version = None            # the database at the last unseen tick
+    active_at = 0.0                  # when an unseen sidebar last looked for running agents
     notice, notice_until = "", 0.0
     culled_at = homed_at = viewed_at = 0.0
     look = TmuxLook()
@@ -1069,10 +1095,11 @@ def _loop(stdscr, repo_root: str | None, sidebar: bool = False,
             kept_at = time.time()
             _keep_place(keeper, db)
         # While quiet, the two tmux looks below go with a fresh TmuxLook (at most
-        # one each per look), not with every idle refresh. Neither is for psmux: no
-        # pane leaves its session there, and only iTerm2 needs the redraw.
+        # one each per look), not with every idle refresh. An unseen sidebar takes
+        # no looks, so it comes home at the look's pace. Neither is for psmux: no
+        # pane leaves its session there, and it can't say who is viewing one.
         if (own_root and keeper is None and time.time() - homed_at >= (IDLE_SECONDS if quiet else HOME_SECONDS)
-                and not (quiet and homed_look == look.taken)):
+                and not (quiet and homed_look == look.taken and time.time() - homed_at < TMUX_LOOK_SECONDS)):
             homed_at, homed_look = time.time(), look.taken
             try:
                 agents.sidebar_come_home(db, own_root, tmux.DIALECT.own_pane())
@@ -1083,15 +1110,38 @@ def _loop(stdscr, repo_root: str | None, sidebar: bool = False,
         # Once per refresh, not per key: each look is a tmux call, and a mouse
         # wheel sends a burst of keys.
         viewed = False
-        if (keeper is None and time.time() - viewed_at >= (IDLE_SECONDS if quiet else REFRESH_SECONDS)
-                and not (quiet and viewed_look == look.taken)):
+        # An unseen sidebar is asked every refresh, so that a viewer appearing
+        # reads at once: what it shows may be old even with no commit.
+        unseen = sidebar and seen_by == ""
+        if (keeper is None and time.time() - viewed_at >= (IDLE_SECONDS if quiet and not unseen else REFRESH_SECONDS)
+                and not (quiet and not unseen and viewed_look == look.taken)):
             viewed_at, viewed_look, viewed = time.time(), look.taken, True
             if (viewer := sidebar_logo.viewer()) != seen_by:
+                if unseen:
+                    stale = True
+                    look.invalidate()
                 seen_by = viewer
                 stdscr.clear()
                 shown = last_frame = None
                 if logo is not None:
                     logo.recheck()
+        if sidebar and seen_by == "":
+            # Nobody is looking: no read and no drawing. What acts outside the
+            # pane ran above; the org poll's pace still follows working agents.
+            # Once a minute is plenty: the poll slows only after a quarter hour without activity.
+            if poller is not None and time.time() - active_at >= TMUX_LOOK_SECONDS:
+                active_at = time.time()
+                if _agents_running(db, repo_root):
+                    from brindle.pro import status as org_status
+
+                    org_status.touch()
+            key = _read_key(stdscr, state)
+            version = db.data_version()
+            quiet, unseen_version = version == unseen_version, version
+            if key != -1:   # a resize, the follow hook's redraw: someone may be there
+                held, seen_by, viewed_at, quiet, stale = key, None, time.time(), False, True
+                look.invalidate()
+            continue
         h, w = stdscr.getmaxyx()
         # The braid image's sixel and width in cells, when the terminal shows it.
         braid = (logo.image(ask=viewed or not quiet) if logo is not None and h >= 18 else None) \
@@ -1181,7 +1231,7 @@ def _loop(stdscr, repo_root: str | None, sidebar: bool = False,
                 sidebar_logo.show(1, braid[0])
             shown = image
 
-        key = _read_key(stdscr, state)
+        key, held = held if held != -1 else _read_key(stdscr, state), -1
         # A complete frame, nothing typed, nothing committed, no notice to expire, no
         # redraw due for the ages, no git stamp check or tmux look due: this tick has
         # nothing to do. Waiting here, not looping back, keeps a quiet tick from
@@ -1409,16 +1459,18 @@ def _run(repo_root: str | None, sidebar: bool, reexec: bool = True) -> bool:
     if sidebar:
         redact.guard_std(("stderr",))   # tmux keeps the sidebar's stderr in sidebar.log
     _log_to_file()
-    # tmux hangs up the sidebar as it closes the pane: exit cleanly, stopping the
-    # `claude -p /usage` the costs thread may be waiting on (its own session).
-    from brindle import spawn
+    # tmux hangs up the sidebar as it closes the pane: exit cleanly, stopping
+    # whatever a thread may be waiting on (in a session of its own).
+    from brindle import providers, spawn
 
     spawn.exit_on_hangup()
     # shortcut: the text logo everywhere; the braid image (sidebar_logo.probe())
     # broke the sidebar in iTerm2 after a session switch. Bring it back once fixed.
     logo = None
     try:
-        result = curses.wrapper(_loop, repo_root, sidebar, logo)
+        # One dashboard per session: none of its threads (costs, org status) starts a provider's CLI.
+        with providers.no_sign_in_probes(whole_process=True):
+            result = curses.wrapper(_loop, repo_root, sidebar, logo)
     except Exception:
         # Down despite _loop's guard (curses setup, say): leave the traceback
         # where it can be read once the pane has gone.

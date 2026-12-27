@@ -1035,6 +1035,11 @@ class StillRunning(AgentError):
     """The wait ended before the worker reported; it's still working."""
 
 
+class CloseUnconfirmed(AgentError, processes.Busy):
+    """A close could not confirm that the agent it found has stopped. It is recorded as it was, so
+    asking again is safe: the app is told "busy"."""
+
+
 class Cancelled(Exception):
     """The caller of resume stopped it (its ``gate``): nothing more of the
     session is launched."""
@@ -5057,6 +5062,7 @@ def is_alive(agent: Agent, panes: dict[str, bool] | None = None) -> bool:
 
 
 LAUNCH_GRACE = 60.0   # seconds a just-spawned agent may go without a window before it counts as dead
+ACTIVE_PROCESS_STATUSES = ("starting", "processing", "idle", "waiting", "unknown")
 
 
 def alive_or_starting(agent: Agent) -> bool:
@@ -5087,6 +5093,25 @@ def own_panes(agent: Agent) -> tmux.PaneSnapshot:
     if same_server(agent):
         return tmux.list_panes()
     return tmux.list_panes(server=server_of(agent))
+
+
+def process_has_exited(db: DB, agent: Agent, *, pane_exit_suffices: bool = False) -> bool:
+    """Check the agent's tmux server and process table; failed reads raise.
+
+    The sweep can accept an owned pane's recorded exit and clean up whatever
+    processes it left. A missing pane still needs a process check.
+    """
+    from brindle import procs
+
+    panes = own_panes(agent)
+    if any(tags.get(AGENT_TAG) == agent.id and panes.get(pane)
+           for pane, tags in getattr(panes, "tags", {}).items()):
+        return False
+    pane_alive = is_alive(agent, panes)
+    pane_exited = pane_exit_suffices and agent.tmux_window in getattr(panes, "exits", {})
+    if (pane_alive or pane_exited) and owns_pane(db, agent, pane_owners(db, panes, only={agent.tmux_window})):
+        return not pane_alive
+    return agent.id not in procs.all_agent_ids()
 
 
 def pane_owners(db: DB, panes: dict[str, bool] | None = None, *, only: set[str] | None = None) -> dict[str, str]:
@@ -7205,15 +7230,37 @@ def close(db: DB, agent_id: str, panes: dict[str, bool] | None = None) -> Agent:
     lists it, and a paused session can still be continued (which shows it
     again). Returns the agent as it was before closing."""
     agent = get(db, agent_id)
-    _note_reviewer_end(db, agent)
-    db.clear_agent_wait(agent.id)
+    if runs_process(agent) and (panes is None or not same_server(agent, panes)):
+        try:
+            panes = own_panes(agent)
+        except (OSError, tmux.TmuxError) as exc:
+            raise CloseUnconfirmed(f"Could not confirm the pane for agent {agent.id}: {exc}") from exc
     if is_alive(agent, panes) and owns_pane(db, agent):
-        _stop(db, agent)
+        from brindle import procs
+
+        try:
+            _stop(db, agent)
+        except procs.Unlisted as exc:
+            raise CloseUnconfirmed(f"Could not confirm that agent {agent.id} exited: {exc}") from exc
         db.set_status(agent.id, "done" if agent.result is not None else "paused")
     else:
         from brindle import procs
 
-        procs.stop([agent.id])  # anything left running after its window went
+        try:
+            procs.stop([agent.id])  # anything left running after its window went
+        except procs.Unlisted as exc:
+            raise CloseUnconfirmed(f"Could not confirm that agent {agent.id} exited: {exc}") from exc
+        if agent.status in ACTIVE_PROCESS_STATUSES and runs_process(agent):
+            try:
+                exited = process_has_exited(db, agent)
+            except (OSError, processes.Busy, subprocess.SubprocessError, tmux.TmuxError) as exc:
+                raise CloseUnconfirmed(f"Could not confirm that agent {agent.id} exited: {exc}") from exc
+            if not exited:
+                raise CloseUnconfirmed(f"Agent {agent.id} still has a running process or pane")
+            if db.claim_exited(agent.id, agent.status, "process exited before close", observed=agent) is None:
+                raise CloseUnconfirmed(f"Agent {agent.id} changed while closing")
+    _note_reviewer_end(db, agent)
+    db.clear_agent_wait(agent.id)
     if agent.parent_id is None:
         from brindle import plans
 
