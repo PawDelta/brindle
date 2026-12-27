@@ -746,7 +746,8 @@ def inbox_action(db: DB, params: dict, body: Body) -> Any:
             bus.publish_agent(db, "checks.changed", a.id)
         return {"message": message}
     if action == "answer":
-        return inbox.answer_question(db, a.id, _get(body, "text", required=True), _get(body, "request_id"))
+        return inbox.answer_question(db, a.id, _get(body, "text", required=True), _get(body, "request_id"),
+                                     typed=bool(_get(body, "typed", bool)))
     if action == "choose":
         # The question menu a's pane shows: one of the card's choices, or the person's own words.
         return inbox.choose_answer(db, a.id, _get(body, "token", required=True), _get(body, "choice"), _get(body, "text"))
@@ -888,17 +889,9 @@ def _native_rule(db: DB, a: Agent, request_id: str, digest: str, pattern: str | 
 
 
 def message_agent(db: DB, params: dict, body: Body) -> Any:
-    from brindle import model_choice
-    from brindle.native.supervisor import is_native_supervisor
-
     agent = _agent(db, params["id"])
     text = _get(body, "text", required=True)
-    if _get(body, "typed", bool) and is_native_supervisor(agent) and agent.parent_id is None:
-        # The native loop can claim the message as soon as it is visible.
-        with db.tx() as c:
-            model_choice.note_person_words(c, agent.id, text, time.time())
-            return {"status": svc.send(db, agent.id, text)}
-    return {"status": svc.send(db, agent.id, text)}
+    return {"status": svc.send(db, agent.id, text, typed=bool(_get(body, "typed", bool)))}
 
 
 # -- chat-send owner: live CLI input; contract in brindle.chat ------------------

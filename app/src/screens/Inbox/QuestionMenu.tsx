@@ -38,7 +38,7 @@ export function QuestionMenu({ item, actions, onAnswered, placeholder, view, tri
     const said = draft.text.trim();
     if (!said || (options && draft.choice !== "other")) return;
     if (menu) actions.run(item, "choose", { token: item.request_id, text: said }, done(said), draftKey && draft.text);
-    else actions.run(item, "answer", { text: said, request_id: item.request_id ?? undefined }, done(said), draftKey && draft.text);
+    else actions.run(item, "answer", { text: said, request_id: item.request_id ?? undefined, typed: draft.typed }, done(said), draftKey && draft.text);
   };
   if (menu && !options && !other) return (
     <div className="iq-question" data-testid="question-card">

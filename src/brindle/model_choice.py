@@ -33,7 +33,19 @@ _DIRECTIVE = re.compile(_LEAD + "(?:" + _POLITE + r"[\s,]+" + _LEAD + r")?"
                         r"(?P<filler>(?:\s+(?:the|a|an|only|just|it|this|that|these|to|with|on|claude|gpt|"
                         r"task|job|review|reviewer|worker|developer)){0,4})|"
                         + _PREFERENCE + r"(?:\s+(?:the|a|an|only|just|claude|gpt)){0,4})\s+", re.I)
-_MODEL_QUALIFIERS = re.compile(r"\A(?:\s+(?:model|\d+(?:\.\d+)*)(?![\w-]|\.\w))+", re.I)
+# "Render some options with Fable": work, a short object, then the model, ending the sentence. The object
+# can't be a fault or a fit ("the issues with", "make it work with"), which talk about the model.
+_WORK_WITH = re.compile(_LEAD + "(?:" + _POLITE + r"[\s,]+" + _LEAD + r")?"
+                        r"(?:" + _PREFERENCE + r"\s+(?:you\s+)?to\s+)?"
+                        r"(?:render|draw|sketch|design|prototype|mock(?:\s+up)?|make|create|build|write|draft|"
+                        r"generate|do|redo|implement|review|plan)"
+                        r"(?:\s+(?:me|us))?"
+                        r"(?:\s+(?!(?:about|of|on|for|in|to|from|and|vs|versus|between|like|not|problems?|issues?|"
+                        r"bugs?|errors?|troubles?|differences?|comparisons?|experiences?|failures?|works?|runs?|"
+                        r"compatible|wrong)\b)[\w-]+){1,3}"
+                        r"\s+with\s+(?:(?:claude|gpt)\s+)?", re.I)
+_WORK_END = re.compile(r"(?:\s+for\s+(?:me|us|this|that))?(?:,?\s*please)?\s*[.!?]*", re.I)
+_MODEL_QUALIFIERS =re.compile(r"\A(?:\s+(?:model|\d+(?:\.\d+)*)(?![\w-]|\.\w))+", re.I)
 _POSSESSIVE_SUFFIX = re.compile(r"['’](?:s\b|(?!\w))", re.I)
 _ARTIFACT_SUFFIX = re.compile(r"\s+(?:(?:output|answer|review|plan|version|"
                               r"result|draft|note|code|work)s?|summar(?:y|ies))\b", re.I)
@@ -123,6 +135,8 @@ def _picks_model(sentence: str, mention: re.Match[str]) -> bool:
         suffix = suffix.removeprefix(closing_quote)
     directive = _DIRECTIVE.fullmatch(prefix)
     suffix = _MODEL_QUALIFIERS.sub("", suffix)
+    if _WORK_WITH.fullmatch(prefix) and _WORK_END.fullmatch(suffix):
+        return True
     if not directive or _POSSESSIVE_SUFFIX.match(suffix):
         return False
     return not _ARTIFACT_SUFFIX.match(suffix) or bool(directive["have_or_let"] and not directive["filler"])

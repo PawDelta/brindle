@@ -910,7 +910,8 @@ def _job_items(db: DB, repo_root: str | None) -> list[InboxItemDTO]:
     return out
 
 
-def answer_question(db: DB, agent_id: str, text: str, request_id: str | None = None) -> dict:
+def answer_question(db: DB, agent_id: str, text: str, request_id: str | None = None, *,
+                    typed: bool = False) -> dict:
     """Accept the person's answer through the normal delivery queue and settle its question."""
     if not text.strip():
         raise ServiceError("invalid", "give text")
@@ -919,7 +920,7 @@ def answer_question(db: DB, agent_id: str, text: str, request_id: str | None = N
         if question is None or (request_id is not None and question[0] != request_id):
             raise ServiceError("conflict", "that question is no longer waiting for this answer", 409)
         occurrence, asked_by = question
-        status = agents.send_answer(db, agent_id, text, asked_by)
+        status = agents.send_answer(db, agent_id, text, asked_by, typed=typed)
         autopilot.settle_question(db, agent_id, occurrence)
     return {"status": status}
 
