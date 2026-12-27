@@ -18,6 +18,7 @@ import asyncio
 import contextlib
 import dataclasses
 import functools
+import inspect
 import io
 import json
 import logging
@@ -28,7 +29,7 @@ import stat
 import subprocess
 import threading
 import time
-from collections.abc import Callable
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
 from typing import Any
@@ -55,6 +56,8 @@ log = logging.getLogger(__name__)
 
 Body = dict[str, Any]
 Action = Callable[[DB, dict[str, str], Body], Any]
+AsyncAction = Callable[[dict[str, str], Body], Awaitable[Any]]
+Dispatch = Callable[[Action, dict[str, str], Body], Awaitable[Any]]
 
 
 @dataclass(frozen=True)
@@ -134,9 +137,12 @@ def _call(fn: Action, params: dict[str, str], body: Body) -> Any:
         db.conn.close()
 
 
-def _endpoint(fn: Action, body_limit: Callable[[], int] | None = None):
+def _endpoint(fn: Action | AsyncAction, body_limit: Callable[[], int] | None = None, *,
+              dispatch: Dispatch | None = None):
     """``body_limit``: the most bytes this route reads; a bigger request is refused (413) as it streams in,
     before any of it is buffered whole or parsed."""
+    async_action = inspect.iscoroutinefunction(fn)
+
     async def endpoint(request: Request) -> JSONResponse:
         if fn is attach_agent or body_limit is not None:
             if fn is attach_agent:
@@ -160,7 +166,12 @@ def _endpoint(fn: Action, body_limit: Callable[[], int] | None = None):
         try:
             # The query (?path= on a file route) is the params' too; the path's own win.
             params = {**request.query_params, **request.path_params}
-            got = await asyncio.to_thread(_call, fn, params, body)
+            if async_action:
+                got = await fn(params, body)
+            elif dispatch is not None:
+                got = await dispatch(fn, params, body)
+            else:
+                got = await asyncio.to_thread(_call, fn, params, body)
         except agents.PreflightBlocked as e:      # a launch on the way: as if asked first
             return JSONResponse(preflight.Blocked(e.items).to_json(), 409)
         except Exception as e:  # noqa: BLE001 - mapped to a status below

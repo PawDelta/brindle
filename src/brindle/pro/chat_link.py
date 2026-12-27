@@ -1382,6 +1382,21 @@ class ChatLink:
         except RuntimeError:      # the loop closed meanwhile
             pass
 
+    def drop_soon(self, conv: str, live: Callable[[], bool]) -> None:
+        """Hand a server refusal on a route worker to the link that owns membership."""
+        loop = self._loop
+        if loop is None or self._stopping or loop.is_closed():
+            return
+
+        async def drop_current() -> None:
+            if active() is self and live():
+                await self.drop(conv)
+
+        try:
+            loop.call_soon_threadsafe(lambda: self._spawn(drop_current()))
+        except RuntimeError:      # the loop closed meanwhile
+            pass
+
     async def run(self) -> None:
         """Connect, live, drop, wait, connect again. A refusal the server names is not a drop: the link
         waits ``RECHECK`` and checks again, and never gives up until the daemon stops."""

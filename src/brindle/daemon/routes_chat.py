@@ -1,13 +1,13 @@
 """The daemon's Team chat routes for the app (docs/design/team-chat/spec.md, section 5.6).
 
-Each handler is a plain ``(db, params, body)`` function wrapped by ``_endpoint``, as the routing-goal
-routes are; a stub answers 501 ``not_built`` through it. ``src/brindle/daemon/app.py`` registers
+Handlers are wrapped by ``_endpoint``, as the routing-goal routes are. ``src/brindle/daemon/app.py`` registers
 ``CHAT_ROUTES`` once (card c1). One section per card, each with its own entries (section 3.1).
 Request and reply bodies are the ``Chat*DTO`` classes each card adds to ``service/dto.py``.
 """
 
 from __future__ import annotations
 
+import asyncio
 import json
 import os
 import re
@@ -15,16 +15,20 @@ import threading
 import time
 import uuid
 from collections.abc import Callable
+from concurrent.futures import Future, ThreadPoolExecutor
 from contextlib import contextmanager, nullcontext
+from contextvars import copy_context
+from dataclasses import dataclass
 from datetime import datetime, timezone
+from functools import partial
 from pathlib import Path
 from typing import Any
 
 from starlette.responses import JSONResponse
 from starlette.routing import Route
 
-from brindle import bus, chat_cache, inbox_team, plan_outbox, private_file
-from brindle.daemon.routes_actions import _endpoint
+from brindle import bus, chat_cache, inbox_team, plan_outbox, private_file, spawn
+from brindle.daemon.routes_actions import _call, _endpoint
 from brindle.db import DB
 from brindle.service.dto import (
     CHAT_TEXT_MAX,
@@ -82,11 +86,34 @@ Params = dict[str, str]
 
 # A route that reads what the cache holds answers from it; one that writes what the outbox carries
 # queues the row, wakes the link and answers 202 at once; the others (create, change, members, links,
-# people, and opening a thread) wait on the server in this worker thread, under auth's own limit
+# people, or a cold thread) wait on a separate worker pool, under auth's own limit
 # (spec.md 5.1, 6.12). A server refusal answers with the server's code and status.
 
 PAGE = 50           # messages in a window when the app names no limit
 PAGE_MAX = 200
+
+_server_pool: ThreadPoolExecutor | None = None
+_server_pool_lock = threading.Lock()
+
+
+def _submit_server(fn, *args: Any) -> Future:
+    global _server_pool
+    with _server_pool_lock:
+        if _server_pool is None:
+            _server_pool = ThreadPoolExecutor(max_workers=16, thread_name_prefix="brindle-chat-server")
+        return _server_pool.submit(copy_context().run, fn, *args)
+
+
+def stop_chat_routes() -> None:
+    global _server_pool
+    with _server_pool_lock:
+        pool, _server_pool = _server_pool, None
+    if pool is not None:
+        pool.shutdown(wait=False, cancel_futures=True)
+
+
+async def _dispatch_server(fn, params: Params, body: Body) -> Any:
+    return await asyncio.wrap_future(_submit_server(_call, fn, params, body))
 
 
 def _link(db: DB) -> tuple[Any, dict | None]:
@@ -313,10 +340,13 @@ def _page(db: DB, org: str, sub: str, conv: dict, params: Params, thread: int = 
 def _page_snapshot(db: DB, org: str, sub: str, conv: dict, params: Params, thread: int = 0,
                    stale: bool = False) -> dict:
     limit = max(1, min(_int(params, "limit", PAGE) or PAGE, PAGE_MAX))
+    if thread and thread < int(conv["floor"]):
+        return ChatPageDTO(floor=int(conv["floor"]), stale=stale).to_json()
+    since = chat_cache.retention_cutoff(chat_cache.person(db, org, "retention_days"), time.time()) if thread else None
     rows, more = chat_cache.window(db, org, conv["conv"], before=_int(params, "before"), after=_int(params, "after"),
-                                   limit=limit, thread=thread)
+                                   limit=limit, thread=thread, since=since)
     if thread:
-        head = chat_cache.thread_head(db, org, conv["conv"], thread)
+        head = chat_cache.thread_head(db, org, conv["conv"], thread, since=since)
         have = head
     else:
         head, have = int(conv["head"]), int(conv["have"])
@@ -425,30 +455,97 @@ def chat_messages(db: DB, params: Params, body: Body) -> dict:
         return _page(db, org, sub, _conv(db, org, params), params)
 
 
-def chat_thread(db: DB, params: Params, body: Body) -> dict:
-    """A thread, filled on open: what the server has past the newest reply the cache holds is read,
-    cached, and the window answered from the cache. When the server cannot be asked, the cached
-    replies are answered and marked ``stale``."""
+@dataclass(frozen=True)
+class _ThreadRead:
+    org: str
+    sub: str
+    link: Any
+    conv: str
+    root: int
+    live: Callable[[], bool]
+
+
+_thread_reads: dict[tuple, tuple[_ThreadRead, Future]] = {}
+_thread_reads_lock = threading.Lock()
+
+
+def _thread_page(db: DB, params: Params, body: Body, *, read: _ThreadRead | None = None,
+                 stale: bool = False) -> tuple[dict, _ThreadRead]:
+    org, sub, link = _expected_account(db, params)
+    if read is None:
+        conv = params.get("conv", "")
+        read = _ThreadRead(org, sub, link, conv, _message_seq(params, "root"), link.still_member(conv))
+    elif (org, sub, link) != (read.org, read.sub, read.link):
+        raise ServiceError("chat_connecting", "Team chat is still connecting", 503)
+    with _cache_read(db, sub, link):
+        conv_row = _conv(db, org, params)
+        if not read.live():
+            raise ServiceError("not_a_member", "you are not in this conversation", 403)
+        page = _page(db, org, sub, conv_row, params, thread=read.root, stale=stale)
+        if not read.live():
+            raise ServiceError("not_a_member", "your membership in this conversation changed", 403)
+    return page, read
+
+
+def _refresh_thread(read: _ThreadRead, params: Params, body: Body, *, background: bool) -> Future:
     from brindle.pro.chat_link import ChatError
 
-    org, sub, link = _expected_account(db, params)
-    conv = _conv(db, org, params)
-    root = _message_seq(params, "root")
-    failed = _load_thread(db, org, sub, link, conv["conv"], root)
+    key = (read.link, read.sub, read.conv, read.root)
+
+    def load(db: DB, params: Params, body: Body) -> Exception | None:
+        with _cache_write(db, read.sub, read.link):
+            if not read.live():
+                return None
+        failed = _load_thread(db, read.org, read.sub, read.link, read.conv, read.root, live=read.live)
+        if isinstance(failed, ChatError) and failed.code == "not_a_member":
+            read.link.drop_soon(read.conv, read.live)
+        return failed
+
+    def finished(answer: Future) -> None:
+        with _thread_reads_lock:
+            current = _thread_reads.get(key)
+            if current is not None and current[1] is answer:
+                del _thread_reads[key]
+
+    with _thread_reads_lock:
+        pending = _thread_reads.get(key)
+        if pending is not None and pending[0].live() and not pending[1].done():
+            return pending[1]
+        # A cache hit ends the request before the refresh may even start. Keep auth's I/O limits
+        # there, and inherit the request deadline on a cold open that is waiting for the server.
+        with spawn.after_response() if background else nullcontext():
+            answer = _submit_server(_call, load, params, body)
+        _thread_reads[key] = (read, answer)
+    answer.add_done_callback(finished)
+    return answer
+
+
+async def chat_thread(params: Params, body: Body) -> dict:
+    """Answer from a verified local thread while a shared refresh fills in any newer replies."""
+    from brindle.pro.chat_link import ChatError
+
+    page, read = await asyncio.to_thread(_call, _thread_page, params, body)
+    if read.root < page["floor"]:
+        return page
+    refresh = _refresh_thread(read, params, body, background=bool(page["head"]))
+    if page["head"]:
+        return page
+    failed = await asyncio.shield(asyncio.wrap_future(refresh))
     if isinstance(failed, ChatError) and failed.status < 500:
         raise ServiceError(failed.code, str(failed), failed.status)
-    with _cache_write(db, sub, link):
-        return _page(db, org, sub, conv, params, thread=root, stale=failed is not None)
+    page, _ = await asyncio.to_thread(_call, partial(_thread_page, read=read, stale=failed is not None), params, body)
+    return page
 
 
 def _load_thread(db: DB, org: str, sub: str, link: Any, conv: str, root: int,
-                 through: int | None = None) -> Exception | None:
+                 through: int | None = None, *, live: Callable[[], bool] | None = None) -> Exception | None:
     """Read thread ``root`` from the server into the cache (``fill_thread``) and announce what was new.
     What stopped the reading, if the server could not be asked or refused; an account change raises."""
     from brindle.pro.chat_link import fill_thread
 
     failed, new = None, 0
-    live = link.still_member(conv)
+    if live is None:
+        live = link.still_member(conv)
 
     def keep(page: dict, asked: int) -> int | None:
         nonlocal new
@@ -472,7 +569,8 @@ def _load_thread(db: DB, org: str, sub: str, link: Any, conv: str, root: int,
         failed = e
     if new:
         with _cache_write(db, sub, link):
-            _publish(db, org, "message", conv=conv, root=root)
+            if live():
+                _publish(db, org, "message", conv=conv, root=root)
     return failed
 
 
@@ -2821,8 +2919,9 @@ def chat_slack_unlink_user(db: DB, params: Params, body: Body) -> dict:
     return {"unlinked": bool(_server(link.api.slack_unlink_user).get("unlinked"))}
 
 
-def _r(path: str, fn, method: str, *, body_limit: Callable[[], int] | None = None) -> Route:
-    return Route(f"/v1/chat{path}", _endpoint(fn, body_limit=body_limit), methods=[method])
+def _r(path: str, fn, method: str, *, body_limit: Callable[[], int] | None = None, local: bool = False) -> Route:
+    dispatch = None if local else _dispatch_server
+    return Route(f"/v1/chat{path}", _endpoint(fn, body_limit=body_limit, dispatch=dispatch), methods=[method])
 
 
 CONV = "/conversations/{conv}"
@@ -2830,12 +2929,12 @@ SESSION = "/sessions/{root:path}"
 
 CHAT_ROUTES = [
     # c1
-    _r("", chat_state, "GET"),
-    _r(f"{CONV}/messages", chat_messages, "GET"),
-    _r(f"{CONV}/threads/{{root}}", chat_thread, "GET"),
-    _r(f"{CONV}/messages", chat_send, "POST"),
-    _r(f"{CONV}/messages/{{seq}}", chat_edit, "PATCH"),
-    _r(f"{CONV}/messages/{{seq}}", chat_delete, "DELETE"),
+    _r("", chat_state, "GET", local=True),
+    _r(f"{CONV}/messages", chat_messages, "GET", local=True),
+    _r(f"{CONV}/threads/{{root}}", chat_thread, "GET", local=True),
+    _r(f"{CONV}/messages", chat_send, "POST", local=True),
+    _r(f"{CONV}/messages/{{seq}}", chat_edit, "PATCH", local=True),
+    _r(f"{CONV}/messages/{{seq}}", chat_delete, "DELETE", local=True),
     _r("/conversations", chat_create_conv, "POST"),
     _r("/conversations/open", chat_open_channels, "GET", body_limit=lambda: 8192),
     _r("/threads", chat_threads, "GET"),
@@ -2848,22 +2947,22 @@ CHAT_ROUTES = [
     _r(f"{CONV}/links", chat_links, "PUT"),
     _r("/people", chat_people, "GET"),
     _r("/people/{sub}/photo", chat_person_photo, "GET"),
-    _r("/repos", chat_repos, "GET"),
+    _r("/repos", chat_repos, "GET", local=True),
     _r("/search", chat_search, "GET"),
-    _r("/outbox/{client_id}", chat_outbox_discard, "DELETE"),
+    _r("/outbox/{client_id}", chat_outbox_discard, "DELETE", local=True),
     _r("/outbox/{client_id}/send", chat_outbox_send, "POST"),
     # c2
-    _r(f"{CONV}/read", chat_read, "PUT"),
-    _r(f"{CONV}/prefs", chat_prefs, "PUT"),
+    _r(f"{CONV}/read", chat_read, "PUT", local=True),
+    _r(f"{CONV}/prefs", chat_prefs, "PUT", local=True),
     _r("/me", chat_me, "PUT"),
-    _r("/presence", chat_presence, "POST"),
+    _r("/presence", chat_presence, "POST", local=True),
     # s2
     _r("/sessions/{owner}/{device}/{session}/log", chat_session_log, "GET"),
-    _r(SESSION, chat_session_get, "GET"),
+    _r(SESSION, chat_session_get, "GET", local=True),
     _r(f"{SESSION}/private", chat_session_private, "PUT"),
     _r(f"{SESSION}/log", chat_session_log_delete, "DELETE"),
     # l2
-    _r(f"{CONV}/files", chat_upload, "POST"),
+    _r(f"{CONV}/files", chat_upload, "POST", local=True),
     _r(f"{CONV}/ask-teammate", chat_ask_teammate, "POST"),
     _r("/files/{file}", chat_file, "GET"),
     _r("/library/{doc}/links", chat_library_links, "GET"),
