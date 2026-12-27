@@ -4,7 +4,7 @@
    is dispatched with the `gen` and the window's `opened` it was asked under, so the reducer drops one for
    a window the person has since left or moved from. */
 
-import { createElement, useContext, useEffect, useRef, useState, type ReactNode } from "react";
+import { createElement, useContext, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import type { DaemonClient } from "../../api/client";
 import type { BusEvent } from "../../api/events";
 import { chatWindow, gapAt, isHeld, type ChatPageDTO, type ChatPostDTO, type ChatWindow } from "../../store/chat";
@@ -108,7 +108,7 @@ const PAGE_MAX = 200;
 type Query = { before?: number; after?: number; limit?: number };
 
 /* `conv`'s window (or, with `root`, one of its threads), opened while the screen shows it and closed when
-   it stops, and read whenever the slice marks it stale. A single change can include both edits to rows
+   it stops (the slice keeps a copy to show at once next time), and read whenever the slice marks it stale. A single change can include both edits to rows
    already shown and several pages of new posts. Publish the whole read together. What arrives on its own is
    held to WINDOW rows, so a catch-up that fills the cache never loads, or rereads, the whole log; what the
    person asked for stays, and is read again with the tail. A read that
@@ -123,7 +123,8 @@ export function useChatWindow(client: DaemonClient, conv: string, root?: number)
     const now = store.getState().chat;
     return account && chatAccountFresh(now, account) ? chatWindow(now, conv, root) : undefined;
   };
-  useEffect(() => {
+  // Before the paint, so a kept window is there on the first frame.
+  useLayoutEffect(() => {
     if (!known) return;
     store.dispatch({ type: "chat_open", conv, root });
     return () => store.dispatch({ type: "chat_close", conv, root });

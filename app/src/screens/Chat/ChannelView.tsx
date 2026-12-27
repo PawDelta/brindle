@@ -21,7 +21,7 @@ import { Members } from "./Members";
 import { MessageList, type Chosen } from "./MessageList";
 import { MessageRow } from "./MessageRow";
 import { PendingRow, useAccountGuard, useChatSend } from "./Pending";
-import { ChatPeopleProvider, ShareLinkedPlan, useChatFeature, useDirectoryAccount } from "./people";
+import { ChatPeopleProvider, readPeople, ShareLinkedPlan, useChatFeature, useDirectoryAccount } from "./people";
 import { convTitle, privateTo, useConvTitle, useDirectPeople } from "./sidebarPeople";
 import { useNoSessionsHere } from "./useRepoChannels";
 import { PlansPanel } from "./PlansPanel";
@@ -271,10 +271,19 @@ function Open({ client, row, thread, at, visit, navigate, folded, refresh, onLef
   const channel = row.type === "channel";
   const noSessions = useNoSessionsHere(client, row);
   const privacy = privateTo(useDirectPeople()(row));
-  const loading = !w?.loaded || w.stale || row.behind || w.watermark < Math.max(row.head ?? 0, w.head ?? 0);
+  const loading = !w?.loaded || (w.stale && !w.restored) || row.behind || w.watermark < Math.max(row.head ?? 0, w.head ?? 0);
   const markRead = useReadMarker(client, row);
   const people = useMentionPeople(client, row);
-  const linkable = useLinkableDocs(client, conv, row.state !== "archived");
+  // The whole Library is read only once something needs it: the link picker, or an "@" that offers plans.
+  const [docsWanted, setDocsWanted] = useState(false);
+  const library = useLinkableDocs(client, conv, docsWanted && row.state !== "archived");
+  const linkable = { docs: library.docs, refresh: () => { setDocsWanted(true); library.refresh(); } };
+  const mentioning = channel && text.includes("@");
+  useEffect(() => {
+    if (mentioning) linkable.refresh();
+    // refresh is new on each render; only the "@" asks.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [mentioning]);
   const mute = async (muted: boolean) => {
     const next = await client.chatPrefs(conv, { muted }, requireAccount());
     const latest = current();
@@ -320,6 +329,7 @@ function Open({ client, row, thread, at, visit, navigate, folded, refresh, onLef
           openingUnread={openingUnread}
           onEnd={markRead}
           watermark={w?.watermark}
+          restored={w?.restored}
           at={scrollTarget}
           renderRow={(m, continued) => (
             <MessageRow message={m} me={me} continued={continued} threadOpen={root === m.seq} client={client} navigate={requestNavigate} onNotice={addFromNotice(m.seq)}
@@ -425,6 +435,7 @@ export function useMentionPeople(client: DaemonClient, row: ChatConvDTO): Mentio
   const channel = row.type === "channel";
   const title = channel ? convTitle(row) : undefined;
   const currentAccount = useDirectoryAccount(conv);
+  const store = useStore();
   const me = useAppState((s) => s.chat.me?.sub);
   const brindle = useChatFeature("brindle");
   /* A member added or removed is an event in the channel's log: the daemon drops its kept directory as it
@@ -434,7 +445,7 @@ export function useMentionPeople(client: DaemonClient, row: ChatConvDTO): Mentio
     let live = true;
     Promise.resolve().then(() => {
       const account = currentAccount();
-      return live && account ? client.chatPeople("", conv, account) : null;
+      return live && account ? readPeople(store, client, conv, account) : null;
     }).then((got) => {
       if (!live || !got || !currentAccount()) return;
       // @brindle is offered in channels only, and only by a server that has it.
@@ -451,6 +462,6 @@ export function useMentionPeople(client: DaemonClient, row: ChatConvDTO): Mentio
       // The picker stays closed; a typed @handle still goes as text.
     });
     return () => { live = false; };
-  }, [client, conv, channel, title, currentAccount, me, brindle, head, behind]);
+  }, [store, client, conv, channel, title, currentAccount, me, brindle, head, behind]);
   return scope?.conv === conv ? scope.scope : undefined;
 }
