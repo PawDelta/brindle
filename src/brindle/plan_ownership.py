@@ -2648,7 +2648,8 @@ def follow_mark(db, c, plan_id: str, held: dict, review: dict, at: float) -> Non
     if v is None:
         return
     if _marked_shipped(review):
-        new = not _marked_shipped(held) or held.get("moved") != review.get("moved")
+        then, now = ((r.get("moved") or {}).get("at") for r in (held, review))   # not `by`: a person's name changes
+        new = not _marked_shipped(held) or then != now
         if new and v["state"] in (plans.V_APPROVED, plans.V_BUILDING, plans.V_PAUSED):
             _mark_version(c, plan_id, v["version"], plans.V_SHIPPED, at)
     elif v["state"] == plans.V_SHIPPED and (_marked_shipped(held) or _moved_back(review)):

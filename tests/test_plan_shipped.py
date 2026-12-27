@@ -86,7 +86,9 @@ def test_a_version_approved_after_the_ship_is_not_marked_by_the_same_mark(db, bu
     rev = plans.start_draft(db, building, author=plan_docs.PERSON)["draft_rev"]
     plans.decide(db, building, rev, True, approval=PERSON_IN_APP, then_build=False)
     _shared(db, building, moved("shipped", 100))
-    po.apply_ownership(db, building, moved("shipped", 100))
+    again = moved("shipped", 100)
+    again["moved"]["by"] = {**again["moved"]["by"], "name": "Renamed since"}
+    po.apply_ownership(db, building, again)
     assert not po.is_shipped(db, building)
     po.apply_ownership(db, building, moved("shipped", 300))
     assert po.is_shipped(db, building)      # marked again: this version's own
