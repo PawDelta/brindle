@@ -12,6 +12,14 @@ export const typeInto = (el: HTMLInputElement | HTMLTextAreaElement, value: stri
 };
 
 export const STEPS: Record<string, Step> = {
+  "chat-shared-plan": {
+    shows: () => {
+      for (const [doc, state] of [["d_warm", "open"], ["d_release_notes", "open"], ["d_uploads", "open"],
+        ["d_secret", "closed"], ["d_rollout", "unknown"]]) {
+        need(document.querySelector(`[data-testid="chat-library-card"][data-doc="${doc}"][data-access="${state}"]`), `the ${doc} plan card`);
+      }
+    },
+  },
   // Claude Code's row, a new key being pasted (write-only): Replace where one is stored, else Add a key.
   "settings-key": {
     then: () => {
