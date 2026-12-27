@@ -1,0 +1,2 @@
+{"method": "POST", "path": "/v1/library/designs/doc_plan1/ownership/move",
+ "body": {"to": "shipped", "expected": "approved"}}

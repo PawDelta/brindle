@@ -1272,6 +1272,12 @@ def library_progress(db: DB, p: dict) -> dict:
                       for w in board]}
 
 
+def nothing_to_build(version: int | None = None) -> ServiceError:
+    """The refusal to build a version that records the plan as built (plan_as_built)."""
+    named = "this version" if version is None else f"version {version}"
+    return ServiceError("as_built", f"{named} is the plan as the code has it: there is nothing to build", 409)
+
+
 def unbuildable(db: DB, p: dict) -> bool:
     """Whether plan ``p`` is as the code has it and was never built: its state is ``approved``,
     but no build started or is to come (plan_as_built._finish), so its review isn't closed."""
@@ -2712,7 +2718,8 @@ def answer_offer(db: DB, root_id: str, offer_id: Any, accept: bool) -> None:
 # A version's state (plan_versions.state).
 V_ASKING, V_APPROVED, V_BUILDING, V_PAUSED, V_ARCHIVED = "asking", "approved", "building", "paused", "archived"
 # Nothing sets it automatically: a version whose cards are all merged, or whose goal's audit
-# approved, stays ``building``. Only a person marking it shipped would.
+# approved, stays ``building``. Only marking it shipped does (plan_ownership.ship, which keeps
+# shipped_at beside it); a shared plan's version follows the Library's mark (plan_ownership.follow_mark).
 V_SHIPPED = "shipped"
 # The plan's phase as the reader, the Inbox and the Library show it (phase()).
 P_DRAFT, P_ASKING, P_APPROVED, P_BUILDING, P_PAUSED = "draft", "asking", "approved", "building", "paused"
@@ -3080,7 +3087,11 @@ def _build_version(db: DB, p: dict, n: int, expected_hold: str | None) -> dict:
     if v["state"] == V_BUILDING:
         return v
     if v["as_built_commit"] is not None:
-        raise ServiceError("as_built", f"version {n} is the plan as the code has it: there is nothing to build", 409)
+        raise nothing_to_build(n)
+    if v["state"] == V_SHIPPED:
+        if v["built_at"] is None:       # its work waits: shipping approved no Build
+            raise ServiceError("not_approved", f"version {n} is marked shipped: move it back before building it", 409)
+        return v
     if p["state"] != "open":
         raise ServiceError("decided", "this plan is closed or its changes were requested", 409)
     if _draft_open(p, v):
@@ -3136,7 +3147,7 @@ def build(db: DB, plan_id: str, version: Any, *, approval: Any, now: float | Non
                 # The Library call held no database write lock. Validate against any edits made during it.
                 p = _row(db, plan_id)
                 v = _build_version(db, p, n, expected_hold)
-                started = v["state"] != V_BUILDING
+                started = v["state"] not in (V_BUILDING, V_SHIPPED)
                 if started:
                     archived, paused, queued = _mark_building(db, c, p, v, at, sender_id=sender_id)
                     if reply is not None:
@@ -3160,23 +3171,28 @@ def build(db: DB, plan_id: str, version: Any, *, approval: Any, now: float | Non
     return {"version": n, "state": V_BUILDING, "started": started, "archived": sorted(archived)}
 
 
-def _mark_building(db: DB, c, p: dict, v: dict, at: float, *, sender_id: str | None):
+def build_feedback(db: DB, c, p: dict, v: dict) -> list[str]:
+    """The person's picks and open comments, as lines of the message that starts the build of version
+    ``v`` of plan ``p``. The comments are marked sent, in the caller's transaction."""
     from brindle import plan_answers, plan_docs
 
+    picks = plan_docs.confirmed(db, p)
+    own = plan_answers.chosen(c, p, picks)
+    doc, _, threads = plan_docs.pending(db, p, for_build=True)
+    plan_docs.mark_sent(c, threads, v["rev"])
+    return [*_pick_lines(p, picks, own, plan_docs.teammate_names(db, p["id"])), *doc]
+
+
+def _mark_building(db: DB, c, p: dict, v: dict, at: float, *, sender_id: str | None):
     n = v["version"]
     c.execute("UPDATE plan_versions SET state=?, built_at=? WHERE plan_id=? AND version=? AND state=?",
               (V_BUILDING, at, p["id"], n, V_APPROVED))
     c.execute("UPDATE plan_shares SET approve_wanted=NULL WHERE plan_id=?", (p["id"],))
     # The draft check pins p to the version being built. Queue its feedback with the build.
-    picks = plan_docs.confirmed(db, p)
-    own = plan_answers.chosen(c, p, picks)
-    doc, _, threads = plan_docs.pending(db, p, for_build=True)
     header = (f"The person is building version {n} of plan {p['id']} (r{v['rev']}): the tasks you assigned "
               "behind the plan start now; assign the rest as planned.")
-    lines = _pick_lines(p, picks, own, plan_docs.teammate_names(db, p["id"]))
-    queued = _queue_message(c, p["root_id"], "\n".join([header, *lines, *doc]), plan_id=p["id"],
+    queued = _queue_message(c, p["root_id"], "\n".join([header, *build_feedback(db, c, p, v)]), plan_id=p["id"],
                             sender_id=sender_id)
-    plan_docs.mark_sent(c, threads, v["rev"])
     paused = c.execute("SELECT MAX(version) FROM plan_versions WHERE plan_id=? AND state=?",
                        (p["id"], V_PAUSED)).fetchone()[0]
     archived = [r[0] for r in c.execute(
@@ -3513,7 +3529,9 @@ def discard_draft(db: DB, plan_id: str, *, approval: Any, now: float | None = No
         discarded = plan_docs.discard_draft_revisions(c, p["id"], latest["rev"], at)
         plan_docs.record_discard(c, p["id"], db.next_plan_rev(c, p["id"]), latest["rev"], at)
         resumed = latest["state"] == V_PAUSED
-        built = latest["state"] in (V_PAUSED, V_BUILDING, V_SHIPPED)
+        # A plan can be marked shipped before it was ever built: its work still waits for Build.
+        built = (latest["state"] in (V_PAUSED, V_BUILDING)
+                 or latest["state"] == V_SHIPPED and latest["built_at"] is not None)
         # As the code has it and never built: there is no Build for the draft's queued work to wait for.
         unbuildable = not built and latest["as_built_commit"] is not None
         queued = hold_unbuildable(c, p, at) if unbuildable else None
@@ -3534,7 +3552,7 @@ def discard_draft(db: DB, plan_id: str, *, approval: Any, now: float | None = No
                    kept["ask"], "approved" if built or unbuildable else "open", at, p["id"]))
         if built:       # after the plans row is back on the version's rev, which linking reads
             _link_queued_milestones(db, c, p["root_id"])
-        title =kept.get("title") or _title(kept["markdown"])
+        title = kept.get("title") or _title(kept["markdown"])
         if title:
             c.execute("UPDATE visuals SET title=? WHERE id=?", (title, p["id"]))
     if resumed:
@@ -3542,7 +3560,7 @@ def discard_draft(db: DB, plan_id: str, *, approval: Any, now: float | None = No
     if queued is not None:
         push_queued(db, p["root_id"], queued)
     if built:
-        _dispatch_approved_tasks(db, p["root_id"])      # the work the draft held goes on
+        _dispatch_approved_tasks(db, p["root_id"])      # the work the pause or the draft held goes on
     bus.publish_agent(db, "visual.plan_changed", p["root_id"], visual=p["id"], rev=latest["rev"])
     return {"version": latest["version"], "rev": latest["rev"], "resumed": resumed, "discarded": discarded,
             "library_draft_kept": kept_there}
