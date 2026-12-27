@@ -145,7 +145,7 @@ from collections.abc import Callable
 from typing import Any
 
 from brindle import bus, git, plan_ownership, plan_reattach, plans, visuals
-from brindle.db import DB, Agent, Workspace
+from brindle.db import DB, PERSON_SENDER, Agent, Workspace
 from brindle.service.errors import ServiceError
 
 log = logging.getLogger(__name__)
@@ -278,7 +278,7 @@ def owed_message(c: sqlite3.Connection, p: dict, version: int) -> str | None:
 
 def _pass_to_session(db: DB, plan_id: str, version: Any, check: Callable[[sqlite3.Connection, dict, dict | None], bool],
                      move: Callable[[sqlite3.Connection, dict, dict | None, float], None], *, approval: Any,
-                     now: float | None = None) -> dict:
+                     now: float | None = None, by_supervisor: bool = False) -> dict:
     """The person's action that makes it the session's turn: the one way compare, choose and
     ask_for_update reach it.
 
@@ -287,9 +287,10 @@ def _pass_to_session(db: DB, plan_id: str, version: Any, check: Callable[[sqlite
     again under the write lock. ``move(c, p, row, at)`` writes the new state. The message is
     queued in that same transaction, and also when nothing moved but the session had ended and
     a new one must hear it. Returns ``{version, changed}``."""
-    from brindle import agents, plan_docs
+    from brindle import agents, approval_sources, plan_docs
 
     plans._person_only(plan_id, approval, "compares a plan with the code")
+    from_person = not by_supervisor and approval_sources.from_person(approval)
     n = plans._version_number(version)
     at = time.time() if now is None else now
     p = plans._row(db, plan_id)
@@ -307,11 +308,12 @@ def _pass_to_session(db: DB, plan_id: str, version: Any, check: Callable[[sqlite
             # A link may have moved the plan since: its new session is asked (what was owed already, the link told it).
             asked = plan_reattach.builder_of(db, p)
             if changed or working.how != plan_reattach.RUNNING and asked == working.root_id:
+                sender_id = PERSON_SENDER if changed and from_person else None
                 queued = plans._queue_message(c, asked, _message(p, _row(c, p["id"], n), _differences(c, p["id"], n)),
-                                              plan_id=p["id"])
+                                              plan_id=p["id"], sender_id=sender_id)
     if queued is not None:
         bus.publish_agent(db, "visual.plan_changed", asked, visual=p["id"], rev=p["rev"])
-        bus.publish_agent(db, "message.queued", asked, message_id=queued, sender_id=None)
+        bus.publish_agent(db, "message.queued", asked, message_id=queued, sender_id=sender_id)
         try:
             agents.flush(db, asked)
         except Exception:  # noqa: BLE001 - it stays queued: the session gets it at its next turn
@@ -360,7 +362,8 @@ def compare(db: DB, plan_id: str, version: Any, turn: Any, *, approval: Any = No
     root_id = plans.require_repo_supervisor(db, supervisor, p)
     if plan_reattach.builder_of(db, p) != root_id:
         # The one place a supervisor's ask stands in for the person's: compare releases nothing.
-        return _pass_to_session(db, plan_id, version, check, move, approval=approval_sources.PERSON_IN_APP, now=now)
+        return _pass_to_session(db, plan_id, version, check, move, approval=approval_sources.PERSON_IN_APP,
+                                now=now, by_supervisor=True)
     n = plans._version_number(version)
     visuals._unlocked(p["root_id"])
     at = time.time() if now is None else now

@@ -89,6 +89,9 @@ def test_adopts_closed_local_plan_and_moves_its_pages(db, setup):
     old = session("old", other_repo, status="done")
     seed(db, old, state="closed")
     unrelated = seed(db, old, plan_id="v_aaaaaaaaaaaa", state="approved")
+    with db.tx() as c:
+        mail = plans._queue_message(c, old.id, "Check existing approvals.", plan_id=PLAN_ID)
+        other_mail = plans._queue_message(c, old.id, f"Planning draft {PLAN_ID} is open.", plan_id=unrelated)
     page = visuals.page_path(other_repo, old.id, PLAN_ID, 1)
     page.parent.mkdir(parents=True)
     page.write_text("Saved page")
@@ -97,6 +100,8 @@ def test_adopts_closed_local_plan_and_moves_its_pages(db, setup):
     assert json.loads(mcp_server.read_plan(PLAN_ID))["base"] == "r1"
     assert plans.get(db, PLAN_ID)["state"] == "open"
     assert plans.get(db, unrelated)["root_id"] == old.id
+    recipients = dict(db.conn.execute("SELECT id, agent_id FROM inbox").fetchall())
+    assert (recipients[mail], recipients[other_mail]) == ("boss", old.id)
     assert visuals.page_path(repo, "boss", PLAN_ID, 1).read_text() == "Saved page"
 
 

@@ -890,9 +890,10 @@ def handoff_preview(text: str) -> str:
 
 
 def preview_digest(prompt: str) -> str:
+    from brindle.prompt_answer import DELIVERY_LEAD
     from brindle.redact import mask
 
-    return hashlib.sha256(mask(prompt.removeprefix("brindle delivered this message: ")).strip().encode("utf-8")).hexdigest()
+    return hashlib.sha256(mask(DELIVERY_LEAD.sub("", prompt, count=1)).strip().encode("utf-8")).hexdigest()
 
 
 def handoff_entry(prompt: str) -> str:

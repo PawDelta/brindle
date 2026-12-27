@@ -7,7 +7,7 @@ import time
 import pytest
 
 from brindle import agents, autopilot, plans, sessions, visual_offers, visuals
-from brindle.db import Agent, Workspace
+from brindle.db import PERSON_SENDER, Agent, Workspace
 from test_plans import PLAN, session  # noqa: F401 - fixture
 
 
@@ -61,9 +61,26 @@ def test_after_handover_the_new_supervisor_can_revise_the_plan(db, session, tmp_
     _asked(db, boss)
     pid = plans.propose(db, boss, PLAN)["id"]
     answer = db.get_autopilot("boss").plan_offer
+    # Old plan mail predates plan_messages. Current mail has an explicit link,
+    # even when its body does not name the plan.
+    legacy = db.enqueue(boss.id, f"An older plan notice mentioning {pid}.", None)
+    unrelated = db.enqueue(boss.id, "An unrelated worker summary.", None)
+    person_chat = db.enqueue(boss.id, f"The person approved plan {pid} (r1). Check that later.", PERSON_SENDER)
+    with db.tx() as c:
+        linked = db.enqueue(boss.id, "A decision about the rollout.", PERSON_SENDER)
+        c.execute("INSERT INTO plan_messages VALUES (?,?)", (linked, pid))
+        notice = plans._queue_message(c, boss.id, "A plan notice without an ID in its body.", plan_id=pid)
+        delivered = plans._queue_message(c, boss.id, "Already read.", plan_id=pid)
+        db.mark_delivered(delivered)
     h = _hand_over(db, monkeypatch, _dest(db, tmp_path))
 
     new = h.agent
+    mail = {row["id"]: (row["agent_id"], row["sender_id"]) for row in db.conn.execute(
+        "SELECT id, agent_id, sender_id FROM inbox")}
+    assert mail[legacy] == mail[notice] == (new.id, None)
+    assert mail[linked] == (new.id, PERSON_SENDER)
+    assert mail[unrelated] == mail[delivered] == (boss.id, None)
+    assert mail[person_chat] == (boss.id, PERSON_SENDER)
     assert plans.open_plan(db, new.id)["id"] == pid and plans.open_plan(db, "boss") is None
     # The person's answer comes across: no fresh offer asks again, or holds the new session's work.
     assert db.get_autopilot(new.id).plan_offer == answer
