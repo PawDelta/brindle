@@ -8,7 +8,7 @@ from pathlib import Path
 
 import pytest
 
-from brindle import agents, bus, plan_docs, visuals, visual_offers
+from brindle import agents, bus, plan_docs, plans, visuals, visual_offers
 from brindle.daemon.app import build_app
 from brindle.db import Agent, DB, Workspace
 from brindle.service.errors import ServiceError
@@ -239,6 +239,20 @@ def _edit_plan(db, visual_id, markdown):
         c.execute("UPDATE plans SET rev=2, markdown=? WHERE id=?", (markdown, visual_id))
         c.execute("UPDATE visuals SET rev=2 WHERE id=?", (visual_id,))
         plan_docs.insert_revision(c, visual_id, 2, "person", "edit", markdown, [], markdown, [], [], None, [], 20)
+
+
+def test_kept_writing_plan_archives_its_first_proposal(db, kept_session):
+    _, boss = kept_session
+    visual_id = plans.begin(db, boss.id)
+    visuals.keep(db, visual_id)
+    path = visuals.kept_page(db, visual_id)
+    assert visuals.kept_versions(db, visual_id) == []
+
+    plans.propose(db, boss, "First proposal", plan_id=visual_id)
+
+    assert [item["rev"] for item in visuals.kept_versions(db, visual_id)] == [1]
+    assert b"First proposal" in path.read_bytes()
+    assert visuals.kept_page(db, visual_id, 1) == path.read_bytes()
 
 
 @pytest.mark.parametrize("refused", [False, True], ids=["safe-draft", "refused-draft"])

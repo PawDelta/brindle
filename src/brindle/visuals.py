@@ -1060,9 +1060,11 @@ def keep(db: DB, visual_id: str, *, refresh: bool = False) -> dict:
     """Keep or refresh a page while serializing file compensation with Unkeep."""
     with kept_mutation_lock(db, visual_id):
         result = _keep_locked(db, visual_id, refresh=refresh)
-        while result is None:
+        if result is None:
             # The archive committed. Re-read the source under the next writer lock.
             result = _keep_locked(db, visual_id, refresh=refresh)
+            if result is None:
+                raise RuntimeError("kept bookmark revision was not archived before replacement")
         _prune_source_revisions_locked(db, result)
         return result
 
@@ -1112,7 +1114,10 @@ def _keep_locked(db: DB, visual_id: str, *, refresh: bool = False) -> dict | Non
                 c.execute("INSERT INTO kept_visuals (id, title, from_session, from_session_name, repo, rev, answer,"
                           " kept_at) VALUES (?,?,?,?,?,?,?,?)",
                           (v["id"], v["title"], v["root_id"], name, repo, rev, answer, now))
-            bookmark = (had["rev"], old_page, old_stat.st_mtime) if had is not None and old_stat is not None else None
+            # Revision zero is a plan's writing placeholder and has no archive entry.
+            bookmark = None
+            if had is not None and had["rev"] > 0 and old_stat is not None:
+                bookmark = (had["rev"], old_page, old_stat.st_mtime)
             archive_first = (bookmark is not None and old_page != data and not refused_page
                              and c.execute("SELECT 1 FROM kept_visual_versions WHERE visual_id=? AND rev=?",
                                            (v["id"], bookmark[0])).fetchone() is None)
