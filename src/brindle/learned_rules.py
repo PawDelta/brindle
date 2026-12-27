@@ -681,8 +681,6 @@ def _write_rule(path: Path, r: LearnedRule, replaces: str | None = None) -> str:
     from brindle.profiles import _frontmatter, _list, _without_comment
 
     old = path.read_bytes().decode("utf-8") if path.is_file() else ""
-    if replaces:
-        old = re.sub(rf"^- .*; rule {re.escape(replaces)}\)[ \t\r]*(\n|\Z)", "", old, flags=re.M)
     eol = "\r\n" if "\r\n" in old else "\n"
     meta, body = _frontmatter(old.replace("\r\n", "\n"))
     lists = {k: list(_list(meta.get(k)) or []) for k in CHECK_KEYS}
@@ -695,6 +693,12 @@ def _write_rule(path: Path, r: LearnedRule, replaces: str | None = None) -> str:
     when = time.strftime("%Y-%m-%d", time.localtime())
     entry = (f"- {_one_line(r.rule)} (learned {when} from {task_count(r)} reviews of "
              f"{r.profile} work: {_one_line(r.title)}; rule {r.key})")
+    if replaces:
+        # Team suggestions change a prose bullet. Keep its section and its own line ending.
+        match = re.search(rf"^- [^\r\n]*; rule {re.escape(replaces)}\)[ \t]*(?=\r?$)", old, re.M)
+        if match:
+            _replace_file(path, (old[:match.start()] + entry + old[match.end():]).encode("utf-8"))
+            return entry
     if meta or old.startswith("---"):
         # splice into the pack's own text: its comments and layout stay as written
         m = re.match(r"(---[^\n]*\n)(.*?)(^---[ \t\r]*$)(.*)", old, re.S | re.M)

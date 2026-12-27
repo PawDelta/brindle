@@ -2027,6 +2027,7 @@ def test_a_team_suggestion_is_listed_until_decided_and_undone(db, tmp_path, monk
     with monkeypatch.context() as patch:
         patch.setattr(api, "decide", refuse)
         path = learned_rules.written_team_rule(str(checkout), "sg_1")
+        path.write_bytes(path.read_bytes().removesuffix(b"\n") + b"\r\n\n## Deployment\n- Check the release.\n")
         prior = path.read_bytes()
         assert press(**{**add, "text": "Use a different parser."}).status_code == 409
         assert path.read_bytes() == prior
