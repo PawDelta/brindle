@@ -1004,8 +1004,6 @@ LOOK_EVERY = 5.0            # an open socket is judged at least this often, so a
 SUSPENDED = 15.0            # the wall clock this far ahead of the loop's since the last look: the machine was suspended
 NUDGE_EVERY = 5.0           # the person acting cuts a reconnect wait short at most this often
 NUDGE_SPREAD = 1.0          # the wait is cut to a random part of this: a team coming back does not arrive as one
-RESEND = (2.0, 5.0, 10.0)   # seconds before a delivery that failed for the moment is made again, in turn
-MARKER_EVERY = 3.0          # seconds between looks at the sign-in marker while nobody is signed in
 
 
 class _Gone(Exception):
@@ -1093,6 +1091,11 @@ class ChatLink:
         self._tasks: set[asyncio.Task] = set()
         self._outbound: dict[str, asyncio.Task] = {}  # conversation -> its one delivery in flight
         self._outbound_again: set[str] = set()      # conversations woken while their delivery was in flight
+        # A send that failed for the moment on a live socket (``_await_proof``):
+        self._failing: set[str] = set()             # conversations whose last send stopped on that
+        self._stalled: set[str] = set()             # those of them whose rows wait for the socket to show life
+        self._ask_owed = False                      # the socket is still to be pinged for these failures
+        self._proved_at: float | None = None        # when a sign of life last started such rows again
         self._plan_syncs: dict[str, asyncio.Task] = {}
         self._plans_again: set[str] = set()
         self._session_out: dict[str, asyncio.Task] = {}     # session root -> its one delivery in flight
@@ -1338,12 +1341,15 @@ class ChatLink:
 
     def _nudge(self) -> None:
         """On the link's loop: the person just did something that needs the server. A wait before the
-        next connection attempt is cut short, at most once every ``NUDGE_EVERY`` seconds, and a socket
+        next connection attempt is cut short, and rows that wait since a send failed for the moment on
+        a socket that is up go again, either at most once every ``NUDGE_EVERY`` seconds; and a socket
         that sat through a suspended machine is looked at now, not at its next ping."""
         now = asyncio.get_running_loop().time()
-        if self._resting and (self._nudged_at is None or now - self._nudged_at >= NUDGE_EVERY):
+        if (self._resting or self._stalled) and (self._nudged_at is None or now - self._nudged_at >= NUDGE_EVERY):
             self._nudged_at = now
-            self._nudged.set()
+            if self._resting:
+                self._nudged.set()
+            self._start_stalled()
         if self._clock_jumped():
             self._look_now()
 
@@ -1516,12 +1522,16 @@ class ChatLink:
                     if self._doubt:
                         self._doubt = False
                         await self._db(self._publish, "state")
+                self._proved()
                 await self.handle(text)
         finally:
             was_live = self._up
             self._conn, self.live = None, False
             self._beat = self._clocks = None
             ended.set()                 # a delivery waiting out chat_busy stops: the next connect sends it
+            self._stalled.clear()       # and so do rows waiting on this socket's proof
+            self._failing.clear()
+            self._ask_owed = False
             self._subs.clear()
             self.subscribed.clear()
             self._joining.clear()
@@ -1560,6 +1570,7 @@ class ChatLink:
                 beat.alive = max(beat.alive, beat.asked)
                 beat.answers, beat.pinged, beat.looked = True, None, False
                 self._gap_drops, self._ponged = 0, True
+                self._proved(answer=True)
         if beat.first_ping is not None and now >= beat.first_ping + PONG_WAIT / 2:
             self._ping_closes = 0       # it took a ping and is still here
         can_ping = beat.pongs is not None and not self._pings_off
@@ -2668,6 +2679,7 @@ class ChatLink:
         """On the link's loop: the conversation's one delivery. One already in flight is not started
         again (that would send the same waiting row twice at once): it makes one more pass when its
         current one ends, for whatever was queued meanwhile."""
+        self._stalled.discard(conv)     # started, whatever for: its rows wait for nothing now
         return self._one_delivery(self._outbound, self._outbound_again, conv, self._deliver_rows)
 
     def _one_delivery(self, running: dict[str, asyncio.Task], again: set[str], key: str,
@@ -2776,7 +2788,6 @@ class ChatLink:
             finally:
                 db.conn.close()
 
-        again = 0
         while True:
             self._outbound_again.discard(conv)
             result = await self._server(send)
@@ -2799,25 +2810,69 @@ class ChatLink:
             if result["busy"] is None:
                 if conv in self._outbound_again:
                     continue
-                if not result["stopped"]:
-                    return
-                # The server could not be reached for a moment while the socket says all is well: the
-                # socket is asked for proof, and the rows go again soon, a few times, while it lasts.
-                # A connection that ends sends them at its next connect, as ever.
-                self._check_socket()
-                if again >= len(RESEND) or not await self._busy_wait(RESEND[again]):
-                    return
-                again += 1
-                continue
+                if result["stopped"]:
+                    self._await_proof(conv)
+                else:
+                    self._stalled.discard(conv)
+                    self._failing.discard(conv)
+                return
             if not await self._busy_wait(result["busy"]):
                 return
 
-    def _check_socket(self) -> None:
-        """On the link's loop: ping the open socket now, not at its next turn."""
+    def _await_proof(self, conv: str) -> None:
+        """On the link's loop: the server could not be reached for a moment while the socket says all is
+        well. The conversation's rows wait for the socket to show it is alive (``_proved``). The socket
+        is asked to, now, once for all the conversations that fail together: while any still fails, the
+        server is taken as still away, and a ping for every send it fails (or for every conversation
+        that joins them) would send each waiting row again a round trip later. A connection that ends
+        sends the rows at its next connect, as ever, and so does one that is not up."""
+        ended = self._ended
+        if self._stopping or not self._up or ended is None or ended.is_set():
+            return
+        # Still failing: waiting here, or being sent again right now. Not one whose delivery ended some
+        # other way (it raised), which would keep every later failure from asking.
+        self._failing = {c for c in self._failing
+                         if c in self._stalled or (c in self._outbound and not self._outbound[c].done())}
+        if not self._failing:
+            self._ask_owed = True
+        self._failing.add(conv)
+        self._stalled.add(conv)
+        # Owed until it is sent: a ping that was out as the failures began was asked before them, so
+        # its answer starts the rows once and proves nothing about now.
+        if self._ask_owed and self._check_socket():
+            self._ask_owed = False
+
+    def _proved(self, answer: bool = False) -> None:
+        """On the link's loop: the open socket showed it is alive, by a frame or by the ``answer`` to a
+        ping. The path to the server works, so the rows that wait since a send failed for the moment go
+        again. An answer always starts them: pings are ``PING_EVERY`` apart, but for the one asked for
+        as the failures began. Frames can come many a second, so one starts them only that long after
+        the last start. A server that keeps failing is thus asked again about as often as its socket is
+        pinged, and a socket that never answers a ping starts them by its next frame (a ``ka``, an
+        event)."""
+        if not self._stalled or not self._up:
+            return
+        now = asyncio.get_running_loop().time()
+        if not answer and self._proved_at is not None and now - self._proved_at < PING_EVERY:
+            return
+        self._proved_at = now
+        self._start_stalled()
+
+    def _start_stalled(self) -> None:
+        """On the link's loop: every conversation whose rows wait since a send failed for the moment
+        sends them again, each in its own order on its one delivery."""
+        for conv in sorted(self._stalled):
+            self._kick_outbox(conv)
+
+    def _check_socket(self) -> bool:
+        """On the link's loop: ping the open socket now, not at its next turn. False when a ping is out
+        already, or there is no socket to ask."""
         beat = self._beat
-        if beat is not None and beat.pinged is None:
-            beat.alive = min(beat.alive, asyncio.get_running_loop().time() - PING_EVERY)
-            self._look_now()
+        if beat is None or beat.pinged is not None:
+            return False
+        beat.alive = min(beat.alive, asyncio.get_running_loop().time() - PING_EVERY)
+        self._look_now()
+        return True
 
     # the person's presence
     def saw_person(self) -> None:
@@ -3107,7 +3162,6 @@ class AccountLink:
         # the first answer, signed out or not, always cleans up what an earlier run left behind.
         self._identity: tuple[str, str] | None | object = _UNCHECKED
         self._signin: str | None = None     # the sign-in generation the running link was started for
-        self._seen: str | None = None       # the sign-in generation the last check read
         self._task: asyncio.Task | None = None
         self._loop: asyncio.AbstractEventLoop | None = None
         self._kicked: asyncio.Event | None = None
@@ -3155,35 +3209,22 @@ class AccountLink:
                 log.debug("brindle: chat attachment cleanup failed", exc_info=True)
         # The generation first: a sign-in replaced between the two reads leaves the link pinned to the
         # older generation, which its first send finds replaced, so the next check starts it afresh.
-        signin = self._seen = self._read_signin()
-        return signin, self._account()
+        return self._read_signin(), self._account()
 
     async def _rest(self) -> None:
-        """``RECHECK`` seconds, or less when the link found the sign-in replaced (``recheck``). While
-        nobody is signed in there is no link to find that, and a login in another process (``brindle
-        login`` in a terminal) kicks nothing here: the rest also ends when the sign-in marker moves."""
+        """``RECHECK`` seconds, or less when told the sign-in changed (``recheck``): by the link that
+        found it replaced, by the daemon's own sign-in, or by another process's (``brindle login`` in a
+        terminal says so to the daemon: ``ProAccount.run`` in ``pro/account.py``)."""
         kicked = self._kicked
         timer = asyncio.ensure_future(self._wait(RECHECK))
         woken = asyncio.ensure_future(kicked.wait()) if kicked is not None else None
-        moved = asyncio.ensure_future(self._marker_moved()) if self._identity is None else None
-        waiting = {timer, woken, moved} - {None}
+        waiting = {timer, woken} - {None}
         try:
             await asyncio.wait(waiting, return_when=asyncio.FIRST_COMPLETED)
         finally:
             for pending in waiting:
                 pending.cancel()
             await asyncio.gather(*waiting, return_exceptions=True)
-
-    async def _marker_moved(self) -> None:
-        """Returns once the sign-in marker differs from what the last check read: looked at every
-        ``MARKER_EVERY`` seconds, as the login that moves it may be another process's."""
-        while True:
-            await self._wait(MARKER_EVERY)
-            try:
-                if await asyncio.to_thread(self._read_signin) != self._seen:
-                    return
-            except Exception:  # noqa: BLE001 - unreadable is not moved: the next look reads it again
-                pass
 
     def recheck(self) -> None:
         """From any thread: read who is signed in now, not at the next ``RECHECK``."""
