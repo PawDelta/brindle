@@ -37,6 +37,8 @@ def test_readiness_sweep_waits_until_session_recovery_finishes(monkeypatch):
 
 
 def test_git_sweep_waits_for_recovery_then_processes_open_session_first_in_batches(db, tmp_path, monkeypatch):
+    from brindle import status_cache, view
+
     names = ["one", "two", "three", "four", "five"]
     for name in names:
         db.add_workspace(Workspace(name, "/repo", name, "worktree", name, "main",
@@ -45,23 +47,44 @@ def test_git_sweep_waits_for_recovery_then_processes_open_session_first_in_batch
     recovery = lifecycle.Recovery()
     recovery.lead_id = "lead"
     recovery.sweeps_ready.clear()
-    batches = []
-
-    def sweep(shared, db_, now, git_status, alive, panes, workspace_ids=None):
-        batches.append(workspace_ids)
-
-    monkeypatch.setattr(events, "_sweep_git", sweep)
+    read_order = []
+    monkeypatch.setattr(status_cache, "upstream_ref_names", lambda *args: ())
+    monkeypatch.setattr(events, "_checkout_marker", lambda *args: None)
+    monkeypatch.setattr(events, "_read_status", lambda shared, status, ws, now, marker:
+                        read_order.append(ws.id) or {"ahead": 0, "behind": 0, "dirty": 0})
+    monkeypatch.setattr(view, "store_counts", lambda *args: None)
     feed = events.Feed(db, panes=list, recovery=recovery)
 
     assert feed._git_sweep(0) == []
-    assert batches == []
+    assert read_order == []
 
     recovery.sweeps_ready.set()
     feed._git_sweep(0)
     feed._git_sweep(0)
 
-    assert batches[0] == ["five", "one", "two", "three"]
-    assert batches[1] == ["four"]
+    assert read_order == ["five", "one", "two", "three", "four"]
+
+
+def test_git_observations_survive_batched_sweeps_for_idle_workspaces(db, tmp_path, monkeypatch):
+    from brindle import status_cache
+
+    db.add_workspace(Workspace("w", "/repo", "w", "worktree", "w", "main", str(tmp_path), None, "w", 0))
+    marker = events._CheckoutMarker(None, (), None)
+    reads = []
+    monkeypatch.setattr(status_cache, "upstream_ref_names", lambda *args: ())
+    monkeypatch.setattr(events, "_checkout_marker", lambda *args: marker)
+    monkeypatch.setattr(events, "_read_status", lambda shared, status, ws, now, seen:
+                        reads.append(now) or {"ahead": 0, "behind": 0, "dirty": 0})
+
+    feed = events.Feed(db, panes=list)
+    feed._git_sweep(0)
+    feed._git_sweep(5)
+
+    assert reads == [0]
+    assert "w" in feed._changes.observed
+    assert db.delete_workspace("w")
+    feed._git_sweep(10)
+    assert "w" not in feed._changes.observed
 
 
 def test_watch_and_git_feed_do_not_wait_on_recovery_record_write(db, monkeypatch):

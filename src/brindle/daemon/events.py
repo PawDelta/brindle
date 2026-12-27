@@ -204,10 +204,12 @@ def _sweep_git(shared: _SessionChanges, db, now: float, git_status,
         else:
             candidates.setdefault(agent.workspace_id, []).append(agent)
     observed = {}
-    workspaces = db.find_workspaces()
-    if workspace_ids is not None:
-        selected = set(workspace_ids)
-        workspaces = [ws for ws in workspaces if ws.id in selected]
+    all_workspaces = db.find_workspaces()
+    if workspace_ids is None:
+        workspaces = all_workspaces
+    else:
+        by_id = {ws.id: ws for ws in all_workspaces}
+        workspaces = [by_id[workspace_id] for workspace_id in workspace_ids if workspace_id in by_id]
     for ws in workspaces:
         previous = shared.observed.get(ws.id)
         root_ids = tuple(roots.get(ws.id, ()))
@@ -422,7 +424,9 @@ class Feed:
                     if lead is not None:
                         workspaces.sort(key=lambda ws: ws.id != lead.workspace_id)
                     shared.git_pending = [ws.id for ws in workspaces]
-                    shared.observed = {}
+                    current_ids = {ws.id for ws in workspaces}
+                    shared.observed = {ws_id: observation for ws_id, observation in shared.observed.items()
+                                       if ws_id in current_ids}
                     shared.git = {}     # a client that joins mid-sweep hears only this new sweep
                 if shared.git_pending:
                     count = GIT_RECOVERY_BATCH if recovery is not None else len(shared.git_pending)
