@@ -174,10 +174,11 @@ describe("l2 Library in chat", () => {
     const loadLinks = client.chatLibraryLinks.bind(client);
     const summary = "Reconcile invoices against the new billing records.";
     let canSign: boolean | null = null;
+    let changesRequested = false;
     let building = false;
     vi.spyOn(client, "chatLibraryLinks").mockImplementation(async (...args) => {
       const links = await loadLinks(...args);
-      if (links.review) links.review.can_sign_off = canSign;
+      if (links.review) Object.assign(links.review, { can_sign_off: canSign, changes_requested: changesRequested });
       // Older daemons can return the reader model's kind alongside the review.
       for (const link of links.links) Object.assign(link, { kind: "feature", author: "usr_maya", summary },
         building ? { stage: "building", builder: "u_jon", parts_built: 2, parts_total: 5 } : {});
@@ -210,9 +211,22 @@ describe("l2 Library in chat", () => {
     await refresh(2);
     expect((await card.findByText(/waiting for Jon/i)).classList.contains("text-sap")).toBe(false);
 
+    // The Library can still be waiting on a policy after every named reviewer has signed.
     signOffs[0] = { sub: "u_jon", rev: 2 };
-    building = true;
     await refresh(3);
+    expect(element.querySelector("[data-stage=in-review]")).toBeTruthy();
+    expect(card.queryByText(/nothing needed from you/i)).toBeNull();
+
+    signOffs[0] = { sub: "u_jon", rev: 1 };
+    changesRequested = true;
+    await refresh(4);
+    await card.findByText(/changes requested/i);
+    expect(card.queryByText(/waiting for Jon/i)).toBeNull();
+
+    signOffs[0] = { sub: "u_jon", rev: 2 };
+    changesRequested = false;
+    building = true;
+    await refresh(5);
     await card.findByText(/nothing needed from you/i);
     expect(card.getByText(/2 of 5/)).toBeTruthy();
     expect(element.querySelector(".text-sap")).toBeNull();

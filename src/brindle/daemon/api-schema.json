@@ -4736,6 +4736,11 @@
               "default": null,
               "title": "Can Sign Off"
             },
+            "changes_requested": {
+              "default": false,
+              "title": "Changes Requested",
+              "type": "boolean"
+            },
             "rev": {
               "title": "Rev",
               "type": "integer"
@@ -4879,6 +4884,11 @@
           ],
           "default": null,
           "title": "Can Sign Off"
+        },
+        "changes_requested": {
+          "default": false,
+          "title": "Changes Requested",
+          "type": "boolean"
         },
         "rev": {
           "title": "Rev",

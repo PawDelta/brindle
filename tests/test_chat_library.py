@@ -428,8 +428,8 @@ def test_linked_plan_summary_people_and_progress_require_library_access(db, monk
     signed_in(monkeypatch, api)
     synced(db, CONV, [plan])
     detail = {
-        "title": "Billing plan", "kind": "design",
-        "design": {"rev": 2, "lede": "Reconcile invoices.\n\nThe full plan starts here.",
+        "title": "Billing plan", "kind": "design", "created_by": "usr_maya",
+        "design": {"rev": 2, "author": "usr_last_editor", "lede": "Reconcile invoices.\n\nThe full plan starts here.",
                    "ownership": {"author": {"id": "usr_maya", "name": "Maya"},
                                  "build": {"by": {"id": "usr_jon", "name": "Jon"}, "merged": 2, "total": 5}}},
     }
@@ -441,6 +441,14 @@ def test_linked_plan_summary_people_and_progress_require_library_access(db, monk
         "Reconcile invoices.", "usr_maya", "usr_jon",
     )
     assert (allowed["parts_built"], allowed["parts_total"]) == (2, 5)
+
+    detail["design"].pop("ownership")
+    detail["design"]["active_change_requests"] = [42]
+    edited = client.get(url).json()
+    (legacy,) = edited["links"]
+    assert legacy["author"] == "usr_maya"
+    assert "parts_built" not in legacy and "parts_total" not in legacy
+    assert edited["review"]["changes_requested"] is True
 
     monkeypatch.setattr(analysis_docs, "api", _refused)
     assert client.get(url).json() == {"links": [{**snapshot, "kind": "plan", "access": False}]}

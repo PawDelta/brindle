@@ -1545,13 +1545,10 @@ def _library_plan_details(doc: dict, design: dict) -> dict:
     summary = next((line.strip() for line in lede.splitlines() if line.strip()), None) if isinstance(lede, str) else None
     ownership = design["ownership"] if isinstance(design.get("ownership"), dict) else {}
     build = ownership["build"] if isinstance(ownership.get("build"), dict) else {}
-    author = (ownership.get("author") or {}).get("id") or design.get("author")
+    author = (ownership.get("author") or {}).get("id") or doc.get("created_by")
     builder = (build.get("by") or {}).get("id")
     details = {"summary": summary, "author": author, "builder": builder}
-    tasks = [task for task in doc.get("tasks") or [] if isinstance(task, dict) and task.get("state") != "cancelled"]
-    if tasks:
-        details.update(parts_built=sum(task.get("state") == "merged" for task in tasks), parts_total=len(tasks))
-    elif isinstance(total := build.get("total"), int) and total > 0:
+    if isinstance(total := build.get("total"), int) and total > 0:
         details.update(parts_built=build.get("merged") or 0, parts_total=total)
     return {key: value for key, value in details.items() if value is not None}
 
@@ -1560,6 +1557,7 @@ def _library_access(doc: str, link: Any, sub: str) -> dict | None:
     """The Library item as the person may read it, or None when the Library
     refuses them: the content may be opened only then (server.md, "Settle 5"). Each request is made
     with the credentials of the link's own person, or not at all."""
+    from brindle import plans
     from brindle.daemon.routes_actions import _doc_has_shares
     from brindle.pro import analysis_docs, auth, shared_docs, shared_reader
     from brindle.pro.chat_link import ChatError
@@ -1592,8 +1590,11 @@ def _library_access(doc: str, link: Any, sub: str) -> dict | None:
                      for r in design.get("reviewers") or [] if isinstance(r, dict) and isinstance(r.get("sub"), str)]
         sign_offs = [{"sub": s["sub"], "rev": s["rev"] if isinstance(s.get("rev"), int) else rev}
                      for s in design.get("sign_offs") or [] if isinstance(s, dict) and isinstance(s.get("sub"), str)]
-        review = ChatLibraryReviewDTO(rev=rev, reviewers=reviewers, sign_offs=sign_offs,
-                                      can_sign_off=shared_reader._can_sign(design, sub))
+        review = ChatLibraryReviewDTO(
+            rev=rev, reviewers=reviewers, sign_offs=sign_offs,
+            can_sign_off=shared_reader._can_sign(design, sub),
+            changes_requested=bool(shared_docs.active_change_requests(design, plans._signed(design))),
+        )
     stage = _stage(design)
     if kind not in ("decision", "backlog_item") and (review is not None or stage or _is_plan_doc(got, design)):
         kind = "plan"

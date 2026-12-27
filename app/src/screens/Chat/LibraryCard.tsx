@@ -37,10 +37,11 @@ function PlanCard({ link, share, review, me, request, onOpen, loading, unavailab
   const closed = link.access === false;
   const title = link.title || "Untitled";
   const stage = link.access ? link.stage : undefined;
+  const changesRequested = stage === "in-review" && review?.changes_requested;
   const name = (sub: string) => sub === me ? "you" : personName(people?.rows.get(sub)) || "a teammate";
   const reviewers = link.access ? signOffs(review)?.people ?? [] : [];
   const required = reviewers.filter((p) => p.required);
-  const waiting = stage === "in-review" ? required.filter((p) => !p.signed) : [];
+  const waiting = stage === "in-review" && !changesRequested ? required.filter((p) => !p.signed) : [];
   const yourTurn = (review?.can_sign_off === undefined || review.can_sign_off === true)
     && waiting.some((p) => p.sub === me);
   const others = waiting.filter((p) => p.sub !== me);
@@ -51,15 +52,17 @@ function PlanCard({ link, share, review, me, request, onOpen, loading, unavailab
   const myBuild = stage === "building" && !!me && link.builder === me;
   const builder = myBuild ? "You’re building it"
     : link.builder ? `${builderName || "A teammate"} is building it` : "Building";
-  const head = stage === "in-review" && required.length ? `${asker} ${names.format(required.map((p) => name(p.sub)))} to approve it`
+  const head = stage === "in-review" && !changesRequested && required.length
+    ? `${asker} ${names.format(required.map((p) => name(p.sub)))} to approve it`
     : stage === "building" ? builder : undefined;
   const parts = link.parts_total && link.parts_built != null ? `${link.parts_built} of ${link.parts_total} parts built` : undefined;
-  const state = yourTurn ? "Your approval is next" : others.length ? `Waiting for ${names.format(others.map((p) => name(p.sub)))}`
-    : stage === "in-review" && waiting.length ? "In review"
+  const state = changesRequested ? "Changes requested" : yourTurn ? "Your approval is next"
+    : others.length ? `Waiting for ${names.format(others.map((p) => name(p.sub)))}`
+    : stage === "in-review" ? "In review"
     : stage && stage !== "drafting" && !myBuild ? "Nothing needed from you" : undefined;
   const approvedBy = approvers.length ? names.format(approvers.map(name)) : undefined;
   const stageLabel = BOARD_STAGES.find((s) => s.id === stage)?.label;
-  const progress = [stage && !head ? stageLabel : undefined,
+  const progress = [stage !== "in-review" && !head && !(stage === "approved" && approvedBy) ? stageLabel : undefined,
     approvedBy && (stage === "in-review" && approvers.length === 1 && approvers[0] !== me
       ? `${approvedBy} has approved` : `Approved by ${approvedBy}`), parts].filter(Boolean);
 

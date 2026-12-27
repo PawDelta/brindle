@@ -2386,6 +2386,7 @@ class ChatLibraryReviewDTO(_DTO):
     reviewers: list[PlanDraftReviewerDTO]
     sign_offs: list[ChatLibrarySignOffDTO]
     can_sign_off: bool | None = None
+    changes_requested: bool = False
 
 
 class ChatLibraryLinksDTO(_DTO):

@@ -1055,6 +1055,7 @@ export interface ChatLibraryLinksDTO {
  */
 export interface ChatLibraryReviewDTO {
   can_sign_off?: boolean | null;
+  changes_requested?: boolean;
   rev: number;
   reviewers: PlanDraftReviewerDTO[];
   sign_offs: ChatLibrarySignOffDTO[];
