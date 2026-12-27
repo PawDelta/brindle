@@ -251,20 +251,24 @@ def test_keep_succeeds_when_stage_row_cleanup_is_busy(db, kept_session, monkeypa
     path = visuals.kept_path(visuals.get(db, vid)["repo_root"], vid)
     replace = Path.replace
     other = DB(db.path)
+    held = []
 
     def move_then_hold_writer(staged, target):
         result = replace(staged, target)
         if target == path:
             other.conn.execute("BEGIN IMMEDIATE")
+            held.append(target)
         return result
 
-    db.conn.execute("PRAGMA busy_timeout = OFF")
+    for conn in (db.conn, other.conn):      # neither connection waits for the other
+        conn.execute("PRAGMA busy_timeout(0)")
     try:
         with monkeypatch.context() as m:
             m.setattr(Path, "replace", move_then_hold_writer)
             visuals.keep(db, vid)
     finally:
         other.conn.close()
+    assert held == [path]
 
     assert visuals.kept_page(db, vid, read=True) == b"<p>one</p>"
     visuals.refresh_stale_kept(db)
