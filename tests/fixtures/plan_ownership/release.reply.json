@@ -6,7 +6,8 @@
       "owner": null,
       "assigned": null,
       "build": null,
-      "last_release": {
+      "moved": null,
+      "last_move": null, "last_release": {
         "by": {"id": "u_priya", "name": "Priya"},
         "at": 1796000400,
         "note": "w3 is half done on its branch, pushed.",
@@ -16,7 +17,8 @@
       },
       "awaiting_owner_sync": false,
       "parts": null,
-      "can": {"take": true, "assign": true, "build": true, "release": false, "admin_release": false}
+      "can": {"take": true, "assign": true, "build": true, "release": false, "admin_release": false,
+              "move": ["shipped"]}
     }
   }
 }
