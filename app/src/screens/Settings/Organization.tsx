@@ -11,7 +11,7 @@ const ROWS: { id: OrgSettingName; name: string; help: string }[] = [
   { id: "share", name: "Sharing", help: "Whether plans can be shared with people, teams and everyone here. People choose who, plan by plan." },
   { id: "share_links", name: "Plan links", help: "Who a plan's link can open for." },
   { id: "prompt_analysis", name: "Prompt analysis", help: "A record of which plans people's prompts matched. Never the prompt itself." },
-  { id: "store", name: "Where plans are kept", help: "On each person's Mac, or encrypted on brindle servers." },
+  { id: "store", name: "Where plans are kept", help: "On each person's computer, or encrypted on brindle servers." },
   { id: "assist", name: "Briefs", help: "New work starts with a brief from the plans that match it." },
   { id: "import_upload", name: "Imported folders", help: "Folders people add to the Library are uploaded, so briefs can draw on them." },
   { id: "provider_cli_updates", name: "Provider CLI updates", help: "How brindle updates provider CLIs when their workers are idle." },
@@ -69,7 +69,7 @@ function choices(id: OrgSettingName) {
   ];
   if (id === "store") return [
     { value: "on", name: "brindle servers", help: "Encrypted in each person's Library, available wherever they sign in." },
-    { value: "off", name: "Each person's Mac", help: "Nothing is uploaded. A shared plan is sent on its own." },
+    { value: "off", name: "Each person's computer", help: "Nothing is uploaded. A shared plan is sent on its own." },
   ];
   return [
     { value: "on", name: "On", help: id === "share" ? "Plans can be shared with people, teams and the organization." : "Enabled for members with their Library on brindle servers." },
@@ -81,7 +81,7 @@ function display(state: OrgSettings, id: OrgSettingName) {
   if (isChatSetting(id)) return choices(id).find(c => c.value === raw)?.name ?? raw;
   const on = raw === "default_on" || raw === "enforced_on";
   const value = id === "share_links" || id === "provider_cli_updates" ? choices(id).find(c => c.value === raw)?.name ?? raw
-    : id === "store" ? on ? "brindle servers" : "Each person's Mac"
+    : id === "store" ? on ? "brindle servers" : "Each person's computer"
     : id === "share" && on ? "People, teams and everyone here" : on ? "On" : "Off";
   return fixed(state, id) ? value : `Starts ${value.toLowerCase()}`;
 }

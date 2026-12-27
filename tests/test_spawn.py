@@ -671,3 +671,73 @@ def _row(scenario, id, why=None, **params):
 ])
 def test_spawn_overload_and_request_deadline(request, scenario, params):
     run_scenario(request, scenario, params)
+
+
+NPM_SHIM = """@ECHO off\r
+GOTO start\r
+:find_dp0\r
+SET dp0=%~dp0\r
+EXIT /b\r
+:start\r
+SETLOCAL\r
+CALL :find_dp0\r
+"""
+NODE = """IF EXIST "%dp0%\\node.exe" (\r
+  SET "_prog=%dp0%\\node.exe"\r
+) ELSE (\r
+  SET "_prog=node"\r
+  SET PATHEXT=%PATHEXT:;.JS;=;%\r
+)\r
+"""
+
+
+@pytest.mark.parametrize("last, runs", [
+    pytest.param('"%dp0%\\node_modules\\pkg\\bin\\tool.exe"   %*\r\n', ["tool.exe"], id="exe",
+                 marks=pytest.mark.variant("a package with a program of its own, as Claude Code's")),
+    pytest.param(NODE + 'endLocal & goto #_undefined_# 2>NUL || title %COMSPEC% & "%_prog%"  '
+                 '"%dp0%\\node_modules\\pkg\\bin\\tool.js" %*\r\n', ["node.exe", "tool.js"], id="node",
+                 marks=pytest.mark.variant("a package's script, which node runs, as Codex's")),
+    pytest.param('"%dp0%\\node_modules\\pkg\\bin\\tool.exe" --flag %*\r\n', None, id="not-npm's",
+                 marks=pytest.mark.variant("a batch file that does more than npm's is still refused")),
+    pytest.param('SET "TOOL_HOME=C:\\x"\r\n"%dp0%\\node_modules\\pkg\\bin\\tool.exe" %*\r\n', None, id="own-settings",
+                 marks=pytest.mark.variant("a batch file written by hand: the program would start without its settings")),
+    pytest.param('call work-account.cmd\r\n"%dp0%\\node_modules\\pkg\\bin\\tool.exe" %*\r\n', None, id="own-call",
+                 marks=pytest.mark.variant("what another batch file sets up would be skipped")),
+    pytest.param('wrapper --strict "%dp0%\\node_modules\\pkg\\bin\\tool.exe" %*\r\n', None, id="own-wrapper",
+                 marks=pytest.mark.variant("the program would start without the one meant to run it")),
+    pytest.param('SET "_prog=bash"\r\n"%_prog%"  "%dp0%\\node_modules\\pkg\\bin\\tool.js" %*\r\n', None, id="bash",
+                 marks=pytest.mark.variant("npm's for a script that isn't node's: node can't run it")),
+    pytest.param(NODE + '"%_prog%"  "%dp0%\\node_modules\\pkg\\bin\\tool.js" %*\r\n', None, id="node.cmd",
+                 marks=pytest.mark.variant("a version manager's node is a batch file: cmd.exe would run it, prompt and all")),
+])
+def test_an_npm_batch_file_starts_the_program_it_names_not_cmd_exe(request, tmp_path, monkeypatch, last, runs):
+    """`npm install -g` puts a .cmd on PATH, which cmd.exe would run, acting on
+    the & and % of a prompt: brindle starts what it names, the prompt untouched,
+    and never a program of that name in the folder it is in, a checked-out branch."""
+    npm, nodes, worktree = (tmp_path / name for name in ("npm", "nodes", "worktree"))
+    package = npm / "node_modules" / "pkg" / "bin"
+    for folder in (package, nodes, worktree):
+        folder.mkdir(parents=True)
+    node = nodes / ("node.cmd" if request.node.callspec.id == "node.cmd" else "node.exe")
+    shim = npm / "tool.cmd"
+    theirs = [worktree / name for name in ("tool.exe", "tool", "node.exe", "node")]     # as either system names one
+    for path in (package / "tool.exe", package / "tool.js", node, shim, *theirs):
+        path.write_text("")
+        path.chmod(0o755)
+    monkeypatch.chdir(worktree)     # Windows looks here first by itself; "." has every system do so
+    monkeypatch.setenv("PATH", os.pathsep.join([".", str(npm), str(nodes)]))
+    monkeypatch.setenv("PATHEXT", ".exe;.cmd")
+    monkeypatch.setattr(spawn, "sys", SimpleNamespace(platform="win32", stderr=sys.stderr))
+    shim.write_text(NPM_SHIM + last, newline="")
+    started = []
+    monkeypatch.setattr(signal, "signal", lambda *a: None)
+    monkeypatch.setattr(spawn, "start", lambda argv, **k: started.append(argv) or SimpleNamespace(wait=lambda: 0))
+
+    code = spawn.in_console(["tool", "a & b %PATH%"])
+
+    if runs is None:
+        assert code == 127 and not started
+    else:
+        [argv] = started
+        assert code == 0 and [os.path.basename(a) for a in argv[:-1]] == runs and argv[-1] == "a & b %PATH%"
+        assert all(os.path.isabs(a) and os.path.isfile(a) and str(worktree) not in a for a in argv[:-1])

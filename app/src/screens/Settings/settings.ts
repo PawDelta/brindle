@@ -73,7 +73,7 @@ export const SETTINGS: Setting[] = [
     label: "Sidebar",
     kind: "choice",
     fallback: "left",
-    blurb: "Where the terminal dashboard sits beside the chat.",
+    blurb: "Where the terminal dashboard sits beside the chat. On Windows it is always on the left.",
     choices: [
       { value: "left", label: "Left of the chat" },
       { value: "bottom", label: "Below the chat" },

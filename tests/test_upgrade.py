@@ -4,6 +4,7 @@ import shutil
 import sqlite3
 import subprocess
 import sys
+from contextlib import nullcontext
 from types import SimpleNamespace
 
 import pytest
@@ -107,7 +108,6 @@ def test_an_upgrade_under_the_mcp_server_leaves_it_serving_the_version_it_starte
     assert exits == []
 
 
-@pytest.mark.skipif(sys.platform == "win32", reason="the curses sidebar re-exec: Windows has no curses and watch.run refuses there")
 @pytest.mark.variant("an upgraded sidebar must exec the current brindle invocation with its original arguments")
 def test_an_upgraded_sidebar_runs_again_in_its_pane(monkeypatch):
     monkeypatch.delenv("TMUX_PANE", raising=False)     # not the pane of whoever runs the suite
@@ -118,12 +118,14 @@ def test_an_upgraded_sidebar_runs_again_in_its_pane(monkeypatch):
     monkeypatch.setattr("brindle.providers.brindle_invocation", lambda: ["/venv/bin/brindle"])
     execs = []
     monkeypatch.setattr(upgrade.os, "execv", lambda path, argv: execs.append(argv))
+    monkeypatch.setattr("brindle.spawn.in_console", lambda argv: execs.append(argv) or 0)    # Windows: no exec in place
 
-    watch.run("/repo", sidebar=True)
+    with nullcontext() if upgrade.IN_PLACE else pytest.raises(SystemExit):
+        watch.run("/repo", sidebar=True)
     assert execs == [["/venv/bin/brindle", "watch", "--sidebar"]]
 
 
-@pytest.mark.skipif(sys.platform == "win32", reason="exec in place and the curses sidebar: Windows starts the new install beside itself and has no curses")
+@pytest.mark.skipif(sys.platform == "win32", reason="exec in place: Windows runs the new install under this process instead (spawn.in_console)")
 def test_sidebar_upgrade_waits_for_the_new_install_instead_of_exiting(monkeypatch):
     """uv removes the old venv before the new one is in place: an exec in that
     window fails, and the sidebar must wait for it rather than die with its pane."""

@@ -74,8 +74,9 @@ def test_a_question_on_a_live_supervisors_plan_is_delivered_to_it(db, session, t
         {"id": "arch", "title": "Architecture", "kind": "mermaid", "markdown": "graph LR; app-->daemon"}])["id"]
     # The real liveness check, a tmux read through brindle.spawn, answered by a stand-in tmux: pane alive.
     fake_tmux = tmp_path / "tmux"
-    if conftest._WINDOWS:     # a program: there is no sh to run a script
-        fake_tmux = conftest._windows_program(fake_tmux, "print(0)\n")
+    if conftest._WINDOWS:     # a program: there is no sh to run a script. As psmux, it says which pane answers.
+        fake_tmux = conftest._windows_program(
+            fake_tmux, "import sys\npane = sys.argv[sys.argv.index('-t') + 1].replace(':.', '')\nprint(0, pane, sep='\\t')\n")
     else:
         fake_tmux.write_text("#!/bin/sh\necho 0\n")
         fake_tmux.chmod(0o755)

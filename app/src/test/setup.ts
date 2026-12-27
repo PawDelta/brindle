@@ -1,5 +1,17 @@
 import { cleanup } from "@testing-library/react";
-import { afterEach, beforeAll } from "vitest";
+import { afterEach, beforeAll, vi } from "vitest";
+
+// jsdom's platform is no Mac's. The app's words and shortcut labels read as a Mac's in every test; its keys
+// (onMac) still follow navigator.platform.
+vi.mock("../lib/platform", async (importOriginal) => {
+  const real = await importOriginal<typeof import("../lib/platform")>();
+  return {
+    ...real,
+    shortcut: (keys: string, mac = true) => real.shortcut(keys, mac),
+    machine: (mac = true) => real.machine(mac),
+    keyPlace: (mac = true) => real.keyPlace(mac),
+  };
+});
 
 declare global {
   // Set at a test file's top level when the file is about what gets loaded without these.

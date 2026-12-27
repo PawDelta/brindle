@@ -3,6 +3,7 @@ import { useEffect, useMemo, useRef, useState, type KeyboardEvent, type ReactNod
 import { DaemonError, type DaemonClient, type FileContent } from "../../api/client";
 import { LoadingButton } from "../../components/LoadingButton";
 import { button, field, label, mono, quiet } from "../../components/ui";
+import { shortcut } from "../../lib/platform";
 import { useAppState } from "../../store/useStore";
 import { BUSY } from "../Branch/DiffView";
 import { hunksOf, newSide, splice, type FileDiff, type Hunk } from "../Branch/parseDiff";
@@ -500,14 +501,14 @@ function FileView({ file, split, gone, pin, editable, why, client, root, drafts,
                   type="button"
                   className={`${mono} flex w-full items-center gap-s1 border-t border-line px-s2 text-left leading-5 ${at === h ? "bg-surface-2 text-ink" : "bg-canvas-2 text-ink-2"} ${canStart ? "cursor-pointer" : "cursor-default"}`}
                   disabled={!canStart && at !== h}
-                  title={canStart ? "Edit this hunk's new side" : at === h ? "Being edited: ⌘S saves, Discard drops it" : off}
+                  title={canStart ? "Edit this hunk's new side" : at === h ? `Being edited: ${shortcut("⌘S")} saves, Discard drops it` : off}
                   onClick={() => {
                     setCursor(h);
                     if (canStart) startHunk(hunk);
                   }}
                 >
                   <span className="min-w-0 flex-1 truncate">{hunk.header}</span>
-                  {(canStart || at === h) && <span className="shrink-0 font-sans text-xs opacity-[var(--dim)]">{at === h ? "editing the new side · ⌘S save · esc discard" : "click or e to edit"}</span>}
+                  {(canStart || at === h) && <span className="shrink-0 font-sans text-xs opacity-[var(--dim)]">{at === h ? `editing the new side · ${shortcut("⌘S")} save · esc discard` : "click or e to edit"}</span>}
                 </button>
                 {at === h ? (
                   editor
@@ -588,7 +589,7 @@ export function EditBox({ ariaLabel, text, setText, busy, saveable = true, error
         ) : (
           <>
             <LoadingButton className={`${button} px-s1 py-0.5 text-xs`} busy={busy} disabled={busy || !saveable} onClick={onSave}>
-              Save <kbd className="ml-1 font-mono text-[10px] opacity-[var(--dim)]">⌘S</kbd>
+              Save <kbd className="ml-1 font-mono text-[10px] opacity-[var(--dim)]">{shortcut("⌘S")}</kbd>
             </LoadingButton>
             <button type="button" className={`${quiet} text-xs`} disabled={busy} onClick={onDone}>
               Discard <kbd className="ml-1 font-mono text-[10px] opacity-[var(--dim)]">esc</kbd>

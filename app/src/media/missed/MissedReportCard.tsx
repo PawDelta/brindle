@@ -3,6 +3,7 @@ import type { DaemonClient } from "../../api/client";
 import { Sheet } from "../../components/Sheet";
 import { CloseIcon } from "../../components/icons";
 import { StoreContext } from "../../store/useStore";
+import { machine } from "../../lib/platform";
 import { AtIcon, MoonIcon, RepliesIcon, SparkleIcon, TagIcon } from "../icons";
 import { LaunchNavIcon } from "../launch/icons";
 import type { MissedEvent, MissedReport } from "./types";
@@ -62,7 +63,7 @@ function Card({ report, client, onChanged }: { report: MissedReport; client: Rep
       <header className="flex items-start gap-3 sm:gap-s2">
         <span className="grid size-10 shrink-0 place-items-center rounded-xl bg-canvas-2 text-ink-2"><MoonIcon size={18} /></span>
         <div className="min-w-0 flex-1">
-          <h2 id={title} className="text-[17px] leading-6 font-semibold tracking-tight">While your Mac was aslee&#112;</h2>
+          <h2 id={title} className="text-[17px] leading-6 font-semibold tracking-tight">While your {machine()} was aslee&#112;</h2>
           <p className="text-[13px] leading-5 text-ink-2 tabular-nums">
             <time dateTime={report.start}>{time.format(new Date(report.start))}</time> to <time dateTime={report.end}>{time.format(new Date(report.end))}</time>
           </p>
@@ -75,7 +76,7 @@ function Card({ report, client, onChanged }: { report: MissedReport; client: Rep
       <footer className="space-y-s2 border-t border-line pt-s2">
         <div className="flex flex-wrap items-center gap-x-5 gap-y-2">
           {report.canDraft && <button type="button" className={primary} disabled={busy !== null} onClick={() => void act("draft")}>
-            {busy === "draft" ? "Drafting on your Mac…" : "Draft them now"}
+            {busy === "draft" ? `Drafting on your ${machine()}…` : "Draft them now"}
           </button>}
           {drafted > 0 && <span role="status" className="text-[13px] text-ink-2">{drafted === 1 ? "1 draft made" : `${drafted} drafts made`}</span>}
           <button type="button" className={link} onClick={() => { setError(null); setSheet("research"); }}>Why this matters</button>
@@ -93,7 +94,7 @@ function Card({ report, client, onChanged }: { report: MissedReport; client: Rep
           </button>
         }>
           <div className="media-missed-card space-y-s2 rounded-[var(--m-r-lg)] p-5 sm:p-s3">
-            <p className="max-w-prose text-sm leading-6 text-ink-2">When it’s ready, brindle’s servers can draft posts and replies while your Mac is closed. Review them when you’re back.</p>
+            <p className="max-w-prose text-sm leading-6 text-ink-2">When it’s ready, brindle’s servers can draft posts and replies while your {machine()} is closed. Review them when you’re back.</p>
             <ul className="space-y-2 text-sm text-ink-2">
               <li className="flex flex-wrap items-baseline justify-between gap-x-3 gap-y-1 rounded-2xl bg-canvas-2 px-4 py-3"><strong className="font-semibold text-ink">$20 a month</strong><span>20 drafts and 100 replies</span></li>
               <li className="flex flex-wrap items-baseline justify-between gap-x-3 gap-y-1 rounded-2xl bg-canvas-2 px-4 py-3"><strong className="font-semibold text-ink">$200 a month</strong><span>250 drafts and 1,500 replies</span></li>

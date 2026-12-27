@@ -15,6 +15,7 @@ import { libraryTiming, libraryTimingEnabled } from "../../api/libraryTiming";
 import type { PickFolder } from "../../api/open";
 import type { RepoDTO } from "../../api/schema";
 import { plain } from "../../api/wording";
+import { shortcut } from "../../lib/platform";
 import { BrindleAvatar } from "../../components/BrindleAvatar";
 import { button, card, h2, label, notice, pill, quiet } from "../../components/ui";
 import { ChevronDownIcon, SearchIcon, ShareIcon } from "../../components/icons";
@@ -860,7 +861,7 @@ function SignedInDocs({ client, repo, session: initialSession, doc, pickFolder, 
       <label className="mx-8 mt-3.5 flex items-center gap-2.5 border-b border-line-strong px-0.5 py-1.5 text-ink-3">
         <SearchIcon size={14} />
         <input ref={box} type="search" className="flex-1 border-0 bg-transparent text-sm text-ink outline-none placeholder:text-ink-3" aria-label="Search the library" placeholder="Search plans, comments, decisions and imported docs" value={query} onChange={(e) => setQuery(e.target.value)} />
-        <kbd className="rounded-[3px] border border-line-strong px-1 font-mono text-[10.5px] text-ink-3">⌘K</kbd>
+        <kbd className="rounded-[3px] border border-line-strong px-1 font-mono text-[10.5px] text-ink-3">{shortcut("⌘K")}</kbd>
       </label>
       <div className="flex flex-wrap items-center gap-1.5 px-8 pb-3.5 pt-3" role="group" aria-label="Library filters">
         <Seg name="Scope" value={scope} options={chips} onChange={setScope} />

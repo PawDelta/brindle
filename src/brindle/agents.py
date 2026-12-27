@@ -2852,15 +2852,19 @@ AGENT_TAG = tmux.AGENT_TAG
 # How long _ensure_sidebar waits for another process's sidebar work.
 SIDEBAR_LOCK_TIMEOUT = 5.0
 
+# Whether this process is a `brindle` that launches or continues a chat in the person's terminal
+# (cli.start, cli.continue_cmd). On psmux what the app launches gets no sidebar (_ensure_sidebar):
+# the app shows the chat's pane alone, so nobody would see it.
+TERMINAL_LAUNCH = False
+
 
 def _ensure_sidebar(db: DB, root_id: str, ws: Workspace, target_pane: str) -> None:
     """Make sure ``root_id``'s one `brindle watch --sidebar` pane is beside
     ``target_pane``: move it there if it already exists elsewhere (never
     start a second one -- that would double the dashboard's 2s polling), or
     create it fresh if it's dead, stale (see _valid_sidebar), was dismissed
-    (a launch or relaunch brings it back) or has never run."""
-    if not tmux.DIALECT.sidebar:
-        return
+    (a launch or relaunch brings it back) or has never run. On psmux only a
+    launch from a terminal creates one (TERMINAL_LAUNCH)."""
     with _sidebar_lock(root_id, timeout=SIDEBAR_LOCK_TIMEOUT):
         existing = db.get_sidebar_pane(root_id)
         if _valid_sidebar(existing, root_id) and not _drop_dead_sidebar(existing):
@@ -2868,6 +2872,8 @@ def _ensure_sidebar(db: DB, root_id: str, ws: Workspace, target_pane: str) -> No
             if tmux.pane_window(existing) != tmux.pane_window(target_pane):
                 _note_sidebar_move("launch", existing, target_pane)
                 tmux.move_pane(existing, target_pane, SIDEBAR_COLUMNS, _sidebar_position(ws))
+            return
+        if isinstance(tmux.DIALECT, tmux.Psmux) and not TERMINAL_LAUNCH:
             return
         _create_sidebar(db, root_id, ws, target_pane)
 
@@ -2880,10 +2886,12 @@ def sidebar_root(pane: str | None) -> str | None:
 def quit_later(root_id: str) -> None:
     """Quit a brindle session from its own sidebar: pause it, as ending the
     chat does, which closes its tmux session and hands the person their
-    prompt back. Runs detached, since pausing closes the sidebar asking."""
+    prompt back. Runs detached, since pausing closes the sidebar asking (and
+    on psmux as nobody's child: a pane's close ends every descendant)."""
     from brindle.providers import brindle_invocation
 
-    processes.detach([*brindle_invocation(), "_quit", root_id])
+    start = processes.orphan if tmux.DIALECT.kills_pane_tree else processes.detach
+    start([*brindle_invocation(), "_quit", root_id])
 
 
 def dismiss_sidebar(db: DB, pane: str | None) -> None:
@@ -3573,7 +3581,10 @@ def _launch_resolved(db: DB, agent: Agent, ws: Workspace, *, prompt: str | None,
                                     mode=agent.mode, plan_first=bool(agent.plan_first), mcp_recovery=mcp_recovery,
                                     chrome_chosen=chrome_chosen, resolved_model=model, launch_token=launch_token)
             argv = provider.command(context)
-            if pidctl.WINDOWS and prompt and not providers._fits_windows(agent.id, argv):
+            # Past Windows' command line, a shorter prompt that reads the history
+            # back is preferred to the task file the command fell back on.
+            if pidctl.WINDOWS and prompt and (not providers._fits_windows(agent.id, argv)
+                                              or provider.name != "claude" and providers.task_files(argv)):
                 if agent.parent_id is None and agent.mode == "interactive":
                     startup = prompt.removesuffix(RESUME_NOTE)
                     archived = None
@@ -3590,7 +3601,7 @@ def _launch_resolved(db: DB, agent: Agent, ws: Workspace, *, prompt: str | None,
                     compact += prompt[len(replayed):]  # Any wait notice added after the prompt was built.
                     context.initial_prompt = compact
                     compact_argv = provider.command(context)
-                    if providers._fits_windows(agent.id, compact_argv):
+                    if providers._fits_windows(agent.id, compact_argv) and not providers.task_files(compact_argv):
                         prompt, argv = compact, compact_argv
                     else:
                         db.set_mark(agent.id, session_switch.WORKER_INSTRUCTION_HISTORY, history)
@@ -9265,6 +9276,12 @@ def permission_request_decision(db: DB, agent: Agent, payload: dict,
             if decision.decision == "ask" and len(reqs) == 1:
                 # A deny on one part of a compound command (cd x && <denied>) still denies.
                 decision = permissions.deny_in_parts(reqs[0], checks=cfg.checks, rules=rules) or decision
+            if decision.decision == "ask" and decision.rule is None:
+                from brindle.providers import agent_task_files
+
+                own = {os.path.realpath(p) for p in agent_task_files(agent.id)}
+                if all(r.kind == "read" and r.path and os.path.realpath(r.path) in own for r in reqs):
+                    return None   # its own task, in a file when too long for Windows: nothing to ask
             if decision.decision == "ask" and (decision.rule is not None or opencode_unasked):
                 # A rule asks explicitly (or anything asks, where nothing of OpenCode's
                 # would: opencode.Launch.unasked), and this plugin can't hold a request for

@@ -1,6 +1,7 @@
 """Selecting and copying chat text (issue #12): pane-scoped mouse copy to the
 system clipboard, the sidebar hide/show toggle, and the bottom layout."""
 
+import sys
 import uuid
 
 import pytest
@@ -30,11 +31,13 @@ def _zoomed(window: str) -> str:
     return tmux._tmux("display-message", "-p", "-t", window, "#{window_zoomed_flag}").stdout.strip()
 
 
-@pytest.mark.skipif(not tmux.DIALECT.sidebar, reason="psmux has no in-terminal sidebar to hide (Psmux.sidebar; "
-                                                     "toggle_sidebar is off-on-windows in scripts/windows/conformance.json)")
+# Runs until its pane closes, on Windows too.
+WAITS = [sys.executable, "-c", "import threading; threading.Event().wait()"]
+
+
 def test_toggle_sidebar_hides_and_restores(session, tmp_path):
-    chat = tmux.new_window(session, "chat", str(tmp_path), ["sleep", "60"], {})
-    side = tmux.split_left(chat, str(tmp_path), ["sleep", "60"], {})
+    chat = tmux.new_window(session, "chat", str(tmp_path), WAITS, {})
+    side = tmux.split_left(chat, str(tmp_path), WAITS, {})
     window = tmux.pane_window(side)
     tmux._tmux("select-pane", "-t", side)  # focus is in the sidebar, as when h is pressed
     tmux.toggle_sidebar(side)
@@ -46,8 +49,8 @@ def test_toggle_sidebar_hides_and_restores(session, tmp_path):
 
 
 def test_bottom_layout_puts_sidebar_under_the_chat(session, tmp_path):
-    chat = tmux.new_window(session, "chat", str(tmp_path), ["sleep", "60"], {})
-    side = tmux.split_left(chat, str(tmp_path), ["sleep", "60"], {}, columns=30, position="bottom")
+    chat = tmux.new_window(session, "chat", str(tmp_path), WAITS, {})
+    side = tmux.split_left(chat, str(tmp_path), WAITS, {}, columns=30, position="bottom")
 
     def geom(p):
         return tuple(int(x) for x in tmux._tmux(

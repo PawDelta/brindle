@@ -8,6 +8,7 @@ import { useCallback, useEffect, useRef, useState, type FormEvent } from "react"
 import { DaemonError, type DaemonClient, type GithubConnect, type GithubConnection } from "../api/client";
 import { openExternal, type OpenUrl } from "../api/open";
 import { plain } from "../api/wording";
+import { machine } from "../lib/platform";
 import { notice, button, card, field, main, quiet } from "./ui";
 
 export const TOKEN_PAGE = "https://github.com/settings/personal-access-tokens/new";
@@ -17,7 +18,7 @@ const link = "text-ink underline underline-offset-2";
 /* What each refusal means to the person, in plain words. */
 function describe(e: unknown): string {
   if (e instanceof DaemonError && e.code === "github_token_invalid") return "GitHub didn't accept that token. Check that you copied all of it and that it hasn't expired.";
-  if (e instanceof DaemonError && e.code === "github_gh_unavailable") return "The GitHub CLI isn't signed in on this Mac. Run gh auth login in Terminal, or paste a token instead.";
+  if (e instanceof DaemonError && e.code === "github_gh_unavailable") return `The GitHub CLI isn't signed in on this ${machine()}. Run gh auth login in Terminal, or paste a token instead.`;
   return plain(e instanceof Error ? e.message : String(e));
 }
 
@@ -125,7 +126,7 @@ export function GithubConnectCard({ gh, openUrl = openExternal, onConnected, onS
           <button type="button" className={main} disabled={gh.busy} onClick={useCli}>
             Use my GitHub CLI sign-in
           </button>
-          <p className="text-xs text-ink-3">This gives brindle the same access the gh command has on this Mac.</p>
+          <p className="text-xs text-ink-3">This gives brindle the same access the gh command has on this {machine()}.</p>
         </div>
       )}
       {!showToken && (

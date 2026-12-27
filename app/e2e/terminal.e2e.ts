@@ -77,7 +77,8 @@ test("terminal panel: the status line's toggle docks a live shell under the sess
 
   // Open from the sidebar's status line: one tab, named by the repo, saying where the shell started.
   const toggle = page.getByTestId("sidebar-foot").getByTestId("terminal-toggle");
-  await expect(toggle).toHaveText(">_Terminal⌃`");
+  const mac = await page.evaluate(() => /Mac|iPhone|iPad/.test(navigator.platform));
+  await expect(toggle).toHaveAttribute("title", `Show or hide the Terminal (${mac ? "⌃`" : "Ctrl+`"})`);
   await toggle.click();
   const panel = page.getByTestId("terminal-panel");
   await expect(panel.getByRole("tab")).toHaveText([">_Terminalpawdelta"]);

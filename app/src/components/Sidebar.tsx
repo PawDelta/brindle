@@ -33,6 +33,7 @@
 
 import { useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ComponentProps, type KeyboardEvent, type MouseEvent as ReactMouseEvent, type ReactNode, type RefObject } from "react";
 import type { DaemonClient } from "../api/client";
+import { onMac, shortcut } from "../lib/platform";
 import { DaemonContext } from "../api/context";
 import { openExternal, type OpenUrl } from "../api/open";
 import type { AgentDTO, GoalDTO, SessionDTO, WorkspaceDTO } from "../api/schema";
@@ -231,7 +232,7 @@ function LibraryPlace({ open, on, waiting, onToggle }: { open: boolean; on: bool
   const needs = waiting > 0 ? `${waiting} need${waiting === 1 ? "s" : ""} you` : undefined;
   return (
     <PlaceButton place="library" label="Library" icon={<LibraryPlaceIcon />} on={on} says={needs} aria-pressed={open}
-      keys="⌘L" data-testid="library-button" onClick={onToggle}
+      keys={shortcut("⌘L")} data-testid="library-button" onClick={onToggle}
       mark={needs && <span className="place-dot bg-sap" data-testid="library-dot" aria-hidden />} />
   );
 }
@@ -273,7 +274,7 @@ function SlimRail({ route, navigate }: Pick<SidebarProps, "route" | "navigate">)
           aria-label="Terminal"
           aria-pressed={terminals.open}
           disabled={!terminals.here}
-          title="Show or hide the Terminal (⌃`)"
+          title={`Show or hide the Terminal (${shortcut("⌃`")})`}
           onClick={terminals.toggle}
         >
           &gt;_
@@ -288,7 +289,6 @@ function SlimRail({ route, navigate }: Pick<SidebarProps, "route" | "navigate">)
 
 /* Whether a key press came from a terminal, where Ctrl+L clears the screen. */
 const inTerminal = (target: EventTarget | null) => target instanceof Element && target.closest(".xterm") !== null;
-const onMac = () => typeof navigator !== "undefined" && /Mac|iPhone|iPad/.test(navigator.platform);
 
 /* Show the cursor's ink ring while the list has keyboard focus. */
 const CURSOR = "in-focus-visible:ring-1 in-focus-visible:ring-inset in-focus-visible:ring-ink";
@@ -659,7 +659,7 @@ function SessionRows({ session, repo, index, route, navigate, cursor, setCursor,
           row={key}
           current={open && (route.agent ?? root) === root ? "page" : undefined}
           className={`flex w-full min-w-0 items-center gap-2 rounded-md py-[5px] pl-2 pr-s1 text-left ${cursor === key ? CURSOR : ""}`}
-          title={`${root}${model ? ` · ${model}` : ""} · ${session.status}${index < 9 ? ` · ⌘${index + 1}` : ""}`}
+          title={`${root}${model ? ` · ${model}` : ""} · ${session.status}${index < 9 ? ` · ${shortcut(`⌘${index + 1}`)}` : ""}`}
           onOpen={openSession}
         >
           {/* The mark in words is its tooltip, and part of the row's name. */}
@@ -1266,7 +1266,7 @@ export function Sidebar({ route, navigate, refresh, openUrl, onBackFromSettings,
           type="button"
           className={`ml-auto flex h-[30px] shrink-0 items-center gap-1 rounded-md border border-pass/40 pl-1.5 pr-2 text-[13px] font-medium text-pass hover:bg-pass/20 focus-visible:outline-2 focus-visible:outline-ink ${route.screen === "new" ? "bg-pass/20" : "bg-pass/12"}`}
           aria-current={route.screen === "new" ? "page" : undefined}
-          title="New session (⌘N)"
+          title={`New session (${shortcut("⌘N")})`}
           data-walkthrough="new-session"
           onClick={() => navigate({ screen: "new" })}
         >

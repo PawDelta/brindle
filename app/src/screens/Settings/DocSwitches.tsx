@@ -10,6 +10,7 @@ import { useEffect, useState } from "react";
 import type { DaemonClient, DocPolicy, DocSwitch, DocSwitchName } from "../../api/client";
 import { plain } from "../../api/wording";
 import { card, h2, notice } from "../../components/ui";
+import { machine } from "../../lib/platform";
 
 export type DocSwitchesClient = Pick<DaemonClient, "docSwitches" | "setDocSwitch" | "docPolicy">;
 
@@ -23,12 +24,12 @@ const ABOUT: Record<DocSwitchName, { name: string; help: string }> = {
 
 /* The two Library locations: the store switch off and on. */
 const LOCATIONS: { on: boolean; label: string; help: string }[] = [
-  { on: false, label: "This Mac", help: "Private to you. When you share a plan, only that plan goes to brindle servers." },
+  { on: false, label: `This ${machine()}`, help: "Private to you. When you share a plan, only that plan goes to brindle servers." },
   { on: true, label: "brindle servers", help: "Keep your Library on brindle servers. You can turn on Sharing, Briefs, Imported folders and Prompt analysis, unless set by your organization." },
 ];
 
 const message = (e: unknown) => plain(e instanceof Error ? e.message : String(e));
-const where = (on: boolean) => (on ? "brindle servers" : "This Mac");
+const where = (on: boolean) => (on ? "brindle servers" : `This ${machine()}`);
 
 const PolicyLock = () => <svg aria-hidden className="inline-block size-[13px] flex-none text-ink-3" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round"><rect x="3.5" y="7" width="9" height="6.5" rx="1.2" /><path d="M5.5 7V5a2.5 2.5 0 015 0v2" /></svg>;
 const lockedValue = (s: DocSwitch) => s.name === "store" ? where(s.on) : s.name === "share" && s.on ? "People, teams and everyone here" : s.on ? "On" : "Off";
@@ -83,7 +84,7 @@ export function DocSwitches({ client }: { client: DocSwitchesClient }) {
     const about = ABOUT[s.name] ?? { name: s.name, help: "" };
     const help = s.locked ? about.help
       : !onServers ? s.name === "share"
-        ? "Needs brindle servers. On this Mac you can still share one plan at a time from its Share panel."
+        ? `Needs brindle servers. On this ${machine()} you can still share one plan at a time from its Share panel.`
         : "Needs brindle servers. Move your plans to brindle servers to turn this on."
       : about.help;
     return (
@@ -144,7 +145,7 @@ export function DocSwitches({ client }: { client: DocSwitchesClient }) {
                   {store.on === l.on && <span className="size-2 rounded-full bg-pass" />}
                 </span>
                 <span>
-                  <span className="block text-sm">On {l.label === "This Mac" ? "this Mac" : l.label}</span>
+                  <span className="block text-sm">On {l.on ? l.label : `this ${machine()}`}</span>
                   <span id={`doc-location-${l.on}-help`} className="block text-xs text-ink-3">{l.help}</span>
                 </span>
               </button>

@@ -12,6 +12,7 @@
 
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, type CSSProperties } from "react";
 import { main, panel, quiet } from "./ui";
+import { machine } from "../lib/platform";
 
 export const WALKTHROUGH_KEY = "brindle.walkthrough";
 const OPEN_EVENT = "brindle:walkthrough";
@@ -32,7 +33,7 @@ export const STEPS: WalkthroughStep[] = [
   {
     target: "project-picker",
     title: "Pick the project",
-    body: "A session runs in a project: a git repository on this Mac. Pick one here, or add another folder or clone one.",
+    body: `A session runs in a project: a git repository on this ${machine()}. Pick one here, or add another folder or clone one.`,
   },
   {
     target: "inbox",

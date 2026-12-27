@@ -44,7 +44,7 @@ from pathlib import Path
 from typing import Callable
 from urllib.parse import quote, urlencode
 
-from brindle import private_file
+from brindle import pidctl, private_file
 from brindle.pro import analysis_policy
 from brindle.pro._files import private_dir
 
@@ -624,7 +624,7 @@ def set_location(target: str, *, client=None, store=None) -> dict:
         log.info("library team not refreshed", exc_info=True)
     on = effective(_switch(target), store)
     if on != (target == SERVER):
-        raise analysis_docs.Locked(f"your organization keeps plans {'on brindle servers' if on else 'on this Mac'} "
+        raise analysis_docs.Locked(f"your organization keeps plans {'on brindle servers' if on else f'on {pidctl.THIS_MACHINE}'} "
                                    "for everyone")
     value = "on" if target == SERVER else "off"
     # A switch the org or team locks keeps the person's own value, except that moving to the servers

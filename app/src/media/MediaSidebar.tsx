@@ -2,6 +2,7 @@ import { useEffect, useRef, useState, type ComponentType } from "react";
 import type { DaemonClient } from "../api/client";
 import { ProductSwitch } from "../components/ProductSwitch";
 import { ProfileAvatar, ProfilePhotoSheet } from "../components/ProfilePhoto";
+import { shortcut } from "../lib/platform";
 import type { MediaView } from "../routes";
 import { useMediaStoreChanging } from "./enabled";
 import { ACCOUNTS, NAV_COUNTS, SOURCES, TODAY } from "./fixtures";
@@ -129,7 +130,7 @@ function MediaSearch({ client, onView }: { client?: DaemonClient; onView(view: M
           data-ringed
           className="min-w-0 flex-1 bg-transparent text-ink placeholder:text-ink-3 focus:outline-none"
         />
-        <kbd className="px-1 font-sans text-[11px] leading-4 text-ink-3">⌘K</kbd>
+        <kbd className="px-1 font-sans text-[11px] leading-4 text-ink-3">{shortcut("⌘K")}</kbd>
       </label>
       {open && q && held && (
         <ul role="listbox" aria-label="Search results" className="absolute inset-x-1 top-full z-10 mt-1 rounded-md border border-line-strong bg-canvas-2 p-1 shadow-[var(--m-shadow-float)]">

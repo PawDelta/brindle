@@ -2,6 +2,7 @@ import { useContext, useEffect, useState, useSyncExternalStore } from "react";
 import { DaemonError } from "../../api/errors";
 import type { MediaTopicDecisionDTO, MediaTopicsDTO } from "../../api/schema";
 import { StoreContext } from "../../store/useStore";
+import { machine } from "../../lib/platform";
 import { SparkleIcon, TagIcon } from "../icons";
 import { MediaCard, SectionHead } from "../parts";
 import { PLATFORM_NAMES, type Platform } from "../types";
@@ -80,7 +81,7 @@ export function SuggestedTopics({ suggestions, onDecide, onDraft }: MediaTopicsD
                   onDraft && (
                     <button type="button" className="btn btn-secondary shrink-0 gap-1.5" disabled={busy !== null}
                       onClick={() => void run(id, true, () => onDraft(id))}>
-                      <SparkleIcon size={14} />{drafting ? "Drafting on your Mac…" : "Draft this"}
+                      <SparkleIcon size={14} />{drafting ? `Drafting on your ${machine()}…` : "Draft this"}
                     </button>
                   )
                 ) : (

@@ -9,6 +9,7 @@
 
 import { useCallback, useState, type ComponentType } from "react";
 import { isTauri } from "@tauri-apps/api/core";
+import { shortcut } from "../../../lib/platform";
 import { NativeFrame } from "./NativeFrame";
 
 /* What the frame shows: a session's visual at a revision, or a kept copy (Knowledge › Kept visuals). */
@@ -669,7 +670,7 @@ export function ZoomControls({ zoom, onZoom }: { zoom: number; onZoom(dir: ZoomD
   return (
     <span className="flex items-center gap-0.5" role="group" aria-label="Zoom" data-testid="visual-zoom">
       <button type="button" className={cls} aria-label="Zoom out" disabled={zoom <= ZOOM_MIN} onClick={() => onZoom("out")}>−</button>
-      <button type="button" className={cls} aria-label="Reset zoom" title="Reset zoom (⌘0)" data-testid="visual-zoom-reset" onClick={() => onZoom("reset")}>{Math.round(zoom * 100)}%</button>
+      <button type="button" className={cls} aria-label="Reset zoom" title={`Reset zoom (${shortcut("⌘0")})`} data-testid="visual-zoom-reset" onClick={() => onZoom("reset")}>{Math.round(zoom * 100)}%</button>
       <button type="button" className={cls} aria-label="Zoom in" disabled={zoom >= ZOOM_MAX} onClick={() => onZoom("in")}>+</button>
     </span>
   );

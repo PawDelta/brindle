@@ -18,12 +18,11 @@ from __future__ import annotations
 import configparser
 import json
 import os
-import sys
 from dataclasses import replace
 from pathlib import Path
 from typing import Mapping
 
-from brindle import cloud_login, config
+from brindle import cloud_login, config, pidctl
 
 KEY = "provider_connections"        # ~/.brindle/config.json
 PROVIDERS = ("claude", "codex", "antigravity", "opencode")
@@ -410,8 +409,7 @@ def ready(provider: str, method: str, login: dict | None, blocked_by: str | None
         if provider == "antigravity":
             if not providers.agy_uses_gemini_key():
                 return no(providers.agy_ignores_key_message(), "set_key")
-            where = "this Mac" if sys.platform == "darwin" else "this computer"
-            return {"ok": True, "reason": f"Antigravity on {where} now uses your Gemini key", "action": None}
+            return {"ok": True, "reason": f"Antigravity on {pidctl.THIS_MACHINE} now uses your Gemini key", "action": None}
         return {"ok": True, "reason": None, "action": None}
     if method == "auto" and key is not None:
         # auto runs with the key ahead of any login (pane_auth), a rejected one too.

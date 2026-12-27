@@ -9,7 +9,7 @@ from unittest.mock import Mock
 import pytest
 from conftest import sh
 
-from brindle import agents, bus, filelock, pidctl, tmux, workspaces
+from brindle import agents, bus, filelock, pidctl, providers, tmux, workspaces
 from brindle.config import brindle_home
 from brindle.db import DB, Agent
 from brindle.providers import ClaudeCode, LaunchContext
@@ -926,7 +926,6 @@ def test_handoff_wait_is_bounded_and_detaches(db, ws, monkeypatch):
 
 def test_shell_provider_starts_powershell_on_windows(monkeypatch):
     # Windows has no /bin/sh, and a $SHELL set there (Git Bash's) is not a path it can start.
-    from brindle import providers
 
     monkeypatch.setattr(pidctl, "WINDOWS", True)
     monkeypatch.setenv("SHELL", "/usr/bin/bash")
@@ -935,13 +934,13 @@ def test_shell_provider_starts_powershell_on_windows(monkeypatch):
 
 
 @pytest.mark.skipif(not shutil.which("tmux"), reason="tmux not installed")
-def test_watch_pane_shares_the_window_and_messages_reach_the_agent(db, ws):
+def test_watch_pane_shares_the_window_and_messages_reach_the_agent(db, ws, monkeypatch):
+    monkeypatch.setattr(agents, "TERMINAL_LAUNCH", True)    # on psmux no other launch opens the sidebar
     a = agents.spawn(db, ws, "developer", provider_name="shell", watch_pane=True)
     try:
         assert a.tmux_window.startswith("%")  # a pane, not a window
         panes = tmux._tmux("list-panes", "-t", a.tmux_window, "-F", "#{pane_id}").stdout.split()
-        # psmux has no sidebar (tmux.Psmux.sidebar): the agent's pane is the window's only one.
-        assert len(panes) == (2 if tmux.DIALECT.sidebar else 1) and a.tmux_window in panes
+        assert len(panes) == 2 and a.tmux_window in panes
         # Even with the dashboard pane focused, messages go to the agent's pane.
         other = next((p for p in panes if p != a.tmux_window), None)
         if other:
@@ -1109,7 +1108,9 @@ def test_supervisor_resume_keeps_prompt(db, ws, monkeypatch, provider):
     queued = [m.body for m in iter(lambda: db.pop_pending(agent.id), None)]
     launched = window.call_args.args[4]
     assert "saved-session" in launched
-    delivered = "\n".join([*launched, *queued])
+    # Too long for Windows' command line, a prompt is in the file the command names.
+    filed = [Path(p).read_text(encoding="utf-8") for p in providers.task_files(launched)]
+    delivered = "\n".join([*launched, *filed, *queued])
     assert load_profile("supervisor", ws.repo_root).prompt.strip() in delivered
     assert "continue the task" in delivered
 

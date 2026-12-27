@@ -59,7 +59,7 @@ def test_an_unchanged_sidebar_refresh_starts_no_process(db, tmp_path, monkeypatc
     monkeypatch.setenv("BRINDLE_TMUX_BIN", sys.executable)    # what _tmux finds installed
     argv = tmux._argv
     monkeypatch.setattr(tmux, "_argv", lambda server: [sys.executable, str(fake), *argv(server)[1:]])
-    # The sidebar runs on tmux's dialect (psmux's turns it off): the loop under test is the same everywhere.
+    # The loop as tmux's hooks leave it (on psmux it also keeps the sidebar's place), on every platform.
     monkeypatch.setattr(tmux, "DIALECT", tmux.Dialect())
     monkeypatch.setenv("TMUX_PANE", "%9")
     monkeypatch.setattr(agents, "sidebar_root", lambda pane: "lead")

@@ -17,6 +17,7 @@ import { useEffect, useMemo, useRef, useState, type KeyboardEvent } from "react"
 import { DaemonError, type Diff } from "../../api/client";
 import { useDaemon } from "../../api/context";
 import { button, card, label, mono, quiet } from "../../components/ui";
+import { shortcut } from "../../lib/platform";
 import { hunksOf, newSide, parseDiff, splice, type FileDiff, type Hunk, type Untracked } from "./parseDiff";
 
 const message = (e: unknown) => (e instanceof Error ? e.message : String(e));
@@ -37,7 +38,7 @@ export function EditPill({ access }: { access: EditAccess }) {
   return (
     <span
       className={`inline-flex items-center gap-1 rounded-sm border px-2 py-px text-xs ${access.editable ? "border-line bg-surface-2 text-ink-2" : "border-dashed border-line-strong text-ink-3"}`}
-      title={access.editable ? "Click a hunk, or press e, to edit its new side. ⌘S saves it as your commit on the worker's branch." : `Editing is off: ${access.why ?? "the worker is busy"}.`}
+      title={access.editable ? `Click a hunk, or press e, to edit its new side. ${shortcut("⌘S")} saves it as your commit on the worker's branch.` : `Editing is off: ${access.why ?? "the worker is busy"}.`}
       data-testid="edit-pill"
     >
       ✎ {access.editable ? "editable · worker idle" : `editing off · ${access.why ?? "worker busy"}`}
@@ -174,7 +175,7 @@ function HunkEditor({ file, hunk, access, onSaved, onDone }: { file: FileDiff; h
         )}
         <span className="flex-1" />
         <button type="button" className={`${button} px-s1 py-0.5 text-xs`} disabled={busy} onClick={() => void save()}>
-          Save <kbd className="ml-1 font-mono text-[10px] opacity-[var(--dim)]">⌘S</kbd>
+          Save <kbd className="ml-1 font-mono text-[10px] opacity-[var(--dim)]">{shortcut("⌘S")}</kbd>
         </button>
         <button type="button" className={`${quiet} text-xs`} disabled={busy} onClick={onDone}>
           Discard <kbd className="ml-1 font-mono text-[10px] opacity-[var(--dim)]">esc</kbd>
@@ -244,7 +245,7 @@ function FileView({ file, access, onSaved }: { file: FileDiff; access?: EditAcce
               }}
             >
               <span className="min-w-0 flex-1 truncate">{hunk.header}</span>
-              {canEdit && <span className="shrink-0 font-sans text-xs opacity-[var(--dim)]">{editing === h ? "editing the new side · ⌘S save · esc discard" : "click or e to edit"}</span>}
+              {canEdit && <span className="shrink-0 font-sans text-xs opacity-[var(--dim)]">{editing === h ? `editing the new side · ${shortcut("⌘S")} save · esc discard` : "click or e to edit"}</span>}
             </button>
             {editing === h && access ? (
               <HunkEditor key={`${file.path}:${hunk.start}`} file={file} hunk={hunk} access={access} onSaved={onSaved} onDone={() => setEditing(null)} />

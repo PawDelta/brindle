@@ -19,7 +19,7 @@ from typing import BinaryIO, NoReturn, TypeVar
 from urllib.parse import quote, urlsplit
 from uuid import UUID, uuid4
 
-from brindle import airgap, filelock, keystore, private_file
+from brindle import airgap, filelock, keystore, pidctl, private_file
 from brindle.media import entry, settings
 from brindle.media.release_link import DEFAULT_BASE, media_keychain
 from brindle.media.store import MediaStore
@@ -151,7 +151,7 @@ def _require_empty_local_queue(store: MediaStore) -> None:
                                     AND e.state = 'scheduled' AND e.delivery_state = 'queued'))"""
     ).fetchone()[0]
     if count:
-        raise ServiceError("conflict", f"{count} posts are still scheduled on this Mac. Send or cancel them first.", 409)
+        raise ServiceError("conflict", f"{count} posts are still scheduled on {pidctl.THIS_MACHINE}. Send or cancel them first.", 409)
 
 
 @contextmanager

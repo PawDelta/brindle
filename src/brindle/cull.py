@@ -44,6 +44,7 @@ anything: no pane list is not the same as every pane being dead.
 
 from __future__ import annotations
 
+import contextlib
 import os
 import re
 import signal
@@ -1611,6 +1612,9 @@ def clean_task_files(db: DB) -> int:
             removed += 1
         except OSError:
             continue
+        if path.parent.name == agent_id:    # the agent's own folder (providers._task_file)
+            with contextlib.suppress(OSError):
+                path.parent.rmdir()
     return removed
 
 

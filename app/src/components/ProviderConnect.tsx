@@ -25,6 +25,7 @@ import { DaemonError, type DaemonClient, type KeyInfo, type ProviderConnection }
 import { openExternal, type OpenUrl } from "../api/open";
 import type { CloudOptionsDTO } from "../api/schema";
 import { plain } from "../api/wording";
+import { keyPlace } from "../lib/platform";
 import { useJob } from "../screens/Branch/useJob";
 import { LoadingButton } from "./LoadingButton";
 import { notice, button, field, mono, quiet } from "./ui";
@@ -357,7 +358,7 @@ export function ApiKeyPaste({ client, provider, expect, keys, repo, openUrl = op
         {shown && <KeyState outcome={shown} />}
         <span className="text-ink-2">{f.billing}</span>
         <span className={fine}>
-          Stored in your keychain.
+          Stored {keyPlace()}.
           {page && (
             <>
               {" "}

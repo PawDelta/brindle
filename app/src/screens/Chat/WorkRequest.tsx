@@ -8,6 +8,7 @@ import { DaemonError, type AnalysisDocDetail, type DaemonClient, type SharedDesi
 import { CHAT_CHANGED } from "../../api/events";
 import { ReasonForm } from "../../components/ReasonForm";
 import { button, main, quiet, field, alert, notice, pill } from "../../components/ui";
+import { machine } from "../../lib/platform";
 import type { Route } from "../../routes";
 import type { ChatBy, ChatRequestDTO } from "../../store/chat";
 import { chatAccountFresh, verifiedChatAccount } from "../../store/chatAccount";
@@ -260,7 +261,7 @@ export function WorkRequest({ request, client, repos: loaded, onDone, compact = 
       if (here()) onStarted?.(session, root);
       holdInboxRow?.("release");
     }
-    else setError("Couldn't find the session's checkout on this Mac.");
+    else setError(`Couldn't find the session's checkout on this ${machine()}.`);
   };
 
   const planOutcome = state === "completed" ? `Accepted by ${mine ? "you" : to}${at}. ${mine ? "The plan is yours" : `${to} has the plan`}`
@@ -346,7 +347,7 @@ export function WorkRequest({ request, client, repos: loaded, onDone, compact = 
         ? "Accept makes the plan yours. Nothing starts until you build it."
         : part ? "Accept makes this part of the plan yours."
         : legacyPlan ? "Accepting sends your answer. The plan's owner does not change."
-        : <>Accept starts an agent on your Mac, on its own branch{(target || checkout) && <> of <bdi>{target || checkout}</bdi></>}. {!request.allow?.write_files && "It can use local Git and run configured checks, but can’t edit files directly. "}It never pushes or merges.</>}
+        : <>Accept starts an agent on your {machine()}, on its own branch{(target || checkout) && <> of <bdi>{target || checkout}</bdi></>}. {!request.allow?.write_files && "It can use local Git and run configured checks, but can’t edit files directly. "}It never pushes or merges.</>}
       </p>}
       {(canAccept || canDelete || open || (!plan && viewPlan)) && (
         <div className="mt-2.5 flex flex-wrap items-center gap-1.5">

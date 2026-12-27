@@ -112,8 +112,8 @@ USAGE = """usage: brindle account [<command>] [--base-url URL]
   org docs [<switch> <state>] [--group ID] [--org ORG]
             show analysis-doc policy and your effective switches, or set a switch
             (admin): off, default_on, enforced_on, enforced_off
-            store enforced_off keeps plans on This Mac; enforced_on uses servers;
-            store off leaves the location to each person (default: This Mac)
+            store enforced_off keeps plans on this computer; enforced_on uses servers;
+            store off leaves the location to each person (default: this computer)
   org docs share_links <anyone|org|off> [--org ORG]
             set the Enterprise org's share-link policy (admin; default: org)
   license install <file>  install an offline (brindle Enterprise) license; verified with the

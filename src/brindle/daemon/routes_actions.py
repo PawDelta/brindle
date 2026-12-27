@@ -38,7 +38,7 @@ from starlette.requests import Request
 from starlette.responses import JSONResponse
 from starlette.routing import Route
 
-from brindle import (active_ping, agents, autopilot, bus, gates, git, identity_lock, knowledge, pipeline, preflight,
+from brindle import (active_ping, agents, autopilot, bus, gates, git, identity_lock, knowledge, pidctl, pipeline, preflight,
                      safe_dir, scratch, spawn, tmux, wake_event, workspaces)
 from brindle import session_switch, session_sync
 from brindle import sessions as sessions_mod
@@ -388,7 +388,7 @@ def start_demo(db: DB, params: dict, body: Body) -> Any:
     from brindle import demo as demo_mod
 
     if airgap.enabled():
-        raise ServiceError("airgap", "The demo runs hosted agents, and air-gap mode is on on this Mac.", 403)
+        raise ServiceError("airgap", f"The demo runs hosted agents, and air-gap mode is on on {pidctl.THIS_MACHINE}.", 403)
     # One start at a time: a second while one runs is refused, never a second repo and supervisor.
     if not _DEMO_LOCK.acquire(blocking=False):
         raise ServiceError("busy", "The demo is already starting.", 409)

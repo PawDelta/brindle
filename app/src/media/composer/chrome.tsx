@@ -2,6 +2,7 @@ import { useId,useRef, useState, type ReactNode, type RefObject } from "react";
 import { useTopEffect } from "../../lib/inFront";
 import { useDismiss } from "../useDismiss";
 import { CheckIcon, ChevronDownIcon, SlidersIcon } from "../../components/icons";
+import { shortcut } from "../../lib/platform";
 import { CalendarIcon, ImageIcon, MoreIcon, SparkleIcon, UndoIcon } from "../icons";
 import { PlatformMark } from "../parts";
 import { PLATFORM_NAMES, type Platform } from "../types";
@@ -275,7 +276,7 @@ export function WhenBar({ doc, whenText, emailWhen, canChange, changing, onChang
                   className={`inline-flex items-center gap-3 whitespace-nowrap rounded-xl px-5 py-2.5 text-[15px] font-semibold focus-visible:outline-2 focus-visible:outline-branch ${blocked ? "cursor-not-allowed bg-surface-2 text-ink-3" : "bg-pass text-[var(--on-fawn)] hover:brightness-110"}`}
                 >
                   {primaryLabel}
-                  <kbd aria-hidden className={`whitespace-nowrap rounded-md px-1.5 py-0.5 font-sans text-xs font-medium ${blocked ? "" : "bg-black/15"}`}>⌘ ↵</kbd>
+                  <kbd aria-hidden className={`whitespace-nowrap rounded-md px-1.5 py-0.5 font-sans text-xs font-medium ${blocked ? "" : "bg-black/15"}`}>{shortcut("⌘ ↵")}</kbd>
                 </button>
               </div>
             )}

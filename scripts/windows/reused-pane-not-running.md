@@ -16,7 +16,7 @@ never run it. The test passed only when its listing came before the pane's launc
 
 How a psmux pane starts (`tmux.Psmux.pane_argv`, `pane_main`): the pane's first process is
 `python -I -m brindle.tmux ...`, which sets `remain-on-exit on` on its own pane, then looks the program
-up on PATH (`Psmux.find_program`). Not found: it prints `brindle: couldn't start <program>: <program>
+up on PATH (`spawn.find_program`). Not found: it prints `brindle: couldn't start <program>: <program>
 is not on PATH`, sets `@brindle_exit` to 127 and exits. psmux keeps the pane, dead. The listing a moment
 later says `#{pane_dead}` 1, and `tmux.list_panes` rightly counts it as not running, so neither agent
 is alive (`view.live_agents`), whatever `owns_pane` says.
