@@ -7,7 +7,7 @@
    What only the app can do (Build, Send back, Keep, the session's workers, typing in the live text)
    isn't here: the reader offers "Open in brindle" in its place (openInApp), a brindle://doc link. */
 
-import { DaemonError } from "../api/errors";
+import { checkBaseline, DaemonError } from "../api/errors";
 import { LIVE_RELOAD } from "../api/liveProtocol";
 import type { DesignShareLink, LibraryPerson, PeopleQuery, ShareAccess, ShareAccessLevel, ShareLinkScope, SharedDesign } from "../api/client";
 import type { DesignReaderClient, LiveReview, LiveReviewHandlers } from "../screens/Session/Visuals/readerClient";
@@ -290,9 +290,19 @@ export function webReaderClient(config: WebReaderConfig, doc: string): WebReader
       return { people, me };
     },
     sharedDesignHistory: async (id) => timeline(await readView(id), me),
-    sharedDesignRevisionChanges: async (id, rev) => {
+    /* `against` names the baseline and is refused as the daemon refuses it (shared_reader.comparison). */
+    sharedDesignRevisionChanges: async (id, rev, _repo, against) => {
+      checkBaseline(against);
       const view = await readView(id);
-      const older = (Array.isArray(view.revisions) ? view.revisions : []).flatMap((r) => isObj(r) && typeof r.rev === "number" && r.rev < rev ? [r.rev] : []);
+      const listed = (Array.isArray(view.revisions) ? view.revisions : []).flatMap((r) => isObj(r) && typeof r.rev === "number" ? [r.rev] : []);
+      if (against !== undefined) {
+        // An unknown revision, the target too, is a 404 before a baseline that isn't earlier is a 400.
+        if (!listed.includes(against) || (against >= rev && !listed.includes(rev))) throw new DaemonError("not_found", "No such revision.", 404);
+        if (against >= rev) throw new DaemonError("invalid", "Choose an earlier revision to compare with.", 400);
+        const [target, baseline] = await Promise.all([revision(id, rev), revision(id, against)]);
+        return compare(target, baseline);
+      }
+      const older = listed.filter((n) => n < rev);
       const [current, previous] = await Promise.all([revision(id, rev), older.length ? revision(id, Math.max(...older)) : null]);
       return compare(current, previous);
     },

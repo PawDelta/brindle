@@ -80,6 +80,30 @@ def test_shared_history_compares_library_revisions_without_a_local_plan(db, lib,
     assert db.conn.execute("SELECT COUNT(*) FROM plans").fetchone()[0] == before
 
 
+def test_shared_comparison_uses_the_baseline_asked_for(lib, app):
+    texts = {1: "First passage.", 2: "Second passage.", 4: "Fourth passage."}      # the Library kept no revision 3
+    revisions = [{"rev": n, "author": "u_author", "source": "edit", "at": n} for n in texts]
+    lib.calls.routes[f"GET {DESIGN}"] = lambda f, h: (200, {**lib.view(), "rev": 4, "revisions": revisions})
+    for row in revisions:
+        content = copy.deepcopy(CONTENT)
+        content["sections"][0]["markdown"] = texts[row["rev"]]
+        lib.calls.routes[f"GET {DESIGN}/revisions/{row['rev']}"] = lambda f, h, got={**content, **row}: (200, got)
+    lib.calls.routes[f"GET {DESIGN}/revisions/3"] = lambda f, h: (404, {"error": "not_found"})
+
+    def changes(rev, **params):
+        return app.get(f"{ROUTE}/revisions/{rev}/changes", params=params)
+
+    default = changes(4).json()
+    assert default["previous"]["rev"] == 2 and changes(4, against=2).json() == default
+    chosen = changes(4, against=1).json()
+    assert (chosen["revision"]["rev"], chosen["previous"]["rev"]) == (4, 1)
+    assert chosen["changes"][0]["before"]["markdown"] == "First passage."
+    assert {raw: changes(2, against=raw).status_code for raw in (
+        "", "x", "0", "2", "4", "3", "999", str(2**53 - 1), str(2**53))} == {
+        "": 400, "x": 400, "0": 400, "2": 400, "4": 400, "3": 404, "999": 404, str(2**53 - 1): 404, str(2**53): 400}
+    assert changes(3, against=4).status_code == 404        # the revision compared is unknown
+
+
 def test_teammate_reads_writes_as_themselves_and_nothing_is_kept(db, lib, app):
     before = _home_files()
     plans_before = db.conn.execute("SELECT COUNT(*) FROM plans").fetchone()[0]
