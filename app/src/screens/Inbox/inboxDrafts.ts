@@ -173,7 +173,7 @@ export function useInboxDraft(identity?: InboxDraftKey): InboxDraft {
     choose: (choice) => update({ ...editing.current, choice }),
     textarea: { value: draft.text, ref: restoreSelection, onChange: (event) => {
         capture(event.currentTarget);
-        if (notKeyed(event.nativeEvent)) paste();
+        if (event.currentTarget.value && notKeyed(event.nativeEvent)) paste();
       },
       onSelect: (event) => capture(event.currentTarget), onBlur: (event) => capture(event.currentTarget),
       onPaste: paste, onDrop: paste },

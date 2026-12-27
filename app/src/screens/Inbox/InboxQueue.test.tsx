@@ -472,16 +472,17 @@ describe("the Inbox queue", () => {
     expect(row("review_requested").dataset.open).toBe("true");
   });
 
-  it("an answer brought back by undo is not sent as words the person typed", async () => {
+  it.each([
+    ["a paste brought back by undo", [["", "deleteContentBackward"], ["Use Redis.", "historyUndo"]], false],
+    ["fresh words after undo emptied the box", [["", "historyUndo"], ["Use Redis.", "insertText"]], true],
+  ] as const)("%s: sent as typed only when the person keyed it in", async (_name, edits, typed) => {
     const { daemon } = mount([asked]);
     await waitFor(() => expect(row("question").dataset.open).toBe("true"));
     const box = within(row("question")).getByTestId("answer-box");
     fireEvent.paste(box);
-    fireEvent.input(box, { target: { value: "Use Redis." }, inputType: "insertFromPaste" });
-    fireEvent.input(box, { target: { value: "" }, inputType: "deleteContentBackward" });
-    fireEvent.input(box, { target: { value: "Use Redis." }, inputType: "historyUndo" });
+    for (const [value, inputType] of [["Use Redis.", "insertFromPaste"], ...edits]) fireEvent.input(box, { target: { value }, inputType });
     fireEvent.keyDown(box, { key: "Enter" });
-    await waitFor(() => expect(posts(daemon, "/inbox/sup1/answer").map((r) => (r.body as { typed?: boolean }).typed)).toEqual([false]));
+    await waitFor(() => expect(posts(daemon, "/inbox/sup1/answer").map((r) => (r.body as { typed?: boolean }).typed)).toEqual([typed]));
   });
 
   const menu: InboxItemDTO = { ...asked, request_id: "q7", choices: [{ id: "1", label: "Redis" }, { id: "2", label: "SQLite" }] };
