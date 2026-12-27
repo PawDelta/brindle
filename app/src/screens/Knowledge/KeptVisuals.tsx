@@ -22,13 +22,18 @@ const ago = (at: number) => {
   return age === "just now" ? age : `${age} ago`;
 };
 
+function useKeptChange(id?: string) {
+  return useAppState(s => `${s.snapshotVersion}:${s.recent.filter(e =>
+    (e.kind === "visual.kept" || e.kind === "visual.published" || e.kind === "visual.answered")
+    && (id == null || e.payload.visual == null || e.payload.visual === id)).at(-1)?.id ?? 0}`);
+}
+
 export function KeptVisuals({ client, onOpenChange }: { client: KeptVisualsClient; onOpenChange?(open: boolean): void }) {
   const [kept, setKept] = useState<KeptVisualDTO[] | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [openId, setOpen] = useState<string | null>(null);
   const open = kept?.find(row => row.id === openId);
-  const changed = useAppState(s => `${s.snapshotVersion}:${s.recent.filter(e =>
-    e.kind === "visual.kept" || e.kind === "visual.published" || e.kind === "visual.answered").at(-1)?.id ?? 0}`);
+  const changed = useKeptChange();
   // The page around the list gives the room back to an open reader (it fills the content area).
   const isOpen = !!open;
   // A layout effect, so the page re-renders before paint: with a passive one the reader could be
@@ -116,8 +121,11 @@ function KeptReader({ client, doc, onBack }: { client: KeptVisualsClient; doc: K
     return () => { active = false; };
   }, [client, doc]);
   const latest = events[0]?.rev;
+  // Re-keeping replaces the page without changing kept_at. Older engines only
+  // signal that replacement through the event stream or a recovery snapshot.
+  const changed = useKeptChange(doc.id);
   const reader = <ReaderChrome
-    key={rev == null ? `latest-${latest ?? doc.kept_at}` : rev}
+    key={rev == null ? `latest-${latest ?? changed}` : rev}
     title={doc.title}
     source={{ kind: "kept", id: doc.id, rev }}
     meta={rev == null ? `kept ${ago(doc.kept_at)} · from ${doc.from_session_name}` : `rev ${rev} · read-only`}

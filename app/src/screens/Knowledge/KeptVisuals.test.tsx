@@ -41,6 +41,13 @@ it("version history of a kept doc refreshes the open title and answer on a new r
   expect(screen.getByRole("heading").textContent).toBe("Approved flow");
   expect(screen.getByText("Ship")).toBeTruthy();
   expect(screen.queryByRole("button", { name: "History" })).toBeNull();
+  // Old engines keep the same URL and kept_at even when the saved HTML changes.
+  const previous = screen.getByTestId("visual-frame");
+  daemon.keptVisualRows = [{ ...row, title: "Final flow", answer: null }];
+  await act(async () => store.dispatch({ type: "stream", message: { type: "event", id: 2, ts: 300, kind: "visual.kept",
+    repo_root: "/repo", root_id: "sup1", agent_id: null, workspace_id: null, task_id: null, payload: { visual: row.id, kept: true } } }));
+  expect(screen.getByRole("heading").textContent).toBe("Final flow");
+  expect(screen.getByTestId("visual-frame")).not.toBe(previous);
 });
 
 it("version history of a kept doc opens a saved version and returns to the latest", async () => {
