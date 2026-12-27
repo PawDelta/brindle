@@ -116,7 +116,7 @@ def record(db: DB, repo_root: str, kind: str, *, agent_id: str | None = None,
         task=_trim(task, TASK_CHARS), result=_trim(result, RESULT_CHARS),
         tokens=_tokens_json(delta), mark=mark,
     )
-    db.prune_history(repo_root, CAP_PER_REPO)
+    db.prune_history(repo_root, CAP_PER_REPO, lambda: _archived_parents(0.0))
 
 
 def record_safely(db: DB, repo_root: str, kind: str, *, agent=None, usage: Usage | None = None,

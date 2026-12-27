@@ -263,12 +263,22 @@ def test_session_tokens_survive_history_pruning(db, repo, monkeypatch):
     history.record(db, str(repo), "worker_result", agent_id="w1", usage=Usage(100, 20))
     db.delete_agent("w1")
     assert history.session_tokens(db, db.get_agent("sup")) == 135
+    # History from before owners were recorded: only the archive says w0 was sup's.
+    # Nothing says whose "stray" was.
+    w0 = Agent("w0", ws.id, "developer", "claude", "sup", "assign", "done", "", None, 2.0)
+    db.add_agent(w0)
+    for aid, n in (("w0", 7), ("stray", 9)):
+        db.add_history(str(repo), "worker_result", agent_id=aid, tokens=json.dumps({"input": n}))
+    assert history.archive(db, ws, [w0], "workspace removed")
+    db.delete_agent("w0")
+    db.conn.execute("DELETE FROM history_owner WHERE agent_id='w0'")
+    db.conn.execute("DELETE FROM events WHERE agent_id='w0'")
 
     monkeypatch.setattr(history, "CAP_PER_REPO", 1)
     for n in (50, 60):      # another session's rows push this one's out, twice over
         history.record(db, str(repo), "worker_result", agent_id="other", usage=Usage(n, 0))
     assert [r.agent_id for r in db.list_history(str(repo))] == ["other"]
-    assert history.session_tokens(db, db.get_agent("sup")) == 135
+    assert history.session_tokens(db, db.get_agent("sup")) == 142
     assert history.session_tokens(db, db.get_agent("other")) == 60
 
     db.delete_agent("sup")      # the session is forgotten: its carried totals go too
