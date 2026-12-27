@@ -544,6 +544,10 @@ class InboxItemDTO(_DTO):
     related: list[InboxRelatedDTO] | None = Field(default=None, exclude_if=lambda value: value is None)
     signoff: SignoffDTO | None = None
     waiting_approval: WaitingApprovalDTO | None = Field(default=None, exclude_if=lambda value: value is None)
+    set_aside: bool | None = Field(default=None, exclude_if=lambda value: value is None)
+    set_aside_at: str | None = Field(default=None, exclude_if=lambda value: value is None)
+    set_aside_until: str | None = Field(default=None, exclude_if=lambda value: value is None)
+    set_aside_note: str | None = Field(default=None, exclude_if=lambda value: value is None)
     access_role: Literal["comment", "edit"] | None = None
     share_role: Literal["view", "comment", "edit", "reviewer"] | None = None
     decision_count: int | None = None  # the requested plan's decisions, when known
@@ -574,7 +578,9 @@ class InboxItemDTO(_DTO):
     # compared; a plan_compared's: that one, or the as-built version made from it.
     plan_version: int | None = None
     plan_offer: PlanOfferDTO | None = None
-    url: str | None = None         # a pr_opened item's: the open PR on GitHub
+    url: str | None = None         # a pr_opened or github_review item's: the open PR on GitHub
+    # A github_review item's: the pull request's repository, "owner/name".
+    repository: str | None = Field(default=None, exclude_if=lambda value: value is None)
     pr_head_sha: str | None = None  # a pr_failed item's: the head on GitHub
 
 

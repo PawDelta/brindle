@@ -1081,6 +1081,11 @@ CREATE TABLE IF NOT EXISTS inbox_occurrences (
     source TEXT PRIMARY KEY,
     generation INTEGER NOT NULL
 );
+-- The pull requests waiting on the person's review on GitHub, as last read (brindle.inbox_github).
+CREATE TABLE IF NOT EXISTS inbox_github_reviews (
+    id INTEGER PRIMARY KEY CHECK (id = 1),
+    state TEXT NOT NULL
+);
 -- The last conclusive PR check result, even if its Inbox card is dismissed.
 CREATE TABLE IF NOT EXISTS inbox_pr_states (
     source TEXT PRIMARY KEY,

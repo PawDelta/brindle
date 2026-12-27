@@ -422,6 +422,7 @@ export interface ChatState {
   swept: number;                             // bumped when cached rows may be gone (a retention sweep, a lost-events resnapshot)
   avatarRevision: number;                    // profile or connection state changed
   libraryDelivery: number;
+  delivery: number;                          // an outbox row of some conversation changed
   here: readonly ChatHere[];                 // the newest @here messages heard live, for their notifications
 }
 
@@ -462,7 +463,7 @@ export type ChatAction =
 
 export const initialChat: ChatState = {
   stateRead: "pending", on: false, whyOff: null, link: "offline", org: null, me: null, settings: null,
-  features: [], convs: {}, removed: new Map(), rejoins: new Map(), order: [], open: {}, threads: {}, threadReads: {}, gen: 0, opened: 0, reread: 0, swept: 0, avatarRevision: 0, libraryDelivery: 0, here: [],
+  features: [], convs: {}, removed: new Map(), rejoins: new Map(), order: [], open: {}, threads: {}, threadReads: {}, gen: 0, opened: 0, reread: 0, swept: 0, avatarRevision: 0, libraryDelivery: 0, delivery: 0, here: [],
 };
 
 const CHAT_ACTIONS = new Set(["chat_state", "chat_state_failed", "chat_conv", "chat_open", "chat_page", "chat_hold", "chat_close", "chat_pending",
@@ -877,7 +878,7 @@ function applyStream(state: ChatState, m: StreamMessage): ChatState {
     return { ...state, here: [...state.here, { conv: e.conv, seq: e.seq, root: e.root, reply: e.reply, at: e.at }].slice(-50) };
   }
   if (e.what === "pending" && e.conv === "library") return { ...state, libraryDelivery: state.libraryDelivery + 1 };
-  const reread = e.what === "pending" ? state : { ...state, reread: state.reread + 1 };
+  const reread = e.what === "pending" ? { ...state, delivery: state.delivery + 1 } : { ...state, reread: state.reread + 1 };
   if (e.what === "state") return { ...reread, avatarRevision: state.avatarRevision + 1 };
   if (e.what === "conv" && e.removed && e.conv && e.org) {
     if (state.org === null) {
