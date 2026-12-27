@@ -48,6 +48,7 @@ def review(db, repo, tmp_path, monkeypatch):
         if seen["mode"] == "crash":
             raise tmux.TmuxError(f"no pane: token {SECRET}")
         rid = f"rev-{len(db_.list_agents())}"
+        seen["reviewer_id"] = rid
         db_.add_agent(Agent(rid, ws.id, profile, "claude", kw.get("parent_id"), mode, "idle",
                             f"%fake-{rid}", None, time.time(), review_sha=review_sha))
         if seen["mode"] == "unconfirmed":
@@ -145,6 +146,7 @@ def test_supervisor_reviews_its_own_committed_range_through_mcp(db, repo, review
         for helper in helpers:
             helper.join()
     message = db.pop_pending("boss")
+    assert message.sender_id == review.seen["reviewer_id"]
     assert "on-pr" in message.body and review.pin.head_sha in message.body
     assert db.pop_pending("boss") is None
     assert _left_behind(db, repo, review.seen) == (None, False, False)

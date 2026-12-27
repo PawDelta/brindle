@@ -117,7 +117,8 @@ def deliver(db: DB, caller_id: str, token: str) -> None:
                 raise RuntimeError("The supervisor checkout changed before review")
             verdict = run_reviewer(target)
             status = "approved" if verdict.approved else "changes requested"
-            gates.tell(db, caller_id, f"PR review {status} for {revision}\n{verdict.summary or ''}")
+            gates.tell(db, caller_id, f"PR review {status} for {revision}\n{verdict.summary or ''}",
+                       sender_id=verdict.reviewer_id)
     except Exception as exc:
         if not acquired and isinstance(exc, BlockingIOError):
             return
