@@ -299,9 +299,10 @@ def start_session(db: DB, params: dict, body: Body) -> Any:
     name = sessions_mod.normalize_name(_get(body, "name"))
     branch, worktree = _get(body, "branch"), _get(body, "worktree")
     chat_private = _get(body, "chat_private", bool, False)
-    attached = [ChatAttachmentDTO.model_validate(a) for a in _get(body, "attachments", list) or []]
-    if len(attached) > attachments.MAX_START_FILES:
+    given = _get(body, "attachments", list) or []
+    if len(given) > attachments.MAX_START_FILES:
         raise ServiceError("too_large", f"a session can start with {attachments.MAX_START_FILES} files at most", 413)
+    attached = [ChatAttachmentDTO.model_validate(a) for a in given]
     if sum(len(attachments.decode_clipboard(a.name, a.data_base64)) for a in attached) > attachments.MAX_START_BYTES:
         raise ServiceError("too_large", "the attached files are over the size limit together", 413)
 
