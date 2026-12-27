@@ -373,6 +373,8 @@ step(2, "UC-84 [backlog] an outside agent's Library proposal is a Drafting card 
   const mine = await board("owner");
   await expect(mine.locator(`[data-testid="library-proposal"][data-proposal="${proposal}"]`)).toHaveCount(0);
   await library("member");
+  // The Library reopens the view it was left on: one channel's board.
+  await page("member").getByTestId("library-rail").getByRole("button", { name: /^All plans/ }).click();
   await expect(page("member").getByTestId("docs").getByText(title).first()).toBeVisible();
 });
 

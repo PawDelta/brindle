@@ -1120,6 +1120,9 @@ def refresh_stale_kept(db: DB) -> None:
             if ((changed and row["refused_checksum"] != hashlib.sha256(data).hexdigest())
                     or _unarchived_revisions(db, v, rev)):
                 keep(db, row["id"], refresh=True)
+            else:
+                with kept_mutation_lock(db, row["id"]):
+                    _prune_source_revisions_locked(db, v)       # what an earlier pass couldn't delete
         except Exception:  # noqa: BLE001 - one copy's failure doesn't stop the rest; the next pass tries again
             log.debug("brindle: couldn't update the kept copy of %s", row["id"], exc_info=True)
 

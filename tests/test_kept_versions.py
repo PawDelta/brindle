@@ -190,7 +190,7 @@ def test_source_prune_failure_does_not_fail_a_committed_keep(db, kept_session, m
     assert visuals.kept_page(db, current["id"], 1).decode() == "<p>one</p>"
     assert old_source.is_file()
     monkeypatch.setattr(Path, "unlink", real_unlink)
-    visuals.keep(db, current["id"], refresh=True)
+    visuals.refresh_stale_kept(db)
     assert not old_source.exists()
 
 
