@@ -220,16 +220,26 @@ def gh_token_in_file() -> bool:
     the keychain out of it, whatever this file says by the time gh reads it. Only
     the file as gh writes it counts; so a parser's reading of it, and a parser's
     error quoting it, aren't needed. A token's text goes no further than these lines."""
+    return any(_GH_FILE_TOKEN.fullmatch(key) for key in _gh_host_keys())
+
+
+def gh_login() -> str | None:
+    """The github.com account gh's config file says is signed in. Starts nothing."""
+    return next((key.removeprefix("user: ").strip() or None for key in _gh_host_keys()
+                 if key.startswith("user: ")), None)
+
+
+def _gh_host_keys() -> list[str]:
+    """The lines directly under github.com in gh's hosts file."""
     try:
         block = _GH_HOST_BLOCK.search(_gh_hosts_file().read_text())
     except (OSError, ValueError):
-        return False
+        return []
     if block is None:
-        return False
+        return []
     lines = block[1].splitlines()
     indent = len(lines[0]) - len(lines[0].lstrip())
-    keys = [line[indent:] for line in lines if line.startswith(" " * indent) and line[indent] != " "]
-    return any(_GH_FILE_TOKEN.fullmatch(key) for key in keys)
+    return [line[indent:] for line in lines if line.startswith(" " * indent) and line[indent] != " "]
 
 
 def _github_helper_entries(helper: str) -> tuple[str, str]:
@@ -319,6 +329,15 @@ def _batch_ssh(cwd: str | Path) -> str | None:
     return f"{ssh} -o BatchMode=yes"
 
 
+def sandboxed_gh() -> list[str] | None:
+    """The words that start gh where it can't reach the keychain, for a call nobody
+    asked for. None without gh, the sandbox or a token in gh's file."""
+    exe = shutil.which("gh")
+    if exe is None or not os.access(_SANDBOX_EXEC, os.X_OK) or not gh_token_in_file():
+        return None
+    return [_SANDBOX_EXEC, "-p", _NO_KEYCHAIN, exe]
+
+
 def _background_gh_helper(cwd: str | Path) -> str | None:
     """gh's helper for a network call nobody asked for, in its sandbox: nothing gh
     does on starting or answering (a migration, a token moved since) can reach the
@@ -328,10 +347,8 @@ def _background_gh_helper(cwd: str | Path) -> str | None:
     refused = _gh_refused.get(str(cwd))
     if refused is not None and time.monotonic() - refused < GH_SEEN_SECONDS:
         return None
-    exe = shutil.which("gh")
-    if exe is None or not os.access(_SANDBOX_EXEC, os.X_OK) or not gh_token_in_file():
-        return None
-    return f"!{shlex.quote(_SANDBOX_EXEC)} -p {shlex.quote(_NO_KEYCHAIN)} {shlex.quote(exe)} auth git-credential"
+    gh = sandboxed_gh()
+    return f"!{shlex.join(gh)} auth git-credential" if gh else None
 
 
 def background(args: list[str], cwd: str | Path,

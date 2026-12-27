@@ -64,11 +64,32 @@ interface Draft {
 const empty: Draft = { text: "", choice: null, start: 0, end: 0, direction: "none" };
 const memory = new Map<string, unknown>();
 
-function storageKey(identity: InboxDraftKey) {
-  return `brindle.inbox.draft:${JSON.stringify([identity.owner ?? null, identity.item, identity.revision ?? null])}`;
+const draftPrefix = "brindle.inbox.draft:";
+export function storageKey(identity: InboxDraftKey) {
+  return draftPrefix + JSON.stringify([identity.owner ?? null, identity.item, identity.revision ?? null]);
 }
 
-function readSaved<T>(key: string): T | undefined {
+export function savedItemIds(owner: string, prefix: string): string[] {
+  const ids: string[] = [];
+  try {
+    for (const key of Object.keys(localStorage)) {
+      if (!key.startsWith(draftPrefix)) continue;
+      try {
+        const [, item] = JSON.parse(key.slice(draftPrefix.length));
+        if (typeof item === "string" && item.startsWith(prefix) && key === storageKey({ owner, item })) {
+          ids.push(item.slice(prefix.length));
+        }
+      } catch {
+        // Ignore malformed keys.
+      }
+    }
+  } catch {
+    // Durable storage is unavailable.
+  }
+  return ids;
+}
+
+export function readSaved<T>(key: string): T | undefined {
   if (memory.has(key)) return memory.get(key) as T | undefined;
   try {
     const saved = localStorage.getItem(key);
@@ -78,7 +99,7 @@ function readSaved<T>(key: string): T | undefined {
   }
 }
 
-function save(key: string, value: unknown) {
+export function save(key: string, value: unknown) {
   try {
     if (value !== undefined) localStorage.setItem(key, JSON.stringify(value));
     else localStorage.removeItem(key);
@@ -86,6 +107,13 @@ function save(key: string, value: unknown) {
   } catch {
     memory.set(key, value);
   }
+}
+
+/* A write that must survive a restart: it throws where storage refuses, since the in-memory fallback of `save`
+   would not. */
+export function saveDurably(key: string, value: unknown) {
+  localStorage.setItem(key, JSON.stringify(value));
+  memory.delete(key);
 }
 
 function read(key: string | null): Draft {
