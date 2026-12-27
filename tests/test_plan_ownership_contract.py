@@ -89,7 +89,7 @@ def test_take_request_and_reply_round_trip_between_brindle_and_server_models(mon
     # Take first, then every other route: each holds what take's fixtures lack (an assignment,
     # a build claim, a release, an unassigned owner, a stale rev, a local-only refusal, progress
     # and sync, which have no local route), then the refusals every route shares.
-    for action in (po.TAKE, po.ASSIGN, po.BUILD, po.RELEASE, po.ADMIN_RELEASE, po.PROGRESS, po.SYNC):
+    for action in (po.TAKE, po.ASSIGN, po.BUILD, po.RELEASE, po.ADMIN_RELEASE, po.MOVE, po.PROGRESS, po.SYNC):
         round_trip(monkeypatch, action)
     server, local = messages(FIXTURES, "common"), messages(FIXTURES / "local", "common")
     assert set(server) == set(po.COMMON_REFUSALS)

@@ -1509,10 +1509,14 @@ def _library_snapshot(db: DB, org: str, link: Any, back: dict) -> dict | None:
 
 def _stage(design: dict | None) -> str | None:
     """The board's stage when the Library's design view supplies one."""
+    from brindle import plan_ownership
+
     design = design or {}
-    build = (design.get("ownership") or {}).get("build") if isinstance(design.get("ownership"), dict) else None
-    if isinstance(build, dict):
-        return "shipped" if build.get("state") == "shipped" else "building"
+    ownership = design["ownership"] if isinstance(design.get("ownership"), dict) else {}
+    if plan_ownership._marked_shipped(ownership):
+        return "shipped"
+    if isinstance(ownership.get("build"), dict):
+        return "building"
     rev = design.get("rev")
     signed = [s for s in design.get("sign_offs") or [] if isinstance(s, dict)]
     if design.get("ready") and rev is not None and any(s.get("rev") == rev for s in signed):

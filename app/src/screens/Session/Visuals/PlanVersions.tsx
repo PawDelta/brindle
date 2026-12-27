@@ -57,8 +57,13 @@ export function AsBuiltRecord({ version: v, nameOf }: { version?: PlanVersionSum
   );
 }
 
-/* A version out for approval, approved or building: its text is frozen, and the engine refuses an
-   edit, an accepted suggestion or a restore on it (`frozen`). Changing it starts a new draft. */
+/* As the code has it and never built, also once marked shipped by hand: its state is approved, but no
+   build started or is to come. */
+export const neverBuilt = (plan: Plan): boolean => !!plan.version?.as_built
+  && (plan.phase === "approved" || (plan.phase === "shipped" && plan.version.built_at === null));
+
+/* A version out for approval, approved, building or shipped: its text is frozen, and the engine refuses
+   an edit, an accepted suggestion or a restore on it (`frozen`). Changing it starts a new draft. */
 export const isFrozen = (plan: Plan): boolean => plan.phase === "asking" || plan.phase === "approved" || plan.phase === "building" || plan.phase === "shipped";
 
 /* A draft opened after a version (choosing Editing on it starts one): Discard draft sits beside
