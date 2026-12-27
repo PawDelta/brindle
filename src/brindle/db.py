@@ -8204,14 +8204,16 @@ class DB:
             "SELECT agent_id FROM events WHERE root_id=? AND agent_id IS NOT NULL", (root_id, root_id))
         return {r["agent_id"] for r in rows}
 
-    def history_tokens(self, repo_root: str, agent_ids: list[str]) -> dict[str, list[str]]:
-        """The tokens JSON of every history row of each of ``agent_ids``."""
+    def history_tokens(self, repo_root: str | None, agent_ids: list[str]) -> dict[str, list[str]]:
+        """Tokens JSON for these agents, across all repos when repo_root is None."""
+        scope = f"{_same_path('repo_root')} AND " if repo_root is not None else ""
+        args = (_path_arg(repo_root),) if repo_root is not None else ()
         out: dict[str, list[str]] = {}
         for i in range(0, len(agent_ids), 500):
             chunk = agent_ids[i:i + 500]
             rows = self.conn.execute(
-                f"SELECT agent_id, tokens FROM history WHERE {_same_path('repo_root')} AND tokens IS NOT NULL "
-                f"AND agent_id IN ({','.join('?' * len(chunk))})", (_path_arg(repo_root), *chunk))
+                f"SELECT agent_id, tokens FROM history WHERE {scope}tokens IS NOT NULL "
+                f"AND agent_id IN ({','.join('?' * len(chunk))})", (*args, *chunk))
             for r in rows:
                 out.setdefault(r["agent_id"], []).append(r["tokens"])
         return out
