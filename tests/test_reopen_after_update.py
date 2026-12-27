@@ -60,6 +60,7 @@ def test_git_sweep_waits_for_recovery_then_processes_open_session_first_in_batch
 
     recovery.sweeps_ready.set()
     feed._git_sweep(0)
+    assert read_order == ["five", "one", "two", "three"]
     feed._git_sweep(0)
 
     assert read_order == ["five", "one", "two", "three", "four"]
@@ -140,41 +141,72 @@ def test_watch_and_git_feed_do_not_wait_on_recovery_record_write(db, monkeypatch
 
 
 def test_git_sweep_is_released_when_recovery_gives_up_on_a_hung_session(db, tmp_path, monkeypatch):
+    import contextlib
     import time
+    from brindle import agents, bus, pipeline, procs, spawn, tasks, tmux
+    from brindle import db as db_module
 
-    db.add_workspace(Workspace("w", "/repo", "w", "worktree", "w", "main", str(tmp_path), None, "w", 0))
+    server_id = tmux.current_server()
+    for session_id in ("lead", "peer"):
+        path = tmp_path / session_id
+        path.mkdir()
+        workspace_id = f"w-{session_id}"
+        db.add_workspace(Workspace(workspace_id, str(tmp_path), session_id, "worktree", session_id, "main",
+                                   str(path), None, session_id, 0))
+        db.add_agent(Agent(session_id, workspace_id, "supervisor", "claude", None, "interactive", "paused", "",
+                           None, time.time(), tmux_server=server_id))
+    lifecycle._record_resume([{"id": "lead", "server": server_id}, {"id": "peer", "server": server_id}])
+    lifecycle.record_viewed("lead")
+
     recovery = lifecycle.Recovery()
+    activity = lifecycle.Activity(SimpleNamespace(state=SimpleNamespace(recovery=recovery)))
+    entered, release = threading.Event(), threading.Event()
     clock = [100.0]
+    real_db = db_module.DB
+    real_join = threading.Thread.join
+    monkeypatch.setattr(db_module, "DB", lambda path=None: real_db(path or db.path))
     monkeypatch.setattr(lifecycle, "time", SimpleNamespace(monotonic=lambda: clock[0], time=time.time))
+    monkeypatch.setattr(lifecycle, "RESUME_STALL", 2.0)
+    monkeypatch.setattr(lifecycle, "_recover_jobs", lambda: None)
+    monkeypatch.setattr(agents, "shared_launch_checks", contextlib.nullcontext)
+    monkeypatch.setattr(agents, "warm_launch_profiles", lambda *args: [])
+    monkeypatch.setattr(spawn, "wait_for_room", lambda *args, **kwargs: None)
+    monkeypatch.setattr(procs, "stop", lambda *args, **kwargs: 0)
+    monkeypatch.setattr(pipeline, "on_resumed", lambda *args, **kwargs: None)
+    monkeypatch.setattr(tasks, "on_resumed", lambda *args, **kwargs: None)
+
+    def blocked_record(_entries):
+        entered.set()
+        release.wait()
+        return False
+
+    def fast_join(thread, seconds=None):
+        if thread.name.startswith("brindle-resume-"):
+            assert entered.wait(5)
+            clock[0] += seconds or 0
+            return real_join(thread, 0)
+        return real_join(thread, seconds)
+
+    monkeypatch.setattr(lifecycle, "_record_resume", blocked_record)
+    monkeypatch.setattr(threading.Thread, "join", fast_join)
     batches = []
     monkeypatch.setattr(events, "_sweep_git", lambda *args, **kwargs: batches.append(args[-1]))
 
-    class HungLane:
-        def is_alive(self):
-            return True
-
-        def join(self, seconds):
-            clock[0] += seconds
-
-    def resume(rec):
-        rec.idle.clear()
-        rec.total = 1
-        rec.pending = [{"id": "hung"}]
-        lifecycle._join([HungLane()], rec, lambda: False)
-
-    monkeypatch.setattr(lifecycle, "_recover_jobs", lambda: None)
-    monkeypatch.setattr(lifecycle, "resume_after_start", resume)
-
-    async def settle():
-        task = await lifecycle._recover_after_start(lifecycle.Activity(SimpleNamespace(state=SimpleNamespace())),
-                                                    recovery, idle_exit=True)
+    async def check_cutoff():
+        task = await lifecycle._recover_after_start(activity, recovery, idle_exit=True)
         assert task is not None
+        assert await asyncio.to_thread(recovery.sweeps_ready.wait, 5)
+        assert entered.is_set() and not release.is_set()
+        assert not task.done()
+        feed = events.Feed(db, panes=list, recovery=recovery)
+        feed._git_sweep(clock[0])
+        assert batches == [["w-lead", "w-peer"]]
+        release.set()
         await task
 
-    asyncio.run(settle())
+    try:
+        asyncio.run(check_cutoff())
+    finally:
+        release.set()
 
-    assert recovery.progress() is not None
-    assert recovery.sweeps_ready.is_set()
-    feed = events.Feed(db, panes=list, recovery=recovery)
-    feed._git_sweep(clock[0])
-    assert batches == [["w"]]
+    assert recovery.idle.is_set()

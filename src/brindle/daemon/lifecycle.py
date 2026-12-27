@@ -795,6 +795,7 @@ class Recovery:
         self.outcomes: dict[str, str] = {}   # per expected root: released, failed, skipped or finished
         self.root_ids: set[str] = set()      # roots tracked in progress()["roots"] for this start
         self.head = threading.Event()   # the first session is back (or its turn ended): the rest may start
+        self.head_lock = threading.Lock()  # short event bookkeeping; never held across recovery record writes
         self.lanes: deque[list[dict]] = deque()     # those whose turn hasn't begun, under lock
         self.total = 0                  # how many entries the record had
         self.handed_over = False        # stop has returned: the record is the way out's now
@@ -1200,6 +1201,7 @@ def _join(threads: list[threading.Thread], recovery: Recovery, headed: Callable[
             finished, since = left, time.monotonic()
         wait = since + RESUME_STALL - time.monotonic()
         if wait <= 0:
+            recovery.sweeps_ready.set()
             if len(alive) > 1 and headed():
                 log.warning("brindle: viewed session stalled for %gs; starting other recovery lanes", RESUME_STALL)
                 since = time.monotonic()
@@ -1350,7 +1352,7 @@ def _resume_after_start(recovery: Recovery | None = None) -> list[str]:
             recovery.head.set()
 
         def headed() -> bool:
-            with recovery.lock:
+            with recovery.head_lock:
                 if recovery.head.is_set() or recovery.stopping.is_set():
                     return False
                 marks["head"] = recovery.at()
