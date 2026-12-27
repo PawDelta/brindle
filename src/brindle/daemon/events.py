@@ -413,7 +413,7 @@ class Feed:
         batch: list[str] | None = None
         more = False
         recovery = self._recovery
-        if recovery is not None and not recovery.sweeps_ready.is_set():
+        if recovery is not None and not recovery.sweeps_open(now):
             return []
         with shared.lock:
             if now >= shared.git_due and not shared.sweeping:

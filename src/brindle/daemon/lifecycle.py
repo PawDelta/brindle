@@ -795,7 +795,6 @@ class Recovery:
         self.outcomes: dict[str, str] = {}   # per expected root: released, failed, skipped or finished
         self.root_ids: set[str] = set()      # roots tracked in progress()["roots"] for this start
         self.head = threading.Event()   # the first session is back (or its turn ended): the rest may start
-        self.head_lock = threading.Lock()  # short event bookkeeping; never held across recovery record writes
         self.lanes: deque[list[dict]] = deque()     # those whose turn hasn't begun, under lock
         self.total = 0                  # how many entries the record had
         self.handed_over = False        # stop has returned: the record is the way out's now
@@ -922,6 +921,16 @@ class Recovery:
                     "pending": [e["id"] for e in self.record if e["id"] not in self.released],
                     "roots": {rid: self.outcomes.get(rid, "pending") for rid in sorted(tracked)},
                     "finished": sorted(tracked - pending_ids)}
+
+    def sweeps_open(self, now: float | None = None) -> bool:
+        """Whether background checks may run, without taking the recovery lock.
+
+        A resume record write can hold ``lock`` across I/O, so sweep callers use
+        this event/deadline instead of ``progress()``. The deadline is the
+        existing stall bound from recovery start, even if recovery is stuck
+        before its coordinator can clean up.
+        """
+        return self.sweeps_ready.is_set() or (time.monotonic() if now is None else now) >= self.born + RESUME_STALL
 
     @contextmanager
     def launching(self):
@@ -1201,7 +1210,6 @@ def _join(threads: list[threading.Thread], recovery: Recovery, headed: Callable[
             finished, since = left, time.monotonic()
         wait = since + RESUME_STALL - time.monotonic()
         if wait <= 0:
-            recovery.sweeps_ready.set()
             if len(alive) > 1 and headed():
                 log.warning("brindle: viewed session stalled for %gs; starting other recovery lanes", RESUME_STALL)
                 since = time.monotonic()
@@ -1352,7 +1360,7 @@ def _resume_after_start(recovery: Recovery | None = None) -> list[str]:
             recovery.head.set()
 
         def headed() -> bool:
-            with recovery.head_lock:
+            with recovery.lock:
                 if recovery.head.is_set() or recovery.stopping.is_set():
                     return False
                 marks["head"] = recovery.at()
@@ -1578,7 +1586,7 @@ async def _watch(server, activity: Activity, idle_exit: bool, *,
         except Exception:  # noqa: BLE001 - health logging must never stop the watch
             log.debug("brindle: couldn't record the daemon's health", exc_info=True)
         recovery = getattr(activity.state, "recovery", None)
-        if recovery is None or recovery.sweeps_ready.is_set():
+        if recovery is None or recovery.sweeps_open(clock()):
             with spawn.waits_for_room():                # background work: it waits for room
                 await asyncio.to_thread(sweep_timing.run, "readiness", ready.sweep_safely)
         await asyncio.to_thread(_purge_typed_words)
