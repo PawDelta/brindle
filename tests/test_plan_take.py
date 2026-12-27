@@ -257,6 +257,8 @@ def test_a_build_stopped_after_its_claim_is_resumed_by_the_next_sync(db, board, 
         po.at_sync(db, pid, {"rev": 3, "ownership": held})
     pid, root = db.conn.execute("SELECT id, root_id FROM plans WHERE library_doc_id=?", (DOC,)).fetchone()
     assert board.sessions == [root] and briefs(db, root) == 1
+    assert db.conn.execute("SELECT i.sender_id FROM inbox i JOIN plan_messages p ON p.message_id=i.id "
+                           "WHERE i.agent_id=? AND p.plan_id=?", (root, pid)).fetchone()["sender_id"] is None
     po.resume_imports(db)                        # nothing left to resume: nothing done twice
     po.at_sync(db, pid, {"rev": 3, "ownership": held})
     assert (len(board.sessions), briefs(db, root)) == (1, 1)

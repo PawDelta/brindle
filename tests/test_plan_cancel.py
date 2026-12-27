@@ -7,8 +7,9 @@ import asyncio
 import pytest
 from starlette.testclient import TestClient
 
-from brindle import mcp_server, plans, tasks, visual_offers
+from brindle import bus, mcp_server, plans, tasks, visual_offers
 from brindle.daemon.app import build_app
+from brindle.db import PERSON_SENDER
 from test_plans import AUTH, ONE, PLAN, TOKEN, _shared, work, messages, session, library  # noqa: F401 - fixtures
 
 
@@ -42,6 +43,12 @@ def test_cancelled_plan_keeps_its_held_tasks_queued_and_names_them(how, db, sess
 
     said = messages(db)[-1]
     assert held.id in said and "feat/schema" in said and "build the schema" in said
+    last = db.conn.execute("SELECT id, sender_id FROM inbox WHERE agent_id=? ORDER BY id DESC LIMIT 1",
+                           (boss.id,)).fetchone()
+    expected = PERSON_SENDER if how == "person" else None
+    assert last["sender_id"] == expected
+    assert bus.tail(db, kinds=("message.queued",), root_id=boss.id)[-1]["payload"] == {
+        "message_id": last["id"], "sender_id": expected}
 
 
 @pytest.mark.variant("race: a cancel landing between an assign queuing and its reply must still hold that task")
