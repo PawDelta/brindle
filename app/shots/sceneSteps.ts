@@ -5,7 +5,7 @@
 import { need, type Step } from "./sceneReady";
 
 /* Types into a React-controlled field and tells it. */
-const typeInto = (el: HTMLInputElement | HTMLTextAreaElement, value: string) => {
+export const typeInto = (el: HTMLInputElement | HTMLTextAreaElement, value: string) => {
   const proto = el instanceof HTMLTextAreaElement ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype;
   Object.getOwnPropertyDescriptor(proto, "value")?.set?.call(el, value);
   el.dispatchEvent(new Event("input", { bubbles: true }));

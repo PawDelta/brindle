@@ -12,7 +12,7 @@ import { chatPrefs, subscribeInboxAttention, waitingCount } from "../../store/ap
 import type { ChatHere, ChatPostDTO } from "../../store/chat";
 import { chatAccountFresh, verifiedChatAccount } from "../../store/chatAccount";
 import type { AppStore } from "../../store/store";
-import { OWNERSHIP_KINDS, describeItem, isWaitingApproval, itemKey, kindLabel, prDecision } from "./items";
+import { OWNERSHIP_KINDS, describeItem, isShelfOnly, itemKey, kindLabel, prDecision } from "./items";
 import { activeRows, chatNotifies, chatPaused, partOf, type ChatPrefs } from "./queue";
 
 /* The reads an @here notification makes of its message. */
@@ -125,7 +125,7 @@ export function watchInbox(store: AppStore, sink: InboxSink, client?: ChatReader
     const body = describe(item);
     const title = item.kind === "pr_ready" ? READY_TITLE : kindLabel(item);
     if (!item.chat) {
-      sink.notify(title, body, item.kind === "pr_opened" ? item.url ?? undefined : undefined, item.root_id ?? undefined);
+      sink.notify(title, body, item.kind === "pr_opened" || item.kind === "github_review" ? item.url ?? undefined : undefined, item.root_id ?? undefined);
       return;
     }
     // Permission and a failed native toast can each outlive this account or membership.
@@ -238,7 +238,7 @@ export function watchInbox(store: AppStore, sink: InboxSink, client?: ChatReader
     }
     const prefs = chatPrefs(state);
     const canNotify = (item: InboxItemDTO) => {
-      if (isWaitingApproval(item)) return false;
+      if (isShelfOnly(item)) return false;
       if (!item.chat) return true;
       if (item.read === true && !item.chat.waiting) return false;
       if (!seenChat || !chat.on || !chat.org || chat.org !== item.chat.org || !chat.me?.sub) return false;

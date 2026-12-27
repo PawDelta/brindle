@@ -113,6 +113,12 @@ const SCENES: Record<string, Route> = {
   "inbox-plan": { screen: "inbox" },
   "inbox-related": { screen: "inbox" },
   "inbox-shelf": { screen: "inbox" },
+  "inbox-set-aside": { screen: "inbox" },
+  "inbox-set-aside-picker": { screen: "inbox" },
+  "inbox-set-aside-search": { screen: "inbox" },
+  "inbox-set-aside-chosen": { screen: "inbox" },
+  "inbox-set-aside-nobody": { screen: "inbox" },
+  "inbox-set-aside-message": { screen: "inbox" },
   "inbox-empty": { screen: "inbox" },
   "inbox-offer": { screen: "inbox" },
   "inbox-chat": { screen: "inbox" },
@@ -603,9 +609,10 @@ if (libraryScene) {
 }
 // The Inbox's frames (shots/inbox.ts): the queue, news only, all clear, loading, many items.
 const inboxScene = scene.startsWith("inbox");
+const setAsideScene = scene.startsWith("inbox-set-aside");
 if (inboxScene) {
   if (scene === "inbox-empty" || scene === "inbox-clear") daemon.data.inbox = [];
-  else if (inboxDesignSteps[scene]) prepareInboxDesign(daemon);
+  else if (inboxDesignSteps[scene]) prepareInboxDesign(daemon, setAsideScene, scene === "inbox-set-aside-message");
   else daemon.data.inbox = scene === "inbox-news" ? inboxNews : scene === "inbox-many" ? inboxMany : inboxMain;
   if (scene === "inbox-empty" && daemon.data.account?.signed_in) {
     daemon.data.account = { ...daemon.data.account, orgs: [] };
@@ -628,7 +635,7 @@ if (libraryUxScene(scene)) installLibraryUx(client, scene);
 if (libraryScene) installLibrary(client);
 if (planPartsScene(scene)) installPlanParts(client, scene);
 if (inboxScene) installThreads(client);
-if (inboxDesignSteps[scene] && scene !== "inbox-empty") installInboxThreads(client);
+if (inboxDesignSteps[scene] && scene !== "inbox-empty" && !setAsideScene) installInboxThreads(client);
 // Loading: the first inbox never arrives.
 if (scene === "inbox-loading") Object.assign(client, { inbox: () => new Promise(() => {}) });
 const sync = startSync({ client, store, connect: daemon.connect });

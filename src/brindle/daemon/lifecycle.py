@@ -1517,6 +1517,25 @@ def _stopped_listening_here(server) -> bool:
                for listener in served.sockets)
 
 
+class _InboxPoll:
+    """One watch task per source, with a full interval after each completion."""
+
+    def __init__(self, refresh: Callable[[], None], clock: Callable[[], float]):
+        self.refresh = refresh
+        self.clock = clock
+        self.due = clock()
+        self.task: asyncio.Task | None = None
+
+    def tick(self) -> None:
+        if self.task is None and self.clock() >= self.due:
+            self.task = asyncio.create_task(asyncio.to_thread(self.refresh))
+            self.task.add_done_callback(self._finished)
+
+    def _finished(self, task: asyncio.Task) -> None:
+        self.task = None
+        self.due = self.clock() + SHARED_DOCS_EVERY
+
+
 async def _watch(server, activity: Activity, idle_exit: bool, *,
                  wait=_elapse, clock=time.monotonic, parent: int | None = None) -> None:
     """The daemon's periodic checks. ``parent``: the app whose child this
@@ -1550,6 +1569,9 @@ async def _watch(server, activity: Activity, idle_exit: bool, *,
     switch_due = clock() + PROVIDER_SWITCH_EVERY
     update_policy_due = clock()
     sharing: asyncio.Task | None = None     # on its own task: a slow Library never holds up these checks
+    github = _InboxPoll(_refresh_github_reviews, clock)
+    waits = _InboxPoll(_poll_team_waits, clock)
+
     media: asyncio.Task | None = None
     release_link: asyncio.Task | None = None
     refreshing_folders: asyncio.Task | None = None
@@ -1596,6 +1618,8 @@ async def _watch(server, activity: Activity, idle_exit: bool, *,
         if clock() >= shared_due and (sharing is None or sharing.done()):
             shared_due = clock() + SHARED_DOCS_EVERY
             sharing = asyncio.create_task(asyncio.to_thread(_sync_shared_docs))
+        github.tick()
+        waits.tick()
         # Wall time advances across Mac suspension even if the watch clock does not.
         wall_now = time.time()
         if wall_now >= media_due or wall_now < media_due - media_interval:
@@ -1622,6 +1646,7 @@ async def _watch(server, activity: Activity, idle_exit: bool, *,
               and (updating is None or updating.done())
               and (media is None or media.done())
               and (release_link is None or release_link.done())
+              and github.task is None
               and time.monotonic() - activity.last >= IDLE_SECONDS
               and not await asyncio.to_thread(sweep_timing.run, "idle_exit_check", _agents_running)):
             server.should_exit = True
@@ -1874,6 +1899,45 @@ def _sync_shared_docs() -> None:
     except Exception:  # noqa: BLE001 - a sync must never stop the watch
         log.debug("brindle: couldn't sync shared plans", exc_info=True)
     _poll_review_queue()
+
+
+@sweep_timing.timed("github_reviews")
+def _refresh_github_reviews() -> None:
+    """inbox_github.refresh: it needs no brindle account, only the person's GitHub
+    sign-in; a failure is only logged."""
+    from brindle import inbox_github
+    from brindle.daemon.routes_read import listed_repos
+    from brindle.db import DB
+
+    try:
+        db = DB()
+        try:
+            inbox_github.refresh(db, listed_repos=listed_repos)
+        finally:
+            db.conn.close()
+    except Exception:  # noqa: BLE001 - a poll must never stop the watch
+        log.debug("brindle: couldn't refresh the GitHub review requests", exc_info=True)
+
+
+@sweep_timing.timed("team_waits")
+def _poll_team_waits() -> None:
+    from contextlib import closing
+
+    from brindle import inbox_team_work
+    from brindle.db import DB
+    from brindle.pro import auth, review_queue
+
+    try:
+        signin = auth.signin_generation_or_none()
+        captured = review_queue.account(include_org=True)
+        if captured is None:
+            return
+        client, sub, token, org_id = captured
+        db = DB()
+        with closing(db.conn):
+            inbox_team_work.poll(db, (client, sub, token), org=org_id, signin=signin, coalesce=True)
+    except Exception:  # noqa: BLE001 - a poll must never stop the watch
+        log.debug("brindle: couldn't poll Team chat waits", exc_info=True)
 
 
 @sweep_timing.timed("share_invites")
