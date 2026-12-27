@@ -35636,6 +35636,10 @@
       "path": "/v1/kept-visuals/{id}/html"
     },
     {
+      "method": "GET",
+      "path": "/v1/kept-visuals/{id}/versions"
+    },
+    {
       "method": "DELETE",
       "path": "/v1/keys/{name}"
     },

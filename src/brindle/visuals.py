@@ -20,6 +20,7 @@ capability) until it ships: tools and routes refuse, the Inbox shows nothing."""
 from __future__ import annotations
 
 import json
+import hashlib
 import logging
 import os
 import re
@@ -32,7 +33,7 @@ from html.parser import HTMLParser
 from pathlib import Path
 from typing import Any
 
-from brindle import bus, paths, providers, redact
+from brindle import bus, paths, providers, redact, textdiff
 from brindle.db import DB, Agent, Workspace
 from brindle.service.errors import ServiceError
 
@@ -849,6 +850,69 @@ def _current_page(db: DB, v: dict) -> str:
     return page(db, v["id"], str(v["rev"])).read_text(encoding="utf-8")
 
 
+def _version_payload(before: str | None, after: str) -> str:
+    """A full first version, then only changed spans from the previous saved text."""
+    if before is None:
+        return after
+    changes = [[a, b, after[x:y]] for tag, a, b, x, y in textdiff.opcodes(before, after) if tag != "equal"]
+    return json.dumps(changes, ensure_ascii=False, separators=(",", ":"))
+
+
+def _saved_text(db: DB, visual_id: str) -> str | None:
+    rows = db.conn.execute("SELECT saved, checksum, payload FROM kept_visual_versions WHERE visual_id=? ORDER BY rev",
+                           (visual_id,)).fetchall()
+    value = None
+    for row in rows:
+        if not row["saved"]:
+            continue
+        if value is None:
+            value = row["payload"]
+        else:
+            changes = json.loads(row["payload"])
+            out, at = [], 0
+            for start, end, replacement in changes:
+                out.append(value[at:start])
+                out.append(replacement)
+                at = end
+            out.append(value[at:])
+            value = "".join(out)
+        if hashlib.sha256(value.encode("utf-8")).hexdigest() != row["checksum"]:
+            raise RuntimeError("kept visual version checksum mismatch")
+    return value
+
+
+def _save_kept_versions(db: DB, c, v: dict, repo: str, current_html: str, at: float) -> None:
+    """Append all still-available source revisions, refusing each secret-bearing page."""
+    if v["kind"] == "plan":
+        from brindle import plan_docs, plans
+
+        revisions = []
+        for r in c.execute("SELECT rev, author, COALESCE(title, ?) AS title, markdown"
+                           " FROM plan_revisions WHERE plan_id=? ORDER BY rev", (v["title"], v["id"])):
+            revisions.append((r["rev"], r["author"], plans._page(r["title"], r["markdown"])))
+        if not revisions and v["rev"]:
+            revisions.append((v["rev"], v["by_agent"], current_html))
+    else:
+        revisions = []
+        for rev in range(1, v["rev"] + 1):
+            source = page_path(v["repo_root"], v["root_id"], v["id"], rev)
+            if source.is_file():
+                author = v["by_agent"] if rev == v["rev"] else None
+                revisions.append((rev, author, source.read_text(encoding="utf-8")))
+    existing = {row[0] for row in c.execute("SELECT rev FROM kept_visual_versions WHERE visual_id=?", (v["id"],))}
+    previous = _saved_text(db, v["id"])
+    for rev, author, content in revisions:
+        if rev in existing:
+            continue
+        refused = secret_finding(content, "the page") is not None
+        checksum = hashlib.sha256(content.encode("utf-8")).hexdigest() if not refused else None
+        payload = _version_payload(previous, content) if not refused else None
+        c.execute("INSERT INTO kept_visual_versions (visual_id, rev, at, by, saved, checksum, payload)"
+                  " VALUES (?,?,?,?,?,?,?)", (v["id"], rev, at, author, int(not refused), checksum, payload))
+        if not refused:
+            previous = content
+
+
 def refresh_kept(db: DB, visual_id: str) -> None:
     """Bring a kept copy up to the visual's current content; one that isn't
     kept is left alone. Called once a change is saved, which a copy that can't
@@ -864,15 +928,16 @@ def refresh_stale_kept(db: DB) -> None:
     """Bring every kept copy that is behind up to date, for the daemon's background pass:
     text typed in a plan's live draft (too often to copy at each keystroke), a draft
     discarded, an as-built version, and a copy an earlier refresh couldn't write."""
-    for row in db.conn.execute("SELECT k.id, k.repo, k.rev AS kept_rev, v.rev, v.kind FROM kept_visuals k"
+    for row in db.conn.execute("SELECT k.id, k.repo, k.title AS kept_title, k.rev AS kept_rev, k.answer AS kept_answer,"
+                               " v.rev, v.kind, v.title, v.answer, v.by_agent FROM kept_visuals k"
                                " JOIN visuals v ON v.id=k.id").fetchall():
         try:
-            if row["kind"] == "plan":       # its text changes without a new revision of its page
-                path = kept_path(row["repo"], row["id"])
-                behind = (not path.is_file()
-                          or path.read_bytes() != _current_page(db, get(db, row["id"])).encode("utf-8"))
-            else:
-                behind = row["kept_rev"] != row["rev"]
+            path = kept_path(row["repo"], row["id"])
+            v = get(db, row["id"])
+            current = _current_page(db, v)
+            answer = json.dumps(v["answer"]) if v["answer"] else None
+            behind = (not path.is_file() or row["kept_title"] != row["title"] or row["kept_rev"] != row["rev"]
+                      or row["kept_answer"] != answer or path.read_bytes() != current.encode("utf-8"))
             if behind:
                 keep(db, row["id"], refresh=True)
         except Exception:  # noqa: BLE001 - one copy's failure doesn't stop the rest; the next pass tries again
@@ -886,34 +951,50 @@ def keep(db: DB, visual_id: str, *, refresh: bool = False) -> dict:
     that already matches is left as it is: a comment on a plan changes no text."""
     # Read and copy under the same writer lock as answers, revisions and
     # Unkeep, so the page and row always describe the same saved state.
-    with db.tx() as c:
-        v = get(db, visual_id)
-        _unlocked(v["root_id"])
-        had = c.execute("SELECT repo, title, rev, answer FROM kept_visuals WHERE id=?", (v["id"],)).fetchone()
-        if refresh and (had is None or not Path(had["repo"]).is_dir()):
-            return v
-        # A plan can move to another repo; its kept copy stays where its row says.
-        repo = had["repo"] if had else v["repo_root"]
-        html = _current_page(db, v)
-        answer = json.dumps(v["answer"]) if v["answer"] else None
-        path = kept_path(repo, v["id"])
-        if (refresh and (had["title"], had["rev"], had["answer"]) == (v["title"], v["rev"], answer)
-                and path.is_file() and path.read_bytes() == html.encode("utf-8")):
-            return v
-        # Everything the kept copy stores, scanned again before anything is written.
-        # The session's name is resolved once, scanned, and that same value stored.
-        name = _session_name(db, v["root_id"])
-        _refuse_secrets([("the page", html), ("the title", v["title"]),
-                         ("the answer's note", (v["answer"] or {}).get("note")), ("the session's name", name)])
-        _private_dir(kept_root(repo).parent)
-        _write_atomic(path, html.encode("utf-8"))
-        now = time.time()
-        c.execute("INSERT INTO kept_visuals (id, title, from_session, from_session_name, repo, rev, answer,"
-                  " kept_at) VALUES (?,?,?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET title=excluded.title,"
-                  " rev=excluded.rev, answer=excluded.answer",
-                  (v["id"], v["title"], v["root_id"], name, repo,
-                   v["rev"], answer, now))
-        c.execute("UPDATE visuals SET kept_at=COALESCE(kept_at, ?) WHERE id=?", (now, v["id"]))
+    path = None
+    old_page = None
+    wrote_page = False
+    try:
+        with db.tx() as c:
+            v = get(db, visual_id)
+            _unlocked(v["root_id"])
+            had = c.execute("SELECT repo, title, rev, answer FROM kept_visuals WHERE id=?", (v["id"],)).fetchone()
+            if refresh and (had is None or not Path(had["repo"]).is_dir()):
+                return v
+            repo = had["repo"] if had else v["repo_root"]
+            html = _current_page(db, v)
+            answer = json.dumps(v["answer"]) if v["answer"] else None
+            path = kept_path(repo, v["id"])
+            if (refresh and (had["title"], had["rev"], had["answer"]) == (v["title"], v["rev"], answer)
+                    and path.is_file() and path.read_bytes() == html.encode("utf-8")):
+                return v
+            name = _session_name(db, v["root_id"])
+            _refuse_secrets([("the title", v["title"]),
+                             ("the answer's note", (v["answer"] or {}).get("note")), ("the session's name", name)])
+            refused_page = secret_finding(html, "the page") is not None
+            old_page = path.read_bytes() if path.is_file() else None
+            now = time.time()
+            _private_dir(kept_root(repo).parent)
+            if not refused_page:
+                _write_atomic(path, html.encode("utf-8"))
+                wrote_page = True
+            if not refused_page or had is None:
+                # The unsafe revision is recorded below, but an existing
+                # bookmark's metadata and last saved page stay together.
+                c.execute("INSERT INTO kept_visuals (id, title, from_session, from_session_name, repo, rev, answer,"
+                          " kept_at) VALUES (?,?,?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET title=excluded.title,"
+                          " rev=excluded.rev, answer=excluded.answer",
+                          (v["id"], v["title"], v["root_id"], name, repo,
+                           v["rev"], answer, now))
+            _save_kept_versions(db, c, v, repo, html, now)
+            c.execute("UPDATE visuals SET kept_at=COALESCE(kept_at, ?) WHERE id=?", (now, v["id"]))
+    except BaseException:
+        if wrote_page and path is not None:
+            if old_page is None:
+                path.unlink(missing_ok=True)
+            else:
+                _write_atomic(path, old_page)
+        raise
     bus.publish(db, "visual.kept", repo_root=v["repo_root"], root_id=v["root_id"], visual=v["id"], kept=True)
     return get(db, v["id"])
 
@@ -957,8 +1038,39 @@ def kept_to_dto(k: dict) -> dict:
     ).to_json()
 
 
-def kept_page(db: DB, kept_id: str) -> Path:
+def kept_versions(db: DB, kept_id: str) -> list[dict]:
+    get_kept(db, kept_id)
+    return [{**dict(row), "saved": bool(row["saved"])} for row in db.conn.execute(
+        "SELECT rev, at, by, saved FROM kept_visual_versions WHERE visual_id=? ORDER BY rev DESC", (kept_id,))]
+
+
+def kept_page(db: DB, kept_id: str, rev: int | None = None) -> Path | bytes:
     k = get_kept(db, kept_id)
+    if rev is not None:
+        row = db.conn.execute("SELECT saved FROM kept_visual_versions WHERE visual_id=? AND rev=?",
+                              (kept_id, rev)).fetchone()
+        if row is None or not row["saved"]:
+            raise ServiceError("not_found", "no such saved kept version", 404)
+        rows = db.conn.execute("SELECT rev, saved, checksum, payload FROM kept_visual_versions"
+                               " WHERE visual_id=? AND rev<=? ORDER BY rev", (kept_id, rev)).fetchall()
+        value = None
+        for item in rows:
+            if not item["saved"]:
+                continue
+            if value is None:
+                value = item["payload"]
+            else:
+                out, at = [], 0
+                for start, end, replacement in json.loads(item["payload"]):
+                    out.extend((value[at:start], replacement))
+                    at = end
+                out.append(value[at:])
+                value = "".join(out)
+            if hashlib.sha256(value.encode("utf-8")).hexdigest() != item["checksum"]:
+                raise RuntimeError("kept visual version checksum mismatch")
+        if value is None:
+            raise ServiceError("not_found", "no such saved kept version", 404)
+        return value.encode("utf-8")
     path = kept_path(k["repo"], k["id"])
     if not path.is_file():
         raise ServiceError("not_found", "the kept page is gone", 404)
