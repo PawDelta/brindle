@@ -1865,12 +1865,15 @@ def _decide_locked(db: DB, org: str, sub: str, link: Any, want: Any, conv: str |
         return _decide_proposal(db, org, sub, link, suggestion, card, want)
     if want.action == "add" and want.scope is None:
         raise ServiceError("invalid", "adding a rule names its scope")
-    # A team suggestion is decided without a conversation: the server answers one with a 409. Listed and
-    # undecided, its repository must be checked out here before the server decides it; a decided one is
-    # not listed, and the server answers that.
-    rule = _team_suggestion(link, suggestion)
-    root = None
-    if want.action == "add" and want.scope == "repo" and rule:
+    # A team suggestion is decided without a conversation: the server answers one with a 409. A repo Add
+    # needs its repository from the server's undecided list and a checkout here before the server decides,
+    # so a decision made meanwhile (or a stale Library) is refused without touching the server's record.
+    rule, root = {}, None
+    if want.action == "add" and want.scope == "repo":
+        rule = _team_suggestion(link, suggestion)
+        if not rule:
+            raise ServiceError("already_decided", "this suggestion is no longer open: the Library shows the "
+                                                  "team's current list", 409)
         root = _checkout_of(db, rule.get("repo"))
         if root is None:
             raise ServiceError("no_checkout", "this machine has no checkout of that repository: open it here, "
@@ -1878,12 +1881,7 @@ def _decide_locked(db: DB, org: str, sub: str, link: Any, want: Any, conv: str |
     got = _server(link.api.decide, suggestion, want.model_dump(exclude_none=True, exclude={"conv"}))
     committed = None
     apply = got.get("apply_in_repo") if isinstance(got.get("apply_in_repo"), dict) else None
-    if apply and root is None:
-        root = _checkout_of(db, apply.get("repo"))
-        if root is None:
-            raise ServiceError("no_checkout", "the rule is decided, but this machine has no checkout of that "
-                                              "repository to write it in", 409)
-    if apply:
+    if apply and root:
         reviews = rule.get("branches")
         committed = str(learned_rules.write_team_rule(db, root, suggestion, str(apply.get("text") or want.text or ""),
                                                       reviews if isinstance(reviews, int) else 0))

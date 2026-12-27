@@ -1893,18 +1893,27 @@ def test_a_new_team_suggestion_added_for_one_repository_is_written_in_its_checko
     listed = {"suggestions": [{"suggestion": "sg_new", "text": "Pin the parser.", "repo": "github.com/acme/search",
                                "branches": 2, "people": [], "at": 1}]}
     monkeypatch.setattr(api, "suggestions", lambda: listed, raising=False)
-    from brindle import chat_cache
-
-    # The conversation is cached, but holds no card for this suggestion: only the server's list names it.
-    chat_cache.apply_events(db, ORG, CONV, [{"t": "message", "seq": 1, "id": f"{CONV}:1", "at": 1, "kind": "message",
-                                             "text": "hello", "by": {"kind": "brindle"}}])
     checkout = _checkout(db, tmp_path)
     client = TestClient(Starlette(routes=CHAT_ROUTES))
     added = client.post("/v1/chat/suggestions/sg_new/decide",
-                        json={"action": "add", "scope": "repo", "text": "Pin the parser.", "expect_undecided": True,
-                              "conv": CONV})
+                        json={"action": "add", "scope": "repo", "text": "Pin the parser.", "expect_undecided": True})
     assert added.status_code == 200, added.text
     assert Path(added.json()["committed"]).resolve().is_relative_to(checkout.resolve())
+
+
+def test_a_repo_add_for_a_suggestion_no_longer_listed_is_refused_before_the_server_decides(db, tmp_path, monkeypatch):
+    """A Library that still shows a suggestion a teammate has since decided or undone: its repo Add is refused
+    without asking the server, so the team's decision is left as it is."""
+    api = ProposalsApi()
+    signed_in(monkeypatch, api)
+    monkeypatch.setattr(api, "suggestions", lambda: {"suggestions": []}, raising=False)
+    asked: list[dict] = []
+    monkeypatch.setattr(api, "decide", lambda suggestion, body: asked.append(body) or {"decided": "added"})
+    client = TestClient(Starlette(routes=CHAT_ROUTES))
+    refused = client.post("/v1/chat/suggestions/sg_gone/decide",
+                          json={"action": "add", "scope": "repo", "text": "Pin the parser.", "expect_undecided": True})
+    assert (refused.status_code, refused.json()["error"]["code"]) == (409, "already_decided")
+    assert asked == []
 
 
 def test_a_team_suggestion_is_listed_until_decided_and_undone(db, tmp_path, monkeypatch):
