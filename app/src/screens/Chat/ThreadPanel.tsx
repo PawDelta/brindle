@@ -13,7 +13,7 @@ import { Composer, useDraftLink, useDraftText } from "../Session/Chat/Composer";
 import type { MentionScope } from "../Session/Visuals/Mentions";
 import { RailShell, railIconButton } from "../Session/Visuals/ReviewRail";
 import { LinkNotice, useReadMarker } from "./ChannelView";
-import { LibraryLink, isLinkablePlan, planMentions, type LinkableDocs } from "./LibraryLink";
+import { LibraryLink, planMentions, type LinkableDocs } from "./LibraryLink";
 import { MessageList, type Chosen } from "./MessageList";
 import { isTeamSuggestion } from "./RuleSuggestion";
 import { MessageRow } from "./MessageRow";
@@ -49,7 +49,6 @@ export function ThreadPanel({ client, conv, root, people, linkable, at, onClose,
   const w = hold.window;
   const count = first?.replies;
   const row = useAppState((s) => s.chat.convs[conv]);
-  const channel = row?.type === "channel";
   const titleOf = useConvTitle();
   // The thread's own marker (the root goes with it), kept apart from the channel's.
   const markRead = useReadMarker(client, { conv }, root);
@@ -97,10 +96,10 @@ export function ThreadPanel({ client, conv, root, people, linkable, at, onClose,
         empty={w?.loaded && !w.stale && <p className="mt-4 text-xs text-ink-3" data-state="empty">No replies yet.</p>}
       />
       <div className="shrink-0 px-4 pb-6 pt-2">
-        <Composer compact="reply" value={text} onText={setText} onSend={send} people={channel ? planMentions(people, linkable, pickLink) : people} placeholder={row?.state === "archived" ? "This channel is read-only" : "Reply"} draftKey={draftKey} attach={false} autoFocus testId="thread-composer"
+        <Composer compact="reply" value={text} onText={setText} onSend={send} people={planMentions(people, linkable, pickLink)} placeholder={row?.state === "archived" ? "This channel is read-only" : "Reply"} draftKey={draftKey} attach={false} autoFocus testId="thread-composer"
           disabled={row?.state === "archived"}
-          above={channel && linked && isLinkablePlan(linked) && <ShareLinkedPlan key={linked.id} client={client} conv={conv} doc={linked.id} />}
-          addSlot={(visible, onClose) => <LibraryLink {...linkable} visible={visible} onClose={onClose} onLink={pickLink} disabled={row?.state === "archived"} />} />
+          above={linked && <ShareLinkedPlan key={linked.id} client={client} conv={conv} doc={linked.id} />}
+          addSlot={(visible, onClose) => <LibraryLink {...linkable} client={client} conv={conv} visible={visible} onClose={onClose} onLink={pickLink} disabled={row?.state === "archived"} />} />
       </div>
     </RailShell>
   );

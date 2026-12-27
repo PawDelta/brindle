@@ -438,6 +438,11 @@ export function Composer({ value: text, onText, onSend, busy = false, disabled =
       data-busy={busy || undefined}
       // Esc closes the open preview from wherever the focus is: the draft (where it stays), the chip or the preview.
       onKeyDown={(e) => {
+        if (compact && !disabled && e.metaKey && e.shiftKey && e.key.toLowerCase() === "l") {
+          const link = add.current?.querySelector<HTMLButtonElement>('[data-action="library-link"]');
+          if (link && !link.disabled) { e.preventDefault(); setAddOpen(true); link.click(); }
+          return;
+        }
         if (e.key !== "Escape" || preview === null) return;
         e.preventDefault();
         e.stopPropagation();
@@ -466,7 +471,7 @@ export function Composer({ value: text, onText, onSend, busy = false, disabled =
                 <span data-testid="library-linked" data-doc={linked.id}
                   className="inline-flex max-w-[260px] items-center gap-1 rounded-md border border-line px-1.5 py-0.5 text-xs text-ink-2">
                   <FileIcon size={13} className="flex-none text-ink-3" />
-                  <span className="truncate">{linked.title || "Untitled"}</span>
+                  <span className="truncate">{linked.title || "Untitled"} · {linked.kind || "Document"} · {linked.chat_stage || "Stage unknown"}</span>
                   <button type="button" aria-label="Remove the Library link" className="text-ink-3 hover:text-ink"
                     onClick={() => change(draftKey, (s) => ({ ...s, linked: null }))}><CloseIcon size={12} /></button>
                 </span>
@@ -529,7 +534,7 @@ export function Composer({ value: text, onText, onSend, busy = false, disabled =
                 <div hidden={!addOpen} data-popover={addOpen ? "" : undefined}
                   className="absolute bottom-full left-0 z-20 mb-2 w-max rounded-[4px] border border-line-strong bg-surface p-1 shadow-lg">
                   {attachButton}
-                  <div hidden={!!linked}>{addSlot?.(addOpen && !linked, closeAdd)}</div>
+                  {addSlot?.(addOpen, closeAdd)}
                 </div>
               </div>
             )}

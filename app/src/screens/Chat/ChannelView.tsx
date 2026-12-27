@@ -16,7 +16,7 @@ import type { MentionScope } from "../Session/Visuals/Mentions";
 import { useRailWidth } from "../Session/Visuals/ReviewRail";
 import { ChannelHeader } from "./ChannelHeader";
 import { conflictOf } from "./conflict";
-import { LibraryLink, isLinkablePlan, planMentions, useLinkableDocs } from "./LibraryLink";
+import { LibraryLink, planMentions, ShareLocalPlan, useLinkableDocs } from "./LibraryLink";
 import { Members } from "./Members";
 import { MessageList, type Chosen } from "./MessageList";
 import { MessageRow } from "./MessageRow";
@@ -288,6 +288,7 @@ function Open({ client, row, thread, at, visit, navigate, folded, refresh, onLef
 
   return (
     <ChatPeopleProvider client={client} conv={conv} channel={channel ? title : undefined} head={row.head} behind={row.behind}>
+      <ShareLocalPlan client={client} sharing={linkable.sharing} closeShare={linkable.closeShare} />
       <section ref={conversation} tabIndex={-1} hidden={conversationHidden} className={conversationHidden ? "hidden" : "flex min-h-0 min-w-0 flex-1 flex-col"}
         aria-label={row.type === "channel" ? `#${title}` : title}>
         <ChannelHeader conv={row} onMembers={() => setMembers(true)}
@@ -338,9 +339,9 @@ function Open({ client, row, thread, at, visit, navigate, folded, refresh, onLef
         <div className="w-full shrink-0 px-6 pb-6 pt-2">
           <Composer compact="message" value={text} onText={setText} onSend={send}
             placeholder={row.state === "archived" ? "This channel is read-only" : `Message ${row.type === "channel" ? "#" : ""}${title}`}
-            draftKey={draftKey} disabled={row.state === "archived"} people={channel ? planMentions(people, linkable, pickLink) : people}
-            above={channel && linked && isLinkablePlan(linked) && <ShareLinkedPlan key={linked.id} client={client} conv={conv} doc={linked.id} />}
-            addSlot={(visible, onClose) => <LibraryLink {...linkable} visible={visible} onClose={onClose} onLink={pickLink} disabled={row.state === "archived"} />} />
+            draftKey={draftKey} disabled={row.state === "archived"} people={planMentions(people, linkable, pickLink)}
+            above={linked && <ShareLinkedPlan key={linked.id} client={client} conv={conv} doc={linked.id} />}
+            addSlot={(visible, onClose) => <LibraryLink {...linkable} client={client} conv={conv} channelDocs={new Set([...linkable.channelDocs, ...(w?.messages ?? []).flatMap((m) => (m.library ?? []).map((d) => d.doc))])} visible={visible} onClose={onClose} onLink={pickLink} disabled={row.state === "archived"} />} />
         </div>
       </section>
       {root !== undefined && !(folded && requestPlan) && <ThreadPanel key={root} client={client} conv={conv} root={root} people={people} linkable={linkable} at={replyAt} onClose={closeThread} folded={folded} navigate={requestNavigate} />}

@@ -101,6 +101,7 @@ const SCENES: Record<string, Route> = {
   "new-runs-on-none": { screen: "new" },
   inbox: { screen: "inbox" },
   chat: { screen: "inbox" },
+  "chat-doc-finder": { screen: "chat", conv: "c_general" },
   "chat-off": { screen: "inbox" },
   "team-brindle": { screen: "inbox" },
   "team-brindle-sam": { screen: "inbox" },
@@ -637,7 +638,12 @@ if (inboxScene) {
   else localStorage.removeItem("brindle.inbox.triage");
 }
 // Team chat (shots/teamChat.ts; app/e2e/chat.e2e.ts): a mention in #general, listed in the Inbox.
-if (scene === "chat") Object.assign(daemon.data, teamChatScene());
+if (scene === "chat" || scene === "chat-doc-finder") Object.assign(daemon.data, teamChatScene());
+if (scene === "chat-doc-finder") daemon.data.libraryDocs = [
+  { doc_id: "warmup", title: "Cold-start cache warm-up", kind: "plan", summary: "Warm the hottest key ranges before the first request.", created_by: "u_maya", updated_at: Date.now() / 1000 - 7200 },
+  { doc_id: "release", title: "Release checklist", kind: "plan", created_by: "u_jon", updated_at: Date.now() / 1000 - 86400 },
+  { doc_id: "notes", title: "First-run screens", kind: "design", created_by: "u_maya", updated_at: Date.now() / 1000 - 172800 },
+];
 // A plan's parts shared out between people (shots/planParts.ts), on the Board and in a channel's Plans panel.
 if (planPartsScene(scene)) preparePlanParts(daemon.data);
 // UC-92: the same organization with Team chat switched off; the daemon's cache was deleted with it.
@@ -814,7 +820,11 @@ const THEN: Record<string, () => void> = {
 // sceneSteps.ts (the page-only scenes) or in OPENS and THEN above; sceneReady.ts runs it and marks the page ready
 // only once the scene's screen shows what it is named after.
 void sync.idle().then(() => {
-  const step = inboxDesignSteps[scene] ?? planPartsSteps[scene] ?? STEPS[scene] ?? {};
+  const step = scene === "chat-doc-finder" ? {
+    open: "css:[aria-label='Add to message']",
+    then: () => press("css:[aria-label='Link a Library document']"),
+    shows: () => { need(document.querySelector('[aria-label="Find a Library document"]'), "document finder"); },
+  } : inboxDesignSteps[scene] ?? planPartsSteps[scene] ?? STEPS[scene] ?? {};
   runScene(
     scene,
     {
