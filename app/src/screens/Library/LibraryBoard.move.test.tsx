@@ -50,7 +50,8 @@ function daemon(start: PlanOwnershipDTO, design: object = {}, back = APPROVED) {
     designPeople: vi.fn(),
     movePlan: vi.fn(async (_id: string, to: "approved" | "shipped", expected?: string, rev?: number | null) => {
       const { moved, build } = state.ownership;
-      const newer = to === "shipped" && (rev ?? 0) < state.rev;
+      if (to === "shipped" && rev == null) throw new Error("the card named no version");
+      const newer = rev != null && rev < state.rev;
       if (newer || expected !== (moved ? "shipped" : build ? "building" : "approved")) throw new DaemonError("conflict", "it moved", 409);
       state.ownership = to === "shipped" ? SHIPPED : back;
       return { ownership: state.ownership };
@@ -90,8 +91,11 @@ it("puts a built plan back in Building when Shipped is undone", async () => {
   await waitFor(() => expect(column()).toBe("building"));
 });
 
-it("builds the newest approved version of a shipped plan, not the one that was built", async () => {
-  const shipped = { ...BUILDING, build: { ...BUILD, rev: 1 }, moved: SHIPPED.moved, can: { ...NOTHING, build: true } };
+it.each([
+  ["marked by a person", { moved: SHIPPED.moved }],
+  ["by an older record, on its build alone", { moved: null, build: { ...BUILD, rev: 1, state: "shipped" as const } }],
+])("builds the newest approved version of a plan shipped %s, not the one that was built", async (_how, mark) => {
+  const shipped = { ...BUILDING, build: { ...BUILD, rev: 1 }, ...mark, can: { ...NOTHING, build: true } };
   await board(daemon(shipped, {}, BUILDING));
   expect(column()).toBe("shipped");
 
@@ -104,7 +108,7 @@ it("doesn't ship a version approved after the card was read", async () => {
   await board(d);
   d.state.rev = 4;
   press("move-shipped");
-  await waitFor(() => expect(card().querySelector("[data-state=refused]")).not.toBeNull());
+  await waitFor(() => expect(card().querySelector("[data-state=refused]")?.getAttribute("data-code")).toBe("conflict"));
   expect(column()).toBe("approved");
 });
 

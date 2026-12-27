@@ -482,9 +482,11 @@ def _build_version(db: DB, params: dict, body: dict, reply: Any) -> Any:
 
 
 class _PersonPlanAction:
-    """A plan action of the person's that releases the plan's work: it is held until the
-    response is written (plans.ApprovalReply), so a client that never gets the reply starts
-    nothing. ``act(db, params, body, reply)`` does the action and answers with its body."""
+    """A plan action of the person's that releases the plan's work: it is held until the write of
+    the response ends (plans.ApprovalReply), so nothing starts ahead of the reply. It starts even
+    when the reply never arrived: the plan is recorded as building by then (and claimed on the
+    Library), and work held for a client that has gone would wait for good.
+    ``act(db, params, body, reply)`` does the action and answers with its body."""
 
     def __init__(self, act: Callable[[DB, dict, dict, Any], Any]) -> None:
         self.act = act

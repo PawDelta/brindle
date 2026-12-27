@@ -376,7 +376,7 @@ export const canBuildParts = (parts?: PlanPartsDTO | null): boolean => !!parts?.
 /* The revision Build sends. On a shipped plan the Library takes the newest approved one, `rev`, not the one
    that was built, which is what the parts and the build name. */
 export const buildRevOf = (ownership: PlanOwnershipDTO, rev?: number | null): number | null =>
-  (ownership.moved ? null : ownership.parts?.rev ?? ownership.build?.rev) ?? rev ?? null;
+  (ownershipState(ownership) === "shipped" ? null : ownership.parts?.rev ?? ownership.build?.rev) ?? rev ?? null;
 
 /* Build's own name: it takes only what is left once other people hold some parts. */
 export const buildLabel = (parts: PlanPartsDTO | null | undefined, viewer: Viewer) =>
