@@ -1937,6 +1937,7 @@ def test_a_repo_add_for_a_suggestion_no_longer_listed_is_refused_before_the_serv
     ("lost_reply", 503),
     pytest.param("first_send_refused", 429, marks=pytest.mark.variant("the first send has no definitive refusal")),
     pytest.param("replay_refused", 503, marks=pytest.mark.variant("a rate limit cannot erase an earlier acceptance")),
+    pytest.param("proxy_refused", 503, marks=pytest.mark.variant("a proxy refusal cannot erase an earlier acceptance")),
     ("not_now", 403),
     ("empty_reply", 502),
     ("stopped", 500),
@@ -1969,6 +1970,8 @@ def test_repository_add_recovers_a_durable_decision(db, tmp_path, monkeypatch, o
         calls += 1
         if (outcome, calls) in (("first_send_refused", 1), ("replay_refused", 2)):
             raise chat_link.ChatError(429, "rate_limited")
+        if outcome == "proxy_refused" and calls == 2:
+            raise chat_link.ChatError(404, "http_404")
         if decision and (decision != "our_add" or body != accepted_body):
             raise chat_link.ChatError(409, "already_decided", reply={"decision": decision})
         if decision:
@@ -1986,7 +1989,7 @@ def test_repository_add_recovers_a_durable_decision(db, tmp_path, monkeypatch, o
         answer = {"decided": "add", "apply_in_repo": {"repo": rule["repo"],
                   "text": applied_text if outcome == "write_failed" or (outcome == "undone_after_write_failed" and calls == 1)
                   else body.get("text", rule["text"])}}
-        if outcome in ("lost_reply", "replay_refused", "colleague_added", "checkout_removed") and calls == 1:
+        if outcome in ("lost_reply", "replay_refused", "proxy_refused", "colleague_added", "checkout_removed") and calls == 1:
             raise TransportError("lost reply")
         if outcome == "stopped" and calls == 1:
             raise OSError("daemon stopped before recording the reply")
@@ -2036,6 +2039,11 @@ def test_repository_add_recovers_a_durable_decision(db, tmp_path, monkeypatch, o
         assert added.status_code == 429
         assert not learned_rules.written_team_rule(str(checkout), "sg_1")
         added = client.post("/v1/chat/suggestions/sg_1/decide", json=body)
+    if outcome == "proxy_refused":
+        assert added.status_code == 404
+        assert client.get("/v1/chat/suggestions").json()["suggestions"]
+        assert not learned_rules.written_team_rule(str(checkout), "sg_1")
+        added = client.post("/v1/chat/suggestions/sg_1/decide", json=body)
     if outcome not in ("not_now", "colleague_added"):
         assert added.status_code == 200, added.text
 
@@ -2047,7 +2055,7 @@ def test_repository_add_recovers_a_durable_decision(db, tmp_path, monkeypatch, o
     assert client.get("/v1/chat/suggestions").status_code == 200
     if outcome == "colleague_added":
         assert db.chat_intent(ORG, api.sub, "suggestion:sg_1") is None
-    assert calls == {"replay_refused": 3}.get(outcome, 2)
+    assert calls == {"replay_refused": 3, "proxy_refused": 3}.get(outcome, 2)
 
 
 def test_a_team_suggestion_is_listed_until_decided_and_undone(db, tmp_path, monkeypatch):

@@ -739,7 +739,9 @@ def _add(kind: str) -> tuple[dict, dict]:
     pytest.param("proposal", marks=pytest.mark.variant("a proposal someone else already settled leaves no guess behind")),
     pytest.param("suggestion", marks=pytest.mark.variant("a suggestion whose add the server refuses (403) writes nothing"))])
 def test_proposal_recovery_a_refused_accept_leaves_nothing_owed_and_writes_nothing(db, recovering, kind):
-    """A refused proposal leaves nothing owed; a suggestion's 403 keeps its intent without writing a rule."""
+    """A first accept the server refuses for good (settled by someone else, or the suggestion dismissed) wrote
+    its intent down first: it must not make a later 409 read as this machine's own accept, or show a
+    completed Library proposal on the board again."""
     from brindle.daemon import routes_chat
     from brindle.service.errors import ServiceError
 
@@ -753,7 +755,7 @@ def test_proposal_recovery_a_refused_accept_leaves_nothing_owed_and_writes_nothi
         with pytest.raises(ServiceError):
             routes_chat.chat_decide(db, params, body)
     key = routes_chat._SUGGESTION_INTENT + params["suggestion"] if kind == "suggestion" else params["suggestion"]
-    assert (db.chat_intent(ORG, api.sub, key) is not None) == (kind == "suggestion")
+    assert db.chat_intent(ORG, api.sub, key) is None
     assert not (root / ".brindle" / "rules" / "learned.md").exists()
     assert "wr_doc" not in [p["proposal"] for p in routes_chat.chat_proposals(db, {"conv": CONV}, {})["proposals"]]
 
