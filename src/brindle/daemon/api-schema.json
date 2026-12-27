@@ -34938,6 +34938,18 @@
           ],
           "default": null,
           "title": "Review State"
+        },
+        "session_tokens": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Session Tokens"
         }
       },
       "required": [

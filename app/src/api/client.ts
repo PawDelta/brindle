@@ -2401,6 +2401,12 @@ export class DaemonClient {
     return this.get<WorkspaceDTO>(`${this.sessionPath(root)}/view`);
   }
 
+  /* The session's tokens so far, finished workers and reviewers included; null from an older engine.
+     Read when asked (it reads transcripts), never with the snapshot. */
+  sessionTokens(root: string) {
+    return this.get<WorkspaceDTO>(`${this.sessionPath(root)}/view`, { tokens: "1" }).then((ws) => ws.session_tokens ?? null);
+  }
+
   /* null when the session has no goal set. */
   goal(repo: string, root?: string) {
     return this.get<GoalDTO | null>("/goal", { repo, root });

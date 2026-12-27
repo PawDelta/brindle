@@ -299,6 +299,54 @@ def _provider(profile: str | None, repo_root: str) -> str | None:
         return None
 
 
+def _session_rows(db: DB, root: Agent, repo_root: str) -> tuple[list, list[HistoryEntry], set[str]]:
+    """``root``'s session in ``repo_root``: its tasks, its history rows and
+    the ids of its agents. Built from the tasks and history rows, which
+    outlive the workers' and reviewers' agent rows (removed with their
+    worktrees); a reviewer's rows are found by the branch it reviewed."""
+    ids, queue = {root.id}, [root.id]
+    while queue:
+        for child in db.children(queue.pop()):
+            ids.add(child.id)
+            queue.append(child.id)
+    every, tasks = db.list_tasks(repo_root), []
+    while True:   # a removed worker may itself have assigned work
+        found = [t for t in every if t.caller_id in ids and t not in tasks]
+        if not found:
+            break
+        tasks += found
+        ids |= {t.agent_id for t in found if t.agent_id}
+    # An unisolated task works on its caller's branch, which other sessions share.
+    branches = {t.branch for t in tasks if t.branch and t.isolate}
+    on_branch = ("worker_result", "review", "review_turn", "archived")
+    rows = [r for r in db.list_history(repo_root, None, CAP_PER_REPO)
+            if r.ts >= root.created_at and (r.agent_id in ids or (r.kind in on_branch and r.branch in branches))]
+    return tasks, rows, ids
+
+
+def session_tokens(db: DB, root: Agent) -> int:
+    """Tokens the session led by ``root`` has used so far (cache reads and
+    writes included): its supervisor, workers and reviewers, finished ones
+    too, in its repo and any attached one."""
+    from brindle import identity_lock
+
+    ws = db.get_workspace(root.workspace_id)
+    if ws is None:
+        return 0
+    total, live = 0, set()
+    for repo_root in dict.fromkeys([ws.repo_root, *(r.repo_root for r in db.session_repos(root.id))]):
+        _, rows, ids = _session_rows(db, root, repo_root)
+        total += sum(tokens_total(r.tokens) for r in rows)
+        live |= ids | {r.agent_id for r in rows if r.agent_id}
+    for agent_id in live:   # plus what no row has counted yet
+        a = db.get_agent(agent_id)
+        if a is None or identity_lock.locked_by(a.id):
+            continue
+        delta, _ = _delta(db, a.id, a.transcript_path, agent_usage(db, a))
+        total += delta.total if delta else 0
+    return total
+
+
 def share_card(db: DB, root_id: str) -> str:
     """A few plain lines about one session, to paste into Slack or a post:
     the goal, milestones verified, workers, merges, reviews, time and tokens.
@@ -312,16 +360,8 @@ def share_card(db: DB, root_id: str) -> str:
     ws = db.get_workspace(root.workspace_id) if root else None
     if root is None or ws is None:
         raise KeyError(f"no session {root_id}")
-    callers, queue = {root_id}, [root_id]
-    while queue:
-        for child in db.children(queue.pop()):
-            callers.add(child.id)
-            queue.append(child.id)
-    tasks = [t for t in db.list_tasks(ws.repo_root)
-             if t.caller_id in callers and t.agent_id and t.state in ("started", "merged")]
-    branches = {t.branch for t in tasks if t.branch}
-    rows = [r for r in db.list_history(ws.repo_root, None, CAP_PER_REPO)
-            if r.ts >= root.created_at and (r.agent_id in callers or r.branch in branches)]
+    tasks, rows, _ = _session_rows(db, root, ws.repo_root)
+    tasks = [t for t in tasks if t.agent_id and t.state in ("started", "merged")]
 
     lines = [f"brindle session · {os.path.basename(ws.repo_root)} · "
              f"{time.strftime('%Y-%m-%d', time.localtime(root.created_at))}"]

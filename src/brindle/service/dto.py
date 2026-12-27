@@ -214,6 +214,8 @@ class WorkspaceDTO(_DTO):
     review_state: str | None = None
     autopilot: bool = False
     asking: str | None = None
+    # Only on GET /v1/sessions/{root}/view?tokens=1 (history.session_tokens).
+    session_tokens: int | None = None
 
 
 class QuotaWaitDTO(_DTO):

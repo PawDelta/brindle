@@ -181,6 +181,30 @@ def test_history_share_card(db, repo):
     assert card.splitlines()[-1] == "Built with brindle: https://getbrindle.io/"
 
 
+def test_session_tokens_count_finished_workers_and_no_other_session(db, repo, tmp_path):
+    import json
+
+    from brindle import history, workspaces
+    from brindle.db import Agent, Task
+
+    ws = workspaces.adopt_root(db, str(repo))
+    transcript = tmp_path / "sup.jsonl"
+    transcript.write_text(json.dumps({"type": "assistant", "message": {
+        "id": "m1", "model": "claude-opus-4-7", "usage": {"input_tokens": 3, "output_tokens": 4}}}) + "\n")
+    for sup, path in (("sup", str(transcript)), ("other", None)):
+        db.add_agent(Agent(sup, ws.id, "supervisor", "claude", None, "interactive", "idle", "", None, 1.0,
+                           transcript_path=path))
+    # Both workers and the reviewer are gone: only their tasks and history rows are left.
+    for tid, aid, caller, branch in (("t1", "w1", "sup", "feat/a"), ("t2", "w2", "other", "feat/b")):
+        db.add_task(Task(tid, str(repo), aid, caller, ws.id, "developer", "x", "assign", 1, branch,
+                         None, None, None, "merged", 2.0, 2.0))
+    for aid, kind, branch, n in (("w1", "worker_result", "feat/a", 100), ("r1", "review", "feat/a", 20),
+                                 ("w2", "worker_result", "feat/b", 5000), ("other", "merge", "feat/b", 9000)):
+        db.add_history(str(repo), kind, agent_id=aid, branch=branch, tokens=json.dumps({"input": n}))
+
+    assert history.session_tokens(db, db.get_agent("sup")) == 127
+
+
 def test_demo_repo_has_failing_goal(brindle_home):
     import subprocess
 

@@ -3941,4 +3941,5 @@ export interface WorkspaceDTO {
   path: string;
   review?: string | null;
   review_state?: string | null;
+  session_tokens?: number | null;
 }
