@@ -107,9 +107,9 @@ describe("simpler flow", () => {
     expect(calls).toEqual([[call, 1, 4]]);
   });
 
-  it.each([["approved", "as-built"], ["building", "as-built"], ["shipped", "shipped"]] as const)("an as-built version of a %s plan reads %s", async (phase, stage) => {
+  it.each([["approved", "as-built", null], ["building", "as-built", 3], ["shipped", "shipped", 3], ["shipped", "shipped", null]] as const)("an as-built version of a %s plan reads %s (built at %s)", async (phase, stage, built_at) => {
     const base = atPhase({ ...plan(null), state: "approved" }, phase);
-    const built = { ...base.version!, as_built: true, as_built_commit: "abc1234def" };
+    const built = { ...base.version!, as_built: true, as_built_commit: "abc1234def", built_at };
     const shown: Plan = { ...base, version: built, versions: [built] };
     const visual: VisualDTO = { id: shown.id, session: "boss", title: shown.title, by: "supervisor", kind: "plan", rev: 1, kept: false, unread: false, created_at: 1 };
     const client = { visuals: async () => [visual], markVisualRead: async () => {}, plan: async () => shown,
@@ -118,8 +118,8 @@ describe("simpler flow", () => {
     await screen.findByTestId("plan-version");
     expect(container.querySelector("[data-stage]")?.getAttribute("data-stage")).toBe(stage);
     // A version nobody built is not shown as a started build.
-    expect(!!screen.queryByTestId("plan-board-progress")).toBe(phase !== "approved");
+    expect(!!screen.queryByTestId("plan-board-progress")).toBe(built_at !== null);
     // Nor is its sharing closed as a build's is.
-    expect(container.querySelector('[role="dialog"][aria-label="Share"]')?.getAttribute("data-state") === "building").toBe(phase !== "approved");
+    expect(container.querySelector('[role="dialog"][aria-label="Share"]')?.getAttribute("data-state") === "building").toBe(built_at !== null);
   });
 });
