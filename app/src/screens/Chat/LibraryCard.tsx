@@ -20,6 +20,7 @@ function kindLabel(kind: string | undefined, plan: boolean) {
 export interface LibraryCardProps {
   link: ChatLibraryLinkDTO;
   postedPlan: boolean;
+  loading?: boolean;
   unavailable?: boolean;
   share?: ReactNode;
   review?: ChatLibraryReviewDTO | null;
@@ -31,7 +32,7 @@ export interface LibraryCardProps {
 const planButton = `${button} h-6 shrink-0 px-2 text-xs`;
 const names = new Intl.ListFormat();
 
-function PlanCard({ link, share, review, me, request, onOpen, unavailable }: LibraryCardProps): ReactElement {
+function PlanCard({ link, share, review, me, request, onOpen, loading, unavailable }: LibraryCardProps): ReactElement {
   const people = useChatPeople();
   const closed = link.access === false;
   const title = link.title || "Untitled";
@@ -63,9 +64,9 @@ function PlanCard({ link, share, review, me, request, onOpen, unavailable }: Lib
       ? `${approvedBy} has approved` : `Approved by ${approvedBy}`), parts].filter(Boolean);
 
   return (
-    <div className={`${attachmentLine} min-h-[88px] max-w-[760px] gap-x-4`} data-testid="chat-library-card"
+    <div className={`${attachmentLine} max-w-[760px] gap-x-4`} data-testid="chat-library-card" data-attachment="plan"
       data-doc={link.doc} data-access={closed ? "closed" : link.access ? "open" : "unknown"}>
-      <FileIcon size={16} className="mt-[3px] text-ink-3" />
+      <FileIcon lined size={16} className="mt-[3px] text-ink-3" />
       <div className="min-w-0">
         <div className={`${attachmentDetails} truncate`} title={head}>
           <span className="font-semibold">Plan</span>{head && <> <span className="px-1 text-ink-3">·</span> {head}</>}
@@ -73,7 +74,7 @@ function PlanCard({ link, share, review, me, request, onOpen, unavailable }: Lib
         <div className={`${attachmentTitle} truncate ${closed ? "" : "underline decoration-line-strong underline-offset-[3px]"}`} title={title}>
           {title}
         </div>
-        {!closed && <div className="mt-px h-5 truncate text-ink-2" title={link.summary ?? undefined}>
+        {(loading || (link.access && link.summary)) && <div className="mt-px h-5 truncate text-ink-2" title={link.summary ?? undefined}>
           {link.access && link.summary}
         </div>}
         <div className={`${attachmentDetails} mt-[5px] flex min-h-6 items-center gap-x-3`} data-stage={stage}>

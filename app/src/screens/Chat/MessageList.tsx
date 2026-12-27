@@ -163,7 +163,7 @@ export function MessageList({ messages: stored, pending, more, onOlder, gaps = [
           const unread = m.seq === firstUnread;
           const continued = gap === undefined && !divider && !unread && !pause && sameSender(previous?.by, m.by);
           return <div key={m.seq} ref={m.seq === newest ? lastEntry : undefined} data-message-entry data-lit={lit?.seq === m.seq || undefined} onAnimationEnd={(e) => { if (e.target === e.currentTarget) setLit(undefined); }}
-            className={`flex flex-col ${continued ? "mt-1" : pause && !divider ? "mt-6" : spacing}`}>
+            className={`flex flex-col ${continued ? "mt-1 [[data-message-entry]:has([data-attachment=plan])+&]:mt-4" : pause && !divider ? "mt-6" : spacing}`}>
             {gap !== undefined && <div className="flex justify-center py-2" data-testid="message-gap"><button type="button" className={`${quiet} text-xs`} onClick={() => onNewer?.(gap)}>Show newer messages</button></div>}
             {divider && <div className="mb-4">{divider}</div>}
             {unread && <div role="separator" aria-label="New" className="mb-4 flex items-center gap-3 text-xs font-semibold text-ink">

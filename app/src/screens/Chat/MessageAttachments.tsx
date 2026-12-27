@@ -135,7 +135,7 @@ function Library({ shown, client, navigate, author }: { shown: ChatLibraryLinkDT
   }, [client, doc, generation, store, account, current]);
   return (
     <LibraryCard link={link} postedPlan={postedPlan} me={account?.sub} review={latest?.review} request={request}
-      unavailable={!!latest && !latest.link}
+      loading={current && !latest} unavailable={!!latest && !latest.link}
       share={channel?.channel && access && author === account?.sub && <ShareLinkedPlan client={client} conv={channel.conv} doc={doc} />}
       onOpen={() => navigate({ screen: "shared-design", doc: link.doc, title: link.title ?? undefined })} />
   );
