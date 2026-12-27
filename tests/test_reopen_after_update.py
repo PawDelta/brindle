@@ -64,12 +64,16 @@ def test_git_sweep_waits_for_recovery_then_processes_open_session_first_in_batch
     feed._git_sweep(0)
 
     assert read_order == ["five", "one", "two", "three", "four"]
+    feed._git_sweep(events.GIT_SECONDS)     # only the startup sweep is batched
+    assert len(read_order) == 10
 
 
 def test_git_observations_survive_batched_sweeps_for_idle_workspaces(db, tmp_path, monkeypatch):
     from brindle import status_cache
 
-    db.add_workspace(Workspace("w", "/repo", "w", "worktree", "w", "main", str(tmp_path), None, "w", 0))
+    for name in ["w", "x", "y", "z", "last"]:     # one more than a batch
+        db.add_workspace(Workspace(name, "/repo", name, "worktree", name, "main",
+                                   str(tmp_path / name), None, name, 0))
     marker = events._CheckoutMarker(None, (), None)
     reads = []
     monkeypatch.setattr(status_cache, "upstream_ref_names", lambda *args: ())
@@ -77,11 +81,12 @@ def test_git_observations_survive_batched_sweeps_for_idle_workspaces(db, tmp_pat
     monkeypatch.setattr(events, "_read_status", lambda shared, status, ws, now, seen:
                         reads.append(now) or {"ahead": 0, "behind": 0, "dirty": 0})
 
-    feed = events.Feed(db, panes=list)
+    feed = events.Feed(db, panes=list, recovery=lifecycle.Recovery())
+    feed._git_sweep(0)
     feed._git_sweep(0)
     feed._git_sweep(5)
 
-    assert reads == [0]
+    assert reads == [0] * 5
     assert "w" in feed._changes.observed
     assert db.delete_workspace("w")
     feed._git_sweep(10)
@@ -95,9 +100,12 @@ def test_watch_and_git_feed_do_not_wait_on_recovery_record_write(db, tmp_path, m
     entered, release = threading.Event(), threading.Event()
     attempted = []
 
+    released_by_test = []
+
     def blocked_record(_entries):
         entered.set()
-        release.wait()
+        # Bounded: a caller that takes the recovery lock would otherwise hang the test.
+        released_by_test.append(release.wait(5))
         return False
 
     def resume(rec):
@@ -149,5 +157,6 @@ def test_watch_and_git_feed_do_not_wait_on_recovery_record_write(db, tmp_path, m
 
     asyncio.run(check_gates())
 
+    assert released_by_test == [True]
     assert attempted == [False]
     assert recovery.sweeps_ready.is_set()

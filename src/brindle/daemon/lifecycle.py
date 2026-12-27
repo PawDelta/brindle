@@ -792,6 +792,7 @@ class Recovery:
         self.released: set[str] = set()   # those whose chat runs: shown back while their workers come
         self.members: set[str] = set()    # all this start brings back, released or finished too (brought)
         self.lead_id: str | None = None   # the session opened before the update, for startup sweep priority
+        self.startup_swept = False        # the first git sweep was handed out: later ones aren't batched
         self.outcomes: dict[str, str] = {}   # per expected root: released, failed, skipped or finished
         self.root_ids: set[str] = set()      # roots tracked in progress()["roots"] for this start
         self.head = threading.Event()   # the first session is back (or its turn ended): the rest may start

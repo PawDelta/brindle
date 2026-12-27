@@ -417,9 +417,10 @@ class Feed:
             return []
         with shared.lock:
             if now >= shared.git_due and not shared.sweeping:
+                startup = recovery is not None and not recovery.startup_swept
                 if not shared.git_pending:
                     workspaces = self.db.find_workspaces()
-                    lead_id = getattr(recovery, "lead_id", None)
+                    lead_id = recovery.lead_id if startup else None
                     lead = self.db.get_agent(lead_id) if lead_id else None
                     if lead is not None:
                         workspaces.sort(key=lambda ws: ws.id != lead.workspace_id)
@@ -429,10 +430,12 @@ class Feed:
                                        if ws_id in current_ids}
                     shared.git = {}     # a client that joins mid-sweep hears only this new sweep
                 if shared.git_pending:
-                    count = GIT_RECOVERY_BATCH if recovery is not None else len(shared.git_pending)
+                    count = GIT_RECOVERY_BATCH if startup else len(shared.git_pending)
                     batch = shared.git_pending[:count]
                     del shared.git_pending[:count]
                     more = bool(shared.git_pending)
+                    if startup and not more:
+                        recovery.startup_swept = True
                     shared.sweeping = True
                     start_sweep = True
                 else:
