@@ -1077,7 +1077,7 @@ class ChatLink:
         self._bootstrap_accepted = 0
         self._bootstrap_lock = asyncio.Lock()
         self._epoch: dict[str, int] = {}            # moves on when one conversation's cache is deleted
-        self._denied: dict[str, tuple[int, int]] = {}       # the epoch a read was refused for: closed until its cache is deleted
+        self._denied: dict[str, tuple[int, object]] = {}    # (generation, who closed it): no saved read until deleted
         self.failed_threads: dict[str, set[tuple[str, int]]] = {}  # conversation -> (account, root)
         self._catching: dict[str, asyncio.Task] = {}
         self._again: set[str] = set()                # conversations whose head rose during a catch-up
@@ -1390,7 +1390,7 @@ class ChatLink:
         epoch = self._epoch_of(conv)
         if not live():
             return          # refused for an earlier membership
-        self._denied[conv] = epoch
+        closed = self._deny(conv)
         loop = self._loop
         if loop is None or self._stopping or loop.is_closed():
             return
@@ -1398,6 +1398,8 @@ class ChatLink:
         async def drop_current() -> None:
             if active() is self and self._epoch_of(conv) == epoch:
                 await self.drop(conv)
+            else:       # another removal got there first
+                self._lift(conv, closed)
 
         try:
             loop.call_soon_threadsafe(lambda: self._spawn(drop_current()))
@@ -2025,9 +2027,19 @@ class ChatLink:
         known = eligible()
         return lambda: known and self._epoch_of(conv) == epoch and not self.denied(conv) and eligible()
 
+    def _deny(self, conv: str) -> object:
+        closed = object()
+        self._denied[conv] = (self._gen, closed)
+        return closed
+
+    def _lift(self, conv: str, closed: object) -> None:
+        if (held := self._denied.get(conv)) is not None and held[1] is closed:
+            del self._denied[conv]
+
     def denied(self, conv: str) -> bool:
-        """The server refused a read of ``conv`` as this membership, and its cache is not deleted yet."""
-        return self._denied.get(conv) == self._epoch_of(conv)
+        """The person is out of ``conv``, by a refused read or a removal, and its cache is not deleted yet."""
+        held = self._denied.get(conv)
+        return held is not None and held[0] == self._gen
 
     def membership_unconfirmed(self, conv: str) -> bool:
         """The first bootstrap has yet to settle and this link has no removal for the conversation."""
@@ -2460,6 +2472,7 @@ class ChatLink:
     async def drop(self, conv: str) -> None:
         """The person left or was removed: nothing more is fetched for the conversation, and its cache
         is deleted before anything else happens to it (section 5.15)."""
+        closed = self._deny(conv)
         self._moved_on(conv)
         # A rejoin or reconnect during the purge must keep its own subscription.
         conn, detached = self._conn, self._detach(conv)
@@ -2469,6 +2482,7 @@ class ChatLink:
             self._conversation_removed(db, conv)
 
         await self._db(forget)
+        self._lift(conv, closed)
         await self._unsubscribe(conn, detached)
 
     def _kick_person(self) -> None:
