@@ -204,7 +204,7 @@ it("version history of a kept doc draws an inert picture only for a row near vie
   await scrollTo(rows[2], "view");
   expect(read.mock.calls).toEqual([["k_1", 2]]);
   expect(drawn(rows[2])!.getAttribute("sandbox")).toBe("");
-  expect(drawn(rows[2])!.getAttribute("srcdoc")).not.toMatch(/<script>|onclick/);
+  expect(drawn(rows[2])!.getAttribute("srcdoc")).not.toMatch(/<script|onclick/i);
   // Nothing but scripts would have drawn this one.
   await scrollTo(rows[3], "view");
   expect(drawn(rows[3])).toBeNull();

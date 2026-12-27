@@ -94,7 +94,7 @@ it("says what each version changed and expands the selected version in place", a
     const sample = { id: "sample", title: "Sample", markdown: "```js\nconst rate = 2;\n\nrate * count\n```\n\nTotal cost." };
     const star = sample.markdown.indexOf("*");
     result.revision.sections.push(sample);
-    result.changes.push({ section: sample.id, before: { ...sample, markdown: sample.markdown.replace("*", "") }, after: sample,
+    result.changes.push({ section: sample.id, before: { ...sample, markdown: sample.markdown.slice(0, star) + sample.markdown.slice(star + 1) }, after: sample,
       spans: [{ kind: "insert", start: star, end: star + 1, before_start: star, before_end: star, before: "", after: "*" }] });
     return result;
   };

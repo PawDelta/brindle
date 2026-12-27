@@ -496,15 +496,15 @@ def test_legacy_plan_bookmark_survives_same_revision_draft(db, kept_session, mon
 
 def test_secret_revision_is_listed_without_replacing_saved_page(db, kept_session, monkeypatch):
     ws, boss = kept_session
-    secret = "api_key = Zq8vR2mK7pX4tL9wB3nY6cH1"
+    refused = "api_key = Zq8vR2mK7pX4tL9wB3nY6cH1"
     board_id = visuals.publish(db, boss, "Board", "<p>Safe</p>")["id"]
     visuals.keep(db, board_id)
-    visuals.page_path(ws.repo_root, boss.id, board_id, 2).write_text(f"<p>{secret}</p>", encoding="utf-8")
+    visuals.page_path(ws.repo_root, boss.id, board_id, 2).write_text(f"<p>{refused}</p>", encoding="utf-8")
     db.conn.execute("UPDATE visuals SET rev=2 WHERE id=?", (board_id,))
 
     visual_id = _new_plan(db, boss)
     visuals.keep(db, visual_id)
-    _edit_plan(db, visual_id, secret)
+    _edit_plan(db, visual_id, refused)
     visuals.refresh_stale_kept(db)
 
     assert [(row["rev"], row["saved"]) for row in visuals.kept_versions(db, board_id)] == [(2, False), (1, True)]
@@ -558,7 +558,7 @@ def test_secret_revision_is_listed_without_replacing_saved_page(db, kept_session
 
     class RefusedDraft:
         def sections(self):
-            return {plan_docs.LEDE: secret}
+            return {plan_docs.LEDE: refused}
 
     monkeypatch.setattr(plan_docs, "draft", lambda db, p: RefusedDraft())
     visuals.refresh_kept(db, visual_id)
