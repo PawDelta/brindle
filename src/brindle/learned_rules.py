@@ -46,7 +46,6 @@ import uuid
 from collections.abc import Iterator
 from contextlib import ExitStack, contextmanager
 from dataclasses import dataclass, field
-from functools import partial
 from pathlib import Path
 from typing import Callable
 
@@ -672,15 +671,16 @@ def write_rule(repo_root: str, r: LearnedRule) -> Path:
     """Add ``r`` to learned.md: its text as an entry of the pack's prose, its
     mechanical checks merged into the pack's frontmatter lists."""
     with _pack_writer(repo_root) as path:
-        _write_rule(path, r)
-        return path
+        return _write_rule(path, r)
 
 
-def _write_rule(path: Path, r: LearnedRule, replaces: str | None = None) -> str:
-    """Write and return the new bullet, replacing the entry for ``replaces`` in the same write."""
+def _write_rule(path: Path, r: LearnedRule, replaces: str | None = None) -> Path:
+    """``replaces``: the rule id whose entry this one takes the place of, in the same write."""
     from brindle.profiles import _frontmatter, _list, _without_comment
 
     old = path.read_bytes().decode("utf-8") if path.is_file() else ""
+    if replaces:
+        old = re.sub(rf"^- .*; rule {re.escape(replaces)}\)[ \t\r]*(\n|\Z)", "", old, flags=re.M)
     eol = "\r\n" if "\r\n" in old else "\n"
     meta, body = _frontmatter(old.replace("\r\n", "\n"))
     lists = {k: list(_list(meta.get(k)) or []) for k in CHECK_KEYS}
@@ -693,12 +693,6 @@ def _write_rule(path: Path, r: LearnedRule, replaces: str | None = None) -> str:
     when = time.strftime("%Y-%m-%d", time.localtime())
     entry = (f"- {_one_line(r.rule)} (learned {when} from {task_count(r)} reviews of "
              f"{r.profile} work: {_one_line(r.title)}; rule {r.key})")
-    if replaces:
-        # Team suggestions change a prose bullet. Keep its section and its own line ending.
-        match = re.search(rf"^- [^\r\n]*; rule {re.escape(replaces)}\)[ \t]*(?=\r?$)", old, re.M)
-        if match:
-            _replace_file(path, (old[:match.start()] + entry + old[match.end():]).encode("utf-8"))
-            return entry
     if meta or old.startswith("---"):
         # splice into the pack's own text: its comments and layout stay as written
         m = re.match(r"(---[^\n]*\n)(.*?)(^---[ \t\r]*$)(.*)", old, re.S | re.M)
@@ -744,7 +738,7 @@ def _write_rule(path: Path, r: LearnedRule, replaces: str | None = None) -> str:
         body = old.strip() or "Rules brindle learned from review findings that kept recurring in this repo:"
         text = "---\n" + "\n".join(header_lines) + "\n---\n" + body + "\n" + entry + "\n"
     _replace_file(path, text.encode("utf-8"))
-    return entry
+    return path
 
 
 # -- for the supervisor ---------------------------------------------------------------------
@@ -970,6 +964,7 @@ class Team:
         still linked when it is sent (read after the index is built, which can outlast the link): True
         when sent."""
         from brindle import chat_cache
+        from brindle.pro.chat_link import cache_lock
 
         if not self.linked():
             return False
@@ -980,7 +975,9 @@ class Team:
         if not self.linked():
             return False
         self.api.push_index(index)
-        chat_cache.set_person(self.db, org, f"index:{self.address}", index["hash"])
+        with cache_lock:
+            if self.linked():
+                chat_cache.set_person(self.db, org, f"index:{self.address}", index["hash"])
         return True
 
 
@@ -1011,7 +1008,7 @@ def _team(db: DB, repo_root: str, api=None) -> Team | None:
         if not account:
             return None
         org, sub = account
-        if api is not None and api.org != org:
+        if api is not None and (api.org != org or getattr(api, "pinned_sub", None) not in (None, sub)):
             return None
         if not _same_account(db, org, sub):
             return None
@@ -1088,49 +1085,28 @@ def rules_index(repo_root: str, address: str) -> dict:
     return {"repo": address, "hash": digest, "rules": rules}
 
 
-def _restore_team_rule(db: DB, repo_root: str, written: bytes, prior: bytes | None) -> None:
-    """Undo this entry's write only while the pack still contains the exact line we wrote."""
-    with _pack_writer(repo_root) as path:
-        if not path.is_file():
-            return
-        lines = path.read_bytes().splitlines(keepends=True)
-        for i, line in enumerate(lines):
-            if line.rstrip(b"\r\n") == written:
-                lines[i] = prior + line[len(written):] if prior is not None else b""
-                break
-        else:
-            return
-        _replace_file(path, b"".join(lines))
-    push_index_quietly(db, repo_root)
-
-
 def write_team_rule(db: DB, repo_root: str, suggestion: str, text: str, reviews: int = 0) -> Path:
-    path, _ = write_team_rule_entry(db, repo_root, suggestion, text, reviews)
+    path = write_team_rule_file(repo_root, suggestion, text, reviews)
+    push_index_quietly(db, repo_root)
     return path
 
 
-def write_team_rule_entry(db: DB, repo_root: str, suggestion: str, text: str,
-                          reviews: int = 0) -> tuple[Path, Callable[[], None] | None]:
+def write_team_rule_file(repo_root: str, suggestion: str, text: str, reviews: int = 0) -> Path:
     """A suggestion a person added with scope ``repo``: written to learned.md for them to commit
-    (never committed or pushed here), then the index pushed. Safe to run again for the same suggestion:
+    (never committed or pushed here). Safe to run again for the same suggestion:
     its entry is named by the whole id. One already in the pack with this text is left as it is (a replay
     after a stop between the write and the daemon's record of it); with other text (added again after an
-    Undo, or from another channel) it is replaced. Return the pack path and, if changed, a callback
-    that restores the prior entry on a definitive refusal."""
+    Undo, or from another channel) it is replaced."""
     now = time.time()
     r = LearnedRule(repo_root=repo_root, key=suggestion, profile="team", title="suggested in Team chat",
                     rule=text, checks=None, findings="[]", branches=json.dumps(list(range(max(0, reviews)))),
                     status="accepted", created_at=now, decided_at=now)
-    restore = None
     with _pack_writer(repo_root) as path:
-        lines = path.read_bytes().splitlines() if path.is_file() else []
-        suffix = f"; rule {suggestion})".encode()
-        prior = next((line for line in lines if line.startswith(b"- ") and line.rstrip(b" \t").endswith(suffix)), None)
-        if prior is None or not prior.startswith(f"- {_one_line(text)} (learned ".encode()):
-            written = _write_rule(path, r, replaces=suggestion)
-            restore = partial(_restore_team_rule, db, repo_root, written.encode(), prior)
-    push_index_quietly(db, repo_root)
-    return path, restore
+        written = path.read_text(encoding="utf-8").splitlines() if written_team_rule(repo_root, suggestion) else []
+        same = f"- {_one_line(text)} (learned "
+        if not any(line.startswith(same) and line.endswith(f"; rule {suggestion})") for line in written):
+            _write_rule(path, r, replaces=suggestion)
+    return path
 
 
 def written_team_rule(repo_root: str, suggestion: str) -> Path | None:
