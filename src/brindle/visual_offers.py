@@ -15,7 +15,7 @@ import time
 import unicodedata
 
 from brindle import bus, config, debuglog, intent, visuals
-from brindle.db import DB, Agent, adopt_visual_grants
+from brindle.db import DB, PERSON_SENDER, Agent, adopt_visual_grants
 from brindle.service.errors import ServiceError
 
 log = logging.getLogger(__name__)
@@ -152,8 +152,10 @@ def resolve(db: DB, root: str, oid: str, accept: bool) -> dict:
         if accept:
             _grant(c, maker)
             # Queue in the same transaction as the grant: no double delivery on repeated clicks.
-            c.execute("INSERT INTO inbox (agent_id, sender_id, body, created_at, held) VALUES (?,NULL,?,?,0)",
-                      (maker, f"The person asked for a visual of: {row['question']}", time.time()))
+            mid = c.execute("INSERT INTO inbox (agent_id, sender_id, body, created_at, held) VALUES (?,?,?,?,0)",
+                            (maker, PERSON_SENDER, f"The person asked for a visual of: {row['question']}",
+                             time.time())).lastrowid
+            c.execute("INSERT INTO inbox_visual_offers (message_id) VALUES (?)", (mid,))
     if accept:
         agents.flush(db, maker)
     log.debug("visual offer %s", "accepted" if accept else "dismissed")
