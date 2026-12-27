@@ -1844,19 +1844,20 @@ def chat_decide(db: DB, params: Params, body: Body) -> dict:
     suggestion = params.get("suggestion", "")
     # One decision on a card at a time, from the first look at what it owes to its last write: a second
     # one that began meanwhile would see the first's record half made and could settle or delete it.
-    with _decision_lock((org, sub, suggestion)):
+    with _decision_lock(suggestion):
         return _decide_locked(db, org, sub, link, want, conv, suggestion)
 
 
 _decision_locks = tuple(threading.Lock() for _ in range(64))       # striped: a card's lock is its hash's
 
 
-def _decision_lock(key: tuple[str, str, str]) -> threading.Lock:
+def _decision_lock(key: str) -> threading.Lock:
     return _decision_locks[hash(key) % len(_decision_locks)]
 
 
 def _decide_locked(db: DB, org: str, sub: str, link: Any, want: Any, conv: str | None, suggestion: str) -> dict:
     from brindle import learned_rules
+    from brindle.pro.chat_link import ChatError
 
     card = _suggestion_rule(db, org, conv, suggestion, "proposal")
     if card:
@@ -1868,7 +1869,8 @@ def _decide_locked(db: DB, org: str, sub: str, link: Any, want: Any, conv: str |
     # A team suggestion is decided without a conversation: the server answers one with a 409. A repo Add
     # needs its repository from the server's undecided list and a checkout here before the server decides,
     # so a decision made meanwhile (or a stale Library) is refused without touching the server's record.
-    rule, root = {}, None
+    committed = None
+    restore = None
     if want.action == "add" and want.scope == "repo":
         rule = _team_suggestion(link, suggestion)
         if not rule:
@@ -1878,13 +1880,18 @@ def _decide_locked(db: DB, org: str, sub: str, link: Any, want: Any, conv: str |
         if root is None:
             raise ServiceError("no_checkout", "this machine has no checkout of that repository: open it here, "
                                               "or choose the channel or org scope", 409)
-    got = _server(link.api.decide, suggestion, want.model_dump(exclude_none=True, exclude={"conv"}))
-    committed = None
-    apply = got.get("apply_in_repo") if isinstance(got.get("apply_in_repo"), dict) else None
-    if apply and root:
-        reviews = rule.get("branches")
-        committed = str(learned_rules.write_team_rule(db, root, suggestion, str(apply.get("text") or want.text or ""),
-                                                      reviews if isinstance(reviews, int) else 0))
+        branches = rule.get("branches")
+        reviews = branches if isinstance(branches, int) else 0
+        text = want.text or rule["text"]
+        path, restore = learned_rules.write_team_rule_entry(db, root, suggestion, text, reviews)
+        committed = str(path)
+    try:
+        got = link.api.decide(suggestion, want.model_dump(exclude_none=True, exclude={"conv"}))
+    except ChatError as e:
+        if restore and e.status == 409 and e.code == "already_decided" and e.reply.get("decision") in (
+                "not_now", "add:org", "add:channel"):
+            restore()
+        raise _refusal(e) from None
     if got.get("rule"):
         _refetch_library(org)
     return ChatDecidedDTO(decided=got.get("decided"), rule=got.get("rule"), committed=committed).to_json()

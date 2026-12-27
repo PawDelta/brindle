@@ -105,30 +105,25 @@ function RuleForm({ rule, repos, busy, onSave, onCancel, onKeep, deleted }: {
   );
 }
 
-/* The Library's short scope choices for a suggestion (the chat card keeps its own labels): a suggestion is decided
-   here, for the whole team, so the channel is not offered. */
-const SUGGESTION_SCOPES: { id: TeamRuleScopeKind; label: (repo: string) => string }[] = [
-  { id: "repo", label: (repo) => (repo ? `Only ${repo}` : "Only this repository") },
-  { id: "org", label: () => "Every repository" },
-];
-
 /* A rule brindle suggests from the team's findings, not yet decided. */
 function SuggestedRule({ suggestion: s, busy, onAdd, onNotNow }: {
   suggestion: ChatSuggestionCard; busy: boolean;
   onAdd(scope: TeamRuleScopeKind): void;
   onNotNow(): void;
 }) {
-  const [scope, setScope] = useState<TeamRuleScopeKind>(s.repo ? "repo" : "org");
+  const [selected, setScope] = useState<TeamRuleScopeKind>("repo");
+  const scope = s.repo ? selected : "org";
   const where = [s.repo, seenOn(s)].filter(Boolean).join(" · ");
   return (
     <li className={`${card} flex flex-col gap-s1 px-s2 py-s2`} data-suggestion={s.suggestion}>
       <p className="whitespace-pre-wrap break-words text-sm">{s.text}</p>
       {where && <p className="break-words text-xs text-ink-2">{where}</p>}
       <div className="flex flex-wrap items-center gap-1.5">
-        <select className="min-h-6 max-w-full rounded-[var(--r)] border border-transparent bg-surface-2 px-1.5 py-px text-xs text-ink focus-visible:border-ink"
+        {s.repo ? <select className="min-h-6 max-w-full rounded-[var(--r)] border border-transparent bg-surface-2 px-1.5 py-px text-xs text-ink focus-visible:border-ink"
           aria-label="Applies to" value={scope} disabled={busy} onChange={(e) => setScope(e.target.value as TeamRuleScopeKind)}>
-          {SUGGESTION_SCOPES.map((o) => <option key={o.id} value={o.id}>{o.label(s.repo ?? "")}</option>)}
-        </select>
+          <option value="repo">Only {s.repo}</option>
+          <option value="org">Every repository</option>
+        </select> : <span className="text-xs text-ink-2">Every repository</span>}
         <button type="button" className={`${main} px-[9px] text-xs`} disabled={busy} onClick={() => onAdd(scope)}>Add</button>
         <button type="button" className={`${quiet} px-[9px] text-xs`} disabled={busy} onClick={onNotNow}>Not now</button>
       </div>
@@ -208,12 +203,21 @@ function AccountRules({ client, repos, canEdit, account }: TeamRulesProps & { ac
         ? { action, scope, text: s.text, expect_undecided: true }
         : { action, expect_undecided: true }, account);
       if (fresh() && action === "add" && scope) setAdded(`Added as a team rule · ${ADDED_FOR[scope](s.repo ?? "")}`);
+      readSuggestions();
+      if (action === "add") read();
     } catch (e) {
-      if (fresh()) setError(e instanceof DaemonError && e.code === "already_decided" ? ALREADY_DECIDED : plain(e instanceof Error ? e.message : String(e)));
+      if (!fresh()) return;
+      if (e instanceof DaemonError && e.code === "already_decided") {
+        readSuggestions();
+        setError(ALREADY_DECIDED);
+      } else if (e instanceof DaemonError && e.code === "version_conflict") {
+        setError("The Library changed at the same moment. Try again.");
+      } else {
+        setError(plain(e instanceof Error ? e.message : String(e)));
+      }
+    } finally {
+      if (fresh()) setBusy(false);
     }
-    if (fresh()) setBusy(false);
-    readSuggestions();
-    if (action === "add") read();   // the team rule it wrote is in the list now
   };
 
   const rules = load.state === "loaded" ? load.got.rules : [];

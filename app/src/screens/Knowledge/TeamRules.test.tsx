@@ -2,6 +2,7 @@ import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testi
 import { StrictMode } from "react";
 import { afterEach, expect, it } from "vitest";
 import { DaemonClient, type ChatSuggestionCard, type TeamRuleDTO } from "../../api/client";
+import { DaemonError } from "../../api/errors";
 import { createAppStore } from "../../store/store";
 import { StoreContext } from "../../store/useStore";
 import { BASE_URL, TOKEN } from "../../test/fakeDaemon";
@@ -69,11 +70,12 @@ const suggested = (name: string) => waitFor(() => {
 });
 
 it("suggested rules: each is listed with its repository and the people who saw it", async () => {
-  const { client } = suggesting([suggestion("s1")]);
+  const { client } = suggesting([suggestion("s1"), { ...suggestion("s2"), repo: null }]);
   openRules(client);
   const row = await suggested("s1");
   expect(row.textContent).toContain("github.com/acme/api");
   expect(row.textContent).toContain("Maya Chen");
+  expect(within(await suggested("s2")).queryByRole("combobox")).toBeNull();
 });
 
 it("suggested rules: Add decides it for the team with the scope picked, and the list drops it", async () => {
@@ -96,6 +98,16 @@ it("suggested rules: Not now decides it without a scope, and the list drops it",
   await act(async () => { fireEvent.click(within(row).getByRole("button", { name: "Not now" })); });
   expect(decisions).toEqual([["s1", { action: "not_now", expect_undecided: true }]]);
   await waitFor(() => expect(document.querySelector('[data-suggestion="s1"]')).toBeNull());
+});
+
+it("keeps a conflicting Add visible with an actionable error", async () => {
+  const { client } = suggesting([suggestion("s1")]);
+  openRules({ ...client, chatDecide: async () => { throw new DaemonError("version_conflict", "version_conflict", 409); } });
+  const row = await suggested("s1");
+  await act(async () => { fireEvent.click(within(row).getByRole("button", { name: "Add" })); });
+  expect(screen.getByRole("alert")).toBeTruthy();
+  expect(row.isConnected).toBe(true);
+  expect((within(row).getByRole("button", { name: "Add" }) as HTMLButtonElement).disabled).toBe(false);
 });
 
 it("suggested rules: nothing is shown when there are none", async () => {

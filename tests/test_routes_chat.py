@@ -1465,6 +1465,14 @@ def test_c2_a_suggestion_card_leaves_a_channel_unread_and_a_proposal_does(db, mo
     assert (row["unread"], row["unread_messages"]) == (unread, 1 if unread else 0)
 
 
+def test_search_skips_team_suggestions_before_limiting_proposals(db):
+    rules = [{"proposal": "wr_1"}, {"suggestion": "sg_1"}]
+    synced(db, "c_general", [{"t": "message", "seq": seq, "id": f"c_general:{seq}", "at": seq,
+                              "kind": "suggestion", "by": {"kind": "brindle"}, "text": "Parser", "rule": rule}
+                             for seq, rule in enumerate(rules, 1)])
+    assert [hit["seq"] for hit in chat_cache.search(db, ORG, "parser", limit=1)] == [1]
+
+
 def test_c2_a_read_marker_and_mute_show_at_once_and_leave_through_the_outbox_while_a_taken_handle_waits(monkeypatch):
     message = {"t": "message", "seq": 3, "id": "c_general:3", "at": 1, "by": {"kind": "person", "sub": "usr_jon"},
                "text": "hi"}
