@@ -7,6 +7,7 @@ import copy
 import dataclasses
 import functools
 import json
+import threading
 import time
 from types import SimpleNamespace
 
@@ -737,6 +738,7 @@ def test_required_reviewers_are_synced_in_the_background(monkeypatch):
         await asyncio.gather(*(asyncio.all_tasks() - {asyncio.current_task()}))
 
     monkeypatch.setattr(lifecycle, "_sync_shared_docs", lambda: synced.append(True))
+    monkeypatch.setattr(lifecycle, "_poll_team_waits", lambda: None)
     monkeypatch.setattr(health.Monitor, "tick", lambda *args: None)
     monkeypatch.setattr(lifecycle, "_send_share_invites", lambda: None)
     monkeypatch.setattr(lifecycle, "_provider_switch_sweep", lambda: None)
@@ -747,6 +749,120 @@ def test_required_reviewers_are_synced_in_the_background(monkeypatch):
     monkeypatch.setattr(lifecycle, "_cull_sweep", lambda: None)
     asyncio.run(watch())
     assert synced
+
+
+@pytest.mark.variant("a held read must not delay the next approval refresh")
+def test_a_blocked_github_refresh_does_not_hold_up_the_shared_plan_sweep(monkeypatch):
+    """Hold both GitHub and Team chat waits across two complete approval refreshes."""
+    from brindle import inbox_github, inbox_team, inbox_team_work, inbox_waiting
+    from brindle.daemon import health, lifecycle
+    from brindle.daemon.session_review import ReadinessWatch
+    from brindle.pro import review_queue
+
+    now, synced, approvals, seen = [0.0], [], [], {}
+    release, ticks = threading.Event(), []
+    loop, started, waits_started = None, None, None
+    waits_poll = getattr(lifecycle, "_poll_team_waits", lifecycle._poll_review_queue)
+
+    class Server:
+        should_exit = False
+
+    def runs(task):                              # the function a to_thread task is running
+        frame = task.get_coro().cr_frame
+        return frame.f_locals.get("func") if frame is not None else None
+
+    def pending(func):
+        return [t for t in asyncio.all_tasks() if runs(t) is func]
+
+    async def settle_sweeps():
+        # Only join the sweep if neither held read is inside it.
+        if pending(lifecycle._refresh_github_reviews) and pending(waits_poll) and pending(lifecycle._sync_shared_docs):
+            await asyncio.wait(pending(lifecycle._sync_shared_docs))
+
+    async def elapse(seconds):
+        now[0] += lifecycle.SHARED_DOCS_EVERY + 1
+        ticks.append(now[0])
+        if len(ticks) == 2:                      # the first GitHub refresh is blocked before the second tick
+            await started.wait()
+            await waits_started.wait()
+            await settle_sweeps()
+        if len(ticks) == 3:                      # the second sweep has run; the GitHub refresh is still blocked
+            await settle_sweeps()
+            Server.should_exit = True
+
+    def sync_open(db, **_):
+        synced.append(True)
+
+    def blocked_refresh(db, **_):
+        loop.call_soon_threadsafe(started.set)
+        release.wait()
+
+    def blocked_waits(db, signed, **_):
+        loop.call_soon_threadsafe(waits_started.set)
+        release.wait()
+
+    async def watch():
+        nonlocal loop, started, waits_started
+        loop, started, waits_started = asyncio.get_running_loop(), asyncio.Event(), asyncio.Event()
+        try:
+            await lifecycle._watch(Server(), lifecycle.Activity(build_app(TOKEN, port=8123)), False,
+                                   wait=elapse, clock=lambda: now[0])
+            await settle_sweeps()
+            seen.update(sweeps=len(synced), approvals=len(approvals),
+                        github=len(pending(lifecycle._refresh_github_reviews)), waits=len(pending(waits_poll)))
+        finally:
+            release.set()
+            await asyncio.gather(*(asyncio.all_tasks() - {asyncio.current_task()}))
+
+    monkeypatch.setattr(sd, "sync_open", sync_open)
+    monkeypatch.setattr(review_queue, "account", lambda **_: (None, "me", "token", "team"))
+    monkeypatch.setattr(review_queue, "poll", lambda **_: False)
+    monkeypatch.setattr(inbox_team, "poll", lambda *a, **kw: False)
+    monkeypatch.setattr(inbox_team_work, "poll", blocked_waits)
+    monkeypatch.setattr(inbox_waiting, "refresh", lambda *a, **kw: approvals.append(True))
+    monkeypatch.setattr(inbox_github, "refresh", blocked_refresh)
+    monkeypatch.setattr(health.Monitor, "tick", lambda *args: None)
+    monkeypatch.setattr(lifecycle, "_send_share_invites", lambda: None)
+    monkeypatch.setattr(lifecycle, "_provider_switch_sweep", lambda: None)
+    monkeypatch.setattr(lifecycle, "_provider_update_sweep", lambda refresh_policy: None)
+    monkeypatch.setattr(ReadinessWatch, "sweep_safely", lambda self: None)
+    monkeypatch.setattr(lifecycle, "_purge_typed_words", lambda: None)
+    monkeypatch.setattr(lifecycle, "_keep_codex_hook", lambda settle=0.0: None)
+    monkeypatch.setattr(lifecycle, "_cull_sweep", lambda: None)
+    asyncio.run(watch())
+    assert seen["approvals"] >= 2 and seen["sweeps"] >= 2
+    assert seen["github"] == seen["waits"] == 1
+
+
+def test_slow_github_refreshes_leave_time_for_idle_exit(monkeypatch):
+    from brindle.daemon import health, lifecycle
+
+    now, polls = 0.0, []
+    server = SimpleNamespace(should_exit=False)
+    activity = lifecycle.Activity(build_app(TOKEN, port=8123))
+    activity.open = 1
+    activity.last -= lifecycle.IDLE_SECONDS
+
+    async def run_maintenance(func, *args):
+        nonlocal now
+        if func is lifecycle._refresh_github_reviews:
+            polls.append(now)
+            now += lifecycle.SHARED_DOCS_EVERY + 1
+            if len(polls) == 2:
+                activity.open = 0
+
+    async def elapse(seconds):
+        nonlocal now
+        await asyncio.gather(*(asyncio.all_tasks() - {asyncio.current_task()}))
+        now += seconds
+        assert now < 4 * lifecycle.SHARED_DOCS_EVERY, "daemon never exited between GitHub polls"
+
+    monkeypatch.setattr(asyncio, "to_thread", run_maintenance)
+    monkeypatch.setattr(health.Monitor, "tick", lambda *args: None)
+    monkeypatch.setattr(lifecycle.upgrade.InstallWatch, "changed", lambda self: False)
+    asyncio.run(lifecycle._watch(server, activity, True, wait=elapse, clock=lambda: now))
+    assert server.should_exit and len(polls) == 2
+    assert polls[1] - polls[0] >= 2 * lifecycle.SHARED_DOCS_EVERY + 1
 
 
 def test_a_teammate_with_no_local_plan_gets_the_review_requested_card_from_the_library_queue(

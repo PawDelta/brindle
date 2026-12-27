@@ -40,6 +40,8 @@ SHARED, ACCESS = "shared_with_you", "access_requested"
 PROGRESS = "signoff_progress"       # the Inbox's own kind for a design's sign-offs ("signed_off" is the
                                     # author's local card once every sign-off is in)
 WAITING_APPROVAL = "waiting_approval"  # a local, quiet row for approval I asked for
+SENT_WORK = "sent_work_request"
+WAITS_UNAVAILABLE = "team_waits_unavailable"
 # Plan ownership (the web repo's docs/design/plan-ownership/server.md 2.5): one row per person and plan
 # (ownership:<doc_id>), a newer change replacing an older one, holding who did it ("by") and the owner now.
 TAKEN, RELEASED = "plan_taken", "plan_released"
@@ -71,7 +73,7 @@ NEW_KINDS = (PROGRESS, COMMENT, SHARED, ACCESS, *OWNERSHIP)     # Inbox kinds th
 # (the owner-approved Inbox lists notices under From the team). Every other kind
 # waits on them, a review request among them: the plan can't go on until they review it,
 # and a plan assigned to them: it is theirs to build now.
-TEAM_KINDS = (PROGRESS, WAITING_APPROVAL, COMMENT, SIGNED, SHARED, CHANGES, "org_notice", "plan_approved",
+TEAM_KINDS = (PROGRESS, WAITING_APPROVAL, SENT_WORK, WAITS_UNAVAILABLE, COMMENT, SIGNED, SHARED, CHANGES, "org_notice", "plan_approved",
               "plan_compared", TAKEN, RELEASED, MOVED, ADMIN_RELEASED, AS_BUILT, PART_MOVED)
 MAX_KEYS = 200                      # per POST /me/inbox/read
 
