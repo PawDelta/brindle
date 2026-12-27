@@ -92,4 +92,9 @@ export function sharedPlanScene(daemon: FakeDaemon, client: DaemonClient) {
         return { links: [] };
     }
   };
+  // Cards that mount together ask together.
+  client.chatLibraryLinksMany = async (docs, account) => {
+    const answers = await Promise.all(docs.map(async (doc) => [doc, await client.chatLibraryLinks(doc, account)] as const));
+    return { ...answers[0]![1], docs: Object.fromEntries(answers) };
+  };
 }
