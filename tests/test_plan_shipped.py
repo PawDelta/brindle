@@ -76,6 +76,24 @@ def test_undoing_shipped_puts_the_version_back_where_it_was(db, building, assign
     assert db.latest_plan_version(building)["state"] == back
 
 
+@pytest.mark.variant("a mark already stored here comes again after a newer approval: it shipped the new version too")
+def test_a_version_approved_after_the_ship_is_not_marked_by_the_same_mark(db, building, monkeypatch):
+    """The Library keeps the mark until a Build: a sync that reads it again must leave the new version to build."""
+    monkeypatch.setattr(plans, "_library_draft", lambda *a, **k: None)
+    _shared(db, building, {})
+    po.apply_ownership(db, building, moved("shipped", 100))
+    db.conn.execute("DELETE FROM plan_shares")      # approving and building a shared plan ask the Library
+    rev = plans.start_draft(db, building, author=plan_docs.PERSON)["draft_rev"]
+    plans.decide(db, building, rev, True, approval=PERSON_IN_APP, then_build=False)
+    _shared(db, building, moved("shipped", 100))
+    again = moved("shipped", 100)
+    again["moved"]["by"] = {**again["moved"]["by"], "name": "Renamed since"}
+    po.apply_ownership(db, building, again)
+    assert not po.is_shipped(db, building)
+    po.apply_ownership(db, building, moved("shipped", 300))
+    assert po.is_shipped(db, building)      # marked again: this version's own
+
+
 @pytest.mark.parametrize("read", [
     pytest.param({}, id="earlier", marks=pytest.mark.variant(
         "A sync's read made before the ship lands after it: it must not take the mark back.")),

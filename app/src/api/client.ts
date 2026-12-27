@@ -3423,9 +3423,10 @@ export class DaemonClient {
   }
 
   /* Mark a shared plan shipped, or undo that. `expected`: the column the card showed;
-     the Library refuses 409 "conflict", with the block now, when the card is elsewhere by then. */
-  movePlan(docId: string, to: "approved" | "shipped", expected?: string) {
-    return this.post<PlanOwnershipReplyDTO>(`${ownershipPath(docId)}/move`, { to, ...(expected ? { expected } : {}) });
+     the Library refuses 409 "conflict", with the block now, when the card is elsewhere by then.
+     `rev`: the revision it showed; refused too when a newer one is approved. */
+  movePlan(docId: string, to: "approved" | "shipped", expected?: string, rev?: number | null) {
+    return this.post<PlanOwnershipReplyDTO>(`${ownershipPath(docId)}/move`, { to, ...(expected ? { expected } : {}), ...(rev != null ? { rev } : {}) });
   }
 
   /* Mark this machine's plan shipped, or move it back, by its plan id (shared or not): the Inbox's

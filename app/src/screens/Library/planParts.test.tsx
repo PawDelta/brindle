@@ -34,10 +34,10 @@ afterEach(() => {
   localStorage.clear();
 });
 
-function library({ items = SPLIT, features = ["plan_parts"], parts = {}, apiVersion = "1.1", planParts = true, canBuild = false }: { items?: PlanPartDTO[]; features?: string[]; parts?: Partial<PlanPartsDTO> | null; apiVersion?: string; planParts?: boolean; canBuild?: boolean } = {}) {
+function library({ items = SPLIT, features = ["plan_parts"], parts = {}, apiVersion = "1.1", planParts = true, canBuild = false, shipped = false }: { items?: PlanPartDTO[]; features?: string[]; parts?: Partial<PlanPartsDTO> | null; apiVersion?: string; planParts?: boolean; canBuild?: boolean; shipped?: boolean } = {}) {
   const server = { items };
   const block = (): PlanOwnershipDTO => ({
-    author: SAM, owner: SAM, can: { build: canBuild },
+    author: SAM, owner: SAM, can: { build: canBuild }, moved: shipped ? { stage: "shipped", by: SAM, at: 40 } : null,
     build: { by: SAM, at: 5, rev: 4, state: "building", total: 3, merged: 0 },
     ...(parts && { parts: { rev: 4, items: server.items, can: { build: true }, ...parts } }),
   } as PlanOwnershipDTO);
@@ -57,7 +57,8 @@ function library({ items = SPLIT, features = ["plan_parts"], parts = {}, apiVers
     server.items = server.items.map((item) => item.id === id ? { ...item, ...more } : item);
     return { ownership: block() };
   };
-  const takeParts = vi.spyOn(client, "takeParts").mockImplementation(async (_doc, _rev, ids) => {
+  const takeParts = vi.spyOn(client, "takeParts").mockImplementation(async (_doc, rev, ids) => {
+    if (rev !== 4) throw new DaemonError("conflict", "a newer version", 409);
     for (const { id, holder } of server.items) if (ids ? ids.includes(id) : !holder) change(id, { holder: ME, since: 30, state: "queued", can: { put_back: true } });
     return { ownership: block() };
   });
@@ -71,7 +72,7 @@ function library({ items = SPLIT, features = ["plan_parts"], parts = {}, apiVers
   }));
   const store = createAppStore();
   store.dispatch({ type: "chat_state", state });
-  return { client, store, change, takeParts, putBackParts, offerParts, buildFromBoard };
+  return { client, store, change, takeParts, putBackParts, offerParts, buildFromBoard, column: shipped ? "shipped" : "building" };
 }
 
 const found = (find: () => ParentNode, selector: string) => waitFor(() => {
@@ -82,10 +83,10 @@ const found = (find: () => ParentNode, selector: string) => waitFor(() => {
 
 type Library = ReturnType<typeof library>;
 const places = {
-  async board({ client, store }: Library) {
+  async board({ client, store, column }: Library) {
     render(inTestStore(<DocsView client={client} />, store));
     // Where its record puts the card: a click before that is on one about to be replaced.
-    fireEvent.click(await found(() => document, `[data-column="building"] button[data-doc="${DOC}"]`));
+    fireEvent.click(await found(() => document, `[data-column="${column}"] button[data-doc="${DOC}"]`));
     return screen.getByRole("dialog");
   },
   async panel({ client, store }: Library) {
@@ -287,6 +288,14 @@ it.each(both)("on the %s, Build takes every part nobody has", async (place) => {
   await waitFor(() => expect(row("index").dataset.holder).toBe("me"));
   expect(got.takeParts).toHaveBeenCalledWith(DOC, 4);
   expect(row("schema").dataset.holder).toBe("sam");
+});
+
+it.each(["card", "task window"])("on the %s, Build on a shipped plan takes the parts of its newest approved version", async (where) => {
+  const got = library({ shipped: true, parts: { rev: 3 }, canBuild: true, items: [part("schema", { holder: SAM, state: "merged" }), part("index")] });
+  const opened = await places.board(got);
+  const surface = where === "card" ? document.querySelector<HTMLElement>(`article:has([data-doc="${DOC}"])`)! : opened;
+  fireEvent.click(await found(() => surface, '[data-action="build"]'));
+  await waitFor(() => expect(row("index").dataset.holder).toBe("me"));
 });
 
 it.each([

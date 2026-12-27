@@ -474,7 +474,7 @@ def _reply_written_here(db, row) -> dict:
 
 
 def import_plan(db, doc_id: str, view: dict, ownership: dict, *, root_id: str, org_id: str | None = None,
-                link: bool = False, repo_root: str | None = None, me: str | None = None) -> str:
+                link: bool = False, repo_root: str | None = None, me: str | None = None, reply=None) -> str:
     """The local plan, already approved, for Library document ``doc_id``, held by the session
     whose root is ``root_id`` (the supervisor ``build_from_board`` created, launch deferred), in
     one transaction: its visual and row with ``origin``, its revision (source ``import``), its
@@ -486,7 +486,7 @@ def import_plan(db, doc_id: str, view: dict, ownership: dict, *, root_id: str, o
     session linking the plan (``link_session``), refused when that session holds another, which is
     told of the plan in the same transaction. ``repo_root``: the plan's repository, when it is one
     the session has attached (None: the session's own). ``me``: the account that took parts of it,
-    who need not be the build's ``by``. Returns the plan id."""
+    who need not be the build's ``by``. ``reply``: as ``link_session``'s. Returns the plan id."""
     import secrets
 
     from brindle import bus, plan_docs, plan_parts, plans, visuals
@@ -551,6 +551,8 @@ def import_plan(db, doc_id: str, view: dict, ownership: dict, *, root_id: str, o
             queued = _queue_linked(db, c, vid, root_id, ownership) if link else None
             if link:    # as _attach does
                 plans._link_queued_milestones(db, c, root_id)
+                if reply is not None:
+                    reply.hold(db, vid, root_id)
         except BaseException:
             path.unlink(missing_ok=True)
             raise
@@ -2637,15 +2639,18 @@ def _unshipped(db, plan_id: str, v: dict) -> str:
 
 def follow_mark(db, c, plan_id: str, held: dict, review: dict, at: float) -> None:
     """The Library's shipped mark, on the latest version, in the transaction that stores its
-    ownership fields (``review``, over ``held``). A mark made here before the plan was shared stays
-    until the Library moves the plan."""
+    ownership fields (``review``, over ``held``). The Library keeps its mark until a Build or a move
+    back, so one already held isn't put on a version approved since. A mark made here before the plan
+    was shared stays until the Library moves the plan."""
     from brindle import plans
 
     v = db.latest_plan_version(plan_id)
     if v is None:
         return
     if _marked_shipped(review):
-        if v["state"] in (plans.V_APPROVED, plans.V_BUILDING, plans.V_PAUSED):
+        then, now = ((r.get("moved") or {}).get("at") for r in (held, review))   # not `by`: a person's name changes
+        new = not _marked_shipped(held) or then != now
+        if new and v["state"] in (plans.V_APPROVED, plans.V_BUILDING, plans.V_PAUSED):
             _mark_version(c, plan_id, v["version"], plans.V_SHIPPED, at)
     elif v["state"] == plans.V_SHIPPED and (_marked_shipped(held) or _moved_back(review)):
         _mark_version(c, plan_id, v["version"], _unshipped(db, plan_id, v), at)
@@ -2972,12 +2977,13 @@ def _done(db, plan_id: str, block: dict | None) -> list[str]:
     return list(dict.fromkeys([*named, *here]))
 
 
-def link_session(db, ref: str, session: str, *, client=None, store=None) -> dict:
+def link_session(db, ref: str, session: str, *, reply=None, client=None, store=None) -> dict:
     """"This session is building it": the plan ``ref`` names (a local plan id, a Library document
     id or link) attached to the session of agent ``session``, approved and building there. A
     shared plan is claimed on the Library as the board's Build claims it, then brought from
     wherever this machine holds it, or imported; a never-shared one moves here. A repeat
-    changes nothing, or finishes the local step an earlier link didn't. Answers
+    changes nothing, or finishes the local step an earlier link didn't. ``reply``: the work it
+    releases waits for that to be written, as Build's does (``plans.ApprovalReply``). Answers
     ``PlanLinkReplyDTO``'s fields."""
     from brindle import autopilot, visuals
 
@@ -2987,11 +2993,11 @@ def link_session(db, ref: str, session: str, *, client=None, store=None) -> dict
     visuals._unlocked(root.id)
     pid, doc_id = _resolve(db, ref)
     if doc_id:
-        return _link_shared(db, doc_id, root.id, client=client, store=store)
-    return _link_here(db, pid, root.id)
+        return _link_shared(db, doc_id, root.id, reply=reply, client=client, store=store)
+    return _link_here(db, pid, root.id, reply=reply)
 
 
-def _link_here(db, plan_id: str, root_id: str) -> dict:
+def _link_here(db, plan_id: str, root_id: str, *, reply=None) -> dict:
     """``link_session`` of a never-shared plan: the move is one transaction, made only while the
     session holding it is still the one seen here."""
     from brindle import plans, visuals
@@ -3002,7 +3008,7 @@ def _link_here(db, plan_id: str, root_id: str) -> dict:
     _refuse_other_plan(db, root_id, plan_id)
     _refuse_other_repo(db, plan_id, root_id)
     _refuse_busy_holder(db, plan_id, root_id)
-    _attach(db, plan_id, root_id, seen=p["root_id"])
+    _attach(db, plan_id, root_id, seen=p["root_id"], reply=reply)
     return {"plan_id": plan_id, "rev": plans._row(db, plan_id)["rev"], "done": _done(db, plan_id, None),
             "session": root_id}
 
@@ -3055,7 +3061,7 @@ def _revised_since(v: dict | None, rev: int) -> bool:
             and rev > v["library_rev"])
 
 
-def _link_shared(db, doc_id: str, root_id: str, *, client=None, store=None) -> dict:
+def _link_shared(db, doc_id: str, root_id: str, *, reply=None, client=None, store=None) -> dict:
     """``link_session`` of a shared plan: every check, then the Library's build claim (nothing
     local before it is accepted), then the local copy moved or imported."""
     from brindle import plans, visuals
@@ -3110,20 +3116,20 @@ def _link_shared(db, doc_id: str, root_id: str, *, client=None, store=None) -> d
         try:
             if imported:
                 pid = import_plan(db, doc_id, view, block, root_id=root_id, org_id=org, link=True,
-                                  repo_root=repo_root)
+                                  repo_root=repo_root, reply=reply)
             else:
-                _attach(db, pid, root_id, view=view, block=block)
+                _attach(db, pid, root_id, view=view, block=block, reply=reply)
         except ServiceError as e:
             if e.code == CLAIMED:       # another link of this account won: the claim is that session's
                 raise
             raise ServiceError(e.code, f"{e.message} {CLAIM_KEPT}", e.http_status, **e.extra) from e
-        if imported:
+        if imported and not (reply and reply.held):
             plans._dispatch_approved_tasks(db, root_id)
     return {"plan_id": pid, "rev": view["rev"], "done": _done(db, pid, block), "session": root_id}
 
 
 def _attach(db, plan_id: str, root_id: str, *, view: dict | None = None, block: dict | None = None,
-            seen: str | None = None) -> None:
+            seen: str | None = None, reply=None) -> None:
     """Local plan ``plan_id``, approved and building, in session ``root_id``, in one transaction:
     handover's plan move from the session holding it (whose queued work behind it is held for its
     supervisor, and whose unmerged cards can be assigned again), the version building (the
@@ -3134,7 +3140,7 @@ def _attach(db, plan_id: str, root_id: str, *, view: dict | None = None, block: 
     when the plan was cancelled, or began or stopped being shared, since it was read, or when
     ``block`` is older than what this copy holds (the plan was shipped, say, while the link waited
     for it). A failure leaves the plan, its pages included, where it was.
-    Writes nothing that already holds."""
+    ``reply``: as ``link_session``'s. Writes nothing that already holds."""
     from brindle import agents, bus, plan_docs, plans, sessions
 
     at = time.time()
@@ -3214,6 +3220,8 @@ def _attach(db, plan_id: str, root_id: str, *, view: dict | None = None, block: 
                                    f"in session {old}. Link it again.", 409) from e
         if old != root_id or feedback is not None or title is not None:    # or its text was replaced
             linked = _queue_linked(db, c, plan_id, root_id, block, feedback)
+            if reply is not None:
+                reply.hold(db, plan_id, root_id)
         # Milestone work the session queued before the plan was building there, as a Build links it.
         plans._link_queued_milestones(db, c, root_id)
         if title is not None:   # last: its page is written where the session's pages now are
@@ -3229,7 +3237,8 @@ def _attach(db, plan_id: str, root_id: str, *, view: dict | None = None, block: 
             log.warning("brindle: couldn't tell %s that plan %s moved; it stays queued", old, plan_id, exc_info=True)
     if linked is not None:
         _told(db, plans._row(db, plan_id), linked)
-    plans._dispatch_approved_tasks(db, root_id)
+    if not (reply and reply.held):
+        plans._dispatch_approved_tasks(db, root_id)
 
 
 def _adopt(db, c, p: dict, view: dict, new: dict, block: dict, at: float) -> tuple[int, str]:

@@ -483,9 +483,11 @@ def _build_version(db: DB, params: dict, body: dict, reply: Any) -> Any:
 
 
 class _PersonPlanAction:
-    """A plan action of the person's that releases the plan's work: it is held until the
-    response is written (plans.ApprovalReply), so a client that never gets the reply starts
-    nothing. ``act(db, params, body, reply)`` does the action and answers with its body."""
+    """A plan action of the person's that releases the plan's work: it is held until the write of
+    the response ends (plans.ApprovalReply), so nothing starts ahead of the reply. It starts even
+    when the reply never arrived: the plan is recorded as building by then (and claimed on the
+    Library), and work held for a client that has gone would wait for good.
+    ``act(db, params, body, reply)`` does the action and answers with its body."""
 
     def __init__(self, act: Callable[[DB, dict, dict, Any], Any]) -> None:
         self.act = act
@@ -1736,7 +1738,8 @@ def ownership_move(db: DB, params: dict, body: dict) -> Any:
     """The card's "Mark shipped" / "Undo shipped"."""
     from brindle import plan_ownership as po
 
-    return _ownership_reply(po.move(db, params["id"], _get(body, "to", required=True), _get(body, "expected")))
+    return _ownership_reply(po.move(db, params["id"], _get(body, "to", required=True), _get(body, "expected"),
+                                    rev=_get(body, "rev", int)))
 
 
 # By plan (a local id, or a Library document's): the Inbox's "Ready to ship?" and `brindle plans
@@ -1751,22 +1754,25 @@ def plan_ship(db: DB, params: dict, body: dict) -> Any:
     return PlanShipReplyDTO.model_validate(got).to_json()
 
 
-async def plan_link(request: Request) -> Response:
-    agent = request.scope.get(PLAN_LINK_CALLER)     # set by the guard for an agent's request alone
+class _PlanLink:
+    """Linking a session to a plan: the work it releases waits for the reply, as a Build's."""
 
-    def link(db: DB, params: dict, body: dict) -> Any:
-        from brindle import autopilot
-        from brindle import plan_ownership as po
-        from brindle.service.dto import PlanLinkReplyDTO
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        agent = scope.get(PLAN_LINK_CALLER)     # set by the guard for an agent's request alone
 
-        session = _get(body, "session", required=True)
-        if agent is not None and not autopilot.root_of(db, agent) == agent == autopilot.root_of(db, session):
-            raise ServiceError("agent_caller", "refused: an agent may link a plan only as a supervisor, into its "
-                                               "own session", 403)
-        got = po.link_session(db, params["id"], session)
-        return PlanLinkReplyDTO.model_validate(got).to_json()
+        def link(db: DB, params: dict, body: dict, reply: Any) -> Any:
+            from brindle import autopilot
+            from brindle import plan_ownership as po
+            from brindle.service.dto import PlanLinkReplyDTO
 
-    return await _endpoint(link)(request)
+            session = _get(body, "session", required=True)
+            if agent is not None and not autopilot.root_of(db, agent) == agent == autopilot.root_of(db, session):
+                raise ServiceError("agent_caller", "refused: an agent may link a plan only as a supervisor, into its "
+                                                   "own session", 403)
+            got = po.link_session(db, params["id"], session, reply=reply)
+            return PlanLinkReplyDTO.model_validate(got).to_json()
+
+        await _PersonPlanAction(link)(scope, receive, send)
 
 
 @_json
@@ -1845,7 +1851,7 @@ ROUTES = [
           methods=["POST"]),
     Route("/v1/library/designs/{id}/ownership/move", _endpoint(ownership_move), methods=["POST"]),
     Route("/v1/plans/{id}/ship", _endpoint(plan_ship), methods=["POST"]),
-    Route("/v1/plans/{id}/link", plan_link, methods=["POST"]),
+    Route("/v1/plans/{id}/link", _PlanLink(), methods=["POST"]),
     Route("/v1/library/designs/{id}/question", _endpoint(doc_question), methods=["POST"]),
     Route("/v1/library/designs/{id}/plan", library_design_plan),
     Route("/v1/library/designs/{id}/share-link", share_link),

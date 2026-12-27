@@ -81,6 +81,22 @@ def refused(code: str, call) -> None:
     assert e.value.code == code
 
 
+@pytest.mark.variant("the plan that leaves is the one its session is building: the next one's queued work was held with it")
+def test_linking_a_plan_leaves_the_work_queued_behind_the_sessions_other_plan(db, session):
+    boss, started = session
+    supervisor(db, boss, "other")
+    building = written_plan(db, boss, build=True)
+    waiting = written_plan(db, boss)
+    db.add_autopilot("boss", enabled=False)
+    db.set_milestones("boss", [("Work for the second", None, None)])
+    asyncio.run(mcp_server.assign("developer", "second's work", milestone=1))
+    assert started == []
+
+    po.link_session(db, building, "other")
+    plans.build(db, waiting, 1, approval=PERSON_IN_APP)
+    assert started == ["second's work"]
+
+
 def test_cli_links_the_calling_session_through_the_daemon(db, session, monkeypatch):
     boss, started = session
     supervisor(db, boss, "other")
@@ -273,6 +289,36 @@ def test_a_milestone_task_queued_before_an_import_goes_on_its_card(db, session, 
     db.conn.execute("DELETE FROM plans")
     pid = po.link_session(db, DOC, boss.id)["plan_id"]
     assert plans._board(db, plans.get(db, pid))[0].get("task_id") == db.list_tasks()[0].id
+
+
+@pytest.mark.parametrize("imported", [
+    pytest.param(False, marks=pytest.mark.variant("a plan already here: its work started before the link was answered")),
+    pytest.param(True, marks=pytest.mark.variant("a plan the link imports: its work started before the link was answered")),
+])
+def test_a_link_starts_its_work_only_once_its_reply_is_written(db, session, board, imported):
+    boss, started = session
+    pid = written_plan(db, boss)
+    db.add_autopilot("boss", enabled=False)
+    db.set_milestones("boss", [("Schema", None, None)])
+    asyncio.run(mcp_server.assign("developer", "work", milestone=1))    # queued behind the unbuilt plan
+    if imported:
+        db.conn.execute("DELETE FROM plans")
+    else:       # left by a daemon that died before an earlier reply
+        db.conn.execute("INSERT INTO plan_reply_holds (plan_id, lease) VALUES (?, 'gone')", (pid,))
+    daemon, replying = build_app(TOKEN), []
+
+    async def transport(scope, receive, send):
+        async def answer(message):
+            if message["type"] == "http.response.body":
+                replying.append(list(started))
+            await send(message)
+
+        await daemon(scope, receive, answer)
+
+    with TestClient(transport, headers=AUTH) as client:
+        got = client.post(f"/v1/plans/{DOC if imported else pid}/link", json={"session": "boss"})
+    assert got.status_code == 200, got.text
+    assert replying and not any(replying) and started == ["work"]
 
 
 @pytest.mark.variant("an older record marks a shipped plan on its build claim alone, with no `moved`")
