@@ -5,6 +5,7 @@ import type { ChatPostDTO } from "../../store/chat";
 import { createAppStore } from "../../store/store";
 import { StoreContext } from "../../store/useStore";
 import { MessageAttachments } from "./MessageAttachments";
+import { ChatPeopleProvider } from "./people";
 
 afterEach(() => {
   cleanup();
@@ -40,6 +41,74 @@ it("download_actor cancels the download and ignores a late blob after signout", 
   await act(async () => { resolve(new Blob(["private"])); });
   expect(save).not.toHaveBeenCalled();
   expect(cancelled).toBe(true);
+});
+
+function docCards() {
+  const store = createAppStore();
+  const state = { on: true, org: "org", me: { sub: "one" }, conversations: [{ conv: "c", type: "channel" as const }] };
+  store.dispatch({ type: "chat_state", state });
+  const message = { library: [{ doc: "d1", title: "Billing plan", kind: "plan" }] } as ChatPostDTO;
+  let answer!: (got: unknown) => void;
+  const chatLibraryLinks = vi.fn(() => new Promise((resolve) => { answer = resolve; }));
+  const client = { chatLibraryLinks, chatPeople: async () => ({ people: [] }),
+    chatMembers: async () => ({ members: [] }) } as unknown as DaemonClient;
+  const open = () => render(<StoreContext.Provider value={store}>
+    <ChatPeopleProvider client={client} conv="c">
+      <MessageAttachments message={message} client={client} navigate={() => undefined} />
+    </ChatPeopleProvider>
+  </StoreContext.Provider>);
+  return { store, state, open, answer: (link: object) => act(async () => answer({ links: [{ doc: "d1", ...link }] })) };
+}
+
+const card = () => screen.getByTestId("chat-library-card");
+const open = { access: true, stage: "approved", summary: "Reconcile invoices." };
+
+it("doc cards come back with the messages", async () => {
+  const chat = docCards();
+  const first = chat.open();
+  await chat.answer(open);
+  first.unmount();
+  chat.open();
+  expect(card().dataset.access).toBe("open");
+  expect(card().textContent).toContain("Reconcile invoices.");
+});
+
+it("a kept doc card locks when access is gone, and another account is shown nothing kept", async () => {
+  const chat = docCards();
+  const first = chat.open();
+  await chat.answer(open);
+  first.unmount();
+  const second = chat.open();
+  await chat.answer({ access: false });
+  expect(card().dataset.access).toBe("closed");
+  expect(card().textContent).not.toContain("Reconcile invoices.");
+  expect(card().querySelector("[data-stage]")?.getAttribute("data-stage")).toBeFalsy();
+  second.unmount();
+  chat.open().unmount();
+  act(() => {
+    chat.store.dispatch({ type: "chat_state", state: { ...chat.state, me: { sub: "two" } } });
+  });
+  chat.open();
+  expect(card().dataset.access).toBe("unknown");
+});
+
+it.each([
+  ["one request", true],
+  ["single requests to an older engine", false],
+])("asks for the docs on screen in %s", async (_name, batches) => {
+  const store = createAppStore();
+  store.dispatch({ type: "chat_state", state: { on: true, org: "org", me: { sub: "one" }, conversations: [] } });
+  const chatLibraryLinks = vi.fn(async (doc: string) => ({ links: [{ doc, access: true }] }));
+  const chatLibraryLinksMany = vi.fn(async (docs: string[]) => batches
+    ? { docs: Object.fromEntries(docs.map((doc) => [doc, { links: [{ doc, access: true }] }])) }
+    : { links: [{ doc: docs[0], access: true }] });
+  const message = { library: [{ doc: "d1" }, { doc: "d2" }] } as ChatPostDTO;
+  await act(async () => { render(<StoreContext.Provider value={store}>
+    <MessageAttachments message={message} client={{ chatLibraryLinks, chatLibraryLinksMany } as unknown as DaemonClient}
+      navigate={() => undefined} />
+  </StoreContext.Provider>); });
+  expect(screen.getAllByTestId("chat-library-card").map((c) => c.dataset.access)).toEqual(["open", "open"]);
+  expect([chatLibraryLinksMany.mock.calls.length, chatLibraryLinks.mock.calls.length]).toEqual([1, batches ? 0 : 1]);
 });
 
 it("marks the files the message says were masked, and no other", () => {

@@ -58,5 +58,58 @@ export const sharedScopes = (client: Pick<DaemonClient, "docScopes">, repo: stri
 export const sharedOrder = (client: Pick<DaemonClient, "chatOrder">, conv: string, account: ChatAccount, membership = 0): Promise<ChatOrderDTO> =>
   shared(client, JSON.stringify(["order", account, conv, membership]), () => client.chatOrder(conv, account));
 
-export const sharedChatLibraryLinks = (client: Pick<DaemonClient, "chatLibraryLinks">, doc: string, generation: number, account: ChatAccount): ReturnType<DaemonClient["chatLibraryLinks"]> =>
-  shared(client, JSON.stringify(["chat-library-links", account, generation, doc]), () => client.chatLibraryLinks(doc, account));
+type CardLinks = Awaited<ReturnType<DaemonClient["chatLibraryLinks"]>>;
+type CardClient = Pick<DaemonClient, "chatLibraryLinks"> & Partial<Pick<DaemonClient, "chatLibraryLinksMany">>;
+
+/* The most docs in one request (daemon routes_chat.py LINKS_MAX). */
+const CARD_BATCH = 20;
+
+interface Wanted {
+  doc: string;
+  resolve(got: CardLinks | PromiseLike<CardLinks>): void;
+  reject(e: unknown): void;
+}
+
+const wanted = new WeakMap<CardClient, Map<string, Wanted[]>>();   // by account, until the turn ends
+const oneByOne = new WeakSet<CardClient>();                        // engines that answer one doc a request
+
+function askCards(client: CardClient, batch: Wanted[], account: ChatAccount): void {
+  const single = (w: Wanted) => w.resolve(client.chatLibraryLinks(w.doc, account));
+  if (batch.length === 1 || !client.chatLibraryLinksMany) return batch.forEach(single);
+  client.chatLibraryLinksMany(batch.map((w) => w.doc), account).then((got) => {
+    if (!got.docs) {
+      // An older engine: what it sent is the first doc's answer.
+      oneByOne.add(client);
+      const [first, ...rest] = batch;
+      first!.resolve(got);
+      rest.forEach(single);
+      return;
+    }
+    for (const w of batch) {
+      const answer = got.docs[w.doc];
+      if (answer) w.resolve(answer);
+      else w.reject(new Error("couldn’t check the document"));
+    }
+  }, (e) => batch.forEach((w) => w.reject(e)));
+}
+
+/* Cards that mount together ask together: one request for the docs asked for in this turn. */
+function cardLinks(client: CardClient, doc: string, account: ChatAccount): Promise<CardLinks> {
+  if (!client.chatLibraryLinksMany || oneByOne.has(client)) return client.chatLibraryLinks(doc, account);
+  let queues = wanted.get(client);
+  if (!queues) wanted.set(client, (queues = new Map()));
+  const key = JSON.stringify(account);
+  let queue = queues.get(key);
+  if (!queue) {
+    const asked: Wanted[] = (queue = []);
+    queues.set(key, asked);
+    queueMicrotask(() => {
+      queues.delete(key);
+      for (let i = 0; i < asked.length; i += CARD_BATCH) askCards(client, asked.slice(i, i + CARD_BATCH), account);
+    });
+  }
+  return new Promise((resolve, reject) => queue.push({ doc, resolve, reject }));
+}
+
+export const sharedChatLibraryLinks = (client: CardClient, doc: string, generation: number, account: ChatAccount): Promise<CardLinks> =>
+  shared(client, JSON.stringify(["chat-library-links", account, generation, doc]), () => cardLinks(client, doc, account));

@@ -8,6 +8,7 @@
 
 import type { StreamMessage } from "../api/events";
 import { chatChanged } from "../api/events";
+import type { ChatLibraryReviewDTO } from "../api/schema";
 import type { AppStore } from "./store";
 
 // -- the daemon's chat DTOs (section 5.6) ----------------------------------------------------------
@@ -393,6 +394,13 @@ export interface ChatDirectory {
   memberKey?: string;
 }
 
+/* A linked Library doc's card as last answered, shown while it is read again. A picture only: opening the doc
+   goes through the normal access check, and a locked answer carries nothing but the title and kind. */
+export interface ChatCard {
+  link: ChatLibraryLinkDTO;
+  review?: ChatLibraryReviewDTO | null;
+}
+
 /* How many windows are kept after their screens close, and the most rows each keeps. */
 export const KEPT = 8;
 const KEPT_ROWS = 50;
@@ -438,6 +446,7 @@ export interface ChatState {
      or read sees one until chat_open moves it back. Dropped with their account, their membership and lost rows. */
   kept: Record<string, ChatWindow>;
   directory: Record<string, ChatDirectory>;  // by conv id, under the same rules as `kept`
+  cards: Record<string, ChatCard>;           // by `${conv}:${doc}`, under the same rules as `kept`
   threadReads: Record<string, number>;       // highest read thread_seq by `${conv}:${root}`
   gen: number;                               // bumped on sign-out, org switch and chat off
   opened: number;                            // windows opened so far: each new window's `opened`
@@ -482,17 +491,20 @@ export type ChatAction =
   | { type: "chat_close"; conv: string; root?: number }
   /* `swept`: ChatState.swept when the rows were read. */
   | ({ type: "chat_directory"; conv: string; gen: number; swept: number; membership: number | undefined } & ChatDirectory)
+  /* No `card`: the answer vouches for none. Then, and when it is locked, no other conversation keeps the doc's
+     card either. */
+  | { type: "chat_card"; conv: string; doc: string; gen: number; swept: number; membership: number | undefined; card?: ChatCard }
   | { type: "chat_pending"; pending: ChatPendingDTO; mode?: "insert" | "resend" | "discard" }
   | { type: "chat_read"; conv: string; read_seq: number; mentions: number; root?: number; head?: number; unread?: boolean; unread_messages?: number | null; behind?: boolean }
   | { type: "chat_me"; me: ChatMeDTO };
 
 export const initialChat: ChatState = {
   stateRead: "pending", on: false, whyOff: null, link: "offline", org: null, me: null, settings: null,
-  features: [], convs: {}, removed: new Map(), rejoins: new Map(), order: [], open: {}, threads: {}, kept: {}, directory: {}, threadReads: {}, gen: 0, opened: 0, reread: 0, swept: 0, avatarRevision: 0, libraryDelivery: 0, delivery: 0, here: [],
+  features: [], convs: {}, removed: new Map(), rejoins: new Map(), order: [], open: {}, threads: {}, kept: {}, directory: {}, cards: {}, threadReads: {}, gen: 0, opened: 0, reread: 0, swept: 0, avatarRevision: 0, libraryDelivery: 0, delivery: 0, here: [],
 };
 
 const CHAT_ACTIONS = new Set(["chat_state", "chat_state_failed", "chat_conv", "chat_open", "chat_page", "chat_hold", "chat_close", "chat_pending",
-  "chat_read", "chat_me", "chat_directory"]);
+  "chat_read", "chat_me", "chat_directory", "chat_card"]);
 
 export function isChatAction(action: { type: string }): action is ChatAction {
   return CHAT_ACTIONS.has(action.type);
@@ -606,10 +618,10 @@ function replaceWindows(state: ChatState, previous?: ChatState["convs"]): ChatSt
   const open = fresh(state.open);
   const threads = fresh(state.threads);
   const dropped = Object.keys(state.kept).filter(affected);
-  const forget = !previous && Object.keys(state.directory).length > 0;
+  const forget = !previous && (Object.keys(state.directory).length > 0 || Object.keys(state.cards).length > 0);
   if (opened === state.opened && !dropped.length && !forget) return state;
   const kept = dropped.length ? Object.fromEntries(Object.entries(state.kept).filter(([k]) => !dropped.includes(k))) : state.kept;
-  return { ...state, open, threads, kept, directory: forget ? {} : state.directory, opened };
+  return { ...state, open, threads, kept, directory: forget ? {} : state.directory, cards: forget ? {} : state.cards, opened };
 }
 
 /* `table` less `conv`'s entry and those of its threads. */
@@ -618,9 +630,9 @@ function without<T>(table: Record<string, T>, conv: string): Record<string, T> {
 }
 
 /* Everything read of `conv` dropped. */
-function withoutConv(state: ChatState, conv: string): Pick<ChatState, "open" | "threads" | "kept" | "directory" | "threadReads"> {
+function withoutConv(state: ChatState, conv: string): Pick<ChatState, "open" | "threads" | "kept" | "directory" | "cards" | "threadReads"> {
   return { open: without(state.open, conv), threads: without(state.threads, conv), kept: without(state.kept, conv),
-    directory: without(state.directory, conv), threadReads: without(state.threadReads, conv) };
+    directory: without(state.directory, conv), cards: without(state.cards, conv), threadReads: without(state.threadReads, conv) };
 }
 
 /* The rows of `w` worth showing again at once: the newest, past any gap, which is where reopening lands. */
@@ -828,6 +840,7 @@ export function reduceChat(state: ChatState, action: ChatAction | { type: string
       return replaceWindows({ ...state, stateRead: "ready", on: s.on, whyOff: s.on ? null : s.why_off ?? null, wasOn: !s.on && !!s.was_on, link: s.link ?? "offline", org,
         me: s.me ?? null, settings: s.settings ?? null, features: s.features ?? [], convs, removed, rejoins, order: sidebarOrder(rows),
         open: keep(state.open), threads: keep(state.threads), kept: keep(state.kept), directory: keep(state.directory),
+        cards: keep(state.cards),
         threadReads: keep(state.threadReads), here: reset ? initialChat.here : state.here,
         gen: state.gen + Number(reset) }, state.convs);
     }
@@ -888,6 +901,16 @@ export function reduceChat(state: ChatState, action: ChatAction | { type: string
       const { conv, gen, swept, membership, rows, memberCount, memberKey } = action;
       if (gen !== state.gen || swept !== state.swept || !state.convs[conv] || state.rejoins.get(conv) !== membership) return state;
       return { ...state, directory: { ...state.directory, [conv]: { rows, memberCount, memberKey } } };
+    }
+    case "chat_card": {
+      const { conv, doc, gen, swept, membership, card } = action;
+      if (gen !== state.gen || swept !== state.swept || !state.convs[conv] || state.rejoins.get(conv) !== membership) return state;
+      const key = `${conv}:${doc}`;
+      const cards = card?.link.access === false || !card
+        ? Object.fromEntries(Object.entries(state.cards).filter(([k]) => !k.endsWith(`:${doc}`)))
+        : { ...state.cards };
+      if (card) cards[key] = card;
+      return { ...state, cards };
     }
     case "chat_pending": {
       const p = action.pending;

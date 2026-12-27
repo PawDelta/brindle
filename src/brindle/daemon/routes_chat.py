@@ -1781,6 +1781,30 @@ def chat_library_links(db: DB, params: Params, body: Body) -> dict:
         mode="json", exclude_unset=True, exclude={"review"} if review is None else None)
 
 
+LINKS_MAX = 20      # docs in one card-links request
+
+
+async def chat_library_links_route(params: Params, body: Body) -> Any:
+    """``chat_library_links`` for the path's doc, or, with ``?also=`` (more doc ids, comma-separated), for
+    all of them at once as ``{"docs": {doc: answer}}``. A doc that could not be read is left out. An
+    engine without ``also`` answers for the path's doc alone, so the app knows to ask one by one."""
+    also = [d for d in params.get("also", "").split(",") if d]
+    if not also:
+        return await _dispatch_server(chat_library_links, params, body)
+    docs = list(dict.fromkeys([params.get("doc", ""), *also]))
+    if len(docs) > LINKS_MAX:
+        raise ServiceError("invalid", f"at most {LINKS_MAX} documents at once")
+    got = await asyncio.gather(*(_dispatch_server(chat_library_links, {**params, "doc": d}, body) for d in docs),
+                               return_exceptions=True)
+    answered = {d: a for d, a in zip(docs, got) if not isinstance(a, BaseException)}
+    if not answered:
+        raise got[0]    # nothing to answer with: chat off or another account answers as one doc's would
+    for doc, answer in zip(docs, got):
+        if isinstance(answer, BaseException):
+            log.warning("chat library links for %s failed: %s", doc, answer)
+    return {"docs": answered}
+
+
 # Ask for access is not a chat route: the app calls the existing
 # POST /v1/shared-designs/{doc_id}/access-requests (spec.md, section 2, l2).
 
@@ -3038,7 +3062,7 @@ CHAT_ROUTES = [
     _r(f"{CONV}/files", chat_upload, "POST", local=True),
     _r(f"{CONV}/ask-teammate", chat_ask_teammate, "POST"),
     _r("/files/{file}", chat_file, "GET"),
-    _r("/library/{doc}/links", chat_library_links, "GET"),
+    _r("/library/{doc}/links", chat_library_links_route, "GET"),
     # r2
     _r(f"{CONV}/order", chat_order, "GET"),
     _r(f"{CONV}/order", chat_put_order, "PUT"),
