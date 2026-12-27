@@ -466,8 +466,10 @@ it("folds the rail into the document when its container narrows", async () => {
 });
 
 it("places library actions in the planning toolbar and switches source from its mode menu", async () => {
-  read();
-  const toolbar = (await screen.findByTestId("plan-left")).closest("[data-testid=plan-reader]")!.querySelector("header")!;
+  // Flushed rather than polled for: the fake daemon answers in microtasks, and on a loaded machine the first
+  // render of the whole reader can outlast a query's wait.
+  await act(async () => { read(); });
+  const toolbar = screen.getByTestId("plan-left").closest("[data-testid=plan-reader]")!.querySelector("header")!;
   expect(within(toolbar).getByTestId("visual-keep")).toBeTruthy();
   expect(within(toolbar).getByTestId("visual-export")).toBeTruthy();
   fireEvent.click(within(toolbar).getByText("Viewing", { exact: false }));

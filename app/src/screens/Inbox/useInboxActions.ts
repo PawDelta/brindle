@@ -31,6 +31,9 @@ export interface InboxActions {
   run(item: InboxItemDTO, action: InboxAction, body?: Record<string, unknown>, acked?: (ok: boolean) => void, draft?: string): void;
   /* The same (kept for the callers that say so). */
   now(item: InboxItemDTO, action: InboxAction, body?: Record<string, unknown>): void;
+  /* An item settled by its own request: pending, as `run` is, until it answers, so a row
+     closed and reopened meanwhile can't send it twice or be dismissed. */
+  send(item: InboxItemDTO, request: () => Promise<unknown>, acked: () => void): void;
   /* Keys of items whose current version is hidden while the daemon catches up. */
   hidden: ReadonlySet<string>;
   busy: Set<string>;
@@ -139,6 +142,10 @@ export function useInboxActions(client: DaemonClient, refresh: () => Promise<voi
       action === "dismiss" || action === "pr-not-now" ? "removed" : "snapshot", action === "pr-not-now", acked, draft);
   }, [client, send]);
 
+  const request = useCallback<InboxActions["send"]>((item, write, acked) => {
+    send(item, write, "snapshot", false, (ok) => { if (ok) acked(); });
+  }, [send]);
+
   const reply = useCallback<InboxActions["reply"]>((item, write, text, acked) => {
     // The feed keeps a replied thread, already read; it is in Done today, so its row stays away until a newer comment.
     send(item, write, "removed", false, acked, text);
@@ -178,5 +185,5 @@ export function useInboxActions(client: DaemonClient, refresh: () => Promise<voi
   const dismissDraftNotice = useCallback((key: string) => {
     store.dispatch({ type: "inbox_draft_notice", key, notice: null });
   }, [store]);
-  return { run, now: run, hidden, busy, notes, dismiss, settle, report, reply, sending, draftOwner: owner, draftNotices, dismissDraftNotice };
+  return { run, now: run, send: request, hidden, busy, notes, dismiss, settle, report, reply, sending, draftOwner: owner, draftNotices, dismissDraftNotice };
 }
