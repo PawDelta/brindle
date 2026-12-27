@@ -89,11 +89,27 @@ class StandIns(Driver):
 
     def ask_teammate(self, body: dict) -> dict:
         """The owner asks the member to take a plan (Ask a teammate, UC-48: the request the owner's daemon
-        sends for it, server.md's CreateRequest with ``about.plan``): its id."""
+        sends for it, server.md's CreateRequest with ``about.plan``): its id. The plan is one of the owner's
+        in the Library, shared with the organization: the server refuses a request about a plan that the
+        sender or the person asked can't open."""
         got = self.server("owner", "POST", f"/conversations/{body['conv']}/requests", {
-            "to": {"sub": "member"}, "title": body["title"], "text": "", "about": {"plan": f"doc_{uuid.uuid4().hex[:8]}"},
+            "to": {"sub": "member"}, "title": body["title"], "text": "", "about": {"plan": self.plan(body["title"])},
             "idempotency_key": uuid.uuid4().hex})
         return {"request": got["request"]["request"]}
+
+    def plan(self, title: str) -> str:
+        """A plan of the owner's in the Library, named ``title`` and shared with the organization so the
+        member may open it (team_chat_e2e.py's Po.plan): its document id."""
+        status, made = tc.http("POST", f"{self.seed['base']}/analysis-docs", self.seed["users"]["owner"]["access_token"], {
+            "scope": {"kind": "user", "id": tc.sub_of(self.seed, "owner")}, "title": title,
+            "source": {"kind": "task", "ref": f"is-{uuid.uuid4().hex[:8]}"},
+            "files": [{"name": "plan.md", "md": f"# {title}\n\nWhat it changes."}],
+            "design": {"lede": title, "sections": [{"id": "work", "title": "Work", "markdown": "What it changes."}]},
+        }, {"X-Brindle-Device-Id": "team-chat-journey-owner"})
+        if status != 200:
+            raise tc.Failed(f"the owner's plan for the request: HTTP {status} {made}")
+        self.owner.api("POST", f"/analysis-docs/{made['id']}/share", {"scope": f"org:{self.org}"})
+        return made["id"]
 
     def pane(self, body: dict) -> dict:
         """What the tmux pane of ``agent``, a session of the owner's scripted Claude Code (``/claude-session``),
@@ -118,8 +134,10 @@ class StandIns(Driver):
             self.fetchable(Path(got["repo"]))
             # Its script waits for a line typed into its pane, so it pushes only once staging is there; typed
             # once it waits for one (keys sent before it reads are lost).
+            # A session answers before its terminal is up: there is no pane to read until it has a window.
             tc.look("the scripted session waiting for staging",
-                    lambda: "Ready when staging is." in self.pane({"agent": got["agent"]})["text"])
+                    lambda: bool(self.owner.api("GET", f"/agents/{got['agent']}").get("window"))
+                    and "Ready when staging is." in self.pane({"agent": got["agent"]})["text"])
             window = self.owner.api("GET", f"/agents/{got['agent']}")["window"]
             subprocess.run(["tmux", "-L", self.owner.tmux, "send-keys", "-t", window, "Staging is ready", "Enter"],
                            check=True, capture_output=True)
