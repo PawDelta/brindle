@@ -191,10 +191,10 @@ export function ChatPeopleProvider({ client, conv, channel, head, behind, childr
   const [kept] = useState(() => store.getState().chat.directory[conv]);
   const [membership] = useState(() => store.getState().chat.rejoins.get(conv));
   const [read, setRead] = useState<Pick<ChatPeople, "rows" | "reads" | "memberCount" | "memberKey">>(() =>
-    ({ rows: new Map(), ...kept, reads: 0 }));
+    ({ ...(kept ?? { rows: new Map() }), reads: 0 }));
   const [again, setAgain] = useState(0);
   const asked = useRef(new Set<string>());
-  const directory = useRef<Promise<ChatPrincipalDTO[]> | null>(null);
+  const directory = useRef<Promise<ChatPrincipalDTO[] | undefined> | null>(null);
   const me = useAppState((s) => s.chat.me);
   const currentAccount = useDirectoryAccount(conv);
   useEffect(() => {

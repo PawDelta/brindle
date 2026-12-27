@@ -151,6 +151,10 @@ export function useChatWindow(client: DaemonClient, conv: string, root?: number)
       let replace = false;
       if (query) {
         page = await ask(query);
+      } else if (window.restored) {
+        // A kept copy is not trusted: one read of the newest page, as a first open makes, replaces it.
+        replace = true;
+        page = await ask({ limit: PAGE });
       } else {
         // The rows shown are read again for their edits and deletes, a run of neighbouring rows at a time (a run
         // ends at a gap, and where held rows meet the live tail): the held runs first, then the tail's. A run's

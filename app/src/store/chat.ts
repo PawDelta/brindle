@@ -662,7 +662,8 @@ function merge(w: ChatWindow, { page, asked, root, changed, through, replace, fi
   let held = w.held;
   // Seqs after which rows are missing: the window's gaps, and wherever rows are dropped below.
   const missing = [...w.gaps];
-  const dropped = replace ? w.messages.filter((m) => !isHeld(w, m.seq)).map((m) => m.seq) : [];
+  // A kept copy's rows are not missing when the page leaves them out: they are just not carried over.
+  const dropped = replace && !w.restored ? w.messages.filter((m) => !isHeld(w, m.seq)).map((m) => m.seq) : [];
   if (fill !== undefined) {
     const last = rows[rows.length - 1]?.seq;
     const at = missing.indexOf(fill);
