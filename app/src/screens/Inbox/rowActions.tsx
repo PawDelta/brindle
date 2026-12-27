@@ -12,7 +12,8 @@
    - a prepared PR: Open PR (the review sheet's call, without its diffs);
    - an opened or failed PR: Open on GitHub, or Review & open PR. */
 
-import { useEffect, useRef, useState, type ReactNode } from "react";
+import { useContext, useEffect, useRef, useState, type ReactNode } from "react";
+import { PageOnTop } from "../../lib/inFront";
 import { createPortal } from "react-dom";
 import { preflightResult, type InboxAction } from "../../api/client";
 import { useDaemon } from "../../api/context";
@@ -118,7 +119,9 @@ export function InboxReviewSheet({ root, openUrl, onClose }: { root: string; ope
   const store = useStore();
   const readiness = usePrReadiness(client, root, store);
   const state = useSessionDiff(client, root, store);
-  return createPortal(<ReviewSheet client={client} root={root} readiness={readiness} state={state} openUrl={openUrl} onClose={onClose} fixed />, document.body);
+  const onTop = useContext(PageOnTop);
+  // Drawn on the body, so a covered Inbox doesn't hide it. Hidden, not closed: what was typed in it is kept.
+  return createPortal(<div hidden={!onTop}><ReviewSheet client={client} root={root} readiness={readiness} state={state} openUrl={openUrl} onClose={onClose} fixed /></div>, document.body);
 }
 
 /* Switch / Not now on a provider-switch offer, through the item's own route; the row leaves once the engine took the answer. */

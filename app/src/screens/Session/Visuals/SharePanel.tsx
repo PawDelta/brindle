@@ -5,6 +5,7 @@
    Every write changes one person or scope (brindle/pro/share_access.py), never the whole list. */
 
 import { Fragment, useEffect, useRef, useState, type ReactNode } from "react";
+import { useTopEffect } from "../../../lib/inFront";
 import type { DocScope, LibraryPerson, Plan, PolicyPreviewRow, ShareAccess, ShareAccessLevel, ShareQueued } from "../../../api/client";
 import type { PlanGateRowDTO } from "../../../api/schema";
 import type { Writes } from "./PlanReader";
@@ -151,7 +152,7 @@ export function SharePanel({ plan, target, nameOf, writes, onBusy, visible, onCl
     };
     ack([receipt]).then(() => settled(true), () => settled(false));
   };
-  useEffect(() => {
+  useTopEffect(() => {
     if (!visible) return;
     const escape = (e: KeyboardEvent) => {
       if (e.key === "Escape") { e.stopPropagation(); onClose(); }

@@ -28,6 +28,7 @@
    who publishes a new revision. A write names the revision on screen: a newer one is a 409. */
 
 import { Suspense, lazy, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ComponentProps, type MouseEvent, type ReactNode, type TextareaHTMLAttributes } from "react";
+import { useTopEffect } from "../../../lib/inFront";
 import type { AccountInfo, DocRevisionComparison, DocScope, Job, LibraryPerson, Plan, PlanAnchor, PlanChange, PlanVersion, PlanVersionAction, SharedDesign, VisualDTO } from "../../../api/client";
 import { DaemonError } from "../../../api/errors";
 import { openExternal } from "../../../api/open";
@@ -777,7 +778,7 @@ function DesignDocBody({ source, author, teammate: receivedTeammate, plan: recei
   const [historyOpen, setHistoryOpen] = useState(false);
   const historyButton = useRef<HTMLButtonElement>(null);
   const [restoreHost, setRestoreHost] = useState<HTMLSpanElement | null>(null);
-  useEffect(() => {
+  useTopEffect(() => {
     if (!historyOpen) return;
     const escape = (e: KeyboardEvent) => {
       if (e.key !== "Escape" || e.defaultPrevented) return;

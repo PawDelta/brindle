@@ -3,6 +3,7 @@
    mode, Share and the doc's own actions. Share opens over the doc instead of pushing it down. */
 
 import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState, type ReactNode, type RefObject } from "react";
+import { useTopEffect } from "../../../lib/inFront";
 import { button, quiet } from "../../../components/ui";
 import { Menu } from "./PlanDesignDoc";
 import type { Mode } from "./PlanReader";
@@ -105,7 +106,7 @@ export function CommentsButton({ count, requests, hidden, onToggle, planHeading 
 /* A toolbar button with its panel over the page under it. Escape or a click outside closes it. */
 export function Popover({ label, trigger, state, open, onClose, children }: { label: string; trigger: ReactNode; state: string | null; open: boolean; onClose(): void; children: ReactNode }) {
   const box = useRef<HTMLDivElement>(null);
-  useEffect(() => {
+  useTopEffect(() => {
     if (!open) return;
     const away = (e: MouseEvent) => {
       if (box.current && !box.current.contains(e.target as Node)) onClose();
@@ -177,7 +178,7 @@ function SectionMenu({ title, sections, onJump, scrollPane }: {
     setOpen(false);
     onJump(id);
   }, [onJump]);
-  useEffect(() => {
+  useTopEffect(() => {
     const step = (event: KeyboardEvent) => {
       if (event.key !== "[" && event.key !== "]") return;
       if (event.defaultPrevented || event.isComposing || event.ctrlKey || event.metaKey || event.altKey || event.shiftKey) return;

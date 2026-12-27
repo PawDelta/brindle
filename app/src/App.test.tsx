@@ -1429,6 +1429,18 @@ describe("App", () => {
   const railLibrary = () => press(/^Library/, () => screen.getByTestId("place-rail"));
   const inboxShown = () => screen.findByRole("region", { name: "Inbox" });
   type Ctx = { daemon: FakeDaemon; store: ReturnType<typeof createAppStore> };
+  /* The Library over the page showing `testId`, then Esc: that page again, as it was. */
+  const escBackTo = async (testId: string) => {
+    const shown = await screen.findByTestId(testId);
+    /* ⌘L: a visual fills the window, with no rail to click. Esc follows at once, before anything re-renders,
+       so what was listening on the covered page is still ahead of the app's own Esc. */
+    act(() => { fireEvent.keyDown(window, { key: "l", metaKey: true }); });
+    screen.getByRole("navigation", { name: "Library" });
+    await act(async () => { fireEvent.keyDown(window, { key: "Escape" }); });
+    await waitFor(() => expect(screen.queryByRole("navigation", { name: "Library" })).toBeNull());
+    expect(screen.getByTestId(testId)).toBe(shown);
+    expect(shown.closest("[hidden]")).toBeNull();
+  };
 
   it.each([
     ["a plan opened from a thread, to that thread, which reads nothing while covered", { screen: "chat", conv: "c_general", thread: 1 } as const, async ({ daemon, store }: Ctx) => {
@@ -1499,6 +1511,25 @@ describe("App", () => {
       await press(/^← Inbox$/, nav);
       expect(await inboxShown()).toBeTruthy();
     }],
+    ["Esc on the Library over a session's changes, to the changes", { screen: "session", repo: REPO, root: "sup1", sheet: { kind: "changes" } } as const, async () => {
+      await escBackTo("session-changes");
+    }],
+    ["Esc on the Library over a session's visual, to that visual", { screen: "session", repo: REPO, root: "sup1", sheet: { kind: "visual", id: "v_1" } } as const, async () => {
+      await escBackTo("visual-reader");
+    }],
+    // The card is drawn on the body, outside the hidden page, so it has to go itself.
+    ["the Library over a person's card, which leaves with its page", { screen: "chat", conv: "c_general" } as const, async () => {
+      const name = await waitFor(() => {
+        const button = screen.getByRole("main").querySelector<HTMLButtonElement>('button[aria-haspopup="dialog"][aria-expanded]');
+        expect(button).toBeTruthy();
+        return button!;
+      });
+      fireEvent.click(name);
+      await screen.findByTestId("person-card");
+      await act(async () => { fireEvent.keyDown(window, { key: "l", metaKey: true }); });
+      screen.getByRole("navigation", { name: "Library" });
+      expect(screen.queryByTestId("person-card")).toBeNull();
+    }],
   ])("goes back to where it was opened: %s", async (_, initial, steps) => {
     const state = { on: true, org: "team", link: "live" as const, me: { sub: "me" },
       conversations: [{ conv: "c_general", type: "channel" as const, name: "general", visibility: "open" as const, state: "active" as const, head: 1, read_seq: 1, version: 1, links: [{ kind: "repo", address: "example/proj", repo_root: REPO }] }] };
@@ -1510,6 +1541,7 @@ describe("App", () => {
       inbox: [{ ...question, root_id: "sup1", request_id: "1",
         related: [{ kind: "document", title: "Privacy notes", snippet: "Terms.", target: { kind: "document", id: 12, repo: REPO } }] }],
       chat: { state, messages: { c_general: [posted] }, threads: {}, pending: [], members: {}, people: [] } });
+    daemon.visualRows = [{ id: "v_1", session: "sup1", title: "Release flow", by: "supervisor", kind: "visual", rev: 1, answer: null, kept: false, unread: false, created_at: 1765238400 }];
     const { client, store, sync } = connectDaemon(daemon);
     store.dispatch({ type: "account", account: { signed_in: true, subject: "me" } });
     store.dispatch({ type: "chat_state", state });
