@@ -681,6 +681,13 @@ CREATE TABLE IF NOT EXISTS history_usage_mark (
     cache_read_tokens INTEGER NOT NULL,
     cache_creation_tokens INTEGER NOT NULL
 );
+-- The tokens of each agent's history rows that the per-repo cap has dropped, so
+-- history.session_tokens never goes down. Its own table because a released
+-- brindle refuses a history_usage_mark with another column.
+CREATE TABLE IF NOT EXISTS history_carried (
+    agent_id TEXT PRIMARY KEY,
+    tokens INTEGER NOT NULL
+);
 -- A coordination task declared through assign/handoff: the files it expects
 -- to touch and any earlier tasks (by agent id or branch name) that must be
 -- merged first. Most tasks start right away and just get a 'started' row
@@ -8170,22 +8177,37 @@ class DB:
     def _prune_usage_marks(c: sqlite3.Connection) -> None:
         """Drop marks for agents that are gone from ``agents`` *and* have no
         surviving ``history`` row either: nothing will ever read them again.
-        Their ``history_owner`` rows go with them."""
+        Their ``history_owner`` rows go with them. A carried total outlives its
+        agent and rows while the session that owns it is still here, and keeps
+        that owner and mark with it."""
+        c.execute(
+            "DELETE FROM history_carried WHERE agent_id NOT IN (SELECT id FROM agents) "
+            "AND agent_id IN (SELECT agent_id FROM history_owner WHERE root_id NOT IN (SELECT id FROM agents))"
+        )
         for table in ("history_usage_mark", "history_owner"):
             c.execute(
                 f"DELETE FROM {table} WHERE agent_id NOT IN (SELECT id FROM agents) "
-                "AND agent_id NOT IN (SELECT agent_id FROM history WHERE agent_id IS NOT NULL)"
+                "AND agent_id NOT IN (SELECT agent_id FROM history WHERE agent_id IS NOT NULL) "
+                "AND agent_id NOT IN (SELECT agent_id FROM history_carried)"
             )
 
     def prune_history(self, repo_root: str, cap: int) -> int:
-        """Keep only the ``cap`` newest rows for ``repo_root``. Returns how many
-        were dropped."""
+        """Keep only the ``cap`` newest rows for ``repo_root``, adding the
+        tokens of the dropped ones to their agents' carried totals. Returns how
+        many were dropped."""
+        doomed = (f"{_same_path('repo_root')} AND id NOT IN "
+                  f"(SELECT id FROM history WHERE {_same_path('repo_root')} ORDER BY id DESC LIMIT ?)")
+        args = (_path_arg(repo_root), _path_arg(repo_root), cap)
+        count = "+".join(f"COALESCE(json_extract(tokens, '$.{part}'), 0)"
+                         for part in ("input", "output", "cache_read", "cache_creation"))
         with self.tx() as c:
-            cur = c.execute(
-                f"DELETE FROM history WHERE {_same_path('repo_root')} AND id NOT IN "
-                f"(SELECT id FROM history WHERE {_same_path('repo_root')} ORDER BY id DESC LIMIT ?)",
-                (_path_arg(repo_root), _path_arg(repo_root), cap),
-            )
+            # CASE: json_extract raises on text that isn't JSON, which counts as none.
+            c.execute(
+                "INSERT INTO history_carried (agent_id, tokens) "
+                f"SELECT agent_id, SUM(CASE WHEN json_valid(tokens) THEN {count} ELSE 0 END) FROM history "
+                f"WHERE {doomed} AND agent_id IS NOT NULL AND tokens IS NOT NULL GROUP BY agent_id "
+                "ON CONFLICT(agent_id) DO UPDATE SET tokens=tokens+excluded.tokens", args)
+            cur = c.execute(f"DELETE FROM history WHERE {doomed}", args)
             self._prune_usage_marks(c)
             return cur.rowcount
 
@@ -8206,6 +8228,16 @@ class DB:
             "SELECT agent_id FROM history_owner WHERE root_id=? UNION "
             "SELECT agent_id FROM events WHERE root_id=? AND agent_id IS NOT NULL", (root_id, root_id))
         return {r["agent_id"] for r in rows}
+
+    def carried_tokens(self, agent_ids: list[str]) -> int:
+        """Tokens of these agents' rows that ``prune_history`` has dropped."""
+        total = 0
+        for i in range(0, len(agent_ids), 500):
+            chunk = agent_ids[i:i + 500]
+            total += self.conn.execute(
+                f"SELECT COALESCE(SUM(tokens), 0) FROM history_carried WHERE agent_id IN ({','.join('?' * len(chunk))})",
+                chunk).fetchone()[0]
+        return total
 
     def history_tokens(self, repo_root: str | None, agent_ids: list[str]) -> dict[str, list[str]]:
         """Tokens JSON for these agents, across all repos when repo_root is None."""

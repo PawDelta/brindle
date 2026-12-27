@@ -249,6 +249,33 @@ def test_session_tokens_during_turn_end(db, repo, monkeypatch):
     assert history.session_tokens(db, root) == usage.total
 
 
+def test_session_tokens_survive_history_pruning(db, repo, monkeypatch):
+    from brindle import history, workspaces
+    from brindle.db import Agent
+    from brindle.usage import Usage
+
+    ws = workspaces.adopt_root(db, str(repo))
+    for aid, parent in (("sup", None), ("w1", "sup"), ("other", None)):
+        db.add_agent(Agent(aid, ws.id, "developer", "claude", parent, "assign", "idle", "", None, 1.0))
+    monkeypatch.setattr(history, "agent_usage",
+                        lambda db, agent: Usage(10, 5) if agent.id == "sup" else None)
+    history.record(db, str(repo), "supervisor_turn", agent_id="sup", usage=Usage(3, 4))
+    history.record(db, str(repo), "worker_result", agent_id="w1", usage=Usage(100, 20))
+    db.delete_agent("w1")
+    assert history.session_tokens(db, db.get_agent("sup")) == 135
+
+    monkeypatch.setattr(history, "CAP_PER_REPO", 1)
+    for n in (50, 60):      # another session's rows push this one's out, twice over
+        history.record(db, str(repo), "worker_result", agent_id="other", usage=Usage(n, 0))
+    assert [r.agent_id for r in db.list_history(str(repo))] == ["other"]
+    assert history.session_tokens(db, db.get_agent("sup")) == 135
+    assert history.session_tokens(db, db.get_agent("other")) == 60
+
+    db.delete_agent("sup")      # the session is forgotten: its carried totals go too
+    db.prune_usage_marks()
+    assert {r[0] for r in db.conn.execute("SELECT agent_id FROM history_carried")} == {"other"}
+
+
 def test_demo_repo_has_failing_goal(brindle_home):
     import subprocess
 
