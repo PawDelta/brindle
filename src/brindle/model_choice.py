@@ -34,11 +34,12 @@ _DIRECTIVE = re.compile(_LEAD + "(?:" + _POLITE + r"[\s,]+" + _LEAD + r")?"
                         r"task|job|review|reviewer|worker|developer)){0,4})|"
                         + _PREFERENCE + r"(?:\s+(?:the|a|an|only|just|claude|gpt)){0,4})\s+", re.I)
 # "Render some options with Fable": work, a short object, then the model, ending the sentence. The object
-# can't be a fault or a fit ("the issues with", "make it work with"), which talk about the model.
+# can't be a fault or a fit ("the issues with", "make it work with"), which talk about the model. Not
+# "review": in "review my chat with Fable" the model can say which chat, whatever the object's words.
 _WORK_WITH = re.compile(_LEAD + "(?:" + _POLITE + r"[\s,]+" + _LEAD + r")?"
                         r"(?:" + _PREFERENCE + r"\s+(?:you\s+)?to\s+)?"
                         r"(?:render|draw|sketch|design|prototype|mock(?:\s+up)?|make|create|build|write|draft|"
-                        r"generate|do|redo|implement|review|plan)"
+                        r"generate|do|redo|implement|plan)"
                         r"(?:\s+(?:me|us))?"
                         r"(?:\s+(?!(?:about|of|on|for|in|to|from|and|vs|versus|between|like|not|problems?|issues?|"
                         r"bugs?|errors?|troubles?|differences?|comparisons?|experiences?|failures?|works?|runs?|"
@@ -46,7 +47,7 @@ _WORK_WITH = re.compile(_LEAD + "(?:" + _POLITE + r"[\s,]+" + _LEAD + r")?"
                         # nor an exchange had with the model, or a record of one, as the thing worked on
                         # ("review my chat log with"); one that only describes it is fine ("a chat mockup")
                         r"(?!(?:conversation|chat|call|meeting|discussion|talk|session|thread|exchange|"
-                        r"interaction|transcript|log|history|summary|summaries|recap|note)s?\s+with\b)"
+                        r"interaction|transcript|recording|log|history|summary|summaries|recap|note)s?\s+with\b)"
                         r"[\w-]+){1,3}"
                         r"\s+with\s+(?:(?:claude|gpt)\s+)?", re.I)
 _WORK_END = re.compile(r"(?:\s+for\s+(?:me|us|this|that))?(?:,?\s*please)?\s*[.!?]*", re.I)

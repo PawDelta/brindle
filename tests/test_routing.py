@@ -396,6 +396,8 @@ def test_model_choice_needs_person_cancelling_terminal_prompt_is_not_quotable(db
     pytest.param("Is Opus better?", set(), set(), marks=pytest.mark.variant("a question grants nothing")),
     pytest.param("Review my conversation transcript with Opus", set(), set(),
                  marks=pytest.mark.variant("an exchange with a model is what gets reviewed")),
+    pytest.param("Review my conversation recording with Opus", set(), set(),
+                 marks=pytest.mark.variant("no list of records: a review's \"with\" may say which one")),
     ("Please use the Opus model here", {"opus"}, set()),
     ("Have Opus review this", {"opus"}, set()),
     ("Let the Opus plan stand.", set(), set()),
