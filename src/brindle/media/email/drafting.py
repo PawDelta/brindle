@@ -120,7 +120,7 @@ def draft_evidence(store: MediaStore, draft: EmailDraft, now: datetime) -> tuple
     # What the email's post was drafted from must still allow quoting. An email made from a review story of calendar
     # copy has no post: all of its sources are the copy's.
     required = draft.source_item_ids if draft.post_context else ()
-    rule_snapshots = {}
+    rule_snapshots = draft.post_context.get("sourceRules", {}) if draft.post_context else {}
     if draft.post_id:
         row = store.conn.execute("SELECT details_json FROM media_calendar_posts WHERE id = ?",
                                  (draft.post_id,)).fetchone()

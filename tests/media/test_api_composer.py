@@ -175,6 +175,13 @@ def test_a_source_draft_does_not_go_out_after_its_rule_tightens(api, monkeypatch
     monkeypatch.setattr(entry.ModelDraftWriter, "write",
                         lambda self, request: WriterOutput(request.quotable[0].text, Stakes.LOW))
     drafted = api("POST", "/v1/media/sources/s/draft", json={}).json()
+    change("UPDATE media_sources SET rule_json = ?", json.dumps({"text": "Ask first", "mode": "ask_each_time"}))
+    refused = api("POST", "/v1/media/calendar/drafts", json={
+        "text": drafted["text"], "date": later.now().date().isoformat(), "status": "draft", "slots": [],
+        "sourceItemIds": drafted["sourceItemIds"],
+    })
+    assert refused.status_code == 400
+    change("UPDATE media_sources SET rule_json = NULL")
     body = {"text": "Our new roast costs 42 dollars.", "date": later.now().date().isoformat(),
             "status": "draft", "slots": [{"accountId": "a"}]}
     saved = api("POST", "/v1/media/calendar/drafts", json={**body, "sourceItemIds": drafted["sourceItemIds"]}).json()

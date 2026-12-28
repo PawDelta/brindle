@@ -91,6 +91,7 @@ class Evidence:
     decision: rules.QuoteDecision
     must_quote: bool = False      # calendar copy drafted from it: it goes out only while the rule says QUOTE
     rule_changed: bool = False
+    rule_json: str | None = None
 
     def quotable(self) -> SourceItem | None:
         if self.decision.outcome not in (rules.Outcome.QUOTE, rules.Outcome.ASK):
@@ -140,7 +141,7 @@ def _evidence(row: sqlite3.Row, events: list[rules.Happened], now: datetime, *,
     if rule.mode is rules.QuoteMode.AFTER_EVENT and released_rule == (item.source_id, row["rule_json"]):
         rule = replace(rule, mode=rules.QuoteMode.QUOTE_FREELY)
     decision = rules.decide(rule, item, events=events, now=now)
-    return Evidence(row["id"], item, decision)
+    return Evidence(row["id"], item, decision, rule_json=row["rule_json"])
 
 
 _SOURCE_ITEMS = (
@@ -196,11 +197,8 @@ def required_evidence(store: MediaStore, ids: tuple[str, ...], now: datetime, *,
     result = []
     for key in ids:
         evidence = found.get(key) or Evidence(key, SourceItem("", key, "", "", None, None), gone)
-        changed = rule_snapshots is not None and key in rule_snapshots and (
-            (row := store.conn.execute("SELECT rule_json FROM media_source_items i JOIN media_sources s "
-                                       "ON s.id = i.source_id WHERE i.id = ? AND s.paused = 0", (key,)).fetchone())
-            is None or row["rule_json"] != rule_snapshots[key]
-        )
+        changed = rule_snapshots is not None and key in rule_snapshots and key in found \
+            and found[key].rule_json != rule_snapshots[key]
         result.append(replace(evidence, must_quote=True, rule_changed=changed))
     return tuple(result)
 
