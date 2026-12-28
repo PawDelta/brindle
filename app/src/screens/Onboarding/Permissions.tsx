@@ -61,7 +61,7 @@ export function Permissions({ client, onNext, onBack, onTools }: { client: Daemo
           <button type="button" className={`inline-flex items-center gap-1 rounded-md border px-s2 py-s1 ${mainTone}`} disabled={busy} onClick={() => void apply()}>Continue with {copy.name}</button>
         </div>
       }>
-      <div role="radiogroup" aria-label="Permission level">
+      <div role="radiogroup" aria-label="Permission preset">
         <table className="w-full table-fixed border-collapse text-left">
           <colgroup><col className="w-[40%]" /><col /><col /><col /><col /></colgroup>
           <thead><tr><td />{levels.map((level, i) => (
