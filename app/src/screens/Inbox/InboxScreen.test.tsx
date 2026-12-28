@@ -441,7 +441,7 @@ describe("inbox", () => {
     await waitFor(() => expect(card("org_notice")).toBeNull());
   });
 
-  it("Open PR when gh can't open the PR: no PR exists, so the card stays and offers the compare page; a PR opened elsewhere notifies with its number, title and link", async () => {
+  it("keeps the compare page available when gh fails and links GitHub review notifications to the PR", async () => {
     const daemon = new FakeDaemon({ repos: [{ repo_root: REPO, name: "proj" }], sessions: [session], workspaces: [root], inbox: [prReady] });
     daemon.readyForPr("sup1");
     const client = daemon.client(), openUrl = vi.fn(async () => {});
@@ -457,12 +457,13 @@ describe("inbox", () => {
     fireEvent.click(within(card("pr_ready")).getByRole("button", { name: "Open on GitHub" }));
     expect(openUrl).toHaveBeenCalledWith(compare);
 
-    // The OS notification for an opened PR carries which one, its link and its session.
-    const notes: string[] = [];
-    const stop = watchInbox(store, { notify: (title, body, link, session) => notes.push(`${title}|${body}|${link}|${session}`), count: () => undefined });
+    const notes: unknown[] = [];
+    const stop = watchInbox(store, { notify: (_, _body, link, session) => notes.push({ link, session }), count: () => undefined });
     act(() => store.dispatch({ type: "snapshot", workspaces: [], inbox: [prReady] }));
     act(() => store.dispatch({ type: "snapshot", workspaces: [], inbox: [prReady, prOpened] }));
-    expect(notes).toEqual(["Pull request|sup1: PR opened: #408 Ship ls --json · https://github.com/o/r/pull/408|https://github.com/o/r/pull/408|sup1"]);
+    expect(notes).toHaveLength(0);
+    act(() => store.dispatch({ type: "snapshot", workspaces: [], inbox: [{ ...prOpened, kind: "github_review" }] }));
+    expect(notes).toEqual([{ link: prOpened.url, session: prOpened.root_id }]);
     stop();
 
     // The real sink: the link rides in the notification, and the Open on GitHub action opens it in the browser.
