@@ -573,6 +573,21 @@ it("a new empty post offers the sources Media reads, and Draft with Media puts a
   expect(screen.queryByRole("button", { name: /^Draft with Encore from/ })).toBeNull();
 });
 
+it("Draft with Encore on the Drafts screen saves a draft from the source and opens it", async () => {
+  const daemon = new FakeDaemon();
+  daemon.mediaOn = true;
+  daemon.mediaSourceDraft = () => "A first post from the blog.";
+  const client = daemon.client();
+  function Shell() {
+    const calendar = useCalendar(client, true);
+    return <CalendarArea view="drafts" calendar={calendar} visit={0} />;
+  }
+  render(<Shell />);
+  fireEvent.click((await screen.findAllByRole("button", { name: /^Draft with Encore from/ }))[0]);
+  await waitFor(() => expect((words() as HTMLTextAreaElement).value).toBe("A first post from the blog."));
+  expect(daemon.mediaCalendar.posts.some((p) => p.status === "draft" && p.text === "A first post from the blog.")).toBe(true);
+});
+
 it("adds posts to a thread from the menu, holds each to the network's limit, and sends them with the post", async () => {
   const onSave = vi.fn(async (_existing, input, status) => ({
     id: "p1", revision: 1, date: "2026-12-16", plannedDate: "2026-12-16", status, text: input.text, slots: [], accountSlots: input.slots, kind: "text" as const, title: "", summary: "",

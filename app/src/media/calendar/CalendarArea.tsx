@@ -1,7 +1,8 @@
 import { useEffect, useState } from "react";
 import { CalendarView } from "./CalendarView";
 import { DraftsView } from "./DraftsView";
-import { CalendarComposer } from "../composer/CalendarComposer";
+import { CalendarComposer, docOf, inputOf } from "../composer/CalendarComposer";
+import { Starters } from "../composer/Starters";
 import { EmailPost } from "../email/EmailPost";
 import { ScreenBoundary, ScreenState } from "../ScreenState";
 import type { CalendarState } from "./state";
@@ -31,7 +32,12 @@ export function CalendarArea({ view, calendar, visit, onAccounts }: {
         {view === "calendar" ? (
           <CalendarView data={data} posts={posts} onOpen={(id) => setCompose({ id })} onWrite={() => setCompose({})} />
         ) : (
-          <DraftsView posts={posts} onOpen={(id) => setCompose({ id })} onWrite={() => setCompose({})} />
+          <DraftsView posts={posts} onOpen={(id) => setCompose({ id })} onWrite={() => setCompose({})}
+            starters={<Starters client={calendar.client} onDraft={async (text) => {
+              const saved = await calendar.save(undefined, inputOf({ ...docOf(undefined, data.accounts, data.today), text }), "draft");
+              // whatever the person opened while waiting stays open; the new draft is in the list
+              setCompose((current) => current ?? { id: saved.id });
+            }} />} />
         )}
       </div>
       {/* a post that fails to open goes back to the list it was opened from */}

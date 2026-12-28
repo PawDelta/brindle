@@ -1,3 +1,4 @@
+import type { ReactNode } from "react";
 import { PageHeader } from "../../components/PageHeader";
 import { PenIcon } from "../icons";
 import { button, CARD, main, PAGE_HEAD, SectionHead } from "../parts";
@@ -7,7 +8,9 @@ import type { CalPost } from "./types";
 
 /* Drafts: posts saved but not scheduled, soonest first. A row, or its Edit, opens the draft in Write a post. */
 
-export function DraftsView({ posts, onOpen, onWrite }: { posts: CalPost[]; onOpen(id: string): void; onWrite(): void }) {
+export function DraftsView({ posts, onOpen, onWrite, starters }: {
+  posts: CalPost[]; onOpen(id: string): void; onWrite(): void; starters?: ReactNode;
+}) {
   const drafts = posts.filter((p) => p.status === "draft").sort((a, b) => `${a.date} ${firstTime(a)}`.localeCompare(`${b.date} ${firstTime(b)}`));
   return (
     <div className="flex min-h-0 flex-1 flex-col">
@@ -57,6 +60,7 @@ export function DraftsView({ posts, onOpen, onWrite }: { posts: CalPost[]; onOpe
             ))}
           </ul>
         )}
+        {starters}
       </div>
     </div>
   );
