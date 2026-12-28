@@ -96,10 +96,11 @@ def awaiting_review(agent: dict, ws: dict) -> str | None:
 
 def needs_you(agent: dict, ws: dict) -> str | None:
     """Why a person must act on ``agent``'s row, or None: it is waiting on a
-    prompt or dialog, it is a supervisor with an open need_user question, or
-    it is a worker awaiting review in a session without autopilot (with
-    autopilot on, the supervisor reviews it)."""
-    if agent["status"] == "waiting" and not agent.get("waiting_on"):
+    prompt or dialog that isn't still brindle's to decide (``deciding``,
+    permission_routing.being_decided), it is a supervisor with an open
+    need_user question, or it is a worker awaiting review in a session
+    without autopilot (with autopilot on, the supervisor reviews it)."""
+    if agent["status"] == "waiting" and not agent.get("waiting_on") and not agent.get("deciding"):
         return "needs you"
     if agent["status"] == "failed":
         if (agent.get("failed_why") or "").startswith("review: "):
@@ -115,7 +116,7 @@ def needs_you(agent: dict, ws: dict) -> str | None:
 def summary(snap: list[dict]) -> str:
     agents_ = [a for ws in snap for a in ws["agents"]]
     waiting = sum(bool(needs_you(a, ws)) for ws in snap for a in ws["agents"])
-    busy = sum(a["status"] in ("processing", "starting") for a in agents_)
+    busy = sum(a["status"] in ("processing", "starting") or bool(a.get("deciding")) for a in agents_)
     parts = []
     if waiting:
         parts.append(f"{waiting} need{'s' * (waiting == 1)} you")
@@ -490,6 +491,8 @@ def items(db: DB, repo_root: str | None, panes: dict[str, bool] | None = None,
                 continue
             if a["status"] == "waiting" and row.status != "waiting":
                 a = {**a, "status": row.status}
+            # Decided afresh below (routed, then withheld): the snapshot's word may be older.
+            a = {**a, "deciding": False}
             link = {"agent_id": a["id"], "workspace_id": ws["id"], "root_id": autopilot.root_of(db, a["id"])}
             # A failed merge waits on the person even when autopilot reviews the rest.
             reason = needs_you(a, ws) or next(
@@ -506,7 +509,8 @@ def items(db: DB, repo_root: str | None, panes: dict[str, bool] | None = None,
                     for p in asking]
             # A request its supervisor is answering, or brindle is still deciding, isn't the person's yet.
             if (reason and not asking and a["status"] == "waiting"
-                    and (permission_routing.waits_on_supervisor(db, row) or worker_prompts.withheld(db, row))):
+                    and (permission_routing.waits_on_supervisor(db, row) or worker_prompts.withheld(db, row)
+                         or agents.hook_deciding_permission(db, row))):
                 reason = None
             menu = _pane_question(row) if reason and not asking and a["status"] == "waiting" else None
             if menu:
@@ -1486,8 +1490,9 @@ def pending_permissions(db: DB, agent: Agent) -> list[Pending]:
             digest=permissions.request_digest(row["request"], row["suggestions"]), choices=choices,
             hold_until=hold.hold_until, hold_note=_hold_note(agent.provider, hold.hold_until),
             terminal_prompt_visible=TERMINAL_PROMPT_VISIBLE.get(agent.provider) and not request_subagent(row))))
-    # A request with its supervisor shows at the CLI's own prompt too: not the person's yet.
-    if out or supervised or not agent.tmux_window or _closed(agent):
+    # A request with its supervisor, or one its hook hasn't said whose it is, shows at the CLI's own
+    # prompt too: not the person's yet.
+    if out or supervised or not agent.tmux_window or _closed(agent) or agents.hook_deciding(db, agent):
         return out
     try:
         screen = tmux.capture(agent.tmux_window, lines=60, server=agents.server_of(agent))

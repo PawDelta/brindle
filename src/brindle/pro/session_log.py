@@ -300,16 +300,17 @@ def _finish_body(db: DB, root_id: str, org: str, conv: str) -> tuple[str, dict[s
 
 def state_of(db: DB, root_id: str) -> str:
     """brindle's own state as the server's: ``working``, ``waiting_owner`` or ``idle``."""
-    from brindle import agents
+    from brindle import agents, permission_routing
 
     root = db.get_agent(root_id)
     if root is None:
         return "idle"
     members = agents.tree(db, root_id)
     ap = db.get_autopilot(root_id)
-    if (ap is not None and ap.question) or any(db.hook_permission_request(m.id) is not None for m in members):
+    if (ap is not None and ap.question) or any(permission_routing.holds_one_for_person(db, m) for m in members):
         return "waiting_owner"
-    if any(m.status == "processing" for m in members if m.status not in ("paused", "done", "failed")):
+    if any(m.status == "processing" or permission_routing.waits_on_supervisor(db, m)
+           for m in members if m.status not in ("paused", "done", "failed")):
         return "working"
     return "idle"
 
