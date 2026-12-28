@@ -7,6 +7,12 @@ import type { Platform, PostKind } from "../types";
 /* sent: has gone out. scheduled: will go out at its times. draft: saved, not scheduled. held: waits for the person. */
 export type PostStatus = "sent" | "scheduled" | "draft" | "held";
 
+export interface SourceDraft {
+  text: string;
+  sourceItemIds: string[];
+  sourceRules: Record<string, string | null>;
+}
+
 export interface CalSlot {
   /* "email" is an email going out through the person's own email tool. */
   platform: Platform | "email";
@@ -75,6 +81,7 @@ export interface CalPost {
   thread?: string[];
   wants?: Wants;
   sourceItemIds?: string[];
+  sourceRules?: SourceDraft["sourceRules"];
   claims?: CalClaim[];
 }
 
@@ -118,6 +125,7 @@ export interface CalendarDraftInput {
   wants?: Wants;
   /* The source items the words were drafted from. The engine keeps them and holds the post to their rules. */
   sourceItemIds?: string[];
+  sourceRules?: SourceDraft["sourceRules"];
   status: "draft" | "scheduled";
   slots: AccountSlot[];
   email?: Pick<EmailDraft, "id" | "revision">;

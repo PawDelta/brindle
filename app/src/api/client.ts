@@ -16,7 +16,7 @@ import { recoverMediaStore } from "../media/serverSignIn";
 import type { MissedData } from "../media/missed/types";
 import type { PauseState, SavedSetup, TeamData } from "../media/setup/types";
 import type { MediaReviewData, ReviewDecision, ReviewDecisionResult } from "../media/review/types";
-import type { CalendarData, CalendarDraftInput, CalPost } from "../media/calendar/types";
+import type { CalendarData, CalendarDraftInput, CalPost, SourceDraft } from "../media/calendar/types";
 import type { EmailAccount, EmailAccountChanges, EmailAudiences, EmailData, EmailDecision, EmailDraft, EmailStats } from "../media/email/types";
 import type { NetworkRules } from "../media/composer/rules";
 import type { AutomationData, AutomationOffer, OutreachData, OutreachDecision } from "../media/outreach/types";
@@ -4207,7 +4207,7 @@ export class DaemonClient {
   }
 
   draftFromMediaSource(id: string, itemId?: string) {
-    return this.post<{ text: string; sourceItemIds: string[] }>(`/media/sources/${encodeURIComponent(id)}/draft`, { itemId });
+    return this.post<SourceDraft>(`/media/sources/${encodeURIComponent(id)}/draft`, { itemId });
   }
 
   /* `was` is the rule the screen last saw: the engine refuses (409) when it holds a newer one. */

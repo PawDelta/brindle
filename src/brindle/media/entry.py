@@ -179,6 +179,8 @@ def draft_missed(store: MediaStore, gap_id: str, clock: Clock) -> dict:
 
 
 def unposted_items(store: MediaStore, clock: Clock) -> dict:
+    if not settings.is_enabled(store) or not store.exists():
+        return {"items": []}
     events = drafts._events(store)
     rows = store.conn.execute(
         drafts._SOURCE_ITEMS + " AND NOT EXISTS (SELECT 1 FROM media_drafts d JOIN json_each(d.source_item_ids_json) j "
@@ -195,7 +197,7 @@ def unposted_items(store: MediaStore, clock: Clock) -> dict:
         items.append({'id': row['id'], 'sourceId': row['source_id'], 'sourceName': name,
                       'title': rules.redact(row['title'], evidence.decision.exclusions) or 'Untitled',
                       'date': row['published_at'] or row['fetched_at'],
-                      'reason': None if evidence.decision.outcome is rules.Outcome.QUOTE else evidence.decision.reason})
+                      'reason': None if evidence.can_quote() else evidence.decision.reason})
     return {'items': items}
 
 
@@ -213,7 +215,8 @@ def draft_from_source(store: MediaStore, source_id: str, platform: str, clock: C
         raise ServiceError("conflict", output, 409)
     if output is None:
         raise ServiceError("unavailable", "Media could not draft from that just now", 503)
-    return {"text": output.text, "sourceItemIds": list(output.source_item_ids)}
+    snapshots = dict(output.source_rules)
+    return {"text": output.text, "sourceItemIds": list(snapshots), "sourceRules": snapshots}
 
 
 def draft_topic(store: MediaStore, suggestion_id: str, clock: Clock, *, wait: bool = False) -> Draft:

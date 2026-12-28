@@ -25,6 +25,8 @@ class Fake:
 
 def test_unposted_source_items_are_listed_and_drafted_one_at_a_time(api, monkeypatch):
     with closing(MediaStore()) as store:
+        assert entry.unposted_items(store, FakeClock(datetime.now(timezone.utc)))["items"] == []
+        assert not store.exists()
         store.set_switch(True)
         store.conn.execute("INSERT INTO media_sources (id, kind, name, config_json, visibility, created_at) "
                            "VALUES ('s', 'website', 'Blog', '{}', 'public', '2026-01-01')")
@@ -33,6 +35,9 @@ def test_unposted_source_items_are_listed_and_drafted_one_at_a_time(api, monkeyp
                                "visibility, fetched_at) VALUES (?, 's', ?, 'page', ?, ?, 'public', '2026-01-01')",
                                (item, item, item, f'{item} is ready.'))
         store.conn.commit()
+        store.set_switch(False)
+        assert api('GET', '/v1/media/composer/unposted').json()['items'] == []
+        store.set_switch(True)
     monkeypatch.setattr(entry.ModelDraftWriter, 'write',
                         lambda self, request: WriterOutput(request.quotable[0].text, Stakes.LOW))
     items = api('GET', '/v1/media/composer/unposted').json()['items']
@@ -41,8 +46,7 @@ def test_unposted_source_items_are_listed_and_drafted_one_at_a_time(api, monkeyp
     assert drafted['sourceItemIds'] == ['two']
     assert drafted['text'] == 'two is ready.'
     saved = api('POST', '/v1/media/calendar/drafts', json={
-        'text': drafted['text'], 'date': '2026-01-01', 'status': 'draft', 'slots': [],
-        'sourceItemIds': drafted['sourceItemIds'],
+        **drafted, 'date': '2026-01-01', 'status': 'draft', 'slots': [],
     })
     assert saved.status_code == 200
     assert [item['id'] for item in api('GET', '/v1/media/composer/unposted').json()['items']] == ['one']
@@ -133,6 +137,16 @@ def test_a_draft_from_a_source_is_written_from_what_it_holds(api, monkeypatch):
     assert answer.json()["text"] == "A new roast has arrived."
     assert api("POST", "/v1/media/sources/none/draft", json={}).status_code == 409
 
+    with closing(MediaStore()) as store:
+        store.conn.execute("UPDATE media_sources SET rule_json = ?", (json.dumps({
+            "text": "After launch", "mode": "after_event", "unlock": {"kind": "date", "ref": "2020-01-01"},
+        }),))
+        store.conn.commit()
+    unlocked = api("POST", "/v1/media/sources/s/draft", json={}).json()
+    assert api("POST", "/v1/media/calendar/drafts", json={
+        **unlocked, "date": "2026-01-01", "status": "draft", "slots": [],
+    }).status_code == 200
+
     def set_rule(mode):
         with closing(MediaStore()) as store:
             store.conn.execute("UPDATE media_sources SET rule_json = ?",
@@ -175,16 +189,18 @@ def test_a_source_draft_does_not_go_out_after_its_rule_tightens(api, monkeypatch
     monkeypatch.setattr(entry.ModelDraftWriter, "write",
                         lambda self, request: WriterOutput(request.quotable[0].text, Stakes.LOW))
     drafted = api("POST", "/v1/media/sources/s/draft", json={}).json()
+    first = {**drafted, "date": later.now().date().isoformat(), "status": "draft", "slots": []}
+    change("UPDATE media_sources SET rule_json = ?", json.dumps({"text": "Numbers only", "mode": "quote_freely",
+                                                                  "exclusions": ["all_but_numbers"]}))
+    assert api("POST", "/v1/media/calendar/drafts", json=first).status_code == 400
     change("UPDATE media_sources SET rule_json = ?", json.dumps({"text": "Ask first", "mode": "ask_each_time"}))
-    refused = api("POST", "/v1/media/calendar/drafts", json={
-        "text": drafted["text"], "date": later.now().date().isoformat(), "status": "draft", "slots": [],
-        "sourceItemIds": drafted["sourceItemIds"],
-    })
+    refused = api("POST", "/v1/media/calendar/drafts", json=first)
     assert refused.status_code == 400
     change("UPDATE media_sources SET rule_json = NULL")
     body = {"text": "Our new roast costs 42 dollars.", "date": later.now().date().isoformat(),
             "status": "draft", "slots": [{"accountId": "a"}]}
-    saved = api("POST", "/v1/media/calendar/drafts", json={**body, "sourceItemIds": drafted["sourceItemIds"]}).json()
+    assert api("POST", "/v1/media/calendar/drafts", json={**body, "sourceItemIds": drafted["sourceItemIds"]}).status_code == 400
+    saved = api("POST", "/v1/media/calendar/drafts", json={**drafted, **body}).json()
 
     def save(status):
         nonlocal saved

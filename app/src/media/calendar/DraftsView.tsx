@@ -7,7 +7,7 @@ import { button, CARD, main, PAGE_HEAD, SectionHead } from "../parts";
 import { useMediaSessionRevision } from "../serverSignIn";
 import { firstTime, KIND_LABEL, KindIcon, Marks } from "./CalendarView";
 import { dayLabel } from "./dates";
-import type { CalPost } from "./types";
+import type { CalPost, SourceDraft } from "./types";
 
 /* Drafts: posts saved but not scheduled, soonest first. A row, or its Edit, opens the draft in Write a post. */
 
@@ -36,7 +36,7 @@ function stateFor(client: DaemonClient | null | undefined, revision: number) {
 
 export function DraftsView({ posts, onOpen, onWrite, client, onDraft, onChanged }: {
   posts: CalPost[]; onOpen(id: string): void; onWrite(): void; client?: DaemonClient | null;
-  onDraft(text: string, sourceItemIds: string[]): Promise<void>;
+  onDraft(draft: SourceDraft): Promise<void>;
   onChanged?(): void;
 }) {
   const revision = useMediaSessionRevision(client);
@@ -62,7 +62,7 @@ export function DraftsView({ posts, onOpen, onWrite, client, onDraft, onChanged 
     shared.set({ ...shared.get(), busy: item.id, errors: { ...shared.get().errors, [item.id]: "" } });
     try {
       const answer = await client.draftFromMediaSource(item.sourceId, item.id);
-      await onDraft(answer.text, answer.sourceItemIds);
+      await onDraft(answer);
       const state = shared.get();
       shared.set({ ...state, items: state.items.filter((row) => row.id !== item.id), writes: state.writes + 1 });
     } catch (error) {

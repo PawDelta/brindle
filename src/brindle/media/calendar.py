@@ -379,17 +379,14 @@ def save(store: MediaStore, post_id: str | None, body: dict, clock: Clock, *, la
         if sources:
             details["sourceItemIds"] = list(sources)
             source_rules = dict(json.loads(previous[0]).get("sourceRules", {}) if previous else {})
-            for source_id in sources:
-                if source_id in source_rules:
-                    continue
-                source = conn.execute(drafts._SOURCE_ITEMS + " AND i.id = ?", (source_id,)).fetchone()
-                if source is None:
-                    raise ValueError("A source is unavailable. Draft this post again.")
-                evidence = drafts._evidence(source, drafts._events(store), now)
-                if evidence.decision.outcome is not drafts.rules.Outcome.QUOTE or drafts._rule(
-                        source["rule_json"], evidence.item.visibility).mode is not drafts.rules.QuoteMode.QUOTE_FREELY:
-                    raise ValueError("The source does not currently allow quoting. Draft this post again.")
-                source_rules[source_id] = source["rule_json"]
+            added = tuple(key for key in sources if key not in source_rules)
+            snapshots = body.get("sourceRules", {})
+            if not isinstance(snapshots, dict):
+                raise ValueError("sourceRules must map source item ids to rules")
+            for source in drafts.required_evidence(store, added, now, rule_snapshots=snapshots):
+                if not source.can_quote():
+                    raise ValueError("The source changed or no longer allows quoting. Draft this post again.")
+                source_rules[source.id] = source.rule_json
             details["sourceRules"] = source_rules
         conn.execute(
             """INSERT INTO media_calendar_posts (id, revision, day, text, link, opening, details_json, updated_at, launch_id)

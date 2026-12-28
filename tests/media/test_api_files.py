@@ -61,7 +61,7 @@ def test_instagram_takes_an_added_picture_only_where_brindle_hosts_it(api, monke
     with closing(MediaStore()) as store:
         add_story(store, "release", "Exports now support CSV.")
         queued = store.conn.execute("SELECT COUNT(*) FROM media_deliveries").fetchone()[0]
-    sourced = {**body, "text": "Exports now support CSV.", "sourceItemIds": ["release"]}
+    sourced = {**body, "text": "Exports now support CSV.", "sourceItemIds": ["release"], "sourceRules": {"release": None}}
     assert api("POST", "/v1/media/calendar/drafts", json=sourced).status_code == 400
     with closing(MediaStore()) as store:
         assert store.conn.execute("SELECT COUNT(*) FROM media_deliveries").fetchone()[0] == queued

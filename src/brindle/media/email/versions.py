@@ -76,6 +76,8 @@ def create(store: MediaStore, clock: Clock, writer: drafting.NewsletterWriter, *
     existing = get(store, draft_id)
     if existing and existing.state is not DraftState.SKIPPED:
         return delivery.project(store, existing)
+    if any(source.must_quote and not source.can_quote() for source in evidence):
+        raise DraftConflict("The source changed or no longer allows quoting. Draft this post again.")
     quotes = tuple(item for source in evidence if (item := source.quotable()) is not None and item.text.strip())
     output = writer.write(drafting.NewsletterRequest(current_voice, quotes, account[1]["sender_name"], words)) if quotes else None
     if output is None or not output.blocks:

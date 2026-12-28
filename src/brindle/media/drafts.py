@@ -76,7 +76,7 @@ class WriterOutput:
     text: str
     stakes: Stakes                        # the writer's own assessment; never lowers the baseline
     reasons: tuple[str, ...] = ()
-    source_item_ids: tuple[str, ...] = ()   # what ``source_post`` wrote it from
+    source_rules: tuple[tuple[str, str | None], ...] = ()  # item and rule used by source_post
 
 
 class DraftWriter(Protocol):
@@ -92,6 +92,10 @@ class Evidence:
     must_quote: bool = False      # calendar copy drafted from it: it goes out only while the rule says QUOTE
     rule_changed: bool = False
     rule_json: str | None = None
+
+    def can_quote(self) -> bool:
+        """Calendar copy needs permission without asking, under the rule used to draft it."""
+        return not self.rule_changed and self.decision.outcome is rules.Outcome.QUOTE
 
     def quotable(self) -> SourceItem | None:
         if self.decision.outcome not in (rules.Outcome.QUOTE, rules.Outcome.ASK):
@@ -197,8 +201,9 @@ def required_evidence(store: MediaStore, ids: tuple[str, ...], now: datetime, *,
     result = []
     for key in ids:
         evidence = found.get(key) or Evidence(key, SourceItem("", key, "", "", None, None), gone)
-        changed = rule_snapshots is not None and key in rule_snapshots and key in found \
-            and found[key].rule_json != rule_snapshots[key]
+        changed = rule_snapshots is not None and (
+            key not in rule_snapshots or evidence.rule_json != rule_snapshots[key]
+        )
         result.append(replace(evidence, must_quote=True, rule_changed=changed))
     return tuple(result)
 
@@ -300,7 +305,7 @@ def review_content(text: str, voice: Voice, evidence: tuple[Evidence, ...], *,
             reasons.append("The source rule changed. Draft this post again.")
             break
         # A tightened rule also refuses the sentences of its source that it now takes something out of.
-        if source.must_quote and (source.decision.outcome is not rules.Outcome.QUOTE or item is None or _claims(text) & (
+        if source.must_quote and (not source.can_quote() or item is None or _claims(text) & (
                 _claims(source.item.title) | _claims(source.item.text)) - _claims(item.title) - _claims(item.text)):
             reasons.append("The source this was drafted from no longer allows quoting it.")
             break
@@ -513,7 +518,7 @@ def source_post(store: MediaStore, source_id: str, platform: Platform, *, voice:
         source = _evidence(row, events, now)
         quote = source.quotable()
         # "Ask me each time" needs the approval a stored draft gets, which bare editor text cannot carry
-        if quote is None or source.decision.outcome is not rules.Outcome.QUOTE:
+        if quote is None or not source.can_quote():
             continue
         network = networks.RULES[platform]
         link = quote.link if network.caption_links else None
@@ -530,7 +535,7 @@ def source_post(store: MediaStore, source_id: str, platform: Platform, *, voice:
         if source_evidence(store, (source.id,), clock.now()) != (source,):
             return "The source changed while Encore was drafting. Try again."
         problems = review_content(fitted.text, voice, (source,))
-        return problems[0] if problems else replace(fitted, source_item_ids=(source.id,))
+        return problems[0] if problems else replace(fitted, source_rules=((source.id, source.rule_json),))
     return "This source has nothing Encore may quote without asking you first."
 
 
