@@ -670,7 +670,7 @@ def withdraw_plan_ask(plan_id: str) -> str:
     return f"Withdrew the approval request for plan {plan_id}, Version {got['version']}."
 
 
-# Not offered to agents yet: the backend part of brindle.plan_revision_requests adds @mcp.tool().
+@mcp.tool()
 def request_plan_revision(plan_id: str, version: int, rev: int, reason: str) -> str:
     """Supervisors: while you build your plan's version, ask the person to let you revise it.
     `version` and `rev` are the ones read_plan_state gives; `reason` says what the build showed
