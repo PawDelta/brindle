@@ -213,6 +213,7 @@ def shown_to_person(db, team, who):
     return bool(inbox.needs_you(row, {})), any(i.agent_id == who for i in listed)
 
 
+@pytest.mark.variant("same branches, different state: a live supervisor hold, then its lapse, on every surface and the event")
 def test_a_request_is_hidden_while_deciding_by_its_supervisor(db, team, monkeypatch):
     set_local(team.ws.repo_root, "permission_supervisor_hold_seconds", 30)
 
@@ -229,6 +230,7 @@ def test_a_request_is_hidden_while_deciding_by_its_supervisor(db, team, monkeypa
     assert ask(db, "make build") == "deny"
 
 
+@pytest.mark.variant("same branches, different state: an ended hold's row ahead of a held one")
 def test_an_ended_request_does_not_count_once_a_newer_one_is_held(db, team):
     set_local(team.ws.repo_root, "permission_supervisor_hold_seconds", 30)
     db.update_agent("w1", status="waiting", status_since=time.time())
@@ -248,6 +250,7 @@ def test_the_persons_request_counts_behind_a_newer_one_its_supervisor_has(db, te
     assert session_log.state_of(db, "boss") == "waiting_owner"
 
 
+@pytest.mark.variant("same branches, different state: an old processing spell when the pane first shows the prompt")
 def test_a_pane_read_is_hidden_while_deciding_from_its_first_render(db, team, monkeypatch):
     db.update_agent("w1", status="processing", status_since=time.time() - 300)
     screen = " Bash command\n   make\n Do you want to proceed?\n ❯ 1. Yes\n   2. No\n\n Esc to cancel\n"
@@ -298,6 +301,7 @@ def test_a_subagents_hook_leaves_the_main_threads_deciding_mark(db, team, monkey
     assert agents.hook_deciding(db, db.get_agent("boss"))
 
 
+@pytest.mark.variant("fails toward showing: the message to the supervisor could not be sent")
 def test_a_request_the_supervisor_was_never_sent_is_not_shown_as_deciding(db, team, monkeypatch):
     set_local(team.ws.repo_root, "permission_supervisor_hold_seconds", 30)
     monkeypatch.setattr(permission_routing, "ask_supervisor", lambda *a, **k: False)
