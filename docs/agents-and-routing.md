@@ -313,6 +313,10 @@ pick. If you change a file or extra setting while the old server is running,
 Brindle refuses to use the old configuration. Close or pause the sessions
 using the server and let Brindle stop it before starting the new configuration.
 
+`brindle local setup` installs and starts it without changing routing,
+`brindle local status` shows what is downloaded and whether it is running, and
+`brindle local remove` deletes the downloads after asking.
+
 ## Your own model server
 
 Brindle's runtime is optional. A `native` profile works with any OpenAI- or

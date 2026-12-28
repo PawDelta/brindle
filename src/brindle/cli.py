@@ -3737,6 +3737,53 @@ def push(workspace: Optional[str] = typer.Argument(None)) -> None:
     typer.echo(f"✓ pushed {ws.branch}")
 
 
+local_app = typer.Typer(no_args_is_help=True, help="Brindle's local model runtime (Apple Silicon Macs).")
+app.add_typer(local_app, name="local")
+
+
+@local_app.command("status")
+def local_status() -> None:
+    """Show what is downloaded, the disk it uses and whether the server is running."""
+    from brindle.native import manage
+
+    if not manage.status(typer.echo):
+        raise typer.Exit(1)
+
+
+@local_app.command("remove")
+def local_remove() -> None:
+    """Delete the downloaded engine and models, after asking."""
+    from brindle.native import manage
+
+    if not manage.remove(typer.echo, typer.confirm):
+        raise typer.Exit(1)
+
+
+@local_app.command("setup")
+def local_setup_cmd() -> None:
+    """Download what is missing and start the local model, after asking."""
+    from brindle import local_setup
+    from brindle.native import runtime
+
+    if runtime.supported():
+        try:
+            spec = runtime.setup_model(local_setup.machine_memory_gb())
+            choice = runtime.selection(spec.name) if spec else None
+        except (OSError, ValueError) as exc:
+            typer.echo(f"✗ Could not resolve the local runtime selection ({exc}).", err=True)
+            raise typer.Exit(1) from exc
+        if choice:
+            prompt = ("The local runtime will load your unverified GGUF model. Continue?" if choice.weights is not None
+                      else f"{spec.name} needs a {spec.size / 1e9:.0f} GB download the first time. Continue?")
+            if not typer.confirm(prompt):
+                raise typer.Exit(1)
+    result = local_setup.setup_runtime(os.getcwd(), say=typer.echo)
+    if not result:
+        typer.echo(f"✗ {result.reason}", err=True)
+        raise typer.Exit(1)
+    typer.echo("✓ The local model is ready.")
+
+
 review_app = typer.Typer(no_args_is_help=True, help="Review integrated changes without publishing.")
 app.add_typer(review_app, name="review")
 
