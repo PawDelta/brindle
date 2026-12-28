@@ -107,22 +107,22 @@ def test_a_pending_reviewer_holds_only_the_shared_plans_work(db, session, librar
     assert [t.task_text for t in db.list_tasks()] == ["bump the release version"]
 
 
-@pytest.mark.variant("work for an older approved plan wrongly held by a newer open one")
-def test_work_linked_to_an_older_plan_runs_alongside_the_open_one(db, session):
+@pytest.mark.parametrize("reason", [
+    pytest.param(None, marks=pytest.mark.variant("an approved card needs no exemption from an unrelated draft")),
+    pytest.param("finishes the approved presets plan", marks=pytest.mark.variant("a supplied reason stays visible")),
+])
+def test_work_linked_to_an_older_plan_runs_alongside_the_open_one(db, session, reason):
     boss, started = session
     old = _open_plan(db, boss)
     plans.decide(db, old, 1, True, approval=PERSON_IN_APP, then_build=True)
     pid = _open_plan(db, boss)
 
-    # Linked to the approved plan, not the open one: it needs the reason like any other work.
-    assert asyncio.run(mcp_server.assign("developer", "build the schema", plan_worker=f"{old}:schema")).startswith(
-        "Not started")
     reply = asyncio.run(mcp_server.assign("developer", "build the schema", plan_worker=f"{old}:schema",
-                                          outside_plan="finishes the approved presets plan"))
+                                          outside_plan=reason))
 
     assert started == ["build the schema"] and "behind plan" not in reply
     [task] = db.list_tasks()
-    assert [r["task_id"] for r in plans.to_dto(db, plans.get(db, pid))["alongside"]] == [task.id]
+    assert [r["task_id"] for r in plans.to_dto(db, plans.get(db, pid))["alongside"]] == ([task.id] if reason else [])
     assert plans._board(db, plans.get(db, old))[0]["task_id"] == task.id     # its own board keeps the link
 
 

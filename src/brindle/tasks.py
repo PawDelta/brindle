@@ -1865,7 +1865,7 @@ def plan_holds(db: DB, t: Task) -> bool:
 
 def plan_work(db: DB, t: Task, plan_id: str) -> bool:
     """Whether ``t`` is plan ``plan_id``'s own work: linked to one of its
-    split's workers (assign's plan_worker), or assigned to a milestone of
+    split's workers (assign's plan_worker), or unlinked and assigned to a milestone of
     the session's goal, which the plan plans. A task assigned as separate
     work (assign's outside_plan) is not, whatever goal row it gained since:
     the fast path gives it a small-fix row. Separate from every plan, not

@@ -18,8 +18,9 @@ supervisor fills and revises each by its id.
 
 While a session's plan is open or redirected, the plan's own work its agents
 assign is queued and stays queued (``holding``; brindle.tasks checks it before any
-start). Only the person decides, from the app: Approve releases the queued
-tasks (work given to a goal milestone once no plan is open); Redirect sends their picks and per-section comments back to the
+start). Only the person decides, from the app: Approve and Build releases
+that plan's cards. Milestone work without a card waits until no plan is open.
+Redirect sends their picks and per-section comments back to the
 supervisor as a message from them, for it to publish a new revision. An
 approval from an agent is refused. Like the rest of the visualizer, plans
 are behind the visuals capability (``visuals.enabled``), but not behind the
@@ -956,12 +957,13 @@ _SESSION_CALLERS = (
     "WITH RECURSIVE callers(id) AS ("
     " SELECT ? UNION SELECT a.id FROM agents a JOIN callers c ON a.parent_id=c.id) "
 )
-# A plan's own work (tasks.plan_work): what assign's plan_worker linked to it, and all work given to
-# a goal milestone, which so waits behind every open plan. A task run alongside any plan (assign's
+# An explicit card owns its task even when the task also serves a milestone. Only milestone
+# work without an explicit card waits behind every open plan. A task run alongside any plan (assign's
 # outside_plan) is no plan's own work, whatever goal row it gained since.
 _PLAN_WORK = (
     "(EXISTS (SELECT 1 FROM plan_tasks WHERE plan_id=? AND task_id=t.id)"
     " OR (EXISTS (SELECT 1 FROM task_milestones WHERE task_id=t.id)"
+    " AND NOT EXISTS (SELECT 1 FROM plan_tasks WHERE task_id=t.id)"
     " AND NOT EXISTS (SELECT 1 FROM plan_alongside WHERE task_id=t.id)))"
 )
 _PLAN_LINKS = ("(SELECT plan_id, task_id FROM plan_tasks"

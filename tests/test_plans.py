@@ -1419,7 +1419,9 @@ def test_session_creates_multiple_plans(db, session):
         mcp_server.propose_plan("# Unasked\n\n## Goal\n\nNobody asked.")
 
     for pid, task in ((first, "presets"), (third, "invoices")):
-        assert f"behind plan {pid}" in asyncio.run(mcp_server.assign("developer", task, plan_worker=f"{pid}:schema"))
+        goal = work(db) if pid == third else {}
+        assert f"behind plan {pid}" in asyncio.run(
+            mcp_server.assign("developer", task, plan_worker=f"{pid}:schema", **goal))
     # Work for the session's goal waits while any plan is open.
     assert "behind plans" in asyncio.run(mcp_server.assign("developer", "the goal's own", **work(db)))
     assert [plans.holding_count(db, "boss", pid) for pid in (first, second, third)] == [2, 1, 2]

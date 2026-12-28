@@ -413,7 +413,7 @@ def propose_plan(markdown: str = "", decisions: list[PlanDecision] | None = None
     it is for plan_worker linking and the board only, the person never sees
     it. brindle renders the doc itself. While it's open, only the plan's
     own work waits: an assign linked with plan_worker (or to a goal
-    milestone, which waits behind every open plan) is queued and starts once
+    milestone without a card, which waits behind every open plan) is queued and starts once
     the person approves (a shared
     plan's, once its required reviewers sign off too). Other work needs
     assign's outside_plan reason: it starts at once and the person sees it
@@ -1112,7 +1112,7 @@ class _Request:
 
     def behind_plan(self, db: DB, caller: Agent, milestone: str | None) -> str | None:
         """What a task that passed ``plan_check`` queues behind: the plan its ``plan_worker`` names,
-        every open plan if it serves a goal ``milestone`` (or anything, behind an offer to plan
+        every open plan if it serves only a goal ``milestone`` (or anything, behind an offer to plan
         first). None: no plan holds it."""
         from brindle import plans
 
@@ -1123,7 +1123,7 @@ class _Request:
             return "until the plan approval response finishes"
         if "id" in plan:
             waits = [p["id"] for p in plans.open_plans(db, plan["root_id"])
-                     if milestone is not None or self.plan_worker and self.plan_worker[0] == p["id"]]
+                     if (self.plan_worker[0] == p["id"] if self.plan_worker else milestone is not None)]
             if len(waits) > 1:
                 return f"behind plans {', '.join(waits)}: it starts once the person has approved them all"
             return f"behind plan {waits[0]}: it starts when the person approves the plan" if waits else None
@@ -1145,12 +1145,19 @@ class _Request:
             plan = plan["plan"]
         if plan is None or "id" not in plan:
             return None
-        # A link to a plan that isn't open (an older one, building) isn't an open plan's work: it
-        # keeps that board link and, like any other work, needs the outside_plan reason.
+        # link_plan validates the card and its ownership before enqueue. Only an active
+        # build can proceed on its own approval while another plan is open.
         linked = (plan_worker or "").partition(":")[0].strip()
         if any(p["id"] == linked for p in plans.open_plans(db, plan["root_id"])):
             return tasks.build_gate_refusal(db, caller.id, linked)
-        if milestone is not None:
+        if linked and not (outside_plan or "").strip():
+            if db.conn.execute(
+                "SELECT 1 FROM plans p JOIN plan_versions v ON v.plan_id=p.id AND v.rev=p.rev"
+                " WHERE p.root_id=? AND p.id=? AND p.state='approved' AND v.state=?",
+                (plan["root_id"], linked, plans.V_BUILDING),
+            ).fetchone():
+                return None
+        if milestone is not None and not linked:
             return tasks.build_gate_refusal(db, caller.id)
         reason = " ".join((outside_plan or "").split())[:MAX_OUTSIDE_PLAN]
         if not reason:
