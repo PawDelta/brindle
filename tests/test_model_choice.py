@@ -41,6 +41,7 @@ def test_message_box_words_count_at_the_paste(db, repo, boss, monkeypatch):
     assert seen[0].startswith("Dry run")
 
 
+@pytest.mark.variant("a new session can assign and list the repo's choice, then withdraw it for the original session")
 def test_standing_model_choice(db, repo, boss, monkeypatch, distinct_clock):
     from brindle import model_choice, providers
 
