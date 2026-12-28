@@ -713,7 +713,7 @@ def authorize(c, root: str, kind: str, *, supervisor: bool, asked: str | None = 
     if kind == "visual" and decision:
         open_prompt = c.execute(
             "SELECT id FROM visuals WHERE root_id=? AND kind='visual' AND question IS NOT NULL "
-            "AND options IS NOT NULL AND answer IS NULL AND dismissed_rev < rev AND id != ?",
+            "AND (options IS NOT NULL OR choices IS NOT NULL) AND answer IS NULL AND dismissed_rev < rev AND id != ?",
             (root, visual_id or "")).fetchone()
         if open_prompt:
             raise ServiceError("open_decision_prompt",
