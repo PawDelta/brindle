@@ -590,7 +590,14 @@ def library_version(versions: Any, rev: Any) -> dict | None:
     None (no such row, an unreadable one, or an older Library that sends no list)."""
     if not isinstance(versions, list) or type(rev) is not int:
         return None
-    return next((v for v in versions if isinstance(v, dict) and v.get("rev") == rev), None)
+    return next((v for v in versions if isinstance(v, dict) and type(v.get("rev")) is int and v["rev"] == rev), None)
+
+
+def approval_number(versions: Any, rev: int) -> int | None:
+    """The Library's approval number for this exact revision, if it supplied one."""
+    row = library_version(versions, rev)
+    number = row.get("version") if row else None
+    return number if type(number) is int and number > 0 else None
 
 
 def _observe_frozen(c, plan_id: str, share_, frozen: Any, author: Any, at: float, versions: Any = None) -> None:

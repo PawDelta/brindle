@@ -3380,9 +3380,10 @@ def approval_inbox_items(db: DB, repo_root: str | None, me: str | None) -> list:
     signed off, read from the plan's kept history (plan_history_events, which the Library sync
     and the live channel write: shared_docs._record_signatures). A notice stays until the
     person dismisses it: through Build, a later version and a sign-off the Library withdrew.
-    ``request_id`` (``<version>:<approver>``) is what a dismissal is kept under
-    (service.inbox._dismiss_key)."""
+    ``request_id`` uses the stored local version because dismissals are keyed on it
+    (service.inbox._dismiss_key). The notice displays the Library's approval number."""
     from brindle import plan_docs
+    from brindle.pro import shared_docs
     from brindle.service.dto import InboxItemDTO, PersonDTO
 
     if me is None or not visuals.enabled():
@@ -3390,7 +3391,9 @@ def approval_inbox_items(db: DB, repo_root: str | None, me: str | None) -> list:
     out: list = []
     plan: dict = {}
     for r in db.conn.execute(
-            "SELECT e.plan_id, e.actor, v.version, p.root_id, s.doc_id, MIN(e.at) AS at FROM plan_history_events e"
+            "SELECT e.plan_id, e.actor, v.version, v.library_rev, p.root_id, s.doc_id,"
+            " CASE WHEN json_valid(s.review) THEN s.review ELSE '{}' END AS review,"
+            " MIN(e.at) AS at FROM plan_history_events e"
             " JOIN plan_shares s ON s.plan_id=e.plan_id JOIN plans p ON p.id=e.plan_id"
             " JOIN plan_versions v ON v.plan_id=e.plan_id AND v.library_rev=e.version"
             " WHERE s.owner=? AND e.kind='sign_off' AND e.actor LIKE ?"
@@ -3403,12 +3406,14 @@ def approval_inbox_items(db: DB, repo_root: str | None, me: str | None) -> list:
             continue
         if r["plan_id"] not in plan:
             title = db.conn.execute("SELECT title FROM visuals WHERE id=?", (r["plan_id"],)).fetchone()
-            plan[r["plan_id"]] = (plan_docs.teammate_names(db, r["plan_id"]), title[0] if title else None)
-        names, title = plan[r["plan_id"]]
+            plan[r["plan_id"]] = (plan_docs.teammate_names(db, r["plan_id"]), title[0] if title else None,
+                                  json.loads(r["review"]).get("versions"))
+        names, title, versions = plan[r["plan_id"]]
+        number = shared_docs.approval_number(versions, r["library_rev"]) or r["version"]
         out.append(InboxItemDTO(
-            kind=APPROVED_KIND, reason=f"{names.get(sub) or 'A teammate'} approved Version {r['version']}",
+            kind=APPROVED_KIND, reason=f"{names.get(sub) or 'A teammate'} approved Version {number}",
             detail=title, from_person=PersonDTO(sub=sub, name=names.get(sub)),
-            plan_version=r["version"], request_id=f"{r['version']}:{sub}", visual_id=r["plan_id"],
+            plan_version=number, request_id=f"{r['version']}:{sub}", visual_id=r["plan_id"],
             doc=r["doc_id"], visual_kind="plan", agent_id=root.id, workspace_id=root.workspace_id,
             root_id=root.id))
     return out

@@ -4,7 +4,7 @@
    as the daemon works it out for the app. */
 
 import type { DocHistoryEntry, DocRevisionComparison } from "../api/client";
-import { content, gate, PERSON, type View } from "./libraryView";
+import { approvalNumber, content, gate, PERSON, type View } from "./libraryView";
 
 const isObj = (raw: unknown): raw is View => typeof raw === "object" && raw !== null && !Array.isArray(raw);
 const list = (raw: unknown): unknown[] => (Array.isArray(raw) ? raw : []);
@@ -24,7 +24,7 @@ export function timeline(view: View, me: string): { events: DocHistoryEntry[] } 
       changed: list(r.changed).filter((value): value is string => typeof value === "string"),
     })),
     ...revisions.filter((r) => r.source === "freeze").map((r) => ({
-      id: `freeze:${r.rev}`, kind: "freeze" as const, actor: who(r.author, me), rev: r.rev, version: r.rev, at: at(r.at),
+      id: `freeze:${r.rev}`, kind: "freeze" as const, actor: who(r.author, me), rev: r.rev, version: approvalNumber(view, r.rev), at: at(r.at),
     })),
     ...signatures,
   ];

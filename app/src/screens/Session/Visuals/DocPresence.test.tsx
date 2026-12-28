@@ -3,7 +3,7 @@ import { EditorState } from "@codemirror/state";
 import { EditorView } from "@codemirror/view";
 import { LoroDoc } from "loro-crdt";
 import { afterEach, expect, it, vi } from "vitest";
-import { fromBase64, type Plan, type PlanVerdict, type SharedDesign, type VisualDTO } from "../../../api/client";
+import { fromBase64, toBase64, type Plan, type PlanVerdict, type SharedDesign, type VisualDTO } from "../../../api/client";
 import { FakeDaemon } from "../../../test/fakeDaemon";
 import { DocEditor } from "./DocEditor";
 import { DocPresence } from "./DocPresence";
@@ -80,6 +80,36 @@ it("preserves HTTP review and build controls when the document has no live text"
   fireEvent.click(signOff);
   await settle();
   expect(within(unsigned.container).queryByTestId("plan-sign-off")).toBeNull();
+});
+
+it.each([6, 5])("uses the Library approval number with local version %i and sends the frozen revision for review", async (localVersion) => {
+  const daemon = new FakeDaemon();
+  const live = daemon.client();
+  const visual: VisualDTO = { id: "approval-plan", session: "boss", title: "Review", by: "supervisor", kind: "plan", rev: 7, kept: false, unread: false, created_at: 1 };
+  const sections = Array.from({ length: 18 }, (_, i) => ({ id: `section-${i}`, title: `Section ${i}`, markdown: `Text ${i}` }));
+  const plan = atPhase({ id: visual.id, session: visual.session, title: visual.title, rev: 7, state: "open",
+    markdown: "", lede: "Text", sections, decisions: [], split: [], queued: 1, created_at: 1, shared: true,
+    gate: { state: "ready", live: true, required: 0, signed: 0, waiting_on: [], reviewers: [] } }, "asking", localVersion);
+  const snapshot = daemon.seedLive(plan.id, { lede: plan.lede!, ...Object.fromEntries(sections.map(s => [s.id, s.markdown])) }, { plan });
+  const version = { id: 7, approvalNumber: 6, writers: [], signOffs: [], snapshot: toBase64(snapshot.export({ mode: "snapshot" })) };
+  daemon.setLiveState(plan.id, { lock: "sign_off", version });
+  const verdicts: PlanVerdict[] = [];
+  const client = {
+    visualLive: live.visualLive.bind(live), plan: async () => plan,
+    decidePlan: async (_id: string, verdict: PlanVerdict) => { verdicts.push(verdict); return plan; },
+    ...versionSteps(() => plan),
+    visuals: async () => [visual], answerVisual: async () => visual, dismissVisual: async () => visual, keepVisual: async () => visual, unkeepVisual: async () => visual, markVisualRead: async () => {},
+    commentPlan: async () => plan, replyPlan: async () => plan, resolvePlanThread: async () => plan, suggestPlan: async () => plan, acceptPlanSuggestion: async () => plan, rejectPlanSuggestion: async () => plan, editPlan: async () => plan, confirmPlan: async () => plan,
+  };
+  render(<PlanReader client={client} visual={visual} onBack={() => {}} onChanged={() => {}} />);
+  await settle();
+  expect(screen.getByTestId("plan-version").dataset.version).toBe("6");
+  const approve = screen.getByTestId<HTMLButtonElement>("plan-approve-build");
+  expect(approve.disabled).toBe(false);
+  fireEvent.click(approve);
+  await settle();
+  expect(verdicts).toMatchObject([{ rev: 7, version: 7, on_screen_version: localVersion, approved: true }]);
+  expect(within(screen.getByTestId("plan-signoffs")).getByRole("heading").firstElementChild?.textContent).toMatch(/\b6\b/);
 });
 
 it("keeps two readers present without section editors and removes a departing reader", async () => {

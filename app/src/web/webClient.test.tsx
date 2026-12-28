@@ -73,7 +73,7 @@ it("sends a review write to its Library route with the sign-in cookie and the si
   expect(shown.rev).toBe(2);
 });
 
-it("shows a frozen revision and a reviewer's post-approval request in the website history", async () => {
+it("shows the approval number and a reviewer's post-approval request in the website history", async () => {
   const signedThenAsked = view("u_sam", {
     revisions: [{ rev: 1, author: "u_sam", source: "proposal", at: 1 }, { rev: 2, author: "u_sam", source: "freeze", at: 2 }],
     sign_offs: [{ sub: "u_kai", rev: 2, at: 10 }],
@@ -99,14 +99,27 @@ it("shows a frozen revision and a reviewer's post-approval request in the websit
   // Older Library views can omit the thread revision.
   expect(sharedDesign(DOC, { ...next, threads: [feedback] }, ME).gate?.state).toBe("changes_requested");
 
-  const site = server({ design: next });
+  const sections = Array.from({ length: 18 }, (_, i) => ({ id: `section-${i}`, title: `Section ${i}`, markdown: `Text ${i}` }));
+  const site = server({ design: {
+    ...next, rev: 7, sections, reviewers: [], draft: { frozen: 7 }, latest_version: 6,
+    change_requests: [{ thread: 7, rev: 2, by: "u_kai", at: 20 }],
+    revisions: [...signedThenAsked.revisions, { rev: 7, author: "u_sam", source: "freeze", at: 30 }],
+    versions: [{ version: 1, rev: 2, state: "withdrawn" }, { version: 6, rev: 7, state: "asking" }],
+  }, draft: frozenDraft(7, sections[0].markdown) });
   const client = webReaderClient({ api: API, csrf: "tok_1", me: ME, fetch: site.fetch }, DOC);
   const { events } = await client.sharedDesignHistory(DOC);
   expect(events.filter((e) => e.kind === "changes" || e.kind === "freeze")).toMatchObject([
-    { kind: "freeze", actor: "u_sam", at: 30, version: 3 },
+    { kind: "freeze", actor: "u_sam", at: 30, rev: 7, version: 6 },
     { kind: "changes", actor: "u_kai", at: 20, rev: 2 },
-    { kind: "freeze", actor: "u_sam", at: 2, version: 2 },
+    { kind: "freeze", actor: "u_sam", at: 2, rev: 2, version: 1 },
   ]);
+  const states: LiveDocState[] = [];
+  const review = client.liveReview(DOC, { onState: (state) => states.push(state) });
+  try {
+    await waitFor(() => expect(states.at(-1)?.version).toMatchObject({ id: 7, approvalNumber: 6 }));
+  } finally {
+    review.close();
+  }
 });
 
 it("uses the Library's action order for change requests and sign-offs made in the same second", () => {

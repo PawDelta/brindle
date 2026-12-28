@@ -30,6 +30,11 @@ const who = (sub: unknown, me: string): string => (sub === me ? PERSON : String(
 /* The author's profile name the Library sends on a thread or reply (shared_docs.written_name). */
 const writtenName = (raw: unknown): string | null => (str(raw) && mask(raw.trim()).slice(0, 200)) || null;
 
+export function approvalNumber(view: View, rev: number): number | null {
+  const frozen = list(view.versions).find((v): v is View => isObj(v) && v.rev === rev);
+  return isInt(frozen?.version) && frozen.version > 0 ? frozen.version : null;
+}
+
 function anchor(raw: unknown): Record<string, unknown> | null {
   if (!isObj(raw) || !ANCHOR_KINDS.includes(raw.kind as string)) return null;
   const out = Object.fromEntries(ANCHOR_FIELDS.filter((k) => raw[k] !== undefined && raw[k] !== null).map((k) => [k, raw[k]]));

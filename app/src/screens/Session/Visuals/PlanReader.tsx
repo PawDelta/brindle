@@ -1641,8 +1641,8 @@ function DesignDocBody({ source, author, teammate: receivedTeammate, plan: recei
   // a suggestion's new text, or the Markdown view while Editing live.
   const typing = !locked && (mode === "editing" || (mode === "suggesting" && draft?.kind === "suggest"));
   const markdownState = locked ? "locked" : mode === "editing" && live ? "editing" : "viewing";
-  // On the page, show the frozen version while there is one.
-  const versionLabel = `rev ${frozen?.id ?? plan.rev}`;
+  const approvalNumber = frozen?.approvalNumber ?? (!frozen && plan.version?.rev === plan.rev ? plan.version.version : null);
+  const versionLabel = approvalNumber == null ? `rev ${frozen?.id ?? plan.rev}` : versionName({ version: approvalNumber });
   // Freeze, reopen and sign-off can add timeline entries within a revision.
   // So do teammates' picks (brindle.pro.shared_docs records each one there).
   const historyVersion = JSON.stringify([
@@ -1771,7 +1771,7 @@ function DesignDocBody({ source, author, teammate: receivedTeammate, plan: recei
   const stepSentence = unsent && nextStep && !step ? "Send what you wrote back, or resolve it, before building."
     : step === "ask" ? "Ask for approval when the draft is ready."
     : step && gateShut ? gateWhy || summary
-    : step === "approve" ? `${versionName({ version: latestVersion })} needs your approval.`
+    : step === "approve" ? `${versionName({ version: approvalNumber ?? latestVersion })} needs your approval.`
     : step === "approve-build" ? "Ready to approve and build."
     : step === "build" ? "Ready to build." : "";
   const holding = held && step !== "ask";
@@ -1788,7 +1788,7 @@ function DesignDocBody({ source, author, teammate: receivedTeammate, plan: recei
   };
   const stepButton = (wrapClassName?: string) => step && (
     <LoadingButton wrapClassName={wrapClassName} className={holding || unsent ? button : main} busy={sending === step} disabled={holding || stepBlocked}
-      data-testid={`plan-${step}`} data-version={latestVersion ?? undefined} data-gate={gate?.state} data-again={step} title={stepTitle}
+      data-testid={`plan-${step}`} data-version={approvalNumber ?? latestVersion ?? undefined} data-gate={gate?.state} data-again={step} title={stepTitle}
       data-state={holding ? "queued" : sending === step ? "pressed" : stepBlocked ? "blocked" : picking ? "pick" : "ready"}
       onClick={runNext}>
       {picking ? `${plural(unpicked.length, "decision needs", "decisions need")} a pick`
@@ -1852,7 +1852,8 @@ function DesignDocBody({ source, author, teammate: receivedTeammate, plan: recei
   const backToLatest = readOnly && versions && (
     <button type="button" className={button} data-testid="plan-version-current" onClick={() => versions.onPick(null)}>Back to the latest</button>
   );
-  const versionPicker = versions && !teammate && <VersionPicker plan={versions.current} shown={versions.shown} onPick={versions.onPick} />;
+  const versionPicker = versions && !teammate && <VersionPicker plan={versions.current} shown={versions.shown}
+    approvalNumber={versions.shown.state === "draft" ? null : approvalNumber} onPick={versions.onPick} />;
   const folded = historyOpen || railWidth.folded;
   const railProps = { sheet, plan, settled, chosen, jump, workItem, folded };
   // Every required approval still outstanding, people and org rules alike, for the summaries.

@@ -149,12 +149,15 @@ it("the Library has one row per plan, at its latest version, and counts it once"
   expect(latestRows(docs.slice(0, 3)).map((d) => d.id)).toEqual(["cloud-3"]);
 });
 
-it("a plan's earlier versions are Archived, newest first; a plan with none yet is a Draft; a newer version the detail hasn't reached is flagged", () => {
+it("shows the active approval number and keeps earlier versions archived, newest first", () => {
   const doc = ofPlan("p", "v_p", 1);
   const withVersions = (...states: Parameters<typeof versions>) => ({ design: { versions: versions(...states), latest_version: states.length } }) as DesignRecord;
   expect(versionLine(doc, withVersions("archived", "archived", "asking"))).toMatchObject({ latest: 3, newerPending: false, archived: [{ version: 2 }, { version: 1 }] });
   // A withdrawn ask never became a version anyone read: it is not shown as one.
   expect(versionLine(doc, withVersions("archived", "withdrawn", "approved")).archived.map((v) => v.version)).toEqual([1]);
+  const sentBack = { design: { latest_version: 2, versions: versions("archived", "approved", "withdrawn", "withdrawn") } } as DesignRecord;
+  expect(versionLine({ ...doc, latest_version: 4 }, sentBack)).toMatchObject({ latest: 2, newerPending: false, archived: [{ version: 1 }] });
+  expect(versionLine({ ...doc, latest_version: 2 }, withVersions("withdrawn", "withdrawn"))).toMatchObject({ latest: null, archived: [] });
   expect(versionLine(doc, { design: null })).toEqual({ latest: null, newerPending: false, archived: [] });
   expect(versionLine(doc, withVersions("asking")).archived).toEqual([]);
   // The list says Version 3 but the detail read stops at 2.

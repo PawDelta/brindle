@@ -79,13 +79,6 @@ const planOf = (doc: AnalysisDoc): string | null => (doc.source?.ref?.startsWith
 export const isPlanDoc = (doc: AnalysisDoc, record?: DesignRecord | null): boolean =>
   planOf(doc) !== null || !!doc.plan_repo || !!doc.draft || versionLine(doc, record).latest !== null;
 
-/* The newest version a design's own detail has reached, or undefined before its first. */
-function shownVersion(record?: DesignRecord | null): number | undefined {
-  const design = record?.design;
-  const nums = [design?.latest_version, ...(design?.versions ?? []).map((v) => v.version)].filter((n): n is number => typeof n === "number" && n > 0);
-  return nums.length ? Math.max(...nums) : undefined;
-}
-
 /* The newest version the server's list says a document has. */
 const listedVersion = (doc: AnalysisDoc) => (doc.latest_version && doc.latest_version > 0 ? doc.latest_version : undefined);
 
@@ -101,11 +94,16 @@ export interface VersionLine {
 /* Where a plan stands in its versions: the one row's "Version N" (or "Draft"), whether a newer one
    hasn't arrived in the detail yet, and the earlier versions kept under it. */
 export function versionLine(doc: AnalysisDoc, record?: DesignRecord | null): VersionLine {
-  const shown = shownVersion(record);
-  const listed = listedVersion(doc);
+  const versions = record?.design?.versions ?? [];
+  const withdrawn = new Set(versions.filter(v => v.state === "withdrawn").map(v => v.version));
+  const active = [record?.design?.latest_version, ...versions.map(v => v.version)]
+    .filter((n): n is number => typeof n === "number" && n > 0 && !withdrawn.has(n));
+  const shown = active.length ? Math.max(...active) : undefined;
+  const listNumber = listedVersion(doc);
+  const listed = listNumber !== undefined && !withdrawn.has(listNumber) ? listNumber : undefined;
   const latest = shown ?? listed ?? null;
   const newerPending = shown !== undefined && listed !== undefined && listed > shown;
-  const archived = (record?.design?.versions ?? [])
+  const archived = versions
     .filter((v) => latest !== null && v.version < latest && v.state !== "withdrawn")
     .sort((a, b) => b.version - a.version);
   return { latest, newerPending, archived };

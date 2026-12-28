@@ -2063,7 +2063,9 @@ export interface LiveDocState {
   author: string;
   lock: "sign_off" | "author_offline" | null;
   version: {
+    /* The frozen Library revision used by review requests, and its approval number when known. */
     id: number;
+    approvalNumber?: number | null;
     writers: string[];
     signOffs: string[];
     /* Signers whose approval is optional, when sent by the daemon. */
