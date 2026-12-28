@@ -31,8 +31,10 @@ const who = (sub: unknown, me: string): string => (sub === me ? PERSON : String(
 const writtenName = (raw: unknown): string | null => (str(raw) && mask(raw.trim()).slice(0, 200)) || null;
 
 export function approvalNumber(view: View, rev: number): number | null {
-  const frozen = list(view.versions).find((v): v is View => isObj(v) && v.rev === rev);
-  return isInt(frozen?.version) && frozen.version > 0 ? frozen.version : null;
+  // Re-asking for approval of the same revision can leave earlier, withdrawn numbers on it.
+  const numbers = list(view.versions).flatMap((v) =>
+    isObj(v) && v.rev === rev && isInt(v.version) && v.version > 0 ? [v.version] : []);
+  return numbers.length ? Math.max(...numbers) : null;
 }
 
 function anchor(raw: unknown): Record<string, unknown> | null {

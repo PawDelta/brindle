@@ -586,11 +586,14 @@ def _remember(db: DB, plan_id: str, view: dict, *, connection=None) -> bool:
 
 
 def library_version(versions: Any, rev: Any) -> dict | None:
-    """The row of a newer Library's ``versions`` list that is Library revision ``rev``, or
-    None (no such row, an unreadable one, or an older Library that sends no list)."""
+    """The newest Library version of revision ``rev``, including a retained withdrawn ask.
+
+    A revision can be asked for again after a withdrawal, with a new approval number.
+    """
     if not isinstance(versions, list) or type(rev) is not int:
         return None
-    return next((v for v in versions if isinstance(v, dict) and type(v.get("rev")) is int and v["rev"] == rev), None)
+    matches = (v for v in versions if isinstance(v, dict) and type(v.get("rev")) is int and v["rev"] == rev)
+    return max(matches, key=lambda v: v["version"] if type(v.get("version")) is int else 0, default=None)
 
 
 def approval_number(versions: Any, rev: int) -> int | None:

@@ -104,7 +104,8 @@ it("shows the approval number and a reviewer's post-approval request in the webs
     ...next, rev: 7, sections, reviewers: [], draft: { frozen: 7 }, latest_version: 6,
     change_requests: [{ thread: 7, rev: 2, by: "u_kai", at: 20 }],
     revisions: [...signedThenAsked.revisions, { rev: 7, author: "u_sam", source: "freeze", at: 30 }],
-    versions: [{ version: 1, rev: 2, state: "withdrawn" }, { version: 6, rev: 7, state: "asking" }],
+    versions: [{ version: 1, rev: 2, state: "withdrawn" }, { version: 5, rev: 7, state: "withdrawn" },
+      { version: 6, rev: 7, state: "asking" }],
   }, draft: frozenDraft(7, sections[0].markdown) });
   const client = webReaderClient({ api: API, csrf: "tok_1", me: ME, fetch: site.fetch }, DOC);
   const { events } = await client.sharedDesignHistory(DOC);
