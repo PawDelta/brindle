@@ -173,7 +173,9 @@ def test_approval_uploads_once_before_due_and_local_dispatch_leaves_it_alone(pos
     assert server.uploads == [item_id]
 
 
-def test_a_hosted_post_is_withdrawn_when_its_source_stops_allowing_it(posting):
+@pytest.mark.parametrize("restored", [False, pytest.param(True, marks=pytest.mark.variant(
+    "A rule restored between the first look and the withdrawal must not cancel the post."))])
+def test_a_hosted_post_is_withdrawn_only_while_its_source_disallows_it(posting, monkeypatch, restored):
     store, server, account_id, clock = posting
     store.write_setting("hosted_posting", "1")
     add_story(store, "release", "A release with café ☕")
@@ -184,7 +186,18 @@ def test_a_hosted_post_is_withdrawn_when_its_source_stops_allowing_it(posting):
     }, clock)
     hosted.flush(store, clock)
     store.conn.execute("UPDATE media_sources SET paused = 1")
+    if restored:
+        withdrawal = hosted.withdrawal_transaction
+
+        def restore_first(*args):
+            store.conn.execute("UPDATE media_sources SET paused = 0")
+            return withdrawal(*args)
+
+        monkeypatch.setattr(hosted, "withdrawal_transaction", restore_first)
     hosted.flush(store, clock)
+    if restored:
+        assert not server.withdrawn and _delivery(store)["state"] == "hosted"
+        return
     assert server.withdrawn == server.uploads
     assert _delivery(store)["state"] == "cancelled"
     assert store.conn.execute("SELECT state FROM media_drafts").fetchone()[0] == "embargoed"

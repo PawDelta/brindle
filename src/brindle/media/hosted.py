@@ -460,12 +460,14 @@ def withdraw_changed_sources(store: MediaStore, clock: Clock) -> None:
     rows = store.conn.execute("SELECT * FROM media_deliveries WHERE hosted_scope IS NOT NULL "
                               "AND state IN ('hosted_pending', 'hosted', 'blocked')").fetchall()
     for row in rows:
-        if not can_withdraw(row) or not (problems := _source_problems(store, row, clock)):
+        if not can_withdraw(row) or not _source_problems(store, row, clock):
             continue
         try:
             with withdrawal_transaction(store, clock) as (conn, withdrawn):
                 current = conn.execute("SELECT * FROM media_deliveries WHERE id = ?", (row["id"],)).fetchone()
-                if current is not None and can_withdraw(current):
+                # asked again now that no rule edit can come between the answer and the cancel
+                if current is not None and can_withdraw(current) and (
+                        problems := _source_problems(store, current, clock)):
                     cancel_deliveries(store, (current,), clock, withdrawn=withdrawn, reopen=True)
                     conn.execute(
                         """UPDATE media_drafts SET state = 'embargoed', revision = revision + 1, batch_id = NULL,
