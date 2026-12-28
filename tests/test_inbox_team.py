@@ -221,6 +221,9 @@ def test_a_share_for_feedback_adds_one_waiting_item(library, daemon):
     inbox_team.clear()
     lifecycle._poll_review_queue()
     assert waiting() == ["ad_2"]
+    [review] = _inbox(daemon, "review_requested")
+    assert daemon.post("/v1/inbox/x/dismiss", json={"item": review}).status_code == 200
+    assert not [i for i in _inbox(daemon) if i["doc"] == "ad_2"]
 
 
 def test_share_regenerated_under_another_feed_key_keeps_its_dismissal(db, library):
@@ -387,11 +390,10 @@ def test_republished_org_notice_has_one_row_and_reads_all_copies(db, monkeypatch
         return [i.notice_id for i in inbox.items(db, None, snapshot_rows=[]) if i.kind == "org_notice"]
 
     assert ids() == ["n1", "later", "member", "other-admin"]
-    inbox_action(db, {"id": ids()[0], "action": "read"}, {})
-    assert ids() == ["n2", "later", "member", "other-admin"]
     with pytest.raises(ServiceError) as error:
         inbox_action(db, {"id": ids()[0], "action": "read"}, {})
     assert error.value.http_status == 503
+    assert ids() == ["n2", "later", "member", "other-admin"]
     failing.clear()
     saved.status.notices.insert(0, status.parse({"notices": [notice]}).notices[0])
     inbox_action(db, {"id": ids()[0], "action": "read"}, {})

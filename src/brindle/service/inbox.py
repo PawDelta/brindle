@@ -326,7 +326,7 @@ def _pr_items(db: DB, root_id: str, branch: str, home: Workspace, link: dict) ->
     if url:
         live = session_review.session_pr_state(db, root_id, url) or {}
         checks = {"ready": "passed", "failed": "failed", "ci": "running"}.get(live.get("state"))
-        source = json.dumps([root_id, branch, url])
+        source = json.dumps([url])
         verdict = checks if checks in ("passed", "failed") else None
         # The forge can report every check passing while mergeability is unknown or conflicting.
         if checks is None and live.get("total") and live.get("done") == live["total"]:
@@ -368,10 +368,22 @@ def _pr_items(db: DB, root_id: str, branch: str, home: Workspace, link: dict) ->
             item = InboxItemDTO(kind="pr_failed", reason=f"PR checks failed: {prep['check_cmd']}",
                                 detail=prep["output"], request_id=request_id, **link)
     if _legacy_pr_dismissed(declined["sha"] if declined else None, item, generation, prep_sha, first_pr=prior is None):
+        if item.url:
+            db.writer.conn.execute("INSERT OR IGNORE INTO inbox_dismissed (key) VALUES (?)", (_dismiss_key(item),))
         return []
     if generation == 1 or item.kind == "pr_opened":
-        old_key = _dismiss_key(item.model_copy(update={"request_id": None}))
-        if db.conn.execute("SELECT 1 FROM inbox_dismissed WHERE key = ?", (old_key,)).fetchone():
+        old_keys = [_dismiss_key(item.model_copy(update={"request_id": None}))]
+        if item.url:
+            previous = json.dumps([root_id, branch, item.url])
+            if item.kind == "pr_failed":
+                saved = db.conn.execute("SELECT state, generation FROM inbox_pr_states WHERE source = ?", (previous,)).fetchone()
+                # A saved pass already ended the old failure before this version first saw the PR.
+                if not (saved and saved["state"] == "passed" and verdict == "failed"):
+                    legacy_id = f"{previous}:{saved['generation'] if saved else 1}"
+                    old_keys.append(_dismiss_key(item.model_copy(update={"request_id": legacy_id})))
+            else:
+                old_keys.append(_dismiss_key(item.model_copy(update={"request_id": previous})))
+        if any(db.conn.execute("SELECT 1 FROM inbox_dismissed WHERE key = ?", (key,)).fetchone() for key in old_keys):
             db.writer.conn.execute("INSERT OR IGNORE INTO inbox_dismissed (key) VALUES (?)", (_dismiss_key(item),))
     return [item.model_copy(update=_pr_facts(home, prep_sha or head, checks))]
 
@@ -413,6 +425,9 @@ def _dismiss_key(item: InboxItemDTO, *, legacy: bool = False) -> str:
     if item.kind == inbox_github.KIND:
         return json.dumps([item.kind, item.request_id])   # one request, whatever the PR is titled later
     if item.kind in ("pr_opened", "pr_failed", "pr_ready") and item.request_id:
+        if item.url and (item.request_id == (source := json.dumps([item.url]))
+                         or item.request_id.startswith(f"{source}:")):
+            return json.dumps([item.kind, item.request_id])
         return json.dumps([item.kind, item.root_id, item.request_id])
     if item.kind in ("plan_compare", "plan_compared"):
         # One per plan, version and turn, whatever the plan is titled or the count says later.
@@ -686,7 +701,7 @@ def items(db: DB, repo_root: str | None, panes: dict[str, bool] | None = None,
     hidden = dismissed_keys(db)
     active = [i for i in all_items if not i.agent_id
               or (a := db.get_agent(i.agent_id)) is None or not view.past_worker(a)]
-    shown_items = [i for i in _reconcile_rows(active, hidden, me, org_id)
+    shown_items = [i for i in _reconcile_rows(db, active, hidden, me, org_id)
                    if _requires_consent(i) or not _is_dismissed(i, hidden)]
     choosing = {visual_questions[i.visual_id] for i in shown_items if i.kind == "visual" and i.visual_id in visual_questions}
     visible = [i.model_copy(update={"inbox_group": inbox_team.group(i.kind, i.share_role, i.chat, read=i.read)})
@@ -704,22 +719,45 @@ def _with_session_context(db: DB, items: list[InboxItemDTO]) -> list[InboxItemDT
             continue
         ws = db.get_workspace(agent.workspace_id)
         ap = db.get_autopilot(root)
-        label = next((value.strip() for value in (agent.name, ap.goal if ap else None)
-                      if value and value.strip("?@ \t\r\n")), None)
+        label = sessions.display_name(db, root) or (sessions.clean_label(ap.goal) if ap else None)
         context[root] = {"session_title": label, "session_repo": ws.repo_root if ws else None}
     return [i.model_copy(update=context[i.root_id]) if i.root_id in context else i for i in items]
 
 
-def _reconcile_rows(items: list[InboxItemDTO], hidden: set[str], owner: str | None,
+def _review_failures(db: DB, items: list[InboxItemDTO], hidden: set[str]) -> list[InboxItemDTO]:
+    failures: dict[tuple, list[InboxItemDTO]] = {}
+    escalations = {(i.workspace_id, i.reason.removeprefix("needs you: ")): i for i in items
+                   if i.kind == "review" and i.reason.startswith("needs you: ")}
+    for item in items:
+        key = item.workspace_id, item.detail
+        if item.kind == "failed" and key in escalations:
+            failures.setdefault(key, []).append(item)
+    replacements = {}
+    for key, rows in failures.items():
+        review = escalations[key]
+        rows.sort(key=lambda i: (float(i.request_id or 0), i.agent_id or ""))
+        occurrences = [review.model_copy(update={"request_id": json.dumps([i.agent_id, i.request_id])}) for i in rows]
+        # The unversioned dismissal belongs to the oldest known failure, never to each subsequent one.
+        legacy = _dismiss_key(review)
+        if legacy in hidden:
+            prior = _dismiss_key(occurrences[0])
+            with db.writer.tx() as c:
+                if c.execute("DELETE FROM inbox_dismissed WHERE key = ?", (legacy,)).rowcount:
+                    c.execute("INSERT OR IGNORE INTO inbox_dismissed (key) VALUES (?)", (prior,))
+                if c.execute("SELECT 1 FROM inbox_dismissed WHERE key = ?", (prior,)).fetchone():
+                    hidden.add(prior)
+        replacements[id(review)] = occurrences[-1]
+    return [replacements.get(id(i), i) for i in items if not (
+        i.kind == "failed" and (i.workspace_id, i.detail) in failures)]
+
+
+def _reconcile_rows(db: DB, items: list[InboxItemDTO], hidden: set[str], owner: str | None,
                     org: str | None) -> list[InboxItemDTO]:
     """Prefer the actionable representation of a single review, PR or share."""
     prs: dict[str, InboxItemDTO] = {}
     shares: dict[str, InboxItemDTO] = {}
     dismissed_shares = set()
-    blocked_reviews = {(i.workspace_id, i.reason.removeprefix("needs you: ")) for i in items
-                       if i.kind == "review" and i.reason.startswith("needs you: ")}
-    reviews = {(i.doc, i.from_person.sub) for i in items if i.kind == inbox_team.REVIEW and i.from_person
-               and not _is_dismissed(i, hidden)}
+    reviews = {(i.doc, i.from_person.sub) for i in items if i.kind == inbox_team.REVIEW and i.from_person}
     for item in items:
         if item.kind in ("pr_opened", "pr_failed") and item.url:
             old = prs.get(item.url)
@@ -733,9 +771,8 @@ def _reconcile_rows(items: list[InboxItemDTO], hidden: set[str], owner: str | No
             if old is None or (item.read and not old.read):
                 shares[occurrence] = item
 
-    return [i for i in items if not (
+    return [i for i in _review_failures(db, items, hidden) if not (
         (i.kind in ("pr_opened", "pr_failed") and i.url and prs[i.url] is not i)
-        or (i.kind == "failed" and (i.workspace_id, i.detail) in blocked_reviews)
         or (i.kind == inbox_team.SHARED and i.share_role == "reviewer" and i.from_person
             and (i.doc, i.from_person.sub) in reviews)
         or ((occurrence := _share_occurrence(i, owner, org))

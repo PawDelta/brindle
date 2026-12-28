@@ -548,19 +548,27 @@ def fetch_messages(client=None, store=None) -> tuple[list[dict], bool]:
     return unread(load()), False
 
 
-def mark_read(ids: list[str], client=None, store=None, *, include_duplicates: bool = False) -> list[str]:
+def mark_inbox_read(item: str) -> tuple[list[str], bool]:
+    saved = load()
+    notices = unread(saved)
+    occurrence = next((_notice_occurrence(n) for n in notices if n["id"] == item), None)
+    ids = list(dict.fromkeys([item, *(n["id"] for n in notices if _notice_occurrence(n) == occurrence)]))
+    done = _mark_read(saved, ids)
+    return done, len(done) == len(ids)
+
+
+def mark_read(ids: list[str], client=None, store=None) -> list[str]:
     """``POST /orgs/{id}/notices/{nid}/read`` for each; the ids that went through.
     They also leave the saved status."""
+    return _mark_read(load(), ids, client, store)
+
+
+def _mark_read(saved: Saved, ids: list[str], client=None, store=None) -> list[str]:
     from brindle.pro import auth, credentials
     from brindle.pro.team_policy import FETCH_TIMEOUT
 
-    saved = load()
     if not saved.org_id:
         return []
-    if include_duplicates:
-        notices = unread(saved)
-        occurrences = {_notice_occurrence(n) for n in notices if n["id"] in ids}
-        ids = list(dict.fromkeys([*ids, *(n["id"] for n in notices if _notice_occurrence(n) in occurrences)]))
     store = store or credentials.default_store()
     ids = list(ids)
     if client is None:

@@ -199,7 +199,7 @@ export function InboxScreen({ client, refresh, onOpen, onNavigate, session = nul
     .map((item) => [item.root_id!, item.session_title]));
   const sessionName = (root: string) => {
     const entry = find(root);
-    return readableName(entry?.name) ?? readableName(entry?.goal) ?? readableName(inboxSessions.get(root))
+    return readableName(entry?.name) ?? readableName(inboxSessions.get(root)) ?? readableName(entry?.goal)
       ?? untitledSessionName(root);
   };
   const sessionTitle = session === null ? null : sessionName(session);

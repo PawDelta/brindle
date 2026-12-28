@@ -1072,6 +1072,7 @@ def test_pr_opened_by_supervisor_replaces_the_ready_card(db, tmp_path, monkeypat
 def test_two_sessions_discovering_one_pr_show_one_card(db, tmp_path, monkeypatch):
     from brindle import git
     from brindle.daemon import session_review
+    from brindle.daemon.routes_actions import inbox_action
 
     pr = {"number": 7, "url": "https://github.com/o/r/pull/7", "title": "Ship the cache"}
     monkeypatch.setattr(git, "head", lambda path: "head1")
@@ -1096,9 +1097,24 @@ def test_two_sessions_discovering_one_pr_show_one_card(db, tmp_path, monkeypatch
     restarted = DB(db.path)
     try:
         assert cards(restarted, snapshot) == []
-        session_review._pr_cache[pr["url"]] = (time.monotonic(), {"state": "failed", "head_sha": "head1"})
+        remaining = [ws for ws in snapshot if ws["id"] != card.workspace_id]
+        assert cards(restarted, remaining) == []
+        live = {"state": "failed", "head_sha": "head1"}
+        session_review._pr_cache[pr["url"]] = (time.monotonic(), live)
         [failure] = cards(restarted, snapshot[::-1])
         assert (failure.kind, failure.root_id) == ("pr_failed", card.root_id)
+        inbox_action(restarted, {"id": failure.root_id, "action": "pr-not-now"}, {"request_id": failure.request_id})
+        assert cards(restarted, remaining) == []
+        live["state"] = "ready"
+        assert cards(restarted, remaining) == []
+        live["state"] = "failed"
+        [new_failure] = cards(restarted, remaining)
+        assert new_failure.kind == "pr_failed" and new_failure.request_id != failure.request_id
+        owner = remaining[0]["id"]
+        restarted.conn.execute("INSERT INTO session_prs (root_id, branch, url, pushed_sha, opened_at)"
+                               " VALUES (?, 'feature', ?, 'head1', 1)", (owner, pr["url"]))
+        [tracked] = cards(restarted, snapshot)
+        assert (tracked.root_id, tracked.request_id) == (owner, new_failure.request_id)
     finally:
         restarted.conn.close()
 
@@ -1120,9 +1136,23 @@ def test_reviewer_failure_does_not_also_ask_to_review_the_worker(db, tmp_path):
         {"id": "worker", "mode": "assign", "status": "idle", "reported": True},
         {"id": "reviewer", "mode": "review", "status": "failed", "failed_why": "review: No reviewer could start."},
     ]}]
-    for _ in range(2):
-        assert [(i.kind, i.agent_id) for i in inbox.items(db, repo, snapshot_rows=snapshot)
-                if i.workspace_id == ws.id] == [("review", "worker")]
+    def cards():
+        return [i for i in inbox.items(db, repo, snapshot_rows=snapshot) if i.workspace_id == ws.id]
+
+    [first] = cards()
+    assert (first.kind, first.agent_id) == ("review", "worker")
+    inbox.dismiss_item(db, first.to_json())
+    assert cards() == []
+    # Existing installations already stored this Done without an occurrence.
+    db.conn.execute("DELETE FROM inbox_dismissed WHERE key=?", (inbox._dismiss_key(first),))
+    inbox.dismiss_item(db, first.model_copy(update={"request_id": None}).to_json())
+    assert cards() == []
+    db.add_agent(Agent("new-reviewer", ws.id, "developer", "claude", "worker", "review", "failed", "", None, 2))
+    db.update_agent("new-reviewer", review_sha="head1", failed_why="review: No reviewer could start.")
+    snapshot[0]["agents"].append({**snapshot[0]["agents"][-1], "id": "new-reviewer"})
+    [latest] = cards()
+    assert (latest.kind, latest.agent_id) == ("review", "worker")
+    assert latest.request_id != first.request_id
 
 
 @pytest.mark.parametrize("mode, owns", [

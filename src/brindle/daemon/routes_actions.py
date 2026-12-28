@@ -722,8 +722,8 @@ def inbox_action(db: DB, params: dict, body: Body) -> Any:
     if action == "read":
         from brindle.pro import status
 
-        read = status.mark_read([item], include_duplicates=True)
-        if item not in read:
+        read, complete = status.mark_inbox_read(item)
+        if not complete:
             raise ServiceError("unavailable", "Couldn't mark this notice read", 503)
         return {"read": read}
     a = _agent(db, item)
