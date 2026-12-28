@@ -173,6 +173,7 @@ def test_approval_uploads_once_before_due_and_local_dispatch_leaves_it_alone(pos
     assert server.uploads == [item_id]
 
 
+@pytest.mark.variant("The service publishes without rechecking, so handing it source-drafted copy would skip the rule.")
 def test_a_calendar_source_draft_is_never_left_with_the_service(posting, monkeypatch):
     store, server, account_id, clock = posting
     store.write_setting("hosted_posting", "1")

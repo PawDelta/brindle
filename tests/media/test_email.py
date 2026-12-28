@@ -1018,8 +1018,10 @@ def test_a_review_story_email_keeps_its_calendar_source_rule_snapshot(mailchimp,
     assert next(source for source in evidence if source.id == item).rule_changed
 
 
-@pytest.mark.parametrize("post_deleted", [False, pytest.param(True, marks=pytest.mark.variant(
-    "The email must know its own sources: once the post is gone there is nothing else to ask."))])
+@pytest.mark.parametrize("post_deleted", [pytest.param(False, marks=pytest.mark.variant(
+    "A rule tightened while the campaign is being made must be rechecked just before the send.")),
+    pytest.param(True, marks=pytest.mark.variant(
+        "The email must know its own sources: once the post is gone there is nothing else to ask."))])
 def test_a_rule_that_tightens_while_the_campaign_is_made_stops_the_send(mailchimp, monkeypatch, post_deleted):
     store, transport = mailchimp
     clock = Clock()
