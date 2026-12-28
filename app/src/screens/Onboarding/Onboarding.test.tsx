@@ -1,5 +1,5 @@
 import { connectDaemon, renderApp, trackedSync as startSync } from "../../test/harness";
-import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import App from "../../App";
 import { createAppStore } from "../../store/store";
@@ -93,6 +93,43 @@ describe("Onboarding", () => {
     expect(screen.queryByRole("button", { name: "Back" })).toBeNull();
     fireEvent.click(screen.getByRole("button", { name: "Continue with Autonomous" }));
     await waitFor(() => expect(sidebar()).toBeTruthy());
+  });
+
+  it("keeps a replacement device sign-in waiting while the previous credentials are still valid", async () => {
+    const daemon = new FakeDaemon({ account: SIGNED_IN, providers: freshProviders({ codex: { path: "/opt/homebrew/bin/codex", version: "0.46.0", signed_in: false } }) });
+    launch(daemon);
+    await step("connect");
+    fireEvent.click(screen.getByRole("button", { name: "Continue" }));
+    const codex = await screen.findByTestId("onb-tool-codex");
+    fireEvent.click(within(codex).getByRole("button", { name: "Sign in with ChatGPT" }));
+    const phase = () => within(codex).getByTestId("onb-provider-signin").getAttribute("data-phase");
+    await waitFor(() => expect(phase()).toBe("waiting"));
+    daemon.signInProvider("codex");
+    await waitFor(() => expect(phase()).toBe("done"));
+    fireEvent.click(within(codex).getByRole("button", { name: "Change" }));
+    const device = within(codex).getByRole("radio", { name: "With a code" });
+    await waitFor(() => expect(device).toHaveProperty("disabled", false));
+    fireEvent.click(device);
+    await waitFor(() => expect(device.getAttribute("aria-checked")).toBe("true"));
+
+    vi.useFakeTimers();
+    try {
+      await act(async () => { fireEvent.click(within(codex).getByRole("button", { name: "Get a code" })); });
+      const login = daemon.actions.at(-1)!;
+      await act(async () => {
+        daemon.print(login.id, "\r\nhttps://auth.openai.com/codex/device\r\n2. Enter this one-time code (expires in 15 minutes)\r\n   ABCD-12345\r\n");
+        await vi.advanceTimersByTimeAsync(0);
+      });
+      expect(within(codex).getByText("ABCD-12345")).toBeTruthy();
+      await act(async () => { await vi.advanceTimersByTimeAsync(3100); });
+      expect(phase()).toBe("waiting");
+      expect(within(codex).getByText("ABCD-12345")).toBeTruthy();
+      daemon.signInProvider("codex");
+      await act(async () => { await vi.advanceTimersByTimeAsync(0); });
+      expect(phase()).toBe("done");
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("step_count: first launch through account sign-in, provider setup, permissions and project selection", async () => {
@@ -503,6 +540,10 @@ describe("Onboarding", () => {
     await fresh(4);
     fireEvent.click(screen.getByRole("button", { name: "Sign in later" }));
     await step("permissions");
+    daemon.signInProvider("claude");
+    fireEvent.click(screen.getByRole("button", { name: "Back" }));
+    await step("provider-signin");
+    await waitFor(() => expect(screen.getByTestId("onb-tool-claude").getAttribute("data-ready")).toBe("true"));
   });
 
   it("consent: the demo's consent is a checkbox you tick; a failed recording leaves it open to tick again, then the demo starts", async () => {

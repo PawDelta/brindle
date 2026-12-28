@@ -112,7 +112,7 @@ export function useProviderSignIn({ provider, loginContext, check, onDone, onAct
   const [phase, setPhase] = useState<Phase>({ kind: "idle" });
   const [link, setLink] = useState<string | null>(null);
   // The sign-in running: its terminal's id and where its pane is.
-  const [action, setAction] = useState<{ terminal: string; at: PtyViewTarget; method?: string } | null>(null);
+  const [action, setAction] = useState<{ terminal: string; at: PtyViewTarget; method?: string; confirmOnExit: boolean } | null>(null);
   const [deviceCode, setDeviceCode] = useState<string | null>(null);
   const finished = useRef(false);
   // The reader at work, and the size it reads at while the details show the pane (null: its own).
@@ -172,7 +172,7 @@ export function useProviderSignIn({ provider, loginContext, check, onDone, onAct
      close, so it can't attach to the one that is going. One that couldn't
      close stays stuck on the daemon: every start restarts until one has
      replaced it, so it is never the terminal a start is handed back. */
-  const start = useCallback(async (restart = false, method?: string) => {
+  const start = useCallback(async (restart = false, method?: string, confirmOnExit = false) => {
     const n = ++attempt.current;
     setPhase({ kind: "starting" });
     setLink(null);
@@ -194,7 +194,7 @@ export function useProviderSignIn({ provider, loginContext, check, onDone, onAct
     if (closing.current === cleanup) closing.current = Promise.resolve(null);
     if (n !== attempt.current) return;
     setPhase({ kind: "waiting", terminal: started.terminal });
-    setAction({ terminal: started.terminal, at: { server: started.server ?? null, target: started.target }, method });
+    setAction({ terminal: started.terminal, at: { server: started.server ?? null, target: started.target }, method, confirmOnExit });
   }, [client, provider, loginContext]);
   useEffect(
     () => () => {
@@ -206,7 +206,8 @@ export function useProviderSignIn({ provider, loginContext, check, onDone, onAct
   // agy stays at its chat prompt after browser sign-in. Completion is the
   // provider's confirmed credentials, even when its terminal never exits.
   useEffect(() => {
-    if (!action) return;
+    // A replacement login's old credentials cannot confirm the new attempt.
+    if (!action || action.confirmOnExit) return;
     let live = true;
     let timer: ReturnType<typeof setTimeout>;
     const poll = async () => {

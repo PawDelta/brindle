@@ -131,7 +131,7 @@ const LOGIN_OPTIONS: Record<string, { label: string; action: string; detail: str
 const toolLine = "flex min-h-13 items-center gap-s1 py-1 sm:gap-s2";
 const rowAction = `${button} w-[76px] shrink-0 justify-center px-1`;
 
-function ToolSignIn({ row, option, prepare, check, openUrl, onActive, locked, isReady, startedBefore }: {
+function ToolSignIn({ row, option, prepare, check, openUrl, onActive, locked, isReady, startedBefore, changing, setChanging }: {
   row: ProviderInstalled;
   option: (typeof LOGIN_OPTIONS)[string][number];
   prepare(): Promise<boolean>;
@@ -141,15 +141,22 @@ function ToolSignIn({ row, option, prepare, check, openUrl, onActive, locked, is
   locked: boolean;
   isReady: boolean;
   startedBefore(): boolean;
+  changing: boolean;
+  setChanging(value: boolean): void;
 }) {
-  const { phase, link: tab, deviceCode, start, answer, cancel, pane, views, fitReader } = useProviderSignIn({ provider: row.provider, check, details: false });
+  const { client, phase, link: tab, deviceCode, start, answer, cancel, pane, views, fitReader } = useProviderSignIn({ provider: row.provider, check, details: false });
   const [code, setCode] = useState("");
   const [details, setDetails] = useState(false);
   const [copied, setCopied] = useState(false);
   const [preparing, setPreparing] = useState(false);
-  const [changing, setChanging] = useState(false);
   const confirmed = phase.kind === "done" || (phase.kind === "idle" && isReady && !changing);
-  useEffect(() => { if (phase.kind === "done") setChanging(false); }, [phase.kind]);
+  useEffect(() => { if (phase.kind === "done") setChanging(false); }, [phase.kind, setChanging]);
+  const failedTerminal = useRef<string | null>(null);
+  failedTerminal.current = phase.kind === "failed" ? phase.terminal : null;
+  useEffect(() => () => {
+    const terminal = failedTerminal.current;
+    if (terminal) void client.closeTerminal(terminal).catch(() => undefined);
+  }, [client]);
   const active = preparing || (phase.kind !== "idle" && phase.kind !== "done");
   useEffect(() => {
     onActive(active && phase.kind !== "failed");
@@ -160,7 +167,7 @@ function ToolSignIn({ row, option, prepare, check, openUrl, onActive, locked, is
     setPreparing(true);
     setCopied(false);
     try {
-      if (await prepare()) await start(startedBefore() || again, option.method);
+      if (await prepare()) await start(startedBefore() || again, option.method, signedIn(row));
     } finally {
       setPreparing(false);
     }
@@ -176,7 +183,7 @@ function ToolSignIn({ row, option, prepare, check, openUrl, onActive, locked, is
           : phase.kind === "failed" ? <span className="text-fail" role="alert">{plain(phase.message)}</span>
           : phase.kind === "code" ? <input className={field} aria-label="Code from the browser" placeholder={phase.prompt} value={code} onChange={(e) => setCode(e.target.value)} />
           : phase.kind === "choose" ? <span>{phase.question}</span>
-          : deviceCode && option.method === "device" ? <span>Enter <strong className="select-all font-mono">{deviceCode}</strong> on the sign-in page.</span>
+          : phase.kind === "waiting" && deviceCode && option.method === "device" ? <span>Enter <strong className="select-all font-mono">{deviceCode}</strong> on the sign-in page.</span>
           : <span className="inline-flex items-center gap-s1" role="status"><Spinner />{phase.kind === "checking" ? "Confirming your sign-in…" : option.method === "device" ? "Waiting for device sign-in…" : "Waiting for the browser…"}</span>}
         <button type={phase.kind === "code" ? "submit" : "button"}
           className={`${confirmed || (active && phase.kind !== "failed" && phase.kind !== "code") ? button : mainTone} h-8`}
@@ -226,6 +233,7 @@ function ToolSetup({ client, row, method, connection, error, keys, openUrl, lock
 }) {
   const f = factsOf(row);
   const [login, setLogin] = useState(0);
+  const [changing, setChanging] = useState(false);
   const [active, setActive] = useState(false);
   const [model, setModel] = useState(MODEL_PROVIDERS[0]);
   const opencode = row.provider === "opencode";
@@ -241,6 +249,7 @@ function ToolSetup({ client, row, method, connection, error, keys, openUrl, lock
   const select = async (next: Method, i = 0) => {
     if (await choose(next)) {
       setDraft(next === "sign_in" ? null : next);
+      if (next === "sign_in" && i !== login) setChanging(true);
       setLogin(i);
     }
   };
@@ -258,7 +267,7 @@ function ToolSetup({ client, row, method, connection, error, keys, openUrl, lock
         if (next.cloud && cloud) void select("cloud");
       }} />}
       {current === "sign_in" && <ToolSignIn key={login} row={row} option={options[login]} isReady={isReady} startedBefore={startedBefore} prepare={() => choose("sign_in")} check={check}
-        openUrl={openUrl} onActive={onLoginActive} locked={lock.busy} />}
+        openUrl={openUrl} onActive={onLoginActive} locked={lock.busy} changing={changing} setChanging={setChanging} />}
       {current === "api_key" && (opencode && !model.key ? <p className={fine}>{model.name} connects through your cloud.</p> : (
         <ApiKeyPaste key={opencode ? model.id : row.provider} client={client} provider={row.provider}
           expect={(opencode ? model.key : undefined) ?? PROVIDER_KEYS[row.provider]?.[0] ?? "ANTHROPIC_API_KEY"}
@@ -630,8 +639,8 @@ export function Onboarding({ client, providers, openUrl, pickFolder, onDone }: O
   }, [client, afterSignIn]);
 
   useEffect(() => {
+    if (step === "connect" || step === "provider-signin") void reload().catch(() => undefined);
     if (step !== "connect") return;
-    void reload().catch(() => undefined);
     client.config().then((c) => setKeys(c.keys), () => setKeys([]));
   }, [step, reload, client]);
 
