@@ -48,7 +48,7 @@ const message = (e: unknown) => (e instanceof Error ? e.message : String(e));
 export interface ReviewSheetProps {
   client: DaemonClient;
   root: string;
-  readiness: Readiness;
+  readiness: Readiness & { reload(): void };
   state: SessionDiffState;
   onClose(): void;
   openUrl?: OpenUrl;
@@ -162,7 +162,7 @@ export function ReviewSheet({ client, root, readiness, state, onClose, openUrl =
         step === "pr" && <button type="button" className={`${main} self-start`} onClick={() => void openUrl(opened.url)}>Open the PR ↗</button>
       ) : (
         <div hidden={step !== "pr"} className={step === "pr" ? "flex min-h-0 flex-1 flex-col" : "hidden"}>
-          <PrStep client={client} root={root} diff={diff} openUrl={openUrl} onClose={onClose} />
+          <PrStep client={client} root={root} diff={diff} openUrl={openUrl} onClose={onClose} reload={readiness.reload} />
         </div>
       )}
       <div hidden={step !== "diff"} className={step === "pr" ? "hidden" : "flex min-h-0 flex-1 flex-col"}>
@@ -184,7 +184,33 @@ function DiffFooter({ onOpen }: { onOpen(): void }) {
   );
 }
 
-function PrStep({ client, root, diff, openUrl, onClose }: { client: DaemonClient; root: string; diff: { branch: string; base: string } | null; openUrl: OpenUrl; onClose(): void }) {
+// Checks can take minutes. Silence warrants a fresh look for a recorded PR,
+// never another POST. Keep listening for late progress and completion.
+export function usePrWait(job: ReturnType<typeof useJob>, drafting: boolean, reload?: () => void) {
+  const [quiet, setQuiet] = useState(false);
+  const pending = job.busy || drafting;
+  useEffect(() => {
+    setQuiet(false);
+    if (!pending) return;
+    const timer = setTimeout(() => {
+      setQuiet(true);
+      if (job.busy) reload?.();
+    }, 60_000);
+    return () => clearTimeout(timer);
+  }, [pending, job.busy, job.job, reload]);
+  const stalled = pending && quiet;
+  const progress = job.busy && job.job?.progress.at(-1);
+  const notice = <>
+    {progress && <span role="status" className="break-all text-xs text-ink-2">{progress}</span>}
+    {stalled && <span role="alert" className="text-sm text-fail">
+      {job.busy ? "No update from brindle. Checks may still be running. Check the repository for an open PR before trying again."
+        : "The daemon hasn’t returned the PR draft. Check your connection and reopen the review."}
+    </span>}
+  </>;
+  return { stalled, notice };
+}
+
+function PrStep({ client, root, diff, openUrl, onClose, reload }: { client: DaemonClient; root: string; diff: { branch: string; base: string } | null; openUrl: OpenUrl; onClose(): void; reload(): void }) {
   const store = useStore();
   const [title, setTitle] = useState("");
   const [body, setBody] = useState("");
@@ -192,6 +218,7 @@ function PrStep({ client, root, diff, openUrl, onClose }: { client: DaemonClient
   const [loaded, setLoaded] = useState(false);
   const [loadError, setLoadError] = useState<string | null>(null);
   const job = useJob();
+  const { stalled, notice } = usePrWait(job, !loaded, reload);
   const [url, setUrl] = useState<string | null>(null);
   // Busy reads remain pending until a later sync snapshot; settled fields belong to the person.
   useEffect(() => {
@@ -238,7 +265,7 @@ function PrStep({ client, root, diff, openUrl, onClose }: { client: DaemonClient
     };
   }, [client, root, store]);
   const open = () => {
-    if (job.busy || url) return;
+    if (!loaded || !title.trim() || job.busy || url) return;
     void job.start("Opening the PR", () => client.openSessionPr(root, { title, body, draft: asDraft }), (result) => {
       const got = result as { url?: string } | undefined;
       if (got?.url) setUrl(got.url);
@@ -266,6 +293,7 @@ function PrStep({ client, root, diff, openUrl, onClose }: { client: DaemonClient
         <input type="checkbox" checked={asDraft} disabled={!!url} onChange={(e) => setAsDraft(e.target.checked)} />
         open as a draft
       </label>
+      {notice}
       {job.job?.status === "failed" && (
         <p className="text-sm text-fail" role="alert">
           {job.job.error}
@@ -291,7 +319,7 @@ function PrStep({ client, root, diff, openUrl, onClose }: { client: DaemonClient
           </>
         ) : (
           <>
-            <LoadingButton className={main} busy={job.busy} disabled={!loaded || job.busy || !title.trim()} onClick={open} data-testid="open-pr">
+            <LoadingButton className={main} busy={job.busy && !stalled} disabled={!loaded || job.busy || !title.trim()} onClick={open} data-testid="open-pr">
               Open PR <kbd className="ml-1 font-mono text-[10px] opacity-[var(--dim)]">{shortcut("⌘↵")}</kbd>
             </LoadingButton>
           </>

@@ -24,7 +24,7 @@ import { PROVIDER_SWITCH_KINDS, ProviderSwitchCard, answerProviderSwitch, answer
 import type { Route } from "../../routes";
 import { useStore } from "../../store/useStore";
 import { useJob } from "../Branch/useJob";
-import { ReviewSheet } from "../Session/ReviewSheet";
+import { ReviewSheet, usePrWait } from "../Session/ReviewSheet";
 import { usePrReadiness, useSessionDiff } from "../Session/review";
 import { ItemActions } from "./ItemActions";
 import { FIXES, describeItem, fixable, itemKey } from "./items";
@@ -246,6 +246,7 @@ export function OpenPr({ item, actions, onDone, openUrl, look = MAIN, onOpened }
   const client = useDaemon();
   const job = useJob();
   const [drafting, setDrafting] = useState(false);
+  const { stalled, notice } = usePrWait(job, drafting);
   /* gh couldn't open it: the compare page, where the person finishes by hand (no PR exists yet). */
   const [compare, setCompare] = useState<string | null>(null);
   const status = job.job?.status;
@@ -283,8 +284,9 @@ export function OpenPr({ item, actions, onDone, openUrl, look = MAIN, onOpened }
   return (
     <>
       <button type="button" className={look} disabled={busy} onClick={(e) => { e.stopPropagation(); void open(); }} data-testid="open-pr">
-        {busy ? "Opening…" : "Open PR"}
+        {busy && !stalled ? "Opening…" : "Open PR"}
       </button>
+      {notice}
       {compare && openUrl && (
         <button type="button" className={ACT} onClick={(e) => { e.stopPropagation(); void openUrl(compare); }}>
           Open on GitHub
