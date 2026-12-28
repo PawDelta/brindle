@@ -13,7 +13,7 @@ import type { BusEvent } from "../api/events";
 import type { AgentDTO, SessionDTO, WorkspaceDTO } from "../api/schema";
 import type { Route } from "../routes";
 import { sessionTree, unknownAncestors, type AgentNode, type Hidden } from "../screens/Session/tree";
-import { isPastWorker, isPaused } from "./overview";
+import { isFailed, isPastWorker, isPaused } from "./overview";
 import { BusyReads } from "./store";
 import { useAppState, useStore } from "./useStore";
 import { startupStep } from "../api/startup";
@@ -85,7 +85,7 @@ export function useSessions(): SessionsFeed {
 
 export const busy = (status: string) => status === "processing" || status === "starting";
 
-/* Inbox and Sessions count the same work, only in trees the live list shows. */
+/* Inbox and Sessions count the same work. A failed supervisor can still have busy workers. */
 export function useWorkingCounts() {
   const { sessions, hidden } = useSessions();
   const workspaces = useAppState((s) => s.workspaces);
@@ -98,10 +98,12 @@ export function useWorkingCounts() {
       children.forEach(visit);
     };
     for (const session of Object.values(sessions).flat()) {
-      if (isPaused(session)) continue;
+      if (session.status === "paused") continue;
       const tree = sessionTree(workspaces, session.id, hidden);
+      if (!tree) continue;
       const before = agents;
-      if (tree) visit(tree);
+      if (isFailed(session)) tree.children.forEach(visit);
+      else visit(tree);
       if (agents > before) roots++;
     }
     return { agents, sessions: roots };

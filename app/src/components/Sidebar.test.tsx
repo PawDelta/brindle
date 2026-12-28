@@ -186,8 +186,16 @@ describe("Sidebar", () => {
     const at = (status: string) => ({ ...root, agents: [{ ...root.agents![0], status }] });
     const review = { ...worker, id: "pr-review", agents: [{ ...worker.agents![0], id: "r1", mode: "review", parent_id: null }] };
     const stale = { ...root, id: "old", agents: [{ ...root.agents![0], id: paused.id, status: "processing" }] };
-    const { store } = mount({ workspaces: [at("processing"), worker, review, stale] });
+    const failed = { ...live, id: "sup2", status: "failed" };
+    const { store } = mount({ sessions: [live, paused, failed], workspaces: [at("processing"), worker, review, stale] });
     await screen.findByLabelText("2 agents running");
+
+    const stillWorking = { ...root, id: "other", agents: [
+      { ...root.agents![0], id: failed.id, status: "processing" },
+      { ...worker.agents![0], id: "w2", parent_id: failed.id },
+    ] };
+    act(() => store.dispatch({ type: "snapshot", workspaces: [at("processing"), worker, review, stale, stillWorking] }));
+    expect(screen.getByLabelText("3 agents running")).toBeTruthy();
 
     act(() => store.dispatch({ type: "snapshot", workspaces: [at("idle"), worker, review] }));
     expect(screen.getByLabelText("1 agent running")).toBeTruthy();

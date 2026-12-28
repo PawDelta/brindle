@@ -241,8 +241,8 @@ def live(db: DB, repo_root: str, panes: tmux.PaneSnapshot | None = None,
     """Live interactive sessions in every workspace of ``repo_root`` (the
     checkout and its ``brindle/session-N`` worktrees), newest first. An agent
     whose recorded pane id a newer agent has since taken (tmux reuses ids)
-    isn't live: that pane is the newer agent's. One tmux call answers for
-    every agent, not one per agent (the app's first load waited on those).
+    isn't live: that pane is the newer agent's. One tmux call per server
+    answers for every agent (the app's first load waited on those).
     ``panes`` and ``owners``: a snapshot and its pane_owners to read instead
     (both or neither), shared by a burst of reads over many repos."""
     from brindle.view import past_worker
@@ -250,13 +250,24 @@ def live(db: DB, repo_root: str, panes: tmux.PaneSnapshot | None = None,
     if panes is None or owners is None:
         panes = tmux.list_panes()
         owners = agents.pane_owners(db, panes)
+    by_server = {getattr(panes, "server", tmux.current_server()): (panes, owners)}
+
+    def alive(agent: Agent) -> bool:
+        if not agent.tmux_window:
+            return agents.is_alive(agent, panes)
+        server = agents.server_of(agent)
+        if server not in by_server:
+            snapshot = agents.own_panes(agent)
+            by_server[server] = (snapshot, agents.pane_owners(db, snapshot))
+        return _alive_and_owned(db, agent, *by_server[server])
+
     out = []
     for ws in db.find_workspaces(repo_root):
         for a in db.list_agents(ws.id):
-            if live_chat_candidate(a) and _alive_and_owned(db, a, panes, owners):
+            if live_chat_candidate(a) and alive(a):
                 running = [m for m in agents.tree(db, a.id)[1:]
                            if not past_worker(m) and m.mode != "interactive" and m.status not in ("paused", "done", "failed")
-                           and _alive_and_owned(db, m, panes, owners)]
+                           and alive(m)]
                 out.append(LiveSession(a, ws, goal_line(db, a), len(running)))
     return sorted(out, key=lambda s: s.root.created_at, reverse=True)
 

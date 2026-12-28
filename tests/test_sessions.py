@@ -2000,12 +2000,23 @@ def test_retention_of_failed_sessions(db, tmp_path, monkeypatch, pane_state):
         if pane_state in ("here", "elsewhere"):
             snaps[srv]["%9"] = True
             snaps[srv].tags["%9"] = {agents.AGENT_TAG: owner}
-    monkeypatch.setattr(tmux, "list_panes", lambda server=here: snaps[server])
+    listings = []
+
+    def list_panes(server=here):
+        listings.append(server)
+        return snaps[server]
+
+    monkeypatch.setattr(tmux, "list_panes", list_panes)
     monkeypatch.setattr(tmux, "window_alive", lambda target, server=here: snaps[server].get(target, False))
     if elsewhere:
         add(db, root, "old", mode="assign", parent="live", status="processing")
         db.update_agent("old", tmux_window="%9", tmux_server=here)
-        assert [(s.root.id, s.workers) for s in sessions.live(db, repo)] == [("live", 0)]
+        add(db, root, "worker", mode="assign", parent="live", status="processing")
+        db.update_agent("worker", tmux_window="%10", tmux_server=server)
+        snaps[server]["%10"] = True
+        snaps[server].tags["%10"] = {agents.AGENT_TAG: "worker"}
+        assert [(s.root.id, s.workers) for s in sessions.live(db, repo)] == [("live", 1)]
+        assert len(listings) == 2  # one per server, shared by the supervisor and its worker
     killed, removed = [], []
     monkeypatch.setattr(tmux, "kill_window", killed.append)
     monkeypatch.setattr(workspaces, "remove", lambda db_, ws, **kw: removed.append(ws.id))
