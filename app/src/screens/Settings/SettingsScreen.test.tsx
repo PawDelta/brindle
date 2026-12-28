@@ -233,6 +233,26 @@ describe("settings screen", () => {
     expect(daemon.requests.some((r) => r.method === "DELETE" && r.path === "/github/connection")).toBe(true);
   });
 
+  it("github: with an app to sign in with, Connect GitHub runs the device flow and then offers the repositories", async () => {
+    const { daemon } = setup();
+    daemon.github = { ...daemon.github, device_available: true };
+    fireEvent.click(await screen.findByRole("tab", { name: "Workers & providers" }));
+    const row = await screen.findByTestId("github-row");
+    fireEvent.click(await within(row).findByRole("button", { name: "Connect" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Connect GitHub" }));
+    expect((await screen.findByTestId("github-code")).textContent).toBe("WDJB-MJHT");
+    expect(ipc.invoke).toHaveBeenCalledWith("open_url", { url: "https://github.com/login/device" });
+    fireEvent.click(screen.getByRole("button", { name: "Cancel sign-in" }));
+    await waitFor(() => expect(daemon.deviceCancels).toBe(1));
+    expect(screen.queryByTestId("github-code")).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Connect GitHub" }));
+    await screen.findByTestId("github-code");
+    expect(row.getAttribute("data-connected")).toBe("false");
+    daemon.deviceApproved = true;
+    await waitFor(() => expect(row.getAttribute("data-connected")).toBe("true"));
+    expect(within(row).getByRole("button", { name: /Choose repositories/ })).toBeTruthy();
+  });
+
   it("edits your settings and saves them to the user scope, and leaves the repo's checks and rules to Project settings", async () => {
     const { daemon } = setup();
     const mine = await screen.findByTestId("your-settings");

@@ -25,7 +25,7 @@ import logging
 import re
 import time
 
-from brindle.db import DB, Agent
+from brindle.db import DB, Agent, request_subagent
 
 log = logging.getLogger("brindle.permission_routing")
 
@@ -71,14 +71,25 @@ def waits_on_supervisor(db: DB, agent: Agent) -> bool:
     """Whether the request ``agent``'s hook holds is still its supervisor's to
     answer. Bounded by the window itself, not only the row: a hook killed while
     holding leaves its row behind, and the worker must not go unreported for it."""
+    row = db.hook_permission_request(agent.id)
+    return row is not None and _in_supervisors_window(db, agent, row)
+
+
+def _in_supervisors_window(db: DB, agent: Agent, row) -> bool:
     from brindle.config import load_repo_config
 
-    row = db.hook_permission_request(agent.id)
-    if row is None or row["channel"] != "supervisor":
+    if row["channel"] != "supervisor":
         return False
     ws = db.get_workspace(agent.workspace_id)
     seconds = load_repo_config(ws.repo_root).permission_supervisor_hold_seconds if ws else 0
     return time.time() < row["created_at"] + seconds
+
+
+def holds_one_for_person(db: DB, agent: Agent) -> bool:
+    """Whether any request ``agent``'s hooks hold is the person's to answer, a newer
+    one still its supervisor's or not (parallel subagents ask at once)."""
+    return any(r["channel"] in ("hook", "supervisor") and not _in_supervisors_window(db, agent, r)
+               for r in db.permission_requests_of(agent.id))
 
 
 def waits_on_person(db: DB, agent: Agent):
@@ -91,6 +102,26 @@ def waits_on_person(db: DB, agent: Agent):
     if row is None or waits_on_supervisor(db, agent):
         return None
     return row
+
+
+def being_decided(db: DB, agent: Agent) -> bool:
+    """Whether what ``agent`` waits on is still brindle's or its supervisor's to
+    decide, so no surface shows it as needing the person. For display only: it
+    answers nothing. Every yes is bounded (the supervisor's window,
+    ``worker_prompts.deciding``), and one request that is the person's among
+    several makes it a no."""
+    from brindle import worker_prompts
+
+    if agent.status != "waiting":
+        return False
+    rows = db.permission_requests_of(agent.id)
+    # An ended hold's row ('prompt') is over once its thread has a newer request held.
+    held = {request_subagent(r): i for i, r in enumerate(rows) if r["channel"] in ("hook", "supervisor")}
+    asked = [r for i, r in enumerate(rows) if r["channel"] != "answered" and r["answer"] is None
+             and not (r["channel"] == "prompt" and i < held.get(request_subagent(r), -1))]
+    if asked:   # its hook recorded them, and says whose they are
+        return all(_in_supervisors_window(db, agent, r) for r in asked)
+    return worker_prompts.deciding(db, agent)
 
 
 def tell_waiting_on_person(db: DB, agent_id: str, what: str) -> bool:
