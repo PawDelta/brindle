@@ -48,11 +48,14 @@ it("a row whose list knows a newer version than its detail says so, and no other
 });
 
 it.each([null, 8])("shows the local approval number when the Library reports version %s", (remoteNumber) => {
-  const local = listedDoc({ doc_id: "mine", latest_version: remoteNumber, local_approval_number: 6 });
+  const local = listedDoc({ doc_id: "mine", latest_version: remoteNumber, local_approval_number: 6,
+    source: { kind: "goal", ref: "v_mine" } });
   const detail: DesignRecord = remoteNumber === null
     ? { design: { versions: [] } }
     : { design: { latest_version: remoteNumber, versions: [{ version: remoteNumber, rev: 10, state: "asking" }] } };
-  renderList([local], new Map([[local.id, detail]]));
+  const docs = remoteNumber === null ? [local] : [local, plan("old-copy", 7, "mine")];
+  renderList(docs, new Map([[local.id, detail]]));
+  expect(rowOf("old-copy")).toBeNull();
   expect(rowOf(local.id).querySelector("[data-field=version] [data-version]")?.getAttribute("data-version")).toBe("6");
   expect(rowOf(local.id).querySelector("[data-state=newer-pending]")).toBeNull();
 });
