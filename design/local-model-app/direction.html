@@ -3251,7 +3251,7 @@ body { margin: 0px; overflow: hidden; background: var(--canvas); color: var(--in
     { id: "ollama", name: "Ollama", state: "running", host: "localhost:11434", models: ["qwen3-coder:30b", "gpt-oss:20b"],
       about: "Runs models through the Ollama app.",
       stopped: "Installed. Open the Ollama app, or start it from a terminal:", start: "ollama serve",
-      steps: [["Download Ollama from", { link: "ollama.com/download", href: "https://ollama.com/download" }], ["Download a model, for example:", { cmd: "ollama pull qwen3-coder:30b" }]] },
+      steps: [["Download Ollama from", { link: "ollama.com/download", href: "https://ollama.com/download" }], ["Open it, so its server is running."], ["Download a model, for example:", { cmd: "ollama pull qwen3-coder:30b" }]] },
     { id: "lmstudio", name: "LM Studio", state: "stopped", host: "localhost:1234", models: ["devstral-small"],
       about: "Runs models through the LM Studio app and its local server.",
       stopped: "Installed. Start its server in the Developer tab, or from a terminal:", start: "lms server start",
@@ -3303,7 +3303,7 @@ body { margin: 0px; overflow: hidden; background: var(--canvas); color: var(--in
       line = `<span class="tabular-nums" data-got="${m.id}">${m.state === "checking" ? "Checking the download…" : got(m)}</span> · carries on if you leave this screen`;
     } else if (m.state === "failed") {
       line = `<span class="text-fail" role="alert">Stopped at ${got(m)}: the connection dropped.</span> Trying again keeps what is already here.`;
-      acts = btn("secondary", "get", "Try again", m.id);
+      acts = ui.ask === `del:${m.id}` ? `<span class="text-xs text-ink-2">Delete the ${gb(m.gb * m.p)} GB downloaded so far?</span>${btn("secondary", "del", "Delete", m.id)}${btn("quiet", "no", "Cancel")}` : btn("secondary", "get", "Try again", m.id) + btn("quiet", "ask", "Delete", m.id, `data-ask="del"`);
     } else {
       const size = m.custom ? `${m.gb} GB · your own file, not verified by brindle` : `${m.gb} GB on disk`;
       line = m.state === "running" ? `${size} · running, about ${m.gb} GB memory` : size;
@@ -3321,12 +3321,16 @@ body { margin: 0px; overflow: hidden; background: var(--canvas); color: var(--in
   const field = ([key, label, unit]) => `<label class="rt-set text-sm"><span>${label}${unit ? ` <span class="text-xs text-ink-3">${unit}</span>` : ""}</span><input class="rounded-none border-0 border-b border-line-strong bg-transparent px-s1 py-1 text-sm text-ink focus:border-ink-2 focus:outline-none font-mono" data-set="${key}" value="${esc(draft[key])}" autocomplete="off"></label>`;
 
   const panel = () => {
-    const inUse = used(), files = all().filter(kept), disk = files.reduce((n, m) => n + m.gb, 0);
+    // "Remove all" takes what brindle downloaded: the engine, its models and any part of one. Your own files stay.
+    const inUse = used(), disk = gb(models.reduce((n, m) => n + (kept(m) ? m.gb : m.state === "failed" ? m.gb * m.p : 0), 0));
+    const downloads = models.some((m) => m.state !== "none"), busy = models.some((m) => m.state === "getting" || m.state === "checking");
+    const mine = own.state !== "none" || lora.chosen ? " Your own files stay." : "";
     const changed = sets.some((s) => draft[s[0]] !== saved[s[0]]);
     const running = all().some((m) => m.state === "running");
     let foot = `<button type="button" class="text-xs text-ink-3 underline underline-offset-2 hover:text-ink" data-act="settings" aria-expanded="${ui.settings}">Server settings</button><span class="flex-1"></span>`;
-    if (ui.ask === "all") foot += running ? `<span class="text-xs text-ink-2">Stop the running models first.</span>${btn("quiet", "no", "OK")}` : `<span class="text-xs text-ink-2">Remove the engine and every model, ${disk} GB?</span>${btn("secondary", "all", "Remove all")}${btn("quiet", "no", "Cancel")}`;
-    else if (disk) foot += btn("quiet", "ask", "Remove all downloads", "", `data-ask="all"`);
+    const held = running ? "Stop the running models first." : busy ? "Wait for the download to finish first." : "";
+    if (ui.ask === "all") foot += held ? `<span class="text-xs text-ink-2">${held}</span>${btn("quiet", "no", "OK")}` : `<span class="text-xs text-ink-2">Remove the engine and every downloaded model, ${disk} GB?${mine}</span>${btn("secondary", "all", "Remove all")}${btn("quiet", "no", "Cancel")}`;
+    else if (downloads) foot += btn("quiet", "ask", "Remove all downloads", "", `data-ask="all"`);
     return `<div class="rt-panel">
       <div><div class="rt-head"><span class="text-xs font-medium text-ink-2">Models</span><span class="flex-1"></span><span class="text-xs text-ink-3 tabular-nums">${inUse} of ${mac.memory} GB memory in use</span><span class="rt-bar rt-meter" style="--p:${Math.min(1, inUse / mac.memory)}"><i></i></span></div>
       ${models.map(item).join("")}${item(own)}${adapter()}</div>
@@ -3404,7 +3408,7 @@ body { margin: 0px; overflow: hidden; background: var(--canvas); color: var(--in
     if (act === "forget") own.state = "none";
     if (act === "lora") lora.chosen = true;
     if (act === "unlora") lora.chosen = false;
-    if (act === "all") { ui.ask = null; all().forEach((x) => { if (!x.custom) { x.state = "none"; x.p = 0; } }); }
+    if (act === "all") { ui.ask = null; models.forEach((x) => { x.state = "none"; x.p = 0; }); }
     if (act === "save") Object.assign(saved, draft);
     if (act === "copy") { ui.copied = t.dataset.text; navigator.clipboard?.writeText(t.dataset.text).catch(() => {}); }
     if (act === "steps") ui.steps[id] = !ui.steps[id];
@@ -3469,6 +3473,9 @@ body { margin: 0px; overflow: hidden; background: var(--canvas); color: var(--in
     if (name === "frozen") ui.frozen = v === "held";
     if (name === "local") { ui.ask = null; ui.note = ""; mac.supported = v !== "unsupported"; models.forEach((m) => { m.p = 0; }); scenes[v](); }
     if (r) { r.state = v; ui.steps[r.id] = false; }
+    // Keep the picked scene possible on the picked Mac: no model it couldn't hold, no more running than fits.
+    models.forEach((m) => { if (m.need > mac.memory && m.state !== "none") { m.state = "none"; m.p = 0; } });
+    while (used() > mac.memory) all().filter((m) => m.state === "running").sort((a, b) => b.gb - a.gb)[0].state = "disk";
     if (name === "server") { server.state = v; server.url = v === "none" || v === "adding" ? "" : v === "failed" ? "http://localhost:9000/v1" : "http://192.168.1.20:8000/v1"; }
     draw();
   });
