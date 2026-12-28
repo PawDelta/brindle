@@ -219,7 +219,8 @@ def test_publish_visual_from_a_file(db, session, tmp_path, monkeypatch):
 def test_note_only_answers_reach_the_supervisor(db, session, client):
     _, boss, worker = session
     for via_route in (False, True):
-        v = visuals.publish(db, worker, "Release flow", "<p>flow</p>", "Which flow?", OPTIONS)
+        question = "Which rollout?" if via_route else "Which flow?"
+        v = visuals.publish(db, worker, "Release flow", "<p>flow</p>", question, OPTIONS)
         for option, note in ((None, "  "), ("unknown", "Another flow"), (None, SECRET)):
             with pytest.raises(ServiceError):
                 visuals.answer(db, v["id"], 1, option, note)
@@ -232,9 +233,34 @@ def test_note_only_answers_reach_the_supervisor(db, session, client):
         assert answered["answer"]["option"] is None
         assert answered["answer"]["note"] == "Stage it first"
         assert not answered.get("unread", False)
+        if via_route:
+            fresh = visuals.publish(db, worker, "Release flow", "<p>flow</p>", question, OPTIONS)
+            assert fresh["id"] != v["id"]
+            assert [i.visual_id for i in inbox.items(db, None, panes={}) if i.kind == "visual"] == [fresh["id"]]
+            visuals.dismiss(db, fresh["id"], fresh["rev"])
+            shown = visuals.publish(db, worker, "Release flow", "<p>flow</p>", question, OPTIONS)
+            assert shown["id"] not in (fresh["id"], v["id"])
+            assert [i.visual_id for i in inbox.items(db, None, panes={}) if i.kind == "visual"] == [shown["id"]]
     bodies = [r["body"] for r in db.conn.execute("SELECT body FROM inbox WHERE agent_id=?", (boss.id,))]
-    assert len(bodies) == 2 and all("Stage it first" in body for body in bodies)
-    assert not [i for i in inbox.items(db, None, panes={}) if i.kind == "visual"]
+    answers = [body for body in bodies if "Stage it first" in body]
+    assert len(answers) == 2
+
+
+@pytest.mark.variant("a legacy dismissal on revision two survives upgrade without hiding revision three")
+def test_legacy_visual_dismissal_on_an_existing_revision(db, session):
+    _, boss, worker = session
+    visual = visuals.publish(db, worker, "Rollout", "<p>First design.</p>", "Which design?", OPTIONS)
+    db.conn.execute("UPDATE visuals SET rev=2 WHERE id=?", (visual["id"],))
+
+    def pending():
+        return [item for item in inbox.items(db, None, panes={}) if item.visual_id == visual["id"]]
+
+    [card] = pending()
+    db.conn.execute("INSERT INTO inbox_dismissed (key) VALUES (?)", (inbox._dismiss_key(card, legacy=True),))
+    assert pending() == []
+    revised = visuals.publish(db, worker, "Rollout", "<p>Third design.</p>", "Which design?", OPTIONS,
+                              visual_id=visual["id"])
+    assert [item.visual_rev for item in pending()] == [revised["rev"]]
 
 
 @pytest.mark.parametrize("revise", [pytest.param(True, marks=pytest.mark.variant(
@@ -376,24 +402,25 @@ def test_dismiss_tells_the_agent_once_clears_the_inbox_and_a_new_revision_asks_a
     assert [(i.visual_id, i.visual_rev) for i in inbox.items(db, None, panes={}) if i.kind == "visual"] == [(v["id"], 2)]
 
     # A supervisor that can't be told doesn't undo the publisher's dismissal or make a repeat re-tell it.
-    real = agents.send_message
+    real = agents.flush
 
     def send(db_, to, *args, **kwargs):
         if to == "boss":
             raise ServiceError("paused", "the session is paused", 409)
         return real(db_, to, *args, **kwargs)
 
-    monkeypatch.setattr(agents, "send_message", send)
+    monkeypatch.setattr(agents, "flush", send)
+    b = notices(boss.id)
     w = notices(worker.id)
     for _ in range(2):
         assert client.post(f"/v1/visuals/{v['id']}/dismiss", json={"rev": 2}).status_code == 200
     assert notices(worker.id) == w + 1
+    assert notices(boss.id) == b + 1
     assert not [i for i in inbox.items(db, None, panes={}) if i.kind == "visual"]
 
 
 @pytest.mark.parametrize("close", ["answer", pytest.param("dismiss", marks=pytest.mark.variant(
-    "a dismissed visual must hand the question back to the Inbox, not leave it hidden"))])
-@pytest.mark.variant("only dismissal hands the unanswered question back to the Inbox")
+    "dismissing the visual also closes its bound question"))])
 def test_open_choice_visual_is_the_one_place_to_answer_its_sessions_question(db, session, close):
     from brindle import autopilot
 
@@ -407,7 +434,7 @@ def test_open_choice_visual_is_the_one_place_to_answer_its_sessions_question(db,
 
     assert "visual" in kinds() and "question" not in kinds()
     visuals.answer(db, v["id"], 1, "A") if close == "answer" else visuals.dismiss(db, v["id"], 1)
-    assert ("question" in kinds()) == (close == "dismiss")
+    assert "question" not in kinds()
 
 
 def test_answer_attachments_reach_receiver_and_kept_visual(db, session, client, tmp_path, monkeypatch):

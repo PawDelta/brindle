@@ -412,6 +412,23 @@ describe("startSync", () => {
     expect(read).toHaveBeenCalledTimes(reads);
   });
 
+  it("refreshes an unresolved merge even without another event from its supervisor", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    onTestFinished(() => { vi.useRealTimers(); });
+    const { client, store, sync } = setup();
+    const review = (review_state: string) => [root, { ...worker, review_state }];
+    const read = vi.spyOn(client, "snapshot").mockResolvedValue(review("merge with supervisor"));
+    await sync.refresh();
+    read.mockResolvedValue(review("merge failed: checks failed"));
+    await vi.runOnlyPendingTimersAsync();
+    await sync.idle();
+    expect(store.getState().workspaces[1].review_state).toBe("merge failed: checks failed");
+    const reads = read.mock.calls.length;
+    await vi.runOnlyPendingTimersAsync();
+    expect(read).toHaveBeenCalledTimes(reads);
+    sync.stop();
+  });
+
   it("after a drop, resumes from the last event and takes a fresh snapshot", async () => {
     const { daemon, store, sync, snapshots } = setup();
     await flush();
