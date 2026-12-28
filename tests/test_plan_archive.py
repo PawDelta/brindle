@@ -20,8 +20,10 @@ def archiving(library, monkeypatch):  # noqa: F811
     def call(method, path, body=None, **kwargs):
         route = path.split("?")[0].split("/")[2:]
         if method == "GET" and route == ["scopes"]:
-            return 200, {"scopes": [{"kind": "user", "id": library.account.sub}]}
+            return 200, {"scopes": [{"kind": "user", "id": library.account.sub}, {"kind": "group", "id": "t_1"}]}
         if method == "GET" and route == []:
+            if "scope_kind=group" in path and getattr(library, "team_down", False):
+                return 500, {"error": "internal_error"}
             status, got = library(method, path, body, **kwargs)
             docs = [dict(d, archived_at=library.docs[d["doc_id"]].get("archived_at")) for d in got["docs"]]
             return status, {"docs": [d for d in docs if "archived=1" in path or d["archived_at"] is None]}
@@ -77,6 +79,16 @@ def test_library_doc_without_a_local_plan_archives_and_comes_back(db, archiving)
     assert "theirs" not in run("list") and "theirs" in run("list", "--archived")
     run("unarchive", "theirs")
     assert "theirs" in run("list") and "theirs" not in run("list", "--archived")
+
+
+def test_restore_personal_doc_with_unrelated_team_down(db, session, archiving):  # noqa: F811
+    other = new_plan(db, "v_00000000000a", "Presets per org.")
+    archiving.docs["mine"] = {"source": None, "archived_at": 5}
+    archiving.team_down = True
+    with reader() as app:
+        assert app.post(f"/v1/plans/{other}/archive").is_success
+        assert app.post("/v1/analysis-docs/mine/unarchive").is_success
+        assert set(listed(app)) == {"mine"} and set(listed(app, archived="1")) == {other}
 
 
 def test_restore_saved_copy_linked_only_by_source(db, session, archiving):  # noqa: F811

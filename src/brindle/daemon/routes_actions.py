@@ -3662,11 +3662,27 @@ def set_doc_archived(db: DB, doc_id: str, archived: bool, *, repo: str | None = 
             and db.conn.execute("SELECT 1 FROM plan_archives LIMIT 1").fetchone()):
         # A saved copy can outlive its direct link. Resolve its source before changing either
         # archive. The Library listing still has that source if rendering the full plan fails.
-        for _, listing in docs_everywhere("/analysis-docs", repo, routes_read.EVERY_DOC):
-            doc = next((d for d in listing.get("docs") or [] if isinstance(d, dict) and d.get("doc_id") == doc_id), None)
-            if doc is not None:
-                row = local_plan(doc)
-                break
+        try:
+            doc = docs_api("GET", _doc_path({"id": doc_id}), repo=repo)
+        except ServiceError as e:
+            if not refused_for_now(e):
+                raise
+            # Only the scope containing this copy matters. Another team may be unavailable.
+            for scope in docs_scopes(repo):
+                try:
+                    listing = docs_api("GET", "/analysis-docs", repo=repo, scope=scope_spec(scope),
+                                       query=routes_read.EVERY_DOC)
+                except ServiceError as error:
+                    if not refused_for_now(error):
+                        raise
+                    continue
+                doc = next((d for d in listing.get("docs") or []
+                            if isinstance(d, dict) and d.get("doc_id") == doc_id), None)
+                if doc is not None:
+                    break
+            else:
+                raise
+        row = local_plan(doc)
     on_server = False
     if server_id:
         try:
