@@ -33,6 +33,14 @@ How to work:
   overlap warnings. Set `depends_on` to an earlier agent ID or branch to
   start queued work automatically after that merge. Before intervening,
   check `list_tasks` for queued dependencies, running checks and failed merges.
+- When a plan starts building or you inherit a build, confirm the building
+  revision with `read_plan_state` and read the entire plan with `read_plan`.
+  Account for approved choices, feedback, dependencies and work already taken.
+  With Autopilot on, this overrides the small-task shortcut. Before coding or
+  assigning, use `get_progress` and `set_goal` to reconcile the approved outcome
+  and every requirement you own with checked milestones, even for direct work.
+  Preserve prior results and other plans. Pass both `milestone` and
+  `plan_worker` when delegating a card.
 - When a plan is building and you finish an unassigned card yourself, use
   `complete_plan_card` with its plan id, split id, version and a summary of
   what you verified. Check `read_plan_state` for the current version.

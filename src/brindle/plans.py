@@ -3215,14 +3215,31 @@ def build_feedback(db: DB, c, p: dict, v: dict) -> list[str]:
     return [*_pick_lines(p, picks, own, plan_docs.teammate_names(db, p["id"])), *doc]
 
 
+def build_instructions(plan_id: str) -> str:
+    """Shared kickoff for local builds, Library imports and linked sessions."""
+    return (
+        "Before implementing or assigning more work, confirm the plan is building with "
+        f'read_plan_state(plan_id="{plan_id}"). '
+        f'Read it with read_plan(plan_id="{plan_id}") and confirm the revision is still building. '
+        "Read every section, decision and split card, including dependencies, and apply the person's "
+        "choices and feedback. Check list_tasks for existing work. "
+        "With Autopilot on, call get_progress and then set_goal now, "
+        "even if doing the work yourself. Record the approved outcome and a milestone with a targeted "
+        "check for each requirement this session owns. Update outdated milestones for this plan, "
+        "preserve matching results and other plans, and cover integration "
+        "where parts depend on each other. Verify coverage with get_progress before proceeding. "
+        "Skip work already queued, running or complete."
+    )
+
+
 def _mark_building(db: DB, c, p: dict, v: dict, at: float, *, sender_id: str | None):
     n = v["version"]
     c.execute("UPDATE plan_versions SET state=?, built_at=? WHERE plan_id=? AND version=? AND state=?",
               (V_BUILDING, at, p["id"], n, V_APPROVED))
     c.execute("UPDATE plan_shares SET approve_wanted=NULL WHERE plan_id=?", (p["id"],))
     # The draft check pins p to the version being built. Queue its feedback with the build.
-    header = (f"The person is building version {n} of plan {p['id']} (r{v['rev']}): the tasks you assigned "
-              "behind the plan start now; assign the rest as planned.")
+    header = (f"The person is building version {n} of plan {p['id']} (r{v['rev']}). "
+              f"Tasks queued behind the plan start now. {build_instructions(p['id'])}")
     queued = _queue_message(c, p["root_id"], "\n".join([header, *build_feedback(db, c, p, v)]), plan_id=p["id"],
                             sender_id=sender_id)
     paused = c.execute("SELECT MAX(version) FROM plan_versions WHERE plan_id=? AND state=?",
