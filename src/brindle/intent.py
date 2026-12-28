@@ -319,13 +319,20 @@ def _subject_words(text: str) -> list[str]:
 
 
 def names_subject(words: str, title: str) -> bool:
-    """Whether a plan's title names the subject of an undecided message, in any form of the word ("migration",
-    "migrating"). The subject is what comes before "plan" and the first word after for/about/on: what follows
-    may be the change the message asks for ("for billing shorter")."""
-    said = [w for ask in _UNDECIDED_PLAN.finditer(words)
-            for w in _subject_words(ask["topic"]) + _subject_words(ask["clause"] or "")[:1]]
-    return any(a == b or len(os.path.commonprefix((a, b))) >= max(4, min(len(a), len(b)) - 2)
-               for a in said for b in _subject_words(title))
+    """Whether a plan's title names the subject of an undecided message, in any form of its words ("migration",
+    "migrating"). Any word before "plan" and the first after for/about/on are the subject. A later word may be
+    the rest of it ("for user authentication") or the change asked for ("for billing shorter"), so a title
+    without the subject's first words has to be made up wholly of words the message said."""
+    titled = _subject_words(title)
+
+    def among(word: str, said: list[str]) -> bool:
+        return any(word == w or len(os.path.commonprefix((word, w))) >= max(4, min(len(word), len(w)) - 2) for w in said)
+
+    for ask in _UNDECIDED_PLAN.finditer(words):
+        topic, clause = _subject_words(ask["topic"]), _subject_words(ask["clause"] or "")
+        if any(among(w, topic + clause[:1]) for w in titled) or (titled and all(among(w, topic + clause) for w in titled)):
+            return True
+    return False
 
 
 def prefetch(turn: Turn, messages: list[str], kinds: list[str]) -> list[Future[int | None]]:

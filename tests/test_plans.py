@@ -1360,6 +1360,7 @@ def test_ambiguous_plan_request(db, session, monkeypatch):
     for count, (send, text, title) in enumerate((
             (say, "Make the plan for the search feature.", "Search"),
             (say, "Make the migration plan.", "Migrating to Postgres"),
+            (say, "Make the plan for how we handle user errors.", "Error handling"),
             (in_the_terminal, "Make the plan for the exports feature.", "Exports")), start=2):
         send(text)
         assert len(ids()) == count - 1, text
@@ -1377,9 +1378,9 @@ def test_ambiguous_plan_request(db, session, monkeypatch):
     # Still unsettled, so the supervisor asked for one of two replies: this one opens the new plan.
     say("Make the plan for launch.")
     say("Create a new plan")
-    assert len(ids()) == 5
+    assert len(ids()) == 6
     mcp_server.propose_plan("# Launch\n\n## Goal\n\nShip it.")
-    assert len(ids()) == 5
+    assert len(ids()) == 6
     refused()
 
 
