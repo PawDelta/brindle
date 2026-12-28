@@ -7,11 +7,14 @@ files whose checksum matched what this module ships; anything unknown is absent.
 from __future__ import annotations
 
 import hashlib
+import json
 import os
 import platform
 import re
 import shutil
+import stat
 import tarfile
+import time
 import urllib.error
 import urllib.request
 from dataclasses import dataclass
@@ -25,7 +28,9 @@ PREFERRED_MODEL = "qwen3.8-27b"
 PICK_ID = "local-brindle"
 DEVELOPER_PROFILE = "dev.qwen3.8-27b"
 REVIEWER_PROFILE = "review.qwen3.8-27b"
-PROFILES = frozenset((DEVELOPER_PROFILE, REVIEWER_PROFILE))
+SMALL_MODEL = "qwen3.5-4b"
+SMALL_PICK_ID = "local-brindle-4b"
+PROFILES = frozenset((DEVELOPER_PROFILE, REVIEWER_PROFILE, f"dev.{SMALL_MODEL}", f"review.{SMALL_MODEL}"))
 _ENGINE_RELEASE = "b13368"
 _ENGINE_ARCHIVE = f"llama-{_ENGINE_RELEASE}-bin-macos-arm64.tar.gz"
 _ENGINE_URL = f"https://github.com/ggml-org/llama.cpp/releases/download/{_ENGINE_RELEASE}/{_ENGINE_ARCHIVE}"
@@ -55,6 +60,16 @@ class ModelSpec:
 
 
 MODELS: dict[str, ModelSpec] = {
+    SMALL_MODEL: ModelSpec(
+        SMALL_MODEL, "ggml-org/Qwen3.5-4B-GGUF",
+        "8d43d974efc48399cb58957ad49c8b26bf5a109c",
+        (ModelFile(
+            "Qwen3.5-4B-Q4_K_M.gguf",
+            "217002fa8008ef4fc6d548353a3aebef055a96e6ff8e0e2c0953ef8254a89c14",
+            3_032_091_584,
+        ),),
+        16,
+    ),
     "qwen3.8-27b": ModelSpec(
         "qwen3.8-27b", "ggml-org/Qwen3.8-27B-GGUF",
         "04022f64f79dd60cc01a1916a0021683f6bf5a06",
@@ -90,6 +105,11 @@ MODELS: dict[str, ModelSpec] = {
 }
 
 
+def best_model(memory_gb: float) -> ModelSpec | None:
+    return max((spec for spec in MODELS.values() if spec.min_memory_gb <= memory_gb),
+               key=lambda spec: (spec.name == PREFERRED_MODEL, spec.min_memory_gb), default=None)
+
+
 def supported() -> bool:
     return platform.system() == "Darwin" and platform.machine() == "arm64"
 
@@ -104,11 +124,12 @@ def enabled(repo_root: str | None) -> bool:
     cfg = load_repo_config(repo_root or ".", user_only=repo_root is None)
     if not cfg.local_models or cfg.local_runtime is False:
         return False
-    if cfg.local_runtime is True or cfg.review_profile == REVIEWER_PROFILE:
+    if cfg.local_runtime is True or cfg.review_profile in (REVIEWER_PROFILE, f"review.{SMALL_MODEL}"):
         return True
     user = user_settings()
     sources = ("DEFAULT_ROUTING", str(user_config_path()))
-    return any(user.get(f"routing_{tier}") == PICK_ID and cfg.routing_sources[tier] in sources for tier in TIERS)
+    return any(user.get(f"routing_{tier}") in (PICK_ID, SMALL_PICK_ID)
+               and cfg.routing_sources[tier] in sources for tier in TIERS)
 
 
 def _require_platform() -> None:
@@ -126,26 +147,62 @@ def _model_dir(spec: ModelSpec) -> Path:
     return _root() / "models" / spec.name / spec.revision
 
 
-def _matches(path: Path, sha256: str, size: int | None = None) -> bool:
+def _fingerprint(info: os.stat_result) -> list[int]:
+    return [info.st_dev, info.st_ino, info.st_mode, info.st_size, info.st_mtime_ns, info.st_ctime_ns]
+
+
+def _read_record(path: Path):
+    try:
+        if not stat.S_ISREG(path.lstat().st_mode):
+            return None
+        with os.fdopen(private_file.open_no_link(path, os.O_RDONLY), encoding="utf-8") as source:
+            info = os.fstat(source.fileno())
+            if info.st_uid == os.getuid() and not info.st_mode & 0o077:
+                return json.load(source)
+    except (OSError, ValueError, RecursionError):
+        pass
+    return None
+
+
+def _write_record(path: Path, record: dict) -> None:
+    try:
+        private_file.write_text(path, json.dumps(record))
+    except OSError:
+        pass  # Verification still succeeded. The next lookup can hash again.
+
+
+def _matches(path: Path, sha256: str, size: int | None = None, *, cached: bool = False) -> bool:
     try:
         if path.is_symlink() or not path.is_file():
             return False
         with os.fdopen(private_file.open_no_link(path, os.O_RDONLY), "rb") as source:
             before = os.fstat(source.fileno())
-            if size is not None and before.st_size != size:
+            if not stat.S_ISREG(before.st_mode) or (size is not None and before.st_size != size):
                 return False
+            record = {"sha256": sha256, "file": _fingerprint(before)}
+            if cached:
+                record_path = path.with_name(f".{path.name}.verified")
+                if _read_record(record_path) == record and _fingerprint(path.lstat()) == record["file"]:
+                    return True
             digest = hashlib.file_digest(source, "sha256").hexdigest()
-            after = path.stat()
-            return digest == sha256 and (
-                before.st_dev, before.st_ino, before.st_size, before.st_mtime_ns, before.st_ctime_ns
-            ) == (
-                after.st_dev, after.st_ino, after.st_size, after.st_mtime_ns, after.st_ctime_ns
-            )
+            if digest != sha256 or _fingerprint(path.lstat()) != record["file"]:
+                return False
+            if cached:
+                _write_record(record_path, record)
+            return True
     except OSError:
         return False
 
 
-def _receive(url: str, part: Path, offset: int, size: int | None) -> None:
+def _display_size(size: int) -> str:
+    for unit, scale in (("GB", 10**9), ("MB", 10**6), ("KB", 10**3)):
+        if size >= scale:
+            return f"{size / scale:.1f} {unit}"
+    return f"{size} B"
+
+
+def _receive(url: str, part: Path, offset: int, size: int | None, say: Callable[[str], None],
+             name: str) -> None:
     headers = {"Range": f"bytes={offset}-"} if offset else {}
     request = urllib.request.Request(url, headers=headers)
     with urllib.request.urlopen(request, timeout=_NETWORK_TIMEOUT) as response:
@@ -173,19 +230,27 @@ def _receive(url: str, part: Path, offset: int, size: int | None) -> None:
             if not offset:
                 dest.truncate(0)
             received = offset
+            last_report = time.monotonic()
             while chunk := response.read(_CHUNK_SIZE):
                 received += len(chunk)
                 if expected is not None and received > expected:
                     raise RuntimeError(f"Oversized download for {part.name}")
                 dest.write(chunk)
+                now = time.monotonic()
+                if now - last_report >= 2 and received != expected:
+                    progress = (f"{received * 100 // expected}% ({_display_size(received)} / "
+                                f"{_display_size(expected)})" if expected else _display_size(received))
+                    say(f"Downloading {name}: {progress}")
+                    last_report = now
         if expected is not None and received != expected:
             raise RuntimeError(f"Incomplete download for {part.name}")
+        say(f"Downloading {name}: 100% ({_display_size(received)})")
 
 
 def _download(url: str, dest: Path, sha256: str, say: Callable[[str], None],
               size: int | None = None) -> None:
     # The caller holds the install lock for this destination and its resumable file.
-    if _matches(dest, sha256, size):
+    if _matches(dest, sha256, size, cached=True):
         return
     part = dest.with_name(f"{dest.name}.{sha256}.part")
     if _matches(part, sha256, size):
@@ -199,13 +264,13 @@ def _download(url: str, dest: Path, sha256: str, say: Callable[[str], None],
     say(f"Downloading {dest.name}")
     try:
         try:
-            _receive(url, part, offset, size)
+            _receive(url, part, offset, size, say, dest.name)
         except urllib.error.HTTPError as exc:
             if exc.code != 416 or not offset:
                 raise
             exc.close()
             part.unlink()
-            _receive(url, part, 0, size)
+            _receive(url, part, 0, size, say, dest.name)
     except urllib.error.URLError:
         raise RuntimeError(f"Download failed for {dest.name}") from None
 
@@ -222,16 +287,46 @@ def _engine_filter(member: tarfile.TarInfo, folder: str) -> tarfile.TarInfo | No
 
 
 def _installed_engine(archive: Path, folder: Path) -> Path | None:
-    if not folder.is_dir() or folder.is_symlink() or not _matches(archive, _ENGINE_SHA256):
+    if not folder.is_dir() or folder.is_symlink():
         return None
+    record_path = archive.with_name(f".{archive.name}.installed")
+
+    def unchanged(files: dict, root: Path) -> bool:
+        return all((folder / name).resolve().is_relative_to(root)
+                   and _fingerprint((folder / name).lstat()) == info for name, info in files.items())
+
+    try:
+        archive_file = _fingerprint(archive.lstat())
+        root = folder.resolve()
+        record = _read_record(record_path)
+        if isinstance(record, dict) and record.get("archive") == [_ENGINE_SHA256, archive_file]:
+            files, name = record.get("files"), record.get("binary")
+            if (isinstance(files, dict) and isinstance(name, str) and name in files
+                    and unchanged(files, root) and os.access(folder / name, os.X_OK)
+                    and archive_file == _fingerprint(archive.lstat())):
+                return folder / name
+    except (OSError, ValueError, RuntimeError):
+        pass
+
     binary = None
     verified_files = set()
+    files = {}
     try:
-        with tarfile.open(archive, "r:gz") as bundle:
+        archive_file = _fingerprint(archive.lstat())
+        if not _matches(archive, _ENGINE_SHA256, cached=True):
+            return None
+        root = folder.resolve()
+        with (os.fdopen(private_file.open_no_link(archive, os.O_RDONLY), "rb") as archive_source,
+              tarfile.open(fileobj=archive_source, mode="r:gz") as bundle):
+            if _fingerprint(os.fstat(archive_source.fileno())) != archive_file:
+                return None
             for member in bundle:
                 path = folder / member.name
-                if not path.resolve().is_relative_to(folder.resolve()):
+                if not path.resolve().is_relative_to(root):
                     return None
+                # The staging directory itself is renamed when installed.
+                if path != folder:
+                    files[path.relative_to(folder).as_posix()] = _fingerprint(path.lstat())
                 if member.issym():
                     if not path.is_symlink() or os.readlink(path) != member.linkname:
                         return None
@@ -248,7 +343,10 @@ def _installed_engine(archive: Path, folder: Path) -> Path | None:
                     return None
                 if path.name == "llama-server":
                     binary = path
-        if binary is not None and binary.resolve() in verified_files and os.access(binary, os.X_OK):
+        if (binary is not None and binary.resolve() in verified_files and os.access(binary, os.X_OK)
+                and unchanged(files, root) and archive_file == _fingerprint(archive.lstat())):
+            _write_record(record_path, {"archive": [_ENGINE_SHA256, archive_file], "files": files,
+                                        "binary": binary.relative_to(folder).as_posix()})
             return binary
     except (OSError, tarfile.TarError, RuntimeError):
         return None
@@ -269,7 +367,7 @@ def model_path(name: str) -> Path | None:
     if spec is None or not supported():
         return None
     folder = _model_dir(spec)
-    if all(_matches(folder / item.name, item.sha256, item.size) for item in spec.files):
+    if all(_matches(folder / item.name, item.sha256, item.size, cached=True) for item in spec.files):
         return folder / spec.files[0].name
     return None
 
@@ -315,5 +413,8 @@ def ensure_model(name: str, say: Callable[[str], None] = print) -> Path:
     with filelock.locked(folder / ".install.lock"):
         for item in spec.files:
             url = f"https://huggingface.co/{spec.repo}/resolve/{spec.revision}/{item.name}"
-            _download(url, folder / item.name, item.sha256, say, item.size)
+            path = folder / item.name
+            _download(url, path, item.sha256, say, item.size)
+            if not _matches(path, item.sha256, item.size, cached=True):
+                raise RuntimeError(f"Checksum mismatch for {item.name}")
     return folder / spec.files[0].name

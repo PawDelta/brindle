@@ -281,7 +281,7 @@ def workers_screen(acc=None, *, key: Callable[[], str] | None = None, is_ready=N
             if m.how == worker_models.RUNTIME:
                 from brindle.native import runtime
 
-                size = runtime.MODELS[runtime.PREFERRED_MODEL].size / 1e9
+                size = runtime.MODELS[m.model].size / 1e9
                 if not runtime_confirm(f"The local model needs a {size:.0f} GB download the first time. Continue?"):
                     continue
                 setting = f"routing_{tier}"
@@ -290,6 +290,9 @@ def workers_screen(acc=None, *, key: Callable[[], str] | None = None, is_ready=N
                         res = runtime_setup()
                         if not res:
                             echo(f"✗ {res.reason}. Keeping the current worker routing.")
+                            continue
+                        if res.model != m.model:
+                            echo("✗ The selected local model changed during setup. Choose it again to save routing.")
                             continue
                         if not worker_models.allowed(team_policy.access(os.getcwd()), m, os.getcwd()):
                             echo("✗ The runtime choice is no longer allowed by your team policy.")

@@ -116,7 +116,7 @@ def test_picker_sets_up_the_runtime_before_saving_routing(db, repo, monkeypatch)
 
 def test_runtime_rejects_insufficient_memory_before_download(repo, monkeypatch):
     monkeypatch.setattr(runtime, "supported", lambda: True)
-    monkeypatch.setattr(local_setup, "machine_memory_gb", lambda: 16)
+    monkeypatch.setattr(local_setup, "machine_memory_gb", lambda: 8)
 
     def unexpected_download(say):
         raise AssertionError("a model cannot fit")
