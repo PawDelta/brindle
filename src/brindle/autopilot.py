@@ -1961,11 +1961,20 @@ def _active_question(db: DB, root_id: str) -> tuple[str, str] | None:
     return None
 
 
+def _question_asker_live(db: DB, root_id: str, asked_by: str | None) -> bool:
+    from brindle import agents, view
+
+    agent = db.get_agent(asked_by or root_id)
+    return (agent is not None and not agents._closed(agent) and not view.past_worker(agent)
+            and agent.status not in ("failed", "exited") and root_of(db, agent.id) == root_id)
+
+
 def repeated_inbox_question(db: DB, root_id: str, question: str) -> tuple[str, str] | None:
     """Return the reference and original asker for a matching open question."""
     current = inbox_question(db, root_id, asked_only=True)
     active = _active_question(db, root_id)
-    if current and active == (current[0], _question_scope(db, root_id, question)):
+    if (current and active == (current[0], _question_scope(db, root_id, question))
+            and _question_asker_live(db, root_id, current[1])):
         return f"{root_id}:{current[0]}", current[1] or root_id
     return None
 
@@ -1981,7 +1990,7 @@ def need_user(db: DB, root_id: str, question: str, ask: bool = False, *, asked_b
             scope = _question_scope(db, root_id, question)
             previous = inbox_question(db, root_id, questions=[question], asked_only=True)
             active = _active_question(db, root_id)
-            if previous:
+            if previous and _question_asker_live(db, root_id, previous[1]):
                 from brindle.service.inbox import question_was_dismissed
 
                 agent = db.get_agent(root_id)

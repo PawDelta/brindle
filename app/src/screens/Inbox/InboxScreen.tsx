@@ -194,12 +194,15 @@ export function InboxScreen({ client, refresh, onOpen, onNavigate, session = nul
     if (synced && asks.loaded) pruneShown([...inbox.map(seenKey), ...asks.groups.flatMap((g) => g.items.map(askKey))], true);
   }, [inbox, asks.groups, asks.loaded]);
   const readableName = (text?: string | null) => text && !/^[?@\s]+$/.test(text) ? inboxLine(text) || null : null;
+  const untitledSessionName = (root: string) => `Untitled session · ${root.slice(-8)}`;
   const sessionName = (root: string) => {
     const entry = find(root);
     const workspace = workspaces.find((ws) => ws.agents?.some((agent) => agent.id === root));
-    return readableName(entry?.name) ?? readableName(entry?.goal) ?? readableName(workspace?.name);
+    const workspaceName = workspace?.name === "root" ? null : readableName(workspace?.name);
+    return readableName(entry?.name) ?? readableName(entry?.goal) ?? workspaceName
+      ?? (entry || workspace ? untitledSessionName(root) : null);
   };
-  const filterSessionName = (root: string) => sessionName(root) ?? `Session ${root.slice(-8)}`;
+  const filterSessionName = (root: string) => sessionName(root) ?? untitledSessionName(root);
   const sessionTitle = session === null ? null : filterSessionName(session);
   const sessionOptions = new Map(Object.values(sessions).flat().map((entry) => [entry.id, filterSessionName(entry.id)]));
   if (session !== null && sessionTitle) sessionOptions.set(session, sessionTitle);

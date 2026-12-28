@@ -83,19 +83,25 @@ def test_items_lists_no_hook_request_the_answer_refuses(db, repo, claimed, regis
 
 
 @pytest.mark.variant("an explicit request opens a blank draft before the supervisor publishes a proposal")
-def test_opening_a_requested_draft_settles_the_plan_offer(db, repo, monkeypatch):
+@pytest.mark.parametrize("offered", [True, pytest.param(False, marks=pytest.mark.variant(
+    "a cancelled blank draft without a prior offer must leave the goal eligible for planning"))])
+def test_opening_a_requested_draft_settles_the_plan_offer(db, repo, monkeypatch, offered):
     monkeypatch.setenv("BRINDLE_VISUALS", "1")
     ws = workspaces.create(db, str(repo), "feat/draft").workspace
     db.add_agent(Agent("r1", ws.id, "supervisor", "claude", None, "interactive", "idle", "@1", None, time.time()))
     db.add_autopilot("r1")
     db.update_autopilot("r1", goal="Build the service")
-    assert db.open_plan_offer("r1", "Build the service", plans.OFFER_OPEN + "offer")
+    if offered:
+        assert db.open_plan_offer("r1", "Build the service", plans.OFFER_OPEN + "offer")
     with db.tx() as c:
         visual_offers._grant(c, "r1", "plan")
     before = db.conn.execute("SELECT COALESCE(MAX(id), 0) FROM events").fetchone()[0]
     assert plans.begin(db, "r1")
     assert not plans.open_offer_id(db.get_autopilot("r1").plan_offer)
     assert bus.tail(db, before, kinds=("autopilot.goal",))
+    if not offered:
+        plans.cancel_draft(db, "r1")
+        assert db.open_plan_offer("r1", "Build the service", plans.OFFER_OPEN + "later-offer")
 
 
 @pytest.mark.variant("editing a goal's detail changes the offer payload without creating a new offer")
