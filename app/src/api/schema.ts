@@ -114,6 +114,7 @@ export interface ApiSchema {
   Forecast: Forecast;
   GcloudOptionsDTO: GcloudOptionsDTO;
   GitHubConnectionDTO: GitHubConnectionDTO;
+  GitHubDeviceDTO: GitHubDeviceDTO;
   GoalDTO: GoalDTO;
   HeldApprovalDTO: HeldApprovalDTO;
   InboxActionDTO: InboxActionDTO;
@@ -1844,21 +1845,40 @@ export interface WindowForecast {
 /**
  * brindle's own GitHub sign-in (brindle.github_connect), as every
  * /v1/github/connection route answers. ``route``: how the person connected (a
- * copy of the GitHub CLI's sign-in, or a token they pasted). ``needs_reconnect``:
- * GitHub no longer takes it. ``gh_available``: a copy of gh's sign-in can be
- * offered. Never the token.
+ * copy of the GitHub CLI's sign-in, a token they pasted, or GitHub's device
+ * flow). ``needs_reconnect``: GitHub no longer takes it. ``gh_available``: a
+ * copy of gh's sign-in can be offered; ``device_available``: the device flow
+ * can. ``install_url``: where a device flow's repositories are chosen.
+ * ``device``: a flow still waiting on the person. Never the token.
  *
  * This interface was referenced by `ApiSchema`'s JSON-Schema
  * via the `definition` "GitHubConnectionDTO".
  */
 export interface GitHubConnectionDTO {
   connected: boolean;
+  device?: GitHubDeviceDTO | null;
+  device_available?: boolean;
   expires_at?: number | null;
   gh_available?: boolean;
+  install_url?: string | null;
   login?: string | null;
   needs_reconnect?: boolean;
-  route?: ("gh" | "token") | null;
+  route?: ("gh" | "token" | "device") | null;
   storage?: ("keychain" | "file") | null;
+}
+/**
+ * A device flow that isn't done. Starting one gives all of it; a poll only
+ * ``interval``, the seconds to wait before the next.
+ *
+ * This interface was referenced by `ApiSchema`'s JSON-Schema
+ * via the `definition` "GitHubDeviceDTO".
+ */
+export interface GitHubDeviceDTO {
+  device_code?: string | null;
+  expires_in?: number | null;
+  interval: number;
+  user_code?: string | null;
+  verification_uri?: string | null;
 }
 /**
  * This interface was referenced by `ApiSchema`'s JSON-Schema

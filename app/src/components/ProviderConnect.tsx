@@ -240,7 +240,7 @@ function KeyState({ outcome }: { outcome: KeyOutcome }) {
 /* The paste field. `expect`: the key the provider reads (OpenCode's: its
    model provider's own, nothing else); `provider` null stores a key that is
    no provider's (a profile's api_key_env) and saves no method. */
-export function ApiKeyPaste({ client, provider, expect, keys, repo, openUrl = openExternal, onSaved, onCancel, lock: shared }: {
+export function ApiKeyPaste({ client, provider, expect, keys, repo, openUrl = openExternal, onSaved, onCancel, lock: shared, readiness }: {
   client: DaemonClient;
   provider: string | null;
   expect: string;
@@ -253,6 +253,8 @@ export function ApiKeyPaste({ client, provider, expect, keys, repo, openUrl = op
   onCancel?(): void;
   /* The provider's write lock: the save (key, then method) holds it until it settles. */
   lock?: Lock;
+  /* A surrounding provider row can supply its latest connection. */
+  readiness?: { connection: ProviderConnection | null; onChanged(connection: ProviderConnection): void };
 }) {
   const [value, setValue] = useState("");
   const own = useLock();
@@ -319,6 +321,7 @@ export function ApiKeyPaste({ client, provider, expect, keys, repo, openUrl = op
   const importable = accepts.map((n) => keys?.find((k) => k.name === n && k.importable)).find(Boolean);
   const current = info?.set ? { kind: "stored" as const, name, last4: info.last4, status: info.status, checked_at: info.checked_at } : null;
   const shown = outcome ?? current;
+  const readyConnection = readiness ? readiness.connection : connection;
 
   return (
     <form
@@ -387,14 +390,14 @@ export function ApiKeyPaste({ client, provider, expect, keys, repo, openUrl = op
           The key is stored, but it can't be used for this provider: {refused}
         </p>
       )}
-      {connection && (
+      {readyConnection && (
         <ReadyNote
           client={client}
-          connection={connection}
-          onChanged={(c) => {
+          connection={readyConnection}
+          onChanged={readiness?.onChanged ?? ((c) => {
             setConnection(c);
             if (outcome?.kind === "stored") onSaved?.(outcome.name, outcome.last4, c);
-          }}
+          })}
         />
       )}
     </form>
@@ -530,7 +533,7 @@ function CloudSignIn({ client, provider, route, openUrl, save, label, locked = f
 }
 
 /* Choose the route, fill in its settings from what the machine has, then sign in. */
-export function CloudSetup({ client, provider, name, route: wanted, repo, openUrl = openExternal, onSignedIn, lock: shared }: {
+export function CloudSetup({ client, provider, name, route: wanted, repo, openUrl = openExternal, onSaved, onSignedIn, lock: shared }: {
   client: DaemonClient;
   provider: string;
   name: string;
@@ -538,6 +541,8 @@ export function CloudSetup({ client, provider, name, route: wanted, repo, openUr
   route?: string;
   repo?: string | null;
   openUrl?: OpenUrl;
+  /* The route is saved (before its sign-in runs): the connection as it now is. */
+  onSaved?(connection: ProviderConnection): void;
   /* Signed in: the route, and the connection as the engine reads it after (its readiness). */
   onSignedIn?(route: string, connection: ProviderConnection | null): void;
   /* The provider's write lock: saving the route holds it until the request settles, and
@@ -611,6 +616,8 @@ export function CloudSetup({ client, provider, name, route: wanted, repo, openUr
     const body = { method: "cloud", cloud: route, settings: Object.fromEntries(Object.entries(settings).filter(([, v]) => v.trim())), ...(repo ? { repo } : {}) };
     // Held until the PUT settles, whatever unmounts meanwhile.
     const got = await lock.run(() => client.setProviderConnection(provider, body).then((c) => ({ c }), (e: unknown) => ({ e })));
+    // Saved is saved, whether or not the sign-in that follows succeeds.
+    if ("c" in got) onSaved?.(got.c);
     if (!live.current) return false;
     if ("e" in got) {
       setSaveError(message(got.e));

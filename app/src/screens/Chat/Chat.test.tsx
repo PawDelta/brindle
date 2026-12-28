@@ -1015,7 +1015,7 @@ describe("Chat kept_windows", () => {
 });
 
 describe("Chat event_reads", () => {
-  const open = (opts: { head: number; have: number; planTail?: boolean; thread?: number; at?: number; threadPage?: ChatPageDTO; channelPage?: Promise<ChatPageDTO> }) => {
+  const open = (opts: { head: number; have: number; planTail?: boolean; thread?: number; at?: number; threadPage?: ChatPageDTO; channelPage?: Promise<ChatPageDTO>; refusal?: () => Promise<void> | undefined }) => {
     const focus = vi.spyOn(document, "hasFocus").mockReturnValue(true);
     const store = createAppStore();
     store.dispatch({ type: "chat_state", state: { on: true, link: "live", org: "org_a", me: { sub: "usr_me", handle: "me" },
@@ -1029,6 +1029,11 @@ describe("Chat event_reads", () => {
       },
       chatThread: async (): Promise<ChatPageDTO> => opts.threadPage ?? { messages: [message(1, "its reply", { root: 1 })], pending: [], more: false, have: 2, head: 2 },
       chatRead: async (conv: string, seq: number, root?: number) => {
+        const refusal = opts.refusal?.();
+        if (refusal) {
+          await refusal;
+          throw new Error("Team chat is still connecting");
+        }
         reads.push({ seq, root });
         return { conv, read_seq: seq, mentions: 0, ...(opts.planTail && { head: opts.head, unread: false }) };
       },
@@ -1068,6 +1073,37 @@ describe("Chat event_reads", () => {
     Object.defineProperty(list, "scrollHeight", { value: 400 });
     arrive(4);
     expect(list.scrollTop).toBe(400);
+  });
+
+  // The daemon refuses the read as the channel opens, then recovers and chat state is refreshed.
+  it.each(["after", "before"])("read without a click: a read refused at opening is asked again when chat recovers %s the refusal arrives", async (recovers) => {
+    const refusal = deferred<void>();
+    let refusing = true;
+    let refused = 0;
+    const { store, reads } = open({ head: 2, have: 2, thread: 1, refusal: () => {
+      if (!refusing) return undefined;
+      refused++;
+      return refusal.promise;
+    } });
+    await act(async () => {});
+    expect(refused).toBe(2);   // the channel and the thread open beside it
+    const { convs, ...chat } = store.getState().chat;
+    const refresh = () => act(async () => {
+      store.dispatch({ type: "chat_state", state: { on: true, link: "live", org: chat.org!, me: chat.me!, conversations: Object.values(convs) } });
+    });
+    if (recovers === "after") {
+      await act(async () => refusal.done());
+      expect(refused).toBe(2);   // not asked in a loop meanwhile
+      refusing = false;
+      await refresh();
+    } else {
+      refusing = false;
+      await refresh();
+      await act(async () => refusal.done());
+    }
+    expect(reads.map((r) => r.root).sort()).toEqual([1, undefined]);
+    expect(convMark(store.getState().chat.convs.c_general).state).toBe("none");
+    expect(store.getState().chat.threadReads[threadKey("c_general", 1)]).toBe(2);
   });
 
   it("keeps a channel read when only plan notices follow the acknowledged message", async () => {
@@ -1314,7 +1350,7 @@ function chatApp(conversations: ChatConvDTO[] = [], extra: Partial<ConstructorPa
   store.dispatch({ type: "chat_state", state });
   client.chatOpenChannels = async () => ({ conversations: [] });
   function Shell() {
-    const [route, setRoute] = useState<Route>({ screen: "new" });
+    const [route, setRoute] = useState<Route>({ screen: "channels" });
     return (
       <DirectPeopleProvider client={client}>
         <Sidebar route={route} navigate={setRoute} refresh={sync.refresh} />
@@ -1328,7 +1364,6 @@ function chatApp(conversations: ChatConvDTO[] = [], extra: Partial<ConstructorPa
     <AppUpdateProvider updates={{} as AppUpdates}><SessionsProvider client={client}><UsageProvider client={client}>
       <Shell />
     </UsageProvider></SessionsProvider></AppUpdateProvider>, { client, store }, { daemon: true, providers: true }));
-  fireEvent.click(place("chat"));
   const created = () => daemon.requests.filter((r) => r.method === "POST" && r.path === "/chat/conversations").map((r) => r.body);
   return { daemon, client, store, created };
 }

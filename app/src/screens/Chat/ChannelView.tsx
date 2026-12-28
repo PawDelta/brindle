@@ -374,7 +374,8 @@ function Open({ client, row, thread, at, visit, navigate, folded, refresh, onLef
 
 /* The read marker (c2, UC-60): the conversation open, in front and scrolled to its end moves it to the
    newest message shown, with at most one request in flight. The daemon updates its cache at once and its
-   outbox sends it on, so the mark clears on every machine. The list checks again on window focus.
+   outbox sends it on, so the mark clears on every machine. The list checks again on window focus, and a
+   read that failed is asked again once the conversation rows are refreshed.
    With `root`, it is that thread's marker (the replies' own
    numbering), which the conversation's row does not hold: what was sent is kept here. */
 export function useReadMarker(client: DaemonClient, row: Pick<ChatConvDTO, "conv">, root?: number): (seq: number | null) => void {
@@ -382,14 +383,19 @@ export function useReadMarker(client: DaemonClient, row: Pick<ChatConvDTO, "conv
   const conv = row.conv;
   const { fresh, requireAccount } = useAccountGuard(conv);
   const currentRow = () => fresh() ? store.getState().chat.convs[conv] : undefined;
-  const state = useRef({ want: 0, sent: 0, sending: false });
+  // `again`: the failed read's own flush, which asks nothing once its account or membership is gone.
+  const state = useRef({ want: 0, sent: 0, sending: false, again: undefined as (() => void) | undefined });
+  const convs = useAppState((s) => s.chat.convs);
+  useEffect(() => state.current.again?.(), [convs]);
 
   const flush = () => {
     const s = state.current;
     const current = currentRow();
     if (!current || s.sending || s.want <= (root ? s.sent : current.read_seq ?? 0) || !inFront()) return;
     const seq = s.want;
+    const asked = store.getState().chat.convs;
     s.sending = true;
+    s.again = undefined;
     client.chatRead(conv, seq, root, requireAccount()).then((next) => {
       const latest = currentRow();
       if (!latest) return;
@@ -405,10 +411,12 @@ export function useReadMarker(client: DaemonClient, row: Pick<ChatConvDTO, "conv
         }
       }
     }, () => {
-      // Not taken now: the next look at the end asks again.
+      // Not taken now: the next look at the end, or refresh of the rows, asks again.
+      s.again = flush;
     }).finally(() => {
       s.sending = false;
-      if (s.want > seq) flush();
+      // The rows may have been refreshed while the failed read was out.
+      if (s.want > seq || (s.again && store.getState().chat.convs !== asked)) flush();
     });
   };
 
