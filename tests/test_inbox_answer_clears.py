@@ -27,6 +27,7 @@ Enter to select · ↑/↓ to navigate · Esc to cancel
     pytest.param("worker_pane_failure", marks=pytest.mark.variant("a failed pane write must leave a queued copy for the asker")),
     pytest.param("menu", marks=pytest.mark.variant("a pane read can see the old menu after its answer was typed")),
     pytest.param("visual", marks=pytest.mark.variant("an answered visual can uncover the question it represented")),
+    "visual_dismissed",
     pytest.param("visual_new_question", marks=pytest.mark.variant("an older visual must leave a replacement question visible and open")),
     pytest.param("visual_unrelated", marks=pytest.mark.variant("an independent visual must leave a question that predates it open")),
     pytest.param("visual_legacy", marks=pytest.mark.variant("a persisted visual without a binding still answers an exact match")),
@@ -74,7 +75,7 @@ def test_inbox_answer_delivers_and_clears_the_question(db, repo, monkeypatch, di
     if kind in ("worker_question", "worker_pane_failure"):
         monkeypatch.setenv("BRINDLE_AGENT_ID", worker.id)
         mcp_server.need_user(QUESTION)
-    elif kind == "visual":
+    elif kind in ("visual", "visual_dismissed"):
         monkeypatch.setenv("BRINDLE_AGENT_ID", agent.id)
         reply = mcp_server.need_user(QUESTION)
         [question_card] = cards()
@@ -110,12 +111,19 @@ def test_inbox_answer_delivers_and_clears_the_question(db, repo, monkeypatch, di
             monkeypatch.setattr("brindle.visual_offers.consume", lambda *args: None)
             options = [{"id": "sqlite", "label": "SQLite"}, {"id": "redis", "label": "Redis"}]
             visual_question = QUESTION if kind.startswith("visual_legacy") else "Pick a cache backend"
-            if kind == "visual":
+            if kind in ("visual", "visual_dismissed"):
                 monkeypatch.setenv("BRINDLE_AGENT_ID", worker.id)
                 mcp_server.publish_visual("Cache", "<p>Choose a database.</p>", visual_question, options,
                                           question_ref=ref)
                 [published] = cards()
                 visual = visuals.get(db, published.visual_id)
+                if kind == "visual_dismissed":
+                    inbox.dismiss_item(db, published.to_json())
+                    assert cards() == []
+                    return
+                visuals.publish(db, worker, "Cache", "<p>Choose a database.</p>", visual_question, options,
+                                question_ref=ref)
+                assert cards() == [published]
             else:
                 link = {"question_ref": ref} if kind == "visual_new_question" else {}
                 with monkeypatch.context() as clock:
@@ -205,6 +213,9 @@ def test_inbox_answer_delivers_and_clears_the_question(db, repo, monkeypatch, di
     reopened = DB(db.path)
     try:
         assert cards(reopened) == []
+        if kind == "question":
+            autopilot.need_user(reopened, agent.id, QUESTION, ask=True)
+            assert cards(reopened) == []
     finally:
         reopened.conn.close()
 
@@ -212,7 +223,7 @@ def test_inbox_answer_delivers_and_clears_the_question(db, repo, monkeypatch, di
         screen[0] = MENU.replace("cache", "queue")
         agents.screen_status(db, db.get_agent(agent.id), samples=1)
     else:
-        autopilot.need_user(db, agent.id, QUESTION, ask=True)
+        autopilot.need_user(db, agent.id, "Which queue should we use?", ask=True)
     [next_card] = cards()
     assert next_card.request_id != card.request_id
     if kind == "question":

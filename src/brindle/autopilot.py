@@ -1948,7 +1948,20 @@ def need_user(db: DB, root_id: str, question: str, ask: bool = False, *, asked_b
     question (``ask``) holds only the work that depends on it, until the
     supervisor says it's answered."""
     note = question.strip()[:500]
-    with (nullcontext() if db.conn.in_transaction else db.tx()):
+    with (nullcontext(db.conn) if db.conn.in_transaction else db.tx()) as c:
+        if ask:
+            # Keep the identity beyond the current autopilot block and event retention.
+            mark = "inbox-question:" + hashlib.sha256(note.encode()).hexdigest()
+            if db.mark(root_id, mark) is not None:
+                return None
+            prior = c.execute(
+                "SELECT 1 FROM events WHERE agent_id=? AND kind='autopilot.need_user' "
+                "AND json_extract(payload, '$.ask') AND json_extract(payload, '$.question')=? LIMIT 1",
+                (root_id, note),
+            ).fetchone()
+            DB.set_mark_tx(c, root_id, mark, "asked")
+            if prior or inbox_question(db, root_id, questions=[note], asked_only=True):
+                return None
         db.update_autopilot(root_id, state="blocked", note=note, nudges=0,
                             question=note if ask else None, nudged_time=time.time(),
                             question_asked_by=asked_by if ask and asked_by != root_id else None)

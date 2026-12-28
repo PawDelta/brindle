@@ -2966,7 +2966,13 @@ def need_user(question: str = "", answered: bool = False) -> str:
     if not question.strip():
         return "Give the question you need the user to answer, or answered=true once they have."
     ref = autopilot.need_user(db, found[0], question, ask=True, asked_by=os.environ.get("BRINDLE_AGENT_ID"))
-    recorded = f" To present this same decision in a choice visual, pass question_ref={ref!r}." if ref else ""
+    if ref is None:
+        existing = autopilot.inbox_question(db, found[0], questions=[question], asked_only=True)
+        if existing:
+            ref = f"{found[0]}:{existing[0]}"
+            return f"This question is already open. Use question_ref={ref!r} to present that decision in a choice visual."
+        return "This question was already asked in this session. Continue from the current session state."
+    recorded = f" To present this same decision in a choice visual, pass question_ref={ref!r}."
     return ("Noted. Ask the user now, then keep working on what doesn't depend on it; "
             "call need_user(answered=true) once they answer." + recorded)
 

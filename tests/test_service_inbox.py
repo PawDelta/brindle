@@ -497,8 +497,12 @@ def test_choice_visual_is_the_sessions_only_prompt(db, repo, monkeypatch):
     assert sorted(i.kind for i in pending if i.root_id == root.id) == ["login", "visual", "waiting"]
     assert any(i.kind == "waiting" and i.root_id == "r2" for i in pending)
 
+    def deliver_dismissal(*args, **kwargs):
+        assert sorted(i.kind for i in cards() if i.root_id == root.id) == ["login", "waiting"]
+
+    monkeypatch.setattr(agents, "send_message", deliver_dismissal)
     visuals.dismiss(db, visual["id"], visual["rev"])
-    assert sorted(i.kind for i in cards() if i.root_id == root.id) == ["login", "question", "waiting"]
+    assert sorted(i.kind for i in cards() if i.root_id == root.id) == ["login", "waiting"]
 
 
 @pytest.mark.variant("the reported bug: other tests reach this card but assert nothing of what it tells the person")

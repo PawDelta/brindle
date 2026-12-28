@@ -460,6 +460,7 @@ def _publish(db: DB, caller: Agent | None, title: str, html: str, question: str 
         options = [{**o, "goal": ap.goal if ap and ap.goal else None} if o.get("approves") else o
                    for o in options]
     opts = json.dumps(options) if options else None
+    groups = json.dumps(choices) if choices else None
     # The revision is allocated, its page installed and its row written under
     # one write transaction (BEGIN IMMEDIATE serializes writers across
     # processes), so two publishers never pick the same r<n>. A failure
@@ -483,6 +484,16 @@ def _publish(db: DB, caller: Agent | None, title: str, html: str, question: str 
                 raise ServiceError("conflict", "that question is no longer available to link to this visual", 409)
         elif is_choice and same:
             binding = inbox_question_binding(db, _decode(row))
+        if is_choice and visual_id is None:
+            # A replay returns the existing decision without publishing or consuming consent again.
+            predicate, values = ("b.occurrence=?", (binding[0],)) if binding else (
+                "v.question=? AND v.options IS ? AND v.choices IS ?", (question, opts, groups))
+            existing = c.execute(
+                f"{_WITH_INBOX_QUESTION} WHERE v.root_id=? AND v.kind='visual' AND {predicate}"
+                " ORDER BY v.created_at, v.id LIMIT 1", (root.id, *values),
+            ).fetchone()
+            if existing:
+                return _decode(existing)
         consented = visual_offers.authorize(
             c, root.id, kind, supervisor=supervisor, asked=asked,
             decision=bool(choices or (question and options)), visual_id=visual_id if same else None,
@@ -510,7 +521,7 @@ def _publish(db: DB, caller: Agent | None, title: str, html: str, question: str 
                           (title, rev, question, opts, caller.id, consented_by, now, vid))
             if extra is not None:
                 extra(c, vid, rev)
-            c.execute("UPDATE visuals SET choices=? WHERE id=?", (json.dumps(choices) if choices else None, vid))
+            c.execute("UPDATE visuals SET choices=? WHERE id=?", (groups, vid))
             if is_choice:
                 _store_inbox_binding(db, vid, rev, binding)
             elif same and row["question_occurrence"] is not None:
@@ -797,7 +808,7 @@ def dismiss(db: DB, visual_id: str, rev: Any) -> dict:
     waiting. Claimed in the row first, so a repeat, or a revision that was
     answered, changes nothing and tells the agent nothing. A newer revision
     asks again."""
-    from brindle import agents
+    from brindle import agents, autopilot
 
     v = get(db, visual_id)
     _unlocked(v["root_id"])
@@ -809,9 +820,12 @@ def dismiss(db: DB, visual_id: str, rev: Any) -> dict:
         raise ServiceError("stale", f"the visual has a newer revision (r{v['rev']}); dismiss that one", 409,
                            rev=v["rev"])
     with db.tx() as c:
+        binding = inbox_question_binding(db, v)
         cur = c.execute("UPDATE visuals SET dismissed_rev=rev, read_rev=MAX(read_rev, rev) "
                         "WHERE id=? AND rev=? AND answer IS NULL AND dismissed_rev < rev", (v["id"], rev))
         claimed = cur.rowcount == 1
+        if claimed and binding and v["question_occurrence"] is None:
+            _store_inbox_binding(db, v["id"], rev, binding)
     if not claimed:
         return get(db, v["id"])
     # The publisher is the one waiting; the session's supervisor hears too when it is another agent.
@@ -830,16 +844,19 @@ def dismiss(db: DB, visual_id: str, rev: Any) -> dict:
             agents.send_message(db, v["root_id"], text, person=True, fold_visuals=False)
         except Exception:
             pass
+    if binding:
+        autopilot.settle_question(db, v["root_id"], binding[0])
     bus.publish(db, "visual.dismissed", repo_root=v["repo_root"], root_id=v["root_id"], visual=v["id"], rev=rev,
                 visual_rev=rev)
     return get(db, v["id"])
 
 
-def inbox_pending(db: DB, repo_root: str | None) -> list[dict]:
+def inbox_pending(db: DB, repo_root: str | None, *, include_dismissed_bindings: bool = False) -> list[dict]:
     """Visuals needing attention, oldest first, for the Inbox.
 
     Questions stay until answered even after being read. A visual without
     answer options is a notice: each published revision stays until read.
+    Dismissed bindings let the Inbox suppress a fallback during delivery.
     """
     if not enabled():
         return []
@@ -848,11 +865,14 @@ def inbox_pending(db: DB, repo_root: str | None) -> list[dict]:
            " LEFT JOIN plans p ON p.id=v.id AND v.kind='plan' WHERE ("
            "((v.options IS NOT NULL OR v.choices IS NOT NULL) AND v.dismissed_rev < v.rev"
            " AND (v.answer IS NULL OR (b.occurrence <> '' AND json_extract(v.answer, '$.delivered') IS NULL))) OR "
+           "(? AND v.dismissed_rev >= v.rev AND b.occurrence <> '' AND EXISTS ("
+           " SELECT 1 FROM autopilot ap LEFT JOIN inbox_occurrences o ON o.source='question:' || ap.root_id"
+           " WHERE ap.root_id=v.root_id AND ap.state='blocked' AND b.occurrence=CAST(COALESCE(o.generation, 0) AS TEXT))) OR "
            "(v.options IS NULL AND v.choices IS NULL AND v.read_rev < v.rev))"
            " AND (v.kind <> 'plan' OR (EXISTS (SELECT 1 FROM agents a WHERE a.id=v.root_id"
            " AND a.dismissed_at IS NULL AND a.status <> 'done')"
            " AND p.state IN ('open','redirected','writing')))")
-    args = []
+    args = [include_dismissed_bindings]
     if repo_root is not None:
         sql += f" AND {paths.sql_same('v.repo_root')}"
         args.append(paths.sql_arg(repo_root))

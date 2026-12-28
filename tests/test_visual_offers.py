@@ -113,11 +113,15 @@ def test_supervisor_decision_needs_no_visual_consent(db, session):
     assert v["consented_by"] is None
 
 
-def test_second_open_decision_is_refused(db, session):
+@pytest.mark.parametrize("grouped", [False, pytest.param(True, marks=pytest.mark.variant(
+    "a grouped decision with no top-level options still occupies the open decision slot"))])
+def test_second_open_decision_is_refused(db, session, grouped):
     boss, _ = session
     choices = [{"id": "a", "label": "A"}, {"id": "b", "label": "B"}]
     offers.person_spoke(db, boss, "Show me a visual")
-    v = visuals.publish(db, boss, "Decision", "<p>Choose</p>", "Which?", choices)
+    prompt = {"choices": [{"id": "pick", "question": "Which?", "options": choices}]} if grouped else {
+        "question": "Which?", "options": choices}
+    v = visuals.publish(db, boss, "Decision", "<p>Choose</p>", **prompt)
     visuals.mark_read(db, v["id"])
     with pytest.raises(ServiceError) as error:
         visuals.publish(db, boss, "Another", "<p>Choose</p>", "Which next?", choices)
