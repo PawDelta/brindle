@@ -813,13 +813,41 @@ def answered_in_chat(c, root_id: str, said_at: float, text: str) -> list:
     return folded
 
 
+def queue_dismissal_notice(db: DB, root_id: str, label: str, *agents_to_tell: str | None) -> list[str]:
+    """Queue the dismissal in the transaction that releases the wait."""
+    from brindle import identity_lock, view
+
+    _unlocked(root_id)
+    text = (f"The person dismissed {label} without answering. "
+            "Approval is still required for any action that depends on their answer.")
+    recipients = []
+    for recipient in dict.fromkeys(db.live_recipient(a) for a in (*agents_to_tell, root_id) if a):
+        agent = db.get_agent(recipient)
+        if agent is None or agent.status == "done" or view.past_worker(agent):
+            continue
+        identity_lock.ensure(agent)
+        db.enqueue(recipient, text, None)
+        recipients.append(recipient)
+    return recipients
+
+
+def flush_dismissal_notices(db: DB, recipients: list[str]) -> None:
+    from brindle import agents
+
+    for recipient in recipients:
+        try:
+            agents.flush(db, recipient)
+        except Exception:  # noqa: BLE001 - already durably queued
+            log.debug("couldn't dispatch dismissal notice to %s", recipient)
+
+
 def dismiss(db: DB, visual_id: str, rev: Any) -> dict:
     """The person doesn't want to answer the revision on their screen. It
     leaves the Inbox, stays viewable, and the agent is told so it stops
     waiting. Claimed in the row first, so a repeat, or a revision that was
     answered, changes nothing and tells the agent nothing. A newer revision
     asks again."""
-    from brindle import agents, autopilot
+    from brindle import autopilot
 
     v = get(db, visual_id)
     _unlocked(v["root_id"])
@@ -834,27 +862,13 @@ def dismiss(db: DB, visual_id: str, rev: Any) -> dict:
         binding = inbox_question_binding(db, v)
         cur = c.execute("UPDATE visuals SET dismissed_rev=rev, read_rev=MAX(read_rev, rev) "
                         "WHERE id=? AND rev=? AND answer IS NULL AND dismissed_rev < rev", (v["id"], rev))
-        claimed = cur.rowcount == 1
-    if not claimed:
-        return get(db, v["id"])
-    # The publisher is the one waiting; the session's supervisor hears too when it is another agent.
-    text = (f"The person dismissed visual {v['id']} (r{rev}) without answering. "
-            "Don't wait for an answer; carry on without one.")
-    try:
-        agents.send_message(db, v["by_agent"], text, person=True, fold_visuals=False)
-    except BaseException:
-        with db.tx() as c:
-            c.execute("UPDATE visuals SET dismissed_rev=0 WHERE id=? AND dismissed_rev=?", (v["id"], rev))
-        raise
-    if v["root_id"] != v["by_agent"]:
-        # The dismissal is delivered once the publisher has it; a supervisor that can't be told
-        # (paused, say) must not undo that or make a repeat tell the publisher again.
-        try:
-            agents.send_message(db, v["root_id"], text, person=True, fold_visuals=False)
-        except Exception:
-            pass
-    if binding:
-        autopilot.settle_question(db, v["root_id"], binding[0], dismissed=True)
+        if not cur.rowcount:
+            return get(db, v["id"])
+        asker = binding[1] if binding else None
+        recipients = queue_dismissal_notice(db, v["root_id"], f"visual {v['id']} (r{rev})", asker, v["by_agent"])
+        if binding:
+            autopilot.settle_question(db, v["root_id"], binding[0], dismissed=True)
+    flush_dismissal_notices(db, recipients)
     bus.publish(db, "visual.dismissed", repo_root=v["repo_root"], root_id=v["root_id"], visual=v["id"], rev=rev,
                 visual_rev=rev)
     return get(db, v["id"])

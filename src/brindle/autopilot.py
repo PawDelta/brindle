@@ -1981,11 +1981,16 @@ def need_user(db: DB, root_id: str, question: str, ask: bool = False, *, asked_b
             scope = _question_scope(db, root_id, question)
             previous = inbox_question(db, root_id, questions=[question], asked_only=True)
             active = _active_question(db, root_id)
-            if previous and active == (previous[0], scope):
-                return None
-            if previous and active is None and len(question.strip()) < 500:
-                DB.set_mark_tx(c, root_id, _ACTIVE_QUESTION, json.dumps([previous[0], scope]))
-                return None
+            if previous:
+                from brindle.service.inbox import question_was_dismissed
+
+                agent = db.get_agent(root_id)
+                if agent and not question_was_dismissed(db, agent, previous[0]):
+                    if active == (previous[0], scope):
+                        return None
+                    if active is None and len(question.strip()) < 500:
+                        DB.set_mark_tx(c, root_id, _ACTIVE_QUESTION, json.dumps([previous[0], scope]))
+                        return None
         db.update_autopilot(root_id, state="blocked", note=note, nudges=0,
                             question=note if ask else None, nudged_time=time.time(),
                             question_asked_by=asked_by if ask and asked_by != root_id else None)

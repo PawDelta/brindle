@@ -399,18 +399,20 @@ def test_dismiss_tells_the_agent_once_clears_the_inbox_and_a_new_revision_asks_a
     assert [(i.visual_id, i.visual_rev) for i in inbox.items(db, None, panes={}) if i.kind == "visual"] == [(v["id"], 2)]
 
     # A supervisor that can't be told doesn't undo the publisher's dismissal or make a repeat re-tell it.
-    real = agents.send_message
+    real = agents.flush
 
     def send(db_, to, *args, **kwargs):
         if to == "boss":
             raise ServiceError("paused", "the session is paused", 409)
         return real(db_, to, *args, **kwargs)
 
-    monkeypatch.setattr(agents, "send_message", send)
+    monkeypatch.setattr(agents, "flush", send)
+    b = notices(boss.id)
     w = notices(worker.id)
     for _ in range(2):
         assert client.post(f"/v1/visuals/{v['id']}/dismiss", json={"rev": 2}).status_code == 200
     assert notices(worker.id) == w + 1
+    assert notices(boss.id) == b + 1
     assert not [i for i in inbox.items(db, None, panes={}) if i.kind == "visual"]
 
 

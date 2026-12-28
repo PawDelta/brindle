@@ -451,8 +451,10 @@ def test_dismissing_waiting_approval_hides_only_the_version_shown(db, monkeypatc
 def test_a_user_prompt_clears_the_question_card_but_a_brindle_message_does_not(db, repo, monkeypatch):
     from brindle import agents, autopilot, supervisor_state
 
+    monkeypatch.setattr(agents, "flush", lambda *args: False)
     ws = workspaces.create(db, str(repo), "feat/ask").workspace
     db.add_agent(Agent("r1", ws.id, "supervisor", "claude", None, "interactive", "idle", "@1", None, time.time()))
+    db.add_agent(Agent("w1", ws.id, "developer", "claude", "r1", "assign", "idle", "@2", None, time.time()))
     db.add_autopilot("r1")
     autopilot.need_user(db, "r1", "Commit .brindle/.gitignore?", ask=True)
 
@@ -479,7 +481,17 @@ def test_a_user_prompt_clears_the_question_card_but_a_brindle_message_does_not(d
     assert cards()
     assert autopilot.need_user(db, "r1", "Which branch should I use?", ask=True, asked_by="w1")
     [card] = cards()
+    db.conn.execute("INSERT INTO inbox_dismissed (key) VALUES (?)", (inbox._dismiss_key(card),))
+    assert cards() == []
+    assert autopilot.need_user(db, "r1", "Which branch should I use?", ask=True, asked_by="w1")
+    [reasked] = cards()
+    assert reasked.request_id != card.request_id
+    card = reasked
     inbox.dismiss_item(db, card.to_json())
+    inbox.dismiss_item(db, card.to_json())
+    notices = db.conn.execute("SELECT agent_id, body FROM inbox WHERE agent_id='w1'").fetchall()
+    assert len(notices) == 1
+    assert "without answering" in notices[0]["body"]
     history = supervisor_state.refresh(db, "r1")
     assert history["questions"] == []
     assert "Which branch should I use?" not in {question["text"] for question in history["answered"]}
@@ -541,11 +553,14 @@ def test_choice_visual_is_the_sessions_only_prompt(db, repo, monkeypatch):
     assert sorted(i.kind for i in cards() if i.root_id == root.id) == ["login", "question", "waiting"]
     db.conn.execute("UPDATE visuals SET dismissed_rev=0 WHERE id=?", (visual["id"],))
 
-    def deliver_dismissal(*args, **kwargs):
-        assert sorted(i.kind for i in cards() if i.root_id == root.id) == ["login", "question", "waiting"]
+    during_delivery = []
 
-    monkeypatch.setattr(agents, "send_message", deliver_dismissal)
+    def deliver_dismissal(*args, **kwargs):
+        during_delivery.append(sorted(i.kind for i in cards() if i.root_id == root.id))
+
+    monkeypatch.setattr(agents, "flush", deliver_dismissal)
     visuals.dismiss(db, visual["id"], visual["rev"])
+    assert during_delivery == [["login", "waiting"]]
     assert sorted(i.kind for i in cards() if i.root_id == root.id) == ["login", "waiting"]
 
 

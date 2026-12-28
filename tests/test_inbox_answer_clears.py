@@ -121,6 +121,8 @@ def test_inbox_answer_delivers_and_clears_the_question(db, repo, monkeypatch, di
                 if kind == "visual_dismissed":
                     inbox.dismiss_item(db, published.to_json())
                     assert cards() == []
+                    notified = db.conn.execute("SELECT agent_id FROM inbox WHERE body LIKE '%without answering%'").fetchall()
+                    assert {row["agent_id"] for row in notified} == {agent.id, worker.id}
                     replacement = autopilot.need_user(db, agent.id, QUESTION, ask=True)
                     assert replacement and replacement != ref
                     revised = visuals.publish(db, worker, "Cache", "<p>Choose a database.</p>", visual_question, options,

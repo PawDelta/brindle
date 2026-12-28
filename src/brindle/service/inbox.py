@@ -470,6 +470,13 @@ def _requires_consent(item: InboxItemDTO) -> bool:
     return item.preflight is not None and item.preflight.kind == "consent"
 
 
+def question_was_dismissed(db: DB, agent: Agent, occurrence: str) -> bool:
+    """Older Inbox clients could hide a question without releasing its wait."""
+    card = InboxItemDTO(kind="question", reason="has a question", request_id=occurrence,
+                        agent_id=agent.id, root_id=agent.id, workspace_id=agent.workspace_id)
+    return db.conn.execute("SELECT 1 FROM inbox_dismissed WHERE key=?", (_dismiss_key(card),)).fetchone() is not None
+
+
 def dismiss_item(db: DB, value: dict) -> dict:
     """Hide this notification without submitting an answer.
 
@@ -483,19 +490,26 @@ def dismiss_item(db: DB, value: dict) -> dict:
         raise ServiceError("invalid", "invalid inbox item", 400) from e
     if _requires_consent(item):
         raise ServiceError("conflict", "This worker still needs consent", 409)
+    from brindle import visuals
+
+    recipients = []
     with db.tx() as c:
         c.execute("INSERT OR IGNORE INTO inbox_dismissed (key) VALUES (?)", (_dismiss_key(item),))
         if item.kind == "question" and item.agent_id and item.request_id and not item.choices:
             current = autopilot.inbox_question(db, item.agent_id, asked_only=True)
             if current and current[0] == item.request_id:
+                recipients = visuals.queue_dismissal_notice(db, item.agent_id, "the question", current[1])
                 autopilot.settle_question(db, item.agent_id, item.request_id, dismissed=True)
         if item.kind == "visual" and item.visual_id and item.visual_rev is not None and c.execute(
                 "SELECT 1 FROM visuals WHERE id=? AND rev=? AND kind='visual'", (item.visual_id, item.visual_rev)).fetchone():
-            from brindle import visuals
-
             visual = visuals.get(db, item.visual_id)
-            if binding := visuals.inbox_question_binding(db, visual):
-                autopilot.settle_question(db, visual["root_id"], binding[0], dismissed=True)
+            current = autopilot.inbox_question(db, visual["root_id"], asked_only=True)
+            binding = visuals.inbox_question_binding(db, visual)
+            if current and binding and binding[0] == current[0]:
+                recipients = visuals.queue_dismissal_notice(db, visual["root_id"],
+                    f"visual {visual['id']} (r{visual['rev']})", current[1], visual["by_agent"])
+                autopilot.settle_question(db, visual["root_id"], current[0], dismissed=True)
+    visuals.flush_dismissal_notices(db, recipients)
     if item.agent_id:
         bus.publish_agent(db, "inbox.dismissed", item.agent_id)
     else:
