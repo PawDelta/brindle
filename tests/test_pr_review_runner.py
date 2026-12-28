@@ -107,7 +107,12 @@ def test_supervisor_reviews_its_own_committed_range_through_mcp(db, repo, review
     wait = agents.wait_for_result
     helpers = []
 
+    # A worktree engine can have an older installed Brindle on PATH.
+    monkeypatch.setattr(providers, "engine_invocation", lambda: ["old-brindle"])
+
     def detach(argv):
+        if argv[0] == "old-brindle":
+            return 0  # Detaches successfully, then exits without handling _review-pr.
         helper = threading.Thread(target=cli.review_pr_helper, args=argv[-2:])
         helpers.append(helper)
         helper.start()
@@ -131,10 +136,10 @@ def test_supervisor_reviews_its_own_committed_range_through_mcp(db, repo, review
     monkeypatch.setattr(agents, "wait_for_result", hold)
     try:
         mcp_stdio._settle(701, True)
-        assert started.wait(10)
         # A reload can now serve the next request even with a reviewer in flight.
         mcp_stdio.drain_settlements(limit_seconds=1)
         assert not mcp_stdio.has_pending_settlements()
+        assert helpers and started.wait(10)
         assert call(702) == receipt
         mcp_stdio._settle(702, True)
         mcp_stdio.drain_settlements()

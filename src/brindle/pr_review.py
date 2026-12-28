@@ -74,7 +74,7 @@ def resolve_target(path: str, number: int | None = None, base: str | None = None
 def launch(caller_id: str, target: Target) -> None:
     """Hand the pinned request to a helper that outlives an MCP reload."""
     from brindle import gates, spawn
-    from brindle.providers import brindle_invocation
+    from brindle.providers import own_invocation
 
     db = DB()
     token = uuid.uuid4().hex
@@ -82,7 +82,7 @@ def launch(caller_id: str, target: Target) -> None:
     # The description can exceed the command line limit and contains private PR text.
     try:
         db.set_mark(caller_id, key, json.dumps(asdict(target)))
-        if spawn.orphan([*brindle_invocation(), "_review-pr", caller_id, token]):
+        if spawn.orphan([*own_invocation(), "_review-pr", caller_id, token]):
             raise RuntimeError("Could not start the review helper")
     except Exception as exc:
         db.set_mark(caller_id, key, None)
