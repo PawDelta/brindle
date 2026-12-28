@@ -11,7 +11,7 @@ from datetime import datetime, timedelta, timezone
 from functools import partial
 
 from brindle import airgap, filelock, model_access, spawn
-from brindle.media import digest, insights_report, made_launches, missed, queue, settings, voice
+from brindle.media import digest, drafts, insights_report, made_launches, missed, queue, rules, settings, voice
 from brindle.media.adapters.local import build_adapters
 from brindle.media.agent import RunResult, active_accounts, prepare_drafts, run_once
 from brindle.media.clock import Clock
@@ -178,14 +178,37 @@ def draft_missed(store: MediaStore, gap_id: str, clock: Clock) -> dict:
         return missed.draft_now(store, gap_id, clock, ModelDraftWriter(store))
 
 
-def draft_from_source(store: MediaStore, source_id: str, platform: str, clock: Clock) -> dict:
+def unposted_items(store: MediaStore, clock: Clock) -> dict:
+    events = drafts._events(store)
+    rows = store.conn.execute(
+        drafts._SOURCE_ITEMS + " AND NOT EXISTS (SELECT 1 FROM media_drafts d JOIN json_each(d.source_item_ids_json) j "
+        "ON j.value = i.id WHERE d.kind IN ('post', 'thread') AND d.state != 'skipped') "
+        "AND NOT EXISTS (SELECT 1 FROM media_email_drafts d JOIN json_each(d.source_item_ids_json) j "
+        "ON j.value = i.id WHERE d.state != 'skipped') "
+        "AND NOT EXISTS (SELECT 1 FROM media_calendar_posts p JOIN json_each(p.details_json, '$.sourceItemIds') j "
+        "ON j.value = i.id) ORDER BY COALESCE(i.published_at, i.fetched_at) DESC, i.rowid LIMIT 5"
+    )
+    items = []
+    for row in rows:
+        evidence = drafts._evidence(row, events, clock.now())
+        name = store.conn.execute('SELECT name FROM media_sources WHERE id = ?', (row['source_id'],)).fetchone()[0]
+        items.append({'id': row['id'], 'sourceId': row['source_id'], 'sourceName': name,
+                      'title': rules.redact(row['title'], evidence.decision.exclusions) or 'Untitled',
+                      'date': row['published_at'] or row['fetched_at'],
+                      'reason': None if evidence.decision.outcome is rules.Outcome.QUOTE else evidence.decision.reason})
+    return {'items': items}
+
+
+def draft_from_source(store: MediaStore, source_id: str, platform: str, clock: Clock, item_id: str | None = None) -> dict:
     if not settings.is_enabled(store) or not store.exists() or airgap.enabled():
         raise ServiceError("conflict", "Media drafting is unavailable", 409)
     if not isinstance(platform, str) or platform not in {p.value for p in Platform}:
         raise ValueError("platform must be a network Media posts to")
+    if item_id is not None and (not isinstance(item_id, str) or not item_id):
+        raise ValueError("itemId must be a source item id")
     writer = ModelDraftWriter(store)
     output = source_post(store, source_id, Platform(platform), voice=voice.load(store),
-                                writer=writer, clock=clock)
+                                writer=writer, clock=clock, item_id=item_id)
     if isinstance(output, str):
         raise ServiceError("conflict", output, 409)
     if output is None:

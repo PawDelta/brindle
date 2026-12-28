@@ -4202,8 +4202,12 @@ export class DaemonClient {
   }
 
   /* A first version of a post from what the source holds. */
-  draftFromMediaSource(id: string) {
-    return this.post<{ text: string; sourceItemIds: string[] }>(`/media/sources/${encodeURIComponent(id)}/draft`, {});
+  unpostedMediaItems() {
+    return this.get<{ items: { id: string; sourceId: string; sourceName: string; title: string; date: string; reason: string | null }[] }>("/media/composer/unposted");
+  }
+
+  draftFromMediaSource(id: string, itemId?: string) {
+    return this.post<{ text: string; sourceItemIds: string[] }>(`/media/sources/${encodeURIComponent(id)}/draft`, { itemId });
   }
 
   /* `was` is the rule the screen last saw: the engine refuses (409) when it holds a newer one. */
