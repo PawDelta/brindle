@@ -4644,26 +4644,36 @@ def github_status() -> None:
 def github_connect_cmd(
     gh: bool = typer.Option(False, "--gh", help="Copy your GitHub CLI sign-in (brindle gets the access gh has)."),
     token: bool = typer.Option(False, "--token", help="Paste a fine-grained token (asked for, or read from stdin)."),
+    device: bool = typer.Option(False, "--device", help="Sign in on github.com with a code brindle shows you."),
     file: bool = typer.Option(False, "--file", help="Keep it in a 0600 file under brindle's home, not the keychain: "
                                                     "no dialog ever, and readable by anything running as you."),
 ) -> None:
-    """Give brindle its own GitHub sign-in: a copy of the GitHub CLI's, or a token."""
+    """Give brindle its own GitHub sign-in: GitHub's sign-in, a copy of the GitHub CLI's, or a token."""
     import getpass
+    import webbrowser
 
     from brindle import github_connect
 
-    if not gh and not token:
+    if not gh and not token and not device:
         gh = github_connect.gh_available() and sys.stdin.isatty() and typer.confirm(
             "Copy your GitHub CLI sign-in? brindle then has the same access to GitHub that gh has: "
-            "every repository you can reach. (No: paste a fine-grained token instead)", default=True)
+            "every repository you can reach. (No: sign in another way)", default=True)
+        device = not gh and bool(github_connect.client_id()) and sys.stdin.isatty()
     try:
         if gh:
             state = github_connect.connect_gh(file=file)
+        elif device:
+            flow = github_connect.device_start(file=file)["device"]
+            typer.echo(f"Enter the code {flow['user_code']} at {flow['verification_uri']}")
+            webbrowser.open(flow["verification_uri"])
+            state = github_connect.device_wait(flow, file=file)
         else:
             if sys.stdin.isatty():
-                typer.echo("Make a fine-grained token at https://github.com/settings/personal-access-tokens/new "
-                           "for the repositories brindle should reach, with Contents, Pull requests and "
-                           "Workflows read and write.")
+                typer.echo("Make a fine-grained token with this filled-in form:\n"
+                           "https://github.com/settings/personal-access-tokens/new?name=brindle&expires_in=90"
+                           "&contents=write&pull_requests=write&workflows=write\n"
+                           "For an organization's repositories, set Resource owner to the organization. "
+                           "Choose the repositories, then paste the token here.")
             pasted = getpass.getpass("Token: ") if sys.stdin.isatty() else sys.stdin.readline()
             state = github_connect.connect_token(pasted, file=file)
     except github_connect.ConnectError as e:

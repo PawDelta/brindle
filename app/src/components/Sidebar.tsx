@@ -37,7 +37,7 @@ import { onMac, shortcut } from "../lib/platform";
 import { DaemonContext } from "../api/context";
 import { openExternal, type OpenUrl } from "../api/open";
 import type { AgentDTO, GoalDTO, SessionDTO, WorkspaceDTO } from "../api/schema";
-import { inLibrary, inProfileRail, inRail, pageThere, railPage,readLastSession, routeSession, settingsTab, visibleSettingsTab, type Route, type SessionRef } from "../routes";
+import { inLibrary, inProfileRail, inRail, pageThere, railPage, readLastChat, readLastSession, routeSession, settingsTab, visibleSettingsTab, writeLastChat, type Route, type SessionRef } from "../routes";
 import { BellOffIcon, GearIcon, InboxIcon } from "./icons";
 import { ChatPlaceIcon, InboxPlaceIcon, LibraryPlaceIcon, NewSessionIcon, PausedBellIcon, PrivateLockIcon, SessionsPlaceIcon, SettingsToolIcon } from "./placeIcons";
 import { StateMark, stateAppearance, type DotTone, type Mark, type StateAppearance } from "./StateMark";
@@ -1085,11 +1085,16 @@ export function Sidebar({ route, navigate, refresh, openUrl, onBackFromSettings,
 
   // Where a place in the rail goes: its last page while that is still there, else its first one.
   const convs = useAppState((s) => s.chat.convs);
+  const store = useStore();
   const pageOf = (next: List): Route => {
     const last = lastPages.current[next];
     const there = last && pageThere(last, convs, (ref) => all.some((r) => r.session.id === ref.root && r.repo === ref.repo));
     if (there) return last;
-    if (next === "chat") return { screen: "channels" };
+    if (next === "chat") {
+      // The chat opened last, else the first one; the channels page only where there is none.
+      const conv = [readLastChat(), ...store.getState().chat.order].find((c) => c && convs[c]);
+      return conv ? { screen: "chat", conv } : { screen: "channels" };
+    }
     return selected ? { screen: "session", ...selected, agent: selected.root } : { screen: "new" };
   };
 
@@ -1112,7 +1117,9 @@ export function Sidebar({ route, navigate, refresh, openUrl, onBackFromSettings,
     const next = list ?? placeOf(route);
     setPeek(narrow && list !== null);
     asked.current = null;
-    if (placeOf(route) === "chat") lastPages.current.chat = route.screen === "chat" ? { screen: "chat", conv: route.conv, thread: route.thread } : route;
+    if (route.screen === "chat") writeLastChat(route.conv);
+    // The channels page is for finding one: the chat's place doesn't come back to it.
+    if (placeOf(route) === "chat" && route.screen !== "channels") lastPages.current.chat = route.screen === "chat" ? { screen: "chat", conv: route.conv, thread: route.thread } : route;
     // New session's project is its draft's to keep (NewDraft.picked): another may be picked on the page.
     else if (placeOf(route) === "sessions") lastPages.current.sessions = route.screen === "session" ? { screen: "session", root: route.root, repo: route.repo, agent: route.agent } : { screen: "new" };
     if (!inRail(route)) under.current = route;

@@ -1,0 +1,770 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>brindle first-run setup demo</title>
+<style>
+/* Tokens: app/src/styles.css */
+:root{
+  --canvas:#0b110e;--canvas-2:#0d1411;--surface-2:#161f1b;--here:#1e2b25;--here-block:#141e19;--field:#090e0c;
+  --line:rgba(132,162,148,.17);--line-strong:rgba(132,162,148,.3);--ink:#d3dad6;--ink-2:#a5afaa;--ink-3:#88948e;
+  --pass:#5cba8c;--sap:#e8875a;--work:#74abe8;--fail:#f08c88;--outside:#060a08;
+  --thread-in:#d7af87;--thread-top:#e8875a;--thread-mid:#a99be0;--thread-out:#34d399;
+  --shadow:0 0 0 1px rgba(0,0,0,.4),0 20px 48px -24px rgba(0,0,0,.75);
+  --sans:"Geist",ui-sans-serif,system-ui,-apple-system,"Segoe UI",sans-serif;
+  --mono:"Geist Mono",ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;
+  --ease:cubic-bezier(.22,1,.36,1);color-scheme:dark}
+@media(prefers-color-scheme:light){:root:not([data-theme="dark"]){
+  --canvas:#f4f6f6;--canvas-2:#eef1f1;--surface-2:#e9eded;--here:#dae2e0;--here-block:#e6ebe9;--field:#fff;
+  --line:rgba(20,40,36,.11);--line-strong:rgba(20,40,36,.22);--ink:#28302d;--ink-2:#4a5652;--ink-3:#5b6863;
+  --pass:#23694a;--sap:#9b4724;--work:#2464a8;--fail:#a63e3a;--outside:#dfe4e3;
+  --thread-in:#86572a;--thread-top:#9b4724;--thread-mid:#6350b3;--thread-out:#06744f;
+  --shadow:0 1px 2px rgba(10,30,24,.05),0 20px 48px -24px rgba(10,30,24,.24);color-scheme:light}}
+:root[data-theme="light"]{
+  --canvas:#f4f6f6;--canvas-2:#eef1f1;--surface-2:#e9eded;--here:#dae2e0;--here-block:#e6ebe9;--field:#fff;
+  --line:rgba(20,40,36,.11);--line-strong:rgba(20,40,36,.22);--ink:#28302d;--ink-2:#4a5652;--ink-3:#5b6863;
+  --pass:#23694a;--sap:#9b4724;--work:#2464a8;--fail:#a63e3a;--outside:#dfe4e3;
+  --thread-in:#86572a;--thread-top:#9b4724;--thread-mid:#6350b3;--thread-out:#06744f;
+  --shadow:0 1px 2px rgba(10,30,24,.05),0 20px 48px -24px rgba(10,30,24,.24);color-scheme:light}
+
+*{box-sizing:border-box}
+body{margin:0;background:var(--outside);color:var(--ink);font-family:var(--sans);font-size:14px;line-height:1.5;-webkit-font-smoothing:antialiased;font-variant-numeric:tabular-nums}
+button,input{font:inherit;color:inherit}
+button{background:none;border:0;padding:0;cursor:pointer;text-align:inherit}
+button:disabled{cursor:default}
+:focus-visible{outline:2px solid var(--ink);outline-offset:2px}
+[hidden]{display:none!important}
+h1,h2,p{margin:0}
+
+/* Buttons: styles.css .btn */
+.btn{display:inline-flex;align-items:center;justify-content:center;gap:6px;min-height:28px;padding:0 12px;border-radius:4px;border:1px solid transparent;font:500 13px/1.25 var(--sans);letter-spacing:-.005em;white-space:nowrap;transition:background-color 120ms var(--ease),border-color 120ms var(--ease),color 120ms var(--ease)}
+.btn:disabled{opacity:.45;cursor:not-allowed}
+.btn-primary{background:color-mix(in srgb,var(--pass) 12%,transparent);border-color:color-mix(in srgb,var(--pass) 40%,transparent);color:var(--pass)}
+.btn-primary:hover:not(:disabled){background:color-mix(in srgb,var(--pass) 14%,transparent);border-color:color-mix(in srgb,var(--pass) 62%,transparent)}
+.btn-secondary{border-color:var(--line-strong);color:var(--ink)}
+.btn-secondary:hover:not(:disabled){background:var(--surface-2)}
+.btn-quiet{padding:2px 8px;color:var(--ink-2)}
+.btn-quiet:hover:not(:disabled){background:var(--surface-2);color:var(--ink)}
+
+/* The window has one height on every screen, so the action bar never moves. */
+.window{display:flex;width:min(1120px,100% - 32px);margin:12px auto 0;height:calc(100vh - 92px);min-height:420px;background:var(--canvas-2);border:1px solid var(--line-strong);border-radius:12px;overflow:clip}
+.side{width:216px;flex:none;padding:16px 8px;display:flex;flex-direction:column;overflow:hidden}
+.logo{display:flex;align-items:center;gap:.5em;font-weight:600;letter-spacing:-.02em;padding:0 8px;line-height:24px}
+.logo svg{width:28px;height:20px}
+.lm-in{stroke:var(--thread-in)}.lm-top{stroke:var(--thread-top)}.lm-mid{stroke:var(--thread-mid)}.lm-bot{stroke:var(--thread-out)}
+.group{margin:28px 8px 6px;font-size:11px;font-weight:600;letter-spacing:.08em;text-transform:uppercase;color:var(--ink-3)}
+.steps{list-style:none;margin:0;padding:0;display:flex;flex-direction:column;gap:2px}
+.step{display:grid;grid-template-columns:16px auto minmax(0,1fr);align-items:center;column-gap:8px;width:100%;height:32px;padding:0 8px;border-radius:4px;color:var(--ink-3);text-align:left}
+.step .m{font:12px/21px var(--mono);text-align:center}
+.step .r{text-align:right;font-size:11px;color:var(--ink-3);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.step.now{background:var(--here);color:var(--ink)}
+.step.done{color:var(--ink-2)}
+.step.done .m{color:var(--pass)}
+button.step:hover{background:var(--surface-2);color:var(--ink)}
+.page{flex:1;min-width:0;min-height:0;margin:8px 8px 8px 0;border:1px solid var(--line);border-radius:14px;background:var(--canvas);box-shadow:var(--shadow);display:flex;flex-direction:column;overflow:clip}
+.scroll{flex:1;min-height:0;overflow:auto;scrollbar-gutter:stable both-edges;scrollbar-width:thin;scrollbar-color:var(--line-strong) transparent}
+.col{width:100%;max-width:688px;margin:0 auto;padding:28px 24px 16px}
+.footbar{flex:none;height:60px;border-top:1px solid var(--line);overflow:hidden;scrollbar-gutter:stable both-edges}
+.foot{width:100%;max-width:688px;margin:0 auto;height:100%;padding:0 24px;display:grid;grid-template-columns:72px minmax(0,1fr) 176px;grid-template-areas:"back say main";align-items:center;column-gap:12px}
+.foot .back{grid-area:back;justify-self:start;min-height:32px;margin-left:-8px}
+.foot .say{grid-area:say;font-size:12px;line-height:1.4;color:var(--ink-3)}
+.foot .go{grid-area:main}
+.btn.w{width:176px;min-height:32px;padding:0 8px;overflow:hidden;text-overflow:ellipsis}
+h1{font-size:22px;line-height:28px;font-weight:600;letter-spacing:-.015em}
+h1:focus{outline:none}
+.lede{margin-top:2px;color:var(--ink-2)}
+.head{display:flex;align-items:baseline;justify-content:space-between;gap:4px 16px}
+.count{font-size:13px;color:var(--ink-3);white-space:nowrap}
+
+/* Rows: hairlines, no boxes */
+.rows{margin-top:24px;border-top:1px solid var(--line)}
+.row{border-bottom:1px solid var(--line);position:relative}
+.line{display:flex;align-items:center;gap:12px;height:52px;width:100%;text-align:left}
+.mk{width:24px;height:24px;flex:none;display:flex;align-items:center;justify-content:center}
+.mk img{display:block;max-width:none;flex:none}
+.letter{font-size:17px;font-weight:600;line-height:1;color:var(--ink)}
+img.dk{display:block}.mk img.lt{display:none}
+@media(prefers-color-scheme:light){:root:not([data-theme="dark"]) .mk img.lt{display:block}:root:not([data-theme="dark"]) .mk img.dk{display:none}}
+:root[data-theme="light"] .mk img.lt{display:block}:root[data-theme="light"] .mk img.dk{display:none}
+:root[data-theme="dark"] .mk img.lt{display:none}:root[data-theme="dark"] .mk img.dk{display:block}
+.name{font-weight:500;white-space:nowrap}
+.grow{flex:1;min-width:0}
+.meta{font-size:13px;color:var(--ink-3);min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.st{display:inline-flex;align-items:center;gap:6px;font-size:12px;font-weight:500;color:var(--ink-3);white-space:nowrap;margin-left:auto}
+.st.ok{color:var(--pass)}.st.wait{color:var(--work)}.st.bad{color:var(--fail)}
+.st.wait::before,.st.bad::before{content:"";width:7px;height:7px;border-radius:50%;background:currentColor}
+.st.ok::before{content:"✓"}
+.slot{flex:none;width:72px;display:flex;justify-content:flex-end}
+.slot .btn{width:72px;padding:0}
+
+/* choose */
+/* Every row is one 52px line. The description shows whole or not at all: it hides when the list is too narrow for it. */
+.rows{container-type:inline-size}
+@container (max-width:599px){.pick .meta{display:none}}
+.pick .box{width:16px;height:16px;flex:none;border:1px solid var(--line-strong);border-radius:3px;display:grid;place-items:center;font-size:11px;font-weight:700;color:transparent}
+.pick[aria-checked="true"] .box{background:var(--ink);border-color:var(--ink);color:var(--canvas)}
+.pick:hover .box{border-color:var(--ink-3)}
+.pick .name{width:120px;flex:none}
+/* Install status: one column of fixed width whose words share a left edge. The tick hangs in its own slot, and the
+   column is as wide as the main button below, so its left edge is the button's left edge. */
+.inst{flex:none;width:176px;margin-left:auto;display:grid;grid-template-columns:12px auto;justify-content:start;column-gap:6px;align-items:baseline;font-size:12px;font-weight:500;color:var(--ink-3);white-space:nowrap}
+.inst i{font-style:normal;text-align:center}
+.inst.will{color:var(--ink-2)}
+.inst.here{color:var(--pass)}
+.pick[aria-checked="false"] .name{color:var(--ink-2)}
+.terms{margin-top:12px;font-size:12px;color:var(--ink-3)}
+.link{color:var(--ink-2);text-decoration:underline;text-decoration-color:var(--line-strong);text-underline-offset:3px}
+.link:hover{color:var(--ink)}
+
+/* sign in: every open tool has the same three lines, so a change of state moves nothing */
+.panel{padding-left:36px;height:124px}
+.seg{display:flex;gap:2px;height:28px;margin-left:-10px;white-space:nowrap}
+.seg button{font-size:12px;font-weight:500;padding:4px 10px;border-radius:4px;color:var(--ink-3)}
+.seg button:hover{color:var(--ink)}
+.seg button[aria-checked="true"]{background:var(--here);color:var(--ink)}
+.do{display:flex;align-items:center;gap:12px;height:60px}
+.do>.what{flex:1;min-width:0;display:flex;align-items:center;gap:8px;font-size:13px;line-height:1.4;color:var(--ink-2)}
+.do>.what>label{flex:1;min-width:0;overflow:hidden}
+.do>.what .lab{overflow:hidden;text-overflow:ellipsis}
+.extras{display:flex;gap:4px;align-items:center;height:28px;margin-left:-8px;white-space:nowrap}
+.extras [data-k^="x0"]{min-width:144px;justify-content:flex-start}
+.extras .note{margin-left:8px;font-size:12px;color:var(--ink-3);white-space:normal;line-height:1.3}
+.spin{width:14px;height:14px;flex:none;border-radius:50%;border:2px solid var(--work);border-top-color:transparent;animation:spin 1s linear infinite}
+@keyframes spin{to{transform:rotate(1turn)}}
+.bar{position:absolute;left:0;right:0;bottom:-1px;height:2px;overflow:hidden}.bar i{display:block;width:40%;height:2px;background:var(--work);animation:slide 1.4s var(--ease) infinite}
+@keyframes slide{from{transform:translateX(-100%)}to{transform:translateX(250%)}}
+@media(prefers-reduced-motion:reduce){.spin,.bar i{animation:none}.bar i{width:55%}}
+.field,select.field{min-width:0;width:100%;height:28px;padding:2px;border:0;border-bottom:1px solid var(--line-strong);border-radius:0;background:transparent;font:13px var(--sans);color:var(--ink)}
+select.field option{background:var(--canvas);color:var(--ink)}
+.field::placeholder{color:var(--ink-3)}
+.field:focus{outline:none;border-bottom-color:var(--ink-2)}
+.lab{display:block;font-size:11px;line-height:16px;color:var(--ink-3);white-space:nowrap}
+.code{font:500 20px/28px var(--mono);letter-spacing:.1em;user-select:all;white-space:nowrap}
+.err{color:var(--fail)}
+
+/* permissions: three groups of work against four levels, a mark for each */
+.levels{width:100%;margin-top:20px;border-collapse:collapse;table-layout:fixed}
+.levels col.what{width:40%}
+.levels th,.levels td{padding:0;text-align:left;font-weight:400}
+.lv{display:block;width:100%;height:52px;padding:8px 0;text-align:center;border-radius:8px 8px 0 0}
+.lv b{display:block;font-size:13px;font-weight:600;color:var(--ink-3)}
+.lv span{display:block;font-size:11px;line-height:16px;color:var(--pass)}
+.lv:hover b{color:var(--ink)}
+.lv[aria-checked="true"]{background:var(--here)}
+.lv[aria-checked="true"] b{color:var(--ink)}
+.levels tbody tr{border-top:1px solid var(--line)}
+.levels tbody tr:last-child{border-bottom:1px solid var(--line)}
+.levels tbody th{padding:12px 16px 12px 0;vertical-align:middle}
+.levels tbody th b{display:block;font-size:14px;font-weight:500}
+.levels tbody th small{display:block;margin-top:2px;font-size:12px;line-height:1.45;color:var(--ink-3)}
+.levels td{text-align:center;cursor:pointer}
+.levels td.sel{background:var(--here-block)}
+.mark{display:inline-block;width:10px;height:10px;border-radius:50%;vertical-align:middle}
+.mark.run{background:var(--ink-3)}
+.mark.ask{border:2px solid var(--sap);width:11px;height:11px}
+.sel .mark.run{background:var(--ink)}
+.sr{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap}
+.key-line{display:flex;gap:16px;margin-top:8px;font-size:12px;color:var(--ink-3)}
+.key-line span{display:flex;align-items:center;gap:6px}
+.key-line .mark.run{background:var(--ink)}
+.about{margin-top:20px;font-size:13px;line-height:1.55;color:var(--ink)}
+.warn{margin-top:4px;font-size:13px;color:var(--sap)}
+.always{display:grid;grid-template-columns:104px minmax(0,1fr);gap:6px 12px;margin:20px 0 0;font-size:12px;line-height:1.5}
+.always dt{color:var(--ink-3)}.always dd{margin:0;color:var(--ink-2)}
+
+/* project: GitHub leads, as the one filled block */
+.gh{margin-top:20px;height:140px;padding:14px 16px;border-radius:10px;background:var(--surface-2)}
+.gh .top{display:flex;align-items:center;gap:12px;height:40px}
+.gh .top .mk{width:32px;height:32px}
+.gh h2{font-size:16px;line-height:20px;font-weight:600}
+.gh .sub{font-size:12px;line-height:18px;color:var(--ink-3)}
+.gh .mid{display:flex;align-items:center;gap:12px;height:48px;padding-left:44px;font-size:13px;color:var(--ink-2)}
+.gh .mid label{flex:1;min-width:0}
+.gh .links{display:flex;gap:4px;height:28px;padding-left:36px;white-space:nowrap}
+.gh .links .note{margin-left:8px;font-size:12px;color:var(--ink-3);align-self:center}
+.gh .btn-secondary:hover:not(:disabled){background:var(--here)}
+.gh .field{border-bottom-color:var(--line-strong)}
+.gh .st.w{width:176px;height:32px;justify-content:center;font-size:13px}
+.src{display:flex;align-items:flex-start;gap:12px;height:96px;padding-top:12px}
+.src.short{height:76px}
+.src h2{font-size:14px;line-height:20px;font-weight:500}
+.src p{font-size:12px;line-height:17px;color:var(--ink-3)}
+.src p.sap{color:var(--sap)}
+.src .mk{margin-top:4px}
+.src .field{margin-top:4px}
+.src .btn.w[data-k="btn-clone"]{margin-top:20px}
+.path{font-family:var(--mono);font-size:11.5px;overflow-wrap:anywhere}
+.one{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.demo-row{display:flex;align-items:center;gap:12px;margin-top:20px;min-height:52px}
+.demo-row h2{font-size:14px;line-height:20px;font-weight:500}
+.demo-row p{font-size:12px;line-height:17px;color:var(--ink-3)}
+svg.ico{width:18px;height:18px;fill:none;stroke:var(--ink-2);stroke-width:1.6;stroke-linecap:round;stroke-linejoin:round}
+svg.ico.play{stroke:var(--pass)}
+
+/* practice run */
+.goal .line .meta{white-space:normal}
+.stage{width:64px;flex:none;font-weight:500}
+
+/* done: the app's New session */
+.composer{margin-top:24px;border:1px solid var(--line-strong);border-radius:10px;background:var(--surface-2)}
+.composer .ask-in{padding:14px 16px;min-height:104px;color:var(--ink-3);border-bottom:1px solid var(--line)}
+.composer .bar2{display:flex;flex-wrap:wrap;align-items:center;gap:8px;padding:10px 12px}
+.chipb{font-size:13px;padding:3px 10px;border-radius:4px;background:var(--here-block);white-space:nowrap}
+.note{margin-top:8px;font-size:12px;color:var(--ink-3)}
+.practice{margin-top:80px;border-top:1px solid var(--line);padding-top:16px;display:flex;align-items:center;gap:12px}
+.practice p{font-size:12px;color:var(--ink-3)}
+.warn-block{margin-top:24px;color:var(--sap)}
+.side .new{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:0 8px;margin-top:24px}
+.side .new b{font-size:18px;font-weight:600;letter-spacing:-.01em}
+.side .empty{padding:0 8px;font-size:12px;color:var(--ink-3)}
+.tree{list-style:none;margin:0;padding:0 8px;font-size:13px}
+.tree li{display:flex;justify-content:space-between;gap:8px;height:24px;color:var(--ink-2)}
+.tree li.kid{padding-left:12px}
+.tree span+span{font-size:11px;color:var(--ink-3)}
+
+/* Demo only: outside the product, and always the same height */
+.dock{width:min(1120px,100% - 32px);height:72px;margin:0 auto;padding:8px 4px 0;overflow:hidden;font:11px/1.5 var(--mono);color:var(--ink-3)}
+.dock .opts,.dock .stand{display:flex;flex-wrap:wrap;align-items:center;gap:4px 16px}
+.dock .stand{margin-top:6px}
+.dock .tag{text-transform:uppercase;letter-spacing:.1em}
+.dock button{font:inherit;color:var(--ink-2);text-decoration:underline;text-underline-offset:3px;text-decoration-color:var(--line-strong)}
+.dock button:hover{color:var(--ink)}
+.dock label{display:flex;align-items:center;gap:5px;cursor:pointer}
+.dock input{margin:0;accent-color:var(--ink-3)}
+
+@media(max-width:760px){
+  .window{flex-direction:column;width:calc(100% - 16px);margin-top:8px;height:calc(100vh - 136px);min-height:420px}
+  .dock{width:calc(100% - 16px);height:128px}
+  .side{width:auto;height:48px;flex:none;flex-direction:row;align-items:center;gap:8px;padding:0 8px}
+  .side .group,.side .empty,.step .r,.tree{display:none}
+  .side .new{margin:0 0 0 auto;gap:12px}
+  .side .new b{display:none}
+  .steps{flex-direction:row;margin-left:auto;gap:2px}
+  .step{display:flex;align-items:center;gap:6px;height:28px;padding:0 8px;font-size:12px;white-space:nowrap}
+  .page{margin:0;border-width:1px 0 0;border-radius:12px 12px 0 0}
+  .col{padding:24px 16px 20px}
+  .foot{padding:0 16px}
+}
+@media(max-width:620px){
+  .logo{font-size:0;gap:0}.logo svg{width:28px}
+  .side .logo{padding:0 4px}
+  .steps{gap:0}
+  .step{padding:0 6px}
+  .footbar{height:88px}
+  .foot{grid-template-areas:"say say say" "back . main";grid-template-rows:32px 32px;row-gap:6px;align-content:center}
+  .pick .meta,.line .meta{display:none}
+  .pick .name{width:auto}
+  .panel{padding-left:0}
+  .seg button{padding:4px 8px;font-size:11.5px}
+  .seg{margin-left:-8px}
+  .levels col.what{width:44%}
+  .lv b{font-size:11.5px}.lv span{font-size:9.5px}
+  .levels tbody th{padding-right:8px}
+  .levels tbody th small{font-size:11px}
+  .gh .mid,.gh .links{padding-left:0}
+  .gh .links{margin-left:-8px}
+  .gh .links .note{display:none}
+  .col{padding:16px 16px 8px}
+  .levels{margin-top:12px}
+  .levels tbody th{padding-top:8px;padding-bottom:8px}
+  .about,.always{margin-top:12px}
+  .panel .btn.w{width:164px}
+  .gh .btn.w,.gh .st.w,.src .btn.w,.demo-row .btn.w{width:136px}
+  .practice{margin-top:40px}
+}
+</style></head><body>
+<div class="window" id="app"></div>
+<div class="dock">
+  <div class="opts"><span class="tag">Demo only</span><span>Nothing is installed or signed in.</span>
+  <label><input type="checkbox" data-opt="none"> Nothing installed</label>
+  <label><input type="checkbox" data-opt="fail"> Sign-in fails</label>
+  <label><input type="checkbox" data-opt="sso"> Company uses SSO</label>
+  <button type="button" data-act="restart">Start over</button></div>
+  <div class="stand" id="stand"></div>
+</div>
+<script>
+const ICONS = {"codex": "<picture><source media=\"(prefers-color-scheme:dark)\" srcset=\"data:image/svg+xml;base64,PHN2ZyB3aWR0aD0iNzE2IiBoZWlnaHQ9IjcxNiIgdmlld0JveD0iMCAwIDcxNiA3MTYiIGZpbGw9Im5vbmUiIHhtbG5zPSJodHRwOi8vd3d3LnczLm9yZy8yMDAwL3N2ZyI+CjxwYXRoIGQ9Ik01MDguNzQ5IDMxNy4zOTlDNTE2Ljc3NyAyODcuMzE0IDUwOC45OTEgMjUzLjg4NCA0ODUuMzg5IDIzMC4yODJDNDYxLjc4OCAyMDYuNjgxIDQyOC4zNiAxOTguODk1IDM5OC4yNzMgMjA2LjkyM0MzNzYuMjMxIDE4NC45MjggMzQzLjM5IDE3NC45NTYgMzExLjE0OCAxODMuNTk2QzI3OC45MDYgMTkyLjIzNCAyNTUuNDUgMjE3LjI5MiAyNDcuMzYgMjQ3LjM2MUMyMTcuMjkxIDI1NS40NTEgMTkyLjIzMyAyNzguOTEgMTgzLjU5NSAzMTEuMTQ5QzE3NC45NTcgMzQzLjM5MSAxODQuOTI3IDM3Ni4yMzIgMjA2LjkyNCAzOTguMjc0QzE5OC44OTYgNDI4LjM1OSAyMDYuNjgzIDQ2MS43ODkgMjMwLjI4NCA0ODUuMzkxQzI1My44ODUgNTA4Ljk5MiAyODcuMzEzIDUxNi43NzkgMzE3LjQwMSA1MDguNzVDMzM5LjQ0MiA1MzAuNzQ1IDM3Mi4yODYgNTQwLjcxNyA0MDQuNTI1IDUzMi4wNzlDNDM2Ljc2NyA1MjMuNDQxIDQ2MC4yMjMgNDk4LjM4NCA0NjguMzEzIDQ2OC4zMTVDNDk4LjM4MyA0NjAuMjI0IDUyMy40NCA0MzYuNzY2IDUzMi4wNzggNDA0LjUyNkM1NDAuNzE2IDM3Mi4yODUgNTMwLjc0NyAzMzkuNDQzIDUwOC43NDkgMzE3LjQwMlYzMTcuMzk5Wk00NzAuODk5IDI0NC43NzZDNDg2Ljg5MiAyNjAuNzcgNDkzLjQ4OCAyODIuNjAxIDQ5MC42ODcgMzAzLjQxMkw0MTUuNTc3IDI2MC4wNDZDNDEyLjQxMSAyNTguMjE4IDQwOC41MDkgMjU4LjIxOCA0MDUuMzQ1IDI2MC4wNDZMMzE3LjQwMSAzMTAuODJWMjc3LjUyNkMzMTcuNDAxIDI3NS4xOTEgMzE4LjY1MiAyNzMuMDA1IDMyMC42NzYgMjcxLjgzN0wzODcuNjQ0IDIzMy4xNzRDNDE0LjE3OCAyMTguMzUzIDQ0OC4zNDYgMjIyLjIyMyA0NzAuOTAxIDI0NC43NzZINDcwLjg5OVpNMzU3LjgzNyAzMTEuMTQ0TDM5OC4yNzUgMzM0LjQ5MVYzODEuMTg1TDM1Ny44MzcgNDA0LjUzMkwzMTcuMzk4IDM4MS4xODVWMzM0LjQ5MUwzNTcuODM3IDMxMS4xNDRaTTI2NC43NzYgMjY5LjY5M0MyNjUuMjA3IDIzOS4zMDUgMjg1LjY0NCAyMTEuNjQ5IDMxNi40NTMgMjAzLjM5M0MzMzguMyAxOTcuNTQgMzYwLjUwNSAyMDIuNzQ0IDM3Ny4xMjcgMjE1LjU3M0wzMDIuMDE0IDI1OC45MzdDMjk4Ljg0OCAyNjAuNzY0IDI5Ni44OTggMjY0LjE0NCAyOTYuODk4IDI2Ny43OThWMzY5LjM0NkwyNjguMDY1IDM1Mi42OTlDMjY2LjA0MyAzNTEuNTMxIDI2NC43NzYgMzQ5LjM1MyAyNjQuNzc2IDM0Ny4wMTdWMjY5LjY5MVYyNjkuNjkzWk0yMDMuMzkxIDMxNi40NTRDMjA5LjI0NCAyOTQuNjA4IDIyNC44NTQgMjc3Ljk3OCAyNDQuMjc2IDI2OS45OTlWMzU2LjczQzI0NC4yNzYgMzYwLjM4NCAyNDYuMjI2IDM2My43NjMgMjQ5LjM5MiAzNjUuNTkxTDMzNy4zMzcgNDE2LjM2NUwzMDguNTAzIDQzMy4wMTNDMzA2LjQ4MSA0MzQuMTgxIDMwMy45NjEgNDM0LjE4OCAzMDEuOTM5IDQzMy4wMkwyMzQuOTcxIDM5NC4zNTdDMjA4Ljg2OCAzNzguNzg5IDE5NS4xMzggMzQ3LjI2MSAyMDMuMzkxIDMxNi40NTRaTTI0NC43NzUgNDcwLjlDMjI4Ljc4MSA0NTQuOTA2IDIyMi4xODYgNDMzLjA3NSAyMjQuOTg2IDQxMi4yNjRMMzAwLjA5NiA0NTUuNjNDMzAzLjI2MyA0NTcuNDU3IDMwNy4xNjQgNDU3LjQ1NyAzMTAuMzI4IDQ1NS42M0wzOTguMjczIDQwNC44NTZWNDM4LjE0OUMzOTguMjczIDQ0MC40ODUgMzk3LjAyMiA0NDIuNjcxIDM5NC45OTcgNDQzLjgzOUwzMjguMDI5IDQ4Mi41MDJDMzAxLjQ5NSA0OTcuMzIyIDI2Ny4zMjcgNDkzLjQ1MiAyNDQuNzcyIDQ3MC45SDI0NC43NzVaTTQ1MC44OTcgNDQ1Ljk4MkM0NTAuNDY2IDQ3Ni4zNzEgNDMwLjAyOSA1MDQuMDI3IDM5OS4yMiA1MTIuMjgzQzM3Ny4zNzMgNTE4LjEzNiAzNTUuMTY4IDUxMi45MzIgMzM4LjU0NyA1MDAuMTAyTDQxMy42NTkgNDU2LjczOEM0MTYuODI2IDQ1NC45MTEgNDE4Ljc3NSA0NTEuNTMyIDQxOC43NzUgNDQ3Ljg3N1YzNDYuMzI5TDQ0Ny42MDkgMzYyLjk3N0M0NDkuNjMxIDM2NC4xNDUgNDUwLjg5NyAzNjYuMzIzIDQ1MC44OTcgMzY4LjY1OVY0NDUuOTg1VjQ0NS45ODJaTTUxMi4yODIgMzk5LjIyMUM1MDYuNDI5IDQyMS4wNjggNDkwLjgxOSA0MzcuNjk3IDQ3MS4zOTcgNDQ1LjY3NlYzNTguOTQ2QzQ3MS4zOTcgMzU1LjI5MiA0NjkuNDQ4IDM1MS45MTIgNDY2LjI4MSAzNTAuMDg1TDM3OC4zMzYgMjk5LjMxMUw0MDcuMTcgMjgyLjY2M0M0MDkuMTkyIDI4MS40OTUgNDExLjcxMiAyODEuNDg3IDQxMy43MzQgMjgyLjY1NUw0ODAuNzAyIDMyMS4zMThDNTA2LjgwNSAzMzYuODg3IDUyMC41MzYgMzY4LjQxNSA1MTIuMjgyIDM5OS4yMjFaIiBmaWxsPSJ3aGl0ZSIvPgo8L3N2Zz4K\"><img src=\"data:image/svg+xml;base64,PHN2ZyB3aWR0aD0iNzE2IiBoZWlnaHQ9IjcxNiIgdmlld0JveD0iMCAwIDcxNiA3MTYiIGZpbGw9Im5vbmUiIHhtbG5zPSJodHRwOi8vd3d3LnczLm9yZy8yMDAwL3N2ZyI+CjxwYXRoIGQ9Ik01MDguNzQ5IDMxNy4zOTlDNTE2Ljc3NyAyODcuMzE0IDUwOC45OTEgMjUzLjg4NCA0ODUuMzg5IDIzMC4yODJDNDYxLjc4OCAyMDYuNjgxIDQyOC4zNiAxOTguODk1IDM5OC4yNzMgMjA2LjkyM0MzNzYuMjMxIDE4NC45MjggMzQzLjM5IDE3NC45NTYgMzExLjE0OCAxODMuNTk2QzI3OC45MDYgMTkyLjIzNCAyNTUuNDUgMjE3LjI5MiAyNDcuMzYgMjQ3LjM2MUMyMTcuMjkxIDI1NS40NTEgMTkyLjIzMyAyNzguOTEgMTgzLjU5NSAzMTEuMTQ5QzE3NC45NTcgMzQzLjM5MSAxODQuOTI3IDM3Ni4yMzIgMjA2LjkyNCAzOTguMjc0QzE5OC44OTYgNDI4LjM1OSAyMDYuNjgzIDQ2MS43ODkgMjMwLjI4NCA0ODUuMzkxQzI1My44ODUgNTA4Ljk5MiAyODcuMzEzIDUxNi43NzkgMzE3LjQwMSA1MDguNzVDMzM5LjQ0MiA1MzAuNzQ1IDM3Mi4yODYgNTQwLjcxNyA0MDQuNTI1IDUzMi4wNzlDNDM2Ljc2NyA1MjMuNDQxIDQ2MC4yMjMgNDk4LjM4NCA0NjguMzEzIDQ2OC4zMTVDNDk4LjM4MyA0NjAuMjI0IDUyMy40NCA0MzYuNzY2IDUzMi4wNzggNDA0LjUyNkM1NDAuNzE2IDM3Mi4yODUgNTMwLjc0NyAzMzkuNDQzIDUwOC43NDkgMzE3LjQwMlYzMTcuMzk5Wk00NzAuODk5IDI0NC43NzZDNDg2Ljg5MiAyNjAuNzcgNDkzLjQ4OCAyODIuNjAxIDQ5MC42ODcgMzAzLjQxMkw0MTUuNTc3IDI2MC4wNDZDNDEyLjQxMSAyNTguMjE4IDQwOC41MDkgMjU4LjIxOCA0MDUuMzQ1IDI2MC4wNDZMMzE3LjQwMSAzMTAuODJWMjc3LjUyNkMzMTcuNDAxIDI3NS4xOTEgMzE4LjY1MiAyNzMuMDA1IDMyMC42NzYgMjcxLjgzN0wzODcuNjQ0IDIzMy4xNzRDNDE0LjE3OCAyMTguMzUzIDQ0OC4zNDYgMjIyLjIyMyA0NzAuOTAxIDI0NC43NzZINDcwLjg5OVpNMzU3LjgzNyAzMTEuMTQ0TDM5OC4yNzUgMzM0LjQ5MVYzODEuMTg1TDM1Ny44MzcgNDA0LjUzMkwzMTcuMzk4IDM4MS4xODVWMzM0LjQ5MUwzNTcuODM3IDMxMS4xNDRaTTI2NC43NzYgMjY5LjY5M0MyNjUuMjA3IDIzOS4zMDUgMjg1LjY0NCAyMTEuNjQ5IDMxNi40NTMgMjAzLjM5M0MzMzguMyAxOTcuNTQgMzYwLjUwNSAyMDIuNzQ0IDM3Ny4xMjcgMjE1LjU3M0wzMDIuMDE0IDI1OC45MzdDMjk4Ljg0OCAyNjAuNzY0IDI5Ni44OTggMjY0LjE0NCAyOTYuODk4IDI2Ny43OThWMzY5LjM0NkwyNjguMDY1IDM1Mi42OTlDMjY2LjA0MyAzNTEuNTMxIDI2NC43NzYgMzQ5LjM1MyAyNjQuNzc2IDM0Ny4wMTdWMjY5LjY5MVYyNjkuNjkzWk0yMDMuMzkxIDMxNi40NTRDMjA5LjI0NCAyOTQuNjA4IDIyNC44NTQgMjc3Ljk3OCAyNDQuMjc2IDI2OS45OTlWMzU2LjczQzI0NC4yNzYgMzYwLjM4NCAyNDYuMjI2IDM2My43NjMgMjQ5LjM5MiAzNjUuNTkxTDMzNy4zMzcgNDE2LjM2NUwzMDguNTAzIDQzMy4wMTNDMzA2LjQ4MSA0MzQuMTgxIDMwMy45NjEgNDM0LjE4OCAzMDEuOTM5IDQzMy4wMkwyMzQuOTcxIDM5NC4zNTdDMjA4Ljg2OCAzNzguNzg5IDE5NS4xMzggMzQ3LjI2MSAyMDMuMzkxIDMxNi40NTRaTTI0NC43NzUgNDcwLjlDMjI4Ljc4MSA0NTQuOTA2IDIyMi4xODYgNDMzLjA3NSAyMjQuOTg2IDQxMi4yNjRMMzAwLjA5NiA0NTUuNjNDMzAzLjI2MyA0NTcuNDU3IDMwNy4xNjQgNDU3LjQ1NyAzMTAuMzI4IDQ1NS42M0wzOTguMjczIDQwNC44NTZWNDM4LjE0OUMzOTguMjczIDQ0MC40ODUgMzk3LjAyMiA0NDIuNjcxIDM5NC45OTcgNDQzLjgzOUwzMjguMDI5IDQ4Mi41MDJDMzAxLjQ5NSA0OTcuMzIyIDI2Ny4zMjcgNDkzLjQ1MiAyNDQuNzcyIDQ3MC45SDI0NC43NzVaTTQ1MC44OTcgNDQ1Ljk4MkM0NTAuNDY2IDQ3Ni4zNzEgNDMwLjAyOSA1MDQuMDI3IDM5OS4yMiA1MTIuMjgzQzM3Ny4zNzMgNTE4LjEzNiAzNTUuMTY4IDUxMi45MzIgMzM4LjU0NyA1MDAuMTAyTDQxMy42NTkgNDU2LjczOEM0MTYuODI2IDQ1NC45MTEgNDE4Ljc3NSA0NTEuNTMyIDQxOC43NzUgNDQ3Ljg3N1YzNDYuMzI5TDQ0Ny42MDkgMzYyLjk3N0M0NDkuNjMxIDM2NC4xNDUgNDUwLjg5NyAzNjYuMzIzIDQ1MC44OTcgMzY4LjY1OVY0NDUuOTg1VjQ0NS45ODJaTTUxMi4yODIgMzk5LjIyMUM1MDYuNDI5IDQyMS4wNjggNDkwLjgxOSA0MzcuNjk3IDQ3MS4zOTcgNDQ1LjY3NlYzNTguOTQ2QzQ3MS4zOTcgMzU1LjI5MiA0NjkuNDQ4IDM1MS45MTIgNDY2LjI4MSAzNTAuMDg1TDM3OC4zMzYgMjk5LjMxMUw0MDcuMTcgMjgyLjY2M0M0MDkuMTkyIDI4MS40OTUgNDExLjcxMiAyODEuNDg3IDQxMy43MzQgMjgyLjY1NUw0ODAuNzAyIDMyMS4zMThDNTA2LjgwNSAzMzYuODg3IDUyMC41MzYgMzY4LjQxNSA1MTIuMjgyIDM5OS4yMjFaIiBmaWxsPSJibGFjayIvPgo8L3N2Zz4K\" alt=\"OpenAI\" style=\"height:34px\"><\/picture>", "opencode": "<picture><source media=\"(prefers-color-scheme:dark)\" srcset=\"data:image/svg+xml;base64,PHN2ZyB3aWR0aD0iMjQwIiBoZWlnaHQ9IjMwMCIgdmlld0JveD0iMCAwIDI0MCAzMDAiIGZpbGw9Im5vbmUiIHhtbG5zPSJodHRwOi8vd3d3LnczLm9yZy8yMDAwL3N2ZyI+CjxnIGNsaXAtcGF0aD0idXJsKCNjbGlwMF8xNDAxXzg2MjgzKSI+CjxtYXNrIGlkPSJtYXNrMF8xNDAxXzg2MjgzIiBzdHlsZT0ibWFzay10eXBlOmx1bWluYW5jZSIgbWFza1VuaXRzPSJ1c2VyU3BhY2VPblVzZSIgeD0iMCIgeT0iMCIgd2lkdGg9IjI0MCIgaGVpZ2h0PSIzMDAiPgo8cGF0aCBkPSJNMjQwIDBIMFYzMDBIMjQwVjBaIiBmaWxsPSJ3aGl0ZSIvPgo8L21hc2s+CjxnIG1hc2s9InVybCgjbWFzazBfMTQwMV84NjI4MykiPgo8cGF0aCBkPSJNMTgwIDI0MEg2MFYxMjBIMTgwVjI0MFoiIGZpbGw9IiM0QjRCNEIiLz4KPHBhdGggZD0iTTE4MCA2MEg2MFYyNDBIMTgwVjYwWk0yNDAgMzAwSDBWMEgyNDBWMzAwWiIgZmlsbD0iI0VFRUVFRSIvPgo8L2c+CjwvZz4KPGRlZnM+CjxjbGlwUGF0aCBpZD0iY2xpcDBfMTQwMV84NjI4MyI+CjxyZWN0IHdpZHRoPSIyNDAiIGhlaWdodD0iMzAwIiBmaWxsPSJ3aGl0ZSIvPgo8L2NsaXBQYXRoPgo8L2RlZnM+Cjwvc3ZnPgo=\"><img src=\"data:image/svg+xml;base64,PHN2ZyB3aWR0aD0iMjQwIiBoZWlnaHQ9IjMwMCIgdmlld0JveD0iMCAwIDI0MCAzMDAiIGZpbGw9Im5vbmUiIHhtbG5zPSJodHRwOi8vd3d3LnczLm9yZy8yMDAwL3N2ZyI+CjxnIGNsaXAtcGF0aD0idXJsKCNjbGlwMF8xNDAxXzg2Mjc0KSI+CjxtYXNrIGlkPSJtYXNrMF8xNDAxXzg2Mjc0IiBzdHlsZT0ibWFzay10eXBlOmx1bWluYW5jZSIgbWFza1VuaXRzPSJ1c2VyU3BhY2VPblVzZSIgeD0iMCIgeT0iMCIgd2lkdGg9IjI0MCIgaGVpZ2h0PSIzMDAiPgo8cGF0aCBkPSJNMjQwIDBIMFYzMDBIMjQwVjBaIiBmaWxsPSJ3aGl0ZSIvPgo8L21hc2s+CjxnIG1hc2s9InVybCgjbWFzazBfMTQwMV84NjI3NCkiPgo8cGF0aCBkPSJNMTgwIDI0MEg2MFYxMjBIMTgwVjI0MFoiIGZpbGw9IiNEMkQyRDIiLz4KPHBhdGggZD0iTTE4MCA2MEg2MFYyNDBIMTgwVjYwWk0yNDAgMzAwSDBWMEgyNDBWMzAwWiIgZmlsbD0iIzFGMUYxRiIvPgo8L2c+CjwvZz4KPGRlZnM+CjxjbGlwUGF0aCBpZD0iY2xpcDBfMTQwMV84NjI3NCI+CjxyZWN0IHdpZHRoPSIyNDAiIGhlaWdodD0iMzAwIiBmaWxsPSJ3aGl0ZSIvPgo8L2NsaXBQYXRoPgo8L2RlZnM+Cjwvc3ZnPgo=\" alt=\"OpenCode\" style=\"height:20px\"><\/picture>", "github": "<picture><source media=\"(prefers-color-scheme:dark)\" srcset=\"data:image/svg+xml;base64,PHN2ZyB3aWR0aD0iOTgiIGhlaWdodD0iOTYiIHZpZXdCb3g9IjAgMCA5OCA5NiIgZmlsbD0ibm9uZSIgeG1sbnM9Imh0dHA6Ly93d3cudzMub3JnLzIwMDAvc3ZnIj4KPGcgY2xpcC1wYXRoPSJ1cmwoI2NsaXAwXzczMF8yNzEzNikiPgo8cGF0aCBkPSJNNDEuNDM5NSA2OS4zODQ4QzI4LjgwNjYgNjcuODUzNSAxOS45MDYyIDU4Ljc2MTcgMTkuOTA2MiA0Ni45OTAyQzE5LjkwNjIgNDIuMjA1MSAyMS42Mjg5IDM3LjAzNzEgMjQuNSAzMy41OTE4QzIzLjI1NTkgMzAuNDMzNiAyMy40NDczIDIzLjczNDQgMjQuODgyOCAyMC45NTlDMjguNzEwOSAyMC40ODA1IDMzLjg3ODkgMjIuNDkwMiAzNi45NDE0IDI1LjI2NTZDNDAuNTc4MSAyNC4xMTcyIDQ0LjQwNjIgMjMuNTQzIDQ5LjA5NTcgMjMuNTQzQzUzLjc4NTIgMjMuNTQzIDU3LjYxMzMgMjQuMTE3MiA2MS4wNTg2IDI1LjE2OTlDNjQuMDI1NCAyMi40OTAyIDY5LjI4OTEgMjAuNDgwNSA3My4xMTcyIDIwLjk1OUM3NC40NTcgMjMuNTQzIDc0LjY0ODQgMzAuMjQyMiA3My40MDQzIDMzLjQ5NjFDNzYuNDY2OCAzNy4xMzI4IDc4LjA5MzcgNDIuMDEzNyA3OC4wOTM3IDQ2Ljk5MDJDNzguMDkzNyA1OC43NjE3IDY5LjE5MzQgNjcuNjYyMSA1Ni4zNjkxIDY5LjI4OTFDNTkuNjIzIDcxLjM5NDUgNjEuODI0MiA3NS45ODgzIDYxLjgyNDIgODEuMjUyTDYxLjgyNDIgOTEuMjA1MUM2MS44MjQyIDk0LjA3NjIgNjQuMjE2OCA5NS43MDMxIDY3LjA4NzkgOTQuNTU0N0M4NC40MTAyIDg3Ljk1MTIgOTggNzAuNjI4OSA5OCA0OS4xOTE0Qzk4IDIyLjEwNzQgNzUuOTg4MyA2LjY5NTM5ZS0wNyA0OC45MDQzIDQuMzA5ZS0wN0MyMS44MjAzIDEuOTIyNjFlLTA3IC0xLjk0NzllLTA3IDIyLjEwNzQgLTQuMzM0M2UtMDcgNDkuMTkxNEMtNi4yMDYzMWUtMDcgNzAuNDM3NSAxMy40OTQxIDg4LjA0NjkgMzEuNjc3NyA5NC42NTA0QzM0LjI2MTcgOTUuNjA3NCAzNi43NSA5My44ODQ4IDM2Ljc1IDkxLjMwMDhMMzYuNzUgODMuNjQ0NUMzNS40MTAyIDg0LjIxODggMzMuNjg3NSA4NC42MDE2IDMyLjE1NjIgODQuNjAxNkMyNS44Mzk4IDg0LjYwMTYgMjIuMTA3NCA4MS4xNTYzIDE5LjQyNzcgNzQuNzQ0MUMxOC4zNzUgNzIuMTYwMiAxNy4yMjY2IDcwLjYyODkgMTUuMDI1NCA3MC4zNDE4QzEzLjg3NyA3MC4yNDYxIDEzLjQ5NDEgNjkuNzY3NiAxMy40OTQxIDY5LjE5MzRDMTMuNDk0MSA2OC4wNDQ5IDE1LjQwODIgNjcuMTgzNiAxNy4zMjIzIDY3LjE4MzZDMjAuMDk3NyA2Ny4xODM2IDIyLjQ5MDIgNjguOTA2MyAyNC45Nzg1IDcyLjQ0NzNDMjYuODkyNiA3NS4yMjI3IDI4LjkwMjMgNzYuNDY2OCAzMS4yOTQ5IDc2LjQ2NjhDMzMuNjg3NSA3Ni40NjY4IDM1LjIxODcgNzUuNjA1NSAzNy40MTk5IDczLjQwNDNDMzkuMDQ2OSA3MS43NzczIDQwLjI5MSA3MC4zNDE4IDQxLjQzOTUgNjkuMzg0OFoiIGZpbGw9IndoaXRlIi8+CjwvZz4KPGRlZnM+CjxjbGlwUGF0aCBpZD0iY2xpcDBfNzMwXzI3MTM2Ij4KPHJlY3Qgd2lkdGg9Ijk4IiBoZWlnaHQ9Ijk2IiBmaWxsPSJ3aGl0ZSIvPgo8L2NsaXBQYXRoPgo8L2RlZnM+Cjwvc3ZnPgo=\"><img src=\"data:image/svg+xml;base64,PHN2ZyB3aWR0aD0iOTgiIGhlaWdodD0iOTYiIHZpZXdCb3g9IjAgMCA5OCA5NiIgZmlsbD0ibm9uZSIgeG1sbnM9Imh0dHA6Ly93d3cudzMub3JnLzIwMDAvc3ZnIj4KPGcgY2xpcC1wYXRoPSJ1cmwoI2NsaXAwXzczMF8yNzEyNikiPgo8cGF0aCBkPSJNNDEuNDM5NSA2OS4zODQ4QzI4LjgwNjYgNjcuODUzNSAxOS45MDYyIDU4Ljc2MTcgMTkuOTA2MiA0Ni45OTAyQzE5LjkwNjIgNDIuMjA1MSAyMS42Mjg5IDM3LjAzNzEgMjQuNSAzMy41OTE4QzIzLjI1NTkgMzAuNDMzNiAyMy40NDczIDIzLjczNDQgMjQuODgyOCAyMC45NTlDMjguNzEwOSAyMC40ODA1IDMzLjg3ODkgMjIuNDkwMiAzNi45NDE0IDI1LjI2NTZDNDAuNTc4MSAyNC4xMTcyIDQ0LjQwNjIgMjMuNTQzIDQ5LjA5NTcgMjMuNTQzQzUzLjc4NTIgMjMuNTQzIDU3LjYxMzMgMjQuMTE3MiA2MS4wNTg2IDI1LjE2OTlDNjQuMDI1NCAyMi40OTAyIDY5LjI4OTEgMjAuNDgwNSA3My4xMTcyIDIwLjk1OUM3NC40NTcgMjMuNTQzIDc0LjY0ODQgMzAuMjQyMiA3My40MDQzIDMzLjQ5NjFDNzYuNDY2OCAzNy4xMzI4IDc4LjA5MzcgNDIuMDEzNyA3OC4wOTM3IDQ2Ljk5MDJDNzguMDkzNyA1OC43NjE3IDY5LjE5MzQgNjcuNjYyMSA1Ni4zNjkxIDY5LjI4OTFDNTkuNjIzIDcxLjM5NDUgNjEuODI0MiA3NS45ODgzIDYxLjgyNDIgODEuMjUyTDYxLjgyNDIgOTEuMjA1MUM2MS44MjQyIDk0LjA3NjIgNjQuMjE2OCA5NS43MDMxIDY3LjA4NzkgOTQuNTU0N0M4NC40MTAyIDg3Ljk1MTIgOTggNzAuNjI4OSA5OCA0OS4xOTE0Qzk4IDIyLjEwNzQgNzUuOTg4MyA2LjY5NTM5ZS0wNyA0OC45MDQzIDQuMzA5ZS0wN0MyMS44MjAzIDEuOTIyNjFlLTA3IC0xLjk0NzllLTA3IDIyLjEwNzQgLTQuMzM0M2UtMDcgNDkuMTkxNEMtNi4yMDYzMWUtMDcgNzAuNDM3NSAxMy40OTQxIDg4LjA0NjkgMzEuNjc3NyA5NC42NTA0QzM0LjI2MTcgOTUuNjA3NCAzNi43NSA5My44ODQ4IDM2Ljc1IDkxLjMwMDhMMzYuNzUgODMuNjQ0NUMzNS40MTAyIDg0LjIxODggMzMuNjg3NSA4NC42MDE2IDMyLjE1NjIgODQuNjAxNkMyNS44Mzk4IDg0LjYwMTYgMjIuMTA3NCA4MS4xNTYzIDE5LjQyNzcgNzQuNzQ0MUMxOC4zNzUgNzIuMTYwMiAxNy4yMjY2IDcwLjYyODkgMTUuMDI1NCA3MC4zNDE4QzEzLjg3NyA3MC4yNDYxIDEzLjQ5NDEgNjkuNzY3NiAxMy40OTQxIDY5LjE5MzRDMTMuNDk0MSA2OC4wNDQ5IDE1LjQwODIgNjcuMTgzNiAxNy4zMjIzIDY3LjE4MzZDMjAuMDk3NyA2Ny4xODM2IDIyLjQ5MDIgNjguOTA2MyAyNC45Nzg1IDcyLjQ0NzNDMjYuODkyNiA3NS4yMjI3IDI4LjkwMjMgNzYuNDY2OCAzMS4yOTQ5IDc2LjQ2NjhDMzMuNjg3NSA3Ni40NjY4IDM1LjIxODcgNzUuNjA1NSAzNy40MTk5IDczLjQwNDNDMzkuMDQ2OSA3MS43NzczIDQwLjI5MSA3MC4zNDE4IDQxLjQzOTUgNjkuMzg0OFoiIGZpbGw9ImJsYWNrIi8+CjwvZz4KPGRlZnM+CjxjbGlwUGF0aCBpZD0iY2xpcDBfNzMwXzI3MTI2Ij4KPHJlY3Qgd2lkdGg9Ijk4IiBoZWlnaHQ9Ijk2IiBmaWxsPSJ3aGl0ZSIvPgo8L2NsaXBQYXRoPgo8L2RlZnM+Cjwvc3ZnPgo=\" alt=\"GitHub\" style=\"height:20px\"><\/picture>"};
+const MARK = '<svg class="logo-mark" xmlns="http://www.w3.org/2000/svg" viewBox="1.2 5.6 29.6 20.8" width="32" height="22" aria-hidden="true"><g fill="none" stroke-width="3" stroke-linecap="round"><path class="lm-mid" stroke="#a99be0" d="M9 16 H23"/><path class="lm-top" stroke="#e8875a" d="M8 16 C11 16 11.5 7.5 16 7.5 C20.5 7.5 21 16 24 16"/><path class="lm-bot" stroke="#34d399" d="M8 16 C11 16 11.5 24.5 16 24.5 C20.5 24.5 21 16 24 16"/><path class="lm-in" stroke="#d7af87" stroke-width="4.8" d="M3.8 16 H9"/><path class="lm-bot" stroke="#34d399" stroke-width="4.8" d="M23 16 H28.2"/></g></svg>';
+const T = {
+  claude:{name:"Claude Code",maker:"Anthropic",sub:"Claude plan, API key or your cloud",terms:"Anthropic Commercial Terms",account:"Claude",
+    button:"Sign in to Claude",done:"Signed in to Claude",plan:"Uses your Claude Pro, Max or Team plan.",bill:"Billed per use to your Claude Console account, not your plan."},
+  codex:{name:"Codex",maker:"OpenAI",sub:"ChatGPT plan or API key",terms:"Apache License 2.0",account:"OpenAI",
+    button:"Sign in with ChatGPT",done:"Signed in with ChatGPT",plan:"Uses your ChatGPT plan.",bill:"Billed per use to your OpenAI platform account, not your ChatGPT plan."},
+  opencode:{name:"OpenCode",maker:"Anomaly",sub:"Runs on the model provider you choose",terms:"MIT License",account:"your provider"},
+  antigravity:{name:"Antigravity",maker:"Google",sub:"Google account or Gemini API key",terms:"Google Antigravity Terms",account:"Google",
+    button:"Sign in with Google",done:"Signed in with Google",plan:"Uses your Google account.",bill:"Billed per use to your Google AI Studio project."},
+};
+const IDS = Object.keys(T);
+const CLOUDS = {
+  bedrock:{name:"Amazon Bedrock",field:"AWS region",ph:"us-east-1"},
+  vertex:{name:"Google Vertex AI",field:"Google Cloud project ID",ph:"my-project",field2:"Region",ph2:"global"},
+  foundry:{name:"Microsoft Foundry",field:"Foundry resource name",ph:"my-resource"},
+  ocvertex:{name:"Google Vertex AI",field:"Google Cloud project ID",ph:"my-project"},
+  azure:{name:"Azure OpenAI",field:"Azure resource name",ph:"my-resource"},
+};
+const MODELS = {openrouter:"OpenRouter",anthropic:"Anthropic",openai:"OpenAI",ocvertex:"Google Vertex AI",azure:"Azure OpenAI"};
+const STEPS = ["Tools","Sign in","Permissions","Project"];
+const opt = {none:false, fail:false, sso:false};
+let s, stand = [];
+
+const installedAtStart = id => !opt.none && id === "codex";
+const freshTool = id => ({state: installedAtStart(id) ? "signedout" : "install", how:"", cloud:"bedrock", model:"openrouter", via:""});
+const chosen = () => IDS.filter(id => s.picks.includes(id));
+const isReady = id => s.tools[id] && s.tools[id].state === "ready";
+const hasCli = id => s.tools[id] && s.tools[id].state !== "install" && s.tools[id].state !== "notinstalled";
+const esc = v => String(v).replace(/[&<>"]/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]));
+const btn = (label, act, cls="secondary", extra="") => `<button type="button" class="${cls==="link"||cls==="" ? cls : "btn btn-"+cls}" data-act="${act}" ${extra}>${label}</button>`;
+const quiet = (label, act) => btn(label, act, "quiet");
+/* Stand-ins for the world outside the app: they go to the dock, never into the window. */
+const fake = (text, buttons) => { stand.push(`<span>${text}</span>${buttons}`); return ""; };
+const demoBtn = (label, act) => btn(label, act, "");
+/* Official logos, unaltered: the light and dark files, shown by theme. */
+function logo(name, height){
+  const dark = ICONS[name].match(/srcset="([^"]+)"/)[1];
+  const light = ICONS[name].match(/<img src="([^"]+)"/)[1];
+  return `<img class="lt" src="${light}" alt="" style="height:${height}px"><img class="dk" src="${dark}" alt="" style="height:${height}px">`;
+}
+const HEIGHT = {codex:36, opencode:19, github:18};
+const icon = id => `<span class="mk" aria-hidden="true">${id==="claude"||id==="antigravity" ? `<span class="letter">${T[id].name[0]}</span>` : logo(id, HEIGHT[id])}</span>`;
+const svg = d => `<span class="mk" aria-hidden="true"><svg class="ico" viewBox="0 0 24 24">${d}</svg></span>`;
+const FOLDER = '<path d="M3 6.5a1.5 1.5 0 0 1 1.5-1.5H9l2 2.5h8.5A1.5 1.5 0 0 1 21 9v8.5a1.5 1.5 0 0 1-1.5 1.5h-15A1.5 1.5 0 0 1 3 17.500z"/>';
+const LINK = '<path d="M10 14a4 4 0 0 0 5.7 0l3-3A4 4 0 0 0 13 5.3l-1 1M14 10a4 4 0 0 0-5.700 0l-3 3A4 4 0 0 0 11 18.700l1-1"/>';
+const join = list => list.length < 2 ? list.join("") : list.slice(0,-1).join(", ") + " and " + list.at(-1);
+
+/* ---------- frame ---------- */
+const brand = () => `<span class="logo" role="img" aria-label="brindle">${MARK}brindle</span>`;
+const wide = (label, act, kind="secondary", extra="") => `<button type="button" class="btn btn-${kind} w" data-act="${act}" ${extra}>${label}</button>`;
+const tagged = (html, id) => html.replace("<button ", `<button data-k="${id}" `);
+
+function side(){
+  if(s.step === 4) return `<nav class="side" aria-label="Sessions">${brand()}<div class="new"><b>Sessions</b>${btn("+ New session","noop")}</div><p class="group">${esc(s.proj.name)}</p><p class="empty">No sessions yet</p></nav>`;
+  if(s.step === 5){
+    const n = s.stage;
+    const tree = [["supervisor", n < 1 ? "planning" : n > 3 ? "done" : "watching",""],
+      ["developer", n < 1 ? "pending" : n < 2 ? "working" : "reported","kid"],["developer", n < 1 ? "pending" : n < 2 ? "working" : "reported","kid"],
+      ["reviewer", n < 2 ? "pending" : n < 3 ? "reviewing" : "done","kid"]];
+    return `<nav class="side" aria-label="Sessions">${brand()}<div class="new"><b>Sessions</b></div><p class="group">Practice repo</p><ul class="tree">${tree.map(([a,b,c])=>`<li class="${c}"><span>${a}</span><span>${b}</span></li>`).join("")}</ul></nav>`;
+  }
+  const result = [chosen().length > 1 ? chosen().length + " tools" : join(chosen().map(id => T[id].name)), chosen().filter(isReady).length + " of " + chosen().length + " ready", LEVELS[s.preset].name, ""];
+  const items = STEPS.map((n,i) => {
+    const done = i < s.step, now = i === s.step;
+    const inner = `<span class="m" aria-hidden="true">${done?"✓":i+1}</span><span>${n}</span><span class="r">${done ? result[i] : ""}</span>`;
+    return `<li>${done ? `<button type="button" class="step done" data-k="step${i}" data-act="goto:${i}">${inner}</button>` : `<span class="step ${now?"now":""}" data-k="step${i}" ${now?'aria-current="step"':""}>${inner}</span>`}</li>`;
+  }).join("");
+  return `<nav class="side" aria-label="Setup">${brand()}<p class="group">Setup</p><ol class="steps">${items}</ol></nav>`;
+}
+function frame(head, body, foot){
+  return `${side()}<main class="page"><div class="scroll"><div class="col">${head}${body}</div></div>${foot ? `<div class="footbar">${foot}</div>` : ""}</main>`;
+}
+const heading = (title, lede, count) => `<div class="head" data-k="head"><h1>${title}</h1>${count?`<span class="count">${count}</span>`:""}</div>${lede?`<p class="lede">${lede}</p>`:""}`;
+/* One grid on every step: Back bottom left, the note, the main action bottom right. */
+function footer(say, primary, back=true){
+  return `<div class="foot">${back ? `<button type="button" class="btn btn-quiet back" data-k="back" data-act="back">Back</button>` : ""}<span class="say">${say}</span>${primary.replace("<button ", '<button data-k="go" ').replace('class="btn ', 'class="go btn ')}</div>`;
+}
+
+/* ---------- 1. choose ---------- */
+function choose(){
+  const rows = IDS.map(id => {
+    const on = s.picks.includes(id), here = hasCli(id) || installedAtStart(id);
+    const [tone, mark, word] = here ? ["here","✓","On this Mac"] : on ? ["will","","Will install"] : ["","","Not installed"];
+    const inst = `<span class="inst ${tone}"><i aria-hidden="true">${mark}</i><span>${word}</span></span>`;
+    return `<div class="row"><button type="button" class="line pick" data-k="pick-${id}" data-act="pick:${id}" role="checkbox" aria-checked="${on}"><span class="box" aria-hidden="true">✓</span>${icon(id)}<span class="name">${T[id].name}</span><span class="meta grow">${T[id].sub}</span>${inst}</button></div>`;
+  }).join("");
+  const need = chosen().filter(id => !hasCli(id) && !installedAtStart(id));
+  const terms = need.length ? `<p class="terms">brindle runs each maker’s own installer. Installing accepts ${need.map(id => btn(T[id].terms,"noop","link")).join(", ")}.</p>` : "";
+  const n = s.picks.length;
+  const label = !n || !need.length ? "Continue" : `Install ${need.length === 1 ? T[need[0]].name : need.length + " tools"}`;
+  return frame(heading("Choose your coding tools", "brindle runs them for you. You can add others later in Settings."),
+    `<div class="rows">${rows}</div>${terms}`,
+    footer(n ? "" : "Pick at least one.", wide(label,"start","primary", n?"":"disabled"), false));
+}
+
+/* ---------- 2. sign in ---------- */
+function enterSetup(){
+  chosen().forEach(id => { if(!s.tools[id] || s.tools[id].state === "notinstalled") s.tools[id] = freshTool(id); });
+  s.step = 1;
+  if(!s.open.some(id => s.picks.includes(id))){
+    const first = chosen().find(id => s.tools[id].state === "signedout");
+    s.open = first ? [first] : [];
+  }
+}
+const installing = () => chosen().find(id => s.tools[id].state === "install");
+
+function toolStatus(id){
+  const t = s.tools[id];
+  if(t.state === "install") return installing() === id ? ['wait','Installing'] : ['','Waiting to install'];
+  if(t.state === "notinstalled") return ['','Not installed'];
+  if(t.state === "waiting") return ['wait', t.how==="cloud" ? "Waiting for your cloud" : "Waiting for browser"];
+  if(t.state === "failed") return ['bad','Didn’t connect'];
+  if(t.state === "ready") return ['ok','Ready'];
+  return ['','Not signed in'];
+}
+function methods(id){
+  if(id === "claude") return [...(opt.sso ? [["sso","Company SSO"]] : []), ["plan","Claude plan"], ["console","API billing"], ["apikey","API key"], ["cloud","Your cloud"]];
+  if(id === "codex") return [["plan","ChatGPT plan"], ["code","With a code"], ["apikey","API key"]];
+  if(id === "antigravity") return [["plan","Google account"], ["apikey","Gemini API key"]];
+  return Object.entries(MODELS);
+}
+function methodOf(id){
+  const t = s.tools[id];
+  if(id === "opencode") return t.model;
+  return t.method || (id === "claude" && opt.sso ? "sso" : "plan");
+}
+/* The three lines of an open tool: how, then what to do (its one button always at the right), then the small print. */
+function panel(id, lead){
+  const t = s.tools[id], x = T[id], m = methodOf(id);
+  const mainKind = lead ? "primary" : "secondary";
+  const act = (label, verb, kind=mainKind, extra="") => tagged(wide(label, verb+":"+id, kind, extra), "do-"+id);
+  const link = (label, verb, slot=0) => tagged(quiet(label, verb+":"+id), `x${slot}-${id}`);
+  const usesKey = m === "apikey" || (id === "opencode" && t.usekey);
+  const usesCloud = m === "cloud" || (id === "opencode" && (m === "ocvertex" || m === "azure"));
+  const seg = `<div class="seg" role="radiogroup" aria-label="${id==="opencode"?"Model provider":"How to sign in"}">${methods(id).map(([k,n]) => `<button type="button" role="radio" aria-checked="${m===k}" data-k="m-${id}-${k}" data-act="method:${id}.${k}">${n}</button>`).join("")}</div>`;
+  let what = "", button = "", extras = "";
+  if(t.state === "ready"){
+    what = `<span>${t.via}.</span>`;
+    button = act("Change","change","secondary");
+  } else if(t.state === "waiting"){
+    button = act("Cancel","cancel","secondary");
+    if(m === "code"){
+      what = `<span class="code">ABCD-12345</span>${btn("Open page ↗","noop")}`;
+      extras = `<span class="note" style="margin-left:8px">Open the page and enter this code.</span>`;
+    } else if(t.paste){
+      what = `<input class="field" aria-label="Code from the browser" placeholder="Paste the code from the browser">`;
+      button = act("Submit code","approve");
+      extras = link("Back to the browser","nopaste") + link("Cancel","cancel",1);
+    } else {
+      const msg = usesCloud ? "Finish signing in to your cloud in the browser." : `Finish signing in to ${x.account} in your browser.`;
+      what = `<span class="spin"></span><span role="status">${msg}</span>`;
+      extras = (id==="claude" && !usesCloud ? link("I was given a code","pastecode") : "") + link("Open browser again","noop",1) + link("Copy sign-in link","noop",2);
+    }
+    fake("Stands in for the browser.", demoBtn("Approve in browser","approve:"+id));
+  } else if(t.state === "failed"){
+    what = `<span class="err" role="alert">${usesKey ? "The provider rejected this key. Check you copied all of it." : "The sign-in didn’t finish, or used a different account."}</span>`;
+    button = act("Try again","cancel");
+    extras = link("Show details","noop");
+  } else if(usesKey){
+    const maker = id==="claude" ? "Anthropic" : id==="codex" ? "OpenAI" : id==="antigravity" ? "Gemini" : MODELS[t.model];
+    what = `<label><span class="lab">${maker} API key</span><input class="field" id="apikey-${id}" data-kind="apikey" data-tool="${id}" type="password" autocomplete="off" placeholder="Paste your key"></label>`;
+    button = act("Save key","savekey",mainKind,"disabled");
+    extras = id === "opencode" ? link("Use browser sign-in","nokey") : `<span class="note">${x.bill}</span>`;
+    fake("No key needed.", demoBtn("Fill a sample key","samplekey:"+id));
+  } else if(usesCloud){
+    const cloud = id === "opencode" ? m : t.cloud;
+    const c = CLOUDS[cloud];
+    const f = (label, ph, n) => `<label><span class="lab">${label}</span><input class="field" id="c${n}-${id}" placeholder="${ph}"></label>`;
+    const pick = id === "claude" ? `<label><span class="lab">Cloud</span><select class="field" data-kind="cloud" data-tool="${id}" id="cloud-${id}">${["bedrock","vertex","foundry"].map(k=>`<option value="${k}" ${k===cloud?"selected":""}>${CLOUDS[k].name}</option>`).join("")}</select></label>` : "";
+    what = pick + f(c.field, c.ph, 1) + (c.field2 ? f(c.field2, c.ph2, 2) : "");
+    button = act("Sign in to cloud","cloudgo");
+    extras = `<span class="note">Uses your cloud’s own command-line sign-in. Your cloud bills you.</span>`;
+  } else {
+    const label = m === "sso" ? "Sign in with SSO" : m === "console" ? "Sign in to Console" : m === "code" ? "Get a code" : id === "opencode" ? "Sign in" : x.button;
+    const say = m === "sso" ? "Your organization uses single sign-on." : m === "console" ? x.bill : m === "code" ? "Sign in on any device with a short code."
+      : id === "opencode" ? "Signs in to " + MODELS[t.model] + " in your browser." : x.plan + (id === "antigravity" ? " Antigravity shares its settings with your own copy, in ~/.gemini." : "");
+    what = `<span>${say}</span>`;
+    button = act(label, "signin");
+    if(id === "opencode") extras = link("Paste an API key instead","usekey");
+  }
+  return `<div class="panel">${seg}<div class="do"><div class="what">${what}</div>${button}</div><div class="extras">${extras}</div></div>`;
+}
+function setup(){
+  const list = chosen();
+  s.open = s.open.filter(id => list.includes(id) && hasCli(id));
+  const lead = s.open.at(-1);
+  let mainTaken = false;
+  const rows = list.map(id => {
+    const t = s.tools[id], open = s.open.includes(id);
+    const [tone, label] = open && t.state === "waiting" ? ["",""] : toolStatus(id);
+    const slot = (text, verb) => tagged(btn(text, verb+":"+id), "slot-"+id);
+    let action = "", extra = "", meta = "";
+    if(t.state === "install"){
+      if(installing() === id){
+        action = slot("Skip","skipinstall");
+        extra = quiet("Show log","noop");
+        meta = `Running ${T[id].maker}’s installer`;
+        fake("The download happens outside this demo.", demoBtn("Finish the install","installed"));
+      }
+    }
+    else if(t.state === "notinstalled") action = slot("Install","reinstall");
+    else if(open) action = slot("Close","close");
+    else if(t.state === "ready"){ action = slot("Change","reopen"); meta = t.via; }
+    else action = slot(t.state === "failed" ? "Fix" : t.state === "waiting" ? "Show" : "Sign in", "open");
+    const body = open ? panel(id, id === lead) : "";
+    if(open && id === lead && body.includes("btn-primary")) mainTaken = true;
+    const bar = t.state === "install" && installing() === id ? '<div class="bar"><i></i></div>' : "";
+    return `<div class="row" data-tool="${id}"><div class="line" data-k="row-${id}">${icon(id)}<span class="name">${T[id].name}</span><span class="meta grow">${meta}</span><span class="st ${tone}">${label}</span>${extra}<span class="slot">${action}</span></div>${body}${bar}</div>`;
+  }).join("");
+  const ready = list.filter(isReady), inst = list.filter(hasCli), busy = !!installing();
+  const kind = mainTaken ? "secondary" : "primary";
+  let say, primary;
+  if(busy){ say = "You can sign in to installed tools while this runs."; primary = wide("Continue","toperm",kind,"disabled"); }
+  else if(!inst.length){ say = "Nothing is installed, so agents can’t run."; primary = wide("Choose tools","goto:0",kind); }
+  else if(!ready.length){ say = "Agents can’t run until one tool is signed in. Setup will open again next time."; primary = wide("Sign in later","toperm"); }
+  else {
+    const left = list.filter(id => !isReady(id)).map(id => T[id].name);
+    say = left.length ? `You can finish ${join(left)} later in Settings.` : "";
+    primary = wide("Continue","toperm",kind);
+  }
+  return frame(heading("Sign in to your tools", "With browser sign-in, brindle never sees your password.", `${ready.length} of ${list.length} ready`),
+    `<div class="rows">${rows}</div>`, footer(say, primary));
+}
+
+/* ---------- 3. permissions ---------- */
+const LEVELS = {
+  autonomous:{name:"Autonomous",about:"Agents work from start to finish and you review the result. Commands run without asking, including ones that reach the network, so use it on code and machines you’re comfortable with."},
+  permissive:{name:"Permissive",about:"Normal work inside the project runs. Unfamiliar commands, pushes and the web ask you first."},
+  standard:{name:"Standard",about:"Agents look around and run tests freely. Changing or committing files asks you first. Good while you’re getting to know brindle."},
+  secure:{name:"Secure",about:"For sensitive code. A yes lasts 15 minutes at most. Also blocked: files git doesn’t track yet, reading files outside the project, and other connected (MCP) tools."},
+};
+/* Checked against the engine's decide() for all four presets: work that behaves alike at every level is one row. */
+const GROUPS = [
+  ["Look and test", "ls, search, git status. npm, Python, Docker, AWS, gh, which can also publish or delete.", [1,1,1,0]],
+  ["Edit and commit", "Files inside the project.", [1,1,0,0]],
+  ["Reach further", "Other commands (rm, pip install, ./build.sh), files outside the project, the web, pushing a work branch, printing a .env file in the terminal.", [1,0,0,0]],
+];
+const mark = runs => `<span class="mark ${runs?"run":"ask"}" aria-hidden="true"></span>`;
+function permissions(){
+  const names = Object.keys(LEVELS), at = names.indexOf(s.preset);
+  const head = names.map(n => { const on = n === s.preset;
+    return `<th scope="col"><button type="button" class="lv" role="radio" aria-checked="${on}" tabindex="${on?0:-1}" data-k="lv-${n}" data-act="preset:${n}"><b>${LEVELS[n].name}</b><span>${n==="autonomous" ? "Recommended" : ""}</span></button></th>`; }).join("");
+  const rows = GROUPS.map(([what,eg,v],r) => `<tr data-k="group${r}"><th scope="row"><b>${what}</b><small>${eg}</small></th>${v.map((x,i) => `<td class="${i===at?"sel":""}" data-act="preset:${names[i]}">${mark(x)}<span class="sr">${x?"Runs":"Asks"}</span></td>`).join("")}</tr>`).join("");
+  return frame(heading("How often should agents check with you?"),
+    `<div role="radiogroup" aria-label="Permission level"><table class="levels"><colgroup><col class="what"><col><col><col><col></colgroup><thead><tr><td></td>${head}</tr></thead><tbody>${rows}</tbody></table></div>
+     <div class="key-line" aria-hidden="true"><span>${mark(1)}Runs on its own</span><span>${mark(0)}Asks you first</span></div>
+     <dl class="always" data-k="always"><dt>Always asks</dt><dd>Pushing to main or a release branch.</dd><dt>Always blocked</dt><dd>Force push or throwing away commits, reading your SSH or AWS keys, opening a .env file directly, deleting your home or a top folder.</dd></dl>
+     <p class="about" aria-live="polite"><b>${LEVELS[s.preset].name}.</b> ${LEVELS[s.preset].about}</p>
+     ${s.preset==="autonomous" ? "" : `<p class="warn">Not every “asks” is enforced yet: Claude Code and Codex can run some of these without asking you.</p>`}`,
+    footer("Change it any time in Settings › Permissions.", wide("Use "+LEVELS[s.preset].name,"toproj","primary")));
+}
+
+/* ---------- 4. project ---------- */
+const cloneName = url => url.trim().replace(/\/+$/,"").replace(/\.git$/,"").split(/[\/:]/).pop() || "";
+const goodUrl = url => /^(https:\/\/[^\s/]+\/\S+|ssh:\/\/\S+|git@[^\s:]+:\S+)$/.test(url.trim());
+function github(){
+  const at = (html, n) => tagged(html, n);
+  const connected = s.gh === "done";
+  const corner = connected ? '<span class="st ok w" data-k="gh-main">Connected</span>'
+    : s.gh ? at(wide("Cancel","ghcancel"),"gh-main")
+    : at(wide("Connect GitHub","ghstart", s.proj ? "secondary" : "primary", s.cloning ? "disabled" : ""),"gh-main");
+  let sub = "Optional", mid = "<span>Clone your private repositories over HTTPS.</span>", links = `<span class="note">Public repositories clone without it.</span>`;
+  if(connected){ mid = `<span>${s.ghDone}. Your private repositories clone over HTTPS.</span>`; links = ""; }
+  if(s.gh === "code"){
+    mid = `<span class="code">WDJB-MJHT</span>${btn("Open GitHub ↗","noop")}<span class="spin" role="status" aria-label="Waiting for GitHub"></span>`;
+    sub = "Enter this code on GitHub";
+    links = at(quiet("Use my GitHub CLI sign-in","ghcli"),"gh-x0") + at(quiet("Paste a token instead","ghtoken"),"gh-x1");
+    fake("Code sign-in needs brindle’s GitHub app, not set up yet.", demoBtn("Approve on GitHub","ghok"));
+  }
+  if(s.gh === "token"){
+    mid = `<label><input class="field" id="token" aria-label="Fine-grained token" type="password" autocomplete="off" placeholder="Paste the token"></label>${at(wide("Save token","ghsave","secondary","disabled"),"gh-save")}`;
+    sub = `Fine-grained token from ${btn("GitHub’s filled-in form","noop","link")}`;
+    links = at(quiet("Use my GitHub CLI sign-in","ghcli"),"gh-x0") + at(quiet("Use a code instead","ghstart"),"gh-x1");
+    fake("No token needed.", demoBtn("Fill a sample token","sampletoken"));
+  }
+  return `<section class="gh" data-k="gh" aria-label="GitHub"><div class="top"><span class="mk" aria-hidden="true">${logo("github", 28)}</span><div class="grow"><h2>GitHub</h2><p class="sub">${sub}</p></div>${corner}</div><div class="mid">${mid}</div><div class="links">${links}</div></section>`;
+}
+function sources(){
+  const p = s.proj;
+  /* Clone: the field and its button; once cloned, the project in their place, the button's spot kept. */
+  let clone;
+  const row = (k, ico, body, button) => `<div class="row src${k==="folder"?" short":""}" data-k="src-${k}">${svg(ico)}<div class="grow">${body}</div>${tagged(button,"btn-"+k)}</div>`;
+  if(p && p.kind === "clone"){
+    clone = row("clone", LINK, `<h2>${esc(p.name)}</h2><p class="one">Saved in <span class="path">${esc(p.path)}</span></p><p class="one">From <span class="path">${esc(p.url)}</span></p>`, wide("Change","unpick"));
+  } else if(s.cloning){
+    fake("git runs outside this demo.", demoBtn("Finish the clone","cloned"));
+    clone = row("clone", LINK, `<h2>Cloning ${esc(cloneName(s.url))}</h2><p class="one path">${esc(s.url)}</p>`, wide("Cancel","clonecancel")).replace('</div><button', '<div class="bar"><i></i></div></div><button').replace('class="grow"','class="grow" style="position:relative;height:60px"');
+  } else {
+    const name = cloneName(s.url);
+    const under = s.urlError ? '<p class="one" style="color:var(--fail)" role="alert">Use an https://, ssh:// or git@ address.</p>'
+      : `<p class="one">${btn("Change folder…","parent","link",'data-k="parent"')} &nbsp;Into <span class="path" id="dest">${esc(s.parent)}${name?"/"+esc(name):""}</span></p>`;
+    clone = `<form id="clone" novalidate>${row("clone", LINK, `<h2>Clone a repository</h2><input class="field" id="url" aria-label="Repository address" placeholder="https://github.com/you/project" value="${esc(s.url)}">${under}`,
+      `<button type="submit" class="btn btn-secondary w" id="clonebtn" ${s.url.trim()?"":"disabled"}>Clone</button>`)}</form>`;
+  }
+  let folder;
+  if(p && p.kind !== "clone"){
+    const note = p.kind === "nogit" ? '<p class="sap">brindle needs git so each agent can work on its own branch. Setting it up leaves your files as they are.</p>'
+      : p.kind === "inited" ? '<p class="sap">Git is set up. Commit your files before agents start: an agent on its own branch won’t see them yet.</p>'
+      : "<p>Uses git. brindle works in it where it is.</p>";
+    folder = row("folder", FOLDER, `<h2 class="one">${esc(p.name)} <span class="path" style="color:var(--ink-3);font-weight:400">${esc(p.path)}</span></h2>${note}`, wide("Change","unpick"));
+  } else {
+    if(s.picking) fake("Stands in for the Mac folder picker:", demoBtn("my-app (git)","folder:git") + demoBtn("old-scripts (no git)","folder:nogit"));
+    folder = row("folder", FOLDER, "<h2>Open a folder</h2><p>brindle works in it where it is. macOS may ask you to allow it.</p>", wide("Choose folder…","picking","secondary", s.cloning ? "disabled" : ""));
+  }
+  return `<div class="rows" style="margin-top:12px;border-top:0">${clone}${folder}</div>`;
+}
+function project(){
+  const p = s.proj;
+  const ready = chosen().filter(isReady).length;
+  const demo = `<div class="demo-row" data-k="demo">${svg(PLAY).replace('class="ico"','class="ico play"')}<div class="grow"><h2>Practice run</h2><p>${ready ? "brindle’s own sample project: two developers fix it. A few minutes." : "Sign in to a tool to run it."}</p></div>${tagged(wide("Watch demo","practice","secondary", ready?"":"disabled"),"demo-btn")}</div>`;
+  let go;
+  if(p && p.kind === "nogit") go = wide("Set up git","gitinit","primary");
+  else go = wide(p ? "Start in "+esc(p.name) : "Start session","finish", p ? "primary" : "secondary", p ? "" : "disabled");
+  return frame(heading("Pick a project", "A folder of code. Each agent works on its own branch of it."),
+    github() + sources() + demo,
+    footer(p ? "Nothing runs until you send your first message." : "Clone or open one to start.", go));
+}
+
+/* ---------- practice run (app/src/screens/Onboarding/Demo.tsx) ---------- */
+const STAGES = [
+  ["Plan","The supervisor splits a two-part goal"],
+  ["Build","Two developers fix the failing tests side by side"],
+  ["Review","A reviewer checks each branch"],
+  ["Merge","Both branches merge, tests pass"],
+];
+let ticker = 0;
+function startPractice(){
+  s.from = s.step; s.step = 5; s.stage = 0; s.picking = false;
+  clearInterval(ticker);
+  ticker = setInterval(() => { s.stage++; if(s.stage >= STAGES.length) clearInterval(ticker); if(s.step === 5) render(); }, 2200);
+}
+function practice(){
+  const rows = STAGES.map(([n,what],i) => {
+    const st = i < s.stage ? '<span class="st ok">Done</span>' : i === s.stage ? '<span class="st wait">Working</span>' : '<span class="st">Waiting</span>';
+    return `<div class="row"><div class="line" data-k="stage${i}"><span class="stage">${n}</span><span class="meta grow" style="display:block;white-space:normal">${what}</span>${st}</div></div>`;
+  }).join("");
+  const over = s.stage >= STAGES.length;
+  if(!over) fake("Plays on its own.", demoBtn("Skip to the end","skipdemo"));
+  return frame(heading("Practice run", "brindle’s own sample project, with two failing test files. Your code isn’t touched.", over ? "Done" : "Running"),
+    `<div class="rows goal">${rows}</div>`,
+    footer(over ? "That’s a session from start to finish." : "It runs on the tool you signed in to.", wide(s.from === 3 ? "Pick your project" : "Back to session","back", over?"primary":"secondary", over?"":"disabled")));
+}
+
+/* ---------- done: New session ---------- */
+function done(){
+  const ready = chosen().filter(isReady);
+  const body = ready.length
+    ? `<div class="composer"><div class="ask-in">What should brindle work on? Describe the task…</div><div class="bar2"><span class="chipb">${esc(s.proj.name)}</span><span class="chipb">${T[ready[0]].name}</span><span class="grow"></span>${btn("Send","noop","primary","disabled")}</div></div>
+       <p class="note">Setup is done. ${join(ready.map(id=>T[id].name))} ${ready.length>1?"are":"is"} ready. ${LEVELS[s.preset].name} permissions.</p>
+       <div class="practice"><div class="grow"><b style="font-weight:600">Practice run</b><p>Watch two developers fix a sample repo, a few minutes.</p></div>${btn("Watch","practice")}</div>`
+    : `<p class="warn-block"><b>Sign in to a tool first.</b> Agents can’t run until one is ready.</p><div style="margin-top:12px">${btn("Finish setup","goto:1","primary")}</div>`;
+  return frame(heading("Start a session", "Say what you want done. The supervisor plans it and hands out the work."), body, "");
+}
+
+/* ---------- state, render and events ---------- */
+const PLAY = '<path d="M8 5.500v13l10-6.500z"/>';
+const app = document.getElementById("app");
+const dock = document.getElementById("stand");
+function reset(){
+  clearInterval(ticker);
+  s = {step:0, picks: opt.none ? [] : ["codex"], tools:{}, open:[], preset:"autonomous",
+       proj:null, picking:false, url:"", parent:"~/Projects", urlError:false, cloning:false, gh:"", ghDone:"", stage:0, from:3};
+  render();
+}
+function render(focusAct){
+  const had = focusAct || (app.contains(document.activeElement) ? document.activeElement.dataset.act : "");
+  const step = app.dataset.step;
+  const same = step === String(s.step);
+  const old = app.querySelector(".scroll");
+  const top = same && old ? old.scrollTop : 0;
+  /* What was typed stays typed when something else on the screen changes. */
+  const typed = same ? [...app.querySelectorAll("input[id]")].map(i => [i.id, i.value]) : [];
+  stand = [];
+  app.innerHTML = [choose, setup, permissions, project, done, practice][s.step]();
+  dock.innerHTML = stand.join("");
+  app.dataset.step = s.step;
+  typed.forEach(([id, value]) => { const el = document.getElementById(id); if(el && value){ el.value = value; enable(el); } });
+  const scroll = app.querySelector(".scroll");
+  if(top){ const col = scroll.firstElementChild; col.style.minHeight = (top + scroll.clientHeight) + "px"; scroll.scrollTop = top; }
+  if(step !== undefined && !same){ const h = app.querySelector("h1"); h.tabIndex = -1; h.focus({preventScroll:true}); scrollTo(0,0); }
+  else if(had){ const el = app.querySelector(`button[data-act="${had}"]`); if(el) el.focus({preventScroll:true}); }
+}
+/* The button a field fills: on only with something in it. */
+function enable(el){
+  const to = el.dataset.kind === "apikey" ? `[data-act="savekey:${el.dataset.tool}"]` : el.id === "token" ? '[data-act="ghsave"]' : el.id === "url" ? "#clonebtn" : "";
+  if(to) app.querySelector(to).disabled = !el.value.trim();
+}
+const VIA = {sso:"Signed in with company SSO", console:"Signed in with API billing"};
+function settle(id){
+  const t = s.tools[id], m = methodOf(id);
+  if(opt.fail){ t.state = "failed"; return; }
+  t.state = "ready"; t.paste = false;
+  if(m === "apikey" || (id === "opencode" && t.usekey)) t.via = "Using your API key, billed per use";
+  else if(m === "cloud") t.via = "Through " + CLOUDS[t.cloud].name;
+  else if(id === "opencode" && (m === "ocvertex" || m === "azure")) t.via = "Through " + CLOUDS[m].name;
+  else if(id === "opencode") t.via = "Signed in to " + MODELS[m];
+  else t.via = VIA[m] || T[id].done;
+  t.prev = "";
+}
+const front = id => { s.open = [...s.open.filter(x => x !== id), id]; };
+function act(name, arg){
+  const [id, value] = (arg || "").split(".");
+  const t = s.tools[id];
+  switch(name){
+    case "noop": return;
+    case "restart": return reset();
+    case "pick": s.picks = s.picks.includes(id) ? s.picks.filter(x=>x!==id) : [...s.picks,id]; break;
+    case "start": enterSetup(); break;
+    case "back": if(s.step === 5){ clearInterval(ticker); s.step = s.from; } else s.step--; break;
+    case "goto": s.step = +id; if(s.step===1) enterSetup(); break;
+    case "open": front(id); break;
+    case "reopen": t.prev = t.via; t.state = "signedout"; front(id); break;
+    case "close": s.open = s.open.filter(x => x !== id); if(t.prev){ t.state = "ready"; t.via = t.prev; t.prev = ""; } break;
+    case "installed": { const x = installing(); s.tools[x].state = "signedout"; break; }
+    case "skipinstall": t.state = "notinstalled"; break;
+    case "reinstall": t.state = "install"; break;
+    case "method": front(id); if(id === "opencode") t.model = value; else t.method = value; t.state = "signedout"; t.paste = false; break;
+    case "signin": front(id); t.state = "waiting"; t.how = "browser"; break;
+    case "cloudgo": front(id); t.state = "waiting"; t.how = "cloud"; break;
+    case "change": t.state = "signedout"; break;
+    case "cancel": t.state = "signedout"; t.paste = false; break;
+    case "pastecode": t.paste = true; break;
+    case "nopaste": t.paste = false; break;
+    case "usekey": t.usekey = true; break;
+    case "nokey": t.usekey = false; break;
+    case "approve": settle(id); break;
+    case "samplekey": { const el = document.getElementById("apikey-"+id); el.value = "example"; enable(el); return; }
+    case "savekey": settle(id); break;
+    case "toperm": s.step = 2; break;
+    case "preset": s.preset = id; return render("preset:"+id);
+    case "toproj": s.step = 3; break;
+    case "picking": s.picking = true; break;
+    case "folder": s.picking = false; s.proj = id==="git" ? {kind:"git",name:"my-app",path:"~/Projects/my-app"} : {kind:"nogit",name:"old-scripts",path:"~/Documents/old-scripts"}; break;
+    case "gitinit": s.proj.kind = "inited"; break;
+    case "unpick": s.proj = null; break;
+    case "parent": s.parent = s.parent === "~/Projects" ? "~/code" : "~/Projects"; break;
+    case "clonecancel": s.cloning = false; break;
+    case "cloned": s.cloning = false; s.proj = {kind:"clone",name:cloneName(s.url),url:s.url.trim(),path:s.parent+"/"+cloneName(s.url)}; break;
+    case "ghstart": s.gh = "code"; break;
+    case "ghcancel": s.gh = ""; break;
+    case "ghtoken": s.gh = "token"; break;
+    case "ghok": s.gh = "done"; s.ghDone = "Signed in with a code"; break;
+    case "ghcli": s.gh = "done"; s.ghDone = "Using your GitHub CLI sign-in"; break;
+    case "sampletoken": { const el = document.getElementById("token"); el.value = "example"; enable(el); return; }
+    case "ghsave": s.gh = "done"; s.ghDone = "Using your token"; break;
+    case "finish": s.step = 4; break;
+    case "practice": startPractice(); break;
+    case "skipdemo": clearInterval(ticker); s.stage = STAGES.length; break;
+  }
+  render();
+}
+document.addEventListener("click", e => {
+  const el = e.target.closest("[data-act]"); if(!el || el.disabled) return;
+  const i = el.dataset.act.indexOf(":");
+  i < 0 ? act(el.dataset.act) : act(el.dataset.act.slice(0,i), el.dataset.act.slice(i+1));
+});
+document.addEventListener("submit", e => {
+  e.preventDefault();
+  if(e.target.id !== "clone" || !s.url.trim()) return;
+  s.urlError = !goodUrl(s.url); s.cloning = !s.urlError; if(s.cloning) s.proj = null; render();
+});
+document.addEventListener("input", e => {
+  const el = e.target;
+  if(el.id === "url"){ s.url = el.value; s.urlError = false; const d = document.getElementById("dest"); if(d) d.textContent = s.parent + (cloneName(el.value) ? "/" + cloneName(el.value) : ""); }
+  enable(el);
+});
+document.addEventListener("keydown", e => {
+  if(e.key === "Enter" && e.target.value && e.target.value.trim()){
+    if(e.target.dataset.kind === "apikey") return act("savekey", e.target.dataset.tool);
+    if(e.target.id === "token") return act("ghsave");
+  }
+  const d = {ArrowRight:1, ArrowLeft:-1, ArrowDown:1, ArrowUp:-1}[e.key];
+  if(!d || !e.target.matches(".lv")) return;
+  e.preventDefault();
+  const levels = Object.keys(LEVELS);
+  act("preset", levels[(levels.indexOf(s.preset) + d + levels.length) % levels.length]);
+});
+document.addEventListener("change", e => {
+  const el = e.target;
+  if(el.dataset.kind === "cloud"){ s.tools[el.dataset.tool].cloud = el.value; render(); document.getElementById(el.id).focus({preventScroll:true}); return; }
+  const o = el.dataset.opt; if(!o) return;
+  opt[o] = el.checked;
+  o === "none" ? reset() : render();
+});
+reset();
+</script></body></html>

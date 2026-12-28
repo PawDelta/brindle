@@ -85,7 +85,7 @@ import type { About as AboutInfo, AppUpdater, AppUpdates, CliLink, ReleaseBuildU
 import { plain } from "../../api/wording";
 import { keyPlace } from "../../lib/platform";
 import { UpgradeCard, useEngineUpgrade } from "../../components/EngineUpgrade";
-import { GithubConnectCard, useGithub } from "../../components/GithubConnect";
+import { GithubConnectCard, GithubRepositories, useGithub } from "../../components/GithubConnect";
 import { PageHeader } from "../../components/PageHeader";
 import { ProgressCard } from "../../components/ProgressCard";
 import { ago, ApiKeyPaste, CLOUD_NAME, CloudSetup, KEYS, MethodChoice, MODEL_PROVIDERS, ModelProviderPicker, PROVIDER_KEYS, ReadyNote, RenewLogin, useLock, type Lock, type Method } from "../../components/ProviderConnect";
@@ -271,7 +271,7 @@ function GithubRow({ client }: { client: DaemonClient }) {
   const gh = useGithub(client);
   const [open, setOpen] = useState(false);
   const c = gh.conn;
-  const how = c?.route === "gh" ? "through the GitHub CLI" : c?.route === "token" ? `with a token${c.storage === "keychain" ? " in your keychain" : c.storage === "file" ? " in a file" : ""}` : "";
+  const how = c?.route === "device" ? "through GitHub's sign-in" : c?.route === "gh" ? "through the GitHub CLI" :c?.route === "token" ? `with a token${c.storage === "keychain" ? " in your keychain" : c.storage === "file" ? " in a file" : ""}` : "";
   return (
     <>
       <Row
@@ -289,6 +289,7 @@ function GithubRow({ client }: { client: DaemonClient }) {
             {c.needs_reconnect ? "Reconnect" : "Connect"}
           </button>
         )}
+        {c?.connected && <GithubRepositories conn={c} />}
         {c?.connected && (
           <button type="button" className={button} disabled={gh.busy} onClick={() => void gh.disconnect()}>
             Disconnect
