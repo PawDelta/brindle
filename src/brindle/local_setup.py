@@ -138,9 +138,12 @@ def endpoint_memory_problem(base_url: str, model: str, ollama: bool | None = Non
             size = runtime.MODELS[model].size / 2**30
             if not 0 < size < float("inf") or not 0 < free < float("inf"):
                 raise ValueError("unknown model size or free memory")
-            if free < size + margin:
+            if free >= size + margin:
+                return None
+            resident = size if serve.llama_model_resident(model) else 0.0
+            if free + resident < size + margin:
                 return (f"insufficient free memory for {model}: {free:.1f} GiB free, "
-                        f"{size:.1f} GiB model + {margin:g} GiB margin")
+                        f"{size:.1f} GiB model ({resident:.1f} GiB resident) + {margin:g} GiB margin")
             return None
         sizes = []
         resident = 0.0

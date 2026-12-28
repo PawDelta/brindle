@@ -32,7 +32,7 @@ def test_llama_server_lifecycle(tmp_path, monkeypatch, db):
 
     def start(argv, **kw):
         launched.append(argv)
-        return SimpleNamespace(pid=4242)
+        return SimpleNamespace(pid=4242, poll=lambda: None)
 
     def open_url(request, **kw):
         if not launched or not online:
@@ -97,6 +97,8 @@ def test_llama_http_error_redacts_the_key(monkeypatch):
     monkeypatch.setattr(serve, "llama_key", lambda: key)
 
     def reject(request, **kw):
+        if request.get_method() == "GET":
+            return io.BytesIO(b'{"data": [{"id": "tiny"}]}')
         body = io.BytesIO(request.get_header("Authorization").encode())
         raise urllib.error.HTTPError(request.full_url, 400, "bad request", {}, body)
 
@@ -106,3 +108,47 @@ def test_llama_http_error_redacts_the_key(monkeypatch):
         Client(endpoint)._post({})
     assert error.value.status == 400
     assert key not in str(error.value) and key not in error.value.body
+
+
+def test_resident_llama_model_counts_only_for_the_recorded_process(tmp_path, monkeypatch):
+    monkeypatch.setenv("BRINDLE_HOME", str(tmp_path))
+    monkeypatch.setenv("BRINDLE_LOCAL_MEMORY_MARGIN_GB", "4")
+    monkeypatch.setattr(local_setup, "free_memory_gb", lambda: 7)
+    monkeypatch.setattr(local_setup.config, "windows_memory", lambda: (32 * 2**30, 7 * 2**30))
+    monkeypatch.setitem(runtime.MODELS, "tiny", runtime.ModelSpec(
+        "tiny", "repo", "rev", (runtime.ModelFile("tiny.gguf", "sha", 17 * 2**30),), 0))
+    birth = "born"
+    monkeypatch.setattr("brindle.procs.birth_of", lambda pid, **kw: birth)
+    monkeypatch.setattr(client, "_opener", lambda **kw: SimpleNamespace(
+        open=lambda request, **kw: io.BytesIO(b'{"data": [{"id": "tiny"}]}')))
+    base = serve.llama_base_url()
+    serve.record_started(base.removesuffix("/v1"), 4242)
+    assert local_setup.endpoint_memory_problem(base, "tiny") is None
+    birth = "reused"
+    assert local_setup.endpoint_memory_problem(base, "tiny") is not None
+
+
+def test_llama_rejects_a_different_served_alias_without_replacing_the_server(tmp_path, monkeypatch):
+    monkeypatch.setenv("BRINDLE_HOME", str(tmp_path))
+    loading = True
+    sent = []
+
+    def open_url(request, **kw):
+        if request.get_method() == "POST":
+            sent.append(request)
+        if loading:
+            raise urllib.error.HTTPError(request.full_url, 503, "loading", {}, None)
+        return io.BytesIO(b'{"data": [{"id": "tiny:other"}]}')
+
+    monkeypatch.setattr(client, "_opener", lambda **kw: SimpleNamespace(open=open_url))
+    launches = []
+    monkeypatch.setattr(serve.spawn, "start", lambda *args, **kw: launches.append(args))
+    base = serve.llama_base_url()
+    server = serve.Server(base.removesuffix("/v1"), models=["tiny"])
+    assert serve.start_llama(server, context_tokens=4096, parallel=1) is None
+    loading = False
+    with pytest.raises(ValueError):
+        serve.start_llama(server, context_tokens=4096, parallel=1)
+    with pytest.raises(client.ClientError):
+        Client(client.Endpoint(base, "tiny"))._post({})
+    assert not launches and not sent

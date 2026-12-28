@@ -142,7 +142,7 @@ def is_llama(base_url: str) -> bool:
     """Whether the URL selects the reserved loopback runtime."""
     try:
         url = urlparse(base_url)
-        return (url.scheme == "http" and url.hostname in ("localhost", "127.0.0.1", "::1")
+        return (url.scheme == "http" and url.hostname in ("localhost", "127.0.0.1", "::1", "0.0.0.0")
                 and url.port == runtime.PORT and url.username is None
                 and url.path.rstrip("/") in ("", "/v1") and not (url.query or url.fragment))
     except ValueError:
@@ -166,6 +166,27 @@ def llama_key() -> str | None:
     if not re.fullmatch(r"[a-f0-9]{64}", key):
         raise OSError("invalid local runtime API key file")
     return key
+
+
+def llama_model_resident(model: str) -> bool:
+    """Credit the model only while the server we recorded still holds it."""
+    from brindle import procs
+    from brindle.native import runner
+
+    base = llama_base_url()
+    host = _host(base)
+    record = _records().get(host)
+    if not record or not record[1]:
+        return False
+    pid, birth = record
+    try:
+        if procs.birth_of(pid, steady=True) != birth:
+            return False
+        _, served = runner.llama_status(Endpoint(base, model), PROBE_SECONDS)
+        return (served is True and _records().get(host) == record
+                and procs.birth_of(pid, steady=True) == birth)
+    except (OSError, subprocess.SubprocessError, spawn.Busy):
+        return False
 
 
 def local_servers(repo_root: str | None) -> list[Server]:
@@ -194,8 +215,9 @@ def local_servers(repo_root: str | None) -> list[Server]:
 def reachable(server: Server, timeout: float = PROBE_SECONDS, *, require_model: bool = False) -> bool:
     from brindle.native import runner
 
-    ok, detail = runner.probe(server.endpoint, timeout=timeout)
-    return ok and (not require_model or "is available" in detail)
+    if require_model:
+        return runner.llama_status(server.endpoint, timeout)[1] is True
+    return runner.probe(server.endpoint, timeout=timeout)[0]
 
 
 def ollama_available() -> bool:
@@ -237,6 +259,7 @@ def start_llama(server: Server, *, context_tokens: int, parallel: int) -> subpro
     """Claim the runtime port and load a verified model, or reuse its server."""
     from brindle import procs
     from brindle.local_setup import endpoint_memory_problem
+    from brindle.native import runner
 
     if not is_llama(server.host) or len(server.models) != 1 or min(context_tokens, parallel) < 1:
         raise ValueError("llama-server requires one model and positive context and parallel slots")
@@ -244,7 +267,10 @@ def start_llama(server: Server, *, context_tokens: int, parallel: int) -> subpro
     model = server.models[0]
     with filelock.locked(_server_lock()):
         prior = _records().get(host)
-        if reachable(server) or (prior and prior[1] and procs.birth_of(prior[0], steady=True) == prior[1]):
+        answered, served = runner.llama_status(Endpoint(llama_base_url(), model), PROBE_SECONDS)
+        if served is False:
+            raise ValueError(f"the running llama-server does not serve {model}")
+        if answered or (prior and prior[1] and procs.birth_of(prior[0], steady=True) == prior[1]):
             return None
         if problem := endpoint_memory_problem(server.host, model):
             raise ValueError(problem)
@@ -270,10 +296,15 @@ def start_llama(server: Server, *, context_tokens: int, parallel: int) -> subpro
         return proc
 
 
-def wait_reachable(server: Server, timeout: float = START_TIMEOUT, step: float = 0.5) -> bool:
+def wait_reachable(
+    server: Server, timeout: float = START_TIMEOUT,
+    step: float = 0.5, *, proc: subprocess.Popen | None = None,
+) -> bool:
     deadline = time.monotonic() + timeout
     require_model = is_llama(server.host)
     while time.monotonic() < deadline:
+        if proc is not None and proc.poll() is not None:
+            return False
         if reachable(server, require_model=require_model):
             return True
         time.sleep(step)
@@ -303,11 +334,20 @@ def warm(server: Server, model: str, timeout: float = WARM_TIMEOUT) -> bool:
 
 def needed(repo_root: str | None, cfg: RepoConfig) -> list[Server]:
     """The local servers that aren't answering and that brindle can start."""
+    from brindle.native import runner
+
     if not cfg.local_models:
         return []
     ollama = ollama_available()
-    return [s for s in local_servers(repo_root)
-            if (is_llama(s.host) or ollama) and not reachable(s)]
+    pending = []
+    for server in local_servers(repo_root):
+        if is_llama(server.host):
+            answered, served = runner.llama_status(server.endpoint, PROBE_SECONDS)
+            if not answered or served is False or len(server.models) != 1:
+                pending.append(server)
+        elif ollama and not reachable(server):
+            pending.append(server)
+    return pending
 
 
 def ensure(repo_root: str | None, cfg: RepoConfig, *, log: Path | None = None,
@@ -332,8 +372,12 @@ def ensure(repo_root: str | None, cfg: RepoConfig, *, log: Path | None = None,
                 lines.append(f"{server.host}: could not start llama-server")
             else:
                 if proc:
-                    result = ("started llama-server" if wait_reachable(server)
-                              else "llama-server model did not become ready")
+                    if wait_reachable(server, timeout=WARM_TIMEOUT, proc=proc):
+                        result = "started llama-server"
+                    elif (status := proc.poll()) is not None:
+                        result = f"llama-server exited with status {status} before its model was ready"
+                    else:
+                        result = "llama-server model did not become ready"
                     lines.append(f"{server.host}: {result}")
             continue
         if not ollama:
