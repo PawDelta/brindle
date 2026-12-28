@@ -151,7 +151,7 @@ def _fingerprint(info: os.stat_result) -> list[int]:
     return [info.st_dev, info.st_ino, info.st_mode, info.st_size, info.st_mtime_ns, info.st_ctime_ns]
 
 
-def _read_record(path: Path):
+def _read_record(path: Path):  # posix-only: managed runtime verification runs on Apple Silicon macOS
     try:
         if not stat.S_ISREG(path.lstat().st_mode):
             return None
