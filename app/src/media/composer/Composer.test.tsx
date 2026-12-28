@@ -603,6 +603,25 @@ it("Draft with Encore on the Drafts screen saves a draft and stays on the list",
   expect(Object.keys(saved?.sourceRules ?? {})).toEqual(saved?.sourceItemIds);
 });
 
+it("Draft with Encore does not save a second draft of an item another window drafted meanwhile", async () => {
+  const daemon = new FakeDaemon();
+  daemon.mediaOn = true;
+  daemon.mediaSourceDraft = () => "A first post from the blog.";
+  const client = daemon.client();
+  function Shell() {
+    const calendar = useCalendar(client, true);
+    return <CalendarArea view="drafts" calendar={calendar} visit={0} />;
+  }
+  render(<Shell />);
+  const button = await screen.findByRole("button", { name: "Draft with Encore" });
+  await daemon.client().saveMediaCalendarDraft({
+    text: "From the other window.", date: "2026-12-16", status: "draft", slots: [], sourceItemIds: ["item-blog"], sourceRules: { "item-blog": null },
+  });
+  fireEvent.click(button);
+  await waitFor(() => expect(screen.getAllByText("From the other window.").length).toBeGreaterThan(0));
+  expect(daemon.mediaCalendar.posts.filter((p) => p.sourceItemIds?.includes("item-blog"))).toHaveLength(1);
+});
+
 it.each(["draftFromMediaSource", "saveMediaCalendarDraft"] as const)("a source draft held at %s stays in progress after navigation", async (step) => {
   const daemon = new FakeDaemon();
   daemon.mediaOn = true;

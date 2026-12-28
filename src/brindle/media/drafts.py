@@ -152,6 +152,15 @@ _SOURCE_ITEMS = (
     "SELECT i.*, s.kind AS connector_kind, s.visibility AS source_visibility, s.rule_json FROM media_source_items i "
     "JOIN media_sources s ON s.id = i.source_id WHERE s.paused = 0"
 )
+# Whether source item ``i`` is already in a post, a draft or an email.
+ITEM_USED = (
+    "(EXISTS (SELECT 1 FROM media_drafts d JOIN json_each(d.source_item_ids_json) j "
+    "ON j.value = i.id WHERE d.kind IN ('post', 'thread') AND d.state != 'skipped') "
+    "OR EXISTS (SELECT 1 FROM media_email_drafts d JOIN json_each(d.source_item_ids_json) j "
+    "ON j.value = i.id WHERE d.state != 'skipped') "
+    "OR EXISTS (SELECT 1 FROM media_calendar_posts p JOIN json_each(p.details_json, '$.sourceItemIds') j "
+    "ON j.value = i.id))"
+)
 
 
 def _events(store: MediaStore) -> list[rules.Happened]:

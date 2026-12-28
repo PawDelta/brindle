@@ -33,7 +33,7 @@ export function CalendarArea({ view, calendar, visit, onAccounts }: {
         ) : (
           <DraftsView posts={posts} onOpen={(id) => setCompose({ id })} onWrite={() => setCompose({})}
             client={calendar.client} onChanged={calendar.reload} onDraft={async (draft) => {
-              await calendar.save(undefined, inputOf({ ...docOf(undefined, data.accounts ?? [], data.today), ...draft }), "draft");
+              await calendar.save(undefined, { ...inputOf({ ...docOf(undefined, data.accounts ?? [], data.today), ...draft }), unposted: true }, "draft");
             }} />
         )}
       </div>

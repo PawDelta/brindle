@@ -12,7 +12,7 @@ from sqlite3 import Connection, Row
 from urllib.parse import urlsplit
 from uuid import uuid4
 
-from brindle.media import drafts, files, hosted, queue, settings
+from brindle.media import drafts, files, hosted, queue, settings, voice
 from brindle.media.clock import Clock, SystemClock
 from brindle.media.results import post_url
 from brindle.media.store import MediaStore
@@ -59,7 +59,35 @@ def _platform_text(text: str, details: dict, opening: int | None, platform: str)
 def composition_context(row: Row) -> dict:
     details = json.loads(row["details_json"])
     text = _platform_text(row["text"], details, row["opening"], "")
-    return {"text": text or next((v for v in details.get("edits", {}).values() if v.strip()), ""), "link": row["link"]}
+    return {"text": text or next((v for v in details.get("edits", {}).values() if v.strip()), ""), "link": row["link"],
+            "sourceRules": details.get("sourceRules", {})}
+
+
+def _outgoing(text: str, details: dict, opening: int | None) -> set[str]:
+    """Every wording a post can go out with, on any network."""
+    return {words for words in (*(_platform_text(text, details, opening, p) for p in _PLATFORMS),
+                                *details.get("thread", ())) if words}
+
+
+def _source_rules(store: MediaStore, sources: tuple[str, ...], stored: dict, snapshots: object, kept: set[str],
+                  now: datetime) -> dict:
+    """The rule each source was drafted under. A snapshot that is not the stored one comes from drafting again: it
+    must be the rule in force, and it replaces the stored rules of its source unless words ``kept`` from before could
+    not be drafted under it."""
+    if not isinstance(snapshots, dict):
+        raise ValueError("sourceRules must map source item ids to rules")
+    drafted = drafts.required_evidence(
+        store, tuple(key for key in sources if key not in stored or snapshots.get(key, stored[key]) != stored[key]),
+        now, rule_snapshots=snapshots)
+    if not all(source.can_quote() for source in drafted):
+        raise ValueError("The source changed or no longer allows quoting. Draft this post again.")
+    renewed = {source.item.source_id for source in drafted}
+    if kept and renewed and drafts.review_content("\n".join(sorted(kept)), voice.load(store), drafted):
+        renewed = set()
+    return {**stored, **{
+        source.id: source.rule_json for source in drafts.required_evidence(store, sources, now)
+        if source.id not in stored or (source.item.source_id in renewed and source.can_quote())
+    }}
 
 
 def _local(stamp: str) -> datetime:
@@ -339,6 +367,9 @@ def save(store: MediaStore, post_id: str | None, body: dict, clock: Clock, *, la
     opening = body.get("opening")
     if opening is not None and (type(opening) is not int or opening < 0):
         raise ValueError("opening must be a non-negative index")
+    unposted = body.get("unposted", False)
+    if type(unposted) is not bool:
+        raise ValueError("unposted must be true or false")
     details = _details(body)
     now = clock.now()
     stamp = now.isoformat()
@@ -373,21 +404,20 @@ def save(store: MediaStore, post_id: str | None, body: dict, clock: Clock, *, la
         else:
             revision, withdrawing, _ = _clear_slots(conn, post_id, body.get("revision"))
         # What a post was drafted from stays with it: a later save can add to it, never drop it.
-        previous = conn.execute("SELECT details_json FROM media_calendar_posts WHERE id = ?", (post_id,)).fetchone()
-        sources = tuple(dict.fromkeys((*(json.loads(previous[0]).get("sourceItemIds", ()) if previous else ()),
-                                       *details.get("sourceItemIds", ()))))
+        previous = conn.execute("SELECT * FROM media_calendar_posts WHERE id = ?", (post_id,)).fetchone()
+        before = json.loads(previous["details_json"]) if previous else {}
+        sources = tuple(dict.fromkeys((*before.get("sourceItemIds", ()), *details.get("sourceItemIds", ()))))
+        # Drafting from an item that waits in Drafts is for one post: another window may have saved it first.
+        if previous is None and unposted and any(conn.execute(
+                f"SELECT 1 FROM media_source_items i WHERE i.id = ? AND {drafts.ITEM_USED}", (key,)).fetchone()
+                for key in sources):
+            raise ServiceError("conflict", "There is already a post, draft or email about this.", 409)
         if sources:
             details["sourceItemIds"] = list(sources)
-            source_rules = dict(json.loads(previous[0]).get("sourceRules", {}) if previous else {})
-            added = tuple(key for key in sources if key not in source_rules)
-            snapshots = body.get("sourceRules", {})
-            if not isinstance(snapshots, dict):
-                raise ValueError("sourceRules must map source item ids to rules")
-            for source in drafts.required_evidence(store, added, now, rule_snapshots=snapshots):
-                if not source.can_quote():
-                    raise ValueError("The source changed or no longer allows quoting. Draft this post again.")
-                source_rules[source.id] = source.rule_json
-            details["sourceRules"] = source_rules
+            kept = (_outgoing(previous["text"], before, previous["opening"]) & _outgoing(text, details, opening)
+                    if previous else set())
+            details["sourceRules"] = _source_rules(store, sources, before.get("sourceRules", {}),
+                                                   body.get("sourceRules", {}), kept, now)
         conn.execute(
             """INSERT INTO media_calendar_posts (id, revision, day, text, link, opening, details_json, updated_at, launch_id)
                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)

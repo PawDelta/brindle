@@ -126,6 +126,8 @@ export interface CalendarDraftInput {
   /* The source items the words were drafted from. The engine keeps them and holds the post to their rules. */
   sourceItemIds?: string[];
   sourceRules?: SourceDraft["sourceRules"];
+  /* A new post for source items that wait in Drafts: refused if another window has used one of them since. */
+  unposted?: boolean;
   status: "draft" | "scheduled";
   slots: AccountSlot[];
   email?: Pick<EmailDraft, "id" | "revision">;

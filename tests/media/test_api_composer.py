@@ -50,6 +50,10 @@ def test_unposted_source_items_are_listed_and_drafted_one_at_a_time(api, monkeyp
     })
     assert saved.status_code == 200
     assert [item['id'] for item in api('GET', '/v1/media/composer/unposted').json()['items']] == ['one']
+    # A second window that drafted the same item is refused; a duplicate of the post is not.
+    again = {**drafted, 'date': '2026-01-01', 'status': 'draft', 'slots': []}
+    assert api('POST', '/v1/media/calendar/drafts', json={**again, 'unposted': True}).status_code == 409
+    assert api('POST', '/v1/media/calendar/drafts', json=again).status_code == 200
     with closing(MediaStore()) as store:
         store.conn.execute('UPDATE media_sources SET rule_json = ?',
                            (json.dumps({'text': 'Background only', 'mode': 'background_only'}),))
@@ -218,3 +222,22 @@ def test_a_source_draft_does_not_go_out_after_its_rule_tightens(api, monkeypatch
         assert queue.due(store, later) == []                                             # held at delivery
         assert store.conn.execute("SELECT state FROM media_drafts").fetchone()[0] == "embargoed"
     assert save("scheduled").status_code == 409                                          # and refused at scheduling
+
+    # Drafting again from the source, under the rule it has now, lets the post go out.
+    change("UPDATE media_source_items SET text = 'Sold 42 bags.'")
+    again = api("POST", "/v1/media/sources/s/draft", json={}).json()
+    old_words = {**body, "sourceItemIds": again["sourceItemIds"], "sourceRules": again["sourceRules"]}
+    body = old_words
+    assert save("scheduled").status_code == 409                                          # not for the words it had
+    body = {**old_words, "text": again["text"]}
+    assert save("draft").status_code == 200
+    assert save("scheduled").status_code == 200
+
+    # The next draft may come from a newer item of the source: the rule it is written under covers the older one too.
+    change("UPDATE media_sources SET rule_json = NULL")
+    change("INSERT INTO media_source_items (id, source_id, external_id, kind, title, text, visibility, fetched_at) "
+           "VALUES ('new', 's', 'new', 'page', 'Tea', 'Tea is here.', 'public', '2026-01-02T00:00:00+00:00')")
+    newer = api("POST", "/v1/media/sources/s/draft", json={}).json()
+    assert newer["sourceItemIds"] == ["new"]
+    body = {**body, **newer}
+    assert save("scheduled").status_code == 200
