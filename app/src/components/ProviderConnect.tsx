@@ -240,7 +240,7 @@ function KeyState({ outcome }: { outcome: KeyOutcome }) {
 /* The paste field. `expect`: the key the provider reads (OpenCode's: its
    model provider's own, nothing else); `provider` null stores a key that is
    no provider's (a profile's api_key_env) and saves no method. */
-export function ApiKeyPaste({ client, provider, expect, keys, repo, openUrl = openExternal, onSaved, onCancel, lock: shared }: {
+export function ApiKeyPaste({ client, provider, expect, keys, repo, openUrl = openExternal, onSaved, onCancel, lock: shared, readiness }: {
   client: DaemonClient;
   provider: string | null;
   expect: string;
@@ -253,6 +253,8 @@ export function ApiKeyPaste({ client, provider, expect, keys, repo, openUrl = op
   onCancel?(): void;
   /* The provider's write lock: the save (key, then method) holds it until it settles. */
   lock?: Lock;
+  /* A surrounding provider row can supply its latest connection. */
+  readiness?: { connection: ProviderConnection | null; onChanged(connection: ProviderConnection): void };
 }) {
   const [value, setValue] = useState("");
   const own = useLock();
@@ -319,6 +321,7 @@ export function ApiKeyPaste({ client, provider, expect, keys, repo, openUrl = op
   const importable = accepts.map((n) => keys?.find((k) => k.name === n && k.importable)).find(Boolean);
   const current = info?.set ? { kind: "stored" as const, name, last4: info.last4, status: info.status, checked_at: info.checked_at } : null;
   const shown = outcome ?? current;
+  const readyConnection = readiness ? readiness.connection : connection;
 
   return (
     <form
@@ -387,14 +390,14 @@ export function ApiKeyPaste({ client, provider, expect, keys, repo, openUrl = op
           The key is stored, but it can't be used for this provider: {refused}
         </p>
       )}
-      {connection && (
+      {readyConnection && (
         <ReadyNote
           client={client}
-          connection={connection}
-          onChanged={(c) => {
+          connection={readyConnection}
+          onChanged={readiness?.onChanged ?? ((c) => {
             setConnection(c);
             if (outcome?.kind === "stored") onSaved?.(outcome.name, outcome.last4, c);
-          }}
+          })}
         />
       )}
     </form>

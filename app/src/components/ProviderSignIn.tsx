@@ -171,7 +171,7 @@ export function useProviderSignIn({ provider, loginContext, check, onDone, onAct
      close, so it can't attach to the one that is going. One that couldn't
      close stays stuck on the daemon: every start restarts until one has
      replaced it, so it is never the terminal a start is handed back. */
-  const start = useCallback(async (restart = false) => {
+  const start = useCallback(async (restart = false, method?: string) => {
     const n = ++attempt.current;
     setPhase({ kind: "starting" });
     setLink(null);
@@ -183,7 +183,7 @@ export function useProviderSignIn({ provider, loginContext, check, onDone, onAct
     if (n !== attempt.current) return;
     let started: ActionTerminal;
     try {
-      started = await client.providerLogin(provider, undefined, restart || unclosed, loginContext);
+      started = await client.providerLogin(provider, method, restart || unclosed, loginContext);
     } catch (e) {
       if (n === attempt.current) setPhase({ kind: "failed", terminal: null, message: message(e) });
       return;
@@ -301,7 +301,7 @@ export function useProviderSignIn({ provider, loginContext, check, onDone, onAct
 
 /* The CLI's own pane, in a terminal of the card's size; the reader reads at
    that size while it shows (tmux wraps the pane at it), at its own once it goes. */
-function SignInDetails({ at, views, fitReader }: { at: PtyViewTarget; views: PtyViews; fitReader(size: { cols: number; rows: number } | null): void }) {
+export function SignInDetails({ at, views, fitReader }: { at: PtyViewTarget; views: PtyViews; fitReader(size: { cols: number; rows: number } | null): void }) {
   useEffect(() => () => fitReader(null), [fitReader]);
   return <PtyTerminal at={at} open={views.open} copy={views.copy} paste={views.paste} onSize={(cols, rows) => fitReader({ cols, rows })} />;
 }

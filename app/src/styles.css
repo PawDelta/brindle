@@ -130,6 +130,14 @@
 }
 :root[data-theme="light"] ::selection { background: #dcebe5; color: #0e1716; }
 
+.brand-mark-light { display: none; }
+@media (prefers-color-scheme: light) {
+  :root:not([data-theme="dark"]) .brand-mark-dark { display: none; }
+  :root:not([data-theme="dark"]) .brand-mark-light { display: block; }
+}
+:root[data-theme="light"] .brand-mark-dark { display: none; }
+:root[data-theme="light"] .brand-mark-light { display: block; }
+
 /* The session's message box (screens/Session/Chat): its field, a step under the canvas in dark and
    white in light. */
 :root { --field: #090e0c; }
