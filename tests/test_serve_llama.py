@@ -137,6 +137,7 @@ def test_llama_admits_two_models_without_spending_loaded_weights_as_cache(repo, 
         return serve.start_llama(server, context_tokens=context, parallel=1)
 
     launch(first)
+    original_key = serve.llama_key()
     with pytest.raises(ValueError):
         launch(second)
     assert len(serve.started_servers()) == 1
@@ -147,6 +148,7 @@ def test_llama_admits_two_models_without_spending_loaded_weights_as_cache(repo, 
     assert len(launched) == 1
     free = 28
     launch(second)
+    assert serve.llama_key() == original_key
     ready.update(launched)
     assert all(serve.reachable(server, require_model=True) and launch(server) is None for server in servers)
     assert set(serve.started_servers()) == {server.host for server in servers}
@@ -163,6 +165,10 @@ def test_llama_admits_two_models_without_spending_loaded_weights_as_cache(repo, 
     lingering.clear()
     serve.stop_unused(db)
     assert not serve.started_servers()
+    launched.clear()
+    ready.clear()
+    launch(first)
+    assert serve.llama_key() != original_key
 
 
 def test_llama_refuses_launch_beside_a_server_with_unknown_memory(repo, monkeypatch):

@@ -112,7 +112,7 @@ def test_setup_stops_if_the_selection_changes_during_engine_install(repo, monkey
     config.set_user("local_runtime_model_path", str(weights))
     monkeypatch.setattr(runtime, "supported", lambda: True)
     monkeypatch.setattr(local_setup, "machine_memory_gb", lambda: 64)
-    monkeypatch.setattr(local_setup, "endpoint_memory_problem", lambda *args: None)
+    monkeypatch.setattr(local_setup, "endpoint_memory_problem", lambda *args, **kwargs: None)
     monkeypatch.setattr(runner, "llama_status", lambda *args: (False, None))
     monkeypatch.setattr(runtime, "engine_path", lambda: repo / "llama-server")
     monkeypatch.setattr(runtime, "ensure_model", lambda *args: weights)

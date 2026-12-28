@@ -246,6 +246,11 @@ def test_hosts_in_use_counts_only_live_or_just_started_session_roots(db, repo, m
     db.add_agent(Agent("local001", ws.id, serve.runtime.DEVELOPER_PROFILE, "native",
                        "fresh001", "assign", "starting", "", None, time.time()))
     assert serve.hosts_in_use(db) == {"http://localhost:11434", serve._host(serve.llama_base_url())}
+    db.add_agent(Agent("small001", ws.id, f"dev.{serve.runtime.SMALL_MODEL}", "native",
+                       "fresh001", "assign", "starting", "", None, time.time()))
+    assert serve.hosts_in_use(db) == {
+        "http://localhost:11434", serve._host(serve.llama_base_url()),
+        serve._host(serve.llama_base_url(serve.runtime.SMALL_MODEL))}
 
 
 def test_closing_the_chat_stops_the_server_brindle_started(db, repo, fake_ollama, monkeypatch):

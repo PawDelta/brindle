@@ -127,12 +127,21 @@ def test_runtime_rejects_insufficient_memory_before_download(repo, monkeypatch):
     result = local_setup.setup_runtime(repo)
     assert not result and result.fallback and result.reason
 
+    monkeypatch.setattr(local_setup, "machine_memory_gb", lambda: 32)
+    monkeypatch.setattr(local_setup, "free_memory_gb", lambda: 24)
+    monkeypatch.setattr(local_setup.config, "windows_memory", lambda: (32 * 2**30, 24 * 2**30))
+    monkeypatch.setattr(local_setup, "file_cache_gb", lambda: 0)
+    monkeypatch.setenv("BRINDLE_LOCAL_MEMORY_MARGIN_GB", "4")
+    monkeypatch.setattr(runner, "llama_status", lambda *args: (False, None))
+    result = local_setup.setup_runtime(repo)
+    assert not result and result.code == "memory"
+
 
 @pytest.mark.variant("Direct callers depend on the setup lock without the picker's outer lock")
 def test_direct_setup_protects_the_recorded_server_while_it_loads(db, repo, monkeypatch):
     monkeypatch.setattr(runtime, "supported", lambda: True)
     monkeypatch.setattr(local_setup, "machine_memory_gb", lambda: 64)
-    monkeypatch.setattr(local_setup, "endpoint_memory_problem", lambda *args: None)
+    monkeypatch.setattr(local_setup, "endpoint_memory_problem", lambda *args, **kwargs: None)
     monkeypatch.setattr(runtime, "ensure_engine", lambda say: repo / "llama-server")
     monkeypatch.setattr(runtime, "ensure_model", lambda model, say: repo / "weights.gguf")
     monkeypatch.setattr(runner, "llama_status", lambda *args: (False, None))

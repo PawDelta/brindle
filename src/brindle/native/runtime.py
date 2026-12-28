@@ -31,7 +31,8 @@ LARGE_PICK_ID = "local-brindle-35b"
 CUSTOM_MODEL = "custom-gguf"
 CUSTOM_PICK_ID = "local-brindle-custom"
 MODEL_PORTS = {PREFERRED_MODEL: PORT, SMALL_MODEL: PORT + 1, LARGE_MODEL: PORT + 2, CUSTOM_MODEL: PORT + 3}
-PROFILES = frozenset({*(f"dev.{model}" for model in MODEL_PORTS), REVIEWER_PROFILE, f"review.{SMALL_MODEL}"})
+REVIEW_PROFILES = frozenset((REVIEWER_PROFILE, f"review.{SMALL_MODEL}", f"review.{CUSTOM_MODEL}"))
+PROFILES = frozenset(f"dev.{model}" for model in MODEL_PORTS) | REVIEW_PROFILES
 _ENGINE_RELEASE = "b13368"
 _ENGINE_ARCHIVE = f"llama-{_ENGINE_RELEASE}-bin-macos-arm64.tar.gz"
 _ENGINE_URL = f"https://github.com/ggml-org/llama.cpp/releases/download/{_ENGINE_RELEASE}/{_ENGINE_ARCHIVE}"
@@ -231,7 +232,7 @@ def active_profiles(repo_root: str | None) -> frozenset[str]:
             if (pick is not None and pick.how == RUNTIME and tier in pick.tiers
                     and (pick.model != CUSTOM_MODEL or user.get("local_runtime_model_path") is not None)):
                 models.add(pick.model)
-    if cfg.review_profile in (REVIEWER_PROFILE, f"review.{SMALL_MODEL}"):
+    if cfg.review_profile in REVIEW_PROFILES:
         models.add(cfg.review_profile.removeprefix("review."))
     if not models and cfg.local_runtime is True:
         spec = setup_model(machine_memory_gb())

@@ -32,7 +32,7 @@ from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Callable
 
-from brindle import config, filelock
+from brindle import config, filelock, spawn
 from brindle.native import runtime, serve
 
 DEFAULT_MODEL = "qwen3-coder:30b"
@@ -207,7 +207,7 @@ def endpoint_memory_problem(base_url: str, model: str, ollama: bool | None = Non
         if free + resident < size + margin:
             return (f"insufficient free memory for {model}: {free:.1f} GiB free, "
                     f"{size:.1f} GiB model ({resident:.1f} GiB resident) + {margin:g} GiB margin")
-    except (OSError, ValueError, TypeError, KeyError, AttributeError):
+    except (OSError, ValueError, TypeError, KeyError, AttributeError, subprocess.SubprocessError, spawn.Busy):
         return f"cannot verify free memory and local model size for {model}"
     return None
 
@@ -433,7 +433,7 @@ def setup_runtime(
     model = spec.name
     server = serve.Server(serve.llama_base_url(model).removesuffix("/v1"), models=[model])
     try:
-        settings()
+        context, parallel = settings()
         choice = runtime.selection(model)
     except ValueError as e:
         return _fallback(model, str(e), "settings")
@@ -454,7 +454,9 @@ def setup_runtime(
     if served is False:
         return _fallback(model, f"The running llama-server does not serve the selected configuration for {model}",
                          "other_server")
-    if problem := endpoint_memory_problem(server.host, model, None, choice):
+    if problem := endpoint_memory_problem(
+        server.host, model, None, choice, context=serve.llama_context_size(context, parallel)
+    ):
         return _fallback(model, problem, "memory")
 
     try:

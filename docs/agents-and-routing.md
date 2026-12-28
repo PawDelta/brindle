@@ -273,7 +273,9 @@ running or loading. If setup fails, the picker shows the reason and keeps
 your current routing.
 
 To opt into local reviews after setup, set `review_profile` to the profile
-matching your installed model, `review.qwen3.8-27b` or `review.qwen3.5-4b`.
+matching your installed model, `review.qwen3.8-27b`, `review.qwen3.5-4b`, or
+`review.custom-gguf`. If your existing `review.qwen3.8-27b` setting was for
+your own GGUF, change it to `review.custom-gguf` when upgrading.
 The developer and reviewer profiles have hosted fallbacks.
 
 Set `local_runtime_context_tokens` (tokens per agent) and
@@ -343,5 +345,5 @@ fallback: developer-light
 You are a developer agent. Make the requested change, test it and commit it.
 ```
 
-Set the context window on your server to match `context_tokens`. Don't use port
-11535 on this machine: brindle treats it as its own runtime.
+Set the context window on your server to match `context_tokens`. Brindle
+reserves ports 11535–11538 for its own runtime.

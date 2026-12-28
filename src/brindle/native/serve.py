@@ -97,10 +97,10 @@ def _record_data(*, strict: bool = False) -> dict:
     return data
 
 
-def _records(*, strict: bool = False) -> dict[str, tuple[int, str | None]]:
+def _records(*, strict: bool = False, data: dict | None = None) -> dict[str, tuple[int, str | None]]:
     """Host -> (pid, birth). Legacy bare PIDs carry no ownership proof."""
     out: dict[str, tuple[int, str | None]] = {}
-    for host, entry in _record_data(strict=strict).items():
+    for host, entry in (data if data is not None else _record_data(strict=strict)).items():
         pid, birth = (entry.get("pid"), entry.get("birth")) if isinstance(entry, dict) else (entry, None)
         if type(pid) is int and pid > 0:
             out[host] = (pid, birth if isinstance(birth, str) else None)
@@ -246,14 +246,10 @@ def llama_model_resident(alias: str, base_url: str | None = None) -> bool:
         return False
 
 
-def llama_memory_reservations() -> tuple[int, int]:
-    """Total managed allocations and the portion that may still be loading."""
+def _live_llama_records(records: dict):
     from brindle import procs
-    from brindle.native import runner
 
-    total = loading = 0
-    records = _record_data(strict=True)
-    for host, (pid, birth) in _records(strict=True).items():
+    for host, (pid, birth) in _records(strict=True, data=records).items():
         if not is_llama(host):
             continue
         actual = procs.birth_of(pid, steady=True) if birth else None
@@ -261,7 +257,15 @@ def llama_memory_reservations() -> tuple[int, int]:
             continue
         if actual is not None and actual != birth:
             continue
-        entry = records[host]
+        yield host, records[host], actual
+
+
+def llama_memory_reservations() -> tuple[int, int]:
+    """Total managed allocations and the portion that may still be loading."""
+    from brindle.native import runner
+
+    total = loading = 0
+    for host, entry, actual in _live_llama_records(_record_data(strict=True)):
         memory, alias = (entry.get("memory"), entry.get("alias")) if isinstance(entry, dict) else (None, None)
         if not actual or type(memory) is not int or memory <= 0 or not isinstance(alias, str) or not alias:
             raise ValueError("unknown allocation for a running llama-server")
@@ -343,6 +347,10 @@ def start_ollama(server: Server, log: Path | None = None) -> subprocess.Popen:
     return proc
 
 
+def llama_context_size(context_tokens: int, parallel: int) -> int:
+    return (context_tokens + CONTEXT_HEADROOM) * parallel
+
+
 def start_llama(server: Server, *, context_tokens: int, parallel: int,
                 expected: runtime.Selection | None = None) -> subprocess.Popen | None:
     """Claim the runtime port and load the selected model, or reuse its server."""
@@ -357,7 +365,7 @@ def start_llama(server: Server, *, context_tokens: int, parallel: int,
     host = _host(base)
     if urlparse(server.host).port != urlparse(base).port:
         raise ValueError("The model has a different reserved llama-server port")
-    context = (context_tokens + CONTEXT_HEADROOM) * parallel
+    context = llama_context_size(context_tokens, parallel)
     with filelock.locked(_server_lock()):
         choice = runtime.selection(model)
         if expected is not None and choice != expected:
@@ -382,9 +390,11 @@ def start_llama(server: Server, *, context_tokens: int, parallel: int,
         if runtime.selection(model) != choice:
             raise ValueError("the local runtime selection changed before launch")
         key_path.parent.mkdir(parents=True, exist_ok=True)
-        # Every managed server reads this key at startup. Keep it across launches.
-        if llama_key() is None:
+        # Rotate between groups of servers. A live peer still uses the current key.
+        if not any(_live_llama_records(_record_data(strict=True))):
             private_file.write_text(key_path, secrets.token_hex(32) + "\n")
+        elif llama_key() is None:
+            raise OSError("missing API key for a running local runtime")
         # The engine's output can contain authentication diagnostics.
         proc = spawn.start(
             [str(engine), "--host", "127.0.0.1", "--port", str(urlparse(base).port), "--jinja",
