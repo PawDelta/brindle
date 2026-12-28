@@ -51,6 +51,7 @@ CAPTURE_LINES = 60
 MAX_MOVES = 6
 MAX_WRAPPED = 3           # lines one menu option may wrap onto
 DECIDING_EXPIRES = 120.0  # a claim this old whose decision never landed is the person's
+ROUTED_WITHIN = 10.0      # a wait older than this that no sweep has routed is the person's
 KINDS = ("permission", "trust", "menu", "question", "unknown")
 CHOICES = {"allow": "allow", "allow_once": "allow", "supervisor_allow": "allow",
            "deny": "deny", "supervisor_deny": "deny"}
@@ -585,8 +586,10 @@ def _to_person(db: DB, agent: Agent, prompt: Prompt, mark: dict) -> str:
 
 
 def _tell_person_pending(db: DB, agent: Agent, prompt: Prompt) -> None:
-    from brindle import permission_routing
+    from brindle import bus, permission_routing
 
+    # Its status stays 'waiting': this is what makes the app read again and show it.
+    bus.publish_agent(db, "permission.pending", agent.id, target=prompt.target)
     permission_routing.tell_waiting_on_person(db, agent.id, sentence(db, agent, prompt))
 
 
@@ -601,6 +604,13 @@ def _stage(db: DB, agent: Agent, mark: dict | None) -> str | None:
             prompt = current(db, agent)
             if prompt is not None and prompt.key == mark["key"]:
                 _tell_person_pending(db, agent, prompt)
+        return "person"
+    return _standing(db, agent, mark)
+
+
+def _standing(db: DB, agent: Agent, mark: dict) -> str:
+    """``_stage``, changing nothing: whose a claimed prompt is at this moment."""
+    if mark["stage"] == "supervisor" and "until" in mark and time.time() >= mark["until"]:
         return "person"
     if mark["stage"] == "supervisor" and _supervisor(db, agent) is None:
         return "person"     # its supervisor is gone: nobody else will answer it
@@ -636,6 +646,27 @@ def withheld(db: DB, agent: Agent) -> bool:
     mark = _mark(db, agent)
     return (bool(mark) and mark["since"] == _since(agent)
             and _stage(db, agent, mark) in ("deciding", "supervisor", "answered", "gone"))
+
+
+def deciding(db: DB, agent: Agent) -> bool:
+    """Whether the permission waiting worker ``agent``'s pane asks for is still the
+    rules' or its supervisor's to answer, or its wait is so new that no sweep has
+    routed it. A read only, and bounded each way (ROUTED_WITHIN, DECIDING_EXPIRES,
+    the supervisor's ``until``): one nobody decides is the person's."""
+    from brindle import agents
+
+    if (not agent.tmux_window or not agent.parent_id or agent.headless
+            or agent.mode not in agents.REPORTING_MODES):
+        return False    # route never takes it
+    mark = _mark(db, agent)
+    if not mark or mark["since"] != _since(agent):
+        # Not routed yet: only a permission prompt is brindle's to decide meanwhile. A menu or question
+        # is the person's at once, and a pane that can't be read is shown (fails toward showing).
+        if time.time() - _since(agent) >= ROUTED_WITHIN:
+            return False
+        prompt = current(db, agent)
+        return prompt is not None and prompt.kind == "permission"
+    return mark["kind"] == "permission" and _standing(db, agent, mark) in ("deciding", "supervisor")
 
 
 def described(db: DB, agent: Agent) -> str | None:

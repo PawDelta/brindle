@@ -1123,6 +1123,9 @@ export class FakeDaemon {
      is refused (github_token_invalid), "gh" needs github.gh_available, and the requests' routes are kept in order. */
   github: GithubConnection = { connected: false, login: null, route: null, storage: null, expires_at: null, needs_reconnect: false, gh_available: true };
   readonly githubRoutes: string[] = [];
+  /* The device flow's code was entered on GitHub; how many flows were cancelled. */
+  deviceApproved = false;
+  deviceCancels = 0;
   /* While true, POST /github/connection waits for releaseGithub(). */
   holdGithub = false;
   releaseGithub: () => void = () => undefined;
@@ -1828,7 +1831,16 @@ export class FakeDaemon {
   private githubConnection(method: string, body: Record<string, unknown>): Response {
     if (method === "POST") {
       this.githubRoutes.push(String(body.route));
-      if (body.route === "gh") {
+      /* The device flow: a code, then polls that wait until deviceApproved. */
+      if (body.route === "device") {
+        if (!body.device_code) return json({ ...this.github, device: { user_code: "WDJB-MJHT", device_code: "dev-code", interval: 0.01, expires_in: 900 } });
+        if (body.cancel) {
+          this.deviceCancels++;
+          return json(this.github);
+        }
+        if (!this.deviceApproved) return json({ ...this.github, device: { interval: 0.01 } });
+        this.github = { ...this.github, connected: true, login: "sam", route: "device", storage: "keychain", expires_at: null, needs_reconnect: false, install_url: "https://github.com/apps/x/installations/new" };
+      } else if (body.route === "gh") {
         if (!this.github.gh_available) return error("github_gh_unavailable", "The GitHub CLI isn't installed or signed in.", 409);
         this.github = { ...this.github, connected: true, login: "sam", route: "gh", storage: null, expires_at: null, needs_reconnect: false };
       } else if (body.route === "token" && typeof body.token === "string") {
