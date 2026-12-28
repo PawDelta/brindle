@@ -53,6 +53,12 @@ export interface Github {
   signIn(open: (url: string) => void): Promise<GithubConnection | null>;
   disconnect(): Promise<GithubConnection | null>;
   cancel(): void;
+  /* A sign-in that still needs the app installed on repositories: `conn` doesn't show it
+     until `finish`, so no screen moves on before the person has been told. */
+  choosing: GithubConnection | null;
+  finish(): GithubConnection | null;
+  /* Read the connection again (gh may have signed in since). */
+  refresh(): void;
 }
 
 /* The connection, read once and written by the person. Every write and unmount bumps `seq`, so an
@@ -62,6 +68,7 @@ export function useGithub(client: DaemonClient): Github {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [code, setCode] = useState<string | null>(null);
+  const [choosing, setChoosing] = useState<GithubConnection | null>(null);
   const seq = useRef(0);
   /* A write is in flight (so cancel has something to drop). */
   const writing = useRef(false);
@@ -97,6 +104,11 @@ export function useGithub(client: DaemonClient): Github {
       try {
         const c = await send(() => seq.current !== at);
         if (seq.current !== at || !c) return null;
+        if (c.route === "device" && c.install_url) {
+          setChoosing(c);
+          return null;
+        }
+        setChoosing(null);
         setConn(c);
         return c;
       } catch (e) {
@@ -158,7 +170,20 @@ export function useGithub(client: DaemonClient): Github {
       () => undefined,
     );
   }, [abandon]);
-  return { conn, busy, error, code, connect, signIn, disconnect, cancel };
+  const finish = useCallback(() => {
+    if (!choosing) return null;
+    setChoosing(null);
+    setConn(choosing);
+    return choosing;
+  }, [choosing]);
+  const refresh = useCallback(() => {
+    const at = seq.current;
+    client.githubConnection().then(
+      (c) => seq.current === at && setConn(c),
+      () => undefined,
+    );
+  }, [client]);
+  return { conn, busy, error, code, connect, signIn, disconnect, cancel, choosing, finish, refresh };
 }
 
 /* Whether brindle can use GitHub now: connected and not asking to be reconnected. */
@@ -175,6 +200,7 @@ export function GithubConnectCard({ gh, openUrl = openExternal, onConnected, onS
   skipLabel?: string;
 }) {
   const hasGh = gh.conn?.gh_available === true;
+  const noGh = gh.conn?.gh_available === false;
   const hasDevice = gh.conn?.device_available === true;
   const [other, setOther] = useState<"gh" | "token" | null>(null);
   const [token, setToken] = useState("");
@@ -200,11 +226,17 @@ export function GithubConnectCard({ gh, openUrl = openExternal, onConnected, onS
           <h2 className="text-base font-semibold leading-5">GitHub</h2>
           <p className="text-xs leading-[18px] text-ink-3">Optional</p>
         </div>
-        <button type="button" className={quiet} onClick={() => { gh.cancel(); onSkip(); }}>{skipLabel}</button>
+        {!gh.choosing && <button type="button" className={quiet} onClick={() => { gh.cancel(); onSkip(); }}>{skipLabel}</button>}
       </div>
       <div className="flex flex-col items-start gap-3 pt-2 sm:pl-11">
         <p className="text-[13px] text-ink-2">Clone and work in your private repositories over HTTPS.</p>
-        {gh.code ? (
+        {gh.choosing ? (
+          <div className="flex w-full flex-col items-start gap-2 rounded-lg border border-line bg-surface p-3 text-[13px] text-ink-2" role="status">
+            <p className="text-ink">Signed in{gh.choosing.login ? ` as @${gh.choosing.login}` : ""}. One more step: choose which repositories brindle can reach.</p>
+            <GithubRepositories conn={gh.choosing} openUrl={openUrl} />
+            <button type="button" className={main} onClick={() => done(gh.finish())}>Continue</button>
+          </div>
+        ) : gh.code ? (
           <div className="flex w-full flex-col items-start gap-2 rounded-lg border border-line bg-surface p-3 text-[13px] text-ink-2" role="status">
             <p>Enter this code on GitHub</p>
             <strong className="select-all font-mono text-2xl tracking-[0.12em] text-ink" data-testid="github-code">{gh.code}</strong>
@@ -216,25 +248,27 @@ export function GithubConnectCard({ gh, openUrl = openExternal, onConnected, onS
         ) : (
           <button type="button" className={`${main} min-w-44`} disabled={!hasDevice || gh.busy} onClick={signIn}>Connect GitHub</button>
         )}
-        <p className="text-xs text-ink-3">
+        {!gh.choosing && <p className="text-xs text-ink-3">
           Or connect with{" "}
-          <button type="button" className={link} aria-expanded={other === "gh"} onClick={() => setOther(other === "gh" ? null : "gh")}>the GitHub CLI</button>
+          <button type="button" className={link} aria-expanded={other === "gh"} onClick={() => { if (other !== "gh") gh.refresh(); setOther(other === "gh" ? null : "gh"); }}>the GitHub CLI</button>
           {" or "}
           <button type="button" className={link} aria-expanded={other === "token"} onClick={() => setOther(other === "token" ? null : "token")}>an access token</button>
-        </p>
-        {other === "gh" && (
+        </p>}
+        {!gh.choosing && other === "gh" && (
           <div className="flex w-full items-center gap-3 rounded-lg border border-line bg-surface p-3 text-[13px] text-ink-2">
             {hasGh ? (
               <>
                 <p className="min-w-0 flex-1">You're signed in with <code className="font-mono text-ink">gh</code>. brindle gets the same access it has, with no expiry.</p>
                 <button type="button" className={button} disabled={gh.busy} aria-label="Use my GitHub CLI sign-in" onClick={useCli}>Use it</button>
               </>
-            ) : (
+            ) : noGh ? (
               <p>Run <code className="select-all font-mono text-ink">gh auth login</code> in Terminal, then open this again.</p>
+            ) : (
+              <p>Checking for a GitHub CLI sign-in…</p>
             )}
           </div>
         )}
-        {other === "token" && (
+        {!gh.choosing && other === "token" && (
           <form className="flex w-full flex-col gap-2 rounded-lg border border-line bg-surface p-3" onSubmit={submit} aria-label="Paste a GitHub token">
             <p className="text-[13px] text-ink-2">
               <button type="button" className={link} onClick={() => void openUrl(TOKEN_PAGE).catch(() => undefined)}>Create a token on GitHub</button>
