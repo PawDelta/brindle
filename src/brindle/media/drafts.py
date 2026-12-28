@@ -462,6 +462,33 @@ def write_drafts(store: MediaStore, *, items: list[SourceItem] | None = None, ac
     return written
 
 
+def source_post(store: MediaStore, source_id: str, platform: Platform, *, voice: Voice, writer: DraftWriter,
+                clock: Clock) -> WriterOutput | str | None:
+    """A first version from the newest item of a source that its rule allows, for the editor; nothing is stored.
+    Returns the post, why there is none, or None if the model did not answer."""
+    rows = store.conn.execute(
+        _SOURCE_ITEMS + " AND i.source_id = ? ORDER BY COALESCE(i.published_at, i.fetched_at) DESC, i.rowid",
+        (source_id,),
+    ).fetchall()
+    events, now = _events(store), clock.now()
+    for row in rows:
+        source = _evidence(row, events, now)
+        quote = source.quotable()
+        if quote is None:
+            continue
+        network = networks.RULES[platform]
+        link = quote.link if network.caption_links else None
+        room = network.max_chars - (_length("\n\n" + link, platform) if link else 0)
+        given = quote if link else replace(quote, link=None)
+        request = WriterInput(Account("", platform, ""), DraftKind.POST, voice, (given,), (),
+                              room if room > network.max_chars // 2 else network.max_chars)
+        output = writer.write(request)
+        if output is None or not output.text.strip():
+            return None
+        return _fit_post(writer, request, output, link, _source_media(row), _title(quote, platform), source)
+    return "This source has nothing Encore may quote yet."
+
+
 def topic_draft_id(platform: Platform, topic_id: str) -> str:
     return content_hash(json.dumps((platform.value, topic_id, "topic")))
 

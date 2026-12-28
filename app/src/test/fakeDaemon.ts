@@ -3464,6 +3464,7 @@ export class FakeDaemon {
   /* What the post editor reads and asks for: the engine's rules (empty keeps the editor's own), and its rewrites. */
   mediaNetworks: Record<string, unknown> = {};
   mediaAsk: ((text: string, request: string) => string) | null = null;
+  mediaSourceDraft: ((id: string) => string) | null = null;
   mediaAsks: { text: string; request: string; platform?: string }[] = [];
   /* Each save the calendar took, as the editor sent it. */
   mediaCalendarWrites: { method: string; input: CalendarDraftInput }[] = [];
@@ -3867,6 +3868,11 @@ export class FakeDaemon {
       this.mediaFiles.push(file);
       const kind = file.type.startsWith("video/") ? "video" : "image";
       return json({ url: `brindle-file:${this.mediaFiles.length}.${kind === "video" ? "mp4" : "png"}`, kind });
+    }
+    if (method === "POST" && /^\/media\/sources\/[^/]+\/draft$/.test(path)) {
+      if (!this.mediaOn) return error("conflict", "Media is off", 409);
+      const id = decodeURIComponent(path.split("/")[3]);
+      return this.mediaSourceDraft ? json({ text: this.mediaSourceDraft(id) }) : error("unavailable", "Media could not draft from that just now", 503);
     }
     if (method === "POST" && path === "/media/composer/ask") {
       if (!this.mediaOn) return error("conflict", "Media is off", 409);

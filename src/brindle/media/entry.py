@@ -15,7 +15,7 @@ from brindle.media import digest, insights_report, made_launches, missed, queue,
 from brindle.media.adapters.local import build_adapters
 from brindle.media.agent import RunResult, active_accounts, prepare_drafts, run_once
 from brindle.media.clock import Clock
-from brindle.media.drafts import WriterInput, WriterOutput
+from brindle.media.drafts import WriterInput, WriterOutput, source_post
 from brindle.media.email import runner as email_runner
 from brindle.media.sources import Connector, SourceError
 from brindle.media.sources.github import GitHubConnector
@@ -25,7 +25,7 @@ from brindle.media.sources.website import WebsiteConnector
 from brindle.media.store import MediaStore
 from brindle.media.topics.pipeline import draft_suggestion
 from brindle.media.topics.sources import LOCAL_TEAM_ID
-from brindle.media.types import Draft, DraftKind, Stakes, Visibility
+from brindle.media.types import Draft, DraftKind, Platform, Stakes, Visibility
 from brindle.service.errors import ServiceError
 
 log = logging.getLogger(__name__)
@@ -176,6 +176,21 @@ def draft_missed(store: MediaStore, gap_id: str, clock: Clock) -> dict:
         except BlockingIOError:
             raise ServiceError("conflict", "Media is already working on drafts", 409) from None
         return missed.draft_now(store, gap_id, clock, ModelDraftWriter(store))
+
+
+def draft_from_source(store: MediaStore, source_id: str, platform: str, clock: Clock) -> dict:
+    if not settings.is_enabled(store) or not store.exists() or airgap.enabled():
+        raise ServiceError("conflict", "Media drafting is unavailable", 409)
+    if platform not in {p.value for p in Platform}:
+        raise ValueError("platform must be a network Media posts to")
+    writer = ModelDraftWriter(store)
+    output = source_post(store, source_id, Platform(platform), voice=voice.load(store),
+                                writer=writer, clock=clock)
+    if isinstance(output, str):
+        raise ServiceError("conflict", output, 409)
+    if output is None:
+        raise ServiceError("unavailable", "Media could not draft from that just now", 503)
+    return {"text": output.text}
 
 
 def draft_topic(store: MediaStore, suggestion_id: str, clock: Clock, *, wait: bool = False) -> Draft:

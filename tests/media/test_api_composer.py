@@ -1,8 +1,9 @@
 from contextlib import closing
 
-from brindle.media import composer, networks
+from brindle.media import composer, entry, networks
+from brindle.media.drafts import WriterOutput
 from brindle.media.store import MediaStore
-from brindle.media.types import Platform
+from brindle.media.types import Platform, Stakes
 
 from .test_api import api  # noqa: F401
 
@@ -56,3 +57,23 @@ def test_ask_refuses_a_missing_request_while_media_is_off_and_a_model_that_has_n
     monkeypatch.setattr(composer, "ModelRewriter", lambda: Fake(None))
     assert api("POST", "/v1/media/composer/ask", json={**body, "request": " "}).status_code == 400
     assert api("POST", "/v1/media/composer/ask", json=body).status_code == 503
+
+
+def test_a_draft_from_a_source_is_written_from_what_it_holds(api, monkeypatch):
+    with closing(MediaStore()) as store:
+        store.set_switch(True)
+        store.conn.execute("INSERT INTO media_sources (id, kind, name, config_json, visibility, created_at) "
+                           "VALUES ('s', 'website', 'Blog', '{}', 'public', '2026-01-01T00:00:00+00:00')")
+        store.conn.execute("INSERT INTO media_source_items (id, source_id, external_id, kind, title, text, "
+                           "visibility, fetched_at) VALUES ('i', 's', 'e', 'page', 'Roast', "
+                           "'A new roast has arrived.', 'public', '2026-01-01T00:00:00+00:00')")
+        store.conn.commit()
+
+    def echo(self, request):
+        return WriterOutput(request.quotable[0].text, Stakes.LOW)
+
+    monkeypatch.setattr(entry.ModelDraftWriter, "write", echo)
+    answer = api("POST", "/v1/media/sources/s/draft", json={})
+    assert answer.status_code == 200, answer.text
+    assert answer.json()["text"] == "A new roast has arrived."
+    assert api("POST", "/v1/media/sources/none/draft", json={}).status_code == 409

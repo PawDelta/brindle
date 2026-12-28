@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import type { DaemonClient } from "../../api/client";
+import { DaemonError } from "../../api/errors";
 import { KindIcon } from "../SourcesView";
 import { SparkleIcon } from "../icons";
 import type { MediaSource } from "../types";
@@ -28,12 +29,14 @@ export function Starters({ client, onDraft }: { client?: DaemonClient | null; on
     setBusy(source.id);
     setError("");
     try {
-      const answer = await client.askMediaComposer({ text: `${source.name}. ${source.detail}`, request: "Write a short post about this" });
+      const answer = await client.draftFromMediaSource(source.id);
       if (!alive.current) return;
       if (answer.text.trim()) onDraft(answer.text);
       else setError("Encore could not draft from that one. Try another, or write it yourself.");
-    } catch {
-      if (alive.current) setError("Encore could not draft from that one. Try another, or write it yourself.");
+    } catch (e) {
+      /* A refusal says why (the source's rule, say); anything else gets the plain line. */
+      const why = e instanceof DaemonError && e.status === 409 ? e.message : "";
+      if (alive.current) setError(why || "Encore could not draft from that one. Try another, or write it yourself.");
     } finally {
       if (alive.current) setBusy("");
     }

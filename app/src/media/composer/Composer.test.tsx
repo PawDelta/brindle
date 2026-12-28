@@ -506,13 +506,13 @@ it("Discard pressed while the first save is still out waits for it and deletes t
 it("an answer from Draft with Media that arrives after the person has written their own words is left out", async () => {
   const daemon = new FakeDaemon();
   daemon.mediaOn = true;
-  daemon.mediaAsk = () => "Media's version of the post.";
+  daemon.mediaSourceDraft = () => "Media's version of the post.";
   const client = daemon.client();
   let release!: () => void;
   const held = new Promise<void>((resolve) => { release = resolve; });
-  const real = client.askMediaComposer.bind(client);
+  const real = client.draftFromMediaSource.bind(client);
   let answered = false;
-  vi.spyOn(client, "askMediaComposer").mockImplementation(async (...args) => {
+  vi.spyOn(client, "draftFromMediaSource").mockImplementation(async (...args) => {
     await held;
     const answer = await real(...args);
     answered = true;
@@ -564,7 +564,7 @@ it("will not schedule a TikTok video until its length is known, and then sends i
 it("a new empty post offers the sources Media reads, and Draft with Media puts a first version in the box", async () => {
   const daemon = new FakeDaemon();
   daemon.mediaOn = true;
-  daemon.mediaAsk = (text) => `A first post from: ${text}`;
+  daemon.mediaSourceDraft = (id) => `A first post from: ${id}`;
   const accounts = [{ id: "x", platform: "x" as const, handle: "@fernhill", name: "Fernhill" }];
   render(<CalendarComposer client={daemon.client()} today="2026-12-15" accounts={accounts} onSave={vi.fn()} onDone={() => {}} />);
   fireEvent.click((await screen.findAllByRole("button", { name: /^Draft with Encore from/ }))[0]);

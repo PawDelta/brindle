@@ -4201,6 +4201,11 @@ export class DaemonClient {
     return this.post<MediaSource>("/media/sources", { address });
   }
 
+  /* A first version of a post from what the source holds. */
+  draftFromMediaSource(id: string) {
+    return this.post<{ text: string }>(`/media/sources/${encodeURIComponent(id)}/draft`, {});
+  }
+
   /* `was` is the rule the screen last saw: the engine refuses (409) when it holds a newer one. */
   setMediaSourceRule(id: string, rule: string, was?: string) {
     return this.put<{ id: string; rule: string }>(`/media/sources/${encodeURIComponent(id)}/rule`, { rule, was });

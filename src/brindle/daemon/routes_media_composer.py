@@ -4,6 +4,8 @@ GET /v1/media/networks answers what each network accepts (length, picture or vid
 brindle.media.networks, so a network added there is previewable and checked in the editor with no app change.
 POST /v1/media/composer/ask takes {text, request, platform?} and answers {text}: the post as the request asks it
 changed. The caller shows the difference and the person keeps or undoes it.
+POST /v1/media/sources/{id}/draft takes {platform?} and answers {text}: a first version from what that source
+holds, under its quoting rule.
 """
 
 import asyncio
@@ -15,7 +17,7 @@ from starlette.routing import Route
 
 from brindle.daemon.routes_actions import _error
 from brindle.daemon.routes_media_support import media_endpoint
-from brindle.media import composer, files, settings
+from brindle.media import composer, entry, files, settings
 from brindle.media.clock import Clock
 from brindle.media.store import MediaStore
 from brindle.service.errors import ServiceError
@@ -62,9 +64,14 @@ def ask_media(store: MediaStore, clock: Clock, params: dict, body: dict) -> dict
     return composer.ask(store, body, composer.ModelRewriter())
 
 
+def draft_source(store: MediaStore, clock: Clock, params: dict, body: dict) -> dict:
+    return entry.draft_from_source(store, params["id"], body.get("platform", "x"), clock)
+
+
 ROUTES = [
     Route("/v1/media/networks", media_endpoint(get_networks), methods=["GET"]),
     Route("/v1/media/composer/ask", media_endpoint(ask_media), methods=["POST"]),
+    Route("/v1/media/sources/{id}/draft", media_endpoint(draft_source), methods=["POST"]),
     Route("/v1/media/files", add_file, methods=["POST"]),
     Route("/v1/media/files/{name}", get_file, methods=["GET"]),
 ]
