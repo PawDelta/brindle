@@ -3212,7 +3212,15 @@ body { margin: 0px; overflow: hidden; background: var(--canvas); color: var(--in
 .lm-pill.lm-small{border-color:rgba(63,224,173,.45)}
 .lm-foot{position:relative;margin-top:14px;font-size:11.5px;color:var(--ink-3)}
 .lm-bar{height:4px;border-radius:5px;background:var(--line);overflow:hidden;margin:16px 0 6px}
-.lm-bar i{display:block;height:100%;width:42%;background:var(--ink-3)}
+.lm-bar i{display:block;height:100%;width:42%;background:linear-gradient(90deg,#b98a72,#4fae8c);border-radius:4px}
+.lm-hero.lm-slim{padding:10px 16px}
+.lm-slim .lm-top img{width:26px}
+.lm-slim .lm-title{font-size:14px}
+.lm-slim .lm-say{font-size:12px;color:var(--ink-3)}
+.lm-models{position:relative;margin-top:12px;border-top:1px solid var(--line)}
+.lm-m{display:flex;align-items:center;gap:12px;padding:9px 0;border-bottom:1px solid var(--line);font-size:13px;color:var(--ink)}
+.lm-m span{color:var(--ink-3);font-size:12px}
+.lm-m .r{margin-left:auto;display:flex;align-items:center;gap:10px}
 .lm-own{margin-top:18px;font-size:11px;letter-spacing:.08em;text-transform:uppercase;color:var(--ink-3)}
 .lm-row{display:flex;gap:14px;align-items:center;padding:12px 16px;border-bottom:1px solid var(--line)}
 .lm-row b{font-weight:600;font-size:14px;color:var(--ink);display:block}
@@ -3244,6 +3252,7 @@ body { margin: 0px; overflow: hidden; background: var(--canvas); color: var(--in
   const btn = (to, label) => '<button type="button" class="lm-btn" data-to="' + to + '">' + label + '</button>';
   const flow = '<div class="lm-flow"><span class="lm-pill">Small tasks</span><span class="lm-wire lm-small"></span><span class="lm-pill lm-small">This Mac · free</span>' +
     '<span class="lm-pill">Bigger tasks</span><span class="lm-wire lm-big"></span><span class="lm-pill">Claude, GPT and others</span></div>';
+  const model = (name, detail, right) => '<div class="lm-m"><div>' + name + '<br><span>' + detail + '</span></div><div class="r">' + right + '</div></div>';
   const views = {
     start: top("brindle local", "One click, nothing else to install.", btn("confirm", "Set up")) + flow +
       '<div class="lm-foot">Qwen3.8 27B on this 64 GB Mac · 19 GB download · your code stays on this Mac for these tasks</div>',
@@ -3251,10 +3260,16 @@ body { margin: 0px; overflow: hidden; background: var(--canvas); color: var(--in
       '<div class="lm-foot"><button type="button" class="lm-b" data-to="start">Cancel</button></div>',
     downloading: top("Getting your model", "You can keep working.", btn("on", "Preview: finished")) +
       '<div class="lm-bar"><i></i></div><div class="lm-say">8.1 of 19.4 GB</div>',
-    on: top("brindle local is on", "Qwen3.8 27B is handling small tasks.", btn("start", "Turn off")) + flow +
-      '<div class="lm-foot">19 GB on disk · <button type="button" class="lm-b" data-to="start">Delete download</button></div>',
+    on: top("brindle local · On", "Qwen3.8 27B · small tasks", '<button type="button" class="lm-b" style="margin-left:auto" data-to="manage">Manage</button>'),
+    manage: top("brindle local · On", "Qwen3.8 27B · small tasks", '<button type="button" class="lm-b" style="margin-left:auto" data-to="on">Close</button>') +
+      '<div class="lm-models">' +
+      model("Qwen3.8 27B", "19 GB on disk", '<span class="lm-ok">✓ In use</span><button type="button" class="lm-b" data-to="start">Delete</button>') +
+      model("Qwen4 35B", "33 GB download · needs 48 GB memory", '<button type="button" class="lm-b" data-to="downloading">Get</button>') +
+      model("Qwen3.5 4B", "3 GB download · lighter on memory", '<button type="button" class="lm-b" data-to="downloading">Get</button>') +
+      model("Your own model file", "GGUF · not verified by brindle", '<button type="button" class="lm-b">Choose file</button>') +
+      '</div><div class="lm-foot">One model runs at a time. <button type="button" class="lm-b" data-to="start">Turn off</button></div>',
   };
-  const show = (name) => { hero.innerHTML = views[name]; };
+  const show = (name) => { hero.innerHTML = views[name]; hero.classList.toggle("lm-slim", name === "on"); };
   hero.addEventListener("click", (e) => { const to = e.target.closest("[data-to]"); if (to) show(to.dataset.to); });
   const test = document.getElementById("lm-test");
   document.querySelectorAll('.lm-row select[aria-label="Model"]').forEach((s) => s.addEventListener("change", () => { test.hidden = !s.value; }));
