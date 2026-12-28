@@ -33,6 +33,7 @@ export interface ProjectPickerProps {
   openUrl?: OpenUrl;
   /* Share the first-launch connection with clone recovery. */
   github?: Github;
+  onConnectGithub?(onConnected: () => void): void;
   /* "rows": two equal rows, the clone form behind "Clone a repository…". */
   layout?: "cards" | "rows" | "onboarding";
   /* Rows only: begin with the folder picker open, or the clone expanded (a menu's Open a folder… or Clone a repository…). */
@@ -52,9 +53,16 @@ const GITHUB_HTTPS = /^https:\/\/(www\.)?github\.com\//i;
 /* The folder a URL clones into, as git names it. */
 const cloneName = (url: string) => nameOf(url.trim().replace(/\.git$/, "")).replace(/^.*:/, "");
 
-export function ProjectPicker({ client, pickFolder, onPicked, offerGithub = false, openUrl, github, layout = "cards", start: startWith, onCloning }: ProjectPickerProps) {
-  const ownGithub = useGithub(client);
-  const gh = github ?? ownGithub;
+export function ProjectPicker(props: ProjectPickerProps) {
+  return props.github ? <Picker {...props} gh={props.github} /> : <PickerWithGithub {...props} />;
+}
+
+function PickerWithGithub(props: ProjectPickerProps) {
+  const gh = useGithub(props.client);
+  return <Picker {...props} gh={gh} />;
+}
+
+function Picker({ client, pickFolder, onPicked, offerGithub = false, openUrl, onConnectGithub, layout = "cards", start: startWith, onCloning, gh }: ProjectPickerProps & { gh: Github }) {
   /* The first-launch card was skipped; a clone failure's Connect GitHub was pressed. */
   const [skipped, setSkipped] = useState(false);
   const [failureCard, setFailureCard] = useState(false);
@@ -182,6 +190,13 @@ export function ProjectPicker({ client, pickFolder, onPicked, offerGithub = fals
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [result?.path]);
 
+  const folderCard = <section className={`${card} flex flex-col gap-s1 p-s2`} aria-label="Open a folder">
+    <p className="font-semibold">Open a folder</p>
+    <p className="text-sm text-ink-2">A project already on this {machine()}: brindle works in it where it is.</p>
+    {!plainFolder && <div className="mt-auto pt-s1"><button type="button" className={button} disabled={!pickFolder || opening || busy} onClick={() => void openFolder()}>Open a folder…</button></div>}
+    {openProblems}
+  </section>;
+
   return (
     <div className="flex flex-col gap-s2" data-testid="project-picker">
       {offerGithub && !skipped && gh.conn !== null && !ready && (
@@ -261,18 +276,7 @@ export function ProjectPicker({ client, pickFolder, onPicked, offerGithub = fals
         />
       ) : (
       <div className={layout === "onboarding" ? "flex flex-col gap-s2" : "grid gap-s2 sm:grid-cols-2"}>
-        <section className={`${card} flex flex-col gap-s1 p-s2 ${layout === "onboarding" ? "order-2" : ""}`} aria-label="Open a folder">
-          <p className="font-semibold">Open a folder</p>
-          <p className="text-sm text-ink-2">A project already on this {machine()}: brindle works in it where it is.</p>
-          {!plainFolder && (
-            <div className="mt-auto pt-s1">
-              <button type="button" className={button} disabled={!pickFolder || opening || busy} onClick={() => void openFolder()}>
-                Open a folder…
-              </button>
-            </div>
-          )}
-          {openProblems}
-        </section>
+        {layout !== "onboarding" && folderCard}
         <form className={`${card} flex flex-col gap-s1 p-s2`} aria-label="Clone a repository" onSubmit={submit}>
           <p className="font-semibold">Clone a repository</p>
           <input className={`${field} font-mono`} aria-label="Repository URL" placeholder="https://github.com/you/project.git" value={url} disabled={busy} onChange={(e) => setUrl(e.target.value)} />
@@ -294,6 +298,7 @@ export function ProjectPicker({ client, pickFolder, onPicked, offerGithub = fals
             </button>
           </div>
         </form>
+        {layout === "onboarding" && folderCard}
       </div>
       )}
       {askGithub && !ready && (
@@ -338,7 +343,11 @@ export function ProjectPicker({ client, pickFolder, onPicked, offerGithub = fals
           }}
           extra={
             githubFailure && (
-              <button type="button" className={button} onClick={() => setFailureCard(true)}>
+              <button type="button" className={button} onClick={() => {
+                if (!onConnectGithub) { setFailureCard(true); return; }
+                const at = generation.current;
+                onConnectGithub(() => { if (generation.current === at) clone(); });
+              }}>
                 Connect GitHub
               </button>
             )

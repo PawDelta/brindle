@@ -624,7 +624,7 @@ export function Onboarding({ client, providers, openUrl, pickFolder, onDone }: O
     case "project":
       return (
         <Project client={client} pickFolder={pickFolder} openUrl={openUrl} ready={finished}
-          onPicked={(repo) => void picked(repo.repo_root)} onStarted={(root, repo) => onDone({ screen: "session", root, repo, launched: true })} />
+          onPicked={(repo) => picked(repo.repo_root)} onStarted={(root, repo) => onDone({ screen: "session", root, repo, launched: true })} />
       );
   }
 }
