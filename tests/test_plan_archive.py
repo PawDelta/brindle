@@ -94,7 +94,7 @@ def test_restore_personal_doc_with_unrelated_team_down(db, session, archiving): 
         assert set(listed(app)) == {"mine"} and set(listed(app, archived="1")) == {other}
 
 
-@pytest.mark.parametrize("gone", [403, pytest.param(404, marks=pytest.mark.variant(
+@pytest.mark.parametrize("gone", [pytest.param(403, marks=pytest.mark.variant("a team that denies its listing must not block the restore")), pytest.param(404, marks=pytest.mark.variant(
     "a team that disappeared since the scopes were cached must not block the restore"))])
 def test_restore_saved_copy_linked_only_by_source(db, session, archiving, gone):  # noqa: F811
     plan = new_plan(db, "v_00000000000a", "Presets per org.")
