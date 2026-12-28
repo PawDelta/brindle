@@ -14,7 +14,7 @@ import { button, quiet } from "../../components/ui";
 import { useAppState } from "../../store/useStore";
 import type { Route } from "../../routes";
 import { CloudLoginStatus, useCloudLogin } from "./CloudSignIn";
-import { REVIEW_KINDS, itemKey, loginProvider } from "./items";
+import { REVIEW_KINDS, dismissible, itemKey, loginProvider } from "./items";
 import type { InboxActions } from "./useInboxActions";
 
 export interface ItemActionsProps {
@@ -81,7 +81,7 @@ export function ItemActions({ item, actions, onGo, onNavigate, repo, onDone, com
             Go to it ↗
           </button>
         )}
-        {!hideDismiss && <DismissAction item={item} actions={actions} compact={compact} />}
+        {!hideDismiss && dismissible(item) && <DismissAction item={item} actions={actions} compact={compact} />}
       </div>
       {item.kind === "login" && <CloudLoginStatus job={cloud.job} compact={compact} />}
       {note && (

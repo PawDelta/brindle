@@ -81,6 +81,9 @@ FAILED = {"auth": "credentials need attention",
           # (pro.session_log.stop_without_preset); the request is failed on the server.
           "preset": "stopped: its restricted preset is missing"}
 FAILED_UNKNOWN = "failed: check its pane and restart it"
+# The card of a session brindle stopped itself (autopilot.need_user without ``ask``, the audit cap,
+# a usage limit). It can't be dismissed: the session would stay blocked with nothing saying so.
+PAUSED = "paused"
 
 
 def awaiting_review(agent: dict, ws: dict) -> str | None:
@@ -503,6 +506,29 @@ def question_was_dismissed(db: DB, agent: Agent, occurrence: str) -> bool:
     return db.conn.execute("SELECT 1 FROM inbox_dismissed WHERE key=?", (_dismiss_key(card),)).fetchone() is not None
 
 
+def _same_sign_in(db: DB, item: InboxItemDTO) -> list[InboxItemDTO]:
+    """The credentials cards ``item`` stood for (``_one_sign_in_each``): its
+    provider's other agents that had failed by then. A later failure asks again."""
+    agent = db.get_agent(item.agent_id) if item.agent_id else None
+    if agent is None:
+        return []
+    rows = db.conn.execute("SELECT id, workspace_id, status_since FROM agents WHERE provider = ? AND id != ?"
+                           " AND status = 'failed' AND failed_why = 'auth' AND dismissed_at IS NULL"
+                           " AND COALESCE(status_since, 0) <= ?",
+                           (agent.provider, agent.id, _failed_at(item))).fetchall()
+    return [item.model_copy(update={"agent_id": r["id"], "workspace_id": r["workspace_id"],
+                                    "root_id": autopilot.root_of(db, r["id"]), "request_id": str(r["status_since"])})
+            for r in rows if not identity_lock.locked_by(r["id"])]
+
+
+def _failed_at(item: InboxItemDTO) -> float:
+    """When a credentials card's agent failed (its request_id), 0 where the row never kept it."""
+    try:
+        return float(item.request_id or 0)
+    except ValueError:
+        return 0.0
+
+
 def dismiss_item(db: DB, value: dict) -> dict:
     """Hide this notification without submitting an answer.
 
@@ -516,6 +542,8 @@ def dismiss_item(db: DB, value: dict) -> dict:
         raise ServiceError("invalid", "invalid inbox item", 400) from e
     if _requires_consent(item):
         raise ServiceError("conflict", "This worker still needs consent", 409)
+    if item.kind == PAUSED:
+        raise ServiceError("conflict", "This session stays paused until you reply to it", 409)
     from brindle import visuals
 
     recipients = []
@@ -523,6 +551,9 @@ def dismiss_item(db: DB, value: dict) -> dict:
     share = _share_occurrence(item, *_my_identity(None, None)) if item.kind == inbox_team.SHARED else None
     with db.tx() as c:
         c.execute("INSERT OR IGNORE INTO inbox_dismissed (key) VALUES (?)", (_dismiss_key(item),))
+        if item.kind == "credentials":
+            c.executemany("INSERT OR IGNORE INTO inbox_dismissed (key) VALUES (?)",
+                          [(_dismiss_key(card),) for card in _same_sign_in(db, item)])
         if share:
             c.execute("INSERT OR IGNORE INTO inbox_dismissed (key) VALUES (?)", (share,))
         if item.kind == "question" and item.agent_id and item.request_id and not item.choices:
@@ -619,10 +650,15 @@ def items(db: DB, repo_root: str | None, panes: dict[str, bool] | None = None,
             # The workspace holds one asking id; each root's own state is the truth.
             # A session handed to another (a provider switch) asks nothing: its
             # successor carries on, and the switch has its own card.
-            if ap and ap.state == "blocked" and not sessions.handed_away(ap) and not any(
-                    i.kind == "question" and i.agent_id == a["id"] for i in out):
-                out.append(InboxItemDTO(kind="question", reason="has a question", **link, detail=ap.question,
-                                        request_id=str(occurrences.get(f"question:{a['id']}", 0))))
+            if ap and ap.state == "blocked" and not sessions.handed_away(ap):
+                occurrence = str(occurrences.get(f"question:{a['id']}", 0))
+                if ap.question and not any(i.kind == "question" and i.agent_id == a["id"] for i in out):
+                    out.append(InboxItemDTO(kind="question", reason="has a question", **link, detail=ap.question,
+                                            request_id=occurrence))
+                if not autopilot.held(ap):
+                    # brindle stopped it (budget, audit cap, usage limit, credentials): nobody asked anything.
+                    out.append(InboxItemDTO(kind=PAUSED, reason="paused", **link, detail=ap.note,
+                                            request_id=occurrence))
             if ap and autopilot.proposing(ap):
                 checks = json.loads(ap.proposal).get("checks") or []
                 out.append(InboxItemDTO(kind="proposed_checks", reason="checks proposed", **link,
@@ -705,12 +741,32 @@ def items(db: DB, repo_root: str | None, panes: dict[str, bool] | None = None,
               or (a := db.get_agent(i.agent_id)) is None or not view.past_worker(a)]
     shown_items = [i for i in _reconcile_rows(db, active, hidden, me, org_id)
                    if _requires_consent(i) or not _is_dismissed(i, hidden)]
+    shown_items = _one_sign_in_each(db, shown_items)
     choosing = {visual_questions[i.visual_id] for i in shown_items if i.kind == "visual" and i.visual_id in visual_questions}
     visible = [i.model_copy(update={"inbox_group": inbox_team.group(i.kind, i.share_role, i.chat, read=i.read)})
                for i in shown_items if i.kind != "question" or (i.agent_id, i.request_id) not in choosing]
     if (not scoped or me is not None) and (me is None or signin is not None):
         visible = _related_items(db, visible, me, signin=signin, org=expected_org)
     return _with_session_context(db, visible) + _media_items(hidden)
+
+
+def _one_sign_in_each(db: DB, items: list[InboxItemDTO]) -> list[InboxItemDTO]:
+    """One credentials card per provider, its newest failure's: one sign-in
+    answers them all. A session paused by its own supervisor's failure needs no
+    second card while the one for that failure shows."""
+    newest: dict[str, InboxItemDTO] = {}
+    failed: dict[str, str] = {}     # agent -> its provider, for each credentials card
+    stopped = {i.agent_id for i in items if i.kind == "failed"}
+    for item in items:
+        if item.kind != "credentials" or (agent := db.get_agent(item.agent_id)) is None:
+            continue
+        failed[agent.id] = agent.provider
+        best = newest.get(agent.provider)
+        if best is None or _failed_at(item) > _failed_at(best):
+            newest[agent.provider] = item
+    return [i for i in items if not (
+        (i.kind == "credentials" and i.agent_id in failed and newest[failed[i.agent_id]] is not i)
+        or (i.kind == PAUSED and (i.agent_id in failed or i.agent_id in stopped)))]
 
 
 def _merge_failure_items(db: DB, repo_root: str | None, panes: dict[str, bool] | None) -> list[InboxItemDTO]:

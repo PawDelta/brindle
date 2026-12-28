@@ -16,7 +16,7 @@ import type { DaemonClient } from "../../api/client";
 import { logDebug } from "../../api/debug";
 import type { OpenUrl } from "../../api/open";
 import type { InboxItemDTO, QueuedChatMessageDTO } from "../../api/schema";
-import { seenKey } from "../Inbox/items";
+import { loginProvider, seenKey } from "../Inbox/items";
 import { LoadingButton } from "../../components/LoadingButton";
 import { SessionUsage } from "../../components/SessionHeader/SessionUsage";
 import { TokenSavingSwitch } from "../../components/SessionHeader/TokenSavingSwitch";
@@ -227,7 +227,10 @@ export function SessionScreen({ client, root, repo, launched, refresh, store, ag
 
   const closeSheet = () => select(selected, null);
   // A lapsed sign-in of the shown agent: its card says so; the sign-in itself is the Inbox's.
-  const credentials = node ? (waiting.find((i) => i.agent_id === node.agent.id && i.kind === "credentials") ?? null) : null;
+  // The Inbox has one card per provider, so it can be another session's.
+  const signIns = inbox.filter((i) => i.kind === "credentials");
+  const credentials = node ? (signIns.find((i) => i.agent_id === node.agent.id)
+    ?? (node.agent.failed_why === "auth" ? signIns.find((i) => loginProvider(i) === node.agent.provider) : null) ?? null) : null;
   const reload = useMemo(
     () => async () => {
       await Promise.all([feed?.reload(), refresh()]).catch(() => undefined);
