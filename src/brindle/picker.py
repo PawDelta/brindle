@@ -220,7 +220,7 @@ def _setup_worker_model(m, *, is_ready, cli_setup, local_setup, read_secret, ech
 
 
 def workers_screen(acc=None, *, key: Callable[[], str] | None = None, is_ready=None, cli_setup=None,
-                   local_setup=None, runtime_setup=None, read_secret=None,
+                   local_setup=None, runtime_setup=None, runtime_confirm=None, read_secret=None,
                    echo: Callable[..., None] = typer.echo) -> None:
     """Pick a model for each task size (light, medium, heavy): only the ones
     ``acc`` allows, grouped by how they run. One that isn't ready is set up
@@ -243,6 +243,7 @@ def workers_screen(acc=None, *, key: Callable[[], str] | None = None, is_ready=N
     local_setup = local_setup or (lambda model: local.setup_model(
         model, say=echo, ask=lambda p: typer.confirm(p.replace(" [y/N]", "").strip(), default=False)))
     runtime_setup = runtime_setup or (lambda: local.setup_runtime(os.getcwd(), say=echo))
+    runtime_confirm = runtime_confirm or (lambda prompt: typer.confirm(prompt, default=False))
     read_secret = read_secret or (lambda name: typer.prompt(f"Paste the key for {name} (hidden; Enter to cancel)",
                                                             hide_input=True, default="", show_default=False))
     while True:
@@ -278,6 +279,11 @@ def workers_screen(acc=None, *, key: Callable[[], str] | None = None, is_ready=N
         elif k.isdigit() and 1 <= int(k) <= len(ordered):
             m = ordered[int(k) - 1]
             if m.how == worker_models.RUNTIME:
+                from brindle.native import runtime
+
+                size = runtime.MODELS[runtime.PREFERRED_MODEL].size / 1e9
+                if not runtime_confirm(f"The local model needs a {size:.0f} GB download the first time. Continue?"):
+                    continue
                 setting = f"routing_{tier}"
                 try:
                     with filelock.locked(serve.llama_setup_lock(), shared=True):

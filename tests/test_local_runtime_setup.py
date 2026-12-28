@@ -76,10 +76,13 @@ def test_picker_sets_up_the_runtime_before_saving_routing(db, repo, monkeypatch)
     output = []
     failed = []
 
-    def pick():
+    def pick(agree=True):
         keys = iter(("1", choice, "q"))
-        picker.workers_screen(acc, key=lambda: next(keys), is_ready=lambda m: False, echo=output.append)
+        picker.workers_screen(acc, key=lambda: next(keys), is_ready=lambda m: False, echo=output.append,
+                              runtime_confirm=lambda prompt: agree)
 
+    pick(agree=False)
+    assert not failed and not launched      # nothing is downloaded without a yes
     pick()
     assert not launched and not user_settings().get("routing_light")
     assert any(line.startswith("✗") for line in output)
