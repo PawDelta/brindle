@@ -7548,9 +7548,17 @@ _ENV_CODE_RUNNERS = _SHELLS | {"eval", "ssh", "su", "watch", "trap", "env", "xar
 _ENV_OUTPUT_OPTIONS = {"curl": re.compile(r"-[sSfLkvOgINiJq#]*o|--output"),
                        "wget": re.compile(r"-[qbvcNSr]*[Oo]|--output-document|--output-file|--append-output")}
 # What copies a folder to another host: the letters of its options that take a value, and what makes it recurse.
-_ENV_TREE_COPIERS = {"rsync": ("efBMT", re.compile(r"-[^-efBMT]*[rad]|--(?:recursive|archive|dirs|files-from)\b")),
+_ENV_TREE_COPIERS = {"rsync": ("efBMT@", re.compile(r"-[^-efBMT@]*[rad]|--(?:recursive|archive|dirs|files-from)\b")),
                      "scp": ("cDFiJloPSX", re.compile(r"-[^-cDFiJloPSX]*r"))}
-_ENV_TREE_VALUED = ("--exclude", "--include", "--filter", "--exclude-from", "--include-from", "--files-from", "--rsh")
+# rsync's common long options that take no value (--no-... too). Any other may take the word
+# after it, so where one is, no word is known to be the destination.
+_RSYNC_FLAGS = frozenset("""--verbose --quiet --checksum --archive --recursive --relative --update --inplace --append
+    --dirs --mkpath --links --copy-links --copy-unsafe-links --safe-links --copy-dirlinks --keep-dirlinks --hard-links
+    --perms --executability --acls --xattrs --owner --group --devices --specials --times --omit-dir-times --sparse
+    --dry-run --whole-file --one-file-system --existing --ignore-existing --remove-source-files --delete
+    --delete-before --delete-during --delete-delay --delete-after --delete-excluded --ignore-errors --force --partial
+    --delay-updates --prune-empty-dirs --numeric-ids --ignore-times --size-only --compress --cvs-exclude --stats
+    --human-readable --progress --itemize-changes --list-only""".split())
 _ENV_TREE_LIMIT = 20000    # files looked at before a folder is taken to hold one
 
 
@@ -7663,8 +7671,9 @@ def _env_upload(command: str, depth: int = 0) -> tuple[bool, bool]:
 
 
 def _holds_env_file(folder: str, excluded: list[str]) -> bool:
-    """Whether copying ``folder`` whole takes a .env file along: one is under it that no
-    ``excluded`` name pattern leaves out. A folder that can't be read through may."""
+    """Whether copying ``folder`` whole takes a .env file along: one is under it, by its name
+    or a link's target (-L and scp send what a link leads to), that no ``excluded`` name
+    pattern leaves out. A folder that can't be read through may."""
     def left_out(name: str, is_folder: bool) -> bool:
         return any(fnmatch.fnmatchcase(name, pattern.rstrip("/"))
                    for pattern in excluded if is_folder or not pattern.endswith("/"))
@@ -7674,11 +7683,16 @@ def _holds_env_file(folder: str, excluded: list[str]) -> bool:
 
     seen = 0
     try:
-        for _, folders, files in os.walk(folder, onerror=unreadable, followlinks=True):
+        for root, folders, files in os.walk(folder, onerror=unreadable, followlinks=True):
             folders[:] = [name for name in folders if not left_out(name, True)]
             seen += len(folders) + len(files)
-            if seen > _ENV_TREE_LIMIT or any(_names_env_file(name) and not left_out(name, False) for name in files):
+            if seen > _ENV_TREE_LIMIT:
                 return True
+            for name in files:
+                path = os.path.join(root, name)
+                sent = os.path.realpath(path) if os.path.islink(path) else name
+                if not left_out(name, False) and (_names_env_file(name) or _names_env_file(sent)):
+                    return True
     except OSError:
         return True
     return False
@@ -7686,42 +7700,48 @@ def _holds_env_file(folder: str, excluded: list[str]) -> bool:
 
 def _copy_holds_env_file(words: list[str], places: list[str]) -> bool:
     """Whether an rsync or scp run in any of ``places`` sends a folder holding a .env file
-    to another host. A source or folder only the run knows may."""
+    to another host. A source or folder only the run knows may. Where an option may take
+    the word after it (not in _RSYNC_FLAGS), every local word is taken for a source."""
     program = os.path.basename(words[0])
     valued, recursive = _ENV_TREE_COPIERS[program]
-    operands, excluded, filtered, recurses = [], [], False, False
+    operands, excluded, filtered, recurses, classified = [], [], False, False, True
     args = iter(words[1:])
     for word in args:
-        if not word.startswith("-") or word == "-":
+        if word == "--":
+            operands.extend(args)
+        elif not word.startswith("-") or word == "-":
             operands.append(word)
-            continue
-        recurses |= bool(recursive.match(word))
-        option, equals, value = word.partition("=")
-        if not word.startswith("--"):    # -avz e ssh: the first letter taking a value ends the cluster
-            at = next((n for n, letter in enumerate(word[1:], 1) if letter in valued), None)
-            option, value = ("-" + word[at], word[at + 1:]) if at else (word, "")
-            equals = value
-        if not equals and (option in _ENV_TREE_VALUED or len(option) == 2 and option[1] in valued):
-            value = next(args, "")
-        if option == "--exclude":
-            excluded.append(value)
-        filtered |= option in ("--include", "--include-from", "--filter", "-f")
+        else:
+            recurses |= bool(recursive.match(word))
+            if word.startswith("--"):
+                option, equals, value = word.partition("=")
+                if option == "--exclude":
+                    excluded.append(value if equals else next(args, ""))
+                elif not equals and option not in _RSYNC_FLAGS and not option.startswith("--no-"):
+                    classified = False
+                filtered |= option in ("--include", "--include-from", "--filter")
+            else:    # -avze ssh: the first letter taking a value ends the cluster
+                at = next((n for n, letter in enumerate(word[1:], 1) if letter in valued), None)
+                if at == len(word) - 1:
+                    next(args, "")
+                filtered |= at is not None and word[at] == "f"
 
     def remote(word: str) -> bool:
         if pathkeys.windows() and re.match(r"[A-Za-z]:[\\/]", word):
             return False
         return bool(re.match(r"[^/]*:", word)) or "$" in word or "`" in word
 
-    if not recurses or len(operands) < 2 or not remote(operands[-1]):
+    pushes = len(operands) > 1 and (remote(operands[-1]) if classified else any(map(remote, operands)))
+    if not recurses or not pushes:
         return False
-    for source in operands[:-1]:
+    # A filter may put back what an --exclude names, so none is credited beside one.
+    excluded = [] if filtered or not classified else excluded
+    for source in operands[:-1] if classified else operands:
         if any(c in source for c in "$`*?["):
             return True
         if remote(source):
             continue
-        # A filter may put back what an --exclude names, so none is credited beside one.
-        if not places or any(_holds_env_file(os.path.join(place, source), [] if filtered else excluded)
-                             for place in places):
+        if not places or any(_holds_env_file(os.path.join(place, source), excluded) for place in places):
             return True
     return False
 

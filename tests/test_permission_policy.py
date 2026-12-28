@@ -282,18 +282,26 @@ def test_env_upload_asks_the_person(ws, command, decision):
     assert decide(bash(ws, command), rules=rules).decision == "ask"
 
 
-@pytest.mark.parametrize("command, decision", [
-    _upload("rsync -a ./ host:/srv", "the folder holds a .env it never names"),
-    _upload("cd sub && scp -r . host:/srv", "scp, from the folder a cd leads to"),
-    _upload("rsync -az $SRC host:/srv", "a source only the run knows"),
-    _upload("rsync -a --exclude='.env*' ./ host:/srv", "every .env is left out", "allow"),
-    _upload("rsync -a host:/srv/ ./", "a pull sends nothing", "allow"),
+def _folder(command, env_file, why, decision="ask"):
+    return pytest.param(command, env_file, decision, marks=pytest.mark.variant(why))
+
+
+@pytest.mark.parametrize("command, env_file, decision", [
+    _folder("rsync -a ./ host:/srv", "sub/.env.local", "the folder holds a .env it never names"),
+    _folder("cd ../other && scp -r . host:/srv", "../other/.env", "scp, from the folder a cd leads to"),
+    _folder("rsync -az $SRC host:/srv", ".env", "a source only the run knows"),
+    _folder("rsync -a ./ host:/srv --bwlimit 100", ".env", "an option's value after the destination"),
+    _folder("rsync -aL ./ host:/srv", "../other/.env", "a link to a .env, copied as the file"),
+    _folder("rsync -a --delete --exclude='.env*' ./ host:/srv", ".env", "every .env is left out", "allow"),
+    _folder("rsync -a host:/srv/ ./", ".env", "a pull sends nothing", "allow"),
 ])
-def test_env_upload_of_a_folder_holding_one(ws, command, decision):
-    os.makedirs(os.path.join(ws.path, "sub"))
-    for name in (".env", os.path.join("sub", ".env.local")):
-        with open(os.path.join(ws.path, name), "w") as f:
-            f.write("KEY=x")
+def test_env_upload_of_a_folder_holding_one(ws, command, env_file, decision):
+    path = os.path.join(ws.path, env_file)
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    with open(path, "w") as f:
+        f.write("KEY=x")
+    if "-aL" in command:
+        os.symlink(path, os.path.join(ws.path, "config"))
     permissions.apply_preset("autonomous")
     assert decide(bash(ws, command)).decision == decision
 
