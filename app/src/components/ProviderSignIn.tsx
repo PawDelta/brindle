@@ -137,8 +137,14 @@ export function useProviderSignIn({ provider, loginContext, check, onDone, onAct
   // it's gone (or was already).
   const closing = useRef<Promise<string | null>>(Promise.resolve(null));
   const ended = useCallback(
-    async (terminal: string, exited = true) => {
+    async (terminal: string, exited = true, loginFailure: string | null = null) => {
       if (finished.current) return;
+      if (loginFailure) {
+        finished.current = true;
+        setPhase({ kind: "failed", terminal, message: loginFailure });
+        onDone?.(false);
+        return;
+      }
       const n = attempt.current;
       if (exited) setPhase({ kind: "checking", terminal });
       // An exit waits for the current poll, so only one probe runs at a time.
@@ -226,6 +232,7 @@ export function useProviderSignIn({ provider, loginContext, check, onDone, onAct
   useEffect(() => {
     if (!action || !open) return;
     const { terminal, at } = action;
+    let loginFailure: string | null = null;
     const reading = (reader.current = readPane(
       open,
       at,
@@ -239,6 +246,7 @@ export function useProviderSignIn({ provider, loginContext, check, onDone, onAct
         }
         const prompt = device ? null : readPrompt(text);
         const failure = readFailure(text);
+        if (failure) loginFailure = failure;
         setPhase((p) => {
           if (p.kind !== "waiting" && p.kind !== "choose" && p.kind !== "code") return p;
           // Said, with Try again; the checks go on, so a sign-in the browser finishes after all still counts.
@@ -248,7 +256,8 @@ export function useProviderSignIn({ provider, loginContext, check, onDone, onAct
         });
       },
       (error) => {
-        if (error === undefined) void ending.current(terminal);
+        // A replacement's previous credentials can still verify after a failed login.
+        if (error === undefined) void ending.current(terminal, true, action.confirmOnExit ? loginFailure : null);
         else if (!finished.current) setPhase({ kind: "failed", terminal, message: error });
       },
     ));

@@ -149,7 +149,10 @@ function ToolSignIn({ row, option, prepare, check, openUrl, onActive, locked, is
   const [details, setDetails] = useState(false);
   const [copied, setCopied] = useState(false);
   const [preparing, setPreparing] = useState(false);
-  const confirmed = phase.kind === "done" || (phase.kind === "idle" && isReady && !changing);
+  // Running agy when Google credentials exist opens its chat, not an account switch.
+  const canReplace = row.provider !== "antigravity";
+  const alreadySignedIn = signedIn(row);
+  const confirmed = phase.kind === "done" || (phase.kind === "idle" && !changing && (isReady || (!canReplace && alreadySignedIn)));
   useEffect(() => { if (phase.kind === "done") setChanging(false); }, [phase.kind, setChanging]);
   const failedTerminal = useRef<string | null>(null);
   failedTerminal.current = phase.kind === "failed" ? phase.terminal : null;
@@ -167,7 +170,7 @@ function ToolSignIn({ row, option, prepare, check, openUrl, onActive, locked, is
     setPreparing(true);
     setCopied(false);
     try {
-      if (await prepare()) await start(startedBefore() || again, option.method, signedIn(row));
+      if (await prepare()) await start(startedBefore() || again, option.method, canReplace && alreadySignedIn);
     } finally {
       setPreparing(false);
     }
@@ -185,7 +188,7 @@ function ToolSignIn({ row, option, prepare, check, openUrl, onActive, locked, is
           : phase.kind === "choose" ? <span>{phase.question}</span>
           : phase.kind === "waiting" && deviceCode && option.method === "device" ? <span>Enter <strong className="select-all font-mono">{deviceCode}</strong> on the sign-in page.</span>
           : <span className="inline-flex items-center gap-s1" role="status"><Spinner />{phase.kind === "checking" ? "Confirming your sign-in…" : option.method === "device" ? "Waiting for device sign-in…" : "Waiting for the browser…"}</span>}
-        <button type={phase.kind === "code" ? "submit" : "button"}
+        {(!confirmed || canReplace) && <button type={phase.kind === "code" ? "submit" : "button"}
           className={`${confirmed || (active && phase.kind !== "failed" && phase.kind !== "code") ? button : mainTone} h-8`}
           disabled={locked || preparing || phase.kind === "starting" || (phase.kind === "code" && !code.trim())}
           onClick={phase.kind === "code" ? undefined : () => {
@@ -196,7 +199,7 @@ function ToolSignIn({ row, option, prepare, check, openUrl, onActive, locked, is
             else void begin(active);
           }}>
           {phase.kind === "code" ? "Submit code" : confirmed ? "Change" : phase.kind === "failed" ? "Try again" : active ? "Cancel" : option.action}
-        </button>
+        </button>}
       </form>
       {phase.kind === "choose" && <div className="flex flex-wrap gap-s1">{phase.choices.map((choice) => (
         <button key={choice.n} type="button" className={button} onClick={() => void answer(phase.terminal, choice.n)}>{choice.label}</button>

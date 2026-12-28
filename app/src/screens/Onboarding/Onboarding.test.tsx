@@ -127,9 +127,45 @@ describe("Onboarding", () => {
       daemon.signInProvider("codex");
       await act(async () => { await vi.advanceTimersByTimeAsync(0); });
       expect(phase()).toBe("done");
+      await act(async () => { fireEvent.click(within(codex).getByRole("button", { name: "Change" })); });
+      await act(async () => { fireEvent.click(within(codex).getByRole("button", { name: "Get a code" })); });
+      await act(async () => {
+        daemon.exitAction(daemon.actions.at(-1)!.id, "Login failed: access denied.");
+        await vi.advanceTimersByTimeAsync(0);
+      });
+      expect(phase()).toBe("failed");
+      expect(codex.getAttribute("data-ready")).toBe("true");
+      await act(async () => { fireEvent.click(within(codex).getByRole("button", { name: "Try again" })); });
+      const failedLogin = daemon.actions.at(-1)!;
+      await act(async () => {
+        daemon.print(failedLogin.id, "\r\nLogin failed: access denied.\r\n");
+        await vi.advanceTimersByTimeAsync(0);
+      });
+      expect(phase()).toBe("failed");
+      expect(failedLogin.alive).toBe(true);
+      await act(async () => { fireEvent.click(within(codex).getByRole("radio", { name: "ChatGPT plan" })); });
+      expect(failedLogin.alive).toBe(false);
     } finally {
       vi.useRealTimers();
     }
+  });
+
+  it("keeps credential choices available without offering a second Google login to signed-in Antigravity", async () => {
+    const daemon = new FakeDaemon({ account: SIGNED_IN, providers: freshProviders({ antigravity: { path: "/home/u/.local/bin/agy", version: "1.0.0", signed_in: false } }) });
+    launch(daemon);
+    await step("connect");
+    fireEvent.click(screen.getByRole("button", { name: "Continue" }));
+    const agy = await screen.findByTestId("onb-tool-antigravity");
+    fireEvent.click(within(agy).getByRole("button", { name: "Sign in with Google" }));
+    await waitFor(() => expect(within(agy).getByTestId("onb-provider-signin").getAttribute("data-phase")).toBe("waiting"));
+    daemon.signInProvider("antigravity");
+    await waitFor(() => expect(within(agy).getByRole("button", { name: "Close" })).toHaveProperty("disabled", false));
+    fireEvent.click(within(agy).getByRole("button", { name: "Close" }));
+    fireEvent.click(within(agy).getByRole("button", { name: "Change" }));
+    expect(within(agy).queryByRole("button", { name: "Change" })).toBeNull();
+    expect(within(agy).queryByRole("button", { name: "Sign in with Google" })).toBeNull();
+    fireEvent.click(within(agy).getByRole("radio", { name: "Gemini API key" }));
+    expect(await within(agy).findByLabelText("Paste your key")).toBeTruthy();
   });
 
   it("step_count: first launch through account sign-in, provider setup, permissions and project selection", async () => {
