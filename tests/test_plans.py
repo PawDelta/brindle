@@ -1312,8 +1312,12 @@ def test_session_creates_multiple_plans(db, session):
     assert started == ["invoices", "the goal's own"]
 
 
-@pytest.mark.parametrize("offer", [False, pytest.param(True, marks=pytest.mark.variant(
-    "the generated Yes answer also contains a planning request"))])
+@pytest.mark.parametrize("offer", [
+    pytest.param(False, marks=pytest.mark.variant(
+        "a multiline chat ask already opened its plan in send_message before OpenCode echoed it")),
+    pytest.param(True, marks=pytest.mark.variant(
+        "the generated Yes answer also contains a planning request")),
+])
 def test_plan_delivery_echo(db, session, offer):
     boss, _ = session
     db.update_agent(boss.id, provider="opencode")
