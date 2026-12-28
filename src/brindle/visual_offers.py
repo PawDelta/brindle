@@ -265,16 +265,19 @@ def _plan_scope(ask: re.Match[str]) -> str | None:
     named = _DEFINITE_PLAN.search(ask[0])
     if not named:
         return "plan"
-    topic = named["topic"].strip().lower()
-    subject = topic or re.match(r"\s+(?:for|about|on)\s+\S", ask.string[ask.end():], re.I)
-    if named["article"].lower() != "the" or not subject or topic in {"existing", "current", "previous", "approved"}:
+    topic, rest = named["topic"].strip().lower(), ask.string[ask.end():]
+    clause = re.match(r"\s+(?:for|about|on)\s+\S", rest, re.I)
+    if (named["article"].lower() != "the" or not (topic or clause)
+            or topic in {"existing", "current", "previous", "approved"}):
         return None
     action = ask[0][:named.start()]
     if re.search(r"\b(?:write|draft|create|put together|draw up|generate)\b", action, re.I):
         return "plan"
     # "Make the plan for the search feature" and "make the plan for billing shorter" differ only in
     # what their last words mean, which no pattern here can tell: the supervisor reads them in context.
-    return UNDECIDED if re.search(r"\b(?:make|prepare)\b", action, re.I) else None
+    # With no such clause, words after the name ("make the billing plan shorter") change that plan.
+    ends = re.match(r"(?:\s+(?:please|now|first))?\s*(?:[^\w\s]|$)", rest, re.I)
+    return UNDECIDED if (clause or ends) and re.search(r"\b(?:make|prepare)\b", action, re.I) else None
 
 
 _CANCEL_LEAD = r"(?:(?:ok|okay|alright|so|then|fine|just|now|hey|oh|ah|hmm|well|actually|sorry|no|nope|wait|please)\W+)*"

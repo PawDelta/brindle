@@ -1310,6 +1310,10 @@ def test_ambiguous_plan_request(db, session, monkeypatch):
             mcp_server.propose_plan("# Unasked\n\n## Goal\n\nNobody asked.")
 
     refused()
+    # Plainly about a plan there is: nothing is left for an unrelated proposal, even before the change is made.
+    for text in ("Make the billing plan shorter.", "Make the first plan include pagination.", "Make the plan shorter."):
+        visual_offers.person_spoke(db, boss, text)
+        refused()
     for text in ("Make the plan for billing shorter.", "Make the plan for billing simpler.",
                  "Make the plan for search clearer.", "Make the plan for search include pagination.",
                  "Make the plan about half as long.", "Make the plan on the board public."):
