@@ -5777,7 +5777,8 @@ def screen_status(db: DB, agent: Agent, samples: int = 2, gap: float = 0.7, *, d
         db.set_status(agent.id, new, only_if=agent.status, deciding=permission_routing.being_decided(db, waits))
         agent.status = new
         # The caller's row goes on to ask being_decided, which counts from when this wait began.
-        agent.status_since = db.writer.get_agent(agent.id).status_since
+        if stored := db.writer.get_agent(agent.id):    # None: removed since the pane was read
+            agent.status_since = stored.status_since
     if new == "idle" and samples >= 2 and (changed or agent.hooks_off or released):
         if (agent.hooks_off and launch and launch.startswith(ARGV_PENDING)
                 and (hooks_disabled or not launch.startswith(ARGV_HOOK_SEEN))):
