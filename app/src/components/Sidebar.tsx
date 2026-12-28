@@ -75,7 +75,7 @@ import { NewMessage } from "../screens/Chat/NewMessage";
 import { convTitle, useDirectPeople } from "../screens/Chat/sidebarPeople";
 import { OutsideRow, OutsideSessions } from "../screens/Chat/OutsideSessions";
 import { SessionContext } from "./SessionContext";
-import { TerminalToggle, useTerminals } from "./TerminalPanel";
+import { TerminalToggle } from "./TerminalPanel";
 
 export interface SidebarProps {
   onBackFromSettings?(): void;
@@ -244,16 +244,14 @@ function useInboxAttention<T>(select: (state: AppState) => T): T {
 }
 
 /* The first run's slim rail (no project yet, on New session): nothing to list,
-   so the column narrows to the mark, the Inbox and Settings, and at its foot
-   the terminal switch and the profile. The full sidebar comes back with the
-   first project or practice run. */
+   so the column narrows to the mark, Inbox, Settings and the profile.
+   The full sidebar comes back with the first project or practice run. */
 const RAIL_BUTTON = "relative flex size-9 items-center justify-center rounded-md text-ink-3 hover:bg-surface-2 hover:text-ink focus-visible:outline-2 focus-visible:outline-ink";
 
 const needYou = (n: number) => `${n} ${n === 1 ? "item needs" : "items need"} you`;
 
 function SlimRail({ route, navigate }: Pick<SidebarProps, "route" | "navigate">) {
   const total = useInboxAttention(sidebarWaitingCount);
-  const terminals = useTerminals();
   const media = useMediaEnabled();
   return (
     <aside className="side flex w-16 shrink-0 flex-col items-center gap-[10px] border-r border-line bg-canvas-2 pb-3.5 pt-[18px]" aria-label="Sidebar" data-testid="slim-rail">
@@ -267,19 +265,6 @@ function SlimRail({ route, navigate }: Pick<SidebarProps, "route" | "navigate">)
         <GearIcon size={18} />
       </button>
       <span className="flex-1" />
-      {terminals && (
-        <button
-          type="button"
-          className={`inline-flex h-[22px] items-center rounded-[var(--r)] border px-2 font-mono text-[11.5px] disabled:opacity-50 ${terminals.open ? "border-line-strong bg-here text-ink" : "border-line text-ink-2 hover:text-ink"}`}
-          aria-label="Terminal"
-          aria-pressed={terminals.open}
-          disabled={!terminals.here}
-          title={`Show or hide the Terminal (${shortcut("⌃`")})`}
-          onClick={terminals.toggle}
-        >
-          &gt;_
-        </button>
-      )}
       <button type="button" className="rounded-full focus-visible:outline-2 focus-visible:outline-ink" aria-label="Open Account › Usage" aria-current={settingsTab(route) ? "page" : undefined} data-testid="profile-pill" data-walkthrough="profile" onClick={() => navigate(usageRoute())}>
         <AccountAvatar />
       </button>
@@ -1377,7 +1362,7 @@ export function Sidebar({ route, navigate, refresh, openUrl, onBackFromSettings,
           <AccountPill route={route} navigate={navigate} />
           <PauseMarker />
           <span className="flex-1" />
-          <TerminalToggle foot />
+          {route.screen === "session" && <TerminalToggle foot />}
           <button type="button" className={`${FOOT_TOOL} ${railOpen ? "bg-here text-ink" : ""}`} aria-label="Settings" title="Settings" onClick={() => (railOpen ? back() : navigate({ screen: "settings", tab: visibleSettingsTab("notifications", chat) }))}>
             <SettingsToolIcon className={railOpen ? "" : "text-ink-3"} />
           </button>
