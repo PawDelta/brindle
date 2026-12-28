@@ -214,12 +214,39 @@ def test_a_share_for_feedback_adds_one_waiting_item(library, daemon):
 
     assert waiting() == ["ad_2", "ad_feedback"]
     assert {i["doc"]: i["inbox_group"] for i in _inbox(daemon, "shared_with_you")} == {
-        "ad_feedback": "needs_you", "ad_fyi": "from_team", "ad_editor": "from_team", "ad_2": "from_team",
+        "ad_feedback": "needs_you", "ad_fyi": "from_team", "ad_editor": "from_team",
     }
     library.read.add("shared:ad_feedback")
     inbox_team.clear()
     lifecycle._poll_review_queue()
     assert waiting() == ["ad_2"]
+
+
+def test_share_regenerated_under_another_feed_key_keeps_its_dismissal(db, library):
+    from brindle.db import DB
+
+    invitation = {"item_key": "shared:feedback", "kind": "shared_with_you", "created_at": 40,
+                  "doc_id": "ad_feedback", "title": "Release checklist", "sender": ANA, "role": "comment"}
+    alias = {**invitation, "item_key": "shared:feedback:new-key"}
+    library.items = [invitation, alias]
+    inbox_team.poll(db)
+    [card] = inbox.items(db, None, snapshot_rows=[])
+    inbox.dismiss_item(db, card.to_json())
+
+    library.items = [alias]
+    restarted = DB(db.path)
+    try:
+        inbox_team.clear()
+        for _ in range(2):
+            inbox_team.poll(restarted)
+            assert inbox.items(restarted, None, snapshot_rows=[]) == []
+
+        library.items.append({**invitation, "item_key": "shared:feedback:reshared", "created_at": 60})
+        inbox_team.poll(restarted)
+        [reshared] = inbox.items(restarted, None, snapshot_rows=[])
+        assert reshared.created_at == 60
+    finally:
+        restarted.conn.close()
 
 
 @pytest.mark.variant("renaming a plan changes the share notification's title without creating a new share")

@@ -392,6 +392,13 @@ def visual_legacy_cutoff_key(visual_id: str) -> str:
     return json.dumps(["visual-legacy-cutoff", visual_id])
 
 
+def _share_occurrence(item: InboxItemDTO, owner: str | None, org: str | None) -> str | None:
+    if (item.kind == inbox_team.SHARED and item.doc and item.share_role and item.created_at
+            and owner and item.from_person and item.from_person.sub):
+        return json.dumps([item.kind, org, owner, item.doc, item.share_role, item.from_person.sub, item.created_at])
+    return None
+
+
 def _dismiss_key(item: InboxItemDTO, *, legacy: bool = False) -> str:
     if not legacy and item.kind == inbox_team.SHARED and item.item_key:
         return json.dumps([item.kind, item.item_key, item.created_at])
@@ -494,8 +501,11 @@ def dismiss_item(db: DB, value: dict) -> dict:
 
     recipients = []
     visual_dismissal = None
+    share = _share_occurrence(item, *_my_identity(None, None)) if item.kind == inbox_team.SHARED else None
     with db.tx() as c:
         c.execute("INSERT OR IGNORE INTO inbox_dismissed (key) VALUES (?)", (_dismiss_key(item),))
+        if share:
+            c.execute("INSERT OR IGNORE INTO inbox_dismissed (key) VALUES (?)", (share,))
         if item.kind == "question" and item.agent_id and item.request_id and not item.choices:
             current = autopilot.inbox_question(db, item.agent_id, asked_only=True)
             if current and current[0] == item.request_id:
@@ -673,14 +683,49 @@ def items(db: DB, repo_root: str | None, panes: dict[str, bool] | None = None,
     # Paused sessions keep theirs, but dismissed/replaced workers do not ask
     # for attention again just because a historical request is still stored.
     hidden = dismissed_keys(db)
-    shown_items = [i for i in all_items if (_requires_consent(i) or not _is_dismissed(i, hidden)) and (not i.agent_id
-                   or (a := db.get_agent(i.agent_id)) is None or not view.past_worker(a))]
+    active = [i for i in all_items if not i.agent_id
+              or (a := db.get_agent(i.agent_id)) is None or not view.past_worker(a)]
+    shown_items = [i for i in _reconcile_rows(active, hidden, me, org_id)
+                   if _requires_consent(i) or not _is_dismissed(i, hidden)]
     choosing = {visual_questions[i.visual_id] for i in shown_items if i.kind == "visual" and i.visual_id in visual_questions}
     visible = [i.model_copy(update={"inbox_group": inbox_team.group(i.kind, i.share_role, i.chat, read=i.read)})
                for i in shown_items if i.kind != "question" or (i.agent_id, i.request_id) not in choosing]
     if (not scoped or me is not None) and (me is None or signin is not None):
         visible = _related_items(db, visible, me, signin=signin, org=expected_org)
     return visible + _media_items(hidden)
+
+
+def _reconcile_rows(items: list[InboxItemDTO], hidden: set[str], owner: str | None,
+                    org: str | None) -> list[InboxItemDTO]:
+    """Prefer the actionable representation of a single review, PR or share."""
+    prs: dict[str, InboxItemDTO] = {}
+    shares: dict[str, InboxItemDTO] = {}
+    dismissed_shares = set()
+    blocked_reviews = {(i.workspace_id, i.reason.removeprefix("needs you: ")) for i in items
+                       if i.kind == "review" and i.reason.startswith("needs you: ")}
+    reviews = {(i.doc, i.from_person.sub) for i in items if i.kind == inbox_team.REVIEW and i.from_person
+               and not _is_dismissed(i, hidden)}
+    for item in items:
+        if item.kind in ("pr_opened", "pr_failed") and item.url:
+            old = prs.get(item.url)
+            if old is None or (item.kind != "pr_failed", item.root_id or "") < (old.kind != "pr_failed", old.root_id or ""):
+                prs[item.url] = item
+        if occurrence := _share_occurrence(item, owner, org):
+            # A dismissal under a prior key applies to any alias in this feed.
+            if occurrence in hidden or _is_dismissed(item, hidden):
+                dismissed_shares.add(occurrence)
+            old = shares.get(occurrence)
+            if old is None or (item.read and not old.read):
+                shares[occurrence] = item
+
+    return [i for i in items if not (
+        (i.kind in ("pr_opened", "pr_failed") and i.url and prs[i.url] is not i)
+        or (i.kind == "failed" and (i.workspace_id, i.detail) in blocked_reviews)
+        or (i.kind == inbox_team.SHARED and i.share_role == "reviewer" and i.from_person
+            and (i.doc, i.from_person.sub) in reviews)
+        or ((occurrence := _share_occurrence(i, owner, org))
+            and (occurrence in dismissed_shares or shares[occurrence] is not i))
+    )]
 
 
 def _merge_team_waits(db, me, org, shared, reviews, team_items, *, show_sent):

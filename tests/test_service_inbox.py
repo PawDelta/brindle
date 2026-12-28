@@ -1067,6 +1067,62 @@ def test_pr_opened_by_supervisor_replaces_the_ready_card(db, tmp_path, monkeypat
     assert [i.kind for i in cards()] == ["pr_ready"]     # the passed preparation can be opened again
 
 
+def test_two_sessions_discovering_one_pr_show_one_card(db, tmp_path, monkeypatch):
+    from brindle import git
+    from brindle.daemon import session_review
+
+    pr = {"number": 7, "url": "https://github.com/o/r/pull/7", "title": "Ship the cache"}
+    monkeypatch.setattr(git, "head", lambda path: "head1")
+    monkeypatch.setattr(session_review, "_head_cache", {})
+    monkeypatch.setattr(session_review, "_pr_cache", {})
+    monkeypatch.setattr(session_review, "_ask_pr_state", lambda *args: None)
+    snapshot = []
+    for root in ("first", "second"):
+        repo = str(tmp_path / root)
+        db.add_workspace(Workspace(root, repo, root, "session", "feature", None, repo, None, root, 1))
+        db.add_agent(Agent(root, root, "supervisor", "claude", None, "interactive", "idle", "", None, 1))
+        session_review.note_head_pr("head1", repo, pr)
+        snapshot.append({"id": root, "branch": "feature", "agents": [{"id": root, "status": "idle"}]})
+
+    def cards(database, rows):
+        return [i for i in inbox.items(database, None, snapshot_rows=rows) if i.url == pr["url"]]
+
+    [card] = cards(db, snapshot)
+    assert card.kind == "pr_opened"
+    assert [i.root_id for i in cards(db, snapshot[::-1])] == [card.root_id]
+    inbox.dismiss_item(db, card.to_json())
+    restarted = DB(db.path)
+    try:
+        assert cards(restarted, snapshot) == []
+        session_review._pr_cache[pr["url"]] = (time.monotonic(), {"state": "failed", "head_sha": "head1"})
+        [failure] = cards(restarted, snapshot[::-1])
+        assert (failure.kind, failure.root_id) == ("pr_failed", card.root_id)
+    finally:
+        restarted.conn.close()
+
+
+def test_reviewer_failure_does_not_also_ask_to_review_the_worker(db, tmp_path):
+    from brindle import pipeline
+
+    repo = str(tmp_path)
+    ws = Workspace("work", repo, "work", "session", "feature", None, repo, None, "work", 1)
+    db.add_workspace(ws)
+    for agent, mode, parent, status in (("root", "interactive", None, "idle"),
+                                        ("worker", "assign", "root", "idle"),
+                                        ("reviewer", "review", "worker", "failed")):
+        db.add_agent(Agent(agent, ws.id, "developer", "claude", parent, mode, status, "", None, 1))
+    db.update_agent("worker", result="Implemented")
+    db.update_agent("reviewer", review_sha="head1", failed_why="review: No reviewer could start.")
+    state = pipeline.review_state(db, ws, head_reader=lambda: "head1")
+    snapshot = [{"id": ws.id, "branch": ws.branch, "review_state": state, "autopilot": True, "agents": [
+        {"id": "worker", "mode": "assign", "status": "idle", "reported": True},
+        {"id": "reviewer", "mode": "review", "status": "failed", "failed_why": "review: No reviewer could start."},
+    ]}]
+    for _ in range(2):
+        assert [(i.kind, i.agent_id) for i in inbox.items(db, repo, snapshot_rows=snapshot)
+                if i.workspace_id == ws.id] == [("review", "worker")]
+
+
 @pytest.mark.parametrize("mode, owns", [
     pytest.param("interactive", True, marks=pytest.mark.variant(
         "a session that opened its own PR must keep the card, the CI message and the record a reviewer is refused")),
