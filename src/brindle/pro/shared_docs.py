@@ -658,13 +658,15 @@ def _record_signatures(c, plan_id: str, share_, view: dict) -> None:
                                    rev=share_["local_rev"] if e["rev"] == share_["remote_rev"] else None)
 
 
-def remember_live_review(db: DB, doc_id: str, view: dict) -> None:
-    """Archive signatures seen by the live channel without changing the build gate's cache."""
+def remember_live_review(db: DB, doc_id: str, view: dict) -> str | None:
+    """Archive live signatures without changing the build gate's cache. Return the linked plan's ID."""
     owner = account()
     with db.tx() as c:
         row = plan_share_for_doc(c, doc_id, owner)
         if row is not None:
             _record_signatures(c, row["plan_id"], row, view)
+            return row["plan_id"]
+    return None
 
 
 def record_freeze(db: DB, doc_id: str, version: int, reopen: bool, at: float, *, plan_id: str | None = None,

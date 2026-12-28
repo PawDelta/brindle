@@ -192,24 +192,18 @@ def _frozen_version(db: DB, doc_id: str, frozen: Any, review: dict | None = None
         return None
     from brindle.pro import shared_docs as sd
 
-    received_review = review is not None
-    share = None
     if review is not None:
-        sd.remember_live_review(db, doc_id, review)
+        plan_id = sd.remember_live_review(db, doc_id, review)
     else:
         share = sd.plan_share_for_doc(db.conn, doc_id, sd.account())
+        plan_id = share["plan_id"] if share is not None else None
         review = json.loads(share["review"]) if share is not None and share["review"] else {}
     rev = frozen if isinstance(frozen, int) and not isinstance(frozen, bool) else review.get("rev")
     rev = rev if isinstance(rev, int) else 0
-    number = sd.approval_number(review.get("versions"), rev)
-    if number is None:
-        if received_review:
-            share = sd.plan_share_for_doc(db.conn, doc_id, sd.account())
-        if share is not None:
-            version = db.conn.execute(
-                "SELECT version FROM plan_versions WHERE plan_id=? AND library_rev=? ORDER BY version DESC LIMIT 1",
-                (share["plan_id"], rev)).fetchone()
-            number = version["version"] if version else None
+    version = None if plan_id is None else db.conn.execute(
+        "SELECT version FROM plan_versions WHERE plan_id=? AND library_rev=? ORDER BY version DESC LIMIT 1",
+        (plan_id, rev)).fetchone()
+    number = version["version"] if version is not None else sd.approval_number(review.get("versions"), rev)
     replica = _replica(db, doc_id)
     sections: dict[str, str] = {}
     writers: list[str] = []

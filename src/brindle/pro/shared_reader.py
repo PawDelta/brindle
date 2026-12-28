@@ -542,9 +542,6 @@ def timeline(doc_id: str, *, client=None, store=None) -> dict:
                "source": r.get("source"), "changed": r.get("changed") or []}
               for r in (revisions if isinstance(revisions, list) else [])
               if isinstance(r, dict) and isinstance(r.get("rev"), int)]
-    events += [{"id": f"freeze:{e['rev']}", "kind": "freeze", "actor": e["actor"], "rev": e["rev"], "at": e["at"],
-                "version": sd.approval_number(view.get("versions"), e["rev"])}
-               for e in events if e["source"] == "freeze"]
     events += [{"id": f"sign_off:{s['rev']}:{s['sub']}", "kind": "sign_off", "actor": _who(s["sub"], me),
                 "rev": s["rev"], "version": None, "at": _at(s.get("at"))}
                for s in (sign_offs if isinstance(sign_offs, list) else [])

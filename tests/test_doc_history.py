@@ -157,17 +157,25 @@ def test_relay_updates_reach_the_live_reimport_not_an_older_retained_share(db, s
                       (pid, "owner", "shared-doc", 5, 1))
             c.execute("INSERT INTO live_doc_offline (doc_id, section, base, start, before, after, key)"
                       " VALUES ('shared-doc', 'body', 'World', 0, 'World', 'Earth', ?)", (pid,))
+        c.execute("INSERT INTO plan_versions (plan_id, version, rev, state, asked_by, asked_at, library_rev)"
+                  " VALUES (?, 4, 1, 'asking', 'person', 38, 5)", (live,))
     signed_in = {"sub": None}
     monkeypatch.setattr(shared_docs, "account", lambda store=None: signed_in["sub"])
 
     def actions(pid):
         return [(e["kind"], e["actor"]) for e in plan_docs.timeline(db, pid)["events"] if e["kind"] != "revision"]
 
+    review = {"rev": 5, "sign_offs": [{"sub": "lee", "rev": 5, "at": 41}],
+              "versions": [{"rev": 5, "version": 5, "state": "withdrawn"}, {"rev": 5, "version": 6, "state": "asking"}]}
     shared_docs.remember_live_state(db, "shared-doc", 5, "dana", 40)       # nobody verified: nothing is kept
+    signed_in["sub"] = "lee"
+    teammate_version = live_docs._frozen_version(db, "shared-doc", 5, review)
+    assert (teammate_version["id"], teammate_version["approvalNumber"]) == (5, 6)
     assert actions(live) == actions(retained) == []
     signed_in["sub"] = "owner"
     shared_docs.remember_live_state(db, "shared-doc", 5, "dana", 40)
-    shared_docs.remember_live_review(db, "shared-doc", {"sign_offs": [{"sub": "lee", "rev": 5, "at": 41}]})
+    author_version = live_docs._frozen_version(db, "shared-doc", 5, review)
+    assert (author_version["id"], author_version["approvalNumber"]) == (5, 4)
     shared_docs.record_freeze(db, "shared-doc", 5, True, 42)
     assert live_docs._file_offline(db, "shared-doc") == 0
     assert actions(retained) == []
