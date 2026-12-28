@@ -164,8 +164,10 @@ export function useGithub(client: DaemonClient): Github {
 /* Whether brindle can use GitHub now: connected and not asking to be reconnected. */
 export const githubReady = (c: GithubConnection | null) => !!c && c.connected && !c.needs_reconnect;
 
-export function GithubConnectCard({ gh, openUrl = openExternal, onConnected, onSkip, skipLabel = "Skip for now" }: {
+export function GithubConnectCard({ gh, openUrl = openExternal, onConnected, onSkip, skipLabel = "Skip for now", className = `${card} p-s2` }: {
   gh: Github;
+  /* The box it stands in: a ruled section, unless a screen gives its own. */
+  className?: string;
   openUrl?: OpenUrl;
   onConnected?(c: GithubConnection): void;
   /* The way out, always offered, errors included. */
@@ -192,7 +194,7 @@ export function GithubConnectCard({ gh, openUrl = openExternal, onConnected, onS
   };
 
   return (
-    <section className={`${card} flex flex-col gap-s1 p-s2`} aria-label="Connect GitHub" data-testid="github-connect">
+    <section className={`${className} flex flex-col gap-s1`} aria-label="Connect GitHub" data-testid="github-connect">
       <p className="flex items-center gap-s1 font-semibold"><BrandMark name="github" />Connect GitHub</p>
       <p className="text-sm text-ink-2">Optional. It lets brindle clone and work in your private repositories over HTTPS. You can skip this and do it later in Settings.</p>
       {hasDevice && (

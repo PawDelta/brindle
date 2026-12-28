@@ -6,8 +6,8 @@
    git's own words with Retry). The first launch's last step and New
    session both use it. Nothing to type but the URL, no popup.
 
-   Two layouts: "cards" (the first launch's step, the clone form shown), and
-   "rows" (New session's first run and its project menu: two equal rows,
+   Three layouts: "onboarding" (the first launch's two ruled rows), "cards"
+   (the clone form shown), and "rows" (New session's first run and its project menu: two equal rows,
    Clone expanding in place into its URL, Into folder and Change…). */
 
 import { useEffect, useRef, useState, type FormEvent, type ReactNode } from "react";
@@ -40,12 +40,16 @@ export interface ProjectPickerProps {
   start?: "open" | "clone";
   /* Rows only: the clone form opened or closed. */
   onCloning?(open: boolean): void;
+  /* A folder is opening or a clone running: leaving now would lose its answer. A stable function. */
+  onBusy?(busy: boolean): void;
 }
 
 /* Where a clone goes unless the person picks another folder. */
 export const DEFAULT_PARENT = "~/Projects";
 
 const TOOLS_MISSING = "developer_tools_missing";
+/* The first launch's actions, one width. */
+const rowAction = "h-8 w-[136px] shrink-0 justify-center sm:w-[176px]";
 const message = (e: unknown) => plain(e instanceof Error ? e.message : String(e));
 const nameOf = (path: string) => path.replace(/\/+$/, "").split("/").at(-1) ?? path;
 
@@ -62,7 +66,7 @@ function PickerWithGithub(props: ProjectPickerProps) {
   return <Picker {...props} gh={gh} />;
 }
 
-function Picker({ client, pickFolder, onPicked, offerGithub = false, openUrl, onConnectGithub, layout = "cards", start: startWith, onCloning, gh }: ProjectPickerProps & { gh: Github }) {
+function Picker({ client, pickFolder, onPicked, offerGithub = false, openUrl, onConnectGithub, layout = "cards", start: startWith, onCloning, onBusy, gh }: ProjectPickerProps & { gh: Github }) {
   /* The first-launch card was skipped; a clone failure's Connect GitHub was pressed. */
   const [skipped, setSkipped] = useState(false);
   const [failureCard, setFailureCard] = useState(false);
@@ -88,6 +92,11 @@ function Picker({ client, pickFolder, onPicked, offerGithub = false, openUrl, on
   useEffect(() => {
     if (layout === "rows") toldCloning.current?.(cloneOpen);
   }, [layout, cloneOpen]);
+  const working = opening || busy;
+  useEffect(() => {
+    onBusy?.(working);
+    return () => onBusy?.(false);
+  }, [onBusy, working]);
 
   const open = async (path: string, init = false) => {
     setOpenError(null);
@@ -274,9 +283,58 @@ function Picker({ client, pickFolder, onPicked, offerGithub = false, openUrl, on
             )
           }
         />
+      ) : layout === "onboarding" ? (
+        <div className="divide-y divide-line border-b border-line">
+          <form className="flex min-h-24 items-start gap-3 py-3" aria-label="Clone a repository" onSubmit={submit}>
+            <span aria-hidden className="mt-1 flex size-6 shrink-0 items-center justify-center text-ink-2"><LinkIcon size={18} /></span>
+            <div className="min-w-0 flex-1">
+              <h2 className="text-sm font-medium leading-5">Clone a repository</h2>
+              <input className={`${field} mt-1 h-7 w-full !px-0.5 !text-[13px]`} aria-label="Repository URL" placeholder="https://github.com/you/project" value={url} disabled={busy} onChange={(e) => setUrl(e.target.value)} />
+              {/* One line whatever the path, so Change folder… and the rows below stay put. */}
+              <div className="mt-0.5 flex min-w-0 items-center gap-2 text-xs text-ink-3">
+                {pickFolder ? (
+                  <>
+                    <button type="button" className="shrink-0 text-ink-2 underline decoration-line-strong underline-offset-[3px] hover:text-ink" disabled={busy} onClick={() => void changeParent()}>
+                      Change folder…
+                    </button>
+                    <span className="min-w-0 truncate" title={`${parent.replace(/\/+$/, "")}${cloneName(url) ? `/${cloneName(url)}` : ""}`}>
+                      Into{" "}
+                      <span className="font-mono text-[11.5px]" data-testid="clone-parent">
+                        {parent.replace(/\/+$/, "")}
+                        {cloneName(url) ? `/${cloneName(url)}` : ""}
+                      </span>
+                    </span>
+                  </>
+                ) : (
+                  <label className="flex min-w-0 flex-1 items-center gap-s1">
+                    Into
+                    <input className={`${field} min-w-0 flex-1 font-mono !text-xs`} aria-label="Clone into" data-testid="clone-parent" value={parent} disabled={busy} onChange={(e) => setParent(e.target.value)} />
+                  </label>
+                )}
+              </div>
+            </div>
+            <button type="submit" className={`${button} ${rowAction} mt-5`} disabled={!url.trim() || !parent.trim() || busy}>
+              Clone
+            </button>
+          </form>
+          <section className="flex min-h-[76px] items-start gap-3 py-3" aria-label="Open a folder">
+            <span aria-hidden className="mt-1 flex size-6 shrink-0 items-center justify-center text-ink-2"><FolderIcon size={18} /></span>
+            <div className="flex min-w-0 flex-1 flex-col items-start gap-s1">
+              <div>
+                <h2 className="text-sm font-medium leading-5">Open a folder</h2>
+                <p className="text-xs leading-[17px] text-ink-3">brindle works in it where it is.{machine() === "Mac" && " macOS may ask you to allow it."}</p>
+              </div>
+              {openProblems}
+            </div>
+            {/* Its place is kept while a folder without git offers its own buttons. */}
+            <div className={rowAction}>
+              {!plainFolder && <button type="button" className={`${button} h-8 w-full justify-center`} disabled={!pickFolder || opening || busy} onClick={() => void openFolder()}>Open a folder…</button>}
+            </div>
+          </section>
+        </div>
       ) : (
-      <div className={layout === "onboarding" ? "flex flex-col gap-s2" : "grid gap-s2 sm:grid-cols-2"}>
-        {layout !== "onboarding" && folderCard}
+      <div className="grid gap-s2 sm:grid-cols-2">
+        {folderCard}
         <form className={`${card} flex flex-col gap-s1 p-s2`} aria-label="Clone a repository" onSubmit={submit}>
           <p className="font-semibold">Clone a repository</p>
           <input className={`${field} font-mono`} aria-label="Repository URL" placeholder="https://github.com/you/project.git" value={url} disabled={busy} onChange={(e) => setUrl(e.target.value)} />
@@ -298,7 +356,6 @@ function Picker({ client, pickFolder, onPicked, offerGithub = false, openUrl, on
             </button>
           </div>
         </form>
-        {layout === "onboarding" && folderCard}
       </div>
       )}
       {askGithub && !ready && (

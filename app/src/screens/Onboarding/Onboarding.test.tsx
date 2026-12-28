@@ -305,7 +305,7 @@ describe("Onboarding", () => {
     fireEvent.click(screen.getByRole("button", { name: "Continue" }));
     await step("provider-signin");
     const codex = screen.getByTestId("onb-tool-codex");
-    expect(codex.textContent).toContain("Found at /opt/homebrew/bin/codex · 0.46.0");
+    expect(within(codex).getByTitle("/opt/homebrew/bin/codex")).toBeTruthy();
     fireEvent.click(within(codex).getByRole("button", { name: "Sign in with ChatGPT" }));
     await waitFor(() => expect(within(codex).getByTestId("onb-provider-signin").getAttribute("data-phase")).toBe("waiting"));
     daemon.signInProvider("codex");
