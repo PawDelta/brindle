@@ -107,6 +107,22 @@ describe("simpler flow", () => {
     expect(calls).toEqual([[call, 1, 4]]);
   });
 
+  // "context" and "goals" make it a planning doc, whose bar is another one.
+  it.each([[["summary"]], [["summary", "context", "goals", "proposed-design"]]])("an updated plan is approved from the bottom bar (sections %j)", async (ids) => {
+    const shown: Plan = { ...plan(comparison("proposed", { turn: 6, as_built_rev: 2 })), sections: ids.map((id) => ({ id, title: id, markdown: "One file." })) };
+    const visual: VisualDTO = { id: shown.id, session: "boss", title: shown.title, by: "supervisor", kind: "plan", rev: 1, kept: false, unread: false, created_at: 1 };
+    const approved: unknown[][] = [];
+    const revision = { rev: 2, lede: "", sections: [], markdown: "", decisions: [], split: [] };
+    const reply = async () => versionReply(shown);
+    const client = { visuals: async () => [visual], markVisualRead: async () => {}, plan: async () => shown, startPlanDraft: reply, discardPlanDraft: reply,
+      comparePlan: reply, choosePlanDifferences: reply, updatePlanAsBuilt: reply, planAsBuiltChanges: async () => ({ revision, previous: revision, changes: [] }),
+      approvePlanAsBuilt: async (...args: unknown[]) => { approved.push(args); return versionReply(shown); } } as unknown as Parameters<typeof PlanReader>[0]["client"];
+    render(<PlanReader client={client} visual={visual} onBack={() => {}} onChanged={() => {}} />);
+    await screen.findByTestId("plan-as-built-changes");
+    await press(within(screen.getByTestId("plan-verdict")).getByTestId("plan-as-built-approve"));
+    expect(approved).toEqual([["v_plan", 1, 6]]);
+  });
+
   it.each([["approved", "as-built", null], ["building", "as-built", 3], ["shipped", "shipped", 3], ["shipped", "shipped", null]] as const)("an as-built version of a %s plan reads %s (built at %s)", async (phase, stage, built_at) => {
     const base = atPhase({ ...plan(null), state: "approved" }, phase);
     const built = { ...base.version!, as_built: true, as_built_commit: "abc1234def", built_at };

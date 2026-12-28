@@ -695,6 +695,7 @@ function DesignDocBody({ source, author, teammate: receivedTeammate, plan: recei
   const link = useShareLink(shareLink, `${!!receivedPlan.gate}:${unshared}:${scopeReads}`, sharingOpen);
   const [briefOpen, setBriefOpen] = useState(false);
   const [stripHost, setStripHost] = useState<HTMLDivElement | null>(null);
+  const [asBuiltHost, setAsBuiltHost] = useState<HTMLDivElement | null>(null);
   const [historical, setHistorical] = useState<{ comparison: DocRevisionComparison; at: number; original: boolean } | null>(null);
   const plan = useLiveReview ? { ...receivedPlan, gate: liveReviewGate(receivedPlan.gate, liveState) } : receivedPlan;
   const reviewVersion = useLiveReview ? liveState?.version?.id : undefined;
@@ -1991,9 +1992,12 @@ function DesignDocBody({ source, author, teammate: receivedTeammate, plan: recei
   // Only the person whose plan it is acts.
   const asBuiltClient = !teammate && receivedPlan.state !== "taken" && client?.comparePlan && client.choosePlanDifferences && client.updatePlanAsBuilt
     && client.planAsBuiltChanges && client.approvePlanAsBuilt ? (client as PlanAsBuiltClient) : undefined;
+  // An updated plan waits on the person: its actions are in the bottom bar.
+  const asBuiltWaits = !!asBuiltClient && !readOnly && receivedPlan.comparison?.state === "proposed" && receivedPlan.comparison.version === receivedPlan.version?.version;
+  const asBuiltActions = asBuiltWaits && <div ref={setAsBuiltHost} className="contents" />;
   const asBuilt = <>
     <AsBuiltRecord version={versions && !teammate ? versions.current.versions?.find((v) => !v.draft && v.version === versions.shown.version) : undefined} nameOf={nameOf} />
-    {!readOnly && <PlanAsBuilt plan={receivedPlan} client={asBuiltClient} busy={busy} run={runStep} />}
+    {!readOnly && <PlanAsBuilt plan={receivedPlan} client={asBuiltClient} busy={busy} actionsHost={asBuiltHost} run={runStep} />}
   </>;
   // Approval request controls and Library notices under the plan's status line.
   const gateNotes = (
@@ -2426,10 +2430,10 @@ function DesignDocBody({ source, author, teammate: receivedTeammate, plan: recei
           ) : plan.state === "approved" ? (
             <PlanFooterRow status={
               <div role="status" className={planFooterStatusClass} data-testid="plan-next" data-state={unbuilt ? "as-built" : "approved"}>
-                <span className="text-[13px] text-ink">{unbuilt ? nothingToBuild : "Follow the work in the session."}</span>
+                <span className="text-[13px] text-ink">{asBuiltWaits ? "The plan was updated to match the code." : unbuilt ? nothingToBuild : "Follow the work in the session."}</span>
               </div>
             }>
-              {chrome?.onSession && <button type="button" className={button} onClick={chrome.onSession}>Back to the session</button>}
+              {asBuiltActions || (chrome?.onSession && <button type="button" className={button} onClick={chrome.onSession}>Back to the session</button>)}
             </PlanFooterRow>
           ) : <PlanFooterRow status={decidedBar}>{(followUp || ended) && sendBack}</PlanFooterRow>}
           {error && !net && <p role="alert" className="m-0 basis-full text-right text-xs text-fail">{error}</p>}
@@ -2617,7 +2621,7 @@ function DesignDocBody({ source, author, teammate: receivedTeammate, plan: recei
             </div>
 
           </>
-        ) : <>{decidedBar}{(followUp || ended) && <div className="flex items-center gap-2">{sendBack}</div>}</>)}
+        ) : <>{decidedBar}{asBuiltActions}{(followUp || ended) && <div className="flex items-center gap-2">{sendBack}</div>}</>)}
         {error && !net && error !== gate?.unconfirmed?.message && <p role="alert" className="col-span-full text-xs text-fail">{error}</p>}
       </footer>
       </ReviewRail></div>
