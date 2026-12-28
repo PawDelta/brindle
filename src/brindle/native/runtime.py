@@ -114,22 +114,32 @@ def supported() -> bool:
     return platform.system() == "Darwin" and platform.machine() == "arm64"
 
 
-def enabled(repo_root: str | None) -> bool:
-    """Whether to offer the managed profiles outside the setup picker."""
+def active_profiles(repo_root: str | None) -> frozenset[str]:
+    """Profiles for the single model configured on the managed server."""
     from brindle.config import load_repo_config, user_config_path, user_settings
-    from brindle.worker_models import TIERS
+    from brindle.local_setup import machine_memory_gb
+    from brindle.worker_models import RUNTIME, TIERS, find
 
     if not supported():
-        return False
+        return frozenset()
     cfg = load_repo_config(repo_root or ".", user_only=repo_root is None)
     if not cfg.local_models or cfg.local_runtime is False:
-        return False
-    if cfg.local_runtime is True or cfg.review_profile in (REVIEWER_PROFILE, f"review.{SMALL_MODEL}"):
-        return True
+        return frozenset()
     user = user_settings()
     sources = ("DEFAULT_ROUTING", str(user_config_path()))
-    return any(user.get(f"routing_{tier}") in (PICK_ID, SMALL_PICK_ID)
-               and cfg.routing_sources[tier] in sources for tier in TIERS)
+    model = None
+    for tier in TIERS:
+        if cfg.routing_sources[tier] in sources:
+            pick = find(user.get(f"routing_{tier}"))
+            if pick is not None and pick.how == RUNTIME and tier in pick.tiers:
+                model = pick.model
+                break
+    if model is None and cfg.review_profile in (REVIEWER_PROFILE, f"review.{SMALL_MODEL}"):
+        model = cfg.review_profile.removeprefix("review.")
+    if model is None and cfg.local_runtime is True:
+        spec = best_model(machine_memory_gb())
+        model = spec.name if spec is not None else None
+    return PROFILES & {f"dev.{model}", f"review.{model}"}
 
 
 def _require_platform() -> None:

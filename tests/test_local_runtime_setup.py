@@ -94,6 +94,8 @@ def test_picker_sets_up_the_runtime_before_saving_routing(db, repo, monkeypatch)
     assert weights == [runtime.PREFERRED_MODEL]
     assert user_settings()["routing_light"] == runtime.PICK_ID
     assert load_repo_config(root).routing["light"] == [runtime.DEVELOPER_PROFILE]
+    server, = [s for s in serve.local_servers(root) if serve.is_llama(s.host)]
+    assert server.models == [runtime.PREFERRED_MODEL]
     argv, = launched
     assert argv[argv.index("--ctx-size") + 1] == "24576"
     assert argv[argv.index("--parallel") + 1] == "2"

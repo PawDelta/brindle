@@ -292,6 +292,7 @@ def workers_screen(acc=None, *, key: Callable[[], str] | None = None, is_ready=N
                             echo(f"✗ {res.reason}. Keeping the current worker routing.")
                             continue
                         if res.model != m.model:
+                            # Setup reads the memory budget again after confirmation.
                             echo("✗ The selected local model changed during setup. Choose it again to save routing.")
                             continue
                         if not worker_models.allowed(team_policy.access(os.getcwd()), m, os.getcwd()):

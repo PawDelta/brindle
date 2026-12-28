@@ -200,3 +200,5 @@ def test_small_mac(runtime_home, repo, monkeypatch):
     assert installed == ["qwen3.5-4b"]
     assert profiles.load_profile(name, str(repo)).model == "qwen3.5-4b"
     assert "3 GB" in prompts[0]
+    server, = [s for s in serve.local_servers(str(repo)) if serve.is_llama(s.host)]
+    assert server.models == ["qwen3.5-4b"]
