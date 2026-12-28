@@ -568,7 +568,6 @@ body {
 .iq-pair-person:last-child { right: 0; bottom: 0; }
 .iq-tx { min-width: 0; }
 .iq-t { font: 500 13.5px/1.4 var(--sans); letter-spacing: -0.005em; color: var(--ink); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.iq-item:not(.doneline) > .iq-r .iq-t { white-space: normal; overflow-wrap: anywhere; }
 .iq-item.new > .iq-r .iq-t { font-weight: 600; }
 .iq-item.read > .iq-r .iq-t { font-weight: 400; color: var(--ink-2); }
 .iq-m { margin-top: 1px; font-size: 12px; line-height: 1.45; color: var(--ink-3); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
@@ -589,7 +588,7 @@ body {
 .iq-item.open { margin: 4px 0; border-radius: var(--s-1); background: var(--iq-open-surface); }
 .iq-item.open > .iq-r { position: sticky; top: 0; z-index: 2; align-items: start; padding-top: 12px; padding-bottom: 8px; border-radius: inherit; background: inherit; }
 .iq-item.open > .iq-r .iq-u { margin-top: 11px; opacity: 0; }
-.iq-item.open > .iq-r .iq-t { white-space: normal; font-size: 14.5px; line-height: 1.45; }
+.iq-item.open > .iq-r .iq-t { white-space: normal; overflow-wrap: anywhere; font-size: 14.5px; line-height: 1.45; }
 .iq-item.open > .iq-r .iq-m { margin-top: 3px; }
 .iq-item.open > .iq-r .iq-end { margin-top: 3px; }
 .iq-item[data-layout="stacked"] > .iq-r { row-gap: 2px; }
@@ -672,7 +671,7 @@ body {
 .iq-tabs button { display: inline-flex; align-items: baseline; gap: 6px; padding: 4px 8px; border: 0; border-radius: var(--r); background: none; color: inherit; font: inherit; cursor: pointer; }
 .iq-tabs button[aria-selected="true"] { background: var(--here); color: var(--ink); font-weight: 500; }
 .iq-tabs i { font: 400 11px var(--mono); font-style: normal; }
-.iq-menu { position: absolute; z-index: 2; top: 44px; right: 148px; min-width: 232px; padding: 4px; border: 1px solid var(--line-strong); border-radius: 6px; background: var(--surface); box-shadow: 0 14px 32px -14px color-mix(in srgb, var(--canvas) 30%, black); font-size: 12.5px; }
+.iq-menu { width: min(100%, 280px); padding: 4px; border: 1px solid var(--line-strong); border-radius: 6px; background: var(--surface); font-size: 12.5px; }
 .iq-menu button { display: flex; width: 100%; justify-content: space-between; gap: 20px; padding: 6px 8px; border: 0; border-radius: var(--r); background: none; color: var(--ink); font: inherit; text-align: left; cursor: pointer; }
 .iq-menu button:hover, .iq-menu button:focus-visible { background: var(--surface-2); }
 .iq-menu span { font: 400 11px/1.7 var(--mono); color: var(--ink-3); }

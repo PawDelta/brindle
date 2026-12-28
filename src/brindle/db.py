@@ -2957,6 +2957,7 @@ WAITER_CLAIM = "waiter-claim:"   # agent_marks kind prefix, then the waiter's pi
 # {token, ref, until}. Until ``until`` it holds the supervisor's queue (DB.pop_pending):
 # mail waits for the fresh session instead of waking the one about to stop.
 RESTART_HOLD = "supervisor-restart"
+MERGE_NOTICE = "pipeline-merge-notified"
 CLAUDE_LAUNCH = "claude-launch"
 ARGV_PENDING = "pending:"
 ARGV_HOOK_SEEN = ARGV_PENDING + "hook:"
@@ -4796,7 +4797,7 @@ class DB:
         )
         return [_load(Agent, r) for r in rows]
 
-    def update_agent(self, agent_id: str, **fields: object) -> None:
+    def update_agent(self, agent_id: str, *, merge_notice: str | None = None, **fields: object) -> None:
         if "status" in fields:
             status = fields.pop("status")
             self.set_status(agent_id, str(status))
@@ -4815,6 +4816,8 @@ class DB:
                               "ON CONFLICT(agent_id) DO UPDATE SET agent=excluded.agent", (agent, agent_id))
             if fields:
                 c.execute(f"UPDATE agents SET {cols} WHERE id=?", (*fields.values(), agent_id))
+            if "merge_failed" in fields:
+                self.set_mark_tx(c, agent_id, MERGE_NOTICE, merge_notice)
             if fields.get("tmux_window"):
                 # The first pane of a supervisor a quota switch launched is that launch's. Should the
                 # switch fail, only that one is brindle's to stop: a resume opens another.
@@ -4996,6 +4999,8 @@ class DB:
             if agent_fields:
                 cols = ", ".join(f"{k}=?" for k in agent_fields)
                 c.execute(f"UPDATE agents SET {cols} WHERE id=?", (*agent_fields.values(), row["agent_id"]))
+                if "merge_failed" in agent_fields:
+                    self.set_mark_tx(c, row["agent_id"], MERGE_NOTICE, None)
                 if agent_fields.get("reviewing_since") is not None:
                     ids.append(f"review {agent_fields['reviewing_since']}")
                     if agent_fields.get("pipeline") == "reviewing":

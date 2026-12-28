@@ -339,8 +339,9 @@ def publish_visual(title: str, html: str | None = None, question: str | None = N
                             choices=[g.model_dump() if isinstance(g, BaseModel) else g for g in choices] if choices is not None else None)
     except ServiceError as e:
         raise ToolError(e.message) from e
+    action = "Already published" if v.get("replayed") else "Published"
     asks = " The person's answer arrives as a message." if v["options"] or v["choices"] else ""
-    return f"Published {v['id']} r{v['rev']} (brindle://visual/{v['id']}).{asks}"
+    return f"{action} {v['id']} r{v['rev']} (brindle://visual/{v['id']}).{asks}"
 
 
 class PlanOption(VisualOption):
@@ -2980,13 +2981,24 @@ def need_user(question: str = "", answered: bool = False) -> str:
     found = _session(db)
     if isinstance(found, str):
         return found
+    asker = os.environ.get("BRINDLE_AGENT_ID") or found[0]
     if answered:
-        autopilot.answered(db, found[0])
+        if not autopilot.answered(db, found[0], asked_by=asker):
+            if autopilot.inbox_question(db, found[0], asked_only=True) is None:
+                return "There is no open question to acknowledge."
+            return "The current question belongs to another agent. Ask them to confirm the answer."
         return "Noted: the question is answered and autopilot drives again."
     if not question.strip():
         return "Give the question you need the user to answer, or answered=true once they have."
-    ref = autopilot.need_user(db, found[0], question, ask=True, asked_by=os.environ.get("BRINDLE_AGENT_ID"))
-    recorded = f" To present this same decision in a choice visual, pass question_ref={ref!r}." if ref else ""
+    ref = autopilot.need_user(db, found[0], question, ask=True, asked_by=asker)
+    if ref is None:
+        if active := autopilot.repeated_inbox_question(db, found[0], question):
+            ref, owner = active
+            if owner != asker and asker != found[0]:
+                return f"Agent {owner} already has this question open and will receive the Inbox answer. Coordinate with them."
+            return f"This question is already open. Use question_ref={ref!r} to present that decision in a choice visual."
+        return "No new question was posted. Check the session's current question and prior decisions before proceeding."
+    recorded = f" To present this same decision in a choice visual, pass question_ref={ref!r}."
     return ("Noted. Ask the user now, then keep working on what doesn't depend on it; "
             "call need_user(answered=true) once they answer." + recorded)
 

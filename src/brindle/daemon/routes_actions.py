@@ -722,7 +722,10 @@ def inbox_action(db: DB, params: dict, body: Body) -> Any:
     if action == "read":
         from brindle.pro import status
 
-        return {"read": status.mark_read([item])}
+        read, complete = status.mark_inbox_read(item)
+        if not complete:
+            raise ServiceError("unavailable", "Couldn't mark this notice read", 503)
+        return {"read": read}
     a = _agent(db, item)
     if action == "pr-not-now":
         # Dismissing is the person's own Inbox marker, not acting as the session's sign-in.
