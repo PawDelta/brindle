@@ -96,14 +96,14 @@ it("shows stalled PR checks without resubmitting and accepts a late result", asy
     });
     expect(sheet.getByText("check 1/2: build")).toBeTruthy();
     await act(async () => { await vi.advanceTimersByTimeAsync(120_000); });
-    expect(sheet.getByRole("alert")).toBeTruthy();
+    expect(document.querySelector('[data-state="quiet"]')).toBeTruthy();
     expect(open.hasAttribute("aria-busy")).toBe(false);
     expect(open.disabled).toBe(true);
     const url = "https://github.com/example/project/pull/42";
     await act(async () => {
       daemon.publish("job.done", { payload: { job: "checking", job_kind: "session.pr", result: { url } } });
     });
-    expect(sheet.queryByRole("alert")).toBeNull();
+    expect(document.querySelector('[data-state="quiet"]')).toBeNull();
     expect(sheet.getByRole("link").getAttribute("href")).toBe(url);
   } finally {
     vi.useRealTimers();

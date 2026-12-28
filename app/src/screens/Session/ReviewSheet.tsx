@@ -202,9 +202,9 @@ export function usePrWait(job: ReturnType<typeof useJob>, drafting: boolean, rel
   const progress = job.busy && job.job?.progress.at(-1);
   const notice = <>
     {progress && <span role="status" className="break-all text-xs text-ink-2">{progress}</span>}
-    {stalled && <span role="alert" className="text-sm text-fail">
-      {job.busy ? "No update from brindle. Checks may still be running. Check the repository for an open PR before trying again."
-        : "The daemon hasn’t returned the PR draft. Check your connection and reopen the review."}
+    {stalled && <span role="status" data-state="quiet" className="text-sm text-ink-2">
+      {job.busy ? "Still working; no update for a minute. Check the repository for an open PR before trying again."
+        : "Still waiting for the PR draft."}
     </span>}
   </>;
   return { stalled, notice };
