@@ -47,7 +47,6 @@ def test_approve_writes_only_the_last_20_chars_at_0600(tmp_path):
     data = json.loads(_config(tmp_path).read_text())
     assert data == {"customApiKeyResponses": {"approved": [KEY[-20:]], "rejected": []}}
     assert KEY not in _config(tmp_path).read_text()
-    assert "hasCompletedOnboarding" not in data   # none of the CI seeding
 
 
 def test_approve_merges_and_unrejects(tmp_path):
@@ -60,14 +59,6 @@ def test_approve_merges_and_unrejects(tmp_path):
     data = json.loads(_config(tmp_path).read_text())
     assert data["numStartups"] == 3
     assert data["customApiKeyResponses"] == {"approved": ["other", KEY[-20:]], "rejected": []}
-
-
-def test_seed_ci_config_still_seeds_onboarding_trust_and_the_key(tmp_path, repo):
-    providers.seed_ci_config([str(repo)], KEY)
-    data = json.loads(_config(tmp_path).read_text())
-    assert data["hasCompletedOnboarding"] is True
-    assert data["projects"][os.path.realpath(repo)] == {"hasTrustDialogAccepted": True}
-    assert data["customApiKeyResponses"]["approved"] == [KEY[-20:]]
 
 
 # -- the opt-in question -------------------------------------------------------------------------

@@ -622,7 +622,7 @@ def report(args) -> int:
             else:
                 unbucketed.append(f"{file}::{entry['test']}")
             failures.append(entry)
-        # 5: every test is deselected (a brindle CI file without BRINDLE_CI_TESTS=1).
+        # 5: every test is deselected.
         passes = found["exit"] in (0, 5) and not failures and not found["hung"]
         files[file] = {**counts, "exit": found["exit"], "passes": passes,
                        "slowest_seconds": max((t["seconds"] for t in found["tests"].values()), default=0)}

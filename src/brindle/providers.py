@@ -1373,35 +1373,6 @@ def _seed_claude_theme(app: str | None = None) -> None:
         _update_config(config, theme, create=True, lock_path=config)
 
 
-
-
-def seed_ci_config(trusted: list[str], api_key: str | None = None) -> str:
-    """brindle CI only, never on a person's machine: give Claude Code the
-    state it would have after its first-run screens (theme picker, onboarding,
-    the "use this API key?" question, the folder trust dialog), so a
-    supervisor on a fresh runner starts at its prompt instead of on a screen
-    nobody will answer. Merges into ``$CLAUDE_CONFIG_DIR/.claude.json`` (else
-    ``~/.claude.json``), creating it if it's missing, mode 0600. ``api_key``
-    is only ever stored as Claude Code stores it: its last 20 characters.
-    Returns the file's path; raises OSError or ValueError (a file that isn't
-    a JSON object) when it can't write."""
-    config = os.path.realpath(claude_global_config())
-    os.makedirs(os.path.dirname(config), mode=0o700, exist_ok=True)
-
-    def seed(data: dict) -> None:
-        data["hasCompletedOnboarding"] = True
-        projects = data.setdefault("projects", {})
-        for path in trusted:
-            projects.setdefault(os.path.realpath(path), {})["hasTrustDialogAccepted"] = True
-        if api_key:
-            _record_approval(data, api_key)
-
-    _seed_claude_theme()
-    with _config_lock():
-        _update_config(config, seed, create=True, mode=0o600)
-    return config
-
-
 def _record_approval(data: dict, api_key: str) -> None:
     """Mark ``api_key`` approved in Claude Code's config ``data``, as Claude
     Code does: by its last 20 characters, and no longer rejected."""
@@ -1672,8 +1643,8 @@ def _stamp(config: str) -> tuple[int, int, int] | None:
     return st.st_ino, st.st_size, st.st_mtime_ns
 
 
-def _update_config(config: str, change, *, create: bool = False, mode: int | None = None,
-                   lock_path: str | None = None, read=None) -> None:
+def _update_config(config: str, change, *, create: bool = False, lock_path: str | None = None,
+                   read=None) -> None:
     """Apply ``change`` to Claude Code's global state file ``config`` without
     losing anything Claude Code wrote there. ``change`` edits the parsed file
     in place and only touches brindle's own keys; everything else (the
@@ -1700,7 +1671,7 @@ def _update_config(config: str, change, *, create: bool = False, mode: int | Non
     why brindle writes here as seldom as it can (trust_folder).
 
     A missing file is created (0600) with ``create``, else FileNotFoundError;
-    ``mode`` sets the file's mode, otherwise kept. ValueError for a file that
+    an existing file's mode is kept. ValueError for a file that
     isn't a JSON object. ``lock_path`` names the destination's lock when the
     caller already knows its home (resolving the launch home can itself need
     an update); ``read`` may enforce stricter file checks than _read_json."""
@@ -1718,13 +1689,12 @@ def _update_config(config: str, change, *, create: bool = False, mode: int | Non
             raise ValueError(f"{config} doesn't hold a JSON object")
         before = copy.deepcopy(data)
         change(data)
-        wanted = kept if mode is None else mode
-        if seen is not None and data == before and wanted == kept:
+        if seen is not None and data == before:
             return
         lock.renew()
         token = _as_read.set((config, seen))
         try:
-            _replace_json(config, data, wanted)
+            _replace_json(config, data, kept)
         finally:
             _as_read.reset(token)
 
@@ -1992,26 +1962,12 @@ class ClaudeCode(Provider):
     # Claude Code's input box, across versions: the "❯" prompt line, the old
     # "? for shortcuts" hint, or a turn already running.
     READY = re.compile(r"^\s*❯|\? for shortcuts|esc to interrupt|⏵⏵", re.M)
-    # Claude Code's first-run screens, which only a person answers (their
-    # menus' "❯" cursor would pass for READY): the theme picker, the rest of
-    # onboarding, the sign-in choice and the "use this API key?" question.
-    FIRST_RUN = (
-        (re.compile(r"Choose the text style", re.I), "its first-run theme picker"),
-        (re.compile(r"Security notes:[\s\S]*Press Enter to continue", re.I), "its first-run security notes"),
-        (re.compile(r"Select login method", re.I), "its sign-in choice"),
-        (re.compile(r"Do you want to use this API key\?", re.I),
-         'its "use this API key?" question (`brindle keys set ANTHROPIC_API_KEY` can approve the key once)'),
-    )
-    # The footer under the input box, which no first-run screen has: with it
-    # on screen, a first-run question is only quoted in the transcript.
+    # The footer under the input box, which no first-run screen has.
     INPUT_FOOTER = re.compile(r"\? for shortcuts|esc to interrupt|⏵⏵|⏸|mode on")
 
     # A turn that ended on an API error ("API Error: 529 Overloaded", ...).
     # Only the last reply counts: one earlier in the transcript is history.
     API_ERROR = re.compile(r"\A\s*API Error\b")
-    # The ones Claude Code won't retry: a bad request, a rejected key or a
-    # forbidden one. It then sits at its prompt for good.
-    FATAL_API_ERROR = re.compile(r"\A\s*API Error: 40[013]\b")
     TURN_RUNNING = re.compile(r"esc to interrupt")
 
     @classmethod
@@ -2023,13 +1979,6 @@ class ClaudeCode(Provider):
             return None
         text = re.split(r"\n\s*(?:✻|─{3}|[❯>] )", last, maxsplit=1)[0]
         return " ".join(text.split())
-
-    @classmethod
-    def fatal_api_error(cls, screen: str) -> str | None:
-        """The API error the last reply on ``screen`` ended on, if Claude Code
-        won't retry it, else None."""
-        error = cls.api_error(screen)
-        return error if error and cls.FATAL_API_ERROR.match(error) else None
 
     def input_ready(self, screen: str) -> bool:
         return not self.teach_auto_mode_menu(screen) and bool(self.INPUT_FOOTER.search(screen))
@@ -2108,13 +2057,6 @@ class ClaudeCode(Provider):
             shown = "~" + path[len(home):] if path.startswith(home + os.sep) else path
             return f"{key} in {shown}"
         return None
-
-    @classmethod
-    def first_run_screen(cls, screen: str) -> str | None:
-        """Which first-run screen ``screen`` shows, or None."""
-        if cls.INPUT_FOOTER.search(screen):
-            return None
-        return next((what for pattern, what in cls.FIRST_RUN if pattern.search(screen)), None)
 
     @staticmethod
     def can_resume(session_id: str) -> bool:
@@ -3022,7 +2964,7 @@ def trust_codex_project(repo_root: str, *, override: bool = False) -> bool:
 # Checked on Codex CLI 0.162.0 signed in with ChatGPT: the interactive TUI (what
 # brindle runs in agent panes) ignores OPENAI_API_KEY and CODEX_API_KEY and uses
 # the ChatGPT plan; only `codex login --with-api-key` switches it to a key.
-# Headless `codex exec` (Brindle-CI) takes CODEX_API_KEY over the login and
+# Headless `codex exec` takes CODEX_API_KEY over the login and
 # ignores OPENAI_API_KEY.
 CODEX_INTERACTIVE_USES_PLAN = (
     "interactive Codex agents use your ChatGPT plan whatever key is set; "
