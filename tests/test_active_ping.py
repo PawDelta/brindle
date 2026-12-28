@@ -853,10 +853,6 @@ def test_a_command_that_takes_the_screen_never_uses_up_the_notice(ping, args, sh
     (("cost", "report"), False),
     (("audit", "pubkey"), False),
     (("watch", "--once"), False),
-    (("ci", "doctor"), False),
-    pytest.param(("ci", "run", "--plan", "plan", "--run-token-file", "token"), False,
-                 marks=pytest.mark.variant("running a CI job leaves CLI activity unchanged")),
-    (("ci", "run", "--help"), False),
 ])
 def test_only_work_commands_send_cli_activity(ping, monkeypatch, args, active):
     import typer.testing
@@ -868,11 +864,10 @@ def test_only_work_commands_send_cli_activity(ping, monkeypatch, args, active):
     monkeypatch.setattr(legacy, "warn_once", lambda root: None)
     monkeypatch.setattr(cli, "start", lambda **kwargs: None)
     monkeypatch.setattr(account, "run", lambda *args, **kwargs: 0)
-    monkeypatch.setattr(cli, "_ci_call", lambda go: None)
 
     command = get_command(cli.app)
     monkeypatch.setattr(typer.testing, "_get_command", lambda app: command)
-    if args and args[0] in command.commands and args[0] not in {"account", "login", "ci"}:
+    if args and args[0] in command.commands and args[0] not in {"account", "login"}:
         leaf = command.commands[args[0]]
         if args[0] in {"permissions", "daemon", "cost", "audit"}:
             leaf = leaf.commands[args[1]]
@@ -926,8 +921,8 @@ def test_tool_and_internal_commands_never_show_the_notice_or_send(ping, monkeypa
     tools = [*((args, {}) for args in (
         ("mcp",), ("mcp", "--check"), ("daemon",),
         *(("daemon", sub, "--help") for sub in ("status", "stop", "schema")),
-        # CI's own commands, a cloud credential helper, tmux's prefix S.
-        ("ci", "--help"), ("cloud-credential", "--help"), ("sidebar", "--help"),
+        # A cloud credential helper, tmux's prefix S.
+        ("cloud-credential", "--help"), ("sidebar", "--help"),
         *((name, "--help") for name in ("_hook", "_statusline", "_after-launch", "_headless")),
         ("privacy", "status"), ("privacy", "on"))),
         # Public commands where brindle runs them: an agent's pane, the session sidebar.

@@ -24,9 +24,12 @@ Enter to select · ↑/↓ to navigate · Esc to cancel
 @pytest.mark.parametrize("kind", [
     "question",
     pytest.param("worker_question", marks=pytest.mark.variant("need_user records a worker's question on its supervisor")),
+    pytest.param("worker_replaced_question", marks=pytest.mark.variant("a new asker takes over the same question when the original worker has closed")),
     pytest.param("worker_pane_failure", marks=pytest.mark.variant("a failed pane write must leave a queued copy for the asker")),
     pytest.param("menu", marks=pytest.mark.variant("a pane read can see the old menu after its answer was typed")),
     pytest.param("visual", marks=pytest.mark.variant("an answered visual can uncover the question it represented")),
+    pytest.param("visual_dismissed", marks=pytest.mark.variant(
+        "Inbox Done on a linked visual must hide the underlying question as well as the visual")),
     pytest.param("visual_new_question", marks=pytest.mark.variant("an older visual must leave a replacement question visible and open")),
     pytest.param("visual_unrelated", marks=pytest.mark.variant("an independent visual must leave a question that predates it open")),
     pytest.param("visual_legacy", marks=pytest.mark.variant("a persisted visual without a binding still answers an exact match")),
@@ -71,10 +74,22 @@ def test_inbox_answer_delivers_and_clears_the_question(db, repo, monkeypatch, di
                 if item.agent_id == agent.id and item.kind in ("question", "waiting", "visual")]
 
     ref = None
-    if kind in ("worker_question", "worker_pane_failure"):
+    if kind in ("worker_question", "worker_pane_failure", "worker_replaced_question"):
         monkeypatch.setenv("BRINDLE_AGENT_ID", worker.id)
         mcp_server.need_user(QUESTION)
-    elif kind == "visual":
+        if kind == "worker_replaced_question":
+            [old_card] = cards()
+            db.update_agent(worker.id, status="done")
+            assert autopilot.repeated_inbox_question(db, agent.id, QUESTION) is None
+            worker = Agent("replacement", ws.id, "developer", "claude", agent.id, "assign", "idle", "%replacement",
+                           None, time.time())
+            db.add_agent(worker)
+            monkeypatch.setenv("BRINDLE_AGENT_ID", worker.id)
+            response = mcp_server.need_user(QUESTION)
+            [replacement] = cards()
+            assert replacement.request_id != old_card.request_id
+            assert f"{agent.id}:{replacement.request_id}" in response
+    elif kind in ("visual", "visual_dismissed"):
         monkeypatch.setenv("BRINDLE_AGENT_ID", agent.id)
         reply = mcp_server.need_user(QUESTION)
         [question_card] = cards()
@@ -110,12 +125,33 @@ def test_inbox_answer_delivers_and_clears_the_question(db, repo, monkeypatch, di
             monkeypatch.setattr("brindle.visual_offers.consume", lambda *args: None)
             options = [{"id": "sqlite", "label": "SQLite"}, {"id": "redis", "label": "Redis"}]
             visual_question = QUESTION if kind.startswith("visual_legacy") else "Pick a cache backend"
-            if kind == "visual":
+            if kind in ("visual", "visual_dismissed"):
                 monkeypatch.setenv("BRINDLE_AGENT_ID", worker.id)
                 mcp_server.publish_visual("Cache", "<p>Choose a database.</p>", visual_question, options,
                                           question_ref=ref)
                 [published] = cards()
                 visual = visuals.get(db, published.visual_id)
+                if kind == "visual_dismissed":
+                    inbox.dismiss_item(db, published.to_json())
+                    assert cards() == []
+                    notified = db.conn.execute("SELECT agent_id FROM inbox WHERE body LIKE '%without answering%'").fetchall()
+                    assert {row["agent_id"] for row in notified} == {agent.id, worker.id}
+                    replacement = autopilot.need_user(db, agent.id, QUESTION, ask=True)
+                    assert replacement and replacement != ref
+                    revised = visuals.publish(db, worker, "Cache", "<p>Choose a database.</p>", visual_question, options,
+                                              visual_id=visual["id"], question_ref=replacement)
+                    [replacement_card] = cards()
+                    assert (replacement_card.visual_id, replacement_card.visual_rev) == (revised["id"], revised["rev"])
+                    assert replacement_card.request_id != published.request_id
+                    inbox.dismiss_item(db, replacement_card.to_json())
+                    next_ref = autopilot.need_user(db, agent.id, "Which port should we use?", ask=True)
+                    fresh = visuals.publish(db, worker, "Port", "<p>Choose a port.</p>", "Which port?", options,
+                                            question_ref=next_ref)
+                    assert [item.visual_id for item in cards()] == [fresh["id"]]
+                    return
+                visuals.publish(db, worker, "Cache", "<p>Choose a database.</p>", visual_question, options,
+                                question_ref=ref)
+                assert cards() == [published]
             else:
                 link = {"question_ref": ref} if kind == "visual_new_question" else {}
                 with monkeypatch.context() as clock:
@@ -167,6 +203,13 @@ def test_inbox_answer_delivers_and_clears_the_question(db, repo, monkeypatch, di
             assert {recipient for recipient, message in delivered if "sqlite" in message} == {agent.id, worker.id}
             if kind == "visual":
                 assert during_delivery == [["visual"], ["visual"]]
+                fresh_ref = autopilot.need_user(db, agent.id, QUESTION, ask=True)
+                fresh = visuals.publish(db, worker, "Cache", "<p>Choose a database.</p>", visual_question, options,
+                                        question_ref=fresh_ref)
+                assert fresh["id"] != visual["id"]
+                assert visuals.get(db, visual["id"])["answer"]["option"] == "sqlite"
+                assert [item.visual_id for item in cards()] == [fresh["id"]]
+                return
             if retains_question:
                 assert cards() == [replacement]
                 return
@@ -197,7 +240,7 @@ def test_inbox_answer_delivers_and_clears_the_question(db, repo, monkeypatch, di
                 assert writes == [(worker.tmux_window, "SQLite")] * 2
                 assert db.pending_count(worker.id) == 0
                 assert delivered == [(agent.id, "SQLite")]
-            recipients = {agent.id, worker.id} if kind == "worker_question" else {agent.id}
+            recipients = {agent.id, worker.id} if kind in ("worker_question", "worker_replaced_question") else {agent.id}
             assert set(delivered) == {(recipient, "SQLite") for recipient in recipients}
             assert cards(snapshot=snapshot) == []
 
@@ -205,6 +248,24 @@ def test_inbox_answer_delivers_and_clears_the_question(db, repo, monkeypatch, di
     reopened = DB(db.path)
     try:
         assert cards(reopened) == []
+        if kind == "question":
+            assert autopilot.need_user(reopened, agent.id, QUESTION, ask=True)
+            [reasked] = cards(reopened)
+            assert reasked.request_id != card.request_id
+            reopened.update_autopilot(agent.id, goal="Deploy the next service")
+            assert autopilot.need_user(reopened, agent.id, QUESTION, ask=True)
+            autopilot.need_user(reopened, agent.id, "Which queue should we use?", ask=True)
+            autopilot.need_user(reopened, agent.id, "Which port should we use?", ask=True)
+            autopilot.need_user(reopened, agent.id, "Which queue should we use?", ask=True)
+            assert [item.detail for item in cards(reopened)] == ["Which queue should we use?"]
+            long_question = "Deployment considerations. " * 25
+            first_ref = autopilot.need_user(reopened, agent.id, long_question + "First region?", ask=True)
+            second_ref = autopilot.need_user(reopened, agent.id, long_question + "Second region?", ask=True)
+            assert first_ref and second_ref and first_ref != second_ref
+        elif kind == "worker_question":
+            assert autopilot.need_user(reopened, agent.id, QUESTION, ask=True, asked_by=worker.id)
+            [reasked] = cards(reopened)
+            assert reasked.request_id != card.request_id
     finally:
         reopened.conn.close()
 
@@ -212,7 +273,7 @@ def test_inbox_answer_delivers_and_clears_the_question(db, repo, monkeypatch, di
         screen[0] = MENU.replace("cache", "queue")
         agents.screen_status(db, db.get_agent(agent.id), samples=1)
     else:
-        autopilot.need_user(db, agent.id, QUESTION, ask=True)
+        autopilot.need_user(db, agent.id, "Which region should we use?", ask=True)
     [next_card] = cards()
     assert next_card.request_id != card.request_id
     if kind == "question":

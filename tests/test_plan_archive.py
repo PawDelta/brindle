@@ -16,10 +16,17 @@ def archiving(library, monkeypatch):  # noqa: F811
     ``delete``: "lost" deletes a doc but its reply never arrives, "offline" is that with the server out of
     reach from then on, "refused" doesn't delete it."""
     library.archive_answer = library.delete = None
+    library.team_errors = {}
 
     def call(method, path, body=None, **kwargs):
         route = path.split("?")[0].split("/")[2:]
+        if method == "GET" and route == ["scopes"]:
+            teams = [{"kind": "group", "id": team} for team in library.team_errors]
+            return 200, {"scopes": [*teams, {"kind": "user", "id": library.account.sub}]}
         if method == "GET" and route == []:
+            for team, answer in library.team_errors.items():
+                if f"scope_id={team}" in path:
+                    return answer
             status, got = library(method, path, body, **kwargs)
             docs = [dict(d, archived_at=library.docs[d["doc_id"]].get("archived_at")) for d in got["docs"]]
             return status, {"docs": [d for d in docs if "archived=1" in path or d["archived_at"] is None]}
@@ -28,6 +35,8 @@ def archiving(library, monkeypatch):  # noqa: F811
                 raise RuntimeError("offline")
             return 404, {"error": "not_found"}
         if method == "GET" and len(route) == 1:
+            if library.docs[route[0]].get("read_error"):
+                return library.docs[route[0]].get("read_status", 500), {"error": "internal_error"}
             return 200, {"source": library.docs[route[0]]["source"]}
         if method == "DELETE" and len(route) == 1:
             if library.delete == "refused":
@@ -55,7 +64,8 @@ def listed(app, **query):
 
 
 def test_library_doc_without_a_local_plan_archives_and_comes_back(db, archiving):
-    archiving.docs["theirs"] = {"source": None}
+    # Rendering the full plan can fail even when the server can archive it.
+    archiving.docs["theirs"] = {"source": None, "read_error": True}
     with reader() as app:
         assert app.post("/v1/analysis-docs/theirs/archive").status_code == 200
         assert listed(app) == {}
@@ -74,6 +84,39 @@ def test_library_doc_without_a_local_plan_archives_and_comes_back(db, archiving)
     assert "theirs" in run("list") and "theirs" not in run("list", "--archived")
 
 
+def test_restore_personal_doc_with_unrelated_team_down(db, session, archiving):  # noqa: F811
+    other = new_plan(db, "v_00000000000a", "Presets per org.")
+    archiving.docs["mine"] = {"source": None, "archived_at": 5}
+    archiving.team_errors["t_1"] = 500, {"error": "internal_error"}
+    with reader() as app:
+        assert app.post(f"/v1/plans/{other}/archive").is_success
+        assert app.post("/v1/analysis-docs/mine/unarchive").is_success
+        assert set(listed(app)) == {"mine"} and set(listed(app, archived="1")) == {other}
+
+
+@pytest.mark.parametrize("gone", [pytest.param(403, marks=pytest.mark.variant("a team that denies its listing must not block the restore")), pytest.param(404, marks=pytest.mark.variant(
+    "a team that disappeared since the scopes were cached must not block the restore"))])
+def test_restore_saved_copy_linked_only_by_source(db, session, archiving, gone):  # noqa: F811
+    plan = new_plan(db, "v_00000000000a", "Presets per org.")
+    archiving.team_errors["t_1"] = 500, {"error": "internal_error"}
+    archiving.team_errors["t_2"] = gone, {"error": "refused"}
+    archiving.docs["saved"] = {"source": {"kind": "goal", "ref": plan, "session": session},
+                               "read_error": True, "archived_at": 5}
+    with reader() as app:
+        assert app.post(f"/v1/plans/{plan}/archive").is_success
+        assert app.post("/v1/analysis-docs/saved/unarchive").is_success
+        assert set(listed(app)) == {"saved"} and listed(app, archived="1") == {}
+        # A server from before the archive routes: the plan already found is restored, not read again.
+        assert app.post(f"/v1/plans/{plan}/archive").is_success
+        archiving.archive_answer = 404, {"detail": "Not Found"}
+        assert app.post("/v1/analysis-docs/saved/unarchive").is_success
+        archiving.archive_answer = None
+        # Rate limited: fail now rather than spend more of the same quota on every team's listing.
+        archiving.docs["saved"]["read_status"] = 429
+        assert app.post(f"/v1/plans/{plan}/archive").is_success
+        assert not app.post("/v1/analysis-docs/saved/unarchive").is_success
+
+
 @pytest.mark.variant("An archived shared plan must not look missing from the Library and return as a local draft")
 def test_archived_shared_library_doc_is_no_draft_and_unarchive_clears_both(db, session, archiving):  # noqa: F811
     plan = new_plan(db, "v_00000000000a", "Presets per org.")
@@ -86,6 +129,7 @@ def test_archived_shared_library_doc_is_no_draft_and_unarchive_clears_both(db, s
         # An earlier create of the plan is still found, archived, so a share never makes a second one.
         assert shared_docs._find("me", {"id": plan, "root_id": session}, None, None, design=False) == doc
         assert app.post(f"/v1/plans/{plan}/archive").status_code == 200
+        archiving.docs[doc]["read_error"] = True
         assert app.post(f"/v1/analysis-docs/{doc}/unarchive").status_code == 200
         assert set(listed(app)) == {doc} and listed(app, archived="1") == {}
 
@@ -203,6 +247,11 @@ def test_library_doc_archive_the_server_will_not_take(db, session, archiving, an
         assert "theirs" in listed(app)
         assert app.post(f"/v1/analysis-docs/{doc}/unarchive").is_success == falls_back
         assert set(listed(app)) == {doc, "theirs"}
+        assert not app.post("/v1/analysis-docs/theirs/unarchive").is_success      # no local plan to restore instead
+        if falls_back:      # deleted or revoked since: the local link alone must not report a restore
+            assert app.post(f"/v1/analysis-docs/{doc}/archive").is_success
+            del archiving.docs[doc]
+            assert not app.post(f"/v1/analysis-docs/{doc}/unarchive").is_success
 
 
 @pytest.mark.parametrize("shared", [

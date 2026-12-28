@@ -175,3 +175,18 @@ def test_an_agent_keeps_the_home_decided_at_spawn_when_a_sign_in_completes_after
         agents._launch(db, db.get_agent("w1"), ws, prompt=None, resume=None, watch_pane=False)
     assert seen == [("identity", {}), ("preflight", {}), ("pane", None)]
     assert provider_homes.decide("claude") == str(brindle_home)        # a new agent gets brindle's
+
+
+@pytest.mark.variant("a Claude agent's shell must find brindle's Codex sign-in, a reviewer's must not")
+def test_codex_review_from_a_claude_agents_shell_uses_brindles_codex_sign_in(db, repo, tmp_path, monkeypatch):
+    home = tmp_path / "brindle-codex"
+    home.mkdir()
+    (home / provider_homes.SIGNED_IN).write_text("now")
+    monkeypatch.setenv("BRINDLE_CODEX_CONFIG_HOME", str(home))
+    monkeypatch.delenv("CODEX_HOME", raising=False)
+    ws = workspaces.adopt_root(db, str(repo))
+    agent = Agent("s1", ws.id, "developer", "claude", None, "assign", "paused", "", None, time.time())
+    reviewer = Agent("r1", ws.id, "reviewer", "claude", None, "review", "paused", "", None, time.time())
+
+    assert agents.agent_env(ws, agent.id, agent).get("CODEX_HOME") == str(home)
+    assert "CODEX_HOME" not in agents.agent_env(ws, reviewer.id, reviewer)   # untrusted code gets no other sign-in

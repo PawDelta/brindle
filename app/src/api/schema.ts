@@ -2016,6 +2016,8 @@ export interface InboxItemDTO {
   request_id?: string | null;
   root_id?: string | null;
   section?: string | null;
+  session_repo?: string | null;
+  session_title?: string | null;
   set_aside?: boolean | null;
   set_aside_at?: string | null;
   set_aside_note?: string | null;

@@ -23,7 +23,7 @@ from datetime import datetime
 from pathlib import Path
 
 from brindle import (agents, autopilot, bus, git, identity_lock, inbox_github, inbox_related, inbox_team, jobs,
-                     knowledge, paths, permission_routing, permissions, pidctl, prompt_answer, provider_switch,
+                     knowledge, paths, permission_routing, permissions, pidctl, pipeline, prompt_answer, provider_switch,
                      session_sync, sessions, tmux, signin_pause, status_cache, view, worker_prompts)
 from brindle.config import load_repo_config
 from brindle.daemon.holds import HOLDS, LEASE_SECONDS
@@ -108,7 +108,10 @@ def needs_you(agent: dict, ws: dict) -> str | None:
         return FAILED.get(agent.get("failed_why"), FAILED_UNKNOWN)
     if ws.get("asking") == agent["id"]:
         return "has a question"
-    if not ws.get("autopilot") or (ws.get("review_state") or "").startswith("needs you:"):
+    state = ws.get("review_state") or ""
+    if state == pipeline.MERGE_WITH_SUPERVISOR:
+        return None
+    if not ws.get("autopilot") or state.startswith(("needs you:", "merge failed:")):
         return awaiting_review(agent, ws)
     return None
 
@@ -141,7 +144,7 @@ def _org_notices(org_id: str | None = None) -> list[InboxItemDTO]:
     from brindle.pro import status
 
     try:
-        notices = status.unread(status.load(org_id) if org_id else status.load())
+        notices = status.inbox_notices(status.load(org_id) if org_id else status.load())
     except Exception:  # noqa: BLE001 - notices are an extra: never break the inbox
         return []
     return [InboxItemDTO(kind="org_notice", reason=n["text"], detail=n["from_role"], notice_id=n["id"],
@@ -326,7 +329,7 @@ def _pr_items(db: DB, root_id: str, branch: str, home: Workspace, link: dict) ->
     if url:
         live = session_review.session_pr_state(db, root_id, url) or {}
         checks = {"ready": "passed", "failed": "failed", "ci": "running"}.get(live.get("state"))
-        source = json.dumps([root_id, branch, url])
+        source = json.dumps([url])
         verdict = checks if checks in ("passed", "failed") else None
         # The forge can report every check passing while mergeability is unknown or conflicting.
         if checks is None and live.get("total") and live.get("done") == live["total"]:
@@ -368,10 +371,22 @@ def _pr_items(db: DB, root_id: str, branch: str, home: Workspace, link: dict) ->
             item = InboxItemDTO(kind="pr_failed", reason=f"PR checks failed: {prep['check_cmd']}",
                                 detail=prep["output"], request_id=request_id, **link)
     if _legacy_pr_dismissed(declined["sha"] if declined else None, item, generation, prep_sha, first_pr=prior is None):
+        if item.url:
+            db.writer.conn.execute("INSERT OR IGNORE INTO inbox_dismissed (key) VALUES (?)", (_dismiss_key(item),))
         return []
     if generation == 1 or item.kind == "pr_opened":
-        old_key = _dismiss_key(item.model_copy(update={"request_id": None}))
-        if db.conn.execute("SELECT 1 FROM inbox_dismissed WHERE key = ?", (old_key,)).fetchone():
+        old_keys = [_dismiss_key(item.model_copy(update={"request_id": None}))]
+        if item.url:
+            previous = json.dumps([root_id, branch, item.url])
+            if item.kind == "pr_failed":
+                saved = db.conn.execute("SELECT state, generation FROM inbox_pr_states WHERE source = ?", (previous,)).fetchone()
+                # A saved pass already ended the old failure before this version first saw the PR.
+                if not (saved and saved["state"] == "passed" and verdict == "failed"):
+                    legacy_id = f"{previous}:{saved['generation'] if saved else 1}"
+                    old_keys.append(_dismiss_key(item.model_copy(update={"request_id": legacy_id})))
+            else:
+                old_keys.append(_dismiss_key(item.model_copy(update={"request_id": previous})))
+        if any(db.conn.execute("SELECT 1 FROM inbox_dismissed WHERE key = ?", (key,)).fetchone() for key in old_keys):
             db.writer.conn.execute("INSERT OR IGNORE INTO inbox_dismissed (key) VALUES (?)", (_dismiss_key(item),))
     return [item.model_copy(update=_pr_facts(home, prep_sha or head, checks))]
 
@@ -384,7 +399,28 @@ def withdrawn_plan_changes_key(owner: str, doc_id: int | str | None) -> str:
     return json.dumps(["withdrawn_plan_changes", owner, doc_id])
 
 
-def _dismiss_key(item: InboxItemDTO) -> str:
+def visual_dismiss_key(visual_id: str, rev: int) -> str:
+    return json.dumps(["visual", visual_id, rev])
+
+
+def visual_legacy_cutoff_key(visual_id: str) -> str:
+    return json.dumps(["visual-legacy-cutoff", visual_id])
+
+
+def _share_occurrence(item: InboxItemDTO, owner: str | None, org: str | None) -> str | None:
+    if (item.kind == inbox_team.SHARED and item.doc and item.share_role and item.created_at
+            and owner and item.from_person and item.from_person.sub):
+        return json.dumps([item.kind, org, owner, item.doc, item.share_role, item.from_person.sub, item.created_at])
+    return None
+
+
+def _dismiss_key(item: InboxItemDTO, *, legacy: bool = False) -> str:
+    if not legacy and item.kind == inbox_team.SHARED and item.item_key:
+        return json.dumps([item.kind, item.item_key, item.created_at])
+    if not legacy and item.kind == "plan_offer" and item.request_id:
+        return json.dumps([item.kind, item.root_id, item.request_id])
+    if not legacy and item.kind == "visual" and item.visual_kind != "plan" and item.visual_id and item.visual_rev is not None:
+        return visual_dismiss_key(item.visual_id, item.visual_rev)
     if item.kind == "permission" and item.agent_id and item.permission and item.permission.request_id:
         return permission_dismiss_key(item.agent_id, item.permission.request_id)
     if item.kind == "job_incident" and item.request_id:
@@ -392,6 +428,9 @@ def _dismiss_key(item: InboxItemDTO) -> str:
     if item.kind == inbox_github.KIND:
         return json.dumps([item.kind, item.request_id])   # one request, whatever the PR is titled later
     if item.kind in ("pr_opened", "pr_failed", "pr_ready") and item.request_id:
+        if item.url and (item.request_id == (source := json.dumps([item.url]))
+                         or item.request_id.startswith(f"{source}:")):
+            return json.dumps([item.kind, item.request_id])
         return json.dumps([item.kind, item.root_id, item.request_id])
     if item.kind in ("plan_compare", "plan_compared"):
         # One per plan, version and turn, whatever the plan is titled or the count says later.
@@ -410,6 +449,7 @@ def _dismiss_key(item: InboxItemDTO) -> str:
         return json.dumps([item.kind, item.root_id, waiting.plan, waiting.version])
     data = item.to_json()
     for k in ("decision_count", "from_name", "file_count", "checks_state", "access_role", "share_role", "pr_head_sha",
+              "session_title", "session_repo",
               "visual_kind", "visual_rev", "preflight", "plan_version", "plan_writing", "product", "media_stories", "media_offer",
               "related", "waiting_approval", "created_at", "set_aside", "set_aside_until", "set_aside_note"):
         data.pop(k, None)  # enrichment preserves existing dismissal keys
@@ -417,6 +457,8 @@ def _dismiss_key(item: InboxItemDTO) -> str:
         data.pop(k, None)  # only "Ready to ship?" (keyed above) sets these: other keys stay as stored
     if item.kind == "visual" and item.reason == "plan is ready":
         data["reason"] = "visual is ready"  # wording used in stored dismissal keys
+    if legacy and item.kind == "visual" and item.visual_kind != "plan":
+        data["request_id"] = None
     if data.get("choices") is None:
         data.pop("choices", None)   # added later: an item without choices keeps the key it always had
     if data.get("chat") is None:
@@ -441,15 +483,32 @@ def dismissed_keys(db: DB) -> set[str]:
     return {r["key"] for r in db.conn.execute("SELECT key FROM inbox_dismissed")}
 
 
+def _is_dismissed(item: InboxItemDTO, hidden: set[str]) -> bool:
+    if _dismiss_key(item) in hidden:
+        return True
+    legacy = item.kind in (inbox_team.SHARED, "plan_offer") or (
+        item.kind == "visual" and item.visual_kind != "plan" and item.visual_id
+        and visual_legacy_cutoff_key(item.visual_id) not in hidden)
+    return legacy and _dismiss_key(item, legacy=True) in hidden
+
+
 def _requires_consent(item: InboxItemDTO) -> bool:
     return item.preflight is not None and item.preflight.kind == "consent"
 
 
+def question_was_dismissed(db: DB, agent: Agent, occurrence: str) -> bool:
+    """Older Inbox clients could hide a question without releasing its wait."""
+    card = InboxItemDTO(kind="question", reason="has a question", request_id=occurrence,
+                        agent_id=agent.id, root_id=agent.id, workspace_id=agent.workspace_id)
+    return db.conn.execute("SELECT 1 FROM inbox_dismissed WHERE key=?", (_dismiss_key(card),)).fetchone() is not None
+
+
 def dismiss_item(db: DB, value: dict) -> dict:
-    """Hide this notification only; never answer its underlying request.
+    """Hide this notification without submitting an answer.
 
     Bind the marker to the snapshot shown, so a newer proposal still appears.
-    Hook requests use their own identity across grouped and individual cards.
+    Dismissing a question releases its wait. Hook requests use their own
+    identity across grouped and individual cards.
     """
     try:
         item = InboxItemDTO.model_validate(value)
@@ -457,8 +516,31 @@ def dismiss_item(db: DB, value: dict) -> dict:
         raise ServiceError("invalid", "invalid inbox item", 400) from e
     if _requires_consent(item):
         raise ServiceError("conflict", "This worker still needs consent", 409)
+    from brindle import visuals
+
+    recipients = []
+    visual_dismissal = None
+    share = _share_occurrence(item, *_my_identity(None, None)) if item.kind == inbox_team.SHARED else None
     with db.tx() as c:
         c.execute("INSERT OR IGNORE INTO inbox_dismissed (key) VALUES (?)", (_dismiss_key(item),))
+        if share:
+            c.execute("INSERT OR IGNORE INTO inbox_dismissed (key) VALUES (?)", (share,))
+        if item.kind == "question" and item.agent_id and item.request_id and not item.choices:
+            current = autopilot.inbox_question(db, item.agent_id, asked_only=True)
+            if current and current[0] == item.request_id:
+                recipients = visuals.queue_dismissal_notice(db, item.agent_id, "the question", current[1])
+                autopilot.settle_question(db, item.agent_id, item.request_id, dismissed=True)
+        if item.kind == "visual" and item.visual_id and item.visual_rev is not None and c.execute(
+                "SELECT 1 FROM visuals WHERE id=? AND rev=? AND kind='visual'", (item.visual_id, item.visual_rev)).fetchone():
+            visual = visuals.get(db, item.visual_id)
+            if visual["options"] or visual["choices"]:
+                notified = visuals.dismiss_choice_revision(db, visual)
+                if notified is not None:
+                    visual_dismissal = (visual, notified)
+    if visual_dismissal is not None:
+        visuals.finish_choice_dismissal(db, *visual_dismissal)
+    else:
+        visuals.flush_dismissal_notices(db, recipients)
     if item.agent_id:
         bus.publish_agent(db, "inbox.dismissed", item.agent_id)
     else:
@@ -494,14 +576,11 @@ def items(db: DB, repo_root: str | None, panes: dict[str, bool] | None = None,
             # Decided afresh below (routed, then withheld): the snapshot's word may be older.
             a = {**a, "deciding": False}
             link = {"agent_id": a["id"], "workspace_id": ws["id"], "root_id": autopilot.root_of(db, a["id"])}
-            # A failed merge waits on the person even when autopilot reviews the rest.
-            reason = needs_you(a, ws) or next(
-                (r for r in [awaiting_review(a, ws)] if r and r.startswith("merge failed")), None)
+            reason = needs_you(a, ws)
             # A request the hook holds is pending whatever the screen shows meanwhile.
             drop_orphan_requests(db, row)   # whatever the agent's status: a cancelled call's row
-            asking = [p for p in (pending_permissions(db, row)
-                                  if a["status"] == "waiting" or HOLDS.of_agent(row.id) else [])
-                      if _answerable(row, p)]
+            pending = pending_permissions(db, row) if a["status"] == "waiting" or HOLDS.of_agent(row.id) else []
+            asking = [p for p in pending if _answerable(row, p)]
             out += [InboxItemDTO(kind="permission", reason="asks permission", detail=p.request.summary() if p.request
                                  else None, permission=p.dto, **link) if p.via != "pane"
                     else InboxItemDTO(kind="permission", reason="asks permission at its own prompt",
@@ -509,7 +588,9 @@ def items(db: DB, repo_root: str | None, panes: dict[str, bool] | None = None,
                     for p in asking]
             # A request its supervisor is answering, or brindle is still deciding, isn't the person's yet.
             if (reason and not asking and a["status"] == "waiting"
-                    and (permission_routing.waits_on_supervisor(db, row) or worker_prompts.withheld(db, row)
+                    and (any((h := HOLDS.held(row.id, p.dto.request_id)) is not None and h.answer is not None
+                             for p in pending if p.via == "hook")
+                         or permission_routing.waits_on_supervisor(db, row) or worker_prompts.withheld(db, row)
                          or agents.hook_deciding_permission(db, row))):
                 reason = None
             menu = _pane_question(row) if reason and not asking and a["status"] == "waiting" else None
@@ -522,7 +603,8 @@ def items(db: DB, repo_root: str | None, panes: dict[str, bool] | None = None,
             elif reason and not asking:
                 kind = _kind(a, ws, reason)
                 # The live autopilot row below is authoritative for questions, even with a cached snapshot.
-                if kind != "question":
+                if kind not in ("question", "merge_failed") and not (
+                        kind == "review" and row.merge_failed and not row.pipeline):
                     out.append(InboxItemDTO(kind=kind, reason=reason, **link,
                                             request_id=str(row.status_since) if kind in ("waiting", "credentials", "failed") else None,
                                             detail=row.failed_why.removeprefix("review: ")
@@ -603,7 +685,7 @@ def items(db: DB, repo_root: str | None, panes: dict[str, bool] | None = None,
             waiting = [i for i in waiting if i.doc not in requested_docs
                        or i.waiting_approval is None or i.waiting_approval.needs != "revision"]
         visual_items, visual_questions = _visual_items(db, repo_root, waiting_plans)
-    all_items = (out + _job_items(db, repo_root) + _idle_items(db, repo_root)
+    all_items = (out + _merge_failure_items(db, repo_root, panes) + _job_items(db, repo_root) + _idle_items(db, repo_root)
                  + _doc_items(db, repo_root, shown) + review_items
                  # One card per provider limit: sessions to switch and workers'
                  # handovers (brindle.handover) on it alike.
@@ -619,16 +701,121 @@ def items(db: DB, repo_root: str | None, panes: dict[str, bool] | None = None,
     # Paused sessions keep theirs, but dismissed/replaced workers do not ask
     # for attention again just because a historical request is still stored.
     hidden = dismissed_keys(db)
-    shown_items = [i for i in all_items if (_requires_consent(i) or _dismiss_key(i) not in hidden) and (not i.agent_id
-                   or (a := db.get_agent(i.agent_id)) is None or not view.past_worker(a))]
-    # Fold only the question occurrence that an open choice visual represents.
-    choosing = {(i.root_id, visual_questions[i.visual_id]) for i in shown_items
-                if i.kind == "visual" and i.visual_id in visual_questions}
-    visible = [i.model_copy(update={"inbox_group": inbox_team.group(i.kind, i.share_role, i.chat)})
+    active = [i for i in all_items if not i.agent_id
+              or (a := db.get_agent(i.agent_id)) is None or not view.past_worker(a)]
+    shown_items = [i for i in _reconcile_rows(db, active, hidden, me, org_id)
+                   if _requires_consent(i) or not _is_dismissed(i, hidden)]
+    choosing = {visual_questions[i.visual_id] for i in shown_items if i.kind == "visual" and i.visual_id in visual_questions}
+    visible = [i.model_copy(update={"inbox_group": inbox_team.group(i.kind, i.share_role, i.chat, read=i.read)})
                for i in shown_items if i.kind != "question" or (i.agent_id, i.request_id) not in choosing]
     if (not scoped or me is not None) and (me is None or signin is not None):
         visible = _related_items(db, visible, me, signin=signin, org=expected_org)
-    return visible + _media_items(hidden)
+    return _with_session_context(db, visible) + _media_items(hidden)
+
+
+def _merge_failure_items(db: DB, repo_root: str | None, panes: dict[str, bool] | None) -> list[InboxItemDTO]:
+    # Stopped supervisors and their workers can leave the sidebar snapshot while the branch still needs help.
+    failed = {r["workspace_id"] for r in db.conn.execute(
+        "SELECT DISTINCT workspace_id FROM agents WHERE merge_failed IS NOT NULL AND pipeline IS NULL AND dismissed_at IS NULL")}
+    if not failed:
+        return []
+    now = time.time()
+    counts = view.KnownGit(db, now=now)
+    out = []
+    for ws in view.session_workspaces(db, repo_root):
+        if ws.id not in failed:
+            continue
+        worker = pipeline.piped_worker(db, ws)
+        if worker is None or not worker.merge_failed or worker.pipeline or view.past_worker(worker):
+            continue
+        root = autopilot.root_of(db, worker.id)
+        if identity_lock.locked_by(worker.id) or identity_lock.locked_by(root):
+            continue
+        if ws.kind == "worktree" and counts(ws).ahead == 0:
+            members = db.list_agents(ws.id)
+            try:
+                alive = {a.id for a in members if agents.is_alive(a, panes)}
+            except (tmux.TmuxError, OSError):
+                alive = {worker.id}  # unsafe to conclude the branch has retired
+            if view.retired(db, ws, alive, now, members, counts):
+                continue
+        state = pipeline.review_state(db, ws, head_reader=lambda: status_cache.read_head(ws.path),
+                                      for_person=True, now=now, panes=panes)
+        if state and state.startswith("merge failed:"):
+            out.append(InboxItemDTO(kind="merge_failed", reason=state, agent_id=worker.id,
+                                    workspace_id=ws.id, root_id=root))
+    return out
+
+
+def _with_session_context(db: DB, items: list[InboxItemDTO]) -> list[InboxItemDTO]:
+    context = {}
+    for root in {i.root_id for i in items if i.root_id}:
+        agent = db.get_agent(root)
+        if agent is None or identity_lock.locked_by(root):
+            continue
+        ws = db.get_workspace(agent.workspace_id)
+        ap = db.get_autopilot(root)
+        label = sessions.display_name(db, root) or (sessions.clean_label(ap.goal) if ap else None)
+        context[root] = {"session_title": label, "session_repo": ws.repo_root if ws else None}
+    return [i.model_copy(update=context[i.root_id]) if i.root_id in context else i for i in items]
+
+
+def _review_failures(db: DB, items: list[InboxItemDTO], hidden: set[str]) -> list[InboxItemDTO]:
+    represented = set()
+    replacements = {}
+    for review in items:
+        if review.kind != "review" or not review.workspace_id or not review.reason.startswith("needs you: "):
+            continue
+        reason = review.reason.removeprefix("needs you: ")
+        # The pipeline still reports failed reviewer attempts after the sweep closes their panes.
+        rows = sorted((a for a in db.list_agents(review.workspace_id)
+                       if a.mode == "review" and a.failed_why == f"review: {reason}"),
+                      key=lambda a: (a.created_at, a.id))
+        if not rows:
+            continue
+        represented.update(a.id for a in rows)
+        latest = rows[-1]
+        replacements[id(review)] = review.model_copy(update={"request_id": json.dumps([latest.id, str(latest.created_at)])})
+        # The unversioned dismissal belongs to the oldest known failure, never to each subsequent one.
+        legacy = _dismiss_key(review)
+        if legacy in hidden:
+            first = rows[0]
+            prior = _dismiss_key(review.model_copy(update={"request_id": json.dumps([first.id, str(first.created_at)])}))
+            with db.writer.tx() as c:
+                if c.execute("DELETE FROM inbox_dismissed WHERE key = ?", (legacy,)).rowcount:
+                    c.execute("INSERT OR IGNORE INTO inbox_dismissed (key) VALUES (?)", (prior,))
+                if c.execute("SELECT 1 FROM inbox_dismissed WHERE key = ?", (prior,)).fetchone():
+                    hidden.add(prior)
+    return [replacements.get(id(i), i) for i in items if i.kind != "failed" or i.agent_id not in represented]
+
+
+def _reconcile_rows(db: DB, items: list[InboxItemDTO], hidden: set[str], owner: str | None,
+                    org: str | None) -> list[InboxItemDTO]:
+    """Prefer the actionable representation of a single review, PR or share."""
+    prs: dict[str, InboxItemDTO] = {}
+    shares: dict[str, InboxItemDTO] = {}
+    dismissed_shares = set()
+    reviews = {(i.doc, i.from_person.sub) for i in items if i.kind == inbox_team.REVIEW and i.from_person}
+    for item in items:
+        if item.kind in ("pr_opened", "pr_failed") and item.url:
+            old = prs.get(item.url)
+            if old is None or (item.kind != "pr_failed", item.root_id or "") < (old.kind != "pr_failed", old.root_id or ""):
+                prs[item.url] = item
+        if occurrence := _share_occurrence(item, owner, org):
+            # A dismissal under a prior key applies to any alias in this feed.
+            if occurrence in hidden or _is_dismissed(item, hidden):
+                dismissed_shares.add(occurrence)
+            old = shares.get(occurrence)
+            if old is None or (item.read and not old.read):
+                shares[occurrence] = item
+
+    return [i for i in _review_failures(db, items, hidden) if not (
+        (i.kind in ("pr_opened", "pr_failed") and i.url and prs[i.url] is not i)
+        or (i.kind == inbox_team.SHARED and i.share_role == "reviewer" and i.from_person
+            and (i.doc, i.from_person.sub) in reviews)
+        or ((occurrence := _share_occurrence(i, owner, org))
+            and (occurrence in dismissed_shares or shares[occurrence] is not i))
+    )]
 
 
 def _merge_team_waits(db, me, org, shared, reviews, team_items, *, show_sent):
@@ -1041,7 +1228,7 @@ def _waiting_approval_items(db: DB, repo_root: str | None, owner: str | None, *,
 
 
 def _visual_items(db: DB, repo_root: str | None,
-                  waiting_plans: set[int | str]) -> tuple[list[InboxItemDTO], dict[str, str]]:
+                  waiting_plans: set[int | str]) -> tuple[list[InboxItemDTO], dict[str, tuple[str, str]]]:
     """Unread visuals and the question occurrences they replace."""
     from brindle import plans, visuals
 
@@ -1069,10 +1256,10 @@ def _visual_items(db: DB, repo_root: str | None,
                                           else f"{visual_kind} is ready")
         binding = visuals.inbox_question_binding(db, v)
         if binding:
-            questions[v["id"]] = binding[0]
+            questions[v["id"]] = (root.id, binding[0])
         # Old plan dismissals did not record a revision, so applying one here could hide a new proposal.
         out.append(InboxItemDTO(kind="visual", reason=reason, detail=v["title"],
-                                request_id=str(v["rev"]) if visual_kind == "plan" else None,
+                                request_id=str(v["rev"]),
                                 plan_writing=True if v.get("plan_state") == plans.WRITING else None,
                                 visual_id=v["id"], visual_kind=visual_kind, visual_rev=None if v["id"] in refused else v["rev"],
                                 agent_id=root.id, workspace_id=root.workspace_id, root_id=root.id))

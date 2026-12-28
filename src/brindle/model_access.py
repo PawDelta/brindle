@@ -8,12 +8,12 @@ prompt, so every task routed to that model fails the same way. This module
 * classifies such an error (matching on stable substrings and status codes)
   into a cause with a one-line fix (``classify``),
 * remembers which profiles were refused, for an hour, so routing moves a task
-  to the next profile of its weight tier (``config.DEFAULT_ROUTING``) and
-  says so in the run notes (``refuse``, ``refused``, ``notes``),
+  to the next profile of its weight tier (``config.DEFAULT_ROUTING``;
+  ``refuse``, ``refused``),
 * recognises Claude Code's own alias fallback warning ("Opus 5.5 not
   available — using Opus 4.6 for this session"; ``alias_fallback``), and
-* probes a pinned model with one tiny call (``probe``, for ``brindle ci
-  doctor --models``).
+* probes a pinned model with one tiny call (``probe``, for a company login's
+  check).
 """
 
 from __future__ import annotations
@@ -26,7 +26,7 @@ import subprocess
 import time
 from dataclasses import dataclass
 from contextlib import contextmanager
-from typing import Callable, Iterable, Mapping, TYPE_CHECKING
+from typing import Callable, Mapping, TYPE_CHECKING
 
 from brindle import filelock, spawn
 from brindle.config import brindle_home
@@ -276,18 +276,17 @@ def _key(profile: str, fp: str) -> str:
     return f"{profile}@{fp}"
 
 
-def refuse(profile: str, cause: Cause, swapped_to: str | None = None, *,
+def refuse(profile: str, cause: Cause, *,
            repo_root: str | None = None, fp: str | None = None) -> None:
-    """Record that ``profile``'s model was refused, and where its tasks go. An
-    expired login is not a refusal and is never recorded."""
+    """Record that ``profile``'s model was refused. An expired login is not a
+    refusal and is never recorded."""
     if cause is EXPIRED_LOGIN:
         return
     now = time.time()
     fp = fingerprint(profile, repo_root) if fp is None else fp
     with _refusal_lock():
         data = _load(now)
-        data["refused"][_key(profile, fp)] = {"profile": profile, "fp": fp, "cause": cause.key,
-                                              "at": now, "swapped_to": swapped_to}
+        data["refused"][_key(profile, fp)] = {"profile": profile, "fp": fp, "cause": cause.key, "at": now}
         _save(data)
 
 
@@ -315,28 +314,6 @@ def first_time(key: str) -> bool:
         data["told"][key] = now
         _save(data)
         return True
-
-
-def notes(profiles: Iterable[str] | None = None, repo_root: str | None = None) -> list[str]:
-    """One line per profile refused within the last hour, with the cause, the
-    fix and the profile its tasks moved to: for a run's notes. With
-    ``profiles`` (a session's), only those, and only refusals recorded under
-    the fingerprint they have here."""
-    wanted = None if profiles is None else set(profiles)
-    out = []
-    for entry in sorted(_load(time.time())["refused"].values(),
-                        key=lambda e: (e.get("profile", ""), e.get("fp", ""))):
-        profile = entry.get("profile", "")
-        if wanted is not None and (profile not in wanted
-                                   or entry.get("fp") != fingerprint(profile, repo_root)):
-            continue
-        cause = next((c for c in CAUSES if c.key == entry.get("cause")), None)
-        if cause is None:
-            continue
-        to = entry.get("swapped_to")
-        moved = f"; tasks moved to {to}" if to else ""
-        out.append(f"model refused for {profile}: {cause.line()}{moved}")
-    return out
 
 
 CAUSES = (BEDROCK_QUOTA, BEDROCK_USE_CASE, BEDROCK_ENDPOINT, VERTEX_QUOTA, VERTEX_DATA_SHARING,
@@ -367,13 +344,13 @@ def swap(routing: Mapping[str, list[str]], weight: str | None, profile: str, err
          usable: Callable[[str], bool] = lambda _name: True,
          repo_root: str | None = None) -> tuple[Cause, str | None] | None:
     """``profile``'s model was refused with ``error``: if that is a model-access
-    error, record the refusal and the swap and return (cause, the profile that
+    error, record the refusal and return (cause, the profile that
     takes over, or None when the tier has none left). None for other errors."""
     cause = classify(error)
     if cause is None:
         return None
     to = next_profile(routing, weight, profile, usable, repo_root)
-    refuse(profile, cause, to, repo_root=repo_root)
+    refuse(profile, cause, repo_root=repo_root)
     return cause, to
 
 
