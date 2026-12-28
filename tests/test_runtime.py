@@ -175,6 +175,7 @@ def test_progress(runtime_home, monkeypatch):
     assert "100%" in messages[-1] and "100 B" in messages[-1]
 
 
+@pytest.mark.variant("A 16 GiB Mac must confirm the smaller download and save routing for the installed 4B model")
 def test_small_mac(runtime_home, repo, monkeypatch):
     monkeypatch.chdir(repo)
     monkeypatch.setattr(local_setup, "machine_memory_gb", lambda: 16)
