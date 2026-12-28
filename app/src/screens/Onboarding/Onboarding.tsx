@@ -693,6 +693,11 @@ export function Onboarding({ client, providers, openUrl, pickFolder, onDone }: O
     const c = connections[row.provider];
     const method = methodOf(row.provider);
     if (method === "api_key" || method === "cloud") return c?.method === method && c.ready?.ok === true;
+    // A usable automatic or organization-managed route counts for setup.
+    // Only the Google panel requires readiness on an explicit sign-in route.
+    if (row.provider === "antigravity" && (c?.method === "auto" || c?.method === "org")) {
+      return signedIn(row) && c.ready?.ok === true;
+    }
     return browserSignInReady(row, c);
   };
   const checkSignIn = async (provider: string) => {

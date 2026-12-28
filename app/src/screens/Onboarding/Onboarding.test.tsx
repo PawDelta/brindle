@@ -182,6 +182,18 @@ describe("Onboarding", () => {
     expect(await within(agy).findByLabelText("Paste your key")).toBeTruthy();
   });
 
+  it("counts Antigravity on its ready automatic route without assuming Google sign-in", async () => {
+    const daemon = new FakeDaemon({ account: SIGNED_IN, providers: freshProviders({ antigravity: { path: "/home/u/.local/bin/agy", version: "1.0.0", signed_in: false } }) });
+    launch(daemon);
+    await step("connect");
+    daemon.data.providers = freshProviders({ antigravity: { path: "/home/u/.local/bin/agy", version: "1.0.0", signed_in: true } });
+    fireEvent.click(screen.getByRole("button", { name: "Continue" }));
+    const agy = await screen.findByTestId("onb-tool-antigravity");
+    await waitFor(() => expect(agy.getAttribute("data-ready")).toBe("true"));
+    expect(localStorage.getItem(ONBOARDED_KEY)).toBe("1");
+    expect(within(agy).getByRole("button", { name: "Sign in with Google" })).toBeTruthy();
+  });
+
   it("waits for Antigravity Google credentials when the install probe sees an exported key", async () => {
     const daemon = new FakeDaemon({
       account: SIGNED_IN,
