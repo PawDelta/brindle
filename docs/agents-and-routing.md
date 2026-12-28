@@ -262,14 +262,16 @@ for the details.
 
 ## Brindle's local runtime on Mac
 
-On Apple Silicon, open `brindle -s`, press `w`, and choose **Qwen3.8 27B**
-under **local (brindle llama.cpp)** for light tasks. It needs at least 32 GiB
-of unified memory. Brindle downloads and verifies the engine and model, then
-starts the server on loopback. If setup fails, the picker shows the reason
-and keeps your current routing.
+On Apple Silicon, open `brindle -s`, press `w`, and choose the model under
+**local (brindle llama.cpp)** for light tasks. The picker offers **Qwen3.8 27B**
+with at least 32 GiB of unified memory and **Qwen3.5 4B** with 16 to 31 GiB.
+Brindle downloads and verifies the engine and model, then starts the server
+on loopback. If setup fails, the picker shows the reason and keeps your
+current routing.
 
-Use `review.qwen3.8-27b` as `review_profile` to opt into local reviews after
-setup. The developer and reviewer profiles have hosted fallbacks.
+To opt into local reviews after setup, set `review_profile` to the profile
+matching your installed model, `review.qwen3.8-27b` or `review.qwen3.5-4b`.
+The developer and reviewer profiles have hosted fallbacks.
 
 Set `local_runtime_context_tokens` (tokens per agent) and
 `local_runtime_parallel` (simultaneous agents) in repo or user config to

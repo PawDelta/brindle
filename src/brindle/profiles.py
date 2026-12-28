@@ -1279,8 +1279,7 @@ def profile_names(repo_root: str | None = None) -> list[str]:
     from brindle.native import runtime
 
     names = set(_builtin_names("brindle.builtin_agents"))
-    if not runtime.enabled(repo_root):
-        names.difference_update(runtime.PROFILES)
+    names.difference_update(runtime.PROFILES - runtime.active_profiles(repo_root))
     names.update(_org_names("profile"))
     for d in _search_dirs(repo_root):
         if d.is_dir():

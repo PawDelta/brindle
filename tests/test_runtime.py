@@ -1,11 +1,16 @@
 import hashlib
 import io
+import itertools
+import os
 import sys
 import tarfile
 
 import pytest
 
-from brindle.native import runtime
+from brindle import local_setup, picker, profiles, worker_models
+from brindle.config import load_repo_config
+from brindle.native import runner, runtime, serve
+from brindle.pro import team_policy
 
 
 def _sha(data):
@@ -97,8 +102,10 @@ def test_engine_install(runtime_home, monkeypatch, unsafe):
         assert not (runtime_home / "escaped").exists()
     else:
         binary = runtime.ensure_engine()
-        assert runtime.engine_path() == binary
         assert binary.read_bytes() == b"server"
+        with monkeypatch.context() as cached:
+            cached.setattr(hashlib, "file_digest", lambda *args: pytest.fail("Rehashed engine"))
+            assert runtime.engine_path() == binary
         binary.write_bytes(b"broken")
         assert runtime.engine_path() is None
         assert runtime.ensure_engine().read_bytes() == b"server"
@@ -132,3 +139,66 @@ def test_engine_requires_safe_tar_extraction(runtime_home, monkeypatch):
     with pytest.raises(RuntimeError):
         runtime.ensure_engine()
     assert not runtime_home.exists()
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="The runtime only installs on macOS arm64")
+def test_unchanged_files(runtime_home, monkeypatch):
+    item = runtime.ModelFile("model.gguf", _sha(b"valid"), 5)
+    spec = runtime.ModelSpec("test-model", "test/model", "pinned", (item,), 16)
+    monkeypatch.setitem(runtime.MODELS, spec.name, spec)
+    monkeypatch.setattr("urllib.request.urlopen", lambda *a, **kw: Response(b"valid"))
+    path = runtime.ensure_model(spec.name)
+    with monkeypatch.context() as cached:
+        cached.setattr(hashlib, "file_digest", lambda *args: pytest.fail("Rehashed weights"))
+        assert runtime.model_path(spec.name) == path
+    path.with_name(f".{path.name}.verified").write_text("{broken")
+    assert runtime.model_path(spec.name) == path
+    original = path.stat()
+    replacement = path.with_suffix(".replacement")
+    replacement.write_bytes(b"wrong")
+    os.utime(replacement, ns=(original.st_atime_ns, original.st_mtime_ns))
+    replacement.replace(path)
+    assert runtime.model_path(spec.name) is None
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="The runtime only installs on macOS arm64")
+def test_progress(runtime_home, monkeypatch):
+    messages = []
+    body = b"x" * 100
+    clock = itertools.count()
+    monkeypatch.setattr(runtime.time, "monotonic", lambda: next(clock) / 10)
+    monkeypatch.setattr(runtime, "_CHUNK_SIZE", 1)
+    monkeypatch.setattr("urllib.request.urlopen", lambda *a, **kw: Response(body))
+    runtime_home.mkdir()
+    runtime._download("https://example.com/file", runtime_home / "model", _sha(body), messages.append, len(body))
+    assert 2 < len(messages) < 10
+    assert "100%" in messages[-1] and "100 B" in messages[-1]
+
+
+@pytest.mark.variant("A 16 GiB Mac must confirm the smaller download and save routing for the installed 4B model")
+def test_small_mac(runtime_home, repo, monkeypatch):
+    monkeypatch.chdir(repo)
+    monkeypatch.setattr(local_setup, "machine_memory_gb", lambda: 16)
+    monkeypatch.setattr(local_setup, "endpoint_memory_problem", lambda *args: None)
+    monkeypatch.setattr(runner, "llama_status", lambda *args: (False, None))
+    monkeypatch.setattr(runtime, "ensure_engine", lambda say: repo / "llama-server")
+    installed = []
+    monkeypatch.setattr(runtime, "ensure_model", lambda model, say: installed.append(model))
+    monkeypatch.setattr(serve, "start_llama", lambda server, **kw: None)
+    monkeypatch.setattr(serve, "wait_reachable", lambda *args, **kw: True)
+    monkeypatch.setattr(serve, "reachable", lambda server, **kw: server.models == installed)
+    acc = team_policy.Access()
+    monkeypatch.setattr(team_policy, "access", lambda root: acc)
+    picks = worker_models.offered(acc, "light", str(repo))
+    ordered = [m for how in worker_models.HOW for m in picks if m.how == how]
+    choice = next(str(i) for i, m in enumerate(ordered, 1) if m.how == worker_models.RUNTIME)
+    keys = iter(("1", choice, "q"))
+    prompts = []
+    picker.workers_screen(acc, key=lambda: next(keys), is_ready=lambda m: False, echo=lambda _: None,
+                          runtime_confirm=lambda prompt: prompts.append(prompt) or True)
+    name, = load_repo_config(str(repo)).routing["light"]
+    assert installed == ["qwen3.5-4b"]
+    assert profiles.load_profile(name, str(repo)).model == "qwen3.5-4b"
+    assert "3 GB" in prompts[0]
+    server, = [s for s in serve.local_servers(str(repo)) if serve.is_llama(s.host)]
+    assert server.models == ["qwen3.5-4b"]

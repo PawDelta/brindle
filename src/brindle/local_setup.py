@@ -372,8 +372,7 @@ def setup_runtime(
         return serve.llama_settings(cfg, DEFAULT_CONTEXT_TOKENS)
 
     memory = machine_memory_gb()
-    candidates = sorted(runtime.MODELS.values(), key=lambda spec: (spec.name != preferred, spec.min_memory_gb))
-    spec = next((spec for spec in candidates if spec.min_memory_gb <= memory), None)
+    spec = runtime.best_model(memory)
     if spec is None:
         return _fallback(preferred, f"No local runtime model fits this machine's {memory:.0f} GiB of memory")
 

@@ -85,6 +85,7 @@ CATALOG: tuple[Model, ...] = (
     _pick("or-glm-5.3", "z-ai/glm-5.3", KEY, "native", "developer-or-glm-5.3", ("medium", "heavy")),
     _pick("or-kimi-k3", "moonshotai/kimi-k3", KEY, "native", "developer-or-kimi-k3", ("medium", "heavy")),
     _pick(runtime.PICK_ID, runtime.PREFERRED_MODEL, RUNTIME, "native", runtime.DEVELOPER_PROFILE, ("light",)),
+    _pick(runtime.SMALL_PICK_ID, runtime.SMALL_MODEL, RUNTIME, "native", f"dev.{runtime.SMALL_MODEL}", ("light",)),
 )
 
 
@@ -124,7 +125,12 @@ def allowed(acc, m: Model, repo_root: str | None = None, *, user_library: bool =
 
 def offered(acc, tier: str, repo_root: str | None = None) -> list[Model]:
     """The models for ``tier`` that ``acc`` allows, and nothing else."""
-    return [m for m in CATALOG if tier in m.tiers and allowed(acc, m, repo_root)]
+    from brindle import local_setup
+
+    spec = runtime.best_model(local_setup.machine_memory_gb()) if runtime.supported() and tier == "light" else None
+    return [m for m in CATALOG if tier in m.tiers
+            and (m.how != RUNTIME or (spec is not None and m.model == spec.name))
+            and allowed(acc, m, repo_root)]
 
 
 def ready(m: Model, signed_in: list[str]) -> bool:
