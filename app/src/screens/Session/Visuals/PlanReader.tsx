@@ -76,7 +76,7 @@ import { authorChoice, hasRequestedChanges, ownRequestState, reviewRefusal as re
 import { LibraryNetworkNote, SlowConnectionNote, libraryNetwork, useSlowPending, type LibraryNetwork } from "./LibraryNetwork";
 import { EarlierRefusals, PendingNote, PlanDeliveryProvider, QueueCount, ShowPlanChanges, SignOffDelivery, usePendingNotes } from "./PlanDelivery";
 import { StoreContext } from "../../../store/useStore";
-import { SessionNavigation, SessionsContext } from "../../../store/sessions";
+import { SessionNavigation } from "../../../store/sessions";
 import { libraryChanged } from "../../../store/libraryReader";
 import { PlanDraftScope, clearSentReply, subscribePlanDrafts, typedReplies, usePlanDraft, usePlanDraftScope } from "./planDrafts";
 import { AsBuiltRecord, DraftButton, PausedBanner, VersionPicker, currentVersion, isFrozen, neverBuilt, stateWords, versionName, versionPlan, type DraftControl, type ShownVersion } from "./PlanVersions";
@@ -354,14 +354,8 @@ export function PlanReader({ client, visual, repo, onBack, asking, onChanged, ba
   onChanged(visual: VisualDTO): void;
 }) {
   useEscBack(onBack);
-  const navigate = useContext(SessionNavigation);
-  const sessions = useContext(SessionsContext);
-  const onSession = () => {
-    const root = visual.session;
-    const target = sessions?.repoOf(root) ?? repo;
-    if (navigate && target) navigate({ screen: "session", root, repo: target });
-    else onBack();
-  };
+  const returnToSession = useContext(SessionNavigation);
+  const onSession = () => returnToSession(visual.session, onBack);
   const [mode, setMode] = useState<Mode>("viewing");
   const store = useContext(StoreContext);
   const currentPlan = useRef<Plan | null>(null);

@@ -84,22 +84,25 @@ describe("App", () => {
     expect(await within(reader).findByText(passage)).toBeTruthy();
   });
 
-  it("opens the owning session from an approved plan opened outside the session", async () => {
-    const visual = { id: "v_approved", session: session.id, title: "Rotation", by: "supervisor",
+  it.each(["external", "worker", "closed"])("returns from an approved plan (%s)", async (entry) => {
+    const visual = { id: "v_approved", session: entry === "closed" ? "gone" : session.id, title: "Rotation", by: "supervisor",
       kind: "plan" as const, rev: 1, kept: false, unread: false, created_at: 1 };
-    const daemon = new FakeDaemon({ repos: [{ repo_root: REPO, name: "proj" }], workspaces: [root], sessions: [session] });
+    const daemon = new FakeDaemon({ repos: [{ repo_root: REPO, name: "proj" }], workspaces: [root, worker], sessions: [session], inbox: [question] });
     const { client, store, sync } = connectDaemon(daemon);
     vi.spyOn(client, "visuals").mockResolvedValue([visual]);
     vi.spyOn(client, "plan").mockResolvedValue({
-      id: visual.id, session: session.id, title: visual.title, rev: 1, state: "approved",
+      id: visual.id, session: visual.session, title: visual.title, rev: 1, state: "approved",
       markdown: "", lede: "", sections: [{ id: "context", title: "Context", markdown: "Rotate keys" }],
       decisions: [], split: [], queued: 0, created_at: 1,
     });
     renderApp(<App store={store} client={client} refresh={sync.refresh}
-      initialRoute={{ screen: "shared-design", doc: visual.id, localPlan: true, repo: REPO }} />);
+      initialRoute={entry === "worker"
+        ? { screen: "session", root: session.id, agent: "w1", repo: REPO, sheet: { kind: "visual", id: visual.id } }
+        : { screen: "shared-design", doc: visual.id, localPlan: true, repo: REPO }} />);
     fireEvent.click(await screen.findByRole("button", { name: /back to the session/i }));
     expect(screen.queryByTestId("plan-reader")).toBeNull();
-    expect((await screen.findByTestId("terminal")).textContent).toBe(session.id);
+    if (entry === "closed") expect(await screen.findByTestId("inbox-queue")).toBeTruthy();
+    else expect((await screen.findByTestId("terminal")).textContent).toBe(entry === "worker" ? "w1" : session.id);
   });
 
   it.each([
