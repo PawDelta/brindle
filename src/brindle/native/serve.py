@@ -28,7 +28,6 @@ import re
 import secrets
 import shutil
 import subprocess
-import tempfile
 import time
 import urllib.error
 import urllib.request
@@ -36,7 +35,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from urllib.parse import urlparse
 
-from brindle import filelock, pidctl, spawn
+from brindle import filelock, pidctl, private_file, spawn
 from brindle.config import RepoConfig, brindle_home
 from brindle.native import runtime
 from brindle.native.client import Endpoint
@@ -82,7 +81,8 @@ def _records() -> dict[str, tuple[int, str | None]]:
     """Host -> (pid, birth). A record without a birth (an older brindle's, a
     bare pid) can't say which process it meant, so nothing is stopped by it."""
     try:
-        data = json.loads(pids_path().read_text())
+        with private_file.open_shared(pids_path()) as records:
+            data = json.load(records)
     except (OSError, ValueError):
         return {}
     if not isinstance(data, dict):
@@ -106,19 +106,7 @@ def _save_started(records: dict[str, tuple[int, str | None]]) -> None:
         path.unlink(missing_ok=True)
         return
     path.parent.mkdir(parents=True, exist_ok=True)
-    _replace_text(path, json.dumps({h: {"pid": p, "birth": b} for h, (p, b) in records.items()}))
-
-
-def _replace_text(path: Path, value: str) -> None:
-    # NamedTemporaryFile creates the file with user-only permissions on POSIX.
-    with tempfile.NamedTemporaryFile(mode="w", dir=path.parent, delete=False) as out:
-        temp = Path(out.name)
-        try:
-            out.write(value)
-            out.close()
-            temp.replace(path)
-        finally:
-            temp.unlink(missing_ok=True)
+    private_file.write_text(path, json.dumps({h: {"pid": p, "birth": b} for h, (p, b) in records.items()}))
 
 
 def record_started(host: str, pid: int) -> None:
@@ -171,7 +159,8 @@ def _llama_key_path() -> Path:
 
 def llama_key() -> str | None:
     try:
-        key = _llama_key_path().read_text().strip()
+        with private_file.open_shared(_llama_key_path()) as key_file:
+            key = key_file.read().strip()
     except FileNotFoundError:
         return None
     if not re.fullmatch(r"[a-f0-9]{64}", key):
@@ -264,7 +253,7 @@ def start_llama(server: Server, *, context_tokens: int, parallel: int) -> subpro
             raise ValueError(f"the verified llama-server or model {model} is missing")
         key_path = _llama_key_path()
         key_path.parent.mkdir(parents=True, exist_ok=True)
-        _replace_text(key_path, secrets.token_hex(32) + "\n")
+        private_file.write_text(key_path, secrets.token_hex(32) + "\n")
         # The engine's output can contain authentication diagnostics.
         proc = spawn.start(
             [str(engine), "--host", "127.0.0.1", "--port", str(runtime.PORT), "--jinja",
