@@ -4780,7 +4780,7 @@ class DB:
         )
         return [_load(Agent, r) for r in rows]
 
-    def update_agent(self, agent_id: str, **fields: object) -> None:
+    def update_agent(self, agent_id: str, *, merge_notice: str | None = None, **fields: object) -> None:
         if "status" in fields:
             status = fields.pop("status")
             self.set_status(agent_id, str(status))
@@ -4800,7 +4800,7 @@ class DB:
             if fields:
                 c.execute(f"UPDATE agents SET {cols} WHERE id=?", (*fields.values(), agent_id))
             if "merge_failed" in fields:
-                self.set_mark_tx(c, agent_id, MERGE_NOTICE, None)
+                self.set_mark_tx(c, agent_id, MERGE_NOTICE, merge_notice)
             if fields.get("tmux_window"):
                 # The first pane of a supervisor a quota switch launched is that launch's. Should the
                 # switch fail, only that one is brindle's to stop: a resume opens another.

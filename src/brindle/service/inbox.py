@@ -720,6 +720,7 @@ def _merge_failure_items(db: DB, repo_root: str | None, panes: dict[str, bool] |
     if not failed:
         return []
     now = time.time()
+    counts = view.KnownGit(db, now=now)
     out = []
     for ws in view.session_workspaces(db, repo_root):
         if ws.id not in failed:
@@ -730,7 +731,16 @@ def _merge_failure_items(db: DB, repo_root: str | None, panes: dict[str, bool] |
         root = autopilot.root_of(db, worker.id)
         if identity_lock.locked_by(worker.id) or identity_lock.locked_by(root):
             continue
-        state = pipeline.review_state(db, ws, head_reader=lambda: status_cache.read_head(ws.path), now=now, panes=panes)
+        if ws.kind == "worktree" and counts(ws).ahead == 0:
+            members = db.list_agents(ws.id)
+            try:
+                alive = {a.id for a in members if agents.is_alive(a, panes)}
+            except (tmux.TmuxError, OSError):
+                alive = {worker.id}  # unsafe to conclude the branch has retired
+            if view.retired(db, ws, alive, now, members, counts):
+                continue
+        state = pipeline.review_state(db, ws, head_reader=lambda: status_cache.read_head(ws.path),
+                                      for_person=True, now=now, panes=panes)
         if state and state.startswith("merge failed:"):
             out.append(InboxItemDTO(kind="merge_failed", reason=state, agent_id=worker.id,
                                     workspace_id=ws.id, root_id=root))

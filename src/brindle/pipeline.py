@@ -660,23 +660,25 @@ def _on_report(db: DB, worker: Agent, ws: Workspace, result: str, outbox_id: int
 
 MERGE_WITH_SUPERVISOR = "merge with supervisor"
 MERGE_NOTICE_GRACE = 30 * 60
+MERGE_NOTICE_PENDING = 60
 
 
 def _supervisor_handling_merge(db: DB, worker: Agent, now: float, panes) -> bool:
-    from brindle import identity_lock, login_pause, tmux
+    from brindle import identity_lock, login_pause, permission_routing, tmux
 
     notice = db.mark(worker.id, MERGE_NOTICE)
     if not notice or not worker.parent_id:
         return False
     try:
-        recipient, sent_at = json.loads(notice)
-        if not 0 <= now - float(sent_at) < MERGE_NOTICE_GRACE or db.live_recipient(worker.parent_id) != recipient:
+        recipient, sent_at, *grace = json.loads(notice)
+        window = grace[0] if grace else MERGE_NOTICE_GRACE
+        if not 0 <= now - float(sent_at) < window or db.live_recipient(worker.parent_id) != recipient:
             return False
     except (TypeError, ValueError):
         return False
     parent = db.get_agent(recipient)
     if (parent is None or parent.mode != "interactive" or parent.parent_id is not None
-            or parent.status not in ("idle", "processing") or parent.dismissed_at is not None
+            or parent.status not in ("idle", "processing", "waiting") or parent.dismissed_at is not None
             or parent.result is not None or identity_lock.locked_by(parent.id) or db.queue_held(parent.id, now)
             or login_pause.holding(db, parent.id)):
         return False
@@ -686,6 +688,8 @@ def _supervisor_handling_merge(db: DB, worker: Agent, now: float, panes) -> bool
     try:
         if not agents.is_alive(parent, panes):
             return False
+        if parent.status == "waiting" and not permission_routing.being_decided(db, parent):
+            return False
         owners = (agents.pane_owners(db, panes, only={parent.tmux_window})
                   if parent.tmux_window and isinstance(panes, tmux.PaneSnapshot) and agents.same_server(parent, panes)
                   else None)
@@ -694,14 +698,15 @@ def _supervisor_handling_merge(db: DB, worker: Agent, now: float, panes) -> bool
         return False
 
 
-def review_state(db: DB, ws: Workspace, *, head_reader=None, now: float | None = None,
+def review_state(db: DB, ws: Workspace, *, head_reader=None, for_person: bool = False, now: float | None = None,
                  panes: dict[str, bool] | None = None) -> str | None:
     """#186: where the branch in ``ws`` stands in review, so silence can be
     told apart: ``waiting for checks`` (a check slot), ``checks running``,
     ``reviewer running (id)``, nothing at work on a branch in review, the
     latest verdict and its commit (with the merge's own checks, once
-    approved), or an unresolved merge failure. After the supervisor is notified,
-    the failure stays with it while it can act, for up to the grace period.
+    approved), or an unresolved merge failure. Person-facing attention views
+    defer a merge failure while the notified supervisor can act. Merge gates and
+    supervisor diagnostics still read the underlying failure.
     None when the branch has no worker, is merged, or has not been through review."""
     worker = piped_worker(db, ws)
     if worker is None:
@@ -719,7 +724,7 @@ def review_state(db: DB, ws: Workspace, *, head_reader=None, now: float | None =
     if sha is not None and merged == sha:
         return None
     if worker.merge_failed and not worker.pipeline and (sha is not None or os.path.isdir(ws.path)):
-        if _supervisor_handling_merge(db, worker, time.time() if now is None else now, panes):
+        if for_person and _supervisor_handling_merge(db, worker, time.time() if now is None else now, panes):
             return MERGE_WITH_SUPERVISOR
         why = " ".join(worker.merge_failed.split())
         return "merge failed: " + (why if len(why) <= 200 else why[:199] + "…")
@@ -2155,22 +2160,26 @@ def _retry_on_heavy(db: DB, worker: Agent, ws: Workspace, cfg: RepoConfig, why: 
 
 
 def _report_merge_failure(db: DB, ws: Workspace, worker: Agent, reason: str, message: str) -> None:
-    db.update_agent(worker.id, pipeline=None, merge_failed=reason)
-    _escalate(db, ws, worker)
     parent = worker.parent_id
-    if not parent:
-        return
-    recipient = db.live_recipient(parent)
-    if not _tell(db, parent, message, worker.id):
-        return
-    with db.tx() as c:
-        current = db.get_agent(worker.id)
-        if (current is None or current.merge_failed != reason or current.pipeline is not None
-                or current.reviewing_since != worker.reviewing_since or current.parent_id != parent
-                or db.live_recipient(parent) != recipient):
-            return
-        DB.set_mark_tx(c, worker.id, MERGE_NOTICE, json.dumps([recipient, time.time()]))
-    bus.publish_agent(db, "agent.pipeline", worker.id, pipeline=None, merge_failed=True)
+    recipient = db.live_recipient(parent) if parent else None
+    pending = json.dumps([recipient, time.time(), MERGE_NOTICE_PENDING]) if recipient else None
+    # The first pipeline event can refresh Inbox before a pane delivery returns.
+    db.update_agent(worker.id, pipeline=None, merge_failed=reason, merge_notice=pending)
+    notified = False
+    try:
+        _escalate(db, ws, worker)
+        notified = _tell(db, parent, message, worker.id)
+    finally:
+        if pending and parent:
+            with db.tx() as c:
+                current = db.get_agent(worker.id)
+                owned = current is not None and db.mark(worker.id, MERGE_NOTICE) == pending
+                if owned:
+                    mark = (json.dumps([recipient, time.time()]) if notified and current.parent_id == parent
+                            and db.live_recipient(parent) == recipient else None)
+                    DB.set_mark_tx(c, worker.id, MERGE_NOTICE, mark)
+            if owned:
+                bus.publish_agent(db, "agent.pipeline", worker.id, pipeline=None, merge_failed=True)
 
 
 def _conflict_needs_you(db: DB, worker: Agent, ws: Workspace, files: list[str],

@@ -1164,27 +1164,38 @@ def test_reviewer_failure_does_not_also_ask_to_review_the_worker(db, tmp_path):
 
 
 def test_merge_failure_waits_for_supervisor_and_survives_a_hidden_session(db, tmp_path, monkeypatch):
-    from brindle import agents, pipeline, status_cache
+    from brindle import agents, permission_routing, pipeline, status_cache, view
     from brindle.db import RESTART_HOLD
 
     repo = str(tmp_path)
-    work = Workspace("work", repo, "work", "worktree", "feature", None, repo, None, "work", 1)
+    work = Workspace("work", repo, "work", "worktree", "feature", "main", repo, None, "work", 1)
+    db.add_workspace(Workspace("home", repo, "home", "session", "main", None, repo, None, "home", 1))
     db.add_workspace(work)
-    db.add_agent(Agent("boss", work.id, "supervisor", "claude", None, "interactive", "idle", "@1", None, 1))
+    db.add_agent(Agent("boss", "home", "supervisor", "claude", None, "interactive", "idle", "@1", None, 1))
     db.add_agent(Agent("worker", work.id, "developer", "claude", "boss", "assign", "idle", "", "Implemented", 1))
-    monkeypatch.setattr(pipeline, "_tell", lambda *args, **kwargs: True)
     monkeypatch.setattr(agents, "is_alive", lambda *args, **kwargs: True)
     monkeypatch.setattr(agents, "owns_pane", lambda *args, **kwargs: True)
     monkeypatch.setattr(status_cache, "read_head", lambda path: "head1")
-    pipeline._conflict_needs_you(db, db.get_agent("worker"), work, ["file.py"], "Implemented", "worker stopped")
     snapshot = [{"id": work.id, "branch": work.branch, "review": None, "review_state": "merge failed: conflict",
                  "agents": [{"id": "worker", "mode": "assign", "reported": True, "status": "idle"}]}]
 
     def cards(rows):
         return [i.kind for i in inbox.items(db, repo, snapshot_rows=rows) if i.agent_id == "worker"]
 
+    def tell(*args, **kwargs):
+        assert cards(snapshot) == []
+        return True
+
+    monkeypatch.setattr(pipeline, "_tell", tell)
+    pipeline._conflict_needs_you(db, db.get_agent("worker"), work, ["file.py"], "Implemented", "worker stopped")
     assert cards(snapshot) == []
     assert cards([{**snapshot[0], "review_state": None}]) == []
+    db.set_status("boss", "waiting")
+    monkeypatch.setattr(permission_routing, "being_decided", lambda *args: True)
+    assert cards(snapshot) == []
+    monkeypatch.setattr(permission_routing, "being_decided", lambda *args: False)
+    assert cards(snapshot) == ["merge_failed"]
+    db.set_status("boss", "idle")
     db.set_mark("boss", RESTART_HOLD, json.dumps({"until": time.time() + 60}))
     assert cards(snapshot) == ["merge_failed"]
     db.set_mark("boss", RESTART_HOLD, None)
@@ -1195,6 +1206,14 @@ def test_merge_failure_waits_for_supervisor_and_survives_a_hidden_session(db, tm
     assert cards([]) == ["merge_failed"]
     db.update_agent("worker", pipeline="ready", merge_failed=None)
     assert cards(snapshot) == []
+    db.set_status("boss", "idle")
+    monkeypatch.setattr(pipeline, "_tell", lambda *args, **kwargs: False)
+    pipeline._conflict_needs_you(db, db.get_agent("worker"), work, ["file.py"], "Implemented", "worker stopped")
+    assert cards(snapshot) == ["merge_failed"]
+    # A hand merge retires this worktree even if brindle never cleared its failure record.
+    monkeypatch.setattr(view, "KnownGit", lambda *args, **kwargs: lambda ws: view.GitCounts(ahead=0))
+    monkeypatch.setattr(agents, "is_alive", lambda *args, **kwargs: False)
+    assert cards([]) == []
 
 
 @pytest.mark.parametrize("mode, owns", [
