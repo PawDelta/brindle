@@ -269,11 +269,12 @@ starts the server on loopback. If setup fails, the picker shows the reason
 and keeps your current routing.
 
 Use `review.qwen3.8-27b` as `review_profile` to opt into local reviews after
-setup. For review-only use, set `"local_runtime": true` in your repo or user
-config. The developer and reviewer profiles have hosted fallbacks.
+setup. The developer and reviewer profiles have hosted fallbacks.
 
 Set `local_runtime_context_tokens` (tokens per agent) and
 `local_runtime_parallel` (simultaneous agents) in repo or user config to
-size the next server launch. Higher values require more memory. To turn it
+size the next server launch. Each slot reserves extra context for replies.
+Workers cap their prompt budgets at the context available on the running
+server. Higher values require more memory. To turn it
 off, reset the worker pick to **built-in**, restore your previous review
 profile, and remove any explicit `local_runtime` opt-in.

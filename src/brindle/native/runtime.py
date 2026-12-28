@@ -104,7 +104,7 @@ def enabled(repo_root: str | None) -> bool:
     cfg = load_repo_config(repo_root or ".", user_only=repo_root is None)
     if not cfg.local_models or cfg.local_runtime is False:
         return False
-    if cfg.local_runtime is True:
+    if cfg.local_runtime is True or cfg.review_profile == REVIEWER_PROFILE:
         return True
     user = user_settings()
     sources = ("DEFAULT_ROUTING", str(user_config_path()))

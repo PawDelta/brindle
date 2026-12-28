@@ -32,7 +32,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Callable
 
-from brindle import config
+from brindle import config, filelock
 from brindle.native import serve
 
 DEFAULT_MODEL = "qwen3-coder:30b"
@@ -375,18 +375,27 @@ def setup_runtime(
 
     try:
         runtime.ensure_engine(say)
-    except (OSError, RuntimeError, ValueError, http.client.HTTPException, tarfile.TarError):
+    except RuntimeError as e:
+        return _fallback(model, str(e))
+    except OSError as e:
+        return _fallback(model, f"Could not install the llama.cpp engine ({e.strerror or type(e).__name__})")
+    except (ValueError, http.client.HTTPException, tarfile.TarError):
         return _fallback(model, "Could not download or verify the pinned llama.cpp engine")
     try:
         runtime.ensure_model(model, say)
-    except (OSError, RuntimeError, ValueError, http.client.HTTPException):
+    except RuntimeError as e:
+        return _fallback(model, str(e))
+    except OSError as e:
+        return _fallback(model, f"Could not install {model} ({e.strerror or type(e).__name__})")
+    except (ValueError, http.client.HTTPException):
         return _fallback(model, f"Could not download or verify {model}")
 
     try:
-        context, parallel = settings()
-        proc = serve.start_llama(server, context_tokens=context, parallel=parallel)
-        if serve.wait_reachable(server, serve.WARM_TIMEOUT, proc=proc):
-            return _ready(model)
+        with filelock.locked(serve.llama_setup_lock()):
+            context, parallel = settings()
+            proc = serve.start_llama(server, context_tokens=context, parallel=parallel)
+            if serve.wait_reachable(server, serve.WARM_TIMEOUT, proc=proc):
+                return _ready(model)
     except ValueError as e:
         return _fallback(model, str(e))
     except (OSError, RuntimeError, subprocess.SubprocessError):

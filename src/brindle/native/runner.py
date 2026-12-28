@@ -557,6 +557,7 @@ def _run_native(db: DB, agent_id: str, resume: str | None, poll: float,
         if serve.is_llama(endpoint.base_url):
             context_tokens, _ = serve.llama_settings(
                 workspace_config(ws, session=agent.mode == "interactive"), context_tokens)
+            context_tokens = serve.llama_prompt_budget(context_tokens)
     except (agents.AgentError, ValueError) as e:
         print(f"brindle: {e}", flush=True)
         db.set_status(agent_id, "idle")

@@ -53,7 +53,7 @@ def test_llama_server_lifecycle(tmp_path, monkeypatch, db):
     serve.ensure(None, cfg)
     serve.ensure(None, cfg)
     argv, = launched
-    assert argv[argv.index("--ctx-size") + 1] == "8192"
+    assert argv[argv.index("--ctx-size") + 1] == "24576"
     assert argv[argv.index("--parallel") + 1] == "2"
     assert serve.started_servers() == {host: 4242}
     endpoint = runner.endpoint_for(profile)

@@ -157,6 +157,10 @@ def _llama_key_path() -> Path:
     return brindle_home() / "runtime" / "llama-api-key"
 
 
+def llama_setup_lock() -> Path:
+    return brindle_home() / "runtime" / "setup.lock"
+
+
 def llama_key() -> str | None:
     try:
         with private_file.open_shared(_llama_key_path()) as key_file:
@@ -284,7 +288,8 @@ def start_llama(server: Server, *, context_tokens: int, parallel: int) -> subpro
         # The engine's output can contain authentication diagnostics.
         proc = spawn.start(
             [str(engine), "--host", "127.0.0.1", "--port", str(runtime.PORT), "--jinja",
-             "--model", str(weights), "--alias", model, "--ctx-size", str(context_tokens * parallel),
+             "--model", str(weights), "--alias", model,
+             "--ctx-size", str((context_tokens + CONTEXT_HEADROOM) * parallel),
              "--parallel", str(parallel), "--api-key-file", str(key_path)],
             stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
             start_new_session=True,
@@ -407,6 +412,27 @@ def llama_settings(cfg: RepoConfig, default_context: int) -> tuple[int, int]:
     if type(context) is not int or context < 1 or type(slots) is not int or slots < 1:
         raise ValueError("Local runtime context and parallel slots must be positive integers")
     return context, slots
+
+
+def llama_prompt_budget(requested: int) -> int:
+    """Cap the requested prompt budget at the running server's per-slot context."""
+    from brindle.native.client import _opener
+
+    url = _host(llama_base_url()) + "/props"
+    try:
+        request = urllib.request.Request(url)
+        if key := llama_key():
+            request.add_unredirected_header("Authorization", f"Bearer {key}")
+        with _opener(loopback=True).open(request, timeout=PROBE_SECONDS) as response:
+            window = json.load(response)["default_generation_settings"]["n_ctx"]
+    except urllib.error.HTTPError as e:
+        e.close()
+        raise ValueError("Could not read llama-server's active context size") from None
+    except (OSError, ValueError, KeyError, TypeError):
+        raise ValueError("Could not read llama-server's active context size") from None
+    if type(window) is not int or window <= CONTEXT_HEADROOM:
+        raise ValueError("llama-server's active context is too small for the reply reserve")
+    return min(requested, window - CONTEXT_HEADROOM)
 
 
 PS_SECONDS = 5
@@ -533,8 +559,16 @@ def _stop_unused(db, grace: float) -> list[str]:
             llama = is_llama(host)
             identify = _is_llama_server if llama else _is_ollama_serve
             ours = birth is not None and procs.birth_of(pid, steady=True) == birth and identify(pid)
-            if llama and ours and host in hosts_in_use(db):
-                continue
+            if llama and ours:
+                # Setup holds this until the server has loaded its model. Never
+                # wait for it while holding the server record lock.
+                try:
+                    with filelock.locked(llama_setup_lock(), blocking=False):
+                        pass
+                except BlockingIOError:
+                    continue
+                if host in hosts_in_use(db):
+                    continue
         except unknown:
             continue     # can't be told: keep the record for the next sweep
         # Refused (spawn.Busy) past the request's deadline with nothing stopped

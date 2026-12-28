@@ -288,7 +288,15 @@ def workers_screen(acc=None, *, key: Callable[[], str] | None = None, is_ready=N
                         echo("✗ The runtime choice is no longer allowed by your team policy.")
                         continue
                     setting = f"routing_{tier}"
-                    update_user(setting, lambda now: m.id if now == picks.get(setting) else KEEP_SETTING)
+
+                    def save_runtime_pick(now):
+                        if now == picks.get(setting):
+                            return m.id
+                        return KEEP_SETTING
+
+                    update_user(setting, save_runtime_pick)
+                    if user_settings().get(setting) != m.id:
+                        echo("Worker routing changed during setup. The new routing was kept.")
                     continue
                 worker_models.ensure_profile(m)
                 set_user(f"routing_{tier}", m.id)
