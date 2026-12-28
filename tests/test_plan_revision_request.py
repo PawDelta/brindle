@@ -94,7 +94,7 @@ def test_another_account_neither_reads_nor_answers_a_request(db, plan, clock, mo
 def test_a_declined_request_never_opens_the_librarys_draft(db, plan, clock, monkeypatch, opening):  # noqa: F811
     building(db, clock)
     asked = plan_revision_requests.request(db, db.get_agent(ROOT), plan, 1, 1, "The API can't filter by org.")
-    declined, opened = [], []
+    declined, opened, told = [], [], len(messages(db))
 
     def answer(accept):
         return plan_revision_requests.resolve(db, ROOT, asked["id"], 1, 1, accept, approval=PERSON_IN_APP)
@@ -129,6 +129,7 @@ def test_a_declined_request_never_opens_the_librarys_draft(db, plan, clock, monk
             answer(True)
         assert (error.value.code, declined, opened) == ("stale", [True], [])
         assert plans.phase(db, plan) == plans.P_BUILDING
+    assert len(messages(db)) == told + 1        # the builder hears one answer, never both
 
 
 @pytest.mark.parametrize("replaced", [
