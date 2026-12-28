@@ -1155,6 +1155,8 @@ def link_milestone_task(db: DB, caller_id: str, title: str, task_id: str) -> Non
 
     root = autopilot.root_of(db, caller_id)
     with db.tx() as c:
+        if c.execute("SELECT 1 FROM plan_tasks WHERE task_id=?", (task_id,)).fetchone():
+            return  # A requeued task kept its explicit card.
         _link_milestone(db, c, root, title, task_id)
 
 
@@ -1604,11 +1606,7 @@ def propose(db: DB, caller: Agent | None, markdown: str, decisions: Any = None, 
             # (an open one too: the person asked for a plan in their own words).
             # A plan asked for directly, with no offer before it, settles the goal too, so growing
             # the goal later never offers to plan what already has a plan.
-            c.execute("INSERT OR IGNORE INTO goal_doc_requests (root_id, requested) "
-                      "SELECT root_id, 0 FROM autopilot WHERE root_id=?", (root.id,))
-            settled.append(c.execute(
-                "UPDATE goal_doc_requests SET offer=? WHERE root_id=? AND (offer IS NULL OR offer LIKE ? OR offer=?)",
-                (OFFER_PLANNED, root.id, OFFER_OPEN + "%", OFFER_ACCEPTED)).rowcount)
+            settled.append(settle_plan_offer(c, root.id))
         else:
             if revised_from is not None:
                 _refuse_overwrite(c, current, replaced, revised_from, any_author=keep)
@@ -1664,6 +1662,15 @@ def propose(db: DB, caller: Agent | None, markdown: str, decisions: Any = None, 
     p = get(db, v["id"])
     plan_docs._changed(db, p, p["rev"])
     return {**p, "kept_inherited": kept_inherited} if kept_inherited else p
+
+
+def settle_plan_offer(c, root_id: str) -> int:
+    """The current goal has a plan, whether proposed here or brought here to build."""
+    c.execute("INSERT OR IGNORE INTO goal_doc_requests (root_id, requested) "
+              "SELECT root_id, 0 FROM autopilot WHERE root_id=?", (root_id,))
+    return c.execute(
+        "UPDATE goal_doc_requests SET offer=? WHERE root_id=? AND (offer IS NULL OR offer LIKE ? OR offer=?)",
+        (OFFER_PLANNED, root_id, OFFER_OPEN + "%", OFFER_ACCEPTED)).rowcount
 
 
 def already_asked(c, root_id: str, asked_at: float) -> bool:
@@ -3239,7 +3246,7 @@ def _mark_building(db: DB, c, p: dict, v: dict, at: float, *, sender_id: str | N
     c.execute("UPDATE plan_shares SET approve_wanted=NULL WHERE plan_id=?", (p["id"],))
     # The draft check pins p to the version being built. Queue its feedback with the build.
     header = (f"The person is building version {n} of plan {p['id']} (r{v['rev']}). "
-              f"Tasks queued behind the plan start now. {build_instructions(p['id'])}")
+              f"This plan's cards can start now. {build_instructions(p['id'])}")
     queued = _queue_message(c, p["root_id"], "\n".join([header, *build_feedback(db, c, p, v)]), plan_id=p["id"],
                             sender_id=sender_id)
     paused = c.execute("SELECT MAX(version) FROM plan_versions WHERE plan_id=? AND state=?",

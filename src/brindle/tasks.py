@@ -2983,6 +2983,8 @@ def requeue(db: DB, caller: Agent | None, caller_ws: Workspace, task_id: str,
         return str(e)
     if unmet:
         return f"Requeued task {old.id} as {new.id}, waiting on {', '.join(unmet)}."
+    if plan_holds(db, new):
+        return f"Requeued task {old.id} as {new.id}, waiting on its plan."
     return start_requeued(db, new, f"task {old.id}")
 
 

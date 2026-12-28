@@ -126,6 +126,23 @@ def test_work_linked_to_an_older_plan_runs_alongside_the_open_one(db, session, r
     assert plans._board(db, plans.get(db, old))[0]["task_id"] == task.id     # its own board keeps the link
 
 
+def test_requeued_card_keeps_its_own_plan_hold(db, session):
+    boss, started = session
+    pid = _open_plan(db, boss)
+    db.add_autopilot(boss.id, enabled=False)
+    db.set_milestones(boss.id, [("Presets", None, None)])
+    asyncio.run(mcp_server.assign("developer", "schema", plan_worker=f"{pid}:schema", milestone=1))
+    [old] = db.list_tasks()
+    assert tasks._cancel(db, old.id, "given up")
+    other = _open_plan(db, boss)
+    tasks.requeue(db, boss, db.get_workspace(old.caller_ws_id), old.id)
+    [new] = db.list_tasks(state="pending")
+    assert plans.assigned_task_id(db, pid, "schema") == new.id
+    assert not tasks.plan_work(db, new, other)
+    plans.decide(db, pid, 1, True, approval=PERSON_IN_APP, then_build=True)
+    assert started == ["schema"]
+
+
 def test_stop_racing_a_start_removes_the_started_workspace_instead_of_cancelling(db, session, monkeypatch, tmp_path):
     """Dispatch claims the task between Stop's read of it as queued and its cancel: the start wins,
     and Stop removes the started worker's workspace rather than marking a live worker cancelled."""

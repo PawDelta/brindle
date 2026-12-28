@@ -548,6 +548,8 @@ def import_plan(db, doc_id: str, view: dict, ownership: dict, *, root_id: str, o
                 review["parts"] = ownership["parts"]
             c.execute("UPDATE plan_shares SET review=? WHERE plan_id=?", (json.dumps(review, sort_keys=True), vid))
             follow_mark(db, c, vid, held, review, now)
+            if not link:
+                plans.settle_plan_offer(c, root_id)
             queued = _queue_linked(db, c, vid, root_id, ownership) if link else None
             if link:    # as _attach does
                 plans._link_queued_milestones(db, c, root_id)
@@ -2932,6 +2934,7 @@ def _queue_linked(db, c, plan_id: str, root_id: str, block: dict | None, feedbac
     Build would tell it of the person's picks and comments, when the link starts the build."""
     from brindle import plan_as_built, plans, redact
 
+    plans.settle_plan_offer(c, root_id)
     text = (f"Plan {plan_id} is now linked to this session: you are building it. {plans.build_instructions(plan_id)} "
             f"Link each task to its card with plan_worker={plan_id}:<card>.")
     done = _done(db, plan_id, block)

@@ -8444,6 +8444,16 @@ class DB:
             if source_id is not None:
                 c.execute("INSERT INTO task_requeues (original_id, replacement_id) VALUES (?,?)",
                           (source_id, t.id))
+                # Transfer only a card still held by the cancelled attempt, before
+                # a dispatcher can see the replacement without its plan hold.
+                card = c.execute("SELECT p.root_id FROM plan_tasks l JOIN plans p ON p.id=l.plan_id "
+                                 "WHERE l.task_id=?", (source_id,)).fetchone()
+                if card:
+                    from brindle import autopilot
+
+                    if not t.caller_id or autopilot.root_of(self, t.caller_id) != card["root_id"]:
+                        raise ValueError("The plan card belongs to another session.")
+                    c.execute("UPDATE plan_tasks SET task_id=? WHERE task_id=?", (t.id, source_id))
 
     def get_task(self, task_id: str) -> Task | None:
         row = self.conn.execute(f"{_TASK_ROWS} WHERE t.id=?", (task_id,)).fetchone()

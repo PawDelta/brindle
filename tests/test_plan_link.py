@@ -97,6 +97,16 @@ def test_linking_a_plan_leaves_the_work_queued_behind_the_sessions_other_plan(db
     assert started == ["second's work"]
 
 
+def test_reconciling_a_linked_build_does_not_offer_to_plan_it_again(db, session):
+    boss, _ = session
+    supervisor(db, boss, "other")
+    db.add_autopilot("other")
+    pid = written_plan(db, boss)
+    po.link_session(db, pid, "other")
+    autopilot.set_goal(db, "other", "Build presets", [(f"Requirement {i}", "true", None) for i in range(5)])
+    assert plans.holding(db, "other") is None
+
+
 def test_cli_links_the_calling_session_through_the_daemon(db, session, monkeypatch):
     boss, started = session
     supervisor(db, boss, "other")
