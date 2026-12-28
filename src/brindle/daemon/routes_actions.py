@@ -3665,7 +3665,7 @@ def set_doc_archived(db: DB, doc_id: str, archived: bool, *, repo: str | None = 
         try:
             doc = docs_api("GET", _doc_path({"id": doc_id}), repo=repo)
         except ServiceError as e:
-            if not refused_for_now(e):
+            if e.http_status == 429 or not refused_for_now(e):    # rate limited: listings would only add to it
                 raise
             # A team can be unavailable or deny its listing. Only a readable listing
             # can supply the source, and the server still authorizes the restore.
@@ -3674,7 +3674,7 @@ def set_doc_archived(db: DB, doc_id: str, archived: bool, *, repo: str | None = 
                     listing = docs_api("GET", "/analysis-docs", repo=repo, scope=scope_spec(scope),
                                        query=routes_read.EVERY_DOC)
                 except ServiceError as error:
-                    if error.http_status != 403 and not refused_for_now(error):
+                    if error.http_status == 429 or (error.http_status not in (403, 404) and not refused_for_now(error)):
                         raise
                     continue
                 doc = next((d for d in listing.get("docs") or []

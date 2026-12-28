@@ -36,7 +36,7 @@ def archiving(library, monkeypatch):  # noqa: F811
             return 404, {"error": "not_found"}
         if method == "GET" and len(route) == 1:
             if library.docs[route[0]].get("read_error"):
-                return 500, {"error": "internal_error"}
+                return library.docs[route[0]].get("read_status", 500), {"error": "internal_error"}
             return 200, {"source": library.docs[route[0]]["source"]}
         if method == "DELETE" and len(route) == 1:
             if library.delete == "refused":
@@ -94,16 +94,22 @@ def test_restore_personal_doc_with_unrelated_team_down(db, session, archiving): 
         assert set(listed(app)) == {"mine"} and set(listed(app, archived="1")) == {other}
 
 
-def test_restore_saved_copy_linked_only_by_source(db, session, archiving):  # noqa: F811
+@pytest.mark.parametrize("gone", [403, pytest.param(404, marks=pytest.mark.variant(
+    "a team that disappeared since the scopes were cached must not block the restore"))])
+def test_restore_saved_copy_linked_only_by_source(db, session, archiving, gone):  # noqa: F811
     plan = new_plan(db, "v_00000000000a", "Presets per org.")
     archiving.team_errors["t_1"] = 500, {"error": "internal_error"}
-    archiving.team_errors["t_2"] = 403, {"error": "forbidden"}
+    archiving.team_errors["t_2"] = gone, {"error": "refused"}
     archiving.docs["saved"] = {"source": {"kind": "goal", "ref": plan, "session": session},
                                "read_error": True, "archived_at": 5}
     with reader() as app:
         assert app.post(f"/v1/plans/{plan}/archive").is_success
         assert app.post("/v1/analysis-docs/saved/unarchive").is_success
         assert set(listed(app)) == {"saved"} and listed(app, archived="1") == {}
+        # Rate limited: fail now rather than spend more of the same quota on every team's listing.
+        archiving.docs["saved"]["read_status"] = 429
+        assert app.post(f"/v1/plans/{plan}/archive").is_success
+        assert not app.post("/v1/analysis-docs/saved/unarchive").is_success
 
 
 @pytest.mark.variant("An archived shared plan must not look missing from the Library and return as a local draft")
