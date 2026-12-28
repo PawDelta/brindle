@@ -143,8 +143,22 @@ describe("Onboarding", () => {
       });
       expect(phase()).toBe("failed");
       expect(failedLogin.alive).toBe(true);
+      await act(async () => {
+        daemon.exitAction(failedLogin.id, "Login successful.");
+        await vi.advanceTimersByTimeAsync(0);
+      });
+      expect(phase()).toBe("done");
+      await act(async () => { fireEvent.click(within(codex).getByRole("button", { name: "Change" })); });
+      await act(async () => { fireEvent.click(within(codex).getByRole("button", { name: "Get a code" })); });
+      const abandonedLogin = daemon.actions.at(-1)!;
+      await act(async () => {
+        daemon.print(abandonedLogin.id, "\r\nLogin failed: access denied.\r\n");
+        await vi.advanceTimersByTimeAsync(0);
+      });
+      expect(phase()).toBe("failed");
+      expect(abandonedLogin.alive).toBe(true);
       await act(async () => { fireEvent.click(within(codex).getByRole("radio", { name: "ChatGPT plan" })); });
-      expect(failedLogin.alive).toBe(false);
+      expect(abandonedLogin.alive).toBe(false);
     } finally {
       vi.useRealTimers();
     }
@@ -166,6 +180,37 @@ describe("Onboarding", () => {
     expect(within(agy).queryByRole("button", { name: "Sign in with Google" })).toBeNull();
     fireEvent.click(within(agy).getByRole("radio", { name: "Gemini API key" }));
     expect(await within(agy).findByLabelText("Paste your key")).toBeTruthy();
+  });
+
+  it("waits for Antigravity Google credentials when the install probe sees an exported key", async () => {
+    const daemon = new FakeDaemon({
+      account: SIGNED_IN,
+      providers: freshProviders({ antigravity: { path: "/home/u/.local/bin/agy", version: "1.0.0", signed_in: false } }),
+      connections: { antigravity: { method: "sign_in", ready: { ok: false, reason: "Antigravity isn't signed in", action: "sign_in" } } },
+    });
+    launch(daemon);
+    await step("connect");
+    daemon.data.providers = freshProviders({ antigravity: { path: "/home/u/.local/bin/agy", version: "1.0.0", signed_in: true } });
+    fireEvent.click(screen.getByRole("button", { name: "Continue" }));
+    const agy = await screen.findByTestId("onb-tool-antigravity");
+    await waitFor(() => expect(agy.textContent).toContain("Not signed in"));
+    expect(agy.getAttribute("data-ready")).toBe("false");
+    const signIn = within(agy).getByRole("button", { name: "Sign in with Google" });
+    vi.useFakeTimers();
+    try {
+      await act(async () => { fireEvent.click(signIn); });
+      await act(async () => { await vi.advanceTimersByTimeAsync(3100); });
+      const phase = () => within(agy).getByTestId("onb-provider-signin").getAttribute("data-phase");
+      expect(phase()).toBe("waiting");
+      expect(agy.getAttribute("data-ready")).toBe("false");
+
+      daemon.data.connections.antigravity.ready = { ok: true, reason: null, action: null };
+      await act(async () => { await vi.advanceTimersByTimeAsync(3000); });
+      expect(phase()).toBe("done");
+      expect(agy.getAttribute("data-ready")).toBe("true");
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("step_count: first launch through account sign-in, provider setup, permissions and project selection", async () => {

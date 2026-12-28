@@ -86,10 +86,16 @@ export function readPrompt(text: string): { kind: "choose"; question: string; ch
 /* The line where the CLI says its sign-in failed, if its last lines say so:
    a CLI that fails without exiting (offers another go, waits at its own prompt)
    never ends its pane, so this is the only word the card gets of it. */
-export function readFailure(text: string): string | null {
+function readLoginOutcome(text: string): { failure: string | null } | null {
   const tail = text.split("\n").map((l) => l.trim()).slice(-12);
   const failed = /\b(log ?in|sign ?in|oauth|auth\w*|token)\b.*\b(fail\w*|error|denied|invalid|expired|timed? ?out)\b|\b(error|failed)\b.*\b(log ?in|sign ?in|oauth|auth\w*)\b/i;
-  return [...tail].reverse().find((l) => failed.test(l) && !PANE_DEAD.test(l)) ?? null;
+  const succeeded = /^(?:(?:log ?in|sign[ -]?in|authentication) (?:successful|succeeded)|successfully (?:logged|signed) in|signed in successfully)\b/i;
+  for (const line of tail.reverse()) {
+    if (PANE_DEAD.test(line)) continue;
+    if (failed.test(line)) return { failure: line };
+    if (succeeded.test(line)) return { failure: null };
+  }
+  return null;
 }
 
 /* The link the CLI printed, if any (opened in the browser by the CLI, or offered here). */
@@ -245,8 +251,9 @@ export function useProviderSignIn({ provider, loginContext, check, onDone, onAct
           if (code) setDeviceCode(code);
         }
         const prompt = device ? null : readPrompt(text);
-        const failure = readFailure(text);
-        if (failure) loginFailure = failure;
+        const outcome = readLoginOutcome(text);
+        if (outcome) loginFailure = outcome.failure;
+        const failure = outcome?.failure;
         setPhase((p) => {
           if (p.kind !== "waiting" && p.kind !== "choose" && p.kind !== "code") return p;
           // Said, with Try again; the checks go on, so a sign-in the browser finishes after all still counts.

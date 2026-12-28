@@ -131,6 +131,14 @@ const LOGIN_OPTIONS: Record<string, { label: string; action: string; detail: str
 const toolLine = "flex min-h-13 items-center gap-s1 py-1 sm:gap-s2";
 const rowAction = `${button} w-[76px] shrink-0 justify-center px-1`;
 
+function browserSignInReady(row: ProviderInstalled, connection?: ProviderConnection) {
+  // Antigravity's install probe also reports true for an exported Gemini key.
+  // The explicit sign-in connection probes for Google credentials without it.
+  return signedIn(row) && (row.provider === "antigravity"
+    ? connection?.method === "sign_in" && connection.ready?.ok === true
+    : connection?.ready?.ok !== false);
+}
+
 function ToolSignIn({ row, option, prepare, check, openUrl, onActive, locked, isReady, startedBefore, changing, setChanging }: {
   row: ProviderInstalled;
   option: (typeof LOGIN_OPTIONS)[string][number];
@@ -151,8 +159,7 @@ function ToolSignIn({ row, option, prepare, check, openUrl, onActive, locked, is
   const [preparing, setPreparing] = useState(false);
   // Running agy when Google credentials exist opens its chat, not an account switch.
   const canReplace = row.provider !== "antigravity";
-  const alreadySignedIn = signedIn(row);
-  const confirmed = phase.kind === "done" || (phase.kind === "idle" && !changing && (isReady || (!canReplace && alreadySignedIn)));
+  const confirmed = phase.kind === "done" || (phase.kind === "idle" && !changing && isReady);
   useEffect(() => { if (phase.kind === "done") setChanging(false); }, [phase.kind, setChanging]);
   const failedTerminal = useRef<string | null>(null);
   failedTerminal.current = phase.kind === "failed" ? phase.terminal : null;
@@ -170,7 +177,7 @@ function ToolSignIn({ row, option, prepare, check, openUrl, onActive, locked, is
     setPreparing(true);
     setCopied(false);
     try {
-      if (await prepare()) await start(startedBefore() || again, option.method, canReplace && alreadySignedIn);
+      if (await prepare()) await start(startedBefore() || again, option.method, canReplace && signedIn(row));
     } finally {
       setPreparing(false);
     }
@@ -218,7 +225,7 @@ function ToolSignIn({ row, option, prepare, check, openUrl, onActive, locked, is
   );
 }
 
-function ToolSetup({ client, row, method, connection, error, keys, openUrl, lock, choose, check, onConnection, onActive, isReady, startedBefore }: {
+function ToolSetup({ client, row, method, connection, error, keys, openUrl, lock, choose, check, onConnection, onActive, startedBefore }: {
   client: DaemonClient;
   row: ProviderInstalled;
   method: Method | null;
@@ -230,7 +237,6 @@ function ToolSetup({ client, row, method, connection, error, keys, openUrl, lock
   choose(method: Method): Promise<boolean>;
   check(): Promise<boolean>;
   onConnection(connection: ProviderConnection): void;
-  isReady: boolean;
   startedBefore(): boolean;
   onActive(active: boolean): void;
 }) {
@@ -269,7 +275,7 @@ function ToolSetup({ client, row, method, connection, error, keys, openUrl, lock
         setModel(next);
         if (next.cloud && cloud) void select("cloud");
       }} />}
-      {current === "sign_in" && <ToolSignIn key={login} row={row} option={options[login]} isReady={isReady} startedBefore={startedBefore} prepare={() => choose("sign_in")} check={check}
+      {current === "sign_in" && <ToolSignIn key={login} row={row} option={options[login]} isReady={browserSignInReady(row, connection)} startedBefore={startedBefore} prepare={() => choose("sign_in")} check={check}
         openUrl={openUrl} onActive={onLoginActive} locked={lock.busy} changing={changing} setChanging={setChanging} />}
       {current === "api_key" && (opencode && !model.key ? <p className={fine}>{model.name} connects through your cloud.</p> : (
         <ApiKeyPaste key={opencode ? model.id : row.provider} client={client} provider={row.provider}
@@ -284,7 +290,7 @@ function ToolSetup({ client, row, method, connection, error, keys, openUrl, lock
   );
 }
 
-function ToolRow({ row, isReady, open, install, skipped, onOpen, onInstall, onInstallAgain, onSkip, active, onActive, ...setup }: Omit<Parameters<typeof ToolSetup>[0], "onActive" | "isReady"> & {
+function ToolRow({ row, isReady, open, install, skipped, onOpen, onInstall, onInstallAgain, onSkip, active, onActive, ...setup }: Omit<Parameters<typeof ToolSetup>[0], "onActive"> & {
   isReady: boolean;
   open: boolean;
   install?: Install;
@@ -329,7 +335,7 @@ function ToolRow({ row, isReady, open, install, skipped, onOpen, onInstall, onIn
         setLog(false);
         onSkip();
       }} />}
-      {installed && open && <ToolSetup {...setup} row={row} isReady={isReady} onActive={updateActive} />}
+      {installed && open && <ToolSetup {...setup} row={row} onActive={updateActive} />}
     </section>
   );
 }
@@ -687,7 +693,13 @@ export function Onboarding({ client, providers, openUrl, pickFolder, onDone }: O
     const c = connections[row.provider];
     const method = methodOf(row.provider);
     if (method === "api_key" || method === "cloud") return c?.method === method && c.ready?.ok === true;
-    return signedIn(row) && (!c?.ready || c.ready.ok);
+    return browserSignInReady(row, c);
+  };
+  const checkSignIn = async (provider: string) => {
+    // A rejected Google connection stays pending even if the install probe sees a key.
+    const connection = provider === "antigravity" ? await client.providerConnection(provider) : undefined;
+    const current = (await reload())?.find((row) => row.provider === provider);
+    return !!current && browserSignInReady(current, connection);
   };
   const finished = rows.some(ready);
   useEffect(() => {
@@ -785,7 +797,7 @@ export function Onboarding({ client, providers, openUrl, pickFolder, onDone }: O
                 }}
                 method={methodOf(r.provider)} connection={connections[r.provider]} error={errors[r.provider]} keys={keys}
                 openUrl={openUrl} lock={lockOf(r.provider)} choose={(method) => choose(r.provider, method)}
-                check={async () => (await reload())?.some((row) => row.provider === r.provider && signedIn(row)) ?? false}
+                check={() => checkSignIn(r.provider)}
                 startedBefore={() => {
                   const had = startedLogins.current.has(r.provider);
                   startedLogins.current.add(r.provider);
