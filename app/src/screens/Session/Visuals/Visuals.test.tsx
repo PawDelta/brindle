@@ -1760,8 +1760,8 @@ describe("visuals", () => {
     vi.spyOn(client, "designWorkItems").mockResolvedValue({ items: [], epic: null, connected: {}, done: 0, total: 0 });
     vi.spyOn(client, "meta").mockResolvedValue({ api_version: "1.1" } as Awaited<ReturnType<DaemonClient["meta"]>>);
     vi.spyOn(client, "account").mockResolvedValue({ signed_in: true, subject: "u_maya", org_id: "org_1" } as Awaited<ReturnType<DaemonClient["account"]>>);
-    vi.spyOn(client, "doc").mockResolvedValue({ id: "doc_own", title: "Owned", updated_at: 1, files: [], mentions: [], shared_with: [],
-      scope: mine, scopes: library.team ? [mine, { kind: "group", id: "g1" }] : [mine],
+    vi.spyOn(client, "doc").mockResolvedValue({ id: "doc_own", title: "Owned", updated_at: 1, files: [], mentions: [],
+      scope: mine, shared_with: library.team ? [{ kind: "group", id: "g1" }] : [],
       design: { rev: 3, ready: true, sign_offs: [{ sub: "u_sam", rev: 3 }], ownership: { author: maya, owner: { ...maya, member: true, since: 1 }, assigned: null, build: null,
         last_release: null, awaiting_owner_sync: false, moved: library.moved ? { stage: "shipped", by: maya, at: 2 } : null,
         can: { take: false, assign: true, build: false, release: true, admin_release: false, move: library.move } } } } as unknown as Awaited<ReturnType<DaemonClient["doc"]>>);
