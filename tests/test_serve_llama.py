@@ -13,6 +13,20 @@ from brindle.native.client import Client
 from brindle.profiles import Profile
 
 
+@pytest.fixture(autouse=True)
+def no_file_cache(monkeypatch):
+    monkeypatch.setattr(local_setup, "file_cache_gb", lambda: 0.0)
+
+
+def test_llama_admits_a_model_that_fits_once_file_cache_is_dropped(monkeypatch):
+    monkeypatch.setattr(local_setup, "free_memory_gb", lambda: 9)
+    monkeypatch.setattr(local_setup, "file_cache_gb", lambda: 40)
+    monkeypatch.setattr(local_setup.config, "windows_memory", lambda: (64 * 2**30, 9 * 2**30))
+    monkeypatch.setitem(runtime.MODELS, "tiny", runtime.ModelSpec(
+        "tiny", "repo", "rev", (runtime.ModelFile("tiny.gguf", "sha", 17 * 2**30),), 0))
+    assert local_setup.endpoint_memory_problem(serve.llama_base_url(), "tiny") is None
+
+
 def test_llama_server_lifecycle(tmp_path, monkeypatch, db):
     host = f"http://127.0.0.1:{runtime.PORT}"
     profile = Profile("local", "", "native", "", base_url=host + "/v1",

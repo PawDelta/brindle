@@ -85,22 +85,37 @@ def machine_memory_gb() -> float:
 def free_memory_gb() -> float:
     """Currently available RAM, without counting swap, in GiB."""
     if sys.platform == "darwin":
-        import ctypes
-
-        libc = ctypes.CDLL(None)
-        stats = (ctypes.c_uint32 * 38)()
-        count = ctypes.c_uint32(len(stats))
-        libc.mach_host_self.restype = ctypes.c_uint32
-        if libc.host_statistics64(libc.mach_host_self(), 4, ctypes.byref(stats),
-                                  ctypes.byref(count)) != 0:
-            raise OSError("cannot read free RAM")
         # free_count already includes speculative pages (mach/vm_statistics.h);
         # compressed or inactive application pages are not room for a new model.
-        return stats[0] * os.sysconf("SC_PAGE_SIZE") / 2**30
+        return _mac_vm_stats()[0] * os.sysconf("SC_PAGE_SIZE") / 2**30
     for line in Path("/proc/meminfo").read_text().splitlines():
         if line.startswith("MemAvailable:"):
             return int(line.split()[1]) * 1024 / 2**30
     raise OSError("cannot read free RAM")
+
+
+def _mac_vm_stats():
+    """macOS ``vm_statistics64`` as 32-bit words. Raises OSError."""
+    import ctypes
+
+    libc = ctypes.CDLL(None)
+    stats = (ctypes.c_uint32 * 38)()
+    count = ctypes.c_uint32(len(stats))
+    libc.mach_host_self.restype = ctypes.c_uint32
+    if libc.host_statistics64(libc.mach_host_self(), 4, ctypes.byref(stats), ctypes.byref(count)) != 0:
+        raise OSError("cannot read free RAM")
+    return stats
+
+
+def file_cache_gb() -> float:
+    """Inactive file cache macOS can drop for a new model, in GiB; 0 elsewhere
+    (Linux and Windows already count it as available)."""
+    if sys.platform != "darwin":
+        return 0.0
+    stats = _mac_vm_stats()
+    # inactive_count and external_page_count (file-backed): only pages that can
+    # be both, so application memory is never counted.
+    return min(stats[2], stats[34]) * os.sysconf("SC_PAGE_SIZE") / 2**30
 
 
 def memory_problem(profile) -> str | None:
@@ -141,6 +156,9 @@ def endpoint_memory_problem(base_url: str, model: str, ollama: bool | None = Non
                 raise ValueError("unknown model size or free memory")
             if free >= size + margin:
                 return None
+            # A just-downloaded model fills the file cache, which would
+            # otherwise refuse the first start.
+            free += file_cache_gb()
             resident = size if serve.llama_model_resident(model) else 0.0
             if free + resident < size + margin:
                 return (f"insufficient free memory for {model}: {free:.1f} GiB free, "
