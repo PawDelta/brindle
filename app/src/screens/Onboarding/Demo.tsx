@@ -3,7 +3,7 @@
    two-milestone goal, and starts a session there; two workers fix them side by
    side and each branch is reviewed and merged). Offered from New session:
    the first run's hero with no project yet (screens/New/FirstRun), the
-   PracticeRow under the composer after; never in the first launch's flow. It runs on the CLI this Mac is signed
+   PracticeRow under the composer after, and the first launch's project step. It runs on the CLI this Mac is signed
    in to (the engine picks it). A start the engine's preflight holds shows its
    items as New session's does, against the practice repo the engine keeps for
    it; cancelling then has that repo removed. */

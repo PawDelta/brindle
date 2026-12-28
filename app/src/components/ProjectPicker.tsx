@@ -16,7 +16,7 @@ import type { OpenUrl, PickFolder } from "../api/open";
 import { plain } from "../api/wording";
 import { machine } from "../lib/platform";
 import { useJob } from "../screens/Branch/useJob";
-import { GithubConnectCard, GithubRepositories, githubReady, useGithub } from "./GithubConnect";
+import { GithubConnectCard, GithubRepositories, githubReady, useGithub, type Github } from "./GithubConnect";
 import { FolderIcon, LinkIcon } from "./icons";
 import { ProgressCard } from "./ProgressCard";
 import { notice, button, card, field, main, mono, quiet } from "./ui";
@@ -31,8 +31,10 @@ export interface ProjectPickerProps {
   offerGithub?: boolean;
   /* Opens the token page in the system browser. */
   openUrl?: OpenUrl;
+  /* Share the first-launch connection with clone recovery. */
+  github?: Github;
   /* "rows": two equal rows, the clone form behind "Clone a repository…". */
-  layout?: "cards" | "rows";
+  layout?: "cards" | "rows" | "onboarding";
   /* Rows only: begin with the folder picker open, or the clone expanded (a menu's Open a folder… or Clone a repository…). */
   start?: "open" | "clone";
   /* Rows only: the clone form opened or closed. */
@@ -50,8 +52,9 @@ const GITHUB_HTTPS = /^https:\/\/(www\.)?github\.com\//i;
 /* The folder a URL clones into, as git names it. */
 const cloneName = (url: string) => nameOf(url.trim().replace(/\.git$/, "")).replace(/^.*:/, "");
 
-export function ProjectPicker({ client, pickFolder, onPicked, offerGithub = false, openUrl, layout = "cards", start: startWith, onCloning }: ProjectPickerProps) {
-  const gh = useGithub(client);
+export function ProjectPicker({ client, pickFolder, onPicked, offerGithub = false, openUrl, github, layout = "cards", start: startWith, onCloning }: ProjectPickerProps) {
+  const ownGithub = useGithub(client);
+  const gh = github ?? ownGithub;
   /* The first-launch card was skipped; a clone failure's Connect GitHub was pressed. */
   const [skipped, setSkipped] = useState(false);
   const [failureCard, setFailureCard] = useState(false);
@@ -257,8 +260,8 @@ export function ProjectPicker({ client, pickFolder, onPicked, offerGithub = fals
           }
         />
       ) : (
-      <div className="grid gap-s2 sm:grid-cols-2">
-        <section className={`${card} flex flex-col gap-s1 p-s2`} aria-label="Open a folder">
+      <div className={layout === "onboarding" ? "flex flex-col gap-s2" : "grid gap-s2 sm:grid-cols-2"}>
+        <section className={`${card} flex flex-col gap-s1 p-s2 ${layout === "onboarding" ? "order-2" : ""}`} aria-label="Open a folder">
           <p className="font-semibold">Open a folder</p>
           <p className="text-sm text-ink-2">A project already on this {machine()}: brindle works in it where it is.</p>
           {!plainFolder && (
