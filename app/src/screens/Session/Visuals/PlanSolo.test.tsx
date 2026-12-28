@@ -38,13 +38,14 @@ function reader(plan: Plan) {
 const press = (testid: string) => act(async () => fireEvent.click(screen.getByTestId(testid)));
 const none = (...testids: string[]) => { for (const id of testids) expect(screen.queryByTestId(id)).toBeNull(); };
 
-it.each(["draft", "asking"] as const)("a plan nobody else approves builds in one press from %s, with the recommendation picked", async (phase) => {
-  const verdicts = reader(atPhase(base, phase));
+it.each(["draft", "asking"] as const)("uses the local approval number for a one-press build from %s", async (phase) => {
+  const plan = atPhase(base, phase, 5);
+  const verdicts = reader({ ...plan, version: null });
   await screen.findByTestId("plan-approve-build");
   expect(screen.getByRole("radio", { name: /Org policy/ }).getAttribute("aria-checked")).toBe("true");
   none("plan-ask", "plan-approve", "plan-build");
   await press("plan-approve-build");
-  expect(verdicts).toMatchObject([{ rev: 1, approved: true, picks: { d1: "org" } }]);
+  expect(verdicts).toMatchObject([{ rev: 1, approved: true, picks: { d1: "org" }, on_screen_version: phase === "asking" ? 5 : null }]);
 });
 
 it("counts the decisions that still need a pick and builds with the one the person changes to", async () => {

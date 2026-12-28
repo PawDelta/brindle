@@ -79,7 +79,7 @@ import { StoreContext } from "../../../store/useStore";
 import { SessionNavigation } from "../../../store/sessions";
 import { libraryChanged } from "../../../store/libraryReader";
 import { PlanDraftScope, clearSentReply, subscribePlanDrafts, typedReplies, usePlanDraft, usePlanDraftScope } from "./planDrafts";
-import { AsBuiltRecord, DraftButton, PausedBanner, VersionPicker, currentVersion, isFrozen, neverBuilt, stateWords, versionName, versionPlan, type DraftControl, type ShownVersion } from "./PlanVersions";
+import { AsBuiltRecord, DraftButton, PausedBanner, VersionPicker, currentVersion, isFrozen, latestVersionNumber, neverBuilt, stateWords, versionName, versionPlan, type DraftControl, type ShownVersion } from "./PlanVersions";
 import { Mentions, mentionName, mentionsBrindle, type MentionScope, type PickedMention } from "./Mentions";
 
 /* The author's plan, through its host's server (readerClient.ts). */
@@ -1386,7 +1386,8 @@ function DesignDocBody({ source, author, teammate: receivedTeammate, plan: recei
       && !item.body.question && (item.state === "waiting" || item.state === "sending" || item.state === "waiting_on_text")));
   /* Send back: the person's picks and threads go to the supervisor, who writes the next revision.
      Approving and building are their own steps (runStep, approveAndBuild). */
-  const sendBackOn = JSON.stringify([plan.id, plan.rev, reviewVersion, frozen?.id, open, followUp, ended, builds, !!historical]);
+  const latestVersion = latestVersionNumber(receivedPlan);
+  const sendBackOn = JSON.stringify([plan.id, plan.rev, latestVersion, reviewVersion, frozen?.id, open, followUp, ended, builds, !!historical]);
   const sendBackNow = useRef(sendBackOn);
   sendBackNow.current = sendBackOn;
   const sendBackVerdict = async () => {
@@ -1405,7 +1406,7 @@ function DesignDocBody({ source, author, teammate: receivedTeammate, plan: recei
     failedControl.current = "changes";
     setSending("changes");
     const version = reviewVersion;
-    const shown = { rev: plan.rev, on_screen_version: receivedPlan.version?.version ?? null };
+    const shown = { rev: plan.rev, on_screen_version: latestVersion };
     const now = await send(async () => {
       // An approved or shipped version takes no verdict: what was written goes back on a new draft of it.
       const redraft = !followUp && !ended && (receivedPlan.phase === "approved" || receivedPlan.phase === "shipped") && !!client.startPlanDraft;
@@ -1431,13 +1432,12 @@ function DesignDocBody({ source, author, teammate: receivedTeammate, plan: recei
     const done = await send(async () => {
       const reply = await call();
       const now = planNow.current;
-      if (step === "withdraw-ask" && (now.phase !== started.phase || now.version?.version !== started.version?.version)) return null;
+      if (step === "withdraw-ask" && (now.phase !== started.phase || latestVersionNumber(now) !== latestVersionNumber(started))) return null;
       return reply.plan_id === started.id && reply.plan.id === started.id && now.id === started.id && now.rev === started.rev ? reply.plan : null;
     });
     if (alive.current) setSending(null);
     return !!done;
   };
-  const latestVersion = receivedPlan.version?.version ?? null;
   const askForApproval = client?.askPlanApproval && (() => runStep("ask", () => client.askPlanApproval!(receivedPlan.id, receivedPlan.rev)));
   const withdrawAsk = client?.withdrawPlanAsk && latestVersion != null && (() => runStep("withdraw-ask", () => client.withdrawPlanAsk!(receivedPlan.id, latestVersion)));
   // The preselected recommendations become the person's picks as they approve.
@@ -1460,7 +1460,7 @@ function DesignDocBody({ source, author, teammate: receivedTeammate, plan: recei
     const picked = Object.fromEntries(plan.decisions.flatMap((d) => { const option = chosen(d); return option ? [[d.id, option]] : []; }));
     const now = await send(() => client.decidePlan!(plan.id, {
       rev: plan.rev, approved: true, comments: [], note: "", picks: picked,
-      on_screen_version: receivedPlan.version?.version ?? null, ...(version === undefined ? {} : { version }),
+      on_screen_version: latestVersion, ...(version === undefined ? {} : { version }),
     }));
     if (!alive.current) return;
     setSending(null);
@@ -1508,13 +1508,12 @@ function DesignDocBody({ source, author, teammate: receivedTeammate, plan: recei
         return reply.plan_id === at.id && planNow.current.id === at.id ? reply.plan : null;
       });
     };
-    const versionOf = (at: Plan) => at.version?.version ?? 0;
     if (p && ["draft", "paused"].includes(p.phase ?? "draft")) await take(client?.askPlanApproval && ((at) => client.askPlanApproval!(at.id, at.rev)));
     if (p?.phase === "asking") await take(client?.approvePlanVersion && (async (at) => {
       await pickRecommended(at.rev);
-      return client.approvePlanVersion!(at.id, versionOf(at));
+      return client.approvePlanVersion!(at.id, latestVersionNumber(at) ?? 0);
     }));
-    if (p?.phase === "approved" && !p.version?.as_built) await take(client?.buildPlanVersion && ((at) => client.buildPlanVersion!(at.id, versionOf(at))));
+    if (p?.phase === "approved" && !p.version?.as_built) await take(client?.buildPlanVersion && ((at) => client.buildPlanVersion!(at.id, latestVersionNumber(at) ?? 0)));
     if (alive.current) setSending(null);
   };
   const signOff = async () => {
