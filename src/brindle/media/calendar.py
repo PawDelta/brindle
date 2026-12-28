@@ -417,7 +417,7 @@ def save(store: MediaStore, post_id: str | None, body: dict, clock: Clock, *, la
                 problems = drafts.networks.media_problems(target, published, media, title)
                 problems += drafts.networks.copy_problems(target, published, title)
                 # copy drafted from a source is sent from here even with hosted posting on (``queue.local_only``)
-                problems += files.refusal(target, media, hosted=hosted_posting and not sources)
+                problems += files.refusal(target, media, hosted=hosted_posting and not sources, from_source=bool(sources))
                 if problems:
                     # Never schedule what the network would refuse.
                     raise ValueError(" ".join(problems))

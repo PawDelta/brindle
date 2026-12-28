@@ -192,8 +192,9 @@ def _transition(store: MediaStore, draft: Draft, state: DraftState, now: datetim
     if state is DraftState.APPROVED and draft.media:
         from brindle.media import queue
 
-        hosted = settings.load(store).hosted_posting and not queue.local_only(store.conn, draft)
-        problems = files.refusal(draft.platform, draft.media, hosted=hosted)
+        local = queue.local_only(store.conn, draft)
+        hosted = settings.load(store).hosted_posting and not local
+        problems = files.refusal(draft.platform, draft.media, hosted=hosted, from_source=local)
         if problems:
             raise DraftConflict(" ".join(problems))
     result = store.conn.execute(
