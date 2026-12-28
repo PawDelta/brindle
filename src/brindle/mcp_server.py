@@ -688,7 +688,8 @@ def request_plan_revision(plan_id: str, version: int, rev: int, reason: str) -> 
     except ServiceError as e:
         raise ToolError(e.message) from e
     return (f"Asked the person to let you revise plan {plan_id}, Version {got['version']} (request {got['id']}). "
-            "Keep building; their answer arrives as a message.")
+            "Keep building. An answer arrives as a message unless the plan moves on and the request expires. "
+            "Check read_plan_state before revising.")
 
 
 class PlanDifference(BaseModel):

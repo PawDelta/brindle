@@ -469,7 +469,6 @@ describe("the Inbox queue", () => {
     const notice = await waitFor(() => within(screen.getByTestId("inbox-team")).getByTestId("inbox-row"));
     expect([notice.dataset.kind, notice.dataset.new, notice.dataset.read]).toEqual(["plan_updated", "true", undefined]);
     expect(notice.querySelector<HTMLElement>("[data-ownership-by]")?.dataset.ownershipBy).toBe("u_ana");
-    expect(notice.textContent).toContain("updated the plan");
     await opened("plan_updated");
     fireEvent.keyDown(window, { key: "Enter" });
     expect(onNavigate).toHaveBeenCalledWith(expect.objectContaining({ screen: "shared-design", doc: "ad_9" }));

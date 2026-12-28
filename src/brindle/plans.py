@@ -1545,6 +1545,9 @@ def propose(db: DB, caller: Agent | None, markdown: str, decisions: Any = None, 
         if current["state"] == CLOSED:
             raise ServiceError("closed", "that plan closed with its session; propose a new plan instead", 409)
         if current["state"] not in HOLDING:
+            if current["state"] == "approved" and phase(db, plan_id) == P_BUILDING:
+                raise ServiceError("approved", "this version is building. Use request_plan_revision to ask "
+                                   "the person to open a draft for changes.", 409)
             raise ServiceError("approved", "that plan is approved; propose a new plan instead", 409)
     replaced = plan_docs.revision(db, plan_id) if plan_id else None
     previous = {s["id"]: s for s in replaced["sections"]} if replaced else {}

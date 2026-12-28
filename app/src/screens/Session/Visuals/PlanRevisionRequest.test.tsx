@@ -1,14 +1,16 @@
 import { inTestStore } from "../../../test/harness";
 import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, expect, it } from "vitest";
-import type { RevisionRequest } from "../../../api/client";
+import { DaemonError, type RevisionRequest } from "../../../api/client";
 import { createAppStore } from "../../../store/store";
 import { PlanRevisionRequest } from "./PlanRevisionRequest";
 
 afterEach(cleanup);
 
-/* The design's test, ahead of the code: the part that builds the component makes this a plain `it`. */
-it("answers a builder's request in the session, and keeps the feedback when the answer didn't go through", async () => {
+it.each([
+  new Error("the Library can't be reached"),
+  new DaemonError("plan_busy", "An edit is in progress", 409),
+])("keeps the feedback available after a failed answer (%s)", async failure => {
   const asked: RevisionRequest = {
     id: "r_1", plan_id: "v_1", title: "Org presets", version: 2, rev: 5, state: "open", requested_at: 1,
     reason: "The API can't filter by org.",
@@ -20,7 +22,7 @@ it("answers a builder's request in the session, and keeps the feedback when the 
     planRevisionRequest: async () => (open ? asked : null),
     resolvePlanRevisionRequest: async (...answer: [string, RevisionRequest, boolean, string]) => {
       answers.push(answer);
-      if (!reachable) throw new Error("the Library can't be reached");
+      if (!reachable) throw failure;
       open = false;
       return { accepted: true, plan_id: "v_1", version: 2, draft_rev: 6 };
     },

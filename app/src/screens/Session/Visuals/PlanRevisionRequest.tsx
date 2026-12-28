@@ -67,8 +67,11 @@ export function PlanRevisionRequest({ client, root }: { client: Client; root: st
       update(key, { busy: false, note: "" });
       if (latest.current === root) await read(root);
     } catch (e) {
-      const stale = e instanceof DaemonError && e.status === 409;
-      update(key, { busy: false, error: stale ? "" : "Couldn't send your answer. Your note is kept, so try again." });
+      const stale = e instanceof DaemonError && e.code === "stale";
+      const error = e instanceof DaemonError && e.status === 400
+        ? e.message
+        : "Couldn't send your answer. Your note is kept, so try again.";
+      update(key, { busy: false, error: stale ? "" : error });
       if (stale && latest.current === root) {
         const next = await read(root);
         // Keyed to the request the re-read shows, so it never appears on a later, different request.
