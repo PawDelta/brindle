@@ -47,12 +47,12 @@ export function ItemLinks({ item, ctx, showDocument = true, primary, onOpenDocum
 
   if (go) {
     const open = opensVisual(item) ? ctx.goTo({ ...item, visual_id: null }) : go;
-    if (open) links.push({ target: "session", label: ctx.sessionTitle(item) ?? "Open session", testId: item.kind === "question" ? "open-session" : undefined, open });
+    if (open) links.push({ target: "session", label: ctx.sessionTitle(item) ?? "Open session", testId: opensVisual(item) ? undefined : "open-session", open });
   }
 
   return links.length > 0 && (
     <div className="iq-links" role="group" aria-label="Item context">
-      {links.slice(0, 2).map(({ target, label, open, testId }) => <ItemActionLink key={target} label={label} onOpen={open} testId={testId}
+      {links.filter(({ target }, index) => index < 2 || target === "session").map(({ target, label, open, testId }) => <ItemActionLink key={target} label={label} onOpen={open} testId={testId}
         primary={primary && (target === "plan" || target === "document")}
         icon={target === "session" ? TerminalIcon : target === "pr" || target === "changes" ? BranchIcon : FileIcon} />)}
     </div>

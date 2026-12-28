@@ -98,11 +98,12 @@ def test_under_autopilot_a_report_is_quiet_unpinned_and_skipped_by_n():
 
 def test_slash_filters_by_branch_agent_or_profile_as_you_type():
     snap = [ws([agent("a1b2c3", profile="developer")], id="w1", branch="feat/login"),
-            ws([agent("d4e5f6", profile="reviewer")], id="w2", branch="fix/crash")]
+            ws([agent("d4e5f6", "processing", profile="reviewer")], id="w2", branch="fix/crash")]
     state = watch.NavState()
     _, lines = press(state, snap, "/", "l", "o", "g")
     assert state.filtering and state.filter == "log"
     assert [ln.group for ln in lines if ln.group] == ["w1"]
+    assert lines[:2] == watch.render(snap[:1], 1090, WIDTH)[:2]
 
     _, lines = press(state, snap, *[watch.BACKSPACE_KEYS[0]] * 3, *"review")
     assert [ln.agent["id"] for ln in lines if ln.agent] == ["d4e5f6"]

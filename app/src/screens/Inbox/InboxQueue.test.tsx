@@ -88,6 +88,26 @@ const opened = async (kind: string) => {
 const posts = (daemon: FakeDaemon, path: string) => daemon.requests.filter((r) => r.method === "POST" && r.path === path);
 
 describe("the Inbox queue", () => {
+  it.each([
+    "uv run python scripts/check_new_tests.py --scoped",
+    'cd "checkout; path" && uv run python scripts/check_new_tests.py --scoped',
+  ])("keeps failed check output behind an expander and links the named session (%s)", async (command) => {
+    const log = `$ ${command}\n` + "Detailed diagnostic output\n".repeat(20);
+    const goal = "Improve Inbox summaries";
+    const { onOpen } = mount([{
+      kind: "pr_failed", reason: `PR checks failed: ${command}`, detail: log,
+      root_id: "sup1", agent_id: "sup1", workspace_id: "proj", checks_state: "failed",
+    }], { sessions: [{ ...session, name: "? @ ?", goal }] });
+    const failed = await opened("pr_failed");
+    expect(failed.querySelector('[data-field="title"]')?.textContent).toBe("Checks failed: check_new_tests");
+    const output = failed.querySelector("details");
+    expect(output?.open).toBe(false);
+    expect(output?.textContent).toContain(log.trim());
+    expect(within(screen.getByRole("combobox", { name: "Filter Inbox by session" })).getByRole("option", { name: goal })).toBeTruthy();
+    fireEvent.click(within(failed).getByRole("button", { name: goal }));
+    expect(onOpen).toHaveBeenCalledWith("sup1", REPO, "sup1");
+  });
+
   it("keeps separate waiting plan identities within one session", () => {
     const first: InboxItemDTO = {
       kind: "waiting_approval", reason: "Approval requested", root_id: "sup1",
@@ -647,9 +667,12 @@ describe("the Inbox queue", () => {
 
   it("can scope the Inbox to a session and return to the whole queue", async () => {
     const outside = { ...asked, agent_id: "other", root_id: "other", request_id: "other" };
-    const { onNavigate, unmount, view } = mount([asked, outside]);
+    const { onNavigate, unmount, view } = mount([asked, outside], {
+      sessions: [{ ...session, name: undefined, goal: undefined }], workspaces: [{ ...root, name: "root" }, worker],
+    });
     const filter = screen.getByRole<HTMLSelectElement>("combobox", { name: /filter inbox/i });
-    await waitFor(() => expect([...filter.options].some((option) => option.value === session.id)).toBe(true));
+    await waitFor(() => expect([...filter.options].find((option) => option.value === session.id)?.textContent)
+      .toBe(`Untitled session · ${session.id}`));
     fireEvent.change(filter, { target: { value: session.id } });
     expect(onNavigate).toHaveBeenLastCalledWith({ screen: "inbox", session: session.id });
 
@@ -776,14 +799,31 @@ describe("the Inbox queue", () => {
     }
   });
 
+  it("opens Later on a media offer with H", async () => {
+    mount([{ kind: "media_offer", reason: "Offer", request_id: "offer", inbox_group: "needs_you", media_offer: {
+      id: "offer", title: "Offer", handle: "@ana", platform: "bluesky", rule_name: "Replies", rule_group: "Publishing",
+      rule_applies: "Replies", asks: [], sends: [], examples: [], more: 0, when: "Today",
+    } }]);
+    const offer = await opened("media_offer");
+    fireEvent.keyDown(offer, { key: "h" });
+    expect(within(offer).getByRole("menu", { name: "Later" })).toBeTruthy();
+  });
+
   it("defers only the review selected in a session when the full Inbox groups that teammate's requests", async () => {
     const other = { ...review, root_id: "sup2", doc: "ad_3", item_key: "review:ad_3" };
     const { store, unmount, view } = mount([{ ...review, root_id: "sup1" }, other], {}, undefined, "sup1");
     const counts: number[] = [];
     onTestFinished(watchInbox(store, { notify: () => {}, count: (n) => counts.push(n) }));
 
-    fireEvent.click(within(await opened("review_requested")).getByTestId("row-later"));
-    fireEvent.click(within(screen.getByTestId("later-menu")).getAllByRole("menuitem")[0]);
+    await opened("review_requested");
+    const later = () => within(row("review_requested")).getByTestId("row-later");
+    const actions = () => within(later().closest(".iq-acts") as HTMLElement);
+    fireEvent.click(later());
+    expect(actions().getByRole("menu", { name: "Later" })).toBeTruthy();
+    fireEvent.click(later());
+    expect(actions().queryByRole("menu")).toBeNull();
+    fireEvent.keyDown(later(), { key: "h" });
+    fireEvent.click(actions().getAllByRole("menuitem")[0]);
     expect(row("review_requested")).toBeNull();
     unmount();
 

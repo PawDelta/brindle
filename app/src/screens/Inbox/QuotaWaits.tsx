@@ -11,7 +11,7 @@ import { notice } from "../../components/ui";
 import { useSessions } from "../../store/sessions";
 import { useAppState } from "../../store/useStore";
 
-export function QuotaWaits({ session }: { session: string | null }) {
+export function QuotaWaits({ session, sessionName }: { session: string | null; sessionName(root: string): string | null }) {
   const inbox = useAppState((s) => s.inbox);
   const { sessions } = useSessions();
   const [, setPassed] = useState(0);
@@ -21,7 +21,7 @@ export function QuotaWaits({ session }: { session: string | null }) {
     if (!wait || found.status === "processing" || (session !== null && session !== found.id)) return [];
     const offered = inbox.some((i) => PROVIDER_SWITCH_KINDS.includes(i.kind) && i.root_id === found.id);
     const current = !offered && (wait.reset === 0 || wait.reset > now);
-    return current ? [{ root: found.id, name: found.name || found.goal || found.id, ...wait }] : [];
+    return current ? [{ root: found.id, name: sessionName(found.id) ?? "Session", ...wait }] : [];
   });
   const next = Math.min(...shown.filter((w) => w.reset > 0).map((w) => w.reset));
   useEffect(() => {
