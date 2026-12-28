@@ -3212,7 +3212,7 @@ body { margin: 0px; overflow: hidden; background: var(--canvas); color: var(--in
 </div></section><section id="github" aria-labelledby="github-title" class="flex scroll-mt-s2 flex-col gap-s1" data-testid="github"><header class="flex flex-wrap items-baseline gap-x-s2 gap-y-0.5"><h2 id="github-title" class="text-[15px] font-semibold">GitHub</h2><span class="text-xs text-ink-3">How brindle reaches your private repositories over HTTPS.</span><span class="flex-1"></span></header><div class="border-t border-line flex flex-col divide-y divide-line"><div class="grid gap-x-s3 gap-y-1 px-s2 py-s1 grid-cols-[minmax(0,1fr)_auto] items-center" data-testid="github-row" data-connected="false"><div class="min-w-0"><div class="flex flex-wrap items-center gap-x-s1 text-sm font-medium">GitHub</div><p class="text-xs text-ink-3">Not connected. Optional: public repositories clone without it.</p></div><div class="flex min-w-0 flex-wrap items-center gap-s1 justify-end"><button type="button" class="btn btn-secondary">Connect</button></div></div></div></section>
           <aside id="mockup-preview" class="flex flex-wrap items-center gap-s2 border-t border-line pt-s1 text-xs text-ink-3" aria-label="Mockup controls">
             <label for="preview-state">Preview</label>
-            <select id="preview-state" class="btn btn-secondary">
+            <select id="preview-state" class="btn btn-secondary" aria-describedby="preview-help">
               <option value="checking">Checking status</option>
               <option value="unknown">Status unavailable</option>
               <option value="setup">Not set up</option>
@@ -3230,6 +3230,7 @@ body { margin: 0px; overflow: hidden; background: var(--canvas); color: var(--in
               <option value="settings-problem">Couldn’t set up · invalid settings</option>
               <option value="running">Off · server running</option>
               <option value="blocked">Unavailable · settings</option>
+              <option value="policy-blocked">Unavailable · team policy</option>
               <option value="override">Light routing already configured</option>
               <option value="delete">Confirm deletion</option>
               <option value="removing">Removing downloads</option>
@@ -3241,9 +3242,12 @@ body { margin: 0px; overflow: hidden; background: var(--canvas); color: var(--in
               <option value="32">Apple Silicon · 32 GB memory</option>
               <option value="48">Apple Silicon · 48 GB memory</option>
               <option value="8">Apple Silicon · 8 GB memory</option>
+              <option value="8-custom">Apple Silicon · 8 GB memory · custom GGUF</option>
               <option value="0">Intel Mac</option>
               <option value="other">Windows or Linux</option>
             </select>
+            <label><input type="checkbox" id="preview-removable" checked> Removable downloads</label>
+            <span id="preview-help">Use Preview to choose a daemon response after starting an action.</span>
           </aside>
 </div></div></section></div></main><div class="hidden"></div></div></div></div>
 <script>
@@ -3254,6 +3258,7 @@ body { margin: 0px; overflow: hidden; background: var(--canvas); color: var(--in
   const progress = document.querySelector("#local-progress");
   const preview = document.querySelector("#preview-state");
   const mac = document.querySelector("#preview-mac");
+  const removable = document.querySelector("#preview-removable");
   // Bundled model examples from runtime.best_model. Custom GGUF has its own confirmation.
   const sizes = { 16: 3, 32: 19, 48: 19 };
   let returnTo = "setup";
@@ -3264,15 +3269,20 @@ body { margin: 0px; overflow: hidden; background: var(--canvas); color: var(--in
 
   function show(next, focus = false) {
     const size = sizes[mac.value];
-    const state = size ? next : "unsupported";
+    const custom = mac.value === "8-custom";
+    const supported = Boolean(size) || custom;
+    const state = supported ? next : "unsupported";
     row.dataset.state = state;
-    preview.value = size ? next : "setup";
-    preview.disabled = !size;
+    preview.value = supported ? next : "setup";
+    preview.disabled = !supported;
+    preview.querySelector('[value="confirm"]').disabled = custom;
+    preview.querySelector('[value="downloading"]').disabled = custom;
     progress.hidden = state !== "downloading" && state !== "engine";
     progress.removeAttribute("value");
     let title;
     let description;
     let controls = "";
+    const remove = removable.checked ? button("Remove downloads", "delete", "quiet") : "";
 
     switch (state) {
       case "unsupported":
@@ -3291,15 +3301,22 @@ body { margin: 0px; overflow: hidden; background: var(--canvas); color: var(--in
       case "blocked":
         title = "Unavailable";
         description = "The local runtime is disabled in settings.";
+        controls = remove;
+        break;
+      case "policy-blocked":
+        title = "Unavailable";
+        description = "Your team’s policy doesn’t allow this local model for light tasks.";
+        controls = remove;
         break;
       case "override":
         title = "Light routing already configured";
         description = "Manage the Light model order in Agents.";
+        controls = remove;
         break;
       case "setup":
         title = "Not set up";
         description = "Set up Brindle’s local model for light tasks.";
-        controls = button("Set up", "confirm");
+        controls = button("Set up", custom ? "custom" : "confirm");
         break;
       case "confirm":
         title = "Download model?";
@@ -3346,12 +3363,12 @@ body { margin: 0px; overflow: hidden; background: var(--canvas); color: var(--in
       case "off":
         title = "Off";
         description = "The model is installed. Your usual light-task routing applies.";
-        controls = button("Remove downloads", "delete", "quiet") + button("Turn on", "preparing");
+        controls = remove + button("Turn on", "preparing");
         break;
       case "problem":
         title = "Download interrupted";
         description = "Check your connection and available disk space. Brindle can reuse partial downloads when possible.";
-        controls = button("Remove downloads", "delete", "quiet") + button("Try again", "preparing");
+        controls = remove + button("Try again", "preparing");
         break;
       case "start-problem":
         title = "Couldn’t start";
@@ -3392,7 +3409,7 @@ body { margin: 0px; overflow: hidden; background: var(--canvas); color: var(--in
     const action = event.target.closest("button[data-next]");
     if (!action) return;
     const next = action.dataset.next;
-    if (next === "confirm" || next === "delete") returnTo = row.dataset.state;
+    if (next === "confirm" || next === "custom" || next === "delete") returnTo = row.dataset.state;
     show(next, true);
   });
   preview.addEventListener("change", () => {
@@ -3400,6 +3417,7 @@ body { margin: 0px; overflow: hidden; background: var(--canvas); color: var(--in
     show(preview.value);
   });
   mac.addEventListener("change", () => show("setup"));
+  removable.addEventListener("change", () => show(row.dataset.state));
   show("setup");
 </script>
 </body></html>
