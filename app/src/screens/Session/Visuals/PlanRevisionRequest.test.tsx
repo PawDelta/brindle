@@ -43,3 +43,27 @@ it("answers a builder's request in the session, and keeps the feedback when the 
   expect(answers).toEqual([["boss", asked, true, "Add an org filter."], ["boss", asked, true, "Add an org filter."]]);
   expect(container.textContent).toBe("");
 });
+
+it("settles a pending answer after the person switched session and back", async () => {
+  const asked: RevisionRequest = {
+    id: "r_2", plan_id: "v_1", title: "Org presets", version: 2, rev: 5, state: "open", requested_at: 1,
+    reason: "The API can't filter by org.",
+  };
+  let fail!: () => void;
+  const client = {
+    planRevisionRequest: async (root: string) => (root === "boss" ? asked : null),
+    resolvePlanRevisionRequest: () => new Promise<never>((_, reject) => { fail = () => reject(new Error("the Library can't be reached")); }),
+  };
+  const store = createAppStore();
+  const { container, rerender } = render(inTestStore(<PlanRevisionRequest client={client} root="boss" />, store));
+  await act(async () => undefined);
+  await act(async () => { fireEvent.click(container.querySelector("[data-answer=accept]")!); });
+  rerender(inTestStore(<PlanRevisionRequest client={client} root="other" />, store));
+  await act(async () => undefined);
+  rerender(inTestStore(<PlanRevisionRequest client={client} root="boss" />, store));
+  await act(async () => undefined);
+  await act(async () => { fail(); });
+
+  expect(screen.getByRole("alert")).toBeTruthy();
+  expect(container.querySelector<HTMLButtonElement>("[data-answer=accept]")!.disabled).toBe(false);
+});

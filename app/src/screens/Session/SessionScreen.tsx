@@ -368,7 +368,7 @@ export function SessionScreen({ client, root, repo, launched, refresh, store, ag
       {/* An open visual takes the whole window; the session's own chrome waits, mounted, for Back. */}
       <div className="contents" hidden={showVisual}>
       <SessionBar
-        visuals={<><PlanRevisionRequest client={client} root={root} /><OfferChip client={client} root={root} /><VisualsButton visuals={visuals.visuals} expected={visuals.expected} failed={visuals.failed} onRetry={visuals.reload} onOpen={openVisual} /></>}
+        visuals={<><OfferChip client={client} root={root} /><VisualsButton visuals={visuals.visuals} expected={visuals.expected} failed={visuals.failed} onRetry={visuals.reload} onOpen={openVisual} /></>}
         client={client}
         root={root}
         repo={repo}
@@ -403,6 +403,7 @@ export function SessionScreen({ client, root, repo, launched, refresh, store, ag
         raw={drawnAgent ? { shown: raw, toggle: () => setRawFor(raw ? null : drawnAgent.id) } : undefined}
       />
       {practice && !showChanges && <PracticeSteps step={practice.step} done={practice.done} />}
+      <PlanRevisionRequest client={client} root={root} />
       {pausedUnder && (
         <div role="status" className="flex items-center gap-s2 border-b border-line px-s2 py-1 text-sm text-ink-2">
           <span>This session was paused</span>
