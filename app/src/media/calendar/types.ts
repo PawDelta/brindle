@@ -74,6 +74,7 @@ export interface CalPost {
   /* The posts after the first, when it is a thread. */
   thread?: string[];
   wants?: Wants;
+  sourceItemIds?: string[];
   claims?: CalClaim[];
 }
 
@@ -115,6 +116,8 @@ export interface CalendarDraftInput {
   postTitle?: string;
   thread?: string[];
   wants?: Wants;
+  /* The source items the words were drafted from. The engine keeps them and holds the post to their rules. */
+  sourceItemIds?: string[];
   status: "draft" | "scheduled";
   slots: AccountSlot[];
   email?: Pick<EmailDraft, "id" | "revision">;

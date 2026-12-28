@@ -7,7 +7,7 @@ import type { MediaSource } from "../types";
 
 /* "Or start from something you already have": the sources Media reads, each one a way to begin a post. Draft with
    Media asks the engine for a first version from that source and hands the words to the editor. */
-export function Starters({ client, onDraft }: { client?: DaemonClient | null; onDraft(text: string): void | Promise<void> }) {
+export function Starters({ client, onDraft }: { client?: DaemonClient | null; onDraft(text: string, sourceItemIds: string[]): void | Promise<void> }) {
   const [sources, setSources] = useState<MediaSource[]>([]);
   const [busy, setBusy] = useState("");
   const [error, setError] = useState("");
@@ -31,7 +31,7 @@ export function Starters({ client, onDraft }: { client?: DaemonClient | null; on
     try {
       const answer = await client.draftFromMediaSource(source.id);
       if (!alive.current) return;
-      if (answer.text.trim()) await onDraft(answer.text);
+      if (answer.text.trim()) await onDraft(answer.text, answer.sourceItemIds);
       else setError("Encore could not draft from that one. Try another, or write it yourself.");
     } catch (e) {
       /* A refusal says why (the source's rule, say); anything else gets the plain line. */

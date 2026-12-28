@@ -15,7 +15,7 @@ from brindle.media.adapters.x import XAdapter
 from brindle.media.store import MediaStore
 from brindle.media.types import Account, Draft, DraftKind, DraftState, Media, MediaKind, Platform
 
-from media.media_fixtures import Clock, add_account
+from media.media_fixtures import Clock, add_account, add_story
 
 from .test_adapters_more import live_delivery, media_store, run_passes  # noqa: F401
 from .test_api import api  # noqa: F401
@@ -57,6 +57,16 @@ def test_instagram_takes_an_added_picture_only_where_brindle_hosts_it(api, monke
     with closing(MediaStore()) as store:
         store.write_setting("hosted_posting", "1")
     assert api("POST", "/v1/media/calendar/drafts", json=body).status_code == 200
+    # copy drafted from a source is sent from this computer even so
+    with closing(MediaStore()) as store:
+        add_story(store, "release", "Exports now support CSV.")
+        queued = store.conn.execute("SELECT COUNT(*) FROM media_deliveries").fetchone()[0]
+    sourced = {**body, "text": "Exports now support CSV.", "sourceItemIds": ["release"]}
+    assert api("POST", "/v1/media/calendar/drafts", json=sourced).status_code == 400
+    with closing(MediaStore()) as store:
+        assert store.conn.execute("SELECT COUNT(*) FROM media_deliveries").fetchone()[0] == queued
+    public = {**sourced, "media": [{**body["media"][0], "url": "https://acme.test/roast.png"}]}
+    assert api("POST", "/v1/media/calendar/drafts", json=public).status_code == 200
 
 
 @pytest.mark.variant("Bluesky's upload size limit must preserve editable drafts while blocking them from scheduling")

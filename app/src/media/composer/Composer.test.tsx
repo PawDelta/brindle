@@ -6,6 +6,7 @@ import { FakeDaemon } from "../../test/fakeDaemon";
 import { holdMediaWrite } from "../../test/mediaSession";
 import { BLEND_PICTURE } from "../art";
 import { CalendarArea } from "../calendar/CalendarArea";
+import type { PostInput } from "../calendar/compose";
 import type { CalPost } from "../calendar/types";
 import { CalendarComposer } from "./CalendarComposer";
 import { calendarFixture } from "../calendar/fixtures";
@@ -566,9 +567,13 @@ it("a new empty post offers the sources Media reads, and Draft with Media puts a
   daemon.mediaOn = true;
   daemon.mediaSourceDraft = (id) => `A first post from: ${id}`;
   const accounts = [{ id: "x", platform: "x" as const, handle: "@fernhill", name: "Fernhill" }];
-  render(<CalendarComposer client={daemon.client()} today="2026-12-15" accounts={accounts} onSave={vi.fn()} onDone={() => {}} />);
+  const onSave = vi.fn((_existing: CalPost | undefined, _input: PostInput) => new Promise<CalPost>(() => {}));
+  render(<CalendarComposer client={daemon.client()} today="2026-12-15" accounts={accounts} onSave={onSave} onDone={() => {}} />);
   fireEvent.click((await screen.findAllByRole("button", { name: /^Draft with Encore from/ }))[0]);
   await waitFor(() => expect((words() as HTMLTextAreaElement).value).toMatch(/^A first post from: /));
+  // the save carries what the words were drafted from, so the engine can hold the post to that source's rule
+  fireEvent.blur(words());
+  await waitFor(() => expect(onSave.mock.calls[0]?.[1].sourceItemIds).toHaveLength(1));
   // with words in the box the starters go away
   expect(screen.queryByRole("button", { name: /^Draft with Encore from/ })).toBeNull();
 });
@@ -586,6 +591,7 @@ it("Draft with Encore on the Drafts screen saves a draft from the source and ope
   fireEvent.click((await screen.findAllByRole("button", { name: /^Draft with Encore from/ }))[0]);
   await waitFor(() => expect((words() as HTMLTextAreaElement).value).toBe("A first post from the blog."));
   expect(daemon.mediaCalendar.posts.some((p) => p.status === "draft" && p.text === "A first post from the blog.")).toBe(true);
+  expect(daemon.mediaCalendarWrites[0].input.sourceItemIds).toHaveLength(1);
 });
 
 it.each(["draftFromMediaSource", "saveMediaCalendarDraft"] as const)("a source draft held at %s does not open the editor once the person has moved on", async (step) => {

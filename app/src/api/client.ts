@@ -4203,7 +4203,7 @@ export class DaemonClient {
 
   /* A first version of a post from what the source holds. */
   draftFromMediaSource(id: string) {
-    return this.post<{ text: string }>(`/media/sources/${encodeURIComponent(id)}/draft`, {});
+    return this.post<{ text: string; sourceItemIds: string[] }>(`/media/sources/${encodeURIComponent(id)}/draft`, {});
   }
 
   /* `was` is the rule the screen last saw: the engine refuses (409) when it holds a newer one. */

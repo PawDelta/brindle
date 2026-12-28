@@ -1,12 +1,14 @@
 import json
 from contextlib import closing
+from datetime import datetime, timedelta, timezone
 
-from brindle.media import composer, entry, networks
+from brindle.media import composer, entry, networks, queue
 from brindle.media.drafts import WriterOutput
 from brindle.media.store import MediaStore
 from brindle.media.types import Platform, Stakes
 
 from .test_api import api  # noqa: F401
+from .test_queue import FakeClock
 
 
 class Fake:
@@ -98,3 +100,51 @@ def test_a_draft_from_a_source_is_written_from_what_it_holds(api, monkeypatch):
     set_rule("ask")
     monkeypatch.setattr(entry.ModelDraftWriter, "write", echo)
     assert api("POST", "/v1/media/sources/s/draft", json={}).status_code == 409
+
+
+def test_a_source_draft_does_not_go_out_after_its_rule_tightens(api, monkeypatch):
+    later = FakeClock(datetime.now(timezone.utc) + timedelta(days=3))
+    with closing(MediaStore()) as store:
+        store.set_switch(True)
+        store.conn.execute("INSERT INTO media_sources (id, kind, name, config_json, visibility, created_at) "
+                           "VALUES ('s', 'website', 'Blog', '{}', 'public', '2026-01-01T00:00:00+00:00')")
+        store.conn.execute("INSERT INTO media_source_items (id, source_id, external_id, kind, title, text, "
+                           "visibility, fetched_at) VALUES ('i', 's', 'e', 'page', 'Roast', "
+                           "'A new roast has arrived.', 'public', '2026-01-01T00:00:00+00:00')")
+        store.conn.execute("INSERT INTO media_accounts (id, platform, handle, created_at) "
+                           "VALUES ('a', 'x', 'shop', '2026-01-01T00:00:00+00:00')")
+        store.conn.commit()
+
+    def change(sql, *params):
+        with closing(MediaStore()) as store:
+            store.conn.execute(sql, params)
+            store.conn.commit()
+
+    monkeypatch.setattr(entry.ModelDraftWriter, "write",
+                        lambda self, request: WriterOutput(request.quotable[0].text, Stakes.LOW))
+    drafted = api("POST", "/v1/media/sources/s/draft", json={}).json()
+    body = {"text": drafted["text"] + " Come and taste it.", "date": later.now().date().isoformat(),
+            "status": "draft", "slots": [{"accountId": "a"}]}
+    saved = api("POST", "/v1/media/calendar/drafts", json={**body, "sourceItemIds": drafted["sourceItemIds"]}).json()
+
+    def save(status):
+        nonlocal saved
+        # no sourceItemIds: leaving them out of a later save must not drop them
+        answer = api("PUT", f"/v1/media/calendar/drafts/{saved['id']}",
+                     json={**body, "status": status, "revision": saved["revision"]})
+        if answer.status_code == 200:
+            saved = answer.json()
+        return answer
+
+    assert save("scheduled").status_code == 200
+    change("UPDATE media_sources SET rule_json = ?", json.dumps({"text": "r", "mode": "ask_each_time"}))
+    with closing(MediaStore()) as store:
+        assert queue.due(store, later) == []                                             # held at delivery
+        assert store.conn.execute("SELECT state FROM media_drafts").fetchone()[0] == "embargoed"
+    assert save("scheduled").status_code == 409                                          # and refused at scheduling
+    change("UPDATE media_sources SET rule_json = NULL, paused = 1")
+    assert save("scheduled").status_code == 409
+    change("UPDATE media_sources SET paused = 0")
+    assert save("scheduled").status_code == 200
+    with closing(MediaStore()) as store:
+        assert len(queue.due(store, FakeClock(later.now() + timedelta(days=1)))) == 1    # allowed copy still goes

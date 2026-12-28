@@ -3872,7 +3872,7 @@ export class FakeDaemon {
     if (method === "POST" && /^\/media\/sources\/[^/]+\/draft$/.test(path)) {
       if (!this.mediaOn) return error("conflict", "Media is off", 409);
       const id = decodeURIComponent(path.split("/")[3]);
-      return this.mediaSourceDraft ? json({ text: this.mediaSourceDraft(id) }) : error("unavailable", "Media could not draft from that just now", 503);
+      return this.mediaSourceDraft ? json({ text: this.mediaSourceDraft(id), sourceItemIds: [`item-${id}`] }) :error("unavailable", "Media could not draft from that just now", 503);
     }
     if (method === "POST" && path === "/media/composer/ask") {
       if (!this.mediaOn) return error("conflict", "Media is off", 409);

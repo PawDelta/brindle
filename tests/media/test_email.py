@@ -969,6 +969,64 @@ def test_failed_email_version_drafting_preserves_the_post(mailchimp, monkeypatch
     assert listed["email"]["id"] == version["id"] and listed["slots"][0]["platform"] == "email"
 
 
+def test_an_email_made_from_a_source_drafted_post_follows_the_sources_rule(mailchimp, monkeypatch):
+    store, _ = mailchimp
+    add_story(store, "release", STORY)
+    [item] = [row["id"] for row in store.conn.execute("SELECT id FROM media_source_items")]
+    post = calendar.save(store, None, {"text": STORY, "date": "2026-12-18", "status": "draft", "slots": [],
+                                       "sourceItemIds": [item]}, Clock())
+    monkeypatch.setattr(routes_media_email, "_writer", lambda store: Newsletter())
+    version = routes_media_email.post_version(store, Clock(), {}, {
+        "kind": "post", "accountId": "mailchimp", "parentId": post["id"], "revision": post["revision"]})
+    store.conn.execute("UPDATE media_sources SET paused = 1")
+    with pytest.raises(ServiceError) as error:
+        calendar.save(store, post["id"], {
+            "text": STORY, "date": post["date"], "revision": post["revision"], "status": "scheduled", "slots": [],
+            "email": {"id": version["id"], "revision": version["revision"]},
+        }, Clock())
+    assert error.value.http_status == 409
+
+
+def test_a_rule_that_tightens_while_the_campaign_is_made_stops_the_send(mailchimp, monkeypatch):
+    store, transport = mailchimp
+    clock = Clock()
+    accounts.update(store, "mailchimp", {"live": True}, clock)
+    add_story(store, "release", STORY)
+    body = {"text": STORY, "date": "2026-12-18", "status": "draft", "slots": [], "sourceItemIds": ["release"]}
+    post = calendar.save(store, None, body, clock)
+    monkeypatch.setattr(routes_media_email, "_writer", lambda store: Newsletter())
+    email = routes_media_email.post_version(store, clock, {}, {
+        "kind": "post", "accountId": "mailchimp", "parentId": post["id"], "revision": post["revision"]})
+    calendar.save(store, post["id"], {
+        **body, "status": "scheduled", "revision": post["revision"],
+        "email": {"id": email["id"], "revision": email["revision"]},
+    }, clock)
+    create = MailchimpProvider.create_campaign
+
+    def tightened(*args, **kwargs):
+        store.conn.execute("UPDATE media_sources SET paused = 1")
+        return create(*args, **kwargs)
+
+    monkeypatch.setattr(MailchimpProvider, "create_campaign", tightened)
+    past = datetime.fromisoformat(email["at"]) + timedelta(minutes=1)
+    delivery.reconcile(store, After((past - clock.now()).total_seconds() / 60))
+    assert transport.states == {"cmp1": "save"}      # made, never sent
+
+
+def test_a_source_drafted_thread_is_offered_to_copy_only_while_its_source_allows_it(media_store):
+    store, clock = media_store, Clock()
+    add_story(store, "release", STORY)
+    account = add_account(store, Platform.X)
+    first, second = "One " * 50, "Two " * 50      # each fits X, together they do not
+    calendar.save(store, None, {
+        "date": "2026-12-18", "status": "scheduled", "text": first, "thread": [second],
+        "slots": [{"accountId": account.id}], "sourceItemIds": ["release"],
+    }, clock)
+    assert len(review.review_data(store, clock)["replies"]) == 1
+    store.conn.execute("UPDATE media_sources SET paused = 1")
+    assert review.review_data(store, clock)["replies"] == []
+
+
 @pytest.mark.parametrize("skip_email", [False, pytest.param(True, marks=pytest.mark.variant(
     "Skipping the email must leave the social version pending and must never queue the email."))])
 def test_review_decides_an_email_with_its_story_or_skips_it_alone(mailchimp, monkeypatch, skip_email):
