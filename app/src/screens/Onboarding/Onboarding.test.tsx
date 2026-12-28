@@ -279,8 +279,9 @@ describe("Onboarding", () => {
     await visit("project", "Project");
     expect(daemon.requests.filter((r) => r.method === "PUT" && r.path === "/permissions/preset").map((r) => r.body)).toEqual([{ preset: "autonomous" }]);
     fireEvent.click(screen.getByRole("button", { name: "Open a folder…" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Start in proj" }));
 
-    // No demo offer: the app opens on New session, in the project picked.
+    // The app opens on New session, in the project picked.
     await waitFor(() => expect(sidebar()).toBeTruthy());
     expect(daemon.demos).toEqual([]);
     expect(daemon.opened).toEqual([PROJECT]);

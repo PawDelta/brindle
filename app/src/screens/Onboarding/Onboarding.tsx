@@ -3,9 +3,9 @@ import { useCallback, useEffect, useRef, useState, type ReactNode } from "react"
 import type { DaemonClient, KeyInfo, ProviderConnection, ProviderInstalled } from "../../api/client";
 import type { OpenUrl, PickFolder } from "../../api/open";
 import { plain } from "../../api/wording";
-import { machine, onMac } from "../../lib/platform";
+import { machine } from "../../lib/platform";
 import { ProgressCard } from "../../components/ProgressCard";
-import { ProjectPicker } from "../../components/ProjectPicker";
+import { Project } from "./Project";
 import { ApiKeyPaste, CloudSetup, MODEL_PROVIDERS, ModelProviderPicker, PROVIDER_KEYS, type Lock, type Method } from "../../components/ProviderConnect";
 import { SignInDetails, useProviderSignIn } from "../../components/ProviderSignIn";
 import { notice, button, field, mainTone, quiet } from "../../components/ui";
@@ -623,12 +623,8 @@ export function Onboarding({ client, providers, openUrl, pickFolder, onDone }: O
       return <Permissions client={client} onNext={() => setStep("project")} onBack={() => setStep("provider-signin")} onTools={() => setStep("connect")} />;
     case "project":
       return (
-        <Frame step="project" kicker="Ready" title="Pick a project" lede={`The folder brindle works in: one on this ${machine()}, or a repository to clone. Your first session starts there.`}>
-          <ProjectPicker client={client} pickFolder={pickFolder} offerGithub openUrl={openUrl} onPicked={(repo) => void picked(repo.repo_root)} />
-          {onMac() && <p className={fine}>
-            macOS may ask for your permission when brindle opens a project: to let its engine, which can appear as python3, into a folder in Documents, Desktop or Downloads, or to install Apple's command line tools for git. brindle can't work in the project without them.
-          </p>}
-        </Frame>
+        <Project client={client} pickFolder={pickFolder} openUrl={openUrl} ready={finished}
+          onPicked={(repo) => picked(repo.repo_root)} onStarted={(root, repo) => onDone({ screen: "session", root, repo, launched: true })} />
       );
   }
 }
