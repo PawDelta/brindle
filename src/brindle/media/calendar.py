@@ -196,9 +196,13 @@ def _details(body: dict) -> dict:
     wants = body.get("wants")
     if wants not in (None, "image", "video", "link", "thread"):
         raise ValueError("wants must be image, video, link or thread")
+    sources = body.get("sourceItemIds", [])
+    if not isinstance(sources, list) or any(not isinstance(v, str) or not v for v in sources):
+        raise ValueError("sourceItemIds must be a list of ids")
     return {k: v for k, v in {"edits": edits, "customOpening": custom.strip(), "openings": openings,
                               "media": _media(body.get("media", [])), "postTitle": title.strip(),
-                              "thread": [part.strip() for part in thread], "wants": wants}.items() if v}
+                              "thread": [part.strip() for part in thread], "wants": wants,
+                              "sourceItemIds": sources}.items() if v}
 
 
 def _thread(details: dict, platform: Platform) -> tuple[str, ...]:
@@ -368,6 +372,12 @@ def save(store: MediaStore, post_id: str | None, body: dict, clock: Clock, *, la
             post_id, revision = uuid4().hex, 1
         else:
             revision, withdrawing, _ = _clear_slots(conn, post_id, body.get("revision"))
+        # What a post was drafted from stays with it: a later save can add to it, never drop it.
+        previous = conn.execute("SELECT details_json FROM media_calendar_posts WHERE id = ?", (post_id,)).fetchone()
+        sources = tuple(dict.fromkeys((*(json.loads(previous[0]).get("sourceItemIds", ()) if previous else ()),
+                                       *details.get("sourceItemIds", ()))))
+        if sources:
+            details["sourceItemIds"] = list(sources)
         conn.execute(
             """INSERT INTO media_calendar_posts (id, revision, day, text, link, opening, details_json, updated_at, launch_id)
                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
@@ -423,10 +433,11 @@ def save(store: MediaStore, post_id: str | None, body: dict, clock: Clock, *, la
                 conn.execute(
                     """INSERT INTO media_drafts
                            (id, account_id, platform, kind, text, stakes, state, revision, content_hash, created_at, updated_at,
-                            media_json, title)
-                       VALUES (?, ?, ?, ?, ?, 'low', 'approved', ?, ?, ?, ?, ?, ?)""",
+                            media_json, title, source_item_ids_json, person_hash)
+                       VALUES (?, ?, ?, ?, ?, 'low', 'approved', ?, ?, ?, ?, ?, ?, ?, ?)""",
                     (draft_id, account, platform, kind, stored, revision, drafts.content_hash(stored), stamp, stamp,
-                     drafts._media_json(media), title or None),
+                     drafts._media_json(media), title or None, json.dumps(sources),
+                     drafts.content_hash(stored) if sources else None),
                 )
                 earliest = requested or datetime.combine(planned, time.min).astimezone()
                 drafts.record_approval(store, draft_id, revision, stored)
@@ -437,6 +448,9 @@ def save(store: MediaStore, post_id: str | None, body: dict, clock: Clock, *, la
                 "INSERT INTO media_calendar_slots (post_id, account_id, requested_at, draft_id) VALUES (?, ?, ?, ?)",
                 (post_id, account, requested.astimezone(timezone.utc).isoformat() if requested else None, draft_id),
             )
+            # Checked once the slot row marks the draft as calendar copy. Refusing rolls the whole save back.
+            if draft_id and (problems := queue.source_problems(store, queue._draft(conn, draft_id), now)):
+                raise ServiceError("conflict", " ".join(problems), 409)
         row = conn.execute("SELECT * FROM media_calendar_posts WHERE id = ?", (post_id,)).fetchone()
         result = _composition(row, conn.execute(_SLOT_ROWS + " WHERE s.post_id = ? ORDER BY s.rowid", (post_id,)).fetchall())
         if linked:

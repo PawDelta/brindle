@@ -4,8 +4,9 @@ GET /v1/media/networks answers what each network accepts (length, picture or vid
 brindle.media.networks, so a network added there is previewable and checked in the editor with no app change.
 POST /v1/media/composer/ask takes {text, request, platform?} and answers {text}: the post as the request asks it
 changed. The caller shows the difference and the person keeps or undoes it.
-POST /v1/media/sources/{id}/draft takes {platform?} and answers {text}: a first version from what that source
-holds, under its quoting rule.
+POST /v1/media/sources/{id}/draft takes {platform?} and answers {text, sourceItemIds}: a first version from what
+that source holds, under its quoting rule. The caller saves the ids with the post, which holds the post to that
+rule when it is scheduled and sent.
 """
 
 import asyncio

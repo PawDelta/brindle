@@ -35,10 +35,10 @@ export function CalendarArea({ view, calendar, visit, onAccounts }: {
           <CalendarView data={data} posts={posts} onOpen={(id) => setCompose({ id })} onWrite={() => setCompose({})} />
         ) : (
           <DraftsView posts={posts} onOpen={(id) => setCompose({ id })} onWrite={() => setCompose({})}
-            starters={<Starters client={calendar.client} onDraft={async (text) => {
+            starters={<Starters client={calendar.client} onDraft={async (text, sourceItemIds) => {
               // the screen the click came from: this callback is the one that render made
               const from = `${view} ${visit}`;
-              const saved = await calendar.save(undefined, inputOf({ ...docOf(undefined, data.accounts ?? [], data.today), text }), "draft");
+              const saved = await calendar.save(undefined, inputOf({ ...docOf(undefined, data.accounts ?? [], data.today), text, sourceItemIds }), "draft");
               // whatever the person opened while waiting stays open; the new draft is in the list
               if (place.current === from) setCompose((current) => current ?? { id: saved.id });
             }} />} />

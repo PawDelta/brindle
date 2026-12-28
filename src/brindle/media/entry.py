@@ -190,7 +190,7 @@ def draft_from_source(store: MediaStore, source_id: str, platform: str, clock: C
         raise ServiceError("conflict", output, 409)
     if output is None:
         raise ServiceError("unavailable", "Media could not draft from that just now", 503)
-    return {"text": output.text}
+    return {"text": output.text, "sourceItemIds": list(output.source_item_ids)}
 
 
 def draft_topic(store: MediaStore, suggestion_id: str, clock: Clock, *, wait: bool = False) -> Draft:

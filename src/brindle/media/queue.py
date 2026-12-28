@@ -488,6 +488,19 @@ def _claim_due(store: MediaStore, clock: Clock, accounts: set[str] | None = None
     return claimed
 
 
+def source_problems(store: MediaStore, draft: Draft, now: datetime, *,
+                    released_rule: tuple[str, str] | None = None) -> tuple[str, ...]:
+    """Why what the draft was written from no longer lets it go out."""
+    if not draft.source_item_ids:
+        return ()
+    evidence = drafts.draft_evidence(store, draft, now, released_rule=released_rule)
+    problems = drafts.review(draft.text, draft.platform, voice.load(store), evidence, media=draft.media,
+                             title=draft.title, own=draft.own)
+    if set(draft.source_item_ids) - {source.id for source in evidence}:
+        problems += ("A source is no longer available to quote.",)
+    return problems
+
+
 def _hold_if_source_changed(store: MediaStore, row: Row, draft: Draft, now: datetime) -> bool:
     if not draft.source_item_ids:
         return False
@@ -495,11 +508,7 @@ def _hold_if_source_changed(store: MediaStore, row: Row, draft: Draft, now: date
     approval = conn.execute("SELECT released_rule_json FROM media_post_approvals WHERE id = ?",
                             (row["approval_id"],)).fetchone()
     released_rule = tuple(json.loads(approval[0])) if approval and approval[0] else None
-    evidence = drafts.draft_evidence(store, draft, now, released_rule=released_rule)
-    problems = drafts.review(draft.text, draft.platform, voice.load(store), evidence, media=draft.media,
-                             title=draft.title, own=draft.own)
-    if len(evidence) != len(draft.source_item_ids):
-        problems += ("A source is no longer available to quote.",)
+    problems = source_problems(store, draft, now, released_rule=released_rule)
     if not problems:
         return False
     conn.execute("UPDATE media_deliveries SET state = 'cancelled' WHERE id = ?", (row["id"],))

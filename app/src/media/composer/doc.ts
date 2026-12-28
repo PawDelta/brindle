@@ -32,6 +32,8 @@ export interface PostDoc {
   /* The posts after the first, when the post is a thread. */
   thread: string[];
   wants?: Wants;
+  /* The source items Media drafted the words from; a duplicate carries them too. */
+  sourceItemIds?: string[];
   targets: Target[];
   /* The picture, video, title and link a single network was drafted with, where they differ from network to network
      (the morning review). A network not listed uses `media`, `title` and `link`. */

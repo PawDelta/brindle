@@ -969,6 +969,24 @@ def test_failed_email_version_drafting_preserves_the_post(mailchimp, monkeypatch
     assert listed["email"]["id"] == version["id"] and listed["slots"][0]["platform"] == "email"
 
 
+def test_an_email_made_from_a_source_drafted_post_follows_the_sources_rule(mailchimp, monkeypatch):
+    store, _ = mailchimp
+    add_story(store, "release", STORY)
+    [item] = [row["id"] for row in store.conn.execute("SELECT id FROM media_source_items")]
+    post = calendar.save(store, None, {"text": STORY, "date": "2026-12-18", "status": "draft", "slots": [],
+                                       "sourceItemIds": [item]}, Clock())
+    monkeypatch.setattr(routes_media_email, "_writer", lambda store: Newsletter())
+    version = routes_media_email.post_version(store, Clock(), {}, {
+        "kind": "post", "accountId": "mailchimp", "parentId": post["id"], "revision": post["revision"]})
+    store.conn.execute("UPDATE media_sources SET paused = 1")
+    with pytest.raises(ServiceError) as error:
+        calendar.save(store, post["id"], {
+            "text": STORY, "date": post["date"], "revision": post["revision"], "status": "scheduled", "slots": [],
+            "email": {"id": version["id"], "revision": version["revision"]},
+        }, Clock())
+    assert error.value.http_status == 409
+
+
 @pytest.mark.parametrize("skip_email", [False, pytest.param(True, marks=pytest.mark.variant(
     "Skipping the email must leave the social version pending and must never queue the email."))])
 def test_review_decides_an_email_with_its_story_or_skips_it_alone(mailchimp, monkeypatch, skip_email):
