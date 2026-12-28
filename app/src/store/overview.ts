@@ -20,7 +20,7 @@ export const isFailed = (s: SessionDTO) => s.status === "failed";
 export const pausedNow = (session: SessionDTO, root: Pick<AgentDTO, "status"> | null | undefined): boolean =>
   isPaused(session) || (root?.status === "paused" && session.status !== "resuming");
 
-const STOPPED = new Set(["paused", "done", "failed"]);
+const STOPPED = new Set(["paused", "done", "failed", "exited"]);
 
 /* Engine records kept for history must never become stopped worker rows. */
 export const isPastWorker = (a: AgentDTO): boolean => a.dismissed_at != null || a.status === "rewound";
@@ -130,6 +130,7 @@ export function awaitingReview(a: AgentDTO, ws: ReviewFields): string | null {
 
 /* Review states that move on by themselves (pipeline.review_state): checks, a reviewer, or its turn for one. */
 const MOVES_ON = /^(waiting for checks|checks (running|waiting for room)|reviewer running|pending$)/;
+export const MERGE_WITH_SUPERVISOR = "merge with supervisor";
 
 /* service/inbox.py needs_you: why a person must act on the agent's row, or null. With autopilot the supervisor
    reviews, unless the engine says it needs the person ("needs you: ..."). */
@@ -138,8 +139,8 @@ export function needsYouReason(a: AgentDTO, ws: ReviewFields): string | null {
   if (a.status === "failed") return "credentials need attention";
   if (ws.asking === a.id) return "has a question";
   const review = awaitingReview(a, ws);
-  if (!review || MOVES_ON.test(review)) return null;
-  return !ws.autopilot || review.startsWith("needs you:") ? review : null;
+  if (!review || review === MERGE_WITH_SUPERVISOR || MOVES_ON.test(review)) return null;
+  return !ws.autopilot || review.startsWith("needs you:") || review.startsWith("merge failed:") ? review : null;
 }
 
 /* The status its row reads by: stopped on a refused sign-in, it waits on the person like one at a prompt.
