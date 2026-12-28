@@ -439,18 +439,20 @@ def save(store: MediaStore, post_id: str | None, body: dict, clock: Clock, *, la
                      drafts._media_json(media), title or None, json.dumps(sources),
                      drafts.content_hash(stored) if sources else None),
                 )
+            # The slot row marks the draft as calendar copy, so it comes before anything that asks.
+            conn.execute(
+                "INSERT INTO media_calendar_slots (post_id, account_id, requested_at, draft_id) VALUES (?, ?, ?, ?)",
+                (post_id, account, requested.astimezone(timezone.utc).isoformat() if requested else None, draft_id),
+            )
+            if draft_id:
                 earliest = requested or datetime.combine(planned, time.min).astimezone()
                 drafts.record_approval(store, draft_id, revision, stored)
                 delivery = queue.enqueue(store, draft_id, now, earliest=earliest)
                 if delivery is None and not thread:
                     raise ServiceError("conflict", "a matching post is already queued or sent", 409)
-            conn.execute(
-                "INSERT INTO media_calendar_slots (post_id, account_id, requested_at, draft_id) VALUES (?, ?, ?, ?)",
-                (post_id, account, requested.astimezone(timezone.utc).isoformat() if requested else None, draft_id),
-            )
-            # Checked once the slot row marks the draft as calendar copy. Refusing rolls the whole save back.
-            if draft_id and (problems := queue.source_problems(store, queue._draft(conn, draft_id), now)):
-                raise ServiceError("conflict", " ".join(problems), 409)
+                # Refusing rolls the whole save back.
+                if problems := queue.source_problems(store, queue._draft(conn, draft_id), now):
+                    raise ServiceError("conflict", " ".join(problems), 409)
         row = conn.execute("SELECT * FROM media_calendar_posts WHERE id = ?", (post_id,)).fetchone()
         result = _composition(row, conn.execute(_SLOT_ROWS + " WHERE s.post_id = ? ORDER BY s.rowid", (post_id,)).fetchall())
         if linked:

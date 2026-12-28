@@ -9,7 +9,7 @@ from urllib.parse import parse_qs, urlsplit
 
 import pytest
 
-from brindle.media import batch, calendar, files, hosted, onboarding, queue, results, review
+from brindle.media import batch, calendar, drafts, files, hosted, onboarding, queue, results, review, types, voice
 from brindle.media.agent import run_once
 from brindle.media.types import MediaKind, Platform, Receipt
 from brindle.service.errors import ServiceError
@@ -178,12 +178,12 @@ def test_approval_uploads_once_before_due_and_local_dispatch_leaves_it_alone(pos
 def test_a_hosted_post_is_withdrawn_only_while_its_source_disallows_it(posting, monkeypatch, restored):
     store, server, account_id, clock = posting
     store.write_setting("hosted_posting", "1")
-    add_story(store, "release", "A release with café ☕")
-    due = clock.now() + timedelta(hours=1)
-    calendar.save(store, None, {
-        "date": due.date().isoformat(), "status": "scheduled", "text": "A release with café ☕",
-        "slots": [{"accountId": account_id, "dueAt": due.isoformat()}], "sourceItemIds": ["release"],
-    }, clock)
+    story = add_story(store, "release", "Coldframe 2.14 is out.")
+    [draft] = drafts.write_drafts(
+        store, items=[story], accounts=[types.Account(account_id, Platform.X, "@team", dry_run=False)],
+        voice=voice.load(store), writer=Writer(), clock=clock,
+    )
+    batch.approve(store, draft.id, draft.revision, clock)
     hosted.flush(store, clock)
     store.conn.execute("UPDATE media_sources SET paused = 1")
     if restored:
@@ -201,6 +201,29 @@ def test_a_hosted_post_is_withdrawn_only_while_its_source_disallows_it(posting, 
     assert server.withdrawn == server.uploads
     assert _delivery(store)["state"] == "cancelled"
     assert store.conn.execute("SELECT state FROM media_drafts").fetchone()[0] == "embargoed"
+
+
+def test_a_calendar_source_draft_is_never_left_with_the_service(posting, monkeypatch):
+    store, server, account_id, clock = posting
+    store.write_setting("hosted_posting", "1")
+    add_story(store, "release", "A release with café ☕")
+    due = clock.now() + timedelta(hours=1)
+    calendar.save(store, None, {
+        "date": due.date().isoformat(), "status": "scheduled", "text": "A release with café ☕",
+        "slots": [{"accountId": account_id, "dueAt": due.isoformat()}], "sourceItemIds": ["release"],
+    }, clock)
+    hosted.flush(store, clock)
+    # The rule tightens and the service cannot be reached to cancel anything until after the due time.
+    store.conn.execute("UPDATE media_sources SET paused = 1")
+
+    def unreachable(*_):
+        raise ConnectionResetError
+
+    monkeypatch.setattr(server, "request", unreachable)
+    adapter = LocalAdapter()
+    after_due = SimpleNamespace(now=lambda: due + timedelta(hours=1))
+    run_once(store, clock=after_due, writer=Writer(), connectors=[], adapters={account_id: adapter})
+    assert not server.uploads and not adapter.sent
 
 
 @pytest.mark.parametrize(("remote_state", "local_state"), [
