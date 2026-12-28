@@ -75,10 +75,12 @@ def test_model_choice_needs_person_helper_allowed_when_person_asked(db, ws, dist
                  None, time.time())
     db.add_agent(boss)
     a = worker(db, ws)
+    db.add_agent(replace(boss, id="second"))
+    db.update_agent(a.id, parent_id="second")
     payload = {"tool_name": "Agent", "tool_input": {"model": "opus"}}
     visual_offers.person_spoke(db, boss, "Use Opus", typed=True)
     assert agents.handle_hook(db, a.id, "pre-tool", payload) is None
-    visual_offers.person_spoke(db, boss, "Don't use Opus", typed=True)
+    visual_offers.person_spoke(db, db.get_agent("second"), "Don't use Opus", typed=True)
     assert agents.handle_hook(db, a.id, "pre-tool", payload)["hookSpecificOutput"]["permissionDecision"] == "deny"
 
 

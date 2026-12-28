@@ -1268,7 +1268,7 @@ def tier_order(cfg: RepoConfig, weight: str) -> list[str]:
 
 
 def eligible(cfg: RepoConfig, repo_root: str, weight: str, gate=None, *, ceiling: str | None = None,
-             design_heavy: bool = False) -> tuple[list[str], list[str], list[str], dict[str, str]]:
+             design_heavy: bool = False, standing_fable: bool = False) -> tuple[list[str], list[str], list[str], dict[str, str]]:
     """(order, remaining, skipped, over) for a ``weight`` task: the tier's
     candidates in routing's order under the ceiling (``ceiling``, else the
     repo's ``max_weight``), those it can run now, why each other was
@@ -1285,7 +1285,7 @@ def eligible(cfg: RepoConfig, repo_root: str, weight: str, gate=None, *, ceiling
     if effective_ceiling:
         order = [n for n in order if weight_order[profile_weight(n, cfg, repo_root)] <= weight_order[effective_ceiling]]
     for name in order:
-        if not cfg.routing_allows(name, design_heavy):
+        if not cfg.routing_allows(name, design_heavy, standing_fable=standing_fable):
             skipped.append(f"Fable is reserved for design-heavy tasks, skipped {name}")
             continue
         why = _unavailable(name, cfg, repo_root, gate, weight)
@@ -1360,7 +1360,7 @@ def _route_by_weight(db: DB, cfg: RepoConfig, repo_root: str, weight: str, task:
     ``agent``: who does the task (an agent profile, joined to the pick at
     launch); its runnable ``agent_models`` pins take priority over a size
     preference. The learner weighs the remaining automatic choices."""
-    from brindle import cascade, learning, policy as pol, routing_goal
+    from brindle import cascade, learning, model_choice, policy as pol, routing_goal
 
     own_order = (cfg.agent_models.get(agent, {}).get(weight) or None) if agent else None
     locked = cfg.routing_rules is False and (bool(cfg.routing_locked.get(weight)) or own_order is not None)
@@ -1394,6 +1394,7 @@ def _route_by_weight(db: DB, cfg: RepoConfig, repo_root: str, weight: str, task:
     except Exception:  # noqa: BLE001 - no learner: the table's order stands
         learner = False
     found = cascade.workers(cfg, library, weight, gate=gate, ceiling=ceiling, design_heavy=design_heavy,
+                            standing_fable=model_choice.standing_fable(db, repo_root, weight),
                             **({"provider": pin} if pin else {}),
                             after=after or (), weights=goal, policy=refusal, full=learner, agent=agent,
                             **({"availability": ctx.get("availability") or availability}
@@ -1906,8 +1907,9 @@ def choose_profile(db: DB, caller_id: str, repo_root: str, requested: str | None
             context = {"workspace": workspace, "resolved": model_fields(candidate)} if workspace else {}
             return not _unavailable(candidate, cfg, repo_root, weight=tier, **context)
 
+        standing_fable = model_choice.standing_fable(db, repo_root, weight)
         replacement = next((n for n in cascade.on_provider(alternatives, repo_root, pin) if n != name and
-                            cfg.routing_allows(n, design_heavy) and
+                            cfg.routing_allows(n, design_heavy, standing_fable=standing_fable) and
                             (not ceiling or weight_order[profile_weight(n, cfg, repo_root)] <= weight_order[ceiling]) and
                             available(n)), None)
         if replacement is None:

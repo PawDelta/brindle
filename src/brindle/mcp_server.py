@@ -1453,7 +1453,7 @@ async def handoff(
     qa; see list_agent_profiles), which with `weight` runs on the model
     routing picks for that size, or a custom pinned profile. Leave it out
     and pass weight to let brindle pick. Only name a built-in model if the
-    person requested it in this session's Brindle app chat, with their exact words in asked.
+    person has a standing choice for it in this repo.
     When empty, the current unverified milestone's worker is used,
     else `weight` routes to an available worker, else the repo's default agent.
 
@@ -1649,7 +1649,7 @@ async def assign(
     qa; see list_agent_profiles), which with `weight` runs on the model
     routing picks for that size, or a custom pinned profile. Leave it out
     and pass weight to let brindle pick. Only name a built-in model if the
-    person requested it in this session's Brindle app chat, with their exact words in asked.
+    person has a standing choice for it in this repo.
     When empty, the current unverified milestone's worker is used,
     else `weight` routes to an available worker, else the repo's default agent.
 
@@ -2318,12 +2318,15 @@ def list_agent_profiles() -> str:
             if cfg.skip_unrunnable and (reason := model_access.profile_unrunnable(p, here.repo_root)):
                 skipped.append(f"{p.name} ({p.provider}): {reason}")
                 continue
-            lines = model_lines if model_choice.named_model(p.name, here.repo_root) else pinned_lines
-            lines.append(f"{p.name} ({p.provider}): {p.description}")
+            model = model_choice.named_model(p.name, here.repo_root)
+            lines = model_lines if model else pinned_lines
+            standing = (" [standing choice]" if model and p.provider not in cfg.exclude_providers
+                        and model_choice.standing(db, here.repo_root, model) else "")
+            lines.append(f"{p.name} ({p.provider}){standing}: {p.description}")
     return "\n".join([
         "Agents (pass as agent_profile with a weight; it runs on the model routing picks for that size):",
         *agent_lines, "", "Other profiles:", *pinned_lines, "",
-        "Built-in models (only with the person's request in asked):", *model_lines,
+        "Built-in models (explicit selection requires a standing choice for this repo):", *model_lines,
         *(["", "Skipped models:", *skipped] if skipped else [])])
 
 
@@ -2399,7 +2402,7 @@ async def request_review(workspace: str, focus: str | None = None, profile: str 
     this MCP server exits first). focus: anything the reviewer should look
     at especially.
     Omit profile to use the repo's reviewer routing. A built-in model in
-    profile requires the person's exact request in asked.
+    profile requires a standing choice from the person for this repo.
     repo: look the workspace up in that attached repo (alias or
     path); the reviewer and checks are that repo's own.
     """
@@ -2571,7 +2574,7 @@ async def rewind_agent(agent_id: str, to: int, agent_profile: str = "", note: st
     turns 1..`to`, and your `note` (what to do differently). Works for every
     provider, Codex included. agent_profile: run the fresh worker with a
     different profile (default: the same one). A built-in model requires
-    the person's exact request in asked. The new worker reports to you
+    a standing choice from the person for this repo. The new worker reports to you
     like an assign: its result arrives as a message. Use it when a worker
     went down a wrong path: cheaper than starting over, and the good turns
     are kept."""
@@ -2645,8 +2648,8 @@ def set_goal(goal: str, milestones: list[_GoalMilestone], detail: str | None = N
     {"title": ..., "check": ..., "detail": ..., "profile": ..., "repo": ...}. Include
     summary: a few words (at most 30 characters) naming the goal for the sidebar's single-line session label. The optional
     profile names the default worker profile for `assign` while that milestone
-    is the current one. A built-in model requires the person's exact request
-    in asked. Use weight when assigning to route by job size. Each check is a shell command
+    is the current one. A built-in model requires the person's standing choice
+    for this repo. Use weight when assigning to route by job size. Each check is a shell command
     brindle runs from the root of your checkout; it must exit 0 only when that
     milestone is done (e.g. "uv run pytest tests/test_settings.py -q"). A check
     for a repo attached to the session runs in that repo's checkout: give its

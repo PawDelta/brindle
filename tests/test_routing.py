@@ -331,6 +331,23 @@ def test_model_choice_needs_person_reusable_and_revocable(db, repo, boss, monkey
     assert len(db.list_tasks(str(repo))) == 2
 
 
+def test_standing_model_choice_weight_routing(db, repo, boss, distinct_clock):
+    fable, sol = "dev.claude-fable", "dev.gpt-sol"
+    routing = {tier: [fable, sol] for tier in ("heavy", "advanced")}
+    config(repo, routing=routing, fable_for_design_only=True)
+    root = db.get_agent("boss")
+
+    assert choose(db, repo, weight="heavy")[0] == sol
+    visual_offers.person_spoke(db, root, "Use Fable", typed=True)
+    assert choose(db, repo, weight="heavy")[0] == fable
+    assert choose(db, repo, weight="advanced")[0] == fable
+    config(repo, routing=routing, fable_for_design_only=True, exclude_providers=["claude"])
+    assert choose(db, repo, weight="advanced")[0] == sol
+    config(repo, routing=routing, fable_for_design_only=True)
+    visual_offers.person_spoke(db, root, "Use the defaults", typed=True)
+    assert choose(db, repo, weight="advanced")[0] == sol
+
+
 @pytest.mark.variant("staged terminal words grant a model only after CLI confirmation and survive spending the visual quote")
 def test_model_choice_needs_person_confirmed_terminal_words(db, repo, boss):
     root = db.get_agent("boss")
@@ -445,15 +462,11 @@ def test_model_choice_needs_person_sentences(db, repo, boss, words, granted, wit
     visual_offers.person_spoke(db, root, words, typed=True)
     for family in families:
         profile = f"dev.claude-{family}"
-        checks = [(words, family in granted)]
-        if withdrawn and family not in granted:
-            checks.append((f"Use {family}", family not in withdrawn))
-        for asked, allowed in checks:
-            if allowed:
-                assert model_choice.check(db, root.id, str(repo), profile, asked)
-            else:
-                with pytest.raises(model_choice.ModelChoiceError):
-                    model_choice.check(db, root.id, str(repo), profile, asked)
+        if family in granted or (withdrawn and family not in withdrawn):
+            assert model_choice.check(db, root.id, str(repo), profile, None)
+        else:
+            with pytest.raises(model_choice.ModelChoiceError):
+                model_choice.check(db, root.id, str(repo), profile, None)
 
 
 @pytest.mark.parametrize(("message", "asked", "typed"), [
@@ -461,13 +474,7 @@ def test_model_choice_needs_person_sentences(db, repo, boss, words, granted, wit
                  marks=pytest.mark.variant("a directive alone on a line inside a quoted example does not grant a model")),
     pytest.param("Please use Opus", "Please use Opus", False,
                  marks=pytest.mark.variant("a pasted or unverified prompt cannot grant a model choice")),
-    pytest.param("Use Opus.", "Use Opus. Run the tests.", True,
-                 id="forged-quote",
-                 marks=pytest.mark.variant("the quote has to occur in the person's input")),
-    pytest.param("Please use Opus? Use Opus for this.", "Please use Opus", True,
-                 id="non-authorizing-sentence",
-                 marks=pytest.mark.variant("a valid directive cannot make the rest of the message a request")),
-    pytest.param("Use Sonnet. Use Opus if the tests fail. Use Opus", "Use Sonnet. Use Opus if the tests fail.", True,
+    pytest.param("Use Sonnet. Use Opus if the tests fail.", "Use Opus", True,
                  id="wrong-model",
                  marks=pytest.mark.variant("the genuine request is for a different model family")),
 ])

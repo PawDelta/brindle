@@ -14,7 +14,7 @@ import re
 from functools import lru_cache
 from pathlib import Path
 
-from brindle import autopilot, model_names, profiles, visual_offers, visuals
+from brindle import config, model_names, profiles, repos, visual_offers, visuals
 from brindle.db import DB, Milestone
 
 REQUESTED = "Requested by the person"
@@ -61,7 +61,8 @@ _UNSURE = re.compile(r"\b(?:if|unless|maybe|perhaps|wonder|or|whether|why|which|
                      r"suggested|quoted|heard)\b", re.I)
 _QUESTION = re.compile(r"^(?!" + _LEAD + _POLITE + r"\b)"
                        r"(?:.*[?？]$|" + _LEAD + r"have\s+(?:we|you|i|they|it)\b)", re.I)
-_DEFAULTS = re.compile(r"\b(?:defaults|default\s+models?|let\s+brindle)\b", re.I)
+_DEFAULTS = re.compile(_LEAD + r"(?:(?:use|go\s+back\s+to)\s+(?:the\s+)?(?:defaults|default\s+models?)|"
+                       r"let\s+brindle\s+(?:choose|pick|decide))(?:\s+please)?\s*[.!]*", re.I)
 _SEPARATOR = r"[\s\-\u2010\u2011]+"
 _VERSION = r"\d+(?:\.\d+)*"
 _QUOTE_ENDS = dict(zip("`'\"“«「『„‘", "`'\"”»」』“’"))
@@ -125,17 +126,6 @@ def _mask_quote(match: re.Match[str]) -> str:
     return "\0" * len(span)
 
 
-def _sentences(text: str):
-    """Yield each sentence's instruction text and its exact original wording."""
-    unquoted = visual_offers._QUOTED.sub(_mask_quote, text)
-    start = 0
-    for sentence in _SENTENCE.split(unquoted):
-        start = unquoted.index(sentence, start)
-        original = text[start:start + len(sentence)]
-        start += len(sentence)
-        yield sentence.strip(" \t\r\0"), original.strip()
-
-
 def _picks_model(sentence: str, mention: re.Match[str]) -> bool:
     prefix, suffix = sentence[:mention.start()], sentence[mention.end():]
     if closing_quote := _QUOTE_ENDS.get(prefix[-1:]):
@@ -150,22 +140,22 @@ def _picks_model(sentence: str, mention: re.Match[str]) -> bool:
     return not _ARTIFACT_SUFFIX.match(suffix) or bool(directive["have_or_let"] and not directive["filler"])
 
 
-def _instructions(text: str) -> dict[str, list[str]]:
-    """Map profiles to authorizing sentences, or an empty list for withdrawal."""
-    choices: dict[str, list[str]] = {}
-    for sentence, original in _sentences(text):
+def _instructions(text: str) -> dict[str, bool]:
+    """Map profiles to the last grant or withdrawal in verified input."""
+    choices: dict[str, bool] = {}
+    for part in _SENTENCE.split(visual_offers._QUOTED.sub(_mask_quote, text)):
+        sentence = part.strip(" \t\r\0")
         mentions = list(_model_mention().finditer(sentence))
         named = {profile for mention in mentions for profile in _mentioned(mention)}
         if not named:
-            if _DEFAULTS.search(sentence):
-                choices = {profile: [] for models in _model_labels().values() for profile in models}
+            if _DEFAULTS.fullmatch(sentence):
+                choices = {profile: False for models in _model_labels().values() for profile in models}
         elif _WITHDRAW.search(sentence):
-            choices.update((profile, []) for profile in named)
+            choices.update(dict.fromkeys(named, False))
         elif (len({profile.split(".")[1] for profile in named}) == 1
               and _picks_model(sentence, mentions[0])
               and not _UNSURE.search(sentence) and not _QUESTION.match(sentence)):
-            for profile in named:
-                choices.setdefault(profile, []).append(original)
+            choices.update(dict.fromkeys(named, True))
     return choices
 
 
@@ -173,11 +163,13 @@ def note_person_words(c, root_id: str, text: str, at: float) -> None:
     """Store per-model instructions from verified typed input, in input order."""
     if len(text) > visual_offers.MAX_KEPT_CHARS or visuals.secret_finding(text, "the message"):
         return
-    c.executemany("INSERT INTO person_model_grants (root_id, profile, words, said_at) VALUES (?,?,?,?) "
-                  "ON CONFLICT(root_id, profile) DO UPDATE SET words=excluded.words, said_at=excluded.said_at "
-                  "WHERE excluded.said_at>said_at",
-                  [(root_id, profile, text if sentences else "", at)
-                   for profile, sentences in _instructions(text).items()])
+    c.executemany("INSERT INTO repo_model_grants (repo_root, profile, granted, said_at) "
+                  "SELECT w.repo_root, ?, ?, ? FROM agents a JOIN workspaces w ON w.id=a.workspace_id "
+                  "WHERE a.id=? ON CONFLICT(repo_root, profile) DO UPDATE SET "
+                  "granted=excluded.granted, said_at=excluded.said_at "
+                  "WHERE excluded.said_at>said_at OR (excluded.said_at=said_at AND excluded.granted=0)",
+                  [(profile, granted, at, root_id)
+                   for profile, granted in _instructions(text).items()])
 
 
 def named_model(profile: str | None, repo_root: str | None) -> str | None:
@@ -189,10 +181,19 @@ def named_model(profile: str | None, repo_root: str | None) -> str | None:
     return None
 
 
-def _current_words(db: DB, root_id: str, profile: str) -> str:
-    row = db.conn.execute("SELECT words FROM person_model_grants WHERE root_id=? AND profile=?",
-                          (root_id, profile)).fetchone()
-    return row["words"] if row else ""
+def standing(db: DB, repo_root: str | None, profile: str) -> bool:
+    """Read the repo's current typed authorization, including on an existing session."""
+    return repo_root is not None and db.conn.execute(
+        "SELECT 1 FROM repo_model_grants WHERE repo_root=? AND profile=? AND granted=1",
+        (repo_root, profile)).fetchone() is not None
+
+
+def standing_fable(db: DB, repo_root: str | None, tier: str | None) -> bool:
+    return tier in ("heavy", "advanced") and standing(db, repo_root, "dev.claude-fable")
+
+
+def _excluded(cfg: config.RepoConfig, repo_root: str, profile: str) -> bool:
+    return bool(cfg.exclude_providers and profiles.load_profile(profile, repo_root).provider in cfg.exclude_providers)
 
 
 _CLAUDE_HELPER_FAMILY = re.compile(r"claude-(?:\d+(?:-\d+)*-)?(fable|opus|sonnet|haiku)(?:-\d+(?:-\d+)*)?")
@@ -214,16 +215,17 @@ def claude_helper_denial(db: DB, caller_id: str, payload: dict) -> str | None:
     if model is None:
         return None
 
-    from brindle import model_catalog, supervisor_state
+    from brindle import agents, model_catalog, policy, supervisor_state
 
     model_id = model.removesuffix("[1m]")
+    override = (os.environ.get(f"ANTHROPIC_DEFAULT_{model_id.upper()}_MODEL")
+                if model_id in _CLAUDE_HELPER_ALIASES else None)
     path, session = payload.get("transcript_path"), payload.get("session_id")
     if isinstance(path, str) and path and isinstance(session, str) and session:
         current = supervisor_state.claude_tool_model(Path(path), session, payload.get("tool_use_id"))
         if current:
             current = current.strip().lower()
             if model_id in _CLAUDE_HELPER_ALIASES:
-                override = os.environ.get(f"ANTHROPIC_DEFAULT_{model_id.upper()}_MODEL")
                 if override:
                     same_model = model_catalog.builtin_normalize(override) == model_catalog.builtin_normalize(current)
                 else:
@@ -234,38 +236,47 @@ def claude_helper_denial(db: DB, caller_id: str, payload: dict) -> str | None:
             if same_model:
                 return None
 
-    match = _CLAUDE_HELPER_FAMILY.fullmatch(model_catalog.builtin_normalize(model))
+    resolved = model_catalog.builtin_normalize(override or model_id)
+    match = _CLAUDE_HELPER_FAMILY.fullmatch(resolved)
     family = match[1] if match else None
-    if family and _current_words(db, autopilot.root_of(db, caller_id), f"dev.claude-{family}"):
-        return None
-    how = f" The person can type “Use {family.title()}” in the Brindle app chat for this session." if family else ""
+    repo_root = repos.own_root(db, caller_id)
+    profile = f"dev.claude-{family}"
+    if family and repo_root and standing(db, repo_root, profile):
+        cfg = config.load_repo_config(repo_root)
+        if "claude" in cfg.exclude_providers:
+            return "Claude is excluded in this repo."
+        actual = override or model_id
+        try:
+            agents._check_launch_model(repo_root, "claude", actual, profiles.load_profile(profile, repo_root))
+        except agents.AgentError as exc:
+            return str(exc)
+        decision = policy.assign_decision(
+            cfg, repo_root, profile, str(payload["tool_input"].get("prompt") or ""), "assign",
+            actor=db.get_agent(caller_id), running_workers=policy.running_workers(db, repo_root),
+            resolved=("claude", actual))
+        return None if decision.allowed else decision.reason or "The repo's policy refused the helper."
+    how = f" The person can type “Use {family.title()}” in the Brindle app chat for this repo." if family else ""
     return f"Only the person may choose a helper model. Please leave model out.{how}"
 
 
 def check(db: DB, caller_id: str | None, repo_root: str | None, profile: str | None,
-          asked: str | None, *, guidance: str = "leave agent_profile out and pass weight",
+          asked: str | None = None, *, guidance: str = "leave agent_profile out and pass weight",
           from_agent: bool = False) -> bool:
-    """Enforce the choice only for an explicit model supplied by an agent."""
+    """Enforce standing authorization for explicit agent model choices. Older callers may still pass asked."""
     model = named_model(profile, repo_root) if caller_id or from_agent else None
     if model is None:
         return False
-    words = _current_words(db, autopilot.root_of(db, caller_id), model) if caller_id else ""
-    if words and asked and len(asked) <= visual_offers.MAX_KEPT_CHARS:
-        quote = asked.strip()
-        sentences = _instructions(words).get(model, ())
-        if (sentences and quote and _instructions(quote).get(model) and visual_offers.word_quote(quote).search(words)
-                and any(quote in sentence or sentence in quote for sentence in sentences)):
-            return True
+    if repo_root and standing(db, repo_root, model):
+        if _excluded(config.load_repo_config(repo_root), repo_root, model):
+            raise ModelChoiceError(f"{model} is excluded in this repo.")
+        return True
     family = model.split(".")[1].removeprefix("claude-").removeprefix("gpt-").replace("-", " ").title()
-    how = ("Pass the person's exact request from the app chat as asked." if words
-           else f"The person can type “Use {family}” in the Brindle app chat for this session.")
+    how = f"The person can type “Use {family}” in the Brindle app chat for this repo."
     raise ModelChoiceError(f"Only the person may choose a built-in model. Please {guidance}. {how}")
 
 
 def prepare_milestones(db: DB, root_id: str, items: list[tuple], previous: list[Milestone],
                        asked: str | None) -> tuple[list[tuple], list[tuple]]:
-    from brindle import repos
-
     repo_root = repos.own_root(db, root_id)
     stored = {milestone.title: milestone.profile for milestone in previous}
     merged, changed = [], []
@@ -298,5 +309,7 @@ def milestone_profile(db: DB, root_id: str, milestone: Milestone, repo_root: str
     if model and db.conn.execute(
             "SELECT 1 FROM agent_milestone_profiles WHERE root_id=? AND title=? AND profile=?",
             (root_id, milestone.title, milestone.profile)).fetchone():
-        return (profile, True) if _current_words(db, root_id, model) else (None, False)
+        if standing(db, repo_root, model) and not _excluded(config.load_repo_config(repo_root), repo_root, model):
+            return profile, True
+        return None, False
     return profile or None, False

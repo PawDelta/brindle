@@ -78,9 +78,15 @@ This flag is independent of task size: it makes `dev.claude-fable` eligible
 within the task's routing tier without changing its weight. For example,
 `assign(weight="advanced", design_heavy=true, task="Design the shared interfaces")`
 can use Fable; an unmarked advanced task skips it and tries `dev.claude-opus`
-next in the default list. Hosted learning cannot choose Fable for unmarked
-tasks, including tasks without a weight. Explicit agent and milestone profile
-choices still win. Queued assignments retain the profile selected at assignment.
+next in the default list when there is no standing choice for Fable.
+
+Type “Use Fable” in Brindle app chat to authorize Fable across sessions in
+that repo. The supervisor can see standing choices in `list_agent_profiles`
+and select the model directly. Weight routing and hosted learning can also
+consider Fable for heavy and advanced jobs under the repo's routing and policy
+rules. Type “Stop using Fable” to withdraw that choice or “Use the defaults”
+to clear all standing model choices in the repo. Queued assignments retain
+the profile selected at assignment.
 
 ## Profiles (custom agents)
 

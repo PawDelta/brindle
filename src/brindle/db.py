@@ -1505,12 +1505,12 @@ CREATE TABLE IF NOT EXISTS visual_person_turns (
     root_id TEXT PRIMARY KEY REFERENCES agents(id) ON DELETE CASCADE,
     turn INTEGER NOT NULL
 );
-CREATE TABLE IF NOT EXISTS person_model_grants (
-    root_id TEXT NOT NULL REFERENCES agents(id) ON DELETE CASCADE,
+CREATE TABLE IF NOT EXISTS repo_model_grants (
+    repo_root TEXT NOT NULL,
     profile TEXT NOT NULL,
-    words TEXT NOT NULL,
+    granted INTEGER NOT NULL,
     said_at REAL NOT NULL,
-    PRIMARY KEY (root_id, profile)
+    PRIMARY KEY (repo_root, profile)
 );
 CREATE TABLE IF NOT EXISTS agent_milestone_profiles (
     root_id TEXT NOT NULL REFERENCES agents(id) ON DELETE CASCADE,
@@ -3565,6 +3565,19 @@ class DB:
 
     def _migrate(self) -> None:
         """Bring databases created by older versions up to the current schema."""
+        if self._has_schema_object("person_model_grants"):
+            with self.tx() as c:
+                if self._has_schema_object("person_model_grants"):
+                    c.execute("INSERT INTO repo_model_grants "
+                              "SELECT w.repo_root, g.profile, g.words<>'', g.said_at "
+                              "FROM person_model_grants g JOIN agents a ON a.id=g.root_id "
+                              "JOIN workspaces w ON w.id=a.workspace_id "
+                              "WHERE 1 "
+                              "ON CONFLICT(repo_root, profile) DO UPDATE SET "
+                              "granted=excluded.granted, said_at=excluded.said_at "
+                              "WHERE excluded.said_at>said_at OR "
+                              "(excluded.said_at=said_at AND excluded.granted=0)")
+                    c.execute("DROP TABLE person_model_grants")
         self._migrate_agent_waits()
         question_columns = {"answer": "TEXT", "reply_after": "INTEGER", "message_id": "INTEGER",
                             "waiting_prompt": "TEXT"}

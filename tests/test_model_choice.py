@@ -41,6 +41,44 @@ def test_message_box_words_count_at_the_paste(db, repo, boss, monkeypatch):
     assert seen[0].startswith("Dry run")
 
 
+def test_standing_model_choice(db, repo, boss, monkeypatch, distinct_clock):
+    from brindle import model_choice, providers
+
+    first = db.get_agent("boss")
+    second = dataclasses.replace(first, id="second")
+    db.add_agent(second)
+    profile = "dev.claude-fable"
+
+    offers.person_spoke(db, first, "Use Fable", typed=True)
+    monkeypatch.setenv("BRINDLE_AGENT_ID", second.id)
+    monkeypatch.setattr(providers, "unusable", lambda *args: None)
+    assert asyncio.run(mcp_server.assign(profile, "do A", dry_run=True)).startswith("Dry run")
+    assert f"{profile} (claude) [standing choice]" in mcp_server.list_agent_profiles()
+    with pytest.raises(model_choice.ModelChoiceError):
+        model_choice.check(db, second.id, str(repo / "other"), profile, None)
+    offers.person_spoke(db, second, "Stop using Fable", typed=True)
+    with pytest.raises(model_choice.ModelChoiceError):
+        model_choice.check(db, first.id, str(repo), profile, None)
+    assert f"{profile} (claude) [standing choice]" not in mcp_server.list_agent_profiles()
+
+
+def test_standing_model_choice_migrates_legacy_sessions(db, repo, boss):
+    from brindle import model_choice
+
+    db.add_agent(dataclasses.replace(db.get_agent("boss"), id="second"))
+    with db.tx() as c:
+        c.execute("CREATE TABLE person_model_grants (root_id TEXT, profile TEXT, words TEXT, said_at REAL)")
+        c.executemany("INSERT INTO person_model_grants VALUES (?, ?, ?, ?)", [
+            ("second", "dev.claude-opus", "", 2),
+            ("boss", "dev.claude-opus", "Use Opus", 1),
+            ("boss", "dev.claude-fable", "Use Fable", 1),
+        ])
+    db._migrate()
+    assert model_choice.check(db, "second", str(repo), "dev.claude-fable", None)
+    with pytest.raises(model_choice.ModelChoiceError):
+        model_choice.check(db, "second", str(repo), "dev.claude-opus", None)
+
+
 @pytest.mark.parametrize("send", [
     chat_send,
     pytest.param(message_agent, marks=pytest.mark.variant("the queued send path records on its own")),
@@ -62,7 +100,8 @@ def test_grant_follows_a_supervisor_replaced_during_the_send(db, repo, boss, mon
 
     monkeypatch.setattr(identity_lock, "ensure", replaced)
     send(db, {"id": "boss"}, {"text": "use fable", "typed": True})
-    assert [r["root_id"] for r in db.conn.execute("SELECT root_id FROM person_model_grants")] == ["next"]
+    monkeypatch.setenv("BRINDLE_AGENT_ID", "next")
+    assert asyncio.run(mcp_server.assign("dev.claude-fable", "do A", dry_run=True)).startswith("Dry run")
 
 
 @pytest.mark.variant("recording a queued message's words must not also answer an open offer")
