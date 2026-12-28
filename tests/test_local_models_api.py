@@ -280,10 +280,12 @@ def _policy(monkeypatch):
 
 
 @pytest.mark.parametrize("change, code", [
-    (_small, "no_model"),
+    pytest.param(_small, "no_model", marks=pytest.mark.variant(
+        "nothing fits, so there is no automatic choice either; cleanup must still work")),
     (_policy, "policy"),
     (lambda monkeypatch: config.set_user("local_runtime", False), "disabled"),
-    (lambda monkeypatch: config.set_user("local_runtime_extra", {"host": 1}), "settings"),
+    pytest.param(lambda monkeypatch: config.set_user("local_runtime_extra", {"host": 1}), "settings",
+                 marks=pytest.mark.variant("a flag edited in by hand must stop setup and routing, not only a save")),
 ])
 def test_refusals_come_before_setup_and_routing_and_leave_cleanup(repo, machine, monkeypatch, change, code):
     offer = local_models.runtime_status(str(repo)).offer
