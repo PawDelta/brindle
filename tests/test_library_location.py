@@ -95,10 +95,10 @@ def test_local_mode_approval_is_listed_and_nothing_is_sent(db, session, remote, 
         c.execute("INSERT INTO plan_versions (plan_id, version, rev, state, asked_by, asked_at, library_rev)"
                   " VALUES (?, 6, ?, 'asking', 'person', 1, 5)", (p["id"], p["rev"]))
     [listed] = _get(path, AUTH, "drafts=true")[1]["docs"]
-    assert listed["latest_version"] == 6
+    assert (listed["latest_version"], listed["local_approval_number"]) == (None, 6)
     remote.routes[MINE] = [(200, {"docs": [dict(linked_doc, latest_version=8)]})]
     [listed] = _get(path, AUTH, "drafts=true")[1]["docs"]
-    assert listed["latest_version"] == 8
+    assert (listed["latest_version"], listed["local_approval_number"]) == (8, 6)
     remote.routes[MINE] = [(200, {"docs": [linked_doc]})]
     with db.tx() as c:
         c.execute("UPDATE plan_shares SET owner='other' WHERE plan_id=?", (p["id"],))

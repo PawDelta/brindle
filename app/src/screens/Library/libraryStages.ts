@@ -101,10 +101,12 @@ export function versionLine(doc: AnalysisDoc, record?: DesignRecord | null): Ver
   const shown = active.length ? Math.max(...active) : undefined;
   const listNumber = listedVersion(doc);
   const listed = listNumber !== undefined && !withdrawn.has(listNumber) ? listNumber : undefined;
-  const latest = shown ?? listed ?? null;
-  const newerPending = shown !== undefined && listed !== undefined && listed > shown;
+  const remoteLatest = shown ?? listed ?? null;
+  const local = doc.local_approval_number;
+  const latest = local ?? remoteLatest;
+  const newerPending = local === undefined && shown !== undefined && listed !== undefined && listed > shown;
   const archived = versions
-    .filter((v) => latest !== null && v.version < latest && v.state !== "withdrawn")
+    .filter((v) => remoteLatest !== null && latest !== null && v.version < Math.min(remoteLatest, latest) && v.state !== "withdrawn")
     .sort((a, b) => b.version - a.version);
   return { latest, newerPending, archived };
 }

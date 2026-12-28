@@ -1,6 +1,6 @@
 import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
-import type { AnalysisDoc } from "../../api/client";
+import { listedDoc, type AnalysisDoc } from "../../api/client";
 import type { ChatOrderDTO, ChatProposalDTO } from "../../store/chat";
 import { createAppStore } from "../../store/store";
 import { StoreContext } from "../../store/useStore";
@@ -45,6 +45,16 @@ it("a row whose list knows a newer version than its detail says so, and no other
   expect(rowOf("lag").querySelector("[data-state=newer-pending]")?.getAttribute("role")).toBe("status");
   expect(rowOf("lag").querySelector("[data-version]")?.getAttribute("data-version")).toBe("2");
   expect(rowOf("current").querySelector("[data-state=newer-pending]")).toBeNull();
+});
+
+it.each([null, 8])("shows the local approval number when the Library reports version %s", (remoteNumber) => {
+  const local = listedDoc({ doc_id: "mine", latest_version: remoteNumber, local_approval_number: 6 });
+  const detail: DesignRecord = remoteNumber === null
+    ? { design: { versions: [] } }
+    : { design: { latest_version: remoteNumber, versions: [{ version: remoteNumber, rev: 10, state: "asking" }] } };
+  renderList([local], new Map([[local.id, detail]]));
+  expect(rowOf(local.id).querySelector("[data-field=version] [data-version]")?.getAttribute("data-version")).toBe("6");
+  expect(rowOf(local.id).querySelector("[data-state=newer-pending]")).toBeNull();
 });
 
 const signedIn = (sub: string) => ({ on: true, org: "org_a", link: "live" as const, me: { sub }, conversations: [] });

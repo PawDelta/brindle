@@ -975,7 +975,8 @@ interface WireListedDoc {
   plan_repo?: string;
   local_only?: boolean;
   version?: number;
-  latest_version?: number;
+  latest_version?: number | null;
+  local_approval_number?: number;
   title?: string;
   summary?: string;
   kind?: string;
@@ -1047,7 +1048,9 @@ export interface AnalysisDoc {
   category?: string;
   version?: number;
   /* The plan's newest frozen version (Version N), when the server counts them: absent before its first. */
-  latest_version?: number;
+  latest_version?: number | null;
+  /* The approval number of this account's linked plan on this machine. */
+  local_approval_number?: number;
   created_at?: number;
   updated_at?: number;
   created_by?: string;
