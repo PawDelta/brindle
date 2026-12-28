@@ -1736,7 +1736,7 @@ def spawn(
         else:
             from brindle import visual_offers
 
-            visual_offers.person_spoke(db, agent, raw_task)
+            visual_offers.person_spoke(db, agent, raw_task, launch=True)
     if agent.weight:
         db.update_agent(agent_id, weight=agent.weight)
     if plan_first and provider.launches_process and mode in ("handoff", "assign"):

@@ -85,17 +85,19 @@ def _continue(db: DB, root: Agent) -> None:
 
 def _rival(db: DB, root_id: str, plan_id: str) -> bool:
     """Whether session ``root_id`` has, or gets back when continued (plans.reopen_with_session),
-    another plan the person hasn't approved: a session holds one at a time."""
-    rows = db.conn.execute("SELECT id, state FROM plans WHERE root_id=? ORDER BY created_at DESC", (root_id,)).fetchall()
-    return any(r["id"] != plan_id and (r["state"] in plans.HOLDING or i == 0 and r["state"] == plans.CLOSED)
-               for i, r in enumerate(rows))
+    another plan the person hasn't approved, and plan ``plan_id`` isn't one of those with it: a
+    plan left closed isn't put back beside them."""
+    mine = {r["id"] for r in plans.closed_with_session(db.conn, root_id)} | {r["id"] for r in db.conn.execute(
+        f"SELECT id FROM plans WHERE root_id=? AND state IN ({','.join('?' * len(plans.HOLDING))})",
+        (root_id, *plans.HOLDING))}
+    return bool(mine) and plan_id not in mine
 
 
 def _owner(db: DB, root: Agent | None, plan_id: str, *, reopens: bool) -> str:
     """Which session takes the plan: its own, still ``RUNNING`` or to be ``CONTINUED``, or a
     ``NEW`` one. Refused, with nothing started, when its own runs but can't take it.
-    ``reopens``: the plan becomes the session's unapproved one (Send back), so it can't have
-    another. Comparing leaves the plan approved: another open plan doesn't matter."""
+    ``reopens``: the plan becomes unapproved again (Send back), which :func:`_rival` can rule
+    out. Comparing leaves the plan approved: another open plan doesn't matter."""
     if root is None:
         return NEW
     moved = db.mark(root.id, sessions.TRANSFERRED_TO) is not None

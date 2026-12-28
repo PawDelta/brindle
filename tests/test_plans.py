@@ -622,7 +622,7 @@ def test_a_failed_verdict_leaves_nothing_behind_and_a_failed_push_loses_nothing(
         raise agents.AgentError("not running")
     monkeypatch.setattr(agents, "flush", unreachable)
     assert plans.decide(db, pid, 1, False, **redirect)["state"] == "redirected"
-    assert plans.get(db, pid)["visual"]["answer"]["option"] == "redirect" and grants() == [1]
+    assert plans.get(db, pid)["visual"]["answer"]["option"] == "redirect" and grants() == [0]
     [verdict] = messages(db)[len(before):]
     assert "Repo file first." in verdict
     with pytest.raises(ServiceError, match="already decided"):
@@ -1263,21 +1263,87 @@ def test_plan_is_ready_when_the_person_asks_and_the_first_proposal_fills_it(db, 
     assert started == ["anything"]
 
 
-def test_asking_again_shows_the_open_plan_and_makes_no_second(db, session):
+def test_session_creates_multiple_plans(db, session):
+    """Each fresh ask makes a plan of its own beside the open ones: revised by its id, holding its own work."""
+    boss, started = session
+    split = [{"id": "schema", "title": "Schema", "test": "true"}]
+    state = lambda pid: (lambda p: (p["state"], p["rev"]))(plans.get(db, pid))  # noqa: E731
+    ids = lambda: [r["id"] for r in db.conn.execute(  # noqa: E731
+        "SELECT id FROM plans WHERE root_id='boss' AND state IN ('writing','open') ORDER BY rowid")]
+
+    asked = time.time()
+    visual_offers.person_spoke(db, boss, "Make a planning doc.", said_at=asked)
+    first = mcp_server.propose_plan(PLAN, split=split).split()[2]
+    with pytest.raises(ToolError, match=first):
+        mcp_server.propose_plan("# Unasked\n\n## Goal\n\nNobody asked.")
+    # Two more asks reach brindle together, both sent before either has its plan.
+    sent = asked + 1
+    visual_offers.person_spoke(db, boss, "Make a planning doc.", said_at=sent)
+    visual_offers.person_spoke(db, boss, "Write a plan for billing.", said_at=sent + 1)
+    second, third = ids()[1:]
+    assert mcp_server.propose_plan("# Billing\n\n## Goal\n\nInvoices.", split=split, plan_id=third).split()[2] == third
+    assert [state(pid) for pid in (first, second, third)] == [("open", 1), ("writing", 0), ("open", 1)]
+    # Revising one spends nothing another plan needs, and changes no other.
+    mcp_server.propose_plan(PLAN + "\n\nRevised.", split=split, plan_id=first)
+    assert mcp_server.propose_plan("# Search\n\n## Goal\n\nFind things.", split=split).split()[2] == second
+    assert [state(pid) for pid in (first, second, third)] == [("open", 2), ("open", 1), ("open", 1)]
+
+    # The same messages reported again open nothing and leave no request to spend.
+    for text, at in (("Make a planning doc.", asked), ("Make a planning doc.", sent), ("Write a plan for billing.", sent + 1)):
+        visual_offers.person_spoke(db, boss, text, said_at=at)
+    assert ids() == [first, second, third]
+    with pytest.raises(ToolError, match=first):
+        mcp_server.propose_plan("# Unasked\n\n## Goal\n\nNobody asked.")
+
+    for pid, task in ((first, "presets"), (third, "invoices")):
+        assert f"behind plan {pid}" in asyncio.run(mcp_server.assign("developer", task, plan_worker=f"{pid}:schema"))
+    # Work for the session's goal waits while any plan is open.
+    assert "behind plans" in asyncio.run(mcp_server.assign("developer", "the goal's own", **work(db)))
+    assert [plans.holding_count(db, "boss", pid) for pid in (first, second, third)] == [2, 1, 2]
+    # Building one plan starts its work alone; cancelling another holds only that plan's for the supervisor.
+    plans.decide(db, third, 1, True, approval=PERSON_IN_APP, then_build=True)
+    assert started == ["invoices"] and ids() == [first, second]
+    plans.cancel(db, first, 2, person=True)
+    held = {t.task_text for t in db.list_tasks() if db.cancelled_hold(t.id)}
+    assert held == {"presets"} and started == ["invoices"]
+    plans.decide(db, second, 1, True, approval=PERSON_IN_APP, then_build=True)
+    assert started == ["invoices", "the goal's own"]
+
+
+@pytest.mark.variant("the prompt a session starts with is reported again by its CLI's hook: one ask made two plans")
+def test_the_launch_prompts_second_report_opens_no_second_plan(db, repo, monkeypatch):
+    from brindle import workspaces
+    from brindle.service import sessions
+
+    monkeypatch.setenv("BRINDLE_VISUALS", "1")
+    monkeypatch.setattr(agents, "_launch", lambda *args, **kwargs: None)
+    boss = sessions.launch(db, workspaces.adopt_root(db, str(repo)), provider="claude",
+                           prompt="Make a planning doc.").agent
+    plans.propose(db, boss, PLAN)
+    count = lambda: db.conn.execute("SELECT COUNT(*) FROM plans").fetchone()[0]  # noqa: E731
+
+    agents.handle_hook(db, boss.id, "prompt-submit", {"prompt": "Make a planning doc."})
+    assert count() == 1
+    agents.handle_hook(db, boss.id, "prompt-submit", {"prompt": "Make a planning doc."})     # typed again: a new ask
+    assert count() == 2
+
+
+@pytest.mark.variant("continuing a session reopened only its newest plan and lost the others")
+def test_a_continued_session_gets_all_its_open_plans_back(db, session):
     boss, _ = session
-    visual_offers.person_spoke(db, boss, "Make a planning doc.")
-    pid = mcp_server.propose_plan(PLAN).split()[2]
-    with pytest.raises(ToolError, match="still open"):
-        mcp_server.propose_plan(PLAN)                   # one plan per session
-    shown = []
-    from brindle import bus
-    real = bus.publish
-    with patch.object(bus, "publish", lambda db_, kind, **kw: (shown.append((kind, kw.get("visual"))), real(db_, kind, **kw))[1]):
-        visual_offers.person_spoke(db, boss, "Make a new planning doc.")
-    assert ("plan.requested", pid) in shown           # the same plan is put in front of the person
-    assert db.conn.execute("SELECT COUNT(*) FROM plans WHERE root_id='boss'").fetchone()[0] == 1
-    assert mcp_server.propose_plan(PLAN + "\n\nRevised.", plan_id=pid).split()[2] == pid
-    assert plans.get(db, pid)["rev"] == 2
+    made = []
+    for text in ("Make a planning doc.", "Write a plan for billing.", "Write a plan for search."):
+        visual_offers.person_spoke(db, boss, text)
+        made.append(mcp_server.propose_plan(PLAN).split()[2])
+    plans.decide(db, made[2], 1, True, approval=PERSON_IN_APP, then_build=True)
+    states = lambda: [plans.get(db, pid)["state"] for pid in made]  # noqa: E731
+
+    plans.close_with_session(db, "boss")
+    assert states() == ["closed", "closed", "approved"]
+    receipt = plans.reopen_with_session(db, "boss")
+    assert states() == ["open", "open", "approved"]
+    plans.restore_closed_after_failed_resume(db, receipt)
+    assert states() == ["closed", "closed", "approved"]
 
 
 def test_only_the_person_decides_and_only_when_they_asked(db, session, monkeypatch):

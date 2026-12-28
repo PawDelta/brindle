@@ -1870,33 +1870,29 @@ def plan_work(db: DB, t: Task, plan_id: str) -> bool:
     work (assign's outside_plan) is not, whatever goal row it gained since:
     the fast path gives it a small-fix row. Separate from every plan, not
     only the one open when it was assigned."""
-    linked = db.conn.execute("SELECT 1 FROM plan_tasks WHERE plan_id=? AND task_id=?", (plan_id, t.id)).fetchone()
-    if linked is not None:
-        return True
-    alongside = db.conn.execute("SELECT 1 FROM plan_alongside WHERE task_id=?", (t.id,)).fetchone()
-    return alongside is None and db.task_milestone(t.id) is not None
+    from brindle import plans
+
+    return plans.is_plan_work(db, t.id, plan_id)
 
 
 def open_plan_holds(db: DB, t: Task) -> bool:
-    """Whether the session's open plan (or unanswered offer to plan first) holds ``t``, or its part of
+    """Whether an open plan of the session (or unanswered offer to plan first) holds ``t``, or its part of
     a plan built by several people can't start here yet (``plan_parts.waits``)."""
     from brindle import autopilot, plan_parts, plans
 
     if plan_parts.waits(db, t) is not None:
         return True
-    held = plans.holding(db, autopilot.root_of(db, t.caller_id))
-    if held is None:
-        return False
-    return "id" not in held or plan_work(db, t, held["id"])
+    return plans.holding(db, autopilot.root_of(db, t.caller_id), t.id) is not None
 
 
-def build_gate_refusal(db: DB, caller_id: str) -> str | None:
-    """Why ``caller_id`` may not give out the plan's own work, while its
-    session's plan is waiting on required reviewers (brindle.plans.gate);
-    None otherwise. Work outside the plan isn't asked (assign's outside_plan)."""
+def build_gate_refusal(db: DB, caller_id: str, plan_id: str | None = None) -> str | None:
+    """Why ``caller_id`` may not give out plan ``plan_id``'s own work (None: work
+    behind every open plan of its session), while the plan is waiting on required
+    reviewers (brindle.plans.gate); None otherwise. Work outside the plan isn't
+    asked (assign's outside_plan)."""
     from brindle import autopilot, plans
 
-    plan = plans.gate_shut(db, autopilot.root_of(db, caller_id))
+    plan = plans.gate_shut(db, autopilot.root_of(db, caller_id), plan_id)
     if plan is None:
         return None
     return (f"Not started: plan {plan['id']}'s build gate is closed. {plan['gate']['reason']} "

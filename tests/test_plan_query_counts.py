@@ -119,23 +119,23 @@ def test_get_plan_counts_five_held_tasks_in_one_lookup(db, session, monkeypatch)
     db.set_task_milestone("unrelated-elsewhere", "Org presets")
 
     queries, lookups, daemon_calls = [], [], []
-    holding = plans.holding
+    holding_count = plans.holding_count
 
     def read_db():
         current = DB()
         current.conn.set_trace_callback(queries.append)
         return current
 
-    def read_holding(db_, root):
+    def count_held(db_, root, plan_id):
         lookups.append(root)
-        return holding(db_, root)
+        return holding_count(db_, root, plan_id)
 
     def app_connected():
         daemon_calls.append(True)
         return False
 
     monkeypatch.setattr(routes_read, "DB", read_db)
-    monkeypatch.setattr(plans, "holding", read_holding)
+    monkeypatch.setattr(plans, "holding_count", count_held)
     monkeypatch.setattr(holds, "app_connected", app_connected)
     with TestClient(build_app(TOKEN), headers=AUTH) as client:
         response = client.get(f"/v1/plans/{pid}")
