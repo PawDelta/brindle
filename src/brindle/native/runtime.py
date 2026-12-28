@@ -113,13 +113,20 @@ def best_model(memory_gb: float) -> ModelSpec | None:
                key=lambda spec: (spec.name == PREFERRED_MODEL, spec.min_memory_gb), default=None)
 
 
-def setup_model(memory_gb: float) -> ModelSpec | None:
-    """Choose the routing profile for setup, independently of the custom file size."""
+def setup_model(memory_gb: float, name: str | None = None) -> ModelSpec | None:
+    """Choose the routing profile for setup, independently of the custom file size.
+    ``name``: the built-in model the person chose instead, None if it doesn't fit."""
     from brindle.config import user_settings
 
     if user_settings().get("local_runtime_model_path") is not None:
+        if name not in (None, PREFERRED_MODEL):
+            raise ValueError("Your own model file is used in place of the built-in models. "
+                             "Clear local_runtime_model_path to run another one")
         return MODELS[PREFERRED_MODEL]
-    return best_model(memory_gb)
+    if name is None:
+        return best_model(memory_gb)
+    spec = MODELS.get(name)
+    return spec if spec is not None and spec.min_memory_gb <= memory_gb else None
 
 
 @dataclass(frozen=True)
@@ -154,11 +161,13 @@ def _custom_file(value: object, setting: str) -> tuple[Path | None, os.stat_resu
     return path, info
 
 
-def selection(model: str) -> Selection:
-    """Resolve the user's launch choice and identify exactly what the server should serve."""
+def selection(model: str, user: dict | None = None) -> Selection:
+    """Resolve the user's launch choice and identify exactly what the server should serve.
+    ``user``: settings to check before they are saved, in place of the saved ones."""
     from brindle.config import user_settings
 
-    user = user_settings()
+    if user is None:
+        user = user_settings()
     weights, weights_info = _custom_file(user.get("local_runtime_model_path"), "local_runtime_model_path")
     lora, lora_info = _custom_file(user.get("local_runtime_lora_path"), "local_runtime_lora_path")
     extra = user.get("local_runtime_extra")

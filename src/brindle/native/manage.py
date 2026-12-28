@@ -12,7 +12,7 @@ from contextlib import ExitStack, contextmanager
 from dataclasses import dataclass
 from pathlib import Path
 
-from brindle import config, filelock, procs, safe_dir
+from brindle import check_share, config, filelock, procs, safe_dir
 from brindle.native import runtime, serve
 
 _FILES = dict[Path, os.stat_result]
@@ -36,13 +36,44 @@ def _info(root: safe_dir.Dir, path: Path) -> os.stat_result | None:
         return None
 
 
-def _running() -> bool:
+def _servers() -> list[int]:
+    """The pids of the recorded llama-servers that run, or may: one whose birth
+    can't be told counts."""
+    found = []
     for host, (pid, birth) in serve._records(strict=True).items():
         if serve.is_llama(host) and procs.alive(pid):
             actual = procs.birth_of(pid, steady=True) if birth else None
             if actual is None or actual == birth:
-                return True
-    return False
+                found.append(pid)
+    return found
+
+
+def _served(pids: list[int]) -> frozenset[str] | None:
+    """The models whose downloads these servers were started on, by their own
+    command lines: settings may have changed since. None when one can't be told."""
+    served = set()
+    for pid in pids:
+        try:
+            command = serve._command_line(pid)
+        except (OSError, RuntimeError, subprocess.SubprocessError):
+            return None
+        if " --model " not in command:
+            return None
+        for name, spec in runtime.MODELS.items():
+            folder = runtime._model_dir(spec)
+            if any(f"{path}{os.sep}" in command for path in (folder, folder.resolve())):
+                served.add(name)
+    return frozenset(served)
+
+
+def _memory(pids: list[int]) -> int | None:
+    """The resident bytes of these servers, the weights they loaded included."""
+    if not pids:
+        return 0
+    processes = check_share.process_memory()
+    if any(pid not in processes for pid in pids):
+        return None
+    return sum(processes[pid][2] for pid in pids)
 
 
 def _model_dirs() -> dict[str, Path]:
@@ -205,16 +236,30 @@ def _size(files: _FILES) -> int:
     return sum(info.st_size for info in files.values())
 
 
+def _only(files: _FILES, model: str | None) -> _FILES:
+    """The files of one model's download; all of them, the engine's too, for None."""
+    if model is None:
+        return files
+    folder = _model_dirs()[model]
+    return {path: info for path, info in files.items() if path.is_relative_to(folder)}
+
+
 @dataclass(frozen=True)
 class Inventory:
     files: _FILES
     engine: bool
     models: dict[str, bool]
     running: bool               # the llama-server brindle recorded starting
+    in_use: frozenset[str] | None = frozenset()     # the models it runs on; None: can't be told
+    memory: int | None = 0      # resident bytes of what runs; None: can't be told
 
     @property
     def size(self) -> int:
         return _size(self.files)
+
+    def model_size(self, name: str) -> int:
+        """Bytes on disk for one model, an unfinished download included."""
+        return _size(_only(self.files, name))
 
 
 def inventory() -> Inventory:
@@ -225,7 +270,8 @@ def inventory() -> Inventory:
                 files, engine, models = {}, False, dict.fromkeys(runtime.MODELS, False)
             else:
                 files, engine, models = _inventory(root, _model_dirs())
-        return Inventory(files, engine, models, _running())
+        servers = _servers()
+        return Inventory(files, engine, models, bool(servers), _served(servers), _memory(servers))
     except _FAILURES:
         raise RuntimeFilesError("unreadable", "Could not read local runtime status.") from None
 
@@ -250,6 +296,7 @@ class Removal:
     """The verified downloads a person is asked about, as they were when asked."""
     files: _FILES
     candidates: _FILES          # ``files`` and what looked like a download but isn't one
+    model: str | None = None    # only this model's download; None: everything
 
     @property
     def size(self) -> int:
@@ -257,14 +304,17 @@ class Removal:
 
 
 @contextmanager
-def _stopped(failure: RuntimeFilesError) -> Iterator[tuple[safe_dir.Dir | None, dict[str, Path]]]:
-    """The runtime folder with every lock held and no server running. Any other
-    error inside is ``failure``."""
+def _stopped(failure: RuntimeFilesError,
+             model: str | None) -> Iterator[tuple[safe_dir.Dir | None, dict[str, Path]]]:
+    """The runtime folder with every lock held and no server running (for one
+    ``model``: none that runs on it, or may). Any other error inside is ``failure``."""
     try:
         with _root() as root, ExitStack() as stack:
             models = {} if root is None else stack.enter_context(_locked(root))
-            if root is not None and _running():
-                raise RuntimeFilesError("running", "Stop the Brindle llama-server before removing its downloads.")
+            if root is not None and (servers := _servers()):
+                served = _served(servers)
+                if model is None or served is None or model in served:
+                    raise RuntimeFilesError("running", "Stop the Brindle llama-server before removing its downloads.")
             yield root, models
     except BlockingIOError:
         raise RuntimeFilesError("busy", "The local runtime is busy.") from None
@@ -272,22 +322,23 @@ def _stopped(failure: RuntimeFilesError) -> Iterator[tuple[safe_dir.Dir | None, 
         raise failure from None
 
 
-def plan_removal() -> Removal:
-    """The downloads :func:`apply_removal` would delete. Raises RuntimeFilesError."""
-    with _stopped(RuntimeFilesError("unreadable",
-                                    "Could not inspect the local runtime downloads safely.")) as (root, models):
+def plan_removal(model: str | None = None) -> Removal:
+    """The downloads :func:`apply_removal` would delete: all of them, or only
+    ``model``'s. Raises RuntimeFilesError."""
+    with _stopped(RuntimeFilesError("unreadable", "Could not inspect the local runtime downloads safely."),
+                  model) as (root, models):
         if root is None:
-            return Removal({}, {})
-        candidates = _removable(_inventory(root, models)[0])
-        return Removal(_verified_downloads(root, models, candidates), candidates)
+            return Removal({}, {}, model)
+        candidates = _only(_removable(_inventory(root, models)[0]), model)
+        return Removal(_verified_downloads(root, models, candidates), candidates, model)
 
 
 def apply_removal(plan: Removal) -> None:
     """Delete exactly what ``plan`` names, if nothing changed since it was made and
-    no server runs. Raises RuntimeFilesError."""
-    with _stopped(RuntimeFilesError("incomplete",
-                                    "Could not finish removing the local runtime downloads.")) as (root, models):
-        current = {} if root is None else _removable(_inventory(root, models)[0])
+    no server runs on it. Raises RuntimeFilesError."""
+    with _stopped(RuntimeFilesError("incomplete", "Could not finish removing the local runtime downloads."),
+                  plan.model) as (root, models):
+        current = {} if root is None else _only(_removable(_inventory(root, models)[0]), plan.model)
         if root is None or {p: runtime._fingerprint(s) for p, s in current.items()} != {
             p: runtime._fingerprint(s) for p, s in plan.candidates.items()
         }:

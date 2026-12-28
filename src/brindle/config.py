@@ -993,6 +993,15 @@ def update_user(key: str, change, *, opt_out: bool = False) -> Path:
     return path
 
 
+def update_user_together(change) -> bool:
+    """:func:`update_user` for settings that are only right together: ``change``
+    edits the whole dict in place, under the same lock and in one write. False
+    when nothing was written (``KEEP_SETTING``, or running as an agent)."""
+    if os.environ.get("BRINDLE_AGENT_ID"):
+        return False
+    return _change_json(user_config_path(), change, lock=_USER_WRITE)
+
+
 def _replace_json(path: Path, data: dict) -> None:
     """Write ``data`` to ``path`` through a unique temp file in the same
     directory, replaced into place: a reader (every MCP server looks at the

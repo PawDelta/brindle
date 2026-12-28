@@ -292,11 +292,13 @@ def test_refusals_come_before_setup_and_routing_and_leave_cleanup(repo, machine,
     change(monkeypatch)
     status = local_models.runtime_status(str(repo))
     assert status.offer is None and status.refusal[0] == code
-    assert status.routed and status.overridden and status.size == 0
+    assert status.routing["light"] == local_models.SizeRouting(True, False, True) and status.size == 0
     assert refused(local_models.start_setup, str(repo), offer.id, background=pytest.fail) == code
+    if code != "settings":      # a server's flags don't matter to a download
+        assert refused(local_models.start_download, str(repo), runtime.PREFERRED_MODEL, background=pytest.fail) == code
     assert refused(local_models.turn_on_routing, str(repo), offer.id) == code
     local_models.turn_off_routing()
-    assert not local_models.runtime_status(str(repo)).routed
+    assert not local_models.runtime_status(str(repo)).routing["light"].routed
 
 
 def test_unreadable_settings_are_unknown_not_off(repo, machine):
@@ -306,8 +308,11 @@ def test_unreadable_settings_are_unknown_not_off(repo, machine):
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text("{", encoding="utf-8")
     status = local_models.runtime_status(str(repo))
-    assert status.overridden        # the shared file alone settles it
-    assert status.refusal[0] == "settings" and status.routed is None and status.light_configured is None
+    # The shared file alone settles that the repo routes Light itself.
+    assert status.routing["light"] == local_models.SizeRouting(None, None, True)
+    assert status.refusal[0] == "settings" and status.overrides is None
+    assert {m.assigned for m in local_models.runtime_models()} == {None}
+    assert refused(local_models.save_runtime_settings, {"parallel": 2}) == "settings"
     assert refused(local_models.save_model, SERVER, "a", ["light"]) == "settings"
     assert refused(local_models.turn_off_routing) == "settings"
     assert refused(local_models.forget_model, name, str(repo)) == "settings"
@@ -335,6 +340,100 @@ def test_routing_is_saved_only_for_what_was_confirmed(repo, machine, monkeypatch
     assert refused(local_models.turn_on_routing, str(repo), offer.id) == "already_routed"
     local_models.turn_off_routing()
     assert config.user_settings()["routing_light"] == "claude-haiku"
+
+
+def test_a_chosen_model_is_downloaded_set_up_and_routed(repo, machine, monkeypatch):
+    root, small, queued, started = str(repo), runtime.SMALL_MODEL, [], []
+    fetched = []
+    monkeypatch.setattr(runtime, "ensure_model", lambda model, say, progress: fetched.append(model))
+
+    def download(model=small):
+        return local_models.start_download(root, model, background=queued.append)
+
+    job = download()
+    assert download() is job and (job.kind, job.model) == ("download", small)
+    offer = local_models.runtime_status(root, small).offer
+    assert offer.model == small != local_models.runtime_status(root).offer.model
+    assert refused(download, "qwen4-35b") == "busy"
+    assert refused(local_models.start_setup, root, offer.id, model=small, background=queued.append) == "busy"
+    queued.pop()()
+    assert local_models.setup_job().state == "done" and fetched == [small]
+
+    monkeypatch.setattr("brindle.native.runner.llama_status", lambda *args: (False, None))
+    monkeypatch.setattr(local_setup, "endpoint_memory_problem", lambda *args: None)
+    monkeypatch.setattr(runtime, "ensure_engine", lambda say, progress: None)
+    monkeypatch.setattr(serve, "start_llama", lambda server, **kw: started.extend(server.models))
+    monkeypatch.setattr(serve, "wait_reachable", lambda *args, **kw: True)
+    local_models.start_setup(root, offer.id, model=small, background=queued.append)
+    queued.pop()()
+    assert local_models.setup_job().state == "done" and started == [small]
+
+    monkeypatch.setattr(worker_models, "ready", lambda m, signed_in: True)
+    config.set_user("routing_light", runtime.PICK_ID)
+    assert refused(local_models.turn_on_routing, root, offer.id, model=small, size="medium") == "size_not_offered"
+    local_models.turn_on_routing(root, offer.id, model=small)
+    assert {m.name for m in local_models.runtime_models() if m.assigned} == {small}
+    assert config.load_repo_config(repo).routing["light"] == [f"dev.{small}"]
+    # One brindle has no agent for can be fetched, not run; one too large for the machine, neither.
+    assert local_models.runtime_status(root, "qwen4-35b").refusal[0] == "no_agent"
+    monkeypatch.setattr(local_setup, "machine_memory_gb", lambda: 16)
+    assert {m.name for m in local_models.runtime_models() if m.fits} == {small}
+    assert refused(download, runtime.PREFERRED_MODEL) == "no_model"
+    assert refused(download, "../elsewhere") == refused(local_models.plan_removal, "../elsewhere") == "unknown_model"
+
+
+def test_runtime_settings_are_the_persons_own_and_saved_together(repo, machine):
+    weights = repo / "mine.gguf"
+    weights.write_bytes(b"weights")
+    good = {"model_path": str(weights), "context_tokens": 8192, "parallel": 2, "extra": {"threads": 3}}
+    saved = local_models.save_runtime_settings(good)
+    assert {field: getattr(saved, field) for field in good} == good and saved.problem is None
+    assert local_models.runtime_status(str(repo)).offer.custom
+    assert refused(local_models.start_setup, str(repo), "any", model=runtime.SMALL_MODEL) == "settings"
+    before = config.user_settings()
+    for bad in ({"extra": {"host": 1}}, {"lora_path": str(repo / "missing.gguf")}, {"parallel": True}):
+        assert refused(local_models.save_runtime_settings, {"context_tokens": 4096, **bad}) == "invalid_settings"
+    assert refused(local_models.save_runtime_settings, {"api-key-file": "x"}) == "invalid"
+    assert config.user_settings() == before
+    # A repo sets sizes for servers started from it, and status says so; its files and flags count for nothing.
+    config.set_repo(repo, "local_runtime_context_tokens", 1000)
+    config.set_repo(repo, "local_runtime_extra", {"threads": 9})
+    config.set_local(repo, "local_runtime_context_tokens", 2000)
+    assert local_models.runtime_status(str(repo)).overrides == {"context_tokens": 2000}
+    assert local_models.runtime_settings() == saved
+    weights.unlink()
+    assert local_models.runtime_settings().problem
+    assert local_models.save_runtime_settings({"model_path": None}).problem is None
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="The managed runtime installs on macOS")
+def test_one_model_is_deleted_while_a_server_runs_on_another(machine, monkeypatch):
+    paths = {}
+    for name in ("used", "spare"):
+        payload = name.encode()
+        shard = runtime.ModelFile(f"{name}.gguf", hashlib.sha256(payload).hexdigest(), len(payload))
+        paths[name] = runtime.ModelSpec(name, "test/model", "revision", (shard,), 1)
+    monkeypatch.setattr(runtime, "MODELS", dict(paths))
+    for name, spec in paths.items():
+        paths[name] = path = runtime._model_dir(spec) / spec.files[0].name
+        path.parent.mkdir(parents=True)
+        path.write_bytes(name.encode())
+    serve._save_started({serve.llama_base_url().removesuffix("/v1"): (os.getpid(), "born")})
+    monkeypatch.setattr("brindle.procs.birth_of", lambda pid, **kw: "born")
+    monkeypatch.setattr("brindle.check_share.process_memory", lambda: {os.getpid(): (1, 1, 5000)})
+    command = f"/x/llama-server --port 11535 --model {paths['used']} --alias used"
+    monkeypatch.setattr(serve, "_command_line", lambda pid: command)
+    assert local_models.runtime_status().memory == 5000
+    assert {m.name: (m.installed, m.on_disk, m.in_use) for m in local_models.runtime_models()} == {
+        "used": (True, 4, True), "spare": (True, 5, False)}
+    assert refused(local_models.plan_removal, "used") == refused(local_models.plan_removal) == "running"
+    plan = local_models.plan_removal("spare")
+    seen, command = command, ""     # what the server runs on can no longer be told
+    assert refused(local_models.remove_downloads, plan.id) == "running"
+    assert {m.in_use for m in local_models.runtime_models()} == {None}
+    command = seen
+    local_models.remove_downloads(local_models.plan_removal("spare").id)
+    assert paths["used"].exists() and not paths["spare"].exists()
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="The managed runtime installs on macOS")

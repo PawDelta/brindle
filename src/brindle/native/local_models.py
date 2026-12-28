@@ -5,12 +5,15 @@ Two separate things live here:
 - a model server the person runs (Ollama, LM Studio, llama.cpp or another URL):
   find it, check it, try a tool call, save it as the person's own native
   profile with a routing preference per task size, and undo that;
-- brindle's managed llama.cpp runtime: its status, setup in the background,
-  the Light routing pick, and removal as a plan the person confirms.
+- brindle's managed llama.cpp runtime: its status and built-in models, setup or
+  one model's download in the background, its settings, the routing pick per task
+  size, and removal (all of it, or one model) as a plan the person confirms.
+  Everything is asked per model name and per size, though one server runs today.
 
 Only the person's own settings choose a server, a file or a flag: a repo's
-config is never read for them. ``repo_root`` is taken only to judge the org's
-policy there. No key is ever sent to a server found or typed here.
+config is never read for them. ``repo_root`` is taken to judge the org's policy
+there and to say what that repo overrides. No key is ever sent to a server found
+or typed here.
 
 A refusal is a ``ServiceError`` with a stable ``code``; what a call found out
 (a server that doesn't answer, a model that makes no tool call) is its result.
@@ -366,10 +369,11 @@ def forget_model(name: str, repo_root: str) -> None:
 
 @dataclass(frozen=True)
 class SetupJob:
-    """One background setup, as it stands. ``total`` is None while the size is
-    unknown or the phase isn't a download."""
+    """One background setup or download, as it stands. ``total`` is None while the
+    size is unknown or the phase isn't a download."""
     id: str
     model: str
+    kind: str = "setup"         # setup | download (one model's files, nothing started)
     state: str = "running"      # running | done | failed
     phase: str = "prepare"      # runtime.Progress's
     file: str | None = None
@@ -380,20 +384,43 @@ class SetupJob:
 
 
 @dataclass(frozen=True)
+class SizeRouting:
+    """How one task size stands to the runtime. None: it couldn't be read."""
+    routed: bool | None         # the person's pick for it is one of the runtime's models
+    configured: bool | None     # they route it some other way: that is changed in Agents
+    overridden: bool | None     # this repo routes it itself, so the pick has no effect here
+
+
+@dataclass(frozen=True)
 class RuntimeStatus:
     """``offer``: what Set up would use, or None with ``refusal`` (code, reason).
     Files and routing are told either way, since cleanup needs no offer. None in
     a field below: it couldn't be read."""
     offer: Offer | None
     refusal: tuple[str, str] | None
+    engine: bool | None         # llama.cpp is installed
     installed: bool | None      # the engine, and the offered model or the person's own files
     size: int | None            # bytes on disk
     removable: bool | None      # something of brindle's is there to remove
     running: bool | None        # the server brindle started
-    routed: bool | None         # the person's Light pick is this runtime
-    light_configured: bool | None   # they route Light some other way: that is changed in Agents
-    overridden: bool | None     # this repo routes Light itself, so the pick has no effect here
+    memory: int | None          # resident bytes of what runs, its loaded weights included
+    routing: dict[str, SizeRouting]     # for each size a built-in model can take
+    overrides: dict[str, object] | None     # what this repo sets over the person's RuntimeSettings
     job: SetupJob | None
+
+
+@dataclass(frozen=True)
+class RuntimeModel:
+    """One built-in model. None: it couldn't be told."""
+    name: str
+    size: int                   # bytes of the whole download
+    min_memory_gb: float
+    fits: bool | None           # this machine's memory
+    installed: bool | None
+    on_disk: int | None         # bytes, an unfinished download included
+    in_use: bool | None         # a running server was started on it
+    sizes: tuple[str, ...]      # the task sizes it can take; none: brindle has no agent for it yet
+    assigned: tuple[str, ...] | None    # those the person's pick gives it
 
 
 @dataclass(frozen=True)
@@ -410,61 +437,185 @@ _job: SetupJob | None = None
 _removal: tuple[str, manage.Removal] | None = None
 
 
-def _offered(repo_root: str | None) -> tuple[worker_models.Model, runtime.Selection]:
-    """The managed model for this machine and the person's files for it, once the
-    platform, their settings and the org's policy allow it."""
+def _pick(model: object) -> worker_models.Model | None:
+    """The routing pick that runs the built-in ``model``."""
+    return next((m for m in worker_models.CATALOG if m.how == worker_models.RUNTIME and m.model == model), None)
+
+
+def _sizes_of(model: str) -> tuple[str, ...]:
+    pick = _pick(model)
+    return tuple(size for size in config.WEIGHTS if size in pick.tiers) if pick else ()
+
+
+def _allowed(repo_root: str | None, model: str | None,
+             fitting: Callable[[float], runtime.ModelSpec | None]) -> runtime.ModelSpec:
+    """The built-in model ``fitting`` finds for this machine's memory, once the
+    platform, the person's settings and the org's policy allow it."""
     if not runtime.supported():
         raise ServiceError("unsupported", "The local runtime requires macOS on Apple Silicon.", 409)
-    try:
+    if model is not None and model not in runtime.MODELS:
+        raise ServiceError("unknown_model", "brindle has no built-in model of this name.", 404)
+    with _told():
         user = config.user_settings()
-        spec = runtime.setup_model(local_setup.machine_memory_gb())
-        choice = runtime.selection(spec.name) if spec else None
-    except ValueError as e:
-        raise ServiceError("settings", str(e), 409) from None
-    except OSError:
-        raise ServiceError("settings", "Could not read your runtime settings.", 409) from None
+        spec = fitting(local_setup.machine_memory_gb())
     if user.get("local_models") is False or user.get("local_runtime") is False:
         raise ServiceError("disabled", "The local runtime is turned off in your settings.", 409)
-    if spec is None or choice is None:
-        raise ServiceError("no_model", "No local model fits this machine's memory.", 409)
-    pick = next(m for m in worker_models.CATALOG if m.how == worker_models.RUNTIME and m.model == spec.name)
-    access = team_policy.access(repo_root)
-    if not worker_models.allowed(access, pick, repo_root):
-        raise ServiceError("policy", access.error or access.refusal(pick.provider)
+    if spec is None:
+        raise ServiceError("no_model", "No local model fits this machine's memory." if model is None else
+                           f"This model needs {runtime.MODELS[model].min_memory_gb:g} GB of memory.", 409)
+    pick, access = _pick(spec.name), team_policy.access(repo_root)
+    if not (worker_models.allowed(access, pick, repo_root) if pick
+            else access.allows_profile(f"dev.{spec.name}", "native", spec.name)):
+        raise ServiceError("policy", access.error or access.refusal("native")
                            or "Your organization's policy doesn't allow this model.", 403)
-    return pick, choice
+    return spec
 
 
-def _confirmed(repo_root: str | None, offer_id: str) -> tuple[worker_models.Model, runtime.Selection]:
-    pick, choice = _offered(repo_root)
+def _offered(repo_root: str | None, model: str | None = None) -> tuple[worker_models.Model, runtime.Selection]:
+    """What would run for ``model`` (None: the one for this machine): its pick, and
+    the person's files and flags for it."""
+    spec = _allowed(repo_root, model, lambda memory: runtime.setup_model(memory, model))
+    pick = _pick(spec.name)
+    if pick is None:
+        raise ServiceError("no_agent", "brindle has no agent for this model yet, so it can only be downloaded.", 409)
+    with _told():
+        return pick, runtime.selection(spec.name)
+
+
+def _confirmed(repo_root: str | None, offer_id: str,
+               model: str | None) -> tuple[worker_models.Model, runtime.Selection]:
+    pick, choice = _offered(repo_root, model)
     if choice.alias != offer_id:
         raise ServiceError("changed", "The local model selection changed. Look at it again.", 409)
     return pick, choice
 
 
-def runtime_status(repo_root: str | None = None) -> RuntimeStatus:
+def _repo_layers(repo_root: str | None) -> list[dict | None]:
+    """What the repo's own files set, the one that wins last. None: unreadable."""
+    layers: list[dict | None] = []
+    for scope in ("repo", "local") if repo_root else ():
+        try:
+            layers.append(config._read_json(config.scope_paths(repo_root)[scope]))
+        except (OSError, ValueError):
+            layers.append(None)
+    return layers
+
+
+def _size_routing(size: str, user: dict | None, layers: list[dict | None]) -> SizeRouting:
+    overridden = any(_configured({**layer, f"routing_{size}": None}, size)      # picks are user-only
+                     for layer in layers if layer is not None) or (None if None in layers else False)
+    if user is None:
+        return SizeRouting(None, None, overridden)
+    return SizeRouting(user.get(f"routing_{size}") in PICKS, _configured(user, size, but=PICKS), overridden)
+
+
+def runtime_status(repo_root: str | None = None, model: str | None = None) -> RuntimeStatus:
+    """The runtime as it stands. ``model``: offer this built-in model, not the one
+    brindle would choose for this machine."""
     offer = refusal = None
     try:
-        pick, choice = _offered(repo_root)
+        pick, choice = _offered(repo_root, model)
         offer = Offer(choice.alias, pick.model or "", choice.unverified, choice.size)
     except ServiceError as e:
         refusal = (e.code, e.message)
-    installed = size = removable = running = routed = configured = overridden = None
+    engine = installed = size = removable = running = memory = user = overrides = None
     with suppress(manage.RuntimeFilesError):
         found = manage.inventory()
-        size, running = found.size, found.running
-        model = any(found.models.values()) if offer is None else choice.weights or found.models.get(offer.model)
-        installed = found.engine and bool(model)
+        engine, size, running, memory = found.engine, found.size, found.running, found.memory
+        there = any(found.models.values()) if offer is None else choice.weights or found.models.get(offer.model)
+        installed = engine and bool(there)
         with suppress(OSError, ValueError, RuntimeError):
             removable = bool(manage._removable(found.files))
     with suppress(OSError, ValueError):
         user = config.user_settings()
-        routed, configured = user.get("routing_light") in PICKS, _configured(user, "light", but=PICKS)
+    layers = _repo_layers(repo_root)
+    if None not in layers:
+        overrides = {field: layer[key] for layer in layers for field, key in _REPO_SETTINGS.items() if key in layer}
+    routing = {weight: _size_routing(weight, user, layers) for weight in config.WEIGHTS
+               if any(weight in pick.tiers for pick in worker_models.CATALOG if pick.how == worker_models.RUNTIME)}
+    return RuntimeStatus(offer, refusal, engine, installed, size, removable, running, memory, routing, overrides, _job)
+
+
+def runtime_models() -> list[RuntimeModel]:
+    """Every built-in model, for the list to choose, download and delete from."""
+    memory_gb = local_setup.machine_memory_gb()
+    found = user = None
+    with suppress(manage.RuntimeFilesError):
+        found = manage.inventory()
     with suppress(OSError, ValueError):
-        paths = config.scope_paths(repo_root) if repo_root else {}
-        overridden = any(_configured({**config._read_json(paths[scope]), "routing_light": None}, "light")  # picks are user-only
-                         for scope in ("repo", "local") if scope in paths)
-    return RuntimeStatus(offer, refusal, installed, size, removable, running, routed, configured, overridden, _job)
+        user = config.user_settings()
+
+    def assigned(name: str) -> tuple[str, ...] | None:
+        pick = _pick(name)
+        return None if user is None else tuple(
+            size for size in _sizes_of(name) if pick is not None and user.get(f"routing_{size}") == pick.id)
+
+    return [RuntimeModel(
+        name, spec.size, spec.min_memory_gb, spec.min_memory_gb <= memory_gb if memory_gb else None,
+        found and found.models[name], found and found.model_size(name),
+        None if found is None or found.in_use is None else name in found.in_use,
+        _sizes_of(name), assigned(name)) for name, spec in runtime.MODELS.items()]
+
+
+# The person's settings for the runtime, by the name the app uses. A repo may set
+# the two that are only sizes for the servers started from it; never the others.
+_REPO_SETTINGS = {"context_tokens": "local_runtime_context_tokens", "parallel": "local_runtime_parallel"}
+_SETTINGS = {"model_path": "local_runtime_model_path", "lora_path": "local_runtime_lora_path",
+             "extra": "local_runtime_extra", **_REPO_SETTINGS}
+
+
+@dataclass(frozen=True)
+class RuntimeSettings:
+    """The person's own, as saved. None (or no ``extra``): brindle's default."""
+    model_path: object = None       # their own GGUF, in place of the built-in models
+    lora_path: object = None
+    context_tokens: object = None   # for each agent
+    parallel: object = None         # agents at once
+    extra: object = None            # llama-server's threads, batch sizes and GPU layers
+    problem: str | None = None      # why these can't be used, for what was edited by hand
+
+
+def _settings_problem(user: dict) -> str | None:
+    try:
+        runtime.selection(runtime.PREFERRED_MODEL, user)
+        given = {key: user[key] for key in _REPO_SETTINGS.values() if key in user}
+        serve.llama_settings(config.RepoConfig(**given), local_setup.DEFAULT_CONTEXT_TOKENS)
+    except ValueError as e:
+        return str(e)
+    return None
+
+
+def runtime_settings() -> RuntimeSettings:
+    user = _settings()
+    return RuntimeSettings(**{field: user.get(key) for field, key in _SETTINGS.items()},
+                           problem=_settings_problem(user))
+
+
+def save_runtime_settings(changes: dict[str, object]) -> RuntimeSettings:
+    """Save these RuntimeSettings (None: back to brindle's default) in the person's
+    own config, all or none, once they can be used together with the rest. They
+    apply when the server next starts. Until then a running one no longer matches
+    a changed file or ``extra``, and brindle sends it no more requests."""
+    if unknown := sorted(changes.keys() - _SETTINGS.keys()):
+        raise ServiceError("invalid", f"Unknown runtime setting {unknown[0]!r}")
+
+    def apply(user: dict):
+        before = dict(user)
+        for field, value in changes.items():
+            if value is None:
+                user.pop(_SETTINGS[field], None)
+            else:
+                user[_SETTINGS[field]] = value
+        if problem := _settings_problem(user):
+            raise ServiceError("invalid_settings", problem)
+        return config.KEEP_SETTING if user == before else None
+
+    with _told():
+        config.update_user_together(apply)
+    saved = runtime_settings()
+    if any(getattr(saved, field) != value for field, value in changes.items()):
+        raise ServiceError("not_saved", "The runtime settings couldn't be saved.", 409)
+    return saved
 
 
 def setup_job() -> SetupJob | None:
@@ -476,19 +627,52 @@ def _in_background(work: Callable[[], None]) -> None:
     threading.Thread(target=work, name="local-runtime-setup", daemon=True).start()
 
 
-def start_setup(repo_root: str | None, offer_id: str, *, on_change: Callable[[SetupJob], None] | None = None,
+def _under_way(kind: str, model: str | None) -> SetupJob | None:
+    """The running job, if it is this one. Refuses while it is another."""
+    job = _job
+    if job is None or job.state != "running":
+        return None
+    if job.kind != kind or model not in (None, job.model):
+        raise ServiceError("busy", f"{job.model} is still being {'set up' if job.kind == 'setup' else 'downloaded'}.",
+                           409)
+    return job
+
+
+def start_setup(repo_root: str | None, offer_id: str, *, model: str | None = None,
+                on_change: Callable[[SetupJob], None] | None = None,
                 background: Callable[[Callable[[], None]], None] = _in_background) -> SetupJob:
-    """Download, verify and start the runtime the person confirmed (``Offer.id``),
-    in the background. Routing isn't touched. A call while one runs gets that
-    one. ``on_change`` gets the job at each step, on its thread."""
+    """Download, verify and start the runtime the person confirmed (``Offer.id``,
+    from the status asked for the same ``model``), in the background. Routing isn't
+    touched. A call while it runs gets the same job; another job is refused as
+    busy. ``on_change`` gets the job at each step, on its thread."""
+    if job := _under_way("setup", model):
+        return job
+    pick, choice = _confirmed(repo_root, offer_id, model)
+    # None: only the person's own settings, never a repo's.
+    return _start("setup", pick.model or "", lambda progress: local_setup.setup_runtime(
+        None, model=model, say=lambda line: None, expected=choice, progress=progress), on_change, background)
+
+
+def start_download(repo_root: str | None, model: str, *, on_change: Callable[[SetupJob], None] | None = None,
+                   background: Callable[[Callable[[], None]], None] = _in_background) -> SetupJob:
+    """Download and verify one built-in model that fits this machine, as
+    :func:`start_setup` does, without starting or choosing it."""
+    if job := _under_way("download", model):
+        return job
+    spec = _allowed(repo_root, model, lambda memory: (
+        runtime.MODELS[model] if runtime.MODELS[model].min_memory_gb <= memory else None))
+    return _start("download", spec.name, lambda progress: local_setup.download_model(
+        spec.name, say=lambda line: None, progress=progress), on_change, background)
+
+
+def _start(kind: str, model: str, run: Callable[[runtime.OnProgress], local_setup.SetupResult],
+           on_change: Callable[[SetupJob], None] | None,
+           background: Callable[[Callable[[], None]], None]) -> SetupJob:
     global _job
-    if _job is not None and _job.state == "running":
-        return _job
-    pick, choice = _confirmed(repo_root, offer_id)
     with _LOCK:
-        if _job is not None and _job.state == "running":
-            return _job
-        _job = job = SetupJob(secrets.token_hex(8), pick.model or "")
+        if running := _under_way(kind, model):
+            return running
+        _job = job = SetupJob(secrets.token_hex(8), model, kind)
 
     def update(**fields) -> None:
         global _job
@@ -502,9 +686,7 @@ def start_setup(repo_root: str | None, offer_id: str, *, on_change: Callable[[Se
 
     def work() -> None:
         try:
-            # None: only the person's own settings, never a repo's.
-            result = local_setup.setup_runtime(None, say=lambda line: None, expected=choice, progress=lambda p: update(
-                phase=p.phase, file=p.file, received=p.received, total=p.total))
+            result = run(lambda p: update(phase=p.phase, file=p.file, received=p.received, total=p.total))
         except Exception:  # noqa: BLE001 - every failure is the job's result
             log.exception("local runtime setup failed")
             update(state="failed", code="internal", reason="Setup stopped on an unexpected error.")
@@ -522,15 +704,19 @@ def start_setup(repo_root: str | None, offer_id: str, *, on_change: Callable[[Se
     return job
 
 
-def turn_on_routing(repo_root: str | None, offer_id: str) -> None:
-    """Send Light tasks to the runtime, once it serves what the person confirmed.
-    Another Light choice of theirs is kept, and refused here."""
-    pick, choice = _confirmed(repo_root, offer_id)
+def turn_on_routing(repo_root: str | None, offer_id: str, *, model: str | None = None, size: str = "light") -> None:
+    """Send tasks of this size to the runtime (``model`` as in :func:`start_setup`),
+    once it serves what the person confirmed. Another choice of theirs for the size
+    is kept, and refused here; another built-in model's pick is replaced."""
+    pick, choice = _confirmed(repo_root, offer_id, model)
+    if size not in pick.tiers:
+        raise ServiceError("size_not_offered", f"This model can't be chosen for {size} tasks.", 409)
+    key = f"routing_{size}"
 
     def save(now):
-        if _configured({**_settings(), "routing_light": now}, "light", but=PICKS):
-            raise ServiceError("already_routed", "You already chose how light tasks are routed. "
-                                                 "Change it in Agents.", 409)
+        if _configured({**_settings(), key: now}, size, but=PICKS):
+            raise ServiceError("already_routed", f"You already chose how {size} tasks are routed. "
+                                                 "Change it in Agents.", 409, size=size)
         return pick.id
 
     try:
@@ -539,20 +725,23 @@ def turn_on_routing(repo_root: str | None, offer_id: str) -> None:
             if not worker_models.ready(pick, []):
                 raise ServiceError("not_ready", "The local model isn't running. Set it up first.", 409)
             # The probe takes a while: what was confirmed and allowed must still be.
-            if _confirmed(repo_root, offer_id) != (pick, choice):
+            if _confirmed(repo_root, offer_id, model) != (pick, choice):
                 raise ServiceError("changed", "The local model selection changed. Look at it again.", 409)
-            _update("routing_light", save)
+            _update(key, save)
     except BlockingIOError:
         raise ServiceError("busy", "The local runtime is busy.", 409) from None
-    if _settings().get("routing_light") != pick.id:
+    if _settings().get(key) != pick.id:
         raise ServiceError("not_saved", "The routing choice couldn't be saved.", 409)
 
 
-def turn_off_routing() -> None:
-    """Forget the runtime's Light pick, and only that. A running server stays up
-    until brindle's own cleanup finds it unused."""
-    _update("routing_light",lambda now: config.DROP_SETTING if now in PICKS else config.KEEP_SETTING)
-    if _settings().get("routing_light") in PICKS:
+def turn_off_routing(size: str = "light") -> None:
+    """Forget the runtime's pick for this size, and only that. A running server
+    stays up until brindle's own cleanup finds it unused."""
+    if size not in config.WEIGHTS:
+        raise ServiceError("invalid", f"Unknown task size {size!r}; use {', '.join(config.WEIGHTS)}")
+    key = f"routing_{size}"
+    _update(key, lambda now: config.DROP_SETTING if now in PICKS else config.KEEP_SETTING)
+    if _settings().get(key) in PICKS:
         raise ServiceError("not_saved", "The routing choice couldn't be saved.", 409)
 
 
@@ -565,16 +754,20 @@ class RemovalPlan:
 
 def _refuse_during_setup() -> None:
     if _job is not None and _job.state == "running":
-        raise ServiceError("busy", "The local runtime is being set up.", 409)
+        raise ServiceError("busy", "The local runtime is being set up or downloaded.", 409)
 
 
-def plan_removal() -> RemovalPlan:
-    """What removal would delete: brindle's verified downloads, never the person's
-    own files. Hashes them, so it can take a while. Zero files: nothing to remove."""
+def plan_removal(model: str | None = None) -> RemovalPlan:
+    """What removal would delete: brindle's verified downloads (only this built-in
+    model's, if given; else the engine's too), never the person's own files. Hashes
+    them, so it can take a while. Zero files: nothing to remove. Refused while a
+    server runs on them, or may."""
     global _removal
+    if model is not None and model not in runtime.MODELS:
+        raise ServiceError("unknown_model", "brindle has no built-in model of this name.", 404)
     _refuse_during_setup()
     try:
-        plan = manage.plan_removal()
+        plan = manage.plan_removal(model)
     except manage.RuntimeFilesError as e:
         raise ServiceError(e.code, str(e), 409) from None
     shown = RemovalPlan(secrets.token_hex(8), plan.size, len(plan.files))

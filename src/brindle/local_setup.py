@@ -355,14 +355,35 @@ def setup_model(
     return _ready(model)
 
 
+def download_model(
+    model: str,
+    *,
+    say: Callable[[str], None] = print,
+    progress: runtime.OnProgress | None = None,
+) -> SetupResult:
+    """Download and verify one of the managed runtime's models, without starting it."""
+    report = {} if progress is None else {"progress": progress}
+    try:
+        runtime.ensure_model(model, say, **report)
+    except RuntimeError as e:
+        return _fallback(model, str(e), "model")
+    except OSError as e:
+        return _fallback(model, f"Could not install {model} ({e.strerror or type(e).__name__})", "model")
+    except (ValueError, http.client.HTTPException):
+        return _fallback(model, f"Could not download or verify {model}", "model")
+    return _ready(model)
+
+
 def setup_runtime(
     repo_root: str | Path | None = None,
     *,
+    model: str | None = None,
     say: Callable[[str], None] = print,
     progress: runtime.OnProgress | None = None,
     expected: runtime.Selection | None = None,
 ) -> SetupResult:
     """Install and start brindle's managed runtime, without saving a routing pick.
+    ``model``: the built-in model the person chose, else the one for this machine.
     ``progress`` gets each phase and the bytes of each file. ``expected``: what the
     person confirmed; anything else selected by now is refused before a download."""
     import tarfile
@@ -385,7 +406,7 @@ def setup_runtime(
 
     memory = machine_memory_gb()
     try:
-        spec = runtime.setup_model(memory)
+        spec = runtime.setup_model(memory, model)
     except (OSError, ValueError):
         return _fallback(preferred, "Could not read the user runtime settings", "settings")
     if spec is None:
@@ -426,15 +447,8 @@ def setup_runtime(
         return _fallback(model, f"Could not install the llama.cpp engine ({e.strerror or type(e).__name__})", "engine")
     except (ValueError, http.client.HTTPException, tarfile.TarError):
         return _fallback(model, "Could not download or verify the pinned llama.cpp engine", "engine")
-    try:
-        if choice.weights is None:
-            runtime.ensure_model(model, say, **report)
-    except RuntimeError as e:
-        return _fallback(model, str(e), "model")
-    except OSError as e:
-        return _fallback(model, f"Could not install {model} ({e.strerror or type(e).__name__})", "model")
-    except (ValueError, http.client.HTTPException):
-        return _fallback(model, f"Could not download or verify {model}", "model")
+    if choice.weights is None and not (downloaded := download_model(model, say=say, progress=progress)):
+        return downloaded
 
     if progress is not None:
         progress(runtime.Progress("launch"))
@@ -463,6 +477,7 @@ __all__ = [
     "MIN_MEMORY_GB",
     "MODEL_MEMORY_GB",
     "SetupResult",
+    "download_model",
     "install_ollama",
     "is_tty",
     "machine_memory_gb",
