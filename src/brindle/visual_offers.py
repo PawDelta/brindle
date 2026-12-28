@@ -247,29 +247,35 @@ _PLAN_REQUEST = re.compile(
     r"|plan\s+(?:it|this|that)(?:\s+please)?\W*$"
     r"|(?:(?:go|switch|move|get)\s+(?:in)?to|enter|start|use|open|turn on)\s+(?:the\s+)?plan(?:ning)?\s+(?:mode|view)\b"
     r"|plan(?:ning)?\s+(?:mode|view)(?:\s+(?:please|now|first))?\W*$))", re.I)
-# The request match ends at the artifact, before a purpose ("for billing")
-# or an edit ("shorter"). Keep that distinction when a session has plans.
+# The request match ends at the artifact, before whatever follows it ("for billing", "shorter").
 _DEFINITE_PLAN = re.compile(
     r"\b(?P<article>the|this|that|my|our|existing|current|previous)\s+"
     r"(?P<topic>(?:\w+\s+)*)plan(?:ning)?(?:\s+doc(?:ument)?)?$", re.I)
+# request_intent: the words fit a new plan and a change to one the session has. Also those words' ``source``.
+UNDECIDED = "undecided"
 
 
-def _refers_to_plan(ask: re.Match[str]) -> bool:
+def _plan_scope(ask: re.Match[str]) -> str | None:
+    """What a plan ask means in a session that has plans: "plan" (a new one),
+    None (it is about one the session has) or ``UNDECIDED``."""
     if re.search(r"\bplan(?:ning)?\s+view\b", ask[0], re.I):
-        return True
+        return None
     named = _DEFINITE_PLAN.search(ask[0])
     if not named:
-        return False
-    if named["article"].lower() != "the":
-        return True
-    # Building, showing or changing a named plan acts on the existing one.
-    # Writing a named document or specifying a new subject requests a draft.
+        return "plan"
+    topic, rest = named["topic"].strip().lower(), ask.string[ask.end():]
+    clause = re.match(r"\s+(?:for|about|on)\s+\S", rest, re.I)
+    if (named["article"].lower() != "the" or not (topic or clause)
+            or topic in {"existing", "current", "previous", "approved"}):
+        return None
     action = ask[0][:named.start()]
-    writing = re.search(r"\b(?:write|draft|prepare|create|put together|draw up|generate)\b", action, re.I)
-    if re.match(r"\s+(?:for|about|on)\s+\S", ask.string[ask.end():], re.I):
-        return not (writing or re.search(r"\bmake\b", action, re.I))
-    topic = named["topic"].strip().lower()
-    return not (writing and topic and topic not in {"existing", "current", "previous", "approved"})
+    if re.search(r"\b(?:write|draft|create|put together|draw up|generate)\b", action, re.I):
+        return "plan"
+    # "Make the plan for the search feature" and "make the plan for billing shorter" differ only in
+    # what their last words mean, which no pattern here can tell: the supervisor reads them in context.
+    # With no such clause, words after the name ("make the billing plan shorter") change that plan.
+    ends = re.match(r"(?:\s+(?:please|now|first))?\s*(?:[^\w\s]|$)", rest, re.I)
+    return UNDECIDED if (clause or ends) and re.search(r"\b(?:make|prepare)\b", action, re.I) else None
 
 
 _CANCEL_LEAD = r"(?:(?:ok|okay|alright|so|then|fine|just|now|hey|oh|ah|hmm|well|actually|sorry|no|nope|wait|please)\W+)*"
@@ -332,6 +338,9 @@ def request_intent(text: str, *, existing_plan: bool = False) -> str | None:
     A recognized request authorizes one, whatever surrounds it: there is no
     second confirmation. Whether they really meant it now is the agent's to
     judge; an explicit cancel (``_cancels``) still takes it back.
+    ``existing_plan``: the session has plans, so words about one of them ask
+    for nothing new, and words that fit both readings are ``UNDECIDED``,
+    unless another sentence asks outright.
     """
     scope = None
     for sentence in re.split(r"(?<=[.!?…])\s+|\n+", text.strip()):
@@ -341,8 +350,9 @@ def request_intent(text: str, *, existing_plan: bool = False) -> str | None:
             if match and not (match["artifact"] or "").lower().startswith(("planning", "plan ")):
                 scope = "visual"
             elif plan := match or _PLAN_REQUEST.match(part):
-                if not existing_plan or not _refers_to_plan(plan):
-                    scope = "plan"
+                asks = _plan_scope(plan) if existing_plan else "plan"
+                if asks == "plan" or scope is None:
+                    scope = asks
             elif _SHOW_VISUALLY.fullmatch(part):
                 scope = "visual"
     return scope
@@ -468,7 +478,7 @@ def person_spoke(db: DB, agent: Agent, text: str, *, expires_at: float | None = 
                       "generation=generation+1, invalidated_at=MAX(invalidated_at,excluded.invalidated_at)",
                       (root.id, wall_clock()))
         if visual_input_enabled and not fold_only:
-            turn = take_turn(c, root.id)   # a model call reading earlier messages sees it came in
+            take_turn(c, root.id)   # a model call reading earlier messages sees it came in
         if visual_input_enabled and not mid_turn:
             c.execute("UPDATE visual_offers SET state='answered', changed_at=? WHERE root_id=? AND state='open'",
                       (time.time(), root.id))
@@ -523,15 +533,24 @@ def person_spoke(db: DB, agent: Agent, text: str, *, expires_at: float | None = 
             if repeated:
                 c.execute("DELETE FROM visual_person_words WHERE root_id=? AND words=? AND staged=0 AND source IS NULL",
                           (root.id, _words(text)))
+            elif scope == UNDECIDED:
+                # No draft and no grant: brindle.intent reads these words if the supervisor proposes
+                # a new plan, and they can back only one on the subject they name. So they are kept
+                # even if only the CLI's hook reported them, once however many reports there are.
+                c.execute("DELETE FROM visual_person_words WHERE root_id=? AND words=? AND source=?",
+                          (root.id, _words(text), UNDECIDED))
+                if not own_words:
+                    own_words = _keep_words(c, root.id, text, created_at=message_at) is None
+                _link(c, root.id, text, UNDECIDED)
             else:
                 _grant(c, root.id, scope)
                 _link(c, root.id, text, f"grant:{scope}")
-        elif not fold_only and not cancelled and own_words:
+        if not fold_only and not cancelled and own_words and not repeated and scope in (None, UNDECIDED):
             prefetch = intent.prefetch_kinds(text)
             if prefetch and not cli_prompt:
                 messages = intent.recent_words(c, root.id)
+            intent_turn = intent.read_turn(c, db.path, root.id)
     if prefetch:
-        intent_turn = intent.Turn(db.path, root.id, turn)
         if cli_prompt:
             intent.prefetch_from_hook(intent_turn, prefetch)
         else:
@@ -715,8 +734,10 @@ def _spend_quote(c, root: str, asked: str, now: float) -> bool:
         return False
     # Whole words, and not a piece cut from "don't render it".
     pattern = word_quote(quote)
+    # Undecided words ask about a plan, and may be ones no app watched being typed.
     for row in c.execute("SELECT id, words, source FROM visual_person_words WHERE root_id=? AND staged=0 "
-                         "AND created_at>? ORDER BY id DESC", (root, now - FOLD)).fetchall():
+                         "AND source IS NOT ? AND created_at>? ORDER BY id DESC",
+                         (root, UNDECIDED, now - FOLD)).fetchall():
         words = row["words"]
         if words == quote and _word_count(quote) == 1:
             mentioned = [q.span() for q in _QUOTED.finditer(words)]
@@ -774,8 +795,8 @@ def authorize(c, root: str, kind: str, *, supervisor: bool, asked: str | None = 
         if decision:
             return False
     if kind == "plan" and supervisor and visual_id:
-        own = c.execute("SELECT state FROM plans WHERE id=? AND root_id=? AND state IN ('writing','open','redirected')",
-                        (visual_id, root)).fetchone()
+        own = c.execute("SELECT p.state, v.title FROM plans p JOIN visuals v ON v.id=p.id WHERE p.id=? AND p.root_id=? "
+                        "AND p.state IN ('writing','open','redirected')", (visual_id, root)).fetchone()
         if own is not None:
             # The supervisor's own unapproved plan is not a new doc: it needs no fresh ask. Filling
             # the draft an ask opened spends that ask; a revision leaves one made for another plan.
@@ -783,6 +804,12 @@ def authorize(c, root: str, kind: str, *, supervisor: bool, asked: str | None = 
                 adopt_visual_grants(c, root)
                 c.execute("DELETE FROM visual_person_words WHERE root_id=? AND source='grant:plan'", (root,))
                 c.execute("UPDATE visual_scoped_grants SET remaining=0 WHERE root_id=? AND scope='plan'", (root,))
+            else:
+                # An undecided message about this plan meant the change: it can't back a new plan later.
+                for row in c.execute("SELECT id, words FROM visual_person_words WHERE root_id=? AND source=?",
+                                     (root, UNDECIDED)).fetchall():
+                    if intent.names_subject(row["words"], own["title"]):
+                        c.execute("DELETE FROM visual_person_words WHERE id=?", (row["id"],))
             return True
     consume(c, root, kind)
     return True

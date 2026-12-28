@@ -1284,7 +1284,7 @@ def test_existing_plan_reference(db, session):
     visual_offers.person_spoke(db, boss, "Build the plan.", typed=True)
     assert not visual_offers._plan_wanted(db.conn, boss.id)
 
-    for count, text in enumerate(("Write the plan for billing.", "Make the plan for the search feature.",
+    for count, text in enumerate(("Write the plan for billing.",
                                   "Create the planning doc for billing.", "Enter plan mode.",
                                   "Write the migration plan.", "Plan this out.",
                                   "Make another plan.", "Make a new planning doc.", "I need another plan."), start=1):
@@ -1292,6 +1292,96 @@ def test_existing_plan_reference(db, session):
         assert len(plans.open_plans(db, boss.id)) == count, text
         mcp_server.propose_plan(PLAN)
         assert not visual_offers._plan_wanted(db.conn, boss.id)
+
+
+def test_ambiguous_plan_request(db, session, monkeypatch):
+    """Words that fit both a new plan and a change to one do nothing by themselves: the supervisor, who has
+    the conversation, revises or creates from them without another ask, and they never back an unrelated plan."""
+    from brindle import intent
+
+    def gullible(prompt, budget):
+        """A classifier that takes the newest message for a new plan, whatever it says."""
+        return prompt.split("\n\n")[-2].splitlines()[-1].split(".")[0]
+
+    boss, _ = session
+    monkeypatch.setattr(intent, "_ask", gullible)
+
+    def say(text):
+        visual_offers.person_spoke(db, boss, text, typed=True)
+
+    say("Write a plan for billing.")
+    billing = mcp_server.propose_plan("# Billing\n\n## Goal\n\nInvoices.").split()[2]
+    ids = lambda: [p["id"] for p in plans.open_plans(db, boss.id)]  # noqa: E731
+
+    def refused(title="Unasked"):
+        with pytest.raises(ToolError, match=billing):
+            mcp_server.propose_plan(f"# {title}\n\n## Goal\n\nNobody asked.")
+
+    refused()
+    # Plainly about a plan there is: nothing is left for an unrelated proposal, even before the change is made.
+    for text in ("Make the billing plan shorter.", "Make the first plan include pagination.", "Make the plan shorter."):
+        say(text)
+        assert not intent.recent_words(db.conn, boss.id), text
+        refused()
+    for text in ("Make the plan for billing shorter.", "Make the plan for billing simpler.",
+                 "Make the plan for search clearer.", "Make the plan for search include pagination.",
+                 "Make the plan about half as long.", "Make the plan on the board public."):
+        before = messages(db)
+        say(text)
+        assert ids() == [billing] and messages(db) == before, text
+        assert not visual_offers._plan_wanted(db.conn, boss.id), text
+        refused()       # before any revision, and even if the classifier is wrong, it backs no unrelated plan
+        rev = plans.get(db, billing)["rev"]
+        mcp_server.propose_plan(f"# Billing\n\n## Goal\n\nInvoices, r{rev + 1}.", plan_id=billing)
+        assert plans.get(db, billing)["rev"] == rev + 1
+
+    # On the same subject the classifier's reading decides.
+    monkeypatch.setattr(intent, "_ask", lambda *args: "0")
+    say("Make the plan for billing shorter.")
+    with pytest.raises(ToolError, match=billing):
+        mcp_server.propose_plan("# Billing, short\n\n## Goal\n\nInvoices.")
+    monkeypatch.setattr(intent, "_ask", gullible)
+    # The words of the change aren't the subject.
+    for text, title in (("Make the plan for billing shorter.", "Short links"),
+                        ("Make the plan on the board public.", "Publishing pipeline"),
+                        ("Make the plan about half as long.", "Long-running jobs")):
+        say(text)
+        refused(title)
+    # Making the change settles the message: it can't back another plan on that subject later.
+    say("Make the plan for billing shorter.")
+    mcp_server.propose_plan("# Billing\n\n## Goal\n\nBills.", plan_id=billing)
+    refused("Billing v2")
+
+    def in_the_terminal(text):
+        """Typed in the CLI's own pane, where only its prompt hook reports it."""
+        agents.handle_hook(db, boss.id, "prompt-submit", {"prompt": text})
+
+    # The same shape asking for a new plan: the supervisor writes it with no draft first and no question.
+    for count, (send, text, title) in enumerate((
+            (say, "Make the plan for the search feature.", "Search"),
+            (say, "Make the migration plan.", "Migrating to Postgres"),
+            (say, "Make the plan for how we handle user errors.", "Error handling"),
+            (in_the_terminal, "Make the plan for the exports feature.", "Exports")), start=2):
+        send(text)
+        assert len(ids()) == count - 1, text
+        refused()
+        mcp_server.propose_plan(f"# {title}\n\n## Goal\n\nDo it.")
+        assert len(ids()) == count, text
+        with pytest.raises(ToolError, match=billing):
+            mcp_server.propose_plan(f"# {title}\n\n## Goal\n\nA second one.")
+
+    say("Make the plan for launch.")
+    say("Never mind, drop the plan.")
+    with pytest.raises(ToolError, match=billing):
+        mcp_server.propose_plan("# Launch\n\n## Goal\n\nShip it.")
+
+    # Still unsettled, so the supervisor asked for one of two replies: this one opens the new plan.
+    say("Make the plan for launch.")
+    say("Create a new plan")
+    assert len(ids()) == 6
+    mcp_server.propose_plan("# Launch\n\n## Goal\n\nShip it.")
+    assert len(ids()) == 6
+    refused()
 
 
 def test_session_creates_multiple_plans(db, session):

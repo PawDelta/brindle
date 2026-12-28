@@ -313,7 +313,7 @@ class _AfterCandidates:
 
     def execute(self, sql, *args):
         cursor = self._conn.execute(sql, *args)
-        if self._hook and sql.lstrip().startswith("SELECT id, words FROM visual_person_words"):
+        if self._hook and sql.lstrip().startswith("SELECT id, words, source FROM visual_person_words"):
             rows = cursor.fetchall()
             hook, self._hook = self._hook, None
             hook(self._conn)
