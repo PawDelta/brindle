@@ -18,7 +18,7 @@ import { chatAccountFresh, verifiedChatAccount } from "./chatAccount";
 
 export const RECENT_EVENTS = 50;
 
-type AgentStatusPatch = { event: number; began: number; status: string; status_since: number };
+type AgentStatusPatch = { event: number; began: number; status: string; status_since: number; deciding: boolean };
 
 export interface PendingInboxEditor {
   item: InboxItemDTO;
@@ -479,7 +479,7 @@ function withAgentStatuses(rows: WorkspaceDTO[], patches: AppState["agentStatuse
   return rows.map((ws) => (ws.agents?.some((a) => patches.has(a.id))
     ? { ...ws, agents: ws.agents.map((a) => {
         const patch = patches.get(a.id);
-        return patch ? { ...a, status: patch.status, status_since: patch.status_since } : a;
+        return patch ? { ...a, status: patch.status, status_since: patch.status_since, deciding: patch.deciding } : a;
       }) }
     : ws));
 }
@@ -593,7 +593,7 @@ function applyEvent(state: AppState, e: BusEvent): AppState {
     case "agent.status": {
       const status = e.payload.status;
       if (typeof status !== "string" || !e.agent_id) return { ...state, stale: true };
-      const patch = { event: e.id, began: snapshotTicket(), status, status_since: e.ts };
+      const patch = { event: e.id, began: snapshotTicket(), status, status_since: e.ts, deciding: e.payload.deciding === true };
       const agentStatuses = new Map(state.agentStatuses).set(e.agent_id, patch);
       // An agent the snapshot doesn't have yet: a session just started says so only with its status (the
       // engine has no event of its own for a new agent). Patching nothing would leave it out for good.
