@@ -5768,8 +5768,13 @@ def screen_status(db: DB, agent: Agent, samples: int = 2, gap: float = 0.7, *, d
                     and fresh.session_ref == agent.session_ref and fresh.transcript_path == agent.transcript_path):
                 released = db.replace_mark(agent.id, CLAUDE_LAUNCH, launch, launch.rsplit(":", 1)[-1])
     changed = bool(new) and new != agent.status
+    if changed and new == "waiting" and provider.tool_permission(screen) and hook_deciding(db, agent):
+        return None     # the CLI drew its prompt as it started the hook that answers it, or hands it to the person
     if changed:
-        db.set_status(agent.id, new, only_if=agent.status)
+        from brindle import permission_routing
+
+        waits = replace(agent, status=new, status_since=time.time())
+        db.set_status(agent.id, new, only_if=agent.status, deciding=permission_routing.being_decided(db, waits))
         agent.status = new
     if new == "idle" and samples >= 2 and (changed or agent.hooks_off or released):
         if (agent.hooks_off and launch and launch.startswith(ARGV_PENDING)
@@ -9009,6 +9014,31 @@ def _pre_tool_unchecked(why: str) -> dict:
     }}
 
 
+# agent_marks: when brindle's PreToolUse last left a main-thread call of Claude Code's to its
+# PermissionRequest hook. Claude Code draws its prompt as it starts that hook, not after it.
+HOOK_DECIDING = "permission-hook"
+# Seconds that hook has to say whose the prompt is before a look at the pane takes it for the
+# person's: a hook that died, or never started, hides nothing for longer.
+HOOK_DECIDES_WITHIN = 10.0
+
+
+def _note_hook_deciding(db: DB, agent: Agent, payload: dict) -> None:
+    """The policy left this call to the PermissionRequest hook, if Claude Code prompts for it. Not a
+    subagent's: its prompt is drawn only once that hook returns (_subagent_of)."""
+    if _subagent_of(payload):
+        return
+    try:
+        db.set_mark(agent.id, HOOK_DECIDING, str(time.time()))
+    except Exception:  # noqa: BLE001 - display only: the decision stands without it
+        log.exception("brindle: couldn't note a call its permission hook decides")
+
+
+def hook_deciding(db: DB, agent: Agent) -> bool:
+    """Whether the prompt ``agent``'s pane may show is one its hook is about to answer or hand to the person."""
+    noted = db.mark(agent.id, HOOK_DECIDING)
+    return noted is not None and time.time() - float(noted) < HOOK_DECIDES_WITHIN
+
+
 def _pre_tool_policy(db: DB, agent: Agent, ws: Workspace | None, payload: dict, load) -> dict | None:
     """With ``permission_policy`` on, the policy's word on a PreToolUse call
     before any approval of brindle's own: a deny denies it, and an ask a rule
@@ -9062,6 +9092,8 @@ def _pre_tool_policy(db: DB, agent: Agent, ws: Workspace | None, payload: dict, 
                 decision.rule is not None or (unasked and permissions.autonomous(cfg))))):
             if decision.decision == "deny":   # an ask is counted when the PermissionRequest hook holds it
                 _note_decision(db, agent, ws, req.kind, req.summary(), decision)
+            else:
+                _note_hook_deciding(db, agent, payload)
             return {"hookSpecificOutput": {
                 "hookEventName": "PreToolUse",
                 "permissionDecision": decision.decision,
@@ -9076,6 +9108,7 @@ def _pre_tool_policy(db: DB, agent: Agent, ws: Workspace | None, payload: dict, 
                 "permissionDecision": "allow",
                 "permissionDecisionReason": f"brindle: {decision.reason}",
             }}
+        _note_hook_deciding(db, agent, payload)
         return None
     except Exception:  # noqa: BLE001 - a broken policy falls through to Claude Code's own prompt, where it has one
         log.exception("brindle: permission policy failed in PreToolUse")
@@ -9638,7 +9671,7 @@ def _await_app_answer(db: DB, agent: Agent, holder, req, hold_until: float,
     so the pane is never looked at."""
     from brindle.permission_routing import AS_ANSWER, tell_waiting_on_person
 
-    db.set_status(agent.id, "waiting")
+    db.set_status(agent.id, "waiting", deciding=supervise_until is not None)
     if supervise_until is None:
         bus.publish_agent(db, "permission.pending", agent.id, tool=req.tool, target=req.target())
         tell_waiting_on_person(db, agent.id, req.summary())
@@ -10405,7 +10438,12 @@ def _handle_hook(db: DB, agent_id: str, event: str, payload: dict) -> dict | Non
         db.set_status(agent_id, "processing", only_if="idle")
         return pre_tool_decision(db, agent, payload)
     elif event == "permission-request":
-        return permission_request_decision(db, agent, payload)
+        answer = permission_request_decision(db, agent, payload)
+        if answer is None and db.mark(agent_id, HOOK_DECIDING):
+            # Not decided here: the prompt is the person's now, so the app reads its screen again.
+            db.set_mark(agent_id, HOOK_DECIDING, None)
+            bus.publish_agent(db, "permission.pending", agent_id)
+        return answer
     elif event == "tool-done":
         if agent_state(db, agent) != "waiting":
             db.set_status(agent_id, "processing", only_if="waiting")

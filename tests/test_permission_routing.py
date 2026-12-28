@@ -6,7 +6,17 @@ import time
 
 import pytest
 
-from brindle import agents, cull, permission_asks, permission_grants, permission_routing, permissions
+from brindle import (
+    agents,
+    bus,
+    cull,
+    permission_asks,
+    permission_grants,
+    permission_routing,
+    permissions,
+    view,
+    worker_prompts,
+)
 from brindle.config import load_repo_config, set_local
 from brindle.daemon import holds, peer
 from brindle.daemon.app import build_app
@@ -191,6 +201,70 @@ def test_the_person_gets_what_the_supervisor_escalates_or_leaves(db, team, monke
     waiting(monkeypatch, handed_over, person_sees_it)
     assert ask(db, "make build") == "deny"
     assert history(db) == [("person", "deny")]
+
+
+def shown_to_person(db, team, who):
+    """Whether the dashboard's row and the Inbox show ``who`` as waiting on the person."""
+    row = view.agent_entry(db, db.get_agent(who), alive=True, read_screen=False)
+    rows = [{"id": team.ws.id, "branch": team.ws.branch, "agents": [row]}]
+    listed = inbox.items(db, team.ws.repo_root, snapshot_rows=rows)
+    return bool(inbox.needs_you(row, {})), any(i.agent_id == who for i in listed)
+
+
+def test_a_request_is_hidden_while_deciding_by_its_supervisor(db, team, monkeypatch):
+    set_local(team.ws.repo_root, "permission_supervisor_hold_seconds", 30)
+
+    def with_the_boss(holder):
+        assert shown_to_person(db, team, "w1") == (False, False)
+        [said] = bus.tail(db, kinds=("agent.status",))     # what the app draws before it reads the row again
+        assert said["payload"]["status"] == "waiting" and said["payload"]["deciding"]
+        team.clock.now += 31
+
+    def with_the_person(holder):
+        assert shown_to_person(db, team, "w1") == (True, True)
+        person_answers("deny")(holder)
+    waiting(monkeypatch, with_the_boss, with_the_person)
+    assert ask(db, "make build") == "deny"
+
+
+@pytest.mark.parametrize("hook", ["never answers", "fails"])
+def test_claudes_own_dialog_is_hidden_while_deciding_in_the_hook(db, team, monkeypatch, hook):
+    """Claude Code draws its dialog as it starts the hook that decides it: a look at the
+    pane before the hook has said anything must not hand it to the person."""
+    call = {"tool_name": "Bash", "tool_input": {"command": "make build"}, "permission_mode": "default"}
+    monkeypatch.setattr(agents.tmux, "capture", lambda *a, **k: "Bash command\nmake build\nDo you want to proceed?")
+
+    def look():
+        agents.reconcile(db, db.get_agent("boss"), samples=1)
+        return shown_to_person(db, team, "boss")
+    agents.handle_hook(db, "boss", "pre-tool", call)
+    assert look() == (False, False)
+    if hook == "fails":
+        monkeypatch.setattr(permissions, "decide", lambda *a, **k: 1 / 0)
+        assert agents.handle_hook(db, "boss", "permission-request", call) is None
+    else:
+        team.clock.now += agents.HOOK_DECIDES_WITHIN
+    assert look() == (True, True)
+
+
+@pytest.mark.parametrize("mark, ago, shown", [
+    (None, 0, False),                                       # the next sweep routes it
+    (None, 60, True),                                       # nothing ever routed it
+    ({"stage": "deciding", "at": 0}, 60, False),
+    ({"stage": "deciding", "at": -999}, 60, True),          # whoever claimed it died
+    ({"stage": "supervisor", "until": 60}, 60, False),
+    ({"stage": "supervisor", "until": -1}, 60, True),       # the supervisor never answered
+    ({"stage": "person"}, 0, True),
+])
+def test_a_workers_own_prompt_is_hidden_while_deciding(db, team, mark, ago, shown):
+    now = time.time()
+    db.update_agent("w1", status="waiting", status_since=now - ago)
+    if mark:
+        times = {k: now + v for k, v in mark.items() if k != "stage"}
+        db.set_mark("w1", worker_prompts.MARK, json.dumps(
+            {"key": "k", "since": now - ago, "kind": "permission", "stage": mark["stage"], **times}))
+    row = view.agent_entry(db, db.get_agent("w1"), alive=True, read_screen=False)
+    assert bool(inbox.needs_you(row, {})) == shown
 
 
 @pytest.mark.parametrize("boss, answer", [

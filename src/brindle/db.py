@@ -5251,7 +5251,9 @@ class DB:
         return self.conn.execute("SELECT MAX(ts) FROM events WHERE root_id=? AND ts<?",
                                  (root_id, before)).fetchone()[0]
 
-    def set_status(self, agent_id: str, status: str, only_if: str | None = None) -> None:
+    def set_status(self, agent_id: str, status: str, only_if: str | None = None, *, deciding: bool = False) -> None:
+        """``deciding``: said with a 'waiting' that isn't the person's yet (permission_routing.being_decided),
+        so the app doesn't show it as theirs before it reads the row."""
         guard, args = ("", ()) if only_if is None else (" AND status=?", (only_if,))
         # A row already in ``status`` is left as is (its status_since kept),
         # so only a real change is published.
@@ -5261,7 +5263,7 @@ class DB:
                 (status, time.time(), status, agent_id, status, *args),
             ).rowcount
         if changed:
-            bus.publish_agent(self, "agent.status", agent_id, status=status)
+            bus.publish_agent(self, "agent.status", agent_id, status=status, **({"deciding": True} if deciding else {}))
 
     def record_errored_turn(self, agent: Agent, ended_at: float) -> bool:
         """Record the transcript's turn end if the worker is still on the observed turn.

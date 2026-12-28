@@ -442,6 +442,11 @@ def agent_entry(db: DB, a: Agent, *, detail: bool = False,
             from brindle import autopilot
 
             entry["waiting_on"] = autopilot.agent_wait_display(wait, now=now)
+    if status == "waiting":
+        from brindle import permission_routing
+
+        if permission_routing.being_decided(db, a):
+            entry["deciding"] = True
     if status == "failed" and a.failed_why:
         entry["failed_why"] = a.failed_why
     milestone = db.agent_milestone(a.id)

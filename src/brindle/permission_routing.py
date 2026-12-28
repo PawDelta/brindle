@@ -93,6 +93,22 @@ def waits_on_person(db: DB, agent: Agent):
     return row
 
 
+def being_decided(db: DB, agent: Agent) -> bool:
+    """Whether what ``agent`` waits on is still brindle's or its supervisor's to
+    decide, so no surface shows it as needing the person. For display only: it
+    answers nothing. Every yes is bounded (``waits_on_supervisor``,
+    ``worker_prompts.deciding``), and one request that is the person's among
+    several makes it a no."""
+    from brindle import worker_prompts
+
+    if agent.status != "waiting":
+        return False
+    asked = [r for r in db.permission_requests_of(agent.id) if r["channel"] != "answered" and r["answer"] is None]
+    if asked:   # its hook recorded them, and says whose they are
+        return all(r["channel"] == "supervisor" for r in asked) and waits_on_supervisor(db, agent)
+    return worker_prompts.deciding(db, agent)
+
+
 def tell_waiting_on_person(db: DB, agent_id: str, what: str) -> bool:
     """Tell worker ``agent_id``'s supervisor, once per spell of waiting, that
     the worker waits on the person to answer the permission request ``what``
