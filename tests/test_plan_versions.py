@@ -766,6 +766,9 @@ def test_a_teammates_approval_notifies_the_author_once_per_version_and_approver(
     lib = VersionedLibrary(backend, newer=True)
     asking(db, pid, lib, net, [{"sub": "u_a"}])
     author = "user_1"       # the signed-in account the share is owned by
+    # Count an earlier withdrawal on the Library only. Its current approval is
+    # numbered 2 there and 1 in this plan's existing local version history.
+    lib.versions.insert(0, {"rev": 1, "state": "withdrawn"})
 
     def notices():
         return [(i.plan_version, i.from_person.sub, i.visual_id, i.kind)
@@ -795,6 +798,7 @@ def test_a_teammates_approval_notifies_the_author_once_per_version_and_approver(
     assert progress() == ["another_doc"]        # the notice says it; the feed's row would say it twice
     # While the plan's "Signed off" card shows, it stands for the approval that made the plan ready.
     told = plans.approval_inbox_items(db, None, author)
+    assert told[0].request_id == "1:u_a"
     ready = InboxItemDTO(kind=inbox_team.SIGNED, reason="", doc=doc)
     assert inbox._not_the_final(told, [ready]) == []
     assert inbox._not_the_final(told, []) == told

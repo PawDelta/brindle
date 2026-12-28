@@ -82,13 +82,14 @@ it("preserves HTTP review and build controls when the document has no live text"
   expect(within(unsigned.container).queryByTestId("plan-sign-off")).toBeNull();
 });
 
-it("uses the desktop approval number for a live freeze and clears its sign-offs on a draft", async () => {
+it.each([true, false])("uses the desktop approval number for a live freeze with a local version list: %s", async (hasVersions) => {
   const daemon = new FakeDaemon();
   const live = daemon.client();
   const visual: VisualDTO = { id: "approval-plan", session: "boss", title: "Review", by: "supervisor", kind: "plan", rev: 7, kept: false, unread: false, created_at: 1 };
-  const plan = atPhase({ id: visual.id, session: visual.session, title: visual.title, rev: 7, state: "open",
+  const asking = atPhase({ id: visual.id, session: visual.session, title: visual.title, rev: 7, state: "open",
     markdown: "", lede: "Text", sections: [], decisions: [], split: [], queued: 0, created_at: 1, shared: true,
     gate: { state: "ready", live: true, required: 0, signed: 0, waiting_on: [], reviewers: [] } }, "asking", 6);
+  const plan = hasVersions ? asking : { ...asking, versions: undefined };
   const snapshot = daemon.seedLive(plan.id, { lede: "Text" }, { plan });
   const version = { id: 7, approvalNumber: 4, writers: [], signOffs: ["Maya"], optionalSignOffs: ["Maya"],
     snapshot: toBase64(snapshot.export({ mode: "snapshot" })) };
