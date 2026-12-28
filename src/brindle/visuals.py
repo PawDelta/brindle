@@ -670,15 +670,12 @@ def answer(db: DB, visual_id: str, rev: Any, option: Any = None, note: Any = Non
         data["attachments"] = names
     record = json.dumps(data)
     binding = None
-    resolution_key = None
     with db.tx() as c:
         cur = c.execute("UPDATE visuals SET answer=?, read_rev=MAX(read_rev, rev) "
                         "WHERE id=? AND rev=? AND answer IS NULL", (record, v["id"], rev))
         claimed = cur.rowcount == 1
         if claimed:
             binding = inbox_question_binding(db, v)
-            if binding:
-                resolution_key = autopilot.question_resolution_key(db, v["root_id"], binding[0])
             if v["kind"] == "visual" and v["question_occurrence"] is None:
                 _store_inbox_binding(db, v["id"], rev, binding)
     if not claimed:
@@ -714,7 +711,7 @@ def answer(db: DB, visual_id: str, rev: Any, option: Any = None, note: Any = Non
         # refresh was refused still shows an earlier revision.
         c.execute("UPDATE kept_visuals SET answer=? WHERE id=? AND rev=?", (record, v["id"], rev))
         if occurrence is not None:
-            autopilot.settle_question(db, v["root_id"], occurrence, resolution_key)
+            autopilot.settle_question(db, v["root_id"], occurrence)
     settle_offer_for_approval(db, v["root_id"])
     bus.publish(db, "visual.answered", repo_root=v["repo_root"], root_id=v["root_id"], visual=v["id"],
                 rev=rev, visual_rev=rev, option=option)
@@ -835,12 +832,9 @@ def dismiss(db: DB, visual_id: str, rev: Any) -> dict:
                            rev=v["rev"])
     with db.tx() as c:
         binding = inbox_question_binding(db, v)
-        resolution_key = autopilot.question_resolution_key(db, v["root_id"], binding[0]) if binding else None
         cur = c.execute("UPDATE visuals SET dismissed_rev=rev, read_rev=MAX(read_rev, rev) "
                         "WHERE id=? AND rev=? AND answer IS NULL AND dismissed_rev < rev", (v["id"], rev))
         claimed = cur.rowcount == 1
-        if claimed and binding and v["question_occurrence"] is None:
-            _store_inbox_binding(db, v["id"], rev, binding)
     if not claimed:
         return get(db, v["id"])
     # The publisher is the one waiting; the session's supervisor hears too when it is another agent.
@@ -860,18 +854,17 @@ def dismiss(db: DB, visual_id: str, rev: Any) -> dict:
         except Exception:
             pass
     if binding:
-        autopilot.settle_question(db, v["root_id"], binding[0], resolution_key)
+        autopilot.settle_question(db, v["root_id"], binding[0], dismissed=True)
     bus.publish(db, "visual.dismissed", repo_root=v["repo_root"], root_id=v["root_id"], visual=v["id"], rev=rev,
                 visual_rev=rev)
     return get(db, v["id"])
 
 
-def inbox_pending(db: DB, repo_root: str | None, *, include_dismissed_bindings: bool = False) -> list[dict]:
+def inbox_pending(db: DB, repo_root: str | None) -> list[dict]:
     """Visuals needing attention, oldest first, for the Inbox.
 
     Questions stay until answered even after being read. A visual without
     answer options is a notice: each published revision stays until read.
-    Dismissed bindings let the Inbox suppress a fallback during delivery.
     """
     if not enabled():
         return []
@@ -880,14 +873,11 @@ def inbox_pending(db: DB, repo_root: str | None, *, include_dismissed_bindings: 
            " LEFT JOIN plans p ON p.id=v.id AND v.kind='plan' WHERE ("
            "((v.options IS NOT NULL OR v.choices IS NOT NULL) AND v.dismissed_rev < v.rev"
            " AND (v.answer IS NULL OR (b.occurrence <> '' AND json_extract(v.answer, '$.delivered') IS NULL))) OR "
-           "(? AND v.dismissed_rev >= v.rev AND b.occurrence <> '' AND EXISTS ("
-           " SELECT 1 FROM autopilot ap LEFT JOIN inbox_occurrences o ON o.source='question:' || ap.root_id"
-           " WHERE ap.root_id=v.root_id AND ap.state='blocked' AND b.occurrence=CAST(COALESCE(o.generation, 0) AS TEXT))) OR "
            "(v.options IS NULL AND v.choices IS NULL AND v.read_rev < v.rev))"
            " AND (v.kind <> 'plan' OR (EXISTS (SELECT 1 FROM agents a WHERE a.id=v.root_id"
            " AND a.dismissed_at IS NULL AND a.status <> 'done')"
            " AND p.state IN ('open','redirected','writing')))")
-    args = [include_dismissed_bindings]
+    args = []
     if repo_root is not None:
         sql += f" AND {paths.sql_same('v.repo_root')}"
         args.append(paths.sql_arg(repo_root))

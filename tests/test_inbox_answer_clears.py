@@ -121,8 +121,9 @@ def test_inbox_answer_delivers_and_clears_the_question(db, repo, monkeypatch, di
                 if kind == "visual_dismissed":
                     inbox.dismiss_item(db, published.to_json())
                     assert cards() == []
-                    replacement = autopilot.need_user(db, agent.id, "Which port should we use?", ask=True)
-                    revised = visuals.publish(db, worker, "Cache", "<p>Choose a port.</p>", "Which port?", options,
+                    replacement = autopilot.need_user(db, agent.id, QUESTION, ask=True)
+                    assert replacement and replacement != ref
+                    revised = visuals.publish(db, worker, "Cache", "<p>Choose a database.</p>", visual_question, options,
                                               visual_id=visual["id"], question_ref=replacement)
                     [replacement_card] = cards()
                     assert (replacement_card.visual_id, replacement_card.visual_rev) == (revised["id"], revised["rev"])
@@ -225,8 +226,9 @@ def test_inbox_answer_delivers_and_clears_the_question(db, repo, monkeypatch, di
     try:
         assert cards(reopened) == []
         if kind == "question":
-            autopilot.need_user(reopened, agent.id, QUESTION, ask=True)
-            assert cards(reopened) == []
+            assert autopilot.need_user(reopened, agent.id, QUESTION, ask=True)
+            [reasked] = cards(reopened)
+            assert reasked.request_id != card.request_id
             reopened.update_autopilot(agent.id, goal="Deploy the next service")
             assert autopilot.need_user(reopened, agent.id, QUESTION, ask=True)
             autopilot.need_user(reopened, agent.id, "Which queue should we use?", ask=True)
@@ -238,8 +240,9 @@ def test_inbox_answer_delivers_and_clears_the_question(db, repo, monkeypatch, di
             second_ref = autopilot.need_user(reopened, agent.id, long_question + "Second region?", ask=True)
             assert first_ref and second_ref and first_ref != second_ref
         elif kind == "worker_question":
-            assert autopilot.need_user(reopened, agent.id, QUESTION, ask=True, asked_by=worker.id) is None
-            assert autopilot.need_user(reopened, agent.id, QUESTION, ask=True)
+            assert autopilot.need_user(reopened, agent.id, QUESTION, ask=True, asked_by=worker.id)
+            [reasked] = cards(reopened)
+            assert reasked.request_id != card.request_id
     finally:
         reopened.conn.close()
 

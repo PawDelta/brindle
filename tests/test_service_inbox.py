@@ -449,7 +449,7 @@ def test_dismissing_waiting_approval_hides_only_the_version_shown(db, monkeypatc
 
 
 def test_a_user_prompt_clears_the_question_card_but_a_brindle_message_does_not(db, repo, monkeypatch):
-    from brindle import agents, autopilot
+    from brindle import agents, autopilot, supervisor_state
 
     ws = workspaces.create(db, str(repo), "feat/ask").workspace
     db.add_agent(Agent("r1", ws.id, "supervisor", "claude", None, "interactive", "idle", "@1", None, time.time()))
@@ -475,13 +475,16 @@ def test_a_user_prompt_clears_the_question_card_but_a_brindle_message_does_not(d
     assert cards()
     agents.handle_hook(db, "r1", "prompt-submit", {"prompt": "yes, commit it"})
     autopilot.answered(db, "r1")
-    assert autopilot.need_user(db, "r1", "Commit .brindle/.gitignore?", ask=True) is None
-    assert cards() == []
+    assert autopilot.need_user(db, "r1", "Commit .brindle/.gitignore?", ask=True)
+    assert cards()
     assert autopilot.need_user(db, "r1", "Which branch should I use?", ask=True, asked_by="w1")
     [card] = cards()
     inbox.dismiss_item(db, card.to_json())
-    assert autopilot.need_user(db, "r1", "Which branch should I use?", ask=True) is None
-    assert cards() == []
+    history = supervisor_state.refresh(db, "r1")
+    assert history["questions"] == []
+    assert "Which branch should I use?" not in {question["text"] for question in history["answered"]}
+    assert autopilot.need_user(db, "r1", "Which branch should I use?", ask=True, asked_by="w1")
+    assert cards()[0].request_id != card.request_id
 
     def deliver_and_start_next_question(*args, **kwargs):
         # A native runner can take the queued input before the delivery call returns.
@@ -493,8 +496,9 @@ def test_a_user_prompt_clears_the_question_card_but_a_brindle_message_does_not(d
     assert autopilot.need_user(db, "r1", "Which release should I use?", ask=True)
     [release] = cards()
     inbox.answer_question(db, "r1", "The next stable release", release.request_id)
-    assert autopilot.need_user(db, "r1", "Which release should I use?", ask=True) is None
     assert [item.detail for item in cards()] == ["Which tag should I use?"]
+    assert autopilot.need_user(db, "r1", "Which release should I use?", ask=True)
+    assert cards()[0].request_id != release.request_id
 
 
 def test_choice_visual_is_the_sessions_only_prompt(db, repo, monkeypatch):
@@ -526,8 +530,19 @@ def test_choice_visual_is_the_sessions_only_prompt(db, repo, monkeypatch):
     assert sorted(i.kind for i in pending if i.root_id == root.id) == ["login", "visual", "waiting"]
     assert any(i.kind == "waiting" and i.root_id == "r2" for i in pending)
 
+    [visual_card] = [i for i in pending if i.visual_id == visual["id"]]
+    marker = inbox._dismiss_key(visual_card, legacy=True)
+    db.conn.execute("INSERT INTO inbox_dismissed (key) VALUES (?)", (marker,))
+    assert sorted(i.kind for i in cards() if i.root_id == root.id) == ["login", "question", "waiting"]
+    db.conn.execute("DELETE FROM inbox_dismissed WHERE key=?", (marker,))
+
+    # A dismissal persisted before the session's question was released.
+    db.conn.execute("UPDATE visuals SET dismissed_rev=rev WHERE id=?", (visual["id"],))
+    assert sorted(i.kind for i in cards() if i.root_id == root.id) == ["login", "question", "waiting"]
+    db.conn.execute("UPDATE visuals SET dismissed_rev=0 WHERE id=?", (visual["id"],))
+
     def deliver_dismissal(*args, **kwargs):
-        assert sorted(i.kind for i in cards() if i.root_id == root.id) == ["login", "waiting"]
+        assert sorted(i.kind for i in cards() if i.root_id == root.id) == ["login", "question", "waiting"]
 
     monkeypatch.setattr(agents, "send_message", deliver_dismissal)
     visuals.dismiss(db, visual["id"], visual["rev"])

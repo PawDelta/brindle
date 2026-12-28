@@ -796,6 +796,16 @@ describe("the Inbox queue", () => {
     }
   });
 
+  it("opens Later on a media offer with H", async () => {
+    mount([{ kind: "media_offer", reason: "Offer", request_id: "offer", inbox_group: "needs_you", media_offer: {
+      id: "offer", title: "Offer", handle: "@ana", platform: "bluesky", rule_name: "Replies", rule_group: "Publishing",
+      rule_applies: "Replies", asks: [], sends: [], examples: [], more: 0, when: "Today",
+    } }]);
+    const offer = await opened("media_offer");
+    fireEvent.keyDown(offer, { key: "h" });
+    expect(within(offer).getByRole("menu", { name: "Later" })).toBeTruthy();
+  });
+
   it("defers only the review selected in a session when the full Inbox groups that teammate's requests", async () => {
     const other = { ...review, root_id: "sup2", doc: "ad_3", item_key: "review:ad_3" };
     const { store, unmount, view } = mount([{ ...review, root_id: "sup1" }, other], {}, undefined, "sup1");
