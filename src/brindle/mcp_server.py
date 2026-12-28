@@ -2972,15 +2972,19 @@ def need_user(question: str = "", answered: bool = False) -> str:
     found = _session(db)
     if isinstance(found, str):
         return found
+    asker = os.environ.get("BRINDLE_AGENT_ID") or found[0]
     if answered:
-        autopilot.answered(db, found[0])
+        if not autopilot.answered(db, found[0], asked_by=asker):
+            return "The current question belongs to another agent. Ask them to confirm the answer."
         return "Noted: the question is answered and autopilot drives again."
     if not question.strip():
         return "Give the question you need the user to answer, or answered=true once they have."
-    asker = os.environ.get("BRINDLE_AGENT_ID") or found[0]
     ref = autopilot.need_user(db, found[0], question, ask=True, asked_by=asker)
     if ref is None:
-        if ref := autopilot.repeated_inbox_question(db, found[0], question, asker):
+        if active := autopilot.repeated_inbox_question(db, found[0], question):
+            ref, owner = active
+            if owner != asker:
+                return f"Agent {owner} already has this question open and will receive the Inbox answer. Coordinate with them."
             return f"This question is already open. Use question_ref={ref!r} to present that decision in a choice visual."
         return "No new question was posted. Check the session's current question and prior decisions before proceeding."
     recorded = f" To present this same decision in a choice visual, pass question_ref={ref!r}."

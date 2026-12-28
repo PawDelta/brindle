@@ -387,6 +387,10 @@ def visual_dismiss_key(visual_id: str, rev: int) -> str:
     return json.dumps(["visual", visual_id, rev])
 
 
+def visual_legacy_cutoff_key(visual_id: str) -> str:
+    return json.dumps(["visual-legacy-cutoff", visual_id])
+
+
 def _dismiss_key(item: InboxItemDTO, *, legacy: bool = False) -> str:
     if not legacy and item.kind == inbox_team.SHARED and item.item_key:
         return json.dumps([item.kind, item.item_key, item.created_at])
@@ -456,7 +460,8 @@ def _is_dismissed(item: InboxItemDTO, hidden: set[str]) -> bool:
     if _dismiss_key(item) in hidden:
         return True
     legacy = item.kind in (inbox_team.SHARED, "plan_offer") or (
-        item.kind == "visual" and item.visual_kind != "plan" and item.visual_rev == 1)
+        item.kind == "visual" and item.visual_kind != "plan" and item.visual_id
+        and visual_legacy_cutoff_key(item.visual_id) not in hidden)
     return legacy and _dismiss_key(item, legacy=True) in hidden
 
 

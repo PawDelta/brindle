@@ -525,6 +525,11 @@ def _publish(db: DB, caller: Agent | None, title: str, html: str, question: str 
                 c.execute("UPDATE visuals SET title=?, rev=?, question=?, options=?, answer=NULL,"
                           " by_agent=?, consented_by=COALESCE(consented_by, ?), updated_at=? WHERE id=?",
                           (title, rev, question, opts, caller.id, consented_by, now, vid))
+                if kind == "visual":
+                    from brindle.service.inbox import visual_legacy_cutoff_key
+
+                    # A revision published by this engine supersedes any unversioned dismissal.
+                    c.execute("INSERT OR IGNORE INTO inbox_dismissed (key) VALUES (?)", (visual_legacy_cutoff_key(vid),))
             if extra is not None:
                 extra(c, vid, rev)
             c.execute("UPDATE visuals SET choices=? WHERE id=?", (groups, vid))

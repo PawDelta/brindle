@@ -243,6 +243,23 @@ def test_note_only_answers_reach_the_supervisor(db, session, client):
     assert len(bodies) == 2 and all("Stage it first" in body for body in bodies)
 
 
+@pytest.mark.variant("a legacy dismissal on revision two survives upgrade without hiding revision three")
+def test_legacy_visual_dismissal_on_an_existing_revision(db, session):
+    _, boss, worker = session
+    visual = visuals.publish(db, worker, "Rollout", "<p>First design.</p>", "Which design?", OPTIONS)
+    db.conn.execute("UPDATE visuals SET rev=2 WHERE id=?", (visual["id"],))
+
+    def pending():
+        return [item for item in inbox.items(db, None, panes={}) if item.visual_id == visual["id"]]
+
+    [card] = pending()
+    db.conn.execute("INSERT INTO inbox_dismissed (key) VALUES (?)", (inbox._dismiss_key(card, legacy=True),))
+    assert pending() == []
+    revised = visuals.publish(db, worker, "Rollout", "<p>Third design.</p>", "Which design?", OPTIONS,
+                              visual_id=visual["id"])
+    assert [item.visual_rev for item in pending()] == [revised["rev"]]
+
+
 @pytest.mark.parametrize("revise", [pytest.param(True, marks=pytest.mark.variant(
     "a new revision of an older visual must use its publication time, not the visual's creation time"))])
 def test_person_message_closes_only_earlier_prompts_in_its_session(db, session, monkeypatch, revise):
