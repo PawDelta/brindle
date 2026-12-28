@@ -1,23 +1,82 @@
-# Local model in Workers & providers
+# Local models in Workers & providers: what the screen needs from the API
 
-## What exists
+The mock is `direction.html`; its preview box (bottom left) steps through every state.
+The functions are in `src/brindle/native/local_models.py`. No daemon route calls them on
+this branch, and the app's Settings screen has no local models section yet.
 
-- The desktop Providers section has row, busy and error treatments. Provider installs already use daemon jobs that survive tab changes. Those endpoints install provider CLIs. The daemon has routing reads and writes, but no managed local-runtime status, setup or removal endpoint.
-- Managed setup selects the bundled model for the machine, resolves any custom GGUF and adapter, checks settings and available RAM, installs missing files, and waits for the selected configuration to become reachable. The starter model needs 16 GiB of physical RAM and is about 3 GB. From 32 GiB the preferred model is about 19 GB, including on the 48 GiB example. Managed setup requires Apple silicon macOS. Custom weights bypass bundled-model selection by RAM and still face the free-memory check. The CLI’s Ollama picker is a separate path.
-- Downloads report throttled progress for each file through a text callback. Percent is available when the file size is known. A completed transfer still needs verification, and the engine may need extraction. Another attempt can reuse verified files and resume a compatible partial transfer. Setup has no cancellation hook.
-- CLI setup starts the runtime without saving routing. The worker picker saves a Light model pick after successful setup and rechecks the selection, policy and saved pick. Effective routing also depends on repo and agent rules, settings, and readiness. An unavailable pick can fall back to ordinary routing, whose providers must be usable.
-- CLI status reports file presence, logical bytes and the recorded server state. Removal covers verified managed downloads, including engine and models, with protection for selected custom files. It refuses a running recorded server or contended locks and rechecks after confirmation. Idle server cleanup runs through existing session lifecycle paths.
+## Already there: wrap in routes and a schema
 
-## Desktop work
+| On the screen | Function |
+| --- | --- |
+| brindle local row, model list, task tags | `runtime_status()`, `runtime_models()` |
+| Download | `start_download(model)` |
+| Start | `start_setup(offer_id, model=...)`: fetches the engine if missing, then loads the model |
+| Progress bar, "Checking…", "Starting…" | `SetupJob` (`phase`, `received`, `total`) through `on_change`, as a daemon event; `setup_job()` on load |
+| Delete one model, Remove all downloads | `plan_removal(model or None)`, then `remove_downloads(plan_id)` |
+| Server settings, own model file, LoRA | `runtime_settings()`, `save_runtime_settings()` |
+| Ollama, LM Studio, llama.cpp rows | `find_servers()` |
+| Another server | `check_server(url, confirmed=...)` |
 
-- Add a Local model row in `app/src/screens/Settings/SettingsScreen.tsx` and typed requests in `app/src/api/`. Hold job state above the tab as in `app/src/store/providers.tsx`. Keep the last confirmed state on read failure and refresh on return to the screen. The preview selector in the mockup supplies example daemon responses.
-- Add typed status, setup job and removal operations in `src/brindle/daemon/`. Update `src/brindle/daemon/schema.py` and regenerate `src/brindle/daemon/api-schema.json` and `app/src/api/schema.ts`.
-- Extend `src/brindle/native/runtime.py` with structured per-file byte counts and verification events. Extend `src/brindle/local_setup.py` with preparation and launch phase events and stable failure codes alongside human-readable reasons. Keep the CLI text output. Show indeterminate progress when the total is unknown or work is in a non-download phase. Confirm model download size or custom GGUF use up front. Cancel closes confirmation. Try again reuses usable files on disk.
-- Extend `src/brindle/native/manage.py` with structured inventory and recorded-server status. Split removal into a plan and an apply operation that use the existing verification and locking. Apply must recheck server state and file identities against the confirmed plan. Keep the CLI confirmation flow using both operations.
-- Keep setup and routing opt-in separate. Use the `worker_models.py` policy check in project context before offering or starting Set up or Turn on. Follow `picker.py` to recheck policy, selection and readiness before conditionally saving the managed `routing_light` pick. Turn off clears only that pick for future dispatch. If Light routing is already configured, direct the person to Agents. Keep eligible cleanup available under a routing override, disabled runtime settings or policy refusal.
+## Missing: needed before the screen can be built as drawn
 
-## Risks to cover
+1. **Stop a model.** Nothing stops a server on request; brindle only stops one itself once no
+   session uses it (`serve.stop_unused`). Add a stop for one model that refuses while an
+   agent works on it (`serve.hosts_in_use`). Without it, leave the Stop button out.
+2. **Per-model running facts.** `Inventory.memory` is one total. The row needs, per model:
+   memory held, whether it is starting, and how many agents use it. The Start refusal needs
+   two numbers (free now, and needed: weights + context + 4 GiB margin), not only
+   `code: memory` with an English sentence.
+3. **Is a runtime installed?** `find_servers()` knows only "answered with models" or a
+   `problem` sentence. Add `installed` (true, false or unknown) and tell apart: nothing
+   answers, something else answers, a key is asked for (401). While `installed` is unknown,
+   show one "Not found" row with the install steps.
+4. **A saved "Another server".** Nothing stores a server, only a model (`save_model`). Add a
+   saved list, or derive Connected from `saved_models()`; Remove is then `forget_model` for
+   each, which can refuse (`still_routed`, `extended`) and needs an error line.
+5. **Why a download stopped.** Only `code: model` and a sentence. The copy needs three
+   causes: interrupted (the part is kept), checksum mismatch (the part is discarded), disk
+   full. There is no free-disk check before a download and no way to cancel one.
+6. **Jobs don't survive a daemon restart** (`_job` is in memory). After one, a stopped
+   download is `installed: false` with `on_disk > 0`: the "Partly downloaded" row.
+7. **Choosing a file.** The app has a folder picker only (`app/src/api/open.ts`). It needs a
+   file picker that returns an absolute path. A refused file comes back as `invalid_settings`.
+8. **Turn on.** A turned-off runtime is `local_models` or `local_runtime` set to false in the
+   person's settings; the button is the existing config PATCH.
 
-- Setup and removal can span requests. Deduplicate in-flight operations, recheck the confirmed selection and routing before committing, and preserve edits from Agents or the CLI. Return changed state when a confirmation is stale. Use the existing setup and inventory locks.
-- A server can stay running after Turn off, including when another local profile uses it. Refresh recorded status and leave removal blocked until the server stops. Show removal only when eligible files are present and keep the engine’s refusal authoritative at confirmation. Re-read inventory after an error because removal can partially succeed. Model size and logical file bytes are approximate storage information.
-- Surface the actual failure stage and reason. Low free RAM can block setup before any download, including with custom GGUF files. Cover unsupported platform, no fitting bundled model, policy refusal before setup, policy or routing changes during setup, config/read errors, interruption and server start during removal in focused daemon and desktop tests.
+## What the screen must respect
+
+- **One job at a time.** A second download or start is refused as `busy`; deleting is refused
+  while a job runs. The mock disables those buttons.
+- **Row states from `refusal`:** `unsupported`, `disabled`, `policy`, `no_model`, `settings`.
+  Removal stays available whenever `removable` is true, whatever the refusal.
+- **Confirmations are checked.** Start sends the `Offer.id` it showed; `changed` means read
+  the status again. A removal plan works once; `changed` or `incomplete` means read again.
+- **Deleting takes a moment.** The plan hashes the files (seconds for a large model), so
+  "Checking the files…" shows before the question. `running` and `busy` come back at once.
+- **Settings.** Context and agents at once apply at the next start. A change to threads,
+  batch sizes, GPU layers, the LoRA or the own file changes what brindle asks the server
+  for: a model already running gets no tasks until it is stopped and started again. Memory
+  grows with (context + 8192) × agents at once. A repo may override context and agents at
+  once (`overrides`).
+- **Another server.** OpenAI-style API only. No key is sent. An address that isn't this
+  machine must be https (`insecure_server`) and is confirmed first (`confirm_server`, then
+  `confirmed=true`). Also `invalid_url`, `managed_server`, `airgap`.
+- **A listed model may still be unusable.** `try_tool_call` decides, when it is chosen in Agents.
+- **Not on this branch.** Several models at once, a port per model, Medium tasks, an agent
+  for Qwen4 35B and the own file beside the built-in models come with
+  `feat/local-models-multi`. Here the own file replaces the built-in models, and a model
+  with no `sizes` can only be downloaded.
+
+## Checked outside the code
+
+- `lms server start` and port 1234 are LM Studio's own; Ollama's context length is set in its
+  app or with `OLLAMA_CONTEXT_LENGTH`, as `brindle doctor` advises; `--jinja` and `-c` are
+  what brindle passes its own llama-server.
+- Not checked on a current build: LM Studio's default context length and where its key
+  setting is.
+
+## For design to decide
+
+- Stop is refused while agents work on the model. The other choice is a warning and a stop.
+- brindle local shows no address: each model has its own port, behind brindle's key.
+- The copy says "this Mac". On Windows and Linux only the four lower rows work.
