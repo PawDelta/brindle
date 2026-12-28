@@ -351,10 +351,17 @@ def llama_context_size(context_tokens: int, parallel: int) -> int:
     return (context_tokens + CONTEXT_HEADROOM) * parallel
 
 
+def llama_server_present(host: str, answered: bool) -> bool:
+    """Whether the port answered or its recorded process is still starting."""
+    from brindle import procs
+
+    prior = _records(strict=True).get(host)
+    return answered or bool(prior and prior[1] and procs.birth_of(prior[0], steady=True) == prior[1])
+
+
 def start_llama(server: Server, *, context_tokens: int, parallel: int,
                 expected: runtime.Selection | None = None) -> subprocess.Popen | None:
     """Claim the runtime port and load the selected model, or reuse its server."""
-    from brindle import procs
     from brindle.local_setup import endpoint_memory_problem
     from brindle.native import runner
 
@@ -370,11 +377,10 @@ def start_llama(server: Server, *, context_tokens: int, parallel: int,
         choice = runtime.selection(model)
         if expected is not None and choice != expected:
             raise ValueError("the local runtime selection changed before launch")
-        prior = _records(strict=True).get(host)
         answered, served = runner.llama_status(Endpoint(base, choice.alias), PROBE_SECONDS)
         if served is False:
             raise ValueError(f"the running llama-server does not serve the selected configuration for {model}")
-        if answered or (prior and prior[1] and procs.birth_of(prior[0], steady=True) == prior[1]):
+        if llama_server_present(host, answered):
             if runtime.selection(model) != choice:
                 raise ValueError("the local runtime selection changed during the server check")
             if served is not True and choice.alias != model:

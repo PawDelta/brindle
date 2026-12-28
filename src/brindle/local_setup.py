@@ -443,7 +443,7 @@ def setup_runtime(
         return _fallback(model, changed, "changed")
     if choice.unverified:
         say("User-supplied GGUF model and adapter files are unverified.")
-    _, served = runner.llama_status(replace(server.endpoint, model=choice.alias), serve.PROBE_SECONDS)
+    answered, served = runner.llama_status(replace(server.endpoint, model=choice.alias), serve.PROBE_SECONDS)
     if served is True:
         try:
             if runtime.selection(model) != choice:
@@ -454,10 +454,15 @@ def setup_runtime(
     if served is False:
         return _fallback(model, f"The running llama-server does not serve the selected configuration for {model}",
                          "other_server")
-    if problem := endpoint_memory_problem(
-        server.host, model, None, choice, context=serve.llama_context_size(context, parallel)
-    ):
-        return _fallback(model, problem, "memory")
+    try:
+        with filelock.locked(serve._server_lock()):
+            if not serve.llama_server_present(server.host, answered):
+                if problem := endpoint_memory_problem(
+                    server.host, model, None, choice, context=serve.llama_context_size(context, parallel)
+                ):
+                    return _fallback(model, problem, "memory")
+    except (OSError, ValueError, subprocess.SubprocessError, spawn.Busy):
+        return _fallback(model, "Could not verify local runtime memory", "memory")
 
     try:
         runtime.ensure_engine(say, **report)
