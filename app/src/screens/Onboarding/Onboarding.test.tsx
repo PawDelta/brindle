@@ -332,6 +332,24 @@ describe("Onboarding", () => {
   const puts = (daemon: FakeDaemon, path: string) => daemon.requests.filter((r) => r.method === "PUT" && r.path === path).map((r) => r.body);
   const checked = (row: HTMLElement, name: string) => within(row).getByRole("radio", { name }).getAttribute("aria-checked");
 
+  it("drops a signed-in tool from ready once its saved route is a cloud that isn't signed in", async () => {
+    const daemon = new FakeDaemon({ account: SIGNED_IN, providers: freshProviders({ claude: { path: "/usr/local/bin/claude", version: "2.1.0", signed_in: false }, codex: { path: "/opt/homebrew/bin/codex", version: "0.46.0", signed_in: false } }) });
+    launch(daemon);
+    await step("connect");
+    daemon.signInProvider("claude");
+    fireEvent.click(screen.getByRole("button", { name: "Continue" }));
+    const claude = await screen.findByTestId("onb-tool-claude");
+    await waitFor(() => expect(claude.getAttribute("data-ready")).toBe("true"));
+    fireEvent.click(within(claude).getByRole("button", { name: "Change" }));
+    fireEvent.click(await within(claude).findByRole("radio", { name: "Your cloud" }));
+    const setup = await within(claude).findByTestId("cloud-setup");
+    await waitFor(() => expect(within(setup).getByLabelText("AWS profile")).toHaveProperty("value", "work-sso"));
+    fireEvent.click(within(within(setup).getByTestId("cloud-sign-in")).getByRole("button"));
+    await waitFor(() => expect(daemon.cloudSignIns).toEqual(["claude"]));
+    daemon.completeCloudSignIn("failed");
+    await waitFor(() => expect(claude.getAttribute("data-ready")).toBe("false"));
+  });
+
   it("onboarding's connect method choice: cloud setup and API key import count only once the engine reads the tools ready", async () => {
     const daemon = new FakeDaemon({ account: SIGNED_IN, providers: freshProviders({ codex: { path: "/opt/homebrew/bin/codex", version: "0.46.0", signed_in: false } }) });
     daemon.rejectedKeys.add("OPENAI_API_KEY");

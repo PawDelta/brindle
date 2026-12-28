@@ -297,6 +297,7 @@ def _folder(command, env_file, why, decision="ask"):
     _folder("rsync -a --delete --exclude='.env*' ./ host:/srv", ".env", "every .env is left out", "allow"),
     _folder("rsync -a host:/srv/ ./", ".env", "a pull sends nothing", "allow"),
     _folder("rsync -a host:/srv/ ./ --bwlimit 100", ".env", "a pull with an option's value after it", "allow"),
+    _folder("rsync -avz sub/notes.txt host:/srv", "sub/notes.txt", "one ordinary file, not a folder", "allow"),
 ])
 def test_env_upload_of_a_folder_holding_one(ws, command, env_file, decision):
     path = os.path.join(ws.path, env_file)

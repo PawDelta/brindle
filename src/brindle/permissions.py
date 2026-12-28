@@ -7697,6 +7697,8 @@ def _holds_env_file(folder: str, excluded: list[str]) -> bool:
     def unreadable(error: OSError) -> None:
         raise error
 
+    if os.path.isfile(folder):    # -a or -r on one file sends just it
+        return _leads_to_env_file(folder)
     seen = 0
     try:
         for root, folders, files in os.walk(folder, onerror=unreadable, followlinks=True):

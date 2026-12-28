@@ -533,7 +533,7 @@ function CloudSignIn({ client, provider, route, openUrl, save, label, locked = f
 }
 
 /* Choose the route, fill in its settings from what the machine has, then sign in. */
-export function CloudSetup({ client, provider, name, route: wanted, repo, openUrl = openExternal, onSignedIn, lock: shared }: {
+export function CloudSetup({ client, provider, name, route: wanted, repo, openUrl = openExternal, onSaved, onSignedIn, lock: shared }: {
   client: DaemonClient;
   provider: string;
   name: string;
@@ -541,6 +541,8 @@ export function CloudSetup({ client, provider, name, route: wanted, repo, openUr
   route?: string;
   repo?: string | null;
   openUrl?: OpenUrl;
+  /* The route is saved (before its sign-in runs): the connection as it now is. */
+  onSaved?(connection: ProviderConnection): void;
   /* Signed in: the route, and the connection as the engine reads it after (its readiness). */
   onSignedIn?(route: string, connection: ProviderConnection | null): void;
   /* The provider's write lock: saving the route holds it until the request settles, and
@@ -614,6 +616,8 @@ export function CloudSetup({ client, provider, name, route: wanted, repo, openUr
     const body = { method: "cloud", cloud: route, settings: Object.fromEntries(Object.entries(settings).filter(([, v]) => v.trim())), ...(repo ? { repo } : {}) };
     // Held until the PUT settles, whatever unmounts meanwhile.
     const got = await lock.run(() => client.setProviderConnection(provider, body).then((c) => ({ c }), (e: unknown) => ({ e })));
+    // Saved is saved, whether or not the sign-in that follows succeeds.
+    if ("c" in got) onSaved?.(got.c);
     if (!live.current) return false;
     if ("e" in got) {
       setSaveError(message(got.e));

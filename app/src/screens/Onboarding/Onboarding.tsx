@@ -293,7 +293,7 @@ function ToolSetup({ client, row, lead, method, connection, error, keys, openUrl
           onSaved={(_, _last4, c) => { if (c) onConnection(c); }} />
       ))}
       {current === "cloud" && cloud && <CloudSetup client={client} provider={row.provider} name={f.name} route={opencode ? model.cloud : undefined}
-        openUrl={openUrl} lock={lock} onSignedIn={(_route, c) => { if (c) onConnection(c); }} />}
+        openUrl={openUrl} lock={lock} onSaved={onConnection} onSignedIn={(_route, c) => { if (c) onConnection(c); }} />}
     </div>
   );
 }
