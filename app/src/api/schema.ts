@@ -358,6 +358,7 @@ export interface AgentDTO {
   chat_queue?: QueuedChatMessageDTO[];
   cost_as_of?: string | null;
   cost_usd?: number | null;
+  deciding?: boolean | null;
   dismissed_at?: number | null;
   failed_why?: string | null;
   headless?: boolean | null;
