@@ -4427,7 +4427,7 @@ def github_connect_cmd(
             if sys.stdin.isatty():
                 typer.echo("Make a fine-grained token with this filled-in form:\n"
                            "https://github.com/settings/personal-access-tokens/new?name=brindle&expires_in=90"
-                           "&contents=write&pull_requests=write&workflows=write\n"
+                           "&contents=write&pull_requests=write&workflows=write&statuses=read\n"
                            "For an organization's repositories, set Resource owner to the organization. "
                            "Choose the repositories, then paste the token here.")
             pasted = getpass.getpass("Token: ") if sys.stdin.isatty() else sys.stdin.readline()

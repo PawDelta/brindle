@@ -4407,6 +4407,39 @@ def github_credential(db: DB, params: dict, body: Body) -> Any:
     return {"answer": github_connect.answer(action, request, local=True)}
 
 
+def github_request(db: DB, params: dict, body: Body) -> Any:
+    """A pull request or CI read made with brindle's GitHub sign-in for a process that
+    doesn't hold the token, or, with no method, who is connected. On the Unix socket only,
+    open to agents' processes as the git helper's route is (daemon.auth): autopilot's checks
+    run under them. So it changes nothing: that is github_write's."""
+    from brindle import github_connect
+
+    method = _get(body, "method", default="")
+    if not method:
+        return {"login": github_connect.login()}
+    if method != "GET":
+        raise ServiceError("forbidden", "a change to a pull request is the person's to make", 403)
+    return github_write(db, params, body)
+
+
+def github_write(db: DB, params: dict, body: Body) -> Any:
+    """A request made with brindle's GitHub sign-in (github_connect.api, which limits what may
+    be asked), a change to a pull request included. A person's route: daemon.auth refuses
+    agents. Answers never carry the token."""
+    from brindle import github_connect
+
+    method, path = _get(body, "method", default=""), _get(body, "path", default="")
+    try:
+        with github_connect.request_budget(end=_get(body, "deadline", (int, float))):
+            status, answer = github_connect.api(method, path, _get(body, "body", dict), local=True,
+                                                start_by=_get(body, "start_by", (int, float)))
+    except github_connect.ConnectError as e:
+        raise ServiceError(e.code, str(e), 500) from None
+    except spawn.Busy as e:
+        raise ServiceError("busy", str(e), 503) from None
+    return {"status": status, "body": answer}
+
+
 def retest_key(db: DB, params: dict, body: Body) -> Any:
     """Re-check the stored key with its provider; the reply says how it came out."""
     from brindle import keys_cmds, keystore
@@ -4783,6 +4816,8 @@ ROUTES = [
     _post("/github/connection", connect_github),
     Route("/v1/github/connection", _endpoint(disconnect_github), methods=["DELETE"]),
     _post("/github/credential", github_credential),
+    _post("/github/request", github_request),
+    _post("/github/request/write", github_write),
     _post("/terminals/{id}/input", terminal_input),
     _post("/terminals/shell", shell_terminal),
     Route("/v1/terminals/{id}", _endpoint(close_terminal), methods=["DELETE"]),

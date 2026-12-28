@@ -14,7 +14,7 @@ import { notice, button, card, main, quiet } from "./ui";
 import { BrandMark } from "./BrandMark";
 
 /* GitHub's form, already filled in: the person picks the repositories and copies the token. */
-export const TOKEN_PAGE = "https://github.com/settings/personal-access-tokens/new?name=brindle&expires_in=90&contents=write&pull_requests=write&workflows=write";
+export const TOKEN_PAGE = "https://github.com/settings/personal-access-tokens/new?name=brindle&expires_in=90&contents=write&pull_requests=write&workflows=write&statuses=read";
 
 const DEVICE_PAGE = "https://github.com/login/device";
 
