@@ -79,21 +79,29 @@ def _server_lock() -> Path:
     return pids_path().with_suffix(".lock")
 
 
-def _records() -> dict[str, tuple[int, str | None]]:
+def _records(*, strict: bool = False) -> dict[str, tuple[int, str | None]]:
     """Host -> (pid, birth). A record without a birth (an older brindle's, a
     bare pid) can't say which process it meant, so nothing is stopped by it."""
     try:
         with private_file.open_shared(pids_path()) as records:
             data = json.load(records)
+    except FileNotFoundError:
+        return {}
     except (OSError, ValueError):
+        if strict:
+            raise
         return {}
     if not isinstance(data, dict):
+        if strict:
+            raise ValueError("Invalid local server records")
         return {}
     out: dict[str, tuple[int, str | None]] = {}
     for host, entry in data.items():
         pid, birth = (entry.get("pid"), entry.get("birth")) if isinstance(entry, dict) else (entry, None)
-        if isinstance(pid, int):
+        if type(pid) is int and pid > 0:
             out[host] = (pid, birth if isinstance(birth, str) else None)
+        elif strict and is_llama(host):
+            raise ValueError("Invalid llama-server record")
     return out
 
 
@@ -637,8 +645,12 @@ def _stop_unused(db, grace: float, locks: ExitStack) -> list[str]:
             continue
         try:
             llama = is_llama(host)
+            actual_birth = procs.birth_of(pid, steady=True) if birth is not None else None
+            if llama and actual_birth is None and procs.alive(pid):
+                # Keep the record so runtime removal can refuse while this PID lives.
+                continue
             identify = _is_llama_server if llama else _is_ollama_serve
-            ours = birth is not None and procs.birth_of(pid, steady=True) == birth and identify(pid)
+            ours = birth is not None and actual_birth == birth and identify(pid)
             if llama and ours:
                 # Setup holds this until the server has loaded its model. Never
                 # wait for it while holding the server record lock.
