@@ -325,6 +325,25 @@ def resolve_offer(db: DB, params: dict, body: dict) -> Any:
                                  _get(body, "accept", bool, required=True))
 
 
+@_json
+def session_plan_revision_request(db: DB, request: Request) -> Any:
+    """The builder's open request to revise the plan it is building, or null."""
+    from brindle import plan_revision_requests
+
+    return plan_revision_requests.current(db, request.path_params["id"])
+
+
+def resolve_plan_revision_request(db: DB, params: dict, body: dict) -> Any:
+    """The person's answer to the request on screen. The Guard refuses an agent's process, so this
+    is the person."""
+    from brindle import approval_sources, plan_revision_requests
+
+    return plan_revision_requests.resolve(
+        db, params["id"], _get(body, "request", required=True), _get(body, "version", int, required=True),
+        _get(body, "rev", int, required=True), _get(body, "accept", bool, required=True), _get(body, "note"),
+        approval=approval_sources.PERSON_IN_APP)
+
+
 def visual_input(db: DB, params: dict, body: dict) -> Any:
     """Authenticated shell input, observed before the PTY receives its submit key."""
     root = params["id"]
@@ -1860,6 +1879,8 @@ ROUTES = [
     Route("/v1/sessions/{id:path}/visual-input", _endpoint(visual_input), methods=["POST"]),
     Route("/v1/sessions/{id:path}/visual-offer", session_offer),
     Route("/v1/sessions/{id:path}/visual-offer", _endpoint(resolve_offer), methods=["POST"]),
+    Route("/v1/sessions/{id:path}/plan-revision-request", session_plan_revision_request),
+    Route("/v1/sessions/{id:path}/plan-revision-request", _endpoint(resolve_plan_revision_request), methods=["POST"]),
     Route("/v1/sessions/{id:path}/visuals", session_visuals),
     Route("/v1/visuals/{id}/r/{n}", visual_page),
     Route("/v1/visuals/{id}/answer", _endpoint(answer), methods=["POST"]),

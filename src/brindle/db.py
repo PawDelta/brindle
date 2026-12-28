@@ -1671,6 +1671,23 @@ CREATE TABLE IF NOT EXISTS plan_versions (
     as_built_by TEXT,              -- the session (root agent id) that wrote its text
     PRIMARY KEY (plan_id, version)
 );
+-- A builder's request to revise the version it is building (brindle.plan_revision_requests): only the
+-- person answers it, and the plan is unchanged until they accept.
+CREATE TABLE IF NOT EXISTS plan_revision_requests (
+    id TEXT PRIMARY KEY,
+    plan_id TEXT NOT NULL REFERENCES plans(id) ON DELETE CASCADE,
+    root_id TEXT NOT NULL,         -- the session that asked; an open request ends if the plan moves to another
+    version INTEGER NOT NULL,      -- the plan_versions row building when it asked
+    rev INTEGER NOT NULL,          -- plans.rev then: an open request ends once the plan moves past either
+    reason TEXT NOT NULL,          -- the builder's words, shown to the person
+    state TEXT NOT NULL,           -- open | accepting | accepted | declined | expired
+    draft_rev INTEGER,             -- the draft accepting it opened, set with state accepting: feedback still owed
+    note TEXT,                     -- the person's feedback, kept with their answer
+    created_at REAL NOT NULL,
+    changed_at REAL NOT NULL
+);
+CREATE UNIQUE INDEX IF NOT EXISTS plan_revision_requests_open ON plan_revision_requests(plan_id)
+    WHERE state IN ('open', 'accepting');
 -- "Compare with the code" (brindle.plan_as_built): one version's comparison, and whose turn it is.
 CREATE TABLE IF NOT EXISTS plan_comparisons (
     plan_id TEXT NOT NULL REFERENCES plans(id) ON DELETE CASCADE,
