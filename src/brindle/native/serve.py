@@ -32,7 +32,7 @@ import time
 import urllib.error
 import urllib.request
 from contextlib import ExitStack
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Callable
 from urllib.parse import urlparse
@@ -192,7 +192,17 @@ def llama_credentials(api: str) -> str | None:
         raise CredentialError(api) from None
 
 
-def llama_model_resident(model: str) -> bool:
+def _selected_llama_status(endpoint: Endpoint, seconds: float) -> tuple[bool, bool | None]:
+    from brindle.native import runner
+
+    try:
+        alias = runtime.selection(endpoint.model).alias
+    except (OSError, ValueError):
+        return False, None
+    return runner.llama_status(replace(endpoint, model=alias), seconds)
+
+
+def llama_model_resident(alias: str) -> bool:
     """Credit the model only while the server we recorded still holds it."""
     from brindle import procs
     from brindle.native import runner
@@ -206,7 +216,7 @@ def llama_model_resident(model: str) -> bool:
     try:
         if procs.birth_of(pid, steady=True) != birth:
             return False
-        _, served = runner.llama_status(Endpoint(base, model), PROBE_SECONDS)
+        _, served = runner.llama_status(Endpoint(base, alias), PROBE_SECONDS)
         return (served is True and _records().get(host) == record
                 and procs.birth_of(pid, steady=True) == birth)
     except (OSError, subprocess.SubprocessError, spawn.Busy):
@@ -240,6 +250,8 @@ def reachable(server: Server, timeout: float = PROBE_SECONDS, *, require_model: 
     from brindle.native import runner
 
     if require_model:
+        if is_llama(server.host):
+            return _selected_llama_status(server.endpoint, timeout)[1] is True
         return runner.llama_status(server.endpoint, timeout)[1] is True
     ok, _ = runner.probe(server.endpoint, timeout=timeout)
     return ok
@@ -280,8 +292,9 @@ def start_ollama(server: Server, log: Path | None = None) -> subprocess.Popen:
     return proc
 
 
-def start_llama(server: Server, *, context_tokens: int, parallel: int) -> subprocess.Popen | None:
-    """Claim the runtime port and load a verified model, or reuse its server."""
+def start_llama(server: Server, *, context_tokens: int, parallel: int,
+                expected: runtime.Selection | None = None) -> subprocess.Popen | None:
+    """Claim the runtime port and load the selected model, or reuse its server."""
     from brindle import procs
     from brindle.local_setup import endpoint_memory_problem
     from brindle.native import runner
@@ -291,26 +304,38 @@ def start_llama(server: Server, *, context_tokens: int, parallel: int) -> subpro
     host = _host(llama_base_url())
     model = server.models[0]
     with filelock.locked(_server_lock()):
+        choice = runtime.selection(model)
+        if expected is not None and choice != expected:
+            raise ValueError("the local runtime selection changed before launch")
         prior = _records().get(host)
-        answered, served = runner.llama_status(Endpoint(llama_base_url(), model), PROBE_SECONDS)
+        answered, served = runner.llama_status(Endpoint(llama_base_url(), choice.alias), PROBE_SECONDS)
         if served is False:
-            raise ValueError(f"the running llama-server does not serve {model}")
+            raise ValueError(f"the running llama-server does not serve the selected configuration for {model}")
         if answered or (prior and prior[1] and procs.birth_of(prior[0], steady=True) == prior[1]):
+            if runtime.selection(model) != choice:
+                raise ValueError("the local runtime selection changed during the server check")
+            if served is not True and choice.alias != model:
+                raise ValueError("the running llama-server has not confirmed the selected runtime configuration")
             return None
-        if problem := endpoint_memory_problem(server.host, model):
+        if problem := endpoint_memory_problem(server.host, model, None, choice):
             raise ValueError(problem)
-        engine, weights = runtime.engine_path(), runtime.model_path(model)
+        engine = runtime.engine_path()
+        weights = choice.weights or runtime.model_path(model)
         if engine is None or weights is None:
             raise ValueError(f"the verified llama-server or model {model} is missing")
         key_path = _llama_key_path()
+        if runtime.selection(model) != choice:
+            raise ValueError("the local runtime selection changed before launch")
         key_path.parent.mkdir(parents=True, exist_ok=True)
         private_file.write_text(key_path, secrets.token_hex(32) + "\n")
         # The engine's output can contain authentication diagnostics.
         proc = spawn.start(
             [str(engine), "--host", "127.0.0.1", "--port", str(runtime.PORT), "--jinja",
-             "--model", str(weights), "--alias", model,
+             "--model", str(weights), "--alias", choice.alias,
              "--ctx-size", str((context_tokens + CONTEXT_HEADROOM) * parallel),
-             "--parallel", str(parallel), "--api-key-file", str(key_path)],
+             "--parallel", str(parallel), "--api-key-file", str(key_path),
+             *(["--lora", str(choice.lora)] if choice.lora else []), *choice.extra],
+            env={key: value for key, value in os.environ.items() if not key.startswith("LLAMA_ARG_")},
             stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
             start_new_session=True,
         )
@@ -325,10 +350,17 @@ def start_llama(server: Server, *, context_tokens: int, parallel: int) -> subpro
 def wait_reachable(
     server: Server, timeout: float = START_TIMEOUT,
     step: float = 0.5, *, proc: subprocess.Popen | None = None,
+    expected: runtime.Selection | None = None,
 ) -> bool:
     require_model = is_llama(server.host)
+
+    def stopped() -> bool:
+        if expected is not None and runtime.selection(server.endpoint.model) != expected:
+            raise ValueError("the local runtime selection changed while loading")
+        return proc is not None and proc.poll() is not None
+
     return _wait_for(lambda: reachable(server, require_model=require_model), timeout, step,
-                     stopped=lambda: proc is not None and proc.poll() is not None)
+                     stopped=stopped)
 
 
 def _wait_for(check: Callable[[], bool], timeout: float, step: float, *,
@@ -366,15 +398,13 @@ def warm(server: Server, model: str, timeout: float = WARM_TIMEOUT) -> bool:
 
 def needed(repo_root: str | None, cfg: RepoConfig) -> list[Server]:
     """The local servers that aren't answering and that brindle can start."""
-    from brindle.native import runner
-
     if not cfg.local_models:
         return []
     ollama = ollama_available()
     pending = []
     for server in local_servers(repo_root):
         if is_llama(server.host):
-            answered, served = runner.llama_status(server.endpoint, PROBE_SECONDS)
+            answered, served = _selected_llama_status(server.endpoint, PROBE_SECONDS)
             if not answered or served is False or len(server.models) != 1:
                 pending.append(server)
         elif ollama and not reachable(server):
@@ -396,21 +426,26 @@ def ensure(repo_root: str | None, cfg: RepoConfig, *, log: Path | None = None,
             from brindle.local_setup import DEFAULT_CONTEXT_TOKENS
 
             try:
+                choice = runtime.selection(server.endpoint.model)
                 context, slots = llama_settings(cfg, server.context_tokens or DEFAULT_CONTEXT_TOKENS)
-                proc = start_llama(server, context_tokens=context, parallel=slots if parallel is None else parallel)
-            except ValueError as e:
-                lines.append(f"{server.host}: {e}")
-            except (OSError, subprocess.SubprocessError):
-                lines.append(f"{server.host}: could not start llama-server")
-            else:
+                proc = start_llama(server, context_tokens=context, parallel=slots if parallel is None else parallel,
+                                   expected=choice)
                 if proc:
-                    if wait_reachable(server, timeout=WARM_TIMEOUT, proc=proc):
+                    if wait_reachable(server, WARM_TIMEOUT, proc=proc, expected=choice):
+                        if runtime.selection(server.endpoint.model) != choice:
+                            raise ValueError("the local runtime selection changed while loading")
                         result = "started llama-server"
+                        if choice.unverified:
+                            result += " with unverified user-supplied files"
                     elif (status := proc.poll()) is not None:
                         result = f"llama-server exited with status {status} before its model was ready"
                     else:
                         result = "llama-server model did not become ready"
                     lines.append(f"{server.host}: {result}")
+            except ValueError as e:
+                lines.append(f"{server.host}: {e}")
+            except (OSError, subprocess.SubprocessError):
+                lines.append(f"{server.host}: could not start llama-server")
             continue
         if not ollama:
             continue

@@ -127,7 +127,7 @@ def offered(acc, tier: str, repo_root: str | None = None) -> list[Model]:
     """The models for ``tier`` that ``acc`` allows, and nothing else."""
     from brindle import local_setup
 
-    spec = runtime.best_model(local_setup.machine_memory_gb()) if runtime.supported() and tier == "light" else None
+    spec = runtime.setup_model(local_setup.machine_memory_gb()) if runtime.supported() and tier == "light" else None
     return [m for m in CATALOG if tier in m.tiers
             and (m.how != RUNTIME or (spec is not None and m.model == spec.name))
             and allowed(acc, m, repo_root)]

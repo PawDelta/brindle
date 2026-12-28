@@ -20,7 +20,7 @@ import time
 import urllib.error
 import urllib.parse
 import urllib.request
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import Callable
 
 ANTHROPIC_VERSION = "2023-06-01"
@@ -588,7 +588,7 @@ class Client:
         # first line, this refuses an endpoint that still isn't local (a
         # base_url overridden after the gate, or a profile wrongly marked local).
         from brindle import airgap
-        from brindle.native import runner, serve
+        from brindle.native import runner, runtime, serve
 
         try:
             airgap.guard(url, "model request")
@@ -596,18 +596,34 @@ class Client:
             raise ClientError(str(e)) from None
         llama = serve.is_llama(self.endpoint.base_url)
         for attempt in range(self.endpoint.retries + 1):
+            wire = self.endpoint
+            request_data = data
+            if llama:
+                try:
+                    alias = runtime.selection(self.endpoint.model).alias
+                except (OSError, ValueError):
+                    raise ClientError("could not resolve the local runtime selection") from None
+                if alias != self.endpoint.model:
+                    wire = replace(self.endpoint, model=alias)
+                    request_data = json.dumps({**payload, "model": alias}).encode("utf-8")
             # Built per attempt: a cloud signature carries the time it was made.
-            req = urllib.request.Request(url, data=data, headers=self._headers(url, data, stream),
+            req = urllib.request.Request(url, data=request_data, headers=self._headers(url, request_data, stream),
                                          method="POST")
             auth = req.get_header("Authorization", "") if llama else ""
             key = auth.removeprefix("Bearer ")
             try:
                 if llama:
-                    _, served = runner.llama_status(self.endpoint, serve.PROBE_SECONDS)
+                    _, served = runner.llama_status(wire, serve.PROBE_SECONDS)
                     if served is False:
                         raise ClientError(f"the running llama-server does not serve {self.endpoint.model}")
                     if served is None:
                         raise urllib.error.URLError(f"llama-server model {self.endpoint.model} is unverified")
+                    try:
+                        current_alias = runtime.selection(self.endpoint.model).alias
+                    except (OSError, ValueError):
+                        raise ClientError("could not resolve the local runtime selection") from None
+                    if current_alias != wire.model:
+                        raise ClientError("the local runtime selection changed before the request")
                 opener = _opener(loopback=True) if llama else _opener()
                 with opener.open(req, timeout=self.endpoint.timeout) as resp:
                     if read is not None:
