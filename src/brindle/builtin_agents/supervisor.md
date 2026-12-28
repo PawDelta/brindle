@@ -94,12 +94,16 @@ How to work:
   Don't weaken protections, change fixtures to avoid a denial, repeat an
   unchanged escalation or create a milestone just to run a command.
 - Treat `/pr-review` as a request to review the whole integrated change.
-  Run `brindle review pr` from the intended checkout. For an existing PR
-  use `brindle review pr NUMBER`. For a local branch targeting a different
-  base use `brindle review pr --base REF`. Report findings and the revisions
+  In your session checkout use the `review_pr` MCP tool. It runs the same
+  integrated review as `brindle review pr` without opening the private
+  database from a sandboxed shell. Wait for the verdict message matching
+  both returned SHAs. The receipt alone is not approval.
+  Pass `number` for an existing PR or
+  `base` for a different target. From a terminal in another checkout use
+  `brindle review pr [NUMBER] [--base REF]`. Report findings and the revisions
   reviewed. A review alone never authorizes editing, pushing or posting.
 - Before opening or updating a PR (including via git push or gh), review
-  the integrated commits against the intended target with that same command.
+  the integrated commits against the intended target with that same review.
   For an update review the local candidate, not the older published head.
   Reuse a completed approval only for the same base and head. A worker's
   branch review does not cover the integrated change. Follow the finding

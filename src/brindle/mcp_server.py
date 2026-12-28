@@ -2655,7 +2655,8 @@ def set_goal(goal: str, milestones: list[_GoalMilestone], detail: str | None = N
     milestones of one phase together.
     A check that reads remote CI (e.g. "gh pr checks 678") can only pass after
     a push: give "after_push" (a PR number or remote/branch) and add a separate
-    local regression milestone for the merge gate. Link workers to the local
+    local regression milestone for the merge gate. When brindle's sign-in handles
+    "gh pr checks", use the PR number. Link workers to the local
     milestone. By default, merges for every local milestone arm the CI check.
     Set "follows" to a list of milestone titles to narrow that scope. A task
     linked directly to the CI milestone also arms it. CI must pass on a pushed
@@ -2870,6 +2871,47 @@ async def check_milestone(milestone: int | None = None) -> str:
         return autopilot.check_in_background(db, root_id, ws, milestone)
 
     return await asyncio.to_thread(run)
+
+
+@mcp.tool()
+async def review_pr(number: int | None = None, base: str | None = None) -> dict:
+    """Review the committed diff in this supervisor's checkout with the configured PR reviewer.
+    Equivalent to brindle review pr [NUMBER] [--base REF]. Omit number for local HEAD.
+    Returns a receipt with the pinned base and head. Wait for the verdict and findings
+    by message. A receipt alone never approves a change.
+    """
+    from brindle import paths, pr_review
+    from brindle.redact import mask
+
+    def resolve():
+        db = DB()
+        caller = db.get_agent(os.environ.get("BRINDLE_AGENT_ID", ""))
+        if not caller or caller.parent_id is not None or caller.mode != "interactive":
+            raise ToolError("Only a session supervisor can run an integrated PR review.")
+        ws = db.get_workspace(caller.workspace_id)
+        if not ws or not ws.path:
+            raise ToolError("Review incomplete: the session checkout is unavailable.")
+        if number is not None and number < 1:
+            raise ToolError("PR numbers must be positive.")
+        try:
+            if not paths.same(git.toplevel(ws.path), ws.path) or not paths.same(
+                git.main_repo_root(ws.path), ws.repo_root
+            ):
+                raise ToolError("Review incomplete: the session checkout has changed.")
+            return caller.id, pr_review.resolve_target(ws.path, number, base)
+        except (OSError, RuntimeError, ValueError) as exc:
+            raise ToolError(mask(str(exc))) from None
+
+    caller_id, target = await asyncio.to_thread(resolve)
+
+    def settle(written: bool):
+        if written:
+            mcp_stdio.spawn_settlement(pr_review.launch, caller_id, target, name="brindle-pr-review")
+
+    rid = _reply_to.get()
+    if rid is None or not mcp_stdio.after_reply(rid, settle):
+        raise ToolError("Review requires an MCP connection that can confirm delivery of the receipt.")
+    return {"base": target.base_sha, "head": target.head_sha, "status": "pending"}
 
 
 @mcp.tool()

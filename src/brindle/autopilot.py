@@ -99,7 +99,8 @@ to be asked each step.
   milestone promises, not just that the suite passes: name the tests that
   cover its acceptance criteria. For CI follow-ups, use an after-push milestone
   with `after_push` set to the PR number or remote/branch and a separate
-  local regression milestone. Link workers to the local milestone. CI follows
+  local regression milestone. When brindle's sign-in handles `gh pr checks`,
+  use the PR number. Link workers to the local milestone. CI follows
   all local milestones by default, or just the titles in its `follows` list.
   The pushed head is exported as `BRINDLE_PUSHED_SHA`. Tell the user the plan
   in a few lines, then start. If the session started with a goal, call `get_progress`.
@@ -955,6 +956,20 @@ def set_goal(db: DB, root_id: str, goal: str,
             raise AutopilotError("after_push needs a PR number or remote/branch")
         if not (item[1] or "").strip():
             raise AutopilotError("after_push needs a check command")
+        from brindle import github_checks, github_prs, repos
+
+        if (not carried and not item[6].isdecimal() and github_checks.PR_CHECKS_COMMAND.match(item[1])
+                and github_prs.needs_rest()):
+            if item[4]:
+                attached = repos.resolve_attached(db, root_id, item[4])
+                cwd = repos.target_workspace(db, root_id, attached.repo_root).path if attached else None
+            else:
+                root = db.get_agent(root_id)
+                ws = db.get_workspace(root.workspace_id) if root else None
+                cwd = ws.path if ws else None
+            env = github_checks.remote_gh_env(cwd, item[6].split("/", 1)[0]) if cwd else None
+            if cwd and env and github_prs.serves(cwd, env["GH_REPO"]):
+                raise AutopilotError("brindle's GitHub sign-in needs a PR number for gh pr checks after_push")
     for m in [] if carried else milestones:
         refusal = spawn.check_refusal(m[1]) if m[1] else None
         if refusal:
@@ -2288,11 +2303,15 @@ def _execute_check(cmd: str, cwd: str, env: dict[str, str], timeout: int,
     refusal = spawn.check_refusal(cmd)
     if refusal:
         return False, f"$ {cmd}\nNot run: the check {refusal}", False
+    process_env = {k: v for k, v in {**os.environ, **env}.items() if not k.startswith("MallocStackLogging")}
+    if "BRINDLE_PUSHED_SHA" in env and "GH_REPO" in env:
+        from brindle import github_prs
+
+        process_env = github_prs.check_env(cwd, process_env)
     proc = spawn.start(
         # shell=True is /bin/sh -c; on Windows it would be cmd without /d /s.
         spawn.shell_line(cmd) if pidctl.WINDOWS else cmd, shell=not pidctl.WINDOWS,
-        cwd=cwd, env={k: v for k, v in {**os.environ, **env}.items()
-                      if not k.startswith("MallocStackLogging")}, stdout=subprocess.PIPE,
+        cwd=cwd, env=process_env, stdout=subprocess.PIPE,
         stderr=subprocess.PIPE, text=True, stdin=subprocess.DEVNULL, start_new_session=True,
     )
     check_share.started(proc)
@@ -2840,8 +2859,9 @@ def _verify_push(db: DB, m: Milestone, checkout: Workspace, cfg: RepoConfig,
     if not ready:
         return False, False
 
-    ok, out, completed = run_check(m.check_cmd, checkout.path, env, cfg.check_timeout,
-                                   full_output=True, with_status=True)
+    ok, out, completed = (github_checks.brindle_check(checkout.path, m.check_cmd, target, pushed, env)
+                          or run_check(m.check_cmd, checkout.path, env, cfg.check_timeout,
+                                       full_output=True, with_status=True))
 
     def head_still_matches() -> bool:
         return remote_head(checkout.path, target) == pushed and ci_matches_push()
