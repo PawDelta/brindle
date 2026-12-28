@@ -261,6 +261,8 @@ export function RequestPlanPanel({ client, doc, folded = false, backLabel, onClo
     );
     return () => { live = false; };
   }, [client, doc, signIn, scope, changes, planChanges]);
+  const version = (read?.detail && versionLine(read.detail, read.detail).latest)
+    ?? (plan?.version && plan.version.rev === plan.rev && !plan.version.draft ? plan.version.version : null);
   const ownership = read?.detail?.design?.ownership;
   const owner = ownership?.owner;
   const phase = plan?.phase ?? (read?.detail && stageOf(read.detail, new Map(), read.detail));
@@ -279,7 +281,7 @@ export function RequestPlanPanel({ client, doc, folded = false, backLabel, onClo
       </> : <>
         <h2 className="text-base font-semibold text-ink">{plan.title}</h2>
         <p className="text-xs text-ink-3">{[phase === "approved" ? "Approved" : null,
-          `version ${read?.detail?.design?.latest_version ?? plan.rev}`, ownerLine].filter(Boolean).join(", ")}</p>
+          version != null ? `version ${version}` : null, ownerLine].filter(Boolean).join(", ")}</p>
         {plan.lede && <p className="mt-4 whitespace-pre-wrap">{plan.lede}</p>}
         {!!plan.split.length && <section className="mt-6" aria-label="Steps">
           <h3 className={heading}>Steps</h3>

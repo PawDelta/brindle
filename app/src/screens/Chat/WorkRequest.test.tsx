@@ -21,12 +21,12 @@ afterEach(cleanup);
 it("keeps an offered plan during a refresh and connection loss, then clears it when access is refused", async () => {
   const store = createAppStore();
   const doc = "offered-plan";
-  const plan = { id: doc, title: "Review the index repair", lede: "Private implementation notes", split: [], rev: 1 } as unknown as SharedDesign;
+  const plan = { id: doc, title: "Review the index repair", lede: "Private implementation notes", split: [], rev: 7 } as unknown as SharedDesign;
   const client = new FakeDaemon().client();
   const read = vi.spyOn(client, "sharedDesign").mockResolvedValueOnce(plan);
   const details = vi.spyOn(client, "doc").mockResolvedValue({
-    id: doc, files: [], mentions: [], shared_with: [],
-    design: { rev: 1, latest_version: 3, ownership: { author: { id: "u_author" }, owner: { id: "u_owner", name: "Morgan Lee" }, can: {} } },
+    id: doc, local_versions: [{ version: 6, rev: 7 }], files: [], mentions: [], shared_with: [],
+    design: { rev: 7, ownership: { author: { id: "u_author" }, owner: { id: "u_owner", name: "Morgan Lee" }, can: {} } },
   });
   let disconnect!: (error: Error) => void;
   read.mockImplementationOnce(() => new Promise((_, reject) => { disconnect = reject; }));
@@ -38,6 +38,7 @@ it("keeps an offered plan during a refresh and connection loss, then clears it w
   </StoreContext.Provider>);
   await screen.findByText(plan.lede);
   const metadata = screen.getByText(/Morgan Lee/).textContent;
+  expect(metadata).toMatch(/\b6\b/);
 
   await act(async () => libraryChanged());
   expect(screen.getByText(plan.lede)).toBeTruthy();
