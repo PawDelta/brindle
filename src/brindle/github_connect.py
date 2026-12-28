@@ -42,12 +42,15 @@ stdout only as Git's credential-protocol reply, which Git consumes to sign in.
 from __future__ import annotations
 
 import contextlib
+import contextvars
 import ctypes
 import functools
 import hashlib
 import http.client
 import json
+import math
 import os
+import re
 import secrets
 import shlex
 import shutil
@@ -94,6 +97,8 @@ ATTEMPT_FILE = "attempt"            # the device flow that may still connect (se
 _threads = threading.Lock()
 CONNECTION_PATH = "/v1/github/connection"
 CREDENTIAL_PATH = "/v1/github/credential"     # git's helper asking the daemon: see daemon.auth
+REQUEST_PATH = "/v1/github/request"           # a pull request or CI read the daemon makes (api), for agents too
+WRITE_PATH = f"{REQUEST_PATH}/write"          # a change it makes (api): a person's route, not an agent's
 HELPER_APP = "Library/LoginItems/brindle.app"   # in the app's Contents, beside the engine
 MAX_TOKEN = 255
 HTTP_SECONDS = 15.0
@@ -515,9 +520,10 @@ def describe(state: dict) -> str:
 # -- asking the daemon ----------------------------------------------------------------------------
 
 
-def _daemon(method: str, body: dict | None = None) -> dict:
-    """``method`` on the daemon's connection route, as the person (its token): for a CLI
-    under the desktop app, whose connection lives in the daemon's keychain item."""
+def _daemon(method: str, body: dict | None = None, path: str = CONNECTION_PATH) -> dict:
+    """``method`` on one of the daemon's person routes (by default the connection's), as the
+    person (its token): for a CLI under the desktop app, whose connection lives in the
+    daemon's keychain item. The daemon refuses an agent's processes."""
     from brindle.daemon import holds, lifecycle
 
     closed = ConnectError("daemon_unavailable", "under the desktop app brindle keeps this sign-in in its keychain "
@@ -526,9 +532,14 @@ def _daemon(method: str, body: dict | None = None) -> dict:
     token = (lifecycle.read_info() or {}).get("token")
     if not token:
         raise closed
-    conn = holds.daemon_connection(CONNECT_SECONDS)
+    seconds = CONNECT_SECONDS
+    if path == WRITE_PATH:
+        _request_limit(seconds)
+        spawn.begin_write()
+        seconds = _request_limit(seconds)
+    conn = holds.daemon_connection(seconds)
     try:
-        conn.request(method, CONNECTION_PATH, json.dumps(body or {}),
+        conn.request(method, path, json.dumps(body or {}),
                      {"Content-Type": "application/json", "Authorization": f"Bearer {token}"})
         resp = conn.getresponse()
         data = json.loads(resp.read() or b"{}")
@@ -569,9 +580,129 @@ def graphql(query: str) -> dict | None:
     return body if status_code == 200 else None
 
 
-def _http(url: str, token: str, data: bytes | None = None, *,
-          limit: int = keystore.MAX_BLOB) -> tuple[int, dict[str, str], dict]:
-    """GET ``url`` as ``token`` (POST with ``data``; with no token, as brindle's app, to
+def identity() -> str | None:
+    """The connected account's login, or None without a connection. Where this process can't
+    tell by itself (it can't read brindle's store, or a sandbox shows it an empty one while its
+    pane signs git in through brindle) the daemon is asked. ConnectError when neither can say."""
+    try:
+        record, unreadable = _store().load(), False
+    except (keystore.CredentialError, OSError):
+        record, unreadable = None, True
+    if record and record.get("route") in ROUTES:
+        return record.get("login")
+    if not unreadable and "_github-credential" not in os.environ.get("GIT_CONFIG_PARAMETERS", ""):
+        return None
+    return _ask_request({}).get("login")
+
+
+# The REST requests brindle's pull requests and CI reads make, and so all the daemon makes for another process.
+_REQUESTS = {"GET": r"pulls(?:/\d+(?:/commits)?)?|commits/[0-9A-Za-z]+/(?:pulls|status|check-runs)",
+             "POST": r"pulls", "PUT": r"pulls/\d+/merge", "PATCH": r"pulls/\d+"}
+_REPO = r"repos/(?!\.\.?/)[\w.-]+/(?!\.\.?/)[\w.-]+"
+_request_end: contextvars.ContextVar[float | None] = contextvars.ContextVar("github_request_end", default=None)
+
+
+@contextlib.contextmanager
+def request_budget(seconds: float | None = None, *, end: float | None = None):
+    """One budget for the whole command, including a deadline sent by a local caller."""
+    if end is not None and not -math.inf < end < math.inf:
+        raise ConnectError("invalid", "invalid GitHub request deadline")
+    ends = [value for value in (_request_end.get(), end) if value is not None]
+    if seconds is not None:
+        ends.append(time.monotonic() + seconds)
+    token = _request_end.set(min(ends, default=None))
+    try:
+        yield
+    finally:
+        _request_end.reset(token)
+
+
+def _request_limit(seconds: float) -> float:
+    dl = spawn.current()
+    end = _request_end.get()
+    if end is not None:
+        now = time.monotonic()
+        seconds = min(now + seconds, end) - now
+    seconds = spawn.left(seconds)
+    if seconds <= 0 or (dl is not None and not dl.committed and dl.stopped):
+        raise ConnectError("deadline", "the GitHub request deadline passed or the request stopped")
+    return seconds
+
+
+def _effective_end() -> float | None:
+    dl = spawn.current()
+    end = _request_end.get()
+    if dl is not None and not dl.committed:
+        end = dl.at if end is None else min(end, dl.at)
+    return end
+
+
+def _request_body(body: dict) -> dict:
+    """Carry the caller's absolute bound over the local daemon socket."""
+    end = _effective_end()
+    return body if end is None else {**body, "deadline": end}
+
+
+def api(method: str, path: str, body: dict | None = None, *, local: bool = False,
+        start_by: float | None = None) -> tuple[int, dict | list]:
+    """``method`` on GitHub's REST ``path`` as the connected person, from any of brindle's
+    processes: (status, JSON body). A process that doesn't hold the token has the daemon make
+    the request (``local``: this is the daemon) and gets only the answer; it makes a change
+    only for the person, never for an agent's processes. ConnectError without a usable
+    sign-in, or an answer."""
+    pattern = _REQUESTS.get(method)
+    if (pattern is None or not re.fullmatch(rf"{_REPO}/(?:{pattern})(?:\?[\w.=&%~-]*)?", path)
+            or method == "PATCH" and set(body or {}) != {"body"}):
+        raise ConnectError("invalid", "not a request brindle makes")
+    if method == "PUT":
+        head = (body or {}).get("sha")
+        if not isinstance(head, str) or not re.fullmatch(r"[a-fA-F0-9]{40}", head):
+            raise ConnectError("invalid", "brindle can't merge this PR without its expected head SHA")
+    _request_limit(HTTP_SECONDS)
+    record = _load()
+    if not local and (record is None or record.get("storage") == "keychain" and not is_helper()):
+        asked = {"method": method, "path": path, "body": body}
+        if method == "GET":
+            got = _ask_request(asked)
+        else:
+            # The request's deadline governs admission. Only the command's
+            # own budget still applies once the daemon starts the write.
+            asked.update(deadline=_request_end.get(), start_by=_effective_end())
+            got = _daemon("POST", asked, WRITE_PATH)
+        return got["status"], got["body"]
+    usable = credential()
+    if usable is None:
+        raise ConnectError("github_token_invalid", "brindle's GitHub sign-in can't be used: connect again")
+    data = None if body is None else json.dumps(body).encode()
+    _request_limit(HTTP_SECONDS)
+    if method != "GET":
+        if start_by is not None and not time.monotonic() < start_by < math.inf:
+            raise ConnectError("deadline", "the GitHub request deadline passed before the write")
+        spawn.begin_write()
+    status_code, _headers, answered = _http(f"{API}/{path}", usable[1], data, limit=GRAPHQL_BYTES, method=method)
+    if status_code == 401:
+        # On record as when git is turned down: only if it is still the connection's token.
+        answer("erase", f"protocol={ORIGIN[0]}\nhost={ORIGIN[1]}\npassword={usable[1]}\n", local=True)
+    if method == "GET":
+        _request_limit(HTTP_SECONDS)
+    return status_code, answered
+
+
+def _ask_request(body: dict) -> dict:
+    """The daemon's answer on its GitHub request route (empty ``body``: who is connected)."""
+    from brindle.daemon import holds
+
+    seconds = _request_limit(HTTP_SECONDS + ASK_DAEMON_SECONDS)
+    got = holds.call(REQUEST_PATH, _request_body(body), seconds)
+    _request_limit(HTTP_SECONDS)
+    if got is None:
+        raise ConnectError("daemon_unavailable", "brindle's app couldn't be asked about its GitHub sign-in")
+    return got
+
+
+def _http(url: str, token: str, data: bytes | None = None, *, limit: int = keystore.MAX_BLOB,
+          method: str | None = None) -> tuple[int, dict[str, str], dict]:
+    """GET ``url`` as ``token`` (POST with ``data``, else ``method``; with no token, as brindle's app, to
     github.com's sign-in): (status, headers, JSON body). ConnectError when GitHub can't be reached, or air-gap mode forbids asking."""
     from brindle import airgap
 
@@ -582,9 +713,11 @@ def _http(url: str, token: str, data: bytes | None = None, *,
     sent = {"Accept": "application/vnd.github+json" if token else "application/json", "User-Agent": "brindle"}
     if token:
         sent["Authorization"] = f"Bearer {token}"
-    request = urllib.request.Request(url, data=data, headers=sent)
+    request = urllib.request.Request(url, data=data, headers=sent, method=method)
+    context = ssl.create_default_context()
+    seconds = _request_limit(HTTP_SECONDS) if method is not None else HTTP_SECONDS
     try:
-        with urllib.request.urlopen(request, timeout=HTTP_SECONDS, context=ssl.create_default_context()) as resp:
+        with urllib.request.urlopen(request, timeout=seconds, context=context) as resp:
             status_code, headers, raw = resp.status, resp.headers, resp.read(limit)
     except urllib.error.HTTPError as e:
         status_code, headers, raw = e.code, e.headers, b""
@@ -597,7 +730,8 @@ def _http(url: str, token: str, data: bytes | None = None, *,
         body = json.loads(raw) if raw else {}
     except ValueError:
         body = {}
-    return status_code, {k.lower(): v for k, v in (headers or {}).items()}, body if isinstance(body, dict) else {}
+    return (status_code, {k.lower(): v for k, v in (headers or {}).items()},
+            body if isinstance(body, (dict, list)) else {})
 
 
 def _expiry(header: str | None) -> float | None:

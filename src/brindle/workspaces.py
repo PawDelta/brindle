@@ -31,7 +31,7 @@ from typing import Callable
 # be running from the very worktree ``remove`` deletes (a reviewer's `uv run`
 # in it), and a module first imported after that can't be found, which left
 # the row behind.
-from brindle import build_caches, disk, git, history, paths, rewind, services, spawn, tmux
+from brindle import build_caches, disk, git, github_checks, github_prs, history, paths, rewind, services, spawn, tmux
 from brindle.config import (
     PORT_BLOCK_SIZE,
     PORT_RANGE_START,
@@ -656,7 +656,7 @@ def gh_pr_view(repo_path: str, number: int) -> dict:
     """Read the PR's branch names and exact GitHub commit IDs together."""
     args = ["gh", "pr", "view", str(number), "--json", "headRefName,baseRefName,headRefOid,baseRefOid,title,body"]
     try:
-        proc = spawn.read(args, cwd=repo_path, timeout=GH_SECONDS)
+        proc = github_prs.read(args, cwd=repo_path, timeout=GH_SECONDS)
     except FileNotFoundError as e:
         raise WorkspaceError("`gh` (GitHub CLI) is not installed; it's needed for --pr") from e
     except (OSError, subprocess.TimeoutExpired) as e:
@@ -1224,16 +1224,17 @@ def with_footer(body: str, repo_root: str, ws: Workspace | None = None, sha: str
 
 def pull_request(ws: Workspace, title: str | None = None, draft: bool = False,
                  body: str | None = None, sha: str | None = None) -> str:
-    """Push, then open a PR with ``gh`` when available, else return the
-    compare URL for the browser."""
+    """Push, then open a PR (github_prs: ``gh``, or brindle's own sign-in)
+    when possible, else return the compare URL for the browser."""
     return open_pull_request(ws, title, draft, body, sha) or compare_url(ws)
 
 
-def existing_pull_request(ws: Workspace) -> str | None:
+def existing_pull_request(ws: Workspace, *, pushed_repo: str | None = None) -> str | None:
     """The URL of the PR ``gh`` finds open for ``ws``'s branch, or None."""
-    if not shutil.which("gh"):
+    if not github_prs.available(ws.path, pushed_repo):
         return None
-    existing = spawn.read(["gh", "pr", "view", ws.branch, "--json", "url", "-q", ".url"], cwd=ws.path)
+    existing = github_prs.read(["gh", "pr", "view", ws.branch, "--json", "url", "-q", ".url"], cwd=ws.path,
+                               pushed_repo=pushed_repo)
     return existing.stdout.strip() if existing.returncode == 0 and existing.stdout.strip() else None
 
 
@@ -1242,10 +1243,10 @@ PR_CHECKS_SECONDS = 15.0
 
 
 def _merged_payload(url: str, cwd: str) -> dict | None:
-    if not shutil.which("gh"):
+    if not github_prs.available(cwd):
         return None
     try:
-        out = spawn.read(["gh", "pr", "view", url, "--json", "state,headRefOid,commits,headRefName,isCrossRepository"],
+        out = github_prs.read(["gh", "pr", "view", url, "--json", "state,headRefOid,commits,headRefName,isCrossRepository"],
                          cwd=cwd, text=True, timeout=PR_STATE_SECONDS)
         payload = json.loads(out.stdout) if out.returncode == 0 else None
     except (OSError, subprocess.SubprocessError, spawn.Busy, ValueError):
@@ -1299,10 +1300,10 @@ def merged_pull_request(url: str, cwd: str) -> MergedPullRequest | None:
 def pull_request_checks(url: str, cwd: str) -> dict | None:
     """``gh``'s view of the PR at ``url``: state, mergeable and its check rollup
     (None when ``gh`` is missing or can't say)."""
-    if not shutil.which("gh"):
+    if not github_prs.available(cwd):
         return None
     try:
-        out = spawn.read(["gh", "pr", "view", url, "--json", "state,mergeable,statusCheckRollup,headRefOid"],
+        out = github_prs.read(["gh", "pr", "view", url, "--json", "state,mergeable,statusCheckRollup,headRefOid"],
                          cwd=cwd, text=True, timeout=PR_CHECKS_SECONDS)
         payload = json.loads(out.stdout) if out.returncode == 0 else None
     except (OSError, subprocess.SubprocessError, spawn.Busy, ValueError):
@@ -1313,11 +1314,13 @@ def pull_request_checks(url: str, cwd: str) -> dict | None:
 def merge_pull_request(url: str, cwd: str, head: str) -> None:
     """Merge exactly the checked head, leaving branch cleanup to session sync."""
     try:
-        result = spawn.action(["gh", "pr", "merge", url, "--squash", "--match-head-commit", head],
-                              cwd=cwd, timeout=GH_SECONDS, no_terminal=True)
+        result = github_prs.action(["gh", "pr", "merge", url, "--squash", "--match-head-commit", head],
+                                   cwd=cwd, timeout=GH_SECONDS, no_terminal=True)
     except (OSError, subprocess.SubprocessError, spawn.Busy) as exc:
         raise WorkspaceError("The automatic PR merge could not complete. Check the PR on GitHub.") from exc
     if result.returncode:
+        if result.stderr == github_prs.MERGE_UNAVAILABLE:
+            raise WorkspaceError(github_prs.MERGE_UNAVAILABLE)
         # Forge output can contain credential details; keep it out of the Inbox.
         raise WorkspaceError("GitHub refused the automatic PR merge. Check the PR's merge requirements.")
 
@@ -1382,7 +1385,7 @@ def ensure_pr_footer(pr: dict, sha: str, cwd: str) -> None:
     ``brindle pr``. Checked or added once per PR (recorded), so a person's
     later edit is never undone. Respects ``pr_footer: false``."""
     url = pr.get("url")
-    if not url or not shutil.which("gh"):
+    if not url or not github_prs.available(cwd):
         return
     db = DB()
     ws = db.workspace_by_path(cwd)
@@ -1390,15 +1393,15 @@ def ensure_pr_footer(pr: dict, sha: str, cwd: str) -> None:
         return
     if db.conn.execute("SELECT 1 FROM pr_footer_done WHERE url=?", (url,)).fetchone():
         return
-    out = spawn.read(["gh", "pr", "view", url, "--json", "state,body"], cwd=cwd, text=True,
-                     timeout=PR_STATE_SECONDS)
+    out = github_prs.read(["gh", "pr", "view", url, "--json", "state,body"], cwd=cwd, text=True,
+                          timeout=PR_STATE_SECONDS)
     info = json.loads(out.stdout) if out.returncode == 0 else None
     if not isinstance(info, dict) or info.get("state") != "OPEN" or not isinstance(info.get("body"), str):
         return
     body = info["body"]
     wanted = with_footer(body, ws.repo_root, ws, sha)
     if wanted != body:
-        edit = spawn.action(["gh", "pr", "edit", url, "--body", wanted], cwd=cwd)
+        edit = github_prs.action(["gh", "pr", "edit", url, "--body", wanted], cwd=cwd)
         if edit.returncode != 0:
             return
     with db.conn:
@@ -1421,13 +1424,13 @@ def open_pull_request_for_commit(sha: str, cwd: str) -> dict | None:
 
 
 def _search_open_pull_requests(sha: str, cwd: str, *, limit: int | None = None) -> list[object] | None:
-    if not shutil.which("gh"):
+    if not github_prs.available(cwd):
         return None
     args = ["gh", "pr", "list", "--state", "open", "--search", sha, "--json", "number,title,url,headRefName,headRefOid"]
     if limit is not None:
         args += ["--limit", str(limit)]
     try:
-        out = spawn.read(args, cwd=cwd, text=True, timeout=PR_CHECKS_SECONDS)
+        out = github_prs.read(args, cwd=cwd, text=True, timeout=PR_CHECKS_SECONDS, exact_head=limit is not None)
         found = json.loads(out.stdout) if out.returncode == 0 else None
     except (OSError, subprocess.SubprocessError, spawn.Busy, ValueError):
         return None
@@ -1457,9 +1460,9 @@ def _open_pull_request_for_commit(sha: str, cwd: str) -> dict | None:
     try:
         limit = 30
         while True:
-            out = spawn.read(["gh", "pr", "list", "--state", "open", "--limit", str(limit), "--json",
-                              "number,title,url,headRefName,headRefOid,baseRefOid"],
-                             cwd=cwd, text=True, timeout=PR_CHECKS_SECONDS)
+            out = github_prs.read(["gh", "pr", "list", "--state", "open", "--limit", str(limit), "--json",
+                                   "number,title,url,headRefName,headRefOid,baseRefOid"],
+                                  cwd=cwd, text=True, timeout=PR_CHECKS_SECONDS)
             candidates = json.loads(out.stdout) if out.returncode == 0 else None
             if not isinstance(candidates, list):
                 return None
@@ -1503,10 +1506,10 @@ def _open_pull_request_for_commit(sha: str, cwd: str) -> dict | None:
 
 def pull_request_merge_commit(url: str, cwd: str) -> str | None:
     """The commit a merged PR landed as on its base (``gh``'s mergeCommit), or None."""
-    if not shutil.which("gh"):
+    if not github_prs.available(cwd):
         return None
     try:
-        out = spawn.read(["gh", "pr", "view", url, "--json", "mergeCommit", "-q", ".mergeCommit.oid"],
+        out = github_prs.read(["gh", "pr", "view", url, "--json", "mergeCommit", "-q", ".mergeCommit.oid"],
                          cwd=cwd, text=True, timeout=PR_STATE_SECONDS)
     except (OSError, subprocess.SubprocessError, spawn.Busy):
         return None
@@ -1544,8 +1547,9 @@ def open_pull_request(ws: Workspace, title: str | None = None, draft: bool = Fal
     head = sha or git.out(["rev-parse", "--verify", f"refs/heads/{ws.branch}"], ws.path)
     if not git.has_pr_changes(ws.path, target, head):
         raise WorkspaceError(f"{ws.branch} has no changes to open a PR against {base}")
+    serves = github_prs.serves(ws.path, push=True)
     args = []
-    if shutil.which("gh"):
+    if serves or shutil.which("gh"):
         args = ["gh", "pr", "create", "--base", base, "--head", ws.branch]
         if body is None:
             body = _default_pr_body(ws, target, head)
@@ -1554,23 +1558,33 @@ def open_pull_request(ws: Workspace, title: str | None = None, draft: bool = Fal
         args += (["--title", title] if title else []) + ["--body", with_footer(body, ws.repo_root, ws, head)]
         if draft:
             args.append("--draft")
-    git.push(ws.path, ws.branch, head)
-    if not args:
-        return None
-    proc = spawn.action(args, cwd=ws.path)
+    pushed_repo = ""
+    if serves:
+        destination = git.push(ws.path, ws.branch, head, report_destination=True)
+        remote = github_checks.repo_gh_env(ws.path, destination) if destination else None
+        if remote and "." not in remote["GH_HOST"] and not destination.startswith(("http://", "https://")):
+            raise WorkspaceError("Pushed, but brindle can't open a PR through an SSH host alias. Use the forge hostname.")
+        if not remote or not github_prs.available(ws.path, remote["GH_REPO"]):
+            return None
+        pushed_repo = remote["GH_REPO"]
+    else:
+        git.push(ws.path, ws.branch, head)
+        if not args:
+            return None
+    proc = github_prs.action(args, cwd=ws.path, pushed_repo=pushed_repo)
     if proc.returncode == 0:
         return proc.stdout.strip()
-    return existing_pull_request(ws)
+    return existing_pull_request(ws, pushed_repo=pushed_repo)
 
 
 def keeps_merged_branches(repo_root: str) -> bool:
     """Once per repo: True if GitHub keeps a PR's branch after it merges (so
     pushed branches pile up). False when unknown, already asked, or fine."""
-    if not shutil.which("gh") or git.ok(["config", "--get", "brindle.deleteOnMergeTip"], repo_root):
+    if not github_prs.available(repo_root) or git.ok(["config", "--get", "brindle.deleteOnMergeTip"], repo_root):
         return False
     try:
-        proc = spawn.read(["gh", "repo", "view", "--json", "deleteBranchOnMerge", "-q", ".deleteBranchOnMerge"],
-                          cwd=repo_root, timeout=GH_REPO_SECONDS)
+        proc = github_prs.read(["gh", "repo", "view", "--json", "deleteBranchOnMerge", "-q", ".deleteBranchOnMerge"],
+                               cwd=repo_root, timeout=GH_REPO_SECONDS)
     except (OSError, subprocess.TimeoutExpired):
         return False
     if proc.returncode != 0:
@@ -1582,8 +1596,8 @@ def keeps_merged_branches(repo_root: str) -> bool:
 def delete_branches_on_merge(repo_root: str) -> bool:
     """Turn on GitHub's automatic deletion of merged PR branches (needs admin)."""
     try:
-        proc = spawn.action(["gh", "repo", "edit", "--delete-branch-on-merge"], cwd=repo_root,
-                            timeout=GH_SECONDS)
+        proc = github_prs.action(["gh", "repo", "edit", "--delete-branch-on-merge"], cwd=repo_root,
+                                 timeout=GH_SECONDS)
     except (OSError, subprocess.TimeoutExpired):
         return False
     return proc.returncode == 0

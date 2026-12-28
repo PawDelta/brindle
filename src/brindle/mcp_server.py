@@ -2655,7 +2655,8 @@ def set_goal(goal: str, milestones: list[_GoalMilestone], detail: str | None = N
     milestones of one phase together.
     A check that reads remote CI (e.g. "gh pr checks 678") can only pass after
     a push: give "after_push" (a PR number or remote/branch) and add a separate
-    local regression milestone for the merge gate. Link workers to the local
+    local regression milestone for the merge gate. When brindle's sign-in handles
+    "gh pr checks", use the PR number. Link workers to the local
     milestone. By default, merges for every local milestone arm the CI check.
     Set "follows" to a list of milestone titles to narrow that scope. A task
     linked directly to the CI milestone also arms it. CI must pass on a pushed
