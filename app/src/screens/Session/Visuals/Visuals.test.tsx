@@ -1741,6 +1741,13 @@ describe("visuals", () => {
     await waitFor(() => expect(screen.getByTestId("plan-ownership")).toBeTruthy());
     expect(screen.getByTestId("plan-ownership").querySelector('[data-action="build"]')).toBeNull();
     expect(screen.getByTestId("plan-build")).toBeTruthy();
+    // Mark shipped too: the reader's own, until the strip offers it.
+    expect(screen.getByTestId("plan-mark-shipped")).toBeTruthy();
+    cleanup();
+
+    await open("1.1", { ...block(false), can: { ...block(false).can, move: ["shipped"] } } as ReturnType<typeof block>);
+    await waitFor(() => expect(screen.getByTestId("plan-ownership").querySelector('[data-action="move-shipped"]')).not.toBeNull());
+    expect(screen.queryByTestId("plan-mark-shipped")).toBeNull();
   });
 
   it("an archived version of the author's shipped plan says who has it and offers no action on the live plan", async () => {

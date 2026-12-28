@@ -260,6 +260,9 @@ export function ownershipState(o: PlanOwnershipDTO): OwnershipState {
   return o.owner ? "owned" : "unassigned";
 }
 
+/* Whether the Library has the plan marked shipped, or offers this viewer the mark. */
+export const libraryShips = (o: PlanOwnershipDTO) => ownershipState(o) === "shipped" || !!o.can?.move?.length;
+
 /* The column the Library has the card in, which a move names as the one the viewer saw. */
 function columnOf(o: PlanOwnershipDTO): "approved" | "building" | "shipped" {
   const state = ownershipState(o);
@@ -598,14 +601,16 @@ export function OwnershipActions({ docId, ownership, parts, rev, asBuilt = false
    you" for a plan imported here), the banner on the author's copy once it changed hands, and the
    same actions as the board's card. Reads the design's detail for the block; nothing on a daemon
    without the routes or a plan with no ownership block. `onActive` says whether it offers its Build, so the
-   author's reader offers this Build and not its own. */
-export function ReaderOwnership({ client, docId, repo, readOnly = false, onActive, localState, onLastRelease }: {
+   author's reader offers this Build and not its own; `onShips`, the same of Mark shipped, and also when the
+   document is shared, as a mark on this Mac alone would never reach its readers. */
+export function ReaderOwnership({ client, docId, repo, readOnly = false, onActive, onShips, localState, onLastRelease }: {
   client: Partial<OwnershipClient & ViewerClient> & Pick<DaemonClient, "doc">;
   docId: string;
   repo?: string;
   /* An archived version is on screen: who has the plan is shown, with no actions on the live plan. */
   readOnly?: boolean;
   onActive?(active: boolean): void;
+  onShips?(ships: boolean): void;
   /* The state of this machine's own copy of the plan, when it has one: the "taken" banner follows
      it (brindle closes a copy it no longer owns as `taken`). Without a copy, the server's block decides. */
   localState?: Plan["state"] | null;
@@ -613,7 +618,7 @@ export function ReaderOwnership({ client, docId, repo, readOnly = false, onActiv
   onLastRelease?(release: PlanLastReleaseDTO | null): void;
 }) {
   const who = useWho();
-  const [read, setRead] = useState<{ docId: string; ownership: PlanOwnershipDTO | null; features?: string[]; rev: number | null; asBuilt: boolean; stage: string; tasks?: DesignTaskDTO[] } | null>(null);
+  const [read, setRead] = useState<{ docId: string; ownership: PlanOwnershipDTO | null; features?: string[]; rev: number | null; asBuilt: boolean; stage: string; tasks?: DesignTaskDTO[]; shared: boolean } | null>(null);
   const recorded = read?.docId === docId ? read.ownership : null;
   const means = useOwnership(client, repo, (id) => (id === docId ? recorded : null));
   // An action here asks the Library again (libraryChanged): this strip reads the plan again with it.
@@ -622,7 +627,7 @@ export function ReaderOwnership({ client, docId, repo, readOnly = false, onActiv
   useEffect(() => {
     if (!means) return;
     let live = true;
-    client.doc(docId, repo).then((d) => live && setRead({ docId, ownership: d.design?.ownership ?? null, features: d.design?.features, rev: d.design?.rev ?? null, asBuilt: isAsBuilt(d), stage: stageOfDetail(docId, d), tasks: d.tasks }), () => {});
+    client.doc(docId, repo).then((d) => live && setRead({ docId, ownership: d.design?.ownership ?? null, features: d.design?.features, rev: d.design?.rev ?? null, asBuilt: isAsBuilt(d), stage: stageOfDetail(docId, d), tasks: d.tasks, shared: !!d.shared_with?.length || (d.scope?.kind ?? "user") !== "user" }), () => {});
     return () => { live = false; };
     // Read again when the gate opens or the Library changes, not on every new `means`.
   }, [client, docId, repo, !!means, changes, planChanges]);
@@ -633,6 +638,8 @@ export function ReaderOwnership({ client, docId, repo, readOnly = false, onActiv
     && (canBuildParts(parts) || (!!ownership.can?.build && (ownership.build?.rev ?? read.rev) != null));
   // Before paint: the reader drops its own Build in the same commit that shows this one, never both at once.
   useLayoutEffect(() => { onActive?.(active); }, [active, onActive]);
+  const ships = read?.docId === docId && (read.shared || (!!ownership && libraryShips(ownership)));
+  useLayoutEffect(() => { onShips?.(ships); }, [ships, onShips]);
   const lastRelease = (means && ownership?.last_release) || null;
   const releaseKey = lastRelease ? `${lastRelease.at}:${lastRelease.reason ?? ""}` : "";
   useEffect(() => { onLastRelease?.(lastRelease); }, [releaseKey, onLastRelease]); // eslint-disable-line react-hooks/exhaustive-deps

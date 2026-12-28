@@ -329,7 +329,7 @@ export function ModePicker({ modes, current, allowed, onPick, draft }: { modes: 
   return draft ? <span className="inline-flex items-center gap-1.5">{group}{draft.node}</span> : group;
 }
 
-export function PlanReader({ client, visual, repo, onBack, asking, onChanged, backLabel, hideSidebar = false, work, initialShare, initialVersion, buildElsewhere, onPlanState, onArchived }: {
+export function PlanReader({ client, visual, repo, onBack, asking, onChanged, backLabel, hideSidebar = false, work, initialShare, initialVersion, buildElsewhere, shipElsewhere, onPlanState, onArchived }: {
   client: Client;
   /* The plan's state as last read (a copy that changed hands reads `taken`), for the Library's ownership strip. */
   onPlanState?(plan: string, state: Plan["state"]): void;
@@ -337,6 +337,8 @@ export function PlanReader({ client, visual, repo, onBack, asking, onChanged, ba
   onArchived?(archived: boolean): void;
   /* The plan's Build is offered elsewhere on the page (the Library's ownership strip): no Build button of its own. */
   buildElsewhere?: boolean;
+  /* The Library marks this plan shipped, not this Mac: no Mark shipped of its own. */
+  shipElsewhere?: boolean;
   /* The design's work items, when it was opened from the Library. */
   work?: Work;
   initialShare?: boolean;
@@ -475,7 +477,7 @@ export function PlanReader({ client, visual, repo, onBack, asking, onChanged, ba
           ) : <p role="status" className="p-s3 text-sm text-ink-3">{`Opening Version ${viewed.version}…`}</p>}
         </>
       ) : shown ? (
-        <PlanDeliveryProvider key={shown.id} rev={shown.rev} items={shown.outbox ?? []}><DesignDoc source={source} author={{ client, buildElsewhere }} plan={viewed?.doc ? versionPlan(shown, viewed.doc) : shown} mode={current} writes={writes} work={work}
+        <PlanDeliveryProvider key={shown.id} rev={shown.rev} items={shown.outbox ?? []}><DesignDoc source={source} author={{ client, buildElsewhere, shipElsewhere }} plan={viewed?.doc ? versionPlan(shown, viewed.doc) : shown} mode={current} writes={writes} work={work}
           versions={{ shown: viewed?.doc ? { version: viewed.version, state: viewed.doc.state, readOnly: true } : currentVersion(shown), current: shown, onPick: pickVersion }}
           shareLink={planLinkTarget(client, shown.id, repo)} initialShare={initialShare}
           chrome={{ lead, title: visual.title, badges, actions, exportPlan, modes: MODES, allowed, onMode: setMode, onSession }}
@@ -595,7 +597,7 @@ export function DesignDoc({ source, author, teammate: receivedTeammate, plan: re
   /* The design's work items in the tracker, from the Library: the Tasks tab, the status line, "Create work item". */
   work?: Work;
   /* The doc's author, on this machine: sharing, the verdict and the build. */
-  author?: { client: Client; buildElsewhere?: boolean };
+  author?: { client: Client; buildElsewhere?: boolean; shipElsewhere?: boolean };
   teammate?: Teammate;
   plan: Plan;
   mode: Mode;
@@ -626,7 +628,7 @@ function DesignDocBody({ source, author, teammate: receivedTeammate, plan: recei
   shareLink?: ShareLinkTarget;
   initialShare: boolean;
   source: DocSource;
-  author?: { client: Client; buildElsewhere?: boolean };
+  author?: { client: Client; buildElsewhere?: boolean; shipElsewhere?: boolean };
   teammate?: Teammate;
   plan: Plan;
   mode: Mode;
@@ -1838,7 +1840,7 @@ function DesignDocBody({ source, author, teammate: receivedTeammate, plan: recei
     if (now) libraryChanged();    // the plan's card moves too
   };
   const shippable = builds && !teammate && !receivedPlan.shared && !!client?.shipPlan;
-  const shippedBanner = shippable && ["open", "approved", "closed"].includes(receivedPlan.state) && (phase === "approved" || phase === "building") ? (
+  const shippedBanner = shippable && !author?.shipElsewhere && ["open", "approved", "closed"].includes(receivedPlan.state) && (phase === "approved" || phase === "building") ? (
     <div className="font-sans text-[12.5px]">
       <LoadingButton className={button} busy={sending === "mark-shipped"} disabled={!!historical || busy} data-testid="plan-mark-shipped"
         data-again="mark-shipped" onClick={() => void ship("shipped")}>Mark shipped</LoadingButton>

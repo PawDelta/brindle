@@ -149,10 +149,10 @@ it("offers no move, and no empty footer, when the viewer may not move the card",
 
 it.each([
   ["its own row", (phase: "building" | "shipped") => ({ latest_version: 2, draft: { repo: "/r", session: "s", phase } })],
-  ["its saved copy's row, whose Library offers a move too", (phase: "building" | "shipped") => ({ latest_version: 5, plan_version: 2, plan_phase: phase })],
+  ["its saved copy's row", (phase: "building" | "shipped") => ({ latest_version: 5, plan_version: 2, plan_phase: phase })],
 ])("marks a never-shared plan shipped, and moves it back, from %s", async (_row, row) => {
   let phase: "building" | "shipped" = "building";
-  const d = daemon(APPROVED);
+  const d = daemon(block({ moved: null, can: { ...NOTHING, move: [] } }));
   d.client.docs.mockImplementation(async () => ({ docs: [{ ...docs[0], local_plan_id: "v_1", ...row(phase) }] }));
   const shipPlan = vi.fn(async (id: string, to: "approved" | "shipped", shown?: number) => {
     if (id !== "v_1" || (to === "shipped" && shown !== 2)) throw new Error("not the plan shown");
@@ -161,9 +161,22 @@ it.each([
   render(<DocsView client={{ ...d.client, shipPlan } as unknown as DocsClient & DaemonClient} queue={docQueue([])} />);
   await waitFor(() => expect(column()).toBe("building"));
 
-  expect(card().querySelector("[data-action=move-shipped]")).toBeNull();
   press("ship-shipped");
   await waitFor(() => expect(column()).toBe("shipped"));
   press("ship-approved");
   await waitFor(() => expect(column()).toBe("building"));
+});
+
+it.each([
+  ["has it marked shipped: its undo is the one that works", SHIPPED, { plan_phase: "building", plan_version: 2 }, "move-approved"],
+  ["offers the mark", BUILDING, { plan_phase: "building", plan_version: 2 }, "move-shipped"],
+  ["shares the copy with teammates, who would never see a mark made here", block({ build: BUILD, moved: null, can: { ...NOTHING, move: [] } }), { plan_phase: "building" }, null],
+  ["offers the mark on a plan already marked here: only the undo here", BUILDING, { plan_phase: "shipped", plan_version: 2 }, "ship-approved"],
+])("offers one way to mark a saved copy when the Library %s", async (_when, ownership, row, action) => {
+  const d = daemon(ownership);
+  d.client.docs.mockImplementation(async () => ({ docs: [{ ...docs[0], local_plan_id: "v_1", ...row } as AnalysisDoc] }));
+  await board({ ...d, docsClient: { ...d.client, shipPlan: vi.fn() } as unknown as DocsClient & DaemonClient });
+
+  const offered = [...card().querySelectorAll("[data-action^=move-], [data-action^=ship-]")].map((b) => b.getAttribute("data-action"));
+  expect(offered).toEqual(action ? [action] : []);
 });

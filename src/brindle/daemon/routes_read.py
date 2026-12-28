@@ -1560,8 +1560,8 @@ def _local_plan_drafts(db: DB, session: str | None, listed: set | None, shared_c
 
 def _with_plan_repos(db: DB, docs: list[dict], repo: str | None) -> list[dict]:
     """Place saved plans in the Library with their repo, a never-shared one's phase once it is approved
-    (``plan_phase``; ``plan_version``: its latest version here, which Mark shipped names) and any delete
-    action, omitting empty closed drafts."""
+    (``plan_phase``; ``plan_version``: its latest version here, which Mark shipped names, unless the copy is
+    shared from the Library, whose mark teammates see) and any delete action, omitting empty closed drafts."""
     from brindle import identity_lock, plans
     from brindle.pro import shared_docs
 
@@ -1617,7 +1617,9 @@ def _with_plan_repos(db: DB, docs: list[dict], repo: str | None) -> list[dict]:
         if row and not identity_lock.locked_by(row["root_id"]):
             d = dict(d, plan_repo=row["repo_root"])
             if row["shared_id"] is None and row["phase"] in (plans.V_APPROVED, plans.V_BUILDING, plans.V_SHIPPED):
-                d.update(plan_phase=row["phase"], plan_version=row["version"])
+                d["plan_phase"] = row["phase"]
+                if not _listed_plan_shared(d):
+                    d["plan_version"] = row["version"]
             if (row["state"] == "approved" and row["retained"] and not row["sharing"] and not _listed_plan_shared(d)
                     and (d.get("scope") or {}).get("id", account) == account):
                 d["kept_plan_id"] = row["id"]

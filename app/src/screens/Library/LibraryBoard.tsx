@@ -24,7 +24,7 @@ import { applyMove, asksTeammate, BOARD_STAGES, cardMove, changedAgo, isAsBuilt,
 import { archiveCall, Face, PlanArchiveAction, PlanShipAction, shipCall, SignOffs, VersionTag, WorkItem, type PlanArchiveClient } from "./parts";
 import { ProposalCard } from "./ProposalCard";
 import { useLibraryChat, type LibraryChat } from "./useLibraryChat";
-import { isMine, nameOf, needsFooter, OwnerLine, OwnershipActions, partsOf, ShippedBy, showsOwner, type Ownership } from "./PlanOwnership";
+import { isMine, libraryShips, nameOf, needsFooter, OwnerLine, OwnershipActions, ownershipState, partsOf, ShippedBy, showsOwner, type Ownership } from "./PlanOwnership";
 import { BoardTaskWindow, type TaskClient, type TaskDraft } from "./BoardTaskWindow";
 import { givenName, useWho } from "./people";
 
@@ -383,12 +383,14 @@ function Board({ docs, unavailable, localIds, queue, records: read, questionSour
   }, [focus]);
   const owned = (d: AnalysisDoc) => {
     const record = records.get(d.id);
-    const shipsHere = !!shipCall(d, archiveClient);
-    // A never-shared plan is marked shipped on this Mac: the Library's own move on its saved copy isn't offered too.
+    // A never-shared plan is marked shipped on this Mac, or on the Library when that has the mark or offers it:
+    // one of the two, never both.
     const held = record?.design?.ownership;
+    const ship = shipCall(d, archiveClient);
+    const shipsHere = !!ship && !(held && libraryShips(held) && (ship.to === "shipped" || ownershipState(held) === "shipped"));
     const ownership = shipsHere && held?.can ? { ...held, can: { ...held.can, move: [] } } : held;
     const archive = shipsHere || archiveCall(d, archiveClient)
-      ? <><PlanShipAction doc={d} client={archiveClient} /><PlanArchiveAction doc={d} client={archiveClient} /></> : undefined;
+      ? <>{shipsHere && <PlanShipAction doc={d} client={archiveClient} />}<PlanArchiveAction doc={d} client={archiveClient} /></> : undefined;
     if (!means || !ownership) return { footer: archive };
     // Only an approved, building or shipped plan has an owner to show; any other keeps the actions `can` allows.
     const stage = stageOf(d.id, queue, record);

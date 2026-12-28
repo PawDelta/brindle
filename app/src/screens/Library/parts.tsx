@@ -30,7 +30,7 @@ export function archiveCall(doc: AnalysisDoc, client?: PlanArchiveClient): (() =
    shipped. A shared plan's is the Library's to allow (PlanOwnership). */
 export function shipCall(doc: AnalysisDoc, client?: PlanArchiveClient): { to: "approved" | "shipped"; run: () => Promise<unknown> } | null {
   const id = doc.local_plan_id;
-  const phase = doc.draft ? (doc.draft.shared ? undefined : doc.draft.phase) : doc.plan_phase;
+  const phase = doc.draft ? (doc.draft.shared ? undefined : doc.draft.phase) : doc.plan_version != null ? doc.plan_phase : undefined;
   if (!id || doc.archived || !client?.shipPlan) return null;
   if (phase === "shipped") return { to: "approved", run: () => client.shipPlan!(id, "approved") };
   if (phase !== "approved" && phase !== "building") return null;

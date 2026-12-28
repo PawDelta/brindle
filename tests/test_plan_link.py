@@ -240,7 +240,7 @@ def test_a_never_shared_plan_ships_moves_back_and_a_link_clears_the_mark(db, ses
     assert po.ship(db, pid, "shipped")["phase"] == "shipped"       # allowed while its build runs
     assert listed_phase() == ["shipped"]
     copy["shared_with"] = [{"kind": "team", "id": "t1"}]        # shared from the Library: that row must stay
-    assert listed_phase() == [("doc_private", "shipped", 1)]
+    assert listed_phase() == [("doc_private", "shipped", None)]     # no version: marked on the Library
     assert po.ship(db, pid, "approved")["phase"] == "building"     # its work started
 
     po.ship(db, pid, "shipped")
