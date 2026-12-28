@@ -3363,6 +3363,7 @@ _SECRET_FLAG = re.compile(r"^--?(?:show|reveal|print|include|dump|export)-?"
 
 _GITHUB_HELPER = "_github-credential"                  # github_connect's helper, as `brindle` is asked for it
 _GITHUB_HELPER_ROUTE = "/v1/github/credential"         # github_connect.CREDENTIAL_PATH
+_GITHUB_REQUEST_ROUTE = "/v1/github/request"           # github_connect.REQUEST_PATH, and WRITE_PATH under it
 
 
 def _brindle_secret_paths() -> list[str]:
@@ -4095,7 +4096,7 @@ def _credential_words(req: Request, part: ShellPart, words: list[str], depth: in
         return True
     # brindle's own GitHub sign-in, as git's helper is given it (brindle.github_connect): the
     # helper run by hand, under whatever program starts brindle, or its route on the daemon.
-    if any(arg == _GITHUB_HELPER or _GITHUB_HELPER_ROUTE in arg for arg in args):
+    if any(arg == _GITHUB_HELPER or _GITHUB_HELPER_ROUTE in arg or _GITHUB_REQUEST_ROUTE in arg for arg in args):
         return True
     if program == "printenv":
         if any(a in ("--help", "--version") for a in args):

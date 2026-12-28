@@ -24,7 +24,9 @@ caller itself:
   the person's answer is an agent's child. Checked by the hold's own nonce,
   and a hold is registered only for an agent the calling process runs under.
 - git's credential helper (:mod:`brindle.github_connect`), which git in an
-  agent's pane uses like any other.
+  agent's pane uses like any other, and the pull request and CI reads made
+  with that sign-in, which autopilot's checks under an agent make (changing a
+  pull request is a person's route).
 - ``POST /v1/launch-env`` (:mod:`brindle.daemon.launch_env`): an agent's pane
   asking, as it starts, for the proxy and certificate settings the daemon
   would have given it (on Windows only to a caller the TCP table names). Answered only to a process of the pane brindle recorded
@@ -93,7 +95,7 @@ def _hold_route(path: str) -> bool:
     and the daemon-owned job reservation/receipt/status routes (brindle.daemon.routes_jobs)."""
     from brindle.daemon.holds import PREFIX
     from brindle.daemon.routes_jobs import PREFIX as JOBS_PREFIX
-    from brindle.github_connect import CREDENTIAL_PATH
+    from brindle.github_connect import CREDENTIAL_PATH, REQUEST_PATH
     from brindle.login_shell_env import FETCH_PATH
 
     return (
@@ -101,7 +103,7 @@ def _hold_route(path: str) -> bool:
         or path.startswith(PREFIX + "/")
         or path == JOBS_PREFIX
         or (path.startswith(JOBS_PREFIX + "/") and not path.endswith("/kill"))
-        or path in (CREDENTIAL_PATH, FETCH_PATH)
+        or path in (CREDENTIAL_PATH, REQUEST_PATH, FETCH_PATH)
     )
 
 

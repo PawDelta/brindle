@@ -276,12 +276,13 @@ def begin_write() -> None:
     Python, say), not through :func:`action`: raise Busy if its deadline has
     passed or it was stopped, so nothing was done; otherwise commit it, so
     the reads, bookkeeping and rollback that follow run to their end."""
-    dl = _live()
-    if dl is None:
-        return
-    if dl.stopped or dl.left() <= 0:
-        raise Busy(f"nothing was changed: {dl.reason or 'the request deadline passed'}")
-    dl.committed = True
+    with _cond:
+        dl = _live()
+        if dl is None:
+            return
+        if dl.stopped or dl.left() <= 0:
+            raise Busy(f"nothing was changed: {dl.reason or 'the request deadline passed'}")
+        dl.committed = True
 
 
 def _live() -> Deadline | None:
