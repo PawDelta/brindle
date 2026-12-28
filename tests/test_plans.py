@@ -1278,9 +1278,11 @@ def test_session_creates_multiple_plans(db, session):
         mcp_server.propose_plan("# Unasked\n\n## Goal\n\nNobody asked.")
     # Two more asks reach brindle together, both sent before either has its plan.
     sent = asked + 1
-    visual_offers.person_spoke(db, boss, "Make a planning doc.", said_at=sent)
+    visual_offers.person_spoke(db, boss, "Make a planning doc for search.", said_at=sent)
     visual_offers.person_spoke(db, boss, "Write a plan for billing.", said_at=sent + 1)
     second, third = ids()[1:]
+    visual_offers.person_spoke(db, boss, "Cancel the plan for search.")
+    assert ids() == [first, second, third]  # no way to identify a named draft among several being written
     assert mcp_server.propose_plan("# Billing\n\n## Goal\n\nInvoices.", split=split, plan_id=third).split()[2] == third
     assert [state(pid) for pid in (first, second, third)] == [("open", 1), ("writing", 0), ("open", 1)]
     # Revising one spends nothing another plan needs, and changes no other.
@@ -1308,6 +1310,38 @@ def test_session_creates_multiple_plans(db, session):
     assert held == {"presets"} and started == ["invoices"]
     plans.decide(db, second, 1, True, approval=PERSON_IN_APP, then_build=True)
     assert started == ["invoices", "the goal's own"]
+
+
+@pytest.mark.parametrize("offer", [False, pytest.param(True, marks=pytest.mark.variant(
+    "the generated Yes answer also contains a planning request"))])
+def test_plan_delivery_echo(db, session, offer):
+    boss, _ = session
+    db.update_agent(boss.id, provider="opencode")
+    db.add_autopilot(boss.id)
+    if offer:
+        db.update_autopilot(boss.id, goal="Billing")
+        assert db.open_plan_offer(boss.id, "Billing", plans.OFFER_OPEN + "billing")
+        plans.answer_offer(db, boss.id, "billing", True)
+    else:
+        agents.send_message(db, boss.id, "Hello there.\nMake a planning doc for billing.", person=True)
+    mail, = db.conn.execute("SELECT id, body FROM inbox WHERE agent_id=? AND sender_id=?", (boss.id, PERSON_SENDER))
+    db.mark_delivered(mail["id"])
+    db.update_autopilot(boss.id, state="blocked")
+    original, = plans.open_plans(db, boss.id)
+    agents.handle_hook(db, boss.id, "prompt-submit", {"prompt": agents.text_delivery(mail["body"], PERSON_SENDER)})
+    assert plans.open_plans(db, boss.id) == [original]
+    assert db.get_autopilot(boss.id).state == "running"
+
+
+def test_stopped_delivery_keeps_the_appended_plan_ask(db, session):
+    boss, _ = session
+    agents.send_message(db, boss.id, "Make a planning doc for billing.", person=True)
+    mail, = db.conn.execute("SELECT id, body FROM inbox WHERE sender_id=?", (PERSON_SENDER,))
+    db.record_pane_delivery(mail["id"], boss.id, json.dumps({
+        "message_id": mail["id"], "stage": "body", "stopped": True, "body": mail["body"], "lead": agents.PERSON_LEAD}))
+    prompt = agents.text_delivery(mail["body"], PERSON_SENDER) + "\nWrite a plan for search."
+    agents.handle_hook(db, boss.id, "prompt-submit", {"prompt": prompt})
+    assert len(plans.open_plans(db, boss.id)) == 2
 
 
 @pytest.mark.variant("the prompt a session starts with is reported again by its CLI's hook: one ask made two plans")
