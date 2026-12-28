@@ -1402,6 +1402,9 @@ def agent_env(ws: Workspace, agent_id: str, agent: Agent | None = None,
         homes = (provider_homes.env_for(agent.provider, agent.config_home) if agent.config_home is not None
                  else provider_homes.launch_env(agent.provider))
         if enforced is None:
+            if agent.mode != "review":   # never hand a reviewer of untrusted code another CLI's sign-in
+                # `codex review` from this shell signs in as brindle's Codex does (its own home, not ~/.codex).
+                homes = {**provider_homes.launch_env("codex"), **homes}
             env = {**homes, **company, **recovery_keys, **profile_env, **managed_env, **env}
         else:
             # An enforced company identity (Enterprise): the pane runs on the route
