@@ -24,18 +24,24 @@ const BLANK: Form = { note: "", error: "", busy: false };
 export function PlanRevisionRequest({ client, root }: { client: Client; root: string }) {
   const [state, setState] = useState<{ root: string; asked: RevisionRequest | null } | null>(null);
   const [forms, setForms] = useState<Record<string, Form>>({});
-  const [notice, setNotice] = useState<{ root: string; text: string } | null>(null);
+  const [notice, setNotice] = useState<{ root: string; id: string; text: string } | null>(null);
   const reads = useRef(0);
   const latest = useRef(root);
   latest.current = root;
   const changed = useAppState(s => s.recent.filter(e => e.root_id === root && e.kind.startsWith("visual.")).at(-1)?.id ?? 0);
 
-  // A client that throws synchronously becomes a failed read, not a crash.
-  const read = (r: string): Promise<void> => {
+  // A client that throws synchronously becomes a failed read, not a crash. Resolves with the request read
+  // (null for none), or undefined when this read was superseded or the session is no longer shown.
+  const read = (r: string): Promise<RevisionRequest | null | undefined> => {
     const mine = ++reads.current;
     return Promise.resolve().then(() => client.planRevisionRequest(r)).then(asked => {
-      if (mine === reads.current && latest.current === r) setState({ root: r, asked });
-    }, () => { if (mine === reads.current && latest.current === r) setState(null); });
+      if (mine !== reads.current || latest.current !== r) return undefined;
+      setState({ root: r, asked });
+      return asked;
+    }, () => {
+      if (mine === reads.current && latest.current === r) setState(null);
+      return undefined;
+    });
   };
 
   useEffect(() => {
@@ -58,14 +64,15 @@ export function PlanRevisionRequest({ client, root }: { client: Client; root: st
     try {
       await Promise.resolve().then(() => client.resolvePlanRevisionRequest(root, asked, accept, sent));
       setNotice(n => (n?.root === root ? null : n));
-      await read(root);
       update(key, { busy: false, note: "" });
+      if (latest.current === root) await read(root);
     } catch (e) {
       const stale = e instanceof DaemonError && e.status === 409;
       update(key, { busy: false, error: stale ? "" : "Couldn't send your answer. Your note is kept, so try again." });
-      if (stale) {
-        setNotice({ root, text: "The plan has moved on since this request. Showing the latest request." });
-        await read(root);
+      if (stale && latest.current === root) {
+        const next = await read(root);
+        // Keyed to the request the re-read shows, so it never appears on a later, different request.
+        setNotice(next && latest.current === root ? { root, id: next.id, text: "The plan has moved on since this request. Showing the latest request." } : null);
       }
     }
   };
@@ -85,6 +92,6 @@ export function PlanRevisionRequest({ client, root }: { client: Client; root: st
       {!accepting && <button type="button" data-answer="decline" disabled={form.busy} onClick={() => void answer(false)}>Decline</button>}
     </div>
     {form.error && <p role="alert" className="min-w-0 break-words text-ink-2">{form.error}</p>}
-    {notice?.root === root && <p role="status" className="min-w-0 break-words text-ink-2">{notice.text}</p>}
+    {notice?.root === root && notice.id === asked.id && <p role="status" className="min-w-0 break-words text-ink-2">{notice.text}</p>}
   </section>;
 }

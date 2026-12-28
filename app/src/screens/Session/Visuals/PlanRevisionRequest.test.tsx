@@ -50,8 +50,10 @@ it("settles a pending answer after the person switched session and back", async 
     reason: "The API can't filter by org.",
   };
   let fail!: () => void;
+  // The other session's read stays in flight until the answer has failed, so it can't be dropped by it.
+  const otherRead = new Promise<RevisionRequest | null>(() => undefined);
   const client = {
-    planRevisionRequest: async (root: string) => (root === "boss" ? asked : null),
+    planRevisionRequest: (root: string) => (root === "boss" ? Promise.resolve(asked) : otherRead),
     resolvePlanRevisionRequest: () => new Promise<never>((_, reject) => { fail = () => reject(new Error("the Library can't be reached")); }),
   };
   const store = createAppStore();
@@ -59,10 +61,9 @@ it("settles a pending answer after the person switched session and back", async 
   await act(async () => undefined);
   await act(async () => { fireEvent.click(container.querySelector("[data-answer=accept]")!); });
   rerender(inTestStore(<PlanRevisionRequest client={client} root="other" />, store));
-  await act(async () => undefined);
+  await act(async () => { fail(); });
   rerender(inTestStore(<PlanRevisionRequest client={client} root="boss" />, store));
   await act(async () => undefined);
-  await act(async () => { fail(); });
 
   expect(screen.getByRole("alert")).toBeTruthy();
   expect(container.querySelector<HTMLButtonElement>("[data-answer=accept]")!.disabled).toBe(false);
