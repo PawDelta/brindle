@@ -162,6 +162,41 @@ def test_supervisor_reviews_its_own_committed_range_through_mcp(db, repo, review
         asyncio.run(mcp_server.review_pr(base=review.pin.base_sha))
 
 
+@pytest.mark.variant("the shell reports success although the helper died on start: the supervisor must be told")
+def test_supervisor_is_told_when_the_review_helper_never_starts(db, repo, review, monkeypatch):
+    from brindle import spawn
+    from test_merge_order import add
+
+    add(db, workspaces.adopt_root(db, str(repo)), "boss", "interactive", "supervisor")
+    db.update_agent("boss", headless=1)
+    monkeypatch.setattr(spawn, "orphan", lambda argv: 0)
+    monkeypatch.setattr(pr_review, "STARTUP_SECONDS", 0)
+
+    pr_review.launch("boss", review.pin)
+
+    assert review.pin.head_sha in db.pop_pending("boss").body
+
+
+@pytest.mark.variant("a detached helper has no stderr: a checkout it could not remove must reach the supervisor")
+def test_supervisor_is_told_about_a_kept_review_checkout(db, repo, review, monkeypatch):
+    from brindle import spawn
+    from test_merge_order import add
+
+    add(db, workspaces.adopt_root(db, str(repo)), "boss", "interactive", "supervisor")
+    db.update_agent("boss", headless=1)
+
+    def run(target, warn):
+        warn("checkout retained at /kept/tree")
+        return SimpleNamespace(approved=True, summary="fine", reviewer_id="r1")
+
+    monkeypatch.setattr(pr_review, "run_reviewer", run)
+    monkeypatch.setattr(spawn, "orphan", lambda argv: pr_review.deliver(db, *argv[-2:]) or 0)
+
+    pr_review.launch("boss", review.pin)
+
+    assert "/kept/tree" in db.pop_pending("boss").body
+
+
 @pytest.mark.parametrize("listing_fails", [False, pytest.param(True, marks=pytest.mark.variant(
     "Git fails listing ignored files after the verdict: it is still reported and the checkout kept"))])
 def test_review_reports_verdict_and_cleans_ignored_cache(db, repo, review, monkeypatch, listing_fails):
