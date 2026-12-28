@@ -987,6 +987,20 @@ def test_an_email_made_from_a_source_drafted_post_follows_the_sources_rule(mailc
     assert error.value.http_status == 409
 
 
+def test_a_source_drafted_thread_is_offered_to_copy_only_while_its_source_allows_it(media_store):
+    store, clock = media_store, Clock()
+    add_story(store, "release", STORY)
+    account = add_account(store, Platform.X)
+    first, second = "One " * 50, "Two " * 50      # each fits X, together they do not
+    calendar.save(store, None, {
+        "date": "2026-12-18", "status": "scheduled", "text": first, "thread": [second],
+        "slots": [{"accountId": account.id}], "sourceItemIds": ["release"],
+    }, clock)
+    assert len(review.review_data(store, clock)["replies"]) == 1
+    store.conn.execute("UPDATE media_sources SET paused = 1")
+    assert review.review_data(store, clock)["replies"] == []
+
+
 @pytest.mark.parametrize("skip_email", [False, pytest.param(True, marks=pytest.mark.variant(
     "Skipping the email must leave the social version pending and must never queue the email."))])
 def test_review_decides_an_email_with_its_story_or_skips_it_alone(mailchimp, monkeypatch, skip_email):

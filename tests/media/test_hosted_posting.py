@@ -173,6 +173,23 @@ def test_approval_uploads_once_before_due_and_local_dispatch_leaves_it_alone(pos
     assert server.uploads == [item_id]
 
 
+def test_a_hosted_post_is_withdrawn_when_its_source_stops_allowing_it(posting):
+    store, server, account_id, clock = posting
+    store.write_setting("hosted_posting", "1")
+    add_story(store, "release", "A release with café ☕")
+    due = clock.now() + timedelta(hours=1)
+    calendar.save(store, None, {
+        "date": due.date().isoformat(), "status": "scheduled", "text": "A release with café ☕",
+        "slots": [{"accountId": account_id, "dueAt": due.isoformat()}], "sourceItemIds": ["release"],
+    }, clock)
+    hosted.flush(store, clock)
+    store.conn.execute("UPDATE media_sources SET paused = 1")
+    hosted.flush(store, clock)
+    assert server.withdrawn == server.uploads
+    assert _delivery(store)["state"] == "cancelled"
+    assert store.conn.execute("SELECT state FROM media_drafts").fetchone()[0] == "embargoed"
+
+
 @pytest.mark.parametrize(("remote_state", "local_state"), [
     pytest.param("sent", "sent", marks=pytest.mark.variant(
         "A successful hosted receipt must persist the remote ID, permalink and send time and mark the draft sent.")),

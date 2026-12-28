@@ -494,21 +494,31 @@ def source_problems(store: MediaStore, draft: Draft, now: datetime, *,
     if not draft.source_item_ids:
         return ()
     evidence = drafts.draft_evidence(store, draft, now, released_rule=released_rule)
-    problems = drafts.review(draft.text, draft.platform, voice.load(store), evidence, media=draft.media,
-                             title=draft.title, own=draft.own)
+    if draft.kind is DraftKind.THREAD:
+        # Stored as one text of several posts, so no network limit applies to the whole; each part was measured when saved.
+        problems = tuple(drafts.review_content(draft.text, voice.load(store), evidence, own=draft.own))
+    else:
+        problems = drafts.review(draft.text, draft.platform, voice.load(store), evidence, media=draft.media,
+                                 title=draft.title, own=draft.own)
     if set(draft.source_item_ids) - {source.id for source in evidence}:
         problems += ("A source is no longer available to quote.",)
     return problems
+
+
+def released_rule(conn: Connection, draft_id: str, revision: int) -> tuple[str, str] | None:
+    """The source rule the person released when approving this revision, if they did."""
+    approval = conn.execute(
+        "SELECT released_rule_json FROM media_post_approvals WHERE draft_id = ? AND revision = ? "
+        "ORDER BY rowid DESC LIMIT 1", (draft_id, revision),
+    ).fetchone()
+    return tuple(json.loads(approval[0])) if approval and approval[0] else None
 
 
 def _hold_if_source_changed(store: MediaStore, row: Row, draft: Draft, now: datetime) -> bool:
     if not draft.source_item_ids:
         return False
     conn = store.conn
-    approval = conn.execute("SELECT released_rule_json FROM media_post_approvals WHERE id = ?",
-                            (row["approval_id"],)).fetchone()
-    released_rule = tuple(json.loads(approval[0])) if approval and approval[0] else None
-    problems = source_problems(store, draft, now, released_rule=released_rule)
+    problems = source_problems(store, draft, now, released_rule=released_rule(conn, draft.id, draft.revision))
     if not problems:
         return False
     conn.execute("UPDATE media_deliveries SET state = 'cancelled' WHERE id = ?", (row["id"],))
