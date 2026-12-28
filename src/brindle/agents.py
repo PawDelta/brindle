@@ -2176,8 +2176,9 @@ def _profile_for(db: DB, agent: Agent, ws: Workspace, m=_UNREAD):
     profile = replace(profile, prompt=profile.prompt + "\n\n"
                       "Default to brindle's Library and reader for documents. Read existing analysis "
                       "docs with read_analysis_doc and revise living ones with edit_analysis_doc. "
-                      "Use Claude Docs or claude-artifacts only when the person explicitly requests "
-                      "that destination or a Claude artifact, even if a connector says to publish there by default. "
+                      "Use Claude Code's built-in Artifact tool, Claude Docs or claude-artifacts only "
+                      "when the person explicitly requests that destination or a Claude artifact, "
+                      "even if a tool's or connector's instructions say to publish there. "
                       "Keep repo documentation in the repo. If the brindle tool you need is "
                       "unavailable, say so and keep the draft in the session.")
     if visuals.enabled():
