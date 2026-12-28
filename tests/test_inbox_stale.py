@@ -92,8 +92,10 @@ def test_opening_a_requested_draft_settles_the_plan_offer(db, repo, monkeypatch)
     assert db.open_plan_offer("r1", "Build the service", plans.OFFER_OPEN + "offer")
     with db.tx() as c:
         visual_offers._grant(c, "r1", "plan")
+    before = db.conn.execute("SELECT COALESCE(MAX(id), 0) FROM events").fetchone()[0]
     assert plans.begin(db, "r1")
     assert not plans.open_offer_id(db.get_autopilot("r1").plan_offer)
+    assert bus.tail(db, before, kinds=("autopilot.goal",))
 
 
 @pytest.mark.variant("editing a goal's detail changes the offer payload without creating a new offer")

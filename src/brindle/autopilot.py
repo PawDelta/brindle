@@ -1974,18 +1974,24 @@ def repeated_inbox_question(db: DB, root_id: str, question: str) -> tuple[str, s
     return None
 
 
-def remember_resolved_question(db: DB, root_id: str, occurrence: str) -> None:
+def question_resolution_key(db: DB, root_id: str, occurrence: str) -> str | None:
+    """Identify the question before delivery makes its input visible to the runner."""
     active = _active_question(db, root_id)
     if active:
         generation, scope, asker = active
         if generation == occurrence:
-            DB.set_mark_tx(db.conn, root_id, _resolved_question_key(scope, asker), "resolved")
+            return _resolved_question_key(scope, asker)
     else:
         current = inbox_question(db, root_id, asked_only=True)
         ap = db.get_autopilot(root_id)
         if current and current[0] == occurrence and ap and ap.question and len(ap.question) < 500:
-            key = _resolved_question_key(_question_scope(db, root_id, ap.question), current[1] or root_id)
-            DB.set_mark_tx(db.conn, root_id, key, "resolved")
+            return _resolved_question_key(_question_scope(db, root_id, ap.question), current[1] or root_id)
+    return None
+
+
+def remember_resolved_question(db: DB, root_id: str, occurrence: str) -> None:
+    if key := question_resolution_key(db, root_id, occurrence):
+        DB.set_mark_tx(db.conn, root_id, key, "resolved")
 
 
 def need_user(db: DB, root_id: str, question: str, ask: bool = False, *, asked_by: str | None = None) -> str | None:
@@ -2154,6 +2160,12 @@ def _question_generation(db: DB, root_id: str) -> str:
     return str(row["generation"]) if row else "0"
 
 
+def _release_answered_question(db: DB, root_id: str) -> None:
+    db.update_autopilot(root_id, state="running", note=None, question=None, nudges=0,
+                        nudged_at=None, nudged_time=None)
+    bus.publish_agent(db, "autopilot.answered", root_id)
+
+
 def answered(db: DB, root_id: str, *, asked_by: str | None = None) -> bool:
     with (nullcontext() if db.conn.in_transaction else db.tx()):
         question = inbox_question(db, root_id, asked_only=True)
@@ -2164,9 +2176,7 @@ def answered(db: DB, root_id: str, *, asked_by: str | None = None) -> bool:
             return False
         if owner is not None:
             remember_resolved_question(db, root_id, generation)
-        db.update_autopilot(root_id, state="running", note=None, question=None, nudges=0,
-                            nudged_at=None, nudged_time=None)
-        bus.publish_agent(db, "autopilot.answered", root_id)
+        _release_answered_question(db, root_id)
     return True
 
 
@@ -2209,12 +2219,14 @@ def inbox_question(db: DB, root_id: str, *, questions: list[str] | None = None,
     return str(row["generation"]), row["asked_by"]
 
 
-def settle_question(db: DB, root_id: str, occurrence: str) -> None:
-    """Release the answered block if it is still the one the person answered."""
+def settle_question(db: DB, root_id: str, occurrence: str, resolution_key: str | None) -> None:
+    """Record successful delivery and release only the block the person answered."""
     with (nullcontext() if db.conn.in_transaction else db.tx()):
+        if resolution_key is not None:
+            DB.set_mark_tx(db.conn, root_id, resolution_key, "resolved")
         question = inbox_question(db, root_id)
         if question and question[0] == occurrence:
-            answered(db, root_id)
+            _release_answered_question(db, root_id)
 
 
 def user_spoke(db: DB, agent: Agent) -> None:

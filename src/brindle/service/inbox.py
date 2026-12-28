@@ -955,12 +955,14 @@ def answer_question(db: DB, agent_id: str, text: str, request_id: str | None = N
     if not text.strip():
         raise ServiceError("invalid", "give text")
     with agents.delivery_lock(agent_id):
-        question = autopilot.inbox_question(db, agent_id)
-        if question is None or (request_id is not None and question[0] != request_id):
-            raise ServiceError("conflict", "that question is no longer waiting for this answer", 409)
-        occurrence, asked_by = question
+        with db.snapshot():
+            question = autopilot.inbox_question(db, agent_id)
+            if question is None or (request_id is not None and question[0] != request_id):
+                raise ServiceError("conflict", "that question is no longer waiting for this answer", 409)
+            occurrence, asked_by = question
+            resolution_key = autopilot.question_resolution_key(db, agent_id, occurrence)
         status = agents.send_answer(db, agent_id, text, asked_by, typed=typed)
-        autopilot.settle_question(db, agent_id, occurrence)
+        autopilot.settle_question(db, agent_id, occurrence, resolution_key)
     return {"status": status}
 
 
@@ -995,7 +997,10 @@ def choose_answer(db: DB, agent_id: str, token: str, choice: str | None = None, 
         if menu is None or menu.token(fresh.status_since) != token:
             raise ServiceError("conflict", "that question is no longer waiting for this answer", 409)
         root_id = autopilot.root_of(db, fresh.id)
-        question = autopilot.inbox_question(db, root_id, questions=[menu.question])
+        with db.snapshot():
+            question = autopilot.inbox_question(db, root_id, questions=[menu.question])
+            own_question = question if question and (question[1] or root_id) == fresh.id else None
+            resolution_key = autopilot.question_resolution_key(db, root_id, own_question[0]) if own_question else None
         key = choice if choice is not None else menu.other
         if key is None or (choice is not None and choice not in {n for n, _ in menu.choices}):
             raise ServiceError("conflict", "the question doesn't offer that answer", 409)
@@ -1018,8 +1023,8 @@ def choose_answer(db: DB, agent_id: str, token: str, choice: str | None = None, 
         except tmux.TmuxError as e:
             raise ServiceError("conflict", "the agent's pane is gone", 409) from e
         db.finish_pane_question(fresh, menu.token(None))
-        if question and (question[1] or root_id) == fresh.id:
-            autopilot.settle_question(db, root_id, question[0])
+        if own_question:
+            autopilot.settle_question(db, root_id, own_question[0], resolution_key)
     return {"status": "chosen", "choice": key}
 
 

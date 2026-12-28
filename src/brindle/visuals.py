@@ -670,12 +670,15 @@ def answer(db: DB, visual_id: str, rev: Any, option: Any = None, note: Any = Non
         data["attachments"] = names
     record = json.dumps(data)
     binding = None
+    resolution_key = None
     with db.tx() as c:
         cur = c.execute("UPDATE visuals SET answer=?, read_rev=MAX(read_rev, rev) "
                         "WHERE id=? AND rev=? AND answer IS NULL", (record, v["id"], rev))
         claimed = cur.rowcount == 1
         if claimed:
             binding = inbox_question_binding(db, v)
+            if binding:
+                resolution_key = autopilot.question_resolution_key(db, v["root_id"], binding[0])
             if v["kind"] == "visual" and v["question_occurrence"] is None:
                 _store_inbox_binding(db, v["id"], rev, binding)
     if not claimed:
@@ -711,7 +714,7 @@ def answer(db: DB, visual_id: str, rev: Any, option: Any = None, note: Any = Non
         # refresh was refused still shows an earlier revision.
         c.execute("UPDATE kept_visuals SET answer=? WHERE id=? AND rev=?", (record, v["id"], rev))
         if occurrence is not None:
-            autopilot.settle_question(db, v["root_id"], occurrence)
+            autopilot.settle_question(db, v["root_id"], occurrence, resolution_key)
     settle_offer_for_approval(db, v["root_id"])
     bus.publish(db, "visual.answered", repo_root=v["repo_root"], root_id=v["root_id"], visual=v["id"],
                 rev=rev, visual_rev=rev, option=option)
@@ -832,6 +835,7 @@ def dismiss(db: DB, visual_id: str, rev: Any) -> dict:
                            rev=v["rev"])
     with db.tx() as c:
         binding = inbox_question_binding(db, v)
+        resolution_key = autopilot.question_resolution_key(db, v["root_id"], binding[0]) if binding else None
         cur = c.execute("UPDATE visuals SET dismissed_rev=rev, read_rev=MAX(read_rev, rev) "
                         "WHERE id=? AND rev=? AND answer IS NULL AND dismissed_rev < rev", (v["id"], rev))
         claimed = cur.rowcount == 1
@@ -856,7 +860,7 @@ def dismiss(db: DB, visual_id: str, rev: Any) -> dict:
         except Exception:
             pass
     if binding:
-        autopilot.settle_question(db, v["root_id"], binding[0])
+        autopilot.settle_question(db, v["root_id"], binding[0], resolution_key)
     bus.publish(db, "visual.dismissed", repo_root=v["repo_root"], root_id=v["root_id"], visual=v["id"], rev=rev,
                 visual_rev=rev)
     return get(db, v["id"])

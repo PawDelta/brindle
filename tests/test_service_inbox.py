@@ -448,7 +448,7 @@ def test_dismissing_waiting_approval_hides_only_the_version_shown(db, monkeypatc
     assert cards() == [2]
 
 
-def test_a_user_prompt_clears_the_question_card_but_a_brindle_message_does_not(db, repo):
+def test_a_user_prompt_clears_the_question_card_but_a_brindle_message_does_not(db, repo, monkeypatch):
     from brindle import agents, autopilot
 
     ws = workspaces.create(db, str(repo), "feat/ask").workspace
@@ -482,6 +482,19 @@ def test_a_user_prompt_clears_the_question_card_but_a_brindle_message_does_not(d
     inbox.dismiss_item(db, card.to_json())
     assert autopilot.need_user(db, "r1", "Which branch should I use?", ask=True) is None
     assert cards() == []
+
+    def deliver_and_start_next_question(*args, **kwargs):
+        # A native runner can take the queued input before the delivery call returns.
+        autopilot.user_spoke(db, db.get_agent("r1"))
+        autopilot.need_user(db, "r1", "Which tag should I use?", ask=True)
+        return "queued"
+
+    monkeypatch.setattr(agents, "send_answer", deliver_and_start_next_question)
+    assert autopilot.need_user(db, "r1", "Which release should I use?", ask=True)
+    [release] = cards()
+    inbox.answer_question(db, "r1", "The next stable release", release.request_id)
+    assert autopilot.need_user(db, "r1", "Which release should I use?", ask=True) is None
+    assert [item.detail for item in cards()] == ["Which tag should I use?"]
 
 
 def test_choice_visual_is_the_sessions_only_prompt(db, repo, monkeypatch):
