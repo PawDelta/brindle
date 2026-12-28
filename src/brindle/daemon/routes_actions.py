@@ -3695,10 +3695,11 @@ def set_doc_archived(db: DB, doc_id: str, archived: bool, *, repo: str | None = 
             refused = e.__cause__
             if not (isinstance(refused, Refused) and refused.keeps_no_archive):
                 raise
-            if kept is None and not read:
+            if kept is None:
                 # Confirm readability before treating a missing route as an older server.
-                row = local_plan(docs_api("GET", _doc_path({"id": doc_id}), repo=repo))
-                if row is None:
+                if not read:
+                    row = local_plan(docs_api("GET", _doc_path({"id": doc_id}), repo=repo))
+                if row is None:      # nothing here to restore or archive instead
                     raise
     here = archived and not on_server
     if row is not None and (here or not archived):

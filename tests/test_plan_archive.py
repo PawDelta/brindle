@@ -247,6 +247,7 @@ def test_library_doc_archive_the_server_will_not_take(db, session, archiving, an
         assert "theirs" in listed(app)
         assert app.post(f"/v1/analysis-docs/{doc}/unarchive").is_success == falls_back
         assert set(listed(app)) == {doc, "theirs"}
+        assert not app.post("/v1/analysis-docs/theirs/unarchive").is_success      # no local plan to restore instead
         if falls_back:      # deleted or revoked since: the local link alone must not report a restore
             assert app.post(f"/v1/analysis-docs/{doc}/archive").is_success
             del archiving.docs[doc]
