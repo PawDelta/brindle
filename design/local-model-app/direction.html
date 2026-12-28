@@ -3194,26 +3194,25 @@ body { margin: 0px; overflow: hidden; background: var(--canvas); color: var(--in
 .lm{margin:26px 0 30px}
 .lm h2{display:inline;font-size:15px;font-weight:600;color:var(--ink)}
 .lm .sub{font-size:12px;color:var(--ink-3);margin-left:12px}
-.lm-hero{position:relative;overflow:hidden;margin-top:10px;border-radius:16px;padding:20px 22px;border:1px solid transparent;
- background:linear-gradient(#111a16,#111a16) padding-box,linear-gradient(115deg,#e8895a,#9b7fd1 45%,#2fd6a1) border-box}
-.lm-hero::before{content:"";position:absolute;right:-70px;top:-90px;width:320px;height:320px;border-radius:50%;
+.lm-hero{position:relative;overflow:hidden;margin-top:10px;border-radius:12px;padding:16px 18px;border:1px solid rgba(63,224,173,.28);background:rgba(63,224,173,.035)}
+.lm-hero::before{display:none;content:"";position:absolute;right:-70px;top:-90px;width:320px;height:320px;border-radius:50%;
  background:radial-gradient(circle,rgba(47,214,161,.22),transparent 65%)}
 .lm-top{position:relative;display:flex;gap:16px;align-items:center}
-.lm-top img{width:54px;height:auto}
-.lm-title{font-size:18px;font-weight:650;color:var(--ink)}
+.lm-top img{width:36px;height:auto}
+.lm-title{font-size:15px;font-weight:650;color:var(--ink)}
 .lm-say{font-size:13px;color:var(--ink-2)}
-.lm-btn{margin-left:auto;border:0;border-radius:10px;padding:10px 18px;font-weight:650;font-size:13px;color:#08130e;cursor:pointer;white-space:nowrap;
- background:linear-gradient(115deg,#f2a477,#3fe0ad)}
-.lm-flow{position:relative;display:grid;grid-template-columns:auto 1fr auto;gap:8px 12px;align-items:center;margin-top:18px;font-size:12px;color:var(--ink-2)}
+.lm-btn{margin-left:auto;border:1px solid rgba(63,224,173,.55);border-radius:8px;padding:6px 14px;font-weight:600;font-size:12.5px;color:#3fe0ad;cursor:pointer;white-space:nowrap;
+ background:transparent}
+.lm-flow{position:relative;display:grid;grid-template-columns:auto 1fr auto;gap:8px 12px;align-items:center;margin-top:14px;font-size:12px;color:var(--ink-3)}
 .lm-pill{border:1px solid var(--line-strong);border-radius:20px;padding:4px 12px;white-space:nowrap}
-.lm-wire{height:2px;border-radius:2px;background:repeating-linear-gradient(90deg,currentColor 0 8px,transparent 8px 16px);animation:lm-run .9s linear infinite}
+.lm-wire{height:1px;opacity:.45;background:currentColor}
 .lm-small{color:#3fe0ad}.lm-big{color:var(--ink-3)}
 @keyframes lm-run{to{background-position:16px 0}}
 @media(prefers-reduced-motion:reduce){.lm-wire{animation:none}}
-.lm-pill.lm-small{border-color:#3fe0ad;background:rgba(63,224,173,.1)}
+.lm-pill.lm-small{border-color:rgba(63,224,173,.45)}
 .lm-foot{position:relative;margin-top:14px;font-size:11.5px;color:var(--ink-3)}
 .lm-bar{height:8px;border-radius:5px;background:var(--line);overflow:hidden;margin:16px 0 6px}
-.lm-bar i{display:block;height:100%;width:42%;background:linear-gradient(90deg,#e8895a,#2fd6a1)}
+.lm-bar i{display:block;height:100%;width:42%;background:#2fd6a1}
 .lm-own{margin-top:18px;font-size:11px;letter-spacing:.08em;text-transform:uppercase;color:var(--ink-3)}
 .lm-row{display:flex;gap:14px;align-items:center;padding:12px 16px;border-bottom:1px solid var(--line)}
 .lm-row b{font-weight:600;font-size:14px;color:var(--ink);display:block}
@@ -3246,7 +3245,7 @@ body { margin: 0px; overflow: hidden; background: var(--canvas); color: var(--in
   const flow = '<div class="lm-flow"><span class="lm-pill">Small tasks</span><span class="lm-wire lm-small"></span><span class="lm-pill lm-small">This Mac · free</span>' +
     '<span class="lm-pill">Bigger tasks</span><span class="lm-wire lm-big"></span><span class="lm-pill">Claude, GPT and others</span></div>';
   const views = {
-    start: top("brindle local", "No server? brindle sets one up for you.", btn("confirm", "Set up")) + flow +
+    start: top("brindle local", "One click, nothing else to install.", btn("confirm", "Set up")) + flow +
       '<div class="lm-foot">Qwen3.8 27B on this 64 GB Mac · 19 GB download · your code stays on this Mac for these tasks</div>',
     confirm: top("Download 19 GB?", "Qwen3.8 27B and the engine that runs it. It uses a lot of memory while running.", btn("downloading", "Download")) +
       '<div class="lm-foot"><button type="button" class="lm-b" data-to="start">Cancel</button></div>',
