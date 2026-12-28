@@ -2946,6 +2946,10 @@ export class DaemonClient {
     return Array.isArray(got) ? got : (got.visuals ?? []);
   }
 
+  linkedVisual(root: string, id: string): Promise<VisualDTO> {
+    return this.get<VisualDTO>(`/visuals/${encodeURIComponent(id)}/linked?session=${encodeURIComponent(root)}`);
+  }
+
   /* One revision's page, as the engine serves it: the list leaves pages out. */
   visualPage(id: string, rev: number): Promise<string> {
     return this.pageHtml(`/visuals/${encodeURIComponent(id)}/r/${rev}`);
