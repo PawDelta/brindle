@@ -190,15 +190,14 @@ def _is_int(v) -> bool:
     return isinstance(v, int) and not isinstance(v, bool)
 
 
-def verify_signed(token: str, *, typ: str, token_use: str, what: str = "entitlement",
-                  max_bytes: int = MAX_TOKEN_BYTES) -> dict:
+def verify_signed(token: str, *, typ: str, token_use: str, what: str = "entitlement") -> dict:
     """The claims of ``token`` once its signature checks out against a pinned
     key and its header says ``typ``, its ``token_use`` claim says
     ``token_use``, its ``kid`` claim matches the header and its audience is
     brindle Pro. Nothing else is checked (no ``exp``, ``iat`` or issuer):
     callers do that for their own token kind. ``what`` names the token kind
     in errors. Raises :class:`LicenseError`."""
-    if not isinstance(token, str) or len(token) > max_bytes:
+    if not isinstance(token, str) or len(token) > MAX_TOKEN_BYTES:
         raise LicenseError(f"malformed {what}")
     parts = token.split(".")
     if len(parts) != 3:

@@ -218,18 +218,6 @@ def test_learning_sends_nothing_and_suggests_nothing(on, backend, tmp_path, fixe
     assert "inactive" in learner.report()
 
 
-def test_ci_token_commands_are_refused(on, backend):
-    """The org ci-token helpers are Pro paths like any other: refused before
-    the transport."""
-    store = login(backend, team_claims(features=["team", "ci"]))
-    for call in (lambda: auth.create_ci_token(client(backend), store, ORG, "gh"),
-                 lambda: auth.list_ci_tokens(client(backend), store, ORG),
-                 lambda: auth.revoke_ci_token(client(backend), store, ORG, "ct_" + "0" * 32)):
-        with pytest.raises(auth.AirGapped):
-            call()
-    assert backend.calls == []
-
-
 # -- local vs hosted profiles ----------------------------------------------------------------------------
 
 

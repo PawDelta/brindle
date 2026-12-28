@@ -24,7 +24,7 @@ export function prepareLibraryUx(daemon: FakeDaemon, scene: string): void {
   const admin = scene === "settings-library-admin";
   daemon.data.account = {
     ...daemon.data.account, name: admin ? "cto@sovereign.example" : "sam@sovereign.example", plan: "enterprise", org_id: ORG, role: admin ? "admin" : "member", seats: 400,
-    features: ["airgap", "audit", "managed_rollout", "cost_centers", "ci", "team", "federation", "org_budgets", "cost", "learning", "services", "multi_repo", "coordinator", "settings_sync", "ci_fix"],
+    features: ["airgap", "audit", "managed_rollout", "cost_centers", "team", "federation", "org_budgets", "cost", "learning", "services", "multi_repo", "coordinator", "settings_sync"],
     orgs: [{ id: ORG, name: "Sovereign Systems", role: admin ? "admin" : "member", plan: "enterprise", personal: false, current: true }],
   };
 }

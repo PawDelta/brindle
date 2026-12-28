@@ -1,6 +1,6 @@
 from pathlib import Path
 
-from brindle import agents, autopilot, ci_client, git
+from brindle import agents, autopilot, git, github_checks
 from test_autopilot import add_agent
 from test_daemon_actions import _commit, _send, lead
 
@@ -49,8 +49,8 @@ def test_after_push_explicit_check_reopens_goal(db, lead, monkeypatch):
         return False, "(exit 8)", True
 
     monkeypatch.setattr(autopilot, "remote_head", branch_head)
-    monkeypatch.setattr(ci_client, "pr_head_sha", branch_head)
-    monkeypatch.setattr(ci_client, "remote_gh_env", lambda *args: {})
+    monkeypatch.setattr(github_checks, "pr_head_sha", branch_head)
+    monkeypatch.setattr(github_checks, "remote_gh_env", lambda *args: {})
     monkeypatch.setattr(autopilot, "run_check", pending_ci)
     autopilot._verify_push(db, remote, lead, autopilot.workspace_config(lead, session=True), "7")
     assert at_check_start == [("pending", None, "running")]
