@@ -2324,9 +2324,6 @@ def test_a_library_change_request_reaches_supervisor_only_on_author_send_back(db
     assert all(thread["sent"] for thread in plans.to_dto(db, plans.get(db, pid))["threads"])
 
 
-# The design's test, ahead of the code: the milestone check runs it with --runxfail. No `raises`: once the
-# backend part lands, it fails on the shared plan's own steps until that part does too.
-@pytest.mark.xfail(strict=True, reason="plan revision request: shared plans not built yet")
 @pytest.mark.variant("comments written since the last sync are missed, or the next version freezes the old text")
 def test_a_building_revision_request_brings_fresh_comments_and_a_version_that_waits_for_approval(
         db, parts, backend, monkeypatch):
