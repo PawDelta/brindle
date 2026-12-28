@@ -527,7 +527,7 @@ def _preflight(agent: str, provider: Optional[str], repo_root: str, db: DB | Non
 
 
 def _is_ci_env() -> bool:
-    for key in ("CI", "GITHUB_ACTIONS", "GITLAB_CI", "BUILDKITE", "CIRCLECI", "TF_BUILD", "JENKINS_URL", "BRINDLE_CI"):
+    for key in ("CI", "GITHUB_ACTIONS", "GITLAB_CI", "BUILDKITE", "CIRCLECI", "TF_BUILD", "JENKINS_URL"):
         val = (os.environ.get(key) or "").strip().lower()
         if val and val not in ("0", "false", "no", "off"):
             return True
@@ -1284,12 +1284,12 @@ _TRIGGERS_ITSELF = frozenset({"account", "login"})
 
 
 # Commands that tools run (hooks, status lines, the MCP server, the app's
-# daemon, CI, cloud credential helpers) or that brindle runs for its own
+# daemon, cloud credential helpers) or that brindle runs for its own
 # reasons (every hidden `_` command), tmux's key bindings and hooks (`sidebar`,
 # from prefix S), and `privacy` and `usage-stats`, which set or show the ping
 # and the usage counts (privacy's only request is a forget): none of them is
-# a person using brindle at a prompt. `ci run` never counts, wherever it runs.
-_NO_ACTIVE_PING = frozenset({"mcp", "daemon", "db", "privacy", "usage-stats", "ci", "cloud-credential", "sidebar"})
+# a person using brindle at a prompt.
+_NO_ACTIVE_PING = frozenset({"mcp", "daemon", "db", "privacy", "usage-stats", "cloud-credential", "sidebar"})
 # Nor is any command an agent runs in its pane (agents.agent_env), the
 # sidebar brindle starts beside a session (`watch --sidebar`, restarts too),
 # or a tool's probe (BRINDLE_PROBE=1: the desktop app's setup checks, the
@@ -4024,208 +4024,6 @@ def mcp(check: bool = typer.Option(False, "--check", hidden=True)) -> None:
     from brindle.mcp_server import main
 
     main()
-
-
-# -- brindle ci (brindle Team) ---------------------------------------------------
-
-ci_app = typer.Typer(no_args_is_help=True,
-                     help="brindle CI (brindle Team): the client the CI workflows run. "
-                          "`brindle ci init` sets a repository up.")
-app.add_typer(ci_app, name="ci", hidden=True)
-
-
-def _ci_call(fn, *args, **kwargs):
-    from brindle.ci_client import CIError, refuse_airgap
-
-    try:
-        refuse_airgap()
-        return fn(*args, **kwargs)
-    except CIError as e:
-        _fail(f"brindle ci: {e}")
-
-
-def _ci_providers(env, repo: Optional[str], names: Optional[str], org: Optional[bool] = None) -> list[str]:
-    from brindle import ci_adapters
-
-    if names:
-        return sorted({n.strip() for n in names.split(",") if n.strip()})
-    return ci_adapters.providers_available(ci_adapters.default_adapters(os.getcwd()), env,
-                                           ci_adapters.repo_is_org(env, repo) if org is None else org)
-
-
-@ci_app.command("start")
-def ci_start(
-    repo: Optional[str] = typer.Option(None, "--repo", help="owner/name (default: GITHUB_REPOSITORY)."),
-    out: str = typer.Option(..., "--out", help="Directory for the plan and run token (the run job's artifact)."),
-    providers: Optional[str] = typer.Option(None, "--providers", help="Comma-separated provider names whose keys the workflow found."),
-    issue: Optional[int] = typer.Option(None, "--issue", help="Work on this issue."),
-    goal_text: Optional[str] = typer.Option(None, "--goal-text", help="Work on this text (first line: title)."),
-    dispatch: Optional[str] = typer.Option(None, "--dispatch", help="Claim a run the server created (run_...)."),
-    validate: bool = typer.Option(False, "--validate", help="Validate a pull request instead (with --pr and --head)."),
-    pr: Optional[int] = typer.Option(None, "--pr", help="The pull request to validate."),
-    head: Optional[str] = typer.Option(None, "--head", help="Its head commit (40 hex)."),
-    fork: Optional[str] = typer.Option(None, "--fork", help="true when the pull request comes from a fork."),
-) -> None:
-    """Start a brindle CI run or validation and write its plan and run token to --out (needs BRINDLE_PRO_TOKEN)."""
-    from brindle import ci_client
-
-    def go():
-        from brindle import ci_hosts
-
-        host = ci_hosts.get_host(env=os.environ)
-        full = host.repo(os.environ, repo)
-        is_fork = ci_client.parse_bool(fork)
-        if validate and is_fork is None:
-            is_fork = host.is_fork(os.environ, full)
-        trigger = ci_client.trigger_for(issue, goal_text, dispatch, validate=validate, pr=pr, head=head,
-                                        fork=is_fork)
-        code = ci_client.start(full, trigger, out, client=host.client(os.environ),
-                               token=ci_client.ci_token(os.environ),
-                               providers=_ci_providers(os.environ, full, providers, host.org_hint), say=typer.echo)
-        raise typer.Exit(code)
-
-    _ci_call(go)
-
-
-@ci_app.command("run")
-def ci_run(
-    plan: str = typer.Option(..., "--plan", help="The plan file written by `brindle ci start`."),
-    run_token_file: str = typer.Option(..., "--run-token-file", help="The run token file (deleted once read)."),
-) -> None:
-    """Run a started brindle CI run or validation here, then upload the result or the evidence."""
-    from brindle import ci_client
-
-    def go():
-        try:
-            token = Path(plan).read_text("utf-8").strip()
-        except OSError as e:
-            raise ci_client.CIError(f"can't read the plan: {e.strerror or e}")
-        from brindle import ci_hosts
-
-        host = ci_hosts.get_host(env=os.environ)
-        ci_client.run(token, run_token_file, cwd=os.getcwd(), env=os.environ, client=host.client(os.environ),
-                      repo=host.repo(os.environ), org=host.org_hint,
-                      texts=lambda: ci_client.read_plan_texts(plan), say=typer.echo)
-
-    _ci_call(go)
-
-
-@ci_app.command("report")
-def ci_report(
-    plan_dir: str = typer.Option(..., "--plan-dir", help="The directory `brindle ci start` wrote to."),
-    start: Optional[str] = typer.Option(None, "--start", help="How the start job ended: success, failure or cancelled."),
-    run: Optional[str] = typer.Option(None, "--run", help="How the run job ended: success, failure or cancelled."),
-) -> None:
-    """Report how the start and run jobs ended (needs BRINDLE_PRO_TOKEN)."""
-    from brindle import ci_client
-
-    def go():
-        from brindle import ci_hosts
-
-        host = ci_hosts.get_host(env=os.environ)
-        ci_client.report(plan_dir, client=host.client(os.environ), token=ci_client.ci_token(os.environ),
-                         start=start, run=run, say=typer.echo)
-
-    _ci_call(go)
-
-
-@ci_app.command("doctor")
-def ci_doctor(
-    repo: Optional[str] = typer.Option(None, "--repo", help="owner/name (default: GITHUB_REPOSITORY)."),
-    models: bool = typer.Option(False, "--models", help="Also make one tiny call per pinned model and say why any is refused."),
-) -> None:
-    """Which provider CLIs and credential names are here, and which providers CI may use on this repository."""
-    from brindle import ci_client, ci_hosts
-
-    def go():
-        env = os.environ
-        if ci_hosts.GitLabHost.detect(env) and not ci_hosts.GitHubHost.detect(env):
-            # the job's own project and the host's owner rule, not `gh`
-            full, org = env.get("CI_PROJECT_PATH") or repo, ci_hosts.GitLabHost.org_hint
-        else:
-            full, org = env.get("GITHUB_REPOSITORY") or repo, None
-        typer.echo(ci_client.doctor(env, full, os.getcwd(), org=org, models=models))
-
-    _ci_call(go)
-
-
-@ci_app.command("init")
-def ci_init(
-    repo: Optional[str] = typer.Option(None, "--repo", help="owner/name (default: the repository here)."),
-    org: Optional[str] = typer.Option(None, "--org", help="The brindle Team org whose CI token to use."),
-    providers: Optional[str] = typer.Option(None, "--providers", help="Comma-separated providers to set keys for (asked otherwise)."),
-    credential: Optional[str] = typer.Option(None, "--credential", help="How Claude signs in: key (the ANTHROPIC_API_KEY secret), federation (workload identity federation), or bedrock, vertex, foundry (keyless GitHub OIDC; no cloud secret stored). Asked otherwise; on Enterprise defaults to the org policy's cloud."),
-    host: str = typer.Option("github", "--host", help="github (default) or gitlab (brindle Enterprise: writes .gitlab-ci.yml)."),
-    force: bool = typer.Option(False, "--force", help="With --host gitlab: replace an existing .gitlab-ci.yml."),
-    workspace_id: Optional[str] = typer.Option(None, "--workspace-id", help="With an organization-level API key or identity federation: the workspace (wrkspc_...), stored as the ANTHROPIC_WORKSPACE_ID variable (asked otherwise, defaulting to $ANTHROPIC_WORKSPACE_ID)."),
-    rule_id: Optional[str] = typer.Option(None, "--rule-id", help="Identity federation: the rule ID (fdrl_...; asked otherwise, defaulting to $ANTHROPIC_FEDERATION_RULE_ID)."),
-    organization_id: Optional[str] = typer.Option(None, "--organization-id", help="Identity federation: the Anthropic organization ID (asked otherwise, defaulting to $ANTHROPIC_ORGANIZATION_ID)."),
-    service_account_id: Optional[str] = typer.Option(None, "--service-account-id", help="Identity federation: the service account ID (svac_...; asked otherwise, defaulting to $ANTHROPIC_SERVICE_ACCOUNT_ID)."),
-    cloud_var: Optional[list[str]] = typer.Option(None, "--cloud-var", metavar="NAME=VALUE", help="With --credential bedrock, vertex or foundry (keyless GitHub OIDC): a cloud variable such as AWS_ROLE_ARN, CLOUD_ML_REGION, ANTHROPIC_FOUNDRY_RESOURCE or ANTHROPIC_DEFAULT_SONNET_MODEL, stored as an Actions variable. Repeatable; asked otherwise, defaulting to the environment."),
-    from_stack: Optional[str] = typer.Option(None, "--from-stack", metavar="NAME", help="Bedrock: read RoleArn (and the region) from this CloudFormation stack's outputs (aws cloudformation describe-stacks) instead of asking."),
-    region: Optional[str] = typer.Option(None, "--region", help="With --from-stack: the stack's region (default: the AWS CLI's)."),
-    from_terraform: Optional[str] = typer.Option(None, "--from-terraform", metavar="DIR", help="Vertex: read the workload identity provider and service account from this Terraform directory's outputs (terraform output -json) instead of asking."),
-    from_deployment: Optional[str] = typer.Option(None, "--from-deployment", metavar="NAME", help="Foundry: read clientId and tenantId from this Azure resource group deployment's outputs (az deployment group show), with -g, instead of asking."),
-    resource_group: Optional[str] = typer.Option(None, "--resource-group", "-g", metavar="RG", help="With --from-deployment: the resource group."),
-    preview: bool = typer.Option(False, "--preview", help="Set up Vertex AI or Microsoft Foundry, which are in preview (also BRINDLE_CI_PREVIEW_CLOUDS=1)."),
-    required_check: Optional[str] = typer.Option(None, "--required-check", metavar="NAME", help="When the default branch requires no status checks: make this check (a workflow job's name) required, without asking. brindle only fixes builds where a required check fails. Unattended (no terminal), this is the only way init makes a check required."),
-    no_required_check: bool = typer.Option(False, "--no-required-check", help="When the default branch requires no status checks: only warn, don't offer to make a job required."),
-) -> None:
-    """Set a repository up for brindle CI: the GitHub App, the secrets, the issue label, a required check, the workflows (as a pull request), then doctor.
-
-    Without a terminal on stdin nothing is asked: each question takes its default (the options, then the environment), and a yes/no question that would change the repository's settings is answered no."""
-    from brindle import ci_client, ci_hosts
-
-    host = host.strip().lower()
-    if host == ci_hosts.GITLAB:
-        cloud = (credential or "").strip().lower() or None
-        if cloud and cloud not in ci_hosts.CLOUD_ID_TOKENS:
-            _fail("brindle ci: on GitLab --credential is bedrock, vertex or foundry (or leave it out)")
-        _ci_call(ci_hosts.init_gitlab, cwd=os.getcwd(), force=force, say=typer.echo, cloud=cloud, preview=preview)
-        return
-    if host != ci_hosts.GITHUB:
-        _fail(f"brindle ci: host must be {' or '.join(ci_hosts.HOSTS)}")
-    if force:
-        _fail("brindle ci: --force only applies with --host gitlab")
-    if required_check and no_required_check:
-        _fail("--required-check and --no-required-check don't go together")
-    names = [p.strip() for p in providers.split(",") if p.strip()] if providers else None
-
-    def ask(question: str, default: str) -> str:
-        if not sys.stdin.isatty():
-            # a [Y/n] question changes the repository's settings: unattended, only an option says yes
-            return "n" if question.endswith("[Y/n]") else default
-        # a [Y/n] question shows its own default
-        return typer.prompt(question, default=default, show_default=not question.endswith("[Y/n]"))
-
-    cloud_vars = {}
-    if region and not from_stack:
-        _fail("brindle ci: --region only applies with --from-stack")
-    if resource_group and not from_deployment:
-        _fail("brindle ci: --resource-group only applies with --from-deployment")
-    if from_stack or from_terraform or from_deployment:
-        implied = "bedrock" if from_stack else "vertex" if from_terraform else "foundry"
-        if credential and credential != implied:
-            _fail(f"brindle ci: --from-{'stack' if from_stack else 'terraform' if from_terraform else 'deployment'}"
-                  f" configures {implied}, not --credential {credential}")
-        credential = implied
-        try:
-            cloud_vars = ci_client.template_vars(stack=from_stack, region=region, terraform_dir=from_terraform,
-                                                 deployment=from_deployment, resource_group=resource_group)
-        except ci_client.CIError as e:
-            _fail(f"brindle ci: {e}")
-        typer.echo(f"read {', '.join(cloud_vars)} from the {implied} template's outputs")
-    for item in cloud_var or []:
-        name, sep, value = item.partition("=")
-        if not sep or not name.strip():
-            _fail(f"brindle ci: --cloud-var takes NAME=VALUE, not {item[:40]!r}")
-        cloud_vars[name.strip()] = value
-
-    _ci_call(ci_client.init, repo=repo, org=org, providers=names, cwd=os.getcwd(), env=os.environ,
-             cloud_vars=cloud_vars or None, preview=preview,
-             credential=credential, workspace_id=workspace_id, rule_id=rule_id, organization_id=organization_id,
-             service_account_id=service_account_id, required_check=required_check,
-             no_required_check=no_required_check, ask=ask, say=typer.echo)
 
 
 # -- internal ----------------------------------------------------------------

@@ -310,13 +310,6 @@ def test_secrets_never_reach_a_pane_whatever_env_allow_says():
     assert set(secrets.SECRET_ENV) <= set(secrets.pane_unset([]))
 
 
-def test_scrub_secrets_removes_secrets_and_empty_keys():
-    env = {"GITHUB_TOKEN": "x", "GH_FOO": "y", "PATH": "/bin", "ANTHROPIC_API_KEY": "", "OPENAI_API_KEY": "k"}
-    removed = secrets.scrub_secrets(env)
-    assert set(removed) >= {"GITHUB_TOKEN", "GH_FOO", "ANTHROPIC_API_KEY"}
-    assert env == {"PATH": "/bin", "OPENAI_API_KEY": "k"}
-
-
 # -- 7. what a worker is launched with --------------------------------------------------------------------
 
 
