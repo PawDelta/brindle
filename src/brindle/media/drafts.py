@@ -90,6 +90,7 @@ class Evidence:
     item: SourceItem
     decision: rules.QuoteDecision
     must_quote: bool = False      # calendar copy drafted from it: it goes out only while the rule says QUOTE
+    rule_changed: bool = False
 
     def quotable(self) -> SourceItem | None:
         if self.decision.outcome not in (rules.Outcome.QUOTE, rules.Outcome.ASK):
@@ -174,8 +175,10 @@ def draft_evidence(store: MediaStore, draft: Draft, now: datetime, *,
         ).fetchone()
         if composition is not None:
             if draft.source_item_ids:
+                details = json.loads(composition["details_json"])
                 return (composition_evidence(composition["id"], draft.text, composition["link"], now),
-                        *required_evidence(store, draft.source_item_ids, now, released_rule=released_rule))
+                        *required_evidence(store, draft.source_item_ids, now, released_rule=released_rule,
+                                           rule_snapshots=details.get("sourceRules", {})))
             if draft.kind is DraftKind.POST:
                 text = _platform_text(composition["text"], json.loads(composition["details_json"]),
                                       composition["opening"], draft.platform.value)
@@ -184,15 +187,22 @@ def draft_evidence(store: MediaStore, draft: Draft, now: datetime, *,
 
 
 def required_evidence(store: MediaStore, ids: tuple[str, ...], now: datetime, *,
-                      released_rule: tuple[str, str] | None = None) -> tuple[Evidence, ...]:
+                      released_rule: tuple[str, str] | None = None,
+                      rule_snapshots: dict[str, str | None] | None = None) -> tuple[Evidence, ...]:
     """The sources calendar copy was drafted from, each of which must still allow quoting. One that is paused or
     gone stays in the list, as something that may not be quoted."""
     found = {source.id: source for source in source_evidence(store, ids, now, released_rule=released_rule)}
     gone = rules.QuoteDecision(rules.Outcome.BACKGROUND, rules.ALWAYS_EXCLUDED, "The source is unavailable.")
-    return tuple(
-        replace(found.get(key) or Evidence(key, SourceItem("", key, "", "", None, None), gone), must_quote=True)
-        for key in ids
-    )
+    result = []
+    for key in ids:
+        evidence = found.get(key) or Evidence(key, SourceItem("", key, "", "", None, None), gone)
+        changed = rule_snapshots is not None and key in rule_snapshots and (
+            (row := store.conn.execute("SELECT rule_json FROM media_source_items i JOIN media_sources s "
+                                       "ON s.id = i.source_id WHERE i.id = ? AND s.paused = 0", (key,)).fetchone())
+            is None or row["rule_json"] != rule_snapshots[key]
+        )
+        result.append(replace(evidence, must_quote=True, rule_changed=changed))
+    return tuple(result)
 
 
 def source_evidence(store: MediaStore, ids: tuple[str, ...], now: datetime, *,
@@ -288,6 +298,9 @@ def review_content(text: str, voice: Voice, evidence: tuple[Evidence, ...], *,
     if rules.redact(shown, rules.ALWAYS_EXCLUDED).strip() != shown.strip():
         reasons.append("The draft may disclose excluded material.")
     for source, item in quoted:
+        if source.rule_changed:
+            reasons.append("The source rule changed. Draft this post again.")
+            break
         # A tightened rule also refuses the sentences of its source that it now takes something out of.
         if source.must_quote and (source.decision.outcome is not rules.Outcome.QUOTE or item is None or _claims(text) & (
                 _claims(source.item.title) | _claims(source.item.text)) - _claims(item.title) - _claims(item.text)):

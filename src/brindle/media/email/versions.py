@@ -25,9 +25,10 @@ def _calendar_story(store: MediaStore, post_id: str, revision: int, now: datetim
     )) if context["link"] else ()
     written = drafts.composition_evidence(post_id, context["text"], context["link"], now)
     drafted = tuple(json.loads(row["details_json"]).get("sourceItemIds", ()))
+    source_rules = json.loads(row["details_json"]).get("sourceRules", {})
     source_ids = tuple(key for key in source_ids if key not in drafted)
     evidence = (written, *drafts.source_evidence(store, source_ids, now),
-                *drafts.required_evidence(store, drafted, now))
+                *drafts.required_evidence(store, drafted, now, rule_snapshots=source_rules))
     return context, evidence, source_ids + drafted, date.fromisoformat(row["day"])
 
 
