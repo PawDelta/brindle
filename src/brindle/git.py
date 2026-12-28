@@ -199,6 +199,11 @@ def gh_credential_helper() -> str | None:
     return helper
 
 
+def forget_gh_lookup() -> None:
+    """Ask gh again next time: the person may have just signed in."""
+    _gh_seen.clear()
+
+
 def _gh_hosts_file() -> Path:
     """Where gh keeps its hosts, in gh's own order (go-gh's config.ConfigDir)."""
     if path := os.environ.get("GH_CONFIG_DIR"):
