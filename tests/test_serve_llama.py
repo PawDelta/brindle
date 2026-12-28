@@ -3,6 +3,7 @@ import os
 import urllib.error
 from pathlib import Path
 from types import SimpleNamespace
+from urllib.parse import urlsplit
 
 import pytest
 
@@ -40,6 +41,7 @@ def test_llama_server_lifecycle(tmp_path, monkeypatch, db):
     monkeypatch.setitem(runtime.MODELS, "tiny", runtime.ModelSpec(
         "tiny", "repo", "rev", (runtime.ModelFile("tiny.gguf", "sha", 2**30),), 0))
     monkeypatch.setattr("brindle.local_setup.free_memory_gb", lambda: 12)
+    monkeypatch.setattr(local_setup, "machine_memory_gb", lambda: 16)
     monkeypatch.setattr(local_setup.config, "windows_memory", lambda: (16 * 2**30, 12 * 2**30))
     monkeypatch.setattr("brindle.procs.birth_of", lambda pid, **kw: "born")
     launched = []
@@ -80,6 +82,7 @@ def test_llama_server_lifecycle(tmp_path, monkeypatch, db):
     monkeypatch.setattr(serve.pidctl, "WINDOWS", True)
     monkeypatch.setattr(serve.pidctl, "windows_command_line",
                         lambda pid: (0, '"' + argv[0] + '" ' + " ".join(argv[1:])))
+    monkeypatch.setattr("brindle.procs.alive", lambda pid: False)
     live = {host}
     monkeypatch.setattr(serve, "hosts_in_use", lambda db: live)
     stopped = []
@@ -89,6 +92,98 @@ def test_llama_server_lifecycle(tmp_path, monkeypatch, db):
     serve.stop_unused(db)
     assert stopped == [4242]
     assert serve.started_servers() == {}
+
+
+def test_llama_admits_two_models_without_spending_loaded_weights_as_cache(repo, monkeypatch, db):
+    small, large = runtime.SMALL_MODEL, runtime.PREFERRED_MODEL
+    servers = [serve.Server(serve.llama_base_url(name).removesuffix("/v1"), models=[name])
+               for name in (small, large)]
+    monkeypatch.setattr(runtime, "engine_path", lambda: repo / "llama-server")
+    monkeypatch.setattr(runtime, "model_path", lambda name: repo / f"{name}.gguf")
+    monkeypatch.setattr("brindle.procs.birth_of", lambda pid, **kw: "born")
+    monkeypatch.setattr(local_setup, "machine_memory_gb", lambda: 40)
+    free = 24
+    monkeypatch.setattr(local_setup, "free_memory_gb", lambda: free)
+    monkeypatch.setattr(local_setup.config, "windows_memory", lambda: (40 * 2**30, free * 2**30))
+    monkeypatch.setattr(local_setup, "file_cache_gb", lambda: 40)
+    monkeypatch.setenv("BRINDLE_LOCAL_MEMORY_MARGIN_GB", "4")
+    launched = {}
+    ready = set()
+
+    def start(argv, **kwargs):
+        port = int(argv[argv.index("--port") + 1])
+        launched[port] = (argv, 4242 + len(launched))
+        return SimpleNamespace(pid=launched[port][1])
+
+    def open_url(request, **kwargs):
+        port = urlsplit(request.full_url).port
+        if port not in launched:
+            raise urllib.error.URLError("connection refused")
+        if port not in ready:
+            raise urllib.error.HTTPError(request.full_url, 503, "loading", {}, None)
+        argv, _ = launched[port]
+        alias = argv[argv.index("--alias") + 1]
+        assert request.get_header("Authorization") == f"Bearer {serve.llama_key()}"
+        if request.full_url.endswith("/props"):
+            context = argv[argv.index("--ctx-size") + 1]
+            return io.BytesIO(f'{{"default_generation_settings": {{"n_ctx": {context}}}}}'.encode())
+        return io.BytesIO(f'{{"data": [{{"id": "{alias}"}}]}}'.encode())
+
+    monkeypatch.setattr(serve.spawn, "start", start)
+    monkeypatch.setattr(client, "_opener", lambda **kwargs: SimpleNamespace(open=open_url))
+    first, second = servers
+    def launch(server):
+        context = 8192 if server is first else 4096
+        return serve.start_llama(server, context_tokens=context, parallel=1)
+
+    launch(first)
+    with pytest.raises(ValueError):
+        launch(second)
+    assert len(serve.started_servers()) == 1
+    ready.update(launched)
+    free = 23
+    with pytest.raises(ValueError):
+        launch(second)
+    assert len(launched) == 1
+    free = 28
+    launch(second)
+    ready.update(launched)
+    assert all(serve.reachable(server, require_model=True) and launch(server) is None for server in servers)
+    assert set(serve.started_servers()) == {server.host for server in servers}
+    assert [serve.llama_prompt_budget(32000, base_url=server.endpoint.base_url) for server in servers] == [8192, 4096]
+
+    monkeypatch.setattr(serve, "hosts_in_use", lambda db: set())
+    monkeypatch.setattr(serve, "_is_llama_server", lambda pid: True)
+    stopped = []
+    lingering = {serve.started_servers()[second.host]}
+    monkeypatch.setattr("brindle.procs.alive", lingering.__contains__)
+    monkeypatch.setattr(serve, "_stop_group", lambda pid, birth, grace: stopped.append(pid) or True)
+    serve.stop_unused(db)
+    assert len(stopped) == 2 and set(serve.started_servers()) == {second.host}
+    lingering.clear()
+    serve.stop_unused(db)
+    assert not serve.started_servers()
+
+
+def test_llama_refuses_launch_beside_a_server_with_unknown_memory(repo, monkeypatch):
+    host = serve.llama_base_url(runtime.SMALL_MODEL).removesuffix("/v1")
+    monkeypatch.setattr("brindle.procs.birth_of", lambda pid, **kw: "born")
+    serve.record_started(host, 4242)
+    monkeypatch.setattr(local_setup, "machine_memory_gb", lambda: 64)
+    monkeypatch.setattr(local_setup, "free_memory_gb", lambda: 48)
+    monkeypatch.setattr(local_setup.config, "windows_memory", lambda: (64 * 2**30, 48 * 2**30))
+    monkeypatch.setattr(runner, "llama_status", lambda *args: (False, None))
+    monkeypatch.setattr(runtime, "engine_path", lambda: repo / "llama-server")
+    monkeypatch.setattr(runtime, "model_path", lambda name: repo / f"{name}.gguf")
+
+    def unexpected_launch(*args, **kwargs):
+        pytest.fail("a launch with unknown reserved memory must be refused")
+
+    monkeypatch.setattr(serve.spawn, "start", unexpected_launch)
+    candidate = serve.Server(serve.llama_base_url().removesuffix("/v1"), models=[runtime.PREFERRED_MODEL])
+    with pytest.raises(ValueError):
+        serve.start_llama(candidate, context_tokens=4096, parallel=1)
+    assert serve.started_servers() == {host: 4242}
 
 
 @pytest.mark.parametrize(("known_model", "free"), [

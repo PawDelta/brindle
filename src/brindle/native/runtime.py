@@ -26,7 +26,12 @@ DEVELOPER_PROFILE = "dev.qwen3.8-27b"
 REVIEWER_PROFILE = "review.qwen3.8-27b"
 SMALL_MODEL = "qwen3.5-4b"
 SMALL_PICK_ID = "local-brindle-4b"
-PROFILES = frozenset((DEVELOPER_PROFILE, REVIEWER_PROFILE, f"dev.{SMALL_MODEL}", f"review.{SMALL_MODEL}"))
+LARGE_MODEL = "qwen4-35b"
+LARGE_PICK_ID = "local-brindle-35b"
+CUSTOM_MODEL = "custom-gguf"
+CUSTOM_PICK_ID = "local-brindle-custom"
+MODEL_PORTS = {PREFERRED_MODEL: PORT, SMALL_MODEL: PORT + 1, LARGE_MODEL: PORT + 2, CUSTOM_MODEL: PORT + 3}
+PROFILES = frozenset({*(f"dev.{model}" for model in MODEL_PORTS), REVIEWER_PROFILE, f"review.{SMALL_MODEL}"})
 _ENGINE_RELEASE = "b13368"
 _ENGINE_ARCHIVE = f"llama-{_ENGINE_RELEASE}-bin-macos-arm64.tar.gz"
 _ENGINE_URL = f"https://github.com/ggml-org/llama.cpp/releases/download/{_ENGINE_RELEASE}/{_ENGINE_ARCHIVE}"
@@ -83,8 +88,8 @@ MODELS: dict[str, ModelSpec] = {
         ),),
         32,
     ),
-    "qwen4-35b": ModelSpec(
-        "qwen4-35b", "ggml-org/Qwen4-35B-A3B-GGUF",
+    LARGE_MODEL: ModelSpec(
+        LARGE_MODEL, "ggml-org/Qwen4-35B-A3B-GGUF",
         "06c1bf24df22f0045948928730f4ac8169a81f30",
         (
             ModelFile(
@@ -114,15 +119,13 @@ def best_model(memory_gb: float) -> ModelSpec | None:
 
 
 def setup_model(memory_gb: float, name: str | None = None) -> ModelSpec | None:
-    """Choose the routing profile for setup, independently of the custom file size.
-    ``name``: the built-in model the person chose instead, None if it doesn't fit."""
+    """Choose an explicit model, or the default for this machine's setup."""
     from brindle.config import user_settings
 
-    if user_settings().get("local_runtime_model_path") is not None:
-        if name not in (None, PREFERRED_MODEL):
-            raise ValueError("Your own model file is used in place of the built-in models. "
-                             "Clear local_runtime_model_path to run another one")
-        return MODELS[PREFERRED_MODEL]
+    if name in (None, CUSTOM_MODEL):
+        user = user_settings()
+        if user.get("local_runtime_model_path") is not None:
+            return ModelSpec(CUSTOM_MODEL, "", "", (), 0)
     if name is None:
         return best_model(memory_gb)
     spec = MODELS.get(name)
@@ -168,8 +171,14 @@ def selection(model: str, user: dict | None = None) -> Selection:
 
     if user is None:
         user = user_settings()
-    weights, weights_info = _custom_file(user.get("local_runtime_model_path"), "local_runtime_model_path")
-    lora, lora_info = _custom_file(user.get("local_runtime_lora_path"), "local_runtime_lora_path")
+    weights, weights_info = _custom_file(
+        user.get("local_runtime_model_path") if model == CUSTOM_MODEL else None, "local_runtime_model_path")
+    if model == CUSTOM_MODEL and weights is None:
+        raise ValueError("Choose a GGUF file for the custom local model")
+    lora, lora_info = _custom_file(
+        user.get("local_runtime_lora_path") if model == CUSTOM_MODEL or
+        user.get("local_runtime_model_path") is None else None,
+        "local_runtime_lora_path")
     extra = user.get("local_runtime_extra")
     if extra is None:
         extra = {}
@@ -203,7 +212,7 @@ def supported() -> bool:
 
 
 def active_profiles(repo_root: str | None) -> frozenset[str]:
-    """Profiles for the single model configured on the managed server."""
+    """Profiles for the models configured on the managed servers."""
     from brindle.config import load_repo_config, user_config_path, user_settings
     from brindle.local_setup import machine_memory_gb
     from brindle.worker_models import RUNTIME, TIERS, find
@@ -215,19 +224,20 @@ def active_profiles(repo_root: str | None) -> frozenset[str]:
         return frozenset()
     user = user_settings()
     sources = ("DEFAULT_ROUTING", str(user_config_path()))
-    model = None
+    models = set()
     for tier in TIERS:
         if cfg.routing_sources[tier] in sources:
             pick = find(user.get(f"routing_{tier}"))
-            if pick is not None and pick.how == RUNTIME and tier in pick.tiers:
-                model = pick.model
-                break
-    if model is None and cfg.review_profile in (REVIEWER_PROFILE, f"review.{SMALL_MODEL}"):
-        model = cfg.review_profile.removeprefix("review.")
-    if model is None and cfg.local_runtime is True:
+            if (pick is not None and pick.how == RUNTIME and tier in pick.tiers
+                    and (pick.model != CUSTOM_MODEL or user.get("local_runtime_model_path") is not None)):
+                models.add(pick.model)
+    if cfg.review_profile in (REVIEWER_PROFILE, f"review.{SMALL_MODEL}"):
+        models.add(cfg.review_profile.removeprefix("review."))
+    if not models and cfg.local_runtime is True:
         spec = setup_model(machine_memory_gb())
-        model = spec.name if spec is not None else None
-    return PROFILES & {f"dev.{model}", f"review.{model}"}
+        if spec is not None:
+            models.add(spec.name)
+    return PROFILES & {f"{role}.{model}" for model in models for role in ("dev", "review")}
 
 
 def _require_platform() -> None:

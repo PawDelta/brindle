@@ -263,11 +263,14 @@ for the details.
 ## Brindle's local runtime on Mac
 
 On Apple Silicon, open `brindle -s`, press `w`, and choose the model under
-**local (brindle llama.cpp)** for light tasks. The picker offers **Qwen3.8 27B**
-with at least 32 GiB of unified memory and **Qwen3.5 4B** with 16 to 31 GiB.
-Brindle downloads and verifies the engine and model, then starts the server
-on loopback. If setup fails, the picker shows the reason and keeps your
-current routing.
+**local (brindle llama.cpp)** for light or medium tasks. The picker offers
+**Qwen3.5 4B** for light tasks with at least 16 GiB of unified memory.
+**Qwen3.8 27B** and **Qwen4 35B** support both sizes at 32 and 48 GiB,
+respectively. Each size can use its own local or cloud model. Brindle downloads
+and verifies the engine and model, then starts one loopback server per model.
+Each launch budgets for model weights and context alongside models already
+running or loading. If setup fails, the picker shows the reason and keeps
+your current routing.
 
 To opt into local reviews after setup, set `review_profile` to the profile
 matching your installed model, `review.qwen3.8-27b` or `review.qwen3.5-4b`.
@@ -307,9 +310,10 @@ The permitted extra settings are `threads`, `threads-batch`, `batch-size`,
 `n-gpu-layers` to disable GPU offload. Brindle rejects other settings and
 controls the server's loopback address, port, and API key.
 
-In the picker, choose **Custom GGUF (unverified)** to set up your model.
-The custom model uses the existing `dev.qwen3.8-27b` routing profile for this
-pick. If you change a file or extra setting while the old server is running,
+In the picker, choose **Custom GGUF (unverified)** to set up your model
+alongside the built-in choices. Choose it again after upgrading from a
+version that used the Qwen3.8 27B pick for your GGUF. If you change a file or
+extra setting while the old server is running,
 Brindle refuses to use the old configuration. Close or pause the sessions
 using the server and let Brindle stop it before starting the new configuration.
 

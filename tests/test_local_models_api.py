@@ -375,9 +375,15 @@ def test_a_chosen_model_is_downloaded_set_up_and_routed(repo, machine, monkeypat
     assert refused(local_models.turn_on_routing, root, offer.id, model=small, size="medium") == "size_not_offered"
     local_models.turn_on_routing(root, offer.id, model=small)
     assert {m.name for m in local_models.runtime_models() if m.assigned} == {small}
-    assert config.load_repo_config(repo).routing["light"] == [f"dev.{small}"]
-    # One brindle has no agent for can be fetched, not run; one too large for the machine, neither.
-    assert local_models.runtime_status(root, "qwen4-35b").refusal[0] == "no_agent"
+    large = runtime.LARGE_MODEL
+    large_offer = local_models.runtime_status(root, large).offer
+    local_models.turn_on_routing(root, large_offer.id, model=large, size="medium")
+    routing = config.load_repo_config(repo).routing
+    assert (routing["light"], routing["medium"]) == ([f"dev.{small}"], [f"dev.{large}"])
+    assert {f"dev.{small}", f"dev.{large}"} <= runtime.active_profiles(root)
+    local_models.turn_off_routing("medium")
+    assert {m.name for m in local_models.runtime_models() if m.assigned} == {small}
+    assert f"dev.{large}" not in config.load_repo_config(repo).routing["medium"]
     monkeypatch.setattr(local_setup, "machine_memory_gb", lambda: 16)
     assert {m.name for m in local_models.runtime_models() if m.fits} == {small}
     assert refused(download, runtime.PREFERRED_MODEL) == "no_model"
@@ -391,8 +397,11 @@ def test_runtime_settings_are_the_persons_own_and_saved_together(repo, machine):
     saved = local_models.save_runtime_settings(good)
     assert {field: getattr(saved, field) for field in good} == good and saved.problem is None
     assert sys.platform == "win32" or not runtime._root().stat().st_mode & 0o077    # made before any install
-    assert local_models.runtime_status(str(repo)).offer.custom
-    assert refused(local_models.start_setup, str(repo), "any", model=runtime.SMALL_MODEL) == "settings"
+    custom = local_models.runtime_status(str(repo)).offer
+    assert custom.custom and custom.model == runtime.CUSTOM_MODEL
+    assert {m.name for m in local_models.runtime_models()} == {*runtime.MODELS, custom.model}
+    assert not local_models.runtime_status(str(repo), runtime.SMALL_MODEL).offer.custom
+    assert refused(local_models.start_download, str(repo), custom.model) == "unknown_model"
     before = config.user_settings()
     for bad in ({"extra": {"host": 1}}, {"lora_path": str(repo / "missing.gguf")}, {"parallel": True}):
         assert refused(local_models.save_runtime_settings, {"context_tokens": 4096, **bad}) == "invalid_settings"

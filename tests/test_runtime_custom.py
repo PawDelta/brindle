@@ -20,9 +20,9 @@ def test_setup_loads_user_files_and_rejects_a_changed_selection(repo, monkeypatc
     config.set_repo(repo, "local_runtime_model_path", str(repo / "missing.gguf"))
     config.set_repo(repo, "local_runtime_extra", {"host": "0.0.0.0"})
     monkeypatch.setattr(runtime, "supported", lambda: True)
-    monkeypatch.setattr(local_setup, "machine_memory_gb", lambda: 8)
-    monkeypatch.setattr(local_setup, "free_memory_gb", lambda: 8)
-    monkeypatch.setattr(config, "windows_memory", lambda: (64 * 2**30, 8 * 2**30))
+    monkeypatch.setattr(local_setup, "machine_memory_gb", lambda: 12)
+    monkeypatch.setattr(local_setup, "free_memory_gb", lambda: 12)
+    monkeypatch.setattr(config, "windows_memory", lambda: (64 * 2**30, 12 * 2**30))
     monkeypatch.setattr(runtime, "ensure_engine", lambda say: repo / "llama-server")
     monkeypatch.setattr(runtime, "engine_path", lambda: repo / "llama-server")
     monkeypatch.setattr("brindle.procs.birth_of", lambda *args, **kwargs: "born")
@@ -58,7 +58,7 @@ def test_setup_loads_user_files_and_rejects_a_changed_selection(repo, monkeypatc
     assert argv[argv.index("--lora") + 1] == str(adapter.resolve())
     assert argv[argv.index("--threads") + 1] == "3"
     assert argv[argv.index("--host") + 1] == "127.0.0.1"
-    endpoint = client.Endpoint(serve.llama_base_url(), runtime.PREFERRED_MODEL)
+    endpoint = client.Endpoint(serve.llama_base_url(runtime.CUSTOM_MODEL), runtime.CUSTOM_MODEL)
     api = client.Client(endpoint)
     api._post({"model": endpoint.model})
     assert requests[0]["model"] == argv[argv.index("--alias") + 1]
@@ -97,13 +97,13 @@ def test_memory_check_counts_the_adapter_and_refuses_unknown_size(repo, monkeypa
     monkeypatch.setattr(local_setup, "free_memory_gb", lambda: 10 / 2**30)
     monkeypatch.setattr(config, "windows_memory", lambda: (64 * 2**30, 10))
     monkeypatch.setattr(local_setup, "file_cache_gb", lambda: 0)
-    monkeypatch.setattr(serve, "llama_model_resident", lambda model: False)
-    base = serve.llama_base_url()
-    assert local_setup.endpoint_memory_problem(base, runtime.PREFERRED_MODEL)
+    monkeypatch.setattr(serve, "llama_model_resident", lambda *args: False)
+    base = serve.llama_base_url(runtime.CUSTOM_MODEL)
+    assert local_setup.endpoint_memory_problem(base, runtime.CUSTOM_MODEL)
     config.set_user("local_runtime_lora_path", None)
-    assert local_setup.endpoint_memory_problem(base, runtime.PREFERRED_MODEL) is None
+    assert local_setup.endpoint_memory_problem(base, runtime.CUSTOM_MODEL) is None
     weights.unlink()
-    assert local_setup.endpoint_memory_problem(base, runtime.PREFERRED_MODEL)
+    assert local_setup.endpoint_memory_problem(base, runtime.CUSTOM_MODEL)
 
 
 def test_setup_stops_if_the_selection_changes_during_engine_install(repo, monkeypatch):
