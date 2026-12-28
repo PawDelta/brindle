@@ -14,6 +14,7 @@ from brindle import (
     permission_grants,
     permission_routing,
     permissions,
+    tmux,
     view,
     worker_prompts,
 )
@@ -236,6 +237,14 @@ def test_the_persons_request_counts_behind_a_newer_one_its_supervisor_has(db, te
     with db.tx() as c:
         c.execute("UPDATE permission_requests SET created_at=created_at-5 WHERE tool_use_id='older'")
     assert session_log.state_of(db, "boss") == "waiting_owner"
+
+
+def test_a_pane_read_is_hidden_while_deciding_from_its_first_render(db, team, monkeypatch):
+    db.update_agent("w1", status="processing", status_since=time.time() - 300)
+    screen = " Bash command\n   make\n Do you want to proceed?\n ❯ 1. Yes\n   2. No\n\n Esc to cancel\n"
+    monkeypatch.setattr(tmux, "capture", lambda *a, **k: screen)
+    row = view.agent_entry(db, db.get_agent("w1"), alive=True, read_screen=True)
+    assert (row["status"], row.get("deciding")) == ("waiting", True)
 
 
 @pytest.mark.parametrize("hook", [
