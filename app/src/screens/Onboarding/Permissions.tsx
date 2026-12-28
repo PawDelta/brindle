@@ -9,14 +9,14 @@ const levels: { preset: PermissionPreset; name: string; about: string }[] = [
   { preset: "autonomous", name: "Autonomous", about: "Agents work from start to finish and you review the result. Commands run without asking, including ones that reach the network, so use it on code and machines you’re comfortable with." },
   { preset: "permissive", name: "Permissive", about: "Normal work inside the project runs. Unfamiliar commands, pushes and the web ask you first." },
   { preset: "standard", name: "Standard", about: "Agents look around and run tests freely. Changing or committing files asks you first. Good while you’re getting to know brindle." },
-  { preset: "secure", name: "Secure", about: "For sensitive code. A yes lasts 15 minutes at most. Also blocked: files git doesn’t track yet, reading files outside the project, and other connected (MCP) tools." },
+  { preset: "secure", name: "Secure", about: "For sensitive code. A yes lasts 15 minutes at most. Also blocked: files git doesn’t track yet, direct file reads outside the project that no rule allows (a shell command asks instead), and other connected (MCP) tools." },
 ];
 
 // Each row groups operations with the same preset decisions. Rules can be edited later.
 const groups = [
   { name: "Look and test", examples: "ls, search, git status. npm, Python, Docker, AWS, gh, which can also publish or delete.", decisions: ["Runs", "Runs", "Runs", "Asks"] },
   { name: "Edit and commit", examples: "Files inside the project.", decisions: ["Runs", "Runs", "Asks", "Asks"] },
-  { name: "Reach further", examples: "Other commands (rm, pip install, ./build.sh), files outside the project (Secure blocks reading them), the web, pushing a work branch, printing a .env file in the terminal.", decisions: ["Runs", "Asks", "Asks", "Asks"] },
+  { name: "Reach further", examples: "Other commands (rm, pip install, ./build.sh), the web, pushing a work branch, printing a .env file in the terminal.", decisions: ["Runs", "Asks", "Asks", "Asks"] },
 ] as const;
 
 function Mark({ runs, chosen = false }: { runs: boolean; chosen?: boolean }) {
