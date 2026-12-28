@@ -47,7 +47,7 @@ export function ItemLinks({ item, ctx, showDocument = true, primary, onOpenDocum
 
   if (go) {
     const open = opensVisual(item) ? ctx.goTo({ ...item, visual_id: null }) : go;
-    if (open) links.push({ target: "session", label: ctx.sessionTitle(item) ?? "Open session", testId: item.kind === "question" ? "open-session" : undefined, open });
+    if (open) links.push({ target: "session", label: ctx.sessionTitle(item) ?? "Open session", testId: opensVisual(item) ? undefined : "open-session", open });
   }
 
   return links.length > 0 && (

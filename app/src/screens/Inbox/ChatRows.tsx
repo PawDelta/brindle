@@ -130,7 +130,8 @@ function MessageRow({ row, client, open, stacked, onToggle, navigate, onRead }: 
   const isUnread = unread(row);
   const waiting = row.items.some((i) => i.chat?.waiting);
   const who = senderOf(item);
-  const title = inboxLine(item.excerpt || item.reason);
+  const text = (item.excerpt || item.reason).trim();
+  const title = inboxLine(text);
   const where = chat.conv_name ? `#${chat.conv_name}` : item.kind === "chat_direct" ? "a direct message" : "";
   const read = () => {
     const keys = teamKeys(row);
@@ -172,6 +173,10 @@ function MessageRow({ row, client, open, stacked, onToggle, navigate, onRead }: 
         </div>
       </div>
       {open && <div className="iq-body" data-field="body">
+        {text !== title && <details>
+          <summary>Message preview</summary>
+          <p className="whitespace-pre-wrap break-words">{excerptWithMentions(text)}</p>
+        </details>}
         <div className="iq-acts">{openMessage}{followed && <Unfollow client={client} chat={chat} read={read} />}</div>
       </div>}
     </div>

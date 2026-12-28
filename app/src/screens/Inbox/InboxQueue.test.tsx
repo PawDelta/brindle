@@ -90,10 +90,11 @@ const posts = (daemon: FakeDaemon, path: string) => daemon.requests.filter((r) =
 
 describe("the Inbox queue", () => {
   it("keeps failed check output behind an expander and links the named session", async () => {
-    const log = "Coverage check failed\n" + "Detailed diagnostic output\n".repeat(20);
+    const command = "uv run python scripts/check_new_tests.py --scoped";
+    const log = `$ ${command}\n` + "Detailed diagnostic output\n".repeat(20);
     const goal = "Improve Inbox summaries";
     const { onOpen } = mount([{
-      kind: "pr_failed", reason: "PR checks failed: check_new_tests", detail: log,
+      kind: "pr_failed", reason: `PR checks failed: ${command}`, detail: log,
       root_id: "sup1", agent_id: "sup1", workspace_id: "proj", checks_state: "failed",
     }], { sessions: [{ ...session, name: "? @ ?", goal }] });
     const failed = await opened("pr_failed");
@@ -101,6 +102,7 @@ describe("the Inbox queue", () => {
     const output = failed.querySelector("details");
     expect(output?.open).toBe(false);
     expect(output?.textContent).toContain(log.trim());
+    expect(within(screen.getByRole("combobox", { name: "Filter Inbox by session" })).getByRole("option", { name: goal })).toBeTruthy();
     fireEvent.click(within(failed).getByRole("button", { name: goal }));
     expect(onOpen).toHaveBeenCalledWith("sup1", REPO, "sup1");
   });

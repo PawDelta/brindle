@@ -193,8 +193,14 @@ export function InboxScreen({ client, refresh, onOpen, onNavigate, session = nul
     if (synced) pruneShown(inbox.map(seenKey));
     if (synced && asks.loaded) pruneShown([...inbox.map(seenKey), ...asks.groups.flatMap((g) => g.items.map(askKey))], true);
   }, [inbox, asks.groups, asks.loaded]);
-  const sessionTitle = session === null ? null : (find(session)?.name || (find(session)?.goal ?? session));
-  const sessionOptions = new Map(Object.values(sessions).flat().map((entry) => [entry.id, entry.name || entry.goal || entry.id]));
+  const readableName = (text?: string | null) => text && !/^[?@\s]+$/.test(text) ? inboxLine(text) || null : null;
+  const sessionName = (root: string) => {
+    const entry = find(root);
+    const workspace = workspaces.find((ws) => ws.agents?.some((agent) => agent.id === root));
+    return readableName(entry?.name) ?? readableName(entry?.goal) ?? readableName(workspace?.name);
+  };
+  const sessionTitle = session === null ? null : sessionName(session) ?? "Session";
+  const sessionOptions = new Map(Object.values(sessions).flat().map((entry) => [entry.id, sessionName(entry.id) ?? "Session"]));
   if (session !== null && sessionTitle) sessionOptions.set(session, sessionTitle);
 
   const sessionOf = (item: InboxItemDTO) => {
@@ -216,17 +222,13 @@ export function InboxScreen({ client, refresh, onOpen, onNavigate, session = nul
     return (root ? repoOf(root) : null) ?? repos?.[0]?.repo_root ?? null;
   };
   const working = agents.filter((a) => a.status === "processing");
-  const readableName = (text?: string | null) => text && !/^[?@\s]+$/.test(text) ? inboxLine(text) || null : null;
   const ctx: QueueContext = {
     who: (item) => item.agent_id === rootFor(item) && item.agent_id ? "brindle"
       : item.agent_id && agents.some((agent) => agent.id === item.agent_id) ? readableName(agentName(workspaces, item.agent_id)) : null,
     branch: (item) => readableName(workspaces.find((ws) => ws.id === item.workspace_id)?.branch),
     sessionTitle: (item) => {
       const root = rootFor(item);
-      if (!root) return null;
-      const s = find(root);
-      const workspace = workspaces.find((ws) => ws.agents?.some((agent) => agent.id === root));
-      return readableName(s?.name) ?? readableName(s?.goal) ?? readableName(workspace?.name) ?? readableName(root);
+      return root ? sessionName(root) : null;
     },
     repo: repoRoot,
     sessionRoot: rootFor,
@@ -254,7 +256,7 @@ export function InboxScreen({ client, refresh, onOpen, onNavigate, session = nul
 
   const permissionTargets = [
     ...availableAsks.flatMap((group) => group.blocked ? [] : group.items.map((ask) => ({
-      key: askKey(ask), card: group.key, title: find(ask.root_id)?.name || find(ask.root_id)?.goal || ask.root_id,
+      key: askKey(ask), card: group.key, title: sessionName(ask.root_id),
     }))),
     ...availablePermissions.map((item) => ({ key: seenKey(item), card: seenKey(item), title: ctx.sessionTitle(item) })),
   ].filter((target) => !isSetAside([target.key]));
@@ -353,7 +355,7 @@ export function InboxScreen({ client, refresh, onOpen, onNavigate, session = nul
           </section>
         )}
         {session === null && <StorageNudge client={client} onNavigate={onNavigate} />}
-        <QuotaWaits session={session} />
+        <QuotaWaits session={session} sessionName={sessionName} />
         {(synced || !error) && (
           <InboxQueue
             key={JSON.stringify([queueView.key, workRequest])}

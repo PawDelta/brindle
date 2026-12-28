@@ -94,8 +94,6 @@ export interface InboxQueueProps {
 
 /* An agent's own wait: a square braid, its age orange past half an hour. */
 const AGENT_KINDS = ["question", "waiting", "handover", "provider_switch", "provider_switch_back", "plan_offer", "idle_stopped", "failed", "review", "merge_failed", "plan", "plan_paused", "visual", "proposed_checks", "sync_conflict"];
-/* Kinds whose one action goes somewhere other than the item's session (a doc, a plan, GitHub). */
-const ELSEWHERE = ["doc", "changes_requested", "signed_off", "pr_opened", "pr_failed"];
 const PR_KINDS = ["pr_ready", "pr_failed", "pr_opened"];
 const INLINE_MIN_WIDTH = 680;
 
@@ -1144,7 +1142,6 @@ function RowContents(props: RowProps & { title: string }) {
     </>
   );
   const go = ctx.goTo(item);
-  const openSession = go && <ItemActionLink label="Open session" testId="open-session" onOpen={go} />;
   const nav = ctx.onNavigate;
 
   // A draft belongs to this question's request ID.
@@ -1251,15 +1248,12 @@ function RowContents(props: RowProps & { title: string }) {
   const review = ctx.review(item) ?? (item.kind === "pr_failed" && !item.url && root ? () => props.onReviewRoot(root) : undefined);
   const controls = itemControls({ item, actions, repo: ctx.repo(item), onDone: () => void refresh(), onGo: go, onReview: review, onNavigate: nav, openUrl: ctx.openUrl });
   const primary = controls === null && goOf(props);
-  // The way to the session, unless the row's one action already is it.
-  const toSession = !opensVisual(item) && (controls !== null || ELSEWHERE.includes(row.kind));
   return (
     <>
       {detail && <div className="text-[13px] leading-[1.55] text-ink-2">{detail}</div>}
       <div className="iq-acts">
         {controls}
         {primary && <span data-primary-wrap>{primary}</span>}
-        {toSession && openSession}
         {triage}
       </div>
     </>
