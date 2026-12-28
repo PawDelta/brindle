@@ -9,9 +9,10 @@ import subprocess
 import tarfile
 from collections.abc import Callable, Iterator
 from contextlib import ExitStack, contextmanager
+from dataclasses import dataclass
 from pathlib import Path
 
-from brindle import config, filelock, procs, safe_dir
+from brindle import check_share, config, filelock, procs, safe_dir
 from brindle.native import runtime, serve
 
 _FILES = dict[Path, os.stat_result]
@@ -35,13 +36,44 @@ def _info(root: safe_dir.Dir, path: Path) -> os.stat_result | None:
         return None
 
 
-def _running() -> bool:
+def _servers() -> list[int]:
+    """The pids of the recorded llama-servers that run, or may: one whose birth
+    can't be told counts."""
+    found = []
     for host, (pid, birth) in serve._records(strict=True).items():
         if serve.is_llama(host) and procs.alive(pid):
             actual = procs.birth_of(pid, steady=True) if birth else None
             if actual is None or actual == birth:
-                return True
-    return False
+                found.append(pid)
+    return found
+
+
+def _served(pids: list[int]) -> frozenset[str] | None:
+    """The models whose downloads these servers were started on, by their own
+    command lines: settings may have changed since. None when one can't be told."""
+    served = set()
+    for pid in pids:
+        try:
+            command = serve._command_line(pid)
+        except (OSError, RuntimeError, subprocess.SubprocessError):
+            return None
+        if " --model " not in command:
+            return None
+        for name, spec in runtime.MODELS.items():
+            folder = runtime._model_dir(spec)
+            if any(f"{path}{os.sep}" in command for path in (folder, folder.resolve())):
+                served.add(name)
+    return frozenset(served)
+
+
+def _memory(pids: list[int]) -> int | None:
+    """The resident bytes of these servers, the weights they loaded included."""
+    if not pids:
+        return 0
+    processes = check_share.process_memory()
+    if any(pid not in processes for pid in pids):
+        return None
+    return sum(processes[pid][2] for pid in pids)
 
 
 def _model_dirs() -> dict[str, Path]:
@@ -188,77 +220,148 @@ def _verified_downloads(root: safe_dir.Dir, models: dict[str, Path], files: _FIL
     return downloads
 
 
-def status(say: Callable[[str], None] = print) -> bool:
-    """Print managed file presence, logical bytes and the recorded server state."""
+class RuntimeFilesError(Exception):
+    """Why the downloads couldn't be read or removed. ``code``: unreadable, busy,
+    running, changed or incomplete (some files may be gone: read the inventory again)."""
+
+    def __init__(self, code: str, message: str):
+        super().__init__(message)
+        self.code = code
+
+
+_FAILURES = (OSError, ValueError, RuntimeError, subprocess.SubprocessError, tarfile.TarError)
+
+
+def _size(files: _FILES) -> int:
+    return sum(info.st_size for info in files.values())
+
+
+def _only(files: _FILES, model: str | None) -> _FILES:
+    """The files of one model's download; all of them, the engine's too, for None."""
+    if model is None:
+        return files
+    folder = _model_dirs()[model]
+    return {path: info for path, info in files.items() if path.is_relative_to(folder)}
+
+
+@dataclass(frozen=True)
+class Inventory:
+    files: _FILES
+    engine: bool
+    models: dict[str, bool]
+    running: bool               # the llama-server brindle recorded starting
+    in_use: frozenset[str] | None = frozenset()     # the models it runs on; None: can't be told
+    memory: int | None = 0      # resident bytes of what runs; None: can't be told
+
+    @property
+    def size(self) -> int:
+        return _size(self.files)
+
+    def model_size(self, name: str) -> int:
+        """Bytes on disk for one model, an unfinished download included."""
+        return _size(_only(self.files, name))
+
+
+def inventory() -> Inventory:
+    """What is downloaded and whether the recorded server runs. Raises RuntimeFilesError."""
     try:
         with _root() as root:
             if root is None:
                 files, engine, models = {}, False, dict.fromkeys(runtime.MODELS, False)
             else:
                 files, engine, models = _inventory(root, _model_dirs())
-        running = _running()
-    except (OSError, ValueError, RuntimeError, subprocess.SubprocessError, tarfile.TarError):
-        say("Could not read local runtime status.")
+        servers = _servers()
+        return Inventory(files, engine, models, bool(servers), _served(servers), _memory(servers))
+    except _FAILURES:
+        raise RuntimeFilesError("unreadable", "Could not read local runtime status.") from None
+
+
+def status(say: Callable[[str], None] = print) -> bool:
+    """Print managed file presence, logical bytes and the recorded server state."""
+    try:
+        found = inventory()
+    except RuntimeFilesError as e:
+        say(str(e))
         return False
-    say(f"llama.cpp engine: {'installed' if engine else 'missing or incomplete'}")
-    for name, installed in models.items():
+    say(f"llama.cpp engine: {'installed' if found.engine else 'missing or incomplete'}")
+    for name, installed in found.models.items():
         say(f"{name}: {'installed' if installed else 'missing or incomplete'}")
-    say(f"Managed runtime files: {runtime._display_size(sum(info.st_size for info in files.values()))}")
-    say(f"Brindle llama-server: {'running' if running else 'stopped'}")
+    say(f"Managed runtime files: {runtime._display_size(found.size)}")
+    say(f"Brindle llama-server: {'running' if found.running else 'stopped'}")
     return True
+
+
+@dataclass(frozen=True)
+class Removal:
+    """The verified downloads a person is asked about, as they were when asked."""
+    files: _FILES
+    candidates: _FILES          # ``files`` and what looked like a download but isn't one
+    model: str | None = None    # only this model's download; None: everything
+
+    @property
+    def size(self) -> int:
+        return _size(self.files)
+
+
+@contextmanager
+def _stopped(failure: RuntimeFilesError,
+             model: str | None) -> Iterator[tuple[safe_dir.Dir | None, dict[str, Path]]]:
+    """The runtime folder with every lock held and no server running (for one
+    ``model``: none that runs on it, or may). Any other error inside is ``failure``."""
+    try:
+        with _root() as root, ExitStack() as stack:
+            models = {} if root is None else stack.enter_context(_locked(root))
+            if root is not None and (servers := _servers()):
+                served = _served(servers)
+                if model is None or served is None or model in served:
+                    raise RuntimeFilesError("running", "Stop the Brindle llama-server before removing its downloads.")
+            yield root, models
+    except BlockingIOError:
+        raise RuntimeFilesError("busy", "The local runtime is busy.") from None
+    except _FAILURES:
+        raise failure from None
+
+
+def plan_removal(model: str | None = None) -> Removal:
+    """The downloads :func:`apply_removal` would delete: all of them, or only
+    ``model``'s. Raises RuntimeFilesError."""
+    with _stopped(RuntimeFilesError("unreadable", "Could not inspect the local runtime downloads safely."),
+                  model) as (root, models):
+        if root is None:
+            return Removal({}, {}, model)
+        candidates = _only(_removable(_inventory(root, models)[0]), model)
+        return Removal(_verified_downloads(root, models, candidates), candidates, model)
+
+
+def apply_removal(plan: Removal) -> None:
+    """Delete exactly what ``plan`` names, if nothing changed since it was made and
+    no server runs on it. Raises RuntimeFilesError."""
+    with _stopped(RuntimeFilesError("incomplete", "Could not finish removing the local runtime downloads."),
+                  plan.model) as (root, models):
+        current = {} if root is None else _only(_removable(_inventory(root, models)[0]), plan.model)
+        if root is None or {p: runtime._fingerprint(s) for p, s in current.items()} != {
+            p: runtime._fingerprint(s) for p, s in plan.candidates.items()
+        }:
+            raise RuntimeFilesError("changed", "Local runtime files changed during confirmation.")
+        for path, info in plan.files.items():
+            with _folder(root, path.parent) as folder:
+                if runtime._fingerprint(folder.lstat(path.name)) != runtime._fingerprint(info):
+                    raise OSError("Runtime file changed")
+                folder.unlink(path.name)
 
 
 def remove(say: Callable[[str], None], confirm: Callable[[str], bool]) -> bool:
     """Remove confirmed downloads. Return False on cancellation, contention or failure."""
     try:
-        with _root() as root:
-            if root is None:
-                say("No local runtime downloads to remove.")
-                return True
-            with _locked(root) as models:
-                if _running():
-                    say("Stop the Brindle llama-server before removing its downloads.")
-                    return False
-                candidates = _removable(_inventory(root, models)[0])
-                files = _verified_downloads(root, models, candidates)
-    except BlockingIOError:
-        say("The local runtime is busy.")
-        return False
-    except (OSError, ValueError, RuntimeError, subprocess.SubprocessError, tarfile.TarError):
-        say("Could not inspect the local runtime downloads safely.")
-        return False
-    if not files:
-        say("No local runtime downloads to remove.")
-        return True
-    size = runtime._display_size(sum(info.st_size for info in files.values()))
-    if not confirm(f"Remove {size} of Brindle runtime downloads?"):
-        return False
-
-    try:
-        with _root() as root, ExitStack() as stack:
-            if root is None:
-                say("Local runtime files changed during confirmation.")
-                return False
-            models = stack.enter_context(_locked(root))
-            if _running():
-                say("Stop the Brindle llama-server before removing its downloads.")
-                return False
-            current = _removable(_inventory(root, models)[0])
-            if {p: runtime._fingerprint(s) for p, s in current.items()} != {
-                p: runtime._fingerprint(s) for p, s in candidates.items()
-            }:
-                say("Local runtime files changed during confirmation.")
-                return False
-            for path, info in files.items():
-                with _folder(root, path.parent) as folder:
-                    if runtime._fingerprint(folder.lstat(path.name)) != runtime._fingerprint(info):
-                        raise OSError("Runtime file changed")
-                    folder.unlink(path.name)
-    except BlockingIOError:
-        say("The local runtime is busy.")
-        return False
-    except (OSError, ValueError, RuntimeError, subprocess.SubprocessError, tarfile.TarError):
-        say("Could not finish removing the local runtime downloads.")
+        plan = plan_removal()
+        if not plan.files:
+            say("No local runtime downloads to remove.")
+            return True
+        if not confirm(f"Remove {runtime._display_size(plan.size)} of Brindle runtime downloads?"):
+            return False
+        apply_removal(plan)
+    except RuntimeFilesError as e:
+        say(str(e))
         return False
     say("Removed Brindle runtime downloads.")
     return True
