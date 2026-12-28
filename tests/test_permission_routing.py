@@ -22,6 +22,7 @@ from brindle.daemon import holds, peer
 from brindle.daemon.app import build_app
 from brindle.db import Agent, Workspace
 from brindle.permissions import Rule
+from brindle.pro import session_log
 from brindle.service import inbox
 
 TOKEN = "t" * 43
@@ -227,7 +228,19 @@ def test_a_request_is_hidden_while_deciding_by_its_supervisor(db, team, monkeypa
     assert ask(db, "make build") == "deny"
 
 
-@pytest.mark.parametrize("hook", ["never answers", "fails"])
+def test_the_persons_request_counts_behind_a_newer_one_its_supervisor_has(db, team):
+    request = json.dumps({"tool": "Bash", "kind": "bash", "command": "make build"})
+    db.add_permission_request("w1", "newer", request, "", None, "supervisor")
+    assert session_log.state_of(db, "boss") == "working"
+    db.add_permission_request("w1", "older", request, "", None, "hook")
+    with db.tx() as c:
+        c.execute("UPDATE permission_requests SET created_at=created_at-5 WHERE tool_use_id='older'")
+    assert session_log.state_of(db, "boss") == "waiting_owner"
+
+
+@pytest.mark.parametrize("hook", [
+    pytest.param("never answers", marks=pytest.mark.variant("fails toward showing: a hook killed before it says anything")),
+    "fails"])
 def test_claudes_own_dialog_is_hidden_while_deciding_in_the_hook(db, team, monkeypatch, hook):
     """Claude Code draws its dialog as it starts the hook that decides it: a look at the
     pane before the hook has said anything must not hand it to the person."""

@@ -307,8 +307,7 @@ def state_of(db: DB, root_id: str) -> str:
         return "idle"
     members = agents.tree(db, root_id)
     ap = db.get_autopilot(root_id)
-    if (ap is not None and ap.question) or any(
-            permission_routing.waits_on_person(db, m) is not None for m in members):
+    if (ap is not None and ap.question) or any(permission_routing.holds_one_for_person(db, m) for m in members):
         return "waiting_owner"
     if any(m.status == "processing" or permission_routing.waits_on_supervisor(db, m)
            for m in members if m.status not in ("paused", "done", "failed")):
