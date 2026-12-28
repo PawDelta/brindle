@@ -106,20 +106,18 @@ export function versionPlan(plan: Plan, v: PlanVersion): Plan {
 }
 
 /* The toolbar's version: its header, and, when there is more than one to read, the picker. */
-export function VersionPicker({ plan, shown, approvalNumber, onPick }: {
+export function VersionPicker({ plan, shown, onPick }: {
   plan: Plan;
   shown: ShownVersion;
-  approvalNumber?: number | null;
   onPick(version: number | null): void;
 }) {
   const [open, setOpen] = useState(false);
   const words = asBuiltWords(stateWords(shown.state, shown.readOnly ? null : plan.gate),
     plan.versions?.find((v) => !v.draft && v.version === shown.version));
-  const number = shown.readOnly ? shown.version : approvalNumber ?? shown.version;
   const header = (
-    <span className="whitespace-nowrap" data-testid="plan-version" data-version={number ?? undefined} data-state={shown.state}
+    <span className="whitespace-nowrap" data-testid="plan-version" data-version={shown.version ?? undefined} data-state={shown.state}
       data-readonly={shown.readOnly || undefined}>
-      {versionName({ version: number })}{words && ` · ${words}`}
+      {versionName({ version: shown.version })}{words && ` · ${words}`}
     </span>
   );
   const versions = plan.versions ?? [];
@@ -132,13 +130,12 @@ export function VersionPicker({ plan, shown, approvalNumber, onPick }: {
       <ul className="m-0 grid list-none gap-0.5 p-0" aria-label="Versions">
         {versions.map((v) => {
           const state = asBuiltWords(stateWords(v.state, v === current ? plan.gate : null), v);
-          const number = v === current ? approvalNumber ?? v.version : v.version;
           return (
             <li key={v.draft ? "draft" : v.version}>
               <button type="button" className={`${quiet} w-full justify-between text-left text-xs`} data-testid="plan-version-option"
-                data-version={number ?? undefined} data-state={v.state} aria-current={isShown(v) || undefined}
+                data-version={v.version ?? undefined} data-state={v.state} aria-current={isShown(v) || undefined}
                 onClick={() => { setOpen(false); onPick(v === current ? null : v.version ?? null); }}>
-                <span>{versionName({ ...v, version: number })}</span>
+                <span>{versionName(v)}</span>
                 {state && <span className="text-ink-3">{state}</span>}
               </button>
             </li>

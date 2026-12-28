@@ -1641,8 +1641,12 @@ function DesignDocBody({ source, author, teammate: receivedTeammate, plan: recei
   // a suggestion's new text, or the Markdown view while Editing live.
   const typing = !locked && (mode === "editing" || (mode === "suggesting" && draft?.kind === "suggest"));
   const markdownState = locked ? "locked" : mode === "editing" && live ? "editing" : "viewing";
-  const approvalNumber = frozen?.approvalNumber ?? (!frozen && plan.version?.rev === plan.rev ? plan.version.version : null);
-  const versionLabel = approvalNumber == null ? `rev ${frozen?.id ?? plan.rev}` : versionName({ version: approvalNumber });
+  const shownVersion = versions && (versions.shown.readOnly || versions.current.versions?.length) ? versions.shown : null;
+  const draftOnScreen = shownVersion?.state === "draft";
+  const approvalNumber = shownVersion ? shownVersion.version
+    : frozen?.approvalNumber ?? (!frozen && plan.version?.rev === plan.rev ? plan.version.version : null);
+  const versionLabel = draftOnScreen || approvalNumber != null
+    ? versionName({ version: approvalNumber }) : `rev ${frozen?.id ?? plan.rev}`;
   // Freeze, reopen and sign-off can add timeline entries within a revision.
   // So do teammates' picks (brindle.pro.shared_docs records each one there).
   const historyVersion = JSON.stringify([
@@ -1715,7 +1719,7 @@ function DesignDocBody({ source, author, teammate: receivedTeammate, plan: recei
     : plan.state === "superseded" ? "You asked for a newer plan; this one is closed"
     : plan.state === "cancelled" ? "Closed before building. Its tasks wait for brindle"
     : updated ? undefined
-    : frozen && gate ? gate.required ? `${versionLabel} · ${gate.signed} of ${plural(gate.required, "approval")}` : versionLabel
+    : !draftOnScreen && frozen && gate ? gate.required ? `${versionLabel} · ${gate.signed} of ${plural(gate.required, "approval")}` : versionLabel
     : gate && useLiveReview && open ? "Draft · approvals open once you ask for approval"
     : !open ? (phase === "shipped" ? "Marked shipped" : plan.state === "approved" ? (unbuilt ? nothingToBuild : "Its workers are building it") : "brindle is revising it")
     : gate && gate.state !== "ready" ? "The build requires approval" : undefined;
@@ -1723,13 +1727,14 @@ function DesignDocBody({ source, author, teammate: receivedTeammate, plan: recei
   const byline = `${versionLabel} · changed ${ago(changedAt)}`;
 
   // The sign-off sheet, under the decisions: once a version is frozen (or for a doc reviewed without live text).
-  const sheetRows: SignOffRow[] = signers.map((r) => ({
+  const sheetGate = draftOnScreen ? null : gate;
+  const sheetRows: SignOffRow[] = (draftOnScreen ? [] : signers).map((r) => ({
     key: r.sub!, who: r.you ? "person" : nameOf(r.sub!), name: r.you ? "You" : personName(nameOf(r.sub!)), required: r.required,
     state: r.status === "signed_off" ? "signed" : r.status === "changes_requested" ? "changes" : r.status === "waived" ? "waived" : "waiting",
     pickedAfter: r.picked_after != null,
   }));
   const sheetRev = frozen?.id ?? plan.rev;
-  const optionalSigners = frozen?.optionalSignOffs ?? (teammate?.signOffs ?? [])
+  const optionalSigners = draftOnScreen ? [] : frozen?.optionalSignOffs ?? (teammate?.signOffs ?? [])
     .filter((r) => r.rev === sheetRev && r.optional).map((r) => r.sub);
   const liveSigners = frozen && new Set(frozen.signOffs);
   const listed = new Set(sheetRows.map((r) => r.key));
@@ -1743,7 +1748,7 @@ function DesignDocBody({ source, author, teammate: receivedTeammate, plan: recei
   if (teammate?.me && teammate.signOff === "optional" && sheetRev === plan.rev && !listed.has(teammate.me)) {
     sheetRows.push({ key: teammate.me, who: "person", name: "You", required: false, state: teammate.signedOff ? "signed" : "waiting" });
   }
-  const sheet = <SignOffSheet version={versionLabel} rows={sheetRows} count={gate} />;
+  const sheet = <SignOffSheet version={versionLabel} rows={sheetRows} count={sheetGate} />;
   const approvedWork = designDoc && plan.state === "approved" && top;
   const withdraw = held && !teammate && client?.withdrawPlanApproval && <a href="#withdraw-build" className="shrink-0 text-xs font-normal text-ink-2 underline aria-disabled:opacity-50" aria-disabled={busy || !!historical}
     onClick={e => { e.preventDefault(); if (!busy && !historical) void send(() => client.withdrawPlanApproval!(plan.id, plan.rev)); }}>Withdraw</a>;
@@ -1788,7 +1793,8 @@ function DesignDocBody({ source, author, teammate: receivedTeammate, plan: recei
   };
   const stepButton = (wrapClassName?: string) => step && (
     <LoadingButton wrapClassName={wrapClassName} className={holding || unsent ? button : main} busy={sending === step} disabled={holding || stepBlocked}
-      data-testid={`plan-${step}`} data-version={approvalNumber ?? latestVersion ?? undefined} data-gate={gate?.state} data-again={step} title={stepTitle}
+      data-testid={`plan-${step}`} data-version={draftOnScreen ? undefined : approvalNumber ?? latestVersion ?? undefined}
+      data-gate={gate?.state} data-again={step} title={stepTitle}
       data-state={holding ? "queued" : sending === step ? "pressed" : stepBlocked ? "blocked" : picking ? "pick" : "ready"}
       onClick={runNext}>
       {picking ? `${plural(unpicked.length, "decision needs", "decisions need")} a pick`
@@ -1852,8 +1858,7 @@ function DesignDocBody({ source, author, teammate: receivedTeammate, plan: recei
   const backToLatest = readOnly && versions && (
     <button type="button" className={button} data-testid="plan-version-current" onClick={() => versions.onPick(null)}>Back to the latest</button>
   );
-  const versionPicker = versions && !teammate && <VersionPicker plan={versions.current} shown={versions.shown}
-    approvalNumber={versions.shown.state === "draft" ? null : approvalNumber} onPick={versions.onPick} />;
+  const versionPicker = versions && !teammate && <VersionPicker plan={versions.current} shown={versions.shown} onPick={versions.onPick} />;
   const folded = historyOpen || railWidth.folded;
   const railProps = { sheet, plan, settled, chosen, jump, workItem, folded };
   // Every required approval still outstanding, people and org rules alike, for the summaries.
@@ -1984,7 +1989,8 @@ function DesignDocBody({ source, author, teammate: receivedTeammate, plan: recei
   const presence = docLive && (
     <Suspense fallback={null}>
       <DocPresence client={docLive} visual={plan.id} isAuthor={!!author || (teammate?.author === "person" && !!host?.openInApp)} name={myName} onState={setLiveReview} onCapability={setLiveCapability} onText={setLiveTexts} refreshes={refreshes}
-        mode={mode} stripHost={stripHost} reviewers={reviewerNames} asBuilt={!!receivedPlan.version?.as_built} onHistory={source.history ? () => setHistoryOpen(true) : undefined}
+        mode={mode} stripHost={stripHost} reviewers={reviewerNames} asBuilt={!!receivedPlan.version?.as_built} approvalNumber={shownVersion ? approvalNumber : undefined}
+        onHistory={source.history ? () => setHistoryOpen(true) : undefined}
         onNewDraft={startDraft ? (draftsOnEdit ? null : () => void startDraft()) : undefined} />
     </Suspense>
   );
@@ -2316,9 +2322,9 @@ function DesignDocBody({ source, author, teammate: receivedTeammate, plan: recei
       </PlanFooterRow>
     );
     // Who the build waits on, at the foot of the left column.
-    const approvalsSummary = gate && gate.required > 0 && <span className="grid min-w-0 leading-[1.35]" data-waiting={outstanding.length}>
-      <b className="truncate font-medium">{outstanding.length ? `Waiting on ${names(outstanding)}` : gate.signed >= gate.required ? "Review requirements met" : "Required approvals pending"}</b>
-      <span className="text-ink-2">{`${gate.signed} of ${gate.required} required`}</span>
+    const approvalsSummary = sheetGate && sheetGate.required > 0 && <span className="grid min-w-0 leading-[1.35]" data-waiting={outstanding.length}>
+      <b className="truncate font-medium">{outstanding.length ? `Waiting on ${names(outstanding)}` : sheetGate.signed >= sheetGate.required ? "Review requirements met" : "Required approvals pending"}</b>
+      <span className="text-ink-2">{`${sheetGate.signed} of ${sheetGate.required} required`}</span>
     </span>;
     return (
       <>
