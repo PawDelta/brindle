@@ -108,6 +108,15 @@ it.each([["draft", 1, "plan-approve-build"], ["approved", 2, "plan-build"]] as c
   expect(verdicts).toMatchObject([{ approved: false, rev }]);
 });
 
+// An undecided decision keeps the decision link on the footer; the unsent reason stays beside it.
+it("keeps the unsent reason on screen when a decision is still undecided", async () => {
+  const comment: NonNullable<Plan["threads"]>[number] = { id: 1, kind: "comment", rev: 1, author: "person", text: "Say where.", status: "open", at: 1,
+    anchor: { kind: "text", section: "summary", start: 12, end: 16, quote: "here", state: "current" } };
+  reader(atPhase({ ...base, threads: [comment], decisions: [decision("d1", "org"), decision("d2")] }, "draft"));
+  await screen.findByTestId("plan-approve-build");
+  expect(screen.getByTestId("plan-next").querySelector("[data-unsent]")).not.toBeNull();
+});
+
 // Entered through the Library: its LibraryDesign looks the plan up and renders it for the author.
 it("Library approval: a solo asking version at rev 7 opens from the Library with one press, Approve and build", async () => {
   const plan: Plan = { ...base, rev: 7, needs_approvers: false, queued: 1,

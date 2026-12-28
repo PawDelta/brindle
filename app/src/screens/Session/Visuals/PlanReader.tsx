@@ -1770,7 +1770,7 @@ function DesignDocBody({ source, author, teammate: receivedTeammate, plan: recei
   const unsentBlocks = unsent && !!step && step !== "ask";
   const approving = step === "approve" || step === "approve-build";
   const gateShut = !!gate && gate.state !== "ready" && gate.state !== "closed";
-  const stepSentence = unsentBlocks ? "Send what you wrote back, or resolve it, before building."
+  const stepSentence = unsentBlocks ? `Send what you wrote back, or resolve it, before ${step === "approve" ? "approving" : "building"}.`
     : step === "ask" ? "Ask for approval when the draft is ready."
     : step && gateShut ? gateWhy || summary
     : step === "approve" ? `${versionName({ version: latestVersion })} needs your approval.`
@@ -1778,6 +1778,8 @@ function DesignDocBody({ source, author, teammate: receivedTeammate, plan: recei
     : step === "build" ? "Ready to build." : "";
   const holding = held && step !== "ask";
   const buildSentence = holding ? <>{queuedSentence} {withdraw}</> : stepSentence;
+  // The blocked step's reason, kept beside the decision link so the person can still reach it.
+  const unsentReason = unsentBlocks ? <span data-unsent="" className="text-[13px] text-ink">{stepSentence}</span> : null;
   const stepBlocked = !!historical || busy || unsentBlocks || (step === "approve" && (reviewBlocked || gateShut))
     || (step === "approve-build" && phase === "asking" && reviewBlocked) || (step === "build" && gateShut);
   // A decision with no pick yet: the button says how many there are and goes to the first.
@@ -2412,7 +2414,7 @@ function DesignDocBody({ source, author, teammate: receivedTeammate, plan: recei
             : live && (editing || raw) ? editingBar : teammate && !ownerHere ? teammateBar : open ? (
             <PlanFooterRow status={
               <div role="status" className={`${planFooterStatusClass} empty:hidden`} data-testid="plan-next" data-state={left.length ? "open" : "ready"} data-left={left.length} data-phase={versioned ? phase : undefined}>
-                {left.length && !holding ? nextUp : holding ? (
+                {left.length && !holding ? <>{unsentReason}{nextUp}</> : holding ? (
                   <div className="flex min-w-0 items-center gap-1.5 text-[13px] text-ink">
                     <span className="truncate" title={queuedSentence}>{queuedSentence}</span>
                     {withdraw}
@@ -2605,7 +2607,7 @@ function DesignDocBody({ source, author, teammate: receivedTeammate, plan: recei
             <div className="grid min-w-0 gap-0.5" data-testid="plan-next" data-phase={versioned ? phase : undefined}>
               {(next || buildSentence) && <span className="flex items-center gap-2.5 text-sm font-semibold text-ink">
                 <span className={`${label} text-[11px]`}>Next</span>
-                <span>{next && !holding ? <a href={`#plan-decision-${next.id}`} onClick={e => { e.preventDefault(); jump(next.id); }}>{next.title} ↓</a> : buildSentence}</span>
+                <span>{next && !holding ? <>{unsentReason}<a href={`#plan-decision-${next.id}`} onClick={e => { e.preventDefault(); jump(next.id); }}>{next.title} ↓</a></> : buildSentence}</span>
               </span>}
               <span className="text-xs text-ink-3">
                 {summary}
