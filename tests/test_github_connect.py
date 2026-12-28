@@ -615,6 +615,7 @@ def test_keychain_item_reads_back_for_its_maker_and_a_locked_keychain_refuses_wi
         sec.SecKeychainDelete(keychain)
 
 
+@pytest.mark.variant("a cached signed-out answer: a bug in what is served, not in which lines run")
 def test_reading_the_connection_sees_a_gh_sign_in_made_a_moment_ago(monkeypatch):
     from brindle import git, spawn
     from brindle.daemon import routes_read
