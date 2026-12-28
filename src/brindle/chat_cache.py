@@ -258,15 +258,16 @@ _TEAM_SUGGESTION = ("(CASE WHEN json_valid(message) THEN json_extract(message, '
 
 
 def unread_tail(db: DB, org: str, conv: str, after: int, head: int) -> tuple[bool, int]:
-    """Whether the complete tail consists of plan notices and the account's own message activity, and how
-    many live messages by someone else the tail contains. While the cache is short of ``head`` that
+    """Whether the complete tail consists of non-message activity and the account's own message activity,
+    and how many live messages by someone else the tail contains. While the cache is short of ``head`` that
     count is a minimum. brindle's own rule-suggestion cards are quiet: the Library decides them, not chat."""
     row = conv_row(db, org, conv)
     after = max(after, int(row["floor"]) - 1) if row else after
     me = person(db, org, "me")
     sub = me.get("sub") if isinstance(me, dict) else None
     quiet, messages = db.conn.execute(
-        "SELECT COALESCE(SUM(kind='plan' OR (kind IN ('message', 'thread', 'edit', 'delete') "
+        "SELECT COALESCE(SUM(kind IN ('plan', 'edit', 'delete', 'reaction', 'system') "
+        "OR (kind IN ('message', 'thread', 'edit', 'delete') "
         f"AND by_kind IN ('person', 'supervisor') AND by_sub=?) OR (kind='message' AND {_TEAM_SUGGESTION})), 0), "
         f"COALESCE(SUM(kind='message' AND deleted=0 AND by_sub!=? AND NOT {_TEAM_SUGGESTION}), 0) "
         "FROM chat_messages WHERE org=? AND conv=? AND thread=0 AND seq>? AND seq<=?",

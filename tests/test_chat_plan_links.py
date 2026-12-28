@@ -49,6 +49,21 @@ def test_retained_plan_notices_do_not_leave_channel_unread(db, monkeypatch):
     assert not _conv_dto(chat_cache.conv_row(db, ORG, CONV), db=db)["unread"]
 
 
+@pytest.mark.variant("edits, deletions, reactions and system events advance the channel log without adding a message")
+@pytest.mark.parametrize("event", [
+    {"t": "edit", "seq": 1, "target": 1, "by": {"kind": "person", "sub": "u_other"}},
+    {"t": "delete", "seq": 1, "target": 1, "by": {"kind": "person", "sub": "u_other"}},
+    {"t": "reaction", "seq": 1, "by": {"kind": "person", "sub": "u_other"}},
+    {"t": "system", "seq": 1},
+])
+def test_non_message_events_do_not_leave_channel_unread(db, monkeypatch, event):
+    api = LibraryApi(convs={CONV: []})
+    signed_in(monkeypatch, api)
+    event = {**event, "seq": 1}
+    chat_cache.apply_events(db, ORG, CONV, [event], head=1)
+    assert not _conv_dto(chat_cache.conv_row(db, ORG, CONV), db=db)["unread"]
+
+
 @pytest.mark.variant("a reply keeps its root, and missing or foreign links must not stop the send")
 @pytest.mark.parametrize("url,root,attached,expected", [
     (f"brindle://doc/doc_1?org={ORG}", None, None, "doc_1"),
