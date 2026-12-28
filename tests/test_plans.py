@@ -1273,7 +1273,17 @@ def test_existing_plan_reference(db, session):
         assert [p["id"] for p in plans.open_plans(db, boss.id)] == [first], text
         assert not visual_offers._plan_wanted(db.conn, boss.id), text
 
-    for count, text in enumerate(("Make another plan.", "Make a new planning doc.", "I need another plan."), start=2):
+    plans.cancel(db, first, 1, person=True)
+    visual_offers.person_spoke(db, boss, "Let's plan this.", typed=True)
+    [draft] = plans.open_plans(db, boss.id)
+    assert mcp_server.propose_plan(PLAN).split()[2] == draft["id"]
+    plans.decide(db, draft["id"], 1, True, approval=PERSON_IN_APP, then_build=True)
+    assert not plans.open_plans(db, boss.id)
+    visual_offers.person_spoke(db, boss, "Build the plan.", typed=True)
+    assert not visual_offers._plan_wanted(db.conn, boss.id)
+
+    for count, text in enumerate(("Plan this out.", "Make another plan.", "Make a new planning doc.",
+                                  "I need another plan."), start=1):
         visual_offers.person_spoke(db, boss, text, typed=True)
         mcp_server.propose_plan(PLAN)
         assert len(plans.open_plans(db, boss.id)) == count

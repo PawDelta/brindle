@@ -247,6 +247,11 @@ _PLAN_REQUEST = re.compile(
     r"|plan\s+(?:it|this|that)(?:\s+please)?\W*$"
     r"|(?:(?:go|switch|move|get)\s+(?:in)?to|enter|start|use|open|turn on)\s+(?:the\s+)?plan(?:ning)?\s+(?:mode|view)\b"
     r"|plan(?:ning)?\s+(?:mode|view)(?:\s+(?:please|now|first))?\W*$))", re.I)
+# Check only the matched ask. A determiner before the noun ("this plan")
+# refers back, while "let's plan this" still asks to plan something.
+_PLAN_REFERENCE = re.compile(
+    r"\b(?:(?:the|this|that|my|our|existing|current|previous)\s+(?:\w+\s+)*plan(?:ning)?|"
+    r"plan(?:ning)?\s+(?:mode|view))\b", re.I)
 _CANCEL_LEAD = r"(?:(?:ok|okay|alright|so|then|fine|just|now|hey|oh|ah|hmm|well|actually|sorry|no|nope|wait|please)\W+)*"
 _CANCEL_ARTIFACT = (r"(?:visual(?:ization)?s?|diagrams?|charts?|mockups?|planning doc(?:ument)?s?|plan docs?|"
                     r"plan document|plan(?:ning)?\s+(?:mode|view)s?|plans?|request)\b")
@@ -316,12 +321,7 @@ def request_intent(text: str, *, existing_plan: bool = False) -> str | None:
             if match and not (match["artifact"] or "").lower().startswith(("planning", "plan ")):
                 scope = "visual"
             elif plan := match or _PLAN_REQUEST.match(part):
-                # Only the matched ask counts. "Make the plan shorter for a new team"
-                # refers to the session's plan, even with "a new" in the trailing text.
-                if not existing_plan or (
-                    re.search(r"\b(?:a|an|another|new|separate|second|different)\b", plan[0], re.I)
-                    and not re.search(r"\b(?:the|this|that|my|our)\b", plan[0], re.I)
-                ):
+                if not existing_plan or not _PLAN_REFERENCE.search(plan[0]):
                     scope = "plan"
             elif _SHOW_VISUALLY.fullmatch(part):
                 scope = "visual"
