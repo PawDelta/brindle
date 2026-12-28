@@ -177,6 +177,7 @@ def test_an_agent_keeps_the_home_decided_at_spawn_when_a_sign_in_completes_after
     assert provider_homes.decide("claude") == str(brindle_home)        # a new agent gets brindle's
 
 
+@pytest.mark.variant("a Claude agent's shell must find brindle's Codex sign-in, a reviewer's must not")
 def test_codex_review_from_a_claude_agents_shell_uses_brindles_codex_sign_in(db, repo, tmp_path, monkeypatch):
     home = tmp_path / "brindle-codex"
     home.mkdir()
