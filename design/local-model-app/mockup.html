@@ -3216,9 +3216,12 @@ body { margin: 0px; overflow: hidden; background: var(--canvas); color: var(--in
               <option value="setup">Not set up</option>
               <option value="confirm">Confirm download</option>
               <option value="downloading">Downloading</option>
+              <option value="stopped">Download stopped</option>
               <option value="on">On</option>
               <option value="off">Off</option>
-              <option value="problem">Problem</option>
+              <option value="problem">Download interrupted</option>
+              <option value="start-problem">Couldn’t start</option>
+              <option value="busy">Finishing local tasks</option>
               <option value="delete">Confirm deletion</option>
             </select>
             <label for="preview-mac">Example Mac</label>
@@ -3239,11 +3242,13 @@ body { margin: 0px; overflow: hidden; background: var(--canvas); color: var(--in
   const progress = document.querySelector("#local-progress");
   const preview = document.querySelector("#preview-state");
   const mac = document.querySelector("#preview-mac");
-  const sizes = { 16: 3, 32: 19, 48: 33 };
+  // Match runtime.best_model, which prefers the 19 GB model even at 48 GB.
+  const sizes = { 16: 3, 32: 19, 48: 19 };
   let download;
   let state;
   let percent;
   let confirmFrom = "setup";
+  let deleteFrom = "off";
 
   function button(label, next, tone = "secondary") {
     return '<button type="button" class="btn btn-' + tone + '" data-next="' + next + '">' + label + '</button>';
@@ -3258,6 +3263,8 @@ body { margin: 0px; overflow: hidden; background: var(--canvas); color: var(--in
     clearInterval(download);
     const size = sizes[mac.value];
     if (next === "confirm") confirmFrom = simulate && state === "problem" ? "problem" : "setup";
+    if (next === "delete") deleteFrom = simulate && state === "start-problem" ? "start-problem" : "off";
+    const resuming = simulate && state === "stopped";
     state = size ? next : "unsupported";
     row.dataset.state = state;
     preview.value = size ? next : "setup";
@@ -3279,15 +3286,16 @@ body { margin: 0px; overflow: hidden; background: var(--canvas); color: var(--in
         break;
       case "confirm":
         title = "Download model?";
-        description = "About " + size + " GB. When ready, brindle uses it automatically for new light tasks with no model rule.";
+        description = "About " + size + " GB. When ready, brindle uses it for new light tasks unless you’ve set a rule under Agents → Light.";
         controls = button("Cancel", confirmFrom, "quiet") + button("Download", "downloading");
         break;
       case "downloading":
         title = "Downloading…";
-        percent = simulate ? 0 : 42;
+        controls = button("Stop download", "stopped", "quiet");
+        percent = resuming ? (percent ?? 42) : simulate ? 0 : 42;
         if (simulate) {
           download = setInterval(() => {
-            percent += 10;
+            percent = Math.min(percent + 10, 100);
             if (percent === 100) show("on");
             else updateProgress();
           }, 500);
@@ -3295,8 +3303,14 @@ body { margin: 0px; overflow: hidden; background: var(--canvas); color: var(--in
         break;
       case "on":
         title = "On";
-        description = "Used for new light tasks with no model rule. If unavailable, brindle uses the hosted backup.";
-        controls = button("Turn off", "off");
+        description = "Used for new light tasks unless you’ve set a rule under Agents → Light. If unavailable, brindle uses the hosted backup.";
+        controls = button("Turn off", "busy");
+        break;
+      case "busy":
+        title = "Off";
+        description = "New light tasks use the hosted backup. You can delete the download when local tasks finish.";
+        if (simulate) download = setInterval(() => show("off", actions.contains(document.activeElement)), 1500);
+        controls = button("Turn on", "on");
         break;
       case "off":
         title = "Off";
@@ -3308,14 +3322,25 @@ body { margin: 0px; overflow: hidden; background: var(--canvas); color: var(--in
         description = "Light tasks use the hosted backup.";
         controls = button("Try again", "confirm");
         break;
+      case "stopped":
+        title = "Download stopped";
+        description = "Light tasks use the hosted backup.";
+        if (!simulate) percent = 42;
+        controls = button("Resume download", "downloading");
+        break;
+      case "start-problem":
+        title = "Couldn’t start";
+        description = "The download is ready. Free up memory and try again. Light tasks use the hosted backup for now.";
+        controls = button("Delete download", "delete", "quiet") + button("Try again", "on");
+        break;
       case "delete":
         title = "Delete download?";
         description = "Frees about " + size + " GB. Set up again to use the local model.";
-        controls = button("Cancel", "off", "quiet") + button("Delete", "setup");
+        controls = button("Cancel", deleteFrom, "quiet") + button("Delete", "setup");
         break;
     }
 
-    status.className = "text-xs font-normal " + (state === "on" ? "text-pass" : state === "problem" ? "text-fail" : "text-ink-2");
+    status.className = "text-xs font-normal " + (state === "on" ? "text-pass" : ["problem", "start-problem"].includes(state) ? "text-fail" : "text-ink-2");
     if (status.textContent !== title) status.textContent = title;
     help.textContent = description || "";
     actions.innerHTML = controls;
