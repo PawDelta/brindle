@@ -191,8 +191,8 @@ type Plan = "free" | "pro" | "team" | "enterprise";
 const PLAN_ACCOUNT: Record<Plan, () => typeof base> = {
   free: () => ({ signed_in: true, name: "sam@example.com", plan: "free", org_id: "org_7f3a9c2e", status: "active", features: [], seats: 1, role: "owner", in_grace: false, grace_until: null, learning: false, learning_note: null, orgs: ORGS }),
   pro: () => base,
-  team: () => ({ ...base, plan: "team", org_id: "org_acme", role: "member", seats: 12, features: ["team", "federation", "org_budgets", "cost", "learning", "services", "multi_repo", "coordinator", "settings_sync", "ci_fix"], orgs: ORGS.map((o) => ({ ...o, current: o.id === "org_acme" })) }),
-  enterprise: () => ({ ...base, name: "cto@sovereign.example", plan: "enterprise", org_id: "org_sov", role: "admin", seats: 400, features: ["airgap", "audit", "managed_rollout", "cost_centers", "ci", "team", "federation", "org_budgets", "cost", "learning", "services", "multi_repo", "coordinator", "settings_sync", "ci_fix"], orgs: [{ id: "org_sov", name: "Sovereign Systems", role: "admin", plan: "enterprise", personal: false, current: true }] }),
+  team: () => ({ ...base, plan: "team", org_id: "org_acme", role: "member", seats: 12, features: ["team", "federation", "org_budgets", "cost", "learning", "services", "multi_repo", "coordinator", "settings_sync"], orgs: ORGS.map((o) => ({ ...o, current: o.id === "org_acme" })) }),
+  enterprise: () => ({ ...base, name: "cto@sovereign.example", plan: "enterprise", org_id: "org_sov", role: "admin", seats: 400, features: ["airgap", "audit", "managed_rollout", "cost_centers", "team", "federation", "org_budgets", "cost", "learning", "services", "multi_repo", "coordinator", "settings_sync"], orgs: [{ id: "org_sov", name: "Sovereign Systems", role: "admin", plan: "enterprise", personal: false, current: true }] }),
 };
 const policy = structuredClone(daemon.data.routingPolicy);
 
