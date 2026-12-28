@@ -15,10 +15,10 @@ const levels: { preset: PermissionPreset; name: string; about: string }[] = [
 // Each row groups operations with the same preset decisions. Rules can be edited later.
 const groups = [
   { name: "Look and test", examples: "Tracked files, git status and configured checks.", decisions: ["Runs", "Runs", "Runs", "Runs"] },
-  { name: "Everyday commands", examples: "ls, search, printing a project .env in the terminal, npm, Python, Docker, AWS and gh; some can also publish or delete.", decisions: ["Runs", "Runs", "Runs", "Asks"] },
+  { name: "Everyday commands", examples: "ls, search, npm, Python, Docker, AWS and gh; some can also publish or delete.", decisions: ["Runs", "Runs", "Runs", "Asks"] },
   { name: "Edit files", examples: "Direct writes and edits inside the project.", decisions: ["Runs", "Runs", "Asks", "Asks"] },
   { name: "Commit", examples: "Plain git commit.", decisions: ["Runs", "Runs", "Asks", "Asks"] },
-  { name: "Other commands and web", examples: "Other commands, web requests and pushing a work branch.", decisions: ["Runs", "Asks", "Asks", "Asks"] },
+  { name: "Other commands and web", examples: "Other commands, printing a project .env in the terminal, web requests and pushing a work branch.", decisions: ["Runs", "Asks", "Asks", "Asks"] },
   { name: "Other access", examples: "Untracked files outside the project and connected tools.", decisions: ["Runs", "Asks", "Asks", "Blocked"] },
 ] as const;
 
