@@ -178,9 +178,18 @@ def llama_get(path: str, timeout: float):
     from brindle.native.client import _opener
 
     request = urllib.request.Request(_host(llama_base_url()) + path, headers={"Accept": "application/json"})
-    if key := llama_key():
+    if key := llama_credentials("openai"):
         request.add_unredirected_header("Authorization", f"Bearer {key}")
     return _opener(loopback=True).open(request, timeout=timeout)
+
+
+def llama_credentials(api: str) -> str | None:
+    from brindle.native.client import CredentialError
+
+    try:
+        return llama_key()
+    except OSError:
+        raise CredentialError(api) from None
 
 
 def llama_model_resident(model: str) -> bool:
@@ -431,11 +440,19 @@ def llama_settings(cfg: RepoConfig, default_context: int) -> tuple[int, int]:
     return context, slots
 
 
-def llama_prompt_budget(requested: int) -> int:
+def llama_prompt_budget(requested: int, *, on_wait: Callable[[], None] | None = None) -> int:
     """Before fitting a prompt, wait for the server to report its live context."""
-    from brindle.native.client import ClientError
+    from brindle.native.client import ClientError, CredentialError
 
     window = 0
+    waiting = False
+
+    def unavailable() -> bool:
+        nonlocal waiting
+        if not waiting and on_wait is not None:
+            on_wait()
+        waiting = True
+        return False
 
     def read_slot() -> bool:
         nonlocal window
@@ -444,11 +461,13 @@ def llama_prompt_budget(requested: int) -> int:
                 reported = json.load(response)["default_generation_settings"]["n_ctx"]
         except urllib.error.HTTPError as e:
             e.close()
+            if e.code in (401, 403):
+                raise CredentialError("openai", status=e.code) from None
             if e.code == 503:
-                return False
+                return unavailable()
             raise ClientError(f"Could not read llama-server's active context size (HTTP {e.code})") from None
         except OSError:
-            return False
+            return unavailable()
         except (ValueError, KeyError, TypeError):
             raise ClientError("Could not read llama-server's active context size") from None
         if type(reported) is not int or reported <= CONTEXT_HEADROOM:

@@ -247,7 +247,7 @@ def _probe_models(endpoint: Endpoint, timeout: float) -> tuple[bool, list[str] |
     except urllib.error.HTTPError as e:
         e.close()
         return True, None, f"reachable (HTTP {e.code} from {url}; couldn't list models)"
-    except (urllib.error.URLError, TimeoutError, OSError) as e:
+    except (urllib.error.URLError, TimeoutError, OSError, CredentialError) as e:
         return False, None, f"not reachable: {getattr(e, 'reason', e)}"
     try:
         data = json.loads(body)
@@ -608,6 +608,10 @@ def _run_native(db: DB, agent_id: str, resume: str | None, poll: float,
             if local else f"{endpoint.model} refused, and no local model is served to retry on")
         return local
 
+    def live_prompt_budget() -> int:
+        return serve.llama_prompt_budget(
+            context_tokens, on_wait=lambda: log("Waiting for the local runtime to report its context size"))
+
     loop = NativeAgent(
         Client(endpoint, fallback=on_refusal), toolbox, permissions,
         system, config=config, transcript=transcript,
@@ -617,7 +621,7 @@ def _run_native(db: DB, agent_id: str, resume: str | None, poll: float,
         policy=lambda tool, args: permission_decision(db, agent_id, ws, tool, args),
         app=lambda request_id, tool, args, keepable: ask_app(db, agent_id, ws, request_id, tool, args, keepable),
         allowed=lambda: asks.allowed(ws.repo_root, profile_name),
-        prompt_budget=(lambda: serve.llama_prompt_budget(context_tokens)) if llama else None,
+        prompt_budget=live_prompt_budget if llama else None,
         agent_id=agent_id,
     )
     recovery = db.mark(agent_id, NATIVE_RECOVERY)
