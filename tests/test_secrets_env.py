@@ -28,7 +28,6 @@ def test_a_profiles_api_key_env_naming_a_job_secret_is_not_a_credential():
 def test_the_actions_endpoint_stays_out_of_panes_whatever_is_kept(name):
     keep = secrets.provider_credentials("claude", name)
     assert name in secrets.pane_unset([name], keep=keep)
-    assert name in secrets.scrub_secrets({name: "v"})
 
 
 # -- each provider's credentials get through --------------------------------------------------

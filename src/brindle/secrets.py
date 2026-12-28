@@ -17,7 +17,7 @@ from __future__ import annotations
 import contextlib
 import os
 import threading
-from typing import Iterable, Mapping, MutableMapping
+from typing import Iterable, Mapping
 
 from brindle import pidctl
 
@@ -94,26 +94,6 @@ _CREDENTIALS = {
 
 def is_job_secret(name: str) -> bool:
     return name in SECRET_ENV or name.startswith(SECRET_PREFIXES)
-
-
-def drop_empty_keys(env: MutableMapping[str, str]) -> list[str]:
-    """Remove Claude key variables set to an empty string from ``env`` in
-    place (a workflow's ``${{ secrets.ANTHROPIC_API_KEY }}`` when the secret
-    isn't set): an empty key still wins Claude Code's precedence, over the
-    sign-in that would work. Returns the names removed."""
-    gone = [k for k in ("ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN") if k in env and not env[k]]
-    for k in gone:
-        del env[k]
-    return gone
-
-
-def scrub_secrets(env: MutableMapping[str, str]) -> list[str]:
-    """Remove a job's secrets from ``env`` in place, and Claude's empty key
-    variables (drop_empty_keys). Returns the names removed."""
-    gone = sorted(k for k in env if is_job_secret(k))
-    for k in gone:
-        del env[k]
-    return sorted(gone + drop_empty_keys(env))
 
 
 # Providers that reach a model through a cloud (Bedrock, Vertex, Foundry): their
@@ -437,7 +417,7 @@ def allowlist_drops(names: Iterable[str], keep: Iterable[str] = (), allow: Itera
     return sorted(set(enforced) - set(pane_unset(names, keep, allow, deny, agent_env)))
 
 
-__all__ = ["SECRET_ENV", "SECRET_PREFIXES", "is_job_secret", "scrub_secrets",
+__all__ = ["SECRET_ENV", "SECRET_PREFIXES", "is_job_secret",
            "provider_credentials", "agent_credentials", "pane_unset", "BASE_ENV", "env_allowed",
            "PERSONAL_KEYS", "pane_deny",
            "org_key", "org_key_exempt", "secret_looking", "NOT_SECRET", "AGENT_ENV_MODES",
