@@ -3667,13 +3667,14 @@ def set_doc_archived(db: DB, doc_id: str, archived: bool, *, repo: str | None = 
         except ServiceError as e:
             if not refused_for_now(e):
                 raise
-            # Only the scope containing this copy matters. Another team may be unavailable.
+            # A team can be unavailable or deny its listing. Only a readable listing
+            # can supply the source, and the server still authorizes the restore.
             for scope in docs_scopes(repo):
                 try:
                     listing = docs_api("GET", "/analysis-docs", repo=repo, scope=scope_spec(scope),
                                        query=routes_read.EVERY_DOC)
                 except ServiceError as error:
-                    if not refused_for_now(error):
+                    if error.http_status != 403 and not refused_for_now(error):
                         raise
                     continue
                 doc = next((d for d in listing.get("docs") or []

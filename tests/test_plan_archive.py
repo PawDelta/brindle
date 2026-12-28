@@ -16,14 +16,17 @@ def archiving(library, monkeypatch):  # noqa: F811
     ``delete``: "lost" deletes a doc but its reply never arrives, "offline" is that with the server out of
     reach from then on, "refused" doesn't delete it."""
     library.archive_answer = library.delete = None
+    library.team_errors = {}
 
     def call(method, path, body=None, **kwargs):
         route = path.split("?")[0].split("/")[2:]
         if method == "GET" and route == ["scopes"]:
-            return 200, {"scopes": [{"kind": "user", "id": library.account.sub}, {"kind": "group", "id": "t_1"}]}
+            teams = [{"kind": "group", "id": team} for team in library.team_errors]
+            return 200, {"scopes": [*teams, {"kind": "user", "id": library.account.sub}]}
         if method == "GET" and route == []:
-            if "scope_kind=group" in path and getattr(library, "team_down", False):
-                return 500, {"error": "internal_error"}
+            for team, answer in library.team_errors.items():
+                if f"scope_id={team}" in path:
+                    return answer
             status, got = library(method, path, body, **kwargs)
             docs = [dict(d, archived_at=library.docs[d["doc_id"]].get("archived_at")) for d in got["docs"]]
             return status, {"docs": [d for d in docs if "archived=1" in path or d["archived_at"] is None]}
@@ -84,7 +87,7 @@ def test_library_doc_without_a_local_plan_archives_and_comes_back(db, archiving)
 def test_restore_personal_doc_with_unrelated_team_down(db, session, archiving):  # noqa: F811
     other = new_plan(db, "v_00000000000a", "Presets per org.")
     archiving.docs["mine"] = {"source": None, "archived_at": 5}
-    archiving.team_down = True
+    archiving.team_errors["t_1"] = 500, {"error": "internal_error"}
     with reader() as app:
         assert app.post(f"/v1/plans/{other}/archive").is_success
         assert app.post("/v1/analysis-docs/mine/unarchive").is_success
@@ -93,6 +96,8 @@ def test_restore_personal_doc_with_unrelated_team_down(db, session, archiving): 
 
 def test_restore_saved_copy_linked_only_by_source(db, session, archiving):  # noqa: F811
     plan = new_plan(db, "v_00000000000a", "Presets per org.")
+    archiving.team_errors["t_1"] = 500, {"error": "internal_error"}
+    archiving.team_errors["t_2"] = 403, {"error": "forbidden"}
     archiving.docs["saved"] = {"source": {"kind": "goal", "ref": plan, "session": session},
                                "read_error": True, "archived_at": 5}
     with reader() as app:
