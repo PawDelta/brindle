@@ -2206,10 +2206,10 @@ def _profile_for(db: DB, agent: Agent, ws: Workspace, m=_UNREAD):
                           "conversation and those plans, and act on it without asking: change the plan it means "
                           "with propose_plan(plan_id=...), start the approved plan's work, or write the new plan "
                           "it asks for (in the draft brindle opened for it, or with propose_plan and no plan_id if "
-                          "it opened none). Only when a new plan and a change to an existing one still fit equally "
-                          "well, change nothing and ask them to reply \"Create a new plan\" or \"Revise [plan "
-                          "name]\", with that plan's real name. Do not ask for confirmation when the request "
-                          "is clear.")
+                          "it opened none, titled with the subject they named). Only when a new plan and a change "
+                          "to an existing one still fit equally well, or brindle refuses the new plan they asked for, change nothing and ask them to "
+                          "reply \"Create a new plan\" or \"Revise [plan name]\", with that plan's real name. "
+                          "Do not ask for confirmation when the request is clear.")
     # The profile's rule packs: their text joins the prompt here, for every
     # provider; their mechanical rules are checked by brindle.rule_checks.
     # So do its guardrails (write and read scope), which that check enforces.

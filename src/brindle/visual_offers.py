@@ -251,10 +251,8 @@ _PLAN_REQUEST = re.compile(
 _DEFINITE_PLAN = re.compile(
     r"\b(?P<article>the|this|that|my|our|existing|current|previous)\s+"
     r"(?P<topic>(?:\w+\s+)*)plan(?:ning)?(?:\s+doc(?:ument)?)?$", re.I)
-UNDECIDED = "undecided"         # request_intent: the words fit a new plan and a change to one the session has
-_UNDECIDED_ASK = "ask:plan"     # the visual_person_words source of such an ask, until a proposal settles it
-# The reply the supervisor asks for when the conversation settles nothing either (its launch instructions).
-_NEW_PLAN_REPLY = re.compile(r"\W*create a new plan\W*", re.I)
+# request_intent: the words fit a new plan and a change to one the session has. Also those words' ``source``.
+UNDECIDED = "undecided"
 
 
 def _plan_scope(ask: re.Match[str]) -> str | None:
@@ -519,8 +517,7 @@ def person_spoke(db: DB, agent: Agent, text: str, *, expires_at: float | None = 
             c.execute("DELETE FROM visual_scoped_grants WHERE root_id=? AND scope!=?", (root.id, spare))
             cutoff = time.time() if said_at is None else min(said_at, time.time())
             c.execute("DELETE FROM visual_person_words WHERE root_id=? AND created_at<=? "
-                      "AND (source IS NULL OR source NOT IN (?,?))",
-                      (root.id, cutoff, f"grant:{spare}", f"ask:{spare}"))
+                      "AND (source IS NULL OR source!=?)", (root.id, cutoff, f"grant:{spare}"))
         # Tie the words to what this message raises, so one spends the other.
         # A cancel in the same message wins over the request it calls off.
         if not fold_only and scope and not cancelled:
@@ -530,27 +527,20 @@ def person_spoke(db: DB, agent: Agent, text: str, *, expires_at: float | None = 
                 # Like an echo, a reference must leave neither a draft nor words
                 # that a later proposal can spend as a fresh request.
                 scope = request_intent(text, existing_plan=True)
-                repeated = scope in (None, UNDECIDED)
-                if scope == UNDECIDED:
-                    # No draft and no grant, so nothing is held: only a note that lets the supervisor
-                    # propose a new plan if that is what they meant. A repeated report adds no second one.
-                    c.execute("INSERT INTO visual_person_words (root_id, words, source, created_at) "
-                              "SELECT :root,'',:source,:at WHERE NOT EXISTS (SELECT 1 FROM visual_person_words "
-                              "WHERE root_id=:root AND source=:source AND created_at=:at)",
-                              {"root": root.id, "source": _UNDECIDED_ASK, "at": message_at})
-                elif _NEW_PLAN_REPLY.fullmatch(text):
-                    # This reply opens the plan, so the ask it answers can't back another.
-                    c.execute("DELETE FROM visual_person_words WHERE root_id=? AND source=?",
-                              (root.id, _UNDECIDED_ASK))
-            if launch and scope in ("plan", UNDECIDED):
+                repeated = scope is None
+            if launch and scope == "plan":
                 db.set_mark(root.id, LAUNCH_ASK_MARK, _words(text))
             if repeated:
                 c.execute("DELETE FROM visual_person_words WHERE root_id=? AND words=? AND staged=0 AND source IS NULL",
                           (root.id, _words(text)))
+            elif scope == UNDECIDED:
+                # No draft and no grant: brindle.intent reads these words if the supervisor proposes
+                # a new plan, and they can back only one on the subject they name.
+                _link(c, root.id, text, UNDECIDED)
             else:
                 _grant(c, root.id, scope)
                 _link(c, root.id, text, f"grant:{scope}")
-        elif not fold_only and not cancelled and own_words:
+        if not fold_only and not cancelled and own_words and not repeated and scope in (None, UNDECIDED):
             prefetch = intent.prefetch_kinds(text)
             if prefetch and not cli_prompt:
                 messages = intent.recent_words(c, root.id)
@@ -807,19 +797,9 @@ def authorize(c, root: str, kind: str, *, supervisor: bool, asked: str | None = 
                 adopt_visual_grants(c, root)
                 c.execute("DELETE FROM visual_person_words WHERE root_id=? AND source='grant:plan'", (root,))
                 c.execute("UPDATE visual_scoped_grants SET remaining=0 WHERE root_id=? AND scope='plan'", (root,))
-            else:
-                _settle_undecided(c, root)
             return True
     consume(c, root, kind)
     return True
-
-
-def _settle_undecided(c, root: str) -> bool:
-    """A proposal settles the oldest undecided plan ask, whether it changed a plan
-    or made one, so that ask can't back another. Whether there was one."""
-    return c.execute("DELETE FROM visual_person_words WHERE id=(SELECT MIN(id) FROM visual_person_words "
-                     "WHERE root_id=? AND source=? AND created_at>?)",
-                     (root, _UNDECIDED_ASK, time.time() - FOLD)).rowcount > 0
 
 
 def _plan_wanted(c, root: str) -> bool:
@@ -838,8 +818,6 @@ def consume(c, root: str, kind: str = "visual") -> None:
             raise ServiceError("plan_requested", "the person asked for a plan, not a visual: call propose_plan "
                                "(their request is still unspent)", 409)
         if kind == "plan":
-            if _settle_undecided(c, root):
-                return
             raise ServiceError("visual_request_required", "a plan needs the person to ask for one, "
                                "or to accept an offer", 403)
         raise ServiceError("visual_request_required",

@@ -418,7 +418,7 @@ def publish(db: DB, caller: Agent | None, title: str, html: str, question: str |
         from brindle import intent
 
         root, _ = _session(db, caller)
-        if caller.id != root.id or not intent.grant_from_recent(db, root.id, kind):
+        if caller.id != root.id or not intent.grant_from_recent(db, root.id, kind, title=title):
             raise
     return _publish(*args)
 
