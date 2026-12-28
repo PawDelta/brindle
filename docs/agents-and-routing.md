@@ -278,3 +278,28 @@ Workers cap their prompt budgets at the context available on the running
 server. Higher values require more memory. To turn it
 off, reset the worker pick to **built-in**, restore your previous review
 profile, and remove any explicit `local_runtime` opt-in.
+
+## Your own model server
+
+Brindle's runtime is optional. A `native` profile works with any OpenAI- or
+Anthropic-style server you run yourself, such as Ollama, LM Studio or
+llama.cpp. Save this as `.brindle/agents/dev.mine.md` (or under
+`~/.brindle/agents/`), then list `dev.mine` in a `routing` tier:
+
+```markdown
+---
+name: dev.mine
+role: developer
+description: Small tasks on my own model server
+provider: native
+api: openai
+base_url: http://localhost:1234/v1
+model: my-model
+context_tokens: 32k
+fallback: developer-light
+---
+You are a developer agent. Make the requested change, test it and commit it.
+```
+
+Set the context window on your server to match `context_tokens`. Don't use port
+11535 on this machine: brindle treats it as its own runtime.
