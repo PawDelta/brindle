@@ -1282,11 +1282,11 @@ def test_existing_plan_reference(db, session):
     visual_offers.person_spoke(db, boss, "Build the plan.", typed=True)
     assert not visual_offers._plan_wanted(db.conn, boss.id)
 
-    for count, text in enumerate(("Plan this out.", "Make another plan.", "Make a new planning doc.",
-                                  "I need another plan."), start=1):
+    for count, text in enumerate(("Enter plan mode.", "Write the migration plan.", "Plan this out.",
+                                  "Make another plan.", "Make a new planning doc.", "I need another plan."), start=1):
         visual_offers.person_spoke(db, boss, text, typed=True)
+        assert len(plans.open_plans(db, boss.id)) == count, text
         mcp_server.propose_plan(PLAN)
-        assert len(plans.open_plans(db, boss.id)) == count
         assert not visual_offers._plan_wanted(db.conn, boss.id)
 
 

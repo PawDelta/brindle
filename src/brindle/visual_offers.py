@@ -247,11 +247,11 @@ _PLAN_REQUEST = re.compile(
     r"|plan\s+(?:it|this|that)(?:\s+please)?\W*$"
     r"|(?:(?:go|switch|move|get)\s+(?:in)?to|enter|start|use|open|turn on)\s+(?:the\s+)?plan(?:ning)?\s+(?:mode|view)\b"
     r"|plan(?:ning)?\s+(?:mode|view)(?:\s+(?:please|now|first))?\W*$))", re.I)
-# Check only the matched ask. A determiner before the noun ("this plan")
-# refers back, while "let's plan this" still asks to plan something.
+# "The current plan" refers back. "The migration plan" names a plan to
+# write, and entering planning mode is a request even after a plan closes.
 _PLAN_REFERENCE = re.compile(
-    r"\b(?:(?:the|this|that|my|our|existing|current|previous)\s+(?:\w+\s+)*plan(?:ning)?|"
-    r"plan(?:ning)?\s+(?:mode|view))\b", re.I)
+    r"\b(?:(?:the|this|that|my|our)\s+(?:new\s+)?|(?:existing|current|previous)\s+)"
+    r"plan(?:ning)?(?:\s+doc(?:ument)?)?$|\bplan(?:ning)?\s+view\b", re.I)
 _CANCEL_LEAD = r"(?:(?:ok|okay|alright|so|then|fine|just|now|hey|oh|ah|hmm|well|actually|sorry|no|nope|wait|please)\W+)*"
 _CANCEL_ARTIFACT = (r"(?:visual(?:ization)?s?|diagrams?|charts?|mockups?|planning doc(?:ument)?s?|plan docs?|"
                     r"plan document|plan(?:ning)?\s+(?:mode|view)s?|plans?|request)\b")
