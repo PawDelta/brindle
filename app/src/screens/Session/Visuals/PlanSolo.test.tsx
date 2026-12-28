@@ -119,14 +119,15 @@ it("keeps the unsent reason on screen when a decision is still undecided", async
 
 // Entered through the Library: its LibraryDesign looks the plan up and renders it for the author.
 it("Library approval: a solo asking version at rev 7 opens from the Library with one press, Approve and build", async () => {
-  const plan: Plan = { ...base, rev: 7, needs_approvers: false, queued: 1,
+  const plan: Plan = { ...base, rev: 7, shared: true, needs_approvers: false, queued: 1,
+    decisions: [{ ...decision("d1", "org"), confirmed: "org" }],
     gate: { state: "ready", reason: null, required: 0, signed: 0, waiting_on: [], reviewers: [] },
     sections: Array.from({ length: 18 }, (_, i) => ({ id: `s${i}`, title: `Section ${i}`, markdown: `Text ${i}.` })) };
   const verdicts: PlanVerdict[] = [];
   const client = { ...readerClient(atPhase(plan, "asking", 6), verdicts), libraryDesignPlan: async () => ({ ...visual, rev: 7 }) };
-  render(<LibraryDesign client={client as unknown as DaemonClient} docId={visual.id} onBack={() => {}} />);
+  render(<LibraryDesign client={client as unknown as DaemonClient} docId="ad_shared" onBack={() => {}} />);
   const button = await screen.findByTestId<HTMLButtonElement>("plan-approve-build");
   expect(button.dataset.version).toBe("6");
   await press("plan-approve-build");
-  expect(verdicts).toMatchObject([{ rev: 7, approved: true }]);
+  expect(verdicts).toMatchObject([{ rev: 7, on_screen_version: 6, approved: true, picks: { d1: "org" } }]);
 });
