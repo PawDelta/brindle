@@ -545,11 +545,18 @@ def _run_native(db: DB, agent_id: str, resume: str | None, poll: float,
     ws = db.get_workspace(agent.workspace_id) if agent else None
     if agent is None or ws is None:
         return 0
+    from brindle.config import workspace_config
+    from brindle.native import serve
+
     try:
         profile = agents._profile_for(db, agent, ws)
         agents._check_launch_model(ws.repo_root, agent.provider, profile.model,
                                    profile if agent.mode in agents.REPORTING_MODES else None)
         endpoint = endpoint_for(profile)
+        context_tokens = profile.context_tokens or DEFAULT_CONTEXT_TOKENS
+        if serve.is_llama(endpoint.base_url):
+            context_tokens, _ = serve.llama_settings(
+                workspace_config(ws, session=agent.mode == "interactive"), context_tokens)
     except (agents.AgentError, ValueError) as e:
         print(f"brindle: {e}", flush=True)
         db.set_status(agent_id, "idle")
@@ -582,7 +589,7 @@ def _run_native(db: DB, agent_id: str, resume: str | None, poll: float,
     else:
         permissions = Permissions(profile.permission_mode, allowed)
         system = "\n\n".join(filter(None, [profile.prompt, NATIVE_NOTE, DELIVERY_NOTE]))
-    config = LoopConfig(context_tokens=profile.context_tokens or DEFAULT_CONTEXT_TOKENS)
+    config = LoopConfig(context_tokens=context_tokens)
     # Text streamed since the last tool call: what the pane already shows.
     streamed = {"text": ""}
 

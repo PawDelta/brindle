@@ -19,9 +19,13 @@ from pathlib import Path
 from typing import Callable
 
 from brindle import filelock, private_file
-from brindle.config import brindle_home
 
 PORT = 11535  # llama-server, loopback only
+PREFERRED_MODEL = "qwen3.8-27b"
+PICK_ID = "local-brindle"
+DEVELOPER_PROFILE = "dev.qwen3.8-27b"
+REVIEWER_PROFILE = "review.qwen3.8-27b"
+PROFILES = frozenset((DEVELOPER_PROFILE, REVIEWER_PROFILE))
 _ENGINE_RELEASE = "b13368"
 _ENGINE_ARCHIVE = f"llama-{_ENGINE_RELEASE}-bin-macos-arm64.tar.gz"
 _ENGINE_URL = f"https://github.com/ggml-org/llama.cpp/releases/download/{_ENGINE_RELEASE}/{_ENGINE_ARCHIVE}"
@@ -86,16 +90,35 @@ MODELS: dict[str, ModelSpec] = {
 }
 
 
-def _supported() -> bool:
+def supported() -> bool:
     return platform.system() == "Darwin" and platform.machine() == "arm64"
 
 
+def enabled(repo_root: str | None) -> bool:
+    """Whether to offer the managed profiles outside the setup picker."""
+    from brindle.config import load_repo_config, user_config_path, user_settings
+    from brindle.worker_models import TIERS
+
+    if not supported():
+        return False
+    cfg = load_repo_config(repo_root or ".", user_only=repo_root is None)
+    if not cfg.local_models or cfg.local_runtime is False:
+        return False
+    if cfg.local_runtime is True:
+        return True
+    user = user_settings()
+    sources = ("DEFAULT_ROUTING", str(user_config_path()))
+    return any(user.get(f"routing_{tier}") == PICK_ID and cfg.routing_sources[tier] in sources for tier in TIERS)
+
+
 def _require_platform() -> None:
-    if not _supported():
+    if not supported():
         raise RuntimeError("The local runtime requires macOS on Apple Silicon")
 
 
 def _root() -> Path:
+    from brindle.config import brindle_home
+
     return brindle_home() / "runtime"
 
 
@@ -234,7 +257,7 @@ def _installed_engine(archive: Path, folder: Path) -> Path | None:
 
 def engine_path() -> Path | None:
     """The verified ``llama-server`` binary, or None."""
-    if not _supported():
+    if not supported():
         return None
     root = _root()
     return _installed_engine(root / _ENGINE_ARCHIVE, root / _ENGINE_RELEASE)
@@ -243,7 +266,7 @@ def engine_path() -> Path | None:
 def model_path(name: str) -> Path | None:
     """The verified first file of model ``name``, or None."""
     spec = MODELS.get(name)
-    if spec is None or not _supported():
+    if spec is None or not supported():
         return None
     folder = _model_dir(spec)
     if all(_matches(folder / item.name, item.sha256, item.size) for item in spec.files):

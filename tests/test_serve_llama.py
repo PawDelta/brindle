@@ -49,10 +49,12 @@ def test_llama_server_lifecycle(tmp_path, monkeypatch, db):
     monkeypatch.setattr(serve.spawn, "start", start)
     monkeypatch.setattr(client, "_opener", lambda **kw: SimpleNamespace(open=open_url))
     assert serve.needed(None, RepoConfig())
-    serve.ensure(None, RepoConfig(), parallel=2)
-    serve.ensure(None, RepoConfig(), parallel=2)
+    cfg = RepoConfig(local_runtime_context_tokens=4096, local_runtime_parallel=2)
+    serve.ensure(None, cfg)
+    serve.ensure(None, cfg)
     argv, = launched
-    assert argv[argv.index("--ctx-size") + 1] == "16384"
+    assert argv[argv.index("--ctx-size") + 1] == "8192"
+    assert argv[argv.index("--parallel") + 1] == "2"
     assert serve.started_servers() == {host: 4242}
     endpoint = runner.endpoint_for(profile)
     assert serve.llama_key() not in repr(endpoint)

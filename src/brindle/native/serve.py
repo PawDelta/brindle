@@ -352,7 +352,7 @@ def needed(repo_root: str | None, cfg: RepoConfig) -> list[Server]:
 
 
 def ensure(repo_root: str | None, cfg: RepoConfig, *, log: Path | None = None,
-           parallel: int = 1) -> list[str]:
+           parallel: int | None = None) -> list[str]:
     """Start what's needed and warm every model. Returns one line per thing
     done, for the log; nothing is printed. Meant to run detached (``brindle
     _local-models``), since loading a model takes a while."""
@@ -365,8 +365,8 @@ def ensure(repo_root: str | None, cfg: RepoConfig, *, log: Path | None = None,
             from brindle.local_setup import DEFAULT_CONTEXT_TOKENS
 
             try:
-                proc = start_llama(server, context_tokens=server.context_tokens or DEFAULT_CONTEXT_TOKENS,
-                                   parallel=parallel)
+                context, slots = llama_settings(cfg, server.context_tokens or DEFAULT_CONTEXT_TOKENS)
+                proc = start_llama(server, context_tokens=context, parallel=slots if parallel is None else parallel)
             except ValueError as e:
                 lines.append(f"{server.host}: {e}")
             except (OSError, subprocess.SubprocessError):
@@ -396,6 +396,17 @@ def ensure(repo_root: str | None, cfg: RepoConfig, *, log: Path | None = None,
             else:
                 lines.append(f"{server.host}: couldn't load {model}; is it pulled? `ollama pull {model}`")
     return lines
+
+
+def llama_settings(cfg: RepoConfig, default_context: int) -> tuple[int, int]:
+    """Resolve per-agent context and simultaneous slots for the next launch."""
+    context = cfg.local_runtime_context_tokens
+    slots = cfg.local_runtime_parallel
+    if context is None:
+        context = default_context
+    if type(context) is not int or context < 1 or type(slots) is not int or slots < 1:
+        raise ValueError("Local runtime context and parallel slots must be positive integers")
+    return context, slots
 
 
 PS_SECONDS = 5
@@ -475,14 +486,17 @@ def hosts_in_use(db) -> set[str]:
     panes = tmux.list_panes()
     now = time.time()
     repos: set[str] = set()
+    hosts: set[str] = set()
     for a in db.list_agents():
+        if a.provider == "native" and a.profile in runtime.PROFILES:
+            if a.status not in ("paused", "done") and (agents.is_alive(a, panes) or now - a.created_at < START_GRACE):
+                hosts.add(_host(llama_base_url()))
         if a.mode != "interactive" or a.parent_id or a.status in ("paused", "done"):
             continue
         if agents.is_alive(a, panes) or now - a.created_at < START_GRACE:
             ws = db.get_workspace(a.workspace_id)
             if ws:
                 repos.add(ws.repo_root)
-    hosts: set[str] = set()
     for repo in repos:
         try:
             hosts.update(s.host for s in local_servers(repo))

@@ -1275,9 +1275,12 @@ def profile_rules_for(name: str, repo_root: str | None = None):
 
 
 def profile_names(repo_root: str | None = None) -> list[str]:
-    """Every profile file name (without ``.md``) in the lookup order's
-    directories and the built-ins, each once."""
+    """Profile names in the lookup directories and enabled built-ins."""
+    from brindle.native import runtime
+
     names = set(_builtin_names("brindle.builtin_agents"))
+    if not runtime.enabled(repo_root):
+        names.difference_update(runtime.PROFILES)
     names.update(_org_names("profile"))
     for d in _search_dirs(repo_root):
         if d.is_dir():

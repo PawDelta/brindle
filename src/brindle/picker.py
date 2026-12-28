@@ -192,11 +192,15 @@ def pick_row(title: str, rows: list[str], actions: dict[str, str], *, key: Calla
             return None
 
 
-def _setup_worker_model(m, *, is_ready, cli_setup, local_setup, read_secret, echo) -> bool:
-    """Make ``m`` ready to run if it isn't: sign its CLI in, set Ollama up
-    with the model, or take and check an API key. True when it can run."""
+def _setup_worker_model(m, *, is_ready, cli_setup, local_setup, runtime_setup, read_secret, echo) -> bool:
+    """Set up the selected model's CLI, local server or API key."""
     from brindle import key_check, keystore, worker_models
 
+    if m.how == worker_models.RUNTIME:
+        res = runtime_setup()
+        if not res:
+            echo(f"✗ {res.reason}. Keeping the current worker routing.")
+        return bool(res)
     if is_ready(m):
         return True
     if m.how == worker_models.CLI:
@@ -221,7 +225,8 @@ def _setup_worker_model(m, *, is_ready, cli_setup, local_setup, read_secret, ech
 
 
 def workers_screen(acc=None, *, key: Callable[[], str] | None = None, is_ready=None, cli_setup=None,
-                   local_setup=None, read_secret=None, echo: Callable[..., None] = typer.echo) -> None:
+                   local_setup=None, runtime_setup=None, read_secret=None,
+                   echo: Callable[..., None] = typer.echo) -> None:
     """Pick a model for each task size (light, medium, heavy): only the ones
     ``acc`` allows, grouped by how they run. One that isn't ready is set up
     first; the pick is saved as ``routing_<size>`` in the user config."""
@@ -229,7 +234,7 @@ def workers_screen(acc=None, *, key: Callable[[], str] | None = None, is_ready=N
 
     from brindle import doctor, worker_models
     from brindle import local_setup as local
-    from brindle.config import set_user, user_settings
+    from brindle.config import KEEP_SETTING, set_user, update_user, user_settings
     from brindle.pro import team_policy
 
     acc = acc or team_policy.access(os.getcwd())
@@ -241,6 +246,7 @@ def workers_screen(acc=None, *, key: Callable[[], str] | None = None, is_ready=N
     cli_setup = cli_setup or sign_in
     local_setup = local_setup or (lambda model: local.setup_model(
         model, say=echo, ask=lambda p: typer.confirm(p.replace(" [y/N]", "").strip(), default=False)))
+    runtime_setup = runtime_setup or (lambda: local.setup_runtime(os.getcwd(), say=echo))
     read_secret = read_secret or (lambda name: typer.prompt(f"Paste the key for {name} (hidden; Enter to cancel)",
                                                             hide_input=True, default="", show_default=False))
     while True:
@@ -276,7 +282,14 @@ def workers_screen(acc=None, *, key: Callable[[], str] | None = None, is_ready=N
         elif k.isdigit() and 1 <= int(k) <= len(ordered):
             m = ordered[int(k) - 1]
             if _setup_worker_model(m, is_ready=is_ready, cli_setup=cli_setup, local_setup=local_setup,
-                                   read_secret=read_secret, echo=echo):
+                                   runtime_setup=runtime_setup, read_secret=read_secret, echo=echo):
+                if m.how == worker_models.RUNTIME:
+                    if not worker_models.allowed(team_policy.access(os.getcwd()), m, os.getcwd()):
+                        echo("✗ The runtime choice is no longer allowed by your team policy.")
+                        continue
+                    setting = f"routing_{tier}"
+                    update_user(setting, lambda now: m.id if now == picks.get(setting) else KEEP_SETTING)
+                    continue
                 worker_models.ensure_profile(m)
                 set_user(f"routing_{tier}", m.id)
 

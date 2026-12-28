@@ -259,3 +259,21 @@ and saved picks are re-checked at every launch. Enterprise orgs can also pin the
 route workers run on and disallow personal API keys. See `brindle account org
 policy` for the policy that applies to you, and "Managed models" in the README
 for the details.
+
+## Brindle's local runtime on Mac
+
+On Apple Silicon, open `brindle -s`, press `w`, and choose **Qwen3.8 27B**
+under **local (brindle llama.cpp)** for light tasks. It needs at least 32 GiB
+of unified memory. Brindle downloads and verifies the engine and model, then
+starts the server on loopback. If setup fails, the picker shows the reason
+and keeps your current routing.
+
+Use `review.qwen3.8-27b` as `review_profile` to opt into local reviews after
+setup. For review-only use, set `"local_runtime": true` in your repo or user
+config. The developer and reviewer profiles have hosted fallbacks.
+
+Set `local_runtime_context_tokens` (tokens per agent) and
+`local_runtime_parallel` (simultaneous agents) in repo or user config to
+size the next server launch. Higher values require more memory. To turn it
+off, reset the worker pick to **built-in**, restore your previous review
+profile, and remove any explicit `local_runtime` opt-in.
