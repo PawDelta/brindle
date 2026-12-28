@@ -3569,7 +3569,7 @@ class DB:
             with self.tx() as c:
                 if self._has_schema_object("person_model_grants"):
                     c.execute("INSERT INTO repo_model_grants "
-                              "SELECT w.repo_root, g.profile, g.words<>'', g.said_at "
+                              "SELECT path_key(w.repo_root), g.profile, g.words<>'', g.said_at "
                               "FROM person_model_grants g JOIN agents a ON a.id=g.root_id "
                               "JOIN workspaces w ON w.id=a.workspace_id "
                               "WHERE 1 "

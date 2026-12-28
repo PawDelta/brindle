@@ -14,7 +14,7 @@ import re
 from functools import lru_cache
 from pathlib import Path
 
-from brindle import config, model_names, profiles, repos, visual_offers, visuals
+from brindle import config, model_names, paths, profiles, repos, visual_offers, visuals
 from brindle.db import DB, Milestone
 
 REQUESTED = "Requested by the person"
@@ -164,7 +164,7 @@ def note_person_words(c, root_id: str, text: str, at: float) -> None:
     if len(text) > visual_offers.MAX_KEPT_CHARS or visuals.secret_finding(text, "the message"):
         return
     c.executemany("INSERT INTO repo_model_grants (repo_root, profile, granted, said_at) "
-                  "SELECT w.repo_root, ?, ?, ? FROM agents a JOIN workspaces w ON w.id=a.workspace_id "
+                  "SELECT path_key(w.repo_root), ?, ?, ? FROM agents a JOIN workspaces w ON w.id=a.workspace_id "
                   "WHERE a.id=? ON CONFLICT(repo_root, profile) DO UPDATE SET "
                   "granted=excluded.granted, said_at=excluded.said_at "
                   "WHERE excluded.said_at>said_at OR (excluded.said_at=said_at AND excluded.granted=0)",
@@ -183,9 +183,13 @@ def named_model(profile: str | None, repo_root: str | None) -> str | None:
 
 def standing(db: DB, repo_root: str | None, profile: str) -> bool:
     """Read the repo's current typed authorization, including on an existing session."""
-    return repo_root is not None and db.conn.execute(
-        "SELECT 1 FROM repo_model_grants WHERE repo_root=? AND profile=? AND granted=1",
-        (repo_root, profile)).fetchone() is not None
+    if repo_root is None:
+        return False
+    row = db.conn.execute(
+        f"SELECT granted FROM repo_model_grants WHERE {paths.sql_same('repo_root')} AND profile=? "
+        "ORDER BY said_at DESC, granted ASC LIMIT 1",
+        (paths.sql_arg(repo_root), profile)).fetchone()
+    return bool(row and row["granted"])
 
 
 def standing_fable(db: DB, repo_root: str | None, tier: str | None) -> bool:

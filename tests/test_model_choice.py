@@ -80,6 +80,20 @@ def test_standing_model_choice_migrates_legacy_sessions(db, repo, boss):
         model_choice.check(db, "second", str(repo), "dev.claude-opus", None)
 
 
+@pytest.mark.variant("Windows repo spellings share one grant and withdrawal")
+def test_standing_model_choice_windows_repo_spelling(db, boss, monkeypatch):
+    from brindle import model_choice, paths
+
+    monkeypatch.setattr(paths, "windows", lambda: True)
+    with db.tx() as c:
+        c.execute("UPDATE workspaces SET repo_root=? WHERE id=?", ("C:/Projects/Repo", boss.id))
+        model_choice.note_person_words(c, "boss", "Use Fable", 1)
+        assert model_choice.standing(db, r"c:\projects\repo", "dev.claude-fable")
+        c.execute("UPDATE workspaces SET repo_root=? WHERE id=?", (r"c:\projects\repo", boss.id))
+        model_choice.note_person_words(c, "boss", "Stop using Fable", 2)
+        assert not model_choice.standing(db, "C:/Projects/Repo", "dev.claude-fable")
+
+
 @pytest.mark.parametrize("send", [
     chat_send,
     pytest.param(message_agent, marks=pytest.mark.variant("the queued send path records on its own")),
