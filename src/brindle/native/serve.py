@@ -31,8 +31,10 @@ import subprocess
 import time
 import urllib.error
 import urllib.request
+from contextlib import ExitStack
 from dataclasses import dataclass, field
 from pathlib import Path
+from typing import Callable
 from urllib.parse import urlparse
 
 from brindle import filelock, pidctl, private_file, spawn
@@ -172,6 +174,15 @@ def llama_key() -> str | None:
     return key
 
 
+def llama_get(path: str, timeout: float):
+    from brindle.native.client import _opener
+
+    request = urllib.request.Request(_host(llama_base_url()) + path, headers={"Accept": "application/json"})
+    if key := llama_key():
+        request.add_unredirected_header("Authorization", f"Bearer {key}")
+    return _opener(loopback=True).open(request, timeout=timeout)
+
+
 def llama_model_resident(model: str) -> bool:
     """Credit the model only while the server we recorded still holds it."""
     from brindle import procs
@@ -306,15 +317,21 @@ def wait_reachable(
     server: Server, timeout: float = START_TIMEOUT,
     step: float = 0.5, *, proc: subprocess.Popen | None = None,
 ) -> bool:
-    deadline = time.monotonic() + timeout
     require_model = is_llama(server.host)
+    return _wait_for(lambda: reachable(server, require_model=require_model), timeout, step,
+                     stopped=lambda: proc is not None and proc.poll() is not None)
+
+
+def _wait_for(check: Callable[[], bool], timeout: float, step: float, *,
+              stopped: Callable[[], bool] = lambda: False) -> bool:
+    deadline = time.monotonic() + timeout
     while time.monotonic() < deadline:
-        if proc is not None and proc.poll() is not None:
+        if stopped():
             return False
-        if reachable(server, require_model=require_model):
+        if check():
             return True
         time.sleep(step)
-    return reachable(server, require_model=require_model)
+    return check()
 
 
 def warm(server: Server, model: str, timeout: float = WARM_TIMEOUT) -> bool:
@@ -415,23 +432,32 @@ def llama_settings(cfg: RepoConfig, default_context: int) -> tuple[int, int]:
 
 
 def llama_prompt_budget(requested: int) -> int:
-    """Cap the requested prompt budget at the running server's per-slot context."""
-    from brindle.native.client import _opener
+    """Before fitting a prompt, wait for the server to report its live context."""
+    from brindle.native.client import ClientError
 
-    url = _host(llama_base_url()) + "/props"
-    try:
-        request = urllib.request.Request(url)
-        if key := llama_key():
-            request.add_unredirected_header("Authorization", f"Bearer {key}")
-        with _opener(loopback=True).open(request, timeout=PROBE_SECONDS) as response:
-            window = json.load(response)["default_generation_settings"]["n_ctx"]
-    except urllib.error.HTTPError as e:
-        e.close()
-        raise ValueError("Could not read llama-server's active context size") from None
-    except (OSError, ValueError, KeyError, TypeError):
-        raise ValueError("Could not read llama-server's active context size") from None
-    if type(window) is not int or window <= CONTEXT_HEADROOM:
-        raise ValueError("llama-server's active context is too small for the reply reserve")
+    window = 0
+
+    def read_slot() -> bool:
+        nonlocal window
+        try:
+            with llama_get("/props", PROBE_SECONDS) as response:
+                reported = json.load(response)["default_generation_settings"]["n_ctx"]
+        except urllib.error.HTTPError as e:
+            e.close()
+            if e.code == 503:
+                return False
+            raise ClientError(f"Could not read llama-server's active context size (HTTP {e.code})") from None
+        except OSError:
+            return False
+        except (ValueError, KeyError, TypeError):
+            raise ClientError("Could not read llama-server's active context size") from None
+        if type(reported) is not int or reported <= CONTEXT_HEADROOM:
+            raise ClientError("llama-server's active context is too small for the reply reserve")
+        window = reported
+        return True
+
+    if not _wait_for(read_slot, WARM_TIMEOUT, 0.5):
+        raise ClientError("llama-server did not report its context size before the model load deadline")
     return min(requested, window - CONTEXT_HEADROOM)
 
 
@@ -537,13 +563,13 @@ def stop_unused(db, grace: float = 5.0) -> list[str]:
     if not pids_path().exists():
         return []
     try:
-        with filelock.locked(_server_lock(), blocking=False):
-            return _stop_unused(db, grace)
+        with filelock.locked(_server_lock(), blocking=False), ExitStack() as locks:
+            return _stop_unused(db, grace, locks)
     except BlockingIOError:
         return []
 
 
-def _stop_unused(db, grace: float) -> list[str]:
+def _stop_unused(db, grace: float, locks: ExitStack) -> list[str]:
     from brindle import procs
 
     records = _records()
@@ -563,8 +589,7 @@ def _stop_unused(db, grace: float) -> list[str]:
                 # Setup holds this until the server has loaded its model. Never
                 # wait for it while holding the server record lock.
                 try:
-                    with filelock.locked(llama_setup_lock(), blocking=False):
-                        pass
+                    locks.enter_context(filelock.locked(llama_setup_lock(), blocking=False))
                 except BlockingIOError:
                     continue
                 if host in hosts_in_use(db):

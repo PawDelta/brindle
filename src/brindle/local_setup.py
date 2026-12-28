@@ -391,7 +391,7 @@ def setup_runtime(
         return _fallback(model, f"Could not download or verify {model}")
 
     try:
-        with filelock.locked(serve.llama_setup_lock()):
+        with filelock.locked(serve.llama_setup_lock(), shared=True):
             context, parallel = settings()
             proc = serve.start_llama(server, context_tokens=context, parallel=parallel)
             if serve.wait_reachable(server, serve.WARM_TIMEOUT, proc=proc):

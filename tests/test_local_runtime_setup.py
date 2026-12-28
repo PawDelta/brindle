@@ -2,7 +2,7 @@ import io
 import urllib.error
 from types import SimpleNamespace
 
-from brindle import local_setup, picker, profiles, worker_models
+from brindle import config, local_setup, picker, profiles, worker_models
 from brindle.config import load_repo_config, set_repo, set_user, user_settings
 from brindle.db import Agent, Workspace
 from brindle.native import client, runner, runtime, serve
@@ -62,6 +62,13 @@ def test_picker_sets_up_the_runtime_before_saving_routing(db, repo, monkeypatch)
     monkeypatch.setattr(serve, "_is_llama_server", lambda pid: True)
     monkeypatch.setattr(serve, "_stop_group", lambda *args: True)
     monkeypatch.setattr(client, "_opener", lambda **kw: SimpleNamespace(open=open_url))
+    update_user = config.update_user
+
+    def save_after_sweep(*args, **kw):
+        swept.append(serve.stop_unused(db))
+        return update_user(*args, **kw)
+
+    monkeypatch.setattr(config, "update_user", save_after_sweep)
     assert not any(serve.is_llama(s.host) for s in serve.local_servers(root))
     picks = worker_models.offered(acc, "light", root)
     ordered = [m.id for how in worker_models.HOW for m in picks if m.how == how]
@@ -78,7 +85,7 @@ def test_picker_sets_up_the_runtime_before_saving_routing(db, repo, monkeypatch)
     assert any(line.startswith("✗") for line in output)
     pick()
     assert user_settings()["routing_light"] == "claude-haiku"
-    assert swept == [[]] and serve.started_servers()
+    assert swept == [[], []] and serve.started_servers()
     pick()
     assert weights == [runtime.PREFERRED_MODEL]
     assert user_settings()["routing_light"] == runtime.PICK_ID
@@ -119,23 +126,36 @@ def test_runner_caps_prompt_budget_at_the_live_slot_size(db, repo, monkeypatch):
     root = str(repo)
     set_repo(repo, "local_runtime_context_tokens", 64_000)
     db.add_workspace(Workspace("ws", root, "feature", "worktree", "feature", None, root, None, "", 0))
-    db.add_agent(Agent("worker", "ws", runtime.DEVELOPER_PROFILE, "native", None, "assign", "idle", "", None, 0))
+    db.add_agent(Agent("worker", "ws", runtime.DEVELOPER_PROFILE, "native", None, "assign", "idle", "", "reported", 0))
     monkeypatch.setattr("brindle.agents._profile_for", lambda *args: profiles.load_profile(runtime.DEVELOPER_PROFILE))
     monkeypatch.setattr("brindle.agents._check_launch_model", lambda *args: None)
 
+    windows = iter((None, 40_192, 24_192))
+
     def open_url(request, **kw):
         assert request.full_url == serve.llama_base_url().removesuffix("/v1") + "/props"
-        return io.BytesIO(b'{"default_generation_settings": {"n_ctx": 40192}}')
+        window = next(windows)
+        if window is None:
+            raise urllib.error.HTTPError(request.full_url, 503, "loading", {}, None)
+        return io.BytesIO(f'{{"default_generation_settings": {{"n_ctx": {window}}}}}'.encode())
 
     monkeypatch.setattr(client, "_opener", lambda **kw: SimpleNamespace(open=open_url))
-    loops = []
+    monkeypatch.setattr(serve, "_wait_for", lambda check, *args: check() or check(), raising=False)
+    stops = iter(("length", "stop"))
+    monkeypatch.setattr(client.Client, "complete",
+                        lambda *a, **kw: client.Reply(text="Task response", tool_calls=[], stop_reason=next(stops)))
+    budget = serve.llama_prompt_budget
+    budgets = []
 
-    class RecordLoop(runner.NativeAgent):
-        def __init__(self, *args, **kwargs):
-            super().__init__(*args, **kwargs)
-            loops.append(self)
+    def record_budget(requested):
+        result = budget(requested)
+        budgets.append(result)
+        return result
 
-    monkeypatch.setattr(runner, "NativeAgent", RecordLoop)
+    monkeypatch.setattr(serve, "llama_prompt_budget", record_budget)
     assert runner.run_native(db, "worker", exit_when_idle=True) == 0
-    loop, = loops
-    assert loop.config.context_tokens == 32_000
+    assert not budgets
+    db.enqueue("worker", "First task", None)
+    assert runner.run_native(db, "worker", exit_when_idle=True) == 0
+    assert budgets == [32_000, 16_000]
+    assert db.pending_count("worker") == 0

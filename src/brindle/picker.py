@@ -192,15 +192,10 @@ def pick_row(title: str, rows: list[str], actions: dict[str, str], *, key: Calla
             return None
 
 
-def _setup_worker_model(m, *, is_ready, cli_setup, local_setup, runtime_setup, read_secret, echo) -> bool:
+def _setup_worker_model(m, *, is_ready, cli_setup, local_setup, read_secret, echo) -> bool:
     """Set up the selected model's CLI, local server or API key."""
     from brindle import key_check, keystore, worker_models
 
-    if m.how == worker_models.RUNTIME:
-        res = runtime_setup()
-        if not res:
-            echo(f"✗ {res.reason}. Keeping the current worker routing.")
-        return bool(res)
     if is_ready(m):
         return True
     if m.how == worker_models.CLI:
@@ -232,9 +227,10 @@ def workers_screen(acc=None, *, key: Callable[[], str] | None = None, is_ready=N
     first; the pick is saved as ``routing_<size>`` in the user config."""
     import os
 
-    from brindle import doctor, worker_models
+    from brindle import doctor, filelock, worker_models
     from brindle import local_setup as local
     from brindle.config import KEEP_SETTING, set_user, update_user, user_settings
+    from brindle.native import serve
     from brindle.pro import team_policy
 
     acc = acc or team_policy.access(os.getcwd())
@@ -281,23 +277,26 @@ def workers_screen(acc=None, *, key: Callable[[], str] | None = None, is_ready=N
             set_user(f"routing_{tier}", None)
         elif k.isdigit() and 1 <= int(k) <= len(ordered):
             m = ordered[int(k) - 1]
-            if _setup_worker_model(m, is_ready=is_ready, cli_setup=cli_setup, local_setup=local_setup,
-                                   runtime_setup=runtime_setup, read_secret=read_secret, echo=echo):
-                if m.how == worker_models.RUNTIME:
-                    if not worker_models.allowed(team_policy.access(os.getcwd()), m, os.getcwd()):
-                        echo("✗ The runtime choice is no longer allowed by your team policy.")
-                        continue
-                    setting = f"routing_{tier}"
-
-                    def save_runtime_pick(now):
-                        if now == picks.get(setting):
-                            return m.id
-                        return KEEP_SETTING
-
-                    update_user(setting, save_runtime_pick)
-                    if user_settings().get(setting) != m.id:
-                        echo("Worker routing changed during setup. The new routing was kept.")
+            if m.how == worker_models.RUNTIME:
+                setting = f"routing_{tier}"
+                try:
+                    with filelock.locked(serve.llama_setup_lock(), shared=True):
+                        res = runtime_setup()
+                        if not res:
+                            echo(f"✗ {res.reason}. Keeping the current worker routing.")
+                            continue
+                        if not worker_models.allowed(team_policy.access(os.getcwd()), m, os.getcwd()):
+                            echo("✗ The runtime choice is no longer allowed by your team policy.")
+                            continue
+                        update_user(setting, lambda now: m.id if now == picks.get(setting) else KEEP_SETTING)
+                except OSError:
+                    echo("✗ Could not finish local runtime setup. Check the runtime and settings directories.")
                     continue
+                if user_settings().get(setting) != m.id:
+                    echo("Worker routing changed during setup. The new routing was kept.")
+                continue
+            if _setup_worker_model(m, is_ready=is_ready, cli_setup=cli_setup, local_setup=local_setup,
+                                   read_secret=read_secret, echo=echo):
                 worker_models.ensure_profile(m)
                 set_user(f"routing_{tier}", m.id)
 

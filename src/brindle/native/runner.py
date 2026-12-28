@@ -229,7 +229,6 @@ def _probe_models(endpoint: Endpoint, timeout: float) -> tuple[bool, list[str] |
     import urllib.request
 
     from brindle.native import serve
-    from brindle.native.client import _opener
 
     base = endpoint.base_url.rstrip("/")
     url = base + ("/models" if base.endswith("/v1") else "/v1/models")
@@ -238,13 +237,12 @@ def _probe_models(endpoint: Endpoint, timeout: float) -> tuple[bool, list[str] |
         headers["Authorization"] = f"Bearer {endpoint.api_key}"
         headers["x-api-key"] = endpoint.api_key
     try:
-        request = urllib.request.Request(url, headers=headers)
-        open_url = urllib.request.urlopen
         if serve.is_llama(base):
-            open_url = _opener(loopback=True).open
-            if key := serve.llama_key():
-                request.add_unredirected_header("Authorization", f"Bearer {key}")
-        with open_url(request, timeout=timeout) as resp:
+            response = serve.llama_get("/v1/models", timeout)
+        else:
+            request = urllib.request.Request(url, headers=headers)
+            response = urllib.request.urlopen(request, timeout=timeout)
+        with response as resp:
             body = resp.read().decode("utf-8", "replace")
     except urllib.error.HTTPError as e:
         e.close()
@@ -554,10 +552,10 @@ def _run_native(db: DB, agent_id: str, resume: str | None, poll: float,
                                    profile if agent.mode in agents.REPORTING_MODES else None)
         endpoint = endpoint_for(profile)
         context_tokens = profile.context_tokens or DEFAULT_CONTEXT_TOKENS
-        if serve.is_llama(endpoint.base_url):
+        llama = serve.is_llama(endpoint.base_url)
+        if llama:
             context_tokens, _ = serve.llama_settings(
                 workspace_config(ws, session=agent.mode == "interactive"), context_tokens)
-            context_tokens = serve.llama_prompt_budget(context_tokens)
     except (agents.AgentError, ValueError) as e:
         print(f"brindle: {e}", flush=True)
         db.set_status(agent_id, "idle")
@@ -619,6 +617,7 @@ def _run_native(db: DB, agent_id: str, resume: str | None, poll: float,
         policy=lambda tool, args: permission_decision(db, agent_id, ws, tool, args),
         app=lambda request_id, tool, args, keepable: ask_app(db, agent_id, ws, request_id, tool, args, keepable),
         allowed=lambda: asks.allowed(ws.repo_root, profile_name),
+        prompt_budget=(lambda: serve.llama_prompt_budget(context_tokens)) if llama else None,
         agent_id=agent_id,
     )
     recovery = db.mark(agent_id, NATIVE_RECOVERY)
