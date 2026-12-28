@@ -605,13 +605,13 @@ class Client:
                                          method="POST")
             auth = req.get_header("Authorization", "") if llama else ""
             key = auth.removeprefix("Bearer ")
-            if llama:
-                _, served = runner.llama_status(self.endpoint, serve.PROBE_SECONDS)
-                if served is False:
-                    raise ClientError(f"the running llama-server does not serve {self.endpoint.model}")
-                if served is None:
-                    raise ClientError(f"could not verify that llama-server is serving {self.endpoint.model}")
             try:
+                if llama:
+                    _, served = runner.llama_status(self.endpoint, serve.PROBE_SECONDS)
+                    if served is False:
+                        raise ClientError(f"the running llama-server does not serve {self.endpoint.model}")
+                    if served is None:
+                        raise urllib.error.URLError(f"llama-server model {self.endpoint.model} is unverified")
                 opener = _opener(loopback=True) if llama else _opener()
                 with opener.open(req, timeout=self.endpoint.timeout) as resp:
                     if read is not None:

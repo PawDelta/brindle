@@ -152,3 +152,24 @@ def test_llama_rejects_a_different_served_alias_without_replacing_the_server(tmp
     with pytest.raises(client.ClientError):
         Client(client.Endpoint(base, "tiny"))._post({})
     assert not launches and not sent
+
+
+def test_llama_sends_the_request_after_the_model_finishes_loading(tmp_path, monkeypatch):
+    monkeypatch.setenv("BRINDLE_HOME", str(tmp_path))
+    calls = []
+    backoffs = []
+
+    def open_url(request, **kw):
+        calls.append(request.get_method())
+        if not backoffs:
+            raise urllib.error.HTTPError(request.full_url, 503, "loading", {}, None)
+        if request.get_method() == "GET":
+            return io.BytesIO(b'{"data": [{"id": "tiny"}]}')
+        return io.BytesIO(b'{"choices": [{"message": {"content": "ready"}}]}')
+
+    monkeypatch.setattr(client, "_opener", lambda **kw: SimpleNamespace(open=open_url))
+    endpoint = client.Endpoint(serve.llama_base_url(), "tiny")
+    reply = Client(endpoint, backoffs.append).complete(None, [], [])
+    assert reply.text == "ready"
+    assert calls == ["GET", "GET", "POST"]
+    assert backoffs

@@ -638,8 +638,8 @@ def _local_models_detached(repo_root: str) -> None:
     if not pending:
         return
     who = ", ".join(sorted({n for s in pending for n in s.profiles}))
-    engines = {"llama-server" if serve.is_llama(s.host) else "ollama" for s in pending}
-    typer.echo(f"  local models: starting {' and '.join(sorted(engines))} in the background "
+    actions = {"checking llama-server" if serve.is_llama(s.host) else "starting ollama" for s in pending}
+    typer.echo(f"  local models: {' and '.join(sorted(actions))} in the background "
                f"for {who} (log: {serve.log_path()})")
     subprocess.Popen([*brindle_invocation(), "_local-models", "--repo", repo_root], start_new_session=True,
                      stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
