@@ -423,7 +423,7 @@ export function SignOffSheet({ version, rows, count }: {
           <span className={`${label} text-[11px]`}>{`Approvals on ${version}`}</span>
           {count && <small className="text-[11px] text-ink-3">{count.signed} of {count.required} required</small>}
         </h3>
-        {rows.length === 0 && <span className="text-ink-3">Nobody has been asked to approve yet.</span>}
+        {rows.length === 0 && <span className="text-ink-3">No approvals to show.</span>}
         {(["required", "optional"] as const).map(group => <div key={group} data-group={group} className="grid gap-2">
           <div className="text-[11.5px]"><b>{group === "required" ? "Required" : "Optional"}</b><span className="text-ink-3"> · {group === "required" ? "the build waits for them" : "recorded, never hold the build"}</span></div>
         {rows.filter(r => r.required === (group === "required")).map((r) => (

@@ -178,7 +178,7 @@ export function DocPresence({ client, visual, isAuthor, name, onState, onCapabil
     ? { ...state.version, approvalNumber: approvalNumber === undefined ? state.version.approvalNumber : approvalNumber }
     : { id: 0, writers: [], signOffs: [], snapshot: "" };
   const strip = state?.lock === "sign_off"
-    ? <LockStrip version={lockedVersion} author={author} writers={lockedVersion.writers} isAuthor={isAuthor} connected={connected} refused={refused} onReopen={reopen} onNewDraft={newDraft} onHistory={onHistory} asBuilt={asBuilt} />
+    ? <LockStrip version={lockedVersion} localDraft={approvalNumber === null} author={author} writers={lockedVersion.writers} isAuthor={isAuthor} connected={connected} refused={refused} onReopen={reopen} onNewDraft={newDraft} onHistory={onHistory} asBuilt={asBuilt} />
     : state?.lock === "author_offline"
       ? <OfflineStrip author={author} />
       : mode === "editing" || isAuthor || refused

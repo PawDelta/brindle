@@ -111,26 +111,30 @@ def remember_revision(c: Connection, sub: str, doc: str, rev: int, view: dict, *
     ).rowcount)
 
 
-def _reconcile(c: Connection, row: Row, remaining: dict[int, dict] | None, now: float) -> bool:
+def _reconcile(c: Connection, row: Row, remaining: dict[int, dict] | None, now: float, view: dict) -> bool:
     # A response for an older request must never touch its replacement.
     where = " WHERE owner=? AND org_id IS ? AND doc_id=? AND thread_id=? AND checked_at=?"
     key = (row["owner"], row["org_id"], row["doc_id"], row["thread_id"], row["checked_at"])
+    # Older Library replies had only a revision. Repair the stored label when
+    # the same outstanding request can now be matched to an approval number.
+    number = shared_docs.approval_number(view.get("versions"), row["rev"]) if remaining else None
+    version = number or row["version"]
     if remaining is None or row["thread_id"] in remaining:
-        c.execute("UPDATE inbox_revision_waits SET checked_at=?" + where, (now, *key))
-        return False
+        updated = c.execute("UPDATE inbox_revision_waits SET version=?, checked_at=?" + where, (version, now, *key))
+        return bool(updated.rowcount and version != row["version"])
     if not remaining:
         return bool(c.execute("DELETE FROM inbox_revision_waits" + where, key).rowcount)
     thread = _newest_request(remaining)
     return bool(c.execute(
-        "UPDATE inbox_revision_waits SET thread_id=?, sent_at=?, requested=?, checked_at=?" + where,
-        (thread["id"], thread["at"], _requested_text(thread), now, *key),
+        "UPDATE inbox_revision_waits SET thread_id=?, sent_at=?, requested=?, version=?, checked_at=?" + where,
+        (thread["id"], thread["at"], _requested_text(thread), version, now, *key),
     ).rowcount)
 
 
 def confirm_signoff(c: Connection, sub: str, doc: str, rev: int, view: dict, *, org_id: str | None) -> bool:
     row = c.execute("SELECT * FROM inbox_revision_waits WHERE owner=? AND org_id IS ? AND doc_id=? AND rev=?",
                     (sub, org_id, doc, rev)).fetchone()
-    return row is not None and _reconcile(c, row, _remaining_requests(view, sub, rev), time.time())
+    return row is not None and _reconcile(c, row, _remaining_requests(view, sub, rev), time.time(), view)
 
 
 def refresh(db: DB, signed, *, org_id: str | None = None, changed: bool, now: float | None = None) -> None:
@@ -155,7 +159,7 @@ def refresh(db: DB, signed, *, org_id: str | None = None, changed: bool, now: fl
             remaining = _remaining_requests(view, sub, row["rev"])
         elif lost:
             remaining = {}
-        shelf_changed |= _reconcile(db.conn, row, remaining, now)
+        shelf_changed |= _reconcile(db.conn, row, remaining, now, view)
     if shelf_changed:
         bus.publish(db, inbox_team.CHANGED)
 

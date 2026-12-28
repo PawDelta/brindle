@@ -1728,7 +1728,9 @@ function DesignDocBody({ source, author, teammate: receivedTeammate, plan: recei
 
   // The sign-off sheet, under the decisions: once a version is frozen (or for a doc reviewed without live text).
   const sheetGate = draftOnScreen ? null : gate;
-  const sheetRows: SignOffRow[] = (draftOnScreen ? [] : signers).map((r) => ({
+  const sheetRows: SignOffRow[] = draftOnScreen ? (receivedPlan.draft_reviewers ?? []).map(({ sub, required }) => ({
+    key: sub, who: nameOf(sub), name: personName(nameOf(sub)), required, state: "waiting",
+  })) : signers.map((r) => ({
     key: r.sub!, who: r.you ? "person" : nameOf(r.sub!), name: r.you ? "You" : personName(nameOf(r.sub!)), required: r.required,
     state: r.status === "signed_off" ? "signed" : r.status === "changes_requested" ? "changes" : r.status === "waived" ? "waived" : "waiting",
     pickedAfter: r.picked_after != null,
@@ -1766,12 +1768,11 @@ function DesignDocBody({ source, author, teammate: receivedTeammate, plan: recei
   // a draft, Approve the version out for approval, and Build the approved latest version.
   const solo = !receivedPlan.needs_approvers && (!gate || (gate.state === "ready" && gate.required === 0));
   const oneStep = solo && !author?.buildElsewhere;
-  const nextStep: "ask" | "approve" | "build" | "approve-build" | null = readOnly || teammate || !builds || !open ? null
+  const step: "ask" | "approve" | "build" | "approve-build" | null = readOnly || teammate || !builds || !open ? null
     : phase === "draft" || phase === "paused" ? (oneStep ? "approve-build" : askForApproval ? "ask" : null)
     : phase === "asking" ? (oneStep ? "approve-build" : approveVersion ? "approve" : null)
     : phase === "approved" ? (buildVersion && !author?.buildElsewhere && !receivedPlan.version?.as_built ? "build" : null) : null;
   // Unsent feedback keeps the step on screen, disabled, with its reason: Send back or resolve it first.
-  const step = nextStep;
   const unsentBlocks = unsent && !!step && step !== "ask";
   const approving = step === "approve" || step === "approve-build";
   const gateShut = !!gate && gate.state !== "ready" && gate.state !== "closed";

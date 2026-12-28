@@ -75,8 +75,9 @@ export function LiveStrip({ isAuthor, author, here, reviewers, editing, connecte
   );
 }
 
-export function LockStrip({ version, author, writers, isAuthor, connected, refused, onReopen, onNewDraft, onHistory, asBuilt }: {
+export function LockStrip({ version, localDraft, author, writers, isAuthor, connected, refused, onReopen, onNewDraft, onHistory, asBuilt }: {
   version: NonNullable<LiveDocState["version"]>;
+  localDraft?: boolean;
   author: string;
   writers: string[];
   isAuthor: boolean;
@@ -95,7 +96,9 @@ export function LockStrip({ version, author, writers, isAuthor, connected, refus
   return (
     <section aria-label="Live plan" data-state="sign_off" data-testid="doc-lock-strip" className={`${strip} bg-here-block`}>
       <LockIcon className="text-ink" />
-      <b className="font-semibold" data-testid="doc-version" data-version={version.approvalNumber ?? version.id}>{`${shown} is locked${asBuilt ? "" : " for approval"}`}</b>
+      <b className="font-semibold" data-testid="doc-version" data-version={localDraft ? undefined : version.approvalNumber ?? version.id}>
+        {localDraft ? "The Library copy is locked. Sync the plan to check its approval status." : `${shown} is locked${asBuilt ? "" : " for approval"}`}
+      </b>
       <span className="text-ink-2">
         {`Frozen by ${author || "the author"} · written by `}
         <ul aria-label="Credited writers" className="m-0 inline list-none p-0">

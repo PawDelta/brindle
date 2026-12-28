@@ -108,11 +108,14 @@ it.each([true, false])("uses the desktop approval number for a live freeze with 
   expect(within(screen.getByTestId("plan-signoffs")).getByRole("heading").firstElementChild?.textContent).toMatch(/\b6\b/);
   expect(screen.getByTestId("signoff-Maya")).toBeTruthy();
   // The local read can report a new draft before the live channel drops the last freeze.
-  current = { ...atPhase({ ...plan, rev: 8, gate: null, live: true }, "draft"), version: plan.version };
+  current = { ...atPhase({ ...plan, rev: 8, gate: null, live: true }, "draft"), version: plan.version,
+    draft_reviewers: [{ sub: "Lee", required: true }] };
   await act(async () => view.rerender(read({ ...visual, rev: 8 })));
   await settle();
   expect(screen.getByTestId("plan-version").dataset.state).toBe("draft");
+  expect(screen.getByTestId("doc-version").dataset.version).toBeUndefined();
   expect(screen.queryByTestId("signoff-Maya")).toBeNull();
+  expect(screen.getByTestId("signoff-Lee").dataset.state).toBe("waiting");
 });
 
 it("keeps two readers present without section editors and removes a departing reader", async () => {

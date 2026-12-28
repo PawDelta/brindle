@@ -202,9 +202,11 @@ def test_revision_wait_survives_restart_until_newer_version_is_asked(db, revisio
         assert wait.needs == "revision" and [p.sub for p in wait.waiting_on] == ["ana"]
 
         draft = {**view, "rev": 8, "draft": {"frozen": None}, "active_change_requests": []}
+        # An older Library supplied only revision 7 when the request was recorded.
+        reopened.conn.execute("UPDATE inbox_revision_waits SET version=rev WHERE doc_id=?", (doc,))
         client = SimpleNamespace(call=lambda *_args, **_kw: (200, draft))
         inbox_waiting.refresh(reopened, (client, "me", "token"), changed=True, now=100)
-        assert len(shelf()) == 1
+        assert [i.waiting_approval.version for i in shelf()] == [2]
 
         review_queue._seen["me"] = [{"doc_id": doc, "title": view["title"]}]
         assert shelf() == []

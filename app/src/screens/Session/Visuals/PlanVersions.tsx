@@ -157,7 +157,7 @@ export function VersionPicker({ plan, shown, onPick }: {
    which resumes Version N at once with no new approval. `ask` and `discard` are the reader's own
    controls for those steps (absent where this reader can't take them). */
 export function PausedBanner({ paused, ask, discard, oneStep = false, unsent = false }: { paused: NonNullable<Plan["paused"]>; ask: ReactNode; discard: ReactNode; oneStep?: boolean;
-  /* What the person wrote hasn't gone back yet, which hides Approve and build. */
+  /* What the person wrote hasn't gone back yet, which disables Approve and build. */
   unsent?: boolean }) {
   const n = paused.version;
   const canDiscard = paused.ways_out.includes("discard_draft");
