@@ -49,13 +49,17 @@ ASSIGNED, MOVED, ADMIN_RELEASED = "plan_assigned", "plan_moved", "plan_admin_rel
 # The owner updated a plan this person approves to match the code (plan_as_built): told, not asked. Its row
 # is like the ones above, with no owner; the feed names who did it "sender".
 AS_BUILT = "plan_as_built"
+# A plan a previous approver of it changed (an ordinary update, not a sign-off): the same wire fields as
+# plan_as_built, and no sign-off is implied by it.
+PLAN_UPDATED = "plan_updated"
 # Parts of a plan (brindle.plan_parts): what this person's part waited on is merged, or someone moved a
 # part they held. One row per person and part (part:<doc_id>:<part_id>), naming the part.
 PART_READY, PART_MOVED = "part_ready", "part_moved"
-OWNERSHIP = (TAKEN, RELEASED, ASSIGNED, MOVED, ADMIN_RELEASED, AS_BUILT, PART_READY, PART_MOVED)
+OWNERSHIP = (TAKEN, RELEASED, ASSIGNED, MOVED, ADMIN_RELEASED, AS_BUILT, PLAN_UPDATED, PART_READY, PART_MOVED)
 OWNERSHIP_REASON = {TAKEN: "Took your plan", RELEASED: "Released the plan", ASSIGNED: "Assigned to you",
                     MOVED: "Moved the plan", ADMIN_RELEASED: "An admin released the plan",
-                    AS_BUILT: "Updated the plan to match the code", PART_READY: "Your part is ready to start",
+                    AS_BUILT: "Updated the plan to match the code", PLAN_UPDATED: "Updated the plan",
+                    PART_READY: "Your part is ready to start",
                     PART_MOVED: "Moved your part"}
 FEED_KINDS = (REVIEW, SIGNED, COMMENT, CHANGES, SHARED, ACCESS, *OWNERSHIP)
 # Team chat (docs/design/team-chat/spec.md 5.9, card c2): rows that point at no design, each holding the
@@ -74,7 +78,7 @@ NEW_KINDS = (PROGRESS, COMMENT, SHARED, ACCESS, *OWNERSHIP)     # Inbox kinds th
 # waits on them, a review request among them: the plan can't go on until they review it,
 # and a plan assigned to them: it is theirs to build now.
 TEAM_KINDS = (PROGRESS, WAITING_APPROVAL, SENT_WORK, WAITS_UNAVAILABLE, COMMENT, SIGNED, SHARED, CHANGES, "org_notice", "plan_approved",
-              "plan_compared", TAKEN, RELEASED, MOVED, ADMIN_RELEASED, AS_BUILT, PART_MOVED)
+              "plan_compared", TAKEN, RELEASED, MOVED, ADMIN_RELEASED, AS_BUILT, PLAN_UPDATED, PART_MOVED)
 MAX_KEYS = 200                      # per POST /me/inbox/read
 
 _lock = threading.Lock()
@@ -185,7 +189,8 @@ def _rows(raw: object) -> list[dict]:
                 continue
             row.update(requester=person(r["requester"]), role=r["role"])
         elif r["kind"] in OWNERSHIP:
-            row.update(by=person(r.get("sender" if r["kind"] == AS_BUILT else "by")), owner=person(r.get("owner")))
+            sent_by = "sender" if r["kind"] in (AS_BUILT, PLAN_UPDATED) else "by"
+            row.update(by=person(r.get(sent_by)), owner=person(r.get("owner")))
             if r["kind"] in (PART_READY, PART_MOVED):
                 row["part"] = _text(r.get("part"))
                 if row["part"] is None:
