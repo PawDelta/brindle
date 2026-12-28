@@ -2,7 +2,7 @@ import { useState } from "react";
 import { PageHeader } from "../../components/PageHeader";
 import { CheckIcon, ChevronRightIcon } from "../../components/icons";
 import { ImageIcon, LinkGlyph, MailIcon, MoonIcon, PenIcon, TextIcon, ThreadIcon } from "../icons";
-import { CARD, FlaggedMark, main, PAGE_HEAD, PREVIEWED, segment, SEGMENTS } from "../parts";
+import { button, CARD, FlaggedMark,PAGE_HEAD, PREVIEWED, segment, SEGMENTS } from "../parts";
 import { MarkLink } from "../PostLinks";
 import type { PostKind } from "../types";
 import { addDays, dayLabel, dayOfMonth, monthOf, monthTitle, monthWeeks, shiftMonth, weekday } from "./dates";
@@ -296,7 +296,7 @@ export function CalendarView({ data, posts, onOpen, onWrite }: { data: CalendarD
           }
         >
           <Toggle mode={mode} onMode={setMode} />
-          <button type="button" className={main} onClick={onWrite}>
+          <button type="button" className={button} onClick={onWrite}>
             <PenIcon size={14} />
             Write a post
           </button>

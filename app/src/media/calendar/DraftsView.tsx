@@ -3,7 +3,7 @@ import type { DaemonClient } from "../../api/client";
 import { DaemonError } from "../../api/errors";
 import { PageHeader } from "../../components/PageHeader";
 import { PenIcon, SparkleIcon } from "../icons";
-import { button, CARD, main, PAGE_HEAD, SectionHead } from "../parts";
+import { button, CARD, PAGE_HEAD, SectionHead } from "../parts";
 import { useMediaSessionRevision } from "../serverSignIn";
 import { firstTime, KIND_LABEL, KindIcon, Marks } from "./CalendarView";
 import { dayLabel } from "./dates";
@@ -76,7 +76,7 @@ export function DraftsView({ posts, onOpen, onWrite, client, onDraft, onChanged 
     <div className="flex min-h-0 flex-1 flex-col">
       <div className={PAGE_HEAD}>
         <PageHeader title="Drafts">
-          <button type="button" className={main} onClick={onWrite}>
+          <button type="button" className={button} onClick={onWrite}>
             <PenIcon size={14} />
             Write a post
           </button>
