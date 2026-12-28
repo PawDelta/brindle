@@ -70,7 +70,9 @@ const fake = vi.hoisted(() => {
       coreService: { onUserInput: () => ({ dispose() {} }) },
     };
     options: { theme?: { background?: string } } = {};
-    constructor(options: { theme?: { background?: string } } = {}) {
+    follow?: (event: MouseEvent, uri: string) => void;
+    constructor(options: { theme?: { background?: string }; linkHandler?: { activate(event: MouseEvent, uri: string): void } } = {}) {
+      this.follow = options.linkHandler?.activate;
       this.options = options;
       Xterm.all.push(this);
     }
@@ -516,6 +518,30 @@ describe("SessionScreen", () => {
     expect(within(screen.getByTestId("visuals-panel")).getByTestId("visual-row-v_plan")).toBeTruthy();
     await flush();
     expect(chat.className).toBe(shownClass);
+  });
+
+  it("opens a linked visual from another session and ignores a late lookup", async () => {
+    let finish!: (response: Response) => void;
+    const row = { id: "v_other", session: "sup2", title: "Other design", by: "supervisor", kind: "visual",
+      rev: 1, answer: null, kept: false, unread: false, created_at: 1 };
+    const { term } = mount({ sup1: live }, {}, daemon => (input, init) => {
+      if (String(input).endsWith("/visuals/v_first/linked?session=sup1")) return new Promise<Response>(resolve => { finish = resolve; });
+      if (String(input).endsWith("/visuals/v_other/linked?session=sup1")) return Promise.resolve(Response.json(row));
+      if (String(input).endsWith("/visuals/v_other/r/1")) return Promise.resolve(new Response("<p>Other</p>"));
+      return daemon.fetch(input, init);
+    });
+    await waitFor(() => expect(term().written).toBe(drawnLive));
+    const open = (id: string) => act(() => term().follow!(new MouseEvent("click", { ctrlKey: true, metaKey: true }), `brindle://visual/${id}`));
+    open("v_first");
+    open("v_other");
+    expect(await screen.findByRole("heading", { name: row.title })).toBeTruthy();
+    await act(async () => {
+      finish(Response.json({ ...row, id: "v_first", title: "First" }));
+      await flush();
+    });
+    expect(screen.getByRole("heading", { name: row.title })).toBeTruthy();
+    fireEvent.click(screen.getByTestId("visual-back"));
+    expect(screen.queryByTestId("visuals-button")).toBeNull();
   });
 
   it.each(["reader", "inline iframe"])("keeps Escape from the PTY when closing a visual from the %s", async (origin) => {

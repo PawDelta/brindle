@@ -1685,17 +1685,27 @@ describe("visuals", () => {
     expect(openingB.at(-1)?.current).toBe(true);
   });
 
-  it("opens the visual from a Library plan's question reply and returns to the plan", async () => {
+  it("opens a question reply, returns to the Library plan and follows a cross-session linked visual", async () => {
     const uri = `brindle://visual/${visual.id}`;
+    const other = { ...visual, id: "v_bba9e6f85852", session: "sup2", kept: true, unread: false };
     const plan: Plan = {
       id: "v_plan", session: visual.session, title: "Plan", rev: 1, state: "open", markdown: "Plan",
       created_at: now, queued: 0, lede: "", split: [], decisions: [],
-      sections: [{ id: "summary", title: "Summary", markdown: "See the visual." }],
+      sections: [{ id: "summary", title: "Summary", markdown: `See [the design](brindle://visual/${other.id}).` }],
       threads: [{ id: 1, rev: 1, author: "person", at: now, text: "@brindle show me the visual", kind: "comment",
         question: true, status: "open", anchor: { kind: "section", section: "summary", state: "current" },
         replies: [{ id: 2, author: "supervisor", from_supervisor: true, at: now, text: uri }] }],
     };
-    const client = new FakeDaemon().client();
+    const daemon = new FakeDaemon();
+    const fetch = daemon.fetch;
+    daemon.fetch = (input, init) => {
+      const url = new URL(input instanceof Request ? input.url : input.toString());
+      if (url.pathname === `/v1/visuals/${other.id}/linked` && url.searchParams.get("session") === plan.session) {
+        return Promise.resolve(Response.json(other));
+      }
+      return fetch(input, init);
+    };
+    const client = daemon.client();
     vi.spyOn(client, "libraryDesignPlan").mockResolvedValue({ ...visual, id: plan.id, kind: "plan", unread: false });
     vi.spyOn(client, "plan").mockResolvedValue(plan);
     vi.spyOn(client, "visuals").mockResolvedValue([{ ...visual, unread: false }]);
@@ -1707,6 +1717,8 @@ describe("visuals", () => {
     expect((await within(reader).findByTestId("visual-frame")).getAttribute("data-src")).toContain(visual.id);
     fireEvent.click(within(reader).getByTestId("visual-back"));
     expect(await screen.findByTestId("thread-1")).toBeTruthy();
+    fireEvent.click(await screen.findByRole("link", { name: "the design" }));
+    expect((await screen.findByTestId("visual-frame")).getAttribute("data-src")).toContain(other.id);
   });
 
   it("the author's approved plan offers one Build: the ownership strip's, on a daemon with the routes", async () => {
