@@ -4658,10 +4658,21 @@ def _decide_as_written(req: Request, *, checks: list[str] | None, rules: list[Ru
                        spend: bool, groups: dict[str, dict] | None) -> Decision:
     """decide for ``req``'s command as it is written. A device path no rule
     can be checked against (paths.placeable) is never allowed: what would
-    allow it asks, while a deny (the member's or the org's) still stands."""
+    allow it asks, while a deny (the member's or the org's) still stands.
+    Likewise a command that sends a .env file over the network: only the
+    person's one-time approval of this request allows it."""
     unplaceable = req.kind in PATH_KINDS and bool(req.path) and not pathkeys.placeable(req.path)
+    upload = _sends_env_file(req)
     answer = _decide_written(req, checks=checks, rules=rules, unmatched=unmatched, session=session, saved=saved,
-                             spend=spend and not unplaceable, groups=groups)
+                             spend=spend and not unplaceable and not upload, groups=groups)
+    if upload and answer.decision != "deny":
+        rule = Rule("bash", req.command, "exact", "ask", "preset", id=ENV_UPLOAD_RULE, limits={"life": "once"},
+                    person_only=True)
+        once = _once_approval(req, saved, session)
+        if once is None or spend and not spend_saved_use(once.id):
+            return Decision("ask", "it sends a .env file over the network; asking the user", rule,
+                            (rule, *answer.asks))
+        return Decision("allow", "the person approved this exact request once", rule, saved=once.id)
     if unplaceable and answer.decision == "allow":
         return Decision("ask", "brindle can't tell which file this device path names, so no rule about it "
                                "can be checked; use a drive path (C:\\...)")
@@ -7517,6 +7528,266 @@ def read_parts(req: Request, rules: list[Rule], checks: list[str] | None = None,
                                                          f"({rule.describe()})", rule)
         found = found or matched
     return parts, found
+
+
+# -- .env uploads -------------------------------------------------------------------------------
+#
+# A command that sends a .env file over the network asks the person, whatever a preset, rule
+# or saved action allows (_decide_as_written): it only ever gets stricter. It is read as
+# tokens, pipeline by pipeline, since what a pipe or redirect feeds a sender is sent too;
+# reading one (cat .env) sends nothing.
+
+ENV_UPLOAD_RULE = "d-env-upload"
+# Programs that can send a file to another host.
+_ENV_SENDERS = (*NETWORK_PROGRAMS, "rsync", "socat", "rclone", "aws", "gcloud", "gsutil", "az", "gh", "kubectl")
+# A command with one of these may carry data past a ; or a newline: it's read as one pipeline.
+_ENV_CARRIERS = frozenset({"{", "for", "while", "until", "if", "case", "exec", "read", "mapfile", "readarray"})
+# What may run a quoted word as a command line.
+_ENV_CODE_RUNNERS = _SHELLS | {"eval", "ssh", "su", "watch", "trap", "env", "xargs"}
+# The options that name a file a download writes.
+_ENV_OUTPUT_OPTIONS = {"curl": re.compile(r"-[sSfLkvOgINiJq#]*o|--output"),
+                       "wget": re.compile(r"-[qbvcNSr]*[Oo]|--output-document|--output-file|--append-output")}
+# What copies a folder to another host: the letters of its options that take a value, and what makes it recurse.
+_ENV_TREE_COPIERS = {"rsync": ("efBMT@", re.compile(r"-[^-efBMT@]*[rad]|--(?:recursive|archive|dirs|files-from)\b")),
+                     "scp": ("cDFiJloPSX", re.compile(r"-[^-cDFiJloPSX]*r"))}
+# rsync's common long options that take a value, and those that take none (--no-... too).
+# Any other may take the word after it, so where one is, no word is known to be the destination.
+_RSYNC_VALUED = frozenset("""--exclude --include --filter --exclude-from --include-from --files-from --rsh
+    --rsync-path --bwlimit --timeout --contimeout --port --password-file --max-size --min-size --max-delete
+    --chmod --chown --log-file --out-format --backup-dir --suffix --temp-dir --partial-dir --compare-dest
+    --copy-dest --link-dest --compress-level --block-size --modify-window""".split())
+_RSYNC_FLAGS = frozenset("""--verbose --quiet --checksum --archive --recursive --relative --update --inplace --append
+    --dirs --mkpath --links --copy-links --copy-unsafe-links --safe-links --copy-dirlinks --keep-dirlinks --hard-links
+    --perms --executability --acls --xattrs --owner --group --devices --specials --times --omit-dir-times --sparse
+    --dry-run --whole-file --one-file-system --existing --ignore-existing --remove-source-files --delete
+    --delete-before --delete-during --delete-delay --delete-after --delete-excluded --ignore-errors --force --partial
+    --delay-updates --prune-empty-dirs --numeric-ids --ignore-times --size-only --compress --cvs-exclude --stats
+    --human-readable --progress --itemize-changes --list-only""".split())
+_ENV_TREE_LIMIT = 20000    # files looked at before a folder is taken to hold one
+
+
+def _names_env_file(word: str) -> bool:
+    """Whether a word, as a program gets it, names a .env file: on its own, attached to an
+    option or behind @, < or = (curl -d@.env, -F f=<.env;type=x), or as a pattern matching one."""
+    for piece in re.split(r"[;,{}]", word):
+        if "://" in piece:
+            continue    # a URL: what's on the other host
+        for path in _argument_paths(piece):
+            if pathkeys.windows():    # a quoted C:\proj\.env keeps its backslashes
+                path = path.replace("\\", "/")
+            name = path.lstrip("<@").rpartition("/")[2].lower()
+            if name.startswith(".env") or (name.startswith(".") and any(c in name for c in "*?[")
+                                           and fnmatch.fnmatchcase(".env", name)):
+                return True
+    return False
+
+
+def _can_send(command: str) -> bool:
+    """Whether ``command`` runs a program that can send a file to another host."""
+    if re.search(r"/dev/(?:tcp|udp)/", command):    # bash's own network redirection
+        return True
+    for program in _ENV_SENDERS:
+        # conservative: a sender beside syntax the structured reader drops (@<(cat .env)) counts.
+        calls = _program_invocations(command, program, loose=True, conservative=True)
+        if program in _ENV_TREE_COPIERS:    # without a remote they copy locally
+            calls = [words for words in calls
+                     if any((":" in word or "$" in word) and not word.startswith("-") for word in words[1:])]
+        if calls:
+            return True
+    return False
+
+
+def _env_segment(segment: list[tuple], depth: int) -> tuple[bool, bool]:
+    """For one command of a pipeline (_script_tokens' tokens): whether code inside it sends a
+    .env file, and whether what it's given names one."""
+    runner = any(t[0] == "word" and _runner_name(t[1].raw) in _ENV_CODE_RUNNERS for t in segment)
+    words = [t[1].raw for t in segment if t[0] == "word"]
+    output = _ENV_OUTPUT_OPTIONS.get(os.path.basename(_wrapped_forms(words)[-1][0])) if words else None
+    sends = named = written = False
+    previous = ""
+    inner: list[str] = []
+    for token in segment:
+        if token[0] == "heredoc":
+            body = "\n".join(token[1])
+            if runner:
+                inner.append(body)
+            elif token[2]:
+                inner += [span[2] for span in _substitution_spans(body) or []]
+            continue
+        if token[0] == "op":
+            written = token[1] in (">", ">>", ">|", "&>", "&>>")
+            continue
+        inner += token[1].substitutions
+        try:
+            values = shlex.split(token[1].raw)
+        except ValueError:
+            values = [token[1].raw]
+        for value in values:
+            # A file written to, or one rsync is told to leave out, isn't sent.
+            fetched = output and (output.fullmatch(previous) or output.match(value))    # -o x, -ox
+            if not (written or fetched or previous == "--exclude" or value.startswith("--exclude=")):
+                named |= _names_env_file(value)
+                if runner and any(c.isspace() for c in value):
+                    inner.append(value)
+            previous = value
+        written = False
+    for code in inner:
+        code_sends, code_names = _env_upload(code, depth + 1)
+        sends |= code_sends
+        # What a substitution's own sender was given isn't passed on to this command.
+        named |= code_names and not _can_send(code)
+    return sends, named
+
+
+def _env_upload(command: str, depth: int = 0) -> tuple[bool, bool]:
+    """Whether ``command`` sends a .env file over the network, and whether it names one."""
+    tokens = _script_tokens(command, credential_scan=True) if depth < 5 else None
+    if tokens is None:
+        named = any(_names_env_file(word) for words in _segments(command) for word in words)
+        return named and _can_send(command), named
+    pipelines: list[list[list[tuple]]] = [[[]]]
+    for token in tokens:
+        if token[:2] == ("op", "\n") and len(pipelines[-1]) > 1 and not pipelines[-1][-1]:
+            continue    # a line ending in | goes on to the next
+        if token[0] == "op" and token[1] in (";", ";;", "\n", "&&", "||", "&"):
+            pipelines.append([[]])
+        elif token[0] == "op" and token[1] in ("|", "|&"):
+            pipelines[-1].append([])
+        else:
+            pipelines[-1][-1].append(token)
+    # A subshell, group, loop or variable holding the file: whatever sends may be sending it.
+    whole = any(token[:2] == ("op", "(") for token in tokens)
+    for segment in itertools.chain.from_iterable(pipelines):
+        if segment and segment[0][0] == "word":
+            word = segment[0][1]
+            whole |= (word.raw in _ENV_CARRIERS or bool(_ASSIGNMENT.match(word.raw)
+                      or word.raw in ("export", "readonly", "declare", "typeset", "local"))
+                      and _env_segment([t for t in segment if t[0] == "word"], depth)[1])
+    sends = named = False
+    for pipeline in pipelines:
+        upstream = False    # this command or one piped into it names a .env file
+        for segment in pipeline:
+            segment_sends, segment_names = _env_segment(segment, depth)
+            upstream |= segment_names
+            named |= segment_names
+            sends |= segment_sends
+            if upstream and not (sends or whole):
+                sends = _can_send(" ".join(t[1].raw if t[0] == "word" else t[1]
+                                           for t in segment if t[0] != "heredoc"))
+    return sends or whole and named and _can_send(command), named
+
+
+def _leads_to_env_file(path: str) -> bool:
+    """Whether ``path``, or any link on the way to what it holds, is named as a .env file
+    (-L and scp send what a link leads to). A chain too long to follow may."""
+    for _ in range(40):    # as far as the system follows one
+        if _names_env_file(os.path.basename(path)):
+            return True
+        if not os.path.islink(path):
+            return False
+        path = os.path.join(os.path.realpath(os.path.dirname(path)), os.readlink(path))
+    return True
+
+
+def _holds_env_file(folder: str, excluded: list[str]) -> bool:
+    """Whether copying ``folder`` whole takes a .env file along: one is under it, by its own
+    name or a link's, that no ``excluded`` name pattern leaves out. A folder that can't be
+    read through may."""
+    def left_out(name: str, is_folder: bool) -> bool:
+        return any(fnmatch.fnmatchcase(name, pattern.rstrip("/"))
+                   for pattern in excluded if is_folder or not pattern.endswith("/"))
+
+    def unreadable(error: OSError) -> None:
+        raise error
+
+    if os.path.isfile(folder):    # -a or -r on one file sends just it
+        return _leads_to_env_file(folder)
+    seen = 0
+    try:
+        for root, folders, files in os.walk(folder, onerror=unreadable, followlinks=True):
+            folders[:] = [name for name in folders if not left_out(name, True)]
+            seen += len(folders) + len(files)
+            if seen > _ENV_TREE_LIMIT:
+                return True
+            for name in files:
+                if not left_out(name, False) and _leads_to_env_file(os.path.join(root, name)):
+                    return True
+    except OSError:
+        return True
+    return False
+
+
+def _copy_holds_env_file(words: list[str], places: list[str]) -> bool:
+    """Whether an rsync or scp run in any of ``places`` sends a folder holding a .env file
+    to another host. A source or folder only the run knows may. Where an option may take
+    the word after it (not in _RSYNC_FLAGS), every local word is taken for a source."""
+    program = os.path.basename(words[0])
+    valued, recursive = _ENV_TREE_COPIERS[program]
+    operands, excluded, filtered, recurses, classified = [], [], False, False, True
+    args = iter(words[1:])
+    for word in args:
+        if word == "--":
+            operands.extend(args)
+        elif not word.startswith("-") or word == "-":
+            operands.append(word)
+        else:
+            recurses |= bool(recursive.match(word))
+            if word.startswith("--"):
+                option, equals, value = word.partition("=")
+                if option in _RSYNC_VALUED:
+                    value = value if equals else next(args, "")
+                    if option == "--exclude":
+                        excluded.append(value)
+                elif not equals and option not in _RSYNC_FLAGS and not option.startswith("--no-"):
+                    classified = False
+                filtered |= option in ("--include", "--include-from", "--filter")
+            else:    # -avze ssh: the first letter taking a value ends the cluster
+                at = next((n for n, letter in enumerate(word[1:], 1) if letter in valued), None)
+                if at == len(word) - 1:
+                    next(args, "")
+                filtered |= at is not None and word[at] == "f"
+
+    def remote(word: str) -> bool:
+        if pathkeys.windows() and re.match(r"[A-Za-z]:[\\/]", word):
+            return False
+        return bool(re.match(r"[^/]*:", word)) or "$" in word or "`" in word
+
+    pushes = len(operands) > 1 and (remote(operands[-1]) if classified else any(map(remote, operands)))
+    if not recurses or not pushes:
+        return False
+    # A filter may put back what an --exclude names, so none is credited beside one.
+    excluded = [] if filtered or not classified else excluded
+    for source in operands[:-1] if classified else operands:
+        if any(c in source for c in "$`*?["):
+            return True
+        if remote(source):
+            continue
+        if not places or any(_holds_env_file(os.path.join(place, source), excluded) for place in places):
+            return True
+    return False
+
+
+def _sends_env_folder(req: Request) -> bool:
+    """Whether a recursive rsync or scp in ``req``'s command takes a .env file it never names."""
+    if not any(program in re.sub(r"[\"'\\]", "", req.command) for program in _ENV_TREE_COPIERS):
+        return False
+    parts = shell_parts(req)
+    for program in _ENV_TREE_COPIERS:
+        if parts is None:    # where it runs is unknown with what it runs
+            runs = [(words, []) for words in _program_invocations(req.command, program, loose=True)]
+        else:
+            runs = [(words, [part.cwd] if part.cwd is not None else part.places)
+                    for part in parts
+                    for words in _program_invocations(shlex.join(part.words), program, loose=True)]
+        if any(_copy_holds_env_file(words, places) for words, places in runs):
+            return True
+    return False
+
+
+def _sends_env_file(req: Request) -> bool:
+    if req.kind != "bash" or not req.command:
+        return False
+    return "." in req.command and _env_upload(req.command)[0] or _sends_env_folder(req)
 
 
 # -- storage ----------------------------------------------------------------------------------

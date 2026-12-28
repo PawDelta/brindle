@@ -84,6 +84,27 @@ describe("App", () => {
     expect(await within(reader).findByText(passage)).toBeTruthy();
   });
 
+  it.each(["external", "worker", "closed"])("returns from an approved plan (%s)", async (entry) => {
+    const visual = { id: "v_approved", session: entry === "closed" ? "gone" : session.id, title: "Rotation", by: "supervisor",
+      kind: "plan" as const, rev: 1, kept: false, unread: false, created_at: 1 };
+    const daemon = new FakeDaemon({ repos: [{ repo_root: REPO, name: "proj" }], workspaces: [root, worker], sessions: [session], inbox: [question] });
+    const { client, store, sync } = connectDaemon(daemon);
+    vi.spyOn(client, "visuals").mockResolvedValue([visual]);
+    vi.spyOn(client, "plan").mockResolvedValue({
+      id: visual.id, session: visual.session, title: visual.title, rev: 1, state: "approved",
+      markdown: "", lede: "", sections: [{ id: "context", title: "Context", markdown: "Rotate keys" }],
+      decisions: [], split: [], queued: 0, created_at: 1,
+    });
+    renderApp(<App store={store} client={client} refresh={sync.refresh}
+      initialRoute={entry === "worker"
+        ? { screen: "session", root: session.id, agent: "w1", repo: REPO, sheet: { kind: "visual", id: visual.id } }
+        : { screen: "shared-design", doc: visual.id, localPlan: true, repo: REPO }} />);
+    fireEvent.click(await screen.findByRole("button", { name: /back to the session/i }));
+    expect(screen.queryByTestId("plan-reader")).toBeNull();
+    if (entry === "closed") expect(await screen.findByTestId("inbox-queue")).toBeTruthy();
+    else expect((await screen.findByTestId("terminal")).textContent).toBe(entry === "worker" ? "w1" : session.id);
+  });
+
   it.each([
     ["not shared", 403, "forbidden"],
     ["deleted", 404, "not_found"],
@@ -166,8 +187,8 @@ describe("App", () => {
       const card = await screen.findByTestId("inbox-row");
       if (!holdRepos) await waitFor(() => expect(treeSession("sup1")).toBeTruthy());
       if (!card.dataset.open) fireEvent.click(within(card).getByTestId("row-summary"));
-      if (!sessionLinked) await within(card).findByText("Workers run here.");
-      fireEvent.click(within(card).getByTestId("review-in-library"));
+      expect(within(card).queryByText("Workers run here.")).toBeNull();
+      fireEvent.click(within(card).getByRole("button", { name: /^Open plan/ }));
     }
     if (sessionLinked) await act(async () => releaseRepos());
     // The Inbox it was opened from stays mounted, hidden, with its own copy of the words.
@@ -1325,6 +1346,9 @@ describe("App", () => {
     await screen.findByTestId("channel-header");
     await waitFor(() => expect(nav().querySelector('[data-tree-session="sup1"]')).toBeTruthy());
 
+    // Left from the channels page, the place still reopens the chat, not that page.
+    fireEvent.click(within(nav()).getByRole("button", { name: "Find or create a channel" }));
+    await waitFor(() => expect(screen.queryByTestId("channel-header")).toBeNull());
     fireEvent.click(place("sessions"));
     expect(await screen.findByRole("region", { name: "Session" })).toBeTruthy();
     expect(screen.queryByTestId("channel-header")).toBeNull();
@@ -1998,13 +2022,14 @@ describe("App", () => {
     });
     const { client, store, sync } = connectDaemon(daemon);
     renderApp(<App store={store} client={client} refresh={sync.refresh} initialRoute={{ screen: "new" }} />);
-    // The second repo's heading: its Project settings, and a shell from the foot starts at that repo.
+    // The keyboard shortcut still targets the selected repo while the session-only button is hidden.
     await screen.findByRole("complementary", { name: "Sidebar" });
     fireEvent.click(await within(nav()).findByRole("button", { name: "Project settings for other" }));
     await screen.findByRole("region", { name: "Project settings" });
     expect(screen.getByRole("tab", { name: "Project" }).getAttribute("aria-selected")).toBe("true");
     expect(screen.getByRole("combobox", { name: "Repo" })).toHaveProperty("value", OTHER);
-    fireEvent.click(screen.getByTestId("terminal-toggle"));
+    expect(screen.queryByTestId("terminal-toggle")).toBeNull();
+    fireEvent.keyDown(window, { key: "`", ctrlKey: true });
     await waitFor(() => expect(daemon.shells.map((s) => s.cwd)).toEqual([OTHER]));
     // Settings (opened from the profile) has a Project tab on the current session's repo (here the second), with a picker for the others.
     localStorage.setItem(LAST_SESSION_KEY, JSON.stringify({ root: "sup2", repo: OTHER }));

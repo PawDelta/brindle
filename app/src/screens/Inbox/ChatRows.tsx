@@ -11,7 +11,7 @@ import { chatAccountFresh, verifiedChatAccount, type ChatAccount } from "../../s
 import { useAppState, useStore } from "../../store/useStore";
 import { PendingRow } from "../Chat/Pending";
 import { AiBadge, useChatFeature } from "../Chat/people";
-import { seenAt } from "./items";
+import { inboxLine, seenAt } from "./items";
 import { ageOf, teamKeys, unread, type Row } from "./queue";
 
 export interface ChatRowsProps {
@@ -130,6 +130,8 @@ function MessageRow({ row, client, open, stacked, onToggle, navigate, onRead }: 
   const isUnread = unread(row);
   const waiting = row.items.some((i) => i.chat?.waiting);
   const who = senderOf(item);
+  const text = (item.excerpt || item.reason).trim();
+  const title = inboxLine(text);
   const where = chat.conv_name ? `#${chat.conv_name}` : item.kind === "chat_direct" ? "a direct message" : "";
   const read = () => {
     const keys = teamKeys(row);
@@ -159,7 +161,7 @@ function MessageRow({ row, client, open, stacked, onToggle, navigate, onRead }: 
         <ChatSenderAvatar item={item} />
         <div className="iq-tx">
           <div className="iq-t" data-field="title">
-            {item.excerpt ? excerptWithMentions(item.excerpt) : item.reason}
+            {excerptWithMentions(title)}
           </div>
           <div className="iq-m">
             <b>{who}</b> {chat.sender?.kind === "brindle" && <><AiBadge /> </>}<span>{item.reason.toLowerCase()}{passed && <span data-via="brindle"> · via <span className="font-medium text-pass">@brindle</span></span>}</span>{where && <> in <b>{where}</b></>}
@@ -171,6 +173,10 @@ function MessageRow({ row, client, open, stacked, onToggle, navigate, onRead }: 
         </div>
       </div>
       {open && <div className="iq-body" data-field="body">
+        {text !== title && <details>
+          <summary>Message preview</summary>
+          <p className="whitespace-pre-wrap break-words">{excerptWithMentions(text)}</p>
+        </details>}
         <div className="iq-acts">{openMessage}{followed && <Unfollow client={client} chat={chat} read={read} />}</div>
       </div>}
     </div>
