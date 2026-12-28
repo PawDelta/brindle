@@ -28,6 +28,8 @@ def archiving(library, monkeypatch):  # noqa: F811
                 raise RuntimeError("offline")
             return 404, {"error": "not_found"}
         if method == "GET" and len(route) == 1:
+            if library.docs[route[0]].get("read_error"):
+                return 500, {"error": "internal_error"}
             return 200, {"source": library.docs[route[0]]["source"]}
         if method == "DELETE" and len(route) == 1:
             if library.delete == "refused":
@@ -55,9 +57,11 @@ def listed(app, **query):
 
 
 def test_library_doc_without_a_local_plan_archives_and_comes_back(db, archiving):
-    archiving.docs["theirs"] = {"source": None}
+    # Rendering the full plan can fail even when the server can archive it.
+    archiving.docs["theirs"] = {"source": None, "read_error": True}
     with reader() as app:
         assert app.post("/v1/analysis-docs/theirs/archive").status_code == 200
+        del archiving.docs["theirs"]["read_error"]
         assert listed(app) == {}
         assert set(listed(app, archived="1")) == {"theirs"}
         assert app.post("/v1/analysis-docs/theirs/unarchive").status_code == 200

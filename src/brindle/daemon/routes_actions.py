@@ -3651,8 +3651,15 @@ def set_doc_archived(db: DB, doc_id: str, archived: bool, *, repo: str | None = 
 
     kept = local_library.get(doc_id) or local_library.holding(doc_id)      # a team's view names the server copy
     server_id = doc_id if kept is None else kept.get("server_id")
-    doc = kept if kept is not None else docs_api("GET", _doc_path({"id": doc_id}), repo=repo)
-    [row] = routes_read._plans_behind(db, [{"doc_id": doc_id, "source": doc.get("source")}])
+
+    def local_plan():
+        doc = kept if kept is not None else docs_api("GET", _doc_path({"id": doc_id}), repo=repo)
+        [row] = routes_read._plans_behind(db, [{"doc_id": doc_id, "source": doc.get("source")}])
+        return row
+
+    # The archive endpoint checks access itself. Only restore needs the local plan up front
+    # to clear both archives. A full plan read can fail independently of the archive write.
+    row = None if archived and server_id else local_plan()
     on_server = False
     if server_id:
         try:
@@ -3660,7 +3667,11 @@ def set_doc_archived(db: DB, doc_id: str, archived: bool, *, repo: str | None = 
             on_server = True
         except ServiceError as e:
             refused = e.__cause__
-            if (row is None and kept is None) or not (isinstance(refused, Refused) and refused.keeps_no_archive):
+            if not (isinstance(refused, Refused) and refused.keeps_no_archive):
+                raise
+            if archived:
+                row = local_plan()
+            if row is None and kept is None:
                 raise
     here = archived and not on_server
     if row is not None and (here or not archived):
