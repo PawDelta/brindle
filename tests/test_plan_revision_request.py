@@ -11,9 +11,6 @@ from brindle.service.errors import ServiceError
 from test_plan_versions import PID, ROOT, building, clock, plan  # noqa: F401 - fixtures
 from test_plans import AUTH, TOKEN, messages
 
-# The design's test, ahead of the code: the milestone check runs it with --runxfail.
-NOT_BUILT = pytest.mark.xfail(strict=True, raises=NotImplementedError, reason="plan revision request: not built yet")
-
 
 def _plan_rows(db) -> list:
     """Everything a request must leave alone: the plan, its versions, its revisions and the builder's inbox."""
@@ -21,7 +18,6 @@ def _plan_rows(db) -> list:
             for table in ("plans", "plan_versions", "plan_revisions", "inbox")]
 
 
-@NOT_BUILT
 def test_a_builders_request_changes_nothing_until_the_person_accepts_it(db, plan, clock, monkeypatch):  # noqa: F811
     monkeypatch.setenv("BRINDLE_AGENT_ID", ROOT)
     building(db, clock)
@@ -67,7 +63,6 @@ def test_a_builders_request_changes_nothing_until_the_person_accepts_it(db, plan
         assert "Add an org filter." in message
 
 
-@NOT_BUILT
 @pytest.mark.parametrize("replaced", [
     pytest.param(False, id="same-draft", marks=pytest.mark.variant(
         "stopped between opening the draft and sending the feedback: the build stays paused and nobody is told")),

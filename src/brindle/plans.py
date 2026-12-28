@@ -1962,9 +1962,9 @@ def _verdict_header(plan_id: str, approved: bool) -> str:
 
 def _message(p: dict, approved: bool, picks: dict, comments: list[dict], note: str | None, titles: dict,
              doc: list[str] = (), files: list[str] = (), drafting: bool = False, answers: dict | None = None,
-             teammates: dict[str, str] | None = None) -> str:
+             teammates: dict[str, str] | None = None, opening: list[str] = ()) -> str:
     header = f"{_verdict_header(p['id'], approved)}(r{p['rev']})."
-    lines = [header, *_pick_lines(p, picks, answers or {}, teammates or {})]
+    lines = [header, *opening, *_pick_lines(p, picks, answers or {}, teammates or {})]
     for c in comments:
         # A comment sent before can be on a section removed since: its id still says which.
         lines.append(f"On \"{titles.get(c['section'], c['section'])}\": {c['text']}")
@@ -2276,7 +2276,15 @@ def decide(db: DB, plan_id: str, rev: Any, approved: bool, picks: Any = None, co
     that answer left it (:func:`caught_up`): on a live doc, ``version`` (the
     frozen version on screen) approves the revision it came in as. A plan sent back before
     that nobody revised since (:func:`_unanswered`) keeps that feedback beside this verdict's."""
-    from brindle import agents, approval_sources, inbox_team, plan_answers, plan_docs, plan_followup
+    from brindle import (
+        agents,
+        approval_sources,
+        inbox_team,
+        plan_answers,
+        plan_docs,
+        plan_followup,
+        plan_revision_requests,
+    )
 
     visuals.require_enabled()
     if not isinstance(approval, approval_sources.Approval):
@@ -2359,6 +2367,8 @@ def decide(db: DB, plan_id: str, rev: Any, approved: bool, picks: Any = None, co
     drafting = not approved and plan_docs.draft(db, p) is not None
     held_for_signoffs = False
     earlier = None          # what it was sent back with before, still to be acted on
+    accepted: list[str] = []        # what the message says of the builder's own request to revise, if this answers it
+    own_note = note         # this verdict's own, without what an earlier one said
     approves = None         # the version this approval approves
     with plan_docs.revision_guard(db, p["id"]), db.tx() as c:
         if approved:
@@ -2423,6 +2433,8 @@ def decide(db: DB, plan_id: str, rev: Any, approved: bool, picks: Any = None, co
                 "UPDATE plans SET state=?, decision=?, updated_at=? WHERE id=? AND rev=? AND state='open'"
                 " AND NOT EXISTS (SELECT 1 FROM plan_versions WHERE plan_id=? AND rev=? AND state<>?)",
                 (state, record, at, p["id"], rev, p["id"], rev, V_ASKING)).rowcount == 1
+            if claimed:
+                accepted = plan_revision_requests.finish(c, p["id"], own_note)
         if claimed:
             # Comments don't advance the revision. Read them under the same write lock
             # that marks them sent and queues the supervisor's message.
@@ -2445,7 +2457,8 @@ def decide(db: DB, plan_id: str, rev: Any, approved: bool, picks: Any = None, co
                     refs = ", ".join(f"#{row['thread']}" for row in questions)
                     doc.append(f"Questions on {refs} are handled separately. Ask what to change if unclear.")
             text = _message(p, approved, picks, comments, note, titles, doc, [f["ref"] for f in files],
-                            drafting=drafting, answers=own, teammates=plan_docs.teammate_names(db, p["id"]))
+                            drafting=drafting, answers=own, teammates=plan_docs.teammate_names(db, p["id"]),
+                            opening=accepted)
             plan_docs.record_event(c, p["id"], f"verdict:{rev}", "sign_off" if approved else "changes",
                                    plan_docs.PERSON, at, rev=rev)
             plan_docs.mark_sent(c, threads, rev)
@@ -2478,6 +2491,8 @@ def decide(db: DB, plan_id: str, rev: Any, approved: bool, picks: Any = None, co
                     exc_info=True)
     bus.publish(db, "visual.answered", repo_root=p["visual"]["repo_root"], root_id=p["root_id"], visual=p["id"],
                 rev=rev, visual_rev=card_rev, option=state)
+    if accepted:
+        plan_revision_requests.finished(db, p["id"])
     if approved:
         # A plan has one Library entry: a shared plan's is its document, and so is an unshared one's
         # with the Library on brindle's servers, where the next pass saves the approved version to it.
@@ -3218,14 +3233,16 @@ def _mark_building(db: DB, c, p: dict, v: dict, at: float, *, sender_id: str | N
 
 
 def start_draft(db: DB, plan_id: str, *, author: str, rev: Any = None, on_screen_version: Any = NOT_SAID,
-                now: float | None = None) -> dict:
+                now: float | None = None, claim: Callable[[Any, int], None] | None = None) -> dict:
     """Open a new draft on the plan, from its latest version's text (an edit, a supervisor
     revision or a restore on a frozen version starts one). If that version is building,
     pause it (``paused``): its queued plan work waits, running workers are left running,
     and the person is told three ways (pause_notice). Returns ``{"draft_rev", "paused"}``.
     A draft already open (another window started one) is that draft: it is returned, never
     replaced by a second one. A caller that sends ``rev`` or ``on_screen_version``, what is
-    on its screen, is refused (``stale``) once the plan has moved past it."""
+    on its screen, is refused (``stale``) once the plan has moved past it.
+    ``claim(connection, draft_rev)`` runs in the draft's own transaction, before the plan
+    changes, and starts nothing if it raises; it isn't run for a draft already open."""
     from brindle import plan_as_built, plan_docs
 
     if author not in (plan_docs.PERSON, plan_docs.SUPERVISOR):
@@ -3254,6 +3271,8 @@ def start_draft(db: DB, plan_id: str, *, author: str, rev: Any = None, on_screen
         paused = latest["state"] == V_BUILDING
         plan_docs.keep(c, plan_docs.revision(db, p["id"]))     # the version's own text, which the draft starts from
         rev = db.next_plan_rev(c, p["id"])
+        if claim is not None:
+            claim(c, rev)
         # The draft is the plans row's next revision, holding the version's text; it is stored as
         # a revision of its own (plan_docs.revision reads who opened it here) when it is first changed.
         plan_docs.record_event(c, p["id"], f"{plan_docs.DRAFT}:{rev}", plan_docs.DRAFT, author, at, rev=rev,
