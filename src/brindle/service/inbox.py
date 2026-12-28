@@ -384,7 +384,21 @@ def withdrawn_plan_changes_key(owner: str, doc_id: int | str | None) -> str:
     return json.dumps(["withdrawn_plan_changes", owner, doc_id])
 
 
-def _dismiss_key(item: InboxItemDTO) -> str:
+def visual_dismiss_key(visual_id: str, rev: int) -> str:
+    return json.dumps(["visual", visual_id, rev])
+
+
+def visual_legacy_cutoff_key(visual_id: str) -> str:
+    return json.dumps(["visual-legacy-cutoff", visual_id])
+
+
+def _dismiss_key(item: InboxItemDTO, *, legacy: bool = False) -> str:
+    if not legacy and item.kind == inbox_team.SHARED and item.item_key:
+        return json.dumps([item.kind, item.item_key, item.created_at])
+    if not legacy and item.kind == "plan_offer" and item.request_id:
+        return json.dumps([item.kind, item.root_id, item.request_id])
+    if not legacy and item.kind == "visual" and item.visual_kind != "plan" and item.visual_id and item.visual_rev is not None:
+        return visual_dismiss_key(item.visual_id, item.visual_rev)
     if item.kind == "permission" and item.agent_id and item.permission and item.permission.request_id:
         return permission_dismiss_key(item.agent_id, item.permission.request_id)
     if item.kind == "job_incident" and item.request_id:
@@ -417,6 +431,8 @@ def _dismiss_key(item: InboxItemDTO) -> str:
         data.pop(k, None)  # only "Ready to ship?" (keyed above) sets these: other keys stay as stored
     if item.kind == "visual" and item.reason == "plan is ready":
         data["reason"] = "visual is ready"  # wording used in stored dismissal keys
+    if legacy and item.kind == "visual" and item.visual_kind != "plan":
+        data["request_id"] = None
     if data.get("choices") is None:
         data.pop("choices", None)   # added later: an item without choices keeps the key it always had
     if data.get("chat") is None:
@@ -441,6 +457,15 @@ def dismissed_keys(db: DB) -> set[str]:
     return {r["key"] for r in db.conn.execute("SELECT key FROM inbox_dismissed")}
 
 
+def _is_dismissed(item: InboxItemDTO, hidden: set[str]) -> bool:
+    if _dismiss_key(item) in hidden:
+        return True
+    legacy = item.kind in (inbox_team.SHARED, "plan_offer") or (
+        item.kind == "visual" and item.visual_kind != "plan" and item.visual_id
+        and visual_legacy_cutoff_key(item.visual_id) not in hidden)
+    return legacy and _dismiss_key(item, legacy=True) in hidden
+
+
 def _requires_consent(item: InboxItemDTO) -> bool:
     return item.preflight is not None and item.preflight.kind == "consent"
 
@@ -459,6 +484,15 @@ def dismiss_item(db: DB, value: dict) -> dict:
         raise ServiceError("conflict", "This worker still needs consent", 409)
     with db.tx() as c:
         c.execute("INSERT OR IGNORE INTO inbox_dismissed (key) VALUES (?)", (_dismiss_key(item),))
+        if item.kind == "question" and item.agent_id and item.request_id and not item.choices:
+            autopilot.remember_resolved_question(db, item.agent_id, item.request_id)
+        if item.kind == "visual" and item.visual_id and item.visual_rev is not None and c.execute(
+                "SELECT 1 FROM visuals WHERE id=? AND rev=? AND kind='visual'", (item.visual_id, item.visual_rev)).fetchone():
+            from brindle import visuals
+
+            visual = visuals.get(db, item.visual_id)
+            if binding := visuals.inbox_question_binding(db, visual):
+                autopilot.remember_resolved_question(db, visual["root_id"], binding[0])
     if item.agent_id:
         bus.publish_agent(db, "inbox.dismissed", item.agent_id)
     else:
@@ -499,9 +533,8 @@ def items(db: DB, repo_root: str | None, panes: dict[str, bool] | None = None,
                 (r for r in [awaiting_review(a, ws)] if r and r.startswith("merge failed")), None)
             # A request the hook holds is pending whatever the screen shows meanwhile.
             drop_orphan_requests(db, row)   # whatever the agent's status: a cancelled call's row
-            asking = [p for p in (pending_permissions(db, row)
-                                  if a["status"] == "waiting" or HOLDS.of_agent(row.id) else [])
-                      if _answerable(row, p)]
+            pending = pending_permissions(db, row) if a["status"] == "waiting" or HOLDS.of_agent(row.id) else []
+            asking = [p for p in pending if _answerable(row, p)]
             out += [InboxItemDTO(kind="permission", reason="asks permission", detail=p.request.summary() if p.request
                                  else None, permission=p.dto, **link) if p.via != "pane"
                     else InboxItemDTO(kind="permission", reason="asks permission at its own prompt",
@@ -509,7 +542,9 @@ def items(db: DB, repo_root: str | None, panes: dict[str, bool] | None = None,
                     for p in asking]
             # A request its supervisor is answering, or brindle is still deciding, isn't the person's yet.
             if (reason and not asking and a["status"] == "waiting"
-                    and (permission_routing.waits_on_supervisor(db, row) or worker_prompts.withheld(db, row)
+                    and (any((h := HOLDS.held(row.id, p.dto.request_id)) is not None and h.answer is not None
+                             for p in pending if p.via == "hook")
+                         or permission_routing.waits_on_supervisor(db, row) or worker_prompts.withheld(db, row)
                          or agents.hook_deciding_permission(db, row))):
                 reason = None
             menu = _pane_question(row) if reason and not asking and a["status"] == "waiting" else None
@@ -602,7 +637,7 @@ def items(db: DB, repo_root: str | None, panes: dict[str, bool] | None = None,
         else:
             waiting = [i for i in waiting if i.doc not in requested_docs
                        or i.waiting_approval is None or i.waiting_approval.needs != "revision"]
-        visual_items, visual_questions = _visual_items(db, repo_root, waiting_plans)
+        visual_items, choosing = _visual_items(db, repo_root, waiting_plans)
     all_items = (out + _job_items(db, repo_root) + _idle_items(db, repo_root)
                  + _doc_items(db, repo_root, shown) + review_items
                  # One card per provider limit: sessions to switch and workers'
@@ -619,12 +654,9 @@ def items(db: DB, repo_root: str | None, panes: dict[str, bool] | None = None,
     # Paused sessions keep theirs, but dismissed/replaced workers do not ask
     # for attention again just because a historical request is still stored.
     hidden = dismissed_keys(db)
-    shown_items = [i for i in all_items if (_requires_consent(i) or _dismiss_key(i) not in hidden) and (not i.agent_id
+    shown_items = [i for i in all_items if (_requires_consent(i) or not _is_dismissed(i, hidden)) and (not i.agent_id
                    or (a := db.get_agent(i.agent_id)) is None or not view.past_worker(a))]
-    # Fold only the question occurrence that an open choice visual represents.
-    choosing = {(i.root_id, visual_questions[i.visual_id]) for i in shown_items
-                if i.kind == "visual" and i.visual_id in visual_questions}
-    visible = [i.model_copy(update={"inbox_group": inbox_team.group(i.kind, i.share_role, i.chat)})
+    visible = [i.model_copy(update={"inbox_group": inbox_team.group(i.kind, i.share_role, i.chat, read=i.read)})
                for i in shown_items if i.kind != "question" or (i.agent_id, i.request_id) not in choosing]
     if (not scoped or me is not None) and (me is None or signin is not None):
         visible = _related_items(db, visible, me, signin=signin, org=expected_org)
@@ -927,12 +959,14 @@ def answer_question(db: DB, agent_id: str, text: str, request_id: str | None = N
     if not text.strip():
         raise ServiceError("invalid", "give text")
     with agents.delivery_lock(agent_id):
-        question = autopilot.inbox_question(db, agent_id)
-        if question is None or (request_id is not None and question[0] != request_id):
-            raise ServiceError("conflict", "that question is no longer waiting for this answer", 409)
-        occurrence, asked_by = question
+        with db.snapshot():
+            question = autopilot.inbox_question(db, agent_id)
+            if question is None or (request_id is not None and question[0] != request_id):
+                raise ServiceError("conflict", "that question is no longer waiting for this answer", 409)
+            occurrence, asked_by = question
+            resolution_key = autopilot.question_resolution_key(db, agent_id, occurrence)
         status = agents.send_answer(db, agent_id, text, asked_by, typed=typed)
-        autopilot.settle_question(db, agent_id, occurrence)
+        autopilot.settle_question(db, agent_id, occurrence, resolution_key)
     return {"status": status}
 
 
@@ -967,7 +1001,10 @@ def choose_answer(db: DB, agent_id: str, token: str, choice: str | None = None, 
         if menu is None or menu.token(fresh.status_since) != token:
             raise ServiceError("conflict", "that question is no longer waiting for this answer", 409)
         root_id = autopilot.root_of(db, fresh.id)
-        question = autopilot.inbox_question(db, root_id, questions=[menu.question])
+        with db.snapshot():
+            question = autopilot.inbox_question(db, root_id, questions=[menu.question])
+            own_question = question if question and (question[1] or root_id) == fresh.id else None
+            resolution_key = autopilot.question_resolution_key(db, root_id, own_question[0]) if own_question else None
         key = choice if choice is not None else menu.other
         if key is None or (choice is not None and choice not in {n for n, _ in menu.choices}):
             raise ServiceError("conflict", "the question doesn't offer that answer", 409)
@@ -990,8 +1027,8 @@ def choose_answer(db: DB, agent_id: str, token: str, choice: str | None = None, 
         except tmux.TmuxError as e:
             raise ServiceError("conflict", "the agent's pane is gone", 409) from e
         db.finish_pane_question(fresh, menu.token(None))
-        if question and (question[1] or root_id) == fresh.id:
-            autopilot.settle_question(db, root_id, question[0])
+        if own_question:
+            autopilot.settle_question(db, root_id, own_question[0], resolution_key)
     return {"status": "chosen", "choice": key}
 
 
@@ -1041,19 +1078,19 @@ def _waiting_approval_items(db: DB, repo_root: str | None, owner: str | None, *,
 
 
 def _visual_items(db: DB, repo_root: str | None,
-                  waiting_plans: set[int | str]) -> tuple[list[InboxItemDTO], dict[str, str]]:
+                  waiting_plans: set[int | str]) -> tuple[list[InboxItemDTO], set[tuple[str, str]]]:
     """Unread visuals and the question occurrences they replace."""
     from brindle import plans, visuals
 
     out = []
-    questions = {}
+    questions = set()
     # An Approve held for the Library that couldn't be applied: the person was told nowhere else.
     refused = {r["plan_id"]: r["approve_refused"] for r in db.conn.execute(
         "SELECT p.id AS plan_id, COALESCE(p.approval_notice, s.approve_refused) AS approve_refused"
         " FROM plans p LEFT JOIN plan_shares s ON p.id=s.plan_id JOIN agents a ON a.id=p.root_id"
         " WHERE (p.approval_notice IS NOT NULL OR (s.approve_refused IS NOT NULL AND p.state='open'))"
         " AND a.dismissed_at IS NULL AND a.status <> 'done'")} if visuals.enabled() else {}
-    pending = visuals.inbox_pending(db, repo_root)
+    pending = visuals.inbox_pending(db, repo_root, include_dismissed_bindings=True)
     listed = {v["id"] for v in pending}
     pending += [v for v in (visuals.get(db, pid) for pid in refused.keys() - listed)
                 if not repo_root or v["repo_root"] == repo_root]
@@ -1069,10 +1106,12 @@ def _visual_items(db: DB, repo_root: str | None,
                                           else f"{visual_kind} is ready")
         binding = visuals.inbox_question_binding(db, v)
         if binding:
-            questions[v["id"]] = binding[0]
+            questions.add((root.id, binding[0]))
+            if v["dismissed_rev"] >= v["rev"]:
+                continue
         # Old plan dismissals did not record a revision, so applying one here could hide a new proposal.
         out.append(InboxItemDTO(kind="visual", reason=reason, detail=v["title"],
-                                request_id=str(v["rev"]) if visual_kind == "plan" else None,
+                                request_id=str(v["rev"]),
                                 plan_writing=True if v.get("plan_state") == plans.WRITING else None,
                                 visual_id=v["id"], visual_kind=visual_kind, visual_rev=None if v["id"] in refused else v["rev"],
                                 agent_id=root.id, workspace_id=root.workspace_id, root_id=root.id))

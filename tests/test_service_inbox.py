@@ -448,7 +448,7 @@ def test_dismissing_waiting_approval_hides_only_the_version_shown(db, monkeypatc
     assert cards() == [2]
 
 
-def test_a_user_prompt_clears_the_question_card_but_a_brindle_message_does_not(db, repo):
+def test_a_user_prompt_clears_the_question_card_but_a_brindle_message_does_not(db, repo, monkeypatch):
     from brindle import agents, autopilot
 
     ws = workspaces.create(db, str(repo), "feat/ask").workspace
@@ -463,9 +463,38 @@ def test_a_user_prompt_clears_the_question_card_but_a_brindle_message_does_not(d
     db.pop_pending("r1")
     agents.handle_hook(db, "r1", "prompt-submit", {"prompt": "Assigned task finished.\n"})
     assert [i.agent_id for i in cards()] == ["r1"]
-    agents.handle_hook(db, "r1", "prompt-submit", {"prompt": "yes, commit it"})
+    [original] = cards()
+    assert autopilot.need_user(db, "r1", "Commit .brindle/.gitignore?", ask=True, asked_by="w1") is None
+    assert autopilot.repeated_inbox_question(db, "r1", "Commit .brindle/.gitignore?") == (f"r1:{original.request_id}", "r1")
+    assert not autopilot.answered(db, "r1", asked_by="w1")
+    assert cards() == [original]
+    agents.handle_hook(db, "r1", "prompt-submit", {"prompt": "Which change do you mean?"})
     assert cards() == []
     assert db.get_autopilot("r1").question is None
+    assert autopilot.need_user(db, "r1", "Commit .brindle/.gitignore?", ask=True)
+    assert cards()
+    agents.handle_hook(db, "r1", "prompt-submit", {"prompt": "yes, commit it"})
+    autopilot.answered(db, "r1")
+    assert autopilot.need_user(db, "r1", "Commit .brindle/.gitignore?", ask=True) is None
+    assert cards() == []
+    assert autopilot.need_user(db, "r1", "Which branch should I use?", ask=True, asked_by="w1")
+    [card] = cards()
+    inbox.dismiss_item(db, card.to_json())
+    assert autopilot.need_user(db, "r1", "Which branch should I use?", ask=True) is None
+    assert cards() == []
+
+    def deliver_and_start_next_question(*args, **kwargs):
+        # A native runner can take the queued input before the delivery call returns.
+        autopilot.user_spoke(db, db.get_agent("r1"))
+        autopilot.need_user(db, "r1", "Which tag should I use?", ask=True)
+        return "queued"
+
+    monkeypatch.setattr(agents, "send_answer", deliver_and_start_next_question)
+    assert autopilot.need_user(db, "r1", "Which release should I use?", ask=True)
+    [release] = cards()
+    inbox.answer_question(db, "r1", "The next stable release", release.request_id)
+    assert autopilot.need_user(db, "r1", "Which release should I use?", ask=True) is None
+    assert [item.detail for item in cards()] == ["Which tag should I use?"]
 
 
 def test_choice_visual_is_the_sessions_only_prompt(db, repo, monkeypatch):
@@ -497,8 +526,12 @@ def test_choice_visual_is_the_sessions_only_prompt(db, repo, monkeypatch):
     assert sorted(i.kind for i in pending if i.root_id == root.id) == ["login", "visual", "waiting"]
     assert any(i.kind == "waiting" and i.root_id == "r2" for i in pending)
 
+    def deliver_dismissal(*args, **kwargs):
+        assert sorted(i.kind for i in cards() if i.root_id == root.id) == ["login", "waiting"]
+
+    monkeypatch.setattr(agents, "send_message", deliver_dismissal)
     visuals.dismiss(db, visual["id"], visual["rev"])
-    assert sorted(i.kind for i in cards() if i.root_id == root.id) == ["login", "question", "waiting"]
+    assert sorted(i.kind for i in cards() if i.root_id == root.id) == ["login", "waiting"]
 
 
 @pytest.mark.variant("the reported bug: other tests reach this card but assert nothing of what it tells the person")

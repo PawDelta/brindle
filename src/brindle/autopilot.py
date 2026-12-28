@@ -1942,19 +1942,88 @@ def resolve_profile(db: DB, caller_id: str, repo_root: str, requested: str | Non
     return choose_profile(db, caller_id, repo_root, requested, task, files)[0]
 
 
+_ACTIVE_QUESTION = "inbox-active-question"
+
+
+def _question_scope(db: DB, root_id: str, question: str) -> str:
+    ap = db.get_autopilot(root_id)
+    agent = db.get_agent(root_id)
+    ws = db.get_workspace(agent.workspace_id) if agent else None
+    scope = (ap.goal if ap else None, ap.offer_goal_at if ap else None, ws.branch if ws else None, question.strip())
+    return hashlib.sha256(json.dumps(scope).encode()).hexdigest()
+
+
+def _active_question(db: DB, root_id: str) -> tuple[str, str, str] | None:
+    value = db.mark(root_id, _ACTIVE_QUESTION)
+    if value and value.startswith("["):
+        occurrence, scope, asker = json.loads(value)
+        return occurrence, scope, asker
+    return None
+
+
+def _resolved_question_key(scope: str, asker: str) -> str:
+    return f"inbox-resolved-question:{scope}:{asker}"
+
+
+def repeated_inbox_question(db: DB, root_id: str, question: str) -> tuple[str, str] | None:
+    """Return the reference and original asker for a matching open question."""
+    current = inbox_question(db, root_id, asked_only=True)
+    active = _active_question(db, root_id)
+    if current and active and active[:2] == (current[0], _question_scope(db, root_id, question)):
+        return f"{root_id}:{current[0]}", active[2]
+    return None
+
+
+def question_resolution_key(db: DB, root_id: str, occurrence: str) -> str | None:
+    """Identify the question before delivery makes its input visible to the runner."""
+    active = _active_question(db, root_id)
+    if active:
+        generation, scope, asker = active
+        if generation == occurrence:
+            return _resolved_question_key(scope, asker)
+    else:
+        current = inbox_question(db, root_id, asked_only=True)
+        ap = db.get_autopilot(root_id)
+        if current and current[0] == occurrence and ap and ap.question and len(ap.question) < 500:
+            return _resolved_question_key(_question_scope(db, root_id, ap.question), current[1] or root_id)
+    return None
+
+
+def remember_resolved_question(db: DB, root_id: str, occurrence: str) -> None:
+    if key := question_resolution_key(db, root_id, occurrence):
+        DB.set_mark_tx(db.conn, root_id, key, "resolved")
+
+
 def need_user(db: DB, root_id: str, question: str, ask: bool = False, *, asked_by: str | None = None) -> str | None:
     """Block autopilot on ``question``. brindle's own blocks (credentials,
     budget) stop the whole session until the user replies; a supervisor's
     question (``ask``) holds only the work that depends on it, until the
     supervisor says it's answered."""
     note = question.strip()[:500]
-    with (nullcontext() if db.conn.in_transaction else db.tx()):
+    with (nullcontext(db.conn) if db.conn.in_transaction else db.tx()) as c:
+        if ask:
+            scope = _question_scope(db, root_id, question)
+            asker = asked_by or root_id
+            previous = inbox_question(db, root_id, questions=[question], asked_only=True)
+            active = _active_question(db, root_id)
+            if db.mark(root_id, _resolved_question_key(scope, asker)) is not None or (
+                    previous and active and active[:2] == (previous[0], scope)):
+                return None
+            if previous and active is None and len(question.strip()) < 500:
+                DB.set_mark_tx(c, root_id, _ACTIVE_QUESTION, json.dumps([previous[0], scope, previous[1] or root_id]))
+                return None
         db.update_autopilot(root_id, state="blocked", note=note, nudges=0,
                             question=note if ask else None, nudged_time=time.time(),
                             question_asked_by=asked_by if ask and asked_by != root_id else None)
-        if ask:
-            db.remember_inbox_question_time(root_id)
         occurrence = inbox_question(db, root_id) if ask else None
+        if occurrence:
+            if previous and occurrence[0] == previous[0]:
+                # The full text or scope changed outside the fields that normally advance the token.
+                c.execute("INSERT INTO inbox_occurrences (source, generation) VALUES (?, 1) "
+                          "ON CONFLICT(source) DO UPDATE SET generation=generation+1", (f"question:{root_id}",))
+                occurrence = inbox_question(db, root_id)
+            DB.set_mark_tx(c, root_id, _ACTIVE_QUESTION, json.dumps([occurrence[0], scope, asker]))
+            db.remember_inbox_question_time(root_id)
         bus.publish_agent(db, "autopilot.need_user", root_id, question=note, ask=ask)
     return f"{root_id}:{occurrence[0]}" if occurrence else None
 
@@ -2086,10 +2155,29 @@ def held(ap: Autopilot) -> bool:
     return ap.state == "blocked" and bool(ap.question) and ap.question == ap.note
 
 
-def answered(db: DB, root_id: str) -> None:
+def _question_generation(db: DB, root_id: str) -> str:
+    row = db.conn.execute("SELECT generation FROM inbox_occurrences WHERE source=?", (f"question:{root_id}",)).fetchone()
+    return str(row["generation"]) if row else "0"
+
+
+def _release_answered_question(db: DB, root_id: str) -> None:
     db.update_autopilot(root_id, state="running", note=None, question=None, nudges=0,
                         nudged_at=None, nudged_time=None)
     bus.publish_agent(db, "autopilot.answered", root_id)
+
+
+def answered(db: DB, root_id: str, *, asked_by: str | None = None) -> bool:
+    with (nullcontext() if db.conn.in_transaction else db.tx()):
+        question = inbox_question(db, root_id, asked_only=True)
+        active = _active_question(db, root_id)
+        generation = _question_generation(db, root_id)
+        owner = (question[1] or root_id) if question else active[2] if active and active[0] == generation else None
+        if asked_by not in (None, root_id, owner):
+            return False
+        if owner is not None:
+            remember_resolved_question(db, root_id, generation)
+        _release_answered_question(db, root_id)
+    return True
 
 
 def inbox_question(db: DB, root_id: str, *, questions: list[str] | None = None,
@@ -2131,12 +2219,14 @@ def inbox_question(db: DB, root_id: str, *, questions: list[str] | None = None,
     return str(row["generation"]), row["asked_by"]
 
 
-def settle_question(db: DB, root_id: str, occurrence: str) -> None:
-    """Release the answered block if it is still the one the person answered."""
+def settle_question(db: DB, root_id: str, occurrence: str, resolution_key: str | None) -> None:
+    """Record successful delivery and release only the block the person answered."""
     with (nullcontext() if db.conn.in_transaction else db.tx()):
+        if resolution_key is not None:
+            DB.set_mark_tx(db.conn, root_id, resolution_key, "resolved")
         question = inbox_question(db, root_id)
         if question and question[0] == occurrence:
-            answered(db, root_id)
+            _release_answered_question(db, root_id)
 
 
 def user_spoke(db: DB, agent: Agent) -> None:
@@ -2151,15 +2241,22 @@ def user_spoke(db: DB, agent: Agent) -> None:
 
     if agent.parent_id is None:
         session_sync.on_session_use(db, agent.id)
-    ap = db.get_autopilot(agent.id)
-    if ap and ap.state in ("blocked", "stalled"):
-        asked = held(ap)
-        db.update_autopilot(agent.id, state="running", note=None, question=None, nudges=0,
-                            nudged_at=None, nudged_time=None)
-        if asked:
-            bus.publish_agent(db, "autopilot.answered", agent.id)
-    elif ap:
-        db.update_autopilot(agent.id, nudges=0)
+    with (nullcontext() if db.conn.in_transaction else db.tx()):
+        ap = db.get_autopilot(agent.id)
+        if ap and ap.state in ("blocked", "stalled"):
+            active = _active_question(db, agent.id) if held(ap) else None
+            current = inbox_question(db, agent.id, asked_only=True) if held(ap) else None
+            if current and active is None and len(ap.question) < 500:
+                active = current[0], _question_scope(db, agent.id, ap.question), current[1] or agent.id
+            db.update_autopilot(agent.id, state="running", note=None, question=None, nudges=0,
+                                nudged_at=None, nudged_time=None)
+            if current:
+                if active and active[0] == current[0]:
+                    DB.set_mark_tx(db.conn, agent.id, _ACTIVE_QUESTION,
+                                   json.dumps([_question_generation(db, agent.id), *active[1:]]))
+                bus.publish_agent(db, "autopilot.answered", agent.id)
+        elif ap:
+            db.update_autopilot(agent.id, nudges=0)
 
 
 # -- checks ------------------------------------------------------------------
