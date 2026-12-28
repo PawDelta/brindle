@@ -86,16 +86,26 @@ def test_local_mode_approval_is_listed_and_nothing_is_sent(db, session, remote, 
     sign_in(remote, org="org_team")
     # Shared, the plan is no draft: the Library lists it (with the reader's grants a design alone gets,
     # and its reader model's kind) as a design, which the app opens in the author's reader.
-    linked_doc = {"doc_id": "shared", "kind": "feature", "can_edit": True, "can_comment": True}
+    linked_doc = {"doc_id": "shared", "kind": "feature", "can_edit": True, "can_comment": True, "latest_version": None}
     remote.routes[MINE] = [(200, {"docs": [linked_doc]})]
     assert _get(path, AUTH, "drafts=true")[1]["docs"] == [
         dict(linked_doc, kind="design", plan_repo=repo, local_plan_id=p["id"]),
     ]
     with db.tx() as c:
+        c.execute("INSERT INTO plan_versions (plan_id, version, rev, state, asked_by, asked_at, library_rev)"
+                  " VALUES (?, 6, ?, 'asking', 'person', 1, 5)", (p["id"], p["rev"]))
+    [listed] = _get(path, AUTH, "drafts=true")[1]["docs"]
+    assert listed["latest_version"] == 6
+    remote.routes[MINE] = [(200, {"docs": [dict(linked_doc, latest_version=8)]})]
+    [listed] = _get(path, AUTH, "drafts=true")[1]["docs"]
+    assert listed["latest_version"] == 8
+    remote.routes[MINE] = [(200, {"docs": [linked_doc]})]
+    with db.tx() as c:
         c.execute("UPDATE plan_shares SET owner='other' WHERE plan_id=?", (p["id"],))
     assert _get(path, AUTH, "drafts=true")[1]["docs"] == [dict(linked_doc, kind="design")]
     remote.routes[MINE] = [(200, {"docs": []})]
     with db.tx() as c:
+        c.execute("DELETE FROM plan_versions WHERE plan_id=?", (p["id"],))
         c.execute("DELETE FROM plan_shares WHERE plan_id=?", (p["id"],))
         c.execute("UPDATE plans SET state='approved' WHERE id=?", (p["id"],))
     plans._to_library(p, {}, [], None, {})

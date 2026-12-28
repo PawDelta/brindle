@@ -82,17 +82,24 @@ it("preserves HTTP review and build controls when the document has no live text"
   expect(within(unsigned.container).queryByTestId("plan-sign-off")).toBeNull();
 });
 
-it.each([6, 5])("uses the Library approval number with local version %i and sends the frozen revision for review", async (localVersion) => {
+it.each([
+  { localVersion: 6, libraryNumber: 6 },
+  { localVersion: 5, libraryNumber: 6 },
+  { localVersion: 6, libraryNumber: null },
+])("uses the approval number with local version $localVersion and Library number $libraryNumber", async ({ localVersion, libraryNumber }) => {
   const daemon = new FakeDaemon();
   const live = daemon.client();
-  const visual: VisualDTO = { id: "approval-plan", session: "boss", title: "Review", by: "supervisor", kind: "plan", rev: 7, kept: false, unread: false, created_at: 1 };
+  const visual: VisualDTO = { id: "approval-plan", session: "boss", title: "Review", by: "supervisor", kind: "plan", rev: 7,
+    kept: libraryNumber === null, unread: false, created_at: 1 };
   const sections = Array.from({ length: 18 }, (_, i) => ({ id: `section-${i}`, title: `Section ${i}`, markdown: `Text ${i}` }));
   const plan = atPhase({ id: visual.id, session: visual.session, title: visual.title, rev: 7, state: "open",
     markdown: "", lede: "Text", sections, decisions: [], split: [], queued: 1, created_at: 1, shared: true,
-    gate: { state: "ready", live: true, required: 0, signed: 0, waiting_on: [], reviewers: [] } }, "asking", localVersion);
-  const snapshot = daemon.seedLive(plan.id, { lede: plan.lede!, ...Object.fromEntries(sections.map(s => [s.id, s.markdown])) }, { plan });
-  const version = { id: 7, approvalNumber: 6, writers: [], signOffs: [], snapshot: toBase64(snapshot.export({ mode: "snapshot" })) };
-  daemon.setLiveState(plan.id, { lock: "sign_off", version });
+    gate: { state: "ready", live: libraryNumber !== null, required: 0, signed: 0, waiting_on: [], reviewers: [] } }, "asking", localVersion);
+  if (libraryNumber !== null) {
+    const snapshot = daemon.seedLive(plan.id, { lede: plan.lede!, ...Object.fromEntries(sections.map(s => [s.id, s.markdown])) }, { plan });
+    const version = { id: 7, approvalNumber: libraryNumber, writers: [], signOffs: [], snapshot: toBase64(snapshot.export({ mode: "snapshot" })) };
+    daemon.setLiveState(plan.id, { lock: "sign_off", version });
+  }
   const verdicts: PlanVerdict[] = [];
   const client = {
     visualLive: live.visualLive.bind(live), plan: async () => plan,
@@ -108,7 +115,9 @@ it.each([6, 5])("uses the Library approval number with local version %i and send
   expect(approve.disabled).toBe(false);
   fireEvent.click(approve);
   await settle();
-  expect(verdicts).toMatchObject([{ rev: 7, version: 7, on_screen_version: localVersion, approved: true }]);
+  expect(verdicts).toHaveLength(1);
+  expect(verdicts[0]).toMatchObject({ rev: 7, on_screen_version: localVersion, approved: true });
+  expect(verdicts[0].version).toBe(libraryNumber === null ? undefined : 7);
   expect(within(screen.getByTestId("plan-signoffs")).getByRole("heading").firstElementChild?.textContent).toMatch(/\b6\b/);
 });
 
