@@ -229,11 +229,11 @@ _PLAN_REQUEST = re.compile(
     r"|plan\s+(?:it|this|that)\s+first\b)"
     # "I want / I need / I'd like / we need / give me a plan": the article is required, so "I want the plan to
     # use X" grants nothing.
-    r"|(?:i(?:['’]?d| would)?\s+(?:want|need|like)|we\s+need|give\s+(?:me|us))\s+(?:a|an|my|our)\s+"
+    r"|(?:i(?:['’]?d| would)?\s+(?:want|need|like)|we\s+need|give\s+(?:me|us))\s+(?:a|an|another|my|our)\s+"
     r"" + _FILLER + r"(?:planning doc(?:ument)?|plan doc(?:ument)?|plan)\b"
     # "let's make a plan", "lets draft a planning doc": the verb takes a named plan with its article.
     r"|(?:let['’]?s|let us)\s+(?:(?:first|now|just|please)\s+)*"
-    r"(?:make|write|draft|prepare|draw up|create|put together)\s+(?:up\s+)?(?:a|an|my|our)\s+"
+    r"(?:make|write|draft|prepare|draw up|create|put together)\s+(?:up\s+)?(?:a|an|another|my|our)\s+"
     r"" + _FILLER + r"(?:planning doc(?:ument)?|plan doc(?:ument)?|plan)\b"
     # Planning as the activity: "let's plan this", "can we plan first", "I want to plan the X feature",
     # "let's think through the design", "plan this out", "go into planning mode". The sentence must open
@@ -247,6 +247,11 @@ _PLAN_REQUEST = re.compile(
     r"|plan\s+(?:it|this|that)(?:\s+please)?\W*$"
     r"|(?:(?:go|switch|move|get)\s+(?:in)?to|enter|start|use|open|turn on)\s+(?:the\s+)?plan(?:ning)?\s+(?:mode|view)\b"
     r"|plan(?:ning)?\s+(?:mode|view)(?:\s+(?:please|now|first))?\W*$))", re.I)
+# "The current plan" refers back. "The migration plan" names a plan to
+# write, and entering planning mode is a request even after a plan closes.
+_PLAN_REFERENCE = re.compile(
+    r"\b(?:(?:the|this|that|my|our)\s+(?:new\s+)?|(?:existing|current|previous)\s+)"
+    r"plan(?:ning)?(?:\s+doc(?:ument)?)?$|\bplan(?:ning)?\s+view\b", re.I)
 _CANCEL_LEAD = r"(?:(?:ok|okay|alright|so|then|fine|just|now|hey|oh|ah|hmm|well|actually|sorry|no|nope|wait|please)\W+)*"
 _CANCEL_ARTIFACT = (r"(?:visual(?:ization)?s?|diagrams?|charts?|mockups?|planning doc(?:ument)?s?|plan docs?|"
                     r"plan document|plan(?:ning)?\s+(?:mode|view)s?|plans?|request)\b")
@@ -301,7 +306,7 @@ def _cancels(text: str) -> bool:
     return bool(bare) and not any(_ASKS_AGAIN.match(c) for c in clauses[bare[-1] + 1:])
 
 
-def request_intent(text: str) -> str | None:
+def request_intent(text: str, *, existing_plan: bool = False) -> str | None:
     """What a sentence of the person's own message asks for ("visual" or "plan"), if one does.
 
     A recognized request authorizes one, whatever surrounds it: there is no
@@ -313,10 +318,11 @@ def request_intent(text: str) -> str | None:
         for start in _ask_starts(sentence):
             part = sentence[start:]
             match = _REQUEST.match(part)
-            if match:
-                scope = "plan" if (match["artifact"] or "").lower().startswith(("planning", "plan ")) else "visual"
-            elif _PLAN_REQUEST.match(part):
-                scope = "plan"
+            if match and not (match["artifact"] or "").lower().startswith(("planning", "plan ")):
+                scope = "visual"
+            elif plan := match or _PLAN_REQUEST.match(part):
+                if not existing_plan or not _PLAN_REFERENCE.search(plan[0]):
+                    scope = "plan"
             elif _SHOW_VISUALLY.fullmatch(part):
                 scope = "visual"
     return scope
@@ -486,6 +492,12 @@ def person_spoke(db: DB, agent: Agent, text: str, *, expires_at: float | None = 
         # A cancel in the same message wins over the request it calls off.
         if not fold_only and scope and not cancelled:
             repeated = scope == "plan" and (relaunched or plans.already_asked(c, root.id, message_at))
+            if scope == "plan" and not repeated and c.execute(
+                    "SELECT 1 FROM plans WHERE root_id=? LIMIT 1", (root.id,)).fetchone():
+                # Like an echo, a reference must leave neither a draft nor words
+                # that a later proposal can spend as a fresh request.
+                scope = request_intent(text, existing_plan=True)
+                repeated = scope is None
             if launch and scope == "plan":
                 db.set_mark(root.id, LAUNCH_ASK_MARK, _words(text))
             if repeated:

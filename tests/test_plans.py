@@ -1263,6 +1263,33 @@ def test_plan_is_ready_when_the_person_asks_and_the_first_proposal_fills_it(db, 
     assert started == ["anything"]
 
 
+def test_existing_plan_reference(db, session):
+    boss, _ = session
+    visual_offers.person_spoke(db, boss, "Build the plan.", typed=True)
+    first = mcp_server.propose_plan(PLAN).split()[2]
+    for text in ("Make the plan shorter.", "Make this plan simpler.", "Build the plan.",
+                 "Open the plan view.", "Show me the planning doc.", "Make the new plan shorter."):
+        visual_offers.person_spoke(db, boss, text, typed=True)
+        assert [p["id"] for p in plans.open_plans(db, boss.id)] == [first], text
+        assert not visual_offers._plan_wanted(db.conn, boss.id), text
+
+    plans.cancel(db, first, 1, person=True)
+    visual_offers.person_spoke(db, boss, "Let's plan this.", typed=True)
+    [draft] = plans.open_plans(db, boss.id)
+    assert mcp_server.propose_plan(PLAN).split()[2] == draft["id"]
+    plans.decide(db, draft["id"], 1, True, approval=PERSON_IN_APP, then_build=True)
+    assert not plans.open_plans(db, boss.id)
+    visual_offers.person_spoke(db, boss, "Build the plan.", typed=True)
+    assert not visual_offers._plan_wanted(db.conn, boss.id)
+
+    for count, text in enumerate(("Enter plan mode.", "Write the migration plan.", "Plan this out.",
+                                  "Make another plan.", "Make a new planning doc.", "I need another plan."), start=1):
+        visual_offers.person_spoke(db, boss, text, typed=True)
+        assert len(plans.open_plans(db, boss.id)) == count, text
+        mcp_server.propose_plan(PLAN)
+        assert not visual_offers._plan_wanted(db.conn, boss.id)
+
+
 def test_session_creates_multiple_plans(db, session):
     """Each fresh ask makes a plan of its own beside the open ones: revised by its id, holding its own work."""
     boss, started = session
