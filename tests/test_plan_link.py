@@ -97,6 +97,7 @@ def test_linking_a_plan_leaves_the_work_queued_behind_the_sessions_other_plan(db
     assert started == ["second's work"]
 
 
+@pytest.mark.variant("the receiving session never proposed the plan, so adding milestones reopened the planning offer")
 def test_reconciling_a_linked_build_does_not_offer_to_plan_it_again(db, session):
     boss, _ = session
     supervisor(db, boss, "other")
