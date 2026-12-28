@@ -23,7 +23,7 @@ from datetime import datetime
 from pathlib import Path
 
 from brindle import (agents, autopilot, bus, git, identity_lock, inbox_github, inbox_related, inbox_team, jobs,
-                     knowledge, paths, permission_routing, permissions, pidctl, prompt_answer, provider_switch,
+                     knowledge, paths, permission_routing, permissions, pidctl, pipeline, prompt_answer, provider_switch,
                      session_sync, sessions, tmux, signin_pause, status_cache, view, worker_prompts)
 from brindle.config import load_repo_config
 from brindle.daemon.holds import HOLDS, LEASE_SECONDS
@@ -108,7 +108,10 @@ def needs_you(agent: dict, ws: dict) -> str | None:
         return FAILED.get(agent.get("failed_why"), FAILED_UNKNOWN)
     if ws.get("asking") == agent["id"]:
         return "has a question"
-    if not ws.get("autopilot") or (ws.get("review_state") or "").startswith("needs you:"):
+    state = ws.get("review_state") or ""
+    if state == pipeline.MERGE_WITH_SUPERVISOR:
+        return None
+    if not ws.get("autopilot") or state.startswith(("needs you:", "merge failed:")):
         return awaiting_review(agent, ws)
     return None
 
@@ -573,9 +576,7 @@ def items(db: DB, repo_root: str | None, panes: dict[str, bool] | None = None,
             # Decided afresh below (routed, then withheld): the snapshot's word may be older.
             a = {**a, "deciding": False}
             link = {"agent_id": a["id"], "workspace_id": ws["id"], "root_id": autopilot.root_of(db, a["id"])}
-            # A failed merge waits on the person even when autopilot reviews the rest.
-            reason = needs_you(a, ws) or next(
-                (r for r in [awaiting_review(a, ws)] if r and r.startswith("merge failed")), None)
+            reason = needs_you(a, ws)
             # A request the hook holds is pending whatever the screen shows meanwhile.
             drop_orphan_requests(db, row)   # whatever the agent's status: a cancelled call's row
             pending = pending_permissions(db, row) if a["status"] == "waiting" or HOLDS.of_agent(row.id) else []
@@ -602,7 +603,8 @@ def items(db: DB, repo_root: str | None, panes: dict[str, bool] | None = None,
             elif reason and not asking:
                 kind = _kind(a, ws, reason)
                 # The live autopilot row below is authoritative for questions, even with a cached snapshot.
-                if kind != "question":
+                if kind not in ("question", "merge_failed") and not (
+                        kind == "review" and row.merge_failed and not row.pipeline):
                     out.append(InboxItemDTO(kind=kind, reason=reason, **link,
                                             request_id=str(row.status_since) if kind in ("waiting", "credentials", "failed") else None,
                                             detail=row.failed_why.removeprefix("review: ")
@@ -683,7 +685,7 @@ def items(db: DB, repo_root: str | None, panes: dict[str, bool] | None = None,
             waiting = [i for i in waiting if i.doc not in requested_docs
                        or i.waiting_approval is None or i.waiting_approval.needs != "revision"]
         visual_items, visual_questions = _visual_items(db, repo_root, waiting_plans)
-    all_items = (out + _job_items(db, repo_root) + _idle_items(db, repo_root)
+    all_items = (out + _merge_failure_items(db, repo_root, panes) + _job_items(db, repo_root) + _idle_items(db, repo_root)
                  + _doc_items(db, repo_root, shown) + review_items
                  # One card per provider limit: sessions to switch and workers'
                  # handovers (brindle.handover) on it alike.
@@ -709,6 +711,40 @@ def items(db: DB, repo_root: str | None, panes: dict[str, bool] | None = None,
     if (not scoped or me is not None) and (me is None or signin is not None):
         visible = _related_items(db, visible, me, signin=signin, org=expected_org)
     return _with_session_context(db, visible) + _media_items(hidden)
+
+
+def _merge_failure_items(db: DB, repo_root: str | None, panes: dict[str, bool] | None) -> list[InboxItemDTO]:
+    # Stopped supervisors and their workers can leave the sidebar snapshot while the branch still needs help.
+    failed = {r["workspace_id"] for r in db.conn.execute(
+        "SELECT DISTINCT workspace_id FROM agents WHERE merge_failed IS NOT NULL AND pipeline IS NULL AND dismissed_at IS NULL")}
+    if not failed:
+        return []
+    now = time.time()
+    counts = view.KnownGit(db, now=now)
+    out = []
+    for ws in view.session_workspaces(db, repo_root):
+        if ws.id not in failed:
+            continue
+        worker = pipeline.piped_worker(db, ws)
+        if worker is None or not worker.merge_failed or worker.pipeline or view.past_worker(worker):
+            continue
+        root = autopilot.root_of(db, worker.id)
+        if identity_lock.locked_by(worker.id) or identity_lock.locked_by(root):
+            continue
+        if ws.kind == "worktree" and counts(ws).ahead == 0:
+            members = db.list_agents(ws.id)
+            try:
+                alive = {a.id for a in members if agents.is_alive(a, panes)}
+            except (tmux.TmuxError, OSError):
+                alive = {worker.id}  # unsafe to conclude the branch has retired
+            if view.retired(db, ws, alive, now, members, counts):
+                continue
+        state = pipeline.review_state(db, ws, head_reader=lambda: status_cache.read_head(ws.path),
+                                      for_person=True, now=now, panes=panes)
+        if state and state.startswith("merge failed:"):
+            out.append(InboxItemDTO(kind="merge_failed", reason=state, agent_id=worker.id,
+                                    workspace_id=ws.id, root_id=root))
+    return out
 
 
 def _with_session_context(db: DB, items: list[InboxItemDTO]) -> list[InboxItemDTO]:
