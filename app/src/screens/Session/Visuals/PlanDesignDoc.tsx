@@ -597,7 +597,8 @@ export const SectionText = memo(function SectionText({ section, body, marks, lay
     return mark.quiet ? { ...mark, hovered: true } : { ...mark, lit: true };
   });
   return (
-    <div data-section={section} className="grid gap-2.5" onClick={onOpen && (() => onOpen(section))}>
+    // A click a link in the text took (DocText.tsx) isn't also one on the section.
+    <div data-section={section} className="grid gap-2.5" onClick={onOpen && ((e) => { if (!e.defaultPrevented) onOpen(section); })}>
       <DocText body={body} marks={shown} layout={layout} approver={approver} />
     </div>
   );
