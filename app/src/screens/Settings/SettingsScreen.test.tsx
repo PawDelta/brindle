@@ -224,6 +224,7 @@ describe("settings screen", () => {
     const { daemon } = setup({}, { tab: "providers" });
     const row = await screen.findByTestId("github-row");
     fireEvent.click(await within(row).findByRole("button", { name: "Connect" }));
+    fireEvent.click(await screen.findByRole("button", { name: "the GitHub CLI" }));
     fireEvent.click(await screen.findByRole("button", { name: "Use my GitHub CLI sign-in" }));
     await waitFor(() => expect(row.getAttribute("data-connected")).toBe("true"));
     expect(row.textContent).toContain("@sam");

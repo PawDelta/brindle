@@ -10,7 +10,7 @@ import { DaemonError, type DaemonClient, type GithubConnect, type GithubConnecti
 import { openExternal, type OpenUrl } from "../api/open";
 import { plain } from "../api/wording";
 import { machine } from "../lib/platform";
-import { notice, button, card, field, main, quiet } from "./ui";
+import { notice, button, card, main, quiet } from "./ui";
 import { BrandMark } from "./BrandMark";
 
 /* GitHub's form, already filled in: the person picks the repositories and copies the token. */
@@ -176,9 +176,8 @@ export function GithubConnectCard({ gh, openUrl = openExternal, onConnected, onS
 }) {
   const hasGh = gh.conn?.gh_available === true;
   const hasDevice = gh.conn?.device_available === true;
-  const [pasting, setPasting] = useState(false);
+  const [other, setOther] = useState<"gh" | "token" | null>(null);
   const [token, setToken] = useState("");
-  const showToken = pasting || (!hasGh && !hasDevice);
 
   const done = (c: GithubConnection | null) => {
     if (c) onConnected?.(c);
@@ -194,89 +193,63 @@ export function GithubConnectCard({ gh, openUrl = openExternal, onConnected, onS
   };
 
   return (
-    <section className={`${className} flex flex-col gap-s1`} aria-label="Connect GitHub" data-testid="github-connect">
-      <p className="flex items-center gap-s1 font-semibold"><BrandMark name="github" />Connect GitHub</p>
-      <p className="text-sm text-ink-2">Optional. It lets brindle clone and work in your private repositories over HTTPS. You can skip this and do it later in Settings.</p>
-      {hasDevice && (
-        <div className="flex flex-col items-start gap-1">
-          <button type="button" className={main} disabled={gh.busy} onClick={signIn}>
-            Connect GitHub
-          </button>
-          {gh.code && (
-            <div className="flex flex-col items-start gap-1 text-sm text-ink-2" role="status">
-              <p>
-                Enter this code on GitHub: <strong className="select-all font-mono text-ink" data-testid="github-code">{gh.code}</strong>
-              </p>
-              <button type="button" className={link} onClick={() => void openUrl(DEVICE_PAGE).catch(() => undefined)}>
-                Open github.com/login/device
-              </button>
-              <button type="button" className={quiet} onClick={gh.cancel}>
-                Cancel sign-in
-              </button>
+    <section className={`${className} py-3`} aria-label="Connect GitHub" data-testid="github-connect">
+      <div className="flex items-center gap-3">
+        <BrandMark name="github" height={28} />
+        <div className="min-w-0 flex-1">
+          <h2 className="text-base font-semibold leading-5">GitHub</h2>
+          <p className="text-xs leading-[18px] text-ink-3">Optional</p>
+        </div>
+        <button type="button" className={quiet} onClick={() => { gh.cancel(); onSkip(); }}>{skipLabel}</button>
+      </div>
+      <div className="flex flex-col items-start gap-3 pt-2 sm:pl-11">
+        <p className="text-[13px] text-ink-2">Clone and work in your private repositories over HTTPS.</p>
+        {gh.code ? (
+          <div className="flex w-full flex-col items-start gap-2 rounded-lg border border-line bg-surface p-3 text-[13px] text-ink-2" role="status">
+            <p>Enter this code on GitHub</p>
+            <strong className="select-all font-mono text-2xl tracking-[0.12em] text-ink" data-testid="github-code">{gh.code}</strong>
+            <div className="flex gap-3">
+              <button type="button" className={link} onClick={() => void openUrl(DEVICE_PAGE).catch(() => undefined)}>Open github.com/login/device</button>
+              <button type="button" className={link} onClick={gh.cancel}>Cancel sign-in</button>
             </div>
-          )}
-        </div>
-      )}
-      {hasGh && (
-        <div className="flex flex-col items-start gap-1">
-          <button type="button" className={hasDevice ? button : main} disabled={gh.busy} onClick={useCli}>
-            Use my GitHub CLI sign-in
-          </button>
-          <p className="text-xs text-ink-3">This gives brindle the same access the gh command has on this {machine()}.</p>
-        </div>
-      )}
-      {!showToken && (
-        <div>
-          <button type="button" className={button} disabled={gh.busy} onClick={() => setPasting(true)}>
-            Paste a token
-          </button>
-        </div>
-      )}
-      {showToken && (
-        <form className="flex flex-col gap-s1" onSubmit={submit} aria-label="Paste a GitHub token">
-          <ol className="m-0 flex list-decimal flex-col gap-1 pl-5 text-sm text-ink-2">
-            <li>
-              <button type="button" className={link} onClick={() => void openUrl(TOKEN_PAGE).catch(() => undefined)}>
-                Open the filled-in token form on GitHub
-              </button>
-            </li>
-            <li>For an organization&rsquo;s repositories, set Resource owner to the organization. Then choose the repositories.</li>
-            <li>Press Generate token, copy it and paste it here.</li>
-          </ol>
-          <div className="flex flex-wrap gap-s1">
-            <input
-              className={`${field} min-w-0 flex-1 font-mono`}
-              type="password"
-              name="github-token"
-              aria-label="GitHub token"
-              autoComplete="off"
-              spellCheck={false}
-              value={token}
-              disabled={gh.busy}
-              onChange={(e) => setToken(e.target.value)}
-            />
-            <button type="submit" className={hasGh || hasDevice ? button : main} disabled={!token.trim() || gh.busy}>
-              Save token
-            </button>
           </div>
-        </form>
-      )}
-      {gh.error && (
-        <p className={notice} role="alert">
-          {gh.error}
+        ) : (
+          <button type="button" className={`${main} min-w-44`} disabled={!hasDevice || gh.busy} onClick={signIn}>Connect GitHub</button>
+        )}
+        <p className="text-xs text-ink-3">
+          Or connect with{" "}
+          <button type="button" className={link} aria-expanded={other === "gh"} onClick={() => setOther(other === "gh" ? null : "gh")}>the GitHub CLI</button>
+          {" or "}
+          <button type="button" className={link} aria-expanded={other === "token"} onClick={() => setOther(other === "token" ? null : "token")}>an access token</button>
         </p>
-      )}
-      <div>
-        <button
-          type="button"
-          className={quiet}
-          onClick={() => {
-            gh.cancel();
-            onSkip();
-          }}
-        >
-          {skipLabel}
-        </button>
+        {other === "gh" && (
+          <div className="flex w-full items-center gap-3 rounded-lg border border-line bg-surface p-3 text-[13px] text-ink-2">
+            {hasGh ? (
+              <>
+                <p className="min-w-0 flex-1">You're signed in with <code className="font-mono text-ink">gh</code>. brindle gets the same access it has, with no expiry.</p>
+                <button type="button" className={button} disabled={gh.busy} aria-label="Use my GitHub CLI sign-in" onClick={useCli}>Use it</button>
+              </>
+            ) : (
+              <p>Run <code className="select-all font-mono text-ink">gh auth login</code> in Terminal, then open this again.</p>
+            )}
+          </div>
+        )}
+        {other === "token" && (
+          <form className="flex w-full flex-col gap-2 rounded-lg border border-line bg-surface p-3" onSubmit={submit} aria-label="Paste a GitHub token">
+            <p className="text-[13px] text-ink-2">
+              <button type="button" className={link} onClick={() => void openUrl(TOKEN_PAGE).catch(() => undefined)}>Create a token on GitHub</button>
+              {" "}(already filled in), choose its repositories, and paste it here.
+            </p>
+            <p className="text-xs text-ink-3">For an organization&rsquo;s repositories, set Resource owner to the organization.</p>
+            <div className="flex gap-2">
+              <input className="min-w-0 flex-1 rounded-md border border-line-strong bg-transparent px-2 py-1 font-mono text-sm text-ink focus:border-ink-2 focus:outline-none"
+                type="password" name="github-token" aria-label="GitHub token" placeholder="github_pat_…" autoComplete="off" spellCheck={false}
+                value={token} disabled={gh.busy} onChange={(e) => setToken(e.target.value)} />
+              <button type="submit" className={button} disabled={!token.trim() || gh.busy}>Save token</button>
+            </div>
+          </form>
+        )}
+        {gh.error && <p className={notice} role="alert">{gh.error}</p>}
       </div>
     </section>
   );
