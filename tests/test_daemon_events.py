@@ -300,6 +300,35 @@ def _merge_poll_soon_after_boot(db, monkeypatch):
     assert asked == ["https://github.com/o/r/pull/0"]
 
 
+@pytest.mark.parametrize("broken", [
+    pytest.param("@2\t%2", id="short-row"),
+    pytest.param("@1\t%1\t\t\t\ts\t\t1\n", id="missing-liveness",
+                 marks=pytest.mark.variant("An empty pane_dead field falsely reports a live session as gone")),
+])
+def test_plan_update_survives_incomplete_pane_listing(db, monkeypatch, broken):
+    from types import SimpleNamespace
+
+    from brindle import tmux
+    from brindle.daemon.events import Feed, LIVENESS_SECONDS
+    from brindle.db import Agent, Workspace
+
+    db.add_workspace(Workspace("w", "/repo", "root", "root", "main", "main", "/repo", None, "root", 0))
+    db.add_agent(Agent("s", "w", "supervisor", "codex", None, "interactive", "idle", "%1", None, 0))
+    listing = "@1\t%1\t0\t\t\ts\t\t1\n"
+    monkeypatch.setattr(tmux, "_tmux", lambda *a, **kw: SimpleNamespace(returncode=0, stdout=listing))
+    feed = Feed(db, panes=tmux.list_panes, git_status=lambda *a, **kw: {})
+    assert any(m.get("agents") == {"s": True} for m in feed.tick(0))
+
+    bus.publish(db, "visual.plan_changed", repo_root="/repo", root_id="s", visual="v", rev=2)
+    listing = broken
+    messages = feed.tick(LIVENESS_SECONDS)
+    assert any(m.get("kind") == "visual.plan_changed" for m in messages)
+    assert not any(m["type"] == "liveness" for m in messages)
+
+    listing = "@1\t%1\t1\t0\t\ts\t\t2\n"
+    assert any(m.get("agents") == {"s": False} for m in feed.tick(2 * LIVENESS_SECONDS))
+
+
 @pytest.mark.variant("The app must hear that recording changed even when no agent did")
 def test_liveness_reports_recording_changes_without_agent_changes(db, monkeypatch):
     from brindle import debuglog

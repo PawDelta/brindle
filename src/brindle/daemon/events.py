@@ -382,7 +382,12 @@ class Feed:
     def _liveness(self) -> list[dict]:
         from brindle import agents, debuglog, tmux
 
-        panes = self._panes() if self._panes else tmux.shared_panes()
+        try:
+            panes = self._panes() if self._panes else tmux.shared_panes()
+        except tmux.PanesUnknown:
+            # Keep the last liveness state and deliver events already read this tick.
+            log.warning("brindle: skipping liveness update for an unknown pane listing", exc_info=True)
+            return []
         self._last_panes = panes
         alive = {a.id: agents.is_alive(a, panes) for a in self.db.list_agents()
                  if a.status != "done"

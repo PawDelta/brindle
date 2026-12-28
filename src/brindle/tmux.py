@@ -1069,7 +1069,11 @@ def list_panes(server: object = _THIS_SERVER) -> PaneSnapshot:
         raise PanesUnknown(f"tmux list-panes failed, so no pane is known dead or alive: {result.outcome}",
                            result.outcome)
     for line in proc.stdout.splitlines():
-        window_id, pane_id, dead, status, sig, *values = line.split("\t")
+        fields = line.split("\t")
+        if len(fields) < 5 or fields[2].strip() not in ("0", "1"):
+            # A cut-off listing says nothing about panes missing from its tail.
+            raise PanesUnknown(f"incomplete tmux pane listing: {result.outcome}", result.outcome)
+        window_id, pane_id, dead, status, sig, *values = fields
         alive = dead.strip() == "0"
         result[pane_id] = alive
         result[window_id] = result.get(window_id, False) or alive
