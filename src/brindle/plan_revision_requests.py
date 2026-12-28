@@ -1,8 +1,5 @@
 """A builder asks, while it builds a plan's version, to revise that plan; the person answers in the session.
 
-The backend below is built. The app and the shared plan's live draft (parts 2 and 3) each drop their own
-test's expected failure.
-
 **What stays true.** A request writes its own row and an event, nothing else: the plan, its versions,
 its queued work and its Library document are as they were until the person accepts. Only
 ``approval_sources.PERSON_IN_APP`` answers, handed over by the daemon's guarded route; the builder has
@@ -44,9 +41,8 @@ anywhere leaves either an ``open`` request and an untouched plan, or an ``accept
    finishers at once: decide lets one through, and the other finds the row ``accepted`` and reports success.
 
 **The builder's text on a shared plan.** After start_draft, ``plan_shares.local_rev`` still names the
-frozen version, so ``plan_docs.draft`` returns None: the builder's revision would stay on this machine,
-come back as suggestions, and the next version would freeze the old words. ``plan_docs.draft`` must
-also take a draft nobody has written in here (``shared_docs._unwritten_draft``) as the live one.
+frozen version. ``plan_docs.draft`` recognizes the unwritten draft opened on that version so the
+builder's first edit reaches the live Library draft before the next version is frozen.
 
 Errors (ServiceError): ``invalid`` 400, ``forbidden`` 403, ``not_found`` 404, ``not_building`` 409,
 ``already_requested`` 409, ``stale`` 409, ``library_refused`` 503; ``locked`` 403 under another sign-in;
@@ -55,16 +51,6 @@ Errors (ServiceError): ``invalid`` 400, ``forbidden`` 403, ``not_found`` 404, ``
 Events, both with ``visual`` (the plan) and ``request``: ``visual.plan_revision_requested`` and
 ``visual.plan_revision_resolved``. The app reads the request again on either.
 
-Parts:
-
-1. Backend: this module, the sync in step 2 included; ``claim`` in ``plans.start_draft``; the
-   :func:`finish` call in ``plans.decide``; :func:`recover` in ``daemon/lifecycle._sync_shared_docs``,
-   before its Library sync, which raises when signed out; ``mcp_server.request_plan_revision``.
-   ``tests/test_plan_revision_request.py``.
-2. App: ``PlanRevisionRequest.tsx``, and its mount beside OfferChip in SessionScreen.
-   ``PlanRevisionRequest.test.tsx``.
-3. Shared plans, after part 1: the ``plan_docs.draft`` condition.
-   ``tests/test_shared_plan_docs.py -k building_revision_request``.
 """
 
 from __future__ import annotations
