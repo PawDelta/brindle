@@ -320,6 +320,22 @@ def test_device_flow_connects_and_renews_its_token_without_a_secret(brindle_home
     assert github_connect.status()["needs_reconnect"]
 
 
+def test_device_flow_does_not_spend_a_refresh_token_it_could_not_store(brindle_home, device_github, monkeypatch):
+    device_github["polls"] = [_granted(TOKEN, "refresh-one")]
+    github_connect.device_wait(github_connect.device_start()["device"], wait=lambda _: None)
+    sent = len(device_github["sent"])
+
+    def full(*_):
+        raise OSError("disk full")
+
+    device_github["polls"] = [_granted(OTHER, "refresh-two", lasts=28800)]
+    with monkeypatch.context() as broken:
+        broken.setattr(type(github_connect._store()), "save", full)
+        github_connect.credential()
+    assert len(device_github["sent"]) == sent      # a refresh token works once: still unspent
+    assert github_connect.credential() == ("octo", OTHER)
+
+
 _POLL_ENDS = pytest.mark.variant("each GitHub answer ends the flow with the code the app words for the person")
 
 

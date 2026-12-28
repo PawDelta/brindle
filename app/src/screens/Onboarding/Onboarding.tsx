@@ -165,7 +165,8 @@ function ToolSignIn({ row, option, lead, prepare, check, openUrl, onActive, lock
   const [copied, setCopied] = useState(false);
   const [preparing, setPreparing] = useState(false);
   // Running agy when Google credentials exist opens its chat, not an account switch.
-  const canReplace = row.provider !== "antigravity";
+  // Nor can a switch finish without the pty views: only the CLI's screen says the new login worked.
+  const canReplace = row.provider !== "antigravity" && !!views;
   const confirmed = phase.kind === "done" || (phase.kind === "idle" && !changing && isReady);
   useEffect(() => { if (phase.kind === "done") setChanging(false); }, [phase.kind, setChanging]);
   const failedTerminal = useRef<string | null>(null);
@@ -195,7 +196,7 @@ function ToolSignIn({ row, option, lead, prepare, check, openUrl, onActive, lock
         e.preventDefault();
         if (phase.kind === "code" && code.trim()) void answer(phase.terminal, code.trim()).then((sent) => sent && setCode(""));
       }}>
-        {confirmed ? <span>Signed in.</span>
+        {confirmed ? <span>{views || row.provider === "antigravity" ? "Signed in." : "Signed in. To switch accounts, use the desktop app."}</span>
           : phase.kind === "idle" ? <span>{option.detail}</span>
           : phase.kind === "failed" ? <span className="text-fail" role="alert">{plain(phase.message)}</span>
           : phase.kind === "code" ? <input className={field} aria-label="Code from the browser" placeholder={phase.prompt} value={code} onChange={(e) => setCode(e.target.value)} />

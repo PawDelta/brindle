@@ -346,6 +346,19 @@ describe("Onboarding", () => {
   const puts = (daemon: FakeDaemon, path: string) => daemon.requests.filter((r) => r.method === "PUT" && r.path === path).map((r) => r.body);
   const checked = (row: HTMLElement, name: string) => within(row).getByRole("radio", { name }).getAttribute("aria-checked");
 
+  it("offers no account switch where the app can't watch the sign-in, which could never finish", async () => {
+    const daemon = new FakeDaemon({ account: SIGNED_IN, providers: freshProviders({ claude: { path: "/usr/local/bin/claude", version: "2.1.0", signed_in: false }, codex: { path: "/opt/homebrew/bin/codex", version: "0.46.0", signed_in: false } }) });
+    const { client, store, sync } = connectDaemon(daemon);
+    renderApp(<App store={store} client={client} refresh={sync.refresh} openUrl={async () => {}} pickFolder={async () => PROJECT} />, null as never);   // a browser tab: no pty views
+    await step("connect");
+    daemon.signInProvider("claude");
+    fireEvent.click(screen.getByRole("button", { name: "Continue" }));
+    const claude = await screen.findByTestId("onb-tool-claude");
+    await waitFor(() => expect(claude.getAttribute("data-ready")).toBe("true"));
+    const panel = within(claude).getByTestId("onb-provider-signin");   // the lead tool's, already open
+    expect(within(panel).queryByRole("button", { name: "Change" })).toBeNull();
+  });
+
   it("drops a signed-in tool from ready once its saved route is a cloud that isn't signed in", async () => {
     const daemon = new FakeDaemon({ account: SIGNED_IN, providers: freshProviders({ claude: { path: "/usr/local/bin/claude", version: "2.1.0", signed_in: false }, codex: { path: "/opt/homebrew/bin/codex", version: "0.46.0", signed_in: false } }) });
     launch(daemon);

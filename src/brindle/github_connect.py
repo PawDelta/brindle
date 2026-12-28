@@ -432,6 +432,12 @@ def _renew(record: dict) -> None:
         if got is None or not got[1] or not _renewable(got[0]):
             return
         record, secret = got
+        # A renewal's answer is the only copy of the next refresh token, so don't spend this
+        # one unless the store takes a write: save what is already there over itself.
+        proven = {**record, "generation": secrets.token_hex(8)}
+        if not _keep(proven, secret, ask=False, replacing=_generation(record)):
+            return
+        record = proven
         _code, _headers, body = _http(TOKEN_URL, "", urllib.parse.urlencode({
             "client_id": record["client_id"], "grant_type": "refresh_token",
             "refresh_token": secret.partition(" ")[2]}).encode())
