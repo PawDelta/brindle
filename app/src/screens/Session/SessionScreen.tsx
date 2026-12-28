@@ -47,6 +47,7 @@ import { VisualLinkContext } from "./Visuals/link";
 import { VisualReader } from "./Visuals/VisualReader";
 import { VisualsButton } from "./Visuals/VisualsButton";
 import { OfferChip } from "./Visuals/OfferChip";
+import { PlanRevisionRequest } from "./Visuals/PlanRevisionRequest";
 import { PracticeActions, PracticeSteps, usePractice } from "./PracticeRun";
 import { useRepoChannels } from "../Chat/useRepoChannels";
 import { useVisuals } from "./Visuals/useVisuals";
@@ -402,6 +403,7 @@ export function SessionScreen({ client, root, repo, launched, refresh, store, ag
         raw={drawnAgent ? { shown: raw, toggle: () => setRawFor(raw ? null : drawnAgent.id) } : undefined}
       />
       {practice && !showChanges && <PracticeSteps step={practice.step} done={practice.done} />}
+      <PlanRevisionRequest client={client} root={root} />
       {pausedUnder && (
         <div role="status" className="flex items-center gap-s2 border-b border-line px-s2 py-1 text-sm text-ink-2">
           <span>This session was paused</span>
