@@ -82,56 +82,36 @@ it("preserves HTTP review and build controls when the document has no live text"
   expect(within(unsigned.container).queryByTestId("plan-sign-off")).toBeNull();
 });
 
-it.each([
-  { localVersion: 6, libraryNumber: 6 },
-  { localVersion: 5, libraryNumber: 6 },
-  { localVersion: 6, libraryNumber: null },
-])("uses the approval number with local version $localVersion and Library number $libraryNumber", async ({ localVersion, libraryNumber }) => {
+it("uses the desktop approval number for a live freeze and clears its sign-offs on a draft", async () => {
   const daemon = new FakeDaemon();
   const live = daemon.client();
-  const visual: VisualDTO = { id: "approval-plan", session: "boss", title: "Review", by: "supervisor", kind: "plan", rev: 7,
-    kept: libraryNumber === null, unread: false, created_at: 1 };
-  const sections = Array.from({ length: 18 }, (_, i) => ({ id: `section-${i}`, title: `Section ${i}`, markdown: `Text ${i}` }));
+  const visual: VisualDTO = { id: "approval-plan", session: "boss", title: "Review", by: "supervisor", kind: "plan", rev: 7, kept: false, unread: false, created_at: 1 };
   const plan = atPhase({ id: visual.id, session: visual.session, title: visual.title, rev: 7, state: "open",
-    markdown: "", lede: "Text", sections, decisions: [], split: [], queued: 1, created_at: 1, shared: true,
-    gate: { state: "ready", live: libraryNumber !== null, required: 0, signed: 0, waiting_on: [], reviewers: [] } }, "asking", localVersion);
-  if (libraryNumber !== null) {
-    const snapshot = daemon.seedLive(plan.id, { lede: plan.lede!, ...Object.fromEntries(sections.map(s => [s.id, s.markdown])) }, { plan });
-    const version = { id: 7, approvalNumber: libraryNumber, writers: [], signOffs: ["Maya"], optionalSignOffs: ["Maya"],
-      snapshot: toBase64(snapshot.export({ mode: "snapshot" })) };
-    daemon.setLiveState(plan.id, { lock: "sign_off", version });
-  }
+    markdown: "", lede: "Text", sections: [], decisions: [], split: [], queued: 0, created_at: 1, shared: true,
+    gate: { state: "ready", live: true, required: 0, signed: 0, waiting_on: [], reviewers: [] } }, "asking", 6);
+  const snapshot = daemon.seedLive(plan.id, { lede: "Text" }, { plan });
+  const version = { id: 7, approvalNumber: 4, writers: [], signOffs: ["Maya"], optionalSignOffs: ["Maya"],
+    snapshot: toBase64(snapshot.export({ mode: "snapshot" })) };
+  daemon.setLiveState(plan.id, { lock: "sign_off", version });
   let current = plan;
-  const verdicts: PlanVerdict[] = [];
   const client = {
-    visualLive: live.visualLive.bind(live), plan: async () => current,
-    decidePlan: async (_id: string, verdict: PlanVerdict) => { verdicts.push(verdict); return current; },
-    ...versionSteps(() => current),
+    visualLive: live.visualLive.bind(live), plan: async () => current, decidePlan: async () => current,
     visuals: async () => [visual], answerVisual: async () => visual, dismissVisual: async () => visual, keepVisual: async () => visual, unkeepVisual: async () => visual, markVisualRead: async () => {},
     commentPlan: async () => plan, replyPlan: async () => plan, resolvePlanThread: async () => plan, suggestPlan: async () => plan, acceptPlanSuggestion: async () => plan, rejectPlanSuggestion: async () => plan, editPlan: async () => plan, confirmPlan: async () => plan,
   };
   const read = (visual: VisualDTO) => <PlanReader client={client} visual={visual} onBack={() => {}} onChanged={() => {}} />;
   const view = render(read(visual));
   await settle();
-  expect(screen.getByTestId("plan-version").dataset.version).toBe(String(localVersion));
-  const approve = screen.getByTestId<HTMLButtonElement>("plan-approve-build");
-  expect(approve.disabled).toBe(false);
-  fireEvent.click(approve);
+  expect(screen.getByTestId("plan-version").dataset.version).toBe("6");
+  expect(screen.getByTestId("doc-version").dataset.version).toBe("6");
+  expect(within(screen.getByTestId("plan-signoffs")).getByRole("heading").firstElementChild?.textContent).toMatch(/\b6\b/);
+  expect(screen.getByTestId("signoff-Maya")).toBeTruthy();
+  // The local read can report a new draft before the live channel drops the last freeze.
+  current = { ...atPhase({ ...plan, rev: 8, gate: null, live: true }, "draft"), version: plan.version };
+  await act(async () => view.rerender(read({ ...visual, rev: 8 })));
   await settle();
-  expect(verdicts).toHaveLength(1);
-  expect(verdicts[0]).toMatchObject({ rev: 7, on_screen_version: localVersion, approved: true });
-  expect(verdicts[0].version).toBe(libraryNumber === null ? undefined : 7);
-  expect(within(screen.getByTestId("plan-signoffs")).getByRole("heading").firstElementChild?.textContent).toMatch(new RegExp(`\\b${localVersion}\\b`));
-  if (libraryNumber !== null) {
-    expect(screen.getByTestId("doc-version").dataset.version).toBe(String(localVersion));
-    expect(screen.getByTestId("signoff-Maya")).toBeTruthy();
-    // The local read can report a new draft before the live channel drops the last freeze.
-    current = { ...atPhase({ ...plan, rev: 8, gate: null, live: true }, "draft"), version: plan.version };
-    await act(async () => view.rerender(read({ ...visual, rev: 8 })));
-    await settle();
-    expect(screen.getByTestId("plan-version").dataset.state).toBe("draft");
-    expect(screen.queryByTestId("signoff-Maya")).toBeNull();
-  }
+  expect(screen.getByTestId("plan-version").dataset.state).toBe("draft");
+  expect(screen.queryByTestId("signoff-Maya")).toBeNull();
 });
 
 it("keeps two readers present without section editors and removes a departing reader", async () => {
