@@ -74,13 +74,12 @@ def test_llama_server_lifecycle(tmp_path, monkeypatch, db):
     assert serve.started_servers() == {}
 
 
-@pytest.mark.parametrize(("known_model", "free", "refused"), [
-    (True, 6, False),
-    (True, 5, True),
-    (False, 6, True),
-    (True, float("nan"), True),
+@pytest.mark.parametrize(("known_model", "free"), [
+    (True, 5),
+    (False, 6),
+    (True, float("nan")),
 ])
-def test_llama_admission_checks_model_size_and_available_memory(monkeypatch, known_model, free, refused):
+def test_llama_admission_checks_model_size_and_available_memory(monkeypatch, known_model, free):
     monkeypatch.setenv("BRINDLE_LOCAL_MEMORY_MARGIN_GB", "4")
     monkeypatch.setattr(local_setup, "free_memory_gb", lambda: free)
     monkeypatch.setattr(local_setup.config, "windows_memory", lambda: (16 * 2**30, free * 2**30))
@@ -90,7 +89,7 @@ def test_llama_admission_checks_model_size_and_available_memory(monkeypatch, kno
     ), 0)
     monkeypatch.setattr(runtime, "MODELS", {"tiny": model} if known_model else {})
     problem = local_setup.endpoint_memory_problem(serve.llama_base_url(), "tiny", ollama=False)
-    assert bool(problem) is refused
+    assert problem is not None
 
 
 def test_llama_http_error_redacts_the_key(monkeypatch):

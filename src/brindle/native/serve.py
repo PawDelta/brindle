@@ -46,6 +46,7 @@ LOG_NAME = "ollama.log"
 PIDS_NAME = "ollama-pids.json"  # Shared with earlier versions of brindle.
 KEEP_ALIVE = "0"            # release warmed models immediately
 CONTEXT_HEADROOM = 8192     # what doctor adds over context_tokens for the reply
+PROBE_SECONDS = 1.0
 START_TIMEOUT = 20.0        # seconds to wait for a fresh server to answer
 WARM_TIMEOUT = 300.0        # a large model can take minutes to load
 START_GRACE = 60.0          # a chat this new may not have its window recorded yet
@@ -201,7 +202,7 @@ def local_servers(repo_root: str | None) -> list[Server]:
     return list(by_host.values())
 
 
-def reachable(server: Server, timeout: float = 1.0, *, require_model: bool = False) -> bool:
+def reachable(server: Server, timeout: float = PROBE_SECONDS, *, require_model: bool = False) -> bool:
     from brindle.native import runner
 
     ok, detail = runner.probe(server.endpoint, timeout=timeout)
