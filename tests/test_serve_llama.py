@@ -18,6 +18,7 @@ def no_file_cache(monkeypatch):
     monkeypatch.setattr(local_setup, "file_cache_gb", lambda: 0.0)
 
 
+@pytest.mark.variant("Regression: reclaimable file cache must count toward memory")
 def test_llama_admits_a_model_that_fits_once_file_cache_is_dropped(monkeypatch):
     monkeypatch.setattr(local_setup, "free_memory_gb", lambda: 9)
     monkeypatch.setattr(local_setup, "file_cache_gb", lambda: 40)
@@ -91,9 +92,9 @@ def test_llama_server_lifecycle(tmp_path, monkeypatch, db):
 
 
 @pytest.mark.parametrize(("known_model", "free"), [
-    (True, 5),
-    (False, 6),
-    (True, float("nan")),
+    pytest.param(True, 5, marks=pytest.mark.variant("Every shard counts toward the size")),
+    pytest.param(False, 6, marks=pytest.mark.variant("An unknown model is refused")),
+    pytest.param(True, float("nan"), marks=pytest.mark.variant("Unreadable free memory is refused")),
 ])
 def test_llama_admission_checks_model_size_and_available_memory(monkeypatch, known_model, free):
     monkeypatch.setenv("BRINDLE_LOCAL_MEMORY_MARGIN_GB", "4")
