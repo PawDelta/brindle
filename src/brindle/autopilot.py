@@ -2708,7 +2708,7 @@ def _push_contains_merges(path: str, target: str, pushed: str, parts: list, sess
 def _verify_push(db: DB, m: Milestone, checkout: Workspace, cfg: RepoConfig,
                  target: str) -> tuple[bool, bool]:
     """Return (new pass, new regression). An inconclusive observation leaves the row pending."""
-    from brindle import ci_client, git, milestone_gate, workspaces
+    from brindle import git, github_checks, milestone_gate, workspaces
 
     key = f"push_snapshot:{m.id}"
     # A landing records its part before Git merges it, under this lock: read both under it, so every part
@@ -2740,12 +2740,12 @@ def _verify_push(db: DB, m: Milestone, checkout: Workspace, cfg: RepoConfig,
             contains = pushed != baseline   # nothing landed to look for: only a later push qualifies
     waiting = contains is not True
     remote = "origin" if target.isdecimal() else target.split("/", 1)[0]
-    gh_env = ci_client.remote_gh_env(checkout.path, remote) if not waiting else None
+    gh_env = github_checks.remote_gh_env(checkout.path, remote) if not waiting else None
     env = {**workspaces.workspace_env(checkout, cfg), **(gh_env or {}), "BRINDLE_PUSHED_SHA": pushed}
 
     def ci_matches_push() -> bool:
         if target.isdecimal():
-            return ci_client.pr_head_sha(checkout.path, target, env) == pushed
+            return github_checks.pr_head_sha(checkout.path, target, env) == pushed
         return True
 
     ready = gh_env is not None and ci_matches_push()
@@ -2783,7 +2783,7 @@ def _verify_push(db: DB, m: Milestone, checkout: Workspace, cfg: RepoConfig,
                or "no checks reported on the " in report)
     confirmed = False
     if completed and not pending and head_still_matches():
-        commit_state = ci_client.commit_ci_state(checkout.path, pushed, env)
+        commit_state = github_checks.commit_ci_state(checkout.path, pushed, env)
         confirmed = commit_state == ("success" if ok else "failure") and head_still_matches()
     if ok and confirmed:
         # A commit made while CI was read is one this pass never looked at.

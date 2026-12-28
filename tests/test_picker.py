@@ -93,7 +93,7 @@ def _resolve(monkeypatch, *, provider=None, pick=None, tty=True, signed_in=(), a
     antigravity, set up as the real one sets up its choice."""
     from brindle import providers_install
 
-    for var in ("CI", "GITHUB_ACTIONS", "GITLAB_CI", "BUILDKITE", "CIRCLECI", "TF_BUILD", "JENKINS_URL", "BRINDLE_CI"):
+    for var in ("CI", "GITHUB_ACTIONS", "GITLAB_CI", "BUILDKITE", "CIRCLECI", "TF_BUILD", "JENKINS_URL"):
         monkeypatch.delenv(var, raising=False)
     if ci:
         monkeypatch.setenv("CI", "true")
