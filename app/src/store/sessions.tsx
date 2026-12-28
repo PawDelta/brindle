@@ -76,6 +76,7 @@ function snapshotRoots(workspaces: WorkspaceDTO[]): Map<string, AgentDTO> {
 }
 
 export const SessionsContext = createContext<SessionsFeed | null>(null);
+export const SessionNavigation = createContext<((route: Extract<Route, { screen: "session" }>) => void) | null>(null);
 
 export function useSessions(): SessionsFeed {
   const feed = useContext(SessionsContext);

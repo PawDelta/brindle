@@ -89,7 +89,7 @@ import { deepLinkRoute, useDeepLinks, type DeepLinkInbox } from "./lib/deeplink"
 import { PageOnTop } from "./lib/inFront";
 import { chatListed } from "./store/chatAccount";
 import { isPaused } from "./store/overview";
-import { SessionsProvider, useCloseSession, useSessions } from "./store/sessions";
+import { SessionNavigation, SessionsProvider, useCloseSession, useSessions } from "./store/sessions";
 import { OpenSessionContext, PanesReadyContext, type PanesReady, type VerifiedWorkerTarget } from "./store/panes";
 import { ProvidersProvider } from "./store/providers";
 import { UsageProvider } from "./store/usage";
@@ -569,6 +569,7 @@ function Shell({ store, client, refresh, initialRoute, openUrl = openExternal, p
   const workspaces = useAppState((s) => s.workspaces);
   const here = useMemo(() => shellPlace(shown, repos ?? [], workspaces, shown.screen === "session" ? sessions[shown.repo]?.find((s) => s.id === shown.root) : null), [shown, repos, workspaces, sessions]);
   return (
+    <SessionNavigation.Provider value={navigate}>
     <StayContext.Provider value={stay}>
     <WarnContext.Provider value={warn}>
     <NewDraftContext.Provider value={newDraft}>
@@ -666,6 +667,7 @@ function Shell({ store, client, refresh, initialRoute, openUrl = openExternal, p
     </NewDraftContext.Provider>
     </WarnContext.Provider>
     </StayContext.Provider>
+    </SessionNavigation.Provider>
   );
 }
 
