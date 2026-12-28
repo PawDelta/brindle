@@ -706,7 +706,7 @@ export const data: Partial<DaemonData> = {
     plan: "pro",
     org_id: "org_7f3a9c2e",
     status: "active",
-    features: ["ci_fix", "coordinator", "cost", "federation", "guardrails", "learned_rules", "learning", "multi_repo", "services", "settings_sync"],
+    features: ["coordinator", "cost", "federation", "guardrails", "learned_rules", "learning", "multi_repo", "services", "settings_sync"],
     seats: 1,
     role: "owner",
     expires_at: now + 23 * 86400,
