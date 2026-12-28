@@ -52,7 +52,7 @@ export function ItemLinks({ item, ctx, showDocument = true, primary, onOpenDocum
 
   return links.length > 0 && (
     <div className="iq-links" role="group" aria-label="Item context">
-      {links.slice(0, 2).map(({ target, label, open, testId }) => <ItemActionLink key={target} label={label} onOpen={open} testId={testId}
+      {links.filter(({ target }, index) => index < 2 || target === "session").map(({ target, label, open, testId }) => <ItemActionLink key={target} label={label} onOpen={open} testId={testId}
         primary={primary && (target === "plan" || target === "document")}
         icon={target === "session" ? TerminalIcon : target === "pr" || target === "changes" ? BranchIcon : FileIcon} />)}
     </div>

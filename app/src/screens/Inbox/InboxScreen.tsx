@@ -45,7 +45,7 @@ import { ShelfDetail, type ShelfItem } from "./ShelfDetail";
 import { PermissionAsks, PermissionItemCard, usePermissionAsks } from "./PermissionAsks";
 import { QuotaWaits } from "./QuotaWaits";
 import { StorageNudge } from "./StorageNudge";
-import { askKey, forgetGone, isSentWork, isSetAside, isShelfOnly, isWaitingApproval, itemKey, markShown, opensVisual, pruneShown, seenKey, shownKeys, unseenKeys, type SentWorkItem } from "./items";
+import { askKey, forgetGone, inboxLine, isSentWork, isSetAside, isShelfOnly, isWaitingApproval, itemKey, markShown, opensVisual, pruneShown, seenKey, shownKeys, unseenKeys, type SentWorkItem } from "./items";
 import { isChatOnly } from "./queue";
 import { useInboxActions } from "./useInboxActions";
 
@@ -216,13 +216,17 @@ export function InboxScreen({ client, refresh, onOpen, onNavigate, session = nul
     return (root ? repoOf(root) : null) ?? repos?.[0]?.repo_root ?? null;
   };
   const working = agents.filter((a) => a.status === "processing");
+  const readableName = (text?: string | null) => text && !/^[?@\s]+$/.test(text) ? inboxLine(text) || null : null;
   const ctx: QueueContext = {
-    who: (item) => (item.agent_id ? item.agent_id === rootFor(item) ? "brindle" : agentName(workspaces, item.agent_id) : null),
-    branch: (item) => workspaces.find((ws) => ws.id === item.workspace_id)?.branch ?? null,
+    who: (item) => item.agent_id === rootFor(item) && item.agent_id ? "brindle"
+      : item.agent_id && agents.some((agent) => agent.id === item.agent_id) ? readableName(agentName(workspaces, item.agent_id)) : null,
+    branch: (item) => readableName(workspaces.find((ws) => ws.id === item.workspace_id)?.branch),
     sessionTitle: (item) => {
       const root = rootFor(item);
-      const s = root ? find(root) : undefined;
-      return s ? s.name || s.goal || root : null;
+      if (!root) return null;
+      const s = find(root);
+      const workspace = workspaces.find((ws) => ws.agents?.some((agent) => agent.id === root));
+      return readableName(s?.name) ?? readableName(s?.goal) ?? readableName(workspace?.name) ?? readableName(root);
     },
     repo: repoRoot,
     sessionRoot: rootFor,

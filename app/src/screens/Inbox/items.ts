@@ -112,6 +112,11 @@ export const isPlan = (item: InboxItemDTO): boolean => item.kind === "plan" || (
 
 export const kindLabel = (item: InboxItemDTO) => isPlan(item) ? "plan" : (KIND_LABEL[item.kind] ?? item.kind);
 
+export function inboxLine(text: string, limit = 120): string {
+  const line = text.trim().split(/[\r\n]/, 1)[0].trim();
+  return line.length > limit ? `${line.slice(0, limit - 1).trimEnd()}…` : line;
+}
+
 /* A short word for the kind, as a pill. */
 export const KIND_SHORT: Record<string, string> = {
   doc: "Doc to read",
@@ -198,6 +203,7 @@ export function describeItem(item: InboxItemDTO): string {
     case "pr_ready":
       return "PR ready";
     case "pr_failed":
+      return item.reason.replace(/^PR checks failed\b/, "Checks failed");
     case "pr_opened":
       return item.reason;
     case "proposed_checks": {

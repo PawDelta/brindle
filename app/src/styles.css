@@ -560,7 +560,6 @@ body {
 .iq-pair-person:last-child { right: 0; bottom: 0; }
 .iq-tx { min-width: 0; }
 .iq-t { font: 500 13.5px/1.4 var(--sans); letter-spacing: -0.005em; color: var(--ink); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.iq-item:not(.doneline) > .iq-r .iq-t { white-space: normal; overflow-wrap: anywhere; }
 .iq-item.new > .iq-r .iq-t { font-weight: 600; }
 .iq-item.read > .iq-r .iq-t { font-weight: 400; color: var(--ink-2); }
 .iq-m { margin-top: 1px; font-size: 12px; line-height: 1.45; color: var(--ink-3); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
@@ -581,7 +580,7 @@ body {
 .iq-item.open { margin: 4px 0; border-radius: var(--s-1); background: var(--iq-open-surface); }
 .iq-item.open > .iq-r { position: sticky; top: 0; z-index: 2; align-items: start; padding-top: 12px; padding-bottom: 8px; border-radius: inherit; background: inherit; }
 .iq-item.open > .iq-r .iq-u { margin-top: 11px; opacity: 0; }
-.iq-item.open > .iq-r .iq-t { white-space: normal; font-size: 14.5px; line-height: 1.45; }
+.iq-item.open > .iq-r .iq-t { font-size: 14.5px; line-height: 1.45; }
 .iq-item.open > .iq-r .iq-m { margin-top: 3px; }
 .iq-item.open > .iq-r .iq-end { margin-top: 3px; }
 .iq-item[data-layout="stacked"] > .iq-r { row-gap: 2px; }
