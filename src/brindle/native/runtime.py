@@ -290,8 +290,26 @@ def _display_size(size: int) -> str:
     return f"{size} B"
 
 
+@dataclass(frozen=True)
+class Progress:
+    """Where setup is, for a caller that draws it. ``total`` is None when the size
+    is unknown or the phase isn't a download."""
+    phase: str                  # prepare | download | verify | install | launch
+    file: str | None = None
+    received: int = 0           # bytes of ``file`` on disk, a resumed part included
+    total: int | None = None
+
+
+OnProgress = Callable[[Progress], None]
+_PROGRESS_SECONDS = 0.5
+
+
+def _unreported(progress: Progress) -> None:
+    pass
+
+
 def _receive(url: str, part: Path, offset: int, size: int | None, say: Callable[[str], None],
-             name: str) -> None:
+             name: str, progress: OnProgress = _unreported) -> None:
     headers = {"Range": f"bytes={offset}-"} if offset else {}
     request = urllib.request.Request(url, headers=headers)
     with urllib.request.urlopen(request, timeout=_NETWORK_TIMEOUT) as response:
@@ -319,29 +337,36 @@ def _receive(url: str, part: Path, offset: int, size: int | None, say: Callable[
             if not offset:
                 dest.truncate(0)
             received = offset
-            last_report = time.monotonic()
+            progress(Progress("download", name, received, expected))
+            last_report = last_progress = time.monotonic()
             while chunk := response.read(_CHUNK_SIZE):
                 received += len(chunk)
                 if expected is not None and received > expected:
                     raise RuntimeError(f"Oversized download for {part.name}")
                 dest.write(chunk)
                 now = time.monotonic()
+                if now - last_progress >= _PROGRESS_SECONDS:
+                    progress(Progress("download", name, received, expected))
+                    last_progress = now
                 if now - last_report >= 2 and received != expected:
-                    progress = (f"{received * 100 // expected}% ({_display_size(received)} / "
-                                f"{_display_size(expected)})" if expected else _display_size(received))
-                    say(f"Downloading {name}: {progress}")
+                    shown = (f"{received * 100 // expected}% ({_display_size(received)} / "
+                             f"{_display_size(expected)})" if expected else _display_size(received))
+                    say(f"Downloading {name}: {shown}")
                     last_report = now
         if expected is not None and received != expected:
             raise RuntimeError(f"Incomplete download for {part.name}")
+        progress(Progress("download", name, received, expected))
         say(f"Downloading {name}: 100% ({_display_size(received)})")
 
 
 def _download(url: str, dest: Path, sha256: str, say: Callable[[str], None],
-              size: int | None = None) -> None:
+              size: int | None = None, progress: OnProgress = _unreported) -> None:
     # The caller holds the install lock for this destination and its resumable file.
+    part = dest.with_name(f"{dest.name}.{sha256}.part")
+    if dest.exists() or part.exists():
+        progress(Progress("verify", dest.name))     # hashing what an earlier setup left can take a while
     if _matches(dest, sha256, size, cached=True):
         return
-    part = dest.with_name(f"{dest.name}.{sha256}.part")
     if _matches(part, sha256, size):
         private_file.replace(part, dest)
         return
@@ -353,16 +378,17 @@ def _download(url: str, dest: Path, sha256: str, say: Callable[[str], None],
     say(f"Downloading {dest.name}")
     try:
         try:
-            _receive(url, part, offset, size, say, dest.name)
+            _receive(url, part, offset, size, say, dest.name, progress)
         except urllib.error.HTTPError as exc:
             if exc.code != 416 or not offset:
                 raise
             exc.close()
             part.unlink()
-            _receive(url, part, 0, size, say, dest.name)
+            _receive(url, part, 0, size, say, dest.name, progress)
     except urllib.error.URLError:
         raise RuntimeError(f"Download failed for {dest.name}") from None
 
+    progress(Progress("verify", dest.name))
     if not _matches(part, sha256, size):
         part.unlink()
         raise RuntimeError(f"Checksum mismatch for {dest.name}")
@@ -461,7 +487,7 @@ def model_path(name: str) -> Path | None:
     return None
 
 
-def ensure_engine(say: Callable[[str], None] = print) -> Path:
+def ensure_engine(say: Callable[[str], None] = print, progress: OnProgress = _unreported) -> Path:
     """Download and verify the pinned engine if needed. Raises on failure."""
     _require_platform()
     if not hasattr(tarfile, "data_filter"):
@@ -474,7 +500,8 @@ def ensure_engine(say: Callable[[str], None] = print) -> Path:
         binary = _installed_engine(archive, folder)
         if binary is not None:
             return binary
-        _download(_ENGINE_URL, archive, _ENGINE_SHA256, say)
+        _download(_ENGINE_URL, archive, _ENGINE_SHA256, say, progress=progress)
+        progress(Progress("install", archive.name))
         staging = Path(private_file.make_temp_dir(root, prefix=f".{_ENGINE_RELEASE}-"))
         try:
             with tarfile.open(archive, "r:gz") as bundle:
@@ -493,7 +520,7 @@ def ensure_engine(say: Callable[[str], None] = print) -> Path:
         return folder / binary.relative_to(staging)
 
 
-def ensure_model(name: str, say: Callable[[str], None] = print) -> Path:
+def ensure_model(name: str, say: Callable[[str], None] = print, progress: OnProgress = _unreported) -> Path:
     """Download (resuming) and verify model ``name`` if needed. Raises on failure."""
     _require_platform()
     spec = MODELS[name]
@@ -503,7 +530,7 @@ def ensure_model(name: str, say: Callable[[str], None] = print) -> Path:
         for item in spec.files:
             url = f"https://huggingface.co/{spec.repo}/resolve/{spec.revision}/{item.name}"
             path = folder / item.name
-            _download(url, path, item.sha256, say, item.size)
+            _download(url, path, item.sha256, say, item.size, progress)
             if not _matches(path, item.sha256, item.size, cached=True):
                 raise RuntimeError(f"Checksum mismatch for {item.name}")
     return folder / spec.files[0].name
