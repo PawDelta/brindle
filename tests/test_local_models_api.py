@@ -11,7 +11,7 @@ from types import SimpleNamespace
 import pytest
 
 from brindle import airgap, cascade, config, local_setup, model_availability, profiles, worker_models
-from brindle.native import client, local_models, runtime, serve
+from brindle.native import client, local_models, manage, runtime, serve
 from brindle.pro import team_policy
 from brindle.service.errors import ServiceError
 
@@ -390,6 +390,7 @@ def test_runtime_settings_are_the_persons_own_and_saved_together(repo, machine):
     good = {"model_path": str(weights), "context_tokens": 8192, "parallel": 2, "extra": {"threads": 3}}
     saved = local_models.save_runtime_settings(good)
     assert {field: getattr(saved, field) for field in good} == good and saved.problem is None
+    assert sys.platform == "win32" or not runtime._root().stat().st_mode & 0o077    # made before any install
     assert local_models.runtime_status(str(repo)).offer.custom
     assert refused(local_models.start_setup, str(repo), "any", model=runtime.SMALL_MODEL) == "settings"
     before = config.user_settings()
@@ -456,6 +457,21 @@ def test_removal_deletes_only_the_confirmed_files(machine, monkeypatch):
     path.with_name(f"{path.name}.{shard.sha256}.part").write_bytes(b"a download that started since")
     assert refused(local_models.remove_downloads, plan.id) == "changed" and path.exists()
 
+    # Choosing the file as their own once removal has checked for that: one of the two gives way.
+    removable, saves = manage._removable, []
+
+    def chosen_after_the_check(files):
+        found = removable(files)
+        saves.append(refused(local_models.save_runtime_settings, {"model_path": str(path)}))
+        return found
+
+    plan = local_models.plan_removal()
+    with monkeypatch.context() as racing:
+        racing.setattr(manage, "_removable", chosen_after_the_check)
+        local_models.remove_downloads(plan.id)
+    assert saves == ["busy"] and not path.exists() and local_models.runtime_settings().model_path is None
+
+    path.write_bytes(payload)
     old, plan = local_models.plan_removal(), local_models.plan_removal()
     assert refused(local_models.remove_downloads, old.id) == "changed"
     host = serve.llama_base_url().removesuffix("/v1")

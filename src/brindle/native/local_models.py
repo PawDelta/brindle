@@ -35,7 +35,9 @@ from dataclasses import dataclass, replace
 from pathlib import Path
 from urllib.parse import urlsplit
 
-from brindle import agents, airgap, config, filelock, local_setup, model_availability, profiles, worker_models
+from brindle import (
+    agents, airgap, config, filelock, local_setup, model_availability, private_file, profiles, worker_models,
+)
 from brindle.native import client, manage, route, runtime, serve
 from brindle.pro import team_policy
 from brindle.service.errors import ServiceError
@@ -611,7 +613,14 @@ def save_runtime_settings(changes: dict[str, object]) -> RuntimeSettings:
         return config.KEEP_SETTING if user == before else None
 
     with _told():
-        config.update_user_together(apply)
+        private_file.make_dir(serve.llama_setup_lock().parent)      # as an install would; locking makes it public
+        try:
+            # Shared, as setup and the picker hold it: removal spares the files these settings
+            # name, so they can't change between its check and its last delete.
+            with filelock.locked(serve.llama_setup_lock(), shared=True, blocking=False):
+                config.update_user_together(apply)
+        except BlockingIOError:
+            raise ServiceError("busy", "The local runtime is busy.", 409) from None
     saved = runtime_settings()
     if any(getattr(saved, field) != value for field, value in changes.items()):
         raise ServiceError("not_saved", "The runtime settings couldn't be saved.", 409)
