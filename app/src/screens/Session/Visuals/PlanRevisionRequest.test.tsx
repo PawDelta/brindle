@@ -8,7 +8,7 @@ import { PlanRevisionRequest } from "./PlanRevisionRequest";
 afterEach(cleanup);
 
 /* The design's test, ahead of the code: the part that builds the component makes this a plain `it`. */
-it.fails("answers a builder's request in the session, and keeps the feedback when the answer didn't go through", async () => {
+it("answers a builder's request in the session, and keeps the feedback when the answer didn't go through", async () => {
   const asked: RevisionRequest = {
     id: "r_1", plan_id: "v_1", title: "Org presets", version: 2, rev: 5, state: "open", requested_at: 1,
     reason: "The API can't filter by org.",
@@ -42,4 +42,29 @@ it.fails("answers a builder's request in the session, and keeps the feedback whe
   await accept();
   expect(answers).toEqual([["boss", asked, true, "Add an org filter."], ["boss", asked, true, "Add an org filter."]]);
   expect(container.textContent).toBe("");
+});
+
+it("settles a pending answer after the person switched session and back", async () => {
+  const asked: RevisionRequest = {
+    id: "r_2", plan_id: "v_1", title: "Org presets", version: 2, rev: 5, state: "open", requested_at: 1,
+    reason: "The API can't filter by org.",
+  };
+  let fail!: () => void;
+  // The other session's read stays in flight until the answer has failed, so it can't be dropped by it.
+  const otherRead = new Promise<RevisionRequest | null>(() => undefined);
+  const client = {
+    planRevisionRequest: (root: string) => (root === "boss" ? Promise.resolve(asked) : otherRead),
+    resolvePlanRevisionRequest: () => new Promise<never>((_, reject) => { fail = () => reject(new Error("the Library can't be reached")); }),
+  };
+  const store = createAppStore();
+  const { container, rerender } = render(inTestStore(<PlanRevisionRequest client={client} root="boss" />, store));
+  await act(async () => undefined);
+  await act(async () => { fireEvent.click(container.querySelector("[data-answer=accept]")!); });
+  rerender(inTestStore(<PlanRevisionRequest client={client} root="other" />, store));
+  await act(async () => { fail(); });
+  rerender(inTestStore(<PlanRevisionRequest client={client} root="boss" />, store));
+  await act(async () => undefined);
+
+  expect(screen.getByRole("alert")).toBeTruthy();
+  expect(container.querySelector<HTMLButtonElement>("[data-answer=accept]")!.disabled).toBe(false);
 });

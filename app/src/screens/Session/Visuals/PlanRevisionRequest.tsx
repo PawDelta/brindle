@@ -1,16 +1,97 @@
-import type { DaemonClient } from "../../../api/client";
+import { useEffect, useRef, useState } from "react";
+import { DaemonError, type DaemonClient, type RevisionRequest } from "../../../api/client";
+import { useAppState } from "../../../store/useStore";
 
 type Client = Pick<DaemonClient, "planRevisionRequest" | "resolvePlanRevisionRequest">;
+type Form = { note: string; error: string; busy: boolean };
+const BLANK: Form = { note: "", error: "", busy: false };
 
 /* A builder's request to revise the plan it is building, answered in the session without opening the plan
-   (brindle.plan_revision_requests). Not built yet: it renders nothing and isn't mounted. When built:
-   - It goes beside OfferChip in SessionScreen and, like it, reads again on each "visual." event of `root` and
-     drops an answer that arrives for another session or after a newer read.
-   - It shows the plan's title, the version and the reason, an optional feedback box, and one button each for
+   (brindle.plan_revision_requests). Mounted as its own row under the session header in SessionScreen:
+   - It reads again on each "visual." event of `root`. Reads are counted apart from answers, so an unrelated
+     event never discards an answer in flight.
+   - It shows the plan's title, the version and the reason, an optional note, and one button each for
      [data-answer=accept] and [data-answer=decline]. Both are disabled while an answer is on its way.
-   - Accepting pauses the build and starts a draft; the text says so before the press.
-   - An answer that fails shows role="alert" and keeps the feedback. A "stale" one also reads the request again.
-   - state "accepting": the person accepted already, so it offers only to finish, with no feedback box. */
-export function PlanRevisionRequest(_props: { client: Client; root: string }) {
-  return null;
+   - Accepting pauses the build and opens a draft; running work keeps running and queued work waits for the
+     draft. Declining sends the builder the note as its next message, and queued work keeps its place.
+     Both are said before the press.
+   - Each request keeps its own note, error and busy state, keyed by session and request id, so they never
+     show on, or carry over to, a later request. An answer settles under its own key even if the person has
+     since switched session, and the screen only re-reads when the session is still the one shown.
+   - An answer that fails shows role="alert" and keeps the note. A "stale" one (409) also reads the request again
+     and says so at session level, because the request it refers to may have been replaced.
+   - state "accepting": the person accepted already, so it offers only to finish, with no note box. */
+export function PlanRevisionRequest({ client, root }: { client: Client; root: string }) {
+  const [state, setState] = useState<{ root: string; asked: RevisionRequest | null } | null>(null);
+  const [forms, setForms] = useState<Record<string, Form>>({});
+  const [notice, setNotice] = useState<{ root: string; id: string; text: string } | null>(null);
+  const reads = useRef(0);
+  const latest = useRef(root);
+  latest.current = root;
+  const changed = useAppState(s => s.recent.filter(e => e.root_id === root && e.kind.startsWith("visual.")).at(-1)?.id ?? 0);
+
+  // A client that throws synchronously becomes a failed read, not a crash. Resolves with the request read
+  // (null for none), or undefined when this read was superseded or the session is no longer shown.
+  const read = (r: string): Promise<RevisionRequest | null | undefined> => {
+    const mine = ++reads.current;
+    return Promise.resolve().then(() => client.planRevisionRequest(r)).then(asked => {
+      if (mine !== reads.current || latest.current !== r) return undefined;
+      setState({ root: r, asked });
+      return asked;
+    }, () => {
+      if (mine === reads.current && latest.current === r) setState(null);
+      return undefined;
+    });
+  };
+
+  useEffect(() => {
+    void read(root);
+    return () => { ++reads.current; };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [client, root, changed]);
+
+  const asked = state?.root === root ? state.asked : null;
+  if (!asked) return null;
+  const accepting = asked.state === "accepting";
+  const key = `${root}\n${asked.id}`;
+  const form = forms[key] ?? BLANK;
+  const update = (key: string, next: Partial<Form>) => setForms(f => ({ ...f, [key]: { ...(f[key] ?? BLANK), ...next } }));
+
+  const answer = async (accept: boolean) => {
+    if (form.busy) return;
+    const sent = accepting ? "" : form.note;
+    update(key, { busy: true, error: "" });
+    try {
+      await Promise.resolve().then(() => client.resolvePlanRevisionRequest(root, asked, accept, sent));
+      setNotice(n => (n?.root === root ? null : n));
+      update(key, { busy: false, note: "" });
+      if (latest.current === root) await read(root);
+    } catch (e) {
+      const stale = e instanceof DaemonError && e.status === 409;
+      update(key, { busy: false, error: stale ? "" : "Couldn't send your answer. Your note is kept, so try again." });
+      if (stale && latest.current === root) {
+        const next = await read(root);
+        // Keyed to the request the re-read shows, so it never appears on a later, different request.
+        setNotice(next && latest.current === root ? { root, id: next.id, text: "The plan has moved on since this request. Showing the latest request." } : null);
+      }
+    }
+  };
+
+  return <section aria-label="Plan revision request" className="flex w-full min-w-0 max-w-full flex-col gap-s1 border-b border-line px-s2 py-s1 text-sm">
+    <p className="min-w-0 break-words"><strong>{asked.title}</strong> <span className="text-ink-3">· version {asked.version}</span></p>
+    <p className="min-w-0 break-words text-ink-2">{asked.reason}</p>
+    {accepting ? <p className="min-w-0 break-words text-ink-3">You accepted this request. The draft is open; finish to send the builder your feedback.</p> : <>
+      <label className="flex min-w-0 flex-col gap-s1">
+        <span className="text-ink-3">Note for the builder (optional)</span>
+        <textarea rows={2} className="min-w-0 w-full" value={form.note} disabled={form.busy} onChange={e => update(key, { note: e.target.value })} />
+      </label>
+      <p className="min-w-0 break-words text-ink-3">Accepting pauses the build. Work already running keeps running, and queued work waits for the draft. Declining sends the builder your note as its next message, and its queued work keeps its place.</p>
+    </>}
+    <div className="flex flex-wrap gap-s1">
+      <button type="button" data-answer="accept" disabled={form.busy} onClick={() => void answer(true)}>{accepting ? "Finish" : "Accept"}</button>
+      {!accepting && <button type="button" data-answer="decline" disabled={form.busy} onClick={() => void answer(false)}>Decline</button>}
+    </div>
+    {form.error && <p role="alert" className="min-w-0 break-words text-ink-2">{form.error}</p>}
+    {notice?.root === root && notice.id === asked.id && <p role="status" className="min-w-0 break-words text-ink-2">{notice.text}</p>}
+  </section>;
 }
