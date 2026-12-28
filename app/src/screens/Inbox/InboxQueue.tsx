@@ -32,7 +32,7 @@ import type { Route } from "../../routes";
 import { libraryChanged } from "../../store/libraryReader";
 import { displayName, teammateSub } from "../Session/Visuals/PlanCards";
 import { isBrindleAuthor } from "../Session/Visuals/Mentions";
-import { describeItem, isPlan, itemDecision, itemKey, kindLabel, opensVisual, seenAt, seenKey, OWNERSHIP_KINDS, PLAN_CARD_KINDS, REVIEW_KINDS } from "./items";
+import { describeItem, inboxLine, isPlan, itemDecision, itemKey, kindLabel, opensVisual, seenAt, seenKey, OWNERSHIP_KINDS, PLAN_CARD_KINDS, REVIEW_KINDS } from "./items";
 import {
   TABS, TABS_FROM, activeRows, ageOf, clearRow, isChatOnly, isOwnNextStep, isStopped, laterRows, laterTimes, onTriage, putBack, recordDone, rowSig, setAside, signoffSig,
   teamKeys, triageState, unread, type DoneEntry, type Part, type Row,
@@ -93,9 +93,6 @@ export interface InboxQueueProps {
 
 /* An agent's own wait: a square braid, its age orange past half an hour. */
 const AGENT_KINDS = ["question", "waiting", "handover", "provider_switch", "provider_switch_back", "plan_offer", "idle_stopped", "failed", "review", "merge_failed", "plan", "plan_paused", "visual", "proposed_checks", "sync_conflict"];
-/* A question asked through Claude's menu (its item carries `choices`): the card names no session. */
-/* Kinds whose one action goes somewhere other than the item's session (a doc, a plan, GitHub). */
-const ELSEWHERE = ["doc", "changes_requested", "signed_off", "pr_opened", "pr_failed"];
 const PR_KINDS = ["pr_ready", "pr_failed", "pr_opened"];
 const INLINE_MIN_WIDTH = 680;
 
@@ -138,6 +135,10 @@ function decisionCount(item: InboxItemDTO) {
 }
 
 function titleOf(row: Row): string {
+  return inboxLine(titleText(row), row.kind === "question" ? 72 : undefined) || kindLabel(row.items[0]);
+}
+
+function titleText(row: Row): string {
   const item = row.items[0];
   const n = row.items.length;
   switch (row.kind) {
@@ -172,13 +173,14 @@ function titleOf(row: Row): string {
       return item.detail || "Plan";
     case "pr_ready":
       return item.detail?.trim() ? `Open the PR for ${item.detail.trim()}` : describeItem(item);
-    case "pr_opened":
     case "pr_failed":
+      return describeItem(item);
+    case "pr_opened":
       return item.detail?.trim() || item.reason;
     case "github_review":
       return item.detail?.trim() || item.reason;
     default:
-      return opensVisual(item) && item.detail ? item.detail.split("\n")[0] : describeItem(item);
+      return opensVisual(item) && item.detail ? item.detail : describeItem(item);
   }
 }
 
@@ -250,7 +252,6 @@ function metaOf(row: Row, ctx: QueueContext): ReactNode[] {
   const branch = ctx.branch(item);
   switch (row.kind) {
     case "question":
-      // A menu question's card names no session ("View in session ↗" is the way there).
       if (menuQuestion(item)) return [<span className="iq-stopped-meta"><b title={session ?? who ?? undefined}>{session ?? who ?? "An agent"}</b>
         <span className="iq-wait">stopped until you answer</span></span>];
       return [<><b>{who ?? "An agent"}</b> asks</>, session, branch && <span className="mono">{branch}</span>, <span className="iq-wait">paused until you answer</span>];
@@ -292,10 +293,10 @@ function metaOf(row: Row, ctx: QueueContext): ReactNode[] {
     case "media_offer":
       return ["Encore", item.media_offer?.handle];
     case "pr_ready":
-      return [item.checks_state === "running" ? <b>Preparing PR</b> : <><b>PR ready</b> to open</>, ...prFacts(item)];
+      return [item.checks_state === "running" ? <b>Preparing PR</b> : <><b>PR ready</b> to open</>, session, ...prFacts(item)];
     case "pr_opened":
     case "pr_failed":
-      return [<b>{item.reason}</b>, ctx.repoName(item), ...prFacts(item)];
+      return [row.kind === "pr_opened" && <b>{item.reason}</b>, session, ctx.repoName(item), ...prFacts(item)];
     case "github_review":
       return [item.from_name ? <><b>{item.from_name}</b> asked for your review</> : <b>{item.reason}</b>, item.repository];
     case "changes_requested":
@@ -651,6 +652,8 @@ export function InboxQueue({ items, synced, fresh, actions, client, refresh, ctx
     if (e.key === "Enter" && target?.closest?.("button, a, summary, input, [role=menuitem], [role=tab]")) return;
     const at = order.findIndex((r) => rowPlace(r) === openKey);
     const row = at >= 0 ? order[at] : undefined;
+    const openRowElement = () => [...(container.current?.querySelectorAll<HTMLElement>("[data-open][data-key]") ?? [])]
+      .find((node) => node.dataset.key === row?.key);
     const key = e.key.toLowerCase();
     if (key === "j" || key === "k") {
       const next = order[at < 0 ? 0 : Math.min(Math.max(at + (key === "j" ? 1 : -1), 0), order.length - 1)];
@@ -661,12 +664,13 @@ export function InboxQueue({ items, synced, fresh, actions, client, refresh, ctx
     } else if (key === "e" && row && canDone(row)) {
       done(row);
     } else if (key === "h" && row && !rowSending(row, actions)) {
+      if (!openRowElement()?.querySelector("[data-testid=row-later]:enabled")) return;
       setMenu(rowPlace(row));
     } else if (key === "u") {
       const last = [...lines].reverse().find((l) => l.entry.back) ?? triageState().done.find((d) => d.back);
       if (last) back(last.key);
     } else if (e.key === "Enter" && row) {
-      const el = [...(container.current?.querySelectorAll<HTMLElement>("[data-open][data-key]") ?? [])].find((n) => n.dataset.key === row.key);
+      const el = openRowElement();
       const box = el?.querySelector("textarea");
       if (box) box.focus();
       else el?.querySelector<HTMLElement>("[data-primary], [data-primary-wrap] button")?.click();
@@ -929,7 +933,7 @@ const stop = (f: () => void) => (e: { stopPropagation(): void }) => {
 };
 
 function QueueRow(props: RowProps & { stacked: boolean }) {
-  const { row, stacked, open, menu, isNew, ctx, actions, onToggle, onLaterAt } = props;
+  const { row, stacked, open, menu, isNew, ctx, actions, onToggle } = props;
   const title = titleOf(row);
   const age = Date.now() - Math.min(...row.items.map((i) => seenAt(i)));
   const note = row.items.map((i) => actions.notes[itemKey(i)]).find(Boolean);
@@ -953,14 +957,13 @@ function QueueRow(props: RowProps & { stacked: boolean }) {
         </span>
         <Avatar row={row} isRoot={isRoot} />
         <div className="iq-tx">
-          <div className="iq-t" data-field="title">{title}</div>
+          <div className="iq-t" data-field="title" title={title}>{title}</div>
           <div className="iq-m">{joined(metaOf(row, ctx))}</div>
         </div>
         <div className="iq-end">
           <span className="iq-age">{ageOf(age)}</span>
         </div>
       </div>
-      {menu && <LaterMenu row={row} onPick={onLaterAt} />}
       {open && <RowBody {...props} title={title} />}
       {note && <p className={`iq-note ${note.failed ? "text-fail" : "text-pass"}`} role={note.failed ? "alert" : "status"}>{note.text}</p>}
     </div>
@@ -999,12 +1002,24 @@ function GrantAccess({ item, client, actions, refresh }: { item: InboxItemDTO; c
 }
 
 function LaterMenu({ row, onPick }: { row: Row; onPick(until: number, sig?: string): void }) {
+  const menu = useRef<HTMLDivElement>(null);
+  useLayoutEffect(() => {
+    menu.current?.querySelector("button")?.focus();
+  }, []);
   return (
-    <div className="iq-menu" role="menu" aria-label="Later" data-testid="later-menu">
+    <div ref={menu} className="iq-menu" role="menu" aria-label="Later" data-testid="later-menu">
       {laterTimes().map((t) => <button key={t.label} type="button" role="menuitem" onClick={stop(() => onPick(t.at))}>{t.label} <span>{t.time}</span></button>)}
       {row.kind === "signoff_progress" && <button type="button" role="menuitem" onClick={stop(() => onPick(Number.MAX_SAFE_INTEGER, signoffSig(row)))}>When the last approval arrives <span>auto</span></button>}
     </div>
   );
+}
+
+function LaterControl({ row, menu, actions, onLater, onLaterAt }: Pick<RowProps, "row" | "menu" | "actions" | "onLater" | "onLaterAt">) {
+  return <>
+    <button type="button" className="btn btn-quiet text-xs" data-testid="row-later" aria-haspopup="menu"
+      aria-expanded={menu} disabled={rowSending(row, actions)} onClick={onLater}>Later <Kbd k="H" /></button>
+    {menu && <div className="basis-full"><LaterMenu row={row} onPick={onLaterAt} /></div>}
+  </>;
 }
 
 /* Actions for open rows whose kind has no dedicated body controls. */
@@ -1086,17 +1101,16 @@ function RowBody(props: RowProps & { title: string }) {
 }
 
 function RowContents(props: RowProps & { title: string }) {
-  const { row, ctx, actions, refresh, onDone, onLater, settle, markRead, title } = props;
+  const { row, ctx, actions, refresh, onDone, settle, markRead, title } = props;
   const item = row.items[0];
   const triage = (
     <>
       {onDone && <button type="button" className="btn btn-quiet text-xs" data-testid="row-done"
         disabled={props.doing || row.items.some((i) => actions.busy.has(itemKey(i)))} onClick={onDone}>Done <Kbd k="E" /></button>}
-      <button type="button" className="btn btn-quiet text-xs" data-testid="row-later" aria-haspopup="menu" disabled={rowSending(row, actions)} onClick={onLater}>Later <Kbd k="H" /></button>
+      <LaterControl {...props} />
     </>
   );
   const go = ctx.goTo(item);
-  const openSession = go && <ItemActionLink label="Open session" testId="open-session" onOpen={go} />;
   const nav = ctx.onNavigate;
 
   // A draft belongs to this question's request ID.
@@ -1110,18 +1124,18 @@ function RowContents(props: RowProps & { title: string }) {
   if (row.kind === "media_offer" && item.media_offer) return <MediaOffer key={item.media_offer.id} offer={item.media_offer} client={props.client} refresh={refresh}
     onOpenRules={nav && (() => nav({ screen: "settings", tab: "automation" }))} />;
   if (row.kind === "media_hosting_interest") return <>
-    <div className="rounded-2xl bg-surface-2 px-4 py-3"><p>{item.detail}</p></div>
+    {itemDetail(item)}
     <div className="iq-acts">{triage}</div>
   </>;
   if (row.kind === "media_post_blocked") return <>
-    <p className="whitespace-pre-wrap break-words">{item.detail}</p>
+    {itemDetail(item)}
     <div className="iq-acts">
       {nav && <button type="button" className="btn btn-quiet" onClick={() => nav({ screen: "media", view: "sent", item: item.request_id ?? undefined })}>See what went out</button>}
       {triage}
     </div>
   </>;
   if (row.kind === "media_digest") return <>
-    <p className="whitespace-pre-wrap break-words">{item.detail}</p>
+    {itemDetail(item)}
     <div className="iq-acts">{triage}</div>
   </>;
 
@@ -1205,20 +1219,17 @@ function RowContents(props: RowProps & { title: string }) {
   }
 
   // Every other kind: its detail and its own controls, the way to its session, and triage.
-  const detail = itemDetail(item);
+  const detail = itemDetail(item, title);
   const root = item.root_id ?? item.agent_id;
   const review = ctx.review(item) ?? (item.kind === "pr_failed" && !item.url && root ? () => props.onReviewRoot(root) : undefined);
   const controls = itemControls({ item, actions, repo: ctx.repo(item), onDone: () => void refresh(), onGo: go, onReview: review, onNavigate: nav, openUrl: ctx.openUrl });
   const primary = controls === null && goOf(props);
-  // The way to the session, unless the row's one action already is it.
-  const toSession = !opensVisual(item) && (controls !== null || ELSEWHERE.includes(row.kind));
   return (
     <>
       {detail && <div className="text-[13px] leading-[1.55] text-ink-2">{detail}</div>}
       <div className="iq-acts">
         {controls}
         {primary && <span data-primary-wrap>{primary}</span>}
-        {toSession && openSession}
         {triage}
       </div>
     </>
@@ -1227,7 +1238,8 @@ function RowContents(props: RowProps & { title: string }) {
 
 /* "Ready to ship?": what was done against the plan, Mark shipped (the plan is marked, the row settles) and
    Not yet (the Inbox's dismiss, which brings it back once more of the plan merges). */
-function ShipReady({ row, client, actions, refresh, onDone, doing, onLater, settle, title }: RowProps & { title: string }) {
+function ShipReady(props: RowProps & { title: string }) {
+  const { row, client, actions, refresh, onDone, doing, settle, title } = props;
   const item = row.items[0];
   const ship = () => {
     const plan = item.plan_id;
@@ -1252,7 +1264,7 @@ function ShipReady({ row, client, actions, refresh, onDone, doing, onLater, sett
         <button type="button" className="btn btn-primary text-xs" data-primary data-action="ship" disabled={busy || !item.plan_id} onClick={ship}>Mark shipped <Kbd k="⏎" /></button>
         {onDone && <button type="button" className="btn btn-quiet text-xs" data-action="not-yet" disabled={busy} onClick={onDone}>Not yet <Kbd k="E" /></button>}
         <span className="grow" />
-        <button type="button" className="btn btn-quiet text-xs" data-testid="row-later" aria-haspopup="menu" onClick={onLater}>Later <Kbd k="H" /></button>
+        <LaterControl {...props} />
       </div>
     </>
   );
@@ -1266,13 +1278,13 @@ function AnswerBox({ row, ctx, actions, settle, triage }: RowProps & { triage: R
   const menu = menuQuestion(item);
   const who = ctx.who(item) ?? "agent";
   const isRoot = !!item.agent_id && item.agent_id === ctx.sessionRoot(item);
-  return <QuestionMenu key={`${itemKey(item)}:${itemDecision(item)}`} item={item} actions={actions} triage={triage}
+  return <>{itemDetail(item, titleOf(row))}<QuestionMenu key={`${itemKey(item)}:${itemDecision(item)}`} item={item} actions={actions} triage={triage}
     draftKey={{ item: itemKey(item), revision: itemDecision(item), owner: actions.draftOwner }}
     placeholder={`Answer ${isRoot ? "brindle" : `the ${who}`}…`}
     onAnswered={(text) => {
       const where = menu ? null : ctx.sessionTitle(item);
       settle({ what: "Answered", text, where: where ?? "", back: false }, [`${who} is working again`, where].filter(Boolean).join(" · "));
-    }} />;
+    }} /></>;
 }
 
 /* A design's comment threads, read from the Library when the row opens (the inbox row carries only the newest
