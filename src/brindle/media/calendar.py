@@ -20,6 +20,10 @@ from brindle.media.types import DraftState, Media, MediaKind, Platform
 from brindle.service.errors import ServiceError
 
 
+class SourceRefused(ServiceError):
+    """A save refused because a source's rule no longer allows the post."""
+
+
 _PLATFORMS = {platform.value for platform in Platform}
 _OPENING = re.compile(r"^(.*?[.!?])(?:\s+|$)", re.S)
 _THREAD_MAX = 24
@@ -493,7 +497,7 @@ def save(store: MediaStore, post_id: str | None, body: dict, clock: Clock, *, la
                     raise ServiceError("conflict", "a matching post is already queued or sent", 409)
                 # Refusing rolls the whole save back.
                 if problems := queue.source_problems(store, queue._draft(conn, draft_id), now):
-                    raise ServiceError("conflict", " ".join(problems), 409)
+                    raise SourceRefused("conflict", " ".join(problems), 409)
         row = conn.execute("SELECT * FROM media_calendar_posts WHERE id = ?", (post_id,)).fetchone()
         result = _composition(row, conn.execute(_SLOT_ROWS + " WHERE s.post_id = ? ORDER BY s.rowid", (post_id,)).fetchall())
         if linked:

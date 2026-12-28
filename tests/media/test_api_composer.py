@@ -178,9 +178,10 @@ def test_a_source_draft_does_not_go_out_after_its_rule_tightens(api, monkeypatch
         store.set_switch(True)
         store.conn.execute("INSERT INTO media_sources (id, kind, name, config_json, visibility, created_at) "
                            "VALUES ('s', 'website', 'Blog', '{}', 'public', '2026-01-01T00:00:00+00:00')")
-        store.conn.execute("INSERT INTO media_source_items (id, source_id, external_id, kind, title, text, "
+        store.conn.execute("INSERT INTO media_source_items (id, source_id, external_id, kind, title, text, link, "
                            "visibility, fetched_at) VALUES ('i', 's', 'e', 'page', 'Roast', "
-                           "'A new roast has arrived.', 'public', '2026-01-01T00:00:00+00:00')")
+                           "'A new roast has arrived.\nhttps://fernhill.coffee/roast', "
+                           "'https://fernhill.coffee/roast', 'public', '2026-01-01T00:00:00+00:00')")
         store.conn.execute("INSERT INTO media_accounts (id, platform, handle, created_at) "
                            "VALUES ('a', 'x', 'shop', '2026-01-01T00:00:00+00:00')")
         store.conn.commit()
@@ -215,6 +216,11 @@ def test_a_source_draft_does_not_go_out_after_its_rule_tightens(api, monkeypatch
             saved = answer.json()
         return answer
 
+    assert save("scheduled").status_code == 200
+    # the drafted words carry the story's own link, which the rule never took away
+    body["text"] = drafted["text"]
+    assert save("scheduled").status_code == 200
+    body["text"] = "Our new roast costs 42 dollars."
     assert save("scheduled").status_code == 200
     change("UPDATE media_sources SET rule_json = ?", json.dumps({"text": "Numbers only", "mode": "quote_freely",
                                                                   "exclusions": ["all_but_numbers"]}))

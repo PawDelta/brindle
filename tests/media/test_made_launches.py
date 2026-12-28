@@ -279,6 +279,19 @@ def test_releasing_a_held_launch_post_drops_disconnected_slots(api, media, remai
         assert (shown["status"], shown["platforms"]) == (("scheduled", ["bluesky"]) if remaining else ("draft", []))
 
 
+@pytest.mark.variant("A source rule's refusal must not pass for a concurrent save, which leaves the post approved.")
+def test_a_held_launch_post_its_source_refuses_loses_its_approval(api, media, monkeypatch):
+    launch = make(api, networks=["x"], hold="time", holdUntil=LAUNCH_AT.isoformat())
+    day = next(post for post in launch["posts"] if post["phase"] == "day")
+    assert_media_ok(api("POST", f"/v1/media/launches/{launch['id']}/posts/{day['id']}/approve"))
+    monkeypatch.setattr(queue, "source_problems", lambda *args: ("The source rule changed.",))
+
+    with closing(MediaStore()) as store:
+        assert made_launches.release_due(store, At(LAUNCH_AT)) == []
+        assert store.conn.execute("SELECT approved_at FROM media_launch_posts WHERE post_id = ?",
+                                  (day["id"],)).fetchone()[0] is None
+
+
 @pytest.mark.variant(
     "Moving a paced post must store the new requested time independently of the delivery's existing due time."
 )

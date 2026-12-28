@@ -314,8 +314,10 @@ def review_content(text: str, voice: Voice, evidence: tuple[Evidence, ...], *,
             reasons.append("The source rule changed. Draft this post again.")
             break
         # A tightened rule also refuses the sentences of its source that it now takes something out of.
+        own_link = {_normalize(source.item.link)} if source.item.link else set()
         if source.must_quote and (not source.can_quote() or item is None or _claims(text) & (
-                _claims(source.item.title) | _claims(source.item.text)) - _claims(item.title) - _claims(item.text)):
+                _claims(source.item.title) | _claims(source.item.text))
+                - _claims(item.title) - _claims(item.text) - own_link):
             reasons.append("The source this was drafted from no longer allows quoting it.")
             break
     if not claims:
