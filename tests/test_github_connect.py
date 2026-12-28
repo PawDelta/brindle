@@ -169,7 +169,7 @@ def test_connection_routes_keep_the_token_and_refuse_what_github_wont_take(db, t
     monkeypatch.setattr(git, "gh_credential_helper", lambda: None)      # no gh signed in
     assert read(db, None) == {"connected": False, "login": None, "route": None, "storage": None,
                               "expires_at": None, "needs_reconnect": False, "gh_available": False,
-                              "device_available": False, "install_url": None, "device": None}
+                              "device_available": True, "install_url": None, "device": None}
     with pytest.raises(ServiceError) as refused:
         routes_actions.connect_github(db, {}, {"route": "gh"})
     assert refused.value.code == "github_gh_unavailable"

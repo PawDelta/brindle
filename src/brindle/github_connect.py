@@ -73,11 +73,11 @@ ORIGIN = ("https", "github.com")
 QUIT = "quit=true\n"
 API = "https://api.github.com"
 ROUTES = ("gh", "token", "device")
-# brindle's GitHub App, both public. Empty until it is registered: with no client ID
+# brindle's GitHub App (brindle-connect, owned by PawDelta), both public. With no client ID
 # there is no device flow. The slug only makes the link for choosing repositories.
-CLIENT_ID = ""
+CLIENT_ID = "Iv23liSumMNmR4Or13vT"
 CLIENT_ID_ENV = "BRINDLE_GITHUB_CLIENT_ID"
-APP_SLUG = ""
+APP_SLUG = "brindle-connect"
 APP_SLUG_ENV = "BRINDLE_GITHUB_APP_SLUG"
 DEVICE_CODE_URL = "https://github.com/login/device/code"
 TOKEN_URL = "https://github.com/login/oauth/access_token"
