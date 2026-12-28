@@ -12,7 +12,7 @@ import { DaemonError, type DaemonClient, type Repo } from "../api/client";
 import type { BusEvent } from "../api/events";
 import type { AgentDTO, SessionDTO, WorkspaceDTO } from "../api/schema";
 import type { Route } from "../routes";
-import { unknownAncestors, type Hidden } from "../screens/Session/tree";
+import { sessionTree, unknownAncestors, type AgentNode, type Hidden } from "../screens/Session/tree";
 import { isPastWorker, isPaused } from "./overview";
 import { BusyReads } from "./store";
 import { useAppState, useStore } from "./useStore";
@@ -81,6 +81,31 @@ export function useSessions(): SessionsFeed {
   const feed = useContext(SessionsContext);
   if (!feed) throw new Error("useSessions needs a <SessionsProvider>");
   return feed;
+}
+
+export const busy = (status: string) => status === "processing" || status === "starting";
+
+/* Inbox and Sessions count the same work, only in trees the live list shows. */
+export function useWorkingCounts() {
+  const { sessions, hidden } = useSessions();
+  const workspaces = useAppState((s) => s.workspaces);
+  const alive = useAppState((s) => s.alive);
+  return useMemo(() => {
+    let agents = 0;
+    let roots = 0;
+    const visit = ({ agent, children }: AgentNode) => {
+      if (busy(agent.status) && alive[agent.id] !== false) agents++;
+      children.forEach(visit);
+    };
+    for (const session of Object.values(sessions).flat()) {
+      if (isPaused(session)) continue;
+      const tree = sessionTree(workspaces, session.id, hidden);
+      const before = agents;
+      if (tree) visit(tree);
+      if (agents > before) roots++;
+    }
+    return { agents, sessions: roots };
+  }, [sessions, hidden, workspaces, alive]);
 }
 
 /* Closing a session, one click and nothing asked: the view moves on (the

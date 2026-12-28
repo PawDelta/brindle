@@ -185,7 +185,8 @@ describe("Sidebar", () => {
   it("running agents count is the agents its rows show at work: no idle one, and none that belongs to no session", async () => {
     const at = (status: string) => ({ ...root, agents: [{ ...root.agents![0], status }] });
     const review = { ...worker, id: "pr-review", agents: [{ ...worker.agents![0], id: "r1", mode: "review", parent_id: null }] };
-    const { store } = mount({ workspaces: [at("processing"), worker, review] });
+    const stale = { ...root, id: "old", agents: [{ ...root.agents![0], id: paused.id, status: "processing" }] };
+    const { store } = mount({ workspaces: [at("processing"), worker, review, stale] });
     await screen.findByLabelText("2 agents running");
 
     act(() => store.dispatch({ type: "snapshot", workspaces: [at("idle"), worker, review] }));

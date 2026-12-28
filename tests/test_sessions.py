@@ -2002,6 +2002,10 @@ def test_retention_of_failed_sessions(db, tmp_path, monkeypatch, pane_state):
             snaps[srv].tags["%9"] = {agents.AGENT_TAG: owner}
     monkeypatch.setattr(tmux, "list_panes", lambda server=here: snaps[server])
     monkeypatch.setattr(tmux, "window_alive", lambda target, server=here: snaps[server].get(target, False))
+    if elsewhere:
+        add(db, root, "old", mode="assign", parent="live", status="processing")
+        db.update_agent("old", tmux_window="%9", tmux_server=here)
+        assert [(s.root.id, s.workers) for s in sessions.live(db, repo)] == [("live", 0)]
     killed, removed = [], []
     monkeypatch.setattr(tmux, "kill_window", killed.append)
     monkeypatch.setattr(workspaces, "remove", lambda db_, ws, **kw: removed.append(ws.id))

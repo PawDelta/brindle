@@ -125,6 +125,10 @@ class Session:
 def _owned_pane_running(db: DB, agent: Agent, panes: tmux.PaneSnapshot, owners: dict[str, str]) -> bool:
     if not agent.tmux_window or not agents.runs_process(agent):
         return False
+    return _alive_and_owned(db, agent, panes, owners)
+
+
+def _alive_and_owned(db: DB, agent: Agent, panes: tmux.PaneSnapshot, owners: dict[str, str]) -> bool:
     # On another server, its own panes say whose its pane is.
     mine = owners if agents.same_server(agent, panes) else None
     return agents.is_alive(agent, panes) and agents.owns_pane(db, agent, mine)
@@ -249,10 +253,10 @@ def live(db: DB, repo_root: str, panes: tmux.PaneSnapshot | None = None,
     out = []
     for ws in db.find_workspaces(repo_root):
         for a in db.list_agents(ws.id):
-            if live_chat_candidate(a) and agents.is_alive(a, panes) and agents.owns_pane(db, a, owners):
+            if live_chat_candidate(a) and _alive_and_owned(db, a, panes, owners):
                 running = [m for m in agents.tree(db, a.id)[1:]
                            if not past_worker(m) and m.mode != "interactive" and m.status not in ("paused", "done", "failed")
-                           and agents.is_alive(m, panes)]
+                           and _alive_and_owned(db, m, panes, owners)]
                 out.append(LiveSession(a, ws, goal_line(db, a), len(running)))
     return sorted(out, key=lambda s: s.root.created_at, reverse=True)
 
