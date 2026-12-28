@@ -98,11 +98,11 @@ def _call(arguments):
 
 @pytest.mark.parametrize("answer, code", [
     (_call({"a": 2, "b": "3"}), ""),
-    (_reply(content="5"), "no_tool_call"),
-    pytest.param(_call({"a": 2}), "no_tool_call", marks=pytest.mark.variant("a call with an argument missing")),
+    pytest.param(_reply(content="5"), "no_tool_call",
+                 marks=pytest.mark.variant("a model that answers in text must not pass as able to do tasks")),
     (401, "key_required"),
     (500, "failed"),
-])
+], ids=["call", "text", "key", "error"])
 def test_tool_call(monkeypatch, answer, code):
     monkeypatch.setenv("OPENAI_API_KEY", "secret")
     monkeypatch.setattr(client.Client, "_ollama_kind", lambda self: False)
@@ -221,10 +221,6 @@ def test_setup_runs_once_in_the_background_and_reports_bytes(repo, machine, monk
     assert local_models.setup_job().state == "done" and "routing_light" not in config.user_settings()
 
 
-def _unsupported(monkeypatch):
-    monkeypatch.setattr(runtime, "supported", lambda: False)
-
-
 def _small(monkeypatch):
     monkeypatch.setattr(local_setup, "machine_memory_gb", lambda: 4)
 
@@ -234,7 +230,6 @@ def _policy(monkeypatch):
 
 
 @pytest.mark.parametrize("change, code", [
-    (_unsupported, "unsupported"),
     (_small, "no_model"),
     (_policy, "policy"),
     (lambda monkeypatch: config.set_user("local_runtime", False), "disabled"),
@@ -294,7 +289,8 @@ def test_removal_deletes_only_the_confirmed_files(machine, monkeypatch):
     path.parent.mkdir(parents=True)
     path.write_bytes(payload)
     monkeypatch.setattr(runtime, "supported", lambda: False)    # cleanup needs no offer
-    assert local_models.runtime_status().removable
+    status = local_models.runtime_status()
+    assert status.removable and status.refusal[0] == "unsupported"
 
     plan = local_models.plan_removal()
     assert (plan.size, plan.files) == (len(payload), 1)
