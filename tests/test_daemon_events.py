@@ -301,7 +301,8 @@ def _merge_poll_soon_after_boot(db, monkeypatch):
 
 
 @pytest.mark.parametrize("broken", [
-    pytest.param("@2\t%2", id="short-row"),
+    pytest.param("@2\t%2", id="short-row",
+                 marks=pytest.mark.variant("A two-field row crashes the parser before it can read pane_dead")),
     pytest.param("@1\t%1\t\t\t\ts\t\t1\n", id="missing-liveness",
                  marks=pytest.mark.variant("An empty pane_dead field falsely reports a live session as gone")),
 ])
