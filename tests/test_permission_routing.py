@@ -229,6 +229,15 @@ def test_a_request_is_hidden_while_deciding_by_its_supervisor(db, team, monkeypa
     assert ask(db, "make build") == "deny"
 
 
+def test_an_ended_request_does_not_count_once_a_newer_one_is_held(db, team):
+    set_local(team.ws.repo_root, "permission_supervisor_hold_seconds", 30)
+    db.update_agent("w1", status="waiting", status_since=time.time())
+    request = json.dumps({"tool": "Bash", "kind": "bash", "command": "make build"})
+    db.add_permission_request("w1", "ended", request, "", None, "prompt")
+    db.add_permission_request("w1", "newer", request, "", None, "supervisor")
+    assert permission_routing.being_decided(db, db.get_agent("w1"))
+
+
 def test_the_persons_request_counts_behind_a_newer_one_its_supervisor_has(db, team):
     request = json.dumps({"tool": "Bash", "kind": "bash", "command": "make build"})
     db.add_permission_request("w1", "newer", request, "", None, "supervisor")
@@ -320,7 +329,9 @@ def test_a_waiting_worker_whose_hook_is_still_deciding_is_not_on_the_inbox(db, t
     ({"stage": "supervisor", "until": 60}, 60, False),
     ({"stage": "supervisor", "until": -1}, 60, True),       # the supervisor never answered
 ])
-def test_a_workers_own_prompt_is_hidden_while_deciding(db, team, mark, ago, shown):
+def test_a_workers_own_prompt_is_hidden_while_deciding(db, team, monkeypatch, mark, ago, shown):
+    screen = " Bash command\n   make\n Do you want to proceed?\n ❯ 1. Yes\n   2. No\n\n Esc to cancel\n"
+    monkeypatch.setattr(tmux, "capture", lambda *a, **k: screen)
     now = time.time()
     db.update_agent("w1", status="waiting", status_since=now - ago)
     if mark:

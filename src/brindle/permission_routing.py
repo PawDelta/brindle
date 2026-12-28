@@ -25,7 +25,7 @@ import logging
 import re
 import time
 
-from brindle.db import DB, Agent
+from brindle.db import DB, Agent, request_subagent
 
 log = logging.getLogger("brindle.permission_routing")
 
@@ -114,7 +114,11 @@ def being_decided(db: DB, agent: Agent) -> bool:
 
     if agent.status != "waiting":
         return False
-    asked = [r for r in db.permission_requests_of(agent.id) if r["channel"] != "answered" and r["answer"] is None]
+    rows = db.permission_requests_of(agent.id)
+    # An ended hold's row ('prompt') is over once its thread has a newer request held.
+    held = {request_subagent(r): i for i, r in enumerate(rows) if r["channel"] in ("hook", "supervisor")}
+    asked = [r for i, r in enumerate(rows) if r["channel"] != "answered" and r["answer"] is None
+             and not (r["channel"] == "prompt" and i < held.get(request_subagent(r), -1))]
     if asked:   # its hook recorded them, and says whose they are
         return all(_in_supervisors_window(db, agent, r) for r in asked)
     return worker_prompts.deciding(db, agent)
