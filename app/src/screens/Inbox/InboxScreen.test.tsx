@@ -328,7 +328,7 @@ describe("inbox", () => {
     const { sync, onNavigate } = mount(daemon);
     await opened("review_requested");
     expect(card("changes_requested").textContent).toContain(changes.excerpt);
-    fireEvent.click(within(card("review_requested")).getByTestId("review-in-library"));
+    fireEvent.click(within(card("review_requested")).getByRole("button", { name: /^Open plan/ }));
     expect(onNavigate).toHaveBeenLastCalledWith({ screen: "shared-design", doc: "lib-1", title: "Org presets" });
     fireEvent.click(within(openRow("changes_requested")).getByTestId("row-go"));
     expect(onNavigate).toHaveBeenLastCalledWith({ screen: "knowledge", view: "docs", doc: "lib-2" });

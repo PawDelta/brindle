@@ -186,7 +186,7 @@ export const inboxDesignSteps: Record<string, Step> = {
   "inbox-plan": {
     then: () => openRow("review_requested"),
     shows: () => {
-      need(document.querySelector('.iq-plan-options input'), "inline plan decisions");
+      need(document.querySelector('[data-kind="review_requested"] [data-primary]'), "Open plan link");
       positionRow("review_requested");
     },
   },
