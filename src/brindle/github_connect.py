@@ -651,8 +651,9 @@ def api(method: str, path: str, body: dict | None = None, *, local: bool = False
     only for the person, never for an agent's processes. ConnectError without a usable
     sign-in, or an answer."""
     pattern = _REQUESTS.get(method)
-    if (pattern is None or not re.fullmatch(rf"{_REPO}/(?:{pattern})(?:\?[\w.=&%~-]*)?", path)
-            or method == "PATCH" and set(body or {}) != {"body"}):
+    repository = method == "GET" and re.fullmatch(_REPO, path)     # the repository itself: is it a fork
+    if not repository and (pattern is None or not re.fullmatch(rf"{_REPO}/(?:{pattern})(?:\?[\w.=&%~-]*)?", path)
+                           or method == "PATCH" and set(body or {}) != {"body"}):
         raise ConnectError("invalid", "not a request brindle makes")
     if method == "PUT":
         head = (body or {}).get("sha")

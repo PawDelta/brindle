@@ -14,9 +14,10 @@ from brindle import git, github_prs, spawn
 
 GH_LIMIT = 120.0   # seconds one gh call may take
 PR_CHECKS_COMMAND = re.compile(r"\s*gh\s+pr\s+checks(?![\w-])")
-# The forms of `gh pr checks` brindle answers itself: a PR number and the flags that only change how gh waits or lists.
+# The forms of `gh pr checks` brindle answers itself: an optional PR number among the flags that only
+# change how gh waits or lists, and --required.
 _PR_CHECKS = re.compile(
-    r"\s*gh\s+pr\s+checks\s+(\d+)(?:\s+(?:--watch|--fail-fast|(?:--interval|-i)[ =]\d+))*\s*")
+    r"\s*gh\s+pr\s+checks((?:\s+(?:\d+|--watch|--fail-fast|--required|(?:--interval|-i)[ =]\d+))*)\s*")
 
 
 def remote_gh_env(cwd: str, remote: str) -> dict[str, str] | None:
@@ -71,9 +72,11 @@ def brindle_check(cwd: str, cmd: str, target: str, sha: str,
     if not target.isdecimal():
         return False, f"$ {cmd}\nbrindle can't verify PR checks for a branch target. Use a PR number for after_push.", False
     found = _PR_CHECKS.fullmatch(cmd)
-    if not found or found[1] != target:
+    if not found or any(n != target for n in re.findall(r"(?<![\w=-])(?<!-i )(?<!--interval )\d+", found[1])):
         return False, f"$ {cmd}\nbrindle's GitHub sign-in can't run this form: use `gh pr checks {target}`", False
     state = commit_ci_state(cwd, sha, env)
+    if state == "failure" and "--required" in found[1]:
+        state = None        # which checks are required can't be read: the failure may be of another
     said = {"success": "passed", "failure": "failed"}.get(state, "still running, or not all readable (a pasted token needs Commit statuses: read)")
     return state == "success", f"$ {cmd}\nCI on {sha}: {said}", state in ("success", "failure")
 

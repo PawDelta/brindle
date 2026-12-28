@@ -114,10 +114,19 @@ def _stored_gh_env(env: Mapping[str, str]) -> dict[str, str]:
     return {k: v for k, v in env.items() if k.upper() not in _TOKEN_ENV}
 
 
+def may_be_fork(slug: str) -> bool:
+    """Whether ``owner/name`` is a fork, or GitHub can't be asked."""
+    try:
+        status, answer = github_connect.api("GET", f"repos/{slug}")
+    except github_connect.ConnectError:
+        return True
+    return not (status == 200 and isinstance(answer, dict) and answer.get("fork") is False)
+
+
 def check_env(cwd: str, env: dict[str, str]) -> dict[str, str]:
     """Use the connected account for a shell check against the same repository."""
     connected, login = _connection()
-    if connected and (_gh_is(login) or _slug(cwd, [], env.get("GH_REPO")) is None):
+    if connected and _gh_is(login) and _slug(cwd, [], env.get("GH_REPO")) is not None:
         return _stored_gh_env(env)
     return env
 
@@ -139,7 +148,7 @@ def _run(gh, args: list[str], cwd: str, *, env: dict[str, str] | None = None,
 def _dispatch(gh, args: list[str], cwd: str, env: dict[str, str] | None, kw: dict,
               exact_head: bool, pushed_repo: str | None) -> subprocess.CompletedProcess:
     connected, login = _connection()
-    if connected and not _gh_is(login):
+    if connected:
         effective_env = os.environ if env is None else env
         words, options = _parse(args)
         repo = pushed_repo or options.get("--repo") or effective_env.get("GH_REPO")
@@ -147,13 +156,13 @@ def _dispatch(gh, args: list[str], cwd: str, env: dict[str, str] | None, kw: dic
             host = options.get("--hostname") or effective_env.get("GH_HOST") or "github.com"
             repo = f"{host}/{endpoint[1]}"
         slug = _slug(cwd, words, repo)
-        if slug is not None:
+        if slug is not None and not _gh_is(login):
             if pushed_repo == "":
                 slug = ""  # sign-in changed during a push whose destination wasn't recorded
             return _serve(args, cwd, slug, words, options, exact_head)
-    # Only REST needs the push destination. Leave gh's choice of upstream intact.
-    if connected:
-        env = _stored_gh_env(os.environ if env is None else env)
+        # gh answers. Leave its choice of upstream intact; on github.com it acts as itself.
+        if slug is not None:
+            env = _stored_gh_env(effective_env)
     return gh(args, cwd=cwd, **({} if env is None else {"env": env}), **kw)
 
 
@@ -313,6 +322,10 @@ def _answer(cwd: str, repo: str, words: list[str], options: dict[str, str], exac
                      ok=(201,))["html_url"]
     if command == ["pr", "merge"]:
         number = _PR_URL.fullmatch(words[2])[3]
+        # The merge request alone lets an admin's token past a required review or check:
+        # merge only what GitHub itself calls clear, as `gh pr merge` does.
+        if _call("GET", f"{repo}/pulls/{number}").get("mergeable_state") not in ("clean", "unstable", "has_hooks"):
+            raise _Failed(MERGE_UNAVAILABLE)
         status, answer = github_connect.api("PUT", f"{repo}/pulls/{number}/merge",
                                            {"sha": options.get("--match-head-commit"), "merge_method": "squash"})
         if status in (405, 422):

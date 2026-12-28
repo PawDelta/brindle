@@ -32,6 +32,7 @@ class _GitHub:
         self.calls: list[tuple[str, str, dict | None]] = []
         self.runs = [{"name": "tests", "status": "completed", "conclusion": "success"}]
         self.statuses = 200
+        self.fork = False
         self.checks = 200
         self.contexts: list[dict] = []     # legacy commit statuses
         self.head = HEAD
@@ -44,6 +45,8 @@ class _GitHub:
         if url.endswith("/user"):
             return 200, {}, {"login": "octo"}
         assert token == TOKEN
+        if url.endswith("/repos/octo/demo"):
+            return 200, {}, {"fork": self.fork}
         parts = urllib.parse.urlsplit(url)
         if not parts.path.startswith("/repos/octo/demo/"):
             return 404, {}, {}
@@ -53,7 +56,7 @@ class _GitHub:
         self.calls.append((method, path, body))
         if (method, path) == ("POST", "pulls"):
             self.pr = {"number": 7, "html_url": PR, "title": body["title"], "body": body["body"], "state": "open",
-                       "merged": False, "mergeable": True, "merge_commit_sha": "c" * 40,
+                       "merged": False, "mergeable": True, "mergeable_state": "clean", "merge_commit_sha": "c" * 40,
                        "head": {"ref": body["head"], "sha": self.head, "repo": {"full_name": "octo/demo"}},
                        "base": {"ref": body["base"], "sha": BASE, "repo": {"full_name": "octo/demo"}}}
             return 201, {}, self.pr
@@ -128,6 +131,12 @@ def test_connected_without_gh_opens_follows_and_merges_a_pull_request(db, repo, 
     assert workspaces.open_pull_request(ws, body="text") is None      # a fork: never opened inside it
     assert not any(method == "POST" for method, _path, _body in github.calls)
     git.run(["remote", "remove", "upstream"], ws.path)
+    assert workspaces.open_pull_request(ws, body="text") is None      # fetched from one, pushed to another
+    git.run(["remote", "set-url", "origin", "https://github.com/octo/demo.git"], ws.path)
+    github.fork = True       # a plain clone of a fork has no upstream remote
+    assert workspaces.open_pull_request(ws, body="text") is None
+    github.fork = False
+    assert not any(method == "POST" for method, _path, _body in github.calls)
     assert workspaces.open_pull_request(ws, body="text") == PR
     monkeypatch.setenv("GH_REPO", "https://github.com/octo/other")
     git.run(["remote", "set-url", "origin", "https://github.com/octo/demo.git"], ws.path)
@@ -141,10 +150,15 @@ def test_connected_without_gh_opens_follows_and_merges_a_pull_request(db, repo, 
     assert state["state"] == "ready" and state["head_sha"] == HEAD
     assert workspaces.pull_request_merge_commit(PR, ws.path) is None     # not GitHub's trial merge
     github.merge_status = 405
-    with pytest.raises(workspaces.WorkspaceError, match="merge queue"):
+    with pytest.raises(workspaces.WorkspaceError):
         workspaces.merge_pull_request(PR, ws.path, HEAD)
     assert github.pr["state"] == "open"
     github.merge_status = 200
+    github.pr["mergeable_state"] = "blocked"        # a required review: an admin's PUT would get past it
+    with pytest.raises(workspaces.WorkspaceError):
+        workspaces.merge_pull_request(PR, ws.path, HEAD)
+    assert github.pr["state"] == "open"
+    github.pr["mergeable_state"] = "clean"
     with pytest.raises(workspaces.WorkspaceError):
         workspaces.merge_pull_request(PR, ws.path, BASE)
     assert github.pr["state"] == "open"

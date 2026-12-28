@@ -1568,9 +1568,12 @@ def open_pull_request(ws: Workspace, title: str | None = None, draft: bool = Fal
             return None
         # A fork: the PR usually belongs in ``upstream``, and one opened in the fork could be
         # merged there on its own. Leave the person to choose, on the compare page.
-        upstream = git.run(["remote", "get-url", "upstream"], ws.path, check=False)
-        if upstream.returncode == 0 and (github_prs.github_slug(upstream.stdout.strip()) or "").lower() != (
-                github_prs.github_slug(destination) or "").lower():
+        pushed = (github_prs.github_slug(destination) or "").lower()
+        for remote_name in ("origin", "upstream"):      # fetched from, or forked from, somewhere else
+            at = git.run(["remote", "get-url", remote_name], ws.path, check=False)
+            if at.returncode == 0 and (github_prs.github_slug(at.stdout.strip()) or "").lower() != pushed:
+                return None
+        if not pushed or github_prs.may_be_fork(pushed):
             return None
         pushed_repo = remote["GH_REPO"]
     else:
