@@ -45,7 +45,7 @@ from typing import Any
 from uuid import uuid4
 
 from brindle import agents, autopilot, bus, gates, git, knowledge, pipeline, session_sync, spawn, status_cache, tasks, workspaces
-from brindle import disk, identity_lock, paths, sweep_timing
+from brindle import disk, identity_lock, paths, permission_routing, sweep_timing
 from brindle.config import brindle_home, load_repo_config
 from brindle.db import DB, Agent, Autopilot, Task, Workspace
 from brindle.service.errors import ServiceError
@@ -173,7 +173,8 @@ def needs_you(db: DB, root: Agent, ap) -> list[str]:
     tree = agents.tree(db, root.id)
     for a in tree:
         if a.status == "waiting":
-            out.append(f"{a.id} is waiting on you at a prompt")
+            out.append(f"{a.id}'s permission request is still being decided"
+                       if permission_routing.being_decided(db, a) else f"{a.id} is waiting on you at a prompt")
         elif a.status == "failed":
             out.append(f"{a.id}'s credentials need attention")
         if a.plan_state == "proposed":

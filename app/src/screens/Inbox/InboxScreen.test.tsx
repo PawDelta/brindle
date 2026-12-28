@@ -328,7 +328,7 @@ describe("inbox", () => {
     const { sync, onNavigate } = mount(daemon);
     await opened("review_requested");
     expect(card("changes_requested").textContent).toContain(changes.excerpt);
-    fireEvent.click(within(card("review_requested")).getByTestId("review-in-library"));
+    fireEvent.click(within(card("review_requested")).getByRole("button", { name: /^Open plan/ }));
     expect(onNavigate).toHaveBeenLastCalledWith({ screen: "shared-design", doc: "lib-1", title: "Org presets" });
     fireEvent.click(within(openRow("changes_requested")).getByTestId("row-go"));
     expect(onNavigate).toHaveBeenLastCalledWith({ screen: "knowledge", view: "docs", doc: "lib-2" });
@@ -905,6 +905,14 @@ describe("inbox", () => {
     expect(rows.map((r) => [r.dataset.org, r.dataset.what, r.dataset.setting, r.dataset.reason])).toEqual([
       ["Acme", "local git changes", "ask", "commits are audited"], ["Acme", "package installs", "deny", "installs go through platform review"]]);
     expect(rows.flatMap((r) => [...r.querySelectorAll("button, input, select")])).toEqual([]);   // locked: nothing to change
+  });
+
+  it("counts starting and working agents together in their listed session", async () => {
+    const starting = { ...root.agents![0], status: "starting" };
+    const standalone = { ...worker.agents![0], id: "review", parent_id: null };
+    mount(new FakeDaemon({ repos: [{ repo_root: REPO, name: "proj" }], sessions: [session],
+      workspaces: [{ ...root, agents: [starting, standalone] }, worker] }));
+    await waitFor(() => expect(screen.getByTestId("all-clear").textContent?.match(/\d+/g)).toEqual(["2", "1"]));
   });
 
   it("shows a failed load with a retry that fetches again, and all clear when nothing waits", async () => {

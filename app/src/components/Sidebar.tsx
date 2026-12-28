@@ -37,7 +37,7 @@ import { onMac, shortcut } from "../lib/platform";
 import { DaemonContext } from "../api/context";
 import { openExternal, type OpenUrl } from "../api/open";
 import type { AgentDTO, GoalDTO, SessionDTO, WorkspaceDTO } from "../api/schema";
-import { inLibrary, inProfileRail, inRail, pageThere, railPage,readLastSession, routeSession, settingsTab, visibleSettingsTab, type Route, type SessionRef } from "../routes";
+import { inLibrary, inProfileRail, inRail, pageThere, railPage, readLastChat, readLastSession, routeSession, settingsTab, visibleSettingsTab, writeLastChat, type Route, type SessionRef } from "../routes";
 import { BellOffIcon, GearIcon, InboxIcon } from "./icons";
 import { ChatPlaceIcon, InboxPlaceIcon, LibraryPlaceIcon, NewSessionIcon, PausedBellIcon, PrivateLockIcon, SessionsPlaceIcon, SettingsToolIcon } from "./placeIcons";
 import { StateMark, stateAppearance, type DotTone, type Mark, type StateAppearance } from "./StateMark";
@@ -61,7 +61,7 @@ import { useContinue } from "../screens/Session/useContinue";
 import { useRailWidth } from "../screens/Session/Visuals/ReviewRail";
 import { sidebarWaitingCount, subscribeInboxAttention } from "../store/appUpdates";
 import { cliStatus, formatAge, isFinished, isPaused, pausedNow, shownStatus, type CliStatus } from "../store/overview";
-import { useSessions } from "../store/sessions";
+import { busy, useSessions, useWorkingCounts } from "../store/sessions";
 import { useAppState, useStore } from "../store/useStore";
 import { accountTicket, type AppState } from "../store/store";
 import { chatDraftKey, convMark } from "../store/chat";
@@ -75,7 +75,7 @@ import { NewMessage } from "../screens/Chat/NewMessage";
 import { convTitle, useDirectPeople } from "../screens/Chat/sidebarPeople";
 import { OutsideRow, OutsideSessions } from "../screens/Chat/OutsideSessions";
 import { SessionContext } from "./SessionContext";
-import { TerminalToggle, useTerminals } from "./TerminalPanel";
+import { TerminalToggle } from "./TerminalPanel";
 
 export interface SidebarProps {
   onBackFromSettings?(): void;
@@ -244,16 +244,14 @@ function useInboxAttention<T>(select: (state: AppState) => T): T {
 }
 
 /* The first run's slim rail (no project yet, on New session): nothing to list,
-   so the column narrows to the mark, the Inbox and Settings, and at its foot
-   the terminal switch and the profile. The full sidebar comes back with the
-   first project or practice run. */
+   so the column narrows to the mark, Inbox, Settings and the profile.
+   The full sidebar comes back with the first project or practice run. */
 const RAIL_BUTTON = "relative flex size-9 items-center justify-center rounded-md text-ink-3 hover:bg-surface-2 hover:text-ink focus-visible:outline-2 focus-visible:outline-ink";
 
 const needYou = (n: number) => `${n} ${n === 1 ? "item needs" : "items need"} you`;
 
 function SlimRail({ route, navigate }: Pick<SidebarProps, "route" | "navigate">) {
   const total = useInboxAttention(sidebarWaitingCount);
-  const terminals = useTerminals();
   const media = useMediaEnabled();
   return (
     <aside className="side flex w-16 shrink-0 flex-col items-center gap-[10px] border-r border-line bg-canvas-2 pb-3.5 pt-[18px]" aria-label="Sidebar" data-testid="slim-rail">
@@ -267,19 +265,6 @@ function SlimRail({ route, navigate }: Pick<SidebarProps, "route" | "navigate">)
         <GearIcon size={18} />
       </button>
       <span className="flex-1" />
-      {terminals && (
-        <button
-          type="button"
-          className={`inline-flex h-[22px] items-center rounded-[var(--r)] border px-2 font-mono text-[11.5px] disabled:opacity-50 ${terminals.open ? "border-line-strong bg-here text-ink" : "border-line text-ink-2 hover:text-ink"}`}
-          aria-label="Terminal"
-          aria-pressed={terminals.open}
-          disabled={!terminals.here}
-          title={`Show or hide the Terminal (${shortcut("⌃`")})`}
-          onClick={terminals.toggle}
-        >
-          &gt;_
-        </button>
-      )}
       <button type="button" className="rounded-full focus-visible:outline-2 focus-visible:outline-ink" aria-label="Open Account › Usage" aria-current={settingsTab(route) ? "page" : undefined} data-testid="profile-pill" data-walkthrough="profile" onClick={() => navigate(usageRoute())}>
         <AccountAvatar />
       </button>
@@ -528,8 +513,6 @@ function RowClose({ root, onClose, list }: { root: string; onClose: CloseRow; li
 /* What an agent at rest is: through with its turn, stopped, or gone. */
 const AT_REST = new Set(["idle", "done", "paused", "exited"]);
 
-const busy = (status: string) => status === "processing" || status === "starting";
-
 function sessionWorking(session: SessionDTO, agents: AgentDTO[], alive: Record<string, boolean>) {
   return (alive[session.id] !== false && busy(session.status))
     || agents.some((a) => alive[a.id] !== false && busy(a.status));
@@ -560,7 +543,6 @@ function sessionStatusWord(session: SessionDTO, goal: GoalDTO | null | undefined
     case "review": return "Reviewing";
     case "merging": return "Merging";
   }
-  const busy = (s: string | null) => s === "processing" || s === "starting";
   // A live status is authoritative over the session feed's, which may be stale.
   return busy(live ?? session.status) ? "Working" : "Idle";
 }
@@ -1015,7 +997,7 @@ export function Sidebar({ route, navigate, refresh, openUrl, onBackFromSettings,
   const libraryDocs = useLibraryDocs(folderClient, libraryOpen, useLibraryChanges());
   const inbox = useAppState((s) => s.inbox);
   const docStageCounts = useMemo(() => stageCounts(libraryDocs.docs, docQueue(inbox), libraryDocs.records), [inbox, libraryDocs]);
-  const { repos, sessions, error: feedError, closeError, close, after, hidden } = useSessions();
+  const { repos, sessions, error: feedError, closeError, close, after } = useSessions();
   const [cursor, setCursor] = useState<string | null>(null);
   const [split, setSplit] = useState(readSplit);
   const [pausedOpen, setPausedOpen] = useState(readPausedOpen);
@@ -1085,21 +1067,20 @@ export function Sidebar({ route, navigate, refresh, openUrl, onBackFromSettings,
 
   // Where a place in the rail goes: its last page while that is still there, else its first one.
   const convs = useAppState((s) => s.chat.convs);
+  const store = useStore();
   const pageOf = (next: List): Route => {
     const last = lastPages.current[next];
     const there = last && pageThere(last, convs, (ref) => all.some((r) => r.session.id === ref.root && r.repo === ref.repo));
     if (there) return last;
-    if (next === "chat") return { screen: "channels" };
+    if (next === "chat") {
+      // The chat opened last, else the first one; the channels page only where there is none.
+      const conv = [readLastChat(), ...store.getState().chat.order].find((c) => c && convs[c]);
+      return conv ? { screen: "chat", conv } : { screen: "channels" };
+    }
     return selected ? { screen: "session", ...selected, agent: selected.root } : { screen: "new" };
   };
 
-  const workspaces = useAppState((s) => s.workspaces);
-  const alive = useAppState((s) => s.alive);
-  // Only what a row below shows at work: not one at rest, nor one of no session (a command-line review, a question's reader).
-  const runningAgents = useMemo(() => {
-    const members = new Set(all.flatMap(({ session }) => [...agentIds(sessionTree(workspaces, session.id, hidden))]));
-    return workspaces.flatMap((ws) => ws.agents ?? []).filter((a) => members.has(a.id) && busy(a.status) && alive[a.id] !== false).length;
-  }, [workspaces, alive, all, hidden]);
+  const { agents: runningAgents } = useWorkingCounts();
 
   // The panel follows the page on each navigation; a sheet opening or closing over the session
   // (a visual, Review changes) isn't one, so Back finds the panel as it was left.
@@ -1112,7 +1093,9 @@ export function Sidebar({ route, navigate, refresh, openUrl, onBackFromSettings,
     const next = list ?? placeOf(route);
     setPeek(narrow && list !== null);
     asked.current = null;
-    if (placeOf(route) === "chat") lastPages.current.chat = route.screen === "chat" ? { screen: "chat", conv: route.conv, thread: route.thread } : route;
+    if (route.screen === "chat") writeLastChat(route.conv);
+    // The channels page is for finding one: the chat's place doesn't come back to it.
+    if (placeOf(route) === "chat" && route.screen !== "channels") lastPages.current.chat = route.screen === "chat" ? { screen: "chat", conv: route.conv, thread: route.thread } : route;
     // New session's project is its draft's to keep (NewDraft.picked): another may be picked on the page.
     else if (placeOf(route) === "sessions") lastPages.current.sessions = route.screen === "session" ? { screen: "session", root: route.root, repo: route.repo, agent: route.agent } : { screen: "new" };
     if (!inRail(route)) under.current = route;
@@ -1370,7 +1353,7 @@ export function Sidebar({ route, navigate, refresh, openUrl, onBackFromSettings,
           <AccountPill route={route} navigate={navigate} />
           <PauseMarker />
           <span className="flex-1" />
-          <TerminalToggle foot />
+          {route.screen === "session" && <TerminalToggle foot />}
           <button type="button" className={`${FOOT_TOOL} ${railOpen ? "bg-here text-ink" : ""}`} aria-label="Settings" title="Settings" onClick={() => (railOpen ? back() : navigate({ screen: "settings", tab: visibleSettingsTab("notifications", chat) }))}>
             <SettingsToolIcon className={railOpen ? "" : "text-ink-3"} />
           </button>

@@ -130,6 +130,14 @@
 }
 :root[data-theme="light"] ::selection { background: #dcebe5; color: #0e1716; }
 
+.brand-mark-light { display: none; }
+@media (prefers-color-scheme: light) {
+  :root:not([data-theme="dark"]) .brand-mark-dark { display: none; }
+  :root:not([data-theme="dark"]) .brand-mark-light { display: block; }
+}
+:root[data-theme="light"] .brand-mark-dark { display: none; }
+:root[data-theme="light"] .brand-mark-light { display: block; }
+
 /* The session's message box (screens/Session/Chat): its field, a step under the canvas in dark and
    white in light. */
 :root { --field: #090e0c; }
@@ -615,22 +623,6 @@ body {
 .iq-box textarea::placeholder { color: var(--ink-3); }
 .iq-acts { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
 .iq-acts .grow { flex: 1; }
-.iq-plan-review { min-width: 0; }
-.iq-plan-heading, .iq-plan-section-heading { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
-.iq-plan-heading { padding-block: 4px 8px; }
-.iq-plan-section-heading { justify-content: flex-start; }
-.iq-plan-content > * { max-width: 640px; }
-.iq-plan-section { display: grid; gap: 4px; padding: 10px 0; }
-.iq-plan-review h4, .iq-plan-review h5 { margin: 0; font-size: 14px; font-weight: 600; }
-.iq-plan-review summary { width: max-content; padding-block: 10px; cursor: pointer; font-size: 13px; }
-.iq-plan-options, .iq-plan-draft { display: grid; gap: 6px; }
-.iq-plan-option { display: flex; align-items: baseline; gap: 10px; min-height: 32px; border: 1px solid var(--line-strong); border-radius: var(--r); padding: 5px 12px; font-size: 13.5px; color: var(--ink-2); }
-.iq-plan-option[data-voted] { border-color: var(--ink-3); color: var(--ink); }
-.iq-plan-option small, .iq-plan-point small { color: var(--ink-3); }
-.iq-plan-option span { flex: 1; min-width: 0; }
-.iq-plan-draft { padding: 10px; background: var(--canvas-2); border: 1px solid var(--line); border-radius: 6px; }
-.iq-plan-point { padding: 8px 10px; background: var(--canvas-2); border-radius: 6px; overflow-wrap: anywhere; }
-.iq-plan-actions { position: sticky; z-index: 1; bottom: 0; margin: 0 -12px -16px calc(-1 * var(--row-indent, 0px)); padding: 12px 12px 14px var(--row-indent, 0px); border-top: 1px solid var(--line); border-radius: 0 0 var(--s-1) var(--s-1); background: var(--iq-open-surface, var(--here-block)); }
 .iq > .iq-note { padding-left: 0; }
 .iq kbd, .iq-keys kbd { font: 500 10px/14px var(--mono); min-width: 16px; padding: 0 4px; text-align: center; border-radius: 3px; border: 1px solid var(--line-strong); color: var(--ink-3); }
 .iq-acts .btn-primary kbd { border-color: color-mix(in srgb, var(--pass) 40%, transparent); color: inherit; }
@@ -698,9 +690,6 @@ body {
 
 /* ShelfDetail (InboxFollowUp): begin */
 /* ShelfDetail (InboxFollowUp): end */
-
-/* PlanReviewBody: begin */
-/* PlanReviewBody: end */
 
 /* InboxDrafts: begin */
 /* InboxDrafts: end */

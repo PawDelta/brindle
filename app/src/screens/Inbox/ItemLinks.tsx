@@ -28,7 +28,7 @@ export function ItemLinks({ item, ctx, showDocument = true, primary, onOpenDocum
     links.push({
       target: "document",
       label: section ? `${section}, in the plan` : item.kind === "doc" ? "Open document" : item.detail ? `${item.detail} plan` : "Open plan",
-      testId: item.kind === "review_requested" ? "review-in-library" : "row-go",
+      testId: "row-go",
       open: onOpenDocument ?? (() => navigate(section || item.kind === "doc" || item.kind === "signed_off" || item.kind === "changes_requested"
         ? { screen: "knowledge", view: "docs", doc, section }
         : { screen: "shared-design", doc: String(doc), title: item.detail ?? undefined, sessionRoot: root ?? undefined })),
