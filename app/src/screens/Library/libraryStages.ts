@@ -101,6 +101,10 @@ export interface VersionLine {
 /* Where a plan stands in its versions: the one row's "Version N" (or "Draft"), whether a newer one
    hasn't arrived in the detail yet, and the earlier versions kept under it. */
 export function versionLine(doc: AnalysisDoc, record?: DesignRecord | null): VersionLine {
+  if (doc.local_versions?.length) {
+    const [current, ...earlier] = doc.local_versions;
+    return { latest: current.version, newerPending: false, archived: earlier.map(v => ({ ...v, state: "archived" })) };
+  }
   const shown = shownVersion(record);
   const listed = listedVersion(doc);
   const latest = shown ?? listed ?? null;

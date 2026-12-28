@@ -128,7 +128,9 @@ def test_the_pass_saves_every_plan_private_at_its_latest_version(db, session, li
     assert [m for m, _ in library.calls].count("POST") == 2
 
 
-def test_a_share_opens_the_same_document_the_plan_was_saved_to(db, session, library):
+def test_a_share_opens_the_same_document_the_plan_was_saved_to(db, session, library, monkeypatch):
+    from brindle.daemon import routes_read
+
     pid = new_plan(db, "v_00000000000a", "Presets per org.")
     saved = shared_docs.save_private(db, pid, now=NOW)
 
@@ -137,6 +139,15 @@ def test_a_share_opens_the_same_document_the_plan_was_saved_to(db, session, libr
     assert list(library.docs) == [saved]
     assert library.docs[saved]["scopes"] == [{"kind": "group", "id": "t_1"}]
     assert shared_docs.link(db, pid)["doc_id"] == doc_of(db, pid) == saved
+
+    # Older Libraries return no version history. The author's approval request
+    # and version picker still have the local versions after repeated revisions.
+    monkeypatch.setattr(routes_read, "own_scope", lambda repo: {"id": library.account.sub})
+    for rev in range(2, 8):
+        revise(db, pid, rev, f"Proposal {rev}")
+        plans.ask_for_approval(db, pid, rev, approval=PERSON_IN_APP, now=NOW + rev)
+    [listed] = routes_read._with_plan_repos(db, [{"doc_id": saved}], None)
+    assert listed["local_versions"] == [{"version": n, "rev": n + 1} for n in range(6, 0, -1)]
 
 
 def test_late_listing_success_keeps_the_newer_fallback(library):

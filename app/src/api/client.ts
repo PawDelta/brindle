@@ -967,6 +967,7 @@ interface WireMentions {
 
 interface WireListedDoc {
   doc_id: string;
+  local_versions?: Pick<DesignVersion, "version" | "rev">[];
   draft?: LocalPlanDraft;
   local_plan_id?: string;
   archived?: boolean;
@@ -1015,6 +1016,8 @@ export interface LocalPlanDraft {
 
 export interface AnalysisDoc {
   id: string;
+  /** Newest first, in the author's local reader. */
+  local_versions?: Pick<DesignVersion, "version" | "rev">[];
   /** Stage captured when a chat draft links this document. */
   chat_stage?: string;
   draft?: LocalPlanDraft;
