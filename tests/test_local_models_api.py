@@ -143,7 +143,7 @@ def test_save_routes_the_chosen_sizes_and_undo_restores(repo):
     assert {m.profile: m.sizes for m in local_models.saved_models()} == {
         saved.profile: ("light",), other.profile: ("medium",)} and again.sizes == ("light",)
     for name in (saved.profile, other.profile):
-        local_models.forget_model(name)
+        local_models.forget_model(name, str(repo))
     assert config.user_settings()["routing_rules"] == before and not local_models.saved_models()
     assert _order(repo, "light") == usual
 
@@ -166,7 +166,7 @@ def test_save_refuses_a_size_the_person_already_routed(repo, key, value):
 def test_undo_leaves_the_persons_own_choices_alone(repo, monkeypatch):
     name = local_models.save_model(SERVER, "a", ["medium"]).profile
     config.set_user("agent_models", {"qa": {"heavy": [name]}})
-    assert refused(local_models.forget_model, name) == "still_routed"
+    assert refused(local_models.forget_model, name, str(repo)) == "still_routed"
     config.set_user("agent_models", {})
     rules = {"medium": {"always": name}}
     path = config.user_profiles_dir() / f"{name}.md"
@@ -176,17 +176,37 @@ def test_undo_leaves_the_persons_own_choices_alone(repo, monkeypatch):
 
     with monkeypatch.context() as broken:       # refused last of all: the routing comes back
         broken.setattr("brindle.agents._record_change", unlogged)
-        assert refused(local_models.forget_model, name) == "conflict"
+        assert refused(local_models.forget_model, name, str(repo)) == "conflict"
     assert config.user_settings()["routing_rules"] == rules and path.exists()
     child = path.with_name("mine.md")
     child.write_text(f"---\nname: mine\nextends: {name}\n---\n", encoding="utf-8")
-    assert refused(local_models.forget_model, name) == "extended"
+    assert refused(local_models.forget_model, name, str(repo)) == "extended"
     child.unlink()
     edited = path.read_text(encoding="utf-8") + "My own instructions\n"
     path.write_text(edited, encoding="utf-8")
-    assert refused(local_models.forget_model, name) == "not_saved_here"
+    assert refused(local_models.forget_model, name, str(repo)) == "not_saved_here"
     assert refused(local_models.save_model, SERVER, "a", ["light"]) == "profile_exists"
     assert path.read_text(encoding="utf-8") == edited and config.user_settings()["routing_rules"] == rules
+
+
+@pytest.mark.variant("a race: the settings file is replaced while undo works out its change to it")
+def test_undo_keeps_a_rule_saved_meanwhile(repo, monkeypatch):
+    name = local_models.save_model(SERVER, "a", ["light", "medium"]).profile
+    edited = {"light": {"always": name}, "medium": {"always": "developer"}}
+    update_user, edits = config.update_user, [edited]
+
+    def raced(key, change):
+        def then_edited(now):
+            value = change(now)
+            if edits:       # a writer that went ahead without the lock: brindle works its change out again
+                config.user_config_path().write_text(json.dumps({"routing_rules": edits.pop()}), encoding="utf-8")
+            return value
+
+        return update_user(key, then_edited)
+
+    monkeypatch.setattr(config, "update_user", raced)
+    local_models.forget_model(name, str(repo))
+    assert not edits and config.user_settings()["routing_rules"] == {"medium": {"always": "developer"}}
 
 
 @pytest.mark.variant("a later change to the profile's template must not make saved ones count as edited")
@@ -195,7 +215,7 @@ def test_a_model_saved_by_an_older_brindle_can_still_be_undone(repo, monkeypatch
         older.setattr(local_models, "_DESCRIPTION", "What an older version wrote")
         name = local_models.save_model(SERVER, "a", ["light"]).profile
     assert [m.profile for m in local_models.saved_models()] == [name]
-    local_models.forget_model(name)
+    local_models.forget_model(name, str(repo))
     assert not local_models.saved_models()
 
 
@@ -280,13 +300,18 @@ def test_refusals_come_before_setup_and_routing_and_leave_cleanup(repo, machine,
 
 
 def test_unreadable_settings_are_unknown_not_off(repo, machine):
-    config.user_config_path().parent.mkdir(parents=True, exist_ok=True)
-    config.user_config_path().write_text("{", encoding="utf-8")
+    name = local_models.save_model(SERVER, "saved", []).profile
+    config.set_repo(repo, "routing", {"light": ["developer"]})
+    for path in (config.user_config_path(), config.scope_paths(repo)["local"]):
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text("{", encoding="utf-8")
     status = local_models.runtime_status(str(repo))
+    assert status.overridden        # the shared file alone settles it
     assert status.refusal[0] == "settings" and status.routed is None and status.light_configured is None
     assert refused(local_models.save_model, SERVER, "a", ["light"]) == "settings"
     assert refused(local_models.turn_off_routing) == "settings"
-    assert not list(config.user_profiles_dir().glob("*.md"))
+    assert refused(local_models.forget_model, name, str(repo)) == "settings"
+    assert [path.stem for path in config.user_profiles_dir().glob("*.md")] == [name]
 
 
 def test_routing_is_saved_only_for_what_was_confirmed(repo, machine, monkeypatch):
