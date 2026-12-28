@@ -160,6 +160,10 @@ def endpoint_for(profile: Profile) -> Endpoint:
         raise ValueError(problem)
     if api not in APIS:
         raise ValueError(f"profile {profile.name!r}: api must be one of {', '.join(APIS)}, not {api!r}")
+    from brindle.native import serve
+
+    if serve.is_llama(profile.base_url):
+        return Endpoint(serve.llama_base_url(), profile.model, api=api)
     key = os.environ.get(profile.api_key_env) if profile.api_key_env else None
     if profile.api_key_env and not key:
         raise ValueError(f"profile {profile.name!r} needs the {profile.api_key_env} environment variable")
@@ -194,13 +198,39 @@ def probe(endpoint: Endpoint, timeout: float = 3.0) -> tuple[bool, str]:
     Ollama, LM Studio, llama.cpp, vLLM and OpenRouter all answer
     ``GET <base>/models`` (or ``/v1/models``); an endpoint that answers with
     any HTTP status is at least reachable."""
-    import json
-    import urllib.error
-    import urllib.request
+    from brindle.native import serve
 
     if endpoint.api in CLOUD_APIS:
         # Listing needs a signed call to another API; the first request will say.
         return True, f"{endpoint.api} route for {endpoint.model} (not probed)"
+    ok, names, detail = _probe_models(endpoint, timeout)
+    if names is None:
+        return ok, detail
+    if not names:
+        return True, "reachable, but lists no models"
+    llama = serve.is_llama(endpoint.base_url)
+    if endpoint.model in names or (not llama and any(n.split(":")[0] == endpoint.model for n in names)):
+        return True, f"reachable; {endpoint.model} is available"
+    if llama:
+        return True, f"reachable, but {endpoint.model} isn't listed"
+    shown = ", ".join(names[:6]) + (", ..." if len(names) > 6 else "")
+    return True, f"reachable, but {endpoint.model} isn't listed (it has: {shown})"
+
+
+def llama_status(endpoint: Endpoint, timeout: float) -> tuple[bool, bool | None]:
+    """Whether the port answered and whether its model list includes the exact alias."""
+    ok, names, _ = _probe_models(endpoint, timeout)
+    return ok, endpoint.model in names if names is not None else None
+
+
+def _probe_models(endpoint: Endpoint, timeout: float) -> tuple[bool, list[str] | None, str]:
+    import json
+    import urllib.error
+    import urllib.request
+
+    from brindle.native import serve
+    from brindle.native.client import _opener
+
     base = endpoint.base_url.rstrip("/")
     url = base + ("/models" if base.endswith("/v1") else "/v1/models")
     headers = {"Accept": "application/json"}
@@ -208,24 +238,26 @@ def probe(endpoint: Endpoint, timeout: float = 3.0) -> tuple[bool, str]:
         headers["Authorization"] = f"Bearer {endpoint.api_key}"
         headers["x-api-key"] = endpoint.api_key
     try:
-        with urllib.request.urlopen(urllib.request.Request(url, headers=headers), timeout=timeout) as resp:
+        request = urllib.request.Request(url, headers=headers)
+        open_url = urllib.request.urlopen
+        if serve.is_llama(base):
+            open_url = _opener(loopback=True).open
+            if key := serve.llama_key():
+                request.add_unredirected_header("Authorization", f"Bearer {key}")
+        with open_url(request, timeout=timeout) as resp:
             body = resp.read().decode("utf-8", "replace")
     except urllib.error.HTTPError as e:
-        return True, f"reachable (HTTP {e.code} from {url}; couldn't list models)"
+        e.close()
+        return True, None, f"reachable (HTTP {e.code} from {url}; couldn't list models)"
     except (urllib.error.URLError, TimeoutError, OSError) as e:
-        return False, f"not reachable: {getattr(e, 'reason', e)}"
+        return False, None, f"not reachable: {getattr(e, 'reason', e)}"
     try:
         data = json.loads(body)
         items = data.get("data") if isinstance(data, dict) else data
         names = [str(m.get("id") or m.get("name") or "") for m in items if isinstance(m, dict)]
     except (ValueError, AttributeError, TypeError):
-        return True, "reachable (couldn't read its model list)"
-    if not names:
-        return True, "reachable, but lists no models"
-    if endpoint.model in names or any(n.split(":")[0] == endpoint.model for n in names):
-        return True, f"reachable; {endpoint.model} is available"
-    shown = ", ".join(names[:6]) + (", ..." if len(names) > 6 else "")
-    return True, f"reachable, but {endpoint.model} isn't listed (it has: {shown})"
+        return True, None, "reachable (couldn't read its model list)"
+    return True, names, ""
 
 
 def served(profile: Profile, timeout: float = 1.0) -> bool:
