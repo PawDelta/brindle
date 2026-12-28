@@ -8,7 +8,7 @@ import { PlanRevisionRequest } from "./PlanRevisionRequest";
 afterEach(cleanup);
 
 /* The design's test, ahead of the code: the part that builds the component makes this a plain `it`. */
-it.fails("answers a builder's request in the session, and keeps the feedback when the answer didn't go through", async () => {
+it("answers a builder's request in the session, and keeps the feedback when the answer didn't go through", async () => {
   const asked: RevisionRequest = {
     id: "r_1", plan_id: "v_1", title: "Org presets", version: 2, rev: 5, state: "open", requested_at: 1,
     reason: "The API can't filter by org.",
