@@ -608,6 +608,14 @@ it.each(["draftFromMediaSource", "saveMediaCalendarDraft"] as const)("a source d
     return real(...args);
   }) as never);
   const save = vi.spyOn(client, "saveMediaCalendarDraft");
+  let releaseRefresh!: () => void;
+  const refreshHeld = new Promise<void>((resolve) => { releaseRefresh = resolve; });
+  const readItems = client.unpostedMediaItems.bind(client);
+  let refreshStarted = false;
+  vi.spyOn(client, "unpostedMediaItems").mockImplementation(async () => {
+    if (daemon.mediaCalendarWrites.length) { refreshStarted = true; await refreshHeld; }
+    return readItems();
+  });
   function Shell({ view }: { view: "drafts" | "calendar" }) {
     const calendar = useCalendar(client, true);
     return <CalendarArea view={view} calendar={calendar} visit={0} />;
@@ -626,6 +634,9 @@ it.each(["draftFromMediaSource", "saveMediaCalendarDraft"] as const)("a source d
   release();
   await waitFor(() => expect(save).toHaveBeenCalled());
   await act(async () => { await save.mock.results[0].value; });
+  await waitFor(() => expect(refreshStarted).toBe(true));
+  expect(screen.queryByRole("button", { name: "Draft with Encore" })).toBeNull();
+  releaseRefresh();
   await screen.findAllByText("A first post from the blog.");
   expect(screen.queryByRole("textbox", { name: "Post text" })).toBeNull();
 });

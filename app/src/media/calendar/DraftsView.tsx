@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
+import { useEffect, useMemo, useRef, useSyncExternalStore } from "react";
 import type { DaemonClient } from "../../api/client";
 import { DaemonError } from "../../api/errors";
 import { PageHeader } from "../../components/PageHeader";
@@ -10,9 +10,10 @@ import type { CalPost } from "./types";
 
 /* Drafts: posts saved but not scheduled, soonest first. A row, or its Edit, opens the draft in Write a post. */
 
-type Drafting = { busy: string; errors: Record<string, string> };
+type Items = Awaited<ReturnType<DaemonClient["unpostedMediaItems"]>>["items"];
+type Drafting = { busy: string; errors: Record<string, string>; items: Items; saved: string[] };
 function draftingState() {
-  let state: Drafting = { busy: "", errors: {} };
+  let state: Drafting = { busy: "", errors: {}, items: [], saved: [] };
   const listeners = new Set<() => void>();
   return {
     get: () => state,
@@ -34,9 +35,8 @@ export function DraftsView({ posts, onOpen, onWrite, client, onDraft, onChanged 
   onDraft(text: string, sourceItemIds: string[]): Promise<void>;
   onChanged?(): void;
 }) {
-  const [items, setItems] = useState<Awaited<ReturnType<DaemonClient["unpostedMediaItems"]>>["items"]>([]);
   const shared = useMemo(() => stateFor(client), [client]);
-  const { busy, errors } = useSyncExternalStore(shared.subscribe, shared.get);
+  const { busy, errors, items } = useSyncExternalStore(shared.subscribe, shared.get);
   const previousBusy = useRef(busy);
   useEffect(() => {
     if (previousBusy.current && !busy) onChanged?.();
@@ -44,16 +44,22 @@ export function DraftsView({ posts, onOpen, onWrite, client, onDraft, onChanged 
   }, [busy, onChanged]);
   useEffect(() => {
     let current = true;
-    if (client) client.unpostedMediaItems().then((data) => { if (current) setItems(data.items); }, () => {});
+    if (client) client.unpostedMediaItems().then((data) => {
+      if (!current) return;
+      const state = shared.get();
+      shared.set({ ...state, items: data.items.filter((item) => !state.saved.includes(item.id)),
+        saved: state.saved.filter((id) => data.items.some((item) => item.id === id)) });
+    }, () => {});
     return () => { current = false; };
-  }, [client, posts, busy]);
+  }, [client, posts, busy, shared]);
   const draft = async (item: typeof items[number]) => {
     if (!client || shared.get().busy) return;
-    shared.set({ busy: item.id, errors: { ...shared.get().errors, [item.id]: "" } });
+    shared.set({ ...shared.get(), busy: item.id, errors: { ...shared.get().errors, [item.id]: "" } });
     try {
       const answer = await client.draftFromMediaSource(item.sourceId, item.id);
       await onDraft(answer.text, answer.sourceItemIds);
-      setItems((old) => old.filter((row) => row.id !== item.id));
+      const state = shared.get();
+      shared.set({ ...state, items: state.items.filter((row) => row.id !== item.id), saved: [...state.saved, item.id] });
     } catch (error) {
       shared.set({ ...shared.get(), errors: { ...shared.get().errors, [item.id]: error instanceof DaemonError ? error.message : "Encore could not draft from that just now." } });
     } finally {
