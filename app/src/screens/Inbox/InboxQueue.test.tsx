@@ -89,8 +89,10 @@ const opened = async (kind: string) => {
 const posts = (daemon: FakeDaemon, path: string) => daemon.requests.filter((r) => r.method === "POST" && r.path === path);
 
 describe("the Inbox queue", () => {
-  it("keeps failed check output behind an expander and links the named session", async () => {
-    const command = "uv run python scripts/check_new_tests.py --scoped";
+  it.each([
+    "uv run python scripts/check_new_tests.py --scoped",
+    'cd "checkout; path" && uv run python scripts/check_new_tests.py --scoped',
+  ])("keeps failed check output behind an expander and links the named session (%s)", async (command) => {
     const log = `$ ${command}\n` + "Detailed diagnostic output\n".repeat(20);
     const goal = "Improve Inbox summaries";
     const { onOpen } = mount([{

@@ -199,8 +199,9 @@ export function InboxScreen({ client, refresh, onOpen, onNavigate, session = nul
     const workspace = workspaces.find((ws) => ws.agents?.some((agent) => agent.id === root));
     return readableName(entry?.name) ?? readableName(entry?.goal) ?? readableName(workspace?.name);
   };
-  const sessionTitle = session === null ? null : sessionName(session) ?? "Session";
-  const sessionOptions = new Map(Object.values(sessions).flat().map((entry) => [entry.id, sessionName(entry.id) ?? "Session"]));
+  const filterSessionName = (root: string) => sessionName(root) ?? `Session ${root.slice(-8)}`;
+  const sessionTitle = session === null ? null : filterSessionName(session);
+  const sessionOptions = new Map(Object.values(sessions).flat().map((entry) => [entry.id, filterSessionName(entry.id)]));
   if (session !== null && sessionTitle) sessionOptions.set(session, sessionTitle);
 
   const sessionOf = (item: InboxItemDTO) => {
