@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import subprocess
 import asyncio
 import base64
 import ctypes
@@ -26,6 +27,8 @@ OTHER = "a-second-fixture-for-another-login"
 ASK = "protocol=https\nhost=github.com\n"
 ANSWER = f"username=octo\npassword={TOKEN}\n"
 WAIT = 10.0     # seconds a test's thread is given to reach a point: a failure's limit, never a pause
+
+from brindle.git import gh_credential_helper as REAL_GH_LOOKUP
 
 
 def _connect(token):
@@ -610,3 +613,16 @@ def test_keychain_item_reads_back_for_its_maker_and_a_locked_keychain_refuses_wi
         assert item.load() is None and item.delete()
     finally:
         sec.SecKeychainDelete(keychain)
+
+
+def test_reading_the_connection_sees_a_gh_sign_in_made_a_moment_ago(monkeypatch):
+    from brindle import git, spawn
+    from brindle.daemon import routes_read
+
+    user = [""]
+    monkeypatch.setattr(git, "gh_credential_helper", REAL_GH_LOOKUP)      # not conftest's stub
+    monkeypatch.setattr(git.shutil, "which", lambda name: "/fake/gh")
+    monkeypatch.setattr(spawn, "read", lambda *a, **k: subprocess.CompletedProcess(a, 0 if user[0] else 1, user[0], ""))
+    assert git.gh_credential_helper() is None      # signed out, and remembered
+    user[0] = "octocat\n"
+    assert b'"gh_available":true' in routes_read.github_connection(None).body

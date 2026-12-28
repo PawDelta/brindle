@@ -179,7 +179,8 @@ export function useGithub(client: DaemonClient): Github {
   const refresh = useCallback(() => {
     const at = seq.current;
     client.githubConnection().then(
-      (c) => seq.current === at && setConn(c),
+      // Not over a sign-in still under way: its own answer says where it stands.
+      (c) => seq.current === at && !writing.current && setConn(c),
       () => undefined,
     );
   }, [client]);
