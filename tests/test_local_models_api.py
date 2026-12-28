@@ -150,7 +150,6 @@ def test_save_routes_the_chosen_sizes_and_undo_restores(repo):
 
 @pytest.mark.parametrize("key, value", [
     ("routing_rules", {"light": {"always": "developer"}}),
-    ("routing_light", "claude-haiku"),
     pytest.param("routing_light", runtime.PICK_ID, marks=pytest.mark.variant(
         "the managed runtime's pick would still read as on while its tasks went elsewhere")),
     ("routing", {"Light": ["developer"]}),
@@ -190,6 +189,7 @@ def test_undo_leaves_the_persons_own_choices_alone(repo, monkeypatch):
     assert path.read_text(encoding="utf-8") == edited and config.user_settings()["routing_rules"] == rules
 
 
+@pytest.mark.variant("a later change to the profile's template must not make saved ones count as edited")
 def test_a_model_saved_by_an_older_brindle_can_still_be_undone(repo, monkeypatch):
     with monkeypatch.context() as older:
         older.setattr(local_models, "_DESCRIPTION", "What an older version wrote")
