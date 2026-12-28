@@ -26,6 +26,10 @@ export interface Sync {
   idle(): Promise<void>;
 }
 
+/* How soon the rows are read again while a permission request is still being decided for the person. Whoever
+   decides it says when it is the person's; one that died says nothing, and this read shows it. */
+const DECIDING_RECHECK_MS = 10_000;
+
 export function startSync({ client, store, repo, connect, backoff }: SyncOptions): Sync {
   let running: Promise<void> | null = null;
   let again = false;
@@ -34,6 +38,8 @@ export function startSync({ client, store, repo, connect, backoff }: SyncOptions
   let lastOrg: string | null = null;
   let lastRejoins = store.getState().chat.rejoins;
   const busy = new BusyReads(() => store.getState());
+  let recheck: ReturnType<typeof setTimeout> | undefined;
+  let stopped = false;
 
   /* True when the reads were answered busy and now wait for their lane to free. */
   const fetchOnce = async (): Promise<boolean> => {
@@ -99,6 +105,9 @@ export function startSync({ client, store, repo, connect, backoff }: SyncOptions
         if (await fetchOnce()) break;
       } while (again);
       running = null;
+      clearTimeout(recheck);
+      const deciding = store.getState().workspaces.some((ws) => ws.agents?.some((a) => a.deciding));
+      recheck = deciding && !stopped && !busy.holding ? setTimeout(() => void refresh(), DECIDING_RECHECK_MS) : undefined;
     })();
     return running;
   };
@@ -147,6 +156,8 @@ export function startSync({ client, store, repo, connect, backoff }: SyncOptions
 
   return {
     stop: () => {
+      stopped = true;
+      clearTimeout(recheck);
       unsubscribe();
       stream.stop();
     },
