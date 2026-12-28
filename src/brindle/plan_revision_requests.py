@@ -33,6 +33,8 @@ anywhere leaves either an ``open`` request and an untouched plan, or an ``accept
    revision is numbered and before anything is written. It sets state, draft_rev and note while the
    request is ``open`` and still counts, and raises ``stale`` when no row matched, which rolls the draft
    back. start_draft opens the Library's draft first, so an unreachable Library leaves the request open.
+   The plan's revision guard is held from the look that finds the request open until the claim, and a
+   decline takes it exclusively: a declined request can't open the Library's draft.
 2. A shared plan is synced *after* the draft opens and before the verdict, which brings in comments
    teammates wrote since the last pass; a sync that fails sends nothing and leaves the request
    ``accepting``. Then ``plans.decide(rev=<plans.rev now>, approved=False, note=<the row's>,
@@ -47,7 +49,8 @@ come back as suggestions, and the next version would freeze the old words. ``pla
 also take a draft nobody has written in here (``shared_docs._unwritten_draft``) as the live one.
 
 Errors (ServiceError): ``invalid`` 400, ``forbidden`` 403, ``not_found`` 404, ``not_building`` 409,
-``already_requested`` 409, ``stale`` 409, ``library_refused`` 503.
+``already_requested`` 409, ``stale`` 409, ``library_refused`` 503; ``locked`` 403 under another sign-in;
+``plan_busy`` and ``restore_in_progress`` 409 while the plan is being changed or synced (try again).
 
 Events, both with ``visual`` (the plan) and ``request``: ``visual.plan_revision_requested`` and
 ``visual.plan_revision_resolved``. The app reads the request again on either.
@@ -175,9 +178,15 @@ def request(db: DB, caller: Agent | None, plan_id: str, version: Any, rev: Any, 
 
 
 def current(db: DB, root_id: str) -> dict | None:
-    """The session's request that still counts, ``open`` or ``accepting``, as the view. Writes nothing."""
-    row = _counting(db.conn, "p.root_id=?", root_id) if visuals.enabled() else None
-    return None if row is None else _view(row)
+    """The session's request that still counts, ``open`` or ``accepting``, as the view. Writes nothing.
+    ``locked`` under another sign-in; None for a kept plan that isn't this account's."""
+    if not visuals.enabled():
+        return None
+    visuals._unlocked(root_id)
+    row = _counting(db.conn, "p.root_id=?", root_id)
+    if row is None or plans.hidden_kept_plans(db, [row["plan_id"]]):
+        return None
+    return _view(row)
 
 
 def resolve(db: DB, root_id: str, request_id: str, version: Any, rev: Any, accept: bool, note: Any = None, *,
@@ -191,6 +200,7 @@ def resolve(db: DB, root_id: str, request_id: str, version: Any, rev: Any, accep
     plan_id = _stored(db, request_id)["plan_id"]
     plans._person_only(plan_id, approval, "answers a request to revise a plan")
     visuals._unlocked(root_id)
+    plans.require_kept_owner(db, plan_id)
     # Checked before the draft opens: decide would refuse it only once the build is paused.
     note = visuals._text(note, "note", visuals.MAX_NOTE)
     visuals._refuse_secrets([("your note", note)])
@@ -208,7 +218,13 @@ def resolve(db: DB, root_id: str, request_id: str, version: Any, rev: Any, accep
                 raise _stale()
 
         try:
-            plans.start_draft(db, plan_id, author=plan_docs.PERSON, rev=rev, on_screen_version=version, claim=claim)
+            # Held from this look until the claim: start_draft opens the Library's draft before it claims, and a
+            # decline landing between the two would leave that draft open.
+            with plan_docs.revision_guard(db, plan_id):
+                if _counting(db.conn, "r.id=? AND r.state=?", request_id, OPEN) is None:
+                    raise _stale()
+                plans.start_draft(db, plan_id, author=plan_docs.PERSON, rev=rev, on_screen_version=version,
+                                  claim=claim)
         except ServiceError:
             # Another press of the same Accept got there first: this one finishes it with that one's note.
             if _stored(db, request_id)["state"] not in (ACCEPTING, ACCEPTED):
@@ -222,7 +238,8 @@ def _decline(db: DB, asked: Row, note: str | None) -> None:
              f"{asked['version']} as approved."]
     if note:
         lines.append(f"Their note: {note}")
-    with db.tx() as c:
+    # Exclusive: refused (``plan_busy``) while an accept is opening the draft.
+    with plan_docs.revision_guard(db, asked["plan_id"], withdrawing=True), db.tx() as c:
         if not c.execute("UPDATE plan_revision_requests SET state=?, note=?, changed_at=?"
                          f" WHERE id=? AND state=? AND id IN {_COUNTING_IDS}",
                          (DECLINED, note, time.time(), asked["id"], OPEN)).rowcount:
@@ -312,7 +329,7 @@ def recover(db: DB) -> int:
                 done += 1
         except ServiceError as e:       # the Library can't be reached, say
             log.info("brindle: the accepted request to revise plan %s isn't finished yet (%s); the next pass tries "
-                     "again", row["plan_id"], e.message)
+                     "again", row["plan_id"], e.code)     # not its message, which can name another account
         except Exception:  # noqa: BLE001 - it stays accepting: the next pass finishes it
             log.warning("brindle: couldn't finish the accepted request to revise plan %s", row["plan_id"],
                         exc_info=True)

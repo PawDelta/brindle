@@ -4,7 +4,7 @@
 import pytest
 from starlette.testclient import TestClient
 
-from brindle import mcp_server, plan_revision_requests, plans
+from brindle import identity_lock, mcp_server, plan_docs, plan_revision_requests, plans
 from brindle.approval_sources import PERSON_IN_APP
 from brindle.daemon.app import build_app
 from brindle.service.errors import ServiceError
@@ -61,6 +61,74 @@ def test_a_builders_request_changes_nothing_until_the_person_accepts_it(db, plan
         assert refused() == (409, "stale")
         [message] = messages(db)[told:]
         assert "Add an org filter." in message
+
+
+@pytest.mark.parametrize("ended", [
+    pytest.param(False, id="locked-session"),
+    pytest.param(True, id="kept-plan", marks=pytest.mark.variant(
+        "a plan kept from an ended session isn't covered by the session's lock")),
+])
+def test_another_account_neither_reads_nor_answers_a_request(db, plan, clock, monkeypatch, ended):  # noqa: F811
+    building(db, clock)
+    asked = plan_revision_requests.request(db, db.get_agent(ROOT), plan, 1, 1, "The API can't filter by org.")
+    if ended:
+        db.conn.execute("UPDATE plans SET owner='someone-else' WHERE id=?", (plan,))
+        db.update_agent(ROOT, dismissed_at=clock.tick())
+    else:
+        monkeypatch.setattr(identity_lock, "locked_by", lambda root: "other@example.com" if root == ROOT else None)
+    before = _plan_rows(db)
+
+    path = f"/v1/sessions/{ROOT}/plan-revision-request"
+    with TestClient(build_app(TOKEN), headers=AUTH) as client:
+        read = client.get(path)
+        answered = client.post(path, json={"request": asked["id"], "version": 1, "rev": 1, "accept": True})
+    assert "Org presets" not in read.text and "filter by org" not in read.text
+    assert answered.status_code == (404 if ended else 403) and _plan_rows(db) == before
+
+
+@pytest.mark.parametrize("opening", [
+    pytest.param(True, id="while-the-library-draft-opens"),
+    pytest.param(False, id="just-before", marks=pytest.mark.variant(
+        "declined after the accept read the request as open: only a second look under the guard sees it")),
+])
+def test_a_declined_request_never_opens_the_librarys_draft(db, plan, clock, monkeypatch, opening):  # noqa: F811
+    building(db, clock)
+    asked = plan_revision_requests.request(db, db.get_agent(ROOT), plan, 1, 1, "The API can't filter by org.")
+    declined, opened = [], []
+
+    def answer(accept):
+        return plan_revision_requests.resolve(db, ROOT, asked["id"], 1, 1, accept, approval=PERSON_IN_APP)
+
+    def decline():
+        if not declined:
+            declined.append(None)       # once: declining takes the guard too
+            try:
+                declined[0] = answer(False)["accepted"] is False
+            except ServiceError as e:
+                declined[0] = e.code
+
+    def library_draft(*a):
+        opened.append(True)
+        if opening:
+            decline()
+
+    guard = plan_docs.revision_guard
+
+    def guarded(*a, **kw):
+        if not opening:
+            decline()
+        return guard(*a, **kw)
+
+    monkeypatch.setattr(plans, "_library_draft", library_draft)
+    monkeypatch.setattr(plan_docs, "revision_guard", guarded)
+    if opening:         # the accept has it: the decline is refused, and nothing is half done
+        assert answer(True)["accepted"] and declined == ["plan_busy"]
+        assert plans.phase(db, plan) == plans.P_PAUSED
+    else:
+        with pytest.raises(ServiceError) as error:
+            answer(True)
+        assert (error.value.code, declined, opened) == ("stale", [True], [])
+        assert plans.phase(db, plan) == plans.P_BUILDING
 
 
 @pytest.mark.parametrize("replaced", [
