@@ -340,18 +340,7 @@ def publish_visual(title: str, html: str | None = None, question: str | None = N
     except ServiceError as e:
         raise ToolError(e.message) from e
     action = "Already published" if v.get("replayed") else "Published"
-    asks = ""
-    if v["options"] or v["choices"]:
-        from brindle.service.inbox import visual_dismiss_key
-
-        inbox_done = v.get("replayed") and db.conn.execute(
-            "SELECT 1 FROM inbox_dismissed WHERE key=?", (visual_dismiss_key(v["id"], v["rev"]),)).fetchone()
-        if v["answer"]:
-            asks = " This visual already has an answer."
-        elif v["dismissed_rev"] >= v["rev"] or inbox_done:
-            asks = " This visual was dismissed."
-        else:
-            asks = " The person's answer arrives as a message."
+    asks = " The person's answer arrives as a message." if v["options"] or v["choices"] else ""
     return f"{action} {v['id']} r{v['rev']} (brindle://visual/{v['id']}).{asks}"
 
 
