@@ -3202,35 +3202,47 @@ body { margin: 0px; overflow: hidden; background: var(--canvas); color: var(--in
                 <h3 id="local-model-title">Local model</h3>
                 <span id="local-status" class="text-xs font-normal text-ink-2" role="status">Not set up</span>
               </div>
-              <p id="local-help" class="text-xs text-ink-3">Run light tasks for free on this Mac.</p>
+              <p id="local-help" class="text-xs text-ink-3">Set up Brindle’s local model for light tasks.</p>
             </div>
             <div id="local-actions" class="flex flex-wrap items-center justify-end gap-s1">
               <button type="button" class="btn btn-secondary" data-next="confirm">Set up</button>
             </div>
-            <progress id="local-progress" max="100" value="0" aria-label="Model download" hidden></progress>
+            <progress id="local-progress" max="100" aria-label="Current file download" aria-describedby="local-help" hidden></progress>
           </section>
 </div></section><section id="github" aria-labelledby="github-title" class="flex scroll-mt-s2 flex-col gap-s1" data-testid="github"><header class="flex flex-wrap items-baseline gap-x-s2 gap-y-0.5"><h2 id="github-title" class="text-[15px] font-semibold">GitHub</h2><span class="text-xs text-ink-3">How brindle reaches your private repositories over HTTPS.</span><span class="flex-1"></span></header><div class="border-t border-line flex flex-col divide-y divide-line"><div class="grid gap-x-s3 gap-y-1 px-s2 py-s1 grid-cols-[minmax(0,1fr)_auto] items-center" data-testid="github-row" data-connected="false"><div class="min-w-0"><div class="flex flex-wrap items-center gap-x-s1 text-sm font-medium">GitHub</div><p class="text-xs text-ink-3">Not connected. Optional: public repositories clone without it.</p></div><div class="flex min-w-0 flex-wrap items-center gap-s1 justify-end"><button type="button" class="btn btn-secondary">Connect</button></div></div></div></section>
           <aside id="mockup-preview" class="flex flex-wrap items-center gap-s2 border-t border-line pt-s1 text-xs text-ink-3" aria-label="Mockup controls">
             <label for="preview-state">Preview</label>
             <select id="preview-state" class="btn btn-secondary">
+              <option value="checking">Checking status</option>
+              <option value="unknown">Status unavailable</option>
               <option value="setup">Not set up</option>
               <option value="confirm">Confirm download</option>
+              <option value="custom">Confirm custom model</option>
+              <option value="preparing">Preparing</option>
+              <option value="engine">Downloading engine · size unknown</option>
               <option value="downloading">Downloading</option>
-              <option value="stopped">Download stopped</option>
+              <option value="starting">Starting local model</option>
               <option value="on">On</option>
+              <option value="not-ready">On · model unavailable</option>
               <option value="off">Off</option>
               <option value="problem">Download interrupted</option>
-              <option value="start-problem">Couldn’t start</option>
-              <option value="busy">Finishing local tasks</option>
+              <option value="start-problem">Couldn’t start · low free memory</option>
+              <option value="settings-problem">Couldn’t set up · invalid settings</option>
+              <option value="running">Off · server running</option>
+              <option value="blocked">Unavailable · settings</option>
+              <option value="override">Light routing already configured</option>
               <option value="delete">Confirm deletion</option>
+              <option value="removing">Removing downloads</option>
+              <option value="delete-problem">Removal failed</option>
             </select>
-            <label for="preview-mac">Example Mac</label>
+            <label for="preview-mac">Example machine</label>
             <select id="preview-mac" class="btn btn-secondary">
               <option value="16">Apple Silicon · 16 GB memory</option>
               <option value="32">Apple Silicon · 32 GB memory</option>
               <option value="48">Apple Silicon · 48 GB memory</option>
               <option value="8">Apple Silicon · 8 GB memory</option>
               <option value="0">Intel Mac</option>
+              <option value="other">Windows or Linux</option>
             </select>
           </aside>
 </div></div></section></div></main><div class="hidden"></div></div></div></div>
@@ -3242,34 +3254,22 @@ body { margin: 0px; overflow: hidden; background: var(--canvas); color: var(--in
   const progress = document.querySelector("#local-progress");
   const preview = document.querySelector("#preview-state");
   const mac = document.querySelector("#preview-mac");
-  // Match runtime.best_model, which prefers the 19 GB model even at 48 GB.
+  // Bundled model examples from runtime.best_model. Custom GGUF has its own confirmation.
   const sizes = { 16: 3, 32: 19, 48: 19 };
-  let download;
-  let state;
-  let percent;
-  let confirmFrom = "setup";
-  let deleteFrom = "off";
+  let returnTo = "setup";
 
   function button(label, next, tone = "secondary") {
     return '<button type="button" class="btn btn-' + tone + '" data-next="' + next + '">' + label + '</button>';
   }
 
-  function updateProgress() {
-    progress.value = percent;
-    help.textContent = percent + "% of about " + sizes[mac.value] + " GB. Light tasks use the hosted backup for now.";
-  }
-
-  function show(next, focus = false, simulate = false) {
-    clearInterval(download);
+  function show(next, focus = false) {
     const size = sizes[mac.value];
-    if (next === "confirm") confirmFrom = simulate && state === "problem" ? "problem" : "setup";
-    if (next === "delete") deleteFrom = simulate && state === "start-problem" ? "start-problem" : "off";
-    const resuming = simulate && state === "stopped";
-    state = size ? next : "unsupported";
+    const state = size ? next : "unsupported";
     row.dataset.state = state;
     preview.value = size ? next : "setup";
     preview.disabled = !size;
-    progress.hidden = state !== "downloading";
+    progress.hidden = state !== "downloading" && state !== "engine";
+    progress.removeAttribute("value");
     let title;
     let description;
     let controls = "";
@@ -3277,83 +3277,128 @@ body { margin: 0px; overflow: hidden; background: var(--canvas); color: var(--in
     switch (state) {
       case "unsupported":
         title = "Unavailable";
-        description = mac.value === "0" ? "Requires an Apple Silicon Mac." : "Requires at least 16 GB of memory.";
+        description = ["0", "other"].includes(mac.value) ? "Requires a Mac with Apple silicon." : "The smallest bundled model requires 16 GiB of memory.";
+        break;
+      case "checking":
+        title = "Checking…";
+        description = "Looking for local downloads and checking runtime status.";
+        break;
+      case "unknown":
+        title = "Couldn’t check status";
+        description = "Check the connection to the Brindle daemon and try again.";
+        controls = button("Try again", "checking");
+        break;
+      case "blocked":
+        title = "Unavailable";
+        description = "The local runtime is disabled in settings.";
+        break;
+      case "override":
+        title = "Light routing already configured";
+        description = "Manage the Light model order in Agents.";
         break;
       case "setup":
         title = "Not set up";
-        description = "Run light tasks for free on this Mac.";
+        description = "Set up Brindle’s local model for light tasks.";
         controls = button("Set up", "confirm");
         break;
       case "confirm":
         title = "Download model?";
-        description = "About " + size + " GB. When ready, brindle uses it for new light tasks unless you’ve set a rule under Agents → Light.";
-        controls = button("Cancel", confirmFrom, "quiet") + button("Download", "downloading");
+        description = "About " + size + " GB for the model, plus the llama.cpp engine if needed.";
+        controls = button("Cancel", returnTo, "quiet") + button("Download", "preparing");
+        break;
+      case "custom":
+        title = "Load custom model?";
+        description = "Brindle will load the unverified GGUF files from your settings and install the engine if needed.";
+        controls = button("Cancel", returnTo, "quiet") + button("Continue", "preparing");
+        break;
+      case "preparing":
+        title = "Preparing…";
+        description = "Checking available memory and preparing the local runtime.";
+        break;
+      case "engine":
+        title = "Downloading…";
+        description = "Downloading the llama.cpp engine.";
         break;
       case "downloading":
         title = "Downloading…";
-        controls = button("Stop download", "stopped", "quiet");
-        percent = resuming ? (percent ?? 42) : simulate ? 0 : 42;
-        if (simulate) {
-          download = setInterval(() => {
-            percent = Math.min(percent + 10, 100);
-            if (percent === 100) show("on");
-            else updateProgress();
-          }, 500);
-        }
+        description = "Model file · 42% of about " + size + " GB";
+        progress.value = 42;
+        break;
+      case "starting":
+        title = "Preparing model…";
+        description = "Brindle is getting the local model ready to run.";
         break;
       case "on":
         title = "On";
-        description = "Used for new light tasks unless you’ve set a rule under Agents → Light. If unavailable, brindle uses the hosted backup.";
-        controls = button("Turn off", "busy");
+        description = "Preferred for new light tasks that use your default routing. Project and agent rules can take precedence.";
+        controls = button("Turn off", "checking");
         break;
-      case "busy":
+      case "not-ready":
+        title = "On · Model unavailable";
+        description = "Your light-task preference is saved. Brindle can use its usual routing while the local model is unavailable.";
+        controls = button("Turn off", "checking", "quiet") + button("Try again", "preparing");
+        break;
+      case "running":
         title = "Off";
-        description = "New light tasks use the hosted backup. You can delete the download when local tasks finish.";
-        if (simulate) download = setInterval(() => show("off", actions.contains(document.activeElement)), 1500);
-        controls = button("Turn on", "on");
+        description = "The local server is still running. Brindle can remove downloads after the server stops.";
+        controls = button("Check again", "checking", "quiet") + button("Turn on", "preparing");
         break;
       case "off":
         title = "Off";
-        description = "Light tasks use the hosted backup. About " + size + " GB still on this Mac.";
-        controls = button("Delete download", "delete", "quiet") + button("Turn on", "on");
+        description = "The model is installed. Your usual light-task routing applies.";
+        controls = button("Remove downloads", "delete", "quiet") + button("Turn on", "preparing");
         break;
       case "problem":
         title = "Download interrupted";
-        description = "Light tasks use the hosted backup.";
-        controls = button("Try again", "confirm");
-        break;
-      case "stopped":
-        title = "Download stopped";
-        description = "Light tasks use the hosted backup.";
-        if (!simulate) percent = 42;
-        controls = button("Resume download", "downloading");
+        description = "Check your connection and available disk space. Brindle can reuse partial downloads when possible.";
+        controls = button("Remove downloads", "delete", "quiet") + button("Try again", "preparing");
         break;
       case "start-problem":
         title = "Couldn’t start";
-        description = "The download is ready. Free up memory and try again. Light tasks use the hosted backup for now.";
-        controls = button("Delete download", "delete", "quiet") + button("Try again", "on");
+        description = "There’s too little free memory to load the model. Close some apps and try again.";
+        controls = button("Try again", "preparing");
+        break;
+      case "settings-problem":
+        title = "Couldn’t set up";
+        description = "Brindle couldn’t read the local runtime settings. Check your user configuration and try again.";
+        controls = button("Try again", "checking");
         break;
       case "delete":
-        title = "Delete download?";
-        description = "Frees about " + size + " GB. Set up again to use the local model.";
-        controls = button("Cancel", deleteFrom, "quiet") + button("Delete", "setup");
+        title = "Remove local runtime downloads?";
+        description = "Removes Brindle’s downloaded engine and models. Custom GGUF files selected in settings stay on this Mac.";
+        controls = button("Cancel", returnTo, "quiet") + button("Remove downloads", "removing");
+        break;
+      case "removing":
+        title = "Removing…";
+        description = "Checking and removing Brindle’s runtime downloads.";
+        break;
+      case "delete-problem":
+        title = "Couldn’t remove downloads";
+        description = "The runtime may be busy or the files may have changed. Check what’s still on disk before trying again.";
+        controls = button("Check again", "checking");
         break;
     }
 
-    status.className = "text-xs font-normal " + (state === "on" ? "text-pass" : ["problem", "start-problem"].includes(state) ? "text-fail" : "text-ink-2");
+    const failed = state === "unknown" || state.endsWith("problem");
+    status.className = "text-xs font-normal " + (state === "on" ? "text-pass" : failed ? "text-fail" : "text-ink-2");
     if (status.textContent !== title) status.textContent = title;
     help.textContent = description || "";
     actions.innerHTML = controls;
-    if (state === "downloading") updateProgress();
     if (focus) (actions.querySelector("button") || row).focus();
   }
 
   row.tabIndex = -1;
   actions.addEventListener("click", (event) => {
     const action = event.target.closest("button[data-next]");
-    if (action) show(action.dataset.next, true, true);
+    if (!action) return;
+    const next = action.dataset.next;
+    if (next === "confirm" || next === "delete") returnTo = row.dataset.state;
+    show(next, true);
   });
-  preview.addEventListener("change", () => show(preview.value));
+  preview.addEventListener("change", () => {
+    returnTo = preview.value === "delete" ? "off" : "setup";
+    show(preview.value);
+  });
   mac.addEventListener("change", () => show("setup"));
   show("setup");
 </script>

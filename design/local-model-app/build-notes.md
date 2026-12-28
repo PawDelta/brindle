@@ -1,0 +1,21 @@
+# Local model in Workers & providers
+
+## What exists
+
+- The desktop Providers section has row, busy and error treatments. Provider installs already use daemon jobs that survive tab changes. Those endpoints install provider CLIs. The daemon has routing reads and writes, but no managed local-runtime status, setup or removal endpoint.
+- Managed setup selects the bundled model for the machine, resolves any custom GGUF and adapter, checks settings and available RAM, installs missing files, and waits for the selected configuration to become reachable. The starter model needs 16 GiB of physical RAM and is about 3 GB. From 32 GiB the preferred model is about 19 GB, including on the 48 GiB example. Managed setup requires Apple silicon macOS. Custom weights bypass bundled-model selection by RAM and still face the free-memory check. The CLI’s Ollama picker is a separate path.
+- Downloads report throttled progress for each file through a text callback. Percent is available when the file size is known. A completed transfer still needs verification, and the engine may need extraction. Another attempt can reuse verified files and resume a compatible partial transfer. Setup has no cancellation hook.
+- CLI setup starts the runtime without saving routing. The worker picker saves a Light model pick after successful setup and rechecks the selection, policy and saved pick. Effective routing also depends on repo and agent rules, settings, and readiness. An unavailable pick can fall back to ordinary routing, whose providers must be usable.
+- CLI status reports file presence, logical bytes and the recorded server state. Removal covers verified managed downloads, including engine and models, with protection for selected custom files. It refuses a running recorded server or contended locks and rechecks after confirmation. Idle server cleanup runs through existing session lifecycle paths.
+
+## Desktop work
+
+- Add a Local model row in `app/src/screens/Settings/SettingsScreen.tsx` and typed requests in `app/src/api/`. Hold job state above the tab as in `app/src/store/providers.tsx`. Keep the last confirmed state on read failure and refresh on return to the screen. The preview selector in the mockup supplies example daemon responses.
+- Add typed daemon status, setup job and removal operations under `src/brindle/daemon/`. Reuse `local_setup.py`, `native/runtime.py` and `native/manage.py` for selection, installation, progress and safe inventory/removal. Return structured file progress, readiness and refusal reasons. Use an indeterminate display without a known total and while checking, verifying or starting. Confirm bundled download size or custom GGUF use up front. Cancel closes confirmation. After a failure, Try again starts setup with the existing on-disk files.
+- Keep setup and routing opt-in separate. Turn on checks or starts the selected runtime before saving the managed `routing_light` pick. Follow `picker.py` and `worker_models.py` for policy, selection and readiness checks. Conditionally write or clear only that pick. If the person already configured Light routing, direct them to Agents. Turn off changes the preference for future dispatch. A saved pick and current server readiness need separate status.
+
+## Risks to cover
+
+- Setup and removal can span requests. Deduplicate in-flight operations, recheck the confirmed selection and routing before committing, and preserve edits from Agents or the CLI. Return changed state when a confirmation is stale. Use the existing setup and inventory locks.
+- A server can stay running after Turn off, including when another local profile uses it. Refresh recorded status and leave removal blocked until the server stops. Show removal only when eligible files are present and keep the engine’s refusal authoritative at confirmation. Re-read inventory after an error because removal can partially succeed. Model size and logical file bytes are approximate storage information.
+- Surface the actual failure stage and reason. Low free RAM can block setup before any download, and settings, policy, disk, verification and launch failures need different guidance. Cover unsupported platform, no fitting model, config/read errors, interruption, routing changes during setup and server start during removal in focused daemon and desktop tests.
