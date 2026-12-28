@@ -5,8 +5,10 @@
    text (selectedRange), and lets a thread's range be drawn back into the text: a comment's
    anchor underlined, a suggestion's change shown as struck and inserted text. */
 
-import { Fragment, memo, type ReactNode } from "react";
+import { Fragment, memo, useContext, type ReactNode } from "react";
 import { BULLET, FENCE, HEADING, INLINE, NUMBERED, RULE, TABLE_SEP } from "../../Knowledge/Markdown";
+import { visualLink } from "./client";
+import { VISUAL_LINK, VisualLinkContext } from "./link";
 
 /* A range of a section's source to draw: a comment's anchor, a suggestion's text to replace
    (struck, with `ins` after it; start = end inserts), or the selection being commented on. */
@@ -98,29 +100,68 @@ function leaves(marks: Mark[]): Leaf {
   };
 }
 
-/* Markdown's inline marks, as Knowledge's `inline`, with each run of text handed to `leaf`. */
-function inline({ text, at }: Run, leaf: Leaf, key: string): ReactNode[] {
+/* brindle://visual/<id> written bare: the whole address, not the start of a longer one (a path,
+   a query) or one carried inside another address. */
+const BARE_VISUAL = new RegExp(`(?<![\\w+.\\-/=?&#])${VISUAL_LINK.source}(?![\\w-]|[/?#]\\S)`, "g");
+const linkText = "underline decoration-line-strong underline-offset-[3px]";
+
+/* A link to a visual, where something on the page can open one; `inert` where nothing can. */
+function VisualAnchor({ id, href, inert, children }: { id: string; href: string; inert: ReactNode; children: ReactNode }) {
+  const open = useContext(VisualLinkContext);
+  if (!open) return inert;
+  // Not draggable, so a drag over its words selects them for a comment instead of opening it.
+  // A thread's number inside the link follows the thread.
+  return (
+    <a className={`${linkText} cursor-pointer`} href={href} title={href} draggable={false} onClick={(e) => {
+      e.preventDefault();
+      const selection = window.getSelection();
+      if (selection && !selection.isCollapsed && selection.getRangeAt(0).intersectsNode(e.currentTarget)) return;
+      if (!(e.target as Element).closest("[data-ref]")) open(id);
+    }}>{children}</a>
+  );
+}
+
+/* Markdown's inline marks, as Knowledge's `inline`, with each run of text handed to `leaf`.
+   `linked`: inside a link's label, where an address is only words. */
+function inline({ text, at }: Run, leaf: Leaf, key: string, linked = false): ReactNode[] {
   const out: ReactNode[] = [];
   let last = 0;
   let n = 0;
   const part = (from: number, length: number): Run => ({ text: text.slice(from, from + length), at: at.slice(from, from + length) });
+  const plain = (from: number, to: number) => {
+    let done = from;
+    for (const m of linked ? [] : text.slice(from, to).matchAll(BARE_VISUAL)) {
+      const start = from + m.index;
+      const id = visualLink(m[0]);
+      if (!id) continue;
+      if (start > done) out.push(leaf(part(done, start - done), `${key}.${n++}`));
+      const k = `${key}.${n++}`;
+      const words = leaf(part(start, m[0].length), k);
+      out.push(<VisualAnchor key={k} id={id} href={m[0]} inert={words}>{words}</VisualAnchor>);
+      done = start + m[0].length;
+    }
+    if (to > done) out.push(leaf(part(done, to - done), `${key}.${n++}`));
+  };
   for (const m of text.matchAll(INLINE)) {
-    if (m.index > last) out.push(leaf(part(last, m.index - last), `${key}.${n++}`));
+    plain(last, m.index);
     const k = `${key}.${n++}`;
     if (m[2] !== undefined) {
       out.push(<code key={k} className="rounded-sm bg-surface-2 px-1 font-mono text-[11.5px] text-ink-2">{leaf(part(m.index + m[1].length, m[2].length), k)}</code>);
     } else if (m[4] !== undefined) {
       out.push(<span key={k} className="text-ink-3" title={m[4]}>[image{m[3] ? `: ${m[3]}` : ""}]</span>);
     } else if (m[6] !== undefined) {
-      out.push(<span key={k} className="underline decoration-line-strong underline-offset-[3px]" title={m[6]}>{inline(part(m.index + 1, m[5].length), leaf, k)}</span>);
+      const label = inline(part(m.index + 1, m[5].length), leaf, k, true);
+      const span = <span key={k} className={linkText} title={m[6]}>{label}</span>;
+      const id = visualLink(m[6]);
+      out.push(id && !linked ? <VisualAnchor key={k} id={id} href={m[6]} inert={span}>{label}</VisualAnchor> : span);
     } else if (m[7] !== undefined || m[8] !== undefined) {
-      out.push(<strong key={k} className="font-semibold text-ink">{inline(part(m.index + 2, (m[7] ?? m[8]).length), leaf, k)}</strong>);
+      out.push(<strong key={k} className="font-semibold text-ink">{inline(part(m.index + 2, (m[7] ?? m[8]).length), leaf, k, linked)}</strong>);
     } else {
-      out.push(<em key={k}>{inline(part(m.index + 1, (m[9] ?? m[10]).length), leaf, k)}</em>);
+      out.push(<em key={k}>{inline(part(m.index + 1, (m[9] ?? m[10]).length), leaf, k, linked)}</em>);
     }
     last = m.index + m[0].length;
   }
-  if (last < text.length) out.push(leaf(part(last, text.length - last), `${key}.${n}`));
+  plain(last, text.length);
   return out;
 }
 
