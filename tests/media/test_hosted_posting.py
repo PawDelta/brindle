@@ -181,6 +181,7 @@ def test_a_calendar_source_draft_is_never_left_with_the_service(posting, monkeyp
     calendar.save(store, None, {
         "date": due.date().isoformat(), "status": "scheduled", "text": "A release with café ☕",
         "slots": [{"accountId": account_id, "dueAt": due.isoformat()}], "sourceItemIds": ["release"],
+        "sourceRules": {"release": None},
     }, clock)
     hosted.flush(store, clock)
     # The rule tightens and the service cannot be reached to cancel anything until after the due time.

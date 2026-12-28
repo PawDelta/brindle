@@ -3852,6 +3852,7 @@ export class FakeDaemon {
         media: input.media?.length ? input.media : undefined, postTitle: input.postTitle || undefined,
         thread: input.thread?.length ? input.thread : undefined, wants: input.wants,
         sourceItemIds: input.sourceItemIds ?? existing?.sourceItemIds,
+        sourceRules: existing?.sourceRules ?? input.sourceRules,
       };
       if (input.status === "scheduled" && input.email) {
         if (!post.email || post.email.id !== input.email.id || post.email.revision !== input.email.revision) {
@@ -3877,7 +3878,10 @@ export class FakeDaemon {
     if (method === "POST" && /^\/media\/sources\/[^/]+\/draft$/.test(path)) {
       if (!this.mediaOn) return error("conflict", "Media is off", 409);
       const id = decodeURIComponent(path.split("/")[3]);
-      return this.mediaSourceDraft ? json({ text: this.mediaSourceDraft(id), sourceItemIds: [body.itemId || `item-${id}`] }) :error("unavailable", "Media could not draft from that just now", 503);
+      const item = typeof body.itemId === "string" ? body.itemId : `item-${id}`;
+      return this.mediaSourceDraft
+        ? json({ text: this.mediaSourceDraft(id), sourceItemIds: [item], sourceRules: { [item]: null } })
+        : error("unavailable", "Media could not draft from that just now", 503);
     }
     if (method === "POST" && path === "/media/composer/ask") {
       if (!this.mediaOn) return error("conflict", "Media is off", 409);

@@ -4,6 +4,7 @@ import type { DaemonClient } from "../../api/client";
 import { useCaptureMediaAction, type MediaAction } from "../serverSignIn";
 import { ArrowLeftIcon } from "../../components/icons";
 import { normalizeLink } from "../calendar/compose";
+import type { SourceDraft } from "../calendar/types";
 import { EmojiButton } from "../emoji/EmojiButton";
 import { emailLocalTime } from "../email/EmailEditor";
 import { EmailPreview } from "../email/EmailPreview";
@@ -86,7 +87,7 @@ export interface ComposerProps {
   /* What a new empty post offers under the card. */
   below?: ReactNode;
   /* Ways to begin a post that has nothing in it yet; `fill` puts words in. Gone once there is anything to edit. */
-  starters?(fill: (text: string, sourceItemIds?: string[]) => void): ReactNode;
+  starters?(fill: (draft: SourceDraft) => void): ReactNode;
   /* Whether the picture, video, title and thread can be changed here. Off in the morning review, where the engine
      holds what Media drafted and only the words can be changed. */
   canAttach?: boolean;
@@ -600,12 +601,12 @@ export function Composer(props: ComposerProps) {
   const blank = empty && mine.length === 0 && doc.thread.length === 0 && !readOnly;
   /* A thread is handed to the person to send, so a date and time cannot be promised for it. */
   const threaded = doc.thread.some((part) => part.trim() !== "");
-  const fill = (words: string, sourceItemIds?: string[]) => {
+  const fill = ({ text, sourceItemIds, sourceRules }: SourceDraft) => {
     // an answer that arrives after the person has written something of their own is left out
     const now = docRef.current;
     if (now.text.trim() !== "" || Object.values(now.edits).some((t) => t?.trim())) return;
-    setText(words);
-    edit((d) => ({ ...d, sourceItemIds }));
+    setText(text);
+    edit((d) => ({ ...d, sourceItemIds, sourceRules }));
     void save();
     textRef.current?.focus();
   };

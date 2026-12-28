@@ -974,10 +974,16 @@ def test_an_email_made_from_a_source_drafted_post_follows_the_sources_rule(mailc
     add_story(store, "release", STORY)
     [item] = [row["id"] for row in store.conn.execute("SELECT id FROM media_source_items")]
     post = calendar.save(store, None, {"text": STORY, "date": "2026-12-18", "status": "draft", "slots": [],
-                                       "sourceItemIds": [item]}, Clock())
-    monkeypatch.setattr(routes_media_email, "_writer", lambda store: Newsletter())
-    version = routes_media_email.post_version(store, Clock(), {}, {
-        "kind": "post", "accountId": "mailchimp", "parentId": post["id"], "revision": post["revision"]})
+                                       "sourceItemIds": [item], "sourceRules": {item: None}}, Clock())
+    writer = Newsletter()
+    monkeypatch.setattr(routes_media_email, "_writer", lambda store: writer)
+    body = {"kind": "post", "accountId": "mailchimp", "parentId": post["id"], "revision": post["revision"]}
+    store.conn.execute("UPDATE media_sources SET paused = 1")
+    with pytest.raises(ServiceError) as error:
+        routes_media_email.post_version(store, Clock(), {}, body)
+    assert error.value.http_status == 409 and not writer.requests
+    store.conn.execute("UPDATE media_sources SET paused = 0")
+    version = routes_media_email.post_version(store, Clock(), {}, body)
     store.conn.execute("UPDATE media_sources SET paused = 1")
     with pytest.raises(ServiceError) as error:
         calendar.save(store, post["id"], {
@@ -995,7 +1001,7 @@ def test_a_review_story_email_keeps_its_calendar_source_rule_snapshot(mailchimp,
     [item] = [row["id"] for row in store.conn.execute("SELECT id FROM media_source_items")]
     post = calendar.save(store, None, {
         "text": STORY, "date": "2026-12-18", "status": "scheduled", "slots": [{"accountId": account.id}],
-        "sourceItemIds": [item],
+        "sourceItemIds": [item], "sourceRules": {item: None},
     }, clock)
     [draft_id] = [row["draft_id"] for row in store.conn.execute(
         "SELECT draft_id FROM media_calendar_slots WHERE post_id = ?", (post["id"],))]
@@ -1017,7 +1023,8 @@ def test_a_rule_that_tightens_while_the_campaign_is_made_stops_the_send(mailchim
     clock = Clock()
     accounts.update(store, "mailchimp", {"live": True}, clock)
     add_story(store, "release", STORY)
-    body = {"text": STORY, "date": "2026-12-18", "status": "draft", "slots": [], "sourceItemIds": ["release"]}
+    body = {"text": STORY, "date": "2026-12-18", "status": "draft", "slots": [],
+            "sourceItemIds": ["release"], "sourceRules": {"release": None}}
     post = calendar.save(store, None, body, clock)
     monkeypatch.setattr(routes_media_email, "_writer", lambda store: Newsletter())
     email = routes_media_email.post_version(store, clock, {}, {
@@ -1046,6 +1053,7 @@ def test_a_source_drafted_thread_is_offered_to_copy_only_while_its_source_allows
     calendar.save(store, None, {
         "date": "2026-12-18", "status": "scheduled", "text": first, "thread": [second],
         "slots": [{"accountId": account.id}], "sourceItemIds": ["release"],
+        "sourceRules": {"release": None},
     }, clock)
     assert len(review.review_data(store, clock)["replies"]) == 1
     store.conn.execute("UPDATE media_sources SET paused = 1")

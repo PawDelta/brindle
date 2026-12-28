@@ -69,7 +69,7 @@ export function useCalendar(client: DaemonClient | null, active: boolean, visit 
         text: input.text, date, status, slots, link,
         opening: input.opening, customOpening: input.customOpening, openings: input.opening === undefined ? undefined : existing?.openings,
         edits: input.edits, media: input.media, postTitle: input.postTitle, thread: input.thread, wants: input.wants,
-        sourceItemIds: input.sourceItemIds, email: input.email,
+        sourceItemIds: input.sourceItemIds, sourceRules: input.sourceRules, email: input.email,
       }, existing?.revision === undefined ? undefined : { id: existing.id, revision: existing.revision });
       if (revision === mediaSessionRevision(client)) {
         update((posts) => [...posts.filter((p) => p.id !== kept.id), kept]);
