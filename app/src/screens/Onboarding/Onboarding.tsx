@@ -546,7 +546,7 @@ export function Onboarding({ client, providers, openUrl, pickFolder, onDone }: O
   const go = (label: string, action: () => void, disabled = false, primary = true) => <button type="button" className={`${primary ? mainTone : button} h-8 w-[156px] justify-center px-2 sm:w-[176px]`} onClick={action} disabled={disabled}>{label}</button>;
   const results = [
     selected.length > 1 ? `${selected.length} tools` : selected[0] && factsOf(selected[0]).name,
-    `${selected.filter(ready).length} of ${selected.length} ready`,
+    { text: `${selected.filter(ready).length} of ${selected.length} ready`, open: !selected.some(ready) },
     level,
   ];
 

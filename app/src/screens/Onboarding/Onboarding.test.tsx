@@ -634,6 +634,8 @@ describe("Onboarding", () => {
     await fresh(4);
     fireEvent.click(screen.getByRole("button", { name: "Sign in later" }));
     await step("permissions");
+    // Passed with nothing signed in: the rail doesn't tick Sign in.
+    expect(screen.getByRole("button", { name: "Sign in" }).querySelector("[data-done]")?.getAttribute("data-done")).toBe("false");
     daemon.signInProvider("claude");
     fireEvent.click(screen.getByRole("button", { name: "Back" }));
     await step("provider-signin");

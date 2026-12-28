@@ -7,8 +7,8 @@ import { quiet } from "../../components/ui";
 
 const steps = [["connect", "Tools"], ["provider-signin", "Sign in"], ["permissions", "Permissions"], ["project", "Project"]];
 
-/* What each finished step settled, shown beside it in the rail. */
-export type Results = (string | undefined)[];
+/* What each passed step settled, shown beside it in the rail; `open` marks one passed unfinished, so it gets no tick. */
+export type Results = (string | { text: string; open: boolean } | undefined)[];
 
 export function Frame({ step, standalone = false, narrow = false, kicker, title, lede, count, aside, results, footer, footerNote, onBack, onTools, children }: {
   step: string;
@@ -42,12 +42,14 @@ export function Frame({ step, standalone = false, narrow = false, kicker, title,
             <p aria-hidden className="mx-2 mb-1.5 mt-7 hidden text-[11px] font-semibold uppercase tracking-[0.08em] text-ink-3 md:block">Setup</p>
             <ol className="flex flex-wrap gap-0.5 md:flex-col">
               {steps.map(([id, label], i) => {
-                const done = i < current;
+                const result = results?.[i];
+                const summary = typeof result === "object" ? result.text : result;
+                const done = i < current && !(typeof result === "object" && result.open);
                 const style = `flex h-8 items-center gap-2 rounded px-2 text-sm ${i === current ? "bg-here text-ink" : done ? "text-ink-2" : "text-ink-3"}`;
                 const content = <>
-                  <span aria-hidden className={`w-4 text-center font-mono text-xs ${done ? "text-pass" : ""}`}>{done ? "✓" : i + 1}</span>
+                  <span aria-hidden data-done={done} className={`w-4 text-center font-mono text-xs ${done ? "text-pass" : ""}`}>{done ? "✓" : i + 1}</span>
                   {label}
-                  {done && results?.[i] && <span aria-hidden className="ml-auto hidden min-w-0 truncate text-[11px] text-ink-3 md:block">{results[i]}</span>}
+                  {i < current && summary && <span aria-hidden className="ml-auto hidden min-w-0 truncate text-[11px] text-ink-3 md:block">{summary}</span>}
                 </>;
                 const go = i === current - 1 ? onBack : i === 0 && current > 1 ? onTools : undefined;
                 return <li key={id}>{go ? (
