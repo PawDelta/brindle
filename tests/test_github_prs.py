@@ -170,7 +170,8 @@ def test_connected_without_gh_opens_follows_and_merges_a_pull_request(db, repo, 
 @pytest.mark.parametrize("conclusion, statuses, verdict, line", [
     pytest.param("success", 200, "success", "ready",
                  marks=pytest.mark.variant("readable statuses and green checks pass")),
-    ("success", 403, None, "unknown"),       # statuses the app may not read: never a pass
+    pytest.param("success", 403, None, "unknown",
+                 marks=pytest.mark.variant("statuses the app may not read must never count as a pass")),
     pytest.param("failure", 403, "failure", "failed",
                  marks=pytest.mark.variant("a failed check run shows even with statuses unreadable")),
     pytest.param("success", 200, None, "unknown", id="check-runs-unreadable"),
