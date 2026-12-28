@@ -576,6 +576,7 @@ def test_flush_keeps_message_queued_over_background_session_launcher(db, ws, mon
 _REAL_PANE_INPUT = getattr(tmux, "pane_input", None)   # before conftest's nobody_typing
 
 
+@pytest.mark.variant("a successful mid-turn flush can deliver an older message while this sender's stays queued")
 def test_busy_codex_second_message_status(db, ws, monkeypatch):
     monkeypatch.setattr(time, "time", lambda: 1000.0)
     target = fake_agent(db, ws)
