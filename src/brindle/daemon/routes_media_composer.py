@@ -66,12 +66,17 @@ def ask_media(store: MediaStore, clock: Clock, params: dict, body: dict) -> dict
 
 
 def draft_source(store: MediaStore, clock: Clock, params: dict, body: dict) -> dict:
-    return entry.draft_from_source(store, params["id"], body.get("platform", "x"), clock)
+    return entry.draft_from_source(store, params["id"], body.get("platform", "x"), clock, body.get("itemId"))
+
+
+def unposted(store: MediaStore, clock: Clock, params: dict, body: dict) -> dict:
+    return entry.unposted_items(store, clock)
 
 
 ROUTES = [
     Route("/v1/media/networks", media_endpoint(get_networks), methods=["GET"]),
     Route("/v1/media/composer/ask", media_endpoint(ask_media), methods=["POST"]),
+    Route("/v1/media/composer/unposted", media_endpoint(unposted), methods=["GET"]),
     Route("/v1/media/sources/{id}/draft", media_endpoint(draft_source), methods=["POST"]),
     Route("/v1/media/files", add_file, methods=["POST"]),
     Route("/v1/media/files/{name}", get_file, methods=["GET"]),

@@ -37548,6 +37548,10 @@
     },
     {
       "method": "GET",
+      "path": "/v1/media/composer/unposted"
+    },
+    {
+      "method": "GET",
       "path": "/v1/media/connect/accounts"
     },
     {

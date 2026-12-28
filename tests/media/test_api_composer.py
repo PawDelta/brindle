@@ -23,6 +23,38 @@ class Fake:
         return self.answer
 
 
+def test_unposted_source_items_are_listed_and_drafted_one_at_a_time(api, monkeypatch):
+    with closing(MediaStore()) as store:
+        store.set_switch(True)
+        store.conn.execute("INSERT INTO media_sources (id, kind, name, config_json, visibility, created_at) "
+                           "VALUES ('s', 'website', 'Blog', '{}', 'public', '2026-01-01')")
+        for item in ('one', 'two'):
+            store.conn.execute("INSERT INTO media_source_items (id, source_id, external_id, kind, title, text, "
+                               "visibility, fetched_at) VALUES (?, 's', ?, 'page', ?, ?, 'public', '2026-01-01')",
+                               (item, item, item, f'{item} is ready.'))
+        store.conn.commit()
+    monkeypatch.setattr(entry.ModelDraftWriter, 'write',
+                        lambda self, request: WriterOutput(request.quotable[0].text, Stakes.LOW))
+    items = api('GET', '/v1/media/composer/unposted').json()['items']
+    assert {item['id'] for item in items} == {'one', 'two'}
+    drafted = api('POST', '/v1/media/sources/s/draft', json={'itemId': 'two'}).json()
+    assert drafted['sourceItemIds'] == ['two']
+    assert drafted['text'] == 'two is ready.'
+    saved = api('POST', '/v1/media/calendar/drafts', json={
+        'text': drafted['text'], 'date': '2026-01-01', 'status': 'draft', 'slots': [],
+        'sourceItemIds': drafted['sourceItemIds'],
+    })
+    assert saved.status_code == 200
+    assert [item['id'] for item in api('GET', '/v1/media/composer/unposted').json()['items']] == ['one']
+    with closing(MediaStore()) as store:
+        store.conn.execute('UPDATE media_sources SET rule_json = ?',
+                           (json.dumps({'text': 'Background only', 'mode': 'background_only'}),))
+        store.conn.commit()
+    item = api('GET', '/v1/media/composer/unposted').json()['items'][0]
+    assert item['reason']
+    assert api('POST', '/v1/media/sources/s/draft', json={'itemId': 'one'}).status_code == 409
+
+
 def test_networks_answer_from_the_engine_table_so_a_new_network_needs_no_app_change(api, monkeypatch):
     rules = networks.NetworkRules(
         77, networks.MediaNeed.REQUIRED, frozenset({networks.MediaKind.VIDEO}), name="Xtra",

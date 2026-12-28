@@ -3465,6 +3465,7 @@ export class FakeDaemon {
   mediaNetworks: Record<string, unknown> = {};
   mediaAsk: ((text: string, request: string) => string) | null = null;
   mediaSourceDraft: ((id: string) => string) | null = null;
+  mediaUnposted = [{ id: "item-blog", sourceId: "blog", sourceName: "Blog", title: "A blog post", date: "2026-12-14", reason: null as string | null }];
   mediaAsks: { text: string; request: string; platform?: string }[] = [];
   /* Each save the calendar took, as the editor sent it. */
   mediaCalendarWrites: { method: string; input: CalendarDraftInput }[] = [];
@@ -3869,10 +3870,13 @@ export class FakeDaemon {
       const kind = file.type.startsWith("video/") ? "video" : "image";
       return json({ url: `brindle-file:${this.mediaFiles.length}.${kind === "video" ? "mp4" : "png"}`, kind });
     }
+    if (method === "GET" && path === "/media/composer/unposted") return json({ items: this.mediaUnposted.filter(
+      (item) => !this.mediaCalendarWrites.some((write) => write.input.sourceItemIds?.includes(item.id)),
+    ) });
     if (method === "POST" && /^\/media\/sources\/[^/]+\/draft$/.test(path)) {
       if (!this.mediaOn) return error("conflict", "Media is off", 409);
       const id = decodeURIComponent(path.split("/")[3]);
-      return this.mediaSourceDraft ? json({ text: this.mediaSourceDraft(id), sourceItemIds: [`item-${id}`] }) :error("unavailable", "Media could not draft from that just now", 503);
+      return this.mediaSourceDraft ? json({ text: this.mediaSourceDraft(id), sourceItemIds: [body.itemId || `item-${id}`] }) :error("unavailable", "Media could not draft from that just now", 503);
     }
     if (method === "POST" && path === "/media/composer/ask") {
       if (!this.mediaOn) return error("conflict", "Media is off", 409);

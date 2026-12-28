@@ -487,12 +487,13 @@ def write_drafts(store: MediaStore, *, items: list[SourceItem] | None = None, ac
 
 
 def source_post(store: MediaStore, source_id: str, platform: Platform, *, voice: Voice, writer: DraftWriter,
-                clock: Clock) -> WriterOutput | str | None:
+                clock: Clock, item_id: str | None = None) -> WriterOutput | str | None:
     """A first version from the newest item of a source that its rule allows, for the editor; nothing is stored.
     Returns the post, why there is none, or None if the model did not answer."""
     rows = store.conn.execute(
-        _SOURCE_ITEMS + " AND i.source_id = ? ORDER BY COALESCE(i.published_at, i.fetched_at) DESC, i.rowid",
-        (source_id,),
+        _SOURCE_ITEMS + " AND i.source_id = ? AND (? IS NULL OR i.id = ?) "
+        "ORDER BY COALESCE(i.published_at, i.fetched_at) DESC, i.rowid",
+        (source_id, item_id, item_id),
     ).fetchall()
     events, now = _events(store), clock.now()
     for row in rows:

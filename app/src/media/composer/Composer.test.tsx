@@ -578,7 +578,7 @@ it("a new empty post offers the sources Media reads, and Draft with Media puts a
   expect(screen.queryByRole("button", { name: /^Draft with Encore from/ })).toBeNull();
 });
 
-it("Draft with Encore on the Drafts screen saves a draft from the source and opens it", async () => {
+it("Draft with Encore on the Drafts screen saves a draft and stays on the list", async () => {
   const daemon = new FakeDaemon();
   daemon.mediaOn = true;
   daemon.mediaSourceDraft = () => "A first post from the blog.";
@@ -588,8 +588,9 @@ it("Draft with Encore on the Drafts screen saves a draft from the source and ope
     return <CalendarArea view="drafts" calendar={calendar} visit={0} />;
   }
   render(<Shell />);
-  fireEvent.click((await screen.findAllByRole("button", { name: /^Draft with Encore from/ }))[0]);
-  await waitFor(() => expect((words() as HTMLTextAreaElement).value).toBe("A first post from the blog."));
+  fireEvent.click(await screen.findByRole("button", { name: "Draft with Encore" }));
+  await waitFor(() => expect(screen.getAllByText("A first post from the blog.").length).toBeGreaterThan(0));
+  expect(screen.queryByRole("textbox", { name: "Post text" })).toBeNull();
   expect(daemon.mediaCalendar.posts.some((p) => p.status === "draft" && p.text === "A first post from the blog.")).toBe(true);
   expect(daemon.mediaCalendarWrites[0].input.sourceItemIds).toHaveLength(1);
 });
@@ -612,7 +613,7 @@ it.each(["draftFromMediaSource", "saveMediaCalendarDraft"] as const)("a source d
     return <CalendarArea view="drafts" calendar={calendar} visit={visit} />;
   }
   const { rerender } = render(<Shell visit={0} />);
-  fireEvent.click((await screen.findAllByRole("button", { name: /^Draft with Encore from/ }))[0]);
+  fireEvent.click(await screen.findByRole("button", { name: "Draft with Encore" }));
   await waitFor(() => expect(waiting).toHaveBeenCalled());
   rerender(<Shell visit={1} />);
   release();
