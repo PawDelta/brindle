@@ -16,25 +16,11 @@ import { PlanReader } from "./PlanReader";
 import { SharedDesignReader } from "./SharedDesignReader";
 import { sharedPlanUnavailable } from "./docSource";
 import { appReaderClient } from "./readerClient";
-import { VisualReader } from "./VisualReader";
+import { LinkedVisual } from "./LinkedVisual";
 import { VisualLinkContext } from "./link";
 import { useWork } from "./WorkPanel";
 
 type Whose = { kind: "asking" } | { kind: "author"; visual: VisualDTO } | { kind: "teammate" } | { kind: "failed"; error: string };
-
-function LinkedVisual({ client, root, id, repo, back }: {
-  client: DaemonClient; root: string; id: string; repo?: string; back(): void;
-}) {
-  const [visual, setVisual] = useState<VisualDTO | null>();
-  useEffect(() => {
-    let live = true;
-    client.visuals(root).then((rows) => {
-      if (live) setVisual(rows.find((row) => row.id === id && row.kind !== "plan") ?? null);
-    }, () => { if (live) setVisual(null); });
-    return () => { live = false; };
-  }, [client, root, id]);
-  return <VisualReader client={client} repo={repo} visual={visual ?? null} loading={visual === undefined} onBack={back} onAnswered={setVisual} />;
-}
 
 export function LibraryDesign({ client, docId, title, repo, draft, localPlan, initialShare, version, onBack, onOpenAccount, refresh, backLabel = "Library", hideSidebar = false, fromWorkRequest }: {
   client: DaemonClient;

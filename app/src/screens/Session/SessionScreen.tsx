@@ -44,7 +44,7 @@ import { SessionDiffEditor } from "./SessionDiffEditor";
 import { agentIds, sessionTree, sessionWork, since, type AgentNode } from "./tree";
 import { useContinue, type Recovery } from "./useContinue";
 import { VisualLinkContext } from "./Visuals/link";
-import { VisualReader } from "./Visuals/VisualReader";
+import { LinkedVisual } from "./Visuals/LinkedVisual";
 import { VisualsButton } from "./Visuals/VisualsButton";
 import { OfferChip } from "./Visuals/OfferChip";
 import { PracticeActions, PracticeSteps, usePractice } from "./PracticeRun";
@@ -499,15 +499,15 @@ export function SessionScreen({ client, root, repo, launched, refresh, store, ag
           Open, it stays through readiness being read again (an edit here, a sweep): it says so quietly instead. */}
       {shownSheet?.kind === "review" && <ReviewSheet key={root} client={client} root={root} readiness={readiness} state={changes} onClose={closeSheet} openUrl={openUrl} />}
       {visualId && (
-        <VisualReader
+        <LinkedVisual
+          key={JSON.stringify([root, visualId])}
+          root={root}
+          id={visualId}
           client={client}
           repo={repo}
-          visual={visuals.visuals?.find((v) => v.id === visualId) ?? null}
-          loading={visuals.visuals === null}
+          source={visuals}
           asking={asking}
-          onBack={closeSheet}
-          onAnswered={visuals.put}
-          onRead={visuals.read}
+          back={closeSheet}
         />
       )}
     </section>
