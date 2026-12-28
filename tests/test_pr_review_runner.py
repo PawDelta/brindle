@@ -1,9 +1,11 @@
 """The PR review launch (brindle.pr_review) through brindle's real
 review dispatch, with a fake reviewer in place of the provider CLI."""
+import asyncio
 import json
 import os
 import shlex
 import shutil
+import threading
 import time
 from dataclasses import replace
 from pathlib import Path
@@ -46,6 +48,7 @@ def review(db, repo, tmp_path, monkeypatch):
         if seen["mode"] == "crash":
             raise tmux.TmuxError(f"no pane: token {SECRET}")
         rid = f"rev-{len(db_.list_agents())}"
+        seen["reviewer_id"] = rid
         db_.add_agent(Agent(rid, ws.id, profile, "claude", kw.get("parent_id"), mode, "idle",
                             f"%fake-{rid}", None, time.time(), review_sha=review_sha))
         if seen["mode"] == "unconfirmed":
@@ -88,6 +91,110 @@ def review(db, repo, tmp_path, monkeypatch):
 
     run.seen, run.pin = seen, pin
     return run
+
+
+def test_supervisor_reviews_its_own_committed_range_through_mcp(db, repo, review, monkeypatch):
+    from brindle import cli, mcp_server, mcp_stdio, spawn
+    from test_merge_order import add
+
+    ws = workspaces.adopt_root(db, str(repo))
+    add(db, ws, "boss", "interactive", "supervisor")
+    monkeypatch.setenv("BRINDLE_AGENT_ID", "boss")
+    review.seen["mode"] = "approve"
+    db.update_agent("boss", headless=1)
+    monkeypatch.setattr(mcp_stdio, "_serving", 1)
+    started, release = threading.Event(), threading.Event()
+    wait = agents.wait_for_result
+    helpers = []
+
+    # A worktree engine can have an older installed Brindle on PATH.
+    monkeypatch.setattr(providers, "engine_invocation", lambda: ["old-brindle"])
+
+    def detach(argv):
+        if argv[0] == "old-brindle":
+            return 0  # Detaches successfully, then exits without handling _review-pr.
+        helper = threading.Thread(target=cli.review_pr_helper, args=argv[-2:])
+        helpers.append(helper)
+        helper.start()
+        return 0
+
+    monkeypatch.setattr(spawn, "orphan", detach)
+
+    def hold(*args):
+        started.set()
+        assert release.wait(10)
+        return wait(*args)
+
+    def call(rid):
+        ctx = SimpleNamespace(request_context=SimpleNamespace(request_id=rid))
+        result = asyncio.run(mcp_server.mcp.call_tool("review_pr", {"base": review.pin.base_sha}, ctx))
+        return json.loads(result.content[0].text)
+
+    receipt = call(701)
+    assert "approved" not in receipt and "ws" not in review.seen
+    assert (receipt["base"], receipt["head"]) == (review.pin.base_sha, review.pin.head_sha)
+    monkeypatch.setattr(agents, "wait_for_result", hold)
+    try:
+        mcp_stdio._settle(701, True)
+        # A reload can now serve the next request even with a reviewer in flight.
+        mcp_stdio.drain_settlements(limit_seconds=1)
+        assert not mcp_stdio.has_pending_settlements()
+        assert helpers and started.wait(10)
+        assert call(702) == receipt
+        mcp_stdio._settle(702, True)
+        mcp_stdio.drain_settlements()
+        for helper in helpers[1:]:
+            helper.join()
+    finally:
+        release.set()
+        mcp_stdio.drain_settlements()
+        for helper in helpers:
+            helper.join()
+    message = db.pop_pending("boss")
+    assert message.sender_id == review.seen["reviewer_id"]
+    assert "on-pr" in message.body and review.pin.head_sha in message.body
+    assert db.pop_pending("boss") is None
+    assert _left_behind(db, repo, review.seen) == (None, False, False)
+
+    add(db, ws, "child", "assign", parent="boss")
+    monkeypatch.setenv("BRINDLE_AGENT_ID", "child")
+    with pytest.raises(mcp_server.ToolError):
+        asyncio.run(mcp_server.review_pr(base=review.pin.base_sha))
+
+
+@pytest.mark.variant("the shell reports success although the helper died on start: the supervisor must be told")
+def test_supervisor_is_told_when_the_review_helper_never_starts(db, repo, review, monkeypatch):
+    from brindle import spawn
+    from test_merge_order import add
+
+    add(db, workspaces.adopt_root(db, str(repo)), "boss", "interactive", "supervisor")
+    db.update_agent("boss", headless=1)
+    monkeypatch.setattr(spawn, "orphan", lambda argv: 0)
+    monkeypatch.setattr(pr_review, "STARTUP_SECONDS", 0)
+
+    pr_review.launch("boss", review.pin)
+
+    assert review.pin.head_sha in db.pop_pending("boss").body
+
+
+@pytest.mark.variant("a detached helper has no stderr: a checkout it could not remove must reach the supervisor")
+def test_supervisor_is_told_about_a_kept_review_checkout(db, repo, review, monkeypatch):
+    from brindle import spawn
+    from test_merge_order import add
+
+    add(db, workspaces.adopt_root(db, str(repo)), "boss", "interactive", "supervisor")
+    db.update_agent("boss", headless=1)
+
+    def run(target, warn):
+        warn("checkout retained at /kept/tree")
+        return SimpleNamespace(approved=True, summary="fine", reviewer_id="r1")
+
+    monkeypatch.setattr(pr_review, "run_reviewer", run)
+    monkeypatch.setattr(spawn, "orphan", lambda argv: pr_review.deliver(db, *argv[-2:]) or 0)
+
+    pr_review.launch("boss", review.pin)
+
+    assert "/kept/tree" in db.pop_pending("boss").body
 
 
 @pytest.mark.parametrize("listing_fails", [False, pytest.param(True, marks=pytest.mark.variant(
