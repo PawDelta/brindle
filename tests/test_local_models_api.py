@@ -102,7 +102,8 @@ def _call(arguments):
                  marks=pytest.mark.variant("a model that answers in text must not pass as able to do tasks")),
     (401, "key_required"),
     (500, "failed"),
-], ids=["call", "text", "key", "error"])
+    (b"[]", "failed"),
+], ids=["call", "text", "key", "error", "not a model server"])
 def test_tool_call(monkeypatch, answer, code):
     monkeypatch.setenv("OPENAI_API_KEY", "secret")
     monkeypatch.setattr(client.Client, "_ollama_kind", lambda self: False)
@@ -147,17 +148,37 @@ def test_save_routes_the_chosen_sizes_and_undo_restores(repo):
     assert _order(repo, "light") == usual
 
 
-def test_save_and_undo_leave_the_persons_own_choices_alone(repo):
-    config.set_user("routing_rules", {"light": {"always": "developer"}})
+@pytest.mark.parametrize("key, value", [
+    ("routing_rules", {"light": {"always": "developer"}}),
+    ("routing_light", "claude-haiku"),
+    pytest.param("routing_light", runtime.PICK_ID, marks=pytest.mark.variant(
+        "the managed runtime's pick would still read as on while its tasks went elsewhere")),
+    ("routing", {"Light": ["developer"]}),
+])
+def test_save_refuses_a_size_the_person_already_routed(repo, key, value):
+    config.set_user(key, value)
+    before, usual = config.user_settings(), _order(repo, "light")
     assert refused(local_models.save_model, SERVER, "a", ["light"]) == "already_routed"
     assert not local_models.saved_models()      # the profile made for it is gone again
+    assert config.user_settings() == before and _order(repo, "light") == usual
+    assert local_models.save_model(SERVER, "a", ["medium"]).sizes == ("medium",)
 
+
+def test_undo_leaves_the_persons_own_choices_alone(repo, monkeypatch):
     name = local_models.save_model(SERVER, "a", ["medium"]).profile
-    config.set_user("routing_rules", {"medium": {"always": name}, "heavy": {"always": "developer", "if_busy": name}})
+    config.set_user("agent_models", {"qa": {"heavy": [name]}})
     assert refused(local_models.forget_model, name) == "still_routed"
+    config.set_user("agent_models", {})
     rules = {"medium": {"always": name}}
-    config.set_user("routing_rules", rules)
     path = config.user_profiles_dir() / f"{name}.md"
+
+    def unlogged(*args):
+        raise OSError("governance log unavailable")
+
+    with monkeypatch.context() as broken:       # refused last of all: the routing comes back
+        broken.setattr("brindle.agents._record_change", unlogged)
+        assert refused(local_models.forget_model, name) == "conflict"
+    assert config.user_settings()["routing_rules"] == rules and path.exists()
     child = path.with_name("mine.md")
     child.write_text(f"---\nname: mine\nextends: {name}\n---\n", encoding="utf-8")
     assert refused(local_models.forget_model, name) == "extended"
@@ -167,6 +188,15 @@ def test_save_and_undo_leave_the_persons_own_choices_alone(repo):
     assert refused(local_models.forget_model, name) == "not_saved_here"
     assert refused(local_models.save_model, SERVER, "a", ["light"]) == "profile_exists"
     assert path.read_text(encoding="utf-8") == edited and config.user_settings()["routing_rules"] == rules
+
+
+def test_a_model_saved_by_an_older_brindle_can_still_be_undone(repo, monkeypatch):
+    with monkeypatch.context() as older:
+        older.setattr(local_models, "_DESCRIPTION", "What an older version wrote")
+        name = local_models.save_model(SERVER, "a", ["light"]).profile
+    assert [m.profile for m in local_models.saved_models()] == [name]
+    local_models.forget_model(name)
+    assert not local_models.saved_models()
 
 
 @pytest.mark.parametrize("model, policy, code", [
@@ -254,6 +284,9 @@ def test_unreadable_settings_are_unknown_not_off(repo, machine):
     config.user_config_path().write_text("{", encoding="utf-8")
     status = local_models.runtime_status(str(repo))
     assert status.refusal[0] == "settings" and status.routed is None and status.light_configured is None
+    assert refused(local_models.save_model, SERVER, "a", ["light"]) == "settings"
+    assert refused(local_models.turn_off_routing) == "settings"
+    assert not list(config.user_profiles_dir().glob("*.md"))
 
 
 def test_routing_is_saved_only_for_what_was_confirmed(repo, machine, monkeypatch):

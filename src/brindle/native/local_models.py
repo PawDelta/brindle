@@ -20,6 +20,7 @@ from __future__ import annotations
 
 import hashlib
 import ipaddress
+import json
 import logging
 import os
 import re
@@ -32,7 +33,7 @@ from dataclasses import dataclass, replace
 from pathlib import Path
 from urllib.parse import urlsplit
 
-from brindle import agents, airgap, config, filelock, local_setup, model_availability, profiles, routing_rules, worker_models
+from brindle import agents, airgap, config, filelock, local_setup, model_availability, profiles, worker_models
 from brindle.native import client, manage, route, runtime, serve
 from brindle.pro import team_policy
 from brindle.service.errors import ServiceError
@@ -147,6 +148,9 @@ def try_tool_call(url: str, model: str, *, confirmed: bool = False) -> ToolTest:
     except client.ClientError as e:
         said = f" (HTTP {e.status})" if e.status is not None else ""
         return ToolTest(False, "failed", f"The model didn't answer{said}.")
+    except Exception as e:  # noqa: BLE001 - not HTTP, or JSON of another shape: whatever listens there isn't usable
+        log.info("local model tool test failed: %s", type(e).__name__)
+        return ToolTest(False, "failed", "This server's answer isn't one brindle can read.")
     # Small models often write a number as a string, which a worker's tools take too.
     if any(call.name == _ADD.name and not call.parse_error
            and [str(call.arguments.get(k)) for k in ("a", "b")] == ["2", "3"] for call in reply.tool_calls):
@@ -169,21 +173,27 @@ _PREFIX = "dev.local-"
 _SAVE = threading.Lock()
 
 
+_DESCRIPTION = "Implements a small task on a local model (saved in Settings)"
+_MARK = re.compile(r"^# Saved by brindle, unedited: ([0-9a-f]{64})\n", re.M)
+
+
 def _profile(base_url: str, model: str) -> tuple[str, str]:
-    """The name and text of the profile for ``model``. A file is brindle's to change
-    or delete only while it is exactly this text: once edited, it's the person's."""
+    """The name and text of the profile for ``model``. A comment in it holds the rest's
+    hash: a file is brindle's to change or delete only while that matches, whatever
+    version wrote it. Once edited, it's the person's."""
     slug = re.sub(r"[^a-z0-9]+", "-", model.lower()).strip("-")[:40]
     name = f"{_PREFIX}{slug}-{hashlib.sha256(f'{base_url}\n{model}'.encode()).hexdigest()[:8]}"
-    return name, (f"---\nname: {name}\ndescription: Implements a small task on a local model (saved in Settings)\n"
-                  f"extends: dev.qwen3-coder\napi: openai\nbase_url: {base_url}\nmodel: {model}\n---\n")
+    rest = (f"name: {name}\ndescription: {_DESCRIPTION}\n"
+            f"extends: dev.qwen3-coder\napi: openai\nbase_url: {base_url}\nmodel: {model}\n---\n")
+    return name, f"---\n# Saved by brindle, unedited: {agents.revision(f'---\n{rest}')}\n{rest}"
 
 
 def _path(name: str) -> Path:
     return config.user_profiles_dir() / f"{name}.md"
 
 
-def _saved(name: object) -> profiles.Profile | None:
-    """The profile ``name`` if it is one saved here and unedited since."""
+def _saved(name: object) -> tuple[profiles.Profile, str] | None:
+    """The profile ``name`` and its text, if it was saved here and not edited since."""
     if not isinstance(name, str) or not name.startswith(_PREFIX) or not profiles.PROFILE_NAME.fullmatch(name):
         return None
     try:
@@ -191,31 +201,46 @@ def _saved(name: object) -> profiles.Profile | None:
         found = profiles._parse(text, name)
     except (OSError, ValueError, profiles.ProfileError):
         return None
-    return found if (name, text) == _profile(found.base_url or "", found.model or "") else None
+    mark = _MARK.search(text)
+    unedited = mark is not None and mark[1] == agents.revision(text[:mark.start()] + text[mark.end():])
+    return (found, text) if unedited and found.name == name else None
 
 
-def _rules() -> dict:
-    rules = config.user_settings().get("routing_rules")
-    return rules if isinstance(rules, dict) else {}
+def _settings() -> dict:
+    """The person's own settings; a ServiceError when they can't be read."""
+    try:
+        return config.user_settings()
+    except ValueError as e:
+        raise ServiceError("settings", str(e), 409) from None
+    except OSError:
+        raise ServiceError("settings", "Could not read your settings.", 409) from None
+
+
+def _configured(user: dict, size: str, *, but: tuple[str, ...] = ()) -> bool:
+    """Whether the person chose how ``size`` is routed: a rule, a list, or a pick not in ``but``."""
+    routing, rules, pick = user.get("routing"), user.get("routing_rules"), user.get(f"routing_{size}")
+    return bool((isinstance(routing, dict) and any(config.normalize_weight(key) == size for key in routing))
+                or (isinstance(rules, dict) and rules.get(size)) or (pick and pick not in but))
 
 
 def _sizes(name: str) -> tuple[str, ...]:
-    rules = _rules()
-    return tuple(size for size in config.WEIGHTS if rules.get(size) == {"always": name})
+    rules = _settings().get("routing_rules")
+    return tuple(size for size in config.WEIGHTS if rules.get(size) == {"always": name}) if isinstance(rules, dict) else ()
 
 
 def saved_models() -> list[SavedModel]:
     """The models saved here, for the list and its undo."""
     names = sorted(path.stem for path in config.user_profiles_dir().glob(f"{_PREFIX}*.md"))
-    return [SavedModel(name, p.base_url or "", p.model or "", _sizes(name))
-            for name in names if (p := _saved(name)) is not None]
+    return [SavedModel(name, saved[0].base_url or "", saved[0].model or "", _sizes(name))
+            for name in names if (saved := _saved(name)) is not None]
 
 
 def save_model(url: str, model: str, sizes: Iterable[str], *, repo_root: str | None = None,
                confirmed: bool = False) -> SavedModel:
     """Save ``model`` as the person's own native profile, and prefer it for ``sizes``
-    (exactly those: saving again changes them). A size that already has another
-    preference of the person's is refused: that one is changed in Agents."""
+    (exactly those: saving again changes them). A size the person already routed
+    some other way (a rule, a list or a pick) is refused: that is changed first.
+    While the server is down, tasks go on to the usual models, as for any local one."""
     base, _ = _server_url(url, confirmed)
     sizes = tuple(dict.fromkeys(sizes))
     if unknown := [size for size in sizes if size not in config.WEIGHTS]:
@@ -230,11 +255,12 @@ def save_model(url: str, model: str, sizes: Iterable[str], *, repo_root: str | N
                            or "Your organization's policy doesn't allow this model.", 403)
     if why := agents.protection(repo_root or "", name):
         raise ServiceError("profile_exists", why, 409)
-    _rules()        # settings that can't be read fail here, before a file is made
+    _settings()     # settings that can't be read fail here, before a file is made
 
     def prefer(rules):
         if rules is False and sizes:
             raise ServiceError("already_routed", "Your routing uses fixed lists. Choose this model in Agents.", 409)
+        user = _settings()
         rules = dict(rules) if isinstance(rules, dict) else {}
         before = dict(rules)
         for size in config.WEIGHTS:
@@ -242,9 +268,9 @@ def save_model(url: str, model: str, sizes: Iterable[str], *, repo_root: str | N
             if size in sizes:
                 ours = isinstance(rule, dict) and set(rule) == {"always"} and (
                     rule["always"] == name or _saved(rule["always"]) is not None)
-                if rule and not ours:
+                if not ours and _configured(user, size):
                     raise ServiceError("already_routed", f"You already chose how {size} tasks are routed. "
-                                                         "Change it in Agents.", 409, size=size)
+                                                         "Change that first.", 409, size=size)
                 rules[size] = {"always": name}
             elif rule == {"always": name}:
                 del rules[size]
@@ -271,7 +297,7 @@ def save_model(url: str, model: str, sizes: Iterable[str], *, repo_root: str | N
             if set(_sizes(name)) != set(sizes):
                 raise ServiceError("not_saved", "The routing choice couldn't be saved.", 409)
         except BaseException:
-            with suppress(OSError, ValueError):     # unknown routing: a profile it may name is kept
+            with suppress(OSError, ServiceError):   # unknown routing: a profile it may name is kept
                 if created and not _sizes(name):
                     path.unlink(missing_ok=True)
             raise
@@ -281,19 +307,25 @@ def save_model(url: str, model: str, sizes: Iterable[str], *, repo_root: str | N
 def forget_model(name: str, *, repo_root: str | None = None) -> None:
     """Undo :func:`save_model`: its routing preferences, then its profile. Refused,
     with nothing changed, once the person edited either or built an agent on it."""
+    dropped: dict = {}
+
     def drop(rules):
-        if not isinstance(rules, dict):
-            return config.KEEP_SETTING
-        kept = {size: rule for size, rule in rules.items() if rule != {"always": name}}
-        for size, rule in kept.items():
-            if isinstance(rule, dict) and name in routing_rules.preferences(rule):
-                raise ServiceError("still_routed", f"Your {size} routing still names this model. "
-                                                   "Change it in Agents first.", 409, size=size)
+        kept = rules
+        if isinstance(rules, dict):
+            dropped.update((size, rule) for size, rule in rules.items() if rule == {"always": name})
+            kept = {size: rule for size, rule in rules.items() if size not in dropped}
+        # The name is unlike any other word, so any mention is a choice: a backup, a list, an agent's own model.
+        if name in json.dumps({**_settings(), "routing_rules": kept}):
+            raise ServiceError("still_routed", "Your settings still name this model. Change that in Agents first.", 409)
         return config.KEEP_SETTING if kept == rules else kept or config.DROP_SETTING
 
+    def restore(rules):
+        now = rules if isinstance(rules, dict) else {}
+        return config.KEEP_SETTING if rules is False or not dropped else {**dropped, **now}
+
     with _SAVE:
-        found = _saved(name)
-        if found is None:
+        saved = _saved(name)
+        if saved is None:
             raise ServiceError("not_saved_here", "brindle didn't save this model, or its agent file was edited since. "
                                                  "Remove it in Agents.", 409)
         if child := agents._extended_by(repo_root or "", name):
@@ -301,11 +333,13 @@ def forget_model(name: str, *, repo_root: str | None = None) -> None:
         config.update_user("routing_rules", drop)
         if _sizes(name):
             raise ServiceError("not_saved", "The routing choice couldn't be removed.", 409)
-        text = _profile(found.base_url or "", found.model or "")[1]
         try:    # checks under the agent files' own lock that it is still this text
-            agents.remove_definition(repo_root or "", name, expected_version=agents.revision(text))
-        except ValueError as e:
-            raise ServiceError("conflict", str(e), 409) from None
+            agents.remove_definition(repo_root or "", name, expected_version=agents.revision(saved[1]))
+        except (OSError, ValueError) as e:
+            if _path(name).exists():
+                config.update_user("routing_rules", restore)
+            raise ServiceError("conflict", str(e) if isinstance(e, ValueError)
+                               else "The agent's file couldn't be removed.", 409) from None
 
 
 # -- brindle's own runtime ---------------------------------------------------------
@@ -389,17 +423,6 @@ def _confirmed(repo_root: str | None, offer_id: str) -> tuple[worker_models.Mode
     return pick, choice
 
 
-def _routes_light(settings: dict) -> bool:
-    routing, rules = settings.get("routing"), settings.get("routing_rules")
-    return bool((isinstance(routing, dict) and any(config.normalize_weight(size) == "light" for size in routing))
-                or (isinstance(rules, dict) and rules.get("light")))
-
-
-def _light_configured(user: dict) -> bool:
-    pick = user.get("routing_light")
-    return _routes_light(user) or bool(pick and pick not in PICKS)
-
-
 def runtime_status(repo_root: str | None = None) -> RuntimeStatus:
     offer = refusal = None
     try:
@@ -417,10 +440,11 @@ def runtime_status(repo_root: str | None = None) -> RuntimeStatus:
             removable = bool(manage._removable(found.files))
     with suppress(OSError, ValueError):
         user = config.user_settings()
-        routed, configured = user.get("routing_light") in PICKS, _light_configured(user)
+        routed, configured = user.get("routing_light") in PICKS, _configured(user, "light", but=PICKS)
     with suppress(OSError, ValueError):
         paths = config.scope_paths(repo_root) if repo_root else {}
-        overridden = any(_routes_light(config._read_json(paths[scope])) for scope in ("repo", "local") if scope in paths)
+        repo = [config._read_json(paths[scope]) for scope in ("repo", "local") if scope in paths]
+        overridden = any(_configured({**found, "routing_light": None}, "light") for found in repo)  # picks are user-only
     return RuntimeStatus(offer, refusal, installed, size, removable, running, routed, configured, overridden, _job)
 
 
@@ -485,7 +509,7 @@ def turn_on_routing(repo_root: str | None, offer_id: str) -> None:
     pick, choice = _confirmed(repo_root, offer_id)
 
     def save(now):
-        if (now and now not in PICKS) or _light_configured(config.user_settings()):
+        if _configured({**_settings(), "routing_light": now}, "light", but=PICKS):
             raise ServiceError("already_routed", "You already chose how light tasks are routed. "
                                                  "Change it in Agents.", 409)
         return pick.id
@@ -501,15 +525,16 @@ def turn_on_routing(repo_root: str | None, offer_id: str) -> None:
             config.update_user("routing_light", save)
     except BlockingIOError:
         raise ServiceError("busy", "The local runtime is busy.", 409) from None
-    if config.user_settings().get("routing_light") != pick.id:
+    if _settings().get("routing_light") != pick.id:
         raise ServiceError("not_saved", "The routing choice couldn't be saved.", 409)
 
 
 def turn_off_routing() -> None:
     """Forget the runtime's Light pick, and only that. A running server stays up
     until brindle's own cleanup finds it unused."""
+    _settings()     # refuses settings that can't be read
     config.update_user("routing_light", lambda now: config.DROP_SETTING if now in PICKS else config.KEEP_SETTING)
-    if config.user_settings().get("routing_light") in PICKS:
+    if _settings().get("routing_light") in PICKS:
         raise ServiceError("not_saved", "The routing choice couldn't be saved.", 409)
 
 
