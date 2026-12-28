@@ -198,18 +198,22 @@ def probe(endpoint: Endpoint, timeout: float = 3.0) -> tuple[bool, str]:
     Ollama, LM Studio, llama.cpp, vLLM and OpenRouter all answer
     ``GET <base>/models`` (or ``/v1/models``); an endpoint that answers with
     any HTTP status is at least reachable."""
-    from brindle.native import serve
+    from brindle.native import runtime, serve
 
     if endpoint.api in CLOUD_APIS:
         # Listing needs a signed call to another API; the first request will say.
         return True, f"{endpoint.api} route for {endpoint.model} (not probed)"
+    llama = serve.is_llama(endpoint.base_url)
+    try:
+        alias = runtime.selection(endpoint.model).alias if llama else endpoint.model
+    except (OSError, ValueError):
+        return False, "could not resolve the local runtime selection"
     ok, names, detail = _probe_models(endpoint, timeout)
     if names is None:
         return ok, detail
     if not names:
         return True, "reachable, but lists no models"
-    llama = serve.is_llama(endpoint.base_url)
-    if endpoint.model in names or (not llama and any(n.split(":")[0] == endpoint.model for n in names)):
+    if alias in names or (not llama and any(n.split(":")[0] == endpoint.model for n in names)):
         return True, f"reachable; {endpoint.model} is available"
     if llama:
         return True, f"reachable, but {endpoint.model} isn't listed"

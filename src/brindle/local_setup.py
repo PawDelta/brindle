@@ -28,12 +28,12 @@ import subprocess
 import sys
 import urllib.error
 import urllib.request
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Callable
 
 from brindle import config, filelock
-from brindle.native import serve
+from brindle.native import runtime, serve
 
 DEFAULT_MODEL = "qwen3-coder:30b"
 DEFAULT_HOST = "http://localhost:11434"
@@ -125,7 +125,8 @@ def memory_problem(profile) -> str | None:
     return endpoint_memory_problem(profile.base_url or "", profile.model or "")
 
 
-def endpoint_memory_problem(base_url: str, model: str, ollama: bool | None = None) -> str | None:
+def endpoint_memory_problem(base_url: str, model: str, ollama: bool | None = None,
+                            choice: runtime.Selection | None = None) -> str | None:
     """Check free RAM against the Ollama or managed llama model plus margin.
 
     Remote and unmanaged non-Ollama servers skip this check. ``ollama`` is
@@ -149,17 +150,19 @@ def endpoint_memory_problem(base_url: str, model: str, ollama: bool | None = Non
         if margin < 0 or not margin < float("inf"):
             raise ValueError("invalid margin")
         if llama:
-            from brindle.native import runtime
-
-            size = runtime.MODELS[model].size / 2**30
+            choice = choice or runtime.selection(model)
+            size = choice.size / 2**30 if choice.size is not None else 0
             if not 0 < size < float("inf") or not 0 < free < float("inf"):
                 raise ValueError("unknown model size or free memory")
             if free >= size + margin:
                 return None
             # A just-downloaded model fills the file cache, which would
             # otherwise refuse the first start.
-            free += file_cache_gb()
-            resident = size if serve.llama_model_resident(model) else 0.0
+            cache = file_cache_gb()
+            if not 0 <= cache < float("inf"):
+                raise ValueError("unknown file cache size")
+            free += cache
+            resident = size if serve.llama_model_resident(choice.alias) else 0.0
             if free + resident < size + margin:
                 return (f"insufficient free memory for {model}: {free:.1f} GiB free, "
                         f"{size:.1f} GiB model ({resident:.1f} GiB resident) + {margin:g} GiB margin")
@@ -359,7 +362,7 @@ def setup_runtime(
     """Install and start brindle's managed runtime, without saving a routing pick."""
     import tarfile
 
-    from brindle.native import runner, runtime
+    from brindle.native import runner
 
     preferred = runtime.PREFERRED_MODEL
     if not runtime.supported():
@@ -372,7 +375,10 @@ def setup_runtime(
         return serve.llama_settings(cfg, DEFAULT_CONTEXT_TOKENS)
 
     memory = machine_memory_gb()
-    spec = runtime.best_model(memory)
+    try:
+        spec = runtime.setup_model(memory)
+    except (OSError, ValueError):
+        return _fallback(preferred, "Could not read the user runtime settings")
     if spec is None:
         return _fallback(preferred, f"No local runtime model fits this machine's {memory:.0f} GiB of memory")
 
@@ -380,14 +386,24 @@ def setup_runtime(
     server = serve.Server(serve.llama_base_url().removesuffix("/v1"), models=[model])
     try:
         settings()
+        choice = runtime.selection(model)
     except ValueError as e:
         return _fallback(model, str(e))
-    _, served = runner.llama_status(server.endpoint, serve.PROBE_SECONDS)
+    except OSError:
+        return _fallback(model, "Could not read the user runtime settings")
+    if choice.unverified:
+        say("User-supplied GGUF model and adapter files are unverified.")
+    _, served = runner.llama_status(replace(server.endpoint, model=choice.alias), serve.PROBE_SECONDS)
     if served is True:
+        try:
+            if runtime.selection(model) != choice:
+                return _fallback(model, "The local runtime selection changed during setup")
+        except (OSError, ValueError):
+            return _fallback(model, "The local runtime selection changed during setup")
         return _ready(model)
     if served is False:
-        return _fallback(model, f"The running llama-server does not serve {model}")
-    if problem := endpoint_memory_problem(server.host, model):
+        return _fallback(model, f"The running llama-server does not serve the selected configuration for {model}")
+    if problem := endpoint_memory_problem(server.host, model, None, choice):
         return _fallback(model, problem)
 
     try:
@@ -399,7 +415,8 @@ def setup_runtime(
     except (ValueError, http.client.HTTPException, tarfile.TarError):
         return _fallback(model, "Could not download or verify the pinned llama.cpp engine")
     try:
-        runtime.ensure_model(model, say)
+        if choice.weights is None:
+            runtime.ensure_model(model, say)
     except RuntimeError as e:
         return _fallback(model, str(e))
     except OSError as e:
@@ -410,8 +427,10 @@ def setup_runtime(
     try:
         with filelock.locked(serve.llama_setup_lock(), shared=True):
             context, parallel = settings()
-            proc = serve.start_llama(server, context_tokens=context, parallel=parallel)
-            if serve.wait_reachable(server, serve.WARM_TIMEOUT, proc=proc):
+            proc = serve.start_llama(server, context_tokens=context, parallel=parallel, expected=choice)
+            if serve.wait_reachable(server, serve.WARM_TIMEOUT, proc=proc, expected=choice):
+                if runtime.selection(model) != choice:
+                    return _fallback(model, "The local runtime selection changed during setup")
                 return _ready(model)
     except ValueError as e:
         return _fallback(model, str(e))

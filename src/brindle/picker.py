@@ -270,7 +270,10 @@ def workers_screen(acc=None, *, key: Callable[[], str] | None = None, is_ready=N
             for m in group:
                 n += 1
                 state = "" if is_ready(m) else "  (needs setting up)"
-                echo(f"  {n}) {m.label}{'  (current)' if current == m else ''}{state}")
+                label = m.label
+                if m.how == worker_models.RUNTIME and picks.get("local_runtime_model_path") is not None:
+                    label = "Custom GGUF (unverified)"
+                echo(f"  {n}) {label}{'  (current)' if current == m else ''}{state}")
         echo("  0) built-in · q back")
         ordered = [m for how in worker_models.HOW for m in models if m.how == how]
         k = key()
@@ -281,17 +284,29 @@ def workers_screen(acc=None, *, key: Callable[[], str] | None = None, is_ready=N
             if m.how == worker_models.RUNTIME:
                 from brindle.native import runtime
 
-                size = runtime.MODELS[m.model].size / 1e9
-                if not runtime_confirm(f"The local model needs a {size:.0f} GB download the first time. Continue?"):
+                try:
+                    choice = runtime.selection(m.model)
+                except (OSError, ValueError) as e:
+                    echo(f"✗ Could not resolve the local runtime selection ({e}).")
+                    continue
+                if choice.weights is not None:
+                    prompt = "The local runtime will load your unverified GGUF model. Continue?"
+                else:
+                    size = runtime.MODELS[m.model].size / 1e9
+                    prompt = f"The local model needs a {size:.0f} GB download the first time. Continue?"
+                if not runtime_confirm(prompt):
                     continue
                 setting = f"routing_{tier}"
                 try:
                     with filelock.locked(serve.llama_setup_lock(), shared=True):
+                        if runtime.selection(m.model) != choice:
+                            echo("✗ The local runtime selection changed. Choose it again to save routing.")
+                            continue
                         res = runtime_setup()
                         if not res:
                             echo(f"✗ {res.reason}. Keeping the current worker routing.")
                             continue
-                        if res.model != m.model:
+                        if res.model != m.model or runtime.selection(m.model) != choice:
                             # Setup reads the memory budget again after confirmation.
                             echo("✗ The selected local model changed during setup. Choose it again to save routing.")
                             continue
@@ -299,7 +314,7 @@ def workers_screen(acc=None, *, key: Callable[[], str] | None = None, is_ready=N
                             echo("✗ The runtime choice is no longer allowed by your team policy.")
                             continue
                         update_user(setting, lambda now: m.id if now == picks.get(setting) else KEEP_SETTING)
-                except OSError:
+                except (OSError, ValueError):
                     echo("✗ Could not finish local runtime setup. Check the runtime and settings directories.")
                     continue
                 if user_settings().get(setting) != m.id:

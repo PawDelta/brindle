@@ -281,6 +281,38 @@ server. Higher values require more memory. To turn it
 off, reset the worker pick to **built-in**, restore your previous review
 profile, and remove any explicit `local_runtime` opt-in.
 
+To use your own GGUF with Brindle's llama.cpp server, add these settings to
+`~/.brindle/config.json`. Brindle reads the three customization settings
+only from your user config.
+
+```json
+{
+  "local_runtime_model_path": "/Users/me/models/model.gguf",
+  "local_runtime_lora_path": "/Users/me/models/adapter.gguf",
+  "local_runtime_extra": {
+    "threads": 8,
+    "batch-size": 512
+  }
+}
+```
+
+Each setting is optional. Use an absolute path or a path starting with `~/`
+for an existing single-file GGUF. The LoRA adapter must be compatible with
+the selected model. User-supplied GGUF files are unverified. Brindle still
+verifies its engine and any model it downloads. The memory check counts the
+model and adapter sizes and refuses to load when it cannot determine them.
+
+The permitted extra settings are `threads`, `threads-batch`, `batch-size`,
+`ubatch-size`, and `n-gpu-layers`. Use positive integers, or zero for
+`n-gpu-layers` to disable GPU offload. Brindle rejects other settings and
+controls the server's loopback address, port, and API key.
+
+In the picker, choose **Custom GGUF (unverified)** to set up your model.
+The custom model uses the existing `dev.qwen3.8-27b` routing profile for this
+pick. If you change a file or extra setting while the old server is running,
+Brindle refuses to use the old configuration. Close or pause the sessions
+using the server and let Brindle stop it before starting the new configuration.
+
 ## Your own model server
 
 Brindle's runtime is optional. A `native` profile works with any OpenAI- or

@@ -1,8 +1,4 @@
-"""brindle's own local runtime: a pinned llama.cpp build and checked model files.
-
-Everything lives under ``brindle_home()/"runtime"``. A path is returned only for
-files whose checksum matched what this module ships; anything unknown is absent.
-"""
+"""Brindle's pinned llama.cpp build, verified downloads and user-selected files."""
 
 from __future__ import annotations
 
@@ -37,6 +33,13 @@ _ENGINE_URL = f"https://github.com/ggml-org/llama.cpp/releases/download/{_ENGINE
 _ENGINE_SHA256 = "615d610946ca893197d29d6fe4fced29db4a65aafc06c6883617902cdf8b066c"
 _CHUNK_SIZE = 1024 * 1024
 _NETWORK_TIMEOUT = 60
+_EXTRA_FLAGS = {
+    "threads": 1,
+    "threads-batch": 1,
+    "batch-size": 1,
+    "ubatch-size": 1,
+    "n-gpu-layers": 0,
+}
 
 
 @dataclass(frozen=True)
@@ -110,6 +113,82 @@ def best_model(memory_gb: float) -> ModelSpec | None:
                key=lambda spec: (spec.name == PREFERRED_MODEL, spec.min_memory_gb), default=None)
 
 
+def setup_model(memory_gb: float) -> ModelSpec | None:
+    """Choose the routing profile for setup, independently of the custom file size."""
+    from brindle.config import user_settings
+
+    if user_settings().get("local_runtime_model_path") is not None:
+        return MODELS[PREFERRED_MODEL]
+    return best_model(memory_gb)
+
+
+@dataclass(frozen=True)
+class Selection:
+    alias: str
+    weights: Path | None
+    lora: Path | None
+    extra: tuple[str, ...]
+    size: int | None
+
+    @property
+    def unverified(self) -> bool:
+        return self.weights is not None or self.lora is not None
+
+
+def _custom_file(value: object, setting: str) -> tuple[Path | None, os.stat_result | None]:
+    if value is None:
+        return None, None
+    try:
+        if not isinstance(value, str):
+            raise ValueError
+        path = Path(value).expanduser()
+        if not path.is_absolute():
+            raise ValueError
+        path = path.resolve(strict=True)
+        info = path.stat()
+        if (path.suffix.lower() != ".gguf" or not stat.S_ISREG(info.st_mode) or info.st_size <= 0
+                or re.search(r"-\d{5}-of-\d{5}\.gguf$", path.name, re.IGNORECASE)):
+            raise ValueError
+    except (OSError, ValueError, RuntimeError):
+        raise ValueError(f"{setting} must name an existing, nonempty, single-file GGUF by absolute path") from None
+    return path, info
+
+
+def selection(model: str) -> Selection:
+    """Resolve the user's launch choice and identify exactly what the server should serve."""
+    from brindle.config import user_settings
+
+    user = user_settings()
+    weights, weights_info = _custom_file(user.get("local_runtime_model_path"), "local_runtime_model_path")
+    lora, lora_info = _custom_file(user.get("local_runtime_lora_path"), "local_runtime_lora_path")
+    extra = user.get("local_runtime_extra")
+    if extra is None:
+        extra = {}
+    if not isinstance(extra, dict):
+        raise ValueError("local_runtime_extra must be an object of supported llama-server settings")
+    args = []
+    for flag, minimum in _EXTRA_FLAGS.items():
+        if flag in extra:
+            value = extra[flag]
+            if type(value) is not int or not minimum <= value <= 2**31 - 1:
+                raise ValueError(f"local_runtime_extra has an invalid integer value for {flag}")
+            args.extend((f"--{flag}", str(value)))
+    if extra.keys() - _EXTRA_FLAGS.keys():
+        raise ValueError("local_runtime_extra contains an unsupported llama-server setting")
+
+    spec = MODELS.get(model)
+    size = weights_info.st_size if weights_info else (spec.size if spec else None)
+    if size is not None and lora_info is not None:
+        size += lora_info.st_size
+    alias = model
+    if weights is not None or lora is not None or args:
+        # Include filesystem identity so replacement at the same path invalidates reuse.
+        identity = json.dumps([model, str(weights), _fingerprint(weights_info) if weights_info else None,
+                               str(lora), _fingerprint(lora_info) if lora_info else None, args])
+        alias = "brindle-" + hashlib.sha256(identity.encode()).hexdigest()
+    return Selection(alias, weights, lora, tuple(args), size)
+
+
 def supported() -> bool:
     return platform.system() == "Darwin" and platform.machine() == "arm64"
 
@@ -137,7 +216,7 @@ def active_profiles(repo_root: str | None) -> frozenset[str]:
     if model is None and cfg.review_profile in (REVIEWER_PROFILE, f"review.{SMALL_MODEL}"):
         model = cfg.review_profile.removeprefix("review.")
     if model is None and cfg.local_runtime is True:
-        spec = best_model(machine_memory_gb())
+        spec = setup_model(machine_memory_gb())
         model = spec.name if spec is not None else None
     return PROFILES & {f"dev.{model}", f"review.{model}"}
 
