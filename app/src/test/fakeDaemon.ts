@@ -3851,6 +3851,7 @@ export class FakeDaemon {
         revision: (existing?.revision ?? 0) + 1, accountSlots: input.slots,
         media: input.media?.length ? input.media : undefined, postTitle: input.postTitle || undefined,
         thread: input.thread?.length ? input.thread : undefined, wants: input.wants,
+        sourceItemIds: input.sourceItemIds ?? existing?.sourceItemIds,
       };
       if (input.status === "scheduled" && input.email) {
         if (!post.email || post.email.id !== input.email.id || post.email.revision !== input.email.revision) {
@@ -3871,7 +3872,7 @@ export class FakeDaemon {
       return json({ url: `brindle-file:${this.mediaFiles.length}.${kind === "video" ? "mp4" : "png"}`, kind });
     }
     if (method === "GET" && path === "/media/composer/unposted") return json({ items: this.mediaUnposted.filter(
-      (item) => !this.mediaCalendarWrites.some((write) => write.input.sourceItemIds?.includes(item.id)),
+      (item) => !this.mediaCalendar.posts.some((post) => post.sourceItemIds?.includes(item.id)),
     ) });
     if (method === "POST" && /^\/media\/sources\/[^/]+\/draft$/.test(path)) {
       if (!this.mediaOn) return error("conflict", "Media is off", 409);

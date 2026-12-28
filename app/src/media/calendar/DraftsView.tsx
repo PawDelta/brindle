@@ -4,6 +4,7 @@ import { DaemonError } from "../../api/errors";
 import { PageHeader } from "../../components/PageHeader";
 import { PenIcon, SparkleIcon } from "../icons";
 import { button, CARD, main, PAGE_HEAD, SectionHead } from "../parts";
+import { useMediaSessionRevision } from "../serverSignIn";
 import { firstTime, KIND_LABEL, KindIcon, Marks } from "./CalendarView";
 import { dayLabel } from "./dates";
 import type { CalPost } from "./types";
@@ -11,9 +12,9 @@ import type { CalPost } from "./types";
 /* Drafts: posts saved but not scheduled, soonest first. A row, or its Edit, opens the draft in Write a post. */
 
 type Items = Awaited<ReturnType<DaemonClient["unpostedMediaItems"]>>["items"];
-type Drafting = { busy: string; errors: Record<string, string>; items: Items; saved: string[] };
+type Drafting = { busy: string; errors: Record<string, string>; items: Items; writes: number };
 function draftingState() {
-  let state: Drafting = { busy: "", errors: {}, items: [], saved: [] };
+  let state: Drafting = { busy: "", errors: {}, items: [], writes: 0 };
   const listeners = new Set<() => void>();
   return {
     get: () => state,
@@ -21,13 +22,16 @@ function draftingState() {
     set: (next: Drafting) => { state = next; listeners.forEach((listener) => listener()); },
   };
 }
-const draftingByClient = new WeakMap<DaemonClient, ReturnType<typeof draftingState>>();
+const draftingByClient = new WeakMap<DaemonClient, { revision: number; state: ReturnType<typeof draftingState> }>();
 const noClient = draftingState();
-function stateFor(client?: DaemonClient | null) {
+function stateFor(client: DaemonClient | null | undefined, revision: number) {
   if (!client) return noClient;
-  let state = draftingByClient.get(client);
-  if (!state) { state = draftingState(); draftingByClient.set(client, state); }
-  return state;
+  let entry = draftingByClient.get(client);
+  if (!entry || entry.revision !== revision) {
+    entry = { revision, state: draftingState() };
+    draftingByClient.set(client, entry);
+  }
+  return entry.state;
 }
 
 export function DraftsView({ posts, onOpen, onWrite, client, onDraft, onChanged }: {
@@ -35,7 +39,8 @@ export function DraftsView({ posts, onOpen, onWrite, client, onDraft, onChanged 
   onDraft(text: string, sourceItemIds: string[]): Promise<void>;
   onChanged?(): void;
 }) {
-  const shared = useMemo(() => stateFor(client), [client]);
+  const revision = useMediaSessionRevision(client);
+  const shared = useMemo(() => stateFor(client, revision), [client, revision]);
   const { busy, errors, items } = useSyncExternalStore(shared.subscribe, shared.get);
   const previousBusy = useRef(busy);
   useEffect(() => {
@@ -44,11 +49,11 @@ export function DraftsView({ posts, onOpen, onWrite, client, onDraft, onChanged 
   }, [busy, onChanged]);
   useEffect(() => {
     let current = true;
+    const before = shared.get().writes;
     if (client) client.unpostedMediaItems().then((data) => {
-      if (!current) return;
+      if (!current || before !== shared.get().writes) return;
       const state = shared.get();
-      shared.set({ ...state, items: data.items.filter((item) => !state.saved.includes(item.id)),
-        saved: state.saved.filter((id) => data.items.some((item) => item.id === id)) });
+      shared.set({ ...state, items: data.items });
     }, () => {});
     return () => { current = false; };
   }, [client, posts, busy, shared]);
@@ -59,7 +64,7 @@ export function DraftsView({ posts, onOpen, onWrite, client, onDraft, onChanged 
       const answer = await client.draftFromMediaSource(item.sourceId, item.id);
       await onDraft(answer.text, answer.sourceItemIds);
       const state = shared.get();
-      shared.set({ ...state, items: state.items.filter((row) => row.id !== item.id), saved: [...state.saved, item.id] });
+      shared.set({ ...state, items: state.items.filter((row) => row.id !== item.id), writes: state.writes + 1 });
     } catch (error) {
       shared.set({ ...shared.get(), errors: { ...shared.get().errors, [item.id]: error instanceof DaemonError ? error.message : "Encore could not draft from that just now." } });
     } finally {

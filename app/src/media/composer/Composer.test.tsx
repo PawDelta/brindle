@@ -6,6 +6,7 @@ import { FakeDaemon } from "../../test/fakeDaemon";
 import { holdMediaWrite } from "../../test/mediaSession";
 import { BLEND_PICTURE } from "../art";
 import { CalendarArea } from "../calendar/CalendarArea";
+import { DraftsView } from "../calendar/DraftsView";
 import type { PostInput } from "../calendar/compose";
 import type { CalPost } from "../calendar/types";
 import { CalendarComposer } from "./CalendarComposer";
@@ -14,6 +15,7 @@ import { useCalendar } from "../calendar/state";
 import { Composer, type ComposerProps } from "./Composer";
 import { textFor, type PostDoc } from "./doc";
 import { confirmLeave } from "./guard";
+import { changeMediaStore } from "../enabled";
 
 afterEach(cleanup);
 
@@ -639,6 +641,43 @@ it.each(["draftFromMediaSource", "saveMediaCalendarDraft"] as const)("a source d
   releaseRefresh();
   await screen.findAllByText("A first post from the blog.");
   expect(screen.queryByRole("textbox", { name: "Post text" })).toBeNull();
+});
+
+it("offers a source item again when its draft is deleted before returning to Drafts", async () => {
+  const daemon = new FakeDaemon();
+  daemon.mediaOn = true;
+  daemon.mediaSourceDraft = () => "A first post from the blog.";
+  const client = daemon.client();
+  let release!: () => void;
+  const held = new Promise<void>((resolve) => { release = resolve; });
+  const write = client.draftFromMediaSource.bind(client);
+  vi.spyOn(client, "draftFromMediaSource").mockImplementation(async (...args) => { await held; return write(...args); });
+  const save = vi.spyOn(client, "saveMediaCalendarDraft");
+  function Shell({ view }: { view: "drafts" | "calendar" }) {
+    const calendar = useCalendar(client, true);
+    return <CalendarArea view={view} calendar={calendar} visit={0} />;
+  }
+  const { rerender } = render(<Shell view="drafts" />);
+  fireEvent.click(await screen.findByRole("button", { name: "Draft with Encore" }));
+  rerender(<Shell view="calendar" />);
+  release();
+  await waitFor(() => expect(save).toHaveBeenCalled());
+  let post!: Awaited<ReturnType<typeof client.saveMediaCalendarDraft>>;
+  await act(async () => { post = await save.mock.results[0].value; });
+  await act(async () => { await client.deleteMediaCalendarDraft(post.id, post.revision!); });
+  rerender(<Shell view="drafts" />);
+  expect(await screen.findByRole("button", { name: "Draft with Encore" })).toBeTruthy();
+});
+
+it("clears source items when the media store changes and its next read fails", async () => {
+  const daemon = new FakeDaemon();
+  daemon.mediaOn = true;
+  const client = daemon.client();
+  render(<DraftsView posts={[]} client={client} onOpen={() => {}} onWrite={() => {}} onDraft={async () => {}} />);
+  expect(await screen.findByText("A blog post")).toBeTruthy();
+  vi.spyOn(client, "unpostedMediaItems").mockRejectedValue(new Error("Unavailable"));
+  await act(async () => { await changeMediaStore(client, async () => ({ available: true, connected: true, store: "new-store", enabled: true })); });
+  expect(screen.queryByText("A blog post")).toBeNull();
 });
 
 it("adds posts to a thread from the menu, holds each to the network's limit, and sends them with the post", async () => {
