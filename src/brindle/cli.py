@@ -4236,6 +4236,13 @@ def launch_health_cmd(agent_id: str, startup: bool = typer.Option(False),
     launch_health.inspect(db, agent_id, wait=not startup, token=token)
 
 
+@app.command("_review-pr", hidden=True)
+def review_pr_helper(caller_id: str, token: str) -> None:
+    from brindle import pr_review
+
+    pr_review.deliver(_helper_db(), caller_id, token)
+
+
 @app.command("_recover-reviewer", hidden=True)
 def recover_reviewer_cmd(agent_id: str) -> None:
     from brindle import launch_health
@@ -4469,7 +4476,7 @@ def github_connect_cmd(
             if sys.stdin.isatty():
                 typer.echo("Make a fine-grained token with this filled-in form:\n"
                            "https://github.com/settings/personal-access-tokens/new?name=brindle&expires_in=90"
-                           "&contents=write&pull_requests=write&workflows=write\n"
+                           "&contents=write&pull_requests=write&workflows=write&statuses=read\n"
                            "For an organization's repositories, set Resource owner to the organization. "
                            "Choose the repositories, then paste the token here.")
             pasted = getpass.getpass("Token: ") if sys.stdin.isatty() else sys.stdin.readline()

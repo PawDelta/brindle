@@ -37195,6 +37195,14 @@
       "path": "/v1/github/credential"
     },
     {
+      "method": "POST",
+      "path": "/v1/github/request"
+    },
+    {
+      "method": "POST",
+      "path": "/v1/github/request/write"
+    },
+    {
       "method": "GET",
       "path": "/v1/goal"
     },
