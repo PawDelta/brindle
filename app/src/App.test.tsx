@@ -1998,13 +1998,14 @@ describe("App", () => {
     });
     const { client, store, sync } = connectDaemon(daemon);
     renderApp(<App store={store} client={client} refresh={sync.refresh} initialRoute={{ screen: "new" }} />);
-    // The second repo's heading: its Project settings, and a shell from the foot starts at that repo.
+    // The keyboard shortcut still targets the selected repo while the session-only button is hidden.
     await screen.findByRole("complementary", { name: "Sidebar" });
     fireEvent.click(await within(nav()).findByRole("button", { name: "Project settings for other" }));
     await screen.findByRole("region", { name: "Project settings" });
     expect(screen.getByRole("tab", { name: "Project" }).getAttribute("aria-selected")).toBe("true");
     expect(screen.getByRole("combobox", { name: "Repo" })).toHaveProperty("value", OTHER);
-    fireEvent.click(screen.getByTestId("terminal-toggle"));
+    expect(screen.queryByTestId("terminal-toggle")).toBeNull();
+    fireEvent.keyDown(window, { key: "`", ctrlKey: true });
     await waitFor(() => expect(daemon.shells.map((s) => s.cwd)).toEqual([OTHER]));
     // Settings (opened from the profile) has a Project tab on the current session's repo (here the second), with a picker for the others.
     localStorage.setItem(LAST_SESSION_KEY, JSON.stringify({ root: "sup2", repo: OTHER }));
