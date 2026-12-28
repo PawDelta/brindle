@@ -380,9 +380,9 @@ def sweep(db: DB, now: float | None = None) -> list[str]:
                         f"after {int(idle_for // 60)} min")
 
     # 2b. Messages a flush left queued because the pane wasn't ready (the
-    # person typing, say): an idle agent with no turn-end hook (agy), or one
-    # just waiting, would never get them otherwise. flush itself still waits
-    # for typed input, a held login, and claims the agent before pasting.
+    # person typing, say): an idle agent with no turn-end hook (agy), or a
+    # busy interactive chat whose CLI holds mid-turn input, needs another try.
+    # flush still waits for typed input, a held login, and claims the agent before pasting.
     # First, mail a waiter died holding: no later Stop may ever start another.
     from brindle import wake
 
@@ -404,14 +404,17 @@ def sweep(db: DB, now: float | None = None) -> list[str]:
                 check_hooks = bool(a.hooks_off) or agents.unreported_claude_launch(db, a, now) is not None
         stranded = (a.mode == "interactive" and a.parent_id is None
                     and db.stranded_handoff(a.id, before) is not None)
-        if ((waiting or stranded) and (a.status == "idle" or check_hooks or check_submitted)
+        midturn = (waiting and a.status == "processing" and a.mode == "interactive"
+                   and agents.get_provider(a.provider).types_midturn)
+        if ((waiting or stranded) and (a.status == "idle" or midturn or check_hooks or check_submitted)
                 and not a.headless and a.dismissed_at is None and agents.runs_process(a)
                 and here(a) and alive(a)):
             try:
                 if check_hooks:
                     # With no startup hook, this agent may still look busy in the DB.
                     agents.screen_status(db, a, samples=2, gap=0)
-                if (stranded and agents.recover_handoff(db, a.id, before)) or (waiting and agents.flush(db, a.id)):
+                if ((stranded and not midturn and agents.recover_handoff(db, a.id, before))
+                        or (waiting and agents.flush(db, a.id))):
                     done.append(f"delivered a queued message to {a.id}")
             except (agents.AgentError, tmux.TmuxError):
                 pass  # stays queued for the next sweep
