@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { CalendarView } from "./CalendarView";
 import { DraftsView } from "./DraftsView";
 import { CalendarComposer, docOf, inputOf } from "../composer/CalendarComposer";
@@ -20,6 +20,8 @@ export function CalendarArea({ view, calendar, visit, onAccounts }: {
   const [compose, setCompose] = useState<Compose>(null);
   // the sidebar's Calendar and Drafts are also the way back out of writing
   useEffect(() => setCompose(null), [view, visit]);
+  const place = useRef("");
+  place.current = `${view} ${visit}`;
   const { data } = calendar;
   if (!data) return <ScreenState title={view === "calendar" ? "Calendar" : "Drafts"} failure={calendar.failure}
     loading={!calendar.failure} client={calendar.client} onAgain={calendar.reload} />;
@@ -34,9 +36,10 @@ export function CalendarArea({ view, calendar, visit, onAccounts }: {
         ) : (
           <DraftsView posts={posts} onOpen={(id) => setCompose({ id })} onWrite={() => setCompose({})}
             starters={<Starters client={calendar.client} onDraft={async (text) => {
+              const from = place.current;
               const saved = await calendar.save(undefined, inputOf({ ...docOf(undefined, data.accounts, data.today), text }), "draft");
               // whatever the person opened while waiting stays open; the new draft is in the list
-              setCompose((current) => current ?? { id: saved.id });
+              if (place.current === from) setCompose((current) => current ?? { id: saved.id });
             }} />} />
         )}
       </div>

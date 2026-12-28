@@ -474,7 +474,8 @@ def source_post(store: MediaStore, source_id: str, platform: Platform, *, voice:
     for row in rows:
         source = _evidence(row, events, now)
         quote = source.quotable()
-        if quote is None:
+        # "Ask me each time" needs the approval a stored draft gets, which bare editor text cannot carry
+        if quote is None or source.decision.outcome is not rules.Outcome.QUOTE:
             continue
         network = networks.RULES[platform]
         link = quote.link if network.caption_links else None
@@ -485,8 +486,14 @@ def source_post(store: MediaStore, source_id: str, platform: Platform, *, voice:
         output = writer.write(request)
         if output is None or not output.text.strip():
             return None
-        return _fit_post(writer, request, output, link, _source_media(row), _title(quote, platform), source)
-    return "This source has nothing Encore may quote yet."
+        fitted = _fit_post(writer, request, output, link, _source_media(row), _title(quote, platform), source)
+        if not isinstance(fitted, WriterOutput):
+            return fitted
+        if source_evidence(store, (source.id,), clock.now()) != (source,):
+            return "The source changed while Encore was drafting. Try again."
+        problems = review_content(fitted.text, voice, (source,))
+        return problems[0] if problems else fitted
+    return "This source has nothing Encore may quote without asking you first."
 
 
 def topic_draft_id(platform: Platform, topic_id: str) -> str:

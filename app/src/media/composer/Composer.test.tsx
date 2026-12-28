@@ -588,6 +588,30 @@ it("Draft with Encore on the Drafts screen saves a draft from the source and ope
   expect(daemon.mediaCalendar.posts.some((p) => p.status === "draft" && p.text === "A first post from the blog.")).toBe(true);
 });
 
+it("a draft from a source that saves after the person has moved to Calendar does not open the editor", async () => {
+  const daemon = new FakeDaemon();
+  daemon.mediaOn = true;
+  daemon.mediaSourceDraft = () => "A first post from the blog.";
+  const client = daemon.client();
+  let release!: () => void;
+  const held = new Promise<void>((resolve) => { release = resolve; });
+  const real = client.saveMediaCalendarDraft.bind(client);
+  const save = vi.spyOn(client, "saveMediaCalendarDraft").mockImplementation(async (...args) => {
+    await held;
+    return real(...args);
+  });
+  function Shell({ view }: { view: "drafts" | "calendar" }) {
+    const calendar = useCalendar(client, true);
+    return <CalendarArea view={view} calendar={calendar} visit={0} />;
+  }
+  const { rerender } = render(<Shell view="drafts" />);
+  fireEvent.click((await screen.findAllByRole("button", { name: /^Draft with Encore from/ }))[0]);
+  await waitFor(() => expect(save).toHaveBeenCalled());
+  rerender(<Shell view="calendar" />);
+  await act(async () => { release(); await save.mock.results[0].value; });
+  expect(screen.queryByRole("textbox", { name: "Post text" })).toBeNull();
+});
+
 it("adds posts to a thread from the menu, holds each to the network's limit, and sends them with the post", async () => {
   const onSave = vi.fn(async (_existing, input, status) => ({
     id: "p1", revision: 1, date: "2026-12-16", plannedDate: "2026-12-16", status, text: input.text, slots: [], accountSlots: input.slots, kind: "text" as const, title: "", summary: "",

@@ -181,7 +181,7 @@ def draft_missed(store: MediaStore, gap_id: str, clock: Clock) -> dict:
 def draft_from_source(store: MediaStore, source_id: str, platform: str, clock: Clock) -> dict:
     if not settings.is_enabled(store) or not store.exists() or airgap.enabled():
         raise ServiceError("conflict", "Media drafting is unavailable", 409)
-    if platform not in {p.value for p in Platform}:
+    if not isinstance(platform, str) or platform not in {p.value for p in Platform}:
         raise ValueError("platform must be a network Media posts to")
     writer = ModelDraftWriter(store)
     output = source_post(store, source_id, Platform(platform), voice=voice.load(store),

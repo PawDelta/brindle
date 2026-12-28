@@ -1,3 +1,4 @@
+import json
 from contextlib import closing
 
 from brindle.media import composer, entry, networks
@@ -77,3 +78,23 @@ def test_a_draft_from_a_source_is_written_from_what_it_holds(api, monkeypatch):
     assert answer.status_code == 200, answer.text
     assert answer.json()["text"] == "A new roast has arrived."
     assert api("POST", "/v1/media/sources/none/draft", json={}).status_code == 409
+
+    def set_rule(mode):
+        with closing(MediaStore()) as store:
+            store.conn.execute("UPDATE media_sources SET rule_json = ?",
+                               (json.dumps({"text": "r", "mode": mode}),))
+            store.conn.commit()
+
+    def invent(self, request):
+        return WriterOutput("We cut all prices in half.", Stakes.LOW)
+
+    def change_rule(self, request):
+        set_rule("background_only")
+        return echo(self, request)
+
+    for write in (invent, change_rule):
+        monkeypatch.setattr(entry.ModelDraftWriter, "write", write)
+        assert api("POST", "/v1/media/sources/s/draft", json={}).status_code == 409, write.__name__
+    set_rule("ask")
+    monkeypatch.setattr(entry.ModelDraftWriter, "write", echo)
+    assert api("POST", "/v1/media/sources/s/draft", json={}).status_code == 409
