@@ -69,6 +69,7 @@ export function BrindleSignIn({ client, openUrl, onSignedIn, kicker, problem }: 
   const tryAgain = <button type="button" className={button} onClick={() => begin(true)}>Try again</button>;
   return (
     <Frame step="signin" narrow kicker={kicker} title="Sign in to brindle">
+      <div className="mt-s2 flex flex-col gap-s2">
       <p className="text-sm text-ink-2" data-testid="signin-free">
         Free account, no payment details. Your code stays on this {machine()}.
       </p>
@@ -103,6 +104,7 @@ export function BrindleSignIn({ client, openUrl, onSignedIn, kicker, problem }: 
       <p className={fine}>
         {busy ? "A tab opened in your browser. Finish there; this screen moves on by itself." : "A tab opens in your browser. Come back here when it's done; nothing to type here."}
       </p>
+      </div>
     </Frame>
   );
 }
@@ -129,8 +131,10 @@ const LOGIN_OPTIONS: Record<string, { label: string; action: string; detail: str
   ],
 };
 
-const toolLine = "flex min-h-13 items-center gap-s1 py-1 sm:gap-s2";
-const rowAction = `${button} w-[76px] shrink-0 justify-center px-1`;
+const toolLine = "flex h-[52px] items-center gap-3";
+const rowAction = `${button} w-[72px] shrink-0 justify-center px-0`;
+/* One of a tool's ways to sign in: a segment, filled when picked. */
+const segment = (on: boolean) => `rounded px-2.5 py-1 text-xs font-medium disabled:cursor-not-allowed disabled:opacity-45 ${on ? "bg-here text-ink" : "text-ink-3 enabled:hover:text-ink"}`;
 
 function browserSignInReady(row: ProviderInstalled, connection?: ProviderConnection) {
   // Antigravity's install probe also reports true for an exported Gemini key.
@@ -140,8 +144,10 @@ function browserSignInReady(row: ProviderInstalled, connection?: ProviderConnect
     : connection?.ready?.ok !== false);
 }
 
-function ToolSignIn({ row, option, prepare, check, openUrl, onActive, locked, isReady, startedBefore, changing, setChanging }: {
+function ToolSignIn({ row, option, lead, prepare, check, openUrl, onActive, locked, isReady, startedBefore, changing, setChanging }: {
   row: ProviderInstalled;
+  /* The open tool whose button is the screen's main one. */
+  lead: boolean;
   option: (typeof LOGIN_OPTIONS)[string][number];
   prepare(): Promise<boolean>;
   check(): Promise<boolean>;
@@ -184,12 +190,12 @@ function ToolSignIn({ row, option, prepare, check, openUrl, onActive, locked, is
     }
   };
   return (
-    <div className="flex flex-col gap-s1" data-testid="onb-provider-signin" data-phase={phase.kind}>
-      <form className="grid min-h-9 grid-cols-[minmax(0,1fr)_minmax(148px,168px)] items-start gap-s1" onSubmit={(e) => {
+    <div className="flex flex-col" data-testid="onb-provider-signin" data-phase={phase.kind}>
+      <form className="grid min-h-15 grid-cols-[minmax(0,1fr)_minmax(148px,176px)] items-center gap-3 text-[13px] text-ink-2" onSubmit={(e) => {
         e.preventDefault();
         if (phase.kind === "code" && code.trim()) void answer(phase.terminal, code.trim()).then((sent) => sent && setCode(""));
       }}>
-        {confirmed ? <span className="text-pass">Signed in</span>
+        {confirmed ? <span>Signed in.</span>
           : phase.kind === "idle" ? <span>{option.detail}</span>
           : phase.kind === "failed" ? <span className="text-fail" role="alert">{plain(phase.message)}</span>
           : phase.kind === "code" ? <input className={field} aria-label="Code from the browser" placeholder={phase.prompt} value={code} onChange={(e) => setCode(e.target.value)} />
@@ -197,7 +203,7 @@ function ToolSignIn({ row, option, prepare, check, openUrl, onActive, locked, is
           : phase.kind === "waiting" && deviceCode && option.method === "device" ? <span>Enter <strong className="select-all font-mono">{deviceCode}</strong> on the sign-in page.</span>
           : <span className="inline-flex items-center gap-s1" role="status"><Spinner />{phase.kind === "checking" ? "Confirming your sign-in…" : option.method === "device" ? "Waiting for device sign-in…" : "Waiting for the browser…"}</span>}
         {(!confirmed || canReplace) && <button type={phase.kind === "code" ? "submit" : "button"}
-          className={`${confirmed || (active && phase.kind !== "failed" && phase.kind !== "code") ? button : mainTone} h-8`}
+          className={`${!lead || confirmed || (active && phase.kind !== "failed" && phase.kind !== "code") ? button : mainTone} h-8 justify-center`}
           disabled={locked || preparing || phase.kind === "starting" || (phase.kind === "code" && !code.trim())}
           onClick={phase.kind === "code" ? undefined : () => {
             if (confirmed) {
@@ -212,7 +218,7 @@ function ToolSignIn({ row, option, prepare, check, openUrl, onActive, locked, is
       {phase.kind === "choose" && <div className="flex flex-wrap gap-s1">{phase.choices.map((choice) => (
         <button key={choice.n} type="button" className={button} onClick={() => void answer(phase.terminal, choice.n)}>{choice.label}</button>
       ))}</div>}
-      <div className="flex min-h-8 flex-wrap items-center gap-s1">
+      <div className="-ml-2 flex min-h-7 flex-wrap items-center gap-1">
         {phase.kind === "failed" && <button type="button" className={quiet} onClick={cancel}>Cancel</button>}
         {active && tab && <>
           <button type="button" className={quiet} onClick={() => void openUrl(tab).catch(() => undefined)}>Open browser</button>
@@ -226,9 +232,10 @@ function ToolSignIn({ row, option, prepare, check, openUrl, onActive, locked, is
   );
 }
 
-function ToolSetup({ client, row, method, connection, error, keys, openUrl, lock, choose, check, onConnection, onActive, startedBefore }: {
+function ToolSetup({ client, row, lead, method, connection, error, keys, openUrl, lock, choose, check, onConnection, onActive, startedBefore }: {
   client: DaemonClient;
   row: ProviderInstalled;
+  lead: boolean;
   method: Method | null;
   connection?: ProviderConnection;
   error?: string;
@@ -264,11 +271,11 @@ function ToolSetup({ client, row, method, connection, error, keys, openUrl, lock
     }
   };
   return (
-    <div className="flex flex-col gap-s1 pb-s1 text-sm sm:pl-[36px]">
-      <div className="flex flex-wrap gap-1" role="radiogroup" aria-label={`How to sign in to ${f.name}`}>
-        {options.map((option, i) => <button key={option.label} type="button" role="radio" className={current === "sign_in" && login === i ? mainTone : button} aria-checked={current === "sign_in" && login === i} disabled={busy} onClick={() => void select("sign_in", i)}>{option.label}</button>)}
-        <button type="button" role="radio" className={current === "api_key" ? mainTone : button} aria-checked={current === "api_key"} disabled={busy} onClick={() => void select("api_key")}>{row.provider === "antigravity" ? "Gemini API key" : "API key"}</button>
-        {cloud && <button type="button" role="radio" className={current === "cloud" ? mainTone : button} aria-checked={current === "cloud"} disabled={busy} onClick={() => void select("cloud")}>Your cloud</button>}
+    <div className="flex min-h-[124px] flex-col text-sm sm:pl-[36px]">
+      <div className="-ml-2.5 flex min-h-7 flex-wrap gap-0.5" role="radiogroup" aria-label={`How to sign in to ${f.name}`}>
+        {options.map((option, i) => <button key={option.label} type="button" role="radio" className={segment(current === "sign_in" && login === i)} aria-checked={current === "sign_in" && login === i} disabled={busy} onClick={() => void select("sign_in", i)}>{option.label}</button>)}
+        <button type="button" role="radio" className={segment(current === "api_key")} aria-checked={current === "api_key"} disabled={busy} onClick={() => void select("api_key")}>{row.provider === "antigravity" ? "Gemini API key" : "API key"}</button>
+        {cloud && <button type="button" role="radio" className={segment(current === "cloud")} aria-checked={current === "cloud"} disabled={busy} onClick={() => void select("cloud")}>Your cloud</button>}
       </div>
       {error && <p className={notice} role="alert">{error}</p>}
       {opencode && current !== "sign_in" && <ModelProviderPicker value={model.id} disabled={busy} onChange={(id) => {
@@ -276,7 +283,7 @@ function ToolSetup({ client, row, method, connection, error, keys, openUrl, lock
         setModel(next);
         if (next.cloud && cloud) void select("cloud");
       }} />}
-      {current === "sign_in" && <ToolSignIn key={login} row={row} option={options[login]} isReady={browserSignInReady(row, connection)} startedBefore={startedBefore} prepare={() => choose("sign_in")} check={check}
+      {current === "sign_in" && <ToolSignIn key={login} row={row} lead={lead} option={options[login]} isReady={browserSignInReady(row, connection)} startedBefore={startedBefore} prepare={() => choose("sign_in")} check={check}
         openUrl={openUrl} onActive={onLoginActive} locked={lock.busy} changing={changing} setChanging={setChanging} />}
       {current === "api_key" && (opencode && !model.key ? <p className={fine}>{model.name} connects through your cloud.</p> : (
         <ApiKeyPaste key={opencode ? model.id : row.provider} client={client} provider={row.provider}
@@ -317,19 +324,16 @@ function ToolRow({ row, isReady, open, install, skipped, onOpen, onInstall, onIn
     <section className="relative" aria-label={f.name} data-testid={`onb-tool-${row.provider}`} data-ready={isReady}>
       <div className={toolLine}>
         <BrandMark name={row.provider} />
-        <div className="min-w-0 flex-1">
-          <h2 className="font-semibold">{f.name}</h2>
-          {running && <p className={fine}>Running {f.maker}’s installer</p>}
-          {installed && row.path && <p className={`${fine} truncate`} title={row.path}>{install?.status === "done" ? "Installed at" : "Found at"} {row.path}{row.version && ` · ${row.version}`}</p>}
-        </div>
-        <span className={`w-[96px] shrink-0 text-right text-xs ${isReady ? "text-pass" : "text-ink-3"}`}>{status}</span>
+        <h2 className="whitespace-nowrap font-medium" title={row.path ?? undefined}>{f.name}</h2>
+        <p className="min-w-0 flex-1 truncate text-[13px] text-ink-3">{running && `Running ${f.maker}’s installer`}</p>
+        <span className={`inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap text-xs font-medium ${isReady ? "text-pass" : "text-ink-3"}`}>{isReady && <span aria-hidden>✓</span>}{status}</span>
         {installed ? (
           <button type="button" className={rowAction} aria-expanded={open} disabled={setup.lock.busy || active} onClick={onOpen}>{open ? "Close" : isReady ? "Change" : "Sign in"}</button>
         ) : skipped ? (
           <button type="button" className={rowAction} onClick={onInstall}>Install</button>
         ) : install ? (
           <button type="button" className={rowAction} aria-expanded={log || install.status === "failed"} disabled={install.status === "failed"} onClick={() => setLog((show) => !show)}>{log ? "Hide log" : "Show log"}</button>
-        ) : <span className="w-[76px] shrink-0" />}
+        ) : <span className="w-[72px] shrink-0" />}
       </div>
       {running && !log && <div className="onb-bar absolute inset-x-0 bottom-0 h-0.5 overflow-hidden bg-line" role="progressbar" aria-label={`Installing ${f.name}`}><i /></div>}
       {!installed && install && (log || install.status === "failed") && <InstallCard row={row} install={install} openUrl={setup.openUrl} onRetry={onInstallAgain} onSkip={() => {
@@ -405,6 +409,7 @@ export function Onboarding({ client, providers, openUrl, pickFolder, onDone }: O
   const startedLogins = useRef(new Set<string>());
   const [errors, setErrors] = useState<Record<string, string>>({});
   const [keys, setKeys] = useState<KeyInfo[] | null>(null);
+  const [level, setLevel] = useState<string>();
   const [refreshError, setRefreshError] = useState<string | null>(null);
   const reads = useRef(0);
   const applied = useRef<{ at: number; rows: ProviderInstalled[] | null }>({ at: 0, rows: providers });
@@ -538,7 +543,12 @@ export function Onboarding({ client, providers, openUrl, pickFolder, onDone }: O
     Couldn't read your tools again: {refreshError}{" "}
     <button type="button" className={button} onClick={() => void reload().catch(() => undefined)}>Retry</button>
   </div>;
-  const go = (label: string, action: () => void, disabled = false) => <button type="button" className={`${big} min-h-8 w-[156px] justify-center sm:w-[176px]`} onClick={action} disabled={disabled}>{label}</button>;
+  const go = (label: string, action: () => void, disabled = false, primary = true) => <button type="button" className={`${primary ? mainTone : button} h-8 w-[156px] justify-center px-2 sm:w-[176px]`} onClick={action} disabled={disabled}>{label}</button>;
+  const results = [
+    selected.length > 1 ? `${selected.length} tools` : selected[0] && factsOf(selected[0]).name,
+    `${selected.filter(ready).length} of ${selected.length} ready`,
+    level,
+  ];
 
   switch (step) {
     case "loading":
@@ -555,27 +565,33 @@ export function Onboarding({ client, providers, openUrl, pickFolder, onDone }: O
             if (first) setOpen((all) => all.includes(first.provider) ? all : [...all, first.provider]);
             setStep("provider-signin");
           }, !selected.length || !!refreshError)}>
-          <div className="mt-s1 divide-y divide-line border-y border-line">
+          <div className="@container mt-6 divide-y divide-line border-y border-line">
             {rows.map((r) => {
               const f = factsOf(r);
               const on = picks.includes(r.provider);
+              const here = connected(r);
               return (
-                <button key={r.provider} type="button" role="checkbox" aria-checked={on} className={`${toolLine} w-full text-left hover:bg-here focus-visible:outline-2`}
+                <button key={r.provider} type="button" role="checkbox" aria-checked={on} className={`group ${toolLine} w-full text-left focus-visible:outline-2`}
                   onClick={() => {
                     setPicks((all) => all.includes(r.provider) ? all.filter((p) => p !== r.provider) : [...all, r.provider]);
                     setSkipped((all) => all.filter((p) => p !== r.provider));
                   }}>
-                  <span aria-hidden className={`grid size-4 shrink-0 place-items-center rounded border text-xs ${on ? "border-pass text-pass" : "border-line-strong text-transparent"}`}>✓</span>
+                  <span aria-hidden className={`grid size-4 shrink-0 place-items-center rounded-[3px] border text-[11px] font-bold ${on ? "border-ink bg-ink text-canvas" : "border-line-strong text-transparent group-hover:border-ink-3"}`}>✓</span>
                   <BrandMark name={r.provider} />
-                  <span className="min-w-0 flex-1 font-semibold sm:flex-none">{f.name}</span>
-                  <span className="hidden min-w-0 flex-1 text-sm text-ink-3 sm:block">{TOOL_DESCRIPTION[r.provider] ?? f.blurb}</span>
-                  <span className={`${fine} w-[84px] shrink-0 text-right`} title={r.path ?? undefined}>{connected(r) ? `On this ${machine()}` : on ? "Will install" : "Not installed"}</span>
+                  <span className={`w-[120px] shrink-0 whitespace-nowrap font-medium ${on ? "" : "text-ink-2"}`}>{f.name}</span>
+                  {/* The description shows whole or not at all. */}
+                  <span className="hidden min-w-0 flex-1 truncate text-[13px] text-ink-3 @min-[600px]:block">{TOOL_DESCRIPTION[r.provider] ?? f.blurb}</span>
+                  {/* As wide as the main button below, so its words start where the button does. */}
+                  <span className={`ml-auto grid w-[156px] shrink-0 grid-cols-[12px_auto] items-baseline justify-start gap-x-1.5 whitespace-nowrap text-xs font-medium sm:w-[176px] ${here ? "text-pass" : on ? "text-ink-2" : "text-ink-3"}`} title={r.path ?? undefined}>
+                    <span aria-hidden className="text-center">{here && "✓"}</span>
+                    <span>{here ? `On this ${machine()}` : on ? "Will install" : "Not installed"}</span>
+                  </span>
                 </button>
               );
             })}
           </div>
-          {queue.length > 0 && <p className={fine}>brindle runs each maker’s own installer. Installing accepts the maker’s terms.{" "}
-            {queue.map(factsOf).filter((f) => f.license.url).map((f) => <button key={f.name} type="button" className={`${link} mr-s1`} onClick={() => void openUrl(f.license.url).catch(() => undefined)}>{f.license.label}</button>)}
+          {queue.length > 0 && <p className="mt-3 text-xs text-ink-3">brindle runs each maker’s own installer. Installing accepts the maker’s terms.{" "}
+            {queue.map(factsOf).filter((f) => f.license.url).map((f) => <button key={f.name} type="button" className="mr-s1 text-ink-2 underline decoration-line-strong underline-offset-[3px] hover:text-ink" onClick={() => void openUrl(f.license.url).catch(() => undefined)}>{f.license.label}</button>)}
           </p>}
           {refreshProblem}
         </Frame>
@@ -587,15 +603,19 @@ export function Onboarding({ client, providers, openUrl, pickFolder, onDone }: O
       const installing = queue.length > 0 || selected.some((r) => installs[r.provider]?.status === "running" || installs[r.provider]?.status === "starting");
       const held = busyRows.length > 0;
       const back = !held ? () => setStep("connect") : undefined;
+      // The tool opened last has the main button; until it is ready, the footer's steps back.
+      const lead = open.filter((p) => selected.some((r) => r.provider === p && connected(r))).at(-1);
+      const leadPending = selected.some((r) => r.provider === lead && !ready(r));
+      const later = hasInstalled && !count && !installing;
       return (
         <Frame step="provider-signin" title="Sign in to your tools" lede="With browser sign-in, brindle never sees your password."
-          count={`${count} of ${selected.length} ready`} onBack={back}
-          footerNote={installing ? "You can sign in to installed tools while this runs." : !hasInstalled ? "Choose a tool to install." : !count ? "Setup will open again next time so you can finish signing in." : count < selected.length ? "Finish signing in later in Settings." : undefined}
-          footer={go(!hasInstalled && !installing ? "Choose tools" : !count && !installing ? "Sign in later" : "Continue",
-            () => setStep(hasInstalled ? "permissions" : "connect"), installing || held || !!refreshError)}>
-          <div className="mt-s1 divide-y divide-line border-y border-line">
+          count={`${count} of ${selected.length} ready`} results={results} onBack={back}
+          footerNote={installing ? "You can sign in to installed tools while this runs." : !hasInstalled ? "Choose a tool to install." : !count ? "Agents can’t run until one tool is signed in. Setup will open again next time." : count < selected.length ? "Finish signing in later in Settings." : undefined}
+          footer={go(!hasInstalled && !installing ? "Choose tools" : later ? "Sign in later" : "Continue",
+            () => setStep(hasInstalled ? "permissions" : "connect"), installing || held || !!refreshError, !later && !leadPending)}>
+          <div className="mt-6 divide-y divide-line border-y border-line">
             {selected.map((r) => (
-              <ToolRow key={r.provider} row={r} isReady={ready(r)} open={open.includes(r.provider)} client={client}
+              <ToolRow key={r.provider} row={r} lead={r.provider === lead} isReady={ready(r)} open={open.includes(r.provider)} client={client}
                 install={installs[r.provider]} skipped={skipped.includes(r.provider)}
                 onOpen={() => setOpen((all) => all.includes(r.provider) ? all.filter((p) => p !== r.provider) : [...all, r.provider])}
                 onInstallAgain={() => void start(r.provider)}
@@ -620,10 +640,10 @@ export function Onboarding({ client, providers, openUrl, pickFolder, onDone }: O
       );
     }
     case "permissions":
-      return <Permissions client={client} onNext={() => setStep("project")} onBack={() => setStep("provider-signin")} onTools={() => setStep("connect")} />;
+      return <Permissions client={client} results={results} onNext={(applied) => { if (applied) setLevel(applied); setStep("project"); }} onBack={() => setStep("provider-signin")} onTools={() => setStep("connect")} />;
     case "project":
       return (
-        <Project client={client} pickFolder={pickFolder} openUrl={openUrl} ready={finished}
+        <Project client={client} pickFolder={pickFolder} openUrl={openUrl} ready={finished} results={results} onBack={() => setStep("permissions")}
           onPicked={(repo) => picked(repo.repo_root)} onStarted={(root, repo) => onDone({ screen: "session", root, repo, launched: true })} />
       );
   }
