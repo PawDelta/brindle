@@ -383,12 +383,12 @@ function Board({ docs, unavailable, localIds, queue, records: read, questionSour
   }, [focus]);
   const owned = (d: AnalysisDoc) => {
     const record = records.get(d.id);
-    const ownership = record?.design?.ownership;
-    // A never-shared plan's Mark shipped is this Mac's, unless the Library already offers the same move.
-    const ship = shipCall(d, archiveClient);
-    const shipHere = !!ship && !(means && ownership?.can?.move?.includes(ship.to));
-    const archive = shipHere || archiveCall(d, archiveClient)
-      ? <>{shipHere && <PlanShipAction doc={d} client={archiveClient} />}<PlanArchiveAction doc={d} client={archiveClient} /></> : undefined;
+    const shipsHere = !!shipCall(d, archiveClient);
+    // A never-shared plan is marked shipped on this Mac: the Library's own move on its saved copy isn't offered too.
+    const held = record?.design?.ownership;
+    const ownership = shipsHere && held?.can ? { ...held, can: { ...held.can, move: [] } } : held;
+    const archive = shipsHere || archiveCall(d, archiveClient)
+      ? <><PlanShipAction doc={d} client={archiveClient} /><PlanArchiveAction doc={d} client={archiveClient} /></> : undefined;
     if (!means || !ownership) return { footer: archive };
     // Only an approved, building or shipped plan has an owner to show; any other keeps the actions `can` allows.
     const stage = stageOf(d.id, queue, record);

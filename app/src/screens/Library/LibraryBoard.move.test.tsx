@@ -148,19 +148,20 @@ it("offers no move, and no empty footer, when the viewer may not move the card",
 });
 
 it.each([
-  ["its own row", (phase: "building" | "shipped") => ({ latest_version: 2, draft: { repo: "/r", session: "s", phase } }), 2],
-  ["its saved copy's row, whose version is the Library's", (phase: "building" | "shipped") => ({ latest_version: 5, plan_phase: phase }), undefined],
-])("marks a never-shared plan shipped, and moves it back, from %s", async (_row, row, version) => {
+  ["its own row", (phase: "building" | "shipped") => ({ latest_version: 2, draft: { repo: "/r", session: "s", phase } })],
+  ["its saved copy's row, whose Library offers a move too", (phase: "building" | "shipped") => ({ latest_version: 5, plan_version: 2, plan_phase: phase })],
+])("marks a never-shared plan shipped, and moves it back, from %s", async (_row, row) => {
   let phase: "building" | "shipped" = "building";
-  const d = daemon(APPROVED, { ownership: undefined, sign_offs: [] });
+  const d = daemon(APPROVED);
   d.client.docs.mockImplementation(async () => ({ docs: [{ ...docs[0], local_plan_id: "v_1", ...row(phase) }] }));
   const shipPlan = vi.fn(async (id: string, to: "approved" | "shipped", shown?: number) => {
-    if (id !== "v_1" || (to === "shipped" && shown !== version)) throw new Error("not the plan shown");
+    if (id !== "v_1" || (to === "shipped" && shown !== 2)) throw new Error("not the plan shown");
     phase = to === "shipped" ? "shipped" : "building";
   });
   render(<DocsView client={{ ...d.client, shipPlan } as unknown as DocsClient & DaemonClient} queue={docQueue([])} />);
   await waitFor(() => expect(column()).toBe("building"));
 
+  expect(card().querySelector("[data-action=move-shipped]")).toBeNull();
   press("ship-shipped");
   await waitFor(() => expect(column()).toBe("shipped"));
   press("ship-approved");

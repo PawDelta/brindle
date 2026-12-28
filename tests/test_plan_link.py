@@ -201,7 +201,7 @@ def test_a_never_shared_plan_ships_moves_back_and_a_link_clears_the_mark(db, ses
     def listed_phase():
         with TestClient(build_app(TOKEN), headers=AUTH) as app:
             docs = app.get("/v1/analysis-docs", params={"drafts": "true", "scope": "user"}).json()["docs"]
-        return [d["draft"]["phase"] if "draft" in d else (d["doc_id"], d.get("plan_phase"))
+        return [d["draft"]["phase"] if "draft" in d else (d["doc_id"], d.get("plan_phase"), d.get("plan_version"))
                 for d in docs if d["doc_id"] in (pid, "doc_private")]
 
     def shipped_at():
@@ -230,14 +230,17 @@ def test_a_never_shared_plan_ships_moves_back_and_a_link_clears_the_mark(db, ses
     assert listed_phase() == ["building"]              # nor while it is built
     db.conn.execute("UPDATE plans SET library_doc_id='doc_private' WHERE id=?", (pid,))
     saved.append(copy)
-    assert listed_phase() == [("doc_private", "building")]      # its saved copy, with its folder and shares, says so
+    assert listed_phase() == [("doc_private", "building", 1)]   # its saved copy, with its folder and shares, says so
+    db.conn.execute("UPDATE plan_versions SET state='approved' WHERE plan_id=?", (pid,))
+    assert listed_phase() == [("doc_private", "approved", 1)]   # approved, not being built: it can be marked shipped too
+    db.conn.execute("UPDATE plan_versions SET state='building' WHERE plan_id=?", (pid,))
 
     assign(monkeypatch, "other", pid, "schema")
     assert started == ["schema"]
     assert po.ship(db, pid, "shipped")["phase"] == "shipped"       # allowed while its build runs
     assert listed_phase() == ["shipped"]
     copy["shared_with"] = [{"kind": "team", "id": "t1"}]        # shared from the Library: that row must stay
-    assert listed_phase() == [("doc_private", "shipped")]
+    assert listed_phase() == [("doc_private", "shipped", 1)]
     assert po.ship(db, pid, "approved")["phase"] == "building"     # its work started
 
     po.ship(db, pid, "shipped")

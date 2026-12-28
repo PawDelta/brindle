@@ -34,8 +34,7 @@ export function shipCall(doc: AnalysisDoc, client?: PlanArchiveClient): { to: "a
   if (!id || doc.archived || !client?.shipPlan) return null;
   if (phase === "shipped") return { to: "approved", run: () => client.shipPlan!(id, "approved") };
   if (phase !== "approved" && phase !== "building") return null;
-  // A draft row's version is this Mac's own; a saved copy's is the Library's count, which isn't the plan's.
-  return { to: "shipped", run: () => client.shipPlan!(id, "shipped", doc.draft ? doc.latest_version : undefined) };
+  return { to: "shipped", run: () => client.shipPlan!(id, "shipped", doc.draft ? doc.latest_version : doc.plan_version) };
 }
 
 export function PlanArchiveAction({ doc, client }: { doc: AnalysisDoc; client?: PlanArchiveClient }) {

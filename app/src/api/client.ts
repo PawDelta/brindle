@@ -1028,8 +1028,10 @@ export interface AnalysisDoc {
   kept_plan_id?: string;
   /* Origin of a plan filed or shared from this Mac. */
   plan_repo?: string;
-  /* The phase of the never-shared plan of this Mac that this is the saved copy of, while it is building or shipped. */
+  /* The phase of the never-shared plan of this Mac that this is the saved copy of, once it is approved, and
+     the plan's latest version on this Mac (`latest_version` is the Library's count). */
   plan_phase?: Plan["phase"];
+  plan_version?: number;
   /* The plan is kept on this device and has no server copy to put in a folder. */
   local_only?: boolean;
   /* The caller's effective grants, computed by the Library. */
