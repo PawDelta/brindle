@@ -38368,6 +38368,10 @@
       "path": "/v1/visuals/{id}/keep"
     },
     {
+      "method": "GET",
+      "path": "/v1/visuals/{id}/linked"
+    },
+    {
       "method": "WS",
       "path": "/v1/visuals/{id}/live"
     },

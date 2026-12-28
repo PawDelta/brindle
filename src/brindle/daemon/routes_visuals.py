@@ -376,6 +376,12 @@ def visual_page(db: DB, request: Request) -> Path:
     return visuals.page(db, request.path_params["id"], request.path_params["n"])
 
 
+@_json
+def linked_visual(db: DB, request: Request) -> Any:
+    visuals.require_enabled()
+    return visuals.to_dto(db, visuals.linked(db, request.path_params["id"], request.query_params.get("session")))
+
+
 def answer(db: DB, params: dict, body: dict) -> Any:
     visuals.require_enabled()
     visuals.require_kept_visual_owner(db, params["id"])
@@ -1862,6 +1868,7 @@ ROUTES = [
     Route("/v1/sessions/{id:path}/visual-offer", _endpoint(resolve_offer), methods=["POST"]),
     Route("/v1/sessions/{id:path}/visuals", session_visuals),
     Route("/v1/visuals/{id}/r/{n}", visual_page),
+    Route("/v1/visuals/{id}/linked", linked_visual),
     Route("/v1/visuals/{id}/answer", _endpoint(answer), methods=["POST"]),
     Route("/v1/visuals/{id}/dismiss", _endpoint(dismiss), methods=["POST"]),
     Route("/v1/visuals/{id}/keep", _endpoint(keep), methods=["POST"]),

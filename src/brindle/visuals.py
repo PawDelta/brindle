@@ -1451,6 +1451,38 @@ def require_kept_visual_owner(db: DB, visual_id: str) -> None:
         raise ServiceError("not_found", "no such visual", 404)
 
 
+def _session_owner(db: DB, root_id: str | None) -> str | None:
+    """The account session ``root_id`` is recorded under; None when that isn't known.
+    Removing a session drops its record, and then only the plans it left name its account."""
+    row = db.conn.execute("SELECT s.owner FROM agents a LEFT JOIN supervisor_accounts s ON s.agent_id=a.id"
+                          " WHERE a.id=?", (root_id,)).fetchone()
+    if row is not None:
+        return row["owner"]
+    owners = db.conn.execute("SELECT DISTINCT owner FROM plans WHERE root_id=? AND rev>0", (root_id,)).fetchall()
+    return owners[0]["owner"] if len(owners) == 1 else None
+
+
+def linked(db: DB, visual_id: str, source_root: str | None) -> dict:
+    """The visual a link in session ``source_root`` names, wherever on this machine it was published.
+    Both sessions must be recorded under the account signed in now, and neither locked to another
+    identity. Every refusal is the same 404, so it never says whether the visual exists."""
+    from brindle.pro import shared_docs
+
+    account = shared_docs.account()
+    try:
+        v = get(db, visual_id)
+        roots = (source_root, v["root_id"])
+        if account and all(_session_owner(db, root) == account for root in roots):
+            for root in roots:
+                _unlocked(root)
+            require_kept_visual_owner(db, visual_id)
+            return v
+    except ServiceError as e:
+        if e.http_status not in (403, 404):
+            raise
+    raise ServiceError("not_found", "this visual isn't available", 404)
+
+
 def _defer_unarchived(db: DB, visual_id: str) -> bool:
     """Under the deletion transaction, protect every source still needed by the bookmark."""
     row = db.conn.execute(

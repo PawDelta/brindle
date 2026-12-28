@@ -7,9 +7,10 @@ import pytest
 from mcp.server.mcpserver.exceptions import ToolError
 from starlette.testclient import TestClient
 
-from brindle import agents, bus, claude_scratch, git, identity_lock, mcp_server, providers, visual_offers, visuals
+from brindle import agents, bus, claude_scratch, git, identity_lock, mcp_server, plans, providers, visual_offers, visuals
 from brindle.daemon.app import build_app
 from brindle.db import Agent, Workspace
+from brindle.pro import doc_questions, shared_docs
 from brindle.service import inbox
 from brindle.service.errors import ServiceError
 
@@ -697,6 +698,92 @@ def test_a_page_is_served_only_for_known_revisions_and_with_the_csp(db, session,
     if status == 200:
         assert got.text == "<p>page</p>"
         assert got.headers["content-security-policy"] == visuals.CSP
+
+
+@pytest.fixture
+def linked_from(db, session, tmp_path, monkeypatch):
+    """A second session of the signed-in account ("me"), whose chat links to the first one's visuals."""
+    ws, boss, _ = session
+    repo = str(tmp_path / "other-repo")
+    db.add_workspace(Workspace("ws2", repo, "main", "main", "main", None, repo, None, "brindle-ws2", time.time()))
+    source = Agent("reader", "ws2", "supervisor", "claude", None, "interactive", "idle", "%3", None, time.time(),
+                   headless=1)
+    db.add_agent(source)
+    monkeypatch.setattr(shared_docs, "account", lambda store=None: "me")
+    for root in (boss, source):
+        doc_questions.remember_session(db, root, owner="me")
+    return source
+
+
+@pytest.mark.parametrize("ended", [
+    pytest.param(False, marks=pytest.mark.variant("the feature: a link to a kept visual in another live session opens")),
+    pytest.param(True, marks=pytest.mark.variant("removing a session drops its account record; its plan still names it")),
+])
+def test_linked_visual_opens_from_another_of_the_persons_sessions(db, session, client, linked_from, ended):
+    ws, boss, _ = session
+    v = visuals.publish(db, boss, "Sketch", "<p>sketch</p>", "Which?", OPTIONS)
+    visuals.keep(db, v["id"])
+    if ended:       # the plan its session leaves behind keeps the visual, and says whose it is
+        plans.propose(db, boss, f"# Plan\n\n[Sketch](brindle://visual/{v['id']})")
+        db.delete_workspace(ws.id)
+
+    got = client.get(f"/v1/visuals/{v['id']}/linked", params={"session": linked_from.id})
+
+    assert got.status_code == 200
+    assert got.json() == visuals.to_dto(db, visuals.get(db, v["id"]))
+    assert (got.json()["session"], got.json()["kept"]) == (boss.id, True)
+
+
+@pytest.mark.parametrize("case", [pytest.param(case, marks=pytest.mark.variant(why)) for case, why in {
+    "source missing": "a request that names no session must not skip the source check",
+    "source unknown": "an id no session here has",
+    "source is a worker": "only a session's root is a source",
+    "source owner unknown": "a session with no recorded account must not count as the reader's",
+    "source owner differs": "another account's session on this machine",
+    "target owner unknown": "a visual whose session has no recorded account",
+    "target owner differs": "a visual in another account's session",
+    "signed out": "no account must not match a session with no recorded account",
+    "source locked": "the source belongs to another Claude identity",
+    "target locked": "the lock's own 403 would say the visual exists and whose it is",
+    "only a bookmark left": "a kept copy whose session is gone has no recorded owner",
+    "kept by another account's plan": "a removed session's plan names another account",
+}.items()])
+def test_linked_visual_refusals_do_not_say_the_visual_exists(db, session, client, linked_from, monkeypatch, case):
+    ws, boss, worker = session
+    v = visuals.publish(db, boss, "Sketch", "<p>sketch</p>")
+    params = {"session": linked_from.id}
+    changed = boss.id if case.startswith("target") else linked_from.id
+    if case == "source missing":
+        params = {}
+    elif case == "source unknown":
+        params = {"session": "nobody"}
+    elif case == "source is a worker":
+        params = {"session": worker.id}
+    elif case.endswith("owner unknown"):
+        db.conn.execute("DELETE FROM supervisor_accounts WHERE agent_id=?", (changed,))
+    elif case.endswith("owner differs"):
+        db.conn.execute("UPDATE supervisor_accounts SET owner='other' WHERE agent_id=?", (changed,))
+    elif case == "signed out":
+        monkeypatch.setattr(shared_docs, "account", lambda store=None: None)
+        db.conn.execute("DELETE FROM supervisor_accounts")
+    elif case.endswith("locked"):
+        monkeypatch.setattr(identity_lock, "locked_by", lambda root: "Acme" if root == changed else None)
+    elif case == "only a bookmark left":
+        visuals.keep(db, v["id"])
+        db.delete_workspace(ws.id)
+        assert visuals.get_kept(db, v["id"])["id"] == v["id"]
+    else:
+        db.conn.execute("UPDATE supervisor_accounts SET owner='other' WHERE agent_id=?", (boss.id,))
+        plans.propose(db, boss, f"# Plan\n\n[Sketch](brindle://visual/{v['id']})")
+        db.delete_workspace(ws.id)
+        assert visuals.get(db, v["id"])["id"] == v["id"]
+
+    refused = client.get(f"/v1/visuals/{v['id']}/linked", params=params)
+    never_existed = client.get("/v1/visuals/v_000000000000/linked", params=params)
+
+    assert refused.status_code == never_existed.status_code == 404
+    assert refused.json()["error"]["code"] == "not_found"
+    assert refused.json() == never_existed.json()
 
 
 @pytest.mark.variant("incident: staff build 96 shipped visuals hidden because nothing set the old opt-in flag")
