@@ -3658,6 +3658,7 @@ def set_doc_archived(db: DB, doc_id: str, archived: bool, *, repo: str | None = 
 
     # Both server actions check access themselves, independently of rendering the plan.
     row = local_plan(kept or {}) if kept is not None or not archived else None
+    read = False      # whether the server has let us read the doc: a local link alone says nothing about that
     if (not archived and row is None and kept is None
             and db.conn.execute("SELECT 1 FROM plan_archives LIMIT 1").fetchone()):
         # A saved copy can outlive its direct link. Resolve its source before changing either
@@ -3684,6 +3685,7 @@ def set_doc_archived(db: DB, doc_id: str, archived: bool, *, repo: str | None = 
             else:
                 raise
         row = local_plan(doc)
+        read = True
     on_server = False
     if server_id:
         try:
@@ -3693,7 +3695,7 @@ def set_doc_archived(db: DB, doc_id: str, archived: bool, *, repo: str | None = 
             refused = e.__cause__
             if not (isinstance(refused, Refused) and refused.keeps_no_archive):
                 raise
-            if kept is None and row is None:     # a row already found came from a read that worked
+            if kept is None and not read:
                 # Confirm readability before treating a missing route as an older server.
                 row = local_plan(docs_api("GET", _doc_path({"id": doc_id}), repo=repo))
                 if row is None:
