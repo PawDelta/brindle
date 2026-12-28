@@ -1239,6 +1239,35 @@ def test_sent_back_plan_leaves_the_author_inbox_until_revised(db, session, monke
     assert cards() == {plan_card, reviewer_card}
 
 
+@pytest.mark.variant("A truncated owner tag can hide only the publishing session and pause it on the next snapshot")
+def test_plan_revision_sidebar_rejects_partial_owner(db, session, tmp_path, monkeypatch):
+    from brindle import tmux
+
+    boss, _ = session
+    monkeypatch.setattr(agents, "flush", lambda db, agent_id: None)
+    visual_offers.person_spoke(db, boss, "Make a planning doc.")
+    plan_id = plans.propose(db, boss, PLAN)["id"]
+    plans.decide(db, plan_id, 1, False, note="Explain the rollout.", approval=PERSON_IN_APP)
+    listing = "@1\t%1\t0\t\t\tboss\t\t1\n"
+    monkeypatch.setattr(tmux, "_tmux", lambda *a, **kw: SimpleNamespace(returncode=0, stdout=listing))
+    with TestClient(build_app(TOKEN), headers=AUTH) as client:
+        def sessions():
+            return client.get("/v1/sessions", params={"repo": str(tmp_path)})
+
+        assert [row["id"] for row in sessions().json()] == [boss.id]
+        plans.propose(db, boss, PLAN + "\n\nOne org first.", plan_id=plan_id)
+        db.update_agent(boss.id, status_since=time.time() - 120)
+        complete = listing
+        listing = listing[:listing.index("boss") + 2]
+        # Failed reads preserve the existing sidebar. A successful empty list removes it.
+        rows = sessions()
+        snapshot = client.get("/v1/snapshot", params={"repo": str(tmp_path)})
+        assert rows.status_code == 503, rows.json()
+        assert snapshot.status_code == 503
+        listing = complete
+        assert [(r["id"], r["status"]) for r in sessions().json()] == [(boss.id, "idle")]
+
+
 def test_plan_is_ready_when_the_person_asks_and_the_first_proposal_fills_it(db, session):
     from brindle.service import inbox
 

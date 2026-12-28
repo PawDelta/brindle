@@ -1050,8 +1050,9 @@ def list_panes(server: object = _THIS_SERVER) -> PaneSnapshot:
     they are unique. Within one session, use ``tagged_panes``, and give
     ``pane_session`` and the like a session-qualified target."""
     result = PaneSnapshot(current_server() if server is _THIS_SERVER else server)  # type: ignore[arg-type]
-    fmt = "\t".join(["#{window_id}", "#{pane_id}", "#{pane_dead}", "#{pane_dead_status}",
-                     "#{pane_dead_signal}", *(f"#{{{k}}}" for k in PANE_TAGS), "#{window_activity}"])
+    columns = ["#{window_id}", "#{pane_id}", "#{pane_dead}", "#{pane_dead_status}",
+               "#{pane_dead_signal}", *(f"#{{{k}}}" for k in PANE_TAGS), "#{window_activity}"]
+    fmt = "\t".join(columns)
     result.read_at = time.monotonic()
     try:
         proc = _tmux("list-panes", "-a", "-F", fmt, check=False, server=server)
@@ -1070,8 +1071,8 @@ def list_panes(server: object = _THIS_SERVER) -> PaneSnapshot:
                            result.outcome)
     for line in proc.stdout.splitlines():
         fields = line.split("\t")
-        if len(fields) < 5 or fields[2].strip() not in ("0", "1"):
-            # A cut-off listing says nothing about panes missing from its tail.
+        if len(fields) != len(columns) or fields[2].strip() not in ("0", "1"):
+            # A partial owner tag would override the database's full pane claim.
             raise PanesUnknown(f"incomplete tmux pane listing: {result.outcome}", result.outcome)
         window_id, pane_id, dead, status, sig, *values = fields
         alive = dead.strip() == "0"
@@ -1083,9 +1084,9 @@ def list_panes(server: object = _THIS_SERVER) -> PaneSnapshot:
         tags = {k: v for k, v in zip(PANE_TAGS, values) if v}
         if tags:
             result.tags[pane_id] = tags
-        if (len(values) > len(PANE_TAGS) and values[len(PANE_TAGS)].strip().isdigit()
+        if (values[-1].strip().isdigit()
                 and not isinstance(DIALECT, Psmux)):    # its window_activity never moves: unknown here (window_activity)
-            result.activity[pane_id] = float(values[len(PANE_TAGS)])
+            result.activity[pane_id] = float(values[-1])
     return result
 
 

@@ -22,10 +22,10 @@ def test_dead_pane_exits_are_read_as_tmux_prints_them(monkeypatch):
     #{pane_dead_signal} only for one a signal killed: tmux's sig2name prints
     sys_signame's "term" on macOS, the number where there are no names."""
     out = "\n".join([
-        "@1\t%1\t1\t143\t\t\t",      # a wrapper shell that exited 128 + SIGTERM
-        "@2\t%2\t1\t\tterm\t\t",     # the CLI itself, killed: macOS
-        "@3\t%3\t1\t\t15\t\t",       # the same on Linux
-        "@4\t%4\t1\t\tzzz\t\t",      # a name Python doesn't know
+        "@1\t%1\t1\t143\t\t\t\t",      # a wrapper shell that exited 128 + SIGTERM
+        "@2\t%2\t1\t\tterm\t\t\t",     # the CLI itself, killed: macOS
+        "@3\t%3\t1\t\t15\t\t\t",       # the same on Linux
+        "@4\t%4\t1\t\tzzz\t\t\t",      # a name Python doesn't know
         "@5\t%5\t0\t\t\tabc\t\t1700000000",      # alive, an agent's, its window's last output
     ]) + "\n"
     monkeypatch.setattr(tmux, "_tmux", lambda *a, **k: SimpleNamespace(returncode=0, stdout=out))
