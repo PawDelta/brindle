@@ -39,7 +39,7 @@ describe("Onboarding", () => {
   it("keeps an installed tool unready before sign-in and can sign it in during another install", async () => {
     const daemon = new FakeDaemon({ account: SIGNED_IN, providers: freshProviders({ codex: { path: "/opt/homebrew/bin/codex", version: "0.46.0", signed_in: false } }) });
     daemon.deferInstall = true;
-    launch(daemon);
+    const { openUrl } = launch(daemon);
     await step("connect");
     fireEvent.click(screen.getByRole("checkbox", { name: /Claude Code/ }));
     fireEvent.click(screen.getByRole("button", { name: "Install Claude Code" }));
@@ -55,9 +55,44 @@ describe("Onboarding", () => {
     await waitFor(() => expect(daemon.requests.find((r) => r.path === "/providers/codex/login")?.body).toEqual({ method: "device" }));
     await waitFor(() => expect(within(codex).getByTestId("onb-provider-signin").getAttribute("data-phase")).toBe("waiting"));
     expect(within(codex).getByRole("button", { name: "Cancel" })).toBe(signIn);
+    const login = daemon.actions.find((a) => a.kind === "login codex")!;
+    daemon.print(login.id, "\r\n1. Open this URL in your browser\r\n   https://auth.openai.com/codex/device\r\n2. Enter this one-time code (expires in 15 minutes)\r\n   ABCD-12345\r\n");
+    expect(await within(codex).findByText("ABCD-12345")).toBeTruthy();
+    expect(within(codex).queryByRole("textbox", { name: "Code from the browser" })).toBeNull();
+    fireEvent.click(within(codex).getByRole("button", { name: "Open browser" }));
+    expect(openUrl).toHaveBeenCalledWith("https://auth.openai.com/codex/device");
     daemon.signInProvider("codex");
     await waitFor(() => expect(codex.getAttribute("data-ready")).toBe("true"));
     expect(install.getAttribute("data-state")).toBe("running");
+  });
+
+  it("keeps the saved sign-in ready after closing an unsaved API key choice", async () => {
+    const daemon = new FakeDaemon({ account: SIGNED_IN, providers: freshProviders({ codex: { path: "/opt/homebrew/bin/codex", version: "0.46.0", signed_in: false } }) });
+    launch(daemon);
+    await step("connect");
+    fireEvent.click(screen.getByRole("button", { name: "Continue" }));
+    const codex = await screen.findByTestId("onb-tool-codex");
+    fireEvent.click(within(codex).getByRole("button", { name: "Sign in with ChatGPT" }));
+    await waitFor(() => expect(within(codex).getByTestId("onb-provider-signin").getAttribute("data-phase")).toBe("waiting"));
+    daemon.signInProvider("codex");
+    await waitFor(() => expect(within(codex).getByRole("button", { name: "Close" })).toHaveProperty("disabled", false));
+    fireEvent.click(within(codex).getByRole("radio", { name: "API key" }));
+    await within(codex).findByLabelText("Paste your key");
+    fireEvent.click(within(codex).getByRole("button", { name: "Close" }));
+    expect(codex.getAttribute("data-ready")).toBe("true");
+    fireEvent.click(within(codex).getByRole("button", { name: "Change" }));
+    expect(within(codex).queryByRole("button", { name: "Sign in with ChatGPT" })).toBeNull();
+    expect(within(codex).getByRole("radio", { name: "ChatGPT plan" }).getAttribute("aria-checked")).toBe("true");
+  });
+
+  it("opens standalone permissions without navigation into tools when a CLI is already signed in", async () => {
+    const daemon = new FakeDaemon({ account: SIGNED_IN, providers: freshProviders({ claude: { path: "/home/u/.local/bin/claude", version: "2.1.47", signed_in: true } }) });
+    launch(daemon);
+    await step("permissions");
+    expect(screen.queryByRole("navigation", { name: "Setup" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Back" })).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Continue with Autonomous" }));
+    await waitFor(() => expect(sidebar()).toBeTruthy());
   });
 
   it("step_count: first launch through account sign-in, provider setup, permissions and project selection", async () => {
@@ -463,9 +498,9 @@ describe("Onboarding", () => {
 
     daemon.exitAction(runs()[2].id, "Login cancelled.");
     await waitFor(() => expect(phase()).toBe("failed"));
+    expect(screen.getByRole("button", { name: "Sign in later" })).toHaveProperty("disabled", false);
     restart();
     await fresh(4);
-    fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
     fireEvent.click(screen.getByRole("button", { name: "Sign in later" }));
     await step("permissions");
   });

@@ -7,8 +7,9 @@ import { quiet } from "../../components/ui";
 
 const steps = [["connect", "Tools"], ["provider-signin", "Sign in"], ["permissions", "Permissions"], ["project", "Project"]];
 
-export function Frame({ step, narrow = false, kicker, title, lede, count, footer, footerNote, onBack, children }: {
+export function Frame({ step, standalone = false, narrow = false, kicker, title, lede, count, footer, footerNote, onBack, onTools, children }: {
   step: string;
+  standalone?: boolean;
   narrow?: boolean;
   kicker?: string;
   title: string;
@@ -17,9 +18,10 @@ export function Frame({ step, narrow = false, kicker, title, lede, count, footer
   footer?: ReactNode;
   footerNote?: ReactNode;
   onBack?(): void;
+  onTools?(): void;
   children: ReactNode;
 }) {
-  const current = steps.findIndex(([id]) => id === step);
+  const current = standalone ? -1 : steps.findIndex(([id]) => id === step);
   const column = `mx-auto w-full px-s2 sm:px-s3 ${narrow ? "max-w-[560px]" : "max-w-[688px]"}`;
   const heading = useRef<HTMLHeadingElement>(null);
   useEffect(() => {
@@ -35,8 +37,9 @@ export function Frame({ step, narrow = false, kicker, title, lede, count, footer
               {steps.map(([id, label], i) => {
                 const style = `flex h-8 items-center gap-1 rounded px-1 text-sm sm:gap-s1 sm:px-s1 ${i === current ? "bg-here text-ink" : "text-ink-3"}`;
                 const content = <><span aria-hidden className={i < current ? "text-pass" : "font-mono"}>{i < current ? "✓" : i + 1}</span>{label}</>;
-                return <li key={id}>{i === current - 1 && onBack ? (
-                  <button type="button" className={`${style} w-full hover:bg-here`} onClick={onBack}>{content}</button>
+                const go = i === current - 1 ? onBack : i === 0 && current > 1 ? onTools : undefined;
+                return <li key={id}>{go ? (
+                  <button type="button" className={`${style} w-full hover:bg-here`} onClick={go}>{content}</button>
                 ) : <span className={style} aria-current={i === current ? "step" : undefined}>{content}</span>}</li>;
               })}
             </ol>
@@ -59,7 +62,7 @@ export function Frame({ step, narrow = false, kicker, title, lede, count, footer
           <footer className="shrink-0 border-t border-line [scrollbar-gutter:stable_both-edges]">
             <div className={`${column} grid h-[88px] grid-cols-[minmax(0,1fr)_auto] grid-rows-[1fr_32px] items-center gap-x-s1 py-s1 sm:h-15 sm:grid-cols-[72px_minmax(0,1fr)_auto] sm:grid-rows-1`}>
               <div className="col-start-1 row-start-2 sm:row-start-1">
-                {current > 0 && <button type="button" className={quiet} disabled={!onBack} onClick={onBack}>Back</button>}
+                {onBack && <button type="button" className={quiet} onClick={onBack}>Back</button>}
               </div>
               <div className="col-span-2 col-start-1 row-start-1 text-xs text-ink-3 sm:col-span-1 sm:col-start-2">{footerNote}</div>
               <div className="col-start-2 row-start-2 sm:col-start-3 sm:row-start-1">{footer}</div>

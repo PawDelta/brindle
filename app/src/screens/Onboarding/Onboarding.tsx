@@ -124,14 +124,14 @@ const LOGIN_OPTIONS: Record<string, { label: string; action: string; detail: str
     { label: "With a code", action: "Get a code", detail: "Enter the code shown by Codex on the sign-in page.", method: "device" },
   ],
   antigravity: [
-    { label: "Google account", action: "Sign in with Google", detail: "Uses your Google account." },
+    { label: "Google account", action: "Sign in with Google", detail: "Uses your Google account. Antigravity shares its settings with your copy in ~/.gemini." },
   ],
 };
 
 const toolLine = "flex min-h-13 items-center gap-s1 py-1 sm:gap-s2";
 const rowAction = `${button} w-[76px] shrink-0 justify-center px-1`;
 
-function ToolSignIn({ row, option, prepare, check, openUrl, onActive, locked }: {
+function ToolSignIn({ row, option, prepare, check, openUrl, onActive, locked, isReady, startedBefore }: {
   row: ProviderInstalled;
   option: (typeof LOGIN_OPTIONS)[string][number];
   prepare(): Promise<boolean>;
@@ -139,20 +139,28 @@ function ToolSignIn({ row, option, prepare, check, openUrl, onActive, locked }: 
   openUrl: OpenUrl;
   onActive(active: boolean): void;
   locked: boolean;
+  isReady: boolean;
+  startedBefore(): boolean;
 }) {
-  const { phase, link: tab, start, answer, cancel, pane, views, fitReader } = useProviderSignIn({ provider: row.provider, check, details: false });
+  const { phase, link: tab, deviceCode, start, answer, cancel, pane, views, fitReader } = useProviderSignIn({ provider: row.provider, check, details: false });
   const [code, setCode] = useState("");
   const [details, setDetails] = useState(false);
   const [copied, setCopied] = useState(false);
   const [preparing, setPreparing] = useState(false);
+  const [changing, setChanging] = useState(false);
+  const confirmed = phase.kind === "done" || (phase.kind === "idle" && isReady && !changing);
+  useEffect(() => { if (phase.kind === "done") setChanging(false); }, [phase.kind]);
   const active = preparing || (phase.kind !== "idle" && phase.kind !== "done");
-  useEffect(() => onActive(active), [active, onActive]);
+  useEffect(() => {
+    onActive(active && phase.kind !== "failed");
+    return () => onActive(false);
+  }, [active, phase.kind, onActive]);
   const terminal = "terminal" in phase ? phase.terminal : null;
   const begin = async (again = false) => {
     setPreparing(true);
     setCopied(false);
     try {
-      if (await prepare()) await start(again, option.method);
+      if (await prepare()) await start(startedBefore() || again, option.method);
     } finally {
       setPreparing(false);
     }
@@ -163,17 +171,24 @@ function ToolSignIn({ row, option, prepare, check, openUrl, onActive, locked }: 
         e.preventDefault();
         if (phase.kind === "code" && code.trim()) void answer(phase.terminal, code.trim()).then((sent) => sent && setCode(""));
       }}>
-        {phase.kind === "idle" ? <span>{option.detail}</span>
-          : phase.kind === "done" ? <span className="text-pass">Signed in</span>
+        {confirmed ? <span className="text-pass">Signed in</span>
+          : phase.kind === "idle" ? <span>{option.detail}</span>
           : phase.kind === "failed" ? <span className="text-fail" role="alert">{plain(phase.message)}</span>
           : phase.kind === "code" ? <input className={field} aria-label="Code from the browser" placeholder={phase.prompt} value={code} onChange={(e) => setCode(e.target.value)} />
           : phase.kind === "choose" ? <span>{phase.question}</span>
+          : deviceCode && option.method === "device" ? <span>Enter <strong className="select-all font-mono">{deviceCode}</strong> on the sign-in page.</span>
           : <span className="inline-flex items-center gap-s1" role="status"><Spinner />{phase.kind === "checking" ? "Confirming your sign-in…" : option.method === "device" ? "Waiting for device sign-in…" : "Waiting for the browser…"}</span>}
         <button type={phase.kind === "code" ? "submit" : "button"}
-          className={`${active && phase.kind !== "failed" && phase.kind !== "code" ? button : mainTone} h-8`}
-          disabled={locked || preparing || phase.kind === "starting" || phase.kind === "done" || (phase.kind === "code" && !code.trim())}
-          onClick={phase.kind === "code" ? undefined : () => active && phase.kind !== "failed" ? cancel() : void begin(active)}>
-          {phase.kind === "code" ? "Submit code" : phase.kind === "done" ? "Signed in" : phase.kind === "failed" ? "Try again" : active ? "Cancel" : option.action}
+          className={`${confirmed || (active && phase.kind !== "failed" && phase.kind !== "code") ? button : mainTone} h-8`}
+          disabled={locked || preparing || phase.kind === "starting" || (phase.kind === "code" && !code.trim())}
+          onClick={phase.kind === "code" ? undefined : () => {
+            if (confirmed) {
+              setChanging(true);
+              cancel();
+            } else if (active && phase.kind !== "failed") cancel();
+            else void begin(active);
+          }}>
+          {phase.kind === "code" ? "Submit code" : confirmed ? "Change" : phase.kind === "failed" ? "Try again" : active ? "Cancel" : option.action}
         </button>
       </form>
       {phase.kind === "choose" && <div className="flex flex-wrap gap-s1">{phase.choices.map((choice) => (
@@ -193,7 +208,7 @@ function ToolSignIn({ row, option, prepare, check, openUrl, onActive, locked }: 
   );
 }
 
-function ToolSetup({ client, row, method, connection, error, keys, openUrl, lock, choose, check, onConnection, onActive }: {
+function ToolSetup({ client, row, method, connection, error, keys, openUrl, lock, choose, check, onConnection, onActive, isReady, startedBefore }: {
   client: DaemonClient;
   row: ProviderInstalled;
   method: Method | null;
@@ -205,6 +220,8 @@ function ToolSetup({ client, row, method, connection, error, keys, openUrl, lock
   choose(method: Method): Promise<boolean>;
   check(): Promise<boolean>;
   onConnection(connection: ProviderConnection): void;
+  isReady: boolean;
+  startedBefore(): boolean;
   onActive(active: boolean): void;
 }) {
   const f = factsOf(row);
@@ -214,14 +231,18 @@ function ToolSetup({ client, row, method, connection, error, keys, openUrl, lock
   const opencode = row.provider === "opencode";
   const cloud = !!connection?.clouds?.length;
   const options = LOGIN_OPTIONS[row.provider] ?? [{ label: "Browser sign-in", action: "Sign in", detail: `Sign in through ${f.name}'s CLI.` }];
-  const current = method ?? "sign_in";
+  const [draft, setDraft] = useState<Method | null>(null);
+  const current = draft ?? method ?? "sign_in";
   const busy = lock.busy || active;
   const onLoginActive = useCallback((value: boolean) => {
     setActive(value);
     onActive(value);
   }, [onActive]);
   const select = async (next: Method, i = 0) => {
-    if (await choose(next)) setLogin(i);
+    if (await choose(next)) {
+      setDraft(next === "sign_in" ? null : next);
+      setLogin(i);
+    }
   };
   return (
     <div className="flex flex-col gap-s1 pb-s1 text-sm sm:pl-[36px]">
@@ -236,7 +257,7 @@ function ToolSetup({ client, row, method, connection, error, keys, openUrl, lock
         setModel(next);
         if (next.cloud && cloud) void select("cloud");
       }} />}
-      {current === "sign_in" && <ToolSignIn row={row} option={options[login]} prepare={() => choose("sign_in")} check={check}
+      {current === "sign_in" && <ToolSignIn key={login} row={row} option={options[login]} isReady={isReady} startedBefore={startedBefore} prepare={() => choose("sign_in")} check={check}
         openUrl={openUrl} onActive={onLoginActive} locked={lock.busy} />}
       {current === "api_key" && (opencode && !model.key ? <p className={fine}>{model.name} connects through your cloud.</p> : (
         <ApiKeyPaste key={opencode ? model.id : row.provider} client={client} provider={row.provider}
@@ -251,7 +272,7 @@ function ToolSetup({ client, row, method, connection, error, keys, openUrl, lock
   );
 }
 
-function ToolRow({ row, isReady, open, install, skipped, onOpen, onInstall, onInstallAgain, onSkip, active, onActive, ...setup }: Omit<Parameters<typeof ToolSetup>[0], "onActive"> & {
+function ToolRow({ row, isReady, open, install, skipped, onOpen, onInstall, onInstallAgain, onSkip, active, onActive, ...setup }: Omit<Parameters<typeof ToolSetup>[0], "onActive" | "isReady"> & {
   isReady: boolean;
   open: boolean;
   install?: Install;
@@ -279,6 +300,7 @@ function ToolRow({ row, isReady, open, install, skipped, onOpen, onInstall, onIn
         <BrandMark name={row.provider} />
         <div className="min-w-0 flex-1">
           <h2 className="font-semibold">{f.name}</h2>
+          {running && <p className={fine}>Running {f.maker}’s installer</p>}
           {installed && row.path && <p className={`${fine} truncate`} title={row.path}>{install?.status === "done" ? "Installed at" : "Found at"} {row.path}{row.version && ` · ${row.version}`}</p>}
         </div>
         <span className={`w-[96px] shrink-0 text-right text-xs ${isReady ? "text-pass" : "text-ink-3"}`}>{status}</span>
@@ -295,7 +317,7 @@ function ToolRow({ row, isReady, open, install, skipped, onOpen, onInstall, onIn
         setLog(false);
         onSkip();
       }} />}
-      {installed && open && <ToolSetup {...setup} row={row} onActive={updateActive} />}
+      {installed && open && <ToolSetup {...setup} row={row} isReady={isReady} onActive={updateActive} />}
     </section>
   );
 }
@@ -460,7 +482,7 @@ function PresetCard({ copy, on, disabled, buttonRef, onPick, onKey }: { copy: Pr
 
 /* Continue applies the choice (PUT /permissions/preset); Skip for now keeps the
    existing policy. Read it before offering a choice so CLI settings are respected. */
-export function Permissions({ client, onNext, onBack }: { client: DaemonClient; onNext(): void; onBack?(): void }) {
+export function Permissions({ client, onNext, onBack, onTools }: { client: DaemonClient; onNext(): void; onBack?(): void; onTools?(): void }) {
   const [choice, setChoice] = useState<PermissionPreset | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -504,8 +526,8 @@ export function Permissions({ client, onNext, onBack }: { client: DaemonClient; 
 
   if (choice === null) return <Starting />;
   return (
-    <Frame step="permissions" kicker="Permissions" title="How much should your agents do on their own?" lede="Agents stop and wait whenever they need your permission. Pick how often that happens. You can change this, and edit or remove any rule it adds, in Settings → Permissions."
-      onBack={busy ? undefined : onBack} footerNote="Nothing is locked in. Every rule a preset adds can be edited or removed later." footer={
+    <Frame standalone={!onBack} step="permissions" kicker="Permissions" title="How much should your agents do on their own?" lede="Agents stop and wait whenever they need your permission. Pick how often that happens. You can change this, and edit or remove any rule it adds, in Settings → Permissions."
+      onBack={busy ? undefined : onBack} onTools={busy ? undefined : onTools} footerNote="Nothing is locked in. Every rule a preset adds can be edited or removed later." footer={
       <div className="flex justify-end gap-s1">
         <button type="button" className={quiet} disabled={busy} onClick={onNext}>
           Skip for now
@@ -556,7 +578,9 @@ export function Onboarding({ client, providers, openUrl, pickFolder, onDone }: O
   const [skipped, setSkipped] = useState<string[]>([]);
   const [active, setActive] = useState<Record<string, boolean>>({});
   const [connections, setConnections] = useState<Record<string, ProviderConnection>>({});
-  const [methods, setMethods] = useState<Record<string, Method>>({});
+  // A browser login can finish after leaving this step. If the user explicitly
+  // starts another, replace the earlier terminal so it uses the current method.
+  const startedLogins = useRef(new Set<string>());
   const [errors, setErrors] = useState<Record<string, string>>({});
   const [keys, setKeys] = useState<KeyInfo[] | null>(null);
   const [refreshError, setRefreshError] = useState<string | null>(null);
@@ -612,18 +636,18 @@ export function Onboarding({ client, providers, openUrl, pickFolder, onDone }: O
   }, [step, reload, client]);
 
   // A provider's route or key write owns its row until the daemon answers.
-  const writing = useRef(new Set<string>());
+  const writing = useRef<Record<string, number>>({});
   const [busyRows, setBusyRows] = useState<string[]>([]);
   const lockOf = (p: string): Lock => ({
-    busy: writing.current.has(p),
+    busy: (writing.current[p] ?? 0) > 0,
     run: async <T,>(work: () => Promise<T>): Promise<T> => {
-      writing.current.add(p);
-      setBusyRows([...writing.current]);
+      writing.current[p] = (writing.current[p] ?? 0) + 1;
+      setBusyRows(Object.keys(writing.current));
       try {
         return await work();
       } finally {
-        writing.current.delete(p);
-        setBusyRows([...writing.current]);
+        if (--writing.current[p] === 0) delete writing.current[p];
+        setBusyRows(Object.keys(writing.current));
       }
     },
   });
@@ -640,12 +664,11 @@ export function Onboarding({ client, providers, openUrl, pickFolder, onDone }: O
         return false;
       }
     }
-    setMethods((all) => ({ ...all, [p]: method }));
     return true;
   };
   const methodOf = (p: string): Method | null => {
     const saved = connections[p]?.method;
-    return methods[p] ?? (saved === "sign_in" || saved === "api_key" || saved === "cloud" ? saved : null);
+    return saved === "sign_in" || saved === "api_key" || saved === "cloud" ? saved : null;
   };
   const ready = (row: ProviderInstalled) => {
     if (!connected(row)) return false;
@@ -664,11 +687,11 @@ export function Onboarding({ client, providers, openUrl, pickFolder, onDone }: O
   const queue = selected.filter((row) => !connected(row) && !skipped.includes(row.provider));
   // The daemon runs the makers' installers in order, while sign-in has its own terminal.
   useEffect(() => {
-    if (step !== "provider-signin" || selected.some((r) => installs[r.provider]?.status === "running" || installs[r.provider]?.status === "starting") ||
+    if (step !== "provider-signin" || Object.values(installs).some((i) => i.status === "running" || i.status === "starting") ||
         queue.some((r) => installs[r.provider]?.status === "failed")) return;
     const next = queue.find((r) => !installs[r.provider]);
     if (next) void start(next.provider);
-  }, [step, selected, queue, installs, start]);
+  }, [step, queue, installs, start]);
 
   const updateActive = useCallback((provider: string, value: boolean) => {
     setActive((all) => !!all[provider] === value ? all : { ...all, [provider]: value });
@@ -729,8 +752,8 @@ export function Onboarding({ client, providers, openUrl, pickFolder, onDone }: O
       const count = selected.filter(ready).length;
       const hasInstalled = selected.some(connected);
       const installing = queue.length > 0 || selected.some((r) => installs[r.provider]?.status === "running" || installs[r.provider]?.status === "starting");
-      const held = busyRows.length > 0 || selected.some((r) => connected(r) && active[r.provider]);
-      const back = !installing && !held ? () => setStep("connect") : undefined;
+      const held = busyRows.length > 0;
+      const back = !held ? () => setStep("connect") : undefined;
       return (
         <Frame step="provider-signin" title="Sign in to your tools" lede="With browser sign-in, brindle never sees your password."
           count={`${count} of ${selected.length} ready`} onBack={back}
@@ -751,6 +774,11 @@ export function Onboarding({ client, providers, openUrl, pickFolder, onDone }: O
                 method={methodOf(r.provider)} connection={connections[r.provider]} error={errors[r.provider]} keys={keys}
                 openUrl={openUrl} lock={lockOf(r.provider)} choose={(method) => choose(r.provider, method)}
                 check={async () => (await reload())?.some((row) => row.provider === r.provider && signedIn(row)) ?? false}
+                startedBefore={() => {
+                  const had = startedLogins.current.has(r.provider);
+                  startedLogins.current.add(r.provider);
+                  return had;
+                }}
                 onConnection={(c) => putConnection(r.provider, c)} active={!!active[r.provider]} onActive={updateActive} />
             ))}
           </div>
@@ -759,7 +787,7 @@ export function Onboarding({ client, providers, openUrl, pickFolder, onDone }: O
       );
     }
     case "permissions":
-      return <Permissions client={client} onNext={() => setStep("project")} onBack={() => setStep("provider-signin")} />;
+      return <Permissions client={client} onNext={() => setStep("project")} onBack={() => setStep("provider-signin")} onTools={() => setStep("connect")} />;
     case "project":
       return (
         <Frame step="project" kicker="Ready" title="Pick a project" lede={`The folder brindle works in: one on this ${machine()}, or a repository to clone. Your first session starts there.`}>

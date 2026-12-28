@@ -112,7 +112,8 @@ export function useProviderSignIn({ provider, loginContext, check, onDone, onAct
   const [phase, setPhase] = useState<Phase>({ kind: "idle" });
   const [link, setLink] = useState<string | null>(null);
   // The sign-in running: its terminal's id and where its pane is.
-  const [action, setAction] = useState<{ terminal: string; at: PtyViewTarget } | null>(null);
+  const [action, setAction] = useState<{ terminal: string; at: PtyViewTarget; method?: string } | null>(null);
+  const [deviceCode, setDeviceCode] = useState<string | null>(null);
   const finished = useRef(false);
   // The reader at work, and the size it reads at while the details show the pane (null: its own).
   const reader = useRef<PaneReading | null>(null);
@@ -175,6 +176,7 @@ export function useProviderSignIn({ provider, loginContext, check, onDone, onAct
     const n = ++attempt.current;
     setPhase({ kind: "starting" });
     setLink(null);
+    setDeviceCode(null);
     setAction(null);
     finished.current = false;
     pending.current = null;
@@ -192,7 +194,7 @@ export function useProviderSignIn({ provider, loginContext, check, onDone, onAct
     if (closing.current === cleanup) closing.current = Promise.resolve(null);
     if (n !== attempt.current) return;
     setPhase({ kind: "waiting", terminal: started.terminal });
-    setAction({ terminal: started.terminal, at: { server: started.server ?? null, target: started.target } });
+    setAction({ terminal: started.terminal, at: { server: started.server ?? null, target: started.target }, method });
   }, [client, provider, loginContext]);
   useEffect(
     () => () => {
@@ -229,7 +231,12 @@ export function useProviderSignIn({ provider, loginContext, check, onDone, onAct
       (text) => {
         const found = readLink(text);
         if (found) setLink((had) => keptLink(had, found));
-        const prompt = readPrompt(text);
+        const device = action.method === "device";
+        if (device) {
+          const code = /enter this one-time code[^\n]*\n\s*([A-Z0-9]{4,8}-[A-Z0-9]{4,8})\b/i.exec(text)?.[1];
+          if (code) setDeviceCode(code);
+        }
+        const prompt = device ? null : readPrompt(text);
         const failure = readFailure(text);
         setPhase((p) => {
           if (p.kind !== "waiting" && p.kind !== "choose" && p.kind !== "code") return p;
@@ -296,7 +303,7 @@ export function useProviderSignIn({ provider, loginContext, check, onDone, onAct
     finished.current = true;
     setPhase({ kind: "idle" });
   };
-  return { client, name, phase, link, pane: action?.at ?? null, views, start, answer, cancel, fitReader };
+  return { client, name, phase, link, deviceCode, pane: action?.at ?? null, views, start, answer, cancel, fitReader };
 }
 
 /* The CLI's own pane, in a terminal of the card's size; the reader reads at
