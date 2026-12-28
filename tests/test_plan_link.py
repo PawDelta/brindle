@@ -377,6 +377,19 @@ def test_a_private_library_copy_leaves_a_plan_unshared(db, session):
     assert plans.get(db, pid)["root_id"] == boss.id
 
 
+@pytest.mark.variant("the Library takes the mark on a never-shared plan's saved copy: the plan here has no share to follow it")
+def test_a_mark_the_library_takes_on_a_private_copy_is_put_on_the_plan_here(db, session, monkeypatch):
+    pid = written_plan(db, session[0])
+    db.conn.execute("UPDATE plans SET library_doc_id='doc_private' WHERE id=?", (pid,))
+    marks = {"shipped": {"stage": "shipped", "by": {"id": "u_maya", "name": "Maya"}, "at": 5}, "approved": None}
+    monkeypatch.setattr(po, "_server", lambda action, doc_id, body, **kw: {**ownership("take"), "moved": marks[body["to"]]})
+
+    po.move(db, "doc_private", "shipped")
+    assert plans.phase(db, pid) == "shipped"        # or the Inbox goes on asking "Ready to ship?"
+    po.move(db, "doc_private", "approved")
+    assert plans.phase(db, pid) == "approved"
+
+
 @pytest.mark.parametrize("state", [
     pytest.param(None, id="another-sessions-copy", marks=pytest.mark.variant(
         "another session on this machine holds the copy: it moves, and is not imported a second time")),

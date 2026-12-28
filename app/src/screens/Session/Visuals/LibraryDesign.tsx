@@ -70,7 +70,7 @@ export function LibraryDesign({ client, docId, title, repo, draft, localPlan, in
   // Who owns a shared approved plan, with the board's actions on it; a local draft has none. While
   // that strip offers a Build, it is the plan's only one: the author's reader hides its own button.
   const [ownedHere, setOwnedHere] = useState(false);
-  const [shippedThere, setShippedThere] = useState(false);     // the same of its Mark and Undo shipped
+  const [shippedThere, setShippedThere] = useState(true);     // the same of its Mark and Undo shipped, until it is read
   // The author's own copy's state, as its reader last read it: a copy that changed hands is `taken`.
   const [local, setLocal] = useState<{ plan: string; state: Plan["state"]; phase?: Plan["phase"] } | null>(null);
   const onPlanState = useCallback((plan: string, state: Plan["state"], phase?: Plan["phase"]) => setLocal((had) => (had?.plan === plan && had.state === state && had.phase === phase ? had : { plan, state, phase })), []);

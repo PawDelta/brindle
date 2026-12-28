@@ -268,7 +268,7 @@ export const sharedInLibrary = (d: Pick<AnalysisDoc, "scope" | "scopes"> & { sha
 /* Where a plan is marked shipped or moved back: one place at a time, for its card and its reader. `phase` is this
    Mac's, of a never-shared plan (undefined: the Library's alone). The Library's own mark is undone there first; a
    mark made here is undone here; a new one is the Library's when it offers it, and never made here on a document
-   others read, as they wouldn't see it. `here`: the move this Mac offers, whose ownership block then offers none. */
+   others read, as they wouldn't see it, or may read (`shared`: also one not read yet). `here`: the move this Mac offers, whose ownership block then offers none. */
 export function shipsHere<O extends PlanOwnershipDTO | null | undefined>(phase: string | undefined, ownership: O, shared: boolean): { here: "approved" | "shipped" | null; ownership: O } {
   const here = ownership && ownershipState(ownership) === "shipped" ? null
     : phase === "shipped" ? "approved"
@@ -657,7 +657,7 @@ export function ReaderOwnership({ client, docId, repo, readOnly = false, shipped
     && (canBuildParts(parts) || (!!ownership.can?.build && (ownership.build?.rev ?? read.rev) != null));
   // Before paint: the reader drops its own Build in the same commit that shows this one, never both at once.
   useLayoutEffect(() => { onActive?.(active); }, [active, onActive]);
-  const ships = (shippedOnly || !!means) && (read?.docId === docId ? !here : localPhase !== "shipped");
+  const ships = read?.docId === docId ? !here : localPhase !== "shipped";
   useLayoutEffect(() => { onShips?.(ships); }, [ships, onShips]);
   const lastRelease = (means && ownership?.last_release) || null;
   const releaseKey = lastRelease ? `${lastRelease.at}:${lastRelease.reason ?? ""}` : "";

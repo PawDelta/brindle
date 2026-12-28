@@ -2671,6 +2671,16 @@ def _drop_own_mark(db, plan_id: str) -> None:
             _mark_version(c, plan_id, v["version"], _unshipped(db, plan_id, v), time.time())
 
 
+def _mark_private_copy(db, plan_id: str, block: dict) -> None:
+    """The Library's new Shipped mark on a never-shared plan's saved copy, put on the plan here too:
+    ``apply_ownership`` follows the mark of a shared plan only."""
+    from brindle import plan_docs
+
+    with plan_docs.revision_guard(db, plan_id), db.tx() as c:
+        if c.execute("SELECT 1 FROM plan_shares WHERE plan_id=?", (plan_id,)).fetchone() is None:
+            follow_mark(db, c, plan_id, {}, block, time.time())
+
+
 def move(db, doc_id: str, to: str, expected: str | None = None, *, rev: int | None = None,
          client=None, store=None) -> dict:
     """Mark the shared plan of ``doc_id`` shipped, or move it back (``to``), on the Library first
@@ -2684,6 +2694,8 @@ def move(db, doc_id: str, to: str, expected: str | None = None, *, rev: int | No
     if pid is not None:
         if to == COLUMN_APPROVED:
             _drop_own_mark(db, pid)
+        else:
+            _mark_private_copy(db, pid, block)
         p = plans._row(db, pid)
         bus.publish_agent(db, "visual.plan_changed", p["root_id"], visual=pid, rev=p["rev"])
     return _reply(block)

@@ -181,3 +181,15 @@ it.each([
   const offered = [...card().querySelectorAll("[data-action^=move-], [data-action^=ship-]")].map((b) => b.getAttribute("data-action"));
   expect(offered).toEqual(action ? [action] : []);
 });
+
+it("offers no new mark on a saved copy the Library couldn't be asked about", async () => {
+  const d = daemon(APPROVED);
+  d.client.docs.mockImplementation(async () => ({ docs: [{ ...docs[0], local_plan_id: "v_1", plan_phase: "building", plan_version: 2 } as AnalysisDoc] }));
+  d.client.doc.mockRejectedValue(new DaemonError("unavailable", "offline", 503));
+  render(<DocsView client={{ ...d.client, shipPlan: vi.fn() } as unknown as DocsClient & DaemonClient} queue={docQueue([])} />);
+  await waitFor(() => expect(d.client.doc).toHaveBeenCalled());
+  await act(async () => {});
+
+  expect(card()).toBeTruthy();
+  expect(card().querySelector("[data-action=ship-shipped]")).toBeNull();
+});

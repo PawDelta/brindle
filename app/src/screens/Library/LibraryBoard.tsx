@@ -383,7 +383,8 @@ function Board({ docs, unavailable, localIds, queue, records: read, questionSour
   }, [focus]);
   const owned = (d: AnalysisDoc) => {
     const record = records.get(d.id);
-    const { here, ownership } = shipsHere(ownPhase(d, archiveClient), record?.design?.ownership, sharedInLibrary(d));
+    const unread = !d.draft && !(record && "design" in record);    // its Library copy isn't read yet, or couldn't be
+    const { here, ownership } = shipsHere(ownPhase(d, archiveClient), record?.design?.ownership, unread || sharedInLibrary(d));
     const archive = here || archiveCall(d, archiveClient)
       ? <span className="inline-flex flex-wrap items-center gap-1.5">{here && <PlanShipAction doc={d} client={archiveClient!} to={here} />}<PlanArchiveAction doc={d} client={archiveClient} /></span> : undefined;
     if (!means || !ownership) return { footer: archive };
