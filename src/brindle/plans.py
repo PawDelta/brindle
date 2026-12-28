@@ -454,11 +454,14 @@ def open_offer_id(offer: str | None) -> str | None:
 
 def _settle_offer_for_plan(c, root_id: str, *, drafted: bool = False) -> int:
     """The plan itself now holds the session's work and replaces its offer."""
+    if drafted:
+        return c.execute("UPDATE goal_doc_requests SET offer=? WHERE root_id=? AND offer LIKE ?",
+                         (OFFER_PLANNED, root_id, OFFER_OPEN + "%")).rowcount
     c.execute("INSERT OR IGNORE INTO goal_doc_requests (root_id, requested) "
               "SELECT root_id, 0 FROM autopilot WHERE root_id=?", (root_id,))
     return c.execute(
-        "UPDATE goal_doc_requests SET offer=? WHERE root_id=? AND (offer IS NULL OR offer LIKE ? OR (NOT ? AND offer=?))",
-        (OFFER_PLANNED, root_id, OFFER_OPEN + "%", drafted, OFFER_ACCEPTED)).rowcount
+        "UPDATE goal_doc_requests SET offer=? WHERE root_id=? AND (offer IS NULL OR offer LIKE ? OR offer=?)",
+        (OFFER_PLANNED, root_id, OFFER_OPEN + "%", OFFER_ACCEPTED)).rowcount
 
 
 def close_with_session(db: DB, root_id: str, dismissed_at: float | None = None) -> None:

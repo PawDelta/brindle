@@ -667,9 +667,12 @@ describe("the Inbox queue", () => {
 
   it("can scope the Inbox to a session and return to the whole queue", async () => {
     const outside = { ...asked, agent_id: "other", root_id: "other", request_id: "other" };
-    const { onNavigate, unmount, view } = mount([asked, outside]);
+    const { onNavigate, unmount, view } = mount([asked, outside], {
+      sessions: [{ ...session, name: undefined, goal: undefined }], workspaces: [{ ...root, name: "root" }, worker],
+    });
     const filter = screen.getByRole<HTMLSelectElement>("combobox", { name: /filter inbox/i });
-    await waitFor(() => expect([...filter.options].some((option) => option.value === session.id)).toBe(true));
+    await waitFor(() => expect([...filter.options].find((option) => option.value === session.id)?.textContent)
+      .toBe(`Untitled session · ${session.id}`));
     fireEvent.change(filter, { target: { value: session.id } });
     expect(onNavigate).toHaveBeenLastCalledWith({ screen: "inbox", session: session.id });
 

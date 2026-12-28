@@ -24,6 +24,7 @@ Enter to select · ↑/↓ to navigate · Esc to cancel
 @pytest.mark.parametrize("kind", [
     "question",
     pytest.param("worker_question", marks=pytest.mark.variant("need_user records a worker's question on its supervisor")),
+    pytest.param("worker_replaced_question", marks=pytest.mark.variant("a new asker takes over the same question when the original worker has closed")),
     pytest.param("worker_pane_failure", marks=pytest.mark.variant("a failed pane write must leave a queued copy for the asker")),
     pytest.param("menu", marks=pytest.mark.variant("a pane read can see the old menu after its answer was typed")),
     pytest.param("visual", marks=pytest.mark.variant("an answered visual can uncover the question it represented")),
@@ -73,9 +74,21 @@ def test_inbox_answer_delivers_and_clears_the_question(db, repo, monkeypatch, di
                 if item.agent_id == agent.id and item.kind in ("question", "waiting", "visual")]
 
     ref = None
-    if kind in ("worker_question", "worker_pane_failure"):
+    if kind in ("worker_question", "worker_pane_failure", "worker_replaced_question"):
         monkeypatch.setenv("BRINDLE_AGENT_ID", worker.id)
         mcp_server.need_user(QUESTION)
+        if kind == "worker_replaced_question":
+            [old_card] = cards()
+            db.update_agent(worker.id, status="done")
+            assert autopilot.repeated_inbox_question(db, agent.id, QUESTION) is None
+            worker = Agent("replacement", ws.id, "developer", "claude", agent.id, "assign", "idle", "%replacement",
+                           None, time.time())
+            db.add_agent(worker)
+            monkeypatch.setenv("BRINDLE_AGENT_ID", worker.id)
+            response = mcp_server.need_user(QUESTION)
+            [replacement] = cards()
+            assert replacement.request_id != old_card.request_id
+            assert f"{agent.id}:{replacement.request_id}" in response
     elif kind in ("visual", "visual_dismissed"):
         monkeypatch.setenv("BRINDLE_AGENT_ID", agent.id)
         reply = mcp_server.need_user(QUESTION)
@@ -227,7 +240,7 @@ def test_inbox_answer_delivers_and_clears_the_question(db, repo, monkeypatch, di
                 assert writes == [(worker.tmux_window, "SQLite")] * 2
                 assert db.pending_count(worker.id) == 0
                 assert delivered == [(agent.id, "SQLite")]
-            recipients = {agent.id, worker.id} if kind == "worker_question" else {agent.id}
+            recipients = {agent.id, worker.id} if kind in ("worker_question", "worker_replaced_question") else {agent.id}
             assert set(delivered) == {(recipient, "SQLite") for recipient in recipients}
             assert cards(snapshot=snapshot) == []
 
