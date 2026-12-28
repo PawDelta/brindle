@@ -170,9 +170,16 @@ def test_progress(runtime_home, monkeypatch):
     monkeypatch.setattr(runtime, "_CHUNK_SIZE", 1)
     monkeypatch.setattr("urllib.request.urlopen", lambda *a, **kw: Response(body))
     runtime_home.mkdir()
-    runtime._download("https://example.com/file", runtime_home / "model", _sha(body), messages.append, len(body))
+    events = []
+    runtime._download("https://example.com/file", runtime_home / "model", _sha(body), messages.append, len(body),
+                      events.append)
     assert 2 < len(messages) < 10
     assert "100%" in messages[-1] and "100 B" in messages[-1]
+    *moving, checking = events
+    received = [event.received for event in moving]
+    assert received == sorted(received) and (received[0], received[-1]) == (0, 100) and 10 < len(received) < 50
+    assert {(event.phase, event.file, event.total) for event in moving} == {("download", "model", 100)}
+    assert checking == runtime.Progress("verify", "model")
 
 
 @pytest.mark.variant("A 16 GiB Mac must confirm the smaller download and save routing for the installed 4B model")

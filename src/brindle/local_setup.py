@@ -59,6 +59,7 @@ class SetupResult:
     reason: str = ""
     fallback: bool = False
     status: str = "ready"
+    code: str = ""          # setup_runtime's failures: stable, where ``reason`` is for people
 
     def __bool__(self) -> bool:
         return self.ready
@@ -68,8 +69,8 @@ def _ready(model: str) -> SetupResult:
     return SetupResult(ready=True, model=model, reason="", fallback=False, status="ready")
 
 
-def _fallback(model: str, reason: str) -> SetupResult:
-    return SetupResult(ready=False, model=model, reason=reason, fallback=True, status="fallback")
+def _fallback(model: str, reason: str, code: str = "") -> SetupResult:
+    return SetupResult(ready=False, model=model, reason=reason, fallback=True, status="fallback", code=code)
 
 
 def required_memory_gb(model: str = DEFAULT_MODEL) -> float:
@@ -354,19 +355,48 @@ def setup_model(
     return _ready(model)
 
 
+def download_model(
+    model: str,
+    *,
+    say: Callable[[str], None] = print,
+    progress: runtime.OnProgress | None = None,
+) -> SetupResult:
+    """Download and verify one of the managed runtime's models, without starting it."""
+    report = {} if progress is None else {"progress": progress}
+    try:
+        runtime.ensure_model(model, say, **report)
+    except RuntimeError as e:
+        return _fallback(model, str(e), "model")
+    except OSError as e:
+        return _fallback(model, f"Could not install {model} ({e.strerror or type(e).__name__})", "model")
+    except (ValueError, http.client.HTTPException):
+        return _fallback(model, f"Could not download or verify {model}", "model")
+    return _ready(model)
+
+
 def setup_runtime(
     repo_root: str | Path | None = None,
     *,
+    model: str | None = None,
     say: Callable[[str], None] = print,
+    progress: runtime.OnProgress | None = None,
+    expected: runtime.Selection | None = None,
 ) -> SetupResult:
-    """Install and start brindle's managed runtime, without saving a routing pick."""
+    """Install and start brindle's managed runtime, without saving a routing pick.
+    ``model``: the built-in model the person chose, else the one for this machine.
+    ``progress`` gets each phase and the bytes of each file. ``expected``: what the
+    person confirmed; anything else selected by now is refused before a download."""
     import tarfile
 
     from brindle.native import runner
 
+    report = {} if progress is None else {"progress": progress}
+    if progress is not None:
+        progress(runtime.Progress("prepare"))
     preferred = runtime.PREFERRED_MODEL
+    changed = "The local runtime selection changed during setup"
     if not runtime.supported():
-        return _fallback(preferred, "The local runtime requires macOS on Apple Silicon")
+        return _fallback(preferred, "The local runtime requires macOS on Apple Silicon", "unsupported")
 
     def settings() -> tuple[int, int]:
         cfg = config.load_repo_config(repo_root or ".", user_only=repo_root is None)
@@ -376,11 +406,11 @@ def setup_runtime(
 
     memory = machine_memory_gb()
     try:
-        spec = runtime.setup_model(memory)
+        spec = runtime.setup_model(memory, model)
     except (OSError, ValueError):
-        return _fallback(preferred, "Could not read the user runtime settings")
+        return _fallback(preferred, "Could not read the user runtime settings", "settings")
     if spec is None:
-        return _fallback(preferred, f"No local runtime model fits this machine's {memory:.0f} GiB of memory")
+        return _fallback(preferred, f"No local runtime model fits this machine's {memory:.0f} GiB of memory", "no_model")
 
     model = spec.name
     server = serve.Server(serve.llama_base_url().removesuffix("/v1"), models=[model])
@@ -388,57 +418,55 @@ def setup_runtime(
         settings()
         choice = runtime.selection(model)
     except ValueError as e:
-        return _fallback(model, str(e))
+        return _fallback(model, str(e), "settings")
     except OSError:
-        return _fallback(model, "Could not read the user runtime settings")
+        return _fallback(model, "Could not read the user runtime settings", "settings")
+    if expected is not None and choice != expected:
+        return _fallback(model, changed, "changed")
     if choice.unverified:
         say("User-supplied GGUF model and adapter files are unverified.")
     _, served = runner.llama_status(replace(server.endpoint, model=choice.alias), serve.PROBE_SECONDS)
     if served is True:
         try:
             if runtime.selection(model) != choice:
-                return _fallback(model, "The local runtime selection changed during setup")
+                return _fallback(model, changed, "changed")
         except (OSError, ValueError):
-            return _fallback(model, "The local runtime selection changed during setup")
+            return _fallback(model, changed, "changed")
         return _ready(model)
     if served is False:
-        return _fallback(model, f"The running llama-server does not serve the selected configuration for {model}")
+        return _fallback(model, f"The running llama-server does not serve the selected configuration for {model}",
+                         "other_server")
     if problem := endpoint_memory_problem(server.host, model, None, choice):
-        return _fallback(model, problem)
+        return _fallback(model, problem, "memory")
 
     try:
-        runtime.ensure_engine(say)
+        runtime.ensure_engine(say, **report)
     except RuntimeError as e:
-        return _fallback(model, str(e))
+        return _fallback(model, str(e), "engine")
     except OSError as e:
-        return _fallback(model, f"Could not install the llama.cpp engine ({e.strerror or type(e).__name__})")
+        return _fallback(model, f"Could not install the llama.cpp engine ({e.strerror or type(e).__name__})", "engine")
     except (ValueError, http.client.HTTPException, tarfile.TarError):
-        return _fallback(model, "Could not download or verify the pinned llama.cpp engine")
-    try:
-        if choice.weights is None:
-            runtime.ensure_model(model, say)
-    except RuntimeError as e:
-        return _fallback(model, str(e))
-    except OSError as e:
-        return _fallback(model, f"Could not install {model} ({e.strerror or type(e).__name__})")
-    except (ValueError, http.client.HTTPException):
-        return _fallback(model, f"Could not download or verify {model}")
+        return _fallback(model, "Could not download or verify the pinned llama.cpp engine", "engine")
+    if choice.weights is None and not (downloaded := download_model(model, say=say, progress=progress)):
+        return downloaded
 
+    if progress is not None:
+        progress(runtime.Progress("launch"))
     try:
         with filelock.locked(serve.llama_setup_lock(), shared=True):
             context, parallel = settings()
             proc = serve.start_llama(server, context_tokens=context, parallel=parallel, expected=choice)
             if serve.wait_reachable(server, serve.WARM_TIMEOUT, proc=proc, expected=choice):
                 if runtime.selection(model) != choice:
-                    return _fallback(model, "The local runtime selection changed during setup")
+                    return _fallback(model, changed, "changed")
                 return _ready(model)
     except ValueError as e:
-        return _fallback(model, str(e))
+        return _fallback(model, str(e), "launch")
     except (OSError, RuntimeError, subprocess.SubprocessError):
-        return _fallback(model, "Could not start llama-server")
+        return _fallback(model, "Could not start llama-server", "launch")
     if proc is not None and (status := proc.poll()) is not None:
-        return _fallback(model, f"llama-server exited with status {status} before {model} was ready")
-    return _fallback(model, f"llama-server did not become ready with {model}")
+        return _fallback(model, f"llama-server exited with status {status} before {model} was ready", "launch")
+    return _fallback(model, f"llama-server did not become ready with {model}", "launch")
 
 
 __all__ = [
@@ -449,6 +477,7 @@ __all__ = [
     "MIN_MEMORY_GB",
     "MODEL_MEMORY_GB",
     "SetupResult",
+    "download_model",
     "install_ollama",
     "is_tty",
     "machine_memory_gb",
