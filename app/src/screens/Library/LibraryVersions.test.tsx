@@ -48,8 +48,7 @@ it("a row whose list knows a newer version than its detail says so, and no other
 });
 
 it.each([null, 8])("shows the local approval number when the Library reports version %s", (remoteNumber) => {
-  const local = listedDoc({ doc_id: "mine", latest_version: remoteNumber, local_approval_number: 6,
-    source: { kind: "goal", ref: "v_mine" } });
+  const local = { ...plan("mine"), ...listedDoc({ doc_id: "mine", latest_version: remoteNumber, local_approval_number: 6 }) };
   const detail: DesignRecord = remoteNumber === null
     ? { design: { versions: [] } }
     : { design: { latest_version: remoteNumber, versions: [{ version: remoteNumber, rev: 10, state: "asking" }] } };
