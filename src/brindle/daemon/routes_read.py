@@ -1572,8 +1572,8 @@ def _with_plan_repos(db: DB, docs: list[dict], repo: str | None) -> list[dict]:
     rows = db.conn.execute(
         "SELECT p.id, p.root_id, p.state, p.rev, v.repo_root, s.doc_id AS shared_id, s.owner, s.access_refused,"
         " p.library_doc_id, p.rev>0 AND a.id IS NULL AS retained,"
-        " (SELECT json_group_array(json_object('version', pv.version, 'rev', pv.rev, 'state', 'archived'))"
-        " FROM plan_versions pv WHERE pv.plan_id=p.id) AS local_versions,"
+        " (SELECT json_group_array(json_object('version', version, 'rev', rev)) FROM"
+        " (SELECT version, rev FROM plan_versions WHERE plan_id=p.id ORDER BY version DESC)) AS local_versions,"
         " (SELECT state FROM plan_versions pv WHERE pv.plan_id=p.id ORDER BY version DESC LIMIT 1) AS phase,"
         " s.plan_id IS NOT NULL OR EXISTS (SELECT 1 FROM plan_unshares u WHERE u.doc_id=p.library_doc_id) AS sharing"
         " FROM plans p"
@@ -1617,12 +1617,14 @@ def _with_plan_repos(db: DB, docs: list[dict], repo: str | None) -> list[dict]:
             row = origin
         if row and not identity_lock.locked_by(row["root_id"]):
             d = dict(d, plan_repo=row["repo_root"])
-            if row["shared_id"] is None or row is origin:
-                versions = sorted(json.loads(row["local_versions"]), key=lambda version: version["version"], reverse=True)
-                if versions:
-                    d["local_approval_number"] = versions[0]["version"]
-                if row is origin:
-                    d["local_archived_versions"] = versions[1:]
+            # A shared author's reader and its archive links use this plan's approval numbers.
+            # The Library may only know the document revision, or count withdrawn asks too.
+            if row is origin:
+                # A list response can omit the grants _designs_marked looks for. Open
+                # the plan reader even before the separate design detail read arrives.
+                d["kind"] = "design"
+                if row["local_versions"] != "[]":
+                    d["local_versions"] = json.loads(row["local_versions"])
             if row["shared_id"] is None and row["phase"] in (plans.V_BUILDING, plans.V_SHIPPED):
                 d["plan_phase"] = row["phase"]
             if (row["state"] == "approved" and row["retained"] and not row["sharing"] and not _listed_plan_shared(d)

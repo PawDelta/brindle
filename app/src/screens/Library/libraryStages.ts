@@ -94,6 +94,10 @@ export interface VersionLine {
 /* Where a plan stands in its versions: the one row's "Version N" (or "Draft"), whether a newer one
    hasn't arrived in the detail yet, and the earlier versions kept under it. */
 export function versionLine(doc: AnalysisDoc, record?: DesignRecord | null): VersionLine {
+  if (doc.local_versions?.length) {
+    const [current, ...earlier] = doc.local_versions;
+    return { latest: current.version, newerPending: false, archived: earlier.map(v => ({ ...v, state: "archived" })) };
+  }
   const versions = record?.design?.versions ?? [];
   const withdrawn = new Set(versions.filter(v => v.state === "withdrawn").map(v => v.version));
   const active = [record?.design?.latest_version, ...versions.map(v => v.version)]
@@ -101,12 +105,10 @@ export function versionLine(doc: AnalysisDoc, record?: DesignRecord | null): Ver
   const shown = active.length ? Math.max(...active) : undefined;
   const listNumber = listedVersion(doc);
   const listed = listNumber !== undefined && !withdrawn.has(listNumber) ? listNumber : undefined;
-  const remoteLatest = shown ?? listed ?? null;
-  const local = doc.local_approval_number;
-  const latest = local ?? remoteLatest;
-  const newerPending = local === undefined && shown !== undefined && listed !== undefined && listed > shown;
-  const archived = doc.local_archived_versions ?? versions
-    .filter((v) => remoteLatest !== null && latest !== null && v.version < Math.min(remoteLatest, latest) && v.state !== "withdrawn")
+  const latest = shown ?? listed ?? null;
+  const newerPending = shown !== undefined && listed !== undefined && listed > shown;
+  const archived = versions
+    .filter((v) => latest !== null && v.version < latest && v.state !== "withdrawn")
     .sort((a, b) => b.version - a.version);
   return { latest, newerPending, archived };
 }
@@ -115,8 +117,8 @@ export function versionLine(doc: AnalysisDoc, record?: DesignRecord | null): Ver
    document that is not a plan stays as it is. Order is kept. */
 export function latestRows(docs: AnalysisDoc[], records: ReadonlyMap<string, DesignRecord> = new Map()): AnalysisDoc[] {
   // Compare Library copies by their Library numbers. A local number labels the winning row.
-  const version = ({ local_approval_number, ...doc }: AnalysisDoc) =>
-    versionLine(doc, records.get(doc.id)).latest ?? local_approval_number ?? 0;
+  const version = ({ local_versions, ...doc }: AnalysisDoc) =>
+    versionLine(doc, records.get(doc.id)).latest ?? local_versions?.[0]?.version ?? 0;
   const changed = (d: AnalysisDoc) => d.updated_at ?? d.created_at ?? 0;
   const best = new Map<string, AnalysisDoc>();
   for (const d of docs) {

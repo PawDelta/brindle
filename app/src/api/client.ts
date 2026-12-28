@@ -967,6 +967,7 @@ interface WireMentions {
 
 interface WireListedDoc {
   doc_id: string;
+  local_versions?: Pick<DesignVersion, "version" | "rev">[];
   draft?: LocalPlanDraft;
   local_plan_id?: string;
   archived?: boolean;
@@ -976,8 +977,6 @@ interface WireListedDoc {
   local_only?: boolean;
   version?: number;
   latest_version?: number | null;
-  local_approval_number?: number;
-  local_archived_versions?: DesignVersion[];
   title?: string;
   summary?: string;
   kind?: string;
@@ -1017,6 +1016,8 @@ export interface LocalPlanDraft {
 
 export interface AnalysisDoc {
   id: string;
+  /** Newest first, in the author's local reader. */
+  local_versions?: Pick<DesignVersion, "version" | "rev">[];
   /** Stage captured when a chat draft links this document. */
   chat_stage?: string;
   draft?: LocalPlanDraft;
@@ -1050,10 +1051,6 @@ export interface AnalysisDoc {
   version?: number;
   /* The plan's newest frozen version (Version N), when the server counts them: absent before its first. */
   latest_version?: number | null;
-  /* The approval number of this account's linked plan on this machine. */
-  local_approval_number?: number;
-  /* Archived versions that open in the same linked plan's reader, by local version number. */
-  local_archived_versions?: DesignVersion[];
   created_at?: number;
   updated_at?: number;
   created_by?: string;

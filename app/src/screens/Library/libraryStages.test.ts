@@ -165,6 +165,11 @@ it("shows the active approval number and keeps earlier versions archived, newest
   expect(versionLine({ ...doc, latest_version: 2 }, withVersions("archived", "approved")).newerPending).toBe(false);
   // Before any detail, the list's own number is the version.
   expect(versionLine({ ...doc, latest_version: 4 }, undefined)).toMatchObject({ latest: 4, newerPending: false });
+  // The author's reader opens local approval numbers, even when the Library counts differently.
+  const local = { ...doc, latest_version: 7, local_versions: [{ version: 6, rev: 7 }, { version: 5, rev: 6 }] };
+  expect(versionLine(local, { design: { latest_version: 7, versions: [] } })).toEqual({
+    latest: 6, newerPending: false, archived: [{ version: 5, rev: 6, state: "archived" }],
+  });
 });
 
 it("the sidebar groups folders by the repo each was made for, newest first, and folders of an unknown repo by their scope", () => {
