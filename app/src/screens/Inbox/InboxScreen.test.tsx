@@ -907,6 +907,14 @@ describe("inbox", () => {
     expect(rows.flatMap((r) => [...r.querySelectorAll("button, input, select")])).toEqual([]);   // locked: nothing to change
   });
 
+  it("counts starting and working agents together in their listed session", async () => {
+    const starting = { ...root.agents![0], status: "starting" };
+    const standalone = { ...worker.agents![0], id: "review", parent_id: null };
+    mount(new FakeDaemon({ repos: [{ repo_root: REPO, name: "proj" }], sessions: [session],
+      workspaces: [{ ...root, agents: [starting, standalone] }, worker] }));
+    await waitFor(() => expect(screen.getByTestId("all-clear").textContent?.match(/\d+/g)).toEqual(["2", "1"]));
+  });
+
   it("shows a failed load with a retry that fetches again, and all clear when nothing waits", async () => {
     const daemon = new FakeDaemon({ inbox: [question] });
     let down = true;

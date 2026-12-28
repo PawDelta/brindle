@@ -20,7 +20,7 @@ export const isFailed = (s: SessionDTO) => s.status === "failed";
 export const pausedNow = (session: SessionDTO, root: Pick<AgentDTO, "status"> | null | undefined): boolean =>
   isPaused(session) || (root?.status === "paused" && session.status !== "resuming");
 
-const STOPPED = new Set(["paused", "done", "failed"]);
+const STOPPED = new Set(["paused", "done", "failed", "exited"]);
 
 /* Engine records kept for history must never become stopped worker rows. */
 export const isPastWorker = (a: AgentDTO): boolean => a.dismissed_at != null || a.status === "rewound";

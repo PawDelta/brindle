@@ -29,7 +29,7 @@ import type { SheetRef } from "../../routes";
 import { button, panel, quiet } from "../../components/ui";
 import { useDismiss } from "../../media/useDismiss";
 import { agentName, rootOf } from "../../store/overview";
-import { useSessions } from "../../store/sessions";
+import { useSessions, useWorkingCounts } from "../../store/sessions";
 import { useAppState } from "../../store/useStore";
 import type { Route } from "../../routes";
 import { appUpdateItem } from "../../store/appUpdates";
@@ -215,7 +215,7 @@ export function InboxScreen({ client, refresh, onOpen, onNavigate, session = nul
     const root = rootFor(item);
     return (root ? repoOf(root) : null) ?? repos?.[0]?.repo_root ?? null;
   };
-  const working = agents.filter((a) => a.status === "processing");
+  const working = useWorkingCounts();
   const ctx: QueueContext = {
     who: (item) => (item.agent_id ? item.agent_id === rootFor(item) ? "brindle" : agentName(workspaces, item.agent_id) : null),
     branch: (item) => workspaces.find((ws) => ws.id === item.workspace_id)?.branch ?? null,
@@ -245,7 +245,7 @@ export function InboxScreen({ client, refresh, onOpen, onNavigate, session = nul
       onNavigate?.(route);
     },
     openUrl,
-    working: { agents: working.length, sessions: new Set(working.map((a) => rootOf(agents, a.id, hidden) ?? a.id)).size },
+    working,
   };
 
   const permissionTargets = [

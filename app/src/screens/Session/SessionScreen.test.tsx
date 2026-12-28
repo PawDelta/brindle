@@ -32,7 +32,7 @@ describe("sessionWork", () => {
     const workspaces = [root, { ...worker, agents: [past, dismissed, child] }];
     if (place === "tree") expect([...agentIds(sessionTree(workspaces, "sup1"))]).toEqual(["sup1", "child"]);
     if (place === "worker list") expect(sessionWork(workspaces, "sup1", root.id).agents.map((a) => a.id)).toEqual(["sup1", "child"]);
-    if (place === "worker count") expect(liveWorkers([past, dismissed, child], {})).toBe(1);
+    if (place === "worker count") expect(liveWorkers([past, dismissed, child, { ...child, id: "gone", status: "exited" }], {})).toBe(1);
   });
 
   const agent = (id: string, parent_id: string | null = null): AgentDTO => ({ id, profile: "claude", provider: "claude", surface: "terminal", status: "processing", mode: "worker", parent_id, subagents: [] });
