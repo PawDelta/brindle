@@ -26,7 +26,10 @@ def runtime_home(monkeypatch, tmp_path):
     return tmp_path / "runtime"
 
 
-@pytest.mark.parametrize("honors_range", [True, False])
+@pytest.mark.parametrize("honors_range", [
+    True,
+    pytest.param(False, marks=pytest.mark.variant("A full response must replace the partial bytes")),
+])
 def test_model_resumes_and_requires_every_shard(runtime_home, monkeypatch, honors_range):
     name = "test-model"
     files = tuple(
@@ -58,7 +61,11 @@ def test_model_resumes_and_requires_every_shard(runtime_home, monkeypatch, honor
     assert runtime.model_path(name) is None
 
 
-@pytest.mark.parametrize("unsafe", [None, "path", "link"])
+@pytest.mark.parametrize("unsafe", [
+    None,
+    "path",
+    pytest.param("link", marks=pytest.mark.variant("A safe member name can still have an escaping link target")),
+])
 def test_engine_install(runtime_home, monkeypatch, unsafe):
     data = io.BytesIO()
     with tarfile.open(fileobj=data, mode="w:gz") as archive:
