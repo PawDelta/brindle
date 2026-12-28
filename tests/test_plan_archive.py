@@ -106,6 +106,11 @@ def test_restore_saved_copy_linked_only_by_source(db, session, archiving, gone):
         assert app.post(f"/v1/plans/{plan}/archive").is_success
         assert app.post("/v1/analysis-docs/saved/unarchive").is_success
         assert set(listed(app)) == {"saved"} and listed(app, archived="1") == {}
+        # A server from before the archive routes: the plan already found is restored, not read again.
+        assert app.post(f"/v1/plans/{plan}/archive").is_success
+        archiving.archive_answer = 404, {"detail": "Not Found"}
+        assert app.post("/v1/analysis-docs/saved/unarchive").is_success
+        archiving.archive_answer = None
         # Rate limited: fail now rather than spend more of the same quota on every team's listing.
         archiving.docs["saved"]["read_status"] = 429
         assert app.post(f"/v1/plans/{plan}/archive").is_success

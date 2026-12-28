@@ -3693,7 +3693,7 @@ def set_doc_archived(db: DB, doc_id: str, archived: bool, *, repo: str | None = 
             refused = e.__cause__
             if not (isinstance(refused, Refused) and refused.keeps_no_archive):
                 raise
-            if kept is None:
+            if kept is None and row is None:     # a row already found came from a read that worked
                 # Confirm readability before treating a missing route as an older server.
                 row = local_plan(docs_api("GET", _doc_path({"id": doc_id}), repo=repo))
                 if row is None:
