@@ -162,6 +162,9 @@ class AgentDTO(_DTO):
     surface: Literal["native", "terminal"]
     accepts_files: bool = False
     status: str
+    # Set while a "waiting" agent's permission request is still brindle's or its supervisor's to
+    # decide (permission_routing.being_decided): it doesn't need the person yet.
+    deciding: bool | None = None
     mode: str
     dismissed_at: float | None = None
     # Set (instead of the rest) when another identity holds the session.

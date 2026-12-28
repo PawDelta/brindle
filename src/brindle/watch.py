@@ -327,6 +327,8 @@ def render_agent(a: dict, ws: dict, now: float, width: int, spend: float | str |
     style = STATUS_STYLE.get(a["status"], "normal")
     if a.get("waiting_on"):
         label = a["waiting_on"]
+    elif a.get("deciding"):     # a permission still its supervisor's or the rules': not the person's yet
+        icon, label, style = "◌", "permission being decided", "busy"
     if a["status"] == "idle" and a.get("reported"):
         icon, label = "✓", "done"
     if (reason := needs_you(a, ws)):
