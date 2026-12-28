@@ -1566,6 +1566,12 @@ def open_pull_request(ws: Workspace, title: str | None = None, draft: bool = Fal
             raise WorkspaceError("Pushed, but brindle can't open a PR through an SSH host alias. Use the forge hostname.")
         if not remote or not github_prs.available(ws.path, remote["GH_REPO"]):
             return None
+        # A fork: the PR usually belongs in ``upstream``, and one opened in the fork could be
+        # merged there on its own. Leave the person to choose, on the compare page.
+        upstream = git.run(["remote", "get-url", "upstream"], ws.path, check=False)
+        if upstream.returncode == 0 and (github_prs.github_slug(upstream.stdout.strip()) or "").lower() != (
+                github_prs.github_slug(destination) or "").lower():
+            return None
         pushed_repo = remote["GH_REPO"]
     else:
         git.push(ws.path, ws.branch, head)

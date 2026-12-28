@@ -124,6 +124,10 @@ def test_connected_without_gh_opens_follows_and_merges_a_pull_request(db, repo, 
     git.run(["remote", "set-url", "--push", "origin", "https://github.com/octo/demo.git"], ws.path)
     git.run(["remote", "set-url", "origin", "https://enterprise.example/octo/other.git"], ws.path)
 
+    git.run(["remote", "add", "upstream", "https://github.com/original/demo.git"], ws.path)
+    assert workspaces.open_pull_request(ws, body="text") is None      # a fork: never opened inside it
+    assert not any(method == "POST" for method, _path, _body in github.calls)
+    git.run(["remote", "remove", "upstream"], ws.path)
     assert workspaces.open_pull_request(ws, body="text") == PR
     monkeypatch.setenv("GH_REPO", "https://github.com/octo/other")
     git.run(["remote", "set-url", "origin", "https://github.com/octo/demo.git"], ws.path)
