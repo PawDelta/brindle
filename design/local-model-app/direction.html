@@ -3301,7 +3301,14 @@ body { margin: 0px; overflow: hidden; background: var(--canvas); color: var(--in
       <div class="lm-foot lm-split"><span>Engine: llama.cpp, installed and verified</span>${b("all", "Remove all downloads")}</div>`;
   };
   const card = document.getElementById("lm-hero");
-  const draw = () => { card.innerHTML = hero(); };
+  const picks = [...document.querySelectorAll(".lm-pick")];
+  const tasks = ["Small", "Medium"];
+  const sync = () => picks.forEach((s, i) => {
+    const used = models.find((m) => m.uses.includes(tasks[i]));
+    s.value = used ? used.name : (s.value && !models.some((m) => m.name === s.value) ? s.value : "");
+    s.previousElementSibling.hidden = !s.value;
+  });
+  const draw = () => { card.innerHTML = hero(); sync(); };
   card.addEventListener("click", (e) => {
     const t = e.target.closest("[data-act]");
     if (!t) return;
@@ -3317,7 +3324,14 @@ body { margin: 0px; overflow: hidden; background: var(--canvas); color: var(--in
     if (act === "all") models.forEach((x) => { x.state = "none"; x.uses = []; });
     draw();
   });
-  document.querySelectorAll(".lm-pick").forEach((s) => s.addEventListener("change", () => { s.previousElementSibling.hidden = !s.value; }));
+  picks.forEach((s, i) => s.addEventListener("change", () => {
+    models.forEach((m) => { m.uses = m.uses.filter((u) => u !== tasks[i]); });
+    const m = models.find((x) => x.name === s.value);
+    if (m && m.state === "ready") m.uses.push(tasks[i]);
+    else if (m) { asking = m.id; open = true; }
+    draw();
+    if (!m) s.previousElementSibling.hidden = !s.value;
+  }));
   document.getElementById("lm-add").addEventListener("click", () => { document.getElementById("lm-server").hidden = false; });
   draw();
 })();</script></body></html>
