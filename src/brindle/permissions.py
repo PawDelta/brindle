@@ -7647,6 +7647,8 @@ def _env_upload(command: str, depth: int = 0) -> tuple[bool, bool]:
         return named and _can_send(command), named
     pipelines: list[list[list[tuple]]] = [[[]]]
     for token in tokens:
+        if token[:2] == ("op", "\n") and len(pipelines[-1]) > 1 and not pipelines[-1][-1]:
+            continue    # a line ending in | goes on to the next
         if token[0] == "op" and token[1] in (";", ";;", "\n", "&&", "||", "&"):
             pipelines.append([[]])
         elif token[0] == "op" and token[1] in ("|", "|&"):
@@ -7658,7 +7660,8 @@ def _env_upload(command: str, depth: int = 0) -> tuple[bool, bool]:
     for segment in itertools.chain.from_iterable(pipelines):
         if segment and segment[0][0] == "word":
             word = segment[0][1]
-            whole |= (word.raw in _ENV_CARRIERS or bool(_ASSIGNMENT.match(word.raw) or word.raw == "export")
+            whole |= (word.raw in _ENV_CARRIERS or bool(_ASSIGNMENT.match(word.raw)
+                      or word.raw in ("export", "readonly", "declare", "typeset", "local"))
                       and _env_segment([t for t in segment if t[0] == "word"], depth)[1])
     sends = named = False
     for pipeline in pipelines:
