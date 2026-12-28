@@ -985,6 +985,7 @@ def to_dto(db: DB, p: dict) -> dict:
     return PlanDTO(id=p["id"], session=p["root_id"], title=p["visual"]["title"], rev=p["rev"],
                    state=p["state"], ask=p.get("ask"), markdown=p["markdown"], split=[],
                    verdict=p["decision"], queued=queued, shared=share["shared"],
+                   library_doc=None if share["shared"] else p["library_doc_id"],
                    draft_reviewers=share["draft_reviewers"], live=share["live"], live_restore=share["live_restore"],
                    created_at=p["created_at"], updated_at=p["updated_at"],
                    gate=gate(db, p) if share["shared"] else None,

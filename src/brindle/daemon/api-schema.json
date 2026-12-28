@@ -20314,6 +20314,18 @@
           "title": "Lede",
           "type": "string"
         },
+        "library_doc": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Library Doc"
+        },
         "live": {
           "default": false,
           "title": "Live",
@@ -26764,6 +26776,18 @@
             "lede": {
               "title": "Lede",
               "type": "string"
+            },
+            "library_doc": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "title": "Library Doc"
             },
             "live": {
               "default": false,
@@ -35206,6 +35230,18 @@
         "lede": {
           "title": "Lede",
           "type": "string"
+        },
+        "library_doc": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Library Doc"
         },
         "live": {
           "default": false,

@@ -1325,6 +1325,8 @@ class PlanDTO(_DTO):
     reference: str | None = None
     # Whether the plan is shared (brindle.pro.shared_docs), its draft included, which has no gate.
     shared: bool = False
+    # A never-shared plan's saved copy in the Library, which may be shared or marked shipped there.
+    library_doc: str | None = None
     # A shared draft's reviewers, asked to sign off once the person asks for approval.
     draft_reviewers: list[PlanDraftReviewerDTO] = []
     # A shared plan's Library has a live draft, draft or not (the gate's ``live``, which a draft lacks).

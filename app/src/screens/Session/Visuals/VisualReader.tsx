@@ -8,9 +8,9 @@
    from the bar's Send, a real click on host chrome, with an option id or the person's own
    text. Messages from any other visual, or an older revision, are dropped. */
 
-import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ComponentType, type ReactNode, type RefObject } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ComponentType, type ReactNode, type RefObject } from "react";
 import { useTopEffect } from "../../../lib/inFront";
-import { DaemonError, type DaemonClient, type VisualDTO } from "../../../api/client";
+import { DaemonError, type DaemonClient, type Plan, type VisualDTO } from "../../../api/client";
 import { isTauri } from "@tauri-apps/api/core";
 import { clipboardAttachments, listenForDrops, type Attachment } from "../../../api/attachments";
 import { LoadingButton } from "../../../components/LoadingButton";
@@ -21,6 +21,7 @@ import { PlanReader } from "./PlanReader";
 import { VisualFrame, ZoomControls, frameMessage, sameSource, useZoom, zoomKey, zoomWheel, type VisualFrameProps, type VisualSource } from "./frame";
 import { ExportButton } from "./ExportButton";
 import type { ExportClient } from "../../Knowledge/ExportMenu";
+import { ReaderOwnership } from "../../Library/PlanOwnership";
 import { InlineChoices } from "./InlineChoices";
 
 /* Snapshot attempts are numbered across every reader, not per reader: a reader that goes parks its
@@ -149,6 +150,26 @@ export function ReaderChrome({ title, source, missing, meta, actions, onBack, ba
   );
 }
 
+/* A session's plan. A never-shared one may have a saved copy in the Library, shared or marked shipped there:
+   the Library is asked first, and offers its own Mark or Undo shipped where the mark is its to keep. */
+function SessionPlan(props: Parameters<typeof PlanReader>[0]) {
+  const { client, visual, repo } = props;
+  const [local, setLocal] = useState<{ plan: string; phase?: Plan["phase"]; doc?: string | null } | null>(null);
+  const onPlanState = useCallback((plan: string, _state: Plan["state"], phase?: Plan["phase"], doc?: string | null) => setLocal({ plan, phase, doc }), []);
+  const [archived, setArchived] = useState(false);
+  const mine = local?.plan === visual.id ? local : null;
+  const doc = mine?.doc ?? null;
+  const [asked, setAsked] = useState<{ doc: string; ships: boolean } | null>(null);
+  const onShips = useCallback((ships: boolean) => { if (doc) setAsked({ doc, ships }); }, [doc]);
+  const shipElsewhere = !mine || (!!doc && (asked?.doc === doc ? asked.ships : mine.phase !== "shipped"));
+  return (
+    <div className="flex min-h-0 min-w-0 flex-1 flex-col">
+      {doc && <ReaderOwnership client={client as unknown as DaemonClient} docId={doc} repo={repo} readOnly={archived} shippedOnly onShips={onShips} localPhase={mine?.phase} />}
+      <PlanReader {...props} shipElsewhere={shipElsewhere} onPlanState={onPlanState} onArchived={setArchived} />
+    </div>
+  );
+}
+
 export function VisualReader({ client, visual, loading, onBack, asking, onAnswered, onRead, Frame, repo }: {
   repo?: string;
   /* The engine marked this revision read. */
@@ -200,7 +221,7 @@ export function VisualReader({ client, visual, loading, onBack, asking, onAnswer
   useMarkVisualRead(client, choiceVisual && loaded !== pageRequest ? null : visual, onRead);
   if (visual?.kind === "plan" && client.plan && client.decidePlan) {
     // A plan is brindle's own page, rendered here from its markdown: no frame.
-    return <PlanReader client={client as VisualsClient & PlansClient & PlanDocClient & Partial<ExportClient> & Partial<Pick<DaemonClient, "attach">>} visual={visual} repo={repo} onBack={onBack} asking={asking} onChanged={onAnswered} />;
+    return <SessionPlan client={client as VisualsClient & PlansClient & PlanDocClient & Partial<ExportClient> & Partial<Pick<DaemonClient, "attach">>} visual={visual} repo={repo} onBack={onBack} asking={asking} onChanged={onAnswered} />;
   }
   return (
     <ReaderChrome

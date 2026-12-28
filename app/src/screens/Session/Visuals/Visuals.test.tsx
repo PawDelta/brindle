@@ -1743,16 +1743,17 @@ describe("visuals", () => {
     expect(screen.getByTestId("plan-build")).toBeTruthy();
   });
 
-  it.each([
+  describe.each(["Library", "session"])("opened from the %s", (from) => it.each([
     ["approved, and the Library offers no mark", "approved", { move: [] }, ["plan-mark-shipped"]],
     ["approved, and the Library offers the mark", "approved", { move: ["shipped"] }, ["move-shipped"]],
     ["approved, and shared with a team from the Library", "approved", { move: [], team: true }, []],
     ["marked shipped here only", "shipped", { move: ["shipped"] }, ["plan-move-back"]],
     ["marked shipped here and on the Library", "shipped", { move: ["approved"], moved: true }, ["move-approved"]],
+    ...(from === "session" ? [["being updated by its session", "paused", { move: ["shipped"] }, []]] as const : []),
   ] as const)("the reader of a never-shared plan's Library copy has one shipped control: %s", async (_case, phase, library: { move: readonly string[]; moved?: boolean; team?: boolean }, controls) => {
     const maya = { id: "u_maya", name: "Maya" };
     const plan: Plan = atPhase({ id: "v_own", session: "sup1", title: "Owned", rev: 3, state: "approved", markdown: "Owned", created_at: now, queued: 0,
-      lede: "", split: [], decisions: [], sections: [] }, phase);
+      lede: "", split: [], decisions: [], sections: [], library_doc: "doc_own" }, phase);
     const mine = { kind: "user", id: "u_maya" };
     const client = new FakeDaemon().client();
     vi.spyOn(client, "libraryDesignPlan").mockResolvedValue({ ...visual, id: plan.id, kind: "plan", title: plan.title, unread: false });
@@ -1765,13 +1766,15 @@ describe("visuals", () => {
       design: { rev: 3, ready: true, sign_offs: [{ sub: "u_sam", rev: 3 }], ownership: { author: maya, owner: { ...maya, member: true, since: 1 }, assigned: null, build: null,
         last_release: null, awaiting_owner_sync: false, moved: library.moved ? { stage: "shipped", by: maya, at: 2 } : null,
         can: { take: false, assign: true, build: false, release: true, admin_release: false, move: library.move } } } } as unknown as Awaited<ReturnType<DaemonClient["doc"]>>);
-    render(<LibraryDesign client={client} docId="doc_own" onBack={() => {}} />);
+    render(from === "Library" ? <LibraryDesign client={client} docId="doc_own" onBack={() => {}} />
+      : <VisualReader client={client} visual={{ ...visual, id: plan.id, kind: "plan", title: plan.title }} onBack={() => {}} onAnswered={() => {}} />);
     await screen.findByTestId("plan-doc");
-    await screen.findByTestId("plan-ownership");
+    await waitFor(() => expect(client.doc).toHaveBeenCalled());
+    await act(async () => {});
     const shown = () => [...document.querySelectorAll<HTMLElement>("[data-testid=plan-mark-shipped], [data-testid=plan-move-back], [data-action^=move-]")]
       .map((b) => b.dataset.action ?? b.dataset.testid);
     await waitFor(() => expect(shown()).toEqual(controls));
-  });
+  }));
 
   it("an archived version of the author's shipped plan says who has it and offers no action on the live plan", async () => {
     const plan: Plan = atPhase({ id: "v_own", session: "sup1", title: "Owned", rev: 3, state: "approved", markdown: "Owned", created_at: now, queued: 0,

@@ -368,6 +368,8 @@ def test_a_private_library_copy_leaves_a_plan_unshared(db, session):
     pid = written_plan(db, boss)
     db.conn.execute("UPDATE plans SET library_doc_id='doc_private' WHERE id=?", (pid,))
 
+    dto = plans.to_dto(db, plans.get(db, pid))
+    assert (dto["shared"], dto["library_doc"]) == (False, "doc_private")     # the reader asks the Library about it
     assert po.ship(db, pid, "shipped")["phase"] == "shipped"
     assert po.ship(db, "doc_private", "approved")["phase"] == "approved"
     assert po.link_session(db, pid, "other")["session"] == "other"
