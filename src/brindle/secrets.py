@@ -1,10 +1,8 @@
 """Which environment variables no agent may see, and which a provider needs.
 
-Shared by brindle CI (:mod:`brindle.ci_client` scrubs a job's environment
-before any agent starts) and local sessions (:func:`brindle.tmux.new_window`
-starts every agent's pane without them, although the pane would otherwise
-inherit them from the tmux server). A provider's own sign-in is never
-scrubbed, see :func:`provider_credentials`.
+:func:`brindle.tmux.new_window` starts every agent's pane without them,
+although the pane would otherwise inherit them from the tmux server. A
+provider's own sign-in is never scrubbed, see :func:`provider_credentials`.
 
 An agent's pane gets an allowlisted environment (env_allowed, plus a repo's
 ``agent_env``): a secret-looking name (secret_looking) never reaches it
@@ -29,10 +27,10 @@ from brindle import pidctl
 SECRET_ENV = ("BRINDLE_PRO_TOKEN", "GITHUB_TOKEN", "ACTIONS_RUNTIME_TOKEN",
               "ACTIONS_ID_TOKEN_REQUEST_TOKEN", "ACTIONS_ID_TOKEN_REQUEST_URL",
               # GitLab CI jobs: the job token, its ID tokens, the credentials GitLab puts in a job,
-              # and the project token brindle opens merge requests with.
+              # and a project token that opens merge requests.
               "CI_JOB_TOKEN", "CI_JOB_JWT", "CI_JOB_JWT_V1", "CI_JOB_JWT_V2", "CI_REGISTRY_PASSWORD",
               "CI_DEPLOY_PASSWORD", "CI_DEPENDENCY_PROXY_PASSWORD", "CI_BUILD_TOKEN", "CI_REPOSITORY_URL", "BRINDLE_ID_TOKEN", "BRINDLE_GITLAB_TOKEN",
-              # the job's cloud ID tokens (brindle writes each to a token file for the cloud's SDK)
+              # a job's cloud ID tokens
               "BRINDLE_AWS_ID_TOKEN", "BRINDLE_GCP_ID_TOKEN", "BRINDLE_AZURE_ID_TOKEN",
               "GITLAB_TOKEN", "GITLAB_PRIVATE_TOKEN", "GITLAB_ACCESS_TOKEN",
               # gh also reads this alias of GH_ENTERPRISE_TOKEN
@@ -42,8 +40,6 @@ SECRET_PREFIXES = ("GH_",)
 # How each CLI signs in from the environment, and what the cloud backends
 # Claude Code can run on read (their SDKs' standard variables).
 CLAUDE_CREDENTIALS = ("ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "CLAUDE_CODE_OAUTH_TOKEN",
-                      # where identity federation's credential proxy (ci_federation) listens: the
-                      # ANTHROPIC_AUTH_TOKEN beside it is only the proxy's own secret
                       "ANTHROPIC_BASE_URL",
                       "CLAUDE_CODE_USE_BEDROCK", "CLAUDE_CODE_USE_VERTEX", "CLAUDE_CODE_USE_FOUNDRY",
                       "CLAUDE_CODE_USE_MANTLE",
@@ -55,7 +51,7 @@ CLAUDE_CREDENTIALS = ("ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "CLAUDE_CODE_
                       "VERTEX_REGION_CLAUDE_4_1_OPUS", "VERTEX_REGION_CLAUDE_4_5_SONNET",
                       "VERTEX_REGION_CLAUDE_4_5_HAIKU")
 CLAUDE_CLOUD_CREDENTIALS = (
-    # Bedrock (the token file and role are brindle CI's keyless sign-in, see ci_federation)
+    # Bedrock (the token file and role are a keyless sign-in)
     "AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY", "AWS_SESSION_TOKEN", "AWS_PROFILE", "AWS_REGION",
     "AWS_DEFAULT_REGION", "AWS_BEARER_TOKEN_BEDROCK", "ANTHROPIC_BEDROCK_BASE_URL",
     "AWS_WEB_IDENTITY_TOKEN_FILE", "AWS_ROLE_ARN", "AWS_ROLE_SESSION_NAME",
@@ -100,16 +96,24 @@ def is_job_secret(name: str) -> bool:
     return name in SECRET_ENV or name.startswith(SECRET_PREFIXES)
 
 
-def scrub_secrets(env: MutableMapping[str, str]) -> list[str]:
-    """Remove the job's secrets from ``env`` in place (before any agent
-    starts), and Claude key variables set to an empty string, which Claude
-    Code would take over the federation token. Returns the names removed."""
-    from brindle import ci_adapters   # here: ci_adapters imports providers, which imports tmux
+def drop_empty_keys(env: MutableMapping[str, str]) -> list[str]:
+    """Remove Claude key variables set to an empty string from ``env`` in
+    place (a workflow's ``${{ secrets.ANTHROPIC_API_KEY }}`` when the secret
+    isn't set): an empty key still wins Claude Code's precedence, over the
+    sign-in that would work. Returns the names removed."""
+    gone = [k for k in ("ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN") if k in env and not env[k]]
+    for k in gone:
+        del env[k]
+    return gone
 
+
+def scrub_secrets(env: MutableMapping[str, str]) -> list[str]:
+    """Remove a job's secrets from ``env`` in place, and Claude's empty key
+    variables (drop_empty_keys). Returns the names removed."""
     gone = sorted(k for k in env if is_job_secret(k))
     for k in gone:
         del env[k]
-    return sorted(gone + ci_adapters.drop_empty_keys(env))
+    return sorted(gone + drop_empty_keys(env))
 
 
 # Providers that reach a model through a cloud (Bedrock, Vertex, Foundry): their
@@ -275,39 +279,6 @@ AGENT_ENV_MODES = ("report", "enforce")
 PERSONAL_KEYS = ("ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "CLAUDE_CODE_OAUTH_TOKEN",
                  "OPENAI_API_KEY", "CODEX_API_KEY", "GEMINI_API_KEY")
 
-# The credential proxy brindle CI's identity federation started (see
-# :meth:`brindle.ci_federation.Federation.apply`): the ANTHROPIC_BASE_URL and
-# ANTHROPIC_AUTH_TOKEN it gave the run. That token is only the proxy's own
-# secret, not a person's key, so ``deny_personal_keys`` lets it through (see
-# proxy_exempt). None when there is no proxy.
-_proxy: tuple[str, str] | None = None
-
-
-def register_proxy(base_url: str, token: str) -> None:
-    global _proxy
-    _proxy = (base_url, token)
-
-
-def clear_proxy() -> None:
-    global _proxy
-    _proxy = None
-
-
-def proxy_exempt(env: Mapping[str, str] = {}) -> dict[str, str]:
-    """The proxy's variables an agent pane may keep under ``deny``, or {}.
-    Only when the pane would really get the registered proxy's URL and
-    token: ``env`` (what the launch sets) over this process's environment, so
-    a profile pointing ANTHROPIC_BASE_URL elsewhere (a listener that would
-    read a person's key) or setting its own token is not exempt."""
-    if _proxy is None:
-        return {}
-    url, token = _proxy
-    effective = {**os.environ, **env}
-    if effective.get("ANTHROPIC_BASE_URL") == url and effective.get("ANTHROPIC_AUTH_TOKEN") == token:
-        return {"ANTHROPIC_BASE_URL": url, "ANTHROPIC_AUTH_TOKEN": token}
-    return {}
-
-
 # The org-owned key (Enterprise managed models: ``key_env`` / ``key_helper``)
 # mapped into a pane being started, as (variable, value) pairs. In memory only,
 # for the length of that one launch (see org_key): never stored, logged or kept.
@@ -340,9 +311,8 @@ def org_key_exempt(env: Mapping[str, str] = {}) -> dict[str, str]:
 
 
 def pane_deny(deny: Iterable[str], env: Mapping[str, str] = {}) -> list[str]:
-    """``deny`` less the federation proxy's token and the org's key when the
-    pane gets them (proxy_exempt, org_key_exempt)."""
-    exempt = {**proxy_exempt(env), **org_key_exempt(env)}
+    """``deny`` less the org's key when the pane gets it (org_key_exempt)."""
+    exempt = org_key_exempt(env)
     return [n for n in deny if n not in exempt]
 
 
@@ -469,6 +439,6 @@ def allowlist_drops(names: Iterable[str], keep: Iterable[str] = (), allow: Itera
 
 __all__ = ["SECRET_ENV", "SECRET_PREFIXES", "is_job_secret", "scrub_secrets",
            "provider_credentials", "agent_credentials", "pane_unset", "BASE_ENV", "env_allowed",
-           "PERSONAL_KEYS", "register_proxy", "clear_proxy", "proxy_exempt", "pane_deny",
+           "PERSONAL_KEYS", "pane_deny",
            "org_key", "org_key_exempt", "secret_looking", "NOT_SECRET", "AGENT_ENV_MODES",
            "allowlist_drops", "record_env", "env_report", "dropped_for", "launch_keep", "pane_keep"]

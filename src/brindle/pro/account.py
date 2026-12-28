@@ -31,7 +31,6 @@ FEATURES = (
      '"services" in .brindle/config.json'),
     ("multi_repo", "pro", "work across several repos in one session", "`brindle repo add <path>`"),
     ("settings_sync", "pro", "your settings follow you across machines", "`brindle account sync`"),
-    ("ci_fix", "pro", "Brindle-CI build fixing (the fix workflow)", "`brindle ci init`"),
     ("learned_rules", "pro", "rules suggested from repeated review findings", "`brindle rules suggest`"),
     ("cost", "pro", "cost estimates, budgets, cost and savings reports", "`brindle cost report`"),
     ("guardrails", "pro", "write scope and env allowlist per profile",
@@ -39,7 +38,6 @@ FEATURES = (
     ("coordinator", "pro", "a coordinator that holds and orders queued work across sessions",
      'on by default; `brindle coordinator stop` turns it off'),
     ("team", "team", "org policies + team audit feed", "`brindle account org policy`"),
-    ("ci", "team", "Brindle-CI: fixes builds, issues into verified PRs", "`brindle ci init`"),
     ("org_profiles", "team", "org profile and rule-pack library, pinned",
      "`brindle account org profiles`"),
     ("org_budgets", "team", "org budgets and protected paths", "`budget`, `protected_paths` in your org policy (`brindle account org policy`)"),
@@ -48,15 +46,11 @@ FEATURES = (
      '"airgap": true in .brindle/config.json'),
     ("managed_models", "enterprise", "org-managed routes (Bedrock, Vertex...)", "`agent_setup` routes with `enforce`, and `deny_personal_keys`, in your org policy (`brindle account org policy`); `brindle doctor` shows the route"),
     ("audit_export", "enterprise", "audit export to webhook, Splunk, Datadog, S3", "`brindle audit ship`"),
-    ("ci_enterprise", "enterprise", "wider CI: no cap, your runners, beyond GitHub", "`brindle ci init --host gitlab`"),
     ("cost_centers", "enterprise", "spend by cost center, admin-approved overruns",
      "`brindle cost request`"),
     ("managed_rollout", "enterprise", "min version, required profiles, kill switch",
      "`min_version`, `required_profiles`, `required_rule_packs`, `kill_switch` in your org policy (`brindle account org policy`)"),
 )
-
-# Features that work as usual for whoever has them but aren't listed by `brindle account`.
-UNLISTED = frozenset({"ci_fix", "ci", "ci_enterprise"})
 
 ENTERPRISE_CONTACT = ("Enterprise is set up with PawDelta, not bought here. Email support@pawdelta.com "
                       "with your team size and where agents will run; we'll turn it on for your org.")
@@ -284,33 +278,6 @@ class _OrgCommands:
             self._company_login(client)
         else:
             self._say(f"Run `brindle account org use {got['org_id']}` to work as a member.")
-        return 0
-
-    def cmd_org_ci_token(self, base: str | None, action: str, *rest: str, org: str | None = None) -> int:
-        org_id = self._team_org(org)
-        client = self._client(base)
-        if action == "create":
-            name = " ".join(rest).strip()
-            if not name or len(name) > 100:
-                raise auth.AuthError("CI token name must be 1-100 characters", code="bad_request")
-            got = auth.create_ci_token(client, self.store, org_id, name)
-            self._say(f"Created CI token {got['token_id']} ({got['name']}) for {got['org_id']}.")
-            self._say("Store it as the BRINDLE_PRO_TOKEN repository secret (it is shown once):")
-            self._say(f"  {got['token']}")
-            self._say("  e.g. gh secret set BRINDLE_PRO_TOKEN   (then paste it)")
-            return 0
-        if action == "list":
-            tokens = auth.list_ci_tokens(client, self.store, org_id)
-            if not tokens:
-                self._say(f"Org {org_id} has no CI tokens.")
-                return 0
-            for t in tokens:
-                self._say(f"{t['token_id']:<36} {t['name'][:32]:<32} {t['status']:<8} "
-                          f"created {_when(t['created_at'])} by {t['created_by']}, "
-                          f"last used {_when(t['last_used_at'])}")
-            return 0
-        auth.revoke_ci_token(client, self.store, org_id, rest[0])
-        self._say(f"Revoked CI token {rest[0]}; runs using it stop at their next start.")
         return 0
 
     def cmd_org_profiles(self, base: str | None, action: str = "list", *rest: str,
@@ -674,17 +641,14 @@ class ProAccount(_OrgCommands):
             or (sub == "member" and len(rest) == 4 and rest[1] == "policy-role")
             or (sub == "profiles" and (len(rest) == 1 or (rest[1] == "list" and len(rest) == 2)
                                        or (rest[1] in ("push", "rm") and len(rest) == 3)))
-            or (sub == "create" and len(rest) >= 2)
-            or (sub == "ci-token" and len(rest) >= 2 and (
-                (rest[1] == "create" and len(rest) >= 3) or (rest[1] == "list" and len(rest) == 2)
-                or (rest[1] == "revoke" and len(rest) == 3))),
+            or (sub == "create" and len(rest) >= 2),
             "license": (sub in ("status", "remove") and len(rest) <= 1)
             or (sub == "install" and len(rest) == 2),
         }.get(cmd, False)
         flags_ok = {"upgrade": ("team", "enterprise", "trial", "seats", "org"), "portal": ("org",), "seats": ("org",), "login": ("device",), "route": ("reset",),
                     "org": ("org", "admin") if sub == "invite"
                     else ("org", "group") if sub == "docs"
-                    else ("org",) if sub in ("ci-token", "learning-share", "company", "member")
+                    else ("org",) if sub in ("learning-share", "company", "member")
                     else ("org", "pack", "pinned", "name") if sub == "profiles" and rest[1:2] == ["push"]
                     else ("org", "pack") if sub == "profiles" and rest[1:2] == ["rm"]
                     else ("org",) if sub == "profiles"
@@ -699,8 +663,6 @@ class ProAccount(_OrgCommands):
             if cmd == "org":
                 if sub == "invite":
                     return self.cmd_org_invite(base, rest[1], opts["org"], bool(opts["admin"]))
-                if sub == "ci-token":
-                    return self.cmd_org_ci_token(base, *rest[1:], org=opts["org"])
                 if sub == "learning-share":
                     return self.cmd_org_learning_share(base, *rest[1:], org=opts["org"])
                 if sub == "docs":
@@ -783,8 +745,6 @@ class ProAccount(_OrgCommands):
             self._say("brindle Pro: not logged in. brindle is complete without it; paid plans add:")
         self._say("")
         for feature, plan, what, how in FEATURES:
-            if feature in UNLISTED:
-                continue
             if feature in have:
                 self._say(f"  ✓ {feature:<15} {what:<50} {how}")
             else:

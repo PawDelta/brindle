@@ -1,6 +1,4 @@
-"""The colour theme brindle seeds into Claude Code's settings (the
-first-run answers it gives on a fresh runner or once on a person's machine),
-and the move of a "dark" theme brindle seeded earlier on each launch. Fake
+"""The colour theme brindle seeds into Claude Code's settings, and the move of a "dark" theme brindle seeded earlier on each launch. Fake
 data only; the config folder is the test's own (conftest)."""
 
 import json
@@ -36,12 +34,11 @@ def test_claude_launch_attribution_respects_repo_opt_out(tmp_path):
     assert "attribution" not in settings
 
 
-@pytest.mark.variant("seeding and onboarding must keep a theme the person chose (setdefault, never assignment)")
-def test_theme_a_person_chose_is_kept_by_the_seed_and_the_onboarding(tmp_path, monkeypatch):
+@pytest.mark.variant("onboarding must keep a theme the person chose (setdefault, never assignment)")
+def test_theme_a_person_chose_is_kept_by_the_onboarding(tmp_path, monkeypatch):
     config, work = _brindle_folder(tmp_path, monkeypatch)
     settings = config.with_name("settings.json")
     settings.write_text(json.dumps({"theme": "dark-daltonized", "env": {"EXAMPLE": "kept"}}))
-    providers.seed_ci_config([])
     providers.record_claude_onboarding()
     assert providers.trust_folder(work)
     assert json.loads(settings.read_text()) == {"theme": "dark-daltonized", "env": {"EXAMPLE": "kept"}}
@@ -62,7 +59,7 @@ def _brindle_folder(tmp_path, monkeypatch):
     return ours / ".claude.json", str(work)
 
 
-@pytest.mark.parametrize("entry", ["trust", "seed", "onboarding"])
+@pytest.mark.parametrize("entry", ["trust", "onboarding"])
 @pytest.mark.parametrize("theme", ["dark-ansi", None])
 @pytest.mark.variant("each launch/first-run entry must migrate settings, including an absent theme")
 def test_theme_ansi_brindle_seeded_moves_to_auto_on_an_existing_owned_launch(tmp_path, monkeypatch, entry, theme):
@@ -76,8 +73,6 @@ def test_theme_ansi_brindle_seeded_moves_to_auto_on_an_existing_owned_launch(tmp
     settings.write_text(json.dumps(data))
     if entry == "trust":
         assert providers.trust_folder(work)
-    elif entry == "seed":
-        providers.seed_ci_config([])
     else:
         providers.record_claude_onboarding()
     assert json.loads(settings.read_text()) == {"theme": "auto", "env": {"EXAMPLE": "kept"}}
@@ -100,7 +95,7 @@ def test_app_theme_sets_brindles_claude_theme_and_is_remembered(tmp_path, monkey
     assert providers.app_theme() == app
     # A later launch seeds from the remembered theme, not a fixed one.
     settings.write_text(json.dumps({}))
-    providers.seed_ci_config([])
+    providers.record_claude_onboarding()
     assert json.loads(settings.read_text())["theme"] == providers.CLAUDE_THEMES[app]
 
 

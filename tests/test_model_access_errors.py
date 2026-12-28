@@ -3,19 +3,21 @@
 says so, and Claude Code's own alias fallback is surfaced."""
 
 import json
-import subprocess
 import time
 from dataclasses import replace
 from datetime import datetime, timezone
 
 import pytest
 
-from brindle import agents, autopilot, ci_adapters, ci_client, cull, model_access, quota, tmux, workspaces
-from brindle.ci_adapters import ClaudeAdapter
+from brindle import agents, autopilot, cull, model_access, quota, tmux, workspaces
 from brindle.config import load_repo_config
 from brindle.db import Agent, Task
 
-from test_ci_adapters import PROMPT, _launch_showing
+PROMPT = """────────────────
+❯ Try "write a test for <filepath>"
+────────────────
+  ⏸ manual mode on · ? for shortcuts
+"""
 
 # (error text, cause key, words the cause names, words the fix names)
 ERRORS = [
@@ -66,33 +68,6 @@ def test_a_refused_profile_is_skipped_for_the_next_in_its_tier(db, repo, monkeyp
     name, _ = autopilot.choose_profile(db, "boss", str(repo), weight="heavy", why=why)
     assert name == "dev.gemini"
     assert "model refused for this account" in why[0] and "skipped dev.claude-opus" in why[0]
-    # and the swap is in the run notes, with its fix
-    note = model_access.notes()[0]
-    assert "developer-heavy" in note and "tasks moved to dev.gemini" in note and "Fix:" in note
-
-
-@pytest.mark.brindle_ci
-def test_a_refusal_recorded_in_the_run_path_shows_in_session_notes(db, repo, monkeypatch):
-    """The run path and the doctor check fingerprint under the repo root, like session_event reads."""
-    (repo / ".brindle").mkdir(exist_ok=True)
-    (repo / ".brindle" / "agents").mkdir(exist_ok=True)
-    (repo / ".brindle" / "agents" / "developer.md").write_text(
-        "---\nname: developer\nprovider: claude\nenv.AWS_REGION: repo-only-region\n---\nDo the work.\n")
-    assert "repo-only-region" in model_access.fingerprint("developer", str(repo))
-    assert model_access.fingerprint("developer") != model_access.fingerprint("developer", str(repo))
-    _, root, _ = _launch_showing(monkeypatch, db, repo, [screen(ERRORS[2][0])])
-    root.profile = "developer"
-    db.add_agent(root)
-    monkeypatch.setattr(ClaudeAdapter, "alive", lambda self, db_, r: True)
-    monkeypatch.setattr(ClaudeAdapter, "provider_error", lambda self, db_, rid: None)
-    ci_client.session_event(db, root.id, ClaudeAdapter(), cwd=str(repo))
-    assert model_access.refused("developer", str(repo)).key == "bedrock_endpoint"
-    event = ci_client.session_event(db, root.id, ClaudeAdapter(), cwd=str(repo))
-    assert "model refused for developer" in event["note"]
-
-
-
-
 
 
 def test_no_next_profile_when_the_tier_is_used_up():
@@ -100,8 +75,6 @@ def test_no_next_profile_when_the_tier_is_used_up():
     cause, to = model_access.swap({"heavy": ["developer", "developer-heavy"]}, "heavy", "developer",
                                   ERRORS[0][0])
     assert to is None
-
-
 
 
 def test_a_worker_left_processing_on_an_api_error_screen_is_reported(db, repo, tmp_path, monkeypatch):
@@ -236,11 +209,11 @@ def test_the_fingerprint_names_the_account_never_a_key(monkeypatch):
     assert model_access.fingerprint("developer") != fp
 
 
-def test_refusal_from_another_account_is_not_in_this_sessions_notes(monkeypatch):
+def test_a_refusal_stays_with_the_account_it_was_recorded_under(monkeypatch):
     monkeypatch.setenv("AWS_REGION", "us-east-1")
     model_access.refuse("developer", model_access.BEDROCK_QUOTA)
-    assert model_access.notes(["developer"])
+    assert model_access.refused("developer") is model_access.BEDROCK_QUOTA
     monkeypatch.setenv("AWS_REGION", "eu-west-1")
-    assert model_access.notes(["developer"]) == []       # same profile, another account
+    assert model_access.refused("developer") is None     # same profile, another account
     monkeypatch.setenv("AWS_REGION", "us-east-1")
-    assert model_access.notes(["reviewer"]) == []        # not this session's profile
+    assert model_access.refused("reviewer") is None      # another profile
