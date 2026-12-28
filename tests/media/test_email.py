@@ -987,6 +987,31 @@ def test_an_email_made_from_a_source_drafted_post_follows_the_sources_rule(mailc
     assert error.value.http_status == 409
 
 
+def test_a_review_story_email_keeps_its_calendar_source_rule_snapshot(mailchimp, monkeypatch):
+    store, _ = mailchimp
+    clock = Clock()
+    account = add_account(store, Platform.X)
+    add_story(store, "release", STORY)
+    [item] = [row["id"] for row in store.conn.execute("SELECT id FROM media_source_items")]
+    post = calendar.save(store, None, {
+        "text": STORY, "date": "2026-12-18", "status": "scheduled", "slots": [{"accountId": account.id}],
+        "sourceItemIds": [item],
+    }, clock)
+    [draft_id] = [row["draft_id"] for row in store.conn.execute(
+        "SELECT draft_id FROM media_calendar_slots WHERE post_id = ?", (post["id"],))]
+    store.conn.execute("UPDATE media_drafts SET state = ? WHERE id = ?", (DraftState.AWAITING_APPROVAL.value, draft_id))
+    batch.build_daily_batch(store, clock)
+    monkeypatch.setattr(routes_media_email, "_writer", lambda store: Newsletter())
+    email = routes_media_email.post_version(store, clock, {}, {
+        "kind": "story", "accountId": "mailchimp", "parentId": draft_id, "revision": 1,
+    })
+    store.conn.execute("UPDATE media_sources SET rule_json = ?", (json.dumps({
+        "text": "Numbers only", "mode": "quote_freely", "exclusions": ["all_but_numbers"],
+    }),))
+    evidence = drafting.draft_evidence(store, get(store, email["id"]), clock.now())
+    assert next(source for source in evidence if source.id == item).rule_changed
+
+
 def test_a_rule_that_tightens_while_the_campaign_is_made_stops_the_send(mailchimp, monkeypatch):
     store, transport = mailchimp
     clock = Clock()

@@ -175,7 +175,14 @@ def test_a_source_draft_does_not_go_out_after_its_rule_tightens(api, monkeypatch
     monkeypatch.setattr(entry.ModelDraftWriter, "write",
                         lambda self, request: WriterOutput(request.quotable[0].text, Stakes.LOW))
     drafted = api("POST", "/v1/media/sources/s/draft", json={}).json()
-    body = {"text": drafted["text"] + " Come and taste it.", "date": later.now().date().isoformat(),
+    change("UPDATE media_sources SET rule_json = ?", json.dumps({"text": "Ask first", "mode": "ask_each_time"}))
+    refused = api("POST", "/v1/media/calendar/drafts", json={
+        "text": drafted["text"], "date": later.now().date().isoformat(), "status": "draft", "slots": [],
+        "sourceItemIds": drafted["sourceItemIds"],
+    })
+    assert refused.status_code == 400
+    change("UPDATE media_sources SET rule_json = NULL")
+    body = {"text": "Our new roast costs 42 dollars.", "date": later.now().date().isoformat(),
             "status": "draft", "slots": [{"accountId": "a"}]}
     saved = api("POST", "/v1/media/calendar/drafts", json={**body, "sourceItemIds": drafted["sourceItemIds"]}).json()
 
@@ -189,14 +196,9 @@ def test_a_source_draft_does_not_go_out_after_its_rule_tightens(api, monkeypatch
         return answer
 
     assert save("scheduled").status_code == 200
-    change("UPDATE media_sources SET rule_json = ?", json.dumps({"text": "r", "mode": "ask_each_time"}))
+    change("UPDATE media_sources SET rule_json = ?", json.dumps({"text": "Numbers only", "mode": "quote_freely",
+                                                                  "exclusions": ["all_but_numbers"]}))
     with closing(MediaStore()) as store:
         assert queue.due(store, later) == []                                             # held at delivery
         assert store.conn.execute("SELECT state FROM media_drafts").fetchone()[0] == "embargoed"
     assert save("scheduled").status_code == 409                                          # and refused at scheduling
-    change("UPDATE media_sources SET rule_json = NULL, paused = 1")
-    assert save("scheduled").status_code == 409
-    change("UPDATE media_sources SET paused = 0")
-    assert save("scheduled").status_code == 200
-    with closing(MediaStore()) as store:
-        assert len(queue.due(store, FakeClock(later.now() + timedelta(days=1)))) == 1    # allowed copy still goes

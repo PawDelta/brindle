@@ -25,9 +25,10 @@ def _calendar_story(store: MediaStore, post_id: str, revision: int, now: datetim
     )) if context["link"] else ()
     written = drafts.composition_evidence(post_id, context["text"], context["link"], now)
     drafted = tuple(json.loads(row["details_json"]).get("sourceItemIds", ()))
+    source_rules = json.loads(row["details_json"]).get("sourceRules", {})
     source_ids = tuple(key for key in source_ids if key not in drafted)
     evidence = (written, *drafts.source_evidence(store, source_ids, now),
-                *drafts.required_evidence(store, drafted, now))
+                *drafts.required_evidence(store, drafted, now, rule_snapshots=source_rules))
     return context, evidence, source_ids + drafted, date.fromisoformat(row["day"])
 
 
@@ -42,6 +43,12 @@ def _review_story(store: MediaStore, anchor: str, revision: int, clock: Clock):
     # evidence that is not one of the draft's sources is its calendar composition
     if evidence and evidence[0].id not in draft.source_item_ids:
         context = {"text": evidence[0].item.text, "link": evidence[0].item.link}
+        row = store.conn.execute(
+            "SELECT p.details_json FROM media_calendar_posts p JOIN media_calendar_slots s ON s.post_id = p.id "
+            "WHERE s.draft_id = ? LIMIT 1", (anchor,),
+        ).fetchone()
+        if row:
+            context["sourceRules"] = json.loads(row["details_json"]).get("sourceRules", {})
     return story["id"], draft.text, evidence, context, draft.source_item_ids
 
 
