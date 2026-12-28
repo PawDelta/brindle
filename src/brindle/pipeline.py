@@ -53,6 +53,7 @@ result directly, as before.
 from __future__ import annotations
 
 import hashlib
+import json
 import logging
 import os
 import re
@@ -67,7 +68,7 @@ from brindle import (
 )
 from brindle.config import RepoConfig, load_repo_config
 from brindle.model_names import canonical
-from brindle.db import DB, Agent, Milestone, Review, Workspace
+from brindle.db import DB, MERGE_NOTICE, Agent, Milestone, Review, Workspace
 
 log = logging.getLogger(__name__)
 
@@ -318,7 +319,7 @@ def _settled(db: DB, ws: Workspace) -> str | None:
 
 
 def _tell(db: DB, parent_id: str | None, text: str, sender_id: str | None,
-          reported_at: float | None = None) -> None:
+          reported_at: float | None = None) -> bool:
     """``reported_at``: ``text`` carries worker ``sender_id``'s report, made then (agents.send_message)."""
     if parent_id and db.get_agent(parent_id):
         try:
@@ -326,6 +327,8 @@ def _tell(db: DB, parent_id: str | None, text: str, sender_id: str | None,
         except agents.AgentError:
             # paused, say: it hears this once it's back
             db.enqueue(parent_id, text, sender_id, reported_at=reported_at)
+        return True
+    return False
 
 
 def _note(db: DB, ws: Workspace, worker: Agent | None = None, *,
@@ -655,13 +658,51 @@ def _on_report(db: DB, worker: Agent, ws: Workspace, result: str, outbox_id: int
     return True
 
 
-def review_state(db: DB, ws: Workspace, *, head_reader=None) -> str | None:
+MERGE_WITH_SUPERVISOR = "merge with supervisor"
+MERGE_NOTICE_GRACE = 30 * 60
+
+
+def _supervisor_handling_merge(db: DB, worker: Agent, now: float, panes) -> bool:
+    from brindle import identity_lock, login_pause, tmux
+
+    notice = db.mark(worker.id, MERGE_NOTICE)
+    if not notice or not worker.parent_id:
+        return False
+    try:
+        recipient, sent_at = json.loads(notice)
+        if not 0 <= now - float(sent_at) < MERGE_NOTICE_GRACE or db.live_recipient(worker.parent_id) != recipient:
+            return False
+    except (TypeError, ValueError):
+        return False
+    parent = db.get_agent(recipient)
+    if (parent is None or parent.mode != "interactive" or parent.parent_id is not None
+            or parent.status not in ("idle", "processing") or parent.dismissed_at is not None
+            or parent.result is not None or identity_lock.locked_by(parent.id) or db.queue_held(parent.id, now)
+            or login_pause.holding(db, parent.id)):
+        return False
+    ap = db.get_autopilot(parent.id)
+    if ap is not None and autopilot.held(ap):
+        return False
+    try:
+        if not agents.is_alive(parent, panes):
+            return False
+        owners = (agents.pane_owners(db, panes, only={parent.tmux_window})
+                  if parent.tmux_window and isinstance(panes, tmux.PaneSnapshot) and agents.same_server(parent, panes)
+                  else None)
+        return agents.owns_pane(db, parent, owners)
+    except (tmux.TmuxError, OSError):
+        return False
+
+
+def review_state(db: DB, ws: Workspace, *, head_reader=None, now: float | None = None,
+                 panes: dict[str, bool] | None = None) -> str | None:
     """#186: where the branch in ``ws`` stands in review, so silence can be
     told apart: ``waiting for checks`` (a check slot), ``checks running``,
     ``reviewer running (id)``, nothing at work on a branch in review, the
     latest verdict and its commit (with the merge's own checks, once
-    approved), or ``merge failed: why``. None when the branch has no worker,
-    is merged, or has not been through review."""
+    approved), or an unresolved merge failure. After the supervisor is notified,
+    the failure stays with it while it can act, for up to the grace period.
+    None when the branch has no worker, is merged, or has not been through review."""
     worker = piped_worker(db, ws)
     if worker is None:
         return None
@@ -674,12 +715,16 @@ def review_state(db: DB, ws: Workspace, *, head_reader=None) -> str | None:
     try:
         sha = head_reader() if head_reader is not None else gates.head(ws)
     except git.GitError:
-        return None   # a removed worktree has no current review to display
-    if sha is None or merged == sha:
+        sha = None
+    if sha is not None and merged == sha:
         return None
-    if worker.merge_failed and not worker.pipeline:
+    if worker.merge_failed and not worker.pipeline and (sha is not None or os.path.isdir(ws.path)):
+        if _supervisor_handling_merge(db, worker, time.time() if now is None else now, panes):
+            return MERGE_WITH_SUPERVISOR
         why = " ".join(worker.merge_failed.split())
         return "merge failed: " + (why if len(why) <= 200 else why[:199] + "…")
+    if sha is None:
+        return None   # a removed worktree has no current review to display
     for a in failures:
         if a.review_sha == sha:
             return "needs you: " + a.failed_why.removeprefix("review: ")
@@ -1964,18 +2009,16 @@ def _finish_locked(db: DB, worker: Agent, ws: Workspace, reviewer: Agent | None,
             return text
         if text.startswith("Not merged. ") and _retry_on_heavy(db, worker, ws, cfg, text, report):
             return text   # the checks failed: a stronger model gets one go at it
-        db.update_agent(worker.id, pipeline=None, merge_failed=text)
-        _escalate(db, ws, worker)
         # The supervisor sees the first line: it carries the action, and the
         # whole failure follows in the details rather than being cut short.
-        _tell(db, parent_id,
+        _report_merge_failure(db, ws, worker, text,
               agents.condense(
                   f"[brindle pipeline] `{ws.branch}` was approved but couldn't be merged "
                   f"({agents.first_line(text)}). This needs you: fix it (or have the worker fix it "
                   f"with send_message), then merge_workspace(\"{ws.id}\"). "
                   f"Worker: {agents.first_line(report)}",
                   f"Why it wasn't merged:\n{text}",
-                  f"Worker's report:\n{report}"), worker.id)
+                  f"Worker's report:\n{report}"))
     return text
 
 
@@ -2111,19 +2154,36 @@ def _retry_on_heavy(db: DB, worker: Agent, ws: Workspace, cfg: RepoConfig, why: 
     return True
 
 
+def _report_merge_failure(db: DB, ws: Workspace, worker: Agent, reason: str, message: str) -> None:
+    db.update_agent(worker.id, pipeline=None, merge_failed=reason)
+    _escalate(db, ws, worker)
+    parent = worker.parent_id
+    if not parent:
+        return
+    recipient = db.live_recipient(parent)
+    if not _tell(db, parent, message, worker.id):
+        return
+    with db.tx() as c:
+        current = db.get_agent(worker.id)
+        if (current is None or current.merge_failed != reason or current.pipeline is not None
+                or current.reviewing_since != worker.reviewing_since or current.parent_id != parent
+                or db.live_recipient(parent) != recipient):
+            return
+        DB.set_mark_tx(c, worker.id, MERGE_NOTICE, json.dumps([recipient, time.time()]))
+    bus.publish_agent(db, "agent.pipeline", worker.id, pipeline=None, merge_failed=True)
+
+
 def _conflict_needs_you(db: DB, worker: Agent, ws: Workspace, files: list[str],
                         report: str, why: str) -> None:
     """A conflict with no usable worker belongs to the supervisor."""
-    db.update_agent(worker.id, pipeline=None, merge_failed=f"Conflict in {', '.join(files)}: {why}")
-    _escalate(db, ws, worker)
-    _tell(db, worker.parent_id,
+    _report_merge_failure(db, ws, worker, f"Conflict in {', '.join(files)}: {why}",
           agents.condense(
               f"[brindle pipeline] `{ws.branch}` was approved, but merging `{ws.base_branch}` "
               f"into it conflicts in: {', '.join(files)}, and its worker cannot resolve it "
               f"({why}). This needs you: resolve it (in {ws.path}: `git merge {ws.base_branch}`, "
               f"resolve, commit) or assign someone, then request_review and "
               f"merge_workspace(\"{ws.id}\"). Worker: {agents.first_line(report)}",
-              f"Worker's report:\n{report}"), worker.id)
+              f"Worker's report:\n{report}"))
 
 
 def _resolve_conflict(db: DB, worker: Agent, ws: Workspace, cfg: RepoConfig,

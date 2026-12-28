@@ -1163,6 +1163,40 @@ def test_reviewer_failure_does_not_also_ask_to_review_the_worker(db, tmp_path):
     assert cards() == []
 
 
+def test_merge_failure_waits_for_supervisor_and_survives_a_hidden_session(db, tmp_path, monkeypatch):
+    from brindle import agents, pipeline, status_cache
+    from brindle.db import RESTART_HOLD
+
+    repo = str(tmp_path)
+    work = Workspace("work", repo, "work", "worktree", "feature", None, repo, None, "work", 1)
+    db.add_workspace(work)
+    db.add_agent(Agent("boss", work.id, "supervisor", "claude", None, "interactive", "idle", "@1", None, 1))
+    db.add_agent(Agent("worker", work.id, "developer", "claude", "boss", "assign", "idle", "", "Implemented", 1))
+    monkeypatch.setattr(pipeline, "_tell", lambda *args, **kwargs: True)
+    monkeypatch.setattr(agents, "is_alive", lambda *args, **kwargs: True)
+    monkeypatch.setattr(agents, "owns_pane", lambda *args, **kwargs: True)
+    monkeypatch.setattr(status_cache, "read_head", lambda path: "head1")
+    pipeline._conflict_needs_you(db, db.get_agent("worker"), work, ["file.py"], "Implemented", "worker stopped")
+    snapshot = [{"id": work.id, "branch": work.branch, "review": None, "review_state": "merge failed: conflict",
+                 "agents": [{"id": "worker", "mode": "assign", "reported": True, "status": "idle"}]}]
+
+    def cards(rows):
+        return [i.kind for i in inbox.items(db, repo, snapshot_rows=rows) if i.agent_id == "worker"]
+
+    assert cards(snapshot) == []
+    assert cards([{**snapshot[0], "review_state": None}]) == []
+    db.set_mark("boss", RESTART_HOLD, json.dumps({"until": time.time() + 60}))
+    assert cards(snapshot) == ["merge_failed"]
+    db.set_mark("boss", RESTART_HOLD, None)
+    db.set_status("boss", "failed")
+    assert cards(snapshot) == ["merge_failed"]
+    db.set_status("boss", "paused")
+    assert cards(snapshot) == ["merge_failed"]
+    assert cards([]) == ["merge_failed"]
+    db.update_agent("worker", pipeline="ready", merge_failed=None)
+    assert cards(snapshot) == []
+
+
 @pytest.mark.parametrize("mode, owns", [
     pytest.param("interactive", True, marks=pytest.mark.variant(
         "a session that opened its own PR must keep the card, the CI message and the record a reviewer is refused")),

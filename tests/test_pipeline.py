@@ -1026,6 +1026,15 @@ def test_issue186_review_state_tells_silence_apart(db, repo, tmp_path, monkeypat
     [w1] = [a for a in entry["agents"] if a["id"] == "w1"]
     assert watch.awaiting_review(w1, entry) == state
 
+    monkeypatch.setattr(pipeline.time, "time", lambda: 100.0)
+    monkeypatch.setattr(agents, "send_message", lambda db, to, message, sender_id, **kwargs:
+                        db.enqueue(to, message, sender_id))
+    monkeypatch.setattr(agents, "is_alive", lambda *args, **kwargs: True)
+    monkeypatch.setattr(agents, "owns_pane", lambda *args, **kwargs: True)
+    pipeline._conflict_needs_you(db, db.get_agent("w1"), ws, ["file.py"], "Implemented", "worker stopped")
+    assert pipeline.review_state(db, ws, now=1899.0) == pipeline.MERGE_WITH_SUPERVISOR
+    assert pipeline.review_state(db, ws, now=1900.0).startswith("merge failed:")
+
 
 @pytest.mark.parametrize("base_change, merges, runs", [
     pytest.param("disjoint", False, 2, marks=pytest.mark.variant(
