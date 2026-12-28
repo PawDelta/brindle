@@ -91,13 +91,27 @@ it("a suggestion still being typed offers neither a build nor Send back", async 
 });
 
 // An approved version takes no verdict, so sending back from it goes on a new draft (rev 2).
-it.each([["draft", 1], ["approved", 2]] as const)("an unsent comment on a %s plan makes Send back the action and hides Approve and build", async (phase, rev) => {
+it.each([["draft", 1, "plan-approve-build"], ["approved", 2, "plan-build"]] as const)("an unsent comment on a %s plan makes Send back the action and leaves its step disabled", async (phase, rev, step) => {
   const comment: NonNullable<Plan["threads"]>[number] = { id: 1, kind: "comment", rev: 1, author: "person", text: "Say where.", status: "open", at: 1,
     anchor: { kind: "text", section: "summary", start: 12, end: 16, quote: "here", state: "current" } };
   const verdicts = reader(atPhase({ ...base, threads: [comment] }, phase));
   const sendBack = await screen.findByTestId<HTMLButtonElement>("plan-send-back");
-  none("plan-approve-build", "plan-approve", "plan-build");
+  const blocked = await screen.findByTestId<HTMLButtonElement>(step);
+  expect(blocked.disabled).toBe(true);
+  expect(blocked.dataset.state).toBe("blocked");
+  expect(screen.getByTestId("plan-next").textContent).toContain("Send what you wrote back");
   expect(sendBack.disabled).toBe(false);
   await press("plan-send-back");
   expect(verdicts).toMatchObject([{ approved: false, rev }]);
+});
+
+// A solo Library plan: the reader's one press decides it when nobody else is owed a sign-off.
+it("Library approval: an open asking version with nobody else to approve offers one press, Approve and build", async () => {
+  const plan: Plan = { ...base, rev: 7, needs_approvers: false, queued: 1,
+    gate: { state: "ready", reason: null, required: 0, signed: 0, waiting_on: [], reviewers: [] },
+    sections: Array.from({ length: 18 }, (_, i) => ({ id: `s${i}`, title: `Section ${i}`, markdown: `Text ${i}.` })) };
+  const verdicts = reader(atPhase(plan, "asking", 6));
+  await screen.findByTestId("plan-approve-build");
+  await press("plan-approve-build");
+  expect(verdicts).toMatchObject([{ rev: 7, approved: true }]);
 });

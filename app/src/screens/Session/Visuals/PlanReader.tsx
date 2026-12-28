@@ -1765,10 +1765,12 @@ function DesignDocBody({ source, author, teammate: receivedTeammate, plan: recei
     : phase === "draft" || phase === "paused" ? (oneStep ? "approve-build" : askForApproval ? "ask" : null)
     : phase === "asking" ? (oneStep ? "approve-build" : approveVersion ? "approve" : null)
     : phase === "approved" ? (buildVersion && !author?.buildElsewhere && !receivedPlan.version?.as_built ? "build" : null) : null;
-  const step = unsent && nextStep !== "ask" ? null : nextStep;
+  // Unsent feedback keeps the step on screen, disabled, with its reason: Send back or resolve it first.
+  const step = nextStep;
+  const unsentBlocks = unsent && !!step && step !== "ask";
   const approving = step === "approve" || step === "approve-build";
   const gateShut = !!gate && gate.state !== "ready" && gate.state !== "closed";
-  const stepSentence = unsent && nextStep && !step ? "Send what you wrote back, or resolve it, before building."
+  const stepSentence = unsentBlocks ? "Send what you wrote back, or resolve it, before building."
     : step === "ask" ? "Ask for approval when the draft is ready."
     : step && gateShut ? gateWhy || summary
     : step === "approve" ? `${versionName({ version: latestVersion })} needs your approval.`
@@ -1776,7 +1778,7 @@ function DesignDocBody({ source, author, teammate: receivedTeammate, plan: recei
     : step === "build" ? "Ready to build." : "";
   const holding = held && step !== "ask";
   const buildSentence = holding ? <>{queuedSentence} {withdraw}</> : stepSentence;
-  const stepBlocked = !!historical || busy || (step === "approve" && (reviewBlocked || gateShut))
+  const stepBlocked = !!historical || busy || unsentBlocks || (step === "approve" && (reviewBlocked || gateShut))
     || (step === "approve-build" && phase === "asking" && reviewBlocked) || (step === "build" && gateShut);
   // A decision with no pick yet: the button says how many there are and goes to the first.
   const picking = approving && !!next && !holding && !stepBlocked;
