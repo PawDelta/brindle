@@ -1618,8 +1618,12 @@ def _with_plan_repos(db: DB, docs: list[dict], repo: str | None) -> list[dict]:
             d = dict(d, plan_repo=row["repo_root"])
             # A shared author's reader and its archive links use this plan's approval numbers.
             # The Library may only know the document revision, or count withdrawn asks too.
-            if row is origin and row["local_versions"] != "[]":
-                d["local_versions"] = json.loads(row["local_versions"])
+            if row is origin:
+                # A list response can omit the grants _designs_marked looks for. Open
+                # the plan reader even before the separate design detail read arrives.
+                d["kind"] = "design"
+                if row["local_versions"] != "[]":
+                    d["local_versions"] = json.loads(row["local_versions"])
             if row["shared_id"] is None and row["phase"] in (plans.V_BUILDING, plans.V_SHIPPED):
                 d["plan_phase"] = row["phase"]
             if (row["state"] == "approved" and row["retained"] and not row["sharing"] and not _listed_plan_shared(d)

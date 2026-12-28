@@ -146,7 +146,8 @@ def test_a_share_opens_the_same_document_the_plan_was_saved_to(db, session, libr
     for rev in range(2, 8):
         revise(db, pid, rev, f"Proposal {rev}")
         plans.ask_for_approval(db, pid, rev, approval=PERSON_IN_APP, now=NOW + rev)
-    [listed] = routes_read._with_plan_repos(db, [{"doc_id": saved}], None)
+    [listed] = routes_read._with_plan_repos(db, [{"doc_id": saved, "kind": "investigation"}], None)
+    assert listed["kind"] == "design"
     assert listed["local_versions"] == [{"version": n, "rev": n + 1} for n in range(6, 0, -1)]
 
 
