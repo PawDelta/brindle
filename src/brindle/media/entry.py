@@ -183,12 +183,8 @@ def unposted_items(store: MediaStore, clock: Clock) -> dict:
         return {"items": []}
     events = drafts._events(store)
     rows = store.conn.execute(
-        drafts._SOURCE_ITEMS + " AND NOT EXISTS (SELECT 1 FROM media_drafts d JOIN json_each(d.source_item_ids_json) j "
-        "ON j.value = i.id WHERE d.kind IN ('post', 'thread') AND d.state != 'skipped') "
-        "AND NOT EXISTS (SELECT 1 FROM media_email_drafts d JOIN json_each(d.source_item_ids_json) j "
-        "ON j.value = i.id WHERE d.state != 'skipped') "
-        "AND NOT EXISTS (SELECT 1 FROM media_calendar_posts p JOIN json_each(p.details_json, '$.sourceItemIds') j "
-        "ON j.value = i.id) ORDER BY COALESCE(i.published_at, i.fetched_at) DESC, i.rowid LIMIT 5"
+        drafts._SOURCE_ITEMS + f" AND NOT {drafts.ITEM_USED} "
+        "ORDER BY COALESCE(i.published_at, i.fetched_at) DESC, i.rowid LIMIT 5"
     )
     items = []
     for row in rows:

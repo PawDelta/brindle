@@ -117,16 +117,20 @@ def draft_newsletter(store: MediaStore, *, account_id: str, voice: Voice, writer
 
 
 def draft_evidence(store: MediaStore, draft: EmailDraft, now: datetime) -> tuple[drafts.Evidence, ...]:
-    # What the email's post was drafted from must still allow quoting. An email made from a review story of calendar
-    # copy has no post: all of its sources are the copy's.
+    # What the email's post was drafted from must still allow quoting. The email keeps those sources and their rules
+    # itself, since its post can be deleted while it is on its way. An email made from a review story of calendar copy
+    # has no post: all of its sources are the copy's.
     required = draft.source_item_ids if draft.post_context else ()
     rule_snapshots = draft.post_context.get("sourceRules", {}) if draft.post_context else {}
-    if draft.post_id:
+    if draft.post_id and draft.post_context and "sourceRules" in draft.post_context:
+        required = tuple(rule_snapshots)
+    elif draft.post_id:
+        # Written before emails kept them: ask the post, and with the post gone hold every source.
         row = store.conn.execute("SELECT details_json FROM media_calendar_posts WHERE id = ?",
                                  (draft.post_id,)).fetchone()
-        details = json.loads(row[0]) if row else {}
-        required = tuple(details.get("sourceItemIds", ()))
-        rule_snapshots = details.get("sourceRules", {})
+        if row:
+            details = json.loads(row[0])
+            required, rule_snapshots = tuple(details.get("sourceItemIds", ())), details.get("sourceRules", {})
     sources = (*drafts.source_evidence(store, tuple(k for k in draft.source_item_ids if k not in required), now),
                *drafts.required_evidence(store, required, now, rule_snapshots=rule_snapshots))
     if draft.post_context:
@@ -142,7 +146,10 @@ def post_changed(store: MediaStore, draft: EmailDraft) -> bool:
     from brindle.media.calendar import composition_context
 
     row = store.conn.execute("SELECT * FROM media_calendar_posts WHERE id = ?", (draft.post_id,)).fetchone()
-    return row is None or composition_context(row) != draft.post_context
+    if row is None:
+        return True
+    current = composition_context(row)
+    return any(current[key] != value for key, value in draft.post_context.items())
 
 
 def check(store: MediaStore, draft: EmailDraft, voice: Voice, now: datetime) -> tuple[str, ...]:

@@ -3840,6 +3840,9 @@ export class FakeDaemon {
       if (slots.length !== input.slots.length || (input.status === "scheduled" && !slots.length && !input.email)) {
         return error("invalid", "Invalid account slots", 400);
       }
+      if (!existing && input.unposted && posts.some((post) => post.sourceItemIds?.some((item) => input.sourceItemIds?.includes(item)))) {
+        return error("conflict", "There is already a post, draft or email about this.", 409);
+      }
       const generated = previewText(input.text, input.openings, input.opening, input.customOpening);
       const fallback = slots.map(({ platform }) => input.edits?.[platform] ?? generated).find((text) => text.trim())
         ?? (generated || Object.values(input.edits ?? {}).find((text) => text.trim()));

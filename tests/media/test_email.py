@@ -1018,7 +1018,9 @@ def test_a_review_story_email_keeps_its_calendar_source_rule_snapshot(mailchimp,
     assert next(source for source in evidence if source.id == item).rule_changed
 
 
-def test_a_rule_that_tightens_while_the_campaign_is_made_stops_the_send(mailchimp, monkeypatch):
+@pytest.mark.parametrize("post_deleted", [False, pytest.param(True, marks=pytest.mark.variant(
+    "The email must know its own sources: once the post is gone there is nothing else to ask."))])
+def test_a_rule_that_tightens_while_the_campaign_is_made_stops_the_send(mailchimp, monkeypatch, post_deleted):
     store, transport = mailchimp
     clock = Clock()
     accounts.update(store, "mailchimp", {"live": True}, clock)
@@ -1029,7 +1031,7 @@ def test_a_rule_that_tightens_while_the_campaign_is_made_stops_the_send(mailchim
     monkeypatch.setattr(routes_media_email, "_writer", lambda store: Newsletter())
     email = routes_media_email.post_version(store, clock, {}, {
         "kind": "post", "accountId": "mailchimp", "parentId": post["id"], "revision": post["revision"]})
-    calendar.save(store, post["id"], {
+    scheduled = calendar.save(store, post["id"], {
         **body, "status": "scheduled", "revision": post["revision"],
         "email": {"id": email["id"], "revision": email["revision"]},
     }, clock)
@@ -1037,6 +1039,8 @@ def test_a_rule_that_tightens_while_the_campaign_is_made_stops_the_send(mailchim
 
     def tightened(*args, **kwargs):
         store.conn.execute("UPDATE media_sources SET paused = 1")
+        if post_deleted:
+            calendar.delete(store, post["id"], scheduled["revision"], clock)
         return create(*args, **kwargs)
 
     monkeypatch.setattr(MailchimpProvider, "create_campaign", tightened)
