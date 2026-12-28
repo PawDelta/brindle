@@ -1,9 +1,10 @@
 import { EditorView } from "@codemirror/view";
 import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import { afterEach, expect, it } from "vitest";
-import type { Plan, PlanVerdict, VisualDTO } from "../../../api/client";
+import type { DaemonClient, Plan, PlanVerdict, VisualDTO } from "../../../api/client";
 import { atPhase, versionReply } from "../../../test/planSteps";
 import type { VisualsClient } from "./client";
+import { LibraryDesign } from "./LibraryDesign";
 import { PlanReader } from "./PlanReader";
 
 afterEach(cleanup);
@@ -21,18 +22,20 @@ const decision = (id: string, mine?: string): Plan["decisions"][number] =>
 const base: Plan = { id: visual.id, session: "boss", title: "Presets", rev: 1, state: "open", markdown: "…", lede: "",
   queued: 0, created_at: 1, split: [], decisions: [decision("d1", "org")], threads: [], sections: [{ id: "summary", title: "Summary", markdown: "Workers run here." }] };
 
-function reader(plan: Plan) {
-  const verdicts: PlanVerdict[] = [];
+function readerClient(plan: Plan, verdicts: PlanVerdict[]) {
   const same = async () => plan;
   const step = async () => versionReply(plan);
-  const client = {
+  return {
     ...visuals, plan: same, commentPlan: same, replyPlan: same, resolvePlanThread: same, suggestPlan: same,
     acceptPlanSuggestion: same, rejectPlanSuggestion: same, editPlan: same, confirmPlan: same,
     askPlanApproval: step, approvePlanVersion: step, buildPlanVersion: step, discardPlanDraft: step,
     startPlanDraft: async () => versionReply({ ...atPhase({ ...plan, rev: 2 }, "draft") }),
     decidePlan: async (_id: string, verdict: PlanVerdict) => { verdicts.push(verdict); return plan; },
   };
-  render(<PlanReader client={client} visual={visual} onBack={() => {}} onChanged={() => {}} />);
+}
+function reader(plan: Plan) {
+  const verdicts: PlanVerdict[] = [];
+  render(<PlanReader client={readerClient(plan, verdicts)} visual={visual} onBack={() => {}} onChanged={() => {}} />);
   return verdicts;
 }
 const press = (testid: string) => act(async () => fireEvent.click(screen.getByTestId(testid)));
@@ -91,13 +94,39 @@ it("a suggestion still being typed offers neither a build nor Send back", async 
 });
 
 // An approved version takes no verdict, so sending back from it goes on a new draft (rev 2).
-it.each([["draft", 1], ["approved", 2]] as const)("an unsent comment on a %s plan makes Send back the action and hides Approve and build", async (phase, rev) => {
+it.each([["draft", 1, "plan-approve-build"], ["approved", 2, "plan-build"]] as const)("an unsent comment on a %s plan makes Send back the action and leaves its step disabled", async (phase, rev, step) => {
   const comment: NonNullable<Plan["threads"]>[number] = { id: 1, kind: "comment", rev: 1, author: "person", text: "Say where.", status: "open", at: 1,
     anchor: { kind: "text", section: "summary", start: 12, end: 16, quote: "here", state: "current" } };
   const verdicts = reader(atPhase({ ...base, threads: [comment] }, phase));
   const sendBack = await screen.findByTestId<HTMLButtonElement>("plan-send-back");
-  none("plan-approve-build", "plan-approve", "plan-build");
+  const blocked = await screen.findByTestId<HTMLButtonElement>(step);
+  expect(blocked.disabled).toBe(true);
+  expect(blocked.dataset.state).toBe("blocked");
+  expect(screen.getByTestId("plan-next").textContent).not.toBe("");
   expect(sendBack.disabled).toBe(false);
   await press("plan-send-back");
   expect(verdicts).toMatchObject([{ approved: false, rev }]);
+});
+
+// An undecided decision keeps the decision link on the footer; the unsent reason stays beside it.
+it("keeps the unsent reason on screen when a decision is still undecided", async () => {
+  const comment: NonNullable<Plan["threads"]>[number] = { id: 1, kind: "comment", rev: 1, author: "person", text: "Say where.", status: "open", at: 1,
+    anchor: { kind: "text", section: "summary", start: 12, end: 16, quote: "here", state: "current" } };
+  reader(atPhase({ ...base, threads: [comment], decisions: [decision("d1", "org"), decision("d2")] }, "draft"));
+  await screen.findByTestId("plan-approve-build");
+  expect(screen.getByTestId("plan-next").querySelector("[data-unsent]")).not.toBeNull();
+});
+
+// Entered through the Library: its LibraryDesign looks the plan up and renders it for the author.
+it("Library approval: a solo asking version at rev 7 opens from the Library with one press, Approve and build", async () => {
+  const plan: Plan = { ...base, rev: 7, needs_approvers: false, queued: 1,
+    gate: { state: "ready", reason: null, required: 0, signed: 0, waiting_on: [], reviewers: [] },
+    sections: Array.from({ length: 18 }, (_, i) => ({ id: `s${i}`, title: `Section ${i}`, markdown: `Text ${i}.` })) };
+  const verdicts: PlanVerdict[] = [];
+  const client = { ...readerClient(atPhase(plan, "asking", 6), verdicts), libraryDesignPlan: async () => ({ ...visual, rev: 7 }) };
+  render(<LibraryDesign client={client as unknown as DaemonClient} docId={visual.id} onBack={() => {}} />);
+  const button = await screen.findByTestId<HTMLButtonElement>("plan-approve-build");
+  expect(button.dataset.version).toBe("6");
+  await press("plan-approve-build");
+  expect(verdicts).toMatchObject([{ rev: 7, approved: true }]);
 });
