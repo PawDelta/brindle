@@ -474,26 +474,32 @@ def _publish(db: DB, caller: Agent | None, title: str, html: str, question: str 
         supervisor = caller.id == root.id
         same = row is not None and row["root_id"] == root.id and row["kind"] == kind
         is_choice = kind == "visual" and bool(options or choices)
+        if question_ref is not None and not is_choice:
+            raise ServiceError("invalid", "question_ref requires a choice visual", 400)
+        prefix = f"{root.id}:"
+        if is_choice and visual_id is None and (question_ref is None or question_ref.startswith(prefix)):
+            # A replay returns the existing decision without publishing or consuming consent again.
+            occurrence = "" if question_ref is None else question_ref.removeprefix(prefix)
+            candidates = c.execute(
+                f"{_WITH_INBOX_QUESTION} WHERE v.root_id=? AND v.kind='visual' AND v.by_agent=? AND v.title=?"
+                " AND v.question=? AND v.options IS ? AND v.choices IS ? AND COALESCE(b.occurrence, '')=?"
+                " ORDER BY v.created_at DESC, v.id", (root.id, caller.id, title, question, opts, groups, occurrence),
+            )
+            for existing in candidates:
+                try:
+                    previous_page = page_path(ws.repo_root, root.id, existing["id"], existing["rev"]).read_bytes()
+                except FileNotFoundError:
+                    continue
+                if previous_page == data:
+                    return {**_decode(existing), "replayed": True}
         binding = None
         if question_ref is not None:
-            if not is_choice:
-                raise ServiceError("invalid", "question_ref requires a choice visual", 400)
             binding = autopilot.inbox_question(db, root.id, asked_only=True)
             if (binding is None or question_ref != f"{root.id}:{binding[0]}"
                     or (binding[1] is not None and not supervisor and caller.id != binding[1])):
                 raise ServiceError("conflict", "that question is no longer available to link to this visual", 409)
         elif is_choice and same:
             binding = inbox_question_binding(db, _decode(row))
-        if is_choice and visual_id is None:
-            # A replay returns the existing decision without publishing or consuming consent again.
-            predicate, values = ("b.occurrence=?", (binding[0],)) if binding else (
-                "v.question=? AND v.options IS ? AND v.choices IS ?", (question, opts, groups))
-            existing = c.execute(
-                f"{_WITH_INBOX_QUESTION} WHERE v.root_id=? AND v.kind='visual' AND {predicate}"
-                " ORDER BY v.created_at, v.id LIMIT 1", (root.id, *values),
-            ).fetchone()
-            if existing:
-                return _decode(existing)
         consented = visual_offers.authorize(
             c, root.id, kind, supervisor=supervisor, asked=asked,
             decision=bool(choices or (question and options)), visual_id=visual_id if same else None,

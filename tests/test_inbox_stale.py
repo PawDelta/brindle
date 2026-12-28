@@ -71,8 +71,8 @@ def test_items_lists_no_hook_request_the_answer_refuses(db, repo, claimed, regis
         if claimed:
             assert HOLDS.claim("w1", "r1", digest, "allow_once")
         shown = [i for i in inbox.items(db, str(repo), panes={"@2": True}) if i.agent_id == "w1"]
-        assert all(i.kind == "permission" for i in shown)
-        assert [i.permission.request_id for i in shown] == (["r1"] if listed else [])
+        assert [i.kind for i in shown] == (["permission"] if listed else ["waiting"] if registered_digest else [])
+        assert [i.permission.request_id for i in shown if i.permission] == (["r1"] if listed else [])
         if listed:   # the claim is the step that refuses
             assert HOLDS.claim("w1", "r1", shown[0].permission.digest, "allow_once")
         else:

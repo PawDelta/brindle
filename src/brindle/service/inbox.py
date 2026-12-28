@@ -383,11 +383,17 @@ def withdrawn_plan_changes_key(owner: str, doc_id: int | str | None) -> str:
     return json.dumps(["withdrawn_plan_changes", owner, doc_id])
 
 
+def visual_dismiss_key(visual_id: str, rev: int) -> str:
+    return json.dumps(["visual", visual_id, rev])
+
+
 def _dismiss_key(item: InboxItemDTO, *, legacy: bool = False) -> str:
     if not legacy and item.kind == inbox_team.SHARED and item.item_key:
         return json.dumps([item.kind, item.item_key, item.created_at])
     if not legacy and item.kind == "plan_offer" and item.request_id:
         return json.dumps([item.kind, item.root_id, item.request_id])
+    if not legacy and item.kind == "visual" and item.visual_kind != "plan" and item.visual_id and item.visual_rev is not None:
+        return visual_dismiss_key(item.visual_id, item.visual_rev)
     if item.kind == "permission" and item.agent_id and item.permission and item.permission.request_id:
         return permission_dismiss_key(item.agent_id, item.permission.request_id)
     if item.kind == "job_incident" and item.request_id:
@@ -420,6 +426,8 @@ def _dismiss_key(item: InboxItemDTO, *, legacy: bool = False) -> str:
         data.pop(k, None)  # only "Ready to ship?" (keyed above) sets these: other keys stay as stored
     if item.kind == "visual" and item.reason == "plan is ready":
         data["reason"] = "visual is ready"  # wording used in stored dismissal keys
+    if legacy and item.kind == "visual" and item.visual_kind != "plan":
+        data["request_id"] = None
     if data.get("choices") is None:
         data.pop("choices", None)   # added later: an item without choices keeps the key it always had
     if data.get("chat") is None:
@@ -444,6 +452,14 @@ def dismissed_keys(db: DB) -> set[str]:
     return {r["key"] for r in db.conn.execute("SELECT key FROM inbox_dismissed")}
 
 
+def _is_dismissed(item: InboxItemDTO, hidden: set[str]) -> bool:
+    if _dismiss_key(item) in hidden:
+        return True
+    legacy = item.kind in (inbox_team.SHARED, "plan_offer") or (
+        item.kind == "visual" and item.visual_kind != "plan" and item.visual_rev == 1)
+    return legacy and _dismiss_key(item, legacy=True) in hidden
+
+
 def _requires_consent(item: InboxItemDTO) -> bool:
     return item.preflight is not None and item.preflight.kind == "consent"
 
@@ -462,6 +478,15 @@ def dismiss_item(db: DB, value: dict) -> dict:
         raise ServiceError("conflict", "This worker still needs consent", 409)
     with db.tx() as c:
         c.execute("INSERT OR IGNORE INTO inbox_dismissed (key) VALUES (?)", (_dismiss_key(item),))
+        if item.kind == "question" and item.agent_id and item.request_id and not item.choices:
+            autopilot.remember_resolved_question(db, item.agent_id, item.request_id)
+        if item.kind == "visual" and item.visual_id and item.visual_rev is not None and c.execute(
+                "SELECT 1 FROM visuals WHERE id=? AND rev=? AND kind='visual'", (item.visual_id, item.visual_rev)).fetchone():
+            from brindle import visuals
+
+            visual = visuals.get(db, item.visual_id)
+            if binding := visuals.inbox_question_binding(db, visual):
+                autopilot.remember_resolved_question(db, visual["root_id"], binding[0])
     if item.agent_id:
         bus.publish_agent(db, "inbox.dismissed", item.agent_id)
     else:
@@ -509,7 +534,9 @@ def items(db: DB, repo_root: str | None, panes: dict[str, bool] | None = None,
                     for p in asking]
             # A request its supervisor is answering, or brindle is still deciding, isn't the person's yet.
             if (reason and not asking and a["status"] == "waiting"
-                    and (pending or permission_routing.waits_on_supervisor(db, row) or worker_prompts.withheld(db, row))):
+                    and (any((h := HOLDS.held(row.id, p.dto.request_id)) is not None and h.answer is not None
+                             for p in pending if p.via == "hook")
+                         or permission_routing.waits_on_supervisor(db, row) or worker_prompts.withheld(db, row))):
                 reason = None
             menu = _pane_question(row) if reason and not asking and a["status"] == "waiting" else None
             if menu:
@@ -618,9 +645,7 @@ def items(db: DB, repo_root: str | None, panes: dict[str, bool] | None = None,
     # Paused sessions keep theirs, but dismissed/replaced workers do not ask
     # for attention again just because a historical request is still stored.
     hidden = dismissed_keys(db)
-    shown_items = [i for i in all_items if (_requires_consent(i) or (
-                   _dismiss_key(i) not in hidden and (i.kind not in (inbox_team.SHARED, "plan_offer")
-                   or _dismiss_key(i, legacy=True) not in hidden))) and (not i.agent_id
+    shown_items = [i for i in all_items if (_requires_consent(i) or not _is_dismissed(i, hidden)) and (not i.agent_id
                    or (a := db.get_agent(i.agent_id)) is None or not view.past_worker(a))]
     visible = [i.model_copy(update={"inbox_group": inbox_team.group(i.kind, i.share_role, i.chat, read=i.read)})
                for i in shown_items if i.kind != "question" or (i.agent_id, i.request_id) not in choosing]
@@ -1072,7 +1097,7 @@ def _visual_items(db: DB, repo_root: str | None,
                 continue
         # Old plan dismissals did not record a revision, so applying one here could hide a new proposal.
         out.append(InboxItemDTO(kind="visual", reason=reason, detail=v["title"],
-                                request_id=str(v["rev"]) if visual_kind == "plan" else None,
+                                request_id=str(v["rev"]),
                                 plan_writing=True if v.get("plan_state") == plans.WRITING else None,
                                 visual_id=v["id"], visual_kind=visual_kind, visual_rev=None if v["id"] in refused else v["rev"],
                                 agent_id=root.id, workspace_id=root.workspace_id, root_id=root.id))

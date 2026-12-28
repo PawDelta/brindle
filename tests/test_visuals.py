@@ -233,11 +233,14 @@ def test_note_only_answers_reach_the_supervisor(db, session, client):
         assert answered["answer"]["option"] is None
         assert answered["answer"]["note"] == "Stage it first"
         assert not answered.get("unread", False)
-        repeated = visuals.publish(db, worker, "Rollout decision", "<p>flow</p>", question, OPTIONS)
+        repeated = visuals.publish(db, worker, "Release flow", "<p>flow</p>", question, OPTIONS)
         assert repeated["id"] == v["id"]
+        if via_route:
+            fresh = visuals.publish(db, worker, "Release flow", "<p>Changed design</p>", question, OPTIONS)
+            assert fresh["id"] != v["id"]
+            assert [i.visual_id for i in inbox.items(db, None, panes={}) if i.kind == "visual"] == [fresh["id"]]
     bodies = [r["body"] for r in db.conn.execute("SELECT body FROM inbox WHERE agent_id=?", (boss.id,))]
     assert len(bodies) == 2 and all("Stage it first" in body for body in bodies)
-    assert not [i for i in inbox.items(db, None, panes={}) if i.kind == "visual"]
 
 
 @pytest.mark.parametrize("revise", [pytest.param(True, marks=pytest.mark.variant(
