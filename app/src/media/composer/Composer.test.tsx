@@ -588,27 +588,30 @@ it("Draft with Encore on the Drafts screen saves a draft from the source and ope
   expect(daemon.mediaCalendar.posts.some((p) => p.status === "draft" && p.text === "A first post from the blog.")).toBe(true);
 });
 
-it("a draft from a source that saves after the person has moved to Calendar does not open the editor", async () => {
+it.each(["draftFromMediaSource", "saveMediaCalendarDraft"] as const)("a source draft held at %s does not open the editor once the person has moved on", async (step) => {
   const daemon = new FakeDaemon();
   daemon.mediaOn = true;
   daemon.mediaSourceDraft = () => "A first post from the blog.";
   const client = daemon.client();
   let release!: () => void;
   const held = new Promise<void>((resolve) => { release = resolve; });
-  const real = client.saveMediaCalendarDraft.bind(client);
-  const save = vi.spyOn(client, "saveMediaCalendarDraft").mockImplementation(async (...args) => {
+  const real = client[step].bind(client) as (...args: unknown[]) => Promise<unknown>;
+  const waiting = vi.spyOn(client, step).mockImplementation((async (...args: unknown[]) => {
     await held;
     return real(...args);
-  });
-  function Shell({ view }: { view: "drafts" | "calendar" }) {
+  }) as never);
+  const save = vi.spyOn(client, "saveMediaCalendarDraft");
+  function Shell({ visit }: { visit: number }) {
     const calendar = useCalendar(client, true);
-    return <CalendarArea view={view} calendar={calendar} visit={0} />;
+    return <CalendarArea view="drafts" calendar={calendar} visit={visit} />;
   }
-  const { rerender } = render(<Shell view="drafts" />);
+  const { rerender } = render(<Shell visit={0} />);
   fireEvent.click((await screen.findAllByRole("button", { name: /^Draft with Encore from/ }))[0]);
+  await waitFor(() => expect(waiting).toHaveBeenCalled());
+  rerender(<Shell visit={1} />);
+  release();
   await waitFor(() => expect(save).toHaveBeenCalled());
-  rerender(<Shell view="calendar" />);
-  await act(async () => { release(); await save.mock.results[0].value; });
+  await act(async () => { await save.mock.results[0].value; });
   expect(screen.queryByRole("textbox", { name: "Post text" })).toBeNull();
 });
 
