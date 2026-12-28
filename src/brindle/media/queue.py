@@ -109,6 +109,14 @@ def schedule(store: MediaStore, draft_id: str, clock: Clock, *,
         return enqueue(store, draft_id, clock.now(), pacing=pacing, earliest=earliest)
 
 
+def local_only(conn: Connection, draft: Draft) -> bool:
+    """Calendar copy drafted from a source. The hosted service publishes without asking, so it is sent from here,
+    where the source's rule is checked at the due time."""
+    return bool(draft.source_item_ids) and conn.execute(
+        "SELECT 1 FROM media_calendar_slots WHERE draft_id = ?", (draft.id,),
+    ).fetchone() is not None
+
+
 def enqueue(store: MediaStore, draft_id: str, now: datetime, *, earliest: datetime | None = None,
             pacing: dict[Platform, Pacing] | None = None) -> Delivery | None:
     """Queue within the caller's write transaction, optionally reserving a future slot."""
@@ -156,12 +164,7 @@ def enqueue(store: MediaStore, draft_id: str, now: datetime, *, earliest: dateti
     ).fetchone()
     approval_id = approval["id"] if approval else None
     delivery_id = uuid4().hex
-    # The hosted service publishes without asking, so Calendar copy drafted from a source is sent from here, where
-    # the source's rule is checked at the due time.
-    local_only = bool(draft.source_item_ids) and conn.execute(
-        "SELECT 1 FROM media_calendar_slots WHERE draft_id = ?", (draft.id,),
-    ).fetchone() is not None
-    if prefs.hosted_posting and not dry_run and approval_id and not local_only:
+    if prefs.hosted_posting and not dry_run and approval_id and not local_only(conn, draft):
         state = DeliveryState.HOSTED_PENDING
         delivery_id = sha256(json.dumps([draft.id, draft.revision, approval_id]).encode()).hexdigest()
     delivery = Delivery(delivery_id, draft.id, draft.revision, account.id, draft.kind,

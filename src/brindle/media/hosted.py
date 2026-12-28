@@ -444,41 +444,6 @@ def cancel_deliveries(store: MediaStore, rows, clock: Clock, *, withdrawn: list 
                 raise ServiceError("conflict", "Sign in to the posting account before disconnecting it.", 409)
 
 
-def _source_problems(store: MediaStore, row, clock: Clock) -> tuple[str, ...]:
-    draft = queue._draft(store.conn, row["draft_id"])
-    if draft.revision != row["revision"] or draft.state is not DraftState.SCHEDULED:
-        return ()
-    return queue.source_problems(store, draft, clock.now(),
-                                 released_rule=queue.released_rule(store.conn, draft.id, draft.revision))
-
-
-def withdraw_changed_sources(store: MediaStore, clock: Clock) -> None:
-    """Take back what a source no longer allows. The service publishes at the due time without asking, so this runs
-    when a rule changes and again in every Media pass, which retries one that could not be confirmed."""
-    if airgap.enabled() or not store.exists() or not store.switched_on():
-        return
-    rows = store.conn.execute("SELECT * FROM media_deliveries WHERE hosted_scope IS NOT NULL "
-                              "AND state IN ('hosted_pending', 'hosted', 'blocked')").fetchall()
-    for row in rows:
-        if not can_withdraw(row) or not _source_problems(store, row, clock):
-            continue
-        try:
-            with withdrawal_transaction(store, clock) as (conn, withdrawn):
-                current = conn.execute("SELECT * FROM media_deliveries WHERE id = ?", (row["id"],)).fetchone()
-                # asked again now that no rule edit can come between the answer and the cancel
-                if current is not None and can_withdraw(current) and (
-                        problems := _source_problems(store, current, clock)):
-                    cancel_deliveries(store, (current,), clock, withdrawn=withdrawn, reopen=True)
-                    conn.execute(
-                        """UPDATE media_drafts SET state = 'embargoed', revision = revision + 1, batch_id = NULL,
-                                  reasons_json = ?, updated_at = ?
-                           WHERE id = ? AND revision = ? AND state = 'awaiting_approval'""",
-                        (json.dumps(problems), queue._stamp(clock.now()), row["draft_id"], row["revision"] + 1),
-                    )
-        except (ServiceError, *_FAILURES) as exc:
-            log.warning("Hosted Media withdrawal deferred (%s)", type(exc).__name__)
-
-
 def resolve_delivery(store: MediaStore, row, clock: Clock, outcome: str, permalink: str | None) -> None:
     with _mutation(store) as client:
         if row["hosted_scope"] != client.scope:
@@ -544,8 +509,6 @@ def _upload(store: MediaStore, client: HostedClient, row, clock: Clock) -> None:
                 store, current, queue._draft(conn, current["draft_id"]), clock.now(),
             ):
                 return
-            if current["hosted_scope"] is not None and _source_problems(store, current, clock):
-                return      # an unconfirmed upload is withdrawn, never sent again
             previous = current["hosted_payload"]
             payload = json.loads(previous) if previous else prepared
             conn.execute("UPDATE media_deliveries SET hosted_scope = ?, hosted_payload = ? WHERE id = ?",
@@ -678,7 +641,6 @@ def _flush(store: MediaStore, clock: Clock) -> None:
             _sync(store, client, clock)
         except _FAILURES as exc:
             log.warning("Hosted Media receipt sync deferred (%s)", type(exc).__name__)
-        withdraw_changed_sources(store, clock)
     for row in pending:
         if row["hosted_scope"] not in (None, client.scope):
             continue

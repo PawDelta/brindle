@@ -57,6 +57,9 @@ def test_instagram_takes_an_added_picture_only_where_brindle_hosts_it(api, monke
     with closing(MediaStore()) as store:
         store.write_setting("hosted_posting", "1")
     assert api("POST", "/v1/media/calendar/drafts", json=body).status_code == 200
+    # copy drafted from a source is sent from this computer even so
+    local = api("POST", "/v1/media/calendar/drafts", json={**body, "sourceItemIds": ["release"]})
+    assert local.status_code == 400 and files.NEEDS_HOSTING in local.json()["error"]["message"]
 
 
 @pytest.mark.variant("Bluesky's upload size limit must preserve editable drafts while blocking them from scheduling")

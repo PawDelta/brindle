@@ -325,7 +325,6 @@ def put_source_rule(db: DB, params: dict, body: dict) -> Any:
         except BaseException:
             conn.execute("ROLLBACK")
             raise
-        hosted.withdraw_changed_sources(store, SystemClock())     # not left with the service until the next pass
         return {"id": params["id"], "rule": result}
 
 

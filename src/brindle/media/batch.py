@@ -190,7 +190,10 @@ def _transition(store: MediaStore, draft: Draft, state: DraftState, now: datetim
     if state in (DraftState.APPROVED, DraftState.YOU_SEND) and draft_plan(store, draft.id).get("off"):
         raise DraftConflict("This network is switched off for this post.")
     if state is DraftState.APPROVED and draft.media:
-        problems = files.refusal(draft.platform, draft.media, hosted=settings.load(store).hosted_posting)
+        from brindle.media import queue
+
+        hosted = settings.load(store).hosted_posting and not queue.local_only(store.conn, draft)
+        problems = files.refusal(draft.platform, draft.media, hosted=hosted)
         if problems:
             raise DraftConflict(" ".join(problems))
     result = store.conn.execute(
