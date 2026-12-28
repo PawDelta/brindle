@@ -1645,7 +1645,8 @@ def propose(db: DB, caller: Agent | None, markdown: str, decisions: Any = None, 
         if e.code == "visual_request_required":
             if still_open := open_plans(db, root.id):
                 raise ServiceError("open_plan", f"plan {', '.join(p['id'] for p in still_open)} is still open: revise "
-                                   "it with plan_id. Another plan needs the person to ask for one", 409) from e
+                                   "it with plan_id. Another plan needs the person to ask for one: if they may have "
+                                   "meant one, they can reply \"Create a new plan\"", 409) from e
             raise ServiceError("plan_request_required", "a plan needs the person to ask for one: propose_plan "
                                "only after they asked for a plan or said yes to planning the goal first", 403) from e
         raise

@@ -1284,7 +1284,7 @@ def test_existing_plan_reference(db, session):
     visual_offers.person_spoke(db, boss, "Build the plan.", typed=True)
     assert not visual_offers._plan_wanted(db.conn, boss.id)
 
-    for count, text in enumerate(("Write the plan for billing.", "Make the plan for the search feature.",
+    for count, text in enumerate(("Write the plan for billing.",
                                   "Create the planning doc for billing.", "Enter plan mode.",
                                   "Write the migration plan.", "Plan this out.",
                                   "Make another plan.", "Make a new planning doc.", "I need another plan."), start=1):
@@ -1292,6 +1292,63 @@ def test_existing_plan_reference(db, session):
         assert len(plans.open_plans(db, boss.id)) == count, text
         mcp_server.propose_plan(PLAN)
         assert not visual_offers._plan_wanted(db.conn, boss.id)
+
+
+def test_ambiguous_plan_request(db, session, monkeypatch):
+    """Words that fit both a new plan and a change to one do nothing by themselves: the supervisor, who has
+    the conversation, revises or creates from them without another ask, and each message backs one of those."""
+    from brindle import intent
+
+    boss, _ = session
+    monkeypatch.setattr(intent, "_ask", lambda *args: None)     # no classifier: the asks must work without one
+    visual_offers.person_spoke(db, boss, "Write a plan for billing.")
+    billing = mcp_server.propose_plan("# Billing\n\n## Goal\n\nInvoices.").split()[2]
+    ids = lambda: [p["id"] for p in plans.open_plans(db, boss.id)]  # noqa: E731
+
+    def refused():
+        with pytest.raises(ToolError, match=billing):
+            mcp_server.propose_plan("# Unasked\n\n## Goal\n\nNobody asked.")
+
+    refused()
+    for text in ("Make the plan for billing shorter.", "Make the plan for billing simpler.",
+                 "Make the plan for search clearer.", "Make the plan for search include pagination.",
+                 "Make the plan about half as long.", "Make the plan on the board public."):
+        before = messages(db)
+        visual_offers.person_spoke(db, boss, text)
+        assert ids() == [billing] and messages(db) == before, text
+        assert not visual_offers._plan_wanted(db.conn, boss.id), text
+        rev = plans.get(db, billing)["rev"]
+        mcp_server.propose_plan(f"# Billing\n\n## Goal\n\nInvoices, r{rev + 1}.", plan_id=billing)
+        assert plans.get(db, billing)["rev"] == rev + 1
+        refused()       # the change used the message up: it backs no new plan too
+
+    # The same shape asking for a new plan: the supervisor writes it with no draft first and no question.
+    for count, text in enumerate(("Make the plan for the search feature.", "Make the migration plan."), start=2):
+        visual_offers.person_spoke(db, boss, text)
+        assert len(ids()) == count - 1, text
+        mcp_server.propose_plan("# Search\n\n## Goal\n\nFind things.")
+        assert len(ids()) == count, text
+        refused()
+
+    # Calling it off takes it back; calling off a chart doesn't.
+    visual_offers.person_spoke(db, boss, "Make the plan for launch.")
+    visual_offers.person_spoke(db, boss, "Drop the chart.")
+    assert db.conn.execute("SELECT 1 FROM visual_person_words WHERE source='ask:plan'").fetchone()
+    visual_offers.person_spoke(db, boss, "Never mind, drop the plan.")
+    refused()
+
+    # Still unsettled, so the supervisor asked: each reply it names does just that.
+    visual_offers.person_spoke(db, boss, "Make the plan for launch.")
+    visual_offers.person_spoke(db, boss, "Revise Billing")
+    assert len(ids()) == 3
+    mcp_server.propose_plan("# Billing\n\n## Goal\n\nInvoices at launch.", plan_id=billing)
+    refused()
+    visual_offers.person_spoke(db, boss, "Make the plan for launch.")
+    visual_offers.person_spoke(db, boss, "Create a new plan")
+    assert len(ids()) == 4
+    mcp_server.propose_plan("# Launch\n\n## Goal\n\nShip it.")
+    assert len(ids()) == 4
+    refused()
 
 
 def test_session_creates_multiple_plans(db, session):
