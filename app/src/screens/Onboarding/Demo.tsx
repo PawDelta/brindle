@@ -8,7 +8,7 @@
    items as New session's does, against the practice repo the engine keeps for
    it; cancelling then has that repo removed. */
 
-import { useRef, useState } from "react";
+import { useRef, useState, type RefObject } from "react";
 import { DaemonError, type DaemonClient, type PreflightDTO } from "../../api/client";
 import { plain } from "../../api/wording";
 import { PlayIcon } from "../../components/icons";
@@ -21,7 +21,7 @@ const message = (e: unknown) => plain(e instanceof Error ? e.message : String(e)
 
 /* Start the demo; started, the session opens once the repo list and the snapshot have it
    (as New session's start: a root neither knows yet reads as paused). */
-export function useDemo(client: DaemonClient, onStarted: (root: string, repo: string) => void, refresh?: () => Promise<void>) {
+export function useDemo(client: DaemonClient, onStarted: (root: string, repo: string) => void, refresh?: () => Promise<void>, launch?: { pending: RefObject<boolean>; blocked: boolean }) {
   const { reload } = useSessions();
   const stay = useStay();
   const [busy, setBusy] = useState(false);
@@ -29,9 +29,10 @@ export function useDemo(client: DaemonClient, onStarted: (root: string, repo: st
   /* A start the engine's preflight held: its items, and the practice repo kept for that launch. */
   const [held, setHeld] = useState<{ items: PreflightDTO; repo?: string } | null>(null);
   /* A start under way: every launch control waits for it, even a second click before the next render. */
-  const pending = useRef(false);
+  const ownPending = useRef(false);
+  const pending = launch?.pending ?? ownPending;
   const start = async () => {
-    if (pending.current) return;
+    if (pending.current || launch?.blocked) return;
     pending.current = true;
     const here = stay();
     setBusy(true);
@@ -61,7 +62,7 @@ export function useDemo(client: DaemonClient, onStarted: (root: string, repo: st
           The demo didn't start: {error}
         </p>
       )}
-      {held && <Preflight preflight={held.items} onRefresh={(items) => setHeld({ ...held, items })} onLaunch={() => void start()} launchLabel="Start the demo" repo={held.repo} launching={busy} />}
+      {held && <Preflight preflight={held.items} onRefresh={(items) => setHeld({ ...held, items })} onLaunch={() => void start()} launchLabel="Start the demo" repo={held.repo} launching={busy || launch?.blocked} />}
     </>
   );
   return { start, cancel, busy, problems };
