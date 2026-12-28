@@ -40,6 +40,8 @@ export interface ProjectPickerProps {
   start?: "open" | "clone";
   /* Rows only: the clone form opened or closed. */
   onCloning?(open: boolean): void;
+  /* A folder is opening or a clone running: leaving now would lose its answer. A stable function. */
+  onBusy?(busy: boolean): void;
 }
 
 /* Where a clone goes unless the person picks another folder. */
@@ -64,7 +66,7 @@ function PickerWithGithub(props: ProjectPickerProps) {
   return <Picker {...props} gh={gh} />;
 }
 
-function Picker({ client, pickFolder, onPicked, offerGithub = false, openUrl, onConnectGithub, layout = "cards", start: startWith, onCloning, gh }: ProjectPickerProps & { gh: Github }) {
+function Picker({ client, pickFolder, onPicked, offerGithub = false, openUrl, onConnectGithub, layout = "cards", start: startWith, onCloning, onBusy, gh }: ProjectPickerProps & { gh: Github }) {
   /* The first-launch card was skipped; a clone failure's Connect GitHub was pressed. */
   const [skipped, setSkipped] = useState(false);
   const [failureCard, setFailureCard] = useState(false);
@@ -90,6 +92,11 @@ function Picker({ client, pickFolder, onPicked, offerGithub = false, openUrl, on
   useEffect(() => {
     if (layout === "rows") toldCloning.current?.(cloneOpen);
   }, [layout, cloneOpen]);
+  const working = opening || busy;
+  useEffect(() => {
+    onBusy?.(working);
+    return () => onBusy?.(false);
+  }, [onBusy, working]);
 
   const open = async (path: string, init = false) => {
     setOpenError(null);
@@ -283,13 +290,14 @@ function Picker({ client, pickFolder, onPicked, offerGithub = false, openUrl, on
             <div className="min-w-0 flex-1">
               <h2 className="text-sm font-medium leading-5">Clone a repository</h2>
               <input className={`${field} mt-1 h-7 w-full !px-0.5 !text-[13px]`} aria-label="Repository URL" placeholder="https://github.com/you/project" value={url} disabled={busy} onChange={(e) => setUrl(e.target.value)} />
+              {/* One line whatever the path, so Change folder… and the rows below stay put. */}
               <div className="mt-0.5 flex min-w-0 items-center gap-2 text-xs text-ink-3">
                 {pickFolder ? (
                   <>
                     <button type="button" className="shrink-0 text-ink-2 underline decoration-line-strong underline-offset-[3px] hover:text-ink" disabled={busy} onClick={() => void changeParent()}>
                       Change folder…
                     </button>
-                    <span className="min-w-0 break-all">
+                    <span className="min-w-0 truncate" title={`${parent.replace(/\/+$/, "")}${cloneName(url) ? `/${cloneName(url)}` : ""}`}>
                       Into{" "}
                       <span className="font-mono text-[11.5px]" data-testid="clone-parent">
                         {parent.replace(/\/+$/, "")}

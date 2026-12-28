@@ -16,7 +16,7 @@ const levels: { preset: PermissionPreset; name: string; about: string }[] = [
 const groups = [
   { name: "Look and test", examples: "ls, search, git status. npm, Python, Docker, AWS, gh, which can also publish or delete.", decisions: ["Runs", "Runs", "Runs", "Asks"] },
   { name: "Edit and commit", examples: "Files inside the project.", decisions: ["Runs", "Runs", "Asks", "Asks"] },
-  { name: "Reach further", examples: "Other commands (rm, pip install, ./build.sh), files outside the project, the web, pushing a work branch, printing a .env file in the terminal.", decisions: ["Runs", "Asks", "Asks", "Asks"] },
+  { name: "Reach further", examples: "Other commands (rm, pip install, ./build.sh), files outside the project (Secure blocks reading them), the web, pushing a work branch, printing a .env file in the terminal.", decisions: ["Runs", "Asks", "Asks", "Asks"] },
 ] as const;
 
 function Mark({ runs, chosen = false }: { runs: boolean; chosen?: boolean }) {
@@ -99,7 +99,7 @@ export function Permissions({ client, results, onNext, onBack, onTools }: {
         <span className="flex items-center gap-1.5"><Mark runs chosen />Runs on its own</span>
         <span className="flex items-center gap-1.5"><Mark runs={false} />Asks you first</span>
       </p>
-      <dl className="mt-5 grid grid-cols-[104px_minmax(0,1fr)] gap-x-3 gap-y-1.5 text-xs leading-normal"><dt className="text-ink-3">Asks first</dt><dd className="text-ink-2">Pushing to the default or a release branch, and uploading a .env file. Only a default-branch approval can be saved.</dd><dt className="text-ink-3">Always blocked</dt><dd className="text-ink-2">Force push or throwing away commits, reading your SSH or AWS keys, opening a .env file directly, printing credentials, deleting your home or a top folder.</dd></dl>
+      <dl className="mt-5 grid grid-cols-[104px_minmax(0,1fr)] gap-x-3 gap-y-1.5 text-xs leading-normal"><dt className="text-ink-3">Asks first</dt><dd className="text-ink-2">Pushing to the default or a release branch, and uploading a .env file. Only a default-branch approval can be saved.</dd><dt className="text-ink-3">Always blocked</dt><dd className="text-ink-2">Force push or throwing away commits, reading your SSH or AWS keys, opening a .env file directly, printing credentials, recursively deleting your home or a top folder.</dd></dl>
       <p className="mt-5 text-[13px] leading-[1.55]" aria-live="polite"><b>{copy.name}.</b> {copy.about}</p>
       <p className="mt-1 text-[13px] text-sap">Not every “asks” is enforced yet: Claude Code and Codex can run some of these without asking you.</p>
       {error && <p className={`${notice} mt-s1`} role="alert">Couldn't apply {copy.name}: {error}</p>}

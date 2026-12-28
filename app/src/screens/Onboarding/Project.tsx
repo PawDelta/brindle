@@ -27,6 +27,7 @@ export function Project({ client, pickFolder, openUrl, ready, results, onBack, o
   const [connecting, setConnecting] = useState(false);
   const [project, setProject] = useState<Repo | null>(null);
   const [launching, setLaunching] = useState(false);
+  const [picking, setPicking] = useState(false);
   const pending = useRef(false);
   const demo = useDemo(client, onStarted, undefined, { pending, blocked: launching });
   const githubForm = useRef<HTMLDivElement>(null);
@@ -46,7 +47,7 @@ export function Project({ client, pickFolder, openUrl, ready, results, onBack, o
   const connected = githubReady(gh.conn);
   return (
     <Frame step="project" title="Pick a project" lede="A folder of code. Each agent works on its own branch of it." results={results}
-      onBack={demo.busy || launching ? undefined : onBack}
+      onBack={demo.busy || launching || picking ? undefined : onBack}
       footerNote={project ? "Nothing runs until you send your first message." : "Clone or open one to start."}
       footer={<button type="button" className={`${project ? main : button} ${action}`} disabled={!project || demo.busy || launching} onClick={() => void startProject()}><span className="truncate">{project ? `Start in ${project.name}` : "Start session"}</span></button>}>
       {connecting ? <div ref={githubForm} tabIndex={-1}><GithubConnectCard className={block} gh={gh} openUrl={openUrl} onSkip={() => { continuation.current = null; setConnecting(false); }} onConnected={() => { const after = continuation.current; continuation.current = null; setConnecting(false); after?.(); }} /></div> : (
@@ -80,7 +81,7 @@ export function Project({ client, pickFolder, openUrl, ready, results, onBack, o
               <button type="button" className={`${button} ${action}`} onClick={() => setProject(null)}>Change</button>
             </section>
           </div>
-        ) : <ProjectPicker client={client} pickFolder={pickFolder} openUrl={openUrl} github={gh} onConnectGithub={connect} layout="onboarding" onPicked={setProject} />}
+        ) : <ProjectPicker client={client} pickFolder={pickFolder} openUrl={openUrl} github={gh} onConnectGithub={connect} layout="onboarding" onPicked={setProject} onBusy={setPicking} />}
       </div>
       <section aria-label="Practice run" className="mt-5 flex min-h-13 items-center gap-3">
         <span aria-hidden className="flex size-6 shrink-0 items-center justify-center text-pass"><PlayIcon size={18} /></span>

@@ -79,6 +79,26 @@ it("uses one GitHub form to recover a failed private clone", async () => {
   expect(daemon.clones).toHaveLength(2);
 });
 
+it("offers no way back while a clone is running", async () => {
+  const daemon = new FakeDaemon();
+  const { client, store } = connectDaemon(daemon);
+  render(<DaemonContext.Provider value={client}><StoreContext.Provider value={store}><SessionsProvider client={client}>
+    <Project client={client} openUrl={async () => {}} ready onBack={() => {}} onPicked={async () => {}} onStarted={() => {}} />
+  </SessionsProvider></StoreContext.Provider></DaemonContext.Provider>);
+  await screen.findByRole("button", { name: "Back" });
+  fireEvent.change(screen.getByRole("textbox", { name: "Repository URL" }), { target: { value: "https://github.com/sam/app.git" } });
+  vi.useFakeTimers();      // the fake daemon finishes a clone on a timer: held until advanced
+  try {
+    await act(async () => { fireEvent.click(screen.getByRole("button", { name: "Clone" })); });
+    expect(screen.queryByRole("button", { name: "Back" })).toBeNull();
+    await act(async () => { await vi.advanceTimersByTimeAsync(0); });
+    expect(screen.getByRole("button", { name: "Back" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Start in app" })).toBeTruthy();
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
 it("starts the practice run", async () => {
   const { daemon, onStarted } = launch();
   fireEvent.click(screen.getByRole("button", { name: "Watch demo" }));
