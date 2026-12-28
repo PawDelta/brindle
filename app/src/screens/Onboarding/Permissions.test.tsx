@@ -1,0 +1,18 @@
+import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { afterEach, expect, it, vi } from "vitest";
+import { connectDaemon } from "../../test/harness";
+import { FakeDaemon } from "../../test/fakeDaemon";
+import { Permissions } from "./Permissions";
+
+afterEach(cleanup);
+
+it("applies the selected permission level", async () => {
+  const daemon = new FakeDaemon();
+  const { client } = connectDaemon(daemon);
+  const onNext = vi.fn();
+  render(<Permissions client={client} onNext={onNext} />);
+  fireEvent.click(await screen.findByTestId("onb-preset-standard"));
+  fireEvent.click(screen.getByRole("button", { name: "Continue with Standard" }));
+  await waitFor(() => expect(onNext).toHaveBeenCalledOnce());
+  expect(daemon.data.policy.preset).toBe("standard");
+});

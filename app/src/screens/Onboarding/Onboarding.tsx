@@ -1,6 +1,6 @@
 import { reportFunnelStep } from "../../api/activePing";
-import { useCallback, useEffect, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
-import type { DaemonClient, KeyInfo, PermissionPreset, ProviderConnection, ProviderInstalled } from "../../api/client";
+import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
+import type { DaemonClient, KeyInfo, ProviderConnection, ProviderInstalled } from "../../api/client";
 import type { OpenUrl, PickFolder } from "../../api/open";
 import { plain } from "../../api/wording";
 import { machine, onMac } from "../../lib/platform";
@@ -8,7 +8,7 @@ import { ProgressCard } from "../../components/ProgressCard";
 import { ProjectPicker } from "../../components/ProjectPicker";
 import { ApiKeyPaste, CloudSetup, MODEL_PROVIDERS, ModelProviderPicker, PROVIDER_KEYS, type Lock, type Method } from "../../components/ProviderConnect";
 import { SignInDetails, useProviderSignIn } from "../../components/ProviderSignIn";
-import { notice, button, card, field, mainTone, quiet } from "../../components/ui";
+import { notice, button, field, mainTone, quiet } from "../../components/ui";
 import type { Route } from "../../routes";
 import { useSessions } from "../../store/sessions";
 import { useJob } from "../Branch/useJob";
@@ -17,6 +17,7 @@ import { connected, factsOf, markOnboarded, signedIn } from "../../api/providers
 import { useInstalls, type Install } from "../../api/providersInstall";
 import { Starting } from "./Starting";
 import { BrandMark } from "../../components/BrandMark";
+import { Permissions } from "./Permissions";
 
 export interface OnboardingProps {
   client: DaemonClient;
@@ -386,203 +387,6 @@ function InstallCard({ row, install, openUrl, onRetry, onSkip }: { row: Provider
         )}
       </dl>
     </ProgressCard>
-  );
-}
-
-/* ---- Permissions: how much the agents do on their own (design/setup-presets.html). ---- */
-
-interface PresetCopy {
-  preset: PermissionPreset;
-  name: string;
-  who: string;
-  runs: string;
-  asks: string;
-  blocked: string;
-  /* Of 4: how many bars of the interruptions meter are lit. */
-  bars: number;
-  often: string;
-  note: string;
-}
-
-const PRESETS: PresetCopy[] = [
-  {
-    preset: "autonomous",
-    name: "Autonomous",
-    who: "Agents work start to finish without stopping. Best for most people: you review the result, not every step.",
-    runs: "Anything no rule covers: reading, writing and editing files, running commands, fetching, pushing to work branches",
-    asks: "Pushing into your default branch (remembered answers can last), pushing into release/* (every time)",
-    blocked: "Force pushes, deleting the root or home folder, reading credential files (~/.ssh, ~/.aws, .env)",
-    bars: 1,
-    often: "rarely",
-    note: "With Autonomous, brindle also groups similar requests (for example every push into your default branch) so one answer covers them all.",
-  },
-  {
-    preset: "permissive",
-    name: "Permissive",
-    who: "Files in the worktree and everyday tools run freely; other requests ask, and you can remember the answer.",
-    runs: "Reading tracked files, reading, writing and editing files in the worktree, everyday dev tools (npm, uv, pytest, docker, gh...), checks, read-only commands",
-    asks: "Other commands, files outside the worktree, pushes, web and connected tools; pushing into release/* every time",
-    blocked: "Force pushes, deleting the root or home folder, reading credential files",
-    bars: 2,
-    often: "sometimes",
-    note: "Permissive asks for other commands, files outside the worktree and pushes. Remembered answers stop repeat questions.",
-  },
-  {
-    preset: "standard",
-    name: "Standard",
-    who: "Agents read and run everyday tools freely but ask before writing or editing files directly. Good while you're getting to know brindle.",
-    runs: "Reading tracked files, everyday dev tools (npm, uv, pytest, docker, gh...; these can change files), checks",
-    asks: "Direct file writes and edits, other commands, pushes, web and tool access; pushing into release/* every time",
-    blocked: "Force pushes, deleting the root or home folder, reading credential files",
-    bars: 3,
-    often: "often",
-    note: "Standard pauses agents often. If they stall, switch to Autonomous in Settings → Permissions, or allow the noisiest rules there.",
-  },
-  {
-    preset: "secure",
-    name: "Secure",
-    who: "For sensitive code: almost everything asks, approvals last at most 15 minutes, and anything no rule covers is denied.",
-    runs: "Reading tracked files",
-    asks: "Every write, edit, command, fetch and push (remembered for at most 15 minutes); pushing into release/* every time",
-    blocked: "Force pushes, deleting the root or home folder, credential files, anything no rule covers",
-    bars: 4,
-    often: "constantly",
-    note: "Secure pauses agents on almost every step and denies anything no rule covers. Expect to approve requests often.",
-  },
-];
-
-function PresetCard({ copy, on, disabled, buttonRef, onPick, onKey }: { copy: PresetCopy; on: boolean; disabled: boolean; buttonRef(el: HTMLButtonElement | null): void; onPick(): void; onKey(e: KeyboardEvent<HTMLButtonElement>): void }) {
-  return (
-    <button
-      ref={buttonRef}
-      type="button"
-      role="radio"
-      aria-checked={on}
-      disabled={disabled}
-      tabIndex={on ? 0 : -1}
-      data-testid={`onb-preset-${copy.preset}`}
-      className={`${card} flex flex-col items-stretch gap-s1 p-s2 text-left aria-checked:border-pass aria-checked:bg-here`}
-      onClick={onPick}
-      onKeyDown={onKey}
-    >
-      <span className="flex items-center gap-s1">
-        <span aria-hidden className={`size-[18px] shrink-0 rounded-full border-2 ${on ? "border-pass bg-pass shadow-[inset_0_0_0_4px_var(--surface)]" : "border-line-strong"}`} />
-        <span className="text-base font-semibold">{copy.name}</span>
-        {copy.preset === "autonomous" && <span className="ml-auto rounded-sm bg-surface-2 px-1.5 py-0.5 text-[10px] font-semibold tracking-wide text-ink">RECOMMENDED</span>}
-      </span>
-      <span className="text-[13px] text-ink-2">{copy.who}</span>
-      <span className="grid gap-1 border-t border-line pt-s1 text-[13px]">
-        {(
-          [
-            ["Runs on its own", copy.runs, "text-pass"],
-            ["Asks you", copy.asks, "text-ink"],
-            ["Blocked", copy.blocked, "text-fail"],
-          ] as const
-        ).map(([k, v, tone]) => (
-          <span key={k} className="grid grid-cols-[96px_1fr] gap-s1">
-            <span className={`pt-0.5 text-[11px] font-semibold uppercase tracking-wide ${tone}`}>{k}</span>
-            <span className="text-ink-2">{v}</span>
-          </span>
-        ))}
-      </span>
-      <span className="flex items-center gap-s1 text-xs text-ink-3">
-        Interruptions
-        <span aria-hidden className="flex gap-[3px]">
-          {[1, 2, 3, 4].map((n) => (
-            <i key={n} className={`h-1.5 w-3.5 rounded-sm ${n <= copy.bars ? "bg-fail" : "bg-line-strong"}`} />
-          ))}
-        </span>
-        {copy.often}
-      </span>
-    </button>
-  );
-}
-
-/* Continue applies the choice (PUT /permissions/preset); Skip for now keeps the
-   existing policy. Read it before offering a choice so CLI settings are respected. */
-export function Permissions({ client, onNext, onBack, onTools }: { client: DaemonClient; onNext(): void; onBack?(): void; onTools?(): void }) {
-  const [choice, setChoice] = useState<PermissionPreset | null>(null);
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<string | null>(null);
-  const refs = useRef<Record<string, HTMLButtonElement | null>>({});
-  const copy = PRESETS.find((p) => p.preset === choice) ?? PRESETS[0];
-
-  useEffect(() => {
-    let live = true;
-    client.permissions().then(
-      (policy) => {
-        if (live) setChoice(PRESETS.find((p) => p.preset === policy.preset)?.preset ?? "autonomous");
-      },
-      () => {
-        if (live) onNext();
-      },
-    );
-    return () => {
-      live = false;
-    };
-    // The destination belongs to this visit; changing it must not restart the read.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [client]);
-
-  const move = (from: number, step: number) => {
-    const next = PRESETS[(from + step + PRESETS.length) % PRESETS.length];
-    setChoice(next.preset);
-    refs.current[next.preset]?.focus();
-  };
-  const apply = async () => {
-    if (choice === null) return;
-    setBusy(true);
-    setError(null);
-    try {
-      await client.setPermissionPreset(choice);
-      onNext();
-    } catch (e) {
-      setError(plain(e instanceof Error ? e.message : String(e)));
-      setBusy(false);
-    }
-  };
-
-  if (choice === null) return <Starting />;
-  return (
-    <Frame standalone={!onBack} step="permissions" kicker="Permissions" title="How much should your agents do on their own?" lede="Agents stop and wait whenever they need your permission. Pick how often that happens. You can change this, and edit or remove any rule it adds, in Settings → Permissions."
-      onBack={busy ? undefined : onBack} onTools={busy ? undefined : onTools} footerNote="Nothing is locked in. Every rule a preset adds can be edited or removed later." footer={
-      <div className="flex justify-end gap-s1">
-        <button type="button" className={quiet} disabled={busy} onClick={onNext}>
-          Skip for now
-        </button>
-        <button type="button" className={big} disabled={busy} onClick={() => void apply()}>
-          Continue with {copy.name}
-        </button>
-      </div>
-    }>
-      <div className="mt-s1 grid gap-s2 sm:grid-cols-2" role="radiogroup" aria-label="Permission preset">
-        {PRESETS.map((p, i) => (
-          <PresetCard
-            key={p.preset}
-            copy={p}
-            on={p.preset === choice}
-            disabled={busy}
-            buttonRef={(el) => void (refs.current[p.preset] = el)}
-            onPick={() => setChoice(p.preset)}
-            onKey={(e) => {
-              const d = ({ ArrowRight: 1, ArrowDown: 1, ArrowLeft: -1, ArrowUp: -1 } as Record<string, number>)[e.key];
-              if (!d) return;
-              e.preventDefault();
-              move(i, d);
-            }}
-          />
-        ))}
-      </div>
-      <p className="flex items-start gap-s1 rounded-md bg-canvas-2 px-s2 py-s1 text-[13px] text-ink-2" data-testid="onb-preset-note">
-        <span aria-hidden className="text-ink">◇</span>
-        {copy.note}
-      </p>
-      {error && (
-        <p className={notice} role="alert">
-          Couldn't apply {copy.name}: {error}
-        </p>
-      )}
-    </Frame>
   );
 }
 
