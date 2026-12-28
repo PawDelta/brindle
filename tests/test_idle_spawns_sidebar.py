@@ -46,8 +46,8 @@ def test_an_unchanged_sidebar_refresh_starts_no_process(db, tmp_path, monkeypatc
     fake = tmp_path / "bin" / "fake_tmux.py"
     fake.parent.mkdir()
     fake.write_text("import sys\nargs = ' '.join(sys.argv[1:])\n"
-                    "for has, out in (('list-panes', '@1\\t%1\\t0\\t\\t\\t\\t\\n@2\\t%2\\t0\\t\\t\\t\\t\\n"
-                    "@1\\t%9\\t0\\t\\t\\t\\t\\n'),\n"
+                    "for has, out in (('list-panes', '@1\\t%1\\t0\\t\\t\\t\\t\\t\\n@2\\t%2\\t0\\t\\t\\t\\t\\t\\n"
+                    "@1\\t%9\\t0\\t\\t\\t\\t\\t\\n'),\n"
                     "                 ('client_tty', '/dev/ttys001\\n'), ('session_name', 'brindle_s\\n'),\n"
                     "                 ('#{session_attached}', '1\\n'),\n"
                     "                 ('capture-pane', 'Do you want to proceed?\\n'), ('#{pane_dead}', '0\\n')):\n"
