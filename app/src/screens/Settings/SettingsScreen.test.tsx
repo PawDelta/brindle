@@ -224,6 +224,7 @@ describe("settings screen", () => {
     const { daemon } = setup({}, { tab: "providers" });
     const row = await screen.findByTestId("github-row");
     fireEvent.click(await within(row).findByRole("button", { name: "Connect" }));
+    fireEvent.click(await screen.findByRole("button", { name: "the GitHub CLI" }));
     fireEvent.click(await screen.findByRole("button", { name: "Use my GitHub CLI sign-in" }));
     await waitFor(() => expect(row.getAttribute("data-connected")).toBe("true"));
     expect(row.textContent).toContain("@sam");
@@ -249,8 +250,12 @@ describe("settings screen", () => {
     await screen.findByTestId("github-code");
     expect(row.getAttribute("data-connected")).toBe("false");
     daemon.deviceApproved = true;
+    // Signed in but no repository chosen yet: the card stays until the person has seen that.
+    const next = await screen.findByRole("button", { name: "Continue" });
+    expect(row.getAttribute("data-connected")).toBe("false");
+    expect(screen.getByRole("button", { name: /Choose repositories/ })).toBeTruthy();
+    fireEvent.click(next);
     await waitFor(() => expect(row.getAttribute("data-connected")).toBe("true"));
-    expect(within(row).getByRole("button", { name: /Choose repositories/ })).toBeTruthy();
   });
 
   it("edits your settings and saves them to the user scope, and leaves the repo's checks and rules to Project settings", async () => {
