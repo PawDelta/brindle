@@ -1384,9 +1384,10 @@ def account(db: DB, request: Request) -> Any:
 def github_connection(db: DB, request: Request) -> Any:
     """brindle's own GitHub sign-in (brindle.github_connect): whether there is one, of what
     kind, and whether gh's can be copied. Reads brindle's store and gh's config: no keychain."""
-    from brindle import github_connect
+    from brindle import git, github_connect
     from brindle.service.dto import GitHubConnectionDTO
 
+    git.forget_gh_lookup()      # the app reads this again after `gh auth login`
     return GitHubConnectionDTO(**github_connect.status()).to_json()
 
 

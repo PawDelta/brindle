@@ -79,7 +79,8 @@ describe("ProjectPicker", () => {
     clone();
     const failed = await screen.findByTestId("clone-failed");
     fireEvent.click(within(failed).getByRole("button", { name: "Connect GitHub" }));
-    const token = await screen.findByLabelText("GitHub token");
+    fireEvent.click(await screen.findByRole("button", { name: "an access token" }));
+    const token = screen.getByLabelText("GitHub token");
     expect(token.getAttribute("type")).toBe("password");
     fireEvent.change(token, { target: { value: "bad-token" } });
     fireEvent.click(screen.getByRole("button", { name: "Save token" }));
@@ -102,6 +103,7 @@ describe("ProjectPicker", () => {
     const failed = await screen.findByTestId("clone-failed");
     fireEvent.click(within(failed).getByRole("button", { name: "Connect GitHub" }));
     daemon.holdGithub = true;
+    fireEvent.click(await screen.findByRole("button", { name: "the GitHub CLI" }));
     fireEvent.click(await screen.findByRole("button", { name: "Use my GitHub CLI sign-in" }));
     fireEvent.click(within(failed).getByRole("button", { name: "Dismiss" }));
     await act(async () => daemon.releaseGithub());
