@@ -247,11 +247,31 @@ _PLAN_REQUEST = re.compile(
     r"|plan\s+(?:it|this|that)(?:\s+please)?\W*$"
     r"|(?:(?:go|switch|move|get)\s+(?:in)?to|enter|start|use|open|turn on)\s+(?:the\s+)?plan(?:ning)?\s+(?:mode|view)\b"
     r"|plan(?:ning)?\s+(?:mode|view)(?:\s+(?:please|now|first))?\W*$))", re.I)
-# "The current plan" refers back. "The migration plan" names a plan to
-# write, and entering planning mode is a request even after a plan closes.
-_PLAN_REFERENCE = re.compile(
-    r"\b(?:(?:the|this|that|my|our)\s+(?:new\s+)?|(?:existing|current|previous)\s+)"
-    r"plan(?:ning)?(?:\s+doc(?:ument)?)?$|\bplan(?:ning)?\s+view\b", re.I)
+# The request match ends at the artifact, before a purpose ("for billing")
+# or an edit ("shorter"). Keep that distinction when a session has plans.
+_DEFINITE_PLAN = re.compile(
+    r"\b(?P<article>the|this|that|my|our|existing|current|previous)\s+"
+    r"(?P<topic>(?:\w+\s+)*)plan(?:ning)?(?:\s+doc(?:ument)?)?$", re.I)
+
+
+def _refers_to_plan(ask: re.Match[str]) -> bool:
+    if re.search(r"\bplan(?:ning)?\s+view\b", ask[0], re.I):
+        return True
+    named = _DEFINITE_PLAN.search(ask[0])
+    if not named:
+        return False
+    if named["article"].lower() != "the":
+        return True
+    # Building, showing or changing a named plan acts on the existing one.
+    # Writing a named document or specifying a new subject requests a draft.
+    action = ask[0][:named.start()]
+    writing = re.search(r"\b(?:write|draft|prepare|create|put together|draw up|generate)\b", action, re.I)
+    if re.match(r"\s+(?:for|about|on)\s+\S", ask.string[ask.end():], re.I):
+        return not (writing or re.search(r"\bmake\b", action, re.I))
+    topic = named["topic"].strip().lower()
+    return not (writing and topic and topic not in {"existing", "current", "previous", "approved"})
+
+
 _CANCEL_LEAD = r"(?:(?:ok|okay|alright|so|then|fine|just|now|hey|oh|ah|hmm|well|actually|sorry|no|nope|wait|please)\W+)*"
 _CANCEL_ARTIFACT = (r"(?:visual(?:ization)?s?|diagrams?|charts?|mockups?|planning doc(?:ument)?s?|plan docs?|"
                     r"plan document|plan(?:ning)?\s+(?:mode|view)s?|plans?|request)\b")
@@ -321,7 +341,7 @@ def request_intent(text: str, *, existing_plan: bool = False) -> str | None:
             if match and not (match["artifact"] or "").lower().startswith(("planning", "plan ")):
                 scope = "visual"
             elif plan := match or _PLAN_REQUEST.match(part):
-                if not existing_plan or not _PLAN_REFERENCE.search(plan[0]):
+                if not existing_plan or not _refers_to_plan(plan):
                     scope = "plan"
             elif _SHOW_VISUALLY.fullmatch(part):
                 scope = "visual"

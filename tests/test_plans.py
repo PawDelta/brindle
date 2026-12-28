@@ -1268,6 +1268,8 @@ def test_existing_plan_reference(db, session):
     visual_offers.person_spoke(db, boss, "Build the plan.", typed=True)
     first = mcp_server.propose_plan(PLAN).split()[2]
     for text in ("Make the plan shorter.", "Make this plan simpler.", "Build the plan.",
+                 "Build the approved plan.", "Make the first plan shorter.", "Make the billing plan shorter.",
+                 "Build our billing plan.", "Can you do the other plan now?", "I want you to build the whole plan.",
                  "Open the plan view.", "Show me the planning doc.", "Make the new plan shorter."):
         visual_offers.person_spoke(db, boss, text, typed=True)
         assert [p["id"] for p in plans.open_plans(db, boss.id)] == [first], text
@@ -1282,7 +1284,9 @@ def test_existing_plan_reference(db, session):
     visual_offers.person_spoke(db, boss, "Build the plan.", typed=True)
     assert not visual_offers._plan_wanted(db.conn, boss.id)
 
-    for count, text in enumerate(("Enter plan mode.", "Write the migration plan.", "Plan this out.",
+    for count, text in enumerate(("Write the plan for billing.", "Make the plan for the search feature.",
+                                  "Create the planning doc for billing.", "Enter plan mode.",
+                                  "Write the migration plan.", "Plan this out.",
                                   "Make another plan.", "Make a new planning doc.", "I need another plan."), start=1):
         visual_offers.person_spoke(db, boss, text, typed=True)
         assert len(plans.open_plans(db, boss.id)) == count, text
