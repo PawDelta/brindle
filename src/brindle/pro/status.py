@@ -478,6 +478,21 @@ def unread(saved: Saved | None) -> list[dict]:
     return list(saved.status.notices) if saved else []
 
 
+def _notice_occurrence(notice: dict) -> tuple:
+    at = notice.get("at")
+    if at is None:
+        return (notice["id"],)
+    return (at, notice.get("scope"), notice["text"], notice["from_role"], notice.get("from_name"))
+
+
+def inbox_notices(saved: Saved | None) -> list[dict]:
+    """One Inbox row per identical publication in the same org status."""
+    occurrences = {}
+    for notice in unread(saved):
+        occurrences.setdefault(_notice_occurrence(notice), notice)
+    return list(occurrences.values())
+
+
 def deliver_notices(db, to_id: str, saved: Saved | None = None) -> int:
     """Put each notice not yet delivered into the supervisor chat ``to_id``,
     once ever (the ids are kept in the status file). Returns how many went."""
@@ -533,7 +548,7 @@ def fetch_messages(client=None, store=None) -> tuple[list[dict], bool]:
     return unread(load()), False
 
 
-def mark_read(ids: list[str], client=None, store=None) -> list[str]:
+def mark_read(ids: list[str], client=None, store=None, *, include_duplicates: bool = False) -> list[str]:
     """``POST /orgs/{id}/notices/{nid}/read`` for each; the ids that went through.
     They also leave the saved status."""
     from brindle.pro import auth, credentials
@@ -542,6 +557,10 @@ def mark_read(ids: list[str], client=None, store=None) -> list[str]:
     saved = load()
     if not saved.org_id:
         return []
+    if include_duplicates:
+        notices = unread(saved)
+        occurrences = {_notice_occurrence(n) for n in notices if n["id"] in ids}
+        ids = list(dict.fromkeys([*ids, *(n["id"] for n in notices if _notice_occurrence(n) in occurrences)]))
     store = store or credentials.default_store()
     ids = list(ids)
     if client is None:

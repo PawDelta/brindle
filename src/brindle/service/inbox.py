@@ -141,7 +141,7 @@ def _org_notices(org_id: str | None = None) -> list[InboxItemDTO]:
     from brindle.pro import status
 
     try:
-        notices = status.unread(status.load(org_id) if org_id else status.load())
+        notices = status.inbox_notices(status.load(org_id) if org_id else status.load())
     except Exception:  # noqa: BLE001 - notices are an extra: never break the inbox
         return []
     return [InboxItemDTO(kind="org_notice", reason=n["text"], detail=n["from_role"], notice_id=n["id"],
@@ -431,6 +431,7 @@ def _dismiss_key(item: InboxItemDTO, *, legacy: bool = False) -> str:
         return json.dumps([item.kind, item.root_id, waiting.plan, waiting.version])
     data = item.to_json()
     for k in ("decision_count", "from_name", "file_count", "checks_state", "access_role", "share_role", "pr_head_sha",
+              "session_title", "session_repo",
               "visual_kind", "visual_rev", "preflight", "plan_version", "plan_writing", "product", "media_stories", "media_offer",
               "related", "waiting_approval", "created_at", "set_aside", "set_aside_until", "set_aside_note"):
         data.pop(k, None)  # enrichment preserves existing dismissal keys
@@ -692,7 +693,21 @@ def items(db: DB, repo_root: str | None, panes: dict[str, bool] | None = None,
                for i in shown_items if i.kind != "question" or (i.agent_id, i.request_id) not in choosing]
     if (not scoped or me is not None) and (me is None or signin is not None):
         visible = _related_items(db, visible, me, signin=signin, org=expected_org)
-    return visible + _media_items(hidden)
+    return _with_session_context(db, visible) + _media_items(hidden)
+
+
+def _with_session_context(db: DB, items: list[InboxItemDTO]) -> list[InboxItemDTO]:
+    context = {}
+    for root in {i.root_id for i in items if i.root_id}:
+        agent = db.get_agent(root)
+        if agent is None or identity_lock.locked_by(root):
+            continue
+        ws = db.get_workspace(agent.workspace_id)
+        ap = db.get_autopilot(root)
+        label = next((value.strip() for value in (agent.name, ap.goal if ap else None)
+                      if value and value.strip("?@ \t\r\n")), None)
+        context[root] = {"session_title": label, "session_repo": ws.repo_root if ws else None}
+    return [i.model_copy(update=context[i.root_id]) if i.root_id in context else i for i in items]
 
 
 def _reconcile_rows(items: list[InboxItemDTO], hidden: set[str], owner: str | None,

@@ -195,21 +195,20 @@ export function InboxScreen({ client, refresh, onOpen, onNavigate, session = nul
   }, [inbox, asks.groups, asks.loaded]);
   const readableName = (text?: string | null) => text && !/^[?@\s]+$/.test(text) ? inboxLine(text) || null : null;
   const untitledSessionName = (root: string) => `Untitled session · ${root.slice(-8)}`;
+  const inboxSessions = new Map(inbox.filter((item) => item.root_id && item.session_title)
+    .map((item) => [item.root_id!, item.session_title]));
   const sessionName = (root: string) => {
     const entry = find(root);
-    const workspace = workspaces.find((ws) => ws.agents?.some((agent) => agent.id === root));
-    const workspaceName = workspace?.name === "root" ? null : readableName(workspace?.name);
-    return readableName(entry?.name) ?? readableName(entry?.goal) ?? workspaceName
-      ?? (entry || workspace ? untitledSessionName(root) : null);
+    return readableName(entry?.name) ?? readableName(entry?.goal) ?? readableName(inboxSessions.get(root))
+      ?? untitledSessionName(root);
   };
-  const filterSessionName = (root: string) => sessionName(root) ?? untitledSessionName(root);
-  const sessionTitle = session === null ? null : filterSessionName(session);
-  const sessionOptions = new Map(Object.values(sessions).flat().map((entry) => [entry.id, filterSessionName(entry.id)]));
+  const sessionTitle = session === null ? null : sessionName(session);
+  const sessionOptions = new Map(Object.values(sessions).flat().map((entry) => [entry.id, sessionName(entry.id)]));
   if (session !== null && sessionTitle) sessionOptions.set(session, sessionTitle);
 
   const sessionOf = (item: InboxItemDTO) => {
     const root = rootFor(item);
-    const repo = root ? repoOf(root) : null;
+    const repo = root ? repoOf(root) ?? item.session_repo : null;
     return root && repo ? { root, repo } : null;
   };
   /* A visual decision opens its reader; other items open the agent or the requested sheet. */
@@ -223,7 +222,7 @@ export function InboxScreen({ client, refresh, onOpen, onNavigate, session = nul
 
   const repoRoot = (item: InboxItemDTO) => {
     const root = rootFor(item);
-    return (root ? repoOf(root) : null) ?? repos?.[0]?.repo_root ?? null;
+    return (root ? repoOf(root) : null) ?? item.session_repo ?? repos?.[0]?.repo_root ?? null;
   };
   const working = useWorkingCounts();
   const ctx: QueueContext = {
@@ -238,7 +237,7 @@ export function InboxScreen({ client, refresh, onOpen, onNavigate, session = nul
     sessionRoot: rootFor,
     repoName: (item) => {
       const root = rootFor(item);
-      const repo = root ? repoOf(root) : null;
+      const repo = root ? repoOf(root) ?? item.session_repo : null;
       return repo ? repos?.find((r) => r.repo_root === repo)?.name ?? repo.split("/").pop() ?? repo : null;
     },
     goTo: (item) => (sessionOf(item) && onOpen ? () => goTo(item) : undefined),
@@ -289,6 +288,8 @@ export function InboxScreen({ client, refresh, onOpen, onNavigate, session = nul
         groups={askGroups}
         fresh={fresh}
         onOpenRule={onOpenRule}
+        sessionName={sessionName}
+        onOpenSession={onOpen && ((ask) => onOpen(ask.root_id, ask.repo, ask.root_id))}
         onDone={() => {
           void asks.reload();
           void refresh();
@@ -296,7 +297,8 @@ export function InboxScreen({ client, refresh, onOpen, onNavigate, session = nul
       />
       {permissions.map((item) => (
         <div className="contents" key={itemKey(item)} data-permission-key={seenKey(item)}>
-          <PermissionItemCard item={item} isNew={fresh.has(seenKey(item))} actions={actions} who={ctx.who(item) ?? "An agent"} isRoot={!!item.agent_id && item.agent_id === rootFor(item)} onGo={sessionOf(item) && onOpen ? () => goTo(item) : undefined} />
+          <PermissionItemCard item={item} isNew={fresh.has(seenKey(item))} actions={actions} who={ctx.who(item) ?? "An agent"} isRoot={!!item.agent_id && item.agent_id === rootFor(item)} onGo={ctx.goTo(item)}
+            sessionTitle={ctx.sessionTitle(item)} onOpenSession={ctx.goTo({ ...item, agent_id: rootFor(item) })} />
         </div>
       ))}
     </div>
@@ -381,6 +383,7 @@ export function InboxScreen({ client, refresh, onOpen, onNavigate, session = nul
       </div>
       <p aria-live="polite" data-testid="remind-status" className={remind.notice.stopped ? "text-xs text-sap" : "sr-only"}>{remind.notice.text}</p>
       {synced && <InboxShelf key={JSON.stringify([session, accountGeneration, chat.gen])} items={shelf} queue={queue}
+        sessionTitle={ctx.sessionTitle}
         chat={chatAccount ? { client, account: chatAccount, refresh, navigate: onNavigate } : undefined}
         unavailable={eligible.some((item) => item.kind === "team_waits_unavailable")}
         openWork={onNavigate && ((request) => onNavigate({ screen: "chat-request", request }))}

@@ -12,6 +12,7 @@ import re
 import sys
 import time
 from pathlib import Path
+from types import SimpleNamespace
 from urllib.response import addinfourl
 
 import pytest
@@ -363,6 +364,38 @@ def test_admin_notice_keeps_its_sender_through_status_parsing(db, monkeypatch):
     monkeypatch.setattr(status, "load", lambda: status.Saved(status=parsed))
     [item] = inbox._org_notices()
     assert item.to_json()["from_name"] == "Priya Nair"
+
+
+def test_republished_org_notice_has_one_row_and_reads_all_copies(db, monkeypatch):
+    from brindle.daemon.routes_actions import inbox_action
+    from brindle.pro import credentials, status
+    from brindle.service.errors import ServiceError
+
+    notice = {"id": "n1", "text": "Maintenance at 6 pm", "from_name": "Priya Nair", "scope": "org", "at": 50}
+    saved = status.Saved(org_id="org", status=status.parse({"notices": [
+        notice, {**notice, "id": "n2"}, {**notice, "id": "later", "at": 60},
+        {**notice, "id": "member", "scope": "member"}, {**notice, "id": "other-admin", "from_name": "Ana"},
+    ]}))
+    monkeypatch.setattr(status, "load", lambda *_: saved)
+    monkeypatch.setattr(status, "save", lambda *_: None)
+    monkeypatch.setattr(credentials, "default_store", lambda: SimpleNamespace(load=lambda: {}))
+    failing = {"n2"}
+    monkeypatch.setattr(auth, "authed", lambda client, store, method, path:
+                        (503 if path.split("/")[-2] in failing else 200, {}))
+
+    def ids():
+        return [i.notice_id for i in inbox.items(db, None, snapshot_rows=[]) if i.kind == "org_notice"]
+
+    assert ids() == ["n1", "later", "member", "other-admin"]
+    inbox_action(db, {"id": ids()[0], "action": "read"}, {})
+    assert ids() == ["n2", "later", "member", "other-admin"]
+    with pytest.raises(ServiceError) as error:
+        inbox_action(db, {"id": ids()[0], "action": "read"}, {})
+    assert error.value.http_status == 503
+    failing.clear()
+    saved.status.notices.insert(0, status.parse({"notices": [notice]}).notices[0])
+    inbox_action(db, {"id": ids()[0], "action": "read"}, {})
+    assert ids() == ["later", "member", "other-admin"]
 
 
 @pytest.mark.variant("other tests reach the question card, none checks it now shows the question itself")

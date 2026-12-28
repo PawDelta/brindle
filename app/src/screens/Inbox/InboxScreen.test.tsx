@@ -68,6 +68,54 @@ const opened = async (kind: string) => {
 const done = (kind: string) => fireEvent.click(within(openRow(kind)).getByTestId("row-done"));
 
 describe("inbox", () => {
+  it("labels and links each session even before its snapshot loads", async () => {
+    const docs = { root_id: "docs-root", agent_id: "docs-root", session_title: "Documentation refresh", session_repo: "/repos/docs" };
+    const web = { root_id: "web-root", agent_id: "web-root", session_repo: "/repos/web" };
+    const daemon = new FakeDaemon({ sessions: [], workspaces: [], inbox: [
+      { ...permission, ...docs }, { ...permission, ...web },
+      { ...prOpened, ...docs }, { kind: "idle_stopped", reason: "Archive has been idle", ...web },
+    ] });
+    const { sync, onOpen } = mount(daemon);
+    try {
+      const cards = await screen.findAllByTestId("permission-card");
+      expect(cards).toHaveLength(2);
+      fireEvent.click(within(cards[0]).getByRole("button", { name: "Documentation refresh" }));
+      expect(onOpen).toHaveBeenLastCalledWith("docs-root", "/repos/docs", "docs-root");
+      fireEvent.click(within(cards[1]).getByRole("button", { name: "Untitled session · web-root" }));
+      expect(onOpen).toHaveBeenLastCalledWith("web-root", "/repos/web", "web-root");
+      for (const [kind, label, id, repo] of [
+        ["pr_opened", "Documentation refresh", "docs-root", "/repos/docs"],
+        ["idle_stopped", "Untitled session · web-root", "web-root", "/repos/web"],
+      ]) {
+        const item = await opened(kind);
+        expect(within(item).getByTestId("row-summary").textContent).toContain(label);
+        fireEvent.click(within(item).getByRole("button", { name: label }));
+        expect(onOpen).toHaveBeenLastCalledWith(id, repo, id);
+      }
+    } finally {
+      sync.stop();
+    }
+  });
+
+  it("links every session represented in a grouped permission card", async () => {
+    const group = { ...pushes, items: [
+      { ...pushes.items[0], root_id: "docs-root", repo: "/repos/docs" },
+      { ...pushes.items[1], root_id: "web-root", repo: "/repos/web" },
+    ] };
+    const daemon = new FakeDaemon({ sessions: [], workspaces: [], asks: [group] });
+    const { sync, onOpen } = mount(daemon);
+    try {
+      const held = await screen.findByRole("article", { name: group.title });
+      for (const ask of group.items) {
+        fireEvent.click(within(held).getByRole("button", { name: `Untitled session · ${ask.root_id.slice(-8)}` }));
+        expect(onOpen).toHaveBeenLastCalledWith(ask.root_id, ask.repo, ask.root_id);
+      }
+      expect(posts(daemon)).toEqual([]);
+    } finally {
+      sync.stop();
+    }
+  });
+
   it.each([
     "doc", "review_requested", "changes_requested", "signed_off", "waiting", "question",
     "review", "merge_failed", "pr_ready", "pr_failed", "pr_opened", "proposed_checks", "credentials",

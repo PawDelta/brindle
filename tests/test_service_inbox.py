@@ -343,6 +343,7 @@ def test_dismiss_persists_without_answering_permission_or_plan(db, repo, monkeyp
     ws = workspaces.create(db, str(repo), "feat/dismiss").workspace
     db.add_agent(Agent("r1", ws.id, "supervisor", "claude", None, "interactive", "idle", "@1", None, time.time()))
     db.add_agent(Agent("w1", ws.id, "developer", "claude", "r1", "assign", "waiting", "@2", None, time.time()))
+    db.update_agent("r1", name="Storage rollout")
     db.update_agent("w1", plan_first=1, plan_state="proposed", plan_text="Keep the database")
     live = holds.Holds(clock=lambda: 100.0)
     monkeypatch.setattr(holds, "HOLDS", live)
@@ -356,6 +357,7 @@ def test_dismiss_persists_without_answering_permission_or_plan(db, repo, monkeyp
     live.register("w1", "ask-1", digest, "nonce", 200.0)
     cards = [i for i in inbox.items(db, str(repo)) if i.kind in ("permission", "plan")]
     assert {i.kind for i in cards} == {"permission"}
+    assert [(i.root_id, i.session_title, i.session_repo) for i in cards] == [("r1", "Storage rollout", str(repo))]
     assert svc_permissions.asks(db, str(repo))
     before = dict(db.permission_requests_of("w1")[0])
     for item in cards:
