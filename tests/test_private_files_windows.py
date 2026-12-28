@@ -106,7 +106,7 @@ def _scratch_folder(folder, monkeypatch):     # make_temp_dir: a scratch folder,
 @pytest.mark.parametrize("make", [
     pytest.param(_archive_folders, marks=pytest.mark.variant(WINDOWS_ONLY)),
     pytest.param(_provider_home, marks=pytest.mark.variant(WINDOWS_ONLY)),
-    pytest.param(_scratch_folder,marks=pytest.mark.variant(WINDOWS_ONLY)),
+    pytest.param(_scratch_folder, marks=pytest.mark.variant(WINDOWS_ONLY)),
 ])
 def test_a_secret_folder_is_private_without_cpython_making_it_so(make, brindle_home, monkeypatch):
     """Only CPython 3.12.4+ gives ``mkdir(mode=0o700)`` (and so ``tempfile.mkdtemp``) an ACL of

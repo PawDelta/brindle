@@ -1,5 +1,6 @@
-"""The colour theme brindle seeds into Claude Code's settings, and the move of a "dark" theme brindle seeded earlier on each launch. Fake
-data only; the config folder is the test's own (conftest)."""
+"""The colour theme brindle seeds into Claude Code's settings, and the move of a
+"dark" theme brindle seeded earlier on each launch. Fake data only; the config
+folder is the test's own (conftest)."""
 
 import json
 

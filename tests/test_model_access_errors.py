@@ -9,7 +9,7 @@ from datetime import datetime, timezone
 
 import pytest
 
-from brindle import agents, autopilot, cull, model_access, quota, tmux, workspaces
+from brindle import agents, autopilot, cull, model_access, providers, quota, tmux, workspaces
 from brindle.config import load_repo_config
 from brindle.db import Agent, Task
 
@@ -88,6 +88,8 @@ def test_a_worker_left_processing_on_an_api_error_screen_is_reported(db, repo, t
     for w in ("w1", "w2", "w3", "w4"):
         db.add_agent(Agent(w, ws.id, "developer", "claude", "boss", "assign", "processing", "@" + w[1], None, now))
     error = screen('API Error: 529 {"type":"error","error":{"type":"overloaded_error"}}')
+    running = error.replace("✻ Cooked for 1s · done 8:19 PM", "> carry on\n✻ Thinking… (esc to interrupt)")
+    assert providers.ClaudeCode.api_error(error) and providers.ClaudeCode.api_error(running) is None   # a new turn
     screens = {"@1": error, "@2": screen("Done with the first file."), "@3": error, "@4": error}
     monkeypatch.setattr(tmux, "capture", lambda target, **kw: screens[target])
     monkeypatch.setattr(tmux, "window_activity", lambda target, **kw: now - 120)
