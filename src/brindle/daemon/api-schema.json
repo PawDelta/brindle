@@ -12927,6 +12927,30 @@
           "default": null,
           "title": "Section"
         },
+        "session_repo": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Session Repo"
+        },
+        "session_title": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Session Title"
+        },
         "set_aside": {
           "anyOf": [
             {

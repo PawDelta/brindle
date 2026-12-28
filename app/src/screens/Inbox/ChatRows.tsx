@@ -22,6 +22,8 @@ export interface ChatRowsProps {
   onToggle(): void;
   navigate(route: Route): void;
   onRead(keys: string[]): void;
+  sessionTitle?: string | null;
+  openSession?(): void;
 }
 
 function senderName(item: InboxItemDTO): string {
@@ -124,7 +126,7 @@ export function ChatRows(props: ChatRowsProps): ReactElement {
   return props.row.items[0].kind === "chat_unsent" ? <Unsent {...props} /> : <MessageRow {...props} />;
 }
 
-function MessageRow({ row, client, open, stacked, onToggle, navigate, onRead }: ChatRowsProps): ReactElement {
+function MessageRow({ row, client, open, stacked, onToggle, navigate, onRead, sessionTitle, openSession }: ChatRowsProps): ReactElement {
   const item = row.items[0];
   const chat = item.chat!;
   const isUnread = unread(row);
@@ -166,6 +168,7 @@ function MessageRow({ row, client, open, stacked, onToggle, navigate, onRead }: 
           <div className="iq-m">
             <b>{who}</b> {chat.sender?.kind === "brindle" && <><AiBadge /> </>}<span>{item.reason.toLowerCase()}{passed && <span data-via="brindle"> · via <span className="font-medium text-pass">@brindle</span></span>}</span>{where && <> in <b>{where}</b></>}
             {count > 0 && <span className="ml-1 text-ink-3" data-field="count">· {count}</span>}
+            {sessionTitle && <span> · {sessionTitle}</span>}
           </div>
         </div>
         <div className="iq-end">
@@ -177,7 +180,8 @@ function MessageRow({ row, client, open, stacked, onToggle, navigate, onRead }: 
           <summary>Message preview</summary>
           <p className="whitespace-pre-wrap break-words">{excerptWithMentions(text)}</p>
         </details>}
-        <div className="iq-acts">{openMessage}{followed && <Unfollow client={client} chat={chat} read={read} />}</div>
+        <div className="iq-acts">{openMessage}{sessionTitle && openSession && <button type="button" className="btn btn-quiet text-xs" onClick={openSession}>{sessionTitle}</button>}
+          {followed && <Unfollow client={client} chat={chat} read={read} />}</div>
       </div>}
     </div>
   );

@@ -254,9 +254,9 @@ function metaOf(row: Row, ctx: QueueContext): ReactNode[] {
     case "question":
       if (menuQuestion(item)) return [<span className="iq-stopped-meta"><b title={session ?? who ?? undefined}>{session ?? who ?? "An agent"}</b>
         <span className="iq-wait">stopped until you answer</span></span>];
-      return [<><b>{who ?? "An agent"}</b> asks</>, session, branch && <span className="mono">{branch}</span>, <span className="iq-wait">paused until you answer</span>];
+      return [<><b>{who ?? "An agent"}</b> asks</>, branch && <span className="mono">{branch}</span>, <span className="iq-wait">paused until you answer</span>];
     case "waiting":
-      return [<><b>{who ?? "An agent"}</b> waits at its prompt</>, session, branch && <span className="mono">{branch}</span>, <span className="iq-wait">paused until you answer</span>];
+      return [<><b>{who ?? "An agent"}</b> waits at its prompt</>, branch && <span className="mono">{branch}</span>, <span className="iq-wait">paused until you answer</span>];
     case "review_requested":
       return [<><b>{personName(item.from_person)}</b> needs your approval</>, ...(row.items.length > 1
         ? row.items.map((i) => <>{i.detail || "Plan"} {decisionCount(i)}</>) : [decisionCount(item)])];
@@ -265,7 +265,7 @@ function metaOf(row: Row, ctx: QueueContext): ReactNode[] {
     case "plan_approved":
       return [<><b>{personName(item.from_person)}</b> approved</>, <span data-plan-version={item.plan_version ?? undefined}>Version {item.plan_version}</span>];
     case "plan_ship_ready":
-      return [<b>Ready to ship?</b>, mergedOf(item), session];
+      return [<b>Ready to ship?</b>, mergedOf(item)];
     case "plan_compare":
     case "plan_compared":
       return [<span data-plan-version={item.plan_version ?? undefined}>Version {item.plan_version}</span>, describeItem(item)];
@@ -293,10 +293,10 @@ function metaOf(row: Row, ctx: QueueContext): ReactNode[] {
     case "media_offer":
       return ["Encore", item.media_offer?.handle];
     case "pr_ready":
-      return [item.checks_state === "running" ? <b>Preparing PR</b> : <><b>PR ready</b> to open</>, session, ...prFacts(item)];
+      return [item.checks_state === "running" ? <b>Preparing PR</b> : <><b>PR ready</b> to open</>, ...prFacts(item)];
     case "pr_opened":
     case "pr_failed":
-      return [row.kind === "pr_opened" && <b>{item.reason}</b>, session, ctx.repoName(item), ...prFacts(item)];
+      return [row.kind === "pr_opened" && <b>{item.reason}</b>, ctx.repoName(item), ...prFacts(item)];
     case "github_review":
       return [item.from_name ? <><b>{item.from_name}</b> asked for your review</> : <b>{item.reason}</b>, item.repository];
     case "changes_requested":
@@ -308,7 +308,7 @@ function metaOf(row: Row, ctx: QueueContext): ReactNode[] {
     case "org_blocked":
       return ["set by your organization"];
     default:
-      return [who && <b>{who}</b>, session, branch && branch !== who && <span className="mono">{branch}</span>, kindLabel(item)];
+      return [who && <b>{who}</b>, branch && branch !== who && <span className="mono">{branch}</span>, kindLabel(item)];
   }
 }
 
@@ -689,6 +689,7 @@ export function InboxQueue({ items, synced, fresh, actions, client, refresh, ctx
   const isNew = (row: Row) => (teamKeys(row).length > 0 ? unread(row) : row.items.some((i) => fresh.has(seenKey(i))));
   const chatRow = (row: Row) => (
     <ChatRows key={row.key} row={row} client={client} stacked={stacked} open={openKey === rowPlace(row)}
+      sessionTitle={ctx.sessionTitle(row.items[0])} openSession={ctx.goTo(row.items[0])}
       onToggle={() => toggle(row)} navigate={(route) => ctx.onNavigate?.(route)} onRead={() => void markRead(row)} />
   );
 
@@ -932,6 +933,15 @@ const stop = (f: () => void) => (e: { stopPropagation(): void }) => {
   f();
 };
 
+function linkedSessions(items: InboxItemDTO[], ctx: QueueContext) {
+  const sessions = new Map<string, InboxItemDTO>();
+  for (const item of items) {
+    const root = ctx.sessionRoot(item);
+    if (root && !sessions.has(root)) sessions.set(root, item);
+  }
+  return [...sessions.values()];
+}
+
 function QueueRow(props: RowProps & { stacked: boolean }) {
   const { row, stacked, open, menu, isNew, ctx, actions, onToggle } = props;
   const title = titleOf(row);
@@ -958,7 +968,8 @@ function QueueRow(props: RowProps & { stacked: boolean }) {
         <Avatar row={row} isRoot={isRoot} />
         <div className="iq-tx">
           <div className="iq-t" data-field="title" title={title}>{title}</div>
-          <div className="iq-m">{joined(metaOf(row, ctx))}</div>
+          <div className="iq-m">{joined([...metaOf(row, ctx), ...(!menuQuestion(agent)
+            ? linkedSessions(row.items, ctx).map(ctx.sessionTitle) : [])])}</div>
         </div>
         <div className="iq-end">
           <span className="iq-age">{ageOf(age)}</span>
@@ -1094,6 +1105,8 @@ function RowBody(props: RowProps & { title: string }) {
   return (
     <div className="iq-body" data-testid="row-body">
       <ItemLinks item={item} ctx={ctx} primary={primaryLink} showDocument={row.kind !== "org_notice" && row.kind !== "review_requested"} onOpenDocument={planLink} />
+      {linkedSessions(row.items, ctx).filter((i) => ctx.sessionRoot(i) !== ctx.sessionRoot(item))
+        .map((i) => <ItemLinks key={ctx.sessionRoot(i)} item={i} ctx={ctx} showDocument={false} />)}
       {row.kind === "question" && <RelatedInfo results={row.items[0].related ?? undefined} onNavigate={ctx.onNavigate} />}
       <RowContents {...props} />
     </div>
