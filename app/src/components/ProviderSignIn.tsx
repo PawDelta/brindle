@@ -86,10 +86,16 @@ export function readPrompt(text: string): { kind: "choose"; question: string; ch
 /* The line where the CLI says its sign-in failed, if its last lines say so:
    a CLI that fails without exiting (offers another go, waits at its own prompt)
    never ends its pane, so this is the only word the card gets of it. */
-export function readFailure(text: string): string | null {
+function readLoginOutcome(text: string): { failure: string | null } | null {
   const tail = text.split("\n").map((l) => l.trim()).slice(-12);
   const failed = /\b(log ?in|sign ?in|oauth|auth\w*|token)\b.*\b(fail\w*|error|denied|invalid|expired|timed? ?out)\b|\b(error|failed)\b.*\b(log ?in|sign ?in|oauth|auth\w*)\b/i;
-  return [...tail].reverse().find((l) => failed.test(l) && !PANE_DEAD.test(l)) ?? null;
+  const succeeded = /^(?:(?:log ?in|sign[ -]?in|authentication) (?:successful|succeeded)|successfully (?:logged|signed) in|signed in successfully)\b/i;
+  for (const line of tail.reverse()) {
+    if (PANE_DEAD.test(line)) continue;
+    if (failed.test(line)) return { failure: line };
+    if (succeeded.test(line)) return { failure: null };
+  }
+  return null;
 }
 
 /* The link the CLI printed, if any (opened in the browser by the CLI, or offered here). */
@@ -112,7 +118,8 @@ export function useProviderSignIn({ provider, loginContext, check, onDone, onAct
   const [phase, setPhase] = useState<Phase>({ kind: "idle" });
   const [link, setLink] = useState<string | null>(null);
   // The sign-in running: its terminal's id and where its pane is.
-  const [action, setAction] = useState<{ terminal: string; at: PtyViewTarget } | null>(null);
+  const [action, setAction] = useState<{ terminal: string; at: PtyViewTarget; method?: string; confirmOnExit: boolean } | null>(null);
+  const [deviceCode, setDeviceCode] = useState<string | null>(null);
   const finished = useRef(false);
   // The reader at work, and the size it reads at while the details show the pane (null: its own).
   const reader = useRef<PaneReading | null>(null);
@@ -136,8 +143,14 @@ export function useProviderSignIn({ provider, loginContext, check, onDone, onAct
   // it's gone (or was already).
   const closing = useRef<Promise<string | null>>(Promise.resolve(null));
   const ended = useCallback(
-    async (terminal: string, exited = true) => {
+    async (terminal: string, exited = true, loginFailure: string | null = null) => {
       if (finished.current) return;
+      if (loginFailure) {
+        finished.current = true;
+        setPhase({ kind: "failed", terminal, message: loginFailure });
+        onDone?.(false);
+        return;
+      }
       const n = attempt.current;
       if (exited) setPhase({ kind: "checking", terminal });
       // An exit waits for the current poll, so only one probe runs at a time.
@@ -171,10 +184,11 @@ export function useProviderSignIn({ provider, loginContext, check, onDone, onAct
      close, so it can't attach to the one that is going. One that couldn't
      close stays stuck on the daemon: every start restarts until one has
      replaced it, so it is never the terminal a start is handed back. */
-  const start = useCallback(async (restart = false) => {
+  const start = useCallback(async (restart = false, method?: string, confirmOnExit = false) => {
     const n = ++attempt.current;
     setPhase({ kind: "starting" });
     setLink(null);
+    setDeviceCode(null);
     setAction(null);
     finished.current = false;
     pending.current = null;
@@ -183,7 +197,7 @@ export function useProviderSignIn({ provider, loginContext, check, onDone, onAct
     if (n !== attempt.current) return;
     let started: ActionTerminal;
     try {
-      started = await client.providerLogin(provider, undefined, restart || unclosed, loginContext);
+      started = await client.providerLogin(provider, method, restart || unclosed, loginContext);
     } catch (e) {
       if (n === attempt.current) setPhase({ kind: "failed", terminal: null, message: message(e) });
       return;
@@ -192,7 +206,7 @@ export function useProviderSignIn({ provider, loginContext, check, onDone, onAct
     if (closing.current === cleanup) closing.current = Promise.resolve(null);
     if (n !== attempt.current) return;
     setPhase({ kind: "waiting", terminal: started.terminal });
-    setAction({ terminal: started.terminal, at: { server: started.server ?? null, target: started.target } });
+    setAction({ terminal: started.terminal, at: { server: started.server ?? null, target: started.target }, method, confirmOnExit });
   }, [client, provider, loginContext]);
   useEffect(
     () => () => {
@@ -204,7 +218,8 @@ export function useProviderSignIn({ provider, loginContext, check, onDone, onAct
   // agy stays at its chat prompt after browser sign-in. Completion is the
   // provider's confirmed credentials, even when its terminal never exits.
   useEffect(() => {
-    if (!action) return;
+    // A replacement login's old credentials cannot confirm the new attempt.
+    if (!action || action.confirmOnExit) return;
     let live = true;
     let timer: ReturnType<typeof setTimeout>;
     const poll = async () => {
@@ -223,14 +238,22 @@ export function useProviderSignIn({ provider, loginContext, check, onDone, onAct
   useEffect(() => {
     if (!action || !open) return;
     const { terminal, at } = action;
+    let loginFailure: string | null = null;
     const reading = (reader.current = readPane(
       open,
       at,
       (text) => {
         const found = readLink(text);
         if (found) setLink((had) => keptLink(had, found));
-        const prompt = readPrompt(text);
-        const failure = readFailure(text);
+        const device = action.method === "device";
+        if (device) {
+          const code = /enter this one-time code[^\n]*\n\s*([A-Z0-9]{4,8}-[A-Z0-9]{4,8})\b/i.exec(text)?.[1];
+          if (code) setDeviceCode(code);
+        }
+        const prompt = device ? null : readPrompt(text);
+        const outcome = readLoginOutcome(text);
+        if (outcome) loginFailure = outcome.failure;
+        const failure = outcome?.failure;
         setPhase((p) => {
           if (p.kind !== "waiting" && p.kind !== "choose" && p.kind !== "code") return p;
           // Said, with Try again; the checks go on, so a sign-in the browser finishes after all still counts.
@@ -240,7 +263,8 @@ export function useProviderSignIn({ provider, loginContext, check, onDone, onAct
         });
       },
       (error) => {
-        if (error === undefined) void ending.current(terminal);
+        // A replacement's previous credentials can still verify after a failed login.
+        if (error === undefined) void ending.current(terminal, true, action.confirmOnExit ? loginFailure : null);
         else if (!finished.current) setPhase({ kind: "failed", terminal, message: error });
       },
     ));
@@ -296,12 +320,12 @@ export function useProviderSignIn({ provider, loginContext, check, onDone, onAct
     finished.current = true;
     setPhase({ kind: "idle" });
   };
-  return { client, name, phase, link, pane: action?.at ?? null, views, start, answer, cancel, fitReader };
+  return { client, name, phase, link, deviceCode, pane: action?.at ?? null, views, start, answer, cancel, fitReader };
 }
 
 /* The CLI's own pane, in a terminal of the card's size; the reader reads at
    that size while it shows (tmux wraps the pane at it), at its own once it goes. */
-function SignInDetails({ at, views, fitReader }: { at: PtyViewTarget; views: PtyViews; fitReader(size: { cols: number; rows: number } | null): void }) {
+export function SignInDetails({ at, views, fitReader }: { at: PtyViewTarget; views: PtyViews; fitReader(size: { cols: number; rows: number } | null): void }) {
   useEffect(() => () => fitReader(null), [fitReader]);
   return <PtyTerminal at={at} open={views.open} copy={views.copy} paste={views.paste} onSize={(cols, rows) => fitReader({ cols, rows })} />;
 }

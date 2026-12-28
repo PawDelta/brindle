@@ -11,6 +11,7 @@ import { openExternal, type OpenUrl } from "../api/open";
 import { plain } from "../api/wording";
 import { machine } from "../lib/platform";
 import { notice, button, card, field, main, quiet } from "./ui";
+import { BrandMark } from "./BrandMark";
 
 /* GitHub's form, already filled in: the person picks the repositories and copies the token. */
 export const TOKEN_PAGE = "https://github.com/settings/personal-access-tokens/new?name=brindle&expires_in=90&contents=write&pull_requests=write&workflows=write";
@@ -192,7 +193,7 @@ export function GithubConnectCard({ gh, openUrl = openExternal, onConnected, onS
 
   return (
     <section className={`${card} flex flex-col gap-s1 p-s2`} aria-label="Connect GitHub" data-testid="github-connect">
-      <p className="font-semibold">Connect GitHub</p>
+      <p className="flex items-center gap-s1 font-semibold"><BrandMark name="github" />Connect GitHub</p>
       <p className="text-sm text-ink-2">Optional. It lets brindle clone and work in your private repositories over HTTPS. You can skip this and do it later in Settings.</p>
       {hasDevice && (
         <div className="flex flex-col items-start gap-1">
