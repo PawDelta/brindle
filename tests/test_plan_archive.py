@@ -19,6 +19,8 @@ def archiving(library, monkeypatch):  # noqa: F811
 
     def call(method, path, body=None, **kwargs):
         route = path.split("?")[0].split("/")[2:]
+        if method == "GET" and route == ["scopes"]:
+            return 200, {"scopes": [{"kind": "user", "id": library.account.sub}]}
         if method == "GET" and route == []:
             status, got = library(method, path, body, **kwargs)
             docs = [dict(d, archived_at=library.docs[d["doc_id"]].get("archived_at")) for d in got["docs"]]
@@ -61,7 +63,6 @@ def test_library_doc_without_a_local_plan_archives_and_comes_back(db, archiving)
     archiving.docs["theirs"] = {"source": None, "read_error": True}
     with reader() as app:
         assert app.post("/v1/analysis-docs/theirs/archive").status_code == 200
-        del archiving.docs["theirs"]["read_error"]
         assert listed(app) == {}
         assert set(listed(app, archived="1")) == {"theirs"}
         assert app.post("/v1/analysis-docs/theirs/unarchive").status_code == 200
@@ -78,6 +79,16 @@ def test_library_doc_without_a_local_plan_archives_and_comes_back(db, archiving)
     assert "theirs" in run("list") and "theirs" not in run("list", "--archived")
 
 
+def test_restore_saved_copy_linked_only_by_source(db, session, archiving):  # noqa: F811
+    plan = new_plan(db, "v_00000000000a", "Presets per org.")
+    archiving.docs["saved"] = {"source": {"kind": "goal", "ref": plan, "session": session},
+                               "read_error": True, "archived_at": 5}
+    with reader() as app:
+        assert app.post(f"/v1/plans/{plan}/archive").is_success
+        assert app.post("/v1/analysis-docs/saved/unarchive").is_success
+        assert set(listed(app)) == {"saved"} and listed(app, archived="1") == {}
+
+
 @pytest.mark.variant("An archived shared plan must not look missing from the Library and return as a local draft")
 def test_archived_shared_library_doc_is_no_draft_and_unarchive_clears_both(db, session, archiving):  # noqa: F811
     plan = new_plan(db, "v_00000000000a", "Presets per org.")
@@ -90,6 +101,7 @@ def test_archived_shared_library_doc_is_no_draft_and_unarchive_clears_both(db, s
         # An earlier create of the plan is still found, archived, so a share never makes a second one.
         assert shared_docs._find("me", {"id": plan, "root_id": session}, None, None, design=False) == doc
         assert app.post(f"/v1/plans/{plan}/archive").status_code == 200
+        archiving.docs[doc]["read_error"] = True
         assert app.post(f"/v1/analysis-docs/{doc}/unarchive").status_code == 200
         assert set(listed(app)) == {doc} and listed(app, archived="1") == {}
 

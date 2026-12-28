@@ -3652,14 +3652,21 @@ def set_doc_archived(db: DB, doc_id: str, archived: bool, *, repo: str | None = 
     kept = local_library.get(doc_id) or local_library.holding(doc_id)      # a team's view names the server copy
     server_id = doc_id if kept is None else kept.get("server_id")
 
-    def local_plan():
-        doc = kept if kept is not None else docs_api("GET", _doc_path({"id": doc_id}), repo=repo)
+    def local_plan(doc: dict):
         [row] = routes_read._plans_behind(db, [{"doc_id": doc_id, "source": doc.get("source")}])
         return row
 
-    # The archive endpoint checks access itself. Only restore needs the local plan up front
-    # to clear both archives. A full plan read can fail independently of the archive write.
-    row = None if archived and server_id else local_plan()
+    # Both server actions check access themselves, independently of rendering the plan.
+    row = local_plan(kept or {}) if kept is not None or not archived else None
+    if (not archived and row is None and kept is None
+            and db.conn.execute("SELECT 1 FROM plan_archives LIMIT 1").fetchone()):
+        # A saved copy can outlive its direct link. Resolve its source before changing either
+        # archive. The Library listing still has that source if rendering the full plan fails.
+        for _, listing in docs_everywhere("/analysis-docs", repo, routes_read.EVERY_DOC):
+            doc = next((d for d in listing.get("docs") or [] if isinstance(d, dict) and d.get("doc_id") == doc_id), None)
+            if doc is not None:
+                row = local_plan(doc)
+                break
     on_server = False
     if server_id:
         try:
@@ -3669,10 +3676,11 @@ def set_doc_archived(db: DB, doc_id: str, archived: bool, *, repo: str | None = 
             refused = e.__cause__
             if not (isinstance(refused, Refused) and refused.keeps_no_archive):
                 raise
-            if archived:
-                row = local_plan()
-            if row is None and kept is None:
-                raise
+            if kept is None:
+                # Confirm readability before treating a missing route as an older server.
+                row = local_plan(docs_api("GET", _doc_path({"id": doc_id}), repo=repo))
+                if row is None:
+                    raise
     here = archived and not on_server
     if row is not None and (here or not archived):
         (plans.archive if archived else plans.unarchive)(db, row["id"])
