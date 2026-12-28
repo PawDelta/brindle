@@ -15,9 +15,10 @@ const levels: { preset: PermissionPreset; name: string; about: string }[] = [
 // Each row groups operations with the same preset decisions. Rules can be edited later.
 const groups = [
   { name: "Look and test", examples: "Tracked files, git status and configured checks.", decisions: ["Runs", "Runs", "Runs", "Runs"] },
-  { name: "Everyday commands", examples: "ls, search, npm, Python, Docker, AWS and gh; some can also publish or delete.", decisions: ["Runs", "Runs", "Runs", "Asks"] },
+  { name: "Everyday commands", examples: "ls, search, printing a project .env in the terminal, npm, Python, Docker, AWS and gh; some can also publish or delete.", decisions: ["Runs", "Runs", "Runs", "Asks"] },
   { name: "Edit files", examples: "Direct writes and edits inside the project.", decisions: ["Runs", "Runs", "Asks", "Asks"] },
-  { name: "Other commands and web", examples: "Other commands, committing, fetching and pushing a work branch.", decisions: ["Runs", "Asks", "Asks", "Asks"] },
+  { name: "Commit", examples: "Plain git commit.", decisions: ["Runs", "Runs", "Asks", "Asks"] },
+  { name: "Other commands and web", examples: "Other commands, web requests and pushing a work branch.", decisions: ["Runs", "Asks", "Asks", "Asks"] },
   { name: "Other access", examples: "Untracked files outside the project and connected tools.", decisions: ["Runs", "Asks", "Asks", "Blocked"] },
 ] as const;
 
@@ -89,7 +90,7 @@ export function Permissions({ client, onNext, onBack, onTools }: { client: Daemo
         </table>
       </div>
       <p className="text-xs text-ink-3">● Runs on its own　 ◯ Asks you first　 <span className="text-fail">●</span> Blocked</p>
-      <dl className="grid grid-cols-[104px_1fr] gap-x-s1 gap-y-1 text-xs"><dt className="text-ink-3">Always asks</dt><dd className="text-ink-2">Pushing to the default or a release branch; sending a .env file over the network.</dd><dt className="text-ink-3">Always blocked</dt><dd className="text-ink-2">Force pushes or discarding commits, reading SSH or AWS keys, opening a .env file directly, and recursively deleting your home or a top folder.</dd></dl>
+      <dl className="grid grid-cols-[104px_1fr] gap-x-s1 gap-y-1 text-xs"><dt className="text-ink-3">Asks first</dt><dd className="text-ink-2">Pushing to the default branch asks unless a saved approval applies. Release pushes and detected .env uploads require one-time approval, unless another rule blocks them.</dd><dt className="text-ink-3">Always blocked</dt><dd className="text-ink-2">Force pushes or discarding commits, reading SSH or AWS keys, opening a .env file directly, commands detected printing credentials, and recursively deleting your home or a top folder.</dd></dl>
       <p className="text-[13px]" aria-live="polite"><b>{copy.name}.</b> {copy.about}</p>
       <p className="text-[13px] text-sap">Not every “asks” is enforced yet: Claude Code and Codex can run some of these without asking you.</p>
       {error && <p className={notice} role="alert">Couldn't apply {copy.name}: {error}</p>}
