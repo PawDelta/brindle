@@ -123,6 +123,7 @@ def test_runtime_rejects_insufficient_memory_before_download(repo, monkeypatch):
     assert not result and result.fallback and result.reason
 
 
+@pytest.mark.variant("Direct callers depend on the setup lock without the picker's outer lock")
 def test_direct_setup_protects_the_recorded_server_while_it_loads(db, repo, monkeypatch):
     monkeypatch.setattr(runtime, "supported", lambda: True)
     monkeypatch.setattr(local_setup, "machine_memory_gb", lambda: 64)
