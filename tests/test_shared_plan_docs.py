@@ -2324,6 +2324,62 @@ def test_a_library_change_request_reaches_supervisor_only_on_author_send_back(db
     assert all(thread["sent"] for thread in plans.to_dto(db, plans.get(db, pid))["threads"])
 
 
+# The design's test, ahead of the code: the milestone check runs it with --runxfail. No `raises`: once the
+# backend part lands, it fails on the shared plan's own steps until that part does too.
+@pytest.mark.xfail(strict=True, reason="plan revision request: shared plans not built yet")
+@pytest.mark.variant("comments written since the last sync are missed, or the next version freezes the old text")
+def test_a_building_revision_request_brings_fresh_comments_and_a_version_that_waits_for_approval(
+        db, parts, backend, monkeypatch):
+    from brindle import plan_revision_requests
+    from test_plan_library_versions import VersionedLibrary, asking
+
+    pid, _, net = parts
+    lib = VersionedLibrary(backend, newer=True)
+    monkeypatch.setattr(ad, "_session", lambda client=None, store=None: (net["client"], net["store"]))
+    monkeypatch.setattr(sd, "relays", {DOC: Relay(lib)}, raising=False)
+    asking(db, pid, lib, net, [{"sub": "u_a", "required": True}])
+    signed = {"rev": lib.rev, "sub": "u_a", "at": 9.0}
+    lib.sign_offs.append(signed)
+    sd.sync(db, pid, **net)
+    plans.decide(db, pid, plans.get(db, pid)["rev"], True, approval=PERSON_IN_APP, then_build=True)
+    [built] = db.plan_versions(pid)
+    boss, told = db.get_agent("boss"), len(messages(db))
+
+    def comment(n, text):
+        lib.threads.append({"id": n, "rev": lib.rev, "author": "u_a", "kind": "comment", "text": text, "status": "open",
+                            "at": 10.0, "anchor": {"kind": "section", "section": "summary"}, "replies": []})
+
+    # One comment syncs while the version builds; another is written after the request, and nothing here has it yet.
+    comment(91, "Cover rollback.")
+    sd.sync(db, pid, **net)
+    asked = plan_revision_requests.request(db, boss, pid, 1, built["rev"], "Workers can't reach the machine.")
+    comment(92, "Name the regions.")
+    assert messages(db)[told:] == [] and plans.phase(db, pid) == plans.P_BUILDING
+
+    got = plan_revision_requests.resolve(db, "boss", asked["id"], 1, built["rev"], True, "Use a relay.",
+                                         approval=PERSON_IN_APP)
+    [message] = messages(db)[told:]
+    assert [message.count(t) for t in ("Cover rollback.", "Name the regions.", "Use a relay.")] == [1, 1, 1]
+    assert got["draft_rev"] == plans.get(db, pid)["rev"] and plans.phase(db, pid) == plans.P_PAUSED
+
+    # The builder revises the text it reads, and asks for approval of the next version itself.
+    plans.edit(db, boss, pid, [{"op": "replace", "id": "summary", "markdown": f"{SUMMARY} A relay connects them."}])
+    sd.sync(db, pid, **net)
+    two = plans.ask_for_approval(db, pid, plans.get(db, pid)["rev"], approval=None, asked_by="supervisor")
+
+    old, new = db.plan_versions(pid)
+    assert (old["approved_at"], old["built_at"], old["library_rev"]) == (
+        built["approved_at"], built["built_at"], built["library_rev"])
+    assert (new["version"], new["state"], new["approved_at"]) == (two["version"], plans.V_ASKING, None)
+    assert sd.link(db, pid)["doc_id"] == DOC and len(sent(backend, "POST /analysis-docs")) == 1
+    assert signed in lib.sign_offs and "A relay connects them." in lib.view()["sections"][0]["markdown"]
+    # Version 1's sign-off and approval don't carry over: the person can't build Version 2 yet.
+    sd.sync(db, pid, **net)
+    assert plans.gate(db, plans.get(db, pid))["state"] == "waiting"
+    with pytest.raises(ServiceError):
+        plans.build(db, pid, 2, approval=PERSON_IN_APP)
+
+
 @pytest.mark.variant("a pick changed after approving must reach the author, not strand the plan")
 def test_a_reviewers_changed_pick_after_approving_reaches_the_authors_history(db, parts):
     pid, lib, net = parts

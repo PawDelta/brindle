@@ -670,6 +670,26 @@ def withdraw_plan_ask(plan_id: str) -> str:
     return f"Withdrew the approval request for plan {plan_id}, Version {got['version']}."
 
 
+# Not offered to agents yet: the backend part of brindle.plan_revision_requests adds @mcp.tool().
+def request_plan_revision(plan_id: str, version: int, rev: int, reason: str) -> str:
+    """Supervisors: while you build your plan's version, ask the person to let you revise it.
+    `version` and `rev` are the ones read_plan_state gives; `reason` says what the build showed
+    and what you would change. Nothing changes until they answer in the app, so keep building.
+    If they accept, the build pauses and their feedback arrives as a message: revise with
+    propose_plan, then ask_plan_approval. You can't accept it yourself."""
+    from brindle import plan_revision_requests
+    from brindle.service.errors import ServiceError
+
+    db = DB()
+    try:
+        caller, _ = _caller(db)
+        got = plan_revision_requests.request(db, caller, plan_id, version, rev, reason)
+    except ServiceError as e:
+        raise ToolError(e.message) from e
+    return (f"Asked the person to let you revise plan {plan_id}, Version {got['version']} (request {got['id']}). "
+            "Keep building; their answer arrives as a message.")
+
+
 class PlanDifference(BaseModel):
     id: str = Field(description="your stable id, 1-32 letters, digits, _ or -; use the same one in every report")
     kind: Literal["missing", "different", "extra"] = Field(

@@ -1626,6 +1626,19 @@ export interface VisualOffer {
   expires_at: number;
 }
 
+/* A builder's request to revise the plan version it is building (brindle.plan_revision_requests).
+   "accepting": the person accepted, and the builder hasn't been sent their feedback yet. */
+export interface RevisionRequest {
+  id: string;
+  plan_id: string;
+  title: string;
+  version: number;
+  rev: number;
+  reason: string;
+  state: "open" | "accepting";
+  requested_at: number;
+}
+
 export interface UserSettings {
   paused_session_retention?: "7" | "30" | "forever";
   provider_cli_updates?: ProviderUpdateMode;
@@ -3001,6 +3014,17 @@ export class DaemonClient {
 
   resolveVisualOffer(root: string, offer: string, accept: boolean) {
     return this.post<{ accepted: boolean }>(`${this.sessionPath(root)}/visual-offer`, { offer, accept });
+  }
+
+  planRevisionRequest(root: string) {
+    return this.get<RevisionRequest | null>(`${this.sessionPath(root)}/plan-revision-request`);
+  }
+
+  /* The person's answer to the request on screen; a plan that has moved on makes this a 409. */
+  resolvePlanRevisionRequest(root: string, asked: RevisionRequest, accept: boolean, note: string) {
+    return this.post<{ accepted: boolean; plan_id: string; version: number; draft_rev: number | null }>(
+      `${this.sessionPath(root)}/plan-revision-request`,
+      { request: asked.id, version: asked.version, rev: asked.rev, accept, ...(note ? { note } : {}) });
   }
 
   /* The person's answer to the revision on screen; a newer revision makes this a 409. */

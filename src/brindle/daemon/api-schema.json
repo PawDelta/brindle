@@ -38327,6 +38327,14 @@
       "path": "/v1/sessions/attached"
     },
     {
+      "method": "GET",
+      "path": "/v1/sessions/{id:path}/plan-revision-request"
+    },
+    {
+      "method": "POST",
+      "path": "/v1/sessions/{id:path}/plan-revision-request"
+    },
+    {
       "method": "POST",
       "path": "/v1/sessions/{id:path}/visual-input"
     },
