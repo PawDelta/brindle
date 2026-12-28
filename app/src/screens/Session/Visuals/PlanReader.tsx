@@ -1640,7 +1640,9 @@ function DesignDocBody({ source, author, teammate: receivedTeammate, plan: recei
   // a suggestion's new text, or the Markdown view while Editing live.
   const typing = !locked && (mode === "editing" || (mode === "suggesting" && draft?.kind === "suggest"));
   const markdownState = locked ? "locked" : mode === "editing" && live ? "editing" : "viewing";
-  const localApprovalNumber = versions?.shown.version;
+  // A live freeze can precede the plan refresh. For a different revision use
+  // the daemon's number, resolved against the exact frozen Library revision.
+  const localApprovalNumber = frozen && frozen.id !== receivedPlan.rev ? null : versions?.shown.version;
   const draftOnScreen = versions?.shown.state === "draft"
     && (!!versions.current.versions?.length || receivedPlan.phase === "draft" || receivedPlan.phase === "paused");
   const approvalNumber = draftOnScreen ? null : localApprovalNumber

@@ -98,6 +98,10 @@ def test_local_mode_approval_is_listed_and_nothing_is_sent(db, session, remote, 
     [listed] = _get(path, AUTH, "drafts=true")[1]["docs"]
     assert listed["latest_version"] is None
     assert listed["local_versions"] == [{"version": 6, "rev": p["rev"]}, {"version": 3, "rev": p["rev"]}]
+    remote.routes["GET /analysis-docs/shared"] = [(200, {"doc_id": "shared", "design": {"rev": 5}})]
+    code, detail = _get(f"{path}/shared", AUTH)
+    assert code == 200
+    assert detail["local_versions"] == listed["local_versions"]
     team = "GET /analysis-docs?scope_kind=group&scope_id=team_1"
     remote.routes[team] = [(200, {"docs": [dict(linked_doc, latest_version=8)]})]
     [listed] = _get(path, AUTH, "drafts=true&scope=team:team_1")[1]["docs"]

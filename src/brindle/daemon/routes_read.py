@@ -2013,6 +2013,11 @@ def analysis_doc(db: DB, request: Request) -> Any:
     task_doc_id = doc_id
     if kept is None:
         got = docs_api("GET", f"/analysis-docs/{quote(doc_id, safe='')}", repo=repo)
+        # Request panels read a single document without first loading the Library list.
+        if isinstance(got, dict):
+            linked = _with_plan_repos(db, [{"doc_id": doc_id}], repo)
+            if linked and "local_versions" in linked[0]:
+                got = dict(got, local_versions=linked[0]["local_versions"])
     else:
         scope = own_scope(repo)
         got = local_library.view(kept, scope)

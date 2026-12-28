@@ -107,6 +107,11 @@ it.each([true, false])("uses the desktop approval number for a live freeze with 
   expect(screen.getByTestId("doc-version").dataset.version).toBe("6");
   expect(within(screen.getByTestId("plan-signoffs")).getByRole("heading").firstElementChild?.textContent).toMatch(/\b6\b/);
   expect(screen.getByTestId("signoff-Maya")).toBeTruthy();
+  // A newer freeze may arrive before the local plan refresh.
+  await act(async () => daemon.setLiveState(plan.id, { version: { ...version, id: 8, approvalNumber: 7 } }));
+  await settle();
+  expect(screen.getByTestId("doc-version").dataset.version).toBe("7");
+  expect(within(screen.getByTestId("plan-signoffs")).getByRole("heading").firstElementChild?.textContent).toMatch(/\b7\b/);
   // The local read can report a new draft before the live channel drops the last freeze.
   current = { ...atPhase({ ...plan, rev: 8, gate: null, live: true }, "draft"), version: plan.version,
     draft_reviewers: [{ sub: "Lee", required: true }] };
