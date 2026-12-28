@@ -650,7 +650,7 @@ export function InboxQueue({ items, synced, fresh, actions, client, refresh, ctx
     if (target && (target.matches?.("input:not([type=radio]), textarea, select") || target.isContentEditable || target.closest?.(".inbox-shelf"))) return;
     // Enter on a focused control is that control's own (Later opens its menu); only elsewhere is it the open row's action.
     if (e.key === "Enter" && target?.closest?.("button, a, summary, input, [role=menuitem], [role=tab]")) return;
-    const at = order.findIndex((r) => rowPlace(r) === shownOpenKey);
+    const at = order.findIndex((r) => rowPlace(r) === openKey);
     const row = at >= 0 ? order[at] : undefined;
     const openRowElement = () => [...(container.current?.querySelectorAll<HTMLElement>("[data-open][data-key]") ?? [])]
       .find((node) => node.dataset.key === row?.key);
