@@ -7544,6 +7544,14 @@ _ENV_SENDERS = (*NETWORK_PROGRAMS, "rsync", "socat", "rclone", "aws", "gcloud", 
 _ENV_CARRIERS = frozenset({"{", "for", "while", "until", "if", "case", "exec", "read", "mapfile", "readarray"})
 # What may run a quoted word as a command line.
 _ENV_CODE_RUNNERS = _SHELLS | {"eval", "ssh", "su", "watch", "trap", "env", "xargs"}
+# The options that name a file a download writes.
+_ENV_OUTPUT_OPTIONS = {"curl": re.compile(r"-[sSfLkvOgINiJq#]*o|--output"),
+                       "wget": re.compile(r"-[qbvcNSr]*[Oo]|--output-document|--output-file|--append-output")}
+# What copies a folder to another host: the letters of its options that take a value, and what makes it recurse.
+_ENV_TREE_COPIERS = {"rsync": ("efBMT", re.compile(r"-[^-efBMT]*[rad]|--(?:recursive|archive|dirs|files-from)\b")),
+                     "scp": ("cDFiJloPSX", re.compile(r"-[^-cDFiJloPSX]*r"))}
+_ENV_TREE_VALUED = ("--exclude", "--include", "--filter", "--exclude-from", "--include-from", "--files-from", "--rsh")
+_ENV_TREE_LIMIT = 20000    # files looked at before a folder is taken to hold one
 
 
 def _names_env_file(word: str) -> bool:
@@ -7553,6 +7561,8 @@ def _names_env_file(word: str) -> bool:
         if "://" in piece:
             continue    # a URL: what's on the other host
         for path in _argument_paths(piece):
+            if pathkeys.windows():    # a quoted C:\proj\.env keeps its backslashes
+                path = path.replace("\\", "/")
             name = path.lstrip("<@").rpartition("/")[2].lower()
             if name.startswith(".env") or (name.startswith(".") and any(c in name for c in "*?[")
                                            and fnmatch.fnmatchcase(".env", name)):
@@ -7579,6 +7589,8 @@ def _env_segment(segment: list[tuple], depth: int) -> tuple[bool, bool]:
     """For one command of a pipeline (_script_tokens' tokens): whether code inside it sends a
     .env file, and whether what it's given names one."""
     runner = any(t[0] == "word" and _runner_name(t[1].raw) in _ENV_CODE_RUNNERS for t in segment)
+    words = [t[1].raw for t in segment if t[0] == "word"]
+    output = _ENV_OUTPUT_OPTIONS.get(os.path.basename(_wrapped_forms(words)[-1][0])) if words else None
     sends = named = written = False
     previous = ""
     inner: list[str] = []
@@ -7600,7 +7612,8 @@ def _env_segment(segment: list[tuple], depth: int) -> tuple[bool, bool]:
             values = [token[1].raw]
         for value in values:
             # A file written to, or one rsync is told to leave out, isn't sent.
-            if not (written or previous == "--exclude" or value.startswith("--exclude=")):
+            fetched = output and (output.fullmatch(previous) or output.match(value))    # -o x, -ox
+            if not (written or fetched or previous == "--exclude" or value.startswith("--exclude=")):
                 named |= _names_env_file(value)
                 if runner and any(c.isspace() for c in value):
                     inner.append(value)
@@ -7649,10 +7662,91 @@ def _env_upload(command: str, depth: int = 0) -> tuple[bool, bool]:
     return sends or whole and named and _can_send(command), named
 
 
-def _sends_env_file(req: Request) -> bool:
-    if req.kind != "bash" or not req.command or "." not in req.command:
+def _holds_env_file(folder: str, excluded: list[str]) -> bool:
+    """Whether copying ``folder`` whole takes a .env file along: one is under it that no
+    ``excluded`` name pattern leaves out. A folder that can't be read through may."""
+    def left_out(name: str, is_folder: bool) -> bool:
+        return any(fnmatch.fnmatchcase(name, pattern.rstrip("/"))
+                   for pattern in excluded if is_folder or not pattern.endswith("/"))
+
+    def unreadable(error: OSError) -> None:
+        raise error
+
+    seen = 0
+    try:
+        for _, folders, files in os.walk(folder, onerror=unreadable, followlinks=True):
+            folders[:] = [name for name in folders if not left_out(name, True)]
+            seen += len(folders) + len(files)
+            if seen > _ENV_TREE_LIMIT or any(_names_env_file(name) and not left_out(name, False) for name in files):
+                return True
+    except OSError:
+        return True
+    return False
+
+
+def _copy_holds_env_file(words: list[str], places: list[str]) -> bool:
+    """Whether an rsync or scp run in any of ``places`` sends a folder holding a .env file
+    to another host. A source or folder only the run knows may."""
+    program = os.path.basename(words[0])
+    valued, recursive = _ENV_TREE_COPIERS[program]
+    operands, excluded, filtered, recurses = [], [], False, False
+    args = iter(words[1:])
+    for word in args:
+        if not word.startswith("-") or word == "-":
+            operands.append(word)
+            continue
+        recurses |= bool(recursive.match(word))
+        option, equals, value = word.partition("=")
+        if not word.startswith("--"):    # -avz e ssh: the first letter taking a value ends the cluster
+            at = next((n for n, letter in enumerate(word[1:], 1) if letter in valued), None)
+            option, value = ("-" + word[at], word[at + 1:]) if at else (word, "")
+            equals = value
+        if not equals and (option in _ENV_TREE_VALUED or len(option) == 2 and option[1] in valued):
+            value = next(args, "")
+        if option == "--exclude":
+            excluded.append(value)
+        filtered |= option in ("--include", "--include-from", "--filter", "-f")
+
+    def remote(word: str) -> bool:
+        if pathkeys.windows() and re.match(r"[A-Za-z]:[\\/]", word):
+            return False
+        return bool(re.match(r"[^/]*:", word)) or "$" in word or "`" in word
+
+    if not recurses or len(operands) < 2 or not remote(operands[-1]):
         return False
-    return _env_upload(req.command)[0]
+    for source in operands[:-1]:
+        if any(c in source for c in "$`*?["):
+            return True
+        if remote(source):
+            continue
+        # A filter may put back what an --exclude names, so none is credited beside one.
+        if not places or any(_holds_env_file(os.path.join(place, source), [] if filtered else excluded)
+                             for place in places):
+            return True
+    return False
+
+
+def _sends_env_folder(req: Request) -> bool:
+    """Whether a recursive rsync or scp in ``req``'s command takes a .env file it never names."""
+    if not any(program in re.sub(r"[\"'\\]", "", req.command) for program in _ENV_TREE_COPIERS):
+        return False
+    parts = shell_parts(req)
+    for program in _ENV_TREE_COPIERS:
+        if parts is None:    # where it runs is unknown with what it runs
+            runs = [(words, []) for words in _program_invocations(req.command, program, loose=True)]
+        else:
+            runs = [(words, [part.cwd] if part.cwd is not None else part.places)
+                    for part in parts
+                    for words in _program_invocations(shlex.join(part.words), program, loose=True)]
+        if any(_copy_holds_env_file(words, places) for words, places in runs):
+            return True
+    return False
+
+
+def _sends_env_file(req: Request) -> bool:
+    if req.kind != "bash" or not req.command:
+        return False
+    return "." in req.command and _env_upload(req.command)[0] or _sends_env_folder(req)
 
 
 # -- storage ----------------------------------------------------------------------------------
