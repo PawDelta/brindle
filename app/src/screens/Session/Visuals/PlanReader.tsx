@@ -76,6 +76,7 @@ import { authorChoice, hasRequestedChanges, ownRequestState, reviewRefusal as re
 import { LibraryNetworkNote, SlowConnectionNote, libraryNetwork, useSlowPending, type LibraryNetwork } from "./LibraryNetwork";
 import { EarlierRefusals, PendingNote, PlanDeliveryProvider, QueueCount, ShowPlanChanges, SignOffDelivery, usePendingNotes } from "./PlanDelivery";
 import { StoreContext } from "../../../store/useStore";
+import { SessionNavigation } from "../../../store/sessions";
 import { libraryChanged } from "../../../store/libraryReader";
 import { PlanDraftScope, clearSentReply, subscribePlanDrafts, typedReplies, usePlanDraft, usePlanDraftScope } from "./planDrafts";
 import { AsBuiltRecord, DraftButton, PausedBanner, VersionPicker, currentVersion, isFrozen, neverBuilt, stateWords, versionName, versionPlan, type DraftControl, type ShownVersion } from "./PlanVersions";
@@ -199,8 +200,7 @@ export interface ReaderChrome {
   modes: typeof MODES;
   allowed(mode: Mode): boolean;
   onMode(mode: Mode): void;
-  /* Back to where the doc was opened from (the planning doc's "Back to the session" once approved). */
-  onBack?: () => void;
+  onSession?: () => void;
 }
 
 /* The doc from its source, kept current, with its writes kept in order. `version` changing asks
@@ -354,6 +354,8 @@ export function PlanReader({ client, visual, repo, onBack, asking, onChanged, ba
   onChanged(visual: VisualDTO): void;
 }) {
   useEscBack(onBack);
+  const returnToSession = useContext(SessionNavigation);
+  const onSession = () => returnToSession(visual.session, onBack);
   const [mode, setMode] = useState<Mode>("viewing");
   const store = useContext(StoreContext);
   const currentPlan = useRef<Plan | null>(null);
@@ -476,7 +478,7 @@ export function PlanReader({ client, visual, repo, onBack, asking, onChanged, ba
         <PlanDeliveryProvider key={shown.id} rev={shown.rev} items={shown.outbox ?? []}><DesignDoc source={source} author={{ client, buildElsewhere }} plan={viewed?.doc ? versionPlan(shown, viewed.doc) : shown} mode={current} writes={writes} work={work}
           versions={{ shown: viewed?.doc ? { version: viewed.version, state: viewed.doc.state, readOnly: true } : currentVersion(shown), current: shown, onPick: pickVersion }}
           shareLink={planLinkTarget(client, shown.id, repo)} initialShare={initialShare}
-          chrome={{ lead, title: visual.title, badges, actions, exportPlan, modes: MODES, allowed, onMode: setMode, onBack }}
+          chrome={{ lead, title: visual.title, badges, actions, exportPlan, modes: MODES, allowed, onMode: setMode, onSession }}
           top={shown.state === "approved" ? (
             <section aria-label="Plan board" className="flex min-w-0 flex-col gap-3.5">
               <Tasks plan={shown} shared={overlaps(shown)} />
@@ -2427,7 +2429,7 @@ function DesignDocBody({ source, author, teammate: receivedTeammate, plan: recei
                 <span className="text-[13px] text-ink">{unbuilt ? nothingToBuild : "Follow the work in the session."}</span>
               </div>
             }>
-              {chrome?.onBack && <button type="button" className={button} onClick={chrome.onBack}>Back to the session</button>}
+              {chrome?.onSession && <button type="button" className={button} onClick={chrome.onSession}>Back to the session</button>}
             </PlanFooterRow>
           ) : <PlanFooterRow status={decidedBar}>{(followUp || ended) && sendBack}</PlanFooterRow>}
           {error && !net && <p role="alert" className="m-0 basis-full text-right text-xs text-fail">{error}</p>}
