@@ -509,7 +509,8 @@ def items(db: DB, repo_root: str | None, panes: dict[str, bool] | None = None,
                     for p in asking]
             # A request its supervisor is answering, or brindle is still deciding, isn't the person's yet.
             if (reason and not asking and a["status"] == "waiting"
-                    and (permission_routing.waits_on_supervisor(db, row) or worker_prompts.withheld(db, row))):
+                    and (permission_routing.waits_on_supervisor(db, row) or worker_prompts.withheld(db, row)
+                         or agents.hook_deciding_permission(db, row))):
                 reason = None
             menu = _pane_question(row) if reason and not asking and a["status"] == "waiting" else None
             if menu:

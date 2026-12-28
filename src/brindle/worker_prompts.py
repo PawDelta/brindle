@@ -660,7 +660,12 @@ def deciding(db: DB, agent: Agent) -> bool:
         return False    # route never takes it
     mark = _mark(db, agent)
     if not mark or mark["since"] != _since(agent):
-        return time.time() - _since(agent) < ROUTED_WITHIN
+        # Not routed yet: only a permission prompt is brindle's to decide meanwhile. A menu or question
+        # is the person's at once, and a pane that can't be read is shown (fails toward showing).
+        if time.time() - _since(agent) >= ROUTED_WITHIN:
+            return False
+        prompt = current(db, agent)
+        return prompt is not None and prompt.kind == "permission"
     return mark["kind"] == "permission" and _standing(db, agent, mark) in ("deciding", "supervisor")
 
 

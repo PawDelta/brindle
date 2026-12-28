@@ -9042,6 +9042,19 @@ def hook_deciding(db: DB, agent: Agent) -> bool:
     return noted is not None and time.time() - float(noted) < HOOK_DECIDES_WITHIN
 
 
+def hook_deciding_permission(db: DB, agent: Agent) -> bool:
+    """``hook_deciding``, for a pane that shows a permission prompt: the mark also covers calls
+    Claude Code never prompts for, so a menu or question on the pane is the person's at once.
+    An unreadable pane is the person's too (fails toward showing)."""
+    if not hook_deciding(db, agent) or not agent.tmux_window:
+        return False
+    try:
+        screen = tmux.capture(agent.tmux_window, lines=40, server=server_of(agent))
+    except tmux.TmuxError:
+        return False
+    return get_provider(agent.provider).tool_permission(screen)
+
+
 def _pre_tool_policy(db: DB, agent: Agent, ws: Workspace | None, payload: dict, load) -> dict | None:
     """With ``permission_policy`` on, the policy's word on a PreToolUse call
     before any approval of brindle's own: a deny denies it, and an ask a rule
@@ -9612,6 +9625,7 @@ def _hold_for_app(db: DB, agent: Agent, req, reason: str, suggestions: list | No
     if supervise_until and not asked_already and not permission_routing.ask_supervisor(
             db, agent, supervisor, request_id, req, reason, supervise_until - now, tool_input):
         db.update_permission_request(agent.id, request_id, channel="hook")   # the person's from now on
+        supervise_until = None      # so the first status says it isn't deciding
     answer = ended = ended_at = None
     if held:
         try:
@@ -10442,7 +10456,8 @@ def _handle_hook(db: DB, agent_id: str, event: str, payload: dict) -> dict | Non
         return pre_tool_decision(db, agent, payload)
     elif event == "permission-request":
         answer = permission_request_decision(db, agent, payload)
-        if answer is None and db.mark(agent_id, HOOK_DECIDING):
+        # Only the main thread's call set the mark (_note_hook_deciding): a subagent's hook says nothing of it.
+        if answer is None and not _subagent_of(payload) and db.mark(agent_id, HOOK_DECIDING):
             # Not decided here: the prompt is the person's now, so the app reads its screen again.
             db.set_mark(agent_id, HOOK_DECIDING, None)
             bus.publish_agent(db, "permission.pending", agent_id)
