@@ -7589,7 +7589,7 @@ def _can_send(command: str) -> bool:
     for program in _ENV_SENDERS:
         # conservative: a sender beside syntax the structured reader drops (@<(cat .env)) counts.
         calls = _program_invocations(command, program, loose=True, conservative=True)
-        if program == "rsync":    # without a remote it copies locally
+        if program in _ENV_TREE_COPIERS:    # without a remote they copy locally
             calls = [words for words in calls
                      if any((":" in word or "$" in word) and not word.startswith("-") for word in words[1:])]
         if calls:

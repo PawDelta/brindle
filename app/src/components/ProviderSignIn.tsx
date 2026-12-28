@@ -239,6 +239,7 @@ export function useProviderSignIn({ provider, loginContext, check, onDone, onAct
     if (!action || !open) return;
     const { terminal, at } = action;
     let loginFailure: string | null = null;
+    let succeeded = false;    // it said so, or its command exited 0
     const reading = (reader.current = readPane(
       open,
       at,
@@ -253,6 +254,7 @@ export function useProviderSignIn({ provider, loginContext, check, onDone, onAct
         const prompt = device ? null : readPrompt(text);
         const outcome = readLoginOutcome(text);
         if (outcome) loginFailure = outcome.failure;
+        succeeded = outcome ? !outcome.failure : /Pane is dead \(status 0\b/.test(text);
         const failure = outcome?.failure;
         setPhase((p) => {
           if (p.kind !== "waiting" && p.kind !== "choose" && p.kind !== "code") return p;
@@ -264,7 +266,8 @@ export function useProviderSignIn({ provider, loginContext, check, onDone, onAct
       },
       (error) => {
         // A replacement's previous credentials can still verify after a failed login.
-        if (error === undefined) void ending.current(terminal, true, action.confirmOnExit ? loginFailure : null);
+        const unconfirmed = succeeded ? null : loginFailure ?? `${name}'s sign-in ended without saying it worked.`;
+        if (error === undefined) void ending.current(terminal, true, action.confirmOnExit ? unconfirmed : null);
         else if (!finished.current) setPhase({ kind: "failed", terminal, message: error });
       },
     ));
@@ -273,7 +276,7 @@ export function useProviderSignIn({ provider, loginContext, check, onDone, onAct
       reading.close();
       if (reader.current === reading) reader.current = null;
     };
-  }, [action, open]);
+  }, [action, open, name]);
 
   /* The details' size while they show the CLI's pane (tmux then wraps it at
      their width), null once they don't: the reader reads at that size, else its own. */

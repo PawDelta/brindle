@@ -119,8 +119,10 @@ function Picker({ client, pickFolder, onPicked, offerGithub = false, openUrl, on
 
   const openFolder = async () => {
     if (!pickFolder) return;
+    setOpening(true);   // held from the chooser on: its answer opens the folder
     const path = await pickFolder("Open a folder").catch(() => null);
     if (path) await open(path);
+    else setOpening(false);
   };
   // Opened from a menu's Open a folder…: the picker comes up at once, once.
   const begun = useRef(false);

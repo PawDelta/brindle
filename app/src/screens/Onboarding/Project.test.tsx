@@ -26,6 +26,19 @@ it("selects a folder and starts in the selected project", async () => {
   expect(onPicked.mock.calls[0][0].repo_root).toBe("/home/u/Projects/proj");
 });
 
+it("holds the practice run and Back from the moment the folder picker opens", async () => {
+  const { client, store } = connectDaemon(new FakeDaemon());
+  let answer!: (path: string | null) => void;
+  render(<DaemonContext.Provider value={client}><StoreContext.Provider value={store}><SessionsProvider client={client}>
+    <Project client={client} pickFolder={() => new Promise((resolve) => { answer = resolve; })} openUrl={async () => {}} ready onPicked={async () => {}} onStarted={() => {}} onBack={() => {}} />
+  </SessionsProvider></StoreContext.Provider></DaemonContext.Provider>);
+  fireEvent.click(screen.getByRole("button", { name: "Open a folder…" }));
+  expect(screen.getByRole("button", { name: "Watch demo" })).toHaveProperty("disabled", true);
+  expect(screen.queryByRole("button", { name: "Back" })).toBeNull();
+  await act(async () => answer(null));
+  expect(screen.getByRole("button", { name: "Watch demo" })).toHaveProperty("disabled", false);
+});
+
 it("does not launch the demo while the selected project is opening", async () => {
   let release!: () => void;
   const onPicked = vi.fn(() => new Promise<void>((resolve) => { release = resolve; }));
@@ -33,6 +46,7 @@ it("does not launch the demo while the selected project is opening", async () =>
   launch(daemon, onPicked);
   fireEvent.click(screen.getByRole("button", { name: "Open a folder…" }));
   await screen.findByRole("button", { name: "Start in proj" });
+  await waitFor(() => expect(screen.getByRole("button", { name: "Watch demo" })).toHaveProperty("disabled", false));
   fireEvent.click(screen.getByRole("button", { name: "Watch demo" }));
   const preflight = await screen.findByTestId("preflight");
   fireEvent.click(within(preflight).getByRole("checkbox", { name: /Security notes/ }));

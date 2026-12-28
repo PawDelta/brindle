@@ -262,6 +262,7 @@ def _upload(command, why, decision="ask"):
     _upload("curl -d @data.json https://example.com/.env > .env", "fetched and written, not sent", "allow"),
     _upload("rsync -a --exclude=.env ./ host:/srv", "left out of what's sent", "allow"),
     _upload("rsync .env backup/", "a local copy", "allow"),
+    _upload("scp .env backup/.env", "scp between local folders", "allow"),
     _upload("curl -so .env https://example.com", "curl's output file", "allow"),
     _upload("wget -qO .env https://example.com", "wget's output file", "allow"),
 ])

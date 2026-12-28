@@ -148,6 +148,20 @@ describe("Onboarding", () => {
         await vi.advanceTimersByTimeAsync(0);
       });
       expect(phase()).toBe("done");
+      // Ended without saying it worked: the old credentials still verify, and must not speak for it.
+      await act(async () => { fireEvent.click(within(codex).getByRole("button", { name: "Change" })); });
+      await act(async () => { fireEvent.click(within(codex).getByRole("button", { name: "Get a code" })); });
+      await act(async () => {
+        daemon.views.at(-1)!.handlers.onExit(1);
+        await vi.advanceTimersByTimeAsync(0);
+      });
+      expect(phase()).toBe("failed");
+      await act(async () => { fireEvent.click(within(codex).getByRole("button", { name: "Try again" })); });
+      await act(async () => {
+        daemon.exitAction(daemon.actions.at(-1)!.id, "Login successful.");
+        await vi.advanceTimersByTimeAsync(0);
+      });
+      expect(phase()).toBe("done");
       await act(async () => { fireEvent.click(within(codex).getByRole("button", { name: "Change" })); });
       await act(async () => { fireEvent.click(within(codex).getByRole("button", { name: "Get a code" })); });
       const abandonedLogin = daemon.actions.at(-1)!;

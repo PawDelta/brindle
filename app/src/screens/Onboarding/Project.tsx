@@ -89,7 +89,7 @@ export function Project({ client, pickFolder, openUrl, ready, results, onBack, o
           <h2 className="text-sm font-medium leading-5">Practice run</h2>
           <p className="text-xs leading-[17px] text-ink-3">{ready ? "brindle’s own sample project: two developers fix it. A few minutes." : "Sign in to a tool to run it."}</p>
         </div>
-        <button type="button" className={`${button} ${action}`} disabled={!ready || demo.busy || launching} onClick={() => void demo.start()}>Watch demo</button>
+        <button type="button" className={`${button} ${action}`} disabled={!ready || demo.busy || launching || picking} onClick={() => void demo.start()}>Watch demo</button>
       </section>
       {demo.problems}
     </Frame>
