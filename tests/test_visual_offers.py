@@ -717,8 +717,17 @@ def test_mid_turn_message_backs_a_visual(db, session, tmp_path):
         agents.handle_hook(db, boss.id, "tool-done", hook)
         agents.handle_hook(db, boss.id, "pre-tool", {**hook, "tool_name": "mcp__brindle__publish_visual"})
 
+    body = "Hello there.\nMake a planning doc for billing."
+    agents.send_message(db, boss.id, body, person=True)
+    mail, = db.conn.execute("SELECT id FROM inbox WHERE sender_id=?", (agents.PERSON_SENDER,))
+    db.mark_delivered(mail["id"])
+    absorbed.append({"type": "attachment", "attachment": {
+        "type": "queued_command", "origin": {"kind": "human"}, "commandMode": "prompt",
+        "prompt": agents.text_delivery(body, agents.PERSON_SENDER)}})
+    plans_before = db.conn.execute("SELECT count(*) FROM plans").fetchone()[0]
     typed_mid_turn(ask, "task-notification", "task-notification")
     turn_takes_them_in()
+    assert db.conn.execute("SELECT count(*) FROM plans").fetchone()[0] == plans_before
     with pytest.raises(ServiceError):
         visuals.publish(db, boss, "Not yet", "<p>no</p>", asked=ask)
     typed_mid_turn("never mind")   # one hook takes in both: the cancel ends only what came before it

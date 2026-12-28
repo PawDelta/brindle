@@ -391,8 +391,8 @@ def person_spoke(db: DB, agent: Agent, text: str, *, expires_at: float | None = 
     then ends only the words they typed before it. ``mid_turn``: the CLI took
     ``text`` into a turn still running, so it was sent before the agent had
     finished asking anything: it answers no offer. ``carries_delivery``: the
-    prompt holds a brindle delivery the person typed onto, words that aren't
-    theirs, so the app's mark for that Enter (see keep_typed) can't stand for it.
+    person typed onto a brindle delivery. Only their reply is passed here,
+    but the app's mark for that mixed Enter (see keep_typed) can't stand for it.
     ``staged_only``: a repeated report from a rollout only confirms an input
     still staged, atomically, so concurrent hooks cannot renew its grant.
     ``launch``: the prompt the session starts with, which its CLI's prompt hook
@@ -485,10 +485,7 @@ def person_spoke(db: DB, agent: Agent, text: str, *, expires_at: float | None = 
         # Tie the words to what this message raises, so one spends the other.
         # A cancel in the same message wins over the request it calls off.
         if not fold_only and scope and not cancelled:
-            # A prompt carrying a delivery can hold an ask already reported when it was sent.
-            repeated = scope == "plan" and (
-                relaunched or plans.already_asked(c, root.id, message_at)
-                or carries_delivery and plans.open_plan(db, root.id) is not None)
+            repeated = scope == "plan" and (relaunched or plans.already_asked(c, root.id, message_at))
             if launch and scope == "plan":
                 db.set_mark(root.id, LAUNCH_ASK_MARK, _words(text))
             if repeated:

@@ -5957,6 +5957,19 @@ class DB:
             )
             return cur.rowcount
 
+    def person_delivery(self, agent_id: str, prompt: str, within: float = 120.0) -> bool:
+        """A person message already handled at send time, including a paste whose
+        prompt hook beat the final delivery write."""
+        text = prompt.strip()
+        if not text.startswith(PERSON_LEAD):
+            return False
+        body = text[len(PERSON_LEAD):].strip()
+        pane = _pane_delivery_message(self.conn, agent_id)
+        rows = self.conn.execute(
+            "SELECT body FROM inbox WHERE agent_id=? AND sender_id=? AND (delivered_at>? OR id=?)",
+            (agent_id, PERSON_SENDER, time.time() - within, pane))
+        return any(row["body"].strip() == body for row in rows)
+
     def recently_delivered(self, agent_id: str, body: str, within: float = 120.0) -> bool:
         """Whether ``body`` is a message brindle delivered to the agent just now,
         whole or as its one line (agents.one_line), which names its id."""

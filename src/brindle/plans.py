@@ -1718,10 +1718,11 @@ def begin(db: DB, root_id: str, asked_at: float | None = None) -> str | None:
 
 
 def cancel_draft(db: DB, root_id: str) -> None:
-    """Call off the empty draft last asked for from chat, leaving its tasks for the supervisor."""
-    draft = db.conn.execute("SELECT id, rev FROM plans WHERE root_id=? AND state=?"
-                            " ORDER BY created_at DESC, rowid DESC LIMIT 1", (root_id, WRITING)).fetchone()
-    if draft is not None:
+    """Chat supplies no plan id, so only a sole writing draft is unambiguous."""
+    drafts = db.conn.execute("SELECT id, rev FROM plans WHERE root_id=? AND state=? LIMIT 2",
+                             (root_id, WRITING)).fetchall()
+    if len(drafts) == 1:
+        draft = drafts[0]
         try:
             cancel(db, draft["id"], draft["rev"], person=True)
         except ServiceError as e:

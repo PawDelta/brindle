@@ -6574,31 +6574,33 @@ def _composer_settled(agent: Agent) -> bool:
             and provider.screen_state(screen) != "busy")
 
 
-def _acknowledge_submitted(db: DB, agent_id: str, prompt: str) -> bool:
+def _acknowledge_submitted(db: DB, agent_id: str, prompt: str) -> str | None:
     """A prompt the CLI took in (Claude Code's or OpenCode's prompt-submit,
     Codex's turn inputs) carrying a delivery whose body is in the composer,
     Enter not yet recorded: it went in, so it is delivered and its mark
-    retired. Returns whether the person sent it (one brindle had stopped,
-    their reply typed onto it)."""
+    retired. For a stopped delivery return just the person's reply, possibly
+    empty, so the delivered words cannot raise or cancel another grant."""
     for _ in range(3):   # the mark changed under us (brindle's own write, a hook): read it again
         saved = db.mark(agent_id, "pane-delivery")
         if not saved or not prompt:
-            return False
+            return None
         state = json.loads(saved)
         body = str(state.get("body") or "").strip()
         # "lead" too: the body can be in the composer before its write is
         # recorded (paste-buffer done, progress("body") not yet), and a prompt
         # carrying it is proof it was. The merge keeps "submitted" over that write.
         if state.get("stage") not in ("lead", "body") or not body or body not in prompt:
-            return False
+            return None
         # The mark itself carries it ("submitted": the next flush counts it
         # delivered), so a paste still in flight sees it and presses no
         # Enter, and its failure cleanup can't put the row back in the queue.
         if db.replace_mark(agent_id, "pane-delivery", saved, json.dumps({**state, "stage": "submitted"})):
             # Only one brindle stopped is theirs to have sent: an unstopped one at
             # this stage is brindle's own Enter, its hook ahead of "submitted".
-            return bool(state.get("stopped"))
-    return False
+            if state.get("stopped"):
+                return prompt.lstrip().removeprefix(state.get("lead") or "").replace(body, "", 1).strip()
+            return None
+    return None
 
 
 def note_turn_started(db: DB, agent_id: str) -> None:
@@ -9947,13 +9949,13 @@ def _codex_pre_tool_hook(db: DB, agent_id: str, payload: dict) -> dict:
 
 
 def _brindle_input(db: DB, agent_id: str, text: str) -> bool:
-    """Whether input the CLI took in is brindle's own, never the person speaking:
+    """Whether input the CLI took in should be excluded from fresh person input:
     anything carrying brindle's tag (reminders, possibly wrapped or never
     recorded as delivered), a message brindle just delivered, or a waiter's
     hand-over as Claude Code submits it (wake.handed_over)."""
     from brindle import wake
 
-    return ("[brindle" in text or db.recently_delivered(agent_id, text)
+    return ("[brindle" in text or db.person_delivery(agent_id, text) or db.recently_delivered(agent_id, text)
             or wake.handed_over(db, agent_id, text))
 
 
@@ -10354,8 +10356,8 @@ def _handle_hook(db: DB, agent_id: str, event: str, payload: dict) -> dict | Non
             if len(output) > 1:
                 return {"hookSpecificOutput": output}
     elif event == "prompt-submit":
-        # Queued messages (worker results) are typed into an idle chat too;
-        # only a prompt brindle didn't deliver is the user speaking.
+        # Person mail counts as an answer for autopilot, but send_message or
+        # answer_offer already handled its grants before queuing it.
         prompt = str(payload.get("prompt", ""))
         # brindle's own reminders also arrive as prompts, possibly wrapped or
         # sent without being recorded as delivered (the unread-mail one): any
@@ -10366,8 +10368,10 @@ def _handle_hook(db: DB, agent_id: str, event: str, payload: dict) -> dict | Non
         from brindle import wake
 
         handed_over = wake.handed_over(db, agent_id, prompt)
-        person = not _brindle_input(db, agent_id, prompt)
-        carries_delivery = _acknowledge_submitted(db, agent_id, prompt)
+        echo = db.person_delivery(agent_id, prompt)
+        person = echo or not _brindle_input(db, agent_id, prompt)
+        reply = _acknowledge_submitted(db, agent_id, prompt)
+        carries_delivery = reply is not None
         person = not handed_over and (carries_delivery or person)
         _end_background_wait(db, agent)
         db.set_status(agent_id, "processing")
@@ -10387,8 +10391,9 @@ def _handle_hook(db: DB, agent_id: str, event: str, payload: dict) -> dict | Non
             from brindle import visual_offers
 
             # A prompt carrying brindle's delivery isn't all the person's words: it answers no visual.
-            visual_offers.person_spoke(db, agent, prompt, cli_prompt=True, carries_delivery=carries_delivery,
-                                       fold_visuals=not carries_delivery)
+            if reply is not None or not echo:
+                visual_offers.person_spoke(db, agent, reply if reply is not None else prompt, cli_prompt=True,
+                                           carries_delivery=carries_delivery, fold_visuals=not carries_delivery)
     elif event == "notification":
         text = str(payload.get("message", "")).lower()
         if "permission" in text or "approval" in text:
