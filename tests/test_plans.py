@@ -1313,9 +1313,9 @@ def test_ambiguous_plan_request(db, session, monkeypatch):
     billing = mcp_server.propose_plan("# Billing\n\n## Goal\n\nInvoices.").split()[2]
     ids = lambda: [p["id"] for p in plans.open_plans(db, boss.id)]  # noqa: E731
 
-    def refused():
+    def refused(title="Unasked"):
         with pytest.raises(ToolError, match=billing):
-            mcp_server.propose_plan("# Unasked\n\n## Goal\n\nNobody asked.")
+            mcp_server.propose_plan(f"# {title}\n\n## Goal\n\nNobody asked.")
 
     refused()
     # Plainly about a plan there is: nothing is left for an unrelated proposal, even before the change is made.
@@ -1341,11 +1341,27 @@ def test_ambiguous_plan_request(db, session, monkeypatch):
     with pytest.raises(ToolError, match=billing):
         mcp_server.propose_plan("# Billing, short\n\n## Goal\n\nInvoices.")
     monkeypatch.setattr(intent, "_ask", gullible)
+    # The words of the change aren't the subject.
+    for text, title in (("Make the plan for billing shorter.", "Short links"),
+                        ("Make the plan on the board public.", "Publishing pipeline"),
+                        ("Make the plan about half as long.", "Long-running jobs")):
+        say(text)
+        refused(title)
+    # Making the change settles the message: it can't back another plan on that subject later.
+    say("Make the plan for billing shorter.")
+    mcp_server.propose_plan("# Billing\n\n## Goal\n\nBills.", plan_id=billing)
+    refused("Billing v2")
+
+    def in_the_terminal(text):
+        """Typed in the CLI's own pane, where only its prompt hook reports it."""
+        agents.handle_hook(db, boss.id, "prompt-submit", {"prompt": text})
 
     # The same shape asking for a new plan: the supervisor writes it with no draft first and no question.
-    for count, (text, title) in enumerate((("Make the plan for the search feature.", "Search"),
-                                           ("Make the migration plan.", "Migrating to Postgres")), start=2):
-        say(text)
+    for count, (send, text, title) in enumerate((
+            (say, "Make the plan for the search feature.", "Search"),
+            (say, "Make the migration plan.", "Migrating to Postgres"),
+            (in_the_terminal, "Make the plan for the exports feature.", "Exports")), start=2):
+        send(text)
         assert len(ids()) == count - 1, text
         refused()
         mcp_server.propose_plan(f"# {title}\n\n## Goal\n\nDo it.")
@@ -1361,9 +1377,9 @@ def test_ambiguous_plan_request(db, session, monkeypatch):
     # Still unsettled, so the supervisor asked for one of two replies: this one opens the new plan.
     say("Make the plan for launch.")
     say("Create a new plan")
-    assert len(ids()) == 4
+    assert len(ids()) == 5
     mcp_server.propose_plan("# Launch\n\n## Goal\n\nShip it.")
-    assert len(ids()) == 4
+    assert len(ids()) == 5
     refused()
 
 

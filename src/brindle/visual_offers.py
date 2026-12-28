@@ -478,7 +478,7 @@ def person_spoke(db: DB, agent: Agent, text: str, *, expires_at: float | None = 
                       "generation=generation+1, invalidated_at=MAX(invalidated_at,excluded.invalidated_at)",
                       (root.id, wall_clock()))
         if visual_input_enabled and not fold_only:
-            turn = take_turn(c, root.id)   # a model call reading earlier messages sees it came in
+            take_turn(c, root.id)   # a model call reading earlier messages sees it came in
         if visual_input_enabled and not mid_turn:
             c.execute("UPDATE visual_offers SET state='answered', changed_at=? WHERE root_id=? AND state='open'",
                       (time.time(), root.id))
@@ -535,7 +535,12 @@ def person_spoke(db: DB, agent: Agent, text: str, *, expires_at: float | None = 
                           (root.id, _words(text)))
             elif scope == UNDECIDED:
                 # No draft and no grant: brindle.intent reads these words if the supervisor proposes
-                # a new plan, and they can back only one on the subject they name.
+                # a new plan, and they can back only one on the subject they name. So they are kept
+                # even if only the CLI's hook reported them, once however many reports there are.
+                c.execute("DELETE FROM visual_person_words WHERE root_id=? AND words=? AND source=?",
+                          (root.id, _words(text), UNDECIDED))
+                if not own_words:
+                    own_words = _keep_words(c, root.id, text, created_at=message_at) is None
                 _link(c, root.id, text, UNDECIDED)
             else:
                 _grant(c, root.id, scope)
@@ -544,8 +549,8 @@ def person_spoke(db: DB, agent: Agent, text: str, *, expires_at: float | None = 
             prefetch = intent.prefetch_kinds(text)
             if prefetch and not cli_prompt:
                 messages = intent.recent_words(c, root.id)
+            intent_turn = intent.read_turn(c, db.path, root.id)
     if prefetch:
-        intent_turn = intent.Turn(db.path, root.id, turn)
         if cli_prompt:
             intent.prefetch_from_hook(intent_turn, prefetch)
         else:
@@ -729,8 +734,10 @@ def _spend_quote(c, root: str, asked: str, now: float) -> bool:
         return False
     # Whole words, and not a piece cut from "don't render it".
     pattern = word_quote(quote)
+    # Undecided words ask about a plan, and may be ones no app watched being typed.
     for row in c.execute("SELECT id, words, source FROM visual_person_words WHERE root_id=? AND staged=0 "
-                         "AND created_at>? ORDER BY id DESC", (root, now - FOLD)).fetchall():
+                         "AND source IS NOT ? AND created_at>? ORDER BY id DESC",
+                         (root, UNDECIDED, now - FOLD)).fetchall():
         words = row["words"]
         if words == quote and _word_count(quote) == 1:
             mentioned = [q.span() for q in _QUOTED.finditer(words)]
@@ -788,8 +795,8 @@ def authorize(c, root: str, kind: str, *, supervisor: bool, asked: str | None = 
         if decision:
             return False
     if kind == "plan" and supervisor and visual_id:
-        own = c.execute("SELECT state FROM plans WHERE id=? AND root_id=? AND state IN ('writing','open','redirected')",
-                        (visual_id, root)).fetchone()
+        own = c.execute("SELECT p.state, v.title FROM plans p JOIN visuals v ON v.id=p.id WHERE p.id=? AND p.root_id=? "
+                        "AND p.state IN ('writing','open','redirected')", (visual_id, root)).fetchone()
         if own is not None:
             # The supervisor's own unapproved plan is not a new doc: it needs no fresh ask. Filling
             # the draft an ask opened spends that ask; a revision leaves one made for another plan.
@@ -797,6 +804,12 @@ def authorize(c, root: str, kind: str, *, supervisor: bool, asked: str | None = 
                 adopt_visual_grants(c, root)
                 c.execute("DELETE FROM visual_person_words WHERE root_id=? AND source='grant:plan'", (root,))
                 c.execute("UPDATE visual_scoped_grants SET remaining=0 WHERE root_id=? AND scope='plan'", (root,))
+            else:
+                # An undecided message about this plan meant the change: it can't back a new plan later.
+                for row in c.execute("SELECT id, words FROM visual_person_words WHERE root_id=? AND source=?",
+                                     (root, UNDECIDED)).fetchall():
+                    if intent.names_subject(row["words"], own["title"]):
+                        c.execute("DELETE FROM visual_person_words WHERE id=?", (row["id"],))
             return True
     consume(c, root, kind)
     return True

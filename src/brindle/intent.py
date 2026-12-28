@@ -8,11 +8,12 @@ model reads the latest typed messages since the session's previous plan or
 visual and names the message that asked. That message grants one publication
 and is spent by it.
 
-Only the person's own typed words reach the model: the messages the app
-watched them key in (``visual_person_words``), never an agent's text or a
-pasted brindle delivery. A cancel revokes the matching grant and discards
-earlier candidate words. A picked message that negates the artifact grants nothing. A
-person message that comes in while the call is out (``visual_offers.take_turn``)
+Only the person's own words reach the model: the messages the app watched
+them key in (``visual_person_words``) and, however it was reported, a message
+of theirs that ``visual_offers`` left undecided between a new plan and a change
+to one; never an agent's text or a pasted brindle delivery. A cancel revokes
+the matching grant and discards earlier candidate words. A picked message
+that negates the artifact grants nothing. A person message that comes in while the call is out (``visual_offers.take_turn``)
 voids its answer. A failed, late or unparseable answer refuses with an error
 distinct from a negative answer. The input and publishing processes share
 answers and in-flight checks for the same messages and artifact kind.
@@ -65,6 +66,9 @@ For a planning doc, only an ask for a new one counts. "Make the plan for the sea
 only names what the plan is for. A message that goes on to say what the plan should be like, contain or do \
 ("make the plan for billing shorter", "make the plan for signup cover errors", "make the plan on the board \
 public") changes a plan that already exists, and does not count. Nor does an ask to share or build one."""
+# Where an undecided message (visual_offers.UNDECIDED) names its plan.
+_UNDECIDED_PLAN = re.compile(r"\b(?:make|prepare)\s+(?:(?:me|us)\s+)?(?:up\s+)?the\s+(?P<topic>(?:\w+\s+){0,2}?)"
+                             r"plan(?:ning)?(?:\s+doc(?:ument)?)?\b(?:\s+(?:for|about|on)\s+(?P<clause>[^.!?]*))?", re.I)
 # Words that say nothing about which plan is meant.
 _NO_SUBJECT = frozenset("a an and the this that it its my our your for about on of to in at by with from as is are be or "
                         "i me we us you can could would please now first then make prepare new plan plans planning doc "
@@ -147,11 +151,11 @@ def _result(answer: Future[_Result], deadline: float) -> _Result:
         raise Unavailable("deadline waiting for the classifier") from None
 
 
-def _classify(shown: list[str], kind: str, ask: Ask, deadline: float) -> int:
+def _classify(shown: list[str], kind: str, ask: Ask, deadline: float, note: str = "") -> int:
     budget = deadline - _clock()
     if budget <= 0:
         raise Unavailable("deadline waiting for the classifier")
-    prompt = PROMPT.format(what=WHAT[kind], note=_NEW_PLAN if kind == "plan" else "",
+    prompt = PROMPT.format(what=WHAT[kind], note=note,
                            messages="\n".join(f"{i}. {m}" for i, m in enumerate(shown, 1)))
     try:
         number = parse(ask(prompt, budget), len(shown))
@@ -169,6 +173,10 @@ class Turn:
     path: str
     root: str
     number: int | None
+    has_plans: bool = False     # the session has a plan that a message can be about
+
+    def note(self, kind: str) -> str:
+        return _NEW_PLAN if kind == "plan" and self.has_plans else ""
 
 
 def _cache_dir(db_path: str) -> Path:
@@ -226,11 +234,12 @@ def _answer(turn: Turn, messages: list[str], kind: str, ask: Ask, deadline: floa
 
     def classify() -> int:
         # Keep the slot owner in charge of recording the outcome even if the model client stalls.
-        return _result(_submit(lambda: _classify(shown, kind, ask, deadline), copy_context()), deadline)
+        return _result(_submit(lambda: _classify(shown, kind, ask, deadline, turn.note(kind)), copy_context()), deadline)
 
     if turn.path == ":memory:":
         return classify()
-    key = hashlib.sha256(json.dumps([turn.root, turn.number, kind, MODEL, PROMPT, _NEW_PLAN, *shown]).encode()).hexdigest()
+    key = hashlib.sha256(json.dumps([turn.root, turn.number, kind, MODEL, PROMPT, turn.note(kind),
+                                     *shown]).encode()).hexdigest()
     # The daemon, prompt hooks and MCP server can be separate processes. Lock the complete key
     # so only publishers with the same candidates and scope wait for one another.
     cache = _cache_dir(turn.path)
@@ -305,12 +314,18 @@ def recent_words(c, root: str):
         (root, visual_offers.UNDECIDED, since, time.time() - visual_offers.FOLD, RECENT)).fetchall()[::-1]
 
 
-def _names_subject(words: str, title: str) -> bool:
-    """Whether a proposal's title shares a subject word with the message, in any form of it ("migration", "migrating")."""
-    said, titled = ([w for w in re.findall(r"\w+", text.casefold()) if w not in _NO_SUBJECT]
-                    for text in (words, title))
+def _subject_words(text: str) -> list[str]:
+    return [w for w in re.findall(r"\w{2,}", text.casefold()) if w not in _NO_SUBJECT]
+
+
+def names_subject(words: str, title: str) -> bool:
+    """Whether a plan's title names the subject of an undecided message, in any form of the word ("migration",
+    "migrating"). The subject is what comes before "plan" and the first word after for/about/on: what follows
+    may be the change the message asks for ("for billing shorter")."""
+    said = [w for ask in _UNDECIDED_PLAN.finditer(words)
+            for w in _subject_words(ask["topic"]) + _subject_words(ask["clause"] or "")[:1]]
     return any(a == b or len(os.path.commonprefix((a, b))) >= max(4, min(len(a), len(b)) - 2)
-               for a in said for b in titled)
+               for a in said for b in _subject_words(title))
 
 
 def prefetch(turn: Turn, messages: list[str], kinds: list[str]) -> list[Future[int | None]]:
@@ -344,7 +359,13 @@ def prefetch_turn(db: DB, root: str, turn: int, kinds: list[str]) -> list[Future
         if _current_turn(c, root) != turn:
             return []
         messages = [row["words"] for row in recent_words(c, root)]
-    return prefetch(Turn(db.path, root, turn), messages, [kind for kind in kinds if kind in WHAT])
+        current = read_turn(c, db.path, root)
+    return prefetch(current, messages, [kind for kind in kinds if kind in WHAT])
+
+
+def read_turn(c, path: str, root: str) -> Turn:
+    has_plans = c.execute("SELECT 1 FROM plans WHERE root_id=? LIMIT 1", (root,)).fetchone() is not None
+    return Turn(path, root, _current_turn(c, root), has_plans)
 
 
 def _current_turn(c, root: str) -> int | None:
@@ -366,7 +387,7 @@ def grant_from_recent(db: DB, root: str, kind: str, *, title: str = "", ask: Ask
     # The turn and the messages it counts are read together: a message that comes in after is
     # both missing from the call and a newer turn, so the answer is refused.
     with db.snapshot() as c:
-        turn = Turn(db.path, root, _current_turn(c, root))
+        turn = read_turn(c, db.path, root)
         rows = recent_words(c, root)
     try:
         index = pick([r["words"] for r in rows], kind, turn=turn, ask=ask)
@@ -377,7 +398,8 @@ def grant_from_recent(db: DB, root: str, kind: str, *, title: str = "", ask: Ask
         raise ServiceError("intent_unavailable", "couldn't confirm the person's ask in time; publish again", 503) from exc
     if index is None:
         return False
-    if kind == "plan" and rows[index]["source"] == visual_offers.UNDECIDED and not _names_subject(rows[index]["words"], title):
+    undecided = rows[index]["source"] == visual_offers.UNDECIDED
+    if undecided and (kind != "plan" or not names_subject(rows[index]["words"], title)):
         return False
     row_id = rows[index]["id"]
     with db.tx() as c:
@@ -386,6 +408,9 @@ def grant_from_recent(db: DB, root: str, kind: str, *, title: str = "", ask: Ask
         if not any(row["id"] == row_id for row in recent_words(c, root)):
             return False    # cancelled, spent or expired meanwhile
         visual_offers._grant(c, root, kind)
-        # Tied to the grant, the message is spent with it: it grants no second plan.
-        c.execute("UPDATE visual_person_words SET source=? WHERE id=?", (f"grant:{kind}", row_id))
+        if undecided:       # spent now: untied from its grant later, it would pass for typed words that name no subject
+            c.execute("DELETE FROM visual_person_words WHERE id=?", (row_id,))
+        else:
+            # Tied to the grant, the message is spent with it: it grants no second plan.
+            c.execute("UPDATE visual_person_words SET source=? WHERE id=?", (f"grant:{kind}", row_id))
     return True
