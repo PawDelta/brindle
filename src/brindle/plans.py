@@ -3385,8 +3385,7 @@ def approval_inbox_items(db: DB, repo_root: str | None, me: str | None) -> list:
     signed off, read from the plan's kept history (plan_history_events, which the Library sync
     and the live channel write: shared_docs._record_signatures). A notice stays until the
     person dismisses it: through Build, a later version and a sign-off the Library withdrew.
-    ``request_id`` (``<version>:<approver>``) is what a dismissal is kept under
-    (service.inbox._dismiss_key)."""
+    The notice and its dismissal key use the same local approval number as the author's reader."""
     from brindle import plan_docs
     from brindle.service.dto import InboxItemDTO, PersonDTO
 

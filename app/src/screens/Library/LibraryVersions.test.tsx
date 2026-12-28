@@ -1,6 +1,6 @@
 import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
-import type { AnalysisDoc } from "../../api/client";
+import { listedDoc, type AnalysisDoc } from "../../api/client";
 import type { ChatOrderDTO, ChatProposalDTO } from "../../store/chat";
 import { createAppStore } from "../../store/store";
 import { StoreContext } from "../../store/useStore";
@@ -45,6 +45,23 @@ it("a row whose list knows a newer version than its detail says so, and no other
   expect(rowOf("lag").querySelector("[data-state=newer-pending]")?.getAttribute("role")).toBe("status");
   expect(rowOf("lag").querySelector("[data-version]")?.getAttribute("data-version")).toBe("2");
   expect(rowOf("current").querySelector("[data-state=newer-pending]")).toBeNull();
+});
+
+it.each([null, 8])("shows the local approval number and opens the local archive when the Library reports version %s", (remoteNumber) => {
+  const local = { ...plan("mine"), ...listedDoc({ doc_id: "mine", latest_version: remoteNumber,
+    local_versions: [{ version: 6, rev: 7 }, { version: 3, rev: 5 }] }) };
+  const detail: DesignRecord = remoteNumber === null
+    ? { design: { versions: [] } }
+    : { design: { latest_version: remoteNumber, versions: [{ version: 2, rev: 4, state: "archived" }, { version: remoteNumber, rev: 10, state: "asking" }] } };
+  const docs = remoteNumber === null ? [local] : [local, plan("old-copy", 7, "mine")];
+  const onOpen = renderList(docs, new Map([[local.id, detail]]));
+  expect(rowOf("old-copy")).toBeNull();
+  expect(rowOf(local.id).querySelector("[data-field=version] [data-version]")?.getAttribute("data-version")).toBe("6");
+  expect(rowOf(local.id).querySelector("[data-state=newer-pending]")).toBeNull();
+  const archived = [...rowOf(local.id).querySelectorAll<HTMLElement>("[data-archived-version]")];
+  expect(archived.map((row) => row.dataset.archivedVersion)).toEqual(["3"]);
+  fireEvent.click(within(archived[0]).getByRole("button"));
+  expect(onOpen).toHaveBeenCalledWith(local.id, false, { version: 3, readOnly: true });
 });
 
 const signedIn = (sub: string) => ({ on: true, org: "org_a", link: "live" as const, me: { sub }, conversations: [] });

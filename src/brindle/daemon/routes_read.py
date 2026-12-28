@@ -1559,8 +1559,8 @@ def _local_plan_drafts(db: DB, session: str | None, listed: set | None, shared_c
 
 
 def _with_plan_repos(db: DB, docs: list[dict], repo: str | None) -> list[dict]:
-    """Place saved plans in the Library with their repo, a never-shared one's phase while it is building or
-    shipped (``plan_phase``) and any delete action, omitting empty closed drafts."""
+    """Place saved plans in the Library with their repo, linked local approval and archive numbers,
+    a never-shared one's build phase and any delete action, omitting empty closed drafts."""
     from brindle import identity_lock, plans
     from brindle.pro import shared_docs
 
@@ -1587,12 +1587,13 @@ def _with_plan_repos(db: DB, docs: list[dict], repo: str | None) -> list[dict]:
         {"docs": json.dumps([d["doc_id"] for d in docs]), "refs": json.dumps(list({ref for ref, _ in sources.values()}))},
     ).fetchall()
     hidden = plans.hidden_kept_plans(db, [r["id"] for r in rows])
+    # Select the same origin as the reader before refusing a hidden or inaccessible copy.
+    links = [r for r in rows if r["shared_id"]]
     rows = [r for r in rows if r["id"] not in hidden]
     approved = {(r["id"], r["root_id"]): r for r in rows if r["state"] == "approved"}
     filed = {r["library_doc_id"]: r for r in approved.values() if r["library_doc_id"]}
     account = shared_docs.account() if any(r["retained"] for r in approved.values()) else None
     empty_closed = {(r["id"], r["root_id"]) for r in rows if r["state"] == "closed" and r["rev"] == 0}
-    links = [r for r in rows if r["shared_id"]]
     owner = None
     if links:
         try:
@@ -1612,7 +1613,7 @@ def _with_plan_repos(db: DB, docs: list[dict], repo: str | None) -> list[dict]:
         if row and row["shared_id"] == doc_id:
             row = None
         origin = shared.get(doc_id)
-        if origin and not origin["access_refused"]:
+        if origin and origin["id"] not in hidden and not origin["access_refused"]:
             row = origin
         if row and not identity_lock.locked_by(row["root_id"]):
             d = dict(d, plan_repo=row["repo_root"])
@@ -1756,6 +1757,8 @@ def analysis_docs(db: DB, request: Request) -> Any:
         if not isinstance(got.get("docs"), list):
             return got
         docs = _designs_marked(local_library.with_archives(got["docs"]))
+        if local_drafts_allowed and (archived or q.get("drafts") == "true"):
+            docs = _with_plan_repos(db, docs, _repo(request))
         if archived and local_drafts_allowed:
             return dict(got, docs=_archived_plan_listing(db, docs, query.get("session"), scoped=True))
         return dict(got, docs=_archive_listing(db, docs, archived))

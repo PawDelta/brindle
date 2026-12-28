@@ -3,7 +3,7 @@ import { EditorState } from "@codemirror/state";
 import { EditorView } from "@codemirror/view";
 import { LoroDoc } from "loro-crdt";
 import { afterEach, expect, it, vi } from "vitest";
-import { fromBase64, type Plan, type PlanVerdict, type SharedDesign, type VisualDTO } from "../../../api/client";
+import { fromBase64, toBase64, type Plan, type PlanVerdict, type SharedDesign, type VisualDTO } from "../../../api/client";
 import { FakeDaemon } from "../../../test/fakeDaemon";
 import { DocEditor } from "./DocEditor";
 import { DocPresence } from "./DocPresence";
@@ -80,6 +80,39 @@ it("preserves HTTP review and build controls when the document has no live text"
   fireEvent.click(signOff);
   await settle();
   expect(within(unsigned.container).queryByTestId("plan-sign-off")).toBeNull();
+});
+
+it.each([true, false])("uses the desktop approval number for a live freeze with a local version list: %s", async (hasVersions) => {
+  const daemon = new FakeDaemon();
+  const live = daemon.client();
+  const visual: VisualDTO = { id: "approval-plan", session: "boss", title: "Review", by: "supervisor", kind: "plan", rev: 7, kept: false, unread: false, created_at: 1 };
+  const asking = atPhase({ id: visual.id, session: visual.session, title: visual.title, rev: 7, state: "open",
+    markdown: "", lede: "Text", sections: [], decisions: [], split: [], queued: 0, created_at: 1, shared: true,
+    gate: { state: "ready", live: true, required: 0, signed: 0, waiting_on: [], reviewers: [] } }, "asking", 6);
+  const plan = hasVersions ? asking : { ...asking, versions: undefined };
+  const snapshot = daemon.seedLive(plan.id, { lede: "Text" }, { plan });
+  const version = { id: 7, approvalNumber: 4, writers: [], signOffs: ["Maya"], optionalSignOffs: ["Maya"],
+    snapshot: toBase64(snapshot.export({ mode: "snapshot" })) };
+  daemon.setLiveState(plan.id, { lock: "sign_off", version });
+  let current = plan;
+  const client = {
+    visualLive: live.visualLive.bind(live), plan: async () => current, decidePlan: async () => current,
+    visuals: async () => [visual], answerVisual: async () => visual, dismissVisual: async () => visual, keepVisual: async () => visual, unkeepVisual: async () => visual, markVisualRead: async () => {},
+    commentPlan: async () => plan, replyPlan: async () => plan, resolvePlanThread: async () => plan, suggestPlan: async () => plan, acceptPlanSuggestion: async () => plan, rejectPlanSuggestion: async () => plan, editPlan: async () => plan, confirmPlan: async () => plan,
+  };
+  const read = (visual: VisualDTO) => <PlanReader client={client} visual={visual} onBack={() => {}} onChanged={() => {}} />;
+  const view = render(read(visual));
+  await settle();
+  expect(screen.getByTestId("plan-version").dataset.version).toBe("6");
+  expect(screen.getByTestId("doc-version").dataset.version).toBe("6");
+  expect(within(screen.getByTestId("plan-signoffs")).getByRole("heading").firstElementChild?.textContent).toMatch(/\b6\b/);
+  expect(screen.getByTestId("signoff-Maya")).toBeTruthy();
+  // The local read can report a new draft before the live channel drops the last freeze.
+  current = { ...atPhase({ ...plan, rev: 8, gate: null, live: true }, "draft"), version: plan.version };
+  await act(async () => view.rerender(read({ ...visual, rev: 8 })));
+  await settle();
+  expect(screen.getByTestId("plan-version").dataset.state).toBe("draft");
+  expect(screen.queryByTestId("signoff-Maya")).toBeNull();
 });
 
 it("keeps two readers present without section editors and removes a departing reader", async () => {

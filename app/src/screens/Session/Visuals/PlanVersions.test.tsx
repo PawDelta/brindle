@@ -101,11 +101,11 @@ it("says so when a discarded draft could not be discarded at the Library", async
   expect(screen.getByTestId("plan-draft-kept-there")).toBeTruthy();
 });
 
-it("an earlier version opens Archived and read-only, from the picker or when the reader opens on it, with no step to take", async () => {
+it("an earlier version opens read-only with its own approval number", async () => {
   const latest = atPhase(base(3, "Workers run on the customer's machine."), "approved", 2);
-  const plan: Plan = { ...latest, versions: [...latest.versions!, { version: 1, rev: 1, state: "archived", latest: false, draft: false }] };
+  const plan: Plan = { ...latest, versions: [...latest.versions!, { version: 1, rev: 2, state: "archived", latest: false, draft: false }] };
   const asked: number[] = [];
-  const v1: PlanVersion = { plan_id: plan.id, version: 1, rev: 1, state: "archived", latest: false, draft: false, lede: "", markdown: "…", decisions: [], split: [],
+  const v1: PlanVersion = { plan_id: plan.id, version: 1, rev: 2, state: "archived", latest: false, draft: false, lede: "", markdown: "…", decisions: [], split: [],
     sections: [{ id: "summary", title: "Summary", markdown: "Workers run here." }] };
   const { client } = reader(plan, undefined, { planVersion: async (_id: string, n: number) => { asked.push(n); return v1; }, cancelPlan: async () => plan });
   const view = render(<PlanReader client={client} visual={visual} onBack={() => {}} onChanged={() => {}} />);
@@ -121,6 +121,7 @@ it("an earlier version opens Archived and read-only, from the picker or when the
   const readOnly = () => {
     expect(shown().readonly).toBe("true");
     expect(shown().state).toBe("archived");
+    expect(within(screen.getByTestId("plan-signoffs")).getByRole("heading").textContent).toMatch(/\b1\b/);
     expect(within(screen.getByRole("region", { name: "Summary" })).getByText("Workers run here.")).toBeTruthy();
     for (const step of ["plan-ask", "plan-approve", "plan-build", "plan-send-back"]) expect(screen.queryByTestId(step)).toBeNull();
     expect(editing().disabled).toBe(true);
@@ -175,7 +176,7 @@ it("Build waits while the approved version's gate is shut, and goes once it open
   expect(calls).toEqual(["build 1"]);
 });
 
-it("a version's text is frozen: choosing Editing starts a new draft, no suggestion is accepted before it, and a draft started by mistake is discarded", async () => {
+it("editing starts a draft without an approval number and discarding returns to the frozen version", async () => {
   const suggestion: NonNullable<Plan["threads"]>[number] = { id: 1, kind: "suggestion", rev: 1, author: "supervisor", text: "Say where.", status: "open", at: 1, before: "here", after: "on the box",
     anchor: { kind: "text", section: "summary", start: 12, end: 16, quote: "here", state: "current" } };
   const asking = { ...atPhase(base(), "asking"), threads: [suggestion] };
@@ -192,6 +193,7 @@ it("a version's text is frozen: choosing Editing starts a new draft, no suggesti
   await act(async () => fireEvent.click(editing()));
   expect(calls).toEqual(["draft"]);
   expect(shown().state).toBe("draft");
+  expect(within(screen.getByTestId("plan-signoffs")).getByRole("heading").textContent).toMatch(/\bDraft\b/);
   expect(editing().getAttribute("aria-checked")).toBe("true");
   expect(within(screen.getByTestId("thread-1")).getByRole("button", { name: "Accept" })).toBeTruthy();
   await press("plan-discard-draft");

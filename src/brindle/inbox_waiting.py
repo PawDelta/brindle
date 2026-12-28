@@ -91,8 +91,7 @@ def remember_revision(c: Connection, sub: str, doc: str, rev: int, view: dict, *
     author = inbox_team.person(history[0].get("author") if history else view.get("author") or queued.get("author"))
     if (thread_id is not None and thread_id != thread["id"]) or author is None or author.sub == sub:
         return False
-    version = shared_docs.library_version(view.get("versions"), rev) or {}
-    number = version.get("version")
+    number = shared_docs.approval_number(view.get("versions"), rev)
     title = view.get("title") or feed.get("title") or queued.get("title")
     sender = feed.get("sender")
     name = author.name or shared_docs.written_name(view.get("author_name"))
@@ -107,7 +106,7 @@ def remember_revision(c: Connection, sub: str, doc: str, rev: int, view: dict, *
         " WHERE org_id IS excluded.org_id"
         " AND (excluded.rev, excluded.sent_at, excluded.thread_id) > (rev, sent_at, thread_id)",
         (sub, org_id, doc, mask(title) if isinstance(title, str) else "Plan", author.sub,
-         name, rev, number if type(number) is int else rev,
+         name, rev, number if number is not None else rev,
          thread["id"], thread["at"], _requested_text(thread), now),
     ).rowcount)
 

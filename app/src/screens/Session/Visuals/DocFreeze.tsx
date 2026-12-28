@@ -91,10 +91,11 @@ export function LockStrip({ version, author, writers, isAuthor, connected, refus
   /* Updated to match the code: locked, but waiting for no approval. */
   asBuilt?: boolean;
 }) {
+  const shown = version.approvalNumber == null ? `rev ${version.id}` : `Version ${version.approvalNumber}`;
   return (
     <section aria-label="Live plan" data-state="sign_off" data-testid="doc-lock-strip" className={`${strip} bg-here-block`}>
       <LockIcon className="text-ink" />
-      <b className="font-semibold" data-testid="doc-version" data-version={version.id}>{`rev ${version.id} is locked${asBuilt ? "" : " for approval"}`}</b>
+      <b className="font-semibold" data-testid="doc-version" data-version={version.approvalNumber ?? version.id}>{`${shown} is locked${asBuilt ? "" : " for approval"}`}</b>
       <span className="text-ink-2">
         {`Frozen by ${author || "the author"} · written by `}
         <ul aria-label="Credited writers" className="m-0 inline list-none p-0">

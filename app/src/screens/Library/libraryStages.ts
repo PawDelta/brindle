@@ -79,13 +79,6 @@ const planOf = (doc: AnalysisDoc): string | null => (doc.source?.ref?.startsWith
 export const isPlanDoc = (doc: AnalysisDoc, record?: DesignRecord | null): boolean =>
   planOf(doc) !== null || !!doc.plan_repo || !!doc.draft || versionLine(doc, record).latest !== null;
 
-/* The newest version a design's own detail has reached, or undefined before its first. */
-function shownVersion(record?: DesignRecord | null): number | undefined {
-  const design = record?.design;
-  const nums = [design?.latest_version, ...(design?.versions ?? []).map((v) => v.version)].filter((n): n is number => typeof n === "number" && n > 0);
-  return nums.length ? Math.max(...nums) : undefined;
-}
-
 /* The newest version the server's list says a document has. */
 const listedVersion = (doc: AnalysisDoc) => (doc.latest_version && doc.latest_version > 0 ? doc.latest_version : undefined);
 
@@ -105,11 +98,16 @@ export function versionLine(doc: AnalysisDoc, record?: DesignRecord | null): Ver
     const [current, ...earlier] = doc.local_versions;
     return { latest: current.version, newerPending: false, archived: earlier.map(v => ({ ...v, state: "archived" })) };
   }
-  const shown = shownVersion(record);
-  const listed = listedVersion(doc);
+  const versions = record?.design?.versions ?? [];
+  const withdrawn = new Set(versions.filter(v => v.state === "withdrawn").map(v => v.version));
+  const active = [record?.design?.latest_version, ...versions.map(v => v.version)]
+    .filter((n): n is number => typeof n === "number" && n > 0 && !withdrawn.has(n));
+  const shown = active.length ? Math.max(...active) : undefined;
+  const listNumber = listedVersion(doc);
+  const listed = listNumber !== undefined && !withdrawn.has(listNumber) ? listNumber : undefined;
   const latest = shown ?? listed ?? null;
   const newerPending = shown !== undefined && listed !== undefined && listed > shown;
-  const archived = (record?.design?.versions ?? [])
+  const archived = versions
     .filter((v) => latest !== null && v.version < latest && v.state !== "withdrawn")
     .sort((a, b) => b.version - a.version);
   return { latest, newerPending, archived };
@@ -118,7 +116,9 @@ export function versionLine(doc: AnalysisDoc, record?: DesignRecord | null): Ver
 /* The plan's documents collapsed to one, the one at its latest version (the newest when tied); a
    document that is not a plan stays as it is. Order is kept. */
 export function latestRows(docs: AnalysisDoc[], records: ReadonlyMap<string, DesignRecord> = new Map()): AnalysisDoc[] {
-  const version = (d: AnalysisDoc) => versionLine(d, records.get(d.id)).latest ?? 0;
+  // Compare Library copies by their Library numbers. A local number labels the winning row.
+  const version = ({ local_versions, ...doc }: AnalysisDoc) =>
+    versionLine(doc, records.get(doc.id)).latest ?? local_versions?.[0]?.version ?? 0;
   const changed = (d: AnalysisDoc) => d.updated_at ?? d.created_at ?? 0;
   const best = new Map<string, AnalysisDoc>();
   for (const d of docs) {

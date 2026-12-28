@@ -91,8 +91,14 @@ export interface ShownVersion {
   readOnly: boolean;
 }
 
+/* Action guards name the latest local version, even while reading a new draft over it. */
+export function latestVersionNumber(plan: Plan): number | null {
+  return plan.versions?.find((v) => !v.draft && v.version != null)?.version ?? plan.version?.version ?? null;
+}
+
 export function currentVersion(plan: Plan): ShownVersion {
-  const top = plan.versions?.[0];
+  const draft = plan.phase === "draft" || plan.phase === "paused";
+  const top = plan.versions?.[0] ?? (!draft && plan.version?.rev === plan.rev ? plan.version : null);
   if (!top || top.draft || top.version == null) return { version: null, state: "draft", readOnly: false };
   return { version: top.version, state: top.state, readOnly: false };
 }
