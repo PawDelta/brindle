@@ -110,28 +110,38 @@ def memory_problem(profile) -> str | None:
 
 
 def endpoint_memory_problem(base_url: str, model: str, ollama: bool | None = None) -> str | None:
-    """Why a local Ollama server can't load ``model`` now: free RAM below the
-    model's size plus the margin. None for remote endpoints and for local
-    servers confirmed not to be Ollama (llama.cpp, LM Studio), whose model
-    size brindle can't discover. ``ollama``: what the caller already knows
-    about the server (True: Ollama); otherwise it is discovered here, and a
-    discovery that fails is a problem, not a pass."""
+    """Check free RAM against the Ollama or managed llama model plus margin.
+
+    Remote and unmanaged non-Ollama servers skip this check. ``ollama`` is
+    the caller's prior discovery, when available. Failed discovery and
+    unknown memory or size for a managed runtime prevent loading."""
     if not serve.is_local(base_url):
         return None
-    if ollama is None:
+    llama = serve.is_llama(base_url)
+    if not llama and ollama is None:
         from brindle.native import client, runner
 
         ollama = runner.ollama_kind(client.Endpoint(base_url, model), TAGS_TIMEOUT)
-    if ollama is False:
+    if not llama and ollama is False:
         return None
-    if ollama is None:
+    if not llama and ollama is None:
         return f"cannot tell whether {base_url} is Ollama, so cannot verify free memory for {model}"
     host = base_url.rstrip("/").removesuffix("/v1")
     try:
-        free = free_memory_gb()
+        free = config.windows_memory()[1] / 2**30 if llama and sys.platform == "win32" else free_memory_gb()
         margin = float(os.environ.get("BRINDLE_LOCAL_MEMORY_MARGIN_GB", "4"))
         if margin < 0 or not margin < float("inf"):
             raise ValueError("invalid margin")
+        if llama:
+            from brindle.native import runtime
+
+            size = runtime.MODELS[model].size / 2**30
+            if not 0 < size < float("inf") or not 0 < free < float("inf"):
+                raise ValueError("unknown model size or free memory")
+            if free < size + margin:
+                return (f"insufficient free memory for {model}: {free:.1f} GiB free, "
+                        f"{size:.1f} GiB model + {margin:g} GiB margin")
+            return None
         sizes = []
         resident = 0.0
         for path in ("/api/ps", "/api/tags"):

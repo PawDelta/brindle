@@ -188,7 +188,9 @@ class _SameOriginRedirects(urllib.request.HTTPRedirectHandler):
         return super().redirect_request(req, fp, code, msg, headers, newurl)
 
 
-def _opener() -> urllib.request.OpenerDirector:
+def _opener(*, loopback: bool = False) -> urllib.request.OpenerDirector:
+    if loopback:
+        return urllib.request.build_opener(urllib.request.ProxyHandler({}), _SameOriginRedirects())
     return urllib.request.build_opener(_SameOriginRedirects())
 
 
@@ -274,6 +276,8 @@ class Client:
         if self.endpoint.api in CLOUD_APIS:
             return False
         base = self.endpoint.base_url
+        if serve.is_llama(base):
+            return False
         if base not in self._ollama_hosts:
             kind = serve.is_local(base) and runner.ollama_kind(self.endpoint, TAGS_TIMEOUT)
             if kind is None:
@@ -425,6 +429,15 @@ class Client:
             else:
                 h["Authorization"] = f"Bearer {key}"
         h.update(self.endpoint.headers)
+        from brindle.native import serve
+
+        if serve.is_llama(self.endpoint.base_url):
+            try:
+                key = serve.llama_key()
+            except OSError:
+                raise CredentialError(self.endpoint.api) from None
+            if key:
+                h["Authorization"] = f"Bearer {key}"
         return h
 
     def _read_stream(self, resp, anthropic: bool, on_text: Callable[[str], None]) -> dict:
@@ -579,17 +592,22 @@ class Client:
         # first line, this refuses an endpoint that still isn't local (a
         # base_url overridden after the gate, or a profile wrongly marked local).
         from brindle import airgap
+        from brindle.native import serve
 
         try:
             airgap.guard(url, "model request")
         except airgap.AirGapError as e:
             raise ClientError(str(e)) from None
+        llama = serve.is_llama(self.endpoint.base_url)
         for attempt in range(self.endpoint.retries + 1):
             # Built per attempt: a cloud signature carries the time it was made.
             req = urllib.request.Request(url, data=data, headers=self._headers(url, data, stream),
                                          method="POST")
+            auth = req.get_header("Authorization", "") if llama else ""
+            key = auth.removeprefix("Bearer ")
             try:
-                with _opener().open(req, timeout=self.endpoint.timeout) as resp:
+                opener = _opener(loopback=True) if llama else _opener()
+                with opener.open(req, timeout=self.endpoint.timeout) as resp:
                     if read is not None:
                         return read(resp)
                     body = resp.read().decode("utf-8", "replace")
@@ -603,12 +621,20 @@ class Client:
                     raise CredentialError(self.endpoint.api, status=e.code,
                                           key_env=self.endpoint.api_key_env) from None
                 body = e.read().decode("utf-8", "replace") if e.fp else ""
+                if key:
+                    body = body.replace(key, "[redacted]")
                 last = ClientError(f"HTTP {e.code} from {url}: {_error_text(body)}",
                                    status=e.code, body=body[:2000])
                 if e.code not in RETRY_STATUSES:
                     raise last from None
             except (urllib.error.URLError, TimeoutError, OSError) as e:
-                last = ClientError(f"couldn't reach {url}: {e}")
+                detail = str(e).replace(key, "[redacted]") if key else str(e)
+                last = ClientError(f"couldn't reach {url}: {detail}")
+            except ClientError as e:
+                if key:
+                    raise ClientError(str(e).replace(key, "[redacted]"), status=e.status,
+                                      body=e.body.replace(key, "[redacted]")) from None
+                raise
             if attempt < self.endpoint.retries:
                 if on_backoff is not None:
                     reason = f"HTTP {last.status}" if last.status is not None else "connection error"

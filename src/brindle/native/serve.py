@@ -9,10 +9,9 @@ doctor`` recommends: with ``OLLAMA_CONTEXT_LENGTH`` covering the largest
 conversation silently past its window. Then each model is loaded once, so
 the first turn doesn't wait on a 20 GB read.
 
-Only Ollama on a loopback address is started. A remote host, another
-server's port, or a machine without ``ollama`` on PATH is left alone: those
-are someone else's to run. ``"local_models": false`` in the repo config turns
-all of this off.
+The reserved runtime port uses brindle's verified llama-server and model
+instead. Remote hosts are left alone. ``"local_models": false`` in the repo
+config turns all of this off.
 
 A server brindle started is brindle's to stop: its pid and birth (when it
 began) are recorded, and once no running brindle session uses it (the last chat
@@ -25,8 +24,11 @@ from __future__ import annotations
 
 import json
 import os
+import re
+import secrets
 import shutil
 import subprocess
+import tempfile
 import time
 import urllib.error
 import urllib.request
@@ -34,13 +36,14 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from urllib.parse import urlparse
 
-from brindle import pidctl, spawn
+from brindle import filelock, pidctl, spawn
 from brindle.config import RepoConfig, brindle_home
+from brindle.native import runtime
 from brindle.native.client import Endpoint
 from brindle.profiles import list_profiles
 
 LOG_NAME = "ollama.log"
-PIDS_NAME = "ollama-pids.json"  # host -> pid and birth of each `ollama serve` brindle started
+PIDS_NAME = "ollama-pids.json"  # Shared with earlier versions of brindle.
 KEEP_ALIVE = "0"            # release warmed models immediately
 CONTEXT_HEADROOM = 8192     # what doctor adds over context_tokens for the reply
 START_TIMEOUT = 20.0        # seconds to wait for a fresh server to answer
@@ -70,6 +73,10 @@ def pids_path() -> Path:
     return brindle_home() / PIDS_NAME
 
 
+def _server_lock() -> Path:
+    return pids_path().with_suffix(".lock")
+
+
 def _records() -> dict[str, tuple[int, str | None]]:
     """Host -> (pid, birth). A record without a birth (an older brindle's, a
     bare pid) can't say which process it meant, so nothing is stopped by it."""
@@ -88,7 +95,7 @@ def _records() -> dict[str, tuple[int, str | None]]:
 
 
 def started_servers() -> dict[str, int]:
-    """The ``ollama serve`` processes brindle started, by host."""
+    """The local server processes brindle started, by host."""
     return {host: pid for host, (pid, _) in _records().items()}
 
 
@@ -98,11 +105,28 @@ def _save_started(records: dict[str, tuple[int, str | None]]) -> None:
         path.unlink(missing_ok=True)
         return
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(json.dumps({h: {"pid": p, "birth": b} for h, (p, b) in records.items()}))
+    _replace_text(path, json.dumps({h: {"pid": p, "birth": b} for h, (p, b) in records.items()}))
+
+
+def _replace_text(path: Path, value: str) -> None:
+    # NamedTemporaryFile creates the file with user-only permissions on POSIX.
+    with tempfile.NamedTemporaryFile(mode="w", dir=path.parent, delete=False) as out:
+        temp = Path(out.name)
+        try:
+            out.write(value)
+            out.close()
+            temp.replace(path)
+        finally:
+            temp.unlink(missing_ok=True)
 
 
 def record_started(host: str, pid: int) -> None:
     """Record the server just started, while ``pid`` is still surely it."""
+    with filelock.locked(_server_lock()):
+        _record_started(host, pid)
+
+
+def _record_started(host: str, pid: int) -> None:
     from brindle import procs
 
     try:
@@ -123,6 +147,35 @@ def is_local(base_url: str) -> bool:
 def _host(base_url: str) -> str:
     base = base_url.rstrip("/")
     return base[:-3] if base.endswith("/v1") else base
+
+
+def is_llama(base_url: str) -> bool:
+    """Whether the URL selects the reserved loopback runtime."""
+    try:
+        url = urlparse(base_url)
+        return (url.scheme == "http" and url.hostname in ("localhost", "127.0.0.1", "::1")
+                and url.port == runtime.PORT and url.username is None
+                and url.path.rstrip("/") in ("", "/v1") and not (url.query or url.fragment))
+    except ValueError:
+        return False
+
+
+def llama_base_url() -> str:
+    return f"http://127.0.0.1:{runtime.PORT}/v1"
+
+
+def _llama_key_path() -> Path:
+    return brindle_home() / "runtime" / "llama-api-key"
+
+
+def llama_key() -> str | None:
+    try:
+        key = _llama_key_path().read_text().strip()
+    except FileNotFoundError:
+        return None
+    if not re.fullmatch(r"[a-f0-9]{64}", key):
+        raise OSError("invalid local runtime API key file")
+    return key
 
 
 def local_servers(repo_root: str | None) -> list[Server]:
@@ -148,11 +201,11 @@ def local_servers(repo_root: str | None) -> list[Server]:
     return list(by_host.values())
 
 
-def reachable(server: Server, timeout: float = 1.0) -> bool:
+def reachable(server: Server, timeout: float = 1.0, *, require_model: bool = False) -> bool:
     from brindle.native import runner
 
-    ok, _ = runner.probe(server.endpoint, timeout=timeout)
-    return ok
+    ok, detail = runner.probe(server.endpoint, timeout=timeout)
+    return ok and (not require_model or "is available" in detail)
 
 
 def ollama_available() -> bool:
@@ -190,13 +243,51 @@ def start_ollama(server: Server, log: Path | None = None) -> subprocess.Popen:
     return proc
 
 
+def start_llama(server: Server, *, context_tokens: int, parallel: int) -> subprocess.Popen | None:
+    """Claim the runtime port and load a verified model, or reuse its server."""
+    from brindle import procs
+    from brindle.local_setup import endpoint_memory_problem
+
+    if not is_llama(server.host) or len(server.models) != 1 or min(context_tokens, parallel) < 1:
+        raise ValueError("llama-server requires one model and positive context and parallel slots")
+    host = _host(llama_base_url())
+    model = server.models[0]
+    with filelock.locked(_server_lock()):
+        prior = _records().get(host)
+        if reachable(server) or (prior and prior[1] and procs.birth_of(prior[0], steady=True) == prior[1]):
+            return None
+        if problem := endpoint_memory_problem(server.host, model):
+            raise ValueError(problem)
+        engine, weights = runtime.engine_path(), runtime.model_path(model)
+        if engine is None or weights is None:
+            raise ValueError(f"the verified llama-server or model {model} is missing")
+        key_path = _llama_key_path()
+        key_path.parent.mkdir(parents=True, exist_ok=True)
+        _replace_text(key_path, secrets.token_hex(32) + "\n")
+        # The engine's output can contain authentication diagnostics.
+        proc = spawn.start(
+            [str(engine), "--host", "127.0.0.1", "--port", str(runtime.PORT), "--jinja",
+             "--model", str(weights), "--alias", model, "--ctx-size", str(context_tokens * parallel),
+             "--parallel", str(parallel), "--api-key-file", str(key_path)],
+            stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+            start_new_session=True,
+        )
+        try:
+            _record_started(host, proc.pid)
+        except OSError:
+            proc.terminate()
+            raise
+        return proc
+
+
 def wait_reachable(server: Server, timeout: float = START_TIMEOUT, step: float = 0.5) -> bool:
     deadline = time.monotonic() + timeout
+    require_model = is_llama(server.host)
     while time.monotonic() < deadline:
-        if reachable(server, timeout=1.0):
+        if reachable(server, require_model=require_model):
             return True
         time.sleep(step)
-    return reachable(server, timeout=1.0)
+    return reachable(server, require_model=require_model)
 
 
 def warm(server: Server, model: str, timeout: float = WARM_TIMEOUT) -> bool:
@@ -222,21 +313,41 @@ def warm(server: Server, model: str, timeout: float = WARM_TIMEOUT) -> bool:
 
 def needed(repo_root: str | None, cfg: RepoConfig) -> list[Server]:
     """The local servers that aren't answering and that brindle can start."""
-    if not cfg.local_models or not ollama_available():
+    if not cfg.local_models:
         return []
-    return [s for s in local_servers(repo_root) if not reachable(s)]
+    ollama = ollama_available()
+    return [s for s in local_servers(repo_root)
+            if (is_llama(s.host) or ollama) and not reachable(s)]
 
 
-def ensure(repo_root: str | None, cfg: RepoConfig, *, log: Path | None = None) -> list[str]:
+def ensure(repo_root: str | None, cfg: RepoConfig, *, log: Path | None = None,
+           parallel: int = 1) -> list[str]:
     """Start what's needed and warm every model. Returns one line per thing
     done, for the log; nothing is printed. Meant to run detached (``brindle
     _local-models``), since loading a model takes a while."""
     lines: list[str] = []
     if not cfg.local_models:
         return lines
-    if not ollama_available():
-        return lines
+    ollama = ollama_available()
     for server in local_servers(repo_root):
+        if is_llama(server.host):
+            from brindle.local_setup import DEFAULT_CONTEXT_TOKENS
+
+            try:
+                proc = start_llama(server, context_tokens=server.context_tokens or DEFAULT_CONTEXT_TOKENS,
+                                   parallel=parallel)
+            except ValueError as e:
+                lines.append(f"{server.host}: {e}")
+            except (OSError, subprocess.SubprocessError):
+                lines.append(f"{server.host}: could not start llama-server")
+            else:
+                if proc:
+                    result = ("started llama-server" if wait_reachable(server)
+                              else "llama-server model did not become ready")
+                    lines.append(f"{server.host}: {result}")
+            continue
+        if not ollama:
+            continue
         if not reachable(server):
             start_ollama(server, log)
             if not wait_reachable(server):
@@ -255,8 +366,8 @@ def ensure(repo_root: str | None, cfg: RepoConfig, *, log: Path | None = None) -
 PS_SECONDS = 5
 
 
-def _is_ollama_serve(pid: int) -> bool:
-    """Whether ``pid`` runs an ``ollama serve``. Raises when that can't be
+def _command_line(pid: int) -> str:
+    """Command line of one server process. Raises when that can't be
     told (OSError, SubprocessError). On Windows the command line is read for
     that process alone (``pidctl.windows_command_line``), never from a listing
     of every process (``procs.table``: a PowerShell call a loaded machine may
@@ -265,10 +376,21 @@ def _is_ollama_serve(pid: int) -> bool:
         try:
             out = pidctl.windows_command_line(pid)[1]
         except ProcessLookupError:
-            return False
+            return ""
     else:
         out = spawn.read(["ps", "-ww", "-o", "command=", "-p", str(pid)], timeout=PS_SECONDS).stdout
+    return out
+
+
+def _is_ollama_serve(pid: int) -> bool:
+    out = _command_line(pid)
     return "ollama" in out and "serve" in out
+
+
+def _is_llama_server(pid: int) -> bool:
+    command = _command_line(pid).strip()
+    match = re.match(r'^"?(?:[^"\r\n]*[/\\])?llama-server(?:\.exe)?"?(?=\s|$)', command)
+    return bool(match and " --api-key-file " in command[match.end():])
 
 
 def _stop_group(pid: int, birth: str, grace: float) -> bool:
@@ -335,8 +457,18 @@ def hosts_in_use(db) -> set[str]:
 
 
 def stop_unused(db, grace: float = 5.0) -> list[str]:
-    """Stop each ``ollama serve`` brindle started that no running session uses,
+    """Stop each local server brindle started that no running session uses,
     freeing the model it holds. Returns one line per server stopped."""
+    if not pids_path().exists():
+        return []
+    try:
+        with filelock.locked(_server_lock(), blocking=False):
+            return _stop_unused(db, grace)
+    except BlockingIOError:
+        return []
+
+
+def _stop_unused(db, grace: float) -> list[str]:
     from brindle import procs
 
     records = _records()
@@ -349,7 +481,11 @@ def stop_unused(db, grace: float = 5.0) -> list[str]:
         if host in in_use:
             continue
         try:
-            ours = birth is not None and procs.birth_of(pid, steady=True) == birth and _is_ollama_serve(pid)
+            llama = is_llama(host)
+            identify = _is_llama_server if llama else _is_ollama_serve
+            ours = birth is not None and procs.birth_of(pid, steady=True) == birth and identify(pid)
+            if llama and ours and host in hosts_in_use(db):
+                continue
         except unknown:
             continue     # can't be told: keep the record for the next sweep
         # Refused (spawn.Busy) past the request's deadline with nothing stopped
@@ -358,7 +494,8 @@ def stop_unused(db, grace: float = 5.0) -> list[str]:
         if ours:
             try:
                 if _stop_group(pid, birth, grace):
-                    lines.append(f"stopped ollama serve at {host} (pid {pid}): no brindle session uses it")
+                    name = "llama-server" if llama else "ollama serve"
+                    lines.append(f"stopped {name} at {host} (pid {pid}): no brindle session uses it")
             except unknown:
                 continue
         del records[host]

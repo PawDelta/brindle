@@ -160,6 +160,10 @@ def endpoint_for(profile: Profile) -> Endpoint:
         raise ValueError(problem)
     if api not in APIS:
         raise ValueError(f"profile {profile.name!r}: api must be one of {', '.join(APIS)}, not {api!r}")
+    from brindle.native import serve
+
+    if serve.is_llama(profile.base_url):
+        return Endpoint(serve.llama_base_url(), profile.model, api=api)
     key = os.environ.get(profile.api_key_env) if profile.api_key_env else None
     if profile.api_key_env and not key:
         raise ValueError(f"profile {profile.name!r} needs the {profile.api_key_env} environment variable")
@@ -198,6 +202,9 @@ def probe(endpoint: Endpoint, timeout: float = 3.0) -> tuple[bool, str]:
     import urllib.error
     import urllib.request
 
+    from brindle.native import serve
+    from brindle.native.client import _opener
+
     if endpoint.api in CLOUD_APIS:
         # Listing needs a signed call to another API; the first request will say.
         return True, f"{endpoint.api} route for {endpoint.model} (not probed)"
@@ -208,7 +215,13 @@ def probe(endpoint: Endpoint, timeout: float = 3.0) -> tuple[bool, str]:
         headers["Authorization"] = f"Bearer {endpoint.api_key}"
         headers["x-api-key"] = endpoint.api_key
     try:
-        with urllib.request.urlopen(urllib.request.Request(url, headers=headers), timeout=timeout) as resp:
+        request = urllib.request.Request(url, headers=headers)
+        open_url = urllib.request.urlopen
+        if serve.is_llama(base):
+            open_url = _opener(loopback=True).open
+            if key := serve.llama_key():
+                request.add_unredirected_header("Authorization", f"Bearer {key}")
+        with open_url(request, timeout=timeout) as resp:
             body = resp.read().decode("utf-8", "replace")
     except urllib.error.HTTPError as e:
         return True, f"reachable (HTTP {e.code} from {url}; couldn't list models)"

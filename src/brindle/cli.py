@@ -638,7 +638,9 @@ def _local_models_detached(repo_root: str) -> None:
     if not pending:
         return
     who = ", ".join(sorted({n for s in pending for n in s.profiles}))
-    typer.echo(f"  local models: starting ollama in the background for {who} (log: {serve.log_path()})")
+    engines = {"llama-server" if serve.is_llama(s.host) else "ollama" for s in pending}
+    typer.echo(f"  local models: starting {' and '.join(sorted(engines))} in the background "
+               f"for {who} (log: {serve.log_path()})")
     subprocess.Popen([*brindle_invocation(), "_local-models", "--repo", repo_root], start_new_session=True,
                      stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 
@@ -4554,7 +4556,7 @@ def sidebar_follow_cmd(session: str) -> None:
 
 @app.command("_local-models", hidden=True)
 def local_models_cmd(repo: Optional[str] = typer.Option(None, "--repo")) -> None:
-    """Start Ollama for the native profiles and load their models (detached
+    """Start local servers for the native profiles and load their models (detached
     from `brindle`; what happened goes to ~/.brindle/ollama.log)."""
     from brindle.config import RepoConfig, load_repo_config
     from brindle.native import serve
