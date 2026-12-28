@@ -441,6 +441,22 @@ describe("the Inbox queue", () => {
     await waitFor(() => expect(row("plan_moved").dataset.read).toBe("true"));
   });
 
+  it("shows a plan-updated notice as a plain update, opens its plan read, and marks it read", async () => {
+    const { daemon, onNavigate } = mount([{
+      kind: "plan_updated", reason: "Updated the plan", inbox_group: "from_team", doc: "ad_9", detail: "Rate limits",
+      from_person: { sub: "u_ana", name: "Ana Ruiz" }, item_key: "ownership:ad_9", read: false,
+    }]);
+    const notice = await waitFor(() => within(screen.getByTestId("inbox-team")).getByTestId("inbox-row"));
+    expect([notice.dataset.kind, notice.dataset.new, notice.dataset.read]).toEqual(["plan_updated", "true", undefined]);
+    expect(notice.querySelector<HTMLElement>("[data-ownership-by]")?.dataset.ownershipBy).toBe("u_ana");
+    expect(notice.textContent).toContain("updated the plan");
+    await opened("plan_updated");
+    fireEvent.keyDown(window, { key: "Enter" });
+    expect(onNavigate).toHaveBeenCalledWith(expect.objectContaining({ screen: "shared-design", doc: "ad_9" }));
+    await waitFor(() => expect(posts(daemon, "/inbox/read").map((r) => r.body)).toEqual([{ item_keys: ["ownership:ad_9"] }]));
+    await waitFor(() => expect(row("plan_updated").dataset.read).toBe("true"));
+  });
+
   it.each([["part_ready", "inbox-waiting"], ["part_moved", "inbox-team"]])("opens the plan's card at the part a %s notice is about", async (kind, group) => {
     const { onNavigate } = mount([{ kind, reason: "Part", doc: "ad_9", part: "index", detail: "Rate limits",
       from_person: { sub: "u_ana", name: "Ana Ruiz" }, item_key: "part:ad_9:index", read: false }]);

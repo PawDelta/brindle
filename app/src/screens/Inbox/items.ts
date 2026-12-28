@@ -27,7 +27,7 @@ export const REVIEW_KINDS = ["review_requested", "changes_requested", "signed_of
 
 /* A plan changed hands, or its owner updated it to match the code (inbox_team.OWNERSHIP): who did it (from_person),
    the owner now (to_person), the plan. Of one part of a plan (`part`): it can start, or it changed hands. */
-export const OWNERSHIP_KINDS = ["plan_taken", "plan_released", "plan_assigned", "plan_moved", "plan_admin_released", "plan_as_built", "part_ready", "part_moved"];
+export const OWNERSHIP_KINDS = ["plan_taken", "plan_released", "plan_assigned", "plan_moved", "plan_admin_released", "plan_as_built", "plan_updated", "part_ready", "part_moved"];
 
 /* Team rows told apart by their Library key, not an agent's id. */
 const TEAM_ROW_KINDS = ["signoff_progress", "shared_doc_comment", "shared_with_you", "access_requested", ...OWNERSHIP_KINDS];
@@ -57,6 +57,7 @@ export const KIND_LABEL: Record<string, string> = {
   plan_assigned: "Assigned to you",
   plan_moved: "Plan moved",
   plan_as_built: "Plan updated",
+  plan_updated: "Plan updated",
   plan_admin_released: "Released by an admin",
   part_ready: "Ready to start",
   part_moved: "Part moved",
@@ -128,6 +129,7 @@ export const KIND_SHORT: Record<string, string> = {
   plan_assigned: "assigned to you",
   plan_moved: "plan moved",
   plan_as_built: "plan updated",
+  plan_updated: "plan updated",
   plan_admin_released: "plan released",
   part_ready: "ready to start",
   part_moved: "part moved",
