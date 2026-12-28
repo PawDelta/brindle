@@ -690,8 +690,10 @@ export function InboxQueue({ items, synced, fresh, actions, client, refresh, ctx
     if (target && (target.matches?.("input:not([type=radio]), textarea, select") || target.isContentEditable || target.closest?.(".inbox-shelf"))) return;
     // Enter on a focused control is that control's own (Later opens its menu); only elsewhere is it the open row's action.
     if (e.key === "Enter" && target?.closest?.("button, a, summary, input, [role=menuitem], [role=tab]")) return;
-    const at = order.findIndex((r) => rowPlace(r) === openKey);
+    const at = order.findIndex((r) => rowPlace(r) === shownOpenKey);
     const row = at >= 0 ? order[at] : undefined;
+    const openRowElement = () => [...(container.current?.querySelectorAll<HTMLElement>("[data-open][data-key]") ?? [])]
+      .find((node) => node.dataset.key === row?.key);
     const key = e.key.toLowerCase();
     if (key === "j" || key === "k") {
       const next = order[at < 0 ? 0 : Math.min(Math.max(at + (key === "j" ? 1 : -1), 0), order.length - 1)];
@@ -702,12 +704,13 @@ export function InboxQueue({ items, synced, fresh, actions, client, refresh, ctx
     } else if (key === "e" && row && canDone(row)) {
       done(row);
     } else if (key === "h" && row && !rowSending(row, actions)) {
+      if (!openRowElement()?.querySelector("[data-testid=row-later]:enabled")) return;
       setMenu(rowPlace(row));
     } else if (key === "u") {
       const last = [...lines].reverse().find((l) => l.entry.back) ?? triageState().done.find((d) => d.back);
       if (last) back(last.key);
     } else if (e.key === "Enter" && row) {
-      const el = [...(container.current?.querySelectorAll<HTMLElement>("[data-open][data-key]") ?? [])].find((n) => n.dataset.key === row.key);
+      const el = openRowElement();
       const box = el?.querySelector("textarea");
       if (box) box.focus();
       else el?.querySelector<HTMLElement>("[data-primary], [data-primary-wrap] button")?.click();
@@ -975,7 +978,7 @@ const stop = (f: () => void) => (e: { stopPropagation(): void }) => {
 };
 
 function QueueRow(props: RowProps & { stacked: boolean }) {
-  const { row, stacked, open, menu, isNew, ctx, actions, onToggle, onLaterAt } = props;
+  const { row, stacked, open, menu, isNew, ctx, actions, onToggle } = props;
   const title = titleOf(row);
   const age = Date.now() - Math.min(...row.items.map((i) => seenAt(i)));
   const note = row.items.map((i) => actions.notes[itemKey(i)]).find(Boolean);
@@ -1006,7 +1009,6 @@ function QueueRow(props: RowProps & { stacked: boolean }) {
           <span className="iq-age">{ageOf(age)}</span>
         </div>
       </div>
-      {menu && <LaterMenu row={row} onPick={onLaterAt} />}
       {open && <RowBody {...props} title={title} />}
       {note && <p className={`iq-note ${note.failed ? "text-fail" : "text-pass"}`} role={note.failed ? "alert" : "status"}>{note.text}</p>}
     </div>
@@ -1045,12 +1047,24 @@ function GrantAccess({ item, client, actions, refresh }: { item: InboxItemDTO; c
 }
 
 function LaterMenu({ row, onPick }: { row: Row; onPick(until: number, sig?: string): void }) {
+  const menu = useRef<HTMLDivElement>(null);
+  useLayoutEffect(() => {
+    menu.current?.querySelector("button")?.focus();
+  }, []);
   return (
-    <div className="iq-menu" role="menu" aria-label="Later" data-testid="later-menu">
+    <div ref={menu} className="iq-menu" role="menu" aria-label="Later" data-testid="later-menu">
       {laterTimes().map((t) => <button key={t.label} type="button" role="menuitem" onClick={stop(() => onPick(t.at))}>{t.label} <span>{t.time}</span></button>)}
       {row.kind === "signoff_progress" && <button type="button" role="menuitem" onClick={stop(() => onPick(Number.MAX_SAFE_INTEGER, signoffSig(row)))}>When the last approval arrives <span>auto</span></button>}
     </div>
   );
+}
+
+function LaterControl({ row, menu, actions, onLater, onLaterAt }: Pick<RowProps, "row" | "menu" | "actions" | "onLater" | "onLaterAt">) {
+  return <>
+    <button type="button" className="btn btn-quiet text-xs" data-testid="row-later" aria-haspopup="menu"
+      aria-expanded={menu} disabled={rowSending(row, actions)} onClick={onLater}>Later <Kbd k="H" /></button>
+    {menu && <div className="basis-full"><LaterMenu row={row} onPick={onLaterAt} /></div>}
+  </>;
 }
 
 /* Actions for open rows whose kind has no dedicated body controls. */
@@ -1132,13 +1146,13 @@ function RowBody(props: RowProps & { title: string }) {
 }
 
 function RowContents(props: RowProps & { title: string }) {
-  const { row, ctx, actions, refresh, onDone, onLater, settle, markRead, title } = props;
+  const { row, ctx, actions, refresh, onDone, settle, markRead, title } = props;
   const item = row.items[0];
   const triage = (
     <>
       {onDone && <button type="button" className="btn btn-quiet text-xs" data-testid="row-done"
         disabled={props.doing || row.items.some((i) => actions.busy.has(itemKey(i)))} onClick={onDone}>Done <Kbd k="E" /></button>}
-      <button type="button" className="btn btn-quiet text-xs" data-testid="row-later" aria-haspopup="menu" disabled={rowSending(row, actions)} onClick={onLater}>Later <Kbd k="H" /></button>
+      <LaterControl {...props} />
     </>
   );
   const go = ctx.goTo(item);
@@ -1262,7 +1276,8 @@ function RowContents(props: RowProps & { title: string }) {
 
 /* "Ready to ship?": what was done against the plan, Mark shipped (the plan is marked, the row settles) and
    Not yet (the Inbox's dismiss, which brings it back once more of the plan merges). */
-function ShipReady({ row, client, actions, refresh, onDone, doing, onLater, settle, title }: RowProps & { title: string }) {
+function ShipReady(props: RowProps & { title: string }) {
+  const { row, client, actions, refresh, onDone, doing, settle, title } = props;
   const item = row.items[0];
   const ship = () => {
     const plan = item.plan_id;
@@ -1287,7 +1302,7 @@ function ShipReady({ row, client, actions, refresh, onDone, doing, onLater, sett
         <button type="button" className="btn btn-primary text-xs" data-primary data-action="ship" disabled={busy || !item.plan_id} onClick={ship}>Mark shipped <Kbd k="⏎" /></button>
         {onDone && <button type="button" className="btn btn-quiet text-xs" data-action="not-yet" disabled={busy} onClick={onDone}>Not yet <Kbd k="E" /></button>}
         <span className="grow" />
-        <button type="button" className="btn btn-quiet text-xs" data-testid="row-later" aria-haspopup="menu" onClick={onLater}>Later <Kbd k="H" /></button>
+        <LaterControl {...props} />
       </div>
     </>
   );

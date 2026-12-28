@@ -910,8 +910,15 @@ describe("the Inbox queue", () => {
     const counts: number[] = [];
     onTestFinished(watchInbox(store, { notify: () => {}, count: (n) => counts.push(n) }));
 
-    fireEvent.click(within(await opened("review_requested")).getByTestId("row-later"));
-    fireEvent.click(within(screen.getByTestId("later-menu")).getAllByRole("menuitem")[0]);
+    await opened("review_requested");
+    const later = () => within(row("review_requested")).getByTestId("row-later");
+    const actions = () => within(later().closest(".iq-acts") as HTMLElement);
+    fireEvent.click(later());
+    expect(actions().getByRole("menu", { name: "Later" })).toBeTruthy();
+    fireEvent.click(later());
+    expect(actions().queryByRole("menu")).toBeNull();
+    fireEvent.keyDown(later(), { key: "h" });
+    fireEvent.click(actions().getAllByRole("menuitem")[0]);
     expect(row("review_requested")).toBeNull();
     unmount();
 
