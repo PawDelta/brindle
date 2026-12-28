@@ -470,11 +470,19 @@ def _requires_consent(item: InboxItemDTO) -> bool:
     return item.preflight is not None and item.preflight.kind == "consent"
 
 
+def question_was_dismissed(db: DB, agent: Agent, occurrence: str) -> bool:
+    """Older Inbox clients could hide a question without releasing its wait."""
+    card = InboxItemDTO(kind="question", reason="has a question", request_id=occurrence,
+                        agent_id=agent.id, root_id=agent.id, workspace_id=agent.workspace_id)
+    return db.conn.execute("SELECT 1 FROM inbox_dismissed WHERE key=?", (_dismiss_key(card),)).fetchone() is not None
+
+
 def dismiss_item(db: DB, value: dict) -> dict:
-    """Hide this notification only; never answer its underlying request.
+    """Hide this notification without submitting an answer.
 
     Bind the marker to the snapshot shown, so a newer proposal still appears.
-    Hook requests use their own identity across grouped and individual cards.
+    Dismissing a question releases its wait. Hook requests use their own
+    identity across grouped and individual cards.
     """
     try:
         item = InboxItemDTO.model_validate(value)
@@ -482,17 +490,26 @@ def dismiss_item(db: DB, value: dict) -> dict:
         raise ServiceError("invalid", "invalid inbox item", 400) from e
     if _requires_consent(item):
         raise ServiceError("conflict", "This worker still needs consent", 409)
+    from brindle import visuals
+
+    recipients = []
     with db.tx() as c:
         c.execute("INSERT OR IGNORE INTO inbox_dismissed (key) VALUES (?)", (_dismiss_key(item),))
         if item.kind == "question" and item.agent_id and item.request_id and not item.choices:
-            autopilot.remember_resolved_question(db, item.agent_id, item.request_id)
+            current = autopilot.inbox_question(db, item.agent_id, asked_only=True)
+            if current and current[0] == item.request_id:
+                recipients = visuals.queue_dismissal_notice(db, item.agent_id, "the question", current[1])
+                autopilot.settle_question(db, item.agent_id, item.request_id, dismissed=True)
         if item.kind == "visual" and item.visual_id and item.visual_rev is not None and c.execute(
                 "SELECT 1 FROM visuals WHERE id=? AND rev=? AND kind='visual'", (item.visual_id, item.visual_rev)).fetchone():
-            from brindle import visuals
-
             visual = visuals.get(db, item.visual_id)
-            if binding := visuals.inbox_question_binding(db, visual):
-                autopilot.remember_resolved_question(db, visual["root_id"], binding[0])
+            current = autopilot.inbox_question(db, visual["root_id"], asked_only=True)
+            binding = visuals.inbox_question_binding(db, visual)
+            if current and binding and binding[0] == current[0]:
+                recipients = visuals.queue_dismissal_notice(db, visual["root_id"],
+                    f"visual {visual['id']} (r{visual['rev']})", current[1], visual["by_agent"])
+                autopilot.settle_question(db, visual["root_id"], current[0], dismissed=True)
+    visuals.flush_dismissal_notices(db, recipients)
     if item.agent_id:
         bus.publish_agent(db, "inbox.dismissed", item.agent_id)
     else:
@@ -637,7 +654,7 @@ def items(db: DB, repo_root: str | None, panes: dict[str, bool] | None = None,
         else:
             waiting = [i for i in waiting if i.doc not in requested_docs
                        or i.waiting_approval is None or i.waiting_approval.needs != "revision"]
-        visual_items, choosing = _visual_items(db, repo_root, waiting_plans)
+        visual_items, visual_questions = _visual_items(db, repo_root, waiting_plans)
     all_items = (out + _job_items(db, repo_root) + _idle_items(db, repo_root)
                  + _doc_items(db, repo_root, shown) + review_items
                  # One card per provider limit: sessions to switch and workers'
@@ -656,6 +673,7 @@ def items(db: DB, repo_root: str | None, panes: dict[str, bool] | None = None,
     hidden = dismissed_keys(db)
     shown_items = [i for i in all_items if (_requires_consent(i) or not _is_dismissed(i, hidden)) and (not i.agent_id
                    or (a := db.get_agent(i.agent_id)) is None or not view.past_worker(a))]
+    choosing = {visual_questions[i.visual_id] for i in shown_items if i.kind == "visual" and i.visual_id in visual_questions}
     visible = [i.model_copy(update={"inbox_group": inbox_team.group(i.kind, i.share_role, i.chat, read=i.read)})
                for i in shown_items if i.kind != "question" or (i.agent_id, i.request_id) not in choosing]
     if (not scoped or me is not None) and (me is None or signin is not None):
@@ -959,14 +977,12 @@ def answer_question(db: DB, agent_id: str, text: str, request_id: str | None = N
     if not text.strip():
         raise ServiceError("invalid", "give text")
     with agents.delivery_lock(agent_id):
-        with db.snapshot():
-            question = autopilot.inbox_question(db, agent_id)
-            if question is None or (request_id is not None and question[0] != request_id):
-                raise ServiceError("conflict", "that question is no longer waiting for this answer", 409)
-            occurrence, asked_by = question
-            resolution_key = autopilot.question_resolution_key(db, agent_id, occurrence)
+        question = autopilot.inbox_question(db, agent_id)
+        if question is None or (request_id is not None and question[0] != request_id):
+            raise ServiceError("conflict", "that question is no longer waiting for this answer", 409)
+        occurrence, asked_by = question
         status = agents.send_answer(db, agent_id, text, asked_by, typed=typed)
-        autopilot.settle_question(db, agent_id, occurrence, resolution_key)
+        autopilot.settle_question(db, agent_id, occurrence)
     return {"status": status}
 
 
@@ -1001,10 +1017,7 @@ def choose_answer(db: DB, agent_id: str, token: str, choice: str | None = None, 
         if menu is None or menu.token(fresh.status_since) != token:
             raise ServiceError("conflict", "that question is no longer waiting for this answer", 409)
         root_id = autopilot.root_of(db, fresh.id)
-        with db.snapshot():
-            question = autopilot.inbox_question(db, root_id, questions=[menu.question])
-            own_question = question if question and (question[1] or root_id) == fresh.id else None
-            resolution_key = autopilot.question_resolution_key(db, root_id, own_question[0]) if own_question else None
+        question = autopilot.inbox_question(db, root_id, questions=[menu.question])
         key = choice if choice is not None else menu.other
         if key is None or (choice is not None and choice not in {n for n, _ in menu.choices}):
             raise ServiceError("conflict", "the question doesn't offer that answer", 409)
@@ -1027,8 +1040,8 @@ def choose_answer(db: DB, agent_id: str, token: str, choice: str | None = None, 
         except tmux.TmuxError as e:
             raise ServiceError("conflict", "the agent's pane is gone", 409) from e
         db.finish_pane_question(fresh, menu.token(None))
-        if own_question:
-            autopilot.settle_question(db, root_id, own_question[0], resolution_key)
+        if question and (question[1] or root_id) == fresh.id:
+            autopilot.settle_question(db, root_id, question[0])
     return {"status": "chosen", "choice": key}
 
 
@@ -1078,19 +1091,19 @@ def _waiting_approval_items(db: DB, repo_root: str | None, owner: str | None, *,
 
 
 def _visual_items(db: DB, repo_root: str | None,
-                  waiting_plans: set[int | str]) -> tuple[list[InboxItemDTO], set[tuple[str, str]]]:
+                  waiting_plans: set[int | str]) -> tuple[list[InboxItemDTO], dict[str, tuple[str, str]]]:
     """Unread visuals and the question occurrences they replace."""
     from brindle import plans, visuals
 
     out = []
-    questions = set()
+    questions = {}
     # An Approve held for the Library that couldn't be applied: the person was told nowhere else.
     refused = {r["plan_id"]: r["approve_refused"] for r in db.conn.execute(
         "SELECT p.id AS plan_id, COALESCE(p.approval_notice, s.approve_refused) AS approve_refused"
         " FROM plans p LEFT JOIN plan_shares s ON p.id=s.plan_id JOIN agents a ON a.id=p.root_id"
         " WHERE (p.approval_notice IS NOT NULL OR (s.approve_refused IS NOT NULL AND p.state='open'))"
         " AND a.dismissed_at IS NULL AND a.status <> 'done'")} if visuals.enabled() else {}
-    pending = visuals.inbox_pending(db, repo_root, include_dismissed_bindings=True)
+    pending = visuals.inbox_pending(db, repo_root)
     listed = {v["id"] for v in pending}
     pending += [v for v in (visuals.get(db, pid) for pid in refused.keys() - listed)
                 if not repo_root or v["repo_root"] == repo_root]
@@ -1106,9 +1119,7 @@ def _visual_items(db: DB, repo_root: str | None,
                                           else f"{visual_kind} is ready")
         binding = visuals.inbox_question_binding(db, v)
         if binding:
-            questions.add((root.id, binding[0]))
-            if v["dismissed_rev"] >= v["rev"]:
-                continue
+            questions[v["id"]] = (root.id, binding[0])
         # Old plan dismissals did not record a revision, so applying one here could hide a new proposal.
         out.append(InboxItemDTO(kind="visual", reason=reason, detail=v["title"],
                                 request_id=str(v["rev"]),

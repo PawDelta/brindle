@@ -1121,8 +1121,11 @@ function RowContents(props: RowProps & { title: string }) {
     <MediaBatch item={item} client={props.client} refresh={refresh} />
     <div className="iq-acts">{triage}</div>
   </>;
-  if (row.kind === "media_offer" && item.media_offer) return <MediaOffer key={item.media_offer.id} offer={item.media_offer} client={props.client} refresh={refresh}
-    onOpenRules={nav && (() => nav({ screen: "settings", tab: "automation" }))} />;
+  if (row.kind === "media_offer" && item.media_offer) return <>
+    <MediaOffer key={item.media_offer.id} offer={item.media_offer} client={props.client} refresh={refresh}
+      onOpenRules={nav && (() => nav({ screen: "settings", tab: "automation" }))} />
+    <div className="iq-acts">{triage}</div>
+  </>;
   if (row.kind === "media_hosting_interest") return <>
     {itemDetail(item)}
     <div className="iq-acts">{triage}</div>
