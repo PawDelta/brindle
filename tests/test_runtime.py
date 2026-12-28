@@ -24,7 +24,7 @@ def runtime_home(monkeypatch, tmp_path):
     def unexpected_network(*args, **kwargs):
         pytest.fail("Unexpected runtime download")
 
-    monkeypatch.setattr(runtime, "brindle_home", lambda: tmp_path)
+    monkeypatch.setenv("BRINDLE_HOME", str(tmp_path))
     monkeypatch.setattr("platform.system", lambda: "Darwin")
     monkeypatch.setattr("platform.machine", lambda: "arm64")
     monkeypatch.setattr("urllib.request.urlopen", unexpected_network)

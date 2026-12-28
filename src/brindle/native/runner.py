@@ -229,7 +229,6 @@ def _probe_models(endpoint: Endpoint, timeout: float) -> tuple[bool, list[str] |
     import urllib.request
 
     from brindle.native import serve
-    from brindle.native.client import _opener
 
     base = endpoint.base_url.rstrip("/")
     url = base + ("/models" if base.endswith("/v1") else "/v1/models")
@@ -238,18 +237,17 @@ def _probe_models(endpoint: Endpoint, timeout: float) -> tuple[bool, list[str] |
         headers["Authorization"] = f"Bearer {endpoint.api_key}"
         headers["x-api-key"] = endpoint.api_key
     try:
-        request = urllib.request.Request(url, headers=headers)
-        open_url = urllib.request.urlopen
         if serve.is_llama(base):
-            open_url = _opener(loopback=True).open
-            if key := serve.llama_key():
-                request.add_unredirected_header("Authorization", f"Bearer {key}")
-        with open_url(request, timeout=timeout) as resp:
+            response = serve.llama_get("/v1/models", timeout)
+        else:
+            request = urllib.request.Request(url, headers=headers)
+            response = urllib.request.urlopen(request, timeout=timeout)
+        with response as resp:
             body = resp.read().decode("utf-8", "replace")
     except urllib.error.HTTPError as e:
         e.close()
         return True, None, f"reachable (HTTP {e.code} from {url}; couldn't list models)"
-    except (urllib.error.URLError, TimeoutError, OSError) as e:
+    except (urllib.error.URLError, TimeoutError, OSError, CredentialError) as e:
         return False, None, f"not reachable: {getattr(e, 'reason', e)}"
     try:
         data = json.loads(body)
@@ -545,11 +543,19 @@ def _run_native(db: DB, agent_id: str, resume: str | None, poll: float,
     ws = db.get_workspace(agent.workspace_id) if agent else None
     if agent is None or ws is None:
         return 0
+    from brindle.config import workspace_config
+    from brindle.native import serve
+
     try:
         profile = agents._profile_for(db, agent, ws)
         agents._check_launch_model(ws.repo_root, agent.provider, profile.model,
                                    profile if agent.mode in agents.REPORTING_MODES else None)
         endpoint = endpoint_for(profile)
+        context_tokens = profile.context_tokens or DEFAULT_CONTEXT_TOKENS
+        llama = serve.is_llama(endpoint.base_url)
+        if llama:
+            context_tokens, _ = serve.llama_settings(
+                workspace_config(ws, session=agent.mode == "interactive"), context_tokens)
     except (agents.AgentError, ValueError) as e:
         print(f"brindle: {e}", flush=True)
         db.set_status(agent_id, "idle")
@@ -582,7 +588,7 @@ def _run_native(db: DB, agent_id: str, resume: str | None, poll: float,
     else:
         permissions = Permissions(profile.permission_mode, allowed)
         system = "\n\n".join(filter(None, [profile.prompt, NATIVE_NOTE, DELIVERY_NOTE]))
-    config = LoopConfig(context_tokens=profile.context_tokens or DEFAULT_CONTEXT_TOKENS)
+    config = LoopConfig(context_tokens=context_tokens)
     # Text streamed since the last tool call: what the pane already shows.
     streamed = {"text": ""}
 
@@ -602,6 +608,10 @@ def _run_native(db: DB, agent_id: str, resume: str | None, poll: float,
             if local else f"{endpoint.model} refused, and no local model is served to retry on")
         return local
 
+    def live_prompt_budget() -> int:
+        return serve.llama_prompt_budget(
+            context_tokens, on_wait=lambda: log("Waiting for the local runtime to report its context size"))
+
     loop = NativeAgent(
         Client(endpoint, fallback=on_refusal), toolbox, permissions,
         system, config=config, transcript=transcript,
@@ -611,6 +621,7 @@ def _run_native(db: DB, agent_id: str, resume: str | None, poll: float,
         policy=lambda tool, args: permission_decision(db, agent_id, ws, tool, args),
         app=lambda request_id, tool, args, keepable: ask_app(db, agent_id, ws, request_id, tool, args, keepable),
         allowed=lambda: asks.allowed(ws.repo_root, profile_name),
+        prompt_budget=live_prompt_budget if llama else None,
         agent_id=agent_id,
     )
     recovery = db.mark(agent_id, NATIVE_RECOVERY)

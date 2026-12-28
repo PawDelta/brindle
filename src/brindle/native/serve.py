@@ -31,8 +31,10 @@ import subprocess
 import time
 import urllib.error
 import urllib.request
+from contextlib import ExitStack
 from dataclasses import dataclass, field
 from pathlib import Path
+from typing import Callable
 from urllib.parse import urlparse
 
 from brindle import filelock, pidctl, private_file, spawn
@@ -157,6 +159,10 @@ def _llama_key_path() -> Path:
     return brindle_home() / "runtime" / "llama-api-key"
 
 
+def llama_setup_lock() -> Path:
+    return brindle_home() / "runtime" / "setup.lock"
+
+
 def llama_key() -> str | None:
     try:
         with private_file.open_shared(_llama_key_path()) as key_file:
@@ -166,6 +172,24 @@ def llama_key() -> str | None:
     if not re.fullmatch(r"[a-f0-9]{64}", key):
         raise OSError("invalid local runtime API key file")
     return key
+
+
+def llama_get(path: str, timeout: float):
+    from brindle.native.client import _opener
+
+    request = urllib.request.Request(_host(llama_base_url()) + path, headers={"Accept": "application/json"})
+    if key := llama_credentials("openai"):
+        request.add_unredirected_header("Authorization", f"Bearer {key}")
+    return _opener(loopback=True).open(request, timeout=timeout)
+
+
+def llama_credentials(api: str) -> str | None:
+    from brindle.native.client import CredentialError
+
+    try:
+        return llama_key()
+    except OSError:
+        raise CredentialError(api) from None
 
 
 def llama_model_resident(model: str) -> bool:
@@ -284,7 +308,8 @@ def start_llama(server: Server, *, context_tokens: int, parallel: int) -> subpro
         # The engine's output can contain authentication diagnostics.
         proc = spawn.start(
             [str(engine), "--host", "127.0.0.1", "--port", str(runtime.PORT), "--jinja",
-             "--model", str(weights), "--alias", model, "--ctx-size", str(context_tokens * parallel),
+             "--model", str(weights), "--alias", model,
+             "--ctx-size", str((context_tokens + CONTEXT_HEADROOM) * parallel),
              "--parallel", str(parallel), "--api-key-file", str(key_path)],
             stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
             start_new_session=True,
@@ -301,15 +326,21 @@ def wait_reachable(
     server: Server, timeout: float = START_TIMEOUT,
     step: float = 0.5, *, proc: subprocess.Popen | None = None,
 ) -> bool:
-    deadline = time.monotonic() + timeout
     require_model = is_llama(server.host)
+    return _wait_for(lambda: reachable(server, require_model=require_model), timeout, step,
+                     stopped=lambda: proc is not None and proc.poll() is not None)
+
+
+def _wait_for(check: Callable[[], bool], timeout: float, step: float, *,
+              stopped: Callable[[], bool] = lambda: False) -> bool:
+    deadline = time.monotonic() + timeout
     while time.monotonic() < deadline:
-        if proc is not None and proc.poll() is not None:
+        if stopped():
             return False
-        if reachable(server, require_model=require_model):
+        if check():
             return True
         time.sleep(step)
-    return reachable(server, require_model=require_model)
+    return check()
 
 
 def warm(server: Server, model: str, timeout: float = WARM_TIMEOUT) -> bool:
@@ -352,7 +383,7 @@ def needed(repo_root: str | None, cfg: RepoConfig) -> list[Server]:
 
 
 def ensure(repo_root: str | None, cfg: RepoConfig, *, log: Path | None = None,
-           parallel: int = 1) -> list[str]:
+           parallel: int | None = None) -> list[str]:
     """Start what's needed and warm every model. Returns one line per thing
     done, for the log; nothing is printed. Meant to run detached (``brindle
     _local-models``), since loading a model takes a while."""
@@ -365,8 +396,8 @@ def ensure(repo_root: str | None, cfg: RepoConfig, *, log: Path | None = None,
             from brindle.local_setup import DEFAULT_CONTEXT_TOKENS
 
             try:
-                proc = start_llama(server, context_tokens=server.context_tokens or DEFAULT_CONTEXT_TOKENS,
-                                   parallel=parallel)
+                context, slots = llama_settings(cfg, server.context_tokens or DEFAULT_CONTEXT_TOKENS)
+                proc = start_llama(server, context_tokens=context, parallel=slots if parallel is None else parallel)
             except ValueError as e:
                 lines.append(f"{server.host}: {e}")
             except (OSError, subprocess.SubprocessError):
@@ -396,6 +427,57 @@ def ensure(repo_root: str | None, cfg: RepoConfig, *, log: Path | None = None,
             else:
                 lines.append(f"{server.host}: couldn't load {model}; is it pulled? `ollama pull {model}`")
     return lines
+
+
+def llama_settings(cfg: RepoConfig, default_context: int) -> tuple[int, int]:
+    """Resolve per-agent context and simultaneous slots for the next launch."""
+    context = cfg.local_runtime_context_tokens
+    slots = cfg.local_runtime_parallel
+    if context is None:
+        context = default_context
+    if type(context) is not int or context < 1 or type(slots) is not int or slots < 1:
+        raise ValueError("Local runtime context and parallel slots must be positive integers")
+    return context, slots
+
+
+def llama_prompt_budget(requested: int, *, on_wait: Callable[[], None] | None = None) -> int:
+    """Before fitting a prompt, wait for the server to report its live context."""
+    from brindle.native.client import ClientError, CredentialError
+
+    window = 0
+    waiting = False
+
+    def unavailable() -> bool:
+        nonlocal waiting
+        if not waiting and on_wait is not None:
+            on_wait()
+        waiting = True
+        return False
+
+    def read_slot() -> bool:
+        nonlocal window
+        try:
+            with llama_get("/props", PROBE_SECONDS) as response:
+                reported = json.load(response)["default_generation_settings"]["n_ctx"]
+        except urllib.error.HTTPError as e:
+            e.close()
+            if e.code in (401, 403):
+                raise CredentialError("openai", status=e.code) from None
+            if e.code == 503:
+                return unavailable()
+            raise ClientError(f"Could not read llama-server's active context size (HTTP {e.code})") from None
+        except OSError:
+            return unavailable()
+        except (ValueError, KeyError, TypeError):
+            raise ClientError("Could not read llama-server's active context size") from None
+        if type(reported) is not int or reported <= CONTEXT_HEADROOM:
+            raise ClientError("llama-server's active context is too small for the reply reserve")
+        window = reported
+        return True
+
+    if not _wait_for(read_slot, WARM_TIMEOUT, 0.5):
+        raise ClientError("llama-server did not report its context size before the model load deadline")
+    return min(requested, window - CONTEXT_HEADROOM)
 
 
 PS_SECONDS = 5
@@ -475,14 +557,17 @@ def hosts_in_use(db) -> set[str]:
     panes = tmux.list_panes()
     now = time.time()
     repos: set[str] = set()
+    hosts: set[str] = set()
     for a in db.list_agents():
+        if a.provider == "native" and a.profile in runtime.PROFILES:
+            if a.status not in ("paused", "done") and (agents.is_alive(a, panes) or now - a.created_at < START_GRACE):
+                hosts.add(_host(llama_base_url()))
         if a.mode != "interactive" or a.parent_id or a.status in ("paused", "done"):
             continue
         if agents.is_alive(a, panes) or now - a.created_at < START_GRACE:
             ws = db.get_workspace(a.workspace_id)
             if ws:
                 repos.add(ws.repo_root)
-    hosts: set[str] = set()
     for repo in repos:
         try:
             hosts.update(s.host for s in local_servers(repo))
@@ -497,13 +582,13 @@ def stop_unused(db, grace: float = 5.0) -> list[str]:
     if not pids_path().exists():
         return []
     try:
-        with filelock.locked(_server_lock(), blocking=False):
-            return _stop_unused(db, grace)
+        with filelock.locked(_server_lock(), blocking=False), ExitStack() as locks:
+            return _stop_unused(db, grace, locks)
     except BlockingIOError:
         return []
 
 
-def _stop_unused(db, grace: float) -> list[str]:
+def _stop_unused(db, grace: float, locks: ExitStack) -> list[str]:
     from brindle import procs
 
     records = _records()
@@ -519,8 +604,15 @@ def _stop_unused(db, grace: float) -> list[str]:
             llama = is_llama(host)
             identify = _is_llama_server if llama else _is_ollama_serve
             ours = birth is not None and procs.birth_of(pid, steady=True) == birth and identify(pid)
-            if llama and ours and host in hosts_in_use(db):
-                continue
+            if llama and ours:
+                # Setup holds this until the server has loaded its model. Never
+                # wait for it while holding the server record lock.
+                try:
+                    locks.enter_context(filelock.locked(llama_setup_lock(), blocking=False))
+                except BlockingIOError:
+                    continue
+                if host in hosts_in_use(db):
+                    continue
         except unknown:
             continue     # can't be told: keep the record for the next sweep
         # Refused (spawn.Busy) past the request's deadline with nothing stopped

@@ -1,9 +1,8 @@
 """The models a task size (light, medium, heavy) can run on, as the workers
 screen of the picker offers them.
 
-Each model runs one of three ways: through a signed-in CLI (an existing
-developer profile), locally on Ollama (``developer-local``), or hosted with an
-API key (a native profile on OpenRouter, written when it is picked). A pick is
+Models run through a signed-in CLI, locally on Ollama or brindle's llama.cpp
+runtime, or through OpenRouter with an API key. A pick is
 saved as ``routing_<size>`` in the user config; :func:`apply` turns the saved
 picks into ``RepoConfig.routing`` and falls back to the built-in routing for a
 size whose pick isn't ready.
@@ -18,10 +17,12 @@ import time
 from dataclasses import dataclass
 
 from brindle import model_catalog, model_names
+from brindle.native import runtime
 
 TIERS = ("light", "medium", "heavy")
-CLI, LOCAL, KEY = "cli", "local", "key"
-HOW = {CLI: "a signed-in CLI", LOCAL: "local (Ollama)", KEY: "hosted, with an API key (OpenRouter)"}
+CLI, LOCAL, KEY, RUNTIME = "cli", "local", "key", "runtime"
+HOW = {CLI: "a signed-in CLI", LOCAL: "local (Ollama)", KEY: "hosted, with an API key (OpenRouter)",
+       RUNTIME: "local (brindle llama.cpp)"}
 OPENROUTER_KEY = "OPENROUTER_API_KEY"
 OPENROUTER_URL = "https://openrouter.ai/api/v1"
 
@@ -46,7 +47,7 @@ class Model:
     provider: str            # CLI name, or "native" for local and hosted
     profile: str             # the profile a pick runs on
     tiers: tuple[str, ...] = TIERS
-    model: str | None = None  # what Ollama pulls, or what a hosted pick's profile asks OpenRouter for
+    model: str | None = None
     key_env: str | None = None
 
 
@@ -83,6 +84,7 @@ CATALOG: tuple[Model, ...] = (
     _pick("or-kimi-k2", "moonshotai/kimi-k2", KEY, "native", "developer-or-kimi-k2", ("medium", "heavy")),
     _pick("or-glm-5.3", "z-ai/glm-5.3", KEY, "native", "developer-or-glm-5.3", ("medium", "heavy")),
     _pick("or-kimi-k3", "moonshotai/kimi-k3", KEY, "native", "developer-or-kimi-k3", ("medium", "heavy")),
+    _pick(runtime.PICK_ID, runtime.PREFERRED_MODEL, RUNTIME, "native", runtime.DEVELOPER_PROFILE, ("light",)),
 )
 
 
@@ -115,6 +117,8 @@ def allowed(acc, m: Model, repo_root: str | None = None, *, user_library: bool =
     ``m``'s profile; never a hosted-key model when personal keys are denied."""
     if m.how == KEY and acc.deny_personal_keys:
         return False
+    if m.how == RUNTIME and not runtime.supported():
+        return False
     return acc.allows_profile(m.profile, *runs(m, repo_root, user_library=user_library))
 
 
@@ -124,9 +128,14 @@ def offered(acc, tier: str, repo_root: str | None = None) -> list[Model]:
 
 
 def ready(m: Model, signed_in: list[str]) -> bool:
-    """Whether ``m`` can run now: its CLI is signed in, Ollama has it, or its key is stored."""
+    """Whether the model's CLI, local endpoint or hosted key is ready."""
     if m.how == CLI:
         return m.provider in signed_in
+    if m.how == RUNTIME:
+        from brindle.native import serve
+
+        server = serve.Server(serve.llama_base_url().removesuffix("/v1"), models=[m.model or ""])
+        return serve.reachable(server, require_model=True)
     if m.how == LOCAL:
         from brindle import local_setup
         from brindle.native import serve
@@ -209,6 +218,9 @@ def _apply(cfg, user: dict, repo_root: str | None, user_library: bool = False) -
         signed_in = doctor.signin_providers()
 
     def is_ready(m: Model) -> bool:
+        if m.how == RUNTIME:
+            return (cfg.local_models and cfg.local_runtime is not False
+                    and (not providers.probing() or ready(m, signed_in)))
         if m.how == KEY and not providers.probing():
             # Can't be told without reading the credential store (a `security`
             # run on macOS): ready, as a can't-be-told sign-in is; a later read checks.

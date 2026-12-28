@@ -21,6 +21,7 @@ the picker calls :func:`setup_model` to make that model ready on this machine:
 
 from __future__ import annotations
 
+import http.client
 import json
 import os
 import subprocess
@@ -31,7 +32,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Callable
 
-from brindle import config
+from brindle import config, filelock
 from brindle.native import serve
 
 DEFAULT_MODEL = "qwen3-coder:30b"
@@ -51,7 +52,7 @@ MODEL_MEMORY_GB: dict[str, float] = {
 
 @dataclass(frozen=True)
 class SetupResult:
-    """Outcome of preparing a local Ollama model for worker routing."""
+    """Outcome of preparing a local model for worker routing."""
 
     ready: bool
     model: str = DEFAULT_MODEL
@@ -332,6 +333,78 @@ def setup_model(
     return _ready(model)
 
 
+def setup_runtime(
+    repo_root: str | Path | None = None,
+    *,
+    say: Callable[[str], None] = print,
+) -> SetupResult:
+    """Install and start brindle's managed runtime, without saving a routing pick."""
+    import tarfile
+
+    from brindle.native import runner, runtime
+
+    preferred = runtime.PREFERRED_MODEL
+    if not runtime.supported():
+        return _fallback(preferred, "The local runtime requires macOS on Apple Silicon")
+
+    def settings() -> tuple[int, int]:
+        cfg = config.load_repo_config(repo_root or ".", user_only=repo_root is None)
+        if not cfg.local_models or cfg.local_runtime is False:
+            raise ValueError("The local runtime is disabled in settings")
+        return serve.llama_settings(cfg, DEFAULT_CONTEXT_TOKENS)
+
+    memory = machine_memory_gb()
+    candidates = sorted(runtime.MODELS.values(), key=lambda spec: (spec.name != preferred, spec.min_memory_gb))
+    spec = next((spec for spec in candidates if spec.min_memory_gb <= memory), None)
+    if spec is None:
+        return _fallback(preferred, f"No local runtime model fits this machine's {memory:.0f} GiB of memory")
+
+    model = spec.name
+    server = serve.Server(serve.llama_base_url().removesuffix("/v1"), models=[model])
+    try:
+        settings()
+    except ValueError as e:
+        return _fallback(model, str(e))
+    _, served = runner.llama_status(server.endpoint, serve.PROBE_SECONDS)
+    if served is True:
+        return _ready(model)
+    if served is False:
+        return _fallback(model, f"The running llama-server does not serve {model}")
+    if problem := endpoint_memory_problem(server.host, model):
+        return _fallback(model, problem)
+
+    try:
+        runtime.ensure_engine(say)
+    except RuntimeError as e:
+        return _fallback(model, str(e))
+    except OSError as e:
+        return _fallback(model, f"Could not install the llama.cpp engine ({e.strerror or type(e).__name__})")
+    except (ValueError, http.client.HTTPException, tarfile.TarError):
+        return _fallback(model, "Could not download or verify the pinned llama.cpp engine")
+    try:
+        runtime.ensure_model(model, say)
+    except RuntimeError as e:
+        return _fallback(model, str(e))
+    except OSError as e:
+        return _fallback(model, f"Could not install {model} ({e.strerror or type(e).__name__})")
+    except (ValueError, http.client.HTTPException):
+        return _fallback(model, f"Could not download or verify {model}")
+
+    try:
+        with filelock.locked(serve.llama_setup_lock(), shared=True):
+            context, parallel = settings()
+            proc = serve.start_llama(server, context_tokens=context, parallel=parallel)
+            if serve.wait_reachable(server, serve.WARM_TIMEOUT, proc=proc):
+                return _ready(model)
+    except ValueError as e:
+        return _fallback(model, str(e))
+    except (OSError, RuntimeError, subprocess.SubprocessError):
+        return _fallback(model, "Could not start llama-server")
+    if proc is not None and (status := proc.poll()) is not None:
+        return _fallback(model, f"llama-server exited with status {status} before {model} was ready")
+    return _fallback(model, f"llama-server did not become ready with {model}")
+
+
 __all__ = [
     "DEFAULT_CONTEXT_TOKENS",
     "DEFAULT_HOST",
@@ -346,5 +419,6 @@ __all__ = [
     "pull_model",
     "required_memory_gb",
     "setup_model",
+    "setup_runtime",
     "verify_tags",
 ]

@@ -1207,7 +1207,7 @@ def native_checks(repo_root: str | None) -> list[Check]:
     it have the model. A missing endpoint is a warning (those profiles are
     optional); a profile with no endpoint at all is a failure, since it can
     never run."""
-    from brindle.native import runner
+    from brindle.native import runner, serve
     from brindle.profiles import list_profiles
 
     out: list[Check] = []
@@ -1232,9 +1232,9 @@ def native_checks(repo_root: str | None) -> list[Check]:
             reachable.add((base_url, model))
             out.append(Check(OK if "is available" in detail else WARN, f"model {model}", f"{base_url}: {detail} (for {who})"))
         else:
-            out.append(Check(WARN, f"model {model}",
-                             f"{base_url} {detail}: only needed for {who}. For Ollama: "
-                             f"`ollama serve`, then `ollama pull {model}`"))
+            hint = ("Run `brindle -s`, then use the workers screen to set up the local runtime."
+                    if serve.is_llama(base_url) else f"For Ollama: `ollama serve`, then `ollama pull {model}`")
+            out.append(Check(WARN, f"model {model}", f"{base_url} {detail}: only needed for {who}. {hint}"))
     # Ollama silently drops the start of a conversation that outgrows its context.
     # Group profiles by endpoint to avoid duplicate warnings.
     endpoint_profiles: dict[tuple[str, str], list[tuple[object, runner.Endpoint]]] = {}

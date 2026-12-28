@@ -272,6 +272,9 @@ class RepoConfig:
     # brindle started is stopped again when the last session closes. Set
     # false to never start or preload one.
     local_models: bool = True
+    local_runtime: bool | None = None
+    local_runtime_context_tokens: int | None = None
+    local_runtime_parallel: int = 1
     delete_merged_branches: bool = True  # removing a worktree deletes its branch once fully merged into its base
     shared_cargo_target: bool = True   # worktrees share one CARGO_TARGET_DIR per repo (see brindle.build_caches)
     delete_pushed_branches: bool = False  # delete the origin branch brindle pushed once its PR merged
@@ -572,6 +575,7 @@ def load_repo_config(repo_root: str | Path, *, user_only: bool = False, branch: 
                 "review_rounds", "review_stall_stop", "review_start_delay", "fable_escalation", "fable_for_design_only", "goal_audit", "fast_path", "phase_prs",
                 "supervisor_state", "supervisor_restart_tokens", "prompt_cache_prefix", "overlap",
                 "overlap_granularity", "coordinator", "local_models", "merge_into",
+                "local_runtime", "local_runtime_context_tokens", "local_runtime_parallel",
                 "auto_merge_default_branch", "auto_merge_session_prs", "delete_merged_branches", "shared_cargo_target", "delegation", "max_weight", "sidebar", "pr_footer", "plan_first", "learning",
                 "learning_candidates", "limit_cooldown_minutes", "message_delivery", "permission_policy",
                 "permission_hold_seconds", "permission_supervisor_hold_seconds",

@@ -432,11 +432,7 @@ class Client:
         from brindle.native import serve
 
         if serve.is_llama(self.endpoint.base_url):
-            try:
-                key = serve.llama_key()
-            except OSError:
-                raise CredentialError(self.endpoint.api) from None
-            if key:
+            if key := serve.llama_credentials(self.endpoint.api):
                 h["Authorization"] = f"Bearer {key}"
         return h
 
