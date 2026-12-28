@@ -905,19 +905,21 @@ const unsharedClient = (plan: Plan) => ({
   removePlanPerson: async () => plan, removePlanScope: async () => plan,
 });
 
-it("moves back a never-shared plan marked shipped", async () => {
-  const shipped = atPhase(doc(1, "Workers run on your machine.", { state: "approved" }), "shipped");
-  let current = shipped;
-  const shipPlan = async (id: string, to: string) => {
-    if (id === shipped.id && to === "approved") current = atPhase(shipped, "building");
+it("marks a never-shared plan shipped, and moves it back", async () => {
+  const building = atPhase(doc(1, "Workers run on your machine.", { state: "approved" }), "building");
+  let current = building;
+  const shipPlan = async (id: string, to: string, version?: number | null) => {
+    if (to === "shipped" && version !== building.version?.version) throw new Error("not the version shown");
+    if (id === building.id) current = atPhase(building, to === "shipped" ? "shipped" : "building");
     return {};
   };
-  const client = { ...unsharedClient(shipped), plan: async () => current, shipPlan };
+  const client = { ...unsharedClient(building), plan: async () => current, shipPlan };
   render(<PlanReader client={client} visual={visual} onBack={() => {}} onChanged={() => {}} />);
 
+  fireEvent.click(await screen.findByTestId("plan-mark-shipped"));
   fireEvent.click(await screen.findByTestId("plan-move-back"));
 
-  await waitFor(() => expect(screen.queryByTestId("plan-move-back")).toBeNull());
+  await screen.findByTestId("plan-mark-shipped");
 });
 
 it.each([

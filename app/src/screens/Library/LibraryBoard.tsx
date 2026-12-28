@@ -21,7 +21,7 @@ import { useOpenRequests, type RequestsClient } from "../Chat/useOpenRequests";
 import { PlanRequest, planRequests, type PlanRequestClient } from "./PlanRequest";
 import { AskTeammate, type AskTeammateProps } from "./AskTeammate";
 import { applyMove, asksTeammate, BOARD_STAGES, cardMove, changedAgo, isAsBuilt, isPlanDoc, latestRows, needsYou, newestFirst, openItems, ORDER_COLUMNS, orderedColumn, signOffs, stageOf, taskProgress, versionLine, type BoardChannel, type CardMove, type DesignRecord, type DesignStage, type OrderColumn, type Queue } from "./libraryStages";
-import { archiveCall, Face, PlanArchiveAction, SignOffs, VersionTag, WorkItem, type PlanArchiveClient } from "./parts";
+import { archiveCall, Face, PlanArchiveAction, PlanShipAction, shipCall, SignOffs, VersionTag, WorkItem, type PlanArchiveClient } from "./parts";
 import { ProposalCard } from "./ProposalCard";
 import { useLibraryChat, type LibraryChat } from "./useLibraryChat";
 import { isMine, nameOf, needsFooter, OwnerLine, OwnershipActions, partsOf, ShippedBy, showsOwner, type Ownership } from "./PlanOwnership";
@@ -384,7 +384,11 @@ function Board({ docs, unavailable, localIds, queue, records: read, questionSour
   const owned = (d: AnalysisDoc) => {
     const record = records.get(d.id);
     const ownership = record?.design?.ownership;
-    const archive = archiveCall(d, archiveClient) ? <PlanArchiveAction doc={d} client={archiveClient} /> : undefined;
+    // A never-shared plan's Mark shipped is this Mac's, unless the Library already offers the same move.
+    const ship = shipCall(d, archiveClient);
+    const shipHere = !!ship && !(means && ownership?.can?.move?.includes(ship.to));
+    const archive = shipHere || archiveCall(d, archiveClient)
+      ? <>{shipHere && <PlanShipAction doc={d} client={archiveClient} />}<PlanArchiveAction doc={d} client={archiveClient} /></> : undefined;
     if (!means || !ownership) return { footer: archive };
     // Only an approved, building or shipped plan has an owner to show; any other keeps the actions `can` allows.
     const stage = stageOf(d.id, queue, record);

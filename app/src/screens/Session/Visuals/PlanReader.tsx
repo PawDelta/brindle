@@ -723,7 +723,7 @@ function DesignDocBody({ source, author, teammate: receivedTeammate, plan: recei
   const threads = useMemo(() => plan.threads ?? [], [plan.threads]);
   const sharedFiles = useMemo(() => overlaps(plan), [plan]);
   const [picks, setPicks] = useState<Record<string, string>>({});
-  const [sending, setSending] = useState<"approve" | "changes" | "cancel" | "move-back" | Step | null>(null);
+  const [sending, setSending] = useState<"approve" | "changes" | "cancel" | "mark-shipped" | "move-back" | Step | null>(null);
   /* The plan whose discarded draft the Library (an older one) still holds open, until a new draft is started. */
   const [draftKeptThere, setDraftKeptThere] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
@@ -1824,23 +1824,30 @@ function DesignDocBody({ source, author, teammate: receivedTeammate, plan: recei
       discard={discardDraft && <LoadingButton className={button} busy={sending === "discard"} disabled={!!historical || busy} data-testid="plan-discard-draft"
         data-again="discard" onClick={() => void discardDraft()}>Discard draft</LoadingButton>} />
   );
-  // Marked shipped, never shared: moved back from here (a shared plan's is on its ownership strip).
-  const moveBack = async () => {
+  // Never shared: marked shipped, or moved back, from here (a shared plan's is on its ownership strip).
+  const ship = async (to: "approved" | "shipped") => {
     if (historical || readOnly || !client?.shipPlan) return;
-    failedControl.current = "move-back";
-    setSending("move-back");
+    const control = to === "shipped" ? "mark-shipped" : "move-back";
+    failedControl.current = control;
+    setSending(control);
     const now = await send(async () => {
-      await client.shipPlan!(receivedPlan.id, "approved");
+      await client.shipPlan!(receivedPlan.id, to, to === "shipped" ? receivedPlan.version?.version : undefined);
       return client.plan(receivedPlan.id);
     });
     if (alive.current) setSending(null);
     if (now) libraryChanged();    // the plan's card moves too
   };
-  const shippedBanner = builds && !teammate && !receivedPlan.shared && phase === "shipped" && client?.shipPlan && (
+  const shippable = builds && !teammate && !receivedPlan.shared && !!client?.shipPlan;
+  const shippedBanner = shippable && ["open", "approved", "closed"].includes(receivedPlan.state) && (phase === "approved" || phase === "building") ? (
+    <div className="font-sans text-[12.5px]">
+      <LoadingButton className={button} busy={sending === "mark-shipped"} disabled={!!historical || busy} data-testid="plan-mark-shipped"
+        data-again="mark-shipped" onClick={() => void ship("shipped")}>Mark shipped</LoadingButton>
+    </div>
+  ) : shippable && phase === "shipped" && (
     <div className="flex flex-wrap items-center gap-2 font-sans text-[12.5px] text-ink-2">
       <span>Marked shipped.</span>
       <LoadingButton className={button} busy={sending === "move-back"} disabled={!!historical || busy} data-testid="plan-move-back"
-        data-again="move-back" onClick={() => void moveBack()}>Undo shipped</LoadingButton>
+        data-again="move-back" onClick={() => void ship("approved")}>Undo shipped</LoadingButton>
     </div>
   );
   // An earlier version, read-only: what it is, and the way back to the current revision.

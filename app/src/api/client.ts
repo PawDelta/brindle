@@ -3436,7 +3436,7 @@ export class DaemonClient {
   }
 
   /* Mark this machine's plan shipped, or move it back, by its plan id (shared or not): the Inbox's
-     "Ready to ship?", and Undo shipped in the reader of a never-shared one.
+     "Ready to ship?", and a never-shared one's card and reader.
      `version`: the one the person was shown; refused when the plan has a newer one. */
   shipPlan(planId: string, to: "approved" | "shipped", version?: number | null) {
     return this.post<unknown>(`/plans/${encodeURIComponent(planId)}/ship`, { to, ...(version != null ? { version } : {}) });

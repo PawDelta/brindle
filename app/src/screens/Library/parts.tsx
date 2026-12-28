@@ -12,7 +12,7 @@ import type { DesignRecord, DesignStage, VersionLine } from "./libraryStages";
 import { isAsBuilt, signOffs, taskProgress } from "./libraryStages";
 import { useWho } from "./people";
 
-export type PlanArchiveClient = Partial<Pick<DaemonClient, "archivePlan" | "unarchivePlan" | "archiveDoc" | "unarchiveDoc">>;
+export type PlanArchiveClient = Partial<Pick<DaemonClient, "archivePlan" | "unarchivePlan" | "archiveDoc" | "unarchiveDoc" | "shipPlan">>;
 
 /* What a row's Archive (or Unarchive) button does, if it has one: a Library doc's archive is the
    server's (the daemon falls back to this device's); a local draft's, or a doc's without a server
@@ -26,29 +26,51 @@ export function archiveCall(doc: AnalysisDoc, client?: PlanArchiveClient): (() =
   return id && action ? () => action.call(client, id) : null;
 }
 
+/* Mark shipped, or Undo shipped, for this Mac's own never-shared plan: approved or building, or marked
+   shipped. A shared plan's is the Library's to allow (PlanOwnership). */
+export function shipCall(doc: AnalysisDoc, client?: PlanArchiveClient): { to: "approved" | "shipped"; run: () => Promise<unknown> } | null {
+  const id = doc.local_plan_id;
+  const phase = doc.draft ? (doc.draft.shared ? undefined : doc.draft.phase) : doc.plan_phase;
+  if (!id || doc.archived || !client?.shipPlan) return null;
+  if (phase === "shipped") return { to: "approved", run: () => client.shipPlan!(id, "approved") };
+  if (phase !== "approved" && phase !== "building") return null;
+  // A draft row's version is this Mac's own; a saved copy's is the Library's count, which isn't the plan's.
+  return { to: "shipped", run: () => client.shipPlan!(id, "shipped", doc.draft ? doc.latest_version : undefined) };
+}
+
 export function PlanArchiveAction({ doc, client }: { doc: AnalysisDoc; client?: PlanArchiveClient }) {
+  const call = archiveCall(doc, client);
+  return call && <CardAction label={doc.archived ? "Unarchive" : "Archive"} call={call} failed="Could not update the archive status." />;
+}
+
+export function PlanShipAction({ doc, client }: { doc: AnalysisDoc; client?: PlanArchiveClient }) {
+  const ship = shipCall(doc, client);
+  return ship && <CardAction name={`ship-${ship.to}`} label={ship.to === "shipped" ? "Mark shipped" : "Undo shipped"} call={ship.run}
+    failed={ship.to === "shipped" ? "Could not mark the plan shipped." : "Could not undo shipped."} />;
+}
+
+/* A quiet button on a row or card that changes the plan, then has the Library read again. */
+function CardAction({ name, label, call, failed }: { name?: string; label: string; call: () => Promise<unknown>; failed: string }) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const call = archiveCall(doc, client);
-  if (!call) return null;
 
   async function change() {
-    if (busy || !call) return;
+    if (busy) return;
     setBusy(true);
     setError(null);
     try {
       await call();
       libraryChanged();
     } catch (e) {
-      setError(e instanceof Error ? plain(e.message) : "Could not update the archive status.");
+      setError(e instanceof Error ? plain(e.message) : failed);
     } finally {
       setBusy(false);
     }
   }
 
   return <>
-    <button type="button" className={`${quiet} relative z-1 !px-2 !py-0.5 text-xs`} disabled={busy} onClick={() => void change()}>
-      {doc.archived ? "Unarchive" : "Archive"}
+    <button type="button" data-action={name} className={`${quiet} relative z-1 !px-2 !py-0.5 text-xs`} disabled={busy} onClick={() => void change()}>
+      {label}
     </button>
     {error && <span role="alert" className="text-xs text-fail">{error}</span>}
   </>;
