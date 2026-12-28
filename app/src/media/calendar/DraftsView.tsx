@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import type { DaemonClient } from "../../api/client";
 import { DaemonError } from "../../api/errors";
 import { PageHeader } from "../../components/PageHeader";
@@ -10,33 +10,54 @@ import type { CalPost } from "./types";
 
 /* Drafts: posts saved but not scheduled, soonest first. A row, or its Edit, opens the draft in Write a post. */
 
-export function DraftsView({ posts, onOpen, onWrite, client, onDraft }: {
+type Drafting = { busy: string; errors: Record<string, string> };
+function draftingState() {
+  let state: Drafting = { busy: "", errors: {} };
+  const listeners = new Set<() => void>();
+  return {
+    get: () => state,
+    subscribe: (listener: () => void) => { listeners.add(listener); return () => { listeners.delete(listener); }; },
+    set: (next: Drafting) => { state = next; listeners.forEach((listener) => listener()); },
+  };
+}
+const draftingByClient = new WeakMap<DaemonClient, ReturnType<typeof draftingState>>();
+const noClient = draftingState();
+function stateFor(client?: DaemonClient | null) {
+  if (!client) return noClient;
+  let state = draftingByClient.get(client);
+  if (!state) { state = draftingState(); draftingByClient.set(client, state); }
+  return state;
+}
+
+export function DraftsView({ posts, onOpen, onWrite, client, onDraft, onChanged }: {
   posts: CalPost[]; onOpen(id: string): void; onWrite(): void; client?: DaemonClient | null;
   onDraft(text: string, sourceItemIds: string[]): Promise<void>;
+  onChanged?(): void;
 }) {
   const [items, setItems] = useState<Awaited<ReturnType<DaemonClient["unpostedMediaItems"]>>["items"]>([]);
-  const [busy, setBusy] = useState("");
-  const [errors, setErrors] = useState<Record<string, string>>({});
-  const working = useRef(false);
+  const shared = useMemo(() => stateFor(client), [client]);
+  const { busy, errors } = useSyncExternalStore(shared.subscribe, shared.get);
+  const previousBusy = useRef(busy);
+  useEffect(() => {
+    if (previousBusy.current && !busy) onChanged?.();
+    previousBusy.current = busy;
+  }, [busy, onChanged]);
   useEffect(() => {
     let current = true;
     if (client) client.unpostedMediaItems().then((data) => { if (current) setItems(data.items); }, () => {});
     return () => { current = false; };
-  }, [client, posts]);
+  }, [client, posts, busy]);
   const draft = async (item: typeof items[number]) => {
-    if (!client || working.current) return;
-    working.current = true;
-    setBusy(item.id);
-    setErrors((old) => ({ ...old, [item.id]: "" }));
+    if (!client || shared.get().busy) return;
+    shared.set({ busy: item.id, errors: { ...shared.get().errors, [item.id]: "" } });
     try {
       const answer = await client.draftFromMediaSource(item.sourceId, item.id);
       await onDraft(answer.text, answer.sourceItemIds);
       setItems((old) => old.filter((row) => row.id !== item.id));
     } catch (error) {
-      setErrors((old) => ({ ...old, [item.id]: error instanceof DaemonError ? error.message : "Encore could not draft from that just now." }));
+      shared.set({ ...shared.get(), errors: { ...shared.get().errors, [item.id]: error instanceof DaemonError ? error.message : "Encore could not draft from that just now." } });
     } finally {
-      working.current = false;
-      setBusy("");
+      shared.set({ ...shared.get(), busy: "" });
     }
   };
   const drafts = posts.filter((p) => p.status === "draft").sort((a, b) => `${a.date} ${firstTime(a)}`.localeCompare(`${b.date} ${firstTime(b)}`));
@@ -89,15 +110,15 @@ export function DraftsView({ posts, onOpen, onWrite, client, onDraft }: {
           </ul>
         )}
         {items.length > 0 && <section className="mt-10">
-          <h2 className="mb-3 text-[15px] font-medium">Not posted about yet</h2>
+          <div className="mb-3"><SectionHead>Not posted about yet</SectionHead></div>
           <ul className={`${CARD} space-y-0.5 p-2`}>
             {items.map((item) => <li key={item.id} className="flex items-center gap-3 px-4 py-3.5">
               <span className="min-w-0 flex-1">
-                <span className="block truncate text-sm font-medium">{item.title}</span>
-                <span className="block text-[13px] text-ink-2">{errors[item.id] || item.reason || `${item.sourceName}, ${dayLabel(item.date.slice(0, 10))}`}</span>
+                <span id={`source-item-${item.id}`} className="block truncate text-sm font-medium">{item.title}</span>
+                <span role={errors[item.id] ? "alert" : undefined} className="block text-[13px] text-ink-2">{errors[item.id] || item.reason || `${item.sourceName}, ${new Date(item.date).toLocaleDateString(undefined, { year: "numeric", month: "short", day: "numeric" })}`}</span>
               </span>
               {!item.reason && (busy === item.id ? <span className="text-sm text-ink-2">Writing…</span> :
-                <button type="button" className={button} disabled={!!busy} onClick={() => void draft(item)}>
+                <button type="button" aria-describedby={`source-item-${item.id}`} className={button} disabled={!!busy} onClick={() => void draft(item)}>
                   <SparkleIcon size={14} /> Draft with Encore
                 </button>)}
             </li>)}

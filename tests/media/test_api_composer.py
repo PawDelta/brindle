@@ -53,6 +53,26 @@ def test_unposted_source_items_are_listed_and_drafted_one_at_a_time(api, monkeyp
     item = api('GET', '/v1/media/composer/unposted').json()['items'][0]
     assert item['reason']
     assert api('POST', '/v1/media/sources/s/draft', json={'itemId': 'one'}).status_code == 409
+    with closing(MediaStore()) as store:
+        store.conn.execute('UPDATE media_sources SET rule_json = ?',
+                           (json.dumps({'text': 'Numbers only', 'mode': 'quote_freely',
+                                        'exclusions': ['all_but_numbers']}),))
+        store.conn.execute("UPDATE media_source_items SET title = 'Secret 42' WHERE id = 'one'")
+        store.conn.commit()
+    assert api('GET', '/v1/media/composer/unposted').json()['items'][0]['title'] == '42'
+    with closing(MediaStore()) as store:
+        store.conn.execute("INSERT INTO media_accounts (id, platform, handle, created_at) VALUES ('a', 'x', 'a', '2026-01-01')")
+        store.conn.execute("INSERT INTO media_drafts (id, account_id, platform, kind, text, source_item_ids_json, "
+                           "stakes, state, content_hash, created_at, updated_at) "
+                           "VALUES ('d', 'a', 'x', 'post', 'x', '[\"one\"]', 'low', 'sent', 'h', '2026-01-01', '2026-01-01')")
+        store.conn.execute("INSERT INTO media_source_items (id, source_id, external_id, kind, title, text, visibility, fetched_at) "
+                           "VALUES ('email', 's', 'email', 'page', 'Email', 'text', 'public', '2026-01-01')")
+        store.conn.execute("INSERT INTO media_email_accounts (id, provider, created_at) VALUES ('mail', 'local', '2026-01-01')")
+        store.conn.execute("INSERT INTO media_email_drafts (id, account_id, subject, blocks_json, source_item_ids_json, "
+                           "state, content_hash, created_at, updated_at) VALUES "
+                           "('e', 'mail', 'subject', '[]', '[\"email\"]', 'awaiting_approval', 'h', '2026-01-01', '2026-01-01')")
+        store.conn.commit()
+    assert api('GET', '/v1/media/composer/unposted').json()['items'] == []
 
 
 def test_networks_answer_from_the_engine_table_so_a_new_network_needs_no_app_change(api, monkeypatch):

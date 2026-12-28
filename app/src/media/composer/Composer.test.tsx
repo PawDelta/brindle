@@ -595,7 +595,7 @@ it("Draft with Encore on the Drafts screen saves a draft and stays on the list",
   expect(daemon.mediaCalendarWrites[0].input.sourceItemIds).toHaveLength(1);
 });
 
-it.each(["draftFromMediaSource", "saveMediaCalendarDraft"] as const)("a source draft held at %s does not open the editor once the person has moved on", async (step) => {
+it.each(["draftFromMediaSource", "saveMediaCalendarDraft"] as const)("a source draft held at %s stays in progress after navigation", async (step) => {
   const daemon = new FakeDaemon();
   daemon.mediaOn = true;
   daemon.mediaSourceDraft = () => "A first post from the blog.";
@@ -608,17 +608,25 @@ it.each(["draftFromMediaSource", "saveMediaCalendarDraft"] as const)("a source d
     return real(...args);
   }) as never);
   const save = vi.spyOn(client, "saveMediaCalendarDraft");
-  function Shell({ visit }: { visit: number }) {
+  function Shell({ view }: { view: "drafts" | "calendar" }) {
     const calendar = useCalendar(client, true);
-    return <CalendarArea view="drafts" calendar={calendar} visit={visit} />;
+    return <CalendarArea view={view} calendar={calendar} visit={0} />;
   }
-  const { rerender } = render(<Shell visit={0} />);
+  const { rerender } = render(<Shell view="drafts" />);
   fireEvent.click(await screen.findByRole("button", { name: "Draft with Encore" }));
   await waitFor(() => expect(waiting).toHaveBeenCalled());
-  rerender(<Shell visit={1} />);
+  rerender(<Shell view="calendar" />);
+  rerender(<Shell view="drafts" />);
+  expect(await screen.findByText("Writing…")).toBeTruthy();
+  expect(screen.queryByRole("button", { name: "Draft with Encore" })).toBeNull();
+  rerender(<></>);
+  rerender(<Shell view="drafts" />);
+  expect(await screen.findByText("Writing…")).toBeTruthy();
+  expect(screen.queryByRole("button", { name: "Draft with Encore" })).toBeNull();
   release();
   await waitFor(() => expect(save).toHaveBeenCalled());
   await act(async () => { await save.mock.results[0].value; });
+  await screen.findAllByText("A first post from the blog.");
   expect(screen.queryByRole("textbox", { name: "Post text" })).toBeNull();
 });
 

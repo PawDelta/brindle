@@ -495,6 +495,8 @@ def source_post(store: MediaStore, source_id: str, platform: Platform, *, voice:
         "ORDER BY COALESCE(i.published_at, i.fetched_at) DESC, i.rowid",
         (source_id, item_id, item_id),
     ).fetchall()
+    if item_id is not None and not rows:
+        return "This source item is unavailable."
     events, now = _events(store), clock.now()
     for row in rows:
         source = _evidence(row, events, now)
