@@ -725,30 +725,32 @@ def _with_session_context(db: DB, items: list[InboxItemDTO]) -> list[InboxItemDT
 
 
 def _review_failures(db: DB, items: list[InboxItemDTO], hidden: set[str]) -> list[InboxItemDTO]:
-    failures: dict[tuple, list[InboxItemDTO]] = {}
-    escalations = {(i.workspace_id, i.reason.removeprefix("needs you: ")): i for i in items
-                   if i.kind == "review" and i.reason.startswith("needs you: ")}
-    for item in items:
-        key = item.workspace_id, item.detail
-        if item.kind == "failed" and key in escalations:
-            failures.setdefault(key, []).append(item)
+    represented = set()
     replacements = {}
-    for key, rows in failures.items():
-        review = escalations[key]
-        rows.sort(key=lambda i: (float(i.request_id or 0), i.agent_id or ""))
-        occurrences = [review.model_copy(update={"request_id": json.dumps([i.agent_id, i.request_id])}) for i in rows]
+    for review in items:
+        if review.kind != "review" or not review.workspace_id or not review.reason.startswith("needs you: "):
+            continue
+        reason = review.reason.removeprefix("needs you: ")
+        # The pipeline still reports failed reviewer attempts after the sweep closes their panes.
+        rows = sorted((a for a in db.list_agents(review.workspace_id)
+                       if a.mode == "review" and a.failed_why == f"review: {reason}"),
+                      key=lambda a: (a.created_at, a.id))
+        if not rows:
+            continue
+        represented.update(a.id for a in rows)
+        latest = rows[-1]
+        replacements[id(review)] = review.model_copy(update={"request_id": json.dumps([latest.id, str(latest.created_at)])})
         # The unversioned dismissal belongs to the oldest known failure, never to each subsequent one.
         legacy = _dismiss_key(review)
         if legacy in hidden:
-            prior = _dismiss_key(occurrences[0])
+            first = rows[0]
+            prior = _dismiss_key(review.model_copy(update={"request_id": json.dumps([first.id, str(first.created_at)])}))
             with db.writer.tx() as c:
                 if c.execute("DELETE FROM inbox_dismissed WHERE key = ?", (legacy,)).rowcount:
                     c.execute("INSERT OR IGNORE INTO inbox_dismissed (key) VALUES (?)", (prior,))
                 if c.execute("SELECT 1 FROM inbox_dismissed WHERE key = ?", (prior,)).fetchone():
                     hidden.add(prior)
-        replacements[id(review)] = occurrences[-1]
-    return [replacements.get(id(i), i) for i in items if not (
-        i.kind == "failed" and (i.workspace_id, i.detail) in failures)]
+    return [replacements.get(id(i), i) for i in items if i.kind != "failed" or i.agent_id not in represented]
 
 
 def _reconcile_rows(db: DB, items: list[InboxItemDTO], hidden: set[str], owner: str | None,

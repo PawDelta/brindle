@@ -1146,13 +1146,21 @@ def test_reviewer_failure_does_not_also_ask_to_review_the_worker(db, tmp_path):
     # Existing installations already stored this Done without an occurrence.
     db.conn.execute("DELETE FROM inbox_dismissed WHERE key=?", (inbox._dismiss_key(first),))
     inbox.dismiss_item(db, first.model_copy(update={"request_id": None}).to_json())
+    db.update_agent("reviewer", status="done", dismissed_at=3)
+    reviewer = snapshot[0]["agents"].pop()
+    snapshot[0]["review_state"] = pipeline.review_state(db, ws, head_reader=lambda: "head1")
     assert cards() == []
-    db.add_agent(Agent("new-reviewer", ws.id, "developer", "claude", "worker", "review", "failed", "", None, 2))
+    db.add_agent(Agent("new-reviewer", ws.id, "developer", "claude", "worker", "review", "failed", "", None, 4))
     db.update_agent("new-reviewer", review_sha="head1", failed_why="review: No reviewer could start.")
-    snapshot[0]["agents"].append({**snapshot[0]["agents"][-1], "id": "new-reviewer"})
+    snapshot[0]["agents"].append({**reviewer, "id": "new-reviewer"})
     [latest] = cards()
     assert (latest.kind, latest.agent_id) == ("review", "worker")
     assert latest.request_id != first.request_id
+    inbox.dismiss_item(db, latest.to_json())
+    db.update_agent("new-reviewer", status="done", dismissed_at=5)
+    snapshot[0]["agents"].pop()
+    snapshot[0]["review_state"] = pipeline.review_state(db, ws, head_reader=lambda: "head1")
+    assert cards() == []
 
 
 @pytest.mark.parametrize("mode, owns", [
