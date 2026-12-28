@@ -291,16 +291,22 @@ def _folder(command, env_file, why, decision="ask"):
     _folder("cd ../other && scp -r . host:/srv", "../other/.env", "scp, from the folder a cd leads to"),
     _folder("rsync -az $SRC host:/srv", ".env", "a source only the run knows"),
     _folder("rsync -a ./ host:/srv --bwlimit 100", ".env", "an option's value after the destination"),
+    _folder("rsync -a ./ host:/srv --stop-after 10", ".env", "an option not known to take a value or not"),
     _folder("rsync -aL ./ host:/srv", "../other/.env", "a link to a .env, copied as the file"),
+    _folder("rsync -a --copy-links ./ host:/srv", "../other/.env", "a link through a .env that is itself a link"),
     _folder("rsync -a --delete --exclude='.env*' ./ host:/srv", ".env", "every .env is left out", "allow"),
     _folder("rsync -a host:/srv/ ./", ".env", "a pull sends nothing", "allow"),
+    _folder("rsync -a host:/srv/ ./ --bwlimit 100", ".env", "a pull with an option's value after it", "allow"),
 ])
 def test_env_upload_of_a_folder_holding_one(ws, command, env_file, decision):
     path = os.path.join(ws.path, env_file)
     os.makedirs(os.path.dirname(path), exist_ok=True)
     with open(path, "w") as f:
         f.write("KEY=x")
-    if "-aL" in command:
+    if "--copy-links" in command:    # the .env is a link to a plainly named file
+        os.rename(path, os.path.join(os.path.dirname(path), "plain"))
+        os.symlink("plain", path)
+    if "-aL" in command or "--copy-links" in command:
         os.symlink(path, os.path.join(ws.path, "config"))
     permissions.apply_preset("autonomous")
     assert decide(bash(ws, command)).decision == decision

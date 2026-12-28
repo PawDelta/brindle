@@ -7550,8 +7550,12 @@ _ENV_OUTPUT_OPTIONS = {"curl": re.compile(r"-[sSfLkvOgINiJq#]*o|--output"),
 # What copies a folder to another host: the letters of its options that take a value, and what makes it recurse.
 _ENV_TREE_COPIERS = {"rsync": ("efBMT@", re.compile(r"-[^-efBMT@]*[rad]|--(?:recursive|archive|dirs|files-from)\b")),
                      "scp": ("cDFiJloPSX", re.compile(r"-[^-cDFiJloPSX]*r"))}
-# rsync's common long options that take no value (--no-... too). Any other may take the word
-# after it, so where one is, no word is known to be the destination.
+# rsync's common long options that take a value, and those that take none (--no-... too).
+# Any other may take the word after it, so where one is, no word is known to be the destination.
+_RSYNC_VALUED = frozenset("""--exclude --include --filter --exclude-from --include-from --files-from --rsh
+    --rsync-path --bwlimit --timeout --contimeout --port --password-file --max-size --min-size --max-delete
+    --chmod --chown --log-file --out-format --backup-dir --suffix --temp-dir --partial-dir --compare-dest
+    --copy-dest --link-dest --compress-level --block-size --modify-window""".split())
 _RSYNC_FLAGS = frozenset("""--verbose --quiet --checksum --archive --recursive --relative --update --inplace --append
     --dirs --mkpath --links --copy-links --copy-unsafe-links --safe-links --copy-dirlinks --keep-dirlinks --hard-links
     --perms --executability --acls --xattrs --owner --group --devices --specials --times --omit-dir-times --sparse
@@ -7670,10 +7674,22 @@ def _env_upload(command: str, depth: int = 0) -> tuple[bool, bool]:
     return sends or whole and named and _can_send(command), named
 
 
+def _leads_to_env_file(path: str) -> bool:
+    """Whether ``path``, or any link on the way to what it holds, is named as a .env file
+    (-L and scp send what a link leads to). A chain too long to follow may."""
+    for _ in range(40):    # as far as the system follows one
+        if _names_env_file(os.path.basename(path)):
+            return True
+        if not os.path.islink(path):
+            return False
+        path = os.path.join(os.path.realpath(os.path.dirname(path)), os.readlink(path))
+    return True
+
+
 def _holds_env_file(folder: str, excluded: list[str]) -> bool:
-    """Whether copying ``folder`` whole takes a .env file along: one is under it, by its name
-    or a link's target (-L and scp send what a link leads to), that no ``excluded`` name
-    pattern leaves out. A folder that can't be read through may."""
+    """Whether copying ``folder`` whole takes a .env file along: one is under it, by its own
+    name or a link's, that no ``excluded`` name pattern leaves out. A folder that can't be
+    read through may."""
     def left_out(name: str, is_folder: bool) -> bool:
         return any(fnmatch.fnmatchcase(name, pattern.rstrip("/"))
                    for pattern in excluded if is_folder or not pattern.endswith("/"))
@@ -7689,9 +7705,7 @@ def _holds_env_file(folder: str, excluded: list[str]) -> bool:
             if seen > _ENV_TREE_LIMIT:
                 return True
             for name in files:
-                path = os.path.join(root, name)
-                sent = os.path.realpath(path) if os.path.islink(path) else name
-                if not left_out(name, False) and (_names_env_file(name) or _names_env_file(sent)):
+                if not left_out(name, False) and _leads_to_env_file(os.path.join(root, name)):
                     return True
     except OSError:
         return True
@@ -7715,8 +7729,10 @@ def _copy_holds_env_file(words: list[str], places: list[str]) -> bool:
             recurses |= bool(recursive.match(word))
             if word.startswith("--"):
                 option, equals, value = word.partition("=")
-                if option == "--exclude":
-                    excluded.append(value if equals else next(args, ""))
+                if option in _RSYNC_VALUED:
+                    value = value if equals else next(args, "")
+                    if option == "--exclude":
+                        excluded.append(value)
                 elif not equals and option not in _RSYNC_FLAGS and not option.startswith("--no-"):
                     classified = False
                 filtered |= option in ("--include", "--include-from", "--filter")
