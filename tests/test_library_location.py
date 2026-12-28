@@ -89,16 +89,19 @@ def test_local_mode_approval_is_listed_and_nothing_is_sent(db, session, remote, 
     linked_doc = {"doc_id": "shared", "kind": "feature", "can_edit": True, "can_comment": True, "latest_version": None}
     remote.routes[MINE] = [(200, {"docs": [linked_doc]})]
     assert _get(path, AUTH, "drafts=true")[1]["docs"] == [
-        dict(linked_doc, kind="design", plan_repo=repo, local_plan_id=p["id"]),
+        dict(linked_doc, kind="design", plan_repo=repo, local_plan_id=p["id"], local_archived_versions=[]),
     ]
     with db.tx() as c:
-        c.execute("INSERT INTO plan_versions (plan_id, version, rev, state, asked_by, asked_at, library_rev)"
-                  " VALUES (?, 6, ?, 'asking', 'person', 1, 5)", (p["id"], p["rev"]))
+        c.executemany("INSERT INTO plan_versions (plan_id, version, rev, state, asked_by, asked_at, library_rev)"
+                      " VALUES (?, ?, ?, ?, 'person', 1, ?)",
+                      [(p["id"], 3, p["rev"], "archived", 4), (p["id"], 6, p["rev"], "asking", 5)])
     [listed] = _get(path, AUTH, "drafts=true")[1]["docs"]
     assert (listed["latest_version"], listed["local_approval_number"]) == (None, 6)
+    assert listed["local_archived_versions"] == [{"version": 3, "rev": p["rev"], "state": "archived"}]
     remote.routes[MINE] = [(200, {"docs": [dict(linked_doc, latest_version=8)]})]
     [listed] = _get(path, AUTH, "drafts=true")[1]["docs"]
     assert (listed["latest_version"], listed["local_approval_number"]) == (8, 6)
+    assert [v["version"] for v in listed["local_archived_versions"]] == [3]
     remote.routes[MINE] = [(200, {"docs": [linked_doc]})]
     with db.tx() as c:
         c.execute("UPDATE plan_shares SET owner='other' WHERE plan_id=?", (p["id"],))

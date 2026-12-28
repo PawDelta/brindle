@@ -47,16 +47,21 @@ it("a row whose list knows a newer version than its detail says so, and no other
   expect(rowOf("current").querySelector("[data-state=newer-pending]")).toBeNull();
 });
 
-it.each([null, 8])("shows the local approval number when the Library reports version %s", (remoteNumber) => {
-  const local = { ...plan("mine"), ...listedDoc({ doc_id: "mine", latest_version: remoteNumber, local_approval_number: 6 }) };
+it.each([null, 8])("shows the local approval number and opens the local archive when the Library reports version %s", (remoteNumber) => {
+  const local = { ...plan("mine"), ...listedDoc({ doc_id: "mine", latest_version: remoteNumber, local_approval_number: 6,
+    local_archived_versions: [{ version: 3, rev: 5, state: "archived" }] }) };
   const detail: DesignRecord = remoteNumber === null
     ? { design: { versions: [] } }
-    : { design: { latest_version: remoteNumber, versions: [{ version: remoteNumber, rev: 10, state: "asking" }] } };
+    : { design: { latest_version: remoteNumber, versions: [{ version: 2, rev: 4, state: "archived" }, { version: remoteNumber, rev: 10, state: "asking" }] } };
   const docs = remoteNumber === null ? [local] : [local, plan("old-copy", 7, "mine")];
-  renderList(docs, new Map([[local.id, detail]]));
+  const onOpen = renderList(docs, new Map([[local.id, detail]]));
   expect(rowOf("old-copy")).toBeNull();
   expect(rowOf(local.id).querySelector("[data-field=version] [data-version]")?.getAttribute("data-version")).toBe("6");
   expect(rowOf(local.id).querySelector("[data-state=newer-pending]")).toBeNull();
+  const archived = [...rowOf(local.id).querySelectorAll<HTMLElement>("[data-archived-version]")];
+  expect(archived.map((row) => row.dataset.archivedVersion)).toEqual(["3"]);
+  fireEvent.click(within(archived[0]).getByRole("button"));
+  expect(onOpen).toHaveBeenCalledWith(local.id, false, { version: 3, readOnly: true });
 });
 
 const signedIn = (sub: string) => ({ on: true, org: "org_a", link: "live" as const, me: { sub }, conversations: [] });

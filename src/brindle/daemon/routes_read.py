@@ -1559,7 +1559,7 @@ def _local_plan_drafts(db: DB, session: str | None, listed: set | None, shared_c
 
 
 def _with_plan_repos(db: DB, docs: list[dict], repo: str | None) -> list[dict]:
-    """Place saved plans in the Library with their repo, linked local approval number,
+    """Place saved plans in the Library with their repo, linked local approval and archive numbers,
     a never-shared one's build phase and any delete action, omitting empty closed drafts."""
     from brindle import identity_lock, plans
     from brindle.pro import shared_docs
@@ -1572,7 +1572,8 @@ def _with_plan_repos(db: DB, docs: list[dict], repo: str | None) -> list[dict]:
     rows = db.conn.execute(
         "SELECT p.id, p.root_id, p.state, p.rev, v.repo_root, s.doc_id AS shared_id, s.owner, s.access_refused,"
         " p.library_doc_id, p.rev>0 AND a.id IS NULL AS retained,"
-        " (SELECT MAX(pv.version) FROM plan_versions pv WHERE pv.plan_id=p.id) AS local_version,"
+        " (SELECT json_group_array(json_object('version', pv.version, 'rev', pv.rev, 'state', 'archived'))"
+        " FROM plan_versions pv WHERE pv.plan_id=p.id) AS local_versions,"
         " (SELECT state FROM plan_versions pv WHERE pv.plan_id=p.id ORDER BY version DESC LIMIT 1) AS phase,"
         " s.plan_id IS NOT NULL OR EXISTS (SELECT 1 FROM plan_unshares u WHERE u.doc_id=p.library_doc_id) AS sharing"
         " FROM plans p"
@@ -1586,12 +1587,13 @@ def _with_plan_repos(db: DB, docs: list[dict], repo: str | None) -> list[dict]:
         {"docs": json.dumps([d["doc_id"] for d in docs]), "refs": json.dumps(list({ref for ref, _ in sources.values()}))},
     ).fetchall()
     hidden = plans.hidden_kept_plans(db, [r["id"] for r in rows])
+    # Select the same origin as the reader before refusing a hidden or inaccessible copy.
+    links = [r for r in rows if r["shared_id"]]
     rows = [r for r in rows if r["id"] not in hidden]
     approved = {(r["id"], r["root_id"]): r for r in rows if r["state"] == "approved"}
     filed = {r["library_doc_id"]: r for r in approved.values() if r["library_doc_id"]}
     account = shared_docs.account() if any(r["retained"] for r in approved.values()) else None
     empty_closed = {(r["id"], r["root_id"]) for r in rows if r["state"] == "closed" and r["rev"] == 0}
-    links = [r for r in rows if r["shared_id"]]
     owner = None
     if links:
         try:
@@ -1611,12 +1613,16 @@ def _with_plan_repos(db: DB, docs: list[dict], repo: str | None) -> list[dict]:
         if row and row["shared_id"] == doc_id:
             row = None
         origin = shared.get(doc_id)
-        if origin and not origin["access_refused"]:
+        if origin and origin["id"] not in hidden and not origin["access_refused"]:
             row = origin
         if row and not identity_lock.locked_by(row["root_id"]):
             d = dict(d, plan_repo=row["repo_root"])
-            if row["local_version"] is not None and (row["shared_id"] is None or row is origin):
-                d["local_approval_number"] = row["local_version"]
+            if row["shared_id"] is None or row is origin:
+                versions = sorted(json.loads(row["local_versions"]), key=lambda version: version["version"], reverse=True)
+                if versions:
+                    d["local_approval_number"] = versions[0]["version"]
+                if row is origin:
+                    d["local_archived_versions"] = versions[1:]
             if row["shared_id"] is None and row["phase"] in (plans.V_BUILDING, plans.V_SHIPPED):
                 d["plan_phase"] = row["phase"]
             if (row["state"] == "approved" and row["retained"] and not row["sharing"] and not _listed_plan_shared(d)

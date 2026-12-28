@@ -105,7 +105,7 @@ export function versionLine(doc: AnalysisDoc, record?: DesignRecord | null): Ver
   const local = doc.local_approval_number;
   const latest = local ?? remoteLatest;
   const newerPending = local === undefined && shown !== undefined && listed !== undefined && listed > shown;
-  const archived = versions
+  const archived = doc.local_archived_versions ?? versions
     .filter((v) => remoteLatest !== null && latest !== null && v.version < Math.min(remoteLatest, latest) && v.state !== "withdrawn")
     .sort((a, b) => b.version - a.version);
   return { latest, newerPending, archived };

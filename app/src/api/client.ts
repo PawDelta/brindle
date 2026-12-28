@@ -977,6 +977,7 @@ interface WireListedDoc {
   version?: number;
   latest_version?: number | null;
   local_approval_number?: number;
+  local_archived_versions?: DesignVersion[];
   title?: string;
   summary?: string;
   kind?: string;
@@ -1051,6 +1052,8 @@ export interface AnalysisDoc {
   latest_version?: number | null;
   /* The approval number of this account's linked plan on this machine. */
   local_approval_number?: number;
+  /* Archived versions that open in the same linked plan's reader, by local version number. */
+  local_archived_versions?: DesignVersion[];
   created_at?: number;
   updated_at?: number;
   created_by?: string;
