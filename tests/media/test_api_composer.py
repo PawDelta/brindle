@@ -173,7 +173,9 @@ def test_a_draft_from_a_source_is_written_from_what_it_holds(api, monkeypatch):
 
 
 def test_a_source_draft_does_not_go_out_after_its_rule_tightens(api, monkeypatch):
-    later = FakeClock(datetime.now(timezone.utc) + timedelta(days=3))
+    day = (datetime.now(timezone.utc) + timedelta(days=3)).date().isoformat()
+    # past the post's day, and at midday: outside posting hours the queue defers before it rechecks anything
+    later = FakeClock((datetime.now(timezone.utc) + timedelta(days=10)).replace(hour=12))
     with closing(MediaStore()) as store:
         store.set_switch(True)
         store.conn.execute("INSERT INTO media_sources (id, kind, name, config_json, visibility, created_at) "
@@ -194,7 +196,7 @@ def test_a_source_draft_does_not_go_out_after_its_rule_tightens(api, monkeypatch
     monkeypatch.setattr(entry.ModelDraftWriter, "write",
                         lambda self, request: WriterOutput(request.quotable[0].text, Stakes.LOW))
     drafted = api("POST", "/v1/media/sources/s/draft", json={}).json()
-    first = {**drafted, "date": later.now().date().isoformat(), "status": "draft", "slots": []}
+    first = {**drafted, "date": day, "status": "draft", "slots": []}
     change("UPDATE media_sources SET rule_json = ?", json.dumps({"text": "Numbers only", "mode": "quote_freely",
                                                                   "exclusions": ["all_but_numbers"]}))
     assert api("POST", "/v1/media/calendar/drafts", json=first).status_code == 400
@@ -202,7 +204,7 @@ def test_a_source_draft_does_not_go_out_after_its_rule_tightens(api, monkeypatch
     refused = api("POST", "/v1/media/calendar/drafts", json=first)
     assert refused.status_code == 400
     change("UPDATE media_sources SET rule_json = NULL")
-    body = {"text": "Our new roast costs 42 dollars.", "date": later.now().date().isoformat(),
+    body = {"text": "Our new roast costs 42 dollars.", "date": day,
             "status": "draft", "slots": [{"accountId": "a"}]}
     assert api("POST", "/v1/media/calendar/drafts", json={**body, "sourceItemIds": drafted["sourceItemIds"]}).status_code == 400
     saved = api("POST", "/v1/media/calendar/drafts", json={**drafted, **body}).json()
@@ -226,7 +228,8 @@ def test_a_source_draft_does_not_go_out_after_its_rule_tightens(api, monkeypatch
                                                                   "exclusions": ["all_but_numbers"]}))
     with closing(MediaStore()) as store:
         assert queue.due(store, later) == []                                             # held at delivery
-        assert store.conn.execute("SELECT state FROM media_drafts").fetchone()[0] == "embargoed"
+        assert store.conn.execute("SELECT d.state FROM media_drafts d JOIN media_calendar_slots s "
+                                  "ON s.draft_id = d.id").fetchone()[0] == "embargoed"
     assert save("scheduled").status_code == 409                                          # and refused at scheduling
 
     # Drafting again from the source, under the rule it has now, lets the post go out.

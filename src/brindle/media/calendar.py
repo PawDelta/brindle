@@ -430,6 +430,11 @@ def save(store: MediaStore, post_id: str | None, body: dict, clock: Clock, *, la
             (post_id, revision, day, text, link or None, opening, json.dumps(details), stamp, launch_id),
         )
         email = body.get("email")
+        if status == "scheduled" and (required := tuple(details.get("sourceItemIds", ()))):
+            # before the email or any slot is queued, so every refusal reads as the source's
+            if any(source.rule_changed or not source.can_quote() for source in drafts.required_evidence(
+                    store, required, now, rule_snapshots=details.get("sourceRules", {}))):
+                raise SourceRefused("conflict", "The source this was drafted from no longer allows quoting it.", 409)
         if status == "scheduled" and email is not None:
             from brindle.media.batch import DraftConflict
             from brindle.media.email import delivery as email_delivery

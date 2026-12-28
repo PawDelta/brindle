@@ -4201,11 +4201,11 @@ export class DaemonClient {
     return this.post<MediaSource>("/media/sources", { address });
   }
 
-  /* A first version of a post from what the source holds. */
   unpostedMediaItems() {
     return this.get<{ items: { id: string; sourceId: string; sourceName: string; title: string; date: string; reason: string | null }[] }>("/media/composer/unposted");
   }
 
+  /* A first version of a post from what the source holds. */
   draftFromMediaSource(id: string, itemId?: string) {
     return this.post<SourceDraft>(`/media/sources/${encodeURIComponent(id)}/draft`, { itemId });
   }
