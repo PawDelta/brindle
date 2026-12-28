@@ -222,6 +222,7 @@ def test_a_share_for_feedback_adds_one_waiting_item(library, daemon):
     assert waiting() == ["ad_2"]
 
 
+@pytest.mark.variant("renaming a plan changes the share notification's title without creating a new share")
 def test_dismissed_share_stays_gone_when_its_plan_is_renamed(library, daemon):
     share = {"item_key": "shared:ad_feedback", "kind": "shared_with_you", "created_at": 40,
              "doc_id": "ad_feedback", "title": "A shared plan", "sender": ANA, "role": "comment"}

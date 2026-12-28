@@ -82,6 +82,7 @@ def test_items_lists_no_hook_request_the_answer_refuses(db, repo, claimed, regis
         HOLDS.drop_agent("w1")
 
 
+@pytest.mark.variant("an explicit request opens a blank draft before the supervisor publishes a proposal")
 def test_opening_a_requested_draft_settles_the_plan_offer(db, repo, monkeypatch):
     monkeypatch.setenv("BRINDLE_VISUALS", "1")
     ws = workspaces.create(db, str(repo), "feat/draft").workspace
@@ -95,6 +96,7 @@ def test_opening_a_requested_draft_settles_the_plan_offer(db, repo, monkeypatch)
     assert not plans.open_offer_id(db.get_autopilot("r1").plan_offer)
 
 
+@pytest.mark.variant("editing a goal's detail changes the offer payload without creating a new offer")
 def test_dismissed_plan_offer_stays_gone_when_goal_detail_changes(db, repo):
     ws = workspaces.create(db, str(repo), "feat/offer").workspace
     db.add_agent(Agent("r1", ws.id, "supervisor", "claude", None, "interactive", "idle", "@1", None, time.time()))

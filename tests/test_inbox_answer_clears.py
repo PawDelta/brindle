@@ -27,7 +27,8 @@ Enter to select · ↑/↓ to navigate · Esc to cancel
     pytest.param("worker_pane_failure", marks=pytest.mark.variant("a failed pane write must leave a queued copy for the asker")),
     pytest.param("menu", marks=pytest.mark.variant("a pane read can see the old menu after its answer was typed")),
     pytest.param("visual", marks=pytest.mark.variant("an answered visual can uncover the question it represented")),
-    "visual_dismissed",
+    pytest.param("visual_dismissed", marks=pytest.mark.variant(
+        "Inbox Done on a linked visual must hide the underlying question as well as the visual")),
     pytest.param("visual_new_question", marks=pytest.mark.variant("an older visual must leave a replacement question visible and open")),
     pytest.param("visual_unrelated", marks=pytest.mark.variant("an independent visual must leave a question that predates it open")),
     pytest.param("visual_legacy", marks=pytest.mark.variant("a persisted visual without a binding still answers an exact match")),
