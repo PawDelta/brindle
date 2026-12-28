@@ -21,10 +21,10 @@ import { useOpenRequests, type RequestsClient } from "../Chat/useOpenRequests";
 import { PlanRequest, planRequests, type PlanRequestClient } from "./PlanRequest";
 import { AskTeammate, type AskTeammateProps } from "./AskTeammate";
 import { applyMove, asksTeammate, BOARD_STAGES, cardMove, changedAgo, isAsBuilt, isPlanDoc, latestRows, needsYou, newestFirst, openItems, ORDER_COLUMNS, orderedColumn, signOffs, stageOf, taskProgress, versionLine, type BoardChannel, type CardMove, type DesignRecord, type DesignStage, type OrderColumn, type Queue } from "./libraryStages";
-import { archiveCall, Face, PlanArchiveAction, PlanShipAction, shipCall, SignOffs, VersionTag, WorkItem, type PlanArchiveClient } from "./parts";
+import { archiveCall, Face, ownPhase, PlanArchiveAction, PlanShipAction, SignOffs, VersionTag, WorkItem, type PlanArchiveClient } from "./parts";
 import { ProposalCard } from "./ProposalCard";
 import { useLibraryChat, type LibraryChat } from "./useLibraryChat";
-import { isMine, libraryShips, nameOf, needsFooter, OwnerLine, OwnershipActions, ownershipState, partsOf, ShippedBy, showsOwner, type Ownership } from "./PlanOwnership";
+import { isMine, nameOf, needsFooter, OwnerLine, OwnershipActions, partsOf, sharedInLibrary, ShippedBy, shipsHere, showsOwner, type Ownership } from "./PlanOwnership";
 import { BoardTaskWindow, type TaskClient, type TaskDraft } from "./BoardTaskWindow";
 import { givenName, useWho } from "./people";
 
@@ -383,14 +383,9 @@ function Board({ docs, unavailable, localIds, queue, records: read, questionSour
   }, [focus]);
   const owned = (d: AnalysisDoc) => {
     const record = records.get(d.id);
-    // A never-shared plan is marked shipped on this Mac, or on the Library when that has the mark or offers it:
-    // one of the two, never both.
-    const held = record?.design?.ownership;
-    const ship = shipCall(d, archiveClient);
-    const shipsHere = !!ship && !(held && libraryShips(held) && (ship.to === "shipped" || ownershipState(held) === "shipped"));
-    const ownership = shipsHere && held?.can ? { ...held, can: { ...held.can, move: [] } } : held;
-    const archive = shipsHere || archiveCall(d, archiveClient)
-      ? <>{shipsHere && <PlanShipAction doc={d} client={archiveClient} />}<PlanArchiveAction doc={d} client={archiveClient} /></> : undefined;
+    const { here, ownership } = shipsHere(ownPhase(d, archiveClient), record?.design?.ownership, sharedInLibrary(d));
+    const archive = here || archiveCall(d, archiveClient)
+      ? <span className="inline-flex flex-wrap items-center gap-1.5">{here && <PlanShipAction doc={d} client={archiveClient!} to={here} />}<PlanArchiveAction doc={d} client={archiveClient} /></span> : undefined;
     if (!means || !ownership) return { footer: archive };
     // Only an approved, building or shipped plan has an owner to show; any other keeps the actions `can` allows.
     const stage = stageOf(d.id, queue, record);

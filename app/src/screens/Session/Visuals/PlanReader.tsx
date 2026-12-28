@@ -331,13 +331,14 @@ export function ModePicker({ modes, current, allowed, onPick, draft }: { modes: 
 
 export function PlanReader({ client, visual, repo, onBack, asking, onChanged, backLabel, hideSidebar = false, work, initialShare, initialVersion, buildElsewhere, shipElsewhere, onPlanState, onArchived }: {
   client: Client;
-  /* The plan's state as last read (a copy that changed hands reads `taken`), for the Library's ownership strip. */
-  onPlanState?(plan: string, state: Plan["state"]): void;
+  /* The plan's state as last read (a copy that changed hands reads `taken`), and its phase while it was never
+     shared, for the Library's ownership strip. */
+  onPlanState?(plan: string, state: Plan["state"], phase?: Plan["phase"]): void;
   /* Whether an earlier version is on screen, for the same strip: it has no actions over one. */
   onArchived?(archived: boolean): void;
   /* The plan's Build is offered elsewhere on the page (the Library's ownership strip): no Build button of its own. */
   buildElsewhere?: boolean;
-  /* The Library marks this plan shipped, not this Mac: no Mark shipped of its own. */
+  /* The Library marks this plan shipped, or undoes it, not this Mac: neither button of its own. */
   shipElsewhere?: boolean;
   /* The design's work items, when it was opened from the Library. */
   work?: Work;
@@ -400,7 +401,8 @@ export function PlanReader({ client, visual, repo, onBack, asking, onChanged, ba
   const { doc: shown, error, writes } = useDoc(source, `${changed}|${updates}`);
   currentPlan.current = shown;
   const shownState = shown?.id === visual.id ? shown.state : null;
-  useEffect(() => { if (shownState) onPlanState?.(visual.id, shownState); }, [visual.id, shownState, onPlanState]);
+  const shownPhase = shown?.id === visual.id && !shown.shared ? shown.phase : undefined;
+  useEffect(() => { if (shownState) onPlanState?.(visual.id, shownState, shownPhase); }, [visual.id, shownState, shownPhase, onPlanState]);
   // An earlier version, read-only (GET one version): picked in the reader, or opened from the Library.
   // The reply names its plan and version; one for a pick the reader has moved on from is dropped.
   const [viewing, setViewing] = useState<{ plan: string; version: number; doc: PlanVersion | null; error: string | null } | null>(
@@ -1839,8 +1841,8 @@ function DesignDocBody({ source, author, teammate: receivedTeammate, plan: recei
     if (alive.current) setSending(null);
     if (now) libraryChanged();    // the plan's card moves too
   };
-  const shippable = builds && !teammate && !receivedPlan.shared && !!client?.shipPlan;
-  const shippedBanner = shippable && !author?.shipElsewhere && ["open", "approved", "closed"].includes(receivedPlan.state) && (phase === "approved" || phase === "building") ? (
+  const shippable = builds && !teammate && !author?.shipElsewhere && !receivedPlan.shared && !!client?.shipPlan;
+  const shippedBanner = shippable && ["open", "approved", "closed"].includes(receivedPlan.state) && (phase === "approved" || phase === "building") ? (
     <div className="font-sans text-[12.5px]">
       <LoadingButton className={button} busy={sending === "mark-shipped"} disabled={!!historical || busy} data-testid="plan-mark-shipped"
         data-again="mark-shipped" onClick={() => void ship("shipped")}>Mark shipped</LoadingButton>

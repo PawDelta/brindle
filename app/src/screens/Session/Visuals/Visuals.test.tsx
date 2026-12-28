@@ -1741,13 +1741,36 @@ describe("visuals", () => {
     await waitFor(() => expect(screen.getByTestId("plan-ownership")).toBeTruthy());
     expect(screen.getByTestId("plan-ownership").querySelector('[data-action="build"]')).toBeNull();
     expect(screen.getByTestId("plan-build")).toBeTruthy();
-    // Mark shipped too: the reader's own, until the strip offers it.
-    expect(screen.getByTestId("plan-mark-shipped")).toBeTruthy();
-    cleanup();
+  });
 
-    await open("1.1", { ...block(false), can: { ...block(false).can, move: ["shipped"] } } as ReturnType<typeof block>);
-    await waitFor(() => expect(screen.getByTestId("plan-ownership").querySelector('[data-action="move-shipped"]')).not.toBeNull());
-    expect(screen.queryByTestId("plan-mark-shipped")).toBeNull();
+  it.each([
+    ["approved, and the Library offers no mark", "approved", { move: [] }, ["plan-mark-shipped"]],
+    ["approved, and the Library offers the mark", "approved", { move: ["shipped"] }, ["move-shipped"]],
+    ["approved, and shared with a team from the Library", "approved", { move: [], team: true }, []],
+    ["marked shipped here only", "shipped", { move: ["shipped"] }, ["plan-move-back"]],
+    ["marked shipped here and on the Library", "shipped", { move: ["approved"], moved: true }, ["move-approved"]],
+  ] as const)("the reader of a never-shared plan's Library copy has one shipped control: %s", async (_case, phase, library: { move: readonly string[]; moved?: boolean; team?: boolean }, controls) => {
+    const maya = { id: "u_maya", name: "Maya" };
+    const plan: Plan = atPhase({ id: "v_own", session: "sup1", title: "Owned", rev: 3, state: "approved", markdown: "Owned", created_at: now, queued: 0,
+      lede: "", split: [], decisions: [], sections: [] }, phase);
+    const mine = { kind: "user", id: "u_maya" };
+    const client = new FakeDaemon().client();
+    vi.spyOn(client, "libraryDesignPlan").mockResolvedValue({ ...visual, id: plan.id, kind: "plan", title: plan.title, unread: false });
+    vi.spyOn(client, "plan").mockResolvedValue(plan);
+    vi.spyOn(client, "designWorkItems").mockResolvedValue({ items: [], epic: null, connected: {}, done: 0, total: 0 });
+    vi.spyOn(client, "meta").mockResolvedValue({ api_version: "1.1" } as Awaited<ReturnType<DaemonClient["meta"]>>);
+    vi.spyOn(client, "account").mockResolvedValue({ signed_in: true, subject: "u_maya", org_id: "org_1" } as Awaited<ReturnType<DaemonClient["account"]>>);
+    vi.spyOn(client, "doc").mockResolvedValue({ id: "doc_own", title: "Owned", updated_at: 1, files: [], mentions: [], shared_with: [],
+      scope: mine, scopes: library.team ? [mine, { kind: "group", id: "g1" }] : [mine],
+      design: { rev: 3, ready: true, sign_offs: [{ sub: "u_sam", rev: 3 }], ownership: { author: maya, owner: { ...maya, member: true, since: 1 }, assigned: null, build: null,
+        last_release: null, awaiting_owner_sync: false, moved: library.moved ? { stage: "shipped", by: maya, at: 2 } : null,
+        can: { take: false, assign: true, build: false, release: true, admin_release: false, move: library.move } } } } as unknown as Awaited<ReturnType<DaemonClient["doc"]>>);
+    render(<LibraryDesign client={client} docId="doc_own" onBack={() => {}} />);
+    await screen.findByTestId("plan-doc");
+    await screen.findByTestId("plan-ownership");
+    const shown = () => [...document.querySelectorAll<HTMLElement>("[data-testid=plan-mark-shipped], [data-testid=plan-move-back], [data-action^=move-]")]
+      .map((b) => b.dataset.action ?? b.dataset.testid);
+    await waitFor(() => expect(shown()).toEqual(controls));
   });
 
   it("an archived version of the author's shipped plan says who has it and offers no action on the live plan", async () => {

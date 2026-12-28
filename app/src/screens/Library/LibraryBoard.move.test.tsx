@@ -170,7 +170,8 @@ it.each([
 it.each([
   ["has it marked shipped: its undo is the one that works", SHIPPED, { plan_phase: "building", plan_version: 2 }, "move-approved"],
   ["offers the mark", BUILDING, { plan_phase: "building", plan_version: 2 }, "move-shipped"],
-  ["shares the copy with teammates, who would never see a mark made here", block({ build: BUILD, moved: null, can: { ...NOTHING, move: [] } }), { plan_phase: "building" }, null],
+  ["shares the copy with teammates, who would never see a mark made here", block({ build: BUILD, moved: null, can: { ...NOTHING, move: [] } }),
+    { plan_phase: "building", plan_version: 2, scope: { kind: "user", id: "u_priya" }, scopes: [{ kind: "user", id: "u_priya" }, { kind: "group", id: "g1" }] }, null],
   ["offers the mark on a plan already marked here: only the undo here", BUILDING, { plan_phase: "shipped", plan_version: 2 }, "ship-approved"],
 ])("offers one way to mark a saved copy when the Library %s", async (_when, ownership, row, action) => {
   const d = daemon(ownership);

@@ -26,26 +26,20 @@ export function archiveCall(doc: AnalysisDoc, client?: PlanArchiveClient): (() =
   return id && action ? () => action.call(client, id) : null;
 }
 
-/* Mark shipped, or Undo shipped, for this Mac's own never-shared plan: approved or building, or marked
-   shipped. A shared plan's is the Library's to allow (PlanOwnership). */
-export function shipCall(doc: AnalysisDoc, client?: PlanArchiveClient): { to: "approved" | "shipped"; run: () => Promise<unknown> } | null {
-  const id = doc.local_plan_id;
-  const phase = doc.draft ? (doc.draft.shared ? undefined : doc.draft.phase) : doc.plan_version != null ? doc.plan_phase : undefined;
-  if (!id || doc.archived || !client?.shipPlan) return null;
-  if (phase === "shipped") return { to: "approved", run: () => client.shipPlan!(id, "approved") };
-  if (phase !== "approved" && phase !== "building") return null;
-  return { to: "shipped", run: () => client.shipPlan!(id, "shipped", doc.draft ? doc.latest_version : doc.plan_version) };
-}
+/* The phase of the never-shared plan of this Mac behind a row that can be marked shipped here, if it has one. */
+export const ownPhase = (doc: AnalysisDoc, client?: PlanArchiveClient) =>
+  !doc.local_plan_id || doc.archived || !client?.shipPlan || doc.draft?.shared ? undefined : doc.draft ? doc.draft.phase : doc.plan_phase;
 
 export function PlanArchiveAction({ doc, client }: { doc: AnalysisDoc; client?: PlanArchiveClient }) {
   const call = archiveCall(doc, client);
   return call && <CardAction label={doc.archived ? "Unarchive" : "Archive"} call={call} failed="Could not update the archive status." />;
 }
 
-export function PlanShipAction({ doc, client }: { doc: AnalysisDoc; client?: PlanArchiveClient }) {
-  const ship = shipCall(doc, client);
-  return ship && <CardAction name={`ship-${ship.to}`} label={ship.to === "shipped" ? "Mark shipped" : "Undo shipped"} call={ship.run}
-    failed={ship.to === "shipped" ? "Could not mark the plan shipped." : "Could not undo shipped."} />;
+/* Mark shipped (the version the row shows), or Undo shipped, on this Mac: where PlanOwnership.shipsHere says so. */
+export function PlanShipAction({ doc, client, to }: { doc: AnalysisDoc; client: PlanArchiveClient; to: "approved" | "shipped" }) {
+  const version = to === "shipped" ? (doc.draft ? doc.latest_version : doc.plan_version) : undefined;
+  return <CardAction name={`ship-${to}`} label={to === "shipped" ? "Mark shipped" : "Undo shipped"} call={() => client.shipPlan!(doc.local_plan_id!, to, version)}
+    failed={to === "shipped" ? "Could not mark the plan shipped." : "Could not undo shipped."} />;
 }
 
 /* A quiet button on a row or card that changes the plan, then has the Library read again. */

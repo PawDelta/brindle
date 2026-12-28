@@ -70,10 +70,10 @@ export function LibraryDesign({ client, docId, title, repo, draft, localPlan, in
   // Who owns a shared approved plan, with the board's actions on it; a local draft has none. While
   // that strip offers a Build, it is the plan's only one: the author's reader hides its own button.
   const [ownedHere, setOwnedHere] = useState(false);
-  const [shippedThere, setShippedThere] = useState(false);     // the same of its Mark shipped
+  const [shippedThere, setShippedThere] = useState(false);     // the same of its Mark and Undo shipped
   // The author's own copy's state, as its reader last read it: a copy that changed hands is `taken`.
-  const [local, setLocal] = useState<{ plan: string; state: Plan["state"] } | null>(null);
-  const onPlanState = useCallback((plan: string, state: Plan["state"]) => setLocal((had) => (had?.plan === plan && had.state === state ? had : { plan, state })), []);
+  const [local, setLocal] = useState<{ plan: string; state: Plan["state"]; phase?: Plan["phase"] } | null>(null);
+  const onPlanState = useCallback((plan: string, state: Plan["state"], phase?: Plan["phase"]) => setLocal((had) => (had?.plan === plan && had.state === state && had.phase === phase ? had : { plan, state, phase })), []);
   const [lastRelease, setLastRelease] = useState<PlanLastReleaseDTO | null>(null);
   const authorPlan = whose.kind === "author" ? whose.visual.id : null;
   // The author's reader changes versions itself, so it says which is on screen; `version` is only where it opens.
@@ -83,7 +83,7 @@ export function LibraryDesign({ client, docId, title, repo, draft, localPlan, in
   const owned = (reader: ReactNode) => localOnly ? reader : (
     <div className="flex min-h-0 min-w-0 flex-1 flex-col">
       <ReaderOwnership client={client} docId={docId} repo={repo} readOnly={archived} onActive={setOwnedHere} onShips={setShippedThere} onLastRelease={setLastRelease}
-        localState={local && local.plan === authorPlan ? local.state : undefined} />
+        localState={local && local.plan === authorPlan ? local.state : undefined} localPhase={local && local.plan === authorPlan ? local.phase : undefined} />
       <LastRelease.Provider value={lastRelease}>{reader}</LastRelease.Provider>
     </div>
   );
