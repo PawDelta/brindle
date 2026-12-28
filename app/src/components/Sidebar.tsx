@@ -61,7 +61,7 @@ import { useContinue } from "../screens/Session/useContinue";
 import { useRailWidth } from "../screens/Session/Visuals/ReviewRail";
 import { sidebarWaitingCount, subscribeInboxAttention } from "../store/appUpdates";
 import { cliStatus, formatAge, isFinished, isPaused, pausedNow, shownStatus, type CliStatus } from "../store/overview";
-import { useSessions } from "../store/sessions";
+import { busy, useSessions, useWorkingCounts } from "../store/sessions";
 import { useAppState, useStore } from "../store/useStore";
 import { accountTicket, type AppState } from "../store/store";
 import { chatDraftKey, convMark } from "../store/chat";
@@ -513,8 +513,6 @@ function RowClose({ root, onClose, list }: { root: string; onClose: CloseRow; li
 /* What an agent at rest is: through with its turn, stopped, or gone. */
 const AT_REST = new Set(["idle", "done", "paused", "exited"]);
 
-const busy = (status: string) => status === "processing" || status === "starting";
-
 function sessionWorking(session: SessionDTO, agents: AgentDTO[], alive: Record<string, boolean>) {
   return (alive[session.id] !== false && busy(session.status))
     || agents.some((a) => alive[a.id] !== false && busy(a.status));
@@ -545,7 +543,6 @@ function sessionStatusWord(session: SessionDTO, goal: GoalDTO | null | undefined
     case "review": return "Reviewing";
     case "merging": return "Merging";
   }
-  const busy = (s: string | null) => s === "processing" || s === "starting";
   // A live status is authoritative over the session feed's, which may be stale.
   return busy(live ?? session.status) ? "Working" : "Idle";
 }
@@ -1000,7 +997,7 @@ export function Sidebar({ route, navigate, refresh, openUrl, onBackFromSettings,
   const libraryDocs = useLibraryDocs(folderClient, libraryOpen, useLibraryChanges());
   const inbox = useAppState((s) => s.inbox);
   const docStageCounts = useMemo(() => stageCounts(libraryDocs.docs, docQueue(inbox), libraryDocs.records), [inbox, libraryDocs]);
-  const { repos, sessions, error: feedError, closeError, close, after, hidden } = useSessions();
+  const { repos, sessions, error: feedError, closeError, close, after } = useSessions();
   const [cursor, setCursor] = useState<string | null>(null);
   const [split, setSplit] = useState(readSplit);
   const [pausedOpen, setPausedOpen] = useState(readPausedOpen);
@@ -1083,13 +1080,7 @@ export function Sidebar({ route, navigate, refresh, openUrl, onBackFromSettings,
     return selected ? { screen: "session", ...selected, agent: selected.root } : { screen: "new" };
   };
 
-  const workspaces = useAppState((s) => s.workspaces);
-  const alive = useAppState((s) => s.alive);
-  // Only what a row below shows at work: not one at rest, nor one of no session (a command-line review, a question's reader).
-  const runningAgents = useMemo(() => {
-    const members = new Set(all.flatMap(({ session }) => [...agentIds(sessionTree(workspaces, session.id, hidden))]));
-    return workspaces.flatMap((ws) => ws.agents ?? []).filter((a) => members.has(a.id) && busy(a.status) && alive[a.id] !== false).length;
-  }, [workspaces, alive, all, hidden]);
+  const { agents: runningAgents } = useWorkingCounts();
 
   // The panel follows the page on each navigation; a sheet opening or closing over the session
   // (a visual, Review changes) isn't one, so Back finds the panel as it was left.

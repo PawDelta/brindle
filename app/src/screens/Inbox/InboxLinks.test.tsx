@@ -40,15 +40,18 @@ it("omits unavailable destinations and compare URLs", () => {
 it("links to the PR and session changes ahead of the session when all three exist", () => {
   const routes: Route[] = [];
   const urls: string[] = [];
+  const sessions: string[] = [];
   const url = "https://github.com/o/r/pull/9";
   render(<ItemLinks item={{ kind: "pr_opened", reason: "PR opened", agent_id: "worker", file_count: 4, url }} ctx={{
-    goTo: () => () => undefined, repo: () => "/repo", sessionRoot: () => "root", sessionTitle: () => "Invites",
+    goTo: (item) => () => sessions.push(item.agent_id ?? ""), repo: () => "/repo", sessionRoot: () => "root", sessionTitle: () => "Invites",
     onNavigate: (route) => routes.push(route), openUrl: async (url) => { urls.push(url); },
   }} />);
 
-  expect(screen.getAllByRole("button")).toHaveLength(2);
+  expect(screen.getAllByRole("button")).toHaveLength(3);
   fireEvent.click(screen.getByRole("button", { name: /GitHub/ }));
   fireEvent.click(screen.getByRole("button", { name: /Session changes/ }));
+  fireEvent.click(screen.getByRole("button", { name: "Invites" }));
+  expect(sessions).toEqual(["worker"]);
   expect(urls).toEqual([url]);
   expect(routes).toEqual([{ screen: "session", root: "root", repo: "/repo", sheet: { kind: "changes" } }]);
 });

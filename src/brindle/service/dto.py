@@ -563,6 +563,8 @@ class InboxItemDTO(_DTO):
     agent_id: str | None = None
     workspace_id: str | None = None
     root_id: str | None = None     # the agent's session: with agent_id, where the app links to
+    session_title: str | None = Field(default=None, exclude_if=lambda value: value is None)
+    session_repo: str | None = Field(default=None, exclude_if=lambda value: value is None)
     detail: str | None = None
     notice_id: str | None = None   # an org notice's: POST /inbox/{notice_id}/read
     request_id: str | None = None  # a doc request's id, or a recurring notification's source occurrence
