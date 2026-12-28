@@ -1400,6 +1400,8 @@ def test_session_creates_multiple_plans(db, session):
     # Two more asks reach brindle together, both sent before either has its plan.
     sent = asked + 1
     visual_offers.person_spoke(db, boss, "Make a planning doc for search.", said_at=sent)
+    visual_offers.person_spoke(db, boss, "Cancel the plan for org presets.")
+    assert len(ids()) == 2  # The only empty draft belongs to search.
     visual_offers.person_spoke(db, boss, "Write a plan for billing.", said_at=sent + 1)
     second, third = ids()[1:]
     visual_offers.person_spoke(db, boss, "Cancel the plan for search.")

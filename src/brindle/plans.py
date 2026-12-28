@@ -1728,11 +1728,11 @@ def begin(db: DB, root_id: str, asked_at: float | None = None) -> str | None:
 
 
 def cancel_draft(db: DB, root_id: str) -> None:
-    """Chat supplies no plan id, so only a sole writing draft is unambiguous."""
-    drafts = db.conn.execute("SELECT id, rev FROM plans WHERE root_id=? AND state=? LIMIT 2",
-                             (root_id, WRITING)).fetchall()
-    if len(drafts) == 1:
-        draft = drafts[0]
+    """Chat supplies no plan id. Another live plan can be the intended target."""
+    from brindle import sessions
+
+    live = sessions.live_plans(db, root_id)
+    if len(live) == 1 and (draft := _row(db, live[0]))["state"] == WRITING:
         try:
             cancel(db, draft["id"], draft["rev"], person=True)
         except ServiceError as e:

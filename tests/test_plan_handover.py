@@ -2,11 +2,12 @@
 the new supervisor revises and withdraws it, and a live supervisor with a
 plan of its own keeps that one rather than having two."""
 
+import asyncio
 import time
 
 import pytest
 
-from brindle import agents, autopilot, plans, sessions, visual_offers, visuals
+from brindle import agents, autopilot, mcp_server, plans, sessions, tasks, visual_offers, visuals
 from brindle.db import PERSON_SENDER, Agent, Workspace
 from test_plans import PLAN, session  # noqa: F401 - fixture
 
@@ -43,6 +44,22 @@ def _hand_over(db, monkeypatch, dest, live=None):
 
 def _asked(db, root) -> None:
     visual_offers.person_spoke(db, root, "Make a planning doc.")
+
+
+def test_requeue_after_handover_leaves_cancelled_plan_history_in_place(db, session, tmp_path, monkeypatch):
+    boss, _ = session
+    _asked(db, boss)
+    pid = plans.propose(db, boss, PLAN, split=[{"id": "schema", "title": "Schema", "test": "true"}])["id"]
+    asyncio.run(mcp_server.assign("developer", "schema", plan_worker=f"{pid}:schema"))
+    [old] = db.list_tasks()
+    plans.cancel(db, pid, 1, person=True)
+    dest = _dest(db, tmp_path)
+    new = _hand_over(db, monkeypatch, dest).agent
+    assert tasks._cancel(db, old.id, "given up")
+    tasks.requeue(db, new, dest, old.id)
+    [replacement] = [t for t in db.list_tasks() if t.id != old.id]
+    assert replacement.caller_id == new.id
+    assert plans.card_task_link(db, pid, "schema")["task_id"] == old.id
 
 
 @pytest.mark.parametrize("declined", [

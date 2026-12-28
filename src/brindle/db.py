@@ -8446,14 +8446,16 @@ class DB:
                           (source_id, t.id))
                 # Transfer only a card still held by the cancelled attempt, before
                 # a dispatcher can see the replacement without its plan hold.
-                card = c.execute("SELECT p.root_id FROM plan_tasks l JOIN plans p ON p.id=l.plan_id "
+                card = c.execute("SELECT p.root_id, p.state FROM plan_tasks l JOIN plans p ON p.id=l.plan_id "
                                  "WHERE l.task_id=?", (source_id,)).fetchone()
                 if card:
-                    from brindle import autopilot
+                    from brindle import autopilot, sessions
 
-                    if not t.caller_id or autopilot.root_of(self, t.caller_id) != card["root_id"]:
-                        raise ValueError("The plan card belongs to another session.")
-                    c.execute("UPDATE plan_tasks SET task_id=? WHERE task_id=?", (t.id, source_id))
+                    # A handover leaves historical cards with the old session.
+                    if card["state"] in sessions.LIVE_PLAN_STATES:
+                        if not t.caller_id or autopilot.root_of(self, t.caller_id) != card["root_id"]:
+                            raise ValueError("The plan card belongs to another session.")
+                        c.execute("UPDATE plan_tasks SET task_id=? WHERE task_id=?", (t.id, source_id))
 
     def get_task(self, task_id: str) -> Task | None:
         row = self.conn.execute(f"{_TASK_ROWS} WHERE t.id=?", (task_id,)).fetchone()
