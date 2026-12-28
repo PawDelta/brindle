@@ -18,8 +18,8 @@ from typer.testing import CliRunner
 from conftest import sh
 from fast_repo import repo, repo_template  # noqa: F401
 from portable import append, py
-from brindle import (agents, autopilot, ci_client, cli, escapes, gates, git, mcp_server, milestone_gate, pipeline, repos,
-                     tasks, workspaces)
+from brindle import (agents, autopilot, cli, escapes, gates, git, github_checks, mcp_server, milestone_gate, pipeline,
+                     repos, tasks, workspaces)
 from brindle.config import RepoConfig
 from brindle.db import Task
 from brindle.pro import license
@@ -277,9 +277,9 @@ def test_after_push_follows_expansion(db, repo, session, monkeypatch, manual):
     base = git.head(repo)
     pushed = base
     monkeypatch.setattr(autopilot, "remote_head", lambda *args: pushed)
-    monkeypatch.setattr(ci_client, "remote_gh_env", lambda *args: {})
-    monkeypatch.setattr(ci_client, "pr_head_sha", lambda *args: pushed)
-    monkeypatch.setattr(ci_client, "commit_ci_state", lambda *args: "success")
+    monkeypatch.setattr(github_checks, "remote_gh_env", lambda *args: {})
+    monkeypatch.setattr(github_checks, "pr_head_sha", lambda *args: pushed)
+    monkeypatch.setattr(github_checks, "commit_ci_state", lambda *args: "success")
     monkeypatch.setattr(git, "background_fetch", lambda *args: True)
     local = [(title, "pytest", None) for title in ("A", "B")]
     for scope, title in ((["A"], "A"), (["A", "B"], "B")):
@@ -336,9 +336,9 @@ def test_after_push_baseline_before_landing(db, session, monkeypatch):
     monkeypatch.setattr(autopilot, "remote_head", lambda *args: pushed)
     monkeypatch.setattr(pipeline, "_upload_deliverables", publish)
     assert pipeline.merge(db, boss, ws).startswith("Merged")
-    monkeypatch.setattr(ci_client, "remote_gh_env", lambda *args: {})
-    monkeypatch.setattr(ci_client, "pr_head_sha", lambda *args: pushed)
-    monkeypatch.setattr(ci_client, "commit_ci_state", lambda *args: "success")
+    monkeypatch.setattr(github_checks, "remote_gh_env", lambda *args: {})
+    monkeypatch.setattr(github_checks, "pr_head_sha", lambda *args: pushed)
+    monkeypatch.setattr(github_checks, "commit_ci_state", lambda *args: "success")
     monkeypatch.setattr(git, "background_fetch", lambda *args: True)
     monkeypatch.setattr(autopilot, "run_check", lambda *args, **kwargs: (True, "green", True))
     autopilot._verify_push(db, milestone(db, "CI"), home, RepoConfig(), "678")
@@ -355,9 +355,9 @@ def test_after_push_check_during_landing(db, session, monkeypatch):
     autopilot.set_goal(db, "boss", "Publish", [("CI", "gh pr checks 678", None, None, None, None, "678")])
     ws = part("worker", {"a": "a"}, "CI")
     monkeypatch.setattr(autopilot, "remote_head", lambda *args: old)
-    monkeypatch.setattr(ci_client, "remote_gh_env", lambda *args: {})
-    monkeypatch.setattr(ci_client, "pr_head_sha", lambda *args: old)
-    monkeypatch.setattr(ci_client, "commit_ci_state", lambda *args: "success")
+    monkeypatch.setattr(github_checks, "remote_gh_env", lambda *args: {})
+    monkeypatch.setattr(github_checks, "pr_head_sha", lambda *args: old)
+    monkeypatch.setattr(github_checks, "commit_ci_state", lambda *args: "success")
     monkeypatch.setattr(git, "background_fetch", lambda *args: True)
     monkeypatch.setattr(autopilot, "run_check", lambda *args, **kwargs: (True, "green", True))
     reading_or_done = threading.Event()
@@ -402,9 +402,9 @@ def test_after_push_checkout_switched(db, session, monkeypatch, deleted):
     autopilot.set_goal(db, "boss", "Publish", [("CI", "gh pr checks 678", None, None, None, None, "678")])
     ws = part("worker", {"a": "a"}, "CI")
     monkeypatch.setattr(autopilot, "remote_head", lambda *args: old)
-    monkeypatch.setattr(ci_client, "remote_gh_env", lambda *args: {})
-    monkeypatch.setattr(ci_client, "pr_head_sha", lambda *args: old)
-    monkeypatch.setattr(ci_client, "commit_ci_state", lambda *args: "success")
+    monkeypatch.setattr(github_checks, "remote_gh_env", lambda *args: {})
+    monkeypatch.setattr(github_checks, "pr_head_sha", lambda *args: old)
+    monkeypatch.setattr(github_checks, "commit_ci_state", lambda *args: "success")
     monkeypatch.setattr(git, "background_fetch", lambda *args: True)
     monkeypatch.setattr(autopilot, "run_check", lambda *args, **kwargs: (True, "green", True))
     assert pipeline.merge(db, boss, ws).startswith("Merged")
@@ -485,9 +485,9 @@ def landing_ci(db, session, monkeypatch):
     pushed = [git.head(home.path)]
     monkeypatch.setattr(autopilot, "remote_head", lambda *args: pushed[-1])
     autopilot.set_goal(db, "boss", "Publish", [("CI", "gh pr checks 678", None, None, None, None, "678")])
-    monkeypatch.setattr(ci_client, "remote_gh_env", lambda *args: {})
-    monkeypatch.setattr(ci_client, "pr_head_sha", lambda *args: pushed[-1])
-    monkeypatch.setattr(ci_client, "commit_ci_state", lambda *args: "success")
+    monkeypatch.setattr(github_checks, "remote_gh_env", lambda *args: {})
+    monkeypatch.setattr(github_checks, "pr_head_sha", lambda *args: pushed[-1])
+    monkeypatch.setattr(github_checks, "commit_ci_state", lambda *args: "success")
     monkeypatch.setattr(git, "background_fetch", lambda *args: True)
     monkeypatch.setattr(autopilot, "run_check", lambda *args, **kwargs: (True, "green", True))
     return boss, home, part, pushed
@@ -706,8 +706,8 @@ def test_after_push_merge_record_recovers_after_interruption(db, session, monkey
     git.run(["remote", "set-url", "origin", "https://github.com/team/project.git"], home.path)
     head = "old"
     monkeypatch.setattr(autopilot, "remote_head", lambda *args: head)
-    monkeypatch.setattr(ci_client, "pr_head_sha", lambda *args: head)
-    monkeypatch.setattr(ci_client, "commit_ci_state", lambda *args: "success")
+    monkeypatch.setattr(github_checks, "pr_head_sha", lambda *args: head)
+    monkeypatch.setattr(github_checks, "commit_ci_state", lambda *args: "success")
     monkeypatch.setattr(git, "background_fetch", lambda *args: True)
     monkeypatch.setattr(autopilot, "run_check", lambda *args, **kwargs: (True, "green", True))
     for head in ("old", git.head(home.path)):

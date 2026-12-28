@@ -10,7 +10,7 @@ import pytest
 
 from conftest import sh
 from portable import append, exists
-from brindle import agents, autopilot, bus, ci_client, gates, git, workspaces
+from brindle import agents, autopilot, bus, gates, git, github_checks, workspaces
 from brindle.config import RepoConfig
 from brindle.db import Agent
 
@@ -655,8 +655,8 @@ def test_after_push_rewritten_push_needs_every_part(db, root, monkeypatch):
     git.run(["cherry-pick", landed[1]], ws.path)
     both = git.head(ws.path)
     monkeypatch.setattr(git, "background_fetch", lambda *args: True)
-    monkeypatch.setattr(ci_client, "pr_head_sha", lambda *args: pushed)
-    monkeypatch.setattr(ci_client, "commit_ci_state", lambda *args: "success")
+    monkeypatch.setattr(github_checks, "pr_head_sha", lambda *args: pushed)
+    monkeypatch.setattr(github_checks, "commit_ci_state", lambda *args: "success")
     monkeypatch.setattr(autopilot, "run_check", lambda *args, **kwargs: (True, "green", True))
     for pushed, expected in ((only_first, "pending"), (both, "passed")):
         autopilot.check_milestones(db, "boss", ws, position=m.position, cfg=RepoConfig(goal_audit=False))
@@ -667,8 +667,8 @@ def test_after_push_rewritten_push_needs_every_part(db, root, monkeypatch):
 def test_after_push_fix_already_on_the_baseline(db, pushed_ci, monkeypatch):
     ws, m = pushed_ci()   # records its landing against the baseline "old"
     monkeypatch.setattr(autopilot, "remote_head", lambda *args: "old")
-    monkeypatch.setattr(ci_client, "pr_head_sha", lambda *args: "old")
-    monkeypatch.setattr(ci_client, "commit_ci_state", lambda *args: "success")
+    monkeypatch.setattr(github_checks, "pr_head_sha", lambda *args: "old")
+    monkeypatch.setattr(github_checks, "commit_ci_state", lambda *args: "success")
     monkeypatch.setattr(autopilot, "run_check", lambda *args, **kw: (True, "green", True))
     autopilot._verify_push(db, m, ws, RepoConfig(), "678")
     assert db.milestones("boss")[0].status == "passed"
@@ -679,8 +679,8 @@ def test_after_push_keeps_parts_across_pass(db, pushed_ci, monkeypatch):
     ws, m = pushed_ci()
     head = "first"
     monkeypatch.setattr(autopilot, "remote_head", lambda *args: head)
-    monkeypatch.setattr(ci_client, "pr_head_sha", lambda *args: head)
-    monkeypatch.setattr(ci_client, "commit_ci_state", lambda *args: "success")
+    monkeypatch.setattr(github_checks, "pr_head_sha", lambda *args: head)
+    monkeypatch.setattr(github_checks, "commit_ci_state", lambda *args: "success")
     monkeypatch.setattr(autopilot, "run_check", lambda *args, **kw: (True, "green", True))
     contents = {"first": {"merge"}, "only-b": {"b"}}
     monkeypatch.setattr(autopilot, "_push_contains_merges",
@@ -808,9 +808,9 @@ def test_after_push_fix_changed_after_landing(db, root, monkeypatch, later):
     pushed = unpushed
     monkeypatch.setattr(autopilot, "remote_head", lambda *args: pushed)
     monkeypatch.setattr(git, "background_fetch", lambda *args: True)
-    monkeypatch.setattr(ci_client, "remote_gh_env", lambda *args: {})
-    monkeypatch.setattr(ci_client, "pr_head_sha", lambda *args: pushed)
-    monkeypatch.setattr(ci_client, "commit_ci_state", lambda *args: "success")
+    monkeypatch.setattr(github_checks, "remote_gh_env", lambda *args: {})
+    monkeypatch.setattr(github_checks, "pr_head_sha", lambda *args: pushed)
+    monkeypatch.setattr(github_checks, "commit_ci_state", lambda *args: "success")
     monkeypatch.setattr(autopilot, "run_check", lambda *args, **kw: (True, "green", True))
 
     def verify():
@@ -969,9 +969,9 @@ def test_after_push_needs_a_push_since_the_landing(db, root, monkeypatch, later,
     autopilot.wait_for_push(db, db.milestones("boss")[0], "678", landed, target, source="Fix")
     monkeypatch.setattr(autopilot, "remote_head", lambda *args: target)
     monkeypatch.setattr(git, "background_fetch", lambda *args: True)
-    monkeypatch.setattr(ci_client, "remote_gh_env", lambda *args: {})
-    monkeypatch.setattr(ci_client, "pr_head_sha", lambda *args: target)
-    monkeypatch.setattr(ci_client, "commit_ci_state", lambda *args: "success")
+    monkeypatch.setattr(github_checks, "remote_gh_env", lambda *args: {})
+    monkeypatch.setattr(github_checks, "pr_head_sha", lambda *args: target)
+    monkeypatch.setattr(github_checks, "commit_ci_state", lambda *args: "success")
     monkeypatch.setattr(autopilot, "run_check", lambda *args, **kw: (True, "green", True))
     autopilot._verify_push(db, db.milestones("boss")[0], ws, RepoConfig(), "678")
     assert db.milestones("boss")[0].status == expected
@@ -998,9 +998,9 @@ def test_after_push_session_commit_while_ci_is_read(db, root, monkeypatch):
 
     monkeypatch.setattr(autopilot, "remote_head", lambda *args: landed)
     monkeypatch.setattr(git, "background_fetch", lambda *args: True)
-    monkeypatch.setattr(ci_client, "remote_gh_env", lambda *args: {})
-    monkeypatch.setattr(ci_client, "pr_head_sha", lambda *args: landed)
-    monkeypatch.setattr(ci_client, "commit_ci_state", ci_state)
+    monkeypatch.setattr(github_checks, "remote_gh_env", lambda *args: {})
+    monkeypatch.setattr(github_checks, "pr_head_sha", lambda *args: landed)
+    monkeypatch.setattr(github_checks, "commit_ci_state", ci_state)
     monkeypatch.setattr(autopilot, "run_check", lambda *args, **kw: (True, "green", True))
     autopilot._verify_push(db, db.milestones("boss")[0], ws, RepoConfig(), "678")
     assert db.milestones("boss")[0].status == "pending"
@@ -1027,9 +1027,9 @@ def test_after_push_branch_edited_directly(db, root, monkeypatch):
     autopilot.wait_for_push(db, db.milestones("boss")[0], "678", landed, base, source="Fix")
     monkeypatch.setattr(autopilot, "remote_head", lambda *args: edited)
     monkeypatch.setattr(git, "background_fetch", lambda *args: True)
-    monkeypatch.setattr(ci_client, "remote_gh_env", lambda *args: {})
-    monkeypatch.setattr(ci_client, "pr_head_sha", lambda *args: edited)
-    monkeypatch.setattr(ci_client, "commit_ci_state", lambda *args: "success")
+    monkeypatch.setattr(github_checks, "remote_gh_env", lambda *args: {})
+    monkeypatch.setattr(github_checks, "pr_head_sha", lambda *args: edited)
+    monkeypatch.setattr(github_checks, "commit_ci_state", lambda *args: "success")
     monkeypatch.setattr(autopilot, "run_check", lambda *args, **kw: (True, "green", True))
 
     def verify():
@@ -1109,7 +1109,7 @@ def test_after_push_retarget_without_parts(db, root, scoped_push, monkeypatch):
     _, ws = root
     heads = {"678": "head of 678", "679": "head of 679"}
     monkeypatch.setattr(autopilot, "remote_head", lambda path, target: heads[target])
-    monkeypatch.setattr(ci_client, "pr_head_sha", lambda path, target, env: heads[target])
+    monkeypatch.setattr(github_checks, "pr_head_sha", lambda path, target, env: heads[target])
     for target in heads:
         autopilot.set_goal(db, "boss", "Publish", [("CI", "gh pr checks", None, None, None, None, target)])
 
@@ -1149,9 +1149,9 @@ def test_after_push_retarget_keeps_every_fix_waiting(db, root, monkeypatch):
                 autopilot.wait_for_push(db, db.milestones("boss")[0], target, landed, base, source=fix)
     monkeypatch.setattr(autopilot, "remote_head", lambda *args: only_second)
     monkeypatch.setattr(git, "background_fetch", lambda *args: True)
-    monkeypatch.setattr(ci_client, "remote_gh_env", lambda *args: {})
-    monkeypatch.setattr(ci_client, "pr_head_sha", lambda *args: only_second)
-    monkeypatch.setattr(ci_client, "commit_ci_state", lambda *args: "success")
+    monkeypatch.setattr(github_checks, "remote_gh_env", lambda *args: {})
+    monkeypatch.setattr(github_checks, "pr_head_sha", lambda *args: only_second)
+    monkeypatch.setattr(github_checks, "commit_ci_state", lambda *args: "success")
     monkeypatch.setattr(autopilot, "run_check", lambda *args, **kw: (True, "green", True))
     autopilot._verify_push(db, db.milestones("boss")[0], ws, RepoConfig(), "679")
     assert db.milestones("boss")[0].status == "pending"
@@ -1182,9 +1182,9 @@ def scoped_push(db, root, monkeypatch):
     _, ws = root
     pushed = []
     monkeypatch.setattr(autopilot, "remote_head", lambda *args: "".join(pushed))
-    monkeypatch.setattr(ci_client, "remote_gh_env", lambda *args: {})
-    monkeypatch.setattr(ci_client, "pr_head_sha", lambda *args: "".join(pushed))
-    monkeypatch.setattr(ci_client, "commit_ci_state", lambda *args: "success")
+    monkeypatch.setattr(github_checks, "remote_gh_env", lambda *args: {})
+    monkeypatch.setattr(github_checks, "pr_head_sha", lambda *args: "".join(pushed))
+    monkeypatch.setattr(github_checks, "commit_ci_state", lambda *args: "success")
     monkeypatch.setattr(autopilot, "run_check", lambda *args, **kw: (True, "green", True))
     monkeypatch.setattr(autopilot, "_push_contains_merges",
                         lambda path, target, head, parts, session: [part[1] for part in parts] == pushed)
@@ -1294,8 +1294,8 @@ def test_after_push_check_edit_keeps_snapshot(db, pushed_ci, monkeypatch):
     assert current.status == "pending" and current.checked_sha is None
     assert unchanged.status == "passed" and unchanged.checked_sha == "shared"
     assert [db.mark("boss", f"push_snapshot:{row.id}") for row in (current, unchanged)] == snapshots
-    monkeypatch.setattr(ci_client, "pr_head_sha", lambda *args: "shared")
-    monkeypatch.setattr(ci_client, "commit_ci_state", lambda *args: "success")
+    monkeypatch.setattr(github_checks, "pr_head_sha", lambda *args: "shared")
+    monkeypatch.setattr(github_checks, "commit_ci_state", lambda *args: "success")
     monkeypatch.setattr(autopilot, "run_check", lambda *args, **kw: (True, "green", True))
     autopilot.check_milestones(db, "boss", ws, cfg=RepoConfig(goal_audit=False))
     assert db.milestones("boss")[0].passed_sha == "shared"
@@ -1321,8 +1321,7 @@ def test_after_push_target_remote_controls_ci(db, pushed_ci, monkeypatch, target
 
     repos = {f"{host}/{slug}": "success", other: "failure"}
 
-    def gh(args, *, run):
-        env = run.keywords["env"]
+    def gh(args, cwd, env):
         if args[0] == "pr":
             repo = args[args.index("--repo") + 1] if "--repo" in args else env["GH_REPO"]
             return "shared" if repo == f"{host}/{slug}" else "stale"
@@ -1337,7 +1336,7 @@ def test_after_push_target_remote_controls_ci(db, pushed_ci, monkeypatch, target
     def command(cmd, path, env, *args, **kwargs):
         return env.get("GH_HOST") == host and repos.get(env.get("GH_REPO")) == "success", "", True
 
-    monkeypatch.setattr(ci_client, "_gh", gh)
+    monkeypatch.setattr(github_checks, "_gh", gh)
     monkeypatch.setattr(autopilot, "run_check", command)
     autopilot._verify_push(db, m, ws, RepoConfig(), target)
     assert db.milestones("boss")[0].status == "passed"
@@ -1346,7 +1345,7 @@ def test_after_push_target_remote_controls_ci(db, pushed_ci, monkeypatch, target
 def test_after_push_noninteractive_merge_stays_pending(db, pushed_ci, monkeypatch):
     ws, m = pushed_ci()
     db.record_check(m.id, True, "green", "shared")
-    monkeypatch.setattr(ci_client, "_gh", lambda *a, **kw: pytest.fail("automatic GitHub probe"))
+    monkeypatch.setattr(github_checks, "_gh", lambda *a, **kw: pytest.fail("automatic GitHub probe"))
     monkeypatch.setattr(autopilot, "run_check", lambda *a, **kw: pytest.fail("automatic gh command"))
     autopilot.check_milestones(db, "boss", ws, cfg=RepoConfig(recheck="touched"), merge=[ws.id, "old", "new"])
     assert db.milestones("boss")[0].status == "pending"
@@ -1363,8 +1362,8 @@ def test_after_push_shell_signal_status(db, pushed_ci, monkeypatch, code):
     if autopilot.pidctl.WINDOWS and code > 128:
         pytest.skip("POSIX shell signal encoding")
     ws, m = pushed_ci()
-    monkeypatch.setattr(ci_client, "pr_head_sha", lambda *args: "shared")
-    monkeypatch.setattr(ci_client, "commit_ci_state", lambda *args: "failure")
+    monkeypatch.setattr(github_checks, "pr_head_sha", lambda *args: "shared")
+    monkeypatch.setattr(github_checks, "commit_ci_state", lambda *args: "failure")
     proc = SimpleNamespace(returncode=code, communicate=lambda **kw: ("", ""))
     monkeypatch.setattr(autopilot.spawn, "start", lambda *args, **kw: proc)
     autopilot._verify_push(db, m, ws, RepoConfig(), "678")
@@ -1376,8 +1375,8 @@ def test_after_push_shell_signal_status(db, pushed_ci, monkeypatch, code):
 def test_after_push_check_never_ran(db, pushed_ci, monkeypatch):
     ws, m = pushed_ci()
     db.record_check(m.id, True, "green", "previous")
-    monkeypatch.setattr(ci_client, "pr_head_sha", lambda *args: "shared")
-    monkeypatch.setattr(ci_client, "commit_ci_state", lambda *args: "failure")
+    monkeypatch.setattr(github_checks, "pr_head_sha", lambda *args: "shared")
+    monkeypatch.setattr(github_checks, "commit_ci_state", lambda *args: "failure")
 
     def communicate(*, timeout):
         raise TimeoutExpired(m.check_cmd, timeout)
@@ -1394,21 +1393,30 @@ def test_after_push_check_never_ran(db, pushed_ci, monkeypatch):
 
 def test_after_push_mixed_ci_stays_pending(db, pushed_ci, monkeypatch):
     ws, m = pushed_ci()
-    monkeypatch.setattr(ci_client, "pr_head_sha", lambda *args: "shared")
+    monkeypatch.setattr(github_checks, "pr_head_sha", lambda *args: "shared")
     monkeypatch.setattr(autopilot, "run_check", lambda *args, **kw: (False, "(exit 1)", True))
     failed = {"status": "completed", "conclusion": "failure"}
     for checks, states in [([failed, {"status": "in_progress"}], []), ([failed], ["pending"]),
                            ([failed], ["failure", "pending"])]:
-        def gh(args, **kwargs):
+        def gh(args, cwd, env):
             if any(arg.endswith("/status") for arg in args):
                 status = {"total_count": len(states), "state": "failure" if "failure" in states else "pending",
                           "statuses": [{"state": state} for state in states]}
                 return json.dumps([status] if "--slurp" in args else status)
             return json.dumps([{"check_runs": checks}])
 
-        monkeypatch.setattr(ci_client, "_gh", gh)
+        monkeypatch.setattr(github_checks, "_gh", gh)
         autopilot._verify_push(db, m, ws, RepoConfig(), "678")
         assert db.milestones("boss")[0].status == "pending"
+
+
+@pytest.mark.variant("Action required is terminal even when the empty legacy status reports pending")
+def test_after_push_action_required(monkeypatch):
+    pages = iter([{"check_runs": [{"status": "completed", "conclusion": "action_required"}]},
+                  {"total_count": 0, "state": "pending", "statuses": []}])
+    monkeypatch.setattr(github_checks, "_gh", lambda *args: json.dumps([next(pages)]))
+    env = {"GH_REPO": "github.com/acme/widgets", "GH_HOST": "github.com"}
+    assert github_checks.commit_ci_state(".", "abc", env) == "failure"
 
 
 @pytest.mark.variant("a PR number must read refs/pull/N/head exactly, never a branch of a similar name")
@@ -1423,8 +1431,8 @@ def test_after_push_remote_head_reads_exact_ref(repo):
 
 def test_after_push_unreadable_remote_keeps_block(db, pushed_ci, monkeypatch):
     ws, m = pushed_ci(mock_contains=False)
-    monkeypatch.setattr(ci_client, "pr_head_sha", lambda *args: "shared")
-    monkeypatch.setattr(ci_client, "commit_ci_state", lambda *args: "failure")
+    monkeypatch.setattr(github_checks, "pr_head_sha", lambda *args: "shared")
+    monkeypatch.setattr(github_checks, "commit_ci_state", lambda *args: "failure")
     monkeypatch.setattr(autopilot, "run_check", lambda *args, **kw: (False, "red", True))
     with monkeypatch.context() as patch:
         patch.setattr(autopilot, "_push_contains_merges", lambda *args: True)
@@ -1455,8 +1463,8 @@ def test_after_push_failure_not_redelivered(db, pushed_ci, monkeypatch):
 
     ws, m = pushed_ci()
     db.record_check(m.id, True, "green", "previous")
-    monkeypatch.setattr(ci_client, "pr_head_sha", lambda *args: "shared")
-    monkeypatch.setattr(ci_client, "commit_ci_state", lambda *args: "failure")
+    monkeypatch.setattr(github_checks, "pr_head_sha", lambda *args: "shared")
+    monkeypatch.setattr(github_checks, "commit_ci_state", lambda *args: "failure")
     diagnostic = "remote job failed on shard 3"
     monkeypatch.setattr(autopilot, "run_check", lambda *args, **kw: (False, diagnostic, True))
     monkeypatch.setattr(cli, "_helper_db", lambda: db)
@@ -1474,10 +1482,10 @@ def test_after_push_failure_not_redelivered(db, pushed_ci, monkeypatch):
 def test_after_push_failure_after_recovery_reported(db, pushed_ci, monkeypatch):
     ws, m = pushed_ci()
     db.record_check(m.id, True, "green", "previous")
-    monkeypatch.setattr(ci_client, "pr_head_sha", lambda *args: "shared")
+    monkeypatch.setattr(github_checks, "pr_head_sha", lambda *args: "shared")
     for green in (False, True, False, False):
         monkeypatch.setattr(autopilot, "run_check", lambda *args, **kw: (green, "", True))
-        monkeypatch.setattr(ci_client, "commit_ci_state", lambda *args: "success" if green else "failure")
+        monkeypatch.setattr(github_checks, "commit_ci_state", lambda *args: "success" if green else "failure")
         autopilot.check_milestones(db, "boss", ws, cfg=RepoConfig(goal_audit=False))
     reports = [e["payload"]["regressed"] for e in bus.tail(db, kinds=("autopilot.checked",))]
     assert reports == [[1], [], [1], []]
@@ -1488,8 +1496,8 @@ def test_after_push_stale_audit(db, pushed_ci, monkeypatch):
     auditor = add_agent(db, ws, "audit", mode="review", parent="boss")
     db.record_check(m.id, True, "", "previous")
     db.update_autopilot("boss", state="auditing", auditor_id=auditor.id, audit_sha=git.head(ws.path))
-    monkeypatch.setattr(ci_client, "pr_head_sha", lambda *args: "shared")
-    monkeypatch.setattr(ci_client, "commit_ci_state", lambda *args: "failure")
+    monkeypatch.setattr(github_checks, "pr_head_sha", lambda *args: "shared")
+    monkeypatch.setattr(github_checks, "commit_ci_state", lambda *args: "failure")
     monkeypatch.setattr(autopilot, "run_check", lambda *args, **kw: (False, "red", True))
     autopilot.check_milestones(db, "boss", ws)
     assert db.get_autopilot("boss").state == "running"
@@ -1563,7 +1571,7 @@ def test_after_push_verifies_only_stable_pushed_ci(db, root, monkeypatch):
     check_run = {"status": "in_progress", "conclusion": None}
     status = {"total_count": 0, "state": "pending", "statuses": []}
 
-    def gh(args, **kwargs):
+    def gh(args, cwd, env):
         nonlocal head
         commit = f"repos/team/project/commits/{head}"
         if move_during_lookup and args[1] == f"{commit}/status":
@@ -1579,8 +1587,8 @@ def test_after_push_verifies_only_stable_pushed_ci(db, root, monkeypatch):
             head = "moved"
         return passed, "(exit 8)" if pending else "", True
 
-    monkeypatch.setattr(ci_client, "_gh", gh)
-    monkeypatch.setattr(ci_client, "pr_head_sha", lambda *args: head, raising=False)
+    monkeypatch.setattr(github_checks, "_gh", gh)
+    monkeypatch.setattr(github_checks, "pr_head_sha", lambda *args: head, raising=False)
     monkeypatch.setattr(autopilot, "_push_contains_merges", lambda path, target, pushed, *_: pushed != "unrelated")
     real_run_check = autopilot.run_check
     monkeypatch.setattr(autopilot, "run_check", ci)
@@ -1645,7 +1653,7 @@ def test_after_push_pr_api_must_match_before_and_after_ci(db, root, monkeypatch)
     results = []
     for green, readings in [(False, ["old", "new"]), (True, ["new", "old"])]:
         heads = iter(readings)
-        monkeypatch.setattr(ci_client, "pr_head_sha", lambda *args: next(heads), raising=False)
+        monkeypatch.setattr(github_checks, "pr_head_sha", lambda *args: next(heads), raising=False)
         monkeypatch.setattr(autopilot, "run_check", lambda *args, **kwargs: (green, "", True))
         autopilot._verify_push(db, milestone, ws, RepoConfig(), "678")
         milestone, = db.milestones("boss")
