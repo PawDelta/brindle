@@ -217,7 +217,8 @@ def reachable(server: Server, timeout: float = PROBE_SECONDS, *, require_model: 
 
     if require_model:
         return runner.llama_status(server.endpoint, timeout)[1] is True
-    return runner.probe(server.endpoint, timeout=timeout)[0]
+    ok, _ = runner.probe(server.endpoint, timeout=timeout)
+    return ok
 
 
 def ollama_available() -> bool:
