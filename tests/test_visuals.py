@@ -233,14 +233,17 @@ def test_note_only_answers_reach_the_supervisor(db, session, client):
         assert answered["answer"]["option"] is None
         assert answered["answer"]["note"] == "Stage it first"
         assert not answered.get("unread", False)
-        repeated = visuals.publish(db, worker, "Release flow", "<p>flow</p>", question, OPTIONS)
-        assert repeated["id"] == v["id"]
         if via_route:
-            fresh = visuals.publish(db, worker, "Release flow", "<p>Changed design</p>", question, OPTIONS)
+            fresh = visuals.publish(db, worker, "Release flow", "<p>flow</p>", question, OPTIONS)
             assert fresh["id"] != v["id"]
             assert [i.visual_id for i in inbox.items(db, None, panes={}) if i.kind == "visual"] == [fresh["id"]]
+            visuals.dismiss(db, fresh["id"], fresh["rev"])
+            shown = visuals.publish(db, worker, "Release flow", "<p>flow</p>", question, OPTIONS)
+            assert shown["id"] not in (fresh["id"], v["id"])
+            assert [i.visual_id for i in inbox.items(db, None, panes={}) if i.kind == "visual"] == [shown["id"]]
     bodies = [r["body"] for r in db.conn.execute("SELECT body FROM inbox WHERE agent_id=?", (boss.id,))]
-    assert len(bodies) == 2 and all("Stage it first" in body for body in bodies)
+    answers = [body for body in bodies if "Stage it first" in body]
+    assert len(answers) == 2
 
 
 @pytest.mark.variant("a legacy dismissal on revision two survives upgrade without hiding revision three")

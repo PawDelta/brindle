@@ -493,6 +493,7 @@ def dismiss_item(db: DB, value: dict) -> dict:
     from brindle import visuals
 
     recipients = []
+    visual_dismissal = None
     with db.tx() as c:
         c.execute("INSERT OR IGNORE INTO inbox_dismissed (key) VALUES (?)", (_dismiss_key(item),))
         if item.kind == "question" and item.agent_id and item.request_id and not item.choices:
@@ -503,13 +504,14 @@ def dismiss_item(db: DB, value: dict) -> dict:
         if item.kind == "visual" and item.visual_id and item.visual_rev is not None and c.execute(
                 "SELECT 1 FROM visuals WHERE id=? AND rev=? AND kind='visual'", (item.visual_id, item.visual_rev)).fetchone():
             visual = visuals.get(db, item.visual_id)
-            current = autopilot.inbox_question(db, visual["root_id"], asked_only=True)
-            binding = visuals.inbox_question_binding(db, visual)
-            if current and binding and binding[0] == current[0]:
-                recipients = visuals.queue_dismissal_notice(db, visual["root_id"],
-                    f"visual {visual['id']} (r{visual['rev']})", current[1], visual["by_agent"])
-                autopilot.settle_question(db, visual["root_id"], current[0], dismissed=True)
-    visuals.flush_dismissal_notices(db, recipients)
+            if visual["options"] or visual["choices"]:
+                notified = visuals.dismiss_choice_revision(db, visual)
+                if notified is not None:
+                    visual_dismissal = (visual, notified)
+    if visual_dismissal is not None:
+        visuals.finish_choice_dismissal(db, *visual_dismissal)
+    else:
+        visuals.flush_dismissal_notices(db, recipients)
     if item.agent_id:
         bus.publish_agent(db, "inbox.dismissed", item.agent_id)
     else:

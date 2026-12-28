@@ -130,6 +130,11 @@ def test_inbox_answer_delivers_and_clears_the_question(db, repo, monkeypatch, di
                     [replacement_card] = cards()
                     assert (replacement_card.visual_id, replacement_card.visual_rev) == (revised["id"], revised["rev"])
                     assert replacement_card.request_id != published.request_id
+                    inbox.dismiss_item(db, replacement_card.to_json())
+                    next_ref = autopilot.need_user(db, agent.id, "Which port should we use?", ask=True)
+                    fresh = visuals.publish(db, worker, "Port", "<p>Choose a port.</p>", "Which port?", options,
+                                            question_ref=next_ref)
+                    assert [item.visual_id for item in cards()] == [fresh["id"]]
                     return
                 visuals.publish(db, worker, "Cache", "<p>Choose a database.</p>", visual_question, options,
                                 question_ref=ref)
@@ -185,10 +190,13 @@ def test_inbox_answer_delivers_and_clears_the_question(db, repo, monkeypatch, di
             assert {recipient for recipient, message in delivered if "sqlite" in message} == {agent.id, worker.id}
             if kind == "visual":
                 assert during_delivery == [["visual"], ["visual"]]
-                replay = mcp_server.publish_visual("Cache", "<p>Choose a database.</p>", visual_question, options,
-                                                   question_ref=ref)
-                assert visual["id"] in replay
+                fresh_ref = autopilot.need_user(db, agent.id, QUESTION, ask=True)
+                fresh = visuals.publish(db, worker, "Cache", "<p>Choose a database.</p>", visual_question, options,
+                                        question_ref=fresh_ref)
+                assert fresh["id"] != visual["id"]
                 assert visuals.get(db, visual["id"])["answer"]["option"] == "sqlite"
+                assert [item.visual_id for item in cards()] == [fresh["id"]]
+                return
             if retains_question:
                 assert cards() == [replacement]
                 return
