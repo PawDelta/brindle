@@ -178,9 +178,10 @@ export function useGithub(client: DaemonClient): Github {
   }, [choosing]);
   const refresh = useCallback(() => {
     const at = seq.current;
+    const underWay = writing.current;
     client.githubConnection().then(
       // Not over a sign-in still under way: its own answer says where it stands.
-      (c) => seq.current === at && !writing.current && setConn(c),
+      (c) => seq.current === at && !underWay && !writing.current && setConn(c),
       () => undefined,
     );
   }, [client]);
@@ -259,7 +260,7 @@ export function GithubConnectCard({ gh, openUrl = openExternal, onConnected, onS
           <div className="flex w-full items-center gap-3 rounded-lg border border-line bg-surface p-3 text-[13px] text-ink-2">
             {hasGh ? (
               <>
-                <p className="min-w-0 flex-1">You're signed in with <code className="font-mono text-ink">gh</code>. brindle gets the same access it has, with no expiry.</p>
+                <p className="min-w-0 flex-1">You're signed in with <code className="font-mono text-ink">gh</code>. brindle gets the same access it has.</p>
                 <button type="button" className={button} disabled={gh.busy} aria-label="Use my GitHub CLI sign-in" onClick={useCli}>Use it</button>
               </>
             ) : noGh ? (
