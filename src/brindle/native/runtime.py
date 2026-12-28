@@ -143,8 +143,12 @@ def _receive(url: str, part: Path, offset: int, size: int | None) -> None:
         else:
             raise RuntimeError(f"Unexpected download status for {part.name}")
 
-        flags = os.O_WRONLY | os.O_CREAT | (os.O_APPEND if offset else os.O_TRUNC)
+        flags = os.O_WRONLY | os.O_CREAT
+        if offset:
+            flags |= os.O_APPEND
         with os.fdopen(private_file.open_no_link(part, flags), "wb") as dest:
+            if not offset:
+                dest.truncate(0)
             received = offset
             while chunk := response.read(_CHUNK_SIZE):
                 received += len(chunk)
@@ -250,6 +254,8 @@ def model_path(name: str) -> Path | None:
 def ensure_engine(say: Callable[[str], None] = print) -> Path:
     """Download and verify the pinned engine if needed. Raises on failure."""
     _require_platform()
+    if not hasattr(tarfile, "data_filter"):
+        raise RuntimeError("Installing the local runtime requires Python with tar extraction filters")
     root = _root()
     private_file.make_dir(root)
     archive = root / _ENGINE_ARCHIVE

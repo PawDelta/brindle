@@ -1,5 +1,6 @@
 import hashlib
 import io
+import sys
 import tarfile
 
 import pytest
@@ -20,12 +21,17 @@ class Response(io.BytesIO):
 
 @pytest.fixture
 def runtime_home(monkeypatch, tmp_path):
+    def unexpected_network(*args, **kwargs):
+        pytest.fail("Unexpected runtime download")
+
     monkeypatch.setattr(runtime, "brindle_home", lambda: tmp_path)
     monkeypatch.setattr("platform.system", lambda: "Darwin")
     monkeypatch.setattr("platform.machine", lambda: "arm64")
+    monkeypatch.setattr("urllib.request.urlopen", unexpected_network)
     return tmp_path / "runtime"
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason="The runtime only installs on macOS arm64")
 @pytest.mark.parametrize("honors_range", [
     True,
     pytest.param(False, marks=pytest.mark.variant("A full response must replace the partial bytes")),
@@ -61,6 +67,7 @@ def test_model_resumes_and_requires_every_shard(runtime_home, monkeypatch, honor
     assert runtime.model_path(name) is None
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason="The runtime only installs on macOS arm64")
 @pytest.mark.parametrize("unsafe", [
     None,
     "path",
@@ -97,6 +104,7 @@ def test_engine_install(runtime_home, monkeypatch, unsafe):
         assert runtime.ensure_engine().read_bytes() == b"server"
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason="The runtime only installs on macOS arm64")
 def test_model_rejects_wrong_digest_and_recovers(runtime_home, monkeypatch):
     file = runtime.ModelFile("model.gguf", _sha(b"valid"), 5)
     spec = runtime.ModelSpec("test-model", "test/model", "pinned", (file,), 32)
@@ -116,4 +124,11 @@ def test_unsupported_platform_skips_install(runtime_home, monkeypatch):
         runtime.ensure_engine()
     with pytest.raises(RuntimeError):
         runtime.ensure_model("qwen3.8-27b")
+    assert not runtime_home.exists()
+
+
+def test_engine_requires_safe_tar_extraction(runtime_home, monkeypatch):
+    monkeypatch.delattr(tarfile, "data_filter", raising=False)
+    with pytest.raises(RuntimeError):
+        runtime.ensure_engine()
     assert not runtime_home.exists()
