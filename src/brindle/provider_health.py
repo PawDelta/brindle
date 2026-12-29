@@ -170,6 +170,16 @@ def record_success(provider: str, *, now: float | None = None) -> None:
 
 
 def credential_home(provider: str, env: dict[str, str], config_home: str | None = None) -> str:
+    """Where ``provider``'s CLI keeps its sign-in under ``env``: its config
+    home, and for OpenCode also the data folder its auth.json is in."""
+    home = _config_home(provider, env, config_home)
+    if provider != "opencode":
+        return home
+    data = env.get("XDG_DATA_HOME") or str(Path(env.get("HOME") or Path.home()) / ".local" / "share")
+    return home + os.pathsep + os.path.normcase(os.path.abspath(os.path.expanduser(data)))
+
+
+def _config_home(provider: str, env: dict[str, str], config_home: str | None) -> str:
     variable = provider_homes.VARIABLE.get(provider)
     if variable is None:
         where = env.get("HOME") or str(Path.home())
@@ -182,12 +192,14 @@ def credential_home(provider: str, env: dict[str, str], config_home: str | None 
 
 
 def credential_route(provider: str, env: dict[str, str] | None, auth: str | None,
-                     config_home: str | None = None, keys: dict[str, str] | None = None) -> str:
-    """A profile's sign-in settings, effective CLI home and, when its CLI signs
-    in with credential variables, their fingerprints (``keys``), hashed for
-    storage."""
+                     config_home: str | None = None, keys: dict[str, str] | None = None,
+                     home: str | None = None) -> str:
+    """A profile's sign-in settings, CLI home and, when its CLI signs in with
+    credential variables, their fingerprints (``keys``), hashed for storage.
+    ``home``: the home the launch's whole environment gives (credential_home),
+    where it was resolved; the profile's own settings' otherwise."""
     env = env or {}
-    home = credential_home(provider, env, config_home)
+    home = home or credential_home(provider, env, config_home)
     settings = sorted((k, v) for k, v in env.items() if k != provider_homes.VARIABLE.get(provider))
     parts = [settings, auth or "auto", home, *([sorted(keys.items())] if keys else [])]
     return hashlib.sha256(json.dumps(parts).encode()).hexdigest()
@@ -218,7 +230,9 @@ def record_credentials_refused(provider: str, *, env: dict[str, str] | None = No
                                route: str | None = None, stored_keys: dict[str, str] | None = None,
                                login_home: str | None = None, base: str | None = None) -> None:
     """Keep a temporary refusal for this credential route. ``base``: the route
-    without its credential variables, for a check that can't resolve them."""
+    as the profile alone gives it, for a check that can't resolve more; None
+    when the launch's credential was never recorded, so the refusal holds any
+    launch on that route."""
     now = _clock() if now is None else now
     route = route or credential_route(provider, env, auth, config_home)
     with _locked() as data:
@@ -226,7 +240,7 @@ def record_credentials_refused(provider: str, *, env: dict[str, str] | None = No
         live = {k: record for k, record in _refusals(e).items() if now - (_refused_at(record) or 0) < REFUSED_SECONDS}
         previous = _refused_at(live.get(route))
         if previous is None or previous <= now:
-            live[route] = {"at": now, "stored_keys": stored_keys, "login_home": login_home, "base": base or route}
+            live[route] = {"at": now, "stored_keys": stored_keys, "login_home": login_home, "base": base}
         e["credentials_refused"] = live
 
 
@@ -442,23 +456,26 @@ def _applying_refusals(provider: str, env, auth, config_home, credential) -> dic
     if not found or credential is None:
         return found
     try:
-        route = credential_route(provider, env, auth, config_home, credential())
+        keys, home = credential()
+        route = credential_route(provider, env, auth, config_home, keys, home)
     except Exception:  # noqa: BLE001 - unknown is not a different credential
         log.debug("brindle: couldn't resolve %s's credential", provider, exc_info=True)
         return found
-    return {route: found[route]} if route in found else {}
+    # A refusal with no recorded credential (no ``base``) may be this one's.
+    return {r: record for r, record in found.items()
+            if r == route or (r == base and not (isinstance(record, dict) and record.get("base")))}
 
 
 def check(provider: str, *, model: str | None = None, profile: str | None = None,
           repo_root: str | None = None, env: dict[str, str] | None = None,
           installed: bool = True, now: float | None = None, auth: str | None = None,
           config_home: str | None = None,
-          credential: Callable[[], dict[str, str]] | None = None) -> Health:
+          credential: Callable[[], tuple[dict[str, str], str]] | None = None) -> Health:
     """Whether ``provider`` (running ``model``, for ``profile``) can take work
     now. ``installed=False`` skips the install and sign-in probe for callers
     that check it themselves. ``credential`` resolves the credential variables
-    a launch would use (agents.launch_credential_keys), asked only when a
-    refusal might apply; without it any refusal of this profile and home does."""
+    and CLI home a launch would use (agents.launch_credential), asked only when
+    a refusal might apply; without it any refusal of this profile and home does."""
     if profile is not None:
         from brindle import model_access
 

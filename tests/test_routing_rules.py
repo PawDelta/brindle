@@ -37,7 +37,7 @@ def test_always_uses_backup_then_ranked_remainder(db, tmp_path, monkeypatch):
     available = {"dev.gpt", rule["always"], rule["if_busy"]}
     picker = Picker(prefer="dev.gpt")
     monkeypatch.setattr(learning, "plugin", lambda *args: picker)
-    monkeypatch.setattr(autopilot, "_unavailable", lambda n, *args: None if n in available else "busy")
+    monkeypatch.setattr(autopilot, "_unavailable", lambda n, *args, **kw: None if n in available else "busy")
     for expected in (rule["always"], rule["if_busy"], "dev.gpt"):
         pick, _, _ = autopilot._route_by_weight(db, cfg, str(tmp_path), "medium", "task", None)
         assert pick == expected

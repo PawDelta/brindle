@@ -1202,7 +1202,7 @@ class _QuotaWait(str):
 def _unavailable(name: str, cfg: RepoConfig, repo_root: str, gate=None,
                  weight: str | None = None, *, workspace: Workspace | None = None,
                  resolved: tuple[str, str | None] | None = None, user_library: bool = False,
-                 profile=None, agent=None) -> str | None:
+                 profile=None, agent=None, caller: str | None = None, role: str | None = None) -> str | None:
     """Why routing skips profile ``name`` (its provider is in
     ``exclude_providers``, its CLI isn't installed or
     signed in, its provider has a quota or health block, it would break a budget
@@ -1244,7 +1244,8 @@ def _unavailable(name: str, cfg: RepoConfig, repo_root: str, gate=None,
     health = provider_health.check(p.provider, model=model,
                                    profile=name, repo_root=repo_root, env=p.env, auth=p.auth, installed=bool(cli),
                                    config_home=home,
-                                   credential=lambda: agents.launch_credential_keys(name, p.provider, ws, agent=same))
+                                   credential=lambda: agents.launch_credential(name, p.provider, ws, agent=same,
+                                                                              parent_id=caller, role=role))
     if health.state == provider_health.SIGNED_OUT:
         return f"{cli} isn't signed in, skipped {name}"
     if health.state == provider_health.NOT_INSTALLED:
@@ -1393,6 +1394,7 @@ def _route_by_weight(db: DB, cfg: RepoConfig, repo_root: str, weight: str, task:
     def availability(name: str) -> str | None:
         return _unavailable(name, cfg, repo_root, gate, weight, workspace=workspace,
                             resolved=model_fields(name) if model_fields else None,
+                            caller=getattr(ctx.get("actor"), "id", None), role=agent,
                             **({"user_library": True} if user_library else {}))
 
     try:
@@ -1405,7 +1407,7 @@ def _route_by_weight(db: DB, cfg: RepoConfig, repo_root: str, weight: str, task:
                             **({"provider": pin} if pin else {}),
                             after=after or (), weights=goal, policy=refusal, full=learner, agent=agent,
                             **({"availability": ctx.get("availability") or availability}
-                               if workspace or preview else {}))
+                               if workspace or preview or ctx.get("actor") else {}))
     if preview and decision is not None:
         decision["cascade"] = found
     order, remaining = found.pool, found.order
@@ -1715,7 +1717,8 @@ def choose_profile(db: DB, caller_id: str, repo_root: str, requested: str | None
     def unavailable(name):
         if require_available:
             return _unavailable(name, cfg, repo_root, workspace=ctx.get("workspace"),
-                                resolved=model_fields(name) if model_fields else None)
+                                resolved=model_fields(name) if model_fields else None,
+                                caller=caller_id or None, role=who)
         return None
 
     def session_profiles(names):
@@ -1912,7 +1915,8 @@ def choose_profile(db: DB, caller_id: str, repo_root: str, requested: str | None
         def available(candidate: str) -> bool:
             workspace = ctx.get("workspace")
             context = {"workspace": workspace, "resolved": model_fields(candidate)} if workspace else {}
-            return not _unavailable(candidate, cfg, repo_root, weight=tier, **context)
+            return not _unavailable(candidate, cfg, repo_root, weight=tier, caller=caller_id or None, role=who,
+                                    **context)
 
         standing_fable = model_choice.standing_fable(db, repo_root, weight)
         replacement = next((n for n in cascade.on_provider(alternatives, repo_root, pin) if n != name and

@@ -1927,7 +1927,7 @@ def supervisor_choice(repo_root: str):
             ws = Workspace("preflight", repo_root, "preflight", "root", "", None, repo_root, None, "", 0.0)
             health = provider_health.check(p.provider, model=effective_profile_model(p, repo_root) or None,
                                            profile=name, repo_root=repo_root, env=p.env, auth=p.auth, installed=False,
-                                           credential=lambda: launch_credential_keys(name, p.provider, ws))
+                                           credential=lambda: launch_credential(name, p.provider, ws))
         return None if health.ok else health.reason
 
     pinned = bool(cfg.routing_locked.get("supervisor"))
@@ -2614,27 +2614,39 @@ def _record_credential_launch(db: DB, agent: Agent, ws: Workspace, m) -> None:
     stored = getattr(agent, "_stored_launch_keys", {})
     stored_keys = {name: found for name, found in keys.items()
                    if name in stored and env.get(name) == stored[name]}
-    home = (provider_health.credential_home(agent.provider, profile.env, agent.config_home)
-            if cli_login and profile.auth not in ("api_key", "cloud") else None)
+    home = provider_health.credential_home(agent.provider, env, agent.config_home)
+    login_home = home if cli_login and profile.auth not in ("api_key", "cloud") else None
     base = provider_health.credential_route(agent.provider, profile.env, profile.auth, agent.config_home)
-    route = provider_health.credential_route(agent.provider, profile.env, profile.auth, agent.config_home, keys)
-    db.set_mark(agent.id, _CREDENTIAL_LAUNCH, json.dumps([route, stored_keys, home, base]))
+    route = provider_health.credential_route(agent.provider, profile.env, profile.auth, agent.config_home, keys, home)
+    db.set_mark(agent.id, _CREDENTIAL_LAUNCH, json.dumps([route, stored_keys, login_home, base]))
 
 
-def launch_credential_keys(profile_name: str, provider: str, ws: Workspace, *,
-                           agent: Agent | None = None, config_home: str | None = None) -> dict[str, str]:
-    """The effective credential (fingerprints) a launch of ``profile_name``
-    from this session would resolve, for routing's check of a refused one."""
+def sign_in_environment(agent: Agent, ws: Workspace) -> dict[str, str]:
+    """The whole environment ``agent``'s pane would have if it launched now."""
     from brindle import provider_homes
 
-    who = agent or Agent("preflight", ws.id, profile_name, provider, os.environ.get("BRINDLE_AGENT_ID"),
-                         "assign", "starting", "", None, time.time(), config_home=config_home)
+    with (provider_homes.using(agent.provider, agent.config_home) if agent.config_home is not None
+          else nullcontext()), reading_launch_environment(join=True):
+        return _effective_window_env(agent, ws)
+
+
+def launch_credential(profile_name: str, provider: str, ws: Workspace, *, agent: Agent | None = None,
+                      parent_id: str | None = None, role: str | None = None,
+                      config_home: str | None = None) -> tuple[dict[str, str], str]:
+    """The credential (fingerprints) and CLI home a launch of ``profile_name``
+    would resolve, for routing's check of a refused one. ``parent_id``: who
+    would start it (their session's stored credentials); ``role``: the agent
+    doing the task. ``agent``: the launch candidate itself, over both."""
+    from brindle import provider_health
+
+    who = agent or Agent("preflight", ws.id, profile_name, provider, parent_id, "assign", "starting", "",
+                         None, time.time(), agent=role, config_home=config_home)
     profile = _guarded_profile(who, ws)
     if profile is None:
         raise AgentError(f"no profile {profile_name!r}")
-    with (provider_homes.using(provider, who.config_home) if who.config_home is not None else nullcontext()), \
-            reading_launch_environment(join=True):
-        return _effective_credential(None, who, profile, _effective_window_env(who, ws))[0]
+    env = sign_in_environment(who, ws)
+    return (_effective_credential(None, who, profile, env)[0],
+            provider_health.credential_home(provider, env, who.config_home))
 
 
 def _switch_billing_environment(agent: Agent, ws: Workspace, m, *, pin: bool = False) -> dict[str, str]:
@@ -3179,8 +3191,12 @@ def credentials_session(agent: Agent) -> str | None:
 
 
 def consent_identity(db: DB, repo: str, profile: str, provider: str, session: str | None) -> dict[str, str]:
-    """The environment a consent's launch signs in with, rebuilt from what
-    its action names: ``repo``, ``profile``, and ``session`` (a recorded root
+    """The environment a consent's launch signs in with (consent_launch)."""
+    return launch_identity(*consent_launch(db, repo, profile, provider, session))[0]
+
+
+def consent_launch(db: DB, repo: str, profile: str, provider: str, session: str | None) -> tuple[Agent, Workspace]:
+    """The launch a consent is for, rebuilt from what its action names: ``repo``, ``profile``, and ``session`` (a recorded root
     session whose stored credentials it gets; ``repo`` is its own repo or one
     attached to it, as a worker's launch there would be)."""
     from brindle import repos
@@ -3198,9 +3214,8 @@ def consent_identity(db: DB, repo: str, profile: str, provider: str, session: st
         if target is None:
             raise AgentError(f"no session {session!r} in {repo}")
         ws, parent = repos.target_workspace(db, session, target), root.id
-    who = Agent("", ws.id, profile, provider, parent, "assign" if parent else "interactive", "starting", "",
-                None, 0.0)
-    return launch_identity(who, ws)[0]
+    return Agent("", ws.id, profile, provider, parent, "assign" if parent else "interactive", "starting", "",
+                 None, 0.0), ws
 
 
 class _SharedChecks:
@@ -8015,7 +8030,8 @@ def _review_choice(db: DB, ws: Workspace, profile: str | None,
         if name in errors:
             return str(errors[name])
         try:
-            _reviewer_can_run(name, ws, cfg, **({"launch": launches[name]} if name in launches else {}))
+            _reviewer_can_run(name, ws, cfg, **({"launch": launches[name]} if name in launches else {}),
+                              **({"parent_id": parent_id} if parent_id else {}))
         except AgentError as e:
             errors[name] = e
             return str(e)
@@ -8052,7 +8068,8 @@ def _review_choice(db: DB, ws: Workspace, profile: str | None,
     return name, " ".join(notes) or None
 
 
-def _reviewer_can_run(name: str, ws: Workspace, cfg: RepoConfig, *, launch: ReviewLaunch | None = None) -> None:
+def _reviewer_can_run(name: str, ws: Workspace, cfg: RepoConfig, *, launch: ReviewLaunch | None = None,
+                      parent_id: str | None = None) -> None:
     """Raises ``AgentError`` if reviewer profile ``name`` doesn't exist, its
     provider can't run an agent here (with the profile's own environment),
     can't take work now (``provider_health``: limited, refused, ...) or
@@ -8088,12 +8105,12 @@ def _reviewer_can_run(name: str, ws: Workspace, cfg: RepoConfig, *, launch: Revi
     candidate = Agent("preflight", ws.id, name, chosen.provider, None, "review", "starting", "", None,
                       time.time(), task="code review", agent="reviewer",
                       config_home=launch.config_home if launch else None)
-    reviewing = replace(candidate, parent_id=os.environ.get("BRINDLE_AGENT_ID"))     # this session's credentials
+    reviewing = replace(candidate, parent_id=parent_id)     # its session's stored credentials
     health = provider_health.check(chosen.provider, model=model,
                                    profile=name,
                                    repo_root=ws.repo_root, env=chosen.env, auth=chosen.auth, installed=False,
                                    config_home=candidate.config_home,
-                                   credential=lambda: launch_credential_keys(name, chosen.provider, ws, agent=reviewing))
+                                   credential=lambda: launch_credential(name, chosen.provider, ws, agent=reviewing))
     if not health.ok:
         from brindle import limit_report
 
@@ -10319,8 +10336,9 @@ def _keep_off_failed_route(db: DB, agent: Agent, is_auth: bool) -> None:
     try:
         if is_auth:
             if launch := db.mark(agent.id, _CREDENTIAL_LAUNCH):
-                route, stored_keys, login_home, base = json.loads(launch)
-                provider_health.record_credentials_refused(agent.provider, route=route, base=base,
+                # A mark with no ``base`` was written before launches recorded their credential.
+                route, stored_keys, login_home, *base = json.loads(launch)
+                provider_health.record_credentials_refused(agent.provider, route=route, base=next(iter(base), None),
                                                            stored_keys=stored_keys, login_home=login_home)
                 return
             profile = limit_report._agent_route_profile(agent, ws)

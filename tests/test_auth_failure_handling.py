@@ -1,4 +1,5 @@
 import functools
+import json
 import os
 import sys
 import time
@@ -305,6 +306,42 @@ def test_a_refused_key_holds_only_launches_that_would_use_it(db, repo, monkeypat
     assert inbox._credential_route(db, first) != inbox._credential_route(db, second)
 
 
+def test_routing_resolves_the_stored_credential_of_the_session_delegating(db, repo, monkeypatch, no_pane):
+    from brindle.config import RepoConfig
+
+    ws = Workspace("ws-roots", str(repo), "main", "main", "main", "main", str(repo), 20000, "tmux-roots", 0)
+    db.add_workspace(ws)
+    monkeypatch.delenv("ANTHROPIC_API_KEY", raising=False)
+    monkeypatch.setattr(agents, "_inherited_environment", lambda _: {})
+    monkeypatch.setattr(agents, "_retest_keys", lambda provider: None)
+    one, two = (agents.spawn(db, ws, "developer", mode="interactive") for _ in range(2))
+    db.set_session_credential(one.id, "ANTHROPIC_API_KEY", "key-one")
+    db.set_session_credential(two.id, "ANTHROPIC_API_KEY", "key-two")
+    worker = agents.spawn(db, ws, "developer", mode="assign", parent_id=one.id)
+    agents._record_credential_launch(db, worker, ws, None)
+    agents._keep_off_failed_route(db, worker, is_auth=True)
+
+    assert autopilot._unavailable("developer", RepoConfig(), str(repo), caller=one.id)
+    assert autopilot._unavailable("developer", RepoConfig(), str(repo), caller=two.id) is None
+
+
+def test_a_pane_launched_before_credentials_were_recorded_still_holds_its_route(db, repo, monkeypatch, no_pane):
+    from brindle import provider_health
+    from brindle.config import RepoConfig
+
+    ws = Workspace("ws-legacy", str(repo), "main", "main", "main", "main", str(repo), 20000, "tmux-old", 0)
+    db.add_workspace(ws)
+    monkeypatch.setattr(agents, "_inherited_environment", lambda _: {"ANTHROPIC_API_KEY": "some-key"})
+    monkeypatch.setattr(agents, "_retest_keys", lambda provider: None)
+    worker = agents.spawn(db, ws, "developer", mode="assign")
+    profile = agents._guarded_profile(worker, ws)
+    route = provider_health.credential_route("claude", profile.env, profile.auth, worker.config_home)
+    db.set_mark(worker.id, "credential-launch", json.dumps([route, {}, None]))
+    agents._keep_off_failed_route(db, worker, is_auth=True)
+
+    assert autopilot._unavailable("developer", RepoConfig(), str(repo))
+
+
 def test_cli_credential_replacement_lifts_refusal_in_its_own_home(brindle_home, tmp_path):
     from brindle import provider_health
 
@@ -387,7 +424,8 @@ def test_opencode_login_repairs_a_pane_with_unrelated_cloud_settings(db, repo, m
     profile.write_text("---\nname: open-worker\nprovider: opencode\n---\nWork.\n")
     ws = Workspace("ws-opencode", str(repo), "main", "main", "main", "main", str(repo), 20000, "tmux-open", 0)
     db.add_workspace(ws)
-    monkeypatch.setattr(agents, "_inherited_environment", lambda _: {"AWS_REGION": "us-east-1"})
+    pane_env = {"AWS_REGION": "us-east-1", "XDG_DATA_HOME": str(repo / "data")}
+    monkeypatch.setattr(agents, "_inherited_environment", lambda _: dict(pane_env))
     worker = agents.spawn(db, ws, "open-worker", mode="assign")
     agents._record_credential_launch(db, worker, ws, None)
     agents._keep_off_failed_route(db, worker, is_auth=True)
@@ -395,6 +433,11 @@ def test_opencode_login_repairs_a_pane_with_unrelated_cloud_settings(db, repo, m
     home = worker.config_home
     assert home
     assert provider_health.check("opencode", installed=False, config_home=home).state == provider_health.REFUSED
+    # Another data folder under the same config home holds another auth.json: its own route.
+    pane_env["XDG_DATA_HOME"] = str(repo / "other-data")
+    other = agents.spawn(db, ws, "open-worker", mode="assign")
+    agents._record_credential_launch(db, other, ws, None)
+    assert agents.launched_credential_route(db, other) != agents.launched_credential_route(db, worker)
     auth_file = repo / "data" / "opencode" / "auth.json"
 
     def complete_login(*args, **kwargs):

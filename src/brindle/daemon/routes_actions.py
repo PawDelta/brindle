@@ -4031,15 +4031,14 @@ def provider_login(db: DB, params: dict, body: Body) -> Any:
         raise ServiceError("invalid", "repo and profile must be supplied together")
     # "Try again" in the app: end the sign-in still running and start a fresh one.
     restart = _get(body, "restart", bool, False)
-    agent_id, home, signing_profile = _get(body, "agent"), None, None
+    agent_id, home, launch = _get(body, "agent"), None, None
     if agent_id is not None:
-        _, _, signing_profile, (identity, _, _), home = _signing_in_agent(db, provider, agent_id)
+        agent, ws, _, (identity, _, _), home = _signing_in_agent(db, provider, agent_id)
+        launch = agent, ws
     elif repo:
         identity = agents.consent_identity(db, repo, profile, provider, _get(body, "session"))
         if provider == "opencode":
-            from brindle.profiles import load_profile
-
-            signing_profile = load_profile(profile, repo)
+            launch = agents.consent_launch(db, repo, profile, provider, _get(body, "session"))
     else:
         identity = company_login.stored_env() if provider == "claude" else {}
     if ((provider == "claude" and not providers.claude_org_managed()) or
@@ -4057,9 +4056,15 @@ def provider_login(db: DB, params: dict, body: Body) -> Any:
             return terminal.open_action(f"login cloud-{cloud_login.action_key(identity)}",
                                         cloud_login.interactive_command(),
                                         env=env, restart=restart)
-    from brindle import provider_health, provider_homes
+    from brindle import provider_homes
 
     browser = picker._wsl_browser_env()      # WSL with no Linux browser: open it in Windows'
+    # OpenCode keeps its sign-in in its data folder: that and its config home as the launch's environment has them.
+    data: dict[str, str] = {}
+    if provider == "opencode" and launch is not None:
+        effective = agents.sign_in_environment(*launch)
+        home = effective.get("OPENCODE_CONFIG_DIR", home)
+        data = {name: effective[name] for name in ("XDG_DATA_HOME", "HOME") if effective.get(name)}
     # The CLI signs in to brindle's config home for it, which brindle uses from then on; an
     # agent's sign-in goes to the home it keeps, in a terminal of its own when that is another.
     own = provider_homes.home(provider)
@@ -4067,17 +4072,13 @@ def provider_login(db: DB, params: dict, body: Body) -> Any:
     if home is not None and own is not None and home != str(own):
         kind += f" {hashlib.sha256(home.encode()).hexdigest()[:8]}"
     env = {**provider_homes.login_env(provider, home), "BRINDLE_HOME": str(brindle_home()),
-           **({"BROWSER": browser["BROWSER"]} if browser else {})}
-    # OpenCode keeps its sign-in in its data folder, which the profile's env can move.
-    if provider == "opencode" and signing_profile is not None:
-        moved = {name: signing_profile.env[name] for name in ("XDG_DATA_HOME", "HOME") if signing_profile.env.get(name)}
-        if moved:
-            # The config home as the agent's launch reads it: a moved HOME mustn't change it.
-            env.setdefault("OPENCODE_CONFIG_DIR", provider_health.credential_home(provider, signing_profile.env, home))
-            env.update(moved)
-            kind += f" {hashlib.sha256(json.dumps(moved, sort_keys=True).encode()).hexdigest()[:8]}"
+           **data, **({"BROWSER": browser["BROWSER"]} if browser else {})}
+    if moved := {name: value for name, value in data.items() if value != os.environ.get(name)}:
+        kind += f" {hashlib.sha256(json.dumps(moved, sort_keys=True).encode()).hexdigest()[:8]}"
     # The person's own home with no variable naming it: one the tmux server still has would send the login elsewhere.
     unset = [name for name in (provider_homes.VARIABLE.get(provider),) if name and name not in env]
+    if data and "XDG_DATA_HOME" not in data:
+        unset.append("XDG_DATA_HOME")
     return terminal.open_action(kind, picker.login_terminal_command(provider, method),
                                 env=env, restart=restart, unset=unset)
 
