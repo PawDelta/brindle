@@ -2681,6 +2681,10 @@ def _mark_private_copy(db, plan_id: str, block: dict) -> None:
             follow_mark(db, c, plan_id, {}, block, time.time())
 
 
+_NOT_SYNCED = ("The Library doesn't have this version of the plan yet, so it wasn't marked shipped. Try again once"
+               " it has synced.")
+
+
 def _copy_marked_shipped(db, plan_id: str, *, client=None, store=None) -> str | None:
     """The saved copy of never-shared plan ``plan_id``, when the Library has it marked shipped. A Library
     that can't answer just now is an error, as its mark would bring the plan back as shipped; one that
@@ -2710,7 +2714,11 @@ def move(db, doc_id: str, to: str, expected: str | None = None, *, rev: int | No
     pid = _local(db, doc_id)
     if to == COLUMN_SHIPPED and pid is not None and db.conn.execute(
             "SELECT 1 FROM plan_shares WHERE plan_id=?", (pid,)).fetchone() is None:
-        _require_approved(db, plans._row(db, pid))      # a saved copy's plan being updated here, which the Library can't see
+        # A saved copy, whose Library can't see that the plan is being updated here or has a newer version.
+        v = _require_approved(db, plans._row(db, pid))
+        if db.conn.execute("SELECT 1 FROM plan_library_saves WHERE plan_id=? AND remote_rev=? AND local_rev<?",
+                           (pid, rev, v["rev"])).fetchone():
+            raise ServiceError(CONFLICT, _NOT_SYNCED, 409)
     block = _server(MOVE, doc_id, {"to": to, "expected": expected, "rev": rev}, client=client, store=store)
     _apply(db, doc_id, block, client=client, store=store)
     pid = _local(db, doc_id)
@@ -2747,13 +2755,14 @@ def ship(db, ref: str, to: str, *, version: int | None = None, client=None, stor
         # The Library refuses it when it has a version newer than this one, synced here or not.
         rev = latest["library_rev"] if version is not None else None
         if version is not None and rev is None:     # without it the Library would ship whichever version it has
-            raise ServiceError(CONFLICT, "The Library doesn't have this version of the plan yet, so it wasn't marked"
-                               " shipped. Try again once it has synced.", 409)
+            raise ServiceError(CONFLICT, _NOT_SYNCED, 409)
         block = move(db, doc_id, to, rev=rev, client=client, store=store)["ownership"]
         phase = "shipped" if _marked_shipped(block) else "building" if block.get("build") else "approved"
         return {"plan_id": pid, "phase": phase, "ownership": block}
     if to == COLUMN_APPROVED and (copy := _copy_marked_shipped(db, pid, client=client, store=store)):
-        move(db, copy, to, client=client, store=store)
+        move(db, copy, to, client=client, store=store)      # and the mark here with it, under an open draft too
+        if not is_shipped(db, pid):
+            return {"plan_id": pid, "phase": plans.phase(db, pid), "ownership": None}
     _ship_here(db, pid, to, version)
     return {"plan_id": pid, "phase": plans.phase(db, pid), "ownership": None}
 

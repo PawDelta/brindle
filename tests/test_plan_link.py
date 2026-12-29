@@ -241,6 +241,9 @@ def test_a_never_shared_plan_ships_moves_back_and_a_link_clears_the_mark(db, ses
     assert listed_phase() == ["shipped"]
     copy["shared_with"] = [{"kind": "team", "id": "t1"}]        # shared from the Library: that row must stay
     assert listed_phase() == [("doc_private", "shipped", 1)]
+    plans.start_draft(db, pid, author=plan_docs.PERSON)
+    assert listed_phase() == ["draft"]          # being updated: its own row alone, not one the Library would ship
+    plans.discard_draft(db, pid, approval=PERSON_IN_APP)
     assert po.ship(db, pid, "approved")["phase"] == "building"     # its work started
 
     po.ship(db, pid, "shipped")
@@ -403,6 +406,13 @@ def test_a_mark_the_library_takes_on_a_private_copy_is_put_on_the_plan_here(db, 
     assert po.ship(db, pid, "approved")["phase"] == "approved"
     assert library["moved"] is None
 
+    # Under a draft opened since: undone too, with the draft left open.
+    po.move(db, "doc_private", "shipped")
+    plans.start_draft(db, pid, author=plan_docs.PERSON)
+    assert po.ship(db, pid, "approved")["phase"] != "shipped"
+    assert library["moved"] is None and not po.is_shipped(db, pid)
+    plans.discard_draft(db, pid, approval=PERSON_IN_APP)
+
     def offline(*a, **kw):
         raise ServiceError("unavailable", "offline", 503)
 
@@ -418,6 +428,11 @@ def test_a_saved_copy_is_not_marked_shipped_while_its_plan_is_being_updated(db, 
     db.conn.execute("UPDATE plans SET library_doc_id='doc_private' WHERE id=?", (pid,))
     asked = []
     monkeypatch.setattr(po, "_server", lambda *a, **kw: asked.append(a) or ownership("take"))
+    rev = db.latest_plan_version(pid)["rev"]
+    db.conn.execute("INSERT INTO plan_library_saves (plan_id, owner, local_rev, remote_rev) VALUES (?,'u_maya',?,7)",
+                    (pid, rev - 1))
+    refused(po.CONFLICT, lambda: po.move(db, "doc_private", "shipped", rev=7))      # the copy is an older version
+    assert not asked
     plans.start_draft(db, pid, author=plan_docs.PERSON)
     refused("not_approved", lambda: po.move(db, "doc_private", "shipped"))
     assert not asked
