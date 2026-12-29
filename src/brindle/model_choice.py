@@ -217,7 +217,7 @@ def _brindle_account() -> str | None:
 @dataclass(frozen=True)
 class PersonWords:
     choices: dict[str, bool]
-    owner: _GrantOwner
+    owner: _GrantOwner | None
     at: float
 
 
@@ -246,6 +246,10 @@ def _owner_still_current(root_id: str, owner: _GrantOwner) -> bool:
     return auth.signin_generation_or_none() == owner.generation
 
 
+# Real owner keys are empty or contain a colon.
+_WITHDRAWAL_OWNER = "withdrawal"
+
+
 def note_person_words(c, root_id: str, words: PersonWords | None) -> None:
     """Store prepared instructions with the same transaction as their input."""
     if words is None:
@@ -259,17 +263,24 @@ def note_person_words(c, root_id: str, words: PersonWords | None) -> None:
                   "AND said_at<=?",
                   [(at, profile, root_id, root_id, at, at)
                    for profile, granted in words.choices.items() if not granted])
-    if owner is None or not _owner_still_current(root_id, owner):
-        return
+    # Keep the repo-wide ordering even when no owner has a row yet.
+    entries = [(profile, _WITHDRAWAL_OWNER, False)
+               for profile, granted in words.choices.items() if not granted]
+    if owner is not None and _owner_still_current(root_id, owner):
+        entries.extend((profile, owner.key, True)
+                       for profile, granted in words.choices.items() if granted)
     c.executemany("INSERT INTO repo_model_grants (repo_root, profile, owner, granted, said_at) "
-                  "SELECT path_key(repo_root), ?, ?, ?, ? FROM ("
+                  "SELECT path_key(repos.repo_root), ?, ?, ?, ? FROM ("
                   "SELECT w.repo_root FROM agents a JOIN workspaces w ON w.id=a.workspace_id WHERE a.id=? "
                   "UNION ALL SELECT repo_root FROM session_repos WHERE root_id=? AND added_at<=?"
-                  ") WHERE 1 ON CONFLICT(repo_root, profile, owner) DO UPDATE SET "
+                  ") AS repos WHERE NOT EXISTS (SELECT 1 FROM repo_model_grants AS withdrawal "
+                  "WHERE withdrawal.repo_root=path_key(repos.repo_root) AND withdrawal.profile=? "
+                  "AND withdrawal.owner=? AND withdrawal.said_at>=? AND ?) "
+                  "ON CONFLICT(repo_root, profile, owner) DO UPDATE SET "
                   "granted=excluded.granted, said_at=excluded.said_at "
                   "WHERE excluded.said_at>said_at OR (excluded.said_at=said_at AND excluded.granted=0)",
-                  [(profile, owner.key, granted, at, root_id, root_id, at)
-                   for profile, granted in words.choices.items()])
+                  [(profile, key, granted, at, root_id, root_id, at, profile, _WITHDRAWAL_OWNER, at, granted)
+                   for profile, key, granted in entries])
 
 
 def named_model(profile: str | None, repo_root: str | None) -> str | None:
