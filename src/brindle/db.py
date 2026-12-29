@@ -26,7 +26,7 @@ from pathlib import Path
 from typing import Callable, Iterator
 
 from brindle import bus, filelock, paths
-from brindle.config import db_path
+from brindle.config import db_path, set_user, user_settings
 from brindle.milestone_carry import after_push_marks, restore_after_push_marks
 from brindle.redact import mask
 
@@ -4636,6 +4636,14 @@ class DB:
                     "AND mode='interactive' AND status!='done' AND dismissed_at IS NULL",
                     ((provider, scope, reset, root_id) for provider, scope, reset in cycles),
                 )
+
+    def manual_token_saving(self) -> bool:
+        """Whether the person switched token saving on by hand: one switch for
+        every session and repo, on until switched off. Kept with their settings."""
+        return user_settings().get("manual_token_saving") is True
+
+    def set_manual_token_saving(self, on: bool) -> None:
+        set_user("manual_token_saving", on)
 
     def get_session_credentials(self, session_id: str) -> dict[str, str]:
         rows = self.conn.execute(
