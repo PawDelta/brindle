@@ -2996,7 +2996,7 @@ def wait_on(pid: int | None = None, until: float | None = None, note: str = "",
 
 
 @mcp.tool()
-def need_user(question: str = "", answered: bool = False, answer: str = "", approval: bool = False,
+def need_user(question: str = "", answered: bool = False, answer: str = "", choice: bool = False,
               why_ask_again: str = "") -> str:
     """Autopilot: a step is blocked on something only the user can resolve (a
     decision, a denied action, an external job stuck on them). Ask them the
@@ -3010,15 +3010,18 @@ def need_user(question: str = "", answered: bool = False, answer: str = "", appr
     it means, and your pick. Name things in full: no "option 2", "as above" or
     bare ids.
 
-    The user's answers are kept for this repo. If they already answered
-    something related, no card is raised and you get those answers: apply
-    them. If they don't settle it, call again with the same question and
+    choice=true: you only want a preference or a fact (which library, which
+    name, how something should look), put as "Which ...?" or "What ...?".
+    The answer is then kept for this repo and reused: if the user already
+    answered something related, no card is raised and you get those answers to
+    apply. If they don't settle it, call again with the same question and
     why_ask_again, the reason they don't apply, which the card shows.
 
-    approval=true: a yes would let you do something destructive (delete,
-    overwrite, discard), outward-facing (push, publish, send, deploy, spend) or
-    security-related (credentials, permissions, access). That is always asked:
-    an earlier answer never authorizes it.
+    Leave choice out whenever an answer could let you do something destructive
+    (delete, format, overwrite), outward-facing (push, publish, send, deploy,
+    spend) or security-related (credentials, permissions, access), and
+    whenever you're unsure. That is always asked, and so is anything worded as
+    asking leave ("Should I ...?"): an earlier answer never authorizes it.
 
     Call again with answered=true once they've answered, so the answer is
     kept; answer: what they chose and why, in their words, for when they
@@ -3036,15 +3039,15 @@ def need_user(question: str = "", answered: bool = False, answer: str = "", appr
         return "Noted: the question is answered and autopilot drives again."
     if not question.strip():
         return "Give the question you need the user to answer, or answered=true once they have."
-    memory = {"repo": knowledge.repo_key(found[1].repo_root), "approval": approval or knowledge.person_only(question)}
-    if not memory["approval"] and autopilot.repeated_inbox_question(db, found[0], question) is None:
+    memory = {"repo": knowledge.repo_key(found[1].repo_root), "choice": choice and not knowledge.person_only(question)}
+    if memory["choice"] and autopilot.repeated_inbox_question(db, found[0], question) is None:
         if earlier := knowledge.answers_block(knowledge.related_answers(db, memory["repo"], question)):
             why = knowledge._one_line(why_ask_again, 500)
             if not why:
                 return ("Not asked, no card was raised: the user already answered something related in this repo "
                         f"(newest first).\n{earlier}\nIf these settle your question, apply them and carry on. If "
                         "not, call need_user again with the same question and why_ask_again. They authorize nothing "
-                        "destructive, outward-facing or security-related: ask for that with approval=true.")
+                        "destructive, outward-facing or security-related: ask for that without choice=true.")
             memory["note"] = f"You answered something related before:\n{earlier}\nWhy that doesn't settle this: {why}"
     ref = autopilot.need_user(db, found[0], question, ask=True, asked_by=asker, memory=memory)
     if ref is None:

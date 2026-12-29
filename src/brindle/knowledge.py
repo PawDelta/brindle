@@ -19,6 +19,7 @@ import subprocess
 import time
 import uuid
 from contextlib import nullcontext
+from functools import cache, partial
 from pathlib import Path
 
 from brindle import bus, spawn
@@ -658,7 +659,9 @@ _PERSON_ONLY = re.compile(r"""\b(?:
     (?:open|creat|clos|rais)\w*\ (?:\w+\ ){0,2}(?:prs?\b|pull\ request|issue)|invit|pay(?:s|ing|ment|ments)?\b|buy|purchas|spend|charg|refund|billing|subscri|prod(?:uction)?\b|public|
     secret|passw|passphrase|credential|rotat|(?:api|auth|bearer|refresh|github)[ -]token|(?:api|ssh|signing|private|access)[ -]key|log[ -]?in\b|sign(?:ing)?[ -]?in\b|
     permission|access|authori[sz]|authent|oauth|grant|allow|approv|bypass|disabl|sandbox|secur|certificate|encrypt|
-    sudo|admin|expos|vulnerab|firewall
+    sudo|admin|expos|vulnerab|firewall|
+    # Asking leave, whatever for.
+    (?:should|shall|may|can|could)\ (?:I|we)\b|want\ me\ to|ok(?:ay)?\ (?:to|if)|go(?:ing)?\ ahead|proceed
 )""", re.I | re.X)
 
 
@@ -669,43 +672,50 @@ def person_only(question: str) -> bool:
 
 
 def remember_answer(db: DB, repo_key: str, question: str, answer: str, *, session: str | None = None,
-                    approval: bool = False, reported: bool = False) -> None:
+                    choice: bool = False, reported: bool = False) -> None:
     """Keep the person's ``answer`` to ``question`` for ``repo_key``, secrets
-    redacted. ``approval``: it gave leave for one action, so it is never
-    reused. ``reported``: the words are the agent's account of the answer."""
-    from brindle import kb
+    redacted. ``choice``: the asker declared it only a preference or a fact;
+    any other answer may be leave for one action, so it is never reused.
+    ``reported``: the words are the agent's account of the answer."""
+    from brindle import kb, signin_pause
 
     safe = [kb._safe_text(text) for text in (question, answer)]
     if all(safe):
+        owner = signin_pause.recorded_identity(session) if session else None
+        if owner is None and signin_pause._read_state() is None:
+            choice = False    # whose it is can't be told
         # The answer is kept in the same step that settles its question.
         with (nullcontext(db.conn) if db.conn.in_transaction else db.tx()) as c:
             _write(c, repo_key, ANSWER, {"question": safe[0][:ANSWER_CHARS], "answer": safe[1][:ANSWER_CHARS],
-                                         "approval": approval, "reported": reported}, session=session)
+                                         "choice": choice, "reported": reported, "owner": owner}, session=session)
 
 
 def related_answers(db: DB, repo_key: str, question: str) -> list[dict]:
     """The person's answers in ``repo_key`` to questions like ``question``, the
     closest few, newest first: ``{question, answer, reported, ts}``. Only the
-    newest answer to one same question counts. Answers that gave leave for an
-    action, or came from another identity's session, are left out."""
-    from brindle import identity_lock, inbox_related
+    newest answer to one same question counts. Answers that may be leave for an
+    action are left out, and so are those from an identity's session unless
+    that identity is verified to be the one signed in now."""
+    from brindle import identity_lock, inbox_related, signin_pause
 
     terms, words = inbox_related._terms(question), question.split()
+    locked = cache(partial(identity_lock.locked_owner, fresh=True))
     found, seen = [], set()
     for row in db.conn.execute("SELECT payload, session, ts FROM kb_events WHERE repo_key = ? AND kind = ?"
                                " ORDER BY ts DESC, rowid DESC", (repo_key, ANSWER)):
         past = json.loads(row["payload"])
         same = tuple(past["question"].split())
-        if same in seen:
-            continue
-        seen.add(same)
         theirs = inbox_related._terms(past["question"])
         shared = len(terms & theirs)
         score = 1.0 if list(same) == words else (
             shared / (len(terms) * len(theirs)) ** 0.5 if shared >= 2 else 0.0)
-        if score < RELATED or past["approval"] or person_only(past["question"]):
+        if score < RELATED or same in seen:
             continue
-        if row["session"] and identity_lock.locked_by(row["session"]):
+        # The session's record can be corrected after the answer, or forgotten with the session.
+        if locked((row["session"] and signin_pause.recorded_identity(row["session"])) or past["owner"]):
+            continue
+        seen.add(same)
+        if not past["choice"] or person_only(past["question"]):
             continue
         found.append((score, {**past, "ts": row["ts"]}))
     closest = sorted(found, key=lambda f: f[0], reverse=True)[:ANSWERS_SHOWN]

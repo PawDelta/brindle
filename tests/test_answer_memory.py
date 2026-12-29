@@ -4,7 +4,8 @@ import time
 
 import pytest
 
-from brindle import agents, autopilot, inbox as claude_inbox, mcp_server, tmux, visuals, wake, workspaces
+from brindle import (agents, autopilot, inbox as claude_inbox, knowledge, mcp_server, signin_pause, tmux, visuals, wake,
+                     workspaces)
 from brindle.daemon import routes_actions, routes_visuals
 from brindle.db import Agent
 from brindle.service import inbox
@@ -51,7 +52,10 @@ def cards(db, repo, agent: Agent) -> list:
 def answer(db, repo, monkeypatch, boss: Agent, how: str) -> None:
     """The person answers boss's open question with SQLite."""
     if how == "chat":
-        agents.handle_hook(db, boss.id, "prompt-submit", {"prompt": "SQLite, one file is simpler"})
+        # Long enough that keeping only its end cuts the secret's prefix off.
+        agents.handle_hook(db, boss.id, "prompt-submit", {"prompt": f"{SECRET} {'one file is simpler, ' * 94}SQLite"})
+        marks = db.conn.execute("SELECT * FROM agent_marks WHERE agent_id = ?", (boss.id,)).fetchall()
+        assert SECRET[-8:] not in str([tuple(m) for m in marks])   # not even until the agent confirms it
         mcp_server.need_user(answered=True)
     elif how == "terminal":
         mcp_server.need_user(answered=True, answer="SQLite, one file is simpler")
@@ -90,40 +94,71 @@ def answer(db, repo, monkeypatch, boss: Agent, how: str) -> None:
 ])
 def test_a_related_question_gets_the_earlier_answer_and_raises_no_card(db, repo, monkeypatch, session, how):
     boss = session("boss")
-    assert mcp_server.need_user(QUESTION).startswith("Noted")
+    assert mcp_server.need_user(QUESTION, choice=True).startswith("Noted")
     answer(db, repo, monkeypatch, boss, how)
     assert cards(db, repo, boss) == []
 
     later = session("later")   # another session in the repo
-    reply = mcp_server.need_user(RELATED)
+    reply = mcp_server.need_user(RELATED, choice=True)
     assert "SQLite" in reply.split("they answered")[1] and SECRET not in reply
     assert cards(db, repo, later) == [] and db.get_autopilot(later.id).state == "running"
 
     if how == "inbox":
-        assert mcp_server.need_user("Which port should the metrics page listen on?").startswith("Noted")   # unrelated
-        assert mcp_server.need_user(RELATED, why_ask_again="this cache is shared by two machines").startswith("Noted")
+        unrelated = "Which port should the metrics page listen on?"
+        assert mcp_server.need_user(unrelated, choice=True).startswith("Noted")
+        why = "this cache is shared by two machines"
+        assert mcp_server.need_user(RELATED, choice=True, why_ask_again=why).startswith("Noted")
         [card] = cards(db, repo, later)
         assert card.detail.startswith(RELATED)
         assert "SQLite, one file is simpler" in card.detail and "shared by two machines" in card.detail
 
 
-@pytest.mark.parametrize("first, declared, second, asks_leave", [
-    pytest.param("Which database holds the stale response cache?", False, "Delete the stale response cache database?",
-                 False, marks=pytest.mark.variant("a related answer must not stand in for leave to delete")),
-    pytest.param("Delete the stale response cache database?", False, "Which database holds the stale response cache?",
-                 False, marks=pytest.mark.variant("a yes to one action must not be handed on as an answer")),
-    pytest.param("Is the stale response cache database finished with?", True,
-                 "Is the stale response cache database finished with?", False,
-                 marks=pytest.mark.variant("leave whose wording brindle can't tell, declared when first asked")),
-    pytest.param("Is the stale response cache database finished with?", False,
-                 "Is the stale response cache database finished with?", True,
-                 marks=pytest.mark.variant("leave whose wording brindle can't tell, declared when asked again")),
+HOLDS = "Which database holds the stale response cache?"
+DELETE = "Delete the stale response cache database?"
+# Destructive, in words the screen doesn't know.
+FORMAT = "Format the scratch volume?"
+
+
+@pytest.mark.parametrize("first, asked, second, choice", [
+    pytest.param(HOLDS, [True], DELETE, True,
+                 marks=pytest.mark.variant("a related answer must not stand in for leave to delete")),
+    pytest.param(DELETE, [True], HOLDS, True,
+                 marks=pytest.mark.variant("a yes to one action must not be handed on as an answer")),
+    pytest.param(f"Should I {FORMAT.lower()}", [True], f"Should I {FORMAT.lower()}", True,
+                 marks=pytest.mark.variant("asking leave wrongly declared a choice, for an unlisted action")),
+    pytest.param(FORMAT, [True], FORMAT, False,
+                 marks=pytest.mark.variant("an unlisted action, undeclared now: reuse must be opted into")),
+    pytest.param(FORMAT, [False], FORMAT, True,
+                 marks=pytest.mark.variant("an unlisted action, undeclared when answered")),
+    pytest.param(FORMAT, [True, False], FORMAT, True,
+                 marks=pytest.mark.variant("asked again undeclared while open: the open card must take that on")),
+    pytest.param(FORMAT, [False, True], FORMAT, True,
+                 marks=pytest.mark.variant("a repeat must not make an undeclared open card reusable")),
 ])
-def test_an_earlier_answer_never_authorizes_an_action(db, repo, session, first, declared, second, asks_leave):
+def test_an_earlier_answer_never_authorizes_an_action(db, repo, session, first, asked, second, choice):
     boss = session("boss")
-    mcp_server.need_user(first, approval=declared)
+    for declared in asked:
+        mcp_server.need_user(first, choice=declared)
     [card] = cards(db, repo, boss)
     inbox.answer_question(db, boss.id, "Yes", card.request_id)
 
-    assert mcp_server.need_user(second, approval=asks_leave).startswith("Noted")
+    assert mcp_server.need_user(second, choice=choice).startswith("Noted")
     assert [c.detail for c in cards(db, repo, boss)] == [second]
+
+
+def test_an_owned_answer_needs_its_identity_verified(db, repo, monkeypatch, session):
+    owner = "claude org Acme (org-1)"
+    recorded = {"boss": owner}
+    now = [signin_pause.Check("ok", owner)]
+    monkeypatch.setattr(signin_pause, "recorded_identity", recorded.get)
+    monkeypatch.setattr(signin_pause, "check", lambda provider, cache=False: (now[0], False))
+    boss = session("boss")
+    mcp_server.need_user(QUESTION, choice=True)
+    inbox.answer_question(db, boss.id, "SQLite")
+    recorded.clear()   # the session is gone; whose answer it was must not be
+
+    session("later")
+    assert "SQLite" in mcp_server.need_user(RELATED, choice=True)
+    for now[0] in (signin_pause.Check("undetermined"), signin_pause.Check("ok", "claude org Other (org-2)")):
+        assert knowledge.related_answers(db, knowledge.repo_key(repo), RELATED) == []
+    assert mcp_server.need_user(RELATED, choice=True).startswith("Noted")
