@@ -8,17 +8,20 @@ three measured posts; two groups whose averages differ by under 20% are no clear
 
 from __future__ import annotations
 
+import json
 import sqlite3
 from dataclasses import dataclass
 from datetime import date, datetime, time, timedelta
 
 from brindle.media import metrics
-from brindle.media.customer_insights import _picture, _title
+from brindle.media.customer_insights import _title
+from brindle.media.learner import extract_choices
 from brindle.media.results import post_url
 from brindle.media.sources import utc
 from brindle.media.store import MediaStore
 from brindle.media.topics.sources import LOCAL_TEAM_ID
 from brindle.media.topics.storage import refresh_topics
+from brindle.media.topics.sources import TopicKind
 from brindle.media.types import Platform
 from brindle.service.dto import MediaAnalyticsDTO, MediaAnalyticsPostDTO, MediaAnalyticsTakeawayDTO
 from brindle.service.errors import ServiceError
@@ -53,6 +56,8 @@ def period_bounds(start: date, end: date) -> tuple[date, date, date]:
     """The range as days, inclusive, and the start of the equal period before it."""
     if end < start:
         raise ServiceError("invalid", "to is before from")
+    if start.year < 1971 or end.year > 9998:     # past what local times and the period before can hold
+        raise ServiceError("invalid", "the dates are out of range")
     length = (end - start).days + 1
     if length > MAX_DAYS:
         raise ServiceError("invalid", "the range is longer than a year")
@@ -66,6 +71,18 @@ def day_part(hour: int) -> str:
     return "Night"
 
 
+def _format(item: sqlite3.Row, sent: datetime) -> str:
+    """The format saved when the post went out; for one with no snapshot, worked out the same way."""
+    saved = json.loads(item["choices_json"] or "{}").get("format")
+    if saved:
+        return saved
+    return extract_choices(
+        topic_kind=TopicKind.EVERGREEN, platform=Platform(item["platform"]), posted_at=sent, text=item["text"] or "",
+        is_thread=item["kind"] == "thread",
+        media_kinds=tuple(media[0] for media in json.loads(item["media_json"] or "[]")),
+    ).format.value
+
+
 def _rows(store: MediaStore, start: date, end: date, prior: date, platform: str | None,
           now: datetime) -> list[Row]:
     lo = datetime.combine(prior, time.min).astimezone()
@@ -73,7 +90,7 @@ def _rows(store: MediaStore, start: date, end: date, prior: date, platform: str 
     split = datetime.combine(start, time.min).astimezone()
     found = store.conn.execute(
         """SELECT q.id, q.kind, q.sent_at, q.permalink, coalesce(q.text, d.text) AS text, a.platform,
-                  d.title, d.media_json, t.title AS topic
+                  d.title, d.media_json, t.title AS topic, c.choices_json
            FROM media_deliveries q
            JOIN media_accounts a ON a.id = q.account_id
            JOIN media_drafts d ON d.id = q.draft_id
@@ -92,12 +109,11 @@ def _rows(store: MediaStore, start: date, end: date, prior: date, platform: str 
     rows = []
     for item in found:
         sent = utc(datetime.fromisoformat(item["sent_at"])).astimezone()
-        picture = _picture(item["media_json"])
         rows.append(Row(
             id=item["id"], platform=item["platform"],
             title=_title(item["topic"], item["title"], item["text"]),
             sent=sent,
-            format="thread" if item["kind"] == "thread" else "image" if picture else "text",
+            format=_format(item, sent),
             url=post_url(item["permalink"]), stats=stats.get(item["id"]),
             period="this" if sent >= split else "before"))
     return rows

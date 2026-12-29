@@ -3,7 +3,7 @@ import { PLATFORM_NAMES, type Platform } from "../types";
 
 export const DAY = 86_400_000;
 export const networkName = (id: string) => PLATFORM_NAMES[id as Platform] ?? id;
-export const formatName = (id: string) => ({ image: "Photo", text: "Text", thread: "Thread", link: "Link" })[id] ?? id;
+export const formatName = (id: string) => ({ image: "Photo", text: "Text", thread: "Thread", link: "Link", video: "Video" })[id] ?? id;
 export const METRICS = [
   ["posts", "Posts"], ["impressions", "Impressions"], ["likes", "Likes"],
   ["reposts", "Reposts"], ["replies", "Replies"], ["clicks", "Clicks"], ["engagement", "Engagement"],

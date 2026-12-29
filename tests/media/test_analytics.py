@@ -29,6 +29,11 @@ def post(store, ref, when, *, platform=Platform.X, impressions=None, likes=None,
     if fmt == "image":
         store.conn.execute("UPDATE media_drafts SET media_json = ? WHERE id = ?",
                            ('[["image", "https://example.com/p.png"]]', ref))
+    elif fmt == "video":
+        store.conn.execute("UPDATE media_drafts SET media_json = ? WHERE id = ?",
+                           ('[["video", "https://example.com/v.mp4"]]', ref))
+    elif fmt == "link":
+        store.conn.execute("UPDATE media_drafts SET text = 'Read https://example.com/a' WHERE id = ?", (ref,))
     for name, value in (("impressions", impressions), ("likes", likes)):
         if value is not None:
             store.conn.execute(
@@ -56,6 +61,12 @@ def test_analytics_puts_each_post_in_its_period_and_leaves_unknown_measures_null
     assert (by_id["before"].period, by_id["before"].impressions, by_id["before"].likes) == ("before", None, None)
 
 
+def test_analytics_keeps_the_format_a_post_was_published_in(media_store):  # noqa: F811
+    post(media_store, "video", day_at(1), fmt="video")
+    post(media_store, "link", day_at(2), fmt="link")
+    assert {row.id: row.format for row in run(media_store).posts} == {"video": "video", "link": "link"}
+
+
 def test_analytics_takeaway_names_the_clearer_group_only_when_it_differs_enough(media_store):  # noqa: F811
     for n in range(3):
         post(media_store, f"img-{n}", day_at(n + 1), impressions=200, fmt="image")
@@ -70,6 +81,8 @@ def test_analytics_takeaway_names_the_clearer_group_only_when_it_differs_enough(
 def test_analytics_unknown_range_or_bad_dates_are_refused(api):  # noqa: F811
     assert api("GET", "/v1/media/analytics?from=2026-13-01&to=2026-12-02").status_code == 400
     assert api("GET", "/v1/media/analytics?from=2026-12-05&to=2026-12-01").status_code == 400
+    for edge in ("0001-01-01", "9999-12-31"):     # dates whose periods can't be worked out
+        assert api("GET", f"/v1/media/analytics?from={edge}&to={edge}").status_code == 400
 
 
 def test_analytics_falls_back_to_the_post_title_after_revocation(media_store):  # noqa: F811
