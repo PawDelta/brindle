@@ -910,6 +910,7 @@ def continue_(db: DB, ws: Workspace, session_id: str | None = None, *,
     live in the checkout keep running either way."""
     from brindle import keystore, secrets, session_switch
 
+    match = None
     if session_id:
         named = [a for home in db.find_workspaces(ws.repo_root) for a in db.list_agents(home.id)
                  if a.parent_id is None and a.mode == "interactive" and a.id.startswith(session_id)]
@@ -924,6 +925,13 @@ def continue_(db: DB, ws: Workspace, session_id: str | None = None, *,
     live = None if session_id else agents.find_running(db, ws, "supervisor")
     if not live or db.mark(live.id, sessions_mod.TRANSFERRED_TO):
         live = next(chats, None)
+    # A named session can be running in any of the repo's workspaces. Only a live
+    # one that still owns its pane (tmux reuses ids after a restart): the rest are
+    # paused()'s to resume.
+    elsewhere = bool(not live and match and not db.mark(match.id, sessions_mod.TRANSFERRED_TO)
+                     and agents.is_alive(match) and agents.owns_pane(db, match))
+    if elsewhere:
+        live = match
     live_needs_recovery = False
     if live:
         workers = agents.tree(db, live.id)
@@ -932,16 +940,20 @@ def continue_(db: DB, ws: Workspace, session_id: str | None = None, *,
         is_blocked = ap and ap.state == "blocked"
         if failed_workers or is_blocked or live.status == "failed":
             live_needs_recovery = True
+    # A healthy one elsewhere is only reported: no merge under its working agent.
+    if elsewhere and not live_needs_recovery:
+        return Continued("running", live, db.get_workspace(live.workspace_id) or ws)
 
     recovery_env = {k: os.environ[k] for k in keystore.known_names() if k in os.environ and os.environ[k] and not secrets.is_job_secret(k)}
 
     if live and (live.id.startswith(session_id) if session_id else live_needs_recovery):
         session_switch.check_ready_to_resume(db, live.id)
-        if home := db.get_workspace(live.workspace_id):
+        home = db.get_workspace(live.workspace_id)
+        if home:
             pull_main(db, home)
         resumed = agents.resume(db, live.id, recovery_env=recovery_env)
         clear_credentials_block(db, live.id)
-        return Continued("recovered", db.get_agent(live.id) or live, ws, len(resumed))
+        return Continued("recovered", db.get_agent(live.id) or live, home or ws, len(resumed))
 
     available = sessions_mod.paused(db, ws.repo_root)
     if not available:

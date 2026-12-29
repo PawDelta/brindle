@@ -5,8 +5,9 @@ import dataclasses
 import time
 
 import pytest
+from typer.testing import CliRunner
 
-from brindle import agents, codemap, doctor, workspaces
+from brindle import agents, cli, codemap, doctor, workspaces
 from brindle.db import Agent
 from brindle.service import sessions as svc
 
@@ -124,3 +125,36 @@ def test_continue_lists_the_paused_sessions_then_resumes_the_one_picked(db, repo
     assert [s.root.id for s in asked.sessions] == ["new", "old"]
     got = svc.continue_(db, ws, "old")
     assert got.to_json()["state"] == "resumed" and [s.root.id for s in got.others] == ["new"]
+
+
+@pytest.mark.parametrize("status, pane_owner, state", [
+    ("idle", "faraway", "running"),
+    pytest.param("failed", "faraway", "recovered", marks=pytest.mark.variant("A failed one is restarted")),
+    pytest.param("paused", "newer", "resumed", marks=pytest.mark.variant("Its pane id was reused after a reboot")),
+])
+def test_continue_by_id_finds_a_session_in_another_workspace(db, repo, monkeypatch, status, pane_owner, state):
+    ws = workspaces.adopt_root(db, str(repo))
+    other = workspaces.checkout_for_target(db, str(repo), "feat/elsewhere")
+    add(db, other, "faraway", status=status)
+    resumed = []
+    monkeypatch.setattr(agents, "is_alive", lambda a, panes=None: True)
+    monkeypatch.setattr(agents, "pane_owners", lambda db_, panes=None, **kw: {"%faraway": pane_owner})
+    monkeypatch.setattr(agents, "resume", lambda db_, rid, **kw: resumed.append(rid) or [])
+    got = svc.continue_(db, ws, "far")
+    assert got.state == state and got.root.id == "faraway" and got.workspace.id == other.id
+    assert resumed == ([] if state == "running" else ["faraway"])
+
+
+def test_continue_command_attaches_to_the_sessions_own_workspace(db, repo, monkeypatch):
+    ws = workspaces.adopt_root(db, str(repo))
+    other = workspaces.checkout_for_target(db, str(repo), "feat/elsewhere")
+    root = add(db, other, "faraway")
+    attached = []
+    monkeypatch.setattr(svc, "continue_workspace", lambda *a: ws)
+    monkeypatch.setattr(svc, "continue_", lambda *a, **kw: svc.Continued("running", root, other))
+    monkeypatch.setattr(cli, "DB", lambda: db)
+    monkeypatch.setattr(cli, "_check_updates", lambda *a: None)
+    monkeypatch.setattr(cli, "_attach", lambda ws_, window=None: attached.append(ws_.id))
+    monkeypatch.setattr(agents, "TERMINAL_LAUNCH", False)
+    assert CliRunner().invoke(cli.app, ["continue", "far"]).exit_code == 0
+    assert attached == [other.id]
