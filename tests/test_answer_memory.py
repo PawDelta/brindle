@@ -1,11 +1,14 @@
-"""The person's answers to need_user questions are kept for the repo and reused."""
+"""The person's answers to need_user questions are kept and reused where they still hold."""
 
+import json
+import subprocess
 import time
+from types import SimpleNamespace
 
 import pytest
 
-from brindle import (agents, autopilot, inbox as claude_inbox, knowledge, mcp_server, signin_pause, tmux, visuals, wake,
-                     workspaces)
+from brindle import (agents, answer_reuse, autopilot, inbox as claude_inbox, knowledge, mcp_server, model_access,
+                     signin_pause, spawn, tmux, visuals, wake, workspaces)
 from brindle.daemon import routes_actions, routes_visuals
 from brindle.db import Agent
 from brindle.service import inbox
@@ -23,6 +26,25 @@ Which database should we use for the response cache? I need one before I can pro
 
 Enter to select · ↑/↓ to navigate · Esc to cancel
 """
+
+
+@pytest.fixture(autouse=True)
+def judge(monkeypatch):
+    """The model, which finds every earlier answer the same question's, harmless and this repo's.
+    ``verdict`` and ``varies`` change its judgment, ``about`` that of one answer, ``reply`` (called)
+    the whole reply; ``during`` runs while it judges; ``read`` has what each call was given."""
+    model = SimpleNamespace(verdict={}, about={}, varies=False, reply=None, during=lambda: None, read=[])
+
+    def ask(binary, name, prompt, cwd, env, **kwargs):
+        model.read.append(json.loads(prompt))
+        model.during()
+        if model.reply:
+            return model.reply()
+        return json.dumps({"varies": model.varies, "answers": [
+            {"n": a["n"], "same": True, "applies": True, "kind": "repo", "safe": True, **model.verdict,
+             **model.about.get(a["answer"], {})} for a in model.read[-1]["answers"]]})
+    monkeypatch.setattr(model_access, "ask", ask)
+    return model
 
 
 @pytest.fixture
@@ -93,7 +115,7 @@ def answer(db, repo, monkeypatch, boss: Agent, how: str) -> None:
     pytest.param("terminal", marks=pytest.mark.variant("brindle never sees the words, only the agent's report")),
     pytest.param("native", marks=pytest.mark.variant("the runner releases the question before the Inbox settles it")),
 ])
-def test_a_related_question_gets_the_earlier_answer_and_raises_no_card(db, repo, monkeypatch, session, how):
+def test_a_related_question_gets_the_earlier_answer_and_raises_no_card(db, repo, monkeypatch, session, judge, how):
     boss = session("boss")
     assert mcp_server.need_user(QUESTION, choice=True).startswith("Noted")
     answer(db, repo, monkeypatch, boss, how)
@@ -105,13 +127,103 @@ def test_a_related_question_gets_the_earlier_answer_and_raises_no_card(db, repo,
     assert cards(db, repo, later) == [] and db.get_autopilot(later.id).state == "running"
 
     if how == "inbox":
-        unrelated = "Which port should the metrics page listen on?"
+        unrelated, calls = "Which port should the metrics page listen on?", len(judge.read)
         assert mcp_server.need_user(unrelated, choice=True).startswith("Noted")
+        assert len(judge.read) == calls   # nothing to reuse: no model call to wait for
         why = "this cache is shared by two machines"
         assert mcp_server.need_user(RELATED, choice=True, why_ask_again=why).startswith("Noted")
         [card] = cards(db, repo, later)
         assert card.detail.startswith(RELATED)
         assert "SQLite, one file is simpler" in card.detail and "shared by two machines" in card.detail
+
+
+def fails():
+    raise subprocess.TimeoutExpired("claude", 1)
+
+
+@pytest.mark.parametrize("asked_in, judged, reused", [
+    pytest.param("elsewhere", {"verdict": {"kind": "standing"}}, True,
+                 marks=pytest.mark.variant("a lasting preference is found and reused in another repo")),
+    pytest.param("elsewhere", {}, False, marks=pytest.mark.variant("a choice for one repo stays in it")),
+    pytest.param("elsewhere", {"verdict": {"kind": "standing"}, "varies": True}, False,
+                 marks=pytest.mark.variant("a preference that has varied holds only where it was given")),
+    pytest.param("here", {"verdict": {"kind": "once"}}, False,
+                 marks=pytest.mark.variant("what depended on the moment is never reused")),
+    pytest.param("here", {"verdict": {"kind": "forever"}}, False,
+                 marks=pytest.mark.variant("a kind brindle doesn't know is a one-off")),
+    pytest.param("here", {"verdict": {"same": False}}, False,
+                 marks=pytest.mark.variant("alike in words but another question")),
+    pytest.param("here", {"verdict": {"safe": False}}, False,
+                 marks=pytest.mark.variant("acting on it could do harm the word screen missed")),
+    pytest.param("here", {"varies": None}, False,
+                 marks=pytest.mark.variant("a verdict that would allow it, but malformed")),
+    pytest.param("here", {"reply": fails}, False, marks=pytest.mark.variant("the model timed out")),
+    pytest.param("here", {"reply": lambda: None}, False, marks=pytest.mark.variant("the model call failed")),
+    pytest.param("here", {"reply": lambda: "Yes, reuse it."}, False, marks=pytest.mark.variant("not a verdict")),
+    pytest.param("here", {"reply": lambda: '{"varies": false, "answers": []}'}, False,
+                 marks=pytest.mark.variant("a verdict that leaves the answer out")),
+    pytest.param("unknown", {"verdict": {"kind": "standing"}}, False,
+                 marks=pytest.mark.variant("git can't say which repo this is")),
+])
+def test_an_answer_is_reused_only_where_the_model_says_it_holds(db, repo, monkeypatch, session, judge,
+                                                                asked_in, judged, reused):
+    boss = session("boss")
+    mcp_server.need_user(QUESTION, choice=True)
+    inbox.answer_question(db, boss.id, "SQLite")
+    vars(judge).update(judged)
+    if asked_in == "elsewhere":
+        monkeypatch.setattr(knowledge, "known_repo_key", lambda root: "github.com/acme/other")
+    elif asked_in == "unknown":
+        read = spawn.read
+        monkeypatch.setattr(spawn, "read", lambda argv, **kw: fails() if "remote.origin.url" in argv
+                            else read(argv, **kw))
+
+    reply = mcp_server.need_user(RELATED, choice=True)
+    assert ("SQLite" in reply) == reused
+    assert len(cards(db, repo, boss)) == (0 if reused else 1)
+
+
+def test_a_later_answer_replaces_the_earlier_one_where_it_applies(db, monkeypatch, judge):
+    def remember(repo, question, answer, choice=True):
+        knowledge.remember_answer(db, repo, question, answer, choice=choice)
+
+    def settled(repo):
+        past = answer_reuse.settled(db, repo, RELATED)
+        return past and past["answer"]
+
+    remember("a", QUESTION, "SQLite")
+    remember("b", QUESTION, "Redis")
+    assert (settled("a"), settled("b")) == ("SQLite", "Redis")   # each repo's own choice
+
+    remember("a", QUESTION, "Memcached")
+    assert settled("a") == "Memcached"
+    assert judge.read[-1]["answers"][0]["earlier"] == ["SQLite"]   # the model is shown that it varies
+    remember("a", "Where do we keep the response cache, in which database?", "DuckDB")
+    assert settled("a") == "DuckDB"   # reworded, so only the model can tell it is the same question
+
+    judge.about = {"DuckDB": {"applies": False}}
+    assert settled("a") is None   # no longer an option: the one it replaced isn't revived
+    judge.about = {}
+    with monkeypatch.context() as m:   # too much to read whole: what is left out could be the newer one
+        m.setattr(answer_reuse, "PROMPT_CHARS", 500)
+        assert settled("a") is None
+
+    judge.during = lambda: remember("a", QUESTION, "Postgres")
+    assert settled("a") is None   # answered again while the model was judging
+    judge.during = lambda: None
+    remember("a", QUESTION, "Yes, go ahead", choice=False)
+    assert settled("a") is None   # not reusable itself, and what it replaced isn't either
+
+
+@pytest.mark.variant("an old, different answer behind many closer ones still shows that a preference varies")
+def test_every_related_answer_counts_against_reuse_in_another_repo(db, judge):
+    knowledge.remember_answer(db, "a", "Where do we keep the response cache, in which database?", "Redis", choice=True)
+    for n in range(21):
+        knowledge.remember_answer(db, "a", f"{RELATED} ({n})", "SQLite", choice=True)
+    judge.verdict = {"kind": "standing"}
+    judge.during = lambda: setattr(judge, "varies", len({a["answer"] for a in judge.read[-1]["answers"]}) > 1)
+    assert answer_reuse.settled(db, "b", RELATED) is None
+    assert judge.varies   # asked because the model saw it, not for want of a verdict
 
 
 HOLDS = "Which database holds the stale response cache?"
