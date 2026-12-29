@@ -705,8 +705,9 @@ def review_state(db: DB, ws: Workspace, *, head_reader=None, for_person: bool = 
     ``reviewer running (id)``, nothing at work on a branch in review, the
     latest verdict and its commit (with the merge's own checks, once
     approved), or an unresolved merge failure. Person-facing attention views
-    defer a merge failure while the notified supervisor can act. Merge gates and
-    supervisor diagnostics still read the underlying failure.
+    defer a merge failure, or a review that couldn't start, while the notified
+    supervisor can act. Merge gates and supervisor diagnostics still read the
+    underlying failure.
     None when the branch has no worker, is merged, or has not been through review."""
     worker = piped_worker(db, ws)
     if worker is None:
@@ -734,6 +735,8 @@ def review_state(db: DB, ws: Workspace, *, head_reader=None, for_person: bool = 
         if a.review_sha == sha:
             return "needs you: " + a.failed_why.removeprefix("review: ")
     if not worker.pipeline and escalation == f"review-start:{sha}":
+        if for_person and _supervisor_handling_merge(db, worker, time.time() if now is None else now, panes):
+            return MERGE_WITH_SUPERVISOR
         return "needs you: No reviewer could start. Check your sign-in or review settings."
     checks = gates.checks_state(ws)
     if worker.pipeline == "sync_wait":
@@ -844,6 +847,8 @@ def _report_fallback(db: DB, worker: Agent, ws: Workspace, result: str, row) -> 
             sha = gates.head(ws)
         except git.GitError:
             sha = None
+        # The message is stored already: the branch is the supervisor's to review (review_state).
+        db.set_mark(worker.id, MERGE_NOTICE, json.dumps([db.live_recipient(parent.id), time.time()]))
         _escalate(db, ws, worker, review_sha=sha)
         agents._notify_supervisor(db, parent)
 

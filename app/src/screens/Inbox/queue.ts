@@ -25,7 +25,7 @@ export function partOf(item: InboxItemDTO): Part {
 }
 
 const STOPPED_KINDS = [
-  "question", "waiting", "handover", "provider_switch", "credentials", "login", "setup", "plan_paused", "proposed_checks",
+  "question", "paused", "waiting", "handover", "provider_switch", "credentials", "login", "setup", "plan_paused", "proposed_checks",
 ];
 
 /* A waiting chat row can also be a request for new work. Only permissions and
@@ -44,7 +44,7 @@ const priority = (item: InboxItemDTO) => isStopped(item) ? 0 : isPersonMessage(i
 
 /* Preserve the existing order inside each priority group. Kinds not named keep the engine's order, last. */
 const WAIT_ORDER = [
-  "question", "waiting", "handover", "provider_switch", "provider_switch_back", "plan_offer", "credentials", "login", "setup",
+  "question", "paused", "waiting", "handover", "provider_switch", "provider_switch_back", "plan_offer", "credentials", "login", "setup",
   "proposed_checks", "plan_paused", "plan_compare", "plan", "visual", "review_requested", "review", "merge_failed", "pr_ready", "pr_failed", "pr_opened", "github_review", "doc",
 ];
 const rank = (item: InboxItemDTO) => {
@@ -152,7 +152,7 @@ export const rowSig = (row: Row) => JSON.stringify(row.items.map((i) =>
 
 /* The kinds, as tabs once the queue holds more than eight items. */
 export const TABS: { key: string; label: string; kinds: string[] }[] = [
-  { key: "questions", label: "Questions", kinds: ["question", "waiting"] },
+  { key: "questions", label: "Questions", kinds: ["question", "paused", "waiting"] },
   { key: "permissions", label: "Permissions", kinds: ["permission"] },
   { key: "reviews", label: "Reviews", kinds: ["review_requested", "review", "merge_failed", "changes_requested"] },
   { key: "prs", label: "PRs", kinds: ["pr_ready", "pr_failed", "pr_opened", "github_review"] },

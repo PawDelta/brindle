@@ -9,6 +9,8 @@ states only this module records:
 - ``rate_limited``: the provider answered 429; out for a few minutes.
 - ``erroring``: ERROR_COUNT turn-ending provider errors within
   ERROR_SPAN_SECONDS with no success between; out for ERROR_OUT_SECONDS.
+- ``refused``, for credentials: an agent's turn ended on a sign-in failure.
+  Kept per route (a profile's own env and ``auth``), read by ``check`` only.
 - ``closing``: a live window reads CLOSING_PERCENT or more and resets more
   than CLOSING_MIN_RESET_SECONDS away. ``closing`` reads this alone,
   unmasked by a rate limit, for brindle.checkpoint. ``check`` still allows
@@ -23,7 +25,9 @@ only. Every function takes ``now`` so tests run on a fake clock.
 
 from __future__ import annotations
 
+import hashlib
 import json
+import logging
 import os
 import re
 import time
@@ -34,6 +38,8 @@ from dataclasses import dataclass
 
 from brindle import filelock, quota, subscription_usage
 from brindle.config import brindle_home
+
+log = logging.getLogger(__name__)
 
 OK = "ok"
 NOT_INSTALLED = "not_installed"
@@ -48,6 +54,8 @@ RATE_LIMIT_SECONDS = 5 * 60
 ERROR_COUNT = 3
 ERROR_SPAN_SECONDS = 10 * 60
 ERROR_OUT_SECONDS = 10 * 60
+# A sign-in made in the CLI itself isn't seen here, so a refusal lapses on its own.
+REFUSED_SECONDS = 15 * 60
 CLOSING_PERCENT = 97.0
 CLOSING_MIN_RESET_SECONDS = 20 * 60
 FULL_PERCENT = 100.0
@@ -160,7 +168,57 @@ def record_success(provider: str, *, now: float | None = None) -> None:
             e["errors"] = []
 
 
+def _route(env: dict[str, str] | None, auth: str | None) -> str:
+    """A profile's own sign-in settings, hashed: they can hold a key."""
+    return hashlib.sha256(json.dumps([sorted((env or {}).items()), auth or "auto"]).encode()).hexdigest()
+
+
+def _refusals(entry) -> dict:
+    found = entry.get("credentials_refused") if isinstance(entry, dict) else None
+    return found if isinstance(found, dict) else {}
+
+
+def record_credentials_refused(provider: str, *, env: dict[str, str] | None = None, auth: str | None = None,
+                               now: float | None = None) -> None:
+    """``provider`` refused the credentials of a profile with this ``env`` and
+    ``auth``, whatever its CLI's own status says: out for a while, or until the
+    person signs in or saves a key (``forget_refused_credentials``)."""
+    now = _clock() if now is None else now
+    with _locked() as data:
+        e = _entry(data, _key(provider))
+        live = {k: at for k, at in _refusals(e).items() if now - (_num(at) or 0) < REFUSED_SECONDS}
+        e["credentials_refused"] = {**live, _route(env, auth): now}
+
+
+def credentials_worked(provider: str, *, began_at: float, env: dict[str, str] | None = None,
+                       auth: str | None = None) -> None:
+    """A turn that began at ``began_at`` finished on this route: a refusal from before it is over."""
+    with _locked() as data:
+        refusals, route = _refusals(data.get(_key(provider))), _route(env, auth)
+        if (at := _num(refusals.get(route))) is not None and at < began_at:
+            del refusals[route]
+
+
+def forget_refused_credentials(provider: str | None = None) -> None:
+    """The person changed ``provider``'s credentials (every provider's when None). Never raises."""
+    try:
+        if not path().exists():
+            return
+        with _locked() as data:
+            for key, e in data.items():
+                if isinstance(e, dict) and (provider is None or key == provider or key.startswith(f"{provider}:")):
+                    e.pop("credentials_refused", None)
+    except OSError:
+        log.warning("brindle: couldn't clear refused credentials", exc_info=True)
+
+
 # -- reading -----------------------------------------------------------------------
+
+
+def credentials_refused(provider: str) -> bool:
+    """Whether a refusal still holds on any of ``provider``'s routes."""
+    now = _clock()
+    return any(now < (_num(at) or 0) + REFUSED_SECONDS for at in _refusals(_load().get(_key(provider))).values())
 
 
 def _cap_applies(name: str, model: str | None) -> bool:
@@ -311,5 +369,10 @@ def check(provider: str, *, model: str | None = None, profile: str | None = None
         if why:
             return Health(SIGNED_OUT, None, why) if providers.signed_out(provider, env) \
                 else Health(NOT_INSTALLED, None, why)
+    now = _clock() if now is None else now
+    refused_at = _num(_refusals(_load().get(_key(provider))).get(_route(env, auth)))
+    if refused_at is not None and now < refused_at + REFUSED_SECONDS:
+        return Health(REFUSED, refused_at + REFUSED_SECONDS,
+                      f"{quota.NAMES.get(provider, provider)} is out for refused credentials (sign in again)")
     health = limit(provider, model, now=now, repo_root=repo_root, env=env, auth=auth)
     return _OK if health.state == CLOSING else health

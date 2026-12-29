@@ -63,6 +63,7 @@ export const KIND_LABEL: Record<string, string> = {
   waiting: "Waiting for you",
   permission: "Permission",
   question: "Question",
+  paused: "Session paused",
   review: "Branch to review",
   merge_failed: "Merge failed",
   pr_ready: "Pull request",
@@ -155,6 +156,7 @@ export const KIND_SHORT: Record<string, string> = {
   waiting: "waiting",
   permission: "permission",
   question: "question",
+  paused: "paused",
   review: "review",
   merge_failed: "merge",
   pr_ready: "PR",
@@ -200,6 +202,9 @@ export function describeItem(item: InboxItemDTO): string {
     }
     case "question":
       return "Has a question for you";
+    /* brindle stopped the session itself (budget, usage limit, credentials): the detail says why. */
+    case "paused":
+      return "brindle paused this session. Reply in it to continue";
     /* plans.paused_inbox_items: its reason says which draft holds which version. */
     case "plan_paused":
     case "plan_approved":
@@ -303,6 +308,9 @@ export const permissionAnswer = (item: InboxItemDTO, choice: string): Record<str
    than in the review sheet. */
 export const completable = (item: InboxItemDTO): boolean => item.kind === "credentials" || item.kind === "login" || answerable(item) || fixable(item);
 
+/* A pause can't be dismissed (the engine refuses) or set aside: the session would stay stopped with nothing saying so. */
+export const dismissible = (item: InboxItemDTO): boolean => item.kind !== "paused";
+
 /* An item that needs a decision, not just a reply: the review sheet opens
    on it when its session is opened from the inbox. */
 export const needsDecision = (item: InboxItemDTO): boolean => ["review", "merge_failed", "proposed_checks"].includes(item.kind);
@@ -352,7 +360,7 @@ export const itemDecision = (item: InboxItemDTO) => prDecision(item) ?? JSON.str
 
 /* The groups the inbox can be filtered to, by kind. */
 export const FILTERS: { key: string; label: string; kinds: string[] }[] = [
-  { key: "questions", label: "Questions", kinds: ["question", "waiting"] },
+  { key: "questions", label: "Questions", kinds: ["question", "paused", "waiting"] },
   { key: "permissions", label: "Permissions", kinds: ["permission"] },
   { key: "plans", label: "Plans", kinds: ["plan_offer", "plan_paused", "plan_approved", "plan_compare", "plan_compared", "plan_ship_ready", ...OWNERSHIP_KINDS] },
   { key: "reviews", label: "Reviews", kinds: ["review", "merge_failed", "github_review"] },

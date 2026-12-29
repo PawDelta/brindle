@@ -32,7 +32,7 @@ import type { Route } from "../../routes";
 import { libraryChanged } from "../../store/libraryReader";
 import { displayName, teammateSub } from "../Session/Visuals/PlanCards";
 import { isBrindleAuthor } from "../Session/Visuals/Mentions";
-import { describeItem, inboxLine, isPlan, itemDecision, itemKey, kindLabel, opensVisual, seenAt, seenKey, OWNERSHIP_KINDS, PLAN_CARD_KINDS, REVIEW_KINDS } from "./items";
+import { describeItem, dismissible, inboxLine, isPlan, itemDecision, itemKey, kindLabel, opensVisual, seenAt, seenKey, OWNERSHIP_KINDS, PLAN_CARD_KINDS, REVIEW_KINDS } from "./items";
 import {
   TABS, TABS_FROM, activeRows, ageOf, clearRow, isChatOnly, isOwnNextStep, isStopped, laterRows, laterTimes, onTriage, putBack, recordDone, rowSig, setAside, signoffSig,
   teamKeys, triageState, unread, type DoneEntry, type Part, type Row,
@@ -92,7 +92,7 @@ export interface InboxQueueProps {
 }
 
 /* An agent's own wait: a square braid, its age orange past half an hour. */
-const AGENT_KINDS = ["question", "waiting", "handover", "provider_switch", "provider_switch_back", "plan_offer", "idle_stopped", "failed", "review", "merge_failed", "plan", "plan_paused", "visual", "proposed_checks", "sync_conflict"];
+const AGENT_KINDS = ["question", "paused", "waiting", "handover", "provider_switch", "provider_switch_back", "plan_offer", "idle_stopped", "failed", "review", "merge_failed", "plan", "plan_paused", "visual", "proposed_checks", "sync_conflict"];
 const PR_KINDS = ["pr_ready", "pr_failed", "pr_opened"];
 const INLINE_MIN_WIDTH = 680;
 
@@ -880,7 +880,7 @@ function LaterRows({ entries, onBack }: { entries: ReturnType<typeof laterRows>;
 
 /* An offer is answered with Allow or Keep asking, either of which dismisses it: no Done of its own. */
 const canDone = (row: Row) => row.kind !== "org_notice" && row.kind !== "media_batch" && row.kind !== "media_offer"
-  && !row.items.some((item) => item.preflight?.kind === "consent");
+  && row.items.every(dismissible) && !row.items.some((item) => item.preflight?.kind === "consent");
 
 const quoted = (d: DoneEntry) => d.what === "Answered" || d.what === "Replied";
 
@@ -1026,6 +1026,7 @@ function LaterMenu({ row, onPick }: { row: Row; onPick(until: number, sig?: stri
 }
 
 function LaterControl({ row, menu, actions, onLater, onLaterAt }: Pick<RowProps, "row" | "menu" | "actions" | "onLater" | "onLaterAt">) {
+  if (!row.items.every(dismissible)) return null;
   return <>
     <button type="button" className="btn btn-quiet text-xs" data-testid="row-later" aria-haspopup="menu"
       aria-expanded={menu} disabled={rowSending(row, actions)} onClick={onLater}>Later <Kbd k="H" /></button>
