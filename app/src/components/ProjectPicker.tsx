@@ -67,9 +67,11 @@ function PickerWithGithub(props: ProjectPickerProps) {
 }
 
 function Picker({ client, pickFolder, onPicked, offerGithub = false, openUrl, onConnectGithub, layout = "cards", start: startWith, onCloning, onBusy, gh }: ProjectPickerProps & { gh: Github }) {
-  /* The first-launch card was skipped; a clone failure's Connect GitHub was pressed. */
+  /* The first-launch card was skipped; a clone failure's Connect GitHub was pressed:
+     the clone it was pressed for (`cloning`'s own object, which Retry keeps and a new
+     submission replaces), the only one a sign-in from that card may start again. */
   const [skipped, setSkipped] = useState(false);
-  const [failureCard, setFailureCard] = useState(false);
+  const [failureCard, setFailureCard] = useState<{ url: string; parent: string } | null>(null);
   /* Bumped when the failed clone is dismissed, retried or replaced: a connect that finishes later must not clone again. */
   const generation = useRef(0);
   const [opening, setOpening] = useState(false);
@@ -403,7 +405,7 @@ function Picker({ client, pickFolder, onPicked, offerGithub = false, openUrl, on
           extra={
             githubFailure && (
               <button type="button" className={button} onClick={() => {
-                if (!onConnectGithub) { setFailureCard(true); return; }
+                if (!onConnectGithub) { setFailureCard(cloning.current); return; }
                 const at = generation.current;
                 onConnectGithub(() => { if (generation.current === at) clone(); });
               }}>
@@ -413,19 +415,19 @@ function Picker({ client, pickFolder, onPicked, offerGithub = false, openUrl, on
           }
         />
       )}
-      {githubFailure && failureCard && (
+      {/* Shown for its own failed clone, and past it while a sign-in still has something to say. */}
+      {failureCard && !ready && ((githubFailure && failureCard === cloning.current) || gh.busy || gh.choosing || gh.error) && (
         <GithubConnectCard
           gh={gh}
           openUrl={openUrl}
           skipLabel="Not now"
-          onSkip={() => setFailureCard(false)}
+          onSkip={() => setFailureCard(null)}
           onConnected={(() => {
-            const at = generation.current;
+            const at = githubFailure && failureCard === cloning.current ? generation.current : null;
             return () => {
+              setFailureCard(null);
               // Dismissed, retried or replaced by another operation while connecting: no clone of the old failure.
-              if (generation.current !== at) return;
-              setFailureCard(false);
-              clone();
+              if (generation.current === at) clone();
             };
           })()}
         />
