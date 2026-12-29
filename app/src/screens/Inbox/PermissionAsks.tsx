@@ -115,6 +115,7 @@ export function usePermissionAsks(client: DaemonClient, inbox: InboxItemDTO[]) {
 }
 
 export interface PermissionAsksProps {
+  requests?: Map<string, InboxItemDTO>;
   client: DaemonClient;
   groups: AskGroupDTO[];
   /* askKeys of the requests not shown on this page before: their card is marked new. */
@@ -129,7 +130,7 @@ export interface PermissionAsksProps {
 
 type Run = (work: () => Promise<string>) => Promise<void>;
 
-export function PermissionAsks({ client, groups, fresh, onDone, onOpenRule, sessionName, onOpenSession }: PermissionAsksProps) {
+export function PermissionAsks({ client, groups, requests, fresh, onDone, onOpenRule, sessionName, onOpenSession }: PermissionAsksProps) {
   const [busy, setBusy] = useState(false);
   const [said, setSaid] = useState<{ text: string; failed?: boolean } | null>(null);
   const inflight = useRef(false);
@@ -160,6 +161,8 @@ export function PermissionAsks({ client, groups, fresh, onDone, onOpenRule, sess
       {groups.map((g) => (
         <AskCard key={g.key} client={client} g={g} groups={groups} isNew={!!fresh && g.items.some((a) => fresh.has(askKey(a)))} busy={busy} run={run} onOpenRule={onOpenRule}
           sessions={[...new Map(g.items.map((ask) => [ask.root_id, ask])).values()].map((ask) => <PermissionSession key={ask.root_id}
+            repo={ask.repo.split(/[\\/]/).pop()} items={g.items.filter((a) => a.root_id === ask.root_id)
+              .flatMap((a) => requests?.get(askKey(a)) ?? [])}
             title={sessionName?.(ask.root_id) ?? `Untitled session · ${ask.root_id.slice(-8)}`} onOpen={onOpenSession && (() => onOpenSession(ask))} />)} />
       ))}
     </section>
@@ -305,8 +308,12 @@ function OrgWhy({ org, blocked }: { org: OrgControlViewDTO; blocked?: boolean })
 }
 
 /* A request brindle's hook holds, with the others like it. */
-function PermissionSession({ title, onOpen }: { title: string; onOpen?(): void }) {
-  return onOpen ? <button type="button" className={LINK} onClick={onOpen}>{title}</button> : <span>{title}</span>;
+function PermissionSession({ title, repo, items, onOpen }: { title: string; repo?: string | null; items: InboxItemDTO[]; onOpen?(): void }) {
+  const context = new Set([repo, ...items.flatMap((item) => [item.session_goal !== title && item.session_goal, item.worker_task])]);
+  return <span className="break-words">
+    {onOpen ? <button type="button" className={LINK} onClick={onOpen}>{title}</button> : title}
+    {[...context].map((part) => part && <span key={part}> · {part}</span>)}
+  </span>;
 }
 
 function AskCard({ client, g, groups, isNew, busy, run, onOpenRule, sessions }: { client: DaemonClient; g: AskGroupDTO; groups: AskGroupDTO[]; isNew: boolean; busy: boolean; run: Run; onOpenRule?(rule?: string): void; sessions: ReactNode }) {
@@ -368,7 +375,18 @@ function AskCard({ client, g, groups, isNew, busy, run, onOpenRule, sessions }: 
       isNew={isNew}
       id={`ask-${g.key}`}
       dataKey={g.key}
-      sessions={sessions}
+      sessions={<>{sessions}
+        <ul className="flex w-full flex-col gap-1 break-words" aria-label="Requests">
+          {g.items.map((a) => (
+            <li key={askKey(a)}>
+              <code className="whitespace-pre-wrap font-mono">{a.exact}</code>{" "}
+              <small className="text-ink-3">
+                · {a.agent_id === a.root_id ? "brindle" : a.worker || a.agent_id} · {ago(a.waiting_since)}
+              </small>
+            </li>
+          ))}
+        </ul>
+      </>}
       who={<>{hasRoot && <span className="inline-flex items-center gap-1 align-middle"><BrindleAvatar small />brindle</span>}{hasRoot && names.length > 0 && ", "}{names.join(", ")}</>}
       what={`asks to allow ${subject}`}
       chip={slot?.label ?? null}
@@ -390,16 +408,6 @@ function AskCard({ client, g, groups, isNew, busy, run, onOpenRule, sessions }: 
       }
       details={
         <>
-          <ul className="flex flex-col gap-1 text-xs text-ink-2" aria-label="Requests">
-            {g.items.map((a) => (
-              <li key={`${a.agent_id}:${a.request_id}`}>
-                <code className="font-mono text-xs">{a.exact}</code>{" "}
-                <small className="text-ink-3">
-                  · {a.agent_id === a.root_id ? "brindle" : a.worker || a.agent_id} · {ago(a.waiting_since)}
-                </small>
-              </li>
-            ))}
-          </ul>
           <pre className="whitespace-pre-wrap rounded-md border border-line bg-canvas-2 p-s1 font-mono text-xs text-ink-2">{g.items.map((a) => a.summary).join("\n")}</pre>
           {!g.blocked && (
             <>
@@ -492,7 +500,7 @@ function AskCard({ client, g, groups, isNew, busy, run, onOpenRule, sessions }: 
 
 /* A permission /inbox lists as an item of its own: a prompt only the agent's window can take (a note, and the
    way to that window), or a hold brindle's hook has no group for (the provider's own choices). */
-export function PermissionItemCard({ item, isNew, actions, who, isRoot, onGo, sessionTitle, onOpenSession }: { item: InboxItemDTO; isNew?: boolean; actions: ReturnType<typeof useInboxActions>; who: string; isRoot?: boolean; onGo?(): void; sessionTitle?: string | null; onOpenSession?(): void }) {
+export function PermissionItemCard({ item, isNew, actions, who, isRoot, onGo, sessionTitle, repoName, onOpenSession }: { item: InboxItemDTO; isNew?: boolean; actions: ReturnType<typeof useInboxActions>; who: string; isRoot?: boolean; onGo?(): void; sessionTitle?: string | null; repoName?: string | null; onOpenSession?(): void }) {
   const p = item.permission;
   const line = permissionLine(item);
   const choices = p?.terminal ? [] : (p?.choices ?? []);
@@ -509,7 +517,6 @@ export function PermissionItemCard({ item, isNew, actions, who, isRoot, onGo, se
   // Allow itself answers only with an explicit session choice; a permanent one stays a labelled menu item.
   const session = more.find((c) => c.choice.includes("session"));
   const sent = actions.notes[itemKey(item)];
-  const first = (line.lead ?? line.whole).split("\n")[0];
   const window = choices.length === 0;
   const age = formatAge((Date.now() - seenAt(item)) / 1000);
   const [aside, setAside] = useSetAside([seenKey(item)]);
@@ -518,13 +525,13 @@ export function PermissionItemCard({ item, isNew, actions, who, isRoot, onGo, se
       label={`${who} permission`}
       source={window ? "window" : "hook"}
       isNew={isNew}
-      sessions={sessionTitle && <PermissionSession title={sessionTitle} onOpen={onOpenSession} />}
+      sessions={sessionTitle && <PermissionSession title={sessionTitle} repo={repoName} items={[item]} onOpen={onOpenSession} />}
       who={isRoot ? <span className="inline-flex items-center gap-1 align-middle"><BrindleAvatar small />{who}</span> : who}
       what={
         p?.via === "pane" && line.lead ? (
           <>{line.lead}</>
         ) : window ? (
-          <>asks: {first}{line.code && <> <code className="font-mono text-[13px]">{line.code}</code></>}</>
+          <>asks: <span className="whitespace-pre-wrap break-words">{line.whole}</span></>
         ) : (
           <>wants to run <code className="font-mono text-[13px]">{line.code ?? line.whole}</code></>
         )

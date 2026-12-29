@@ -2001,7 +2001,7 @@ def need_user(db: DB, root_id: str, question: str, ask: bool = False, *, asked_b
     budget) stop the whole session until the user replies; a supervisor's
     question (``ask``) holds only the work that depends on it, until the
     supervisor says it's answered."""
-    note = question.strip()[:500]
+    note = question.strip() if ask else question.strip()[:500]
     with (nullcontext(db.conn) if db.conn.in_transaction else db.tx()) as c:
         if ask:
             scope = _question_scope(db, root_id, question)
@@ -2014,7 +2014,7 @@ def need_user(db: DB, root_id: str, question: str, ask: bool = False, *, asked_b
                 if agent and not question_was_dismissed(db, agent, previous[0]):
                     if active == (previous[0], scope):
                         return None
-                    if active is None and len(question.strip()) < 500:
+                    if active is None:
                         DB.set_mark_tx(c, root_id, _ACTIVE_QUESTION, json.dumps([previous[0], scope]))
                         return None
         db.update_autopilot(root_id, state="blocked", note=note, nudges=0,
@@ -2177,6 +2177,11 @@ def answered(db: DB, root_id: str, *, asked_by: str | None = None) -> bool:
     return True
 
 
+def same_question(left: str, right: str) -> bool:
+    """A CLI may wrap the same words differently from the original question."""
+    return left.split() == right.split()
+
+
 def inbox_question(db: DB, root_id: str, *, questions: list[str] | None = None,
                    asked_only: bool = False, asked_before: float | None = None) -> tuple[str, str | None] | None:
     """The request ID and worker who asked, optionally matching the question's words."""
@@ -2195,7 +2200,7 @@ def inbox_question(db: DB, root_id: str, *, questions: list[str] | None = None,
         return None
     if asked_only and not row["question"]:
         return None
-    if questions is not None and row["question"] not in {q.strip()[:500] for q in questions}:
+    if questions is not None and not (row["question"] and any(same_question(row["question"], q) for q in questions)):
         return None
     if asked_before is not None:
         asked_at = row["asked_at"] if row["asked_at"] is not None else row["nudged_time"]

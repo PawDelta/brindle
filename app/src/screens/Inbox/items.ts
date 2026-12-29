@@ -281,7 +281,7 @@ export const answerable = (item: InboxItemDTO): boolean =>
 /* What a permission asks, in one readable line: the tool, then the command
    or path in mono, from the request the hook recorded (`target`), which is
    what a choice answers; or, for a prompt only the agent's terminal can
-   take, the prompt's own words (its "$ command" line in mono). `whole` is
+   take, the prompt's own words. `whole` is
    the request in full: a choice is never made on a line the person can't
    read whole. */
 export function permissionLine(item: InboxItemDTO): { lead: string | null; code: string | null; whole: string } {
@@ -290,10 +290,7 @@ export function permissionLine(item: InboxItemDTO): { lead: string | null; code:
   if (p?.via === "pane") return { lead: p.wording ?? null, code: null, whole: p.target ? `${p.tool ? `${p.tool}: ` : ""}${p.target}` : (item.detail ?? "") };
   if (p?.target) return { lead: p.tool ? `${p.tool}` : null, code: p.target, whole: `${p.tool ? `${p.tool}: ` : ""}${p.target}` };
   const words = (p?.wording ?? item.detail ?? "").trim();
-  const first = words.split("\n").map((l) => l.trim()).find((l) => l && !/^[╭╰│─]/.test(l)) ?? describeItem(item);
-  // The prompt's own command line, only where no choice is offered here (the answer goes in at its prompt).
-  const code = answerable(item) ? undefined : words.split("\n").map((l) => l.trim()).find((l) => l.startsWith("$ "));
-  return { lead: code ? first : null, code: code ? code.slice(2) : null, whole: words || first };
+  return { lead: null, code: null, whole: words || describeItem(item) };
 }
 
 /* The body POST /inbox/{id}/permission takes: the request exactly as shown, and the choice. */
@@ -326,6 +323,8 @@ export const itemKey = (item: InboxItemDTO) => {
   if (opensVisual(item)) {
     // One session can have several independent notices and questions.
     id = item.visual_id ?? "";
+  } else if (item.kind === "question" && item.choices?.length) {
+    id = `menu:${id}`;
   } else if (item.kind === "setup") {
     const consent = item.preflight;
     id = consent ? JSON.stringify([item.root_id, consent.id, consent.action?.body]) : item.fix ?? "";

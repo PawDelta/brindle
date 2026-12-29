@@ -226,8 +226,8 @@ export function InboxScreen({ client, refresh, onOpen, onNavigate, session = nul
   };
   const working = useWorkingCounts();
   const ctx: QueueContext = {
-    who: (item) => item.agent_id === rootFor(item) && item.agent_id ? "brindle"
-      : item.agent_id && agents.some((agent) => agent.id === item.agent_id) ? readableName(agentName(workspaces, item.agent_id)) : null,
+    who: (item) => item.worker_name || (item.agent_id === rootFor(item) && item.agent_id ? "brindle"
+      : item.agent_id && agents.some((agent) => agent.id === item.agent_id) ? readableName(agentName(workspaces, item.agent_id)) : null),
     branch: (item) => readableName(workspaces.find((ws) => ws.id === item.workspace_id)?.branch),
     sessionTitle: (item) => {
       const root = rootFor(item);
@@ -238,7 +238,7 @@ export function InboxScreen({ client, refresh, onOpen, onNavigate, session = nul
     repoName: (item) => {
       const root = rootFor(item);
       const repo = root ? repoOf(root) ?? item.session_repo : null;
-      return repo ? repos?.find((r) => r.repo_root === repo)?.name ?? repo.split("/").pop() ?? repo : null;
+      return repo ? repos?.find((r) => r.repo_root === repo)?.name ?? repo.split(/[\\/]/).pop() ?? repo : null;
     },
     goTo: (item) => (sessionOf(item) && onOpen ? () => goTo(item) : undefined),
     review: (item) => (sessionOf(item) && onOpen ? () => goTo(item, { kind: "review" }) : undefined),
@@ -286,6 +286,7 @@ export function InboxScreen({ client, refresh, onOpen, onNavigate, session = nul
       <PermissionAsks
         client={client}
         groups={askGroups}
+        requests={new Map(inbox.filter((i) => i.permission?.via === "hook").map((i) => [seenKey(i), i]))}
         fresh={fresh}
         onOpenRule={onOpenRule}
         sessionName={sessionName}
@@ -298,7 +299,7 @@ export function InboxScreen({ client, refresh, onOpen, onNavigate, session = nul
       {permissions.map((item) => (
         <div className="contents" key={itemKey(item)} data-permission-key={seenKey(item)}>
           <PermissionItemCard item={item} isNew={fresh.has(seenKey(item))} actions={actions} who={ctx.who(item) ?? "An agent"} isRoot={!!item.agent_id && item.agent_id === rootFor(item)} onGo={ctx.goTo(item)}
-            sessionTitle={ctx.sessionTitle(item)} onOpenSession={ctx.goTo({ ...item, agent_id: rootFor(item) })} />
+            sessionTitle={ctx.sessionTitle(item)} repoName={ctx.repoName(item)} onOpenSession={ctx.goTo({ ...item, agent_id: rootFor(item) })} />
         </div>
       ))}
     </div>

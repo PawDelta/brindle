@@ -102,11 +102,16 @@ describe("inbox", () => {
       { ...pushes.items[0], root_id: "docs-root", repo: "/repos/docs" },
       { ...pushes.items[1], root_id: "web-root", repo: "/repos/web" },
     ] };
-    const daemon = new FakeDaemon({ sessions: [], workspaces: [], asks: [group] });
+    const inbox = group.items.map((ask) => ({ ...permission, agent_id: ask.agent_id, root_id: ask.root_id,
+      permission: { ...permission.permission!, request_id: ask.request_id }, worker_task: `Publish ${ask.kind} for ${ask.agent_id}` }));
+    const daemon = new FakeDaemon({ sessions: [], workspaces: [], asks: [group], inbox });
     const { sync, onOpen } = mount(daemon);
     try {
       const held = await screen.findByRole("article", { name: group.title });
+      expect(screen.getAllByTestId("permission-card")).toHaveLength(1);
       for (const ask of group.items) {
+        expect(held.textContent).toContain(ask.repo.split("/").pop());
+        expect(held.textContent).toContain(`Publish ${ask.kind} for ${ask.agent_id}`);
         fireEvent.click(within(held).getByRole("button", { name: `Untitled session · ${ask.root_id.slice(-8)}` }));
         expect(onOpen).toHaveBeenLastCalledWith(ask.root_id, ask.repo, ask.root_id);
       }

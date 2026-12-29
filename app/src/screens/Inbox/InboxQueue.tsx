@@ -134,8 +134,11 @@ function decisionCount(item: InboxItemDTO) {
   return item.decision_count != null && <span data-decision-count={item.decision_count}>{item.decision_count} {item.decision_count === 1 ? "decision" : "decisions"}</span>;
 }
 
+const promptRow = (row: Row) => ["question", "waiting", "paused"].includes(row.kind);
+
 function titleOf(row: Row): string {
-  return inboxLine(titleText(row), row.kind === "question" ? 72 : undefined) || kindLabel(row.items[0]);
+  if (promptRow(row)) return titleText(row);
+  return inboxLine(titleText(row)) || kindLabel(row.items[0]);
 }
 
 function titleText(row: Row): string {
@@ -143,6 +146,8 @@ function titleText(row: Row): string {
   const n = row.items.length;
   switch (row.kind) {
     case "question":
+    case "waiting":
+    case "paused":
       return item.detail?.trim() || describeItem(item);
     case "plan_ship_ready":
       return item.title || "Plan";
@@ -252,11 +257,11 @@ function metaOf(row: Row, ctx: QueueContext): ReactNode[] {
   const branch = ctx.branch(item);
   switch (row.kind) {
     case "question":
-      if (menuQuestion(item)) return [<span className="iq-stopped-meta"><b title={session ?? who ?? undefined}>{session ?? who ?? "An agent"}</b>
-        <span className="iq-wait">stopped until you answer</span></span>];
-      return [<><b>{who ?? "An agent"}</b> asks</>, branch && <span className="mono">{branch}</span>, <span className="iq-wait">paused until you answer</span>];
     case "waiting":
-      return [<><b>{who ?? "An agent"}</b> waits at its prompt</>, branch && <span className="mono">{branch}</span>, <span className="iq-wait">paused until you answer</span>];
+    case "paused":
+      return [session && <b>{session}</b>, ctx.repoName(item), item.session_goal !== session && item.session_goal,
+        who && <b>{who}</b>, !menuQuestion(item) && branch && <span className="mono">{branch}</span>,
+        item.worker_task, item.detail && <span className="iq-wait">{row.kind === "question" ? "paused until you answer" : describeItem(item)}</span>];
     case "review_requested":
       return [<><b>{personName(item.from_person)}</b> needs your approval</>, ...(row.items.length > 1
         ? row.items.map((i) => <>{i.detail || "Plan"} {decisionCount(i)}</>) : [decisionCount(item)])];
@@ -949,7 +954,7 @@ function QueueRow(props: RowProps & { stacked: boolean }) {
   const note = row.items.map((i) => actions.notes[itemKey(i)]).find(Boolean);
   const agent = row.items[0];
   const root = ctx.sessionRoot(agent);
-  const isRoot = !!agent.agent_id && agent.agent_id === root;
+  const isRoot = !agent.worker_name && !!agent.agent_id && agent.agent_id === root;
   const read = row.part === "team" && !unread(row) && row.items.some((i) => i.read === true);
   return (
     <div className={`iq-item${isNew ? " new" : ""}${read ? " read" : ""}${open ? " open" : ""}${menu ? " hov" : ""}`} data-testid="inbox-row" data-kind={row.kind} data-key={row.key}
@@ -968,7 +973,7 @@ function QueueRow(props: RowProps & { stacked: boolean }) {
         <Avatar row={row} isRoot={isRoot} />
         <div className="iq-tx">
           <div className="iq-t" data-field="title" title={title}>{title}</div>
-          <div className="iq-m">{joined([...metaOf(row, ctx), ...(!menuQuestion(agent)
+          <div className="iq-m">{joined([...metaOf(row, ctx), ...(!promptRow(row)
             ? linkedSessions(row.items, ctx).map(ctx.sessionTitle) : [])])}</div>
         </div>
         <div className="iq-end">
@@ -1294,7 +1299,7 @@ function AnswerBox({ row, ctx, actions, settle, triage }: RowProps & { triage: R
   const item = row.items[0];
   const menu = menuQuestion(item);
   const who = ctx.who(item) ?? "agent";
-  const isRoot = !!item.agent_id && item.agent_id === ctx.sessionRoot(item);
+  const isRoot = !item.worker_name && !!item.agent_id && item.agent_id === ctx.sessionRoot(item);
   return <>{itemDetail(item, titleOf(row))}<QuestionMenu key={`${itemKey(item)}:${itemDecision(item)}`} item={item} actions={actions} triage={triage}
     draftKey={{ item: itemKey(item), revision: itemDecision(item), owner: actions.draftOwner }}
     placeholder={`Answer ${isRoot ? "brindle" : `the ${who}`}…`}

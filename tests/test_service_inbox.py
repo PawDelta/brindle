@@ -346,6 +346,93 @@ def _session(db, repo, *workers):
     return cards
 
 
+@pytest.mark.parametrize("question, prompt", [
+    pytest.param("Which database should we use for the cache?", "Which database?",
+                 marks=pytest.mark.variant("an abbreviated menu cannot hide or settle a differently worded question")),
+    pytest.param("We need to choose a cache store.\nWhich database?", "We need to choose a cache store.\nWhich database?",
+                 marks=pytest.mark.variant("a menu flattens the line breaks of the question it settles")),
+])
+def test_question_context_supervisor_menu(db, repo, monkeypatch, question, prompt):
+    from brindle import autopilot, tmux
+
+    cards = _session(db, repo)
+    monkeypatch.setattr(tmux, "capture", lambda *args, **kwargs:
+                        f"{prompt}\n\n❯ 1. Redis\n  2. SQLite\n\nEnter to select · ↑/↓ to navigate · Esc to cancel")
+    monkeypatch.setattr(tmux, "send_keys", lambda *args, **kwargs: None)
+    autopilot.need_user(db, "r1", question, ask=True)
+    db.set_status("r1", "waiting")
+    shown = cards("question")
+    [menu] = [card for card in shown if card.choices]
+    assert [card.detail for card in shown if not card.choices] == ([] if prompt == question else [question])
+    if prompt == question:
+        # Reopening the same question leaves the pane unchanged but invalidates the old card.
+        autopilot.answered(db, "r1")
+        autopilot.need_user(db, "r1", question, ask=True)
+        with pytest.raises(inbox.ServiceError) as stale:
+            inbox.choose_answer(db, "r1", menu.request_id, choice="1")
+        assert stale.value.code == "conflict"
+        assert db.get_autopilot("r1").question == question
+        [menu] = cards("question")
+    inbox.choose_answer(db, "r1", menu.request_id, choice="1")
+    # Different words alone don't authorize clearing a potentially unrelated question.
+    assert db.get_autopilot("r1").question == (None if prompt == question else question)
+
+
+def test_question_context_follows_the_asking_worker(db, repo, monkeypatch):
+    from brindle import agents, autopilot, tmux, worker_prompts
+
+    _session(db, repo, ("w1", "claude"), ("w2", "claude"))
+    ws = db.get_workspace(db.get_agent("r1").workspace_id)
+
+    def cards(kind):
+        rows = [{"id": ws.id, "branch": ws.branch, "agents": [
+            {"id": a.id, "status": a.status} for a in db.list_agents(ws.id)]}]
+        return [i for i in inbox.items(db, str(repo), snapshot_rows=rows) if i.kind == kind]
+
+    db.update_agent("r1", name="Release")
+    db.update_autopilot("r1", goal="Ship the cache\nDetails of the release")
+    db.update_agent("w1", task="Choose storage\nLong implementation brief")
+    prompt = "Which database?"
+    monkeypatch.setattr(agents, "send_message", lambda *args, **kwargs: None)
+    monkeypatch.setattr(worker_prompts, "_supervisor", lambda *args: None)
+    monkeypatch.setattr(tmux, "capture", lambda *args, **kwargs:
+                        f"{prompt}\n\n❯ 1. Redis\n  2. SQLite\n  3. Type something.\n\nEnter to select · ↑/↓ to navigate · Esc to cancel")
+    autopilot.need_user(db, "r1", prompt, ask=True, asked_by="w1")
+    db.set_status("w1", "waiting")
+    [menu] = cards("question")
+    assert menu.choices and menu.agent_id == "w1"
+    assert (menu.worker_name, menu.worker_task) == ("developer", "Choose storage")
+    # Another worker raising the same decision doesn't take it over.
+    autopilot.need_user(db, "r1", prompt, ask=True, asked_by="w2")
+    assert cards("question") == [menu]
+    question = "Release constraints. " * 26 + "Which region?"
+    autopilot.need_user(db, "r1", question, ask=True, asked_by="w1")
+    [other] = [i for i in cards("question") if not i.choices]
+    assert other.detail == question
+    assert (other.session_title, other.session_repo, other.session_goal) == ("Release", str(repo), "Ship the cache")
+    assert (other.agent_id, other.worker_name, other.worker_task) == ("r1", "developer", "Choose storage")
+
+    # A provider without a selectable Claude menu leaves its question on a waiting card.
+    db.update_agent("w1", provider="codex")
+    prompt = question.replace("region", "cluster")
+    [waiting] = cards("waiting")
+    assert prompt in waiting.detail
+    assert waiting.worker_task == "Choose storage"
+    prompt = question
+    assert not cards("waiting")
+    [active] = cards("question")
+    assert active.request_id == other.request_id
+    # A supervisor's own terminal doesn't go through worker prompt routing.
+    db.set_status("w1", "idle")
+    db.update_agent("r1", provider="codex")
+    db.set_status("r1", "waiting")
+    prompt = "Before we deploy in both\nregions, which database?"
+    [waiting] = cards("waiting")
+    assert " ".join(prompt.split()) in waiting.detail
+    autopilot.need_user(db, "r1", prompt, ask=True)
+    assert not cards("waiting")
+
+
 def test_brindle_pause_says_why_and_stays_until_released(db, repo):
     from brindle import autopilot
     from brindle.service.errors import ServiceError
@@ -593,7 +680,7 @@ def test_choice_visual_is_the_sessions_only_prompt(db, repo, monkeypatch):
     monkeypatch.setattr(agents, "send_message", lambda *args, **kwargs: None)
     ws = workspaces.create(db, str(repo), "feat/choice").workspace
     now = time.time()
-    root = Agent("r1", ws.id, "supervisor", "codex", None, "interactive", "processing", "@1", None, now)
+    root = Agent("r1", ws.id, "supervisor", "claude", None, "interactive", "processing", "@1", None, now)
     db.add_agent(root)
     db.add_agent(Agent("r2", ws.id, "supervisor", "codex", None, "interactive", "waiting", "@2", None, now))
     db.add_autopilot(root.id)
@@ -608,6 +695,11 @@ def test_choice_visual_is_the_sessions_only_prompt(db, repo, monkeypatch):
                              question_ref=ref)
     db.update_agent(root.id, status="waiting")
     visuals.mark_read(db, visual["id"], visual["rev"])
+
+    with monkeypatch.context() as pane:
+        pane.setattr(inbox, "_pane_question", lambda a: inbox.prompt_answer.QuestionMenu(
+            "Which release flow?", [("1", "Tag first"), ("2", "Gate on CI")], None) if a.id == root.id else None)
+        assert sorted(i.kind for i in cards() if i.root_id == root.id) == ["login", "visual"]
 
     pending = cards()
     # The visual replaces the bound question. The pane started waiting separately.

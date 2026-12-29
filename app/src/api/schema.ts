@@ -2016,6 +2016,7 @@ export interface InboxItemDTO {
   request_id?: string | null;
   root_id?: string | null;
   section?: string | null;
+  session_goal?: string | null;
   session_repo?: string | null;
   session_title?: string | null;
   set_aside?: boolean | null;
@@ -2033,6 +2034,8 @@ export interface InboxItemDTO {
   visual_kind?: ("plan" | "visual") | null;
   visual_rev?: number | null;
   waiting_approval?: WaitingApprovalDTO | null;
+  worker_name?: string | null;
+  worker_task?: string | null;
   workspace_id?: string | null;
 }
 /**
