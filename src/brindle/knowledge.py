@@ -649,7 +649,7 @@ def replay_chunks(db: DB, task_id: str) -> str:
 
 # -- the person's answers ---------------------------------------------------------
 
-ANSWER_CHARS = 2000    # each of a kept question and its answer is cut here
+ANSWER_CHARS = 10_000    # a question or an answer longer than this is cut, and so never reused
 # How alike two questions' words are (cosine) for the model to be asked
 # whether they are the same question. Low: it only decides what is read.
 RELATED = 0.3
@@ -703,24 +703,42 @@ def is_choice(question: str) -> bool:
     return not _PERSON_ONLY.search(question)
 
 
-def remember_answer(db: DB, repo_key: str, question: str, answer: str, *, session: str | None = None,
+def kept_text(text: str) -> tuple[str, bool]:
+    """What is kept of a question or an answer, secrets redacted, and whether
+    that is all of it: hidden text and the like is left out (kb._safe_text),
+    and so is what is past ANSWER_CHARS. What is missing could be what limits
+    the rest ("only for the demo")."""
+    from brindle import kb
+
+    # Redacted before it is cut: a cut can take off the prefix a secret is known by.
+    safe = kb._safe_text(text) or ""
+    whole = bool(safe) and len(safe) <= ANSWER_CHARS and not any(reason for _, reason in kb.scan_document(text))
+    return safe[:ANSWER_CHARS], whole
+
+
+def remember_answer(db: DB, repo_key: str | None, question: str, answer: str, *, session: str | None = None,
                     choice: bool = False, reported: bool = False) -> None:
     """Keep the person's ``answer`` to ``question`` for ``repo_key``, secrets
-    redacted. ``choice``: the asker declared it only a preference or a fact;
+    redacted. None: the repo couldn't be told when it was asked, and what git
+    says of that checkout later is no evidence of it, so the answer is never
+    reused and counts as newer than any repo's older one.
+    ``choice``: the asker declared it only a preference or a fact;
     any other answer, or one that says yes, may be leave for one action, so it
-    is never reused.
+    is never reused. Nor is one not kept whole (kept_text), which still
+    replaces an older one.
     ``reported``: the words are the agent's account of the answer."""
-    from brindle import kb, signin_pause
+    from brindle import signin_pause
 
-    safe = [kb._safe_text(text) for text in (question, answer)]
-    if all(safe):
+    (asked, all_asked), (said, all_said) = kept_text(question), kept_text(answer)
+    if asked:
         owner = signin_pause.recorded_identity(session) if session else None
         if _ASSENT.search(_LABEL.sub("", answer)) or (owner is None and signin_pause._read_state() is None):
             choice = False    # leave for an action, or whose it is can't be told
         # The answer is kept in the same step that settles its question.
         with (nullcontext(db.conn) if db.conn.in_transaction else db.tx()) as c:
-            _write(c, repo_key, ANSWER, {"question": safe[0][:ANSWER_CHARS], "answer": safe[1][:ANSWER_CHARS],
-                                         "choice": choice, "reported": reported, "owner": owner}, session=session)
+            _write(c, repo_key or "", ANSWER, {"question": asked, "answer": said, "whole": all_asked and all_said,
+                                               "choice": choice, "reported": reported, "owner": owner},
+                   session=session)
 
 
 def related_answers(db: DB, repo_key: str, question: str) -> list[dict]:
@@ -728,10 +746,12 @@ def related_answers(db: DB, repo_key: str, question: str) -> list[dict]:
     newest first, as ``{question, answer, reported, ts, here, repo, usable,
     earlier}``. ``here``: given in ``repo_key``. Only the newest answer to one
     same question in one repo counts; ``earlier`` has the different ones it
-    replaced there. One that may be leave for an action isn't ``usable``: it
-    can only replace an older answer. Those from an identity's session are left
+    replaced there. One that may be leave for an action, isn't known to be
+    whole, or whose session is on record as someone else's by now isn't
+    ``usable``: it can only replace an older answer. Nor is one whose repo
+    couldn't be told, which is ``here`` in every repo. Those given under an identity are left
     out unless that identity is verified to be the one signed in now."""
-    from brindle import identity_lock, inbox_related, signin_pause
+    from brindle import company_identity, identity_lock, inbox_related, signin_pause
 
     def terms(text: str) -> tuple[set[str], set[str]]:
         # The first line asks; the context below it differs from session to session.
@@ -743,6 +763,7 @@ def related_answers(db: DB, repo_key: str, question: str) -> list[dict]:
 
     asked, words = terms(question), question.split()
     locked = cache(partial(identity_lock.locked_owner, fresh=True))
+    records_readable = signin_pause._read_state() is not None
     found: dict[tuple, dict] = {}
     for row in db.conn.execute("SELECT repo_key, payload, session, ts FROM kb_events WHERE kind = ?"
                                " ORDER BY ts DESC, rowid DESC", (ANSWER,)):
@@ -750,17 +771,24 @@ def related_answers(db: DB, repo_key: str, question: str) -> list[dict]:
         same = past["question"].split()
         if same != words and max(map(alike, asked, terms(past["question"]))) < RELATED:
             continue
-        # The session's record can be corrected after the answer, or forgotten with the session.
-        if locked((row["session"] and signin_pause.recorded_identity(row["session"])) or past["owner"]):
+        # Whose it was when it was given decides: the session's record can have been given to
+        # whoever signed in next (signin_pause.adopt), or forgotten with the session.
+        owner, recorded = past["owner"], row["session"] and signin_pause.recorded_identity(row["session"])
+        if locked(owner or recorded):
             continue
-        if newer := found.get((row["repo_key"], *same)):
+        # "": it couldn't be told. An earlier build kept such a row under its checkout's path, marked.
+        repo = "" if past.get("unresolved") else row["repo_key"]
+        if newer := found.get((repo, *same)):
             if past["answer"] not in (newer["answer"], *newer["earlier"]):
                 newer["earlier"].append(past["answer"])
             continue
-        found[(row["repo_key"], *same)] = {
+        found[(repo, *same)] = {
             "question": past["question"], "answer": past["answer"], "reported": past["reported"], "ts": row["ts"],
-            "here": row["repo_key"] == repo_key, "repo": row["repo_key"], "earlier": [],
-            "usable": past["choice"] and is_choice(past["question"])}
+            "here": repo in ("", repo_key), "repo": repo, "earlier": [],
+            # Rows from before "whole" was noted may have been cut.
+            "usable": (repo != "" and past["choice"] and past.get("whole") is True
+                       and is_choice(past["question"]) and records_readable
+                       and (not recorded or company_identity.matches(owner, recorded)))}
     return list(found.values())
 
 

@@ -3041,9 +3041,10 @@ def need_user(question: str = "", answered: bool = False, answer: str = "", choi
         return "Noted: the question is answered and autopilot drives again."
     if not question.strip():
         return "Give the question you need the user to answer, or answered=true once they have."
-    repo = knowledge.known_repo_key(found[1].repo_root)
+    # The asker's own repo, which for a worker in an attached one isn't the session's.
+    repo = knowledge.known_repo_key(_caller(db)[1].repo_root)
     # In a repo that can't be told, an answer is neither reused nor kept for reuse.
-    memory = {"repo": repo, "choice": choice and repo is not None and knowledge.is_choice(question)}
+    memory = {"asked_in": repo, "choice": choice and repo is not None and knowledge.is_choice(question)}
     if memory["choice"] and autopilot.repeated_inbox_question(db, found[0], question) is None:
         from brindle import answer_reuse
 

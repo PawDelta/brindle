@@ -1963,13 +1963,13 @@ def resolve_profile(db: DB, caller_id: str, repo_root: str, requested: str | Non
 
 
 # agent_marks: [occurrence, scope, memory] of the open question; ``memory`` (need_user's) is
-# {"repo": the repo_key its answer is kept for (None: it couldn't be told), "choice": whether that
-# may be reused, "note": why it is asked again}.
+# {"asked_in": the repo_key of the asker's repo, which its answer is kept for (None: it couldn't be
+# told), "choice": whether that may be reused, "note": why it is asked again}.
 _ACTIVE_QUESTION = "inbox-active-question"
-# agent_marks: the question a chat message released, with the person's words since, until the
-# agent says which question they answered (need_user(answered=true)) or asks another.
+# agent_marks: the question a chat message released, with the person's words since ("partial": not
+# all of them) and whose session it was ("owner"), until the agent says which question they answered
+# (need_user(answered=true)) or asks another.
 _REPLIED_QUESTION = "inbox-replied-question"
-_REPLY_CHARS = 2000
 
 
 def _question_scope(db: DB, root_id: str, question: str) -> str:
@@ -2007,12 +2007,11 @@ def asked_again(db: DB, root_id: str, occurrence: str) -> str | None:
 
 def _remember_answer(db: DB, root_id: str, question: str | None, answer: str | None, memory: dict,
                      *, reported: bool = False) -> None:
-    root = db.get_agent(root_id)
-    ws = db.get_workspace(root.workspace_id) if root else None
-    if ws is None or not question or not (answer or "").strip():
-        return
-    knowledge.remember_answer(db, memory.get("repo") or knowledge.repo_key(ws.repo_root), question, answer,
-                              session=root_id, choice=bool(memory.get("choice")), reported=reported)
+    """Keep ``answer`` (None: there was none; empty: what it was isn't known,
+    which still replaces an older one) for the repo the question was asked in."""
+    if question and answer is not None:
+        knowledge.remember_answer(db, memory.get("asked_in"), question, answer, session=root_id,
+                                  choice=bool(memory.get("choice")), reported=reported)
 
 
 def _question_asker_live(db: DB, root_id: str, asked_by: str | None) -> bool:
@@ -2214,6 +2213,8 @@ def _release_answered_question(db: DB, root_id: str, *, dismissed: bool = False)
 def answered(db: DB, root_id: str, *, asked_by: str | None = None, answer: str = "") -> bool:
     """The agent says its question is answered. The answer kept is the person's
     own words when they replied in chat, else ``answer``, the agent's report of it."""
+    from brindle import signin_pause
+
     with (nullcontext() if db.conn.in_transaction else db.tx()):
         question = inbox_question(db, root_id, asked_only=True)
         replied = None if question else _replied_question(db, root_id)
@@ -2224,8 +2225,12 @@ def answered(db: DB, root_id: str, *, asked_by: str | None = None, answer: str =
             _remember_answer(db, root_id, db.get_autopilot(root_id).question, answer,
                              _question_memory(db, root_id, question[0]), reported=True)
         elif replied:
-            _remember_answer(db, root_id, replied["question"], replied["words"] or answer, replied["memory"],
-                             reported=not replied["words"])
+            words, memory = replied["words"], replied["memory"]
+            if replied.get("owner") != signin_pause.recorded_identity(root_id):
+                words = answer = ""    # adopted since: what one person said is never kept as another's
+            elif replied.get("partial"):    # nor can the agent's report be told to have all of it
+                memory = {**memory, "choice": False}
+            _remember_answer(db, root_id, replied["question"], words or answer, memory, reported=not words)
             DB.set_mark_tx(db.conn, root_id, _REPLIED_QUESTION, None)
         if question or asked_by in (None, root_id):
             _release_answered_question(db, root_id)
@@ -2301,7 +2306,7 @@ def user_spoke(db: DB, agent: Agent, words: str | None = None) -> None:
     chat. ``words``: what they typed, when brindle has exactly that. Whether it
     answered the question is the agent's to say, so it waits for ``answered``,
     secrets redacted."""
-    from brindle import kb, session_sync
+    from brindle import session_sync, signin_pause
 
     if agent.parent_id is None:
         session_sync.on_session_use(db, agent.id)
@@ -2310,19 +2315,23 @@ def user_spoke(db: DB, agent: Agent, words: str | None = None) -> None:
         if ap and ap.state in ("blocked", "stalled"):
             if held(ap):
                 if question := inbox_question(db, agent.id, asked_only=True):
+                    memory = _question_memory(db, agent.id, question[0])
+                    asked, whole = knowledge.kept_text(ap.question or "")
                     DB.set_mark_tx(db.conn, agent.id, _REPLIED_QUESTION, json.dumps(
-                        {"occurrence": question[0], "question": kb._safe_text(ap.question or ""),
-                         "asked_by": question[1] or agent.id, "words": "",
-                         "memory": _question_memory(db, agent.id, question[0])}))
+                        {"occurrence": question[0], "question": asked, "asked_by": question[1] or agent.id,
+                         "words": "", "owner": signin_pause.recorded_identity(agent.id),
+                         "memory": memory if whole else {**memory, "choice": False}}))
                 _release_answered_question(db, agent.id)
             else:
                 db.update_autopilot(agent.id, state="running", note=None, question=None, nudges=0,
                                     nudged_at=None, nudged_time=None)
         elif ap:
             db.update_autopilot(agent.id, nudges=0)
-        if words and (replied := _replied_question(db, agent.id)) and (safe := kb._safe_text(words)):
-            # Redacted before it is cut: a cut can take off the prefix a secret is known by.
-            replied["words"] = f"{replied['words']}\n{safe}".strip()[-_REPLY_CHARS:]
+        if replied := _replied_question(db, agent.id):
+            safe, whole = knowledge.kept_text(words or "")
+            said = f"{replied['words']}\n{safe}".strip()
+            replied["partial"] = bool(replied.get("partial")) or not whole or len(said) > knowledge.ANSWER_CHARS
+            replied["words"] = said[-knowledge.ANSWER_CHARS:]
             DB.set_mark_tx(db.conn, agent.id, _REPLIED_QUESTION, json.dumps(replied))
 
 
