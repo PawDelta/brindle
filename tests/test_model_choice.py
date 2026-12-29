@@ -83,12 +83,8 @@ def test_standing_model_choice_attached_repos(db, repo, boss, distinct_clock):
     assert not model_choice.standing(db, attached, profile)
 
 
-@pytest.mark.variant("questions, double negations and words naming no model leave a prior grant in place")
+@pytest.mark.variant("double negations and words naming no model leave a prior grant in place")
 @pytest.mark.parametrize("text", [
-    "Why didn't you\nuse Fable?",
-    "What stopped you from using Fable?",
-    "Why haven't you used Fable?",
-    "Should we stop using Fable?",
     "Don't stop using Fable",
     "I told you not to stop using Fable",
     "Don't merge that yet",

@@ -90,8 +90,8 @@ Only an unscoped instruction such as “Use Fable” or “Use Fable, don't ask 
 again” grants a choice. One scoped to a piece of work (“Use Fable for this
 task”, “Review this patch with Fable”) grants nothing, so brindle asks you to
 type the unscoped one. A sentence that names a model and has a negation or
-withdrawal word withdraws it, apart from a double negation (“don't stop using
-Fable”) or a plain question.
+withdrawal word withdraws it, even as a question (“why didn't you use
+Fable?”), apart from a double negation (“don't stop using Fable”).
 After upgrading from a version that did not record grant owners, type the
 instruction again to restore a standing choice.
 Weight routing and hosted learning can also

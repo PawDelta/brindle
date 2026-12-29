@@ -5,8 +5,8 @@ for the repo, so the whole sentence must be an unscoped directive such as "Use
 Opus": anything else in it ("for this task", "with Opus") grants nothing. Any
 other sentence that names a model and has a negation or withdrawal word
 withdraws every model it names (after "rather than" and the like, only the
-models that follow). The exceptions are a double negation ("don't stop using
-Opus") and a plain question. Over-withdrawing only means asking again.
+models that follow). The one exception is a double negation ("don't stop using
+Opus"): a question withdraws too. Over-withdrawing only means asking again.
 """
 from __future__ import annotations
 
@@ -46,13 +46,6 @@ _GRANT_TAIL = re.compile(
 _MODEL_QUALIFIERS = re.compile(r"\A(?:\s+(?:model|\d+(?:\.\d+)*)(?![\w-]|\.\w))+", re.I)
 # A question that only asks. A request worded as one ("can you stop", "why not drop") is not, and neither
 # is one with a second clause.
-_AUXILIARY = r"(?:did|does|is|are|was|were|has)(?:n['’]?t)?"
-# A question word counts only before an auxiliary or a past tense: "when can you" and "how about" ask for
-# something, and wording not listed here withdraws.
-_QUESTION = re.compile(
-    _LEAD + r"(?:(?:why|how|what|when|where|which|who)(?:['’]s)?\s+"
-    r"(?:" + _AUXILIARY + r"|(?:have|had)(?:n['’]?t)?|do(?!n)|made|\w+ed)|"
-    + _AUXILIARY + r"|(?:do|have|should)\s+(?:we|you|i|they))\b[^,;:]*[?？]", re.I)
 _DEFAULTS = re.compile(_LEAD + r"(?:(?:use|go\s+back\s+to)\s+(?:the\s+)?(?:defaults|default\s+models?)|"
                        r"let\s+brindle\s+(?:choose|pick|decide)(?:\s+(?:the\s+)?models?)?)"
                        r"(?:\s+(?:again|from\s+now\s+on))?(?:,?\s+please)?\s*[.!]*", re.I)
@@ -137,9 +130,6 @@ def _grants(sentence: str) -> set[str]:
 
 def _withdrawals(sentence: str) -> set[str]:
     """The profiles a sentence with a negation or withdrawal word takes back."""
-    # A plain question has one such word at most: "why haven't you stopped" repeats a withdrawal.
-    if _QUESTION.fullmatch(sentence) and len(_WITHDRAW.findall(sentence)) < 2:
-        return set()
     sentence = _DOUBLE_NEGATION.sub(" ", sentence)
     contrast = _CONTRAST.search(sentence)
     negated = _WITHDRAW.search(_CONTRAST.sub(" ", sentence))
