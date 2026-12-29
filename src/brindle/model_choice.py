@@ -1,11 +1,12 @@
 """Person authorization for explicit built-in model choices at agent entry points.
 
-Each sentence is one instruction. A negation can withdraw the model it
-governs, so "Use Sonnet, not Opus" withdraws Opus. An uncertain sentence
-grants nothing. A separate, affirmative sentence such as "Use Sonnet" can
-authorize the choice. Only a short list of filler words may come between the
-directive and the model name. A request for the model's output, such as "Use
-the Opus summary", grants nothing. The person can type "Use Opus" instead.
+Each sentence is one instruction, and both rules fail safe. A grant is stored
+for the repo, so the whole sentence must be an unscoped directive such as "Use
+Opus": anything else in it ("for this task", "with Opus") grants nothing. Any
+other sentence that names a model and has a negation or withdrawal word
+withdraws every model it names (after "rather than" and the like, only the
+models that follow). The exceptions are a double negation ("don't stop using
+Opus") and a plain question. Over-withdrawing only means asking again.
 """
 from __future__ import annotations
 
@@ -21,68 +22,32 @@ from brindle.db import DB, Milestone
 REQUESTED = "Requested by the person"
 
 _SENTENCE = re.compile(r"(?<=[.!?…？！。])\s+|\n+")
-_WITHDRAW = re.compile(r"n['’]t\b|\b(?:(?:don|doesn|didn|shouldn|wouldn|couldn|can|won|mustn|needn|"
-                       r"aren|isn|wasn|weren|haven|hasn|hadn|ain)t|"
-                       r"not|never|no|stop|avoid|without|cannot|quit|skip|refuse|forget|drop|ditch|cancel|remove|except|"
-                       r"instead\s+of|rather\s+than|other\s+than|anything\s+but|away\s+from)\b", re.I)
+_WITHDRAW = re.compile(
+    r"n['’]t\b|\b(?:(?:don|doesn|didn|shouldn|wouldn|couldn|can|won|mustn|needn|aren|isn|wasn|weren|"
+    r"haven|hasn|hadn|ain)t|not|never|no|nope|nor|neither|none|without|cannot|away|ban(?:ned)?|"
+    r"(?:stop|quit|avoid|skip|refus|forget|forbid|drop|ditch|cancel|remov|revok|withdr[ae]w|disabl|exclud)\w*)\b", re.I)
+# These reject what follows them, so the model named before one is kept.
+_CONTRAST = re.compile(r"\b(?:instead\s+of|rather\s+than|other\s+than|anything\s+but|except)\b", re.I)
+_DOUBLE_NEGATION = re.compile(r"(?:n['’]t|\b(?:not|never|dont))\s+(?:(?:ever|to)\s+)*"
+                              r"(?:stop|quit|avoid|drop|ditch|cancel|remov)\w*(?=\s+[\w`\"'“])", re.I)
 _LEAD = r"(?:(?:please|ok|okay|yes|now|actually|just|and|also|then|let['’]s)[\s,]+)*"
-_DO_NOT = (r"(?:don['’]?t|shouldn['’]?t|won['’]?t|aren['’]?t|"
-           r"do\s+not|should\s+not|will\s+not|are\s+not|never|not(?:\s+to)?)")
-_STOP_USING = re.compile(
-    r"\b(?:(?:" + _DO_NOT + r"\s+(?:(?:ever|going\s+to)\s+)*|"
-    + _DO_NOT + r"\s+want\s+(?:(?:you\s+)?to\s+)?)"
-    r"(?:use|pick|choose|run|switch\s+to)|" + _DO_NOT + r"\s+want|"
-    r"(?:stop|quit)\s+using|avoid(?:\s+using)?|drop|ditch|use\s+anything\s+but)"
-    r"\s+(?:(?:the|claude|gpt)\s+)*$", re.I)
-_BARE_REFUSAL = re.compile(_LEAD + r"(?:no(?:\s+more)?|not)\s+(?:(?:claude|gpt)\s+)?", re.I)
-_REFUSAL_END = re.compile(r"(?:\s+(?:please|anymore|again|for\s+now|from\s+now\s+on))?"
-                          r"\s*(?:,.*|[.!]*)", re.I)
-_NOT_THIS_MODEL = re.compile(r"(?:(?:,\s*|\band\s+)(?:not|no)\s+(?:with\s+)?|"
-                             r"\binstead\s+of\s+)$", re.I)
-_MODEL_LIST_LINK = re.compile(r"\s*,?\s+(?:and|or)\s+(?:(?:claude|gpt)\s+)?", re.I)
-_WITHDRAW_UNSURE = re.compile(r"\b(?:if|unless|maybe|perhaps|wonder|whether|why|which|"
-                              r"suggested|quoted|heard)\b", re.I)
-_NEGATED_REFUSAL = re.compile(
-    r"(?:(?:n['’]t|\bnot|\bnever)\s+(?:(?:ever|to)\s+)*"
-    r"(?:(?:tell|told|say|said|saying|ask(?:ed|ing)?|want(?:ed)?|mean|meant)\s+"
-    r"(?:(?:you|me)\s+)?(?:to\s+)?|(?:have|need)\s+to\s+)?|\b(?:did|does)\s+)\Z", re.I)
-_REJECT_MODEL = re.compile(r"\s+(?:is\s+not|isn['’]?t)\s+what\s+(?:i|we)\s+want\s*[.!]*", re.I)
-_POLITE = r"(?:can|could|would|will)\s+you"
-_PREFERENCE = r"(?:(?:i|we)\s+want|i['’]d\s+like)"
-_DIRECTIVE = re.compile(_LEAD + "(?:" + _POLITE + r"[\s,]+" + _LEAD + r")?"
-                        r"(?:(?:" + _PREFERENCE + r"\s+(?:(?:you\s+)?to\s+)?)?"
-                        r"(?:(?P<have_or_let>have|let)|use|try|run|put|give|assign|pick|choose|switch|go\s+with)"
-                        r"(?P<filler>(?:\s+(?:the|a|an|only|just|it|this|that|these|to|with|on|claude|gpt|"
-                        r"task|job|review|reviewer|worker|developer)){0,4})|"
-                        + _PREFERENCE + r"(?:\s+(?:the|a|an|only|just|claude|gpt)){0,4})\s+", re.I)
-# "Render some options with Fable": work, a short object, then the model, ending the sentence. The object
-# can't be a fault or a fit ("the issues with", "make it work with"), which talk about the model. In
-# "review my chat with Fable" the model can say which chat, so "review" takes only a bare code noun.
-_WORK_WITH = re.compile(_LEAD + "(?:" + _POLITE + r"[\s,]+" + _LEAD + r")?"
-                        r"(?:" + _PREFERENCE + r"\s+(?:you\s+)?to\s+)?"
-                        r"(?:review\s+(?:this|these|the|my|our)\s+"
-                        r"(?:patch(?:es)?|branch(?:es)?|(?:diff|change|commit|code|pr|pull\s+request|function)s?)|"
-                        r"(?:render|draw|sketch|design|prototype|mock(?:\s+up)?|make|create|build|write|draft|"
-                        r"generate|do|redo|implement|plan)"
-                        r"(?:\s+(?:me|us))?"
-                        r"(?:\s+(?!(?:about|of|on|for|in|to|from|and|vs|versus|between|like|not|problems?|issues?|"
-                        r"bugs?|errors?|troubles?|differences?|comparisons?|experiences?|failures?|works?|runs?|"
-                        r"compatible|wrong)\b)"
-                        # nor an exchange had with the model, or a record of one, as the thing worked on
-                        # ("review my chat log with"); one that only describes it is fine ("a chat mockup")
-                        r"(?!(?:conversation|chat|call|meeting|discussion|talk|session|thread|exchange|"
-                        r"interaction|transcript|recording|log|history|summary|summaries|recap|note)s?\s+with\b)"
-                        r"[\w-]+){1,3})"
-                        r"\s+with\s+(?:(?:claude|gpt)\s+)?", re.I)
-_WORK_END = re.compile(r"(?:\s+for\s+(?:me|us|this|that))?(?:,?\s*please)?\s*[.!?]*", re.I)
+# A grant is matched against the whole sentence around the model, so anything that could scope it
+# ("this one", "just once", "Review this with") is left over and grants nothing.
+_GRANT_LEAD = re.compile(
+    _LEAD + r"(?P<polite>(?:can|could|would|will)\s+you[\s,]+" + _LEAD + r")?"
+    r"(?:(?:(?:i|we)\s+want|i['’]d\s+like)\s+(?:(?:you\s+)?to\s+(?:use|pick|choose|switch\s+to|go\s+with)\s+)?|"
+    r"(?:use|pick|choose|switch\s+to|go\s+with)\s+)"
+    r"(?:(?:the|claude|gpt)\s+)*", re.I)
+_GRANT_TAIL = re.compile(
+    r"(?:[\s,]+(?:please|again|instead|always|from\s+now\s+on|going\s+forward|(?:for|in)\s+(?:this|the)\s+repo))*"
+    r"(?:\s*[,;:—-]?\s*(?:and\s+)?(?:please\s+)?(?:don['’]?t|do\s+not)\s+ask(?:\s+me)?(?:\s+again)?)?"
+    r"\s*(?P<end>[.!?？]*)", re.I)
 _MODEL_QUALIFIERS = re.compile(r"\A(?:\s+(?:model|\d+(?:\.\d+)*)(?![\w-]|\.\w))+", re.I)
-_POSSESSIVE_SUFFIX = re.compile(r"['’](?:s\b|(?!\w))", re.I)
-_ARTIFACT_SUFFIX = re.compile(r"\s+(?:(?:output|answer|review|plan|version|"
-                              r"result|draft|note|code|work)s?|summar(?:y|ies))\b", re.I)
-_UNSURE = re.compile(r"\b(?:if|unless|maybe|perhaps|wonder|or|whether|why|which|said|told|"
-                     r"suggested|quoted|heard)\b", re.I)
-_QUESTION = re.compile(r"^(?!" + _LEAD + _POLITE + r"\b)"
-                       r"(?:.*[?？]$|" + _LEAD + r"have\s+(?:we|you|i|they|it)\b)", re.I)
+# A question that only asks. A request worded as one ("can you stop", "why not drop") is not, and neither
+# is one with a second clause.
+_QUESTION = re.compile(
+    _LEAD + r"(?:why(?!\s+(?:not|don['’]?t)\b)|how|what|when|where|which|who|(?:did|does|is|are|was|were|has)(?:n['’]?t)?|"
+    r"(?:do|have|should)\s+(?:we|you|i|they))\b[^,;:]*[?？]", re.I)
 _DEFAULTS = re.compile(_LEAD + r"(?:(?:use|go\s+back\s+to)\s+(?:the\s+)?(?:defaults|default\s+models?)|"
                        r"let\s+brindle\s+(?:choose|pick|decide)(?:\s+(?:the\s+)?models?)?)"
                        r"(?:\s+(?:again|from\s+now\s+on))?(?:,?\s+please)?\s*[.!]*", re.I)
@@ -149,84 +114,48 @@ def _mask_quote(match: re.Match[str]) -> str:
     return "\0" * len(span)
 
 
-def _model_context(sentence: str, mention: re.Match[str]) -> tuple[str, str]:
+def _grants(sentence: str) -> set[str]:
+    """The profiles an unscoped directive naming one model authorizes."""
+    mention = _model_mention().search(sentence)
+    if not mention:
+        return set()
     prefix, suffix = sentence[:mention.start()], sentence[mention.end():]
-    if closing_quote := _QUOTE_ENDS.get(prefix[-1:]):
-        prefix = prefix[:-1]
-        suffix = suffix.removeprefix(closing_quote)
-    return prefix, _MODEL_QUALIFIERS.sub("", suffix)
+    closing_quote = _QUOTE_ENDS.get(prefix[-1:])
+    if closing_quote and suffix.startswith(closing_quote):
+        prefix, suffix = prefix[:-1], suffix[1:]
+    lead = _GRANT_LEAD.fullmatch(prefix)
+    tail = _GRANT_TAIL.fullmatch(_MODEL_QUALIFIERS.sub("", suffix))
+    if not lead or not tail or (not lead["polite"] and set("?？") & set(tail["end"])):
+        return set()
+    return _mentioned(mention)
 
 
-def _picks_model(sentence: str, mention: re.Match[str]) -> bool:
-    prefix, suffix = _model_context(sentence, mention)
-    directive = _DIRECTIVE.fullmatch(prefix)
-    if _WORK_WITH.fullmatch(prefix) and _WORK_END.fullmatch(suffix):
-        return True
-    if not directive or _POSSESSIVE_SUFFIX.match(suffix):
-        return False
-    return not _ARTIFACT_SUFFIX.match(suffix) or bool(directive["have_or_let"] and not directive["filler"])
-
-
-def _bare_refusal_end(suffix: str) -> bool:
-    """A bare refusal can end with a list of models followed by a refusal ending."""
-    while link := _MODEL_LIST_LINK.match(suffix):
-        model = suffix[link.end():]
-        closing_quote = _QUOTE_ENDS.get(model[:1])
-        mention = _model_mention().match(model[1:] if closing_quote else model)
-        if not mention:
-            return False
-        suffix = model[mention.end() + bool(closing_quote):]
-        if closing_quote:
-            if not suffix.startswith(closing_quote):
-                return False
-            suffix = suffix[1:]
-        suffix = _MODEL_QUALIFIERS.sub("", suffix)
-    return bool(_REFUSAL_END.fullmatch(suffix))
-
-
-def _withdraws_model(sentence: str, mention: re.Match[str], *, after_refusal: str | None) -> bool:
-    prefix, suffix = _model_context(sentence, mention)
-    if _POSSESSIVE_SUFFIX.match(suffix) or _ARTIFACT_SUFFIX.match(suffix):
-        return False
-    if after_refusal is not None and _MODEL_LIST_LINK.fullmatch(prefix.removeprefix(after_refusal)):
-        return True
-    if refusal := _STOP_USING.search(prefix):
-        return not _NEGATED_REFUSAL.search(prefix[:refusal.start()])
-    if not prefix and _REJECT_MODEL.fullmatch(suffix):
-        return True
-    if _BARE_REFUSAL.fullmatch(prefix):
-        return _bare_refusal_end(suffix)
-    contrast = _NOT_THIS_MODEL.search(prefix)
-    return bool(contrast and (_DIRECTIVE.match(prefix[:contrast.start()])
-                              or _WORK_WITH.fullmatch(prefix[:contrast.start()] + " with ")))
+def _withdrawals(sentence: str) -> set[str]:
+    """The profiles a sentence with a negation or withdrawal word takes back."""
+    if _QUESTION.fullmatch(sentence):
+        return set()
+    sentence = _DOUBLE_NEGATION.sub(" ", sentence)
+    start = 0
+    if not _WITHDRAW.search(_CONTRAST.sub(" ", sentence)):
+        contrast = _CONTRAST.search(sentence)
+        if not contrast:
+            return set()
+        start = contrast.end()
+    return {profile for mention in _model_mention().finditer(sentence, start) for profile in _mentioned(mention)}
 
 
 def _instructions(text: str) -> dict[str, bool]:
     """Map profiles to the last grant or withdrawal in verified input."""
     choices: dict[str, bool] = {}
     for part in _SENTENCE.split(visual_offers._QUOTED.sub(_mask_quote, text)):
+        # The grant keeps the mask (\0) of a quote: whatever was quoted may have scoped it.
         sentence = part.strip(" \t\r\0")
-        mentions = list(_model_mention().finditer(sentence))
-        named = {profile for mention in mentions for profile in _mentioned(mention)}
-        if not named:
-            if _DEFAULTS.fullmatch(sentence):
-                choices = {profile: False for models in _model_labels().values() for profile in models}
-        elif _WITHDRAW.search(sentence):
-            if not _WITHDRAW_UNSURE.search(sentence) and not _QUESTION.match(sentence):
-                after_refusal = None
-                for mention in mentions:
-                    if _withdraws_model(sentence, mention, after_refusal=after_refusal):
-                        choices.update(dict.fromkeys(_mentioned(mention), False))
-                        end = mention.end()
-                        if sentence[end:end + 1] == _QUOTE_ENDS.get(sentence[mention.start() - 1:mention.start()]):
-                            end += 1
-                        after_refusal = sentence[:end]
-                    else:
-                        after_refusal = None
-        elif (len({profile.split(".")[1] for profile in named}) == 1
-              and _picks_model(sentence, mentions[0])
-              and not _UNSURE.search(sentence) and not _QUESTION.match(sentence)):
-            choices.update(dict.fromkeys(named, True))
+        if granted := _grants(part.strip(" \t\r")):
+            choices.update(dict.fromkeys(granted, True))
+        elif _model_mention().search(sentence):
+            choices.update(dict.fromkeys(_withdrawals(sentence), False))
+        elif _DEFAULTS.fullmatch(sentence):
+            choices = {profile: False for models in _model_labels().values() for profile in models}
     return choices
 
 

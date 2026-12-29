@@ -1196,7 +1196,7 @@ def test_model_choice_needs_person_on_goal(db, repo, boss, distinct_clock):
     mcp_server.set_goal("API", milestones)
     assert db.milestones("boss") == []
 
-    asked = "Use Sol for the API"
+    asked = "Use Sol"
     visual_offers.person_spoke(db, db.get_agent("boss"), asked, typed=True)
     mcp_server.set_goal("API", milestones, asked=asked)
     assert [item.profile for item in db.milestones("boss")] == ["dev.gpt-sol"]
