@@ -711,7 +711,7 @@ export function InboxQueue({ items, synced, fresh, actions, client, refresh, ctx
     const done: DoneEntry = { ...entry, key, at: Date.now() };
     recordDone(done);
     setLines((ls) => [...ls.filter((l) => l.key !== key), {
-      key, place, sig: rowSig(row), part: sectionOf(row), entry: done, meta, after, partial,
+      key, place, sig: clearedSig(row), part: sectionOf(row), entry: done, meta, after, partial,
     }]);
     if (!replaced) setOpenKey((k) => (k === place ? next : k));
     setMenu((key) => key === place ? null : key);

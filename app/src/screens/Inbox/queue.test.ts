@@ -2,7 +2,7 @@ import { describe, expect, it, vi } from "vitest";
 import type { InboxItemDTO } from "../../api/schema";
 import { permission } from "../../test/fixtures";
 import { seenAt } from "./items";
-import { chatNotifies, clearRow, clearedSig, hiddenByTriage, resetTriage, rowsOf } from "./queue";
+import { activeRows, chatNotifies, clearRow, clearedSig, hiddenByTriage, resetTriage, rowsOf } from "./queue";
 
 const reply: InboxItemDTO = {
   kind: "chat_thread_reply", reason: "replied", inbox_group: "from_team", item_key: "chat-thread:c_general:2", read: false,
@@ -19,8 +19,12 @@ it("brings a cleared permission back the next day while it is still pending", ()
     const [row] = rowsOf([permission], "wait");
     clearRow(row.key, clearedSig(row));
     expect(hiddenByTriage(row)).toBe(true);
+    // The Inbox's own grey line (the settled map) lapses too, while the row is still pending.
+    const settled = new Map([[row.key, clearedSig(row)]]);
+    expect(activeRows([permission], "wait", settled)).toHaveLength(0);
     vi.setSystemTime(new Date(2026, 5, 11, 12));
     expect(hiddenByTriage(row)).toBe(false);
+    expect(activeRows([permission], "wait", settled)).toHaveLength(1);
   } finally {
     resetTriage();
     vi.useRealTimers();

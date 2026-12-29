@@ -211,9 +211,13 @@ function scheduleTriage() {
   clearTimeout(dueTimer);
   if (listeners.size === 0) return;
   const now = Date.now();
-  const due = Math.min(...Object.values(triageState().later)
+  const t = triageState();
+  const midnight = new Date(now).setHours(24, 0, 0, 0);
+  // A cleared permission lapses at midnight: wake then, so the row comes back without another change.
+  const lapses = Object.keys(t.cleared).length ? [midnight] : [];
+  const due = Math.min(...Object.values(t.later)
     .filter((entry) => entry.sig === undefined && entry.until > now)
-    .map((entry) => entry.until));
+    .map((entry) => entry.until), ...lapses);
   if (Number.isFinite(due)) {
     const delay = Math.min(due - now, 2 ** 31 - 1);
     dueTimer = setTimeout(triageChanged, delay);
@@ -338,7 +342,7 @@ export function activeRows(items: InboxItemDTO[], part: Part, settled?: Readonly
   });
   return rowsOf(ready, part, prefs).filter((row) => {
     const sig = settled?.get(row.key);
-    return !hiddenByTriage(row, now) && (sig === undefined || sig !== rowSig(row));
+    return !hiddenByTriage(row, now) && (sig === undefined || sig !== clearedSig(row, now));
   });
 }
 
