@@ -1,6 +1,5 @@
 import { useState } from "react";
-import { ReturnIcon } from "../icons";
-import { button, CARD, EMPTY, main,PlatformMark, PREVIEWED, SectionHead } from "../parts";
+import { button, CARD, EMPTY, LIST, main, PlatformMark, PREVIEWED, ROW_PAD, rowTone, SectionHead, Status } from "../parts";
 import { PostLink } from "../PostLinks";
 import { normalizePostUrl, shortCount, type Answer, type ReceiptsData, type Send, type SendOutcome, type SendState } from "./model";
 
@@ -24,7 +23,7 @@ const ANSWERS: { id: Answer; label: string; note: string }[] = [
   { id: "unsure", label: "Not sure yet", note: "Stays held. Asks you again later." },
 ];
 
-const ROW = "grid w-full grid-cols-[84px_minmax(0,1fr)_auto_108px] items-center gap-x-4 rounded-2xl px-4 py-3.5 text-left";
+const ROW = `grid w-full grid-cols-[84px_minmax(0,1fr)_auto_108px] items-center gap-x-4 ${ROW_PAD} text-left`;
 
 /* Views are shown where the platform reports them. Where it does not (Bluesky has no impressions) they are
    missing, never 0. */
@@ -39,7 +38,7 @@ function SendRow({ send, state, week, selected, onSelect }: { send: Send; state:
   const previewed = state === "sent" && send.dryRun;
   return (
     <li>
-      <div className={`${ROW} ${selected ? "bg-[var(--m-selected-row)]" : "hover:bg-[var(--m-hover)]"}`}>
+      <div className={`${ROW} ${rowTone(selected)}`}>
         <span className="flex flex-col gap-1.5">
           <span className="whitespace-nowrap font-mono text-sm text-ink">{week && <span className="text-ink-3">{send.day} </span>}{send.time}</span>
           <PlatformMark platform={send.platform} size={14} />
@@ -52,10 +51,7 @@ function SendRow({ send, state, week, selected, onSelect }: { send: Send; state:
           {state === "sent" && send.stats && <Views send={send} />}
           {state === "failed" && <button type="button" className={button} onClick={onSelect}>Fix</button>}
         </span>
-        <span className="flex items-center justify-end gap-2 whitespace-nowrap text-[13px] text-ink">
-          <span aria-hidden className={`size-1.5 rounded-full ${s.dot}`} />
-          {previewed ? PREVIEWED : s.label}
-        </span>
+        <Status tone={s.dot} className="justify-end">{previewed ? PREVIEWED : s.label}</Status>
       </div>
     </li>
   );
@@ -64,13 +60,13 @@ function SendRow({ send, state, week, selected, onSelect }: { send: Send; state:
 function Caps({ data }: { data: ReceiptsData }) {
   return (
     <section aria-label="Daily limits" className="mt-s5">
-      <div className="flex items-baseline justify-between pb-3">
+      <div className="flex items-baseline justify-between pb-2">
         <SectionHead>Daily limits</SectionHead>
         <span className="text-[13px] text-ink-3">Start again at <span className="font-mono">{data.resetAt}</span></span>
       </div>
-      <ul className={`${CARD} px-5 py-1`}>
+      <ul className={LIST}>
         {data.caps.map((c) => (
-          <li key={`${c.platform}-${c.what}`} className="grid grid-cols-[minmax(0,140px)_80px_minmax(0,1fr)] items-center gap-x-3 border-t border-line py-4 text-sm first:border-t-0">
+          <li key={`${c.platform}-${c.what}`} className={`grid grid-cols-[minmax(0,140px)_80px_minmax(0,1fr)] items-center gap-x-3 ${ROW_PAD} text-sm`}>
             <span className="flex items-center gap-2.5"><PlatformMark platform={c.platform} size={17} />{c.what}</span>
             <span className="text-ink-2">{c.limit}</span>
             <span className="flex items-center justify-end gap-3 text-[13px] text-ink-2">
@@ -111,7 +107,7 @@ function Unclear({ send, onRecord }: { send: Send; onRecord: (answer: Answer, li
         <legend className="pb-s1 text-sm font-medium">What's true?</legend>
         <div className="space-y-2">
           {ANSWERS.map((a) => (
-            <label key={a.id} className={`block cursor-pointer rounded-card border px-s2 py-[14px] ${answer === a.id ? "border-pass/50 bg-pass-soft" : "border-line-strong hover:bg-surface-2/60"}`}>
+            <label key={a.id} className={`block cursor-pointer rounded-[var(--m-r-sm)] border px-s2 py-3 ${answer === a.id ? "border-line-strong bg-[var(--m-selected-row)]" : "border-line hover:bg-[var(--m-hover)]"}`}>
               <span className="flex items-start gap-3">
                 <input type="radio" name="media-answer" value={a.id} checked={answer === a.id} onChange={() => setAnswer(a.id)} className="mt-[3px] accent-pass" />
                 <span className="min-w-0 flex-1">
@@ -127,10 +123,7 @@ function Unclear({ send, onRecord }: { send: Send; onRecord: (answer: Answer, li
         </div>
       </fieldset>
       <div className="mt-s3 flex justify-end">
-        <button type="button" className={`${main} gap-2`} disabled={!ready} title={ready ? undefined : "Paste the link to the post first"} onClick={() => onRecord(answer, answer === "page" ? url! : "")}>
-          Save
-          <ReturnIcon size={14} />
-        </button>
+        <button type="button" className={main} disabled={!ready} title={ready ? undefined : "Paste the link to the post first"} onClick={() => onRecord(answer, answer === "page" ? url! : "")}>Save</button>
       </div>
     </>
   );
@@ -139,7 +132,7 @@ function Unclear({ send, onRecord }: { send: Send; onRecord: (answer: Answer, li
 function Detail({ send, state, url, onRecord }: { send: Send; state: SendState; url?: string; onRecord: (answer: Answer, link: string) => void }) {
   const stats = send.stats;
   return (
-    <aside aria-label="Send" data-state={state} className="px-10 pb-s4 pt-2 min-[1100px]:overflow-y-auto min-[1100px]:pl-0">
+    <aside aria-label="Send" data-state={state} className="px-10 pb-s4 pt-2 @min-[1000px]:overflow-y-auto @min-[1000px]:pl-0">
       <div className={`${CARD} px-6 py-5`}>
       <header className="flex items-center gap-2.5">
         <PlatformMark platform={send.platform} size={20} />
@@ -185,12 +178,12 @@ export function ReceiptsView({ data, range, focus, outcomes = {}, onRecord }: {
     .sort((a, b) => DAYS.indexOf(a.day) - DAYS.indexOf(b.day) || a.time.localeCompare(b.time));
   const selected = sends.find((s) => s.id === selectedId) ?? sends[0];
   return (
-    <div className="min-h-0 flex-1 overflow-y-auto min-[1100px]:grid min-[1100px]:grid-cols-[minmax(0,1fr)_420px] min-[1100px]:gap-x-6 min-[1100px]:overflow-hidden">
-      <div className="px-10 pb-s4 pt-2 min-[1100px]:overflow-y-auto min-[1100px]:pr-0">
+    <div className="min-h-0 flex-1 overflow-y-auto @min-[1000px]:grid @min-[1000px]:grid-cols-[minmax(0,1fr)_minmax(0,40%)] @min-[1000px]:gap-x-3 @min-[1000px]:overflow-hidden">
+      <div className="px-10 pb-s4 pt-2 @min-[1000px]:overflow-y-auto @min-[1000px]:pr-3">
         <section aria-label="Sends">
-          <div className="pb-3"><SectionHead count={sends.length}>Posts</SectionHead></div>
-          {sends.length === 0 && <p data-empty className={EMPTY}>Nothing has gone out yet today.</p>}
-          <ul className={sends.length ? `${CARD} space-y-0.5 p-2` : ""}>
+          <div className="pb-2"><SectionHead count={sends.length}>Posts</SectionHead></div>
+          {sends.length === 0 && <p data-empty className={EMPTY}>Nothing has gone out yet {week ? "this week" : "today"}.</p>}
+          <ul className={sends.length ? LIST : ""}>
             {sends.map((s) => (
               <SendRow key={s.id} send={s} state={stateOf(s)} week={week} selected={s.id === selected?.id} onSelect={() => setSelectedId(s.id)} />
             ))}

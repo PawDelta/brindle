@@ -1,11 +1,11 @@
 import { useEffect, useState, type ReactNode } from "react";
 import { PageHeader } from "../../components/PageHeader";
 import { ImageIcon, GithubMark, LinkGlyph, TextIcon, ThreadIcon } from "../icons";
-import { brandCardStyle, button, CARD, MarkSlots, PhotoBackdrop, PAGE_HEAD, PersonFace, PlatformMark, PREVIEWED, SectionHead, segment, SEGMENTS, WorkspaceLogo } from "../parts";
+import { brandCardStyle, button, CARD, LIST, MarkSlots, PhotoBackdrop, PAGE_HEAD, PersonFace, PlatformMark, PREVIEWED, ROW_PAD, rowTone, SectionHead, segment, SEGMENTS, Status, WorkspaceLogo } from "../parts";
 import { MarkLink } from "../PostLinks";
 import type { Platform, PostKind } from "../types";
 import { PLATFORM_NAMES } from "../types";
-import { BookmarkGlyph, CommentGlyph, HeartGlyph, LockIcon, PinIcon, RefreshIcon, RepostGlyph, ShareGlyph } from "./icons";
+import { BookmarkGlyph, CommentGlyph, HeartGlyph, LockIcon, PinIcon, RepostGlyph, ShareGlyph } from "./icons";
 import { clockTime, untilNextCheck, type LaunchData, type LaunchPost, type LaunchPreview, type LaunchStatus } from "./model";
 
 /* Launches: a launch that posts wait for. A pinned rule holds every post about it until it is out; the posts
@@ -30,22 +30,17 @@ const STATUS: Record<LaunchStatus, { label: string; ready: boolean }> = {
   draft: { label: "To check", ready: false },
 };
 
-const ROW = "grid w-full grid-cols-[80px_minmax(0,1fr)_72px_104px] items-center gap-x-4 rounded-2xl px-4 py-3.5 text-left";
+const ROW = `grid w-full grid-cols-[80px_minmax(0,1fr)_72px_104px] items-center gap-x-4 ${ROW_PAD} text-left`;
 
 function StatusDot({ status }: { status: LaunchStatus }) {
   const { label, ready } = STATUS[status];
-  return (
-    <span className="flex items-center justify-end gap-2 whitespace-nowrap text-[13px] text-ink">
-      <span aria-hidden className={`size-1.5 rounded-full ${ready ? "bg-pass" : "bg-ink-3"}`} />
-      {label}
-    </span>
-  );
+  return <Status tone={ready ? "bg-pass" : "bg-ink-3"} className="justify-end">{label}</Status>;
 }
 
 function PostRow({ post, selected, onSelect }: { post: LaunchPost; selected: boolean; onSelect: () => void }) {
   return (
-    <li className={selected ? "rounded-2xl bg-surface-2" : ""}>
-      <button type="button" onClick={onSelect} aria-current={selected || undefined} data-status={post.status} className={`${ROW} ${selected ? "" : "hover:bg-[var(--m-hover)]"}`}>
+    <li className={selected ? rowTone(true) : ""}>
+      <button type="button" onClick={onSelect} aria-current={selected || undefined} data-status={post.status} className={`${ROW} ${selected ? "" : rowTone(false)}`}>
         <span className="flex flex-col gap-0.5">
           <span className="font-mono text-sm text-ink">{post.time}</span>
           <span className="flex items-center gap-1.5 whitespace-nowrap text-xs text-ink-3">
@@ -61,7 +56,7 @@ function PostRow({ post, selected, onSelect }: { post: LaunchPost; selected: boo
         <StatusDot status={post.status} />
       </button>
       {selected && (
-        <ul aria-label="Where it goes" className="pb-s1 pl-[92px] pr-3">
+        <ul aria-label="Where it goes" className="pb-s1 pl-24">
           {post.slots.map((s) => (
             <li key={s.platform} className="grid grid-cols-[24px_minmax(0,1fr)_104px_104px] items-center gap-x-3 border-t border-line py-[11px] text-sm first:border-t-0">
               <span className="grid place-items-center"><MarkLink platform={s.platform} url={s.url}><PlatformMark platform={s.platform} size={18} /></MarkLink></span>
@@ -96,7 +91,7 @@ function LockCard({ data, now, onRelease, busy, failed }: { data: LaunchData; no
   const soon = untilNextCheck(release, now);
   const held = !!data.rule && data.posts.some((post) => post.status === "held");
   return (
-    <section aria-label="Launch hold" data-release={release.state} className={`${CARD} px-6 py-5`}>
+    <section aria-label="Launch hold" data-release={release.state} className="border-t border-line pt-5">
       <header className="flex items-center gap-2 text-[13px] text-ink-2">
         {data.pinnedBy && <>
           <PinIcon size={15} />
@@ -105,10 +100,7 @@ function LockCard({ data, now, onRelease, busy, failed }: { data: LaunchData; no
           <span className="text-ink-3">pinned {data.pinnedOn}</span>
         </>}
         <span className="flex-1" />
-        <span className="flex items-center gap-1.5 rounded-full border border-line-strong px-2.5 py-[3px] text-[13px] text-ink-2">
-          <LockIcon size={13} />
-          {out ? "Launched" : "Waiting"}
-        </span>
+        <Status tone={out ? "bg-pass" : "bg-sap"}>{out ? "Launched" : "Waiting"}</Status>
       </header>
       <div className="mt-s2">
         {data.rule && <Rule rule={data.rule} tag={release.tag} />}
@@ -209,7 +201,7 @@ function Preview({ post, handles, brand, day }: { post: LaunchPost; handles: Lau
         </ol>
       </div>
       <p className="mt-s1 flex items-center justify-between px-1 text-[13px] text-ink-2">
-        <span className="flex items-center gap-2"><span aria-hidden className="rounded bg-surface-2 px-1 text-[11px] text-ink-3">Aa</span>{post.from}</span>
+        <span>{post.from}</span>
         {slot && <span className="font-mono text-ink-3">{slot.length} / {slot.limit}</span>}
       </p>
     </aside>
@@ -250,21 +242,19 @@ export function LaunchView({ data: shown, clock = Date.now, onRelease, onCheck, 
     }
   };
   return (
-    <div className="flex min-h-0 flex-1 flex-col">
+    <div className="@container min-w-0 flex min-h-0 flex-1 flex-col">
       <div className={PAGE_HEAD}>
         <PageHeader title={<>{shown.title} <span className="ml-1 text-[13px] font-normal text-ink-2">{shown.dateLabel}</span></>}>
           {picker}
-          <button type="button" className={button} disabled={busy} onClick={() => void update(onCheck, "Couldn't check. Try again.")}>
-            <RefreshIcon size={14} /> Check again
-          </button>
+          <button type="button" className={button} disabled={busy} onClick={() => void update(onCheck, "Couldn't check. Try again.")}>Check again</button>
         </PageHeader>
       </div>
-      <div className="flex min-h-0 flex-1 flex-col gap-s4 overflow-y-auto px-10 pb-s4 pt-2 min-[1100px]:grid min-[1100px]:grid-cols-[minmax(0,1fr)_minmax(0,460px)] min-[1100px]:items-start">
+      <div className="flex min-h-0 flex-1 flex-col gap-s4 overflow-y-auto px-10 pb-s4 pt-2 @min-[1000px]:grid @min-[1000px]:grid-cols-[minmax(0,1fr)_minmax(0,42%)] @min-[1000px]:items-start">
         <div className="min-w-0">
           <LockCard data={shown} now={now} busy={busy} onRelease={() => void update(onRelease, "Couldn't lift the hold. Try again.")} failed={failed} />
           <section aria-label="Launch day" className="mt-s4">
-            <div className="pb-3"><SectionHead count={shown.posts.length}>Launch day</SectionHead></div>
-            <ul className={`${CARD} space-y-0.5 p-2`}>
+            <div className="pb-2"><SectionHead count={shown.posts.length}>Launch day</SectionHead></div>
+            <ul className={LIST}>
               {shown.posts.map((p) => (
                 <PostRow key={p.id} post={p} selected={p.id === selected?.id} onSelect={() => setSelectedId(p.id)} />
               ))}
