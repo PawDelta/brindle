@@ -84,8 +84,13 @@ CATALOG: tuple[Model, ...] = (
     _pick("or-kimi-k2", "moonshotai/kimi-k2", KEY, "native", "developer-or-kimi-k2", ("medium", "heavy")),
     _pick("or-glm-5.3", "z-ai/glm-5.3", KEY, "native", "developer-or-glm-5.3", ("medium", "heavy")),
     _pick("or-kimi-k3", "moonshotai/kimi-k3", KEY, "native", "developer-or-kimi-k3", ("medium", "heavy")),
-    _pick(runtime.PICK_ID, runtime.PREFERRED_MODEL, RUNTIME, "native", runtime.DEVELOPER_PROFILE, ("light",)),
+    _pick(runtime.PICK_ID, runtime.PREFERRED_MODEL, RUNTIME, "native", runtime.DEVELOPER_PROFILE,
+          ("light", "medium")),
     _pick(runtime.SMALL_PICK_ID, runtime.SMALL_MODEL, RUNTIME, "native", f"dev.{runtime.SMALL_MODEL}", ("light",)),
+    _pick(runtime.LARGE_PICK_ID, runtime.LARGE_MODEL, RUNTIME, "native", f"dev.{runtime.LARGE_MODEL}",
+          ("light", "medium")),
+    Model(runtime.CUSTOM_PICK_ID, "Custom GGUF (unverified)", RUNTIME, "native", f"dev.{runtime.CUSTOM_MODEL}",
+          ("light", "medium"), runtime.CUSTOM_MODEL),
 )
 
 
@@ -127,9 +132,13 @@ def offered(acc, tier: str, repo_root: str | None = None) -> list[Model]:
     """The models for ``tier`` that ``acc`` allows, and nothing else."""
     from brindle import local_setup
 
-    spec = runtime.setup_model(local_setup.machine_memory_gb()) if runtime.supported() and tier == "light" else None
+    memory = local_setup.machine_memory_gb() if runtime.supported() else 0
+    from brindle.config import user_settings
+
+    custom = runtime.supported() and user_settings().get("local_runtime_model_path") is not None
     return [m for m in CATALOG if tier in m.tiers
-            and (m.how != RUNTIME or (spec is not None and m.model == spec.name))
+            and (m.how != RUNTIME or (custom if m.model == runtime.CUSTOM_MODEL else
+                                     m.model in runtime.MODELS and runtime.MODELS[m.model].min_memory_gb <= memory))
             and allowed(acc, m, repo_root)]
 
 
@@ -140,7 +149,7 @@ def ready(m: Model, signed_in: list[str]) -> bool:
     if m.how == RUNTIME:
         from brindle.native import serve
 
-        server = serve.Server(serve.llama_base_url().removesuffix("/v1"), models=[m.model or ""])
+        server = serve.Server(serve.llama_base_url(m.model).removesuffix("/v1"), models=[m.model or ""])
         return serve.reachable(server, require_model=True)
     if m.how == LOCAL:
         from brindle import local_setup
@@ -226,6 +235,7 @@ def _apply(cfg, user: dict, repo_root: str | None, user_library: bool = False) -
     def is_ready(m: Model) -> bool:
         if m.how == RUNTIME:
             return (cfg.local_models and cfg.local_runtime is not False
+                    and (m.model != runtime.CUSTOM_MODEL or user.get("local_runtime_model_path") is not None)
                     and (not providers.probing() or ready(m, signed_in)))
         if m.how == KEY and not providers.probing():
             # Can't be told without reading the credential store (a `security`

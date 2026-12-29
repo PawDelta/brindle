@@ -9,8 +9,8 @@ doctor`` recommends: with ``OLLAMA_CONTEXT_LENGTH`` covering the largest
 conversation silently past its window. Then each model is loaded once, so
 the first turn doesn't wait on a 20 GB read.
 
-The reserved runtime port uses brindle's verified llama-server and model
-instead. Remote hosts are left alone. ``"local_models": false`` in the repo
+The reserved runtime ports use brindle's verified llama-server, one per model.
+Remote hosts are left alone. ``"local_models": false`` in the repo
 config turns all of this off.
 
 A server brindle started is brindle's to stop: its pid and birth (when it
@@ -47,6 +47,7 @@ LOG_NAME = "ollama.log"
 PIDS_NAME = "ollama-pids.json"  # Shared with earlier versions of brindle.
 KEEP_ALIVE = "0"            # release warmed models immediately
 CONTEXT_HEADROOM = 8192     # what doctor adds over context_tokens for the reply
+CONTEXT_BYTES_PER_TOKEN = 128 * 1024  # budget for the managed models' KV cache
 PROBE_SECONDS = 1.0
 START_TIMEOUT = 20.0        # seconds to wait for a fresh server to answer
 WARM_TIMEOUT = 300.0        # a large model can take minutes to load
@@ -79,9 +80,7 @@ def _server_lock() -> Path:
     return pids_path().with_suffix(".lock")
 
 
-def _records(*, strict: bool = False) -> dict[str, tuple[int, str | None]]:
-    """Host -> (pid, birth). A record without a birth (an older brindle's, a
-    bare pid) can't say which process it meant, so nothing is stopped by it."""
+def _record_data(*, strict: bool = False) -> dict:
     try:
         with private_file.open_shared(pids_path()) as records:
             data = json.load(records)
@@ -95,8 +94,13 @@ def _records(*, strict: bool = False) -> dict[str, tuple[int, str | None]]:
         if strict:
             raise ValueError("Invalid local server records")
         return {}
+    return data
+
+
+def _records(*, strict: bool = False, data: dict | None = None) -> dict[str, tuple[int, str | None]]:
+    """Host -> (pid, birth). Legacy bare PIDs carry no ownership proof."""
     out: dict[str, tuple[int, str | None]] = {}
-    for host, entry in data.items():
+    for host, entry in (data if data is not None else _record_data(strict=strict)).items():
         pid, birth = (entry.get("pid"), entry.get("birth")) if isinstance(entry, dict) else (entry, None)
         if type(pid) is int and pid > 0:
             out[host] = (pid, birth if isinstance(birth, str) else None)
@@ -110,13 +114,21 @@ def started_servers() -> dict[str, int]:
     return {host: pid for host, (pid, _) in _records().items()}
 
 
-def _save_started(records: dict[str, tuple[int, str | None]]) -> None:
+def _save_started(records: dict[str, tuple[int, str | None]], *, launch: tuple[str, dict] | None = None) -> None:
     path = pids_path()
     if not records:
         path.unlink(missing_ok=True)
         return
     path.parent.mkdir(parents=True, exist_ok=True)
-    private_file.write_text(path, json.dumps({h: {"pid": p, "birth": b} for h, (p, b) in records.items()}))
+    prior = _record_data()
+    data = {}
+    for host, (pid, birth) in records.items():
+        old = prior.get(host)
+        data[host] = (old if isinstance(old, dict) and (old.get("pid"), old.get("birth")) == (pid, birth)
+                      else {"pid": pid, "birth": birth})
+    if launch is not None:
+        data[launch[0]].update(launch[1])
+    private_file.write_text(path, json.dumps(data))
 
 
 def record_started(host: str, pid: int) -> None:
@@ -125,7 +137,7 @@ def record_started(host: str, pid: int) -> None:
         _record_started(host, pid)
 
 
-def _record_started(host: str, pid: int) -> None:
+def _record_started(host: str, pid: int, *, memory: int | None = None, alias: str | None = None) -> None:
     from brindle import procs
 
     try:
@@ -134,7 +146,7 @@ def _record_started(host: str, pid: int) -> None:
         birth = None     # it runs on, and brindle will never stop it
     records = _records()
     records[host] = (pid, birth)
-    _save_started(records)
+    _save_started(records, launch=(host, {"memory": memory, "alias": alias}))
 
 
 def is_local(base_url: str) -> bool:
@@ -153,14 +165,14 @@ def is_llama(base_url: str) -> bool:
     try:
         url = urlparse(base_url)
         return (url.scheme == "http" and url.hostname in ("localhost", "127.0.0.1", "::1", "0.0.0.0")
-                and url.port == runtime.PORT and url.username is None
+                and url.port in runtime.MODEL_PORTS.values() and url.username is None
                 and url.path.rstrip("/") in ("", "/v1") and not (url.query or url.fragment))
     except ValueError:
         return False
 
 
-def llama_base_url() -> str:
-    return f"http://127.0.0.1:{runtime.PORT}/v1"
+def llama_base_url(model: str | None = None) -> str:
+    return f"http://127.0.0.1:{runtime.MODEL_PORTS.get(model, runtime.PORT)}/v1"
 
 
 def _llama_key_path() -> Path:
@@ -182,10 +194,13 @@ def llama_key() -> str | None:
     return key
 
 
-def llama_get(path: str, timeout: float):
+def llama_get(path: str, timeout: float, *, base_url: str | None = None):
     from brindle.native.client import _opener
 
-    request = urllib.request.Request(_host(llama_base_url()) + path, headers={"Accept": "application/json"})
+    base = base_url or llama_base_url()
+    if not is_llama(base):
+        raise ValueError("Expected a reserved loopback endpoint")
+    request = urllib.request.Request(_host(base) + path, headers={"Accept": "application/json"})
     if key := llama_credentials("openai"):
         request.add_unredirected_header("Authorization", f"Bearer {key}")
     return _opener(loopback=True).open(request, timeout=timeout)
@@ -210,12 +225,12 @@ def _selected_llama_status(endpoint: Endpoint, seconds: float) -> tuple[bool, bo
     return runner.llama_status(replace(endpoint, model=alias), seconds)
 
 
-def llama_model_resident(alias: str) -> bool:
+def llama_model_resident(alias: str, base_url: str | None = None) -> bool:
     """Credit the model only while the server we recorded still holds it."""
     from brindle import procs
     from brindle.native import runner
 
-    base = llama_base_url()
+    base = base_url or llama_base_url()
     host = _host(base)
     record = _records().get(host)
     if not record or not record[1]:
@@ -229,6 +244,38 @@ def llama_model_resident(alias: str) -> bool:
                 and procs.birth_of(pid, steady=True) == birth)
     except (OSError, subprocess.SubprocessError, spawn.Busy):
         return False
+
+
+def _live_llama_records(records: dict):
+    from brindle import procs
+
+    for host, (pid, birth) in _records(strict=True, data=records).items():
+        if not is_llama(host):
+            continue
+        actual = procs.birth_of(pid, steady=True) if birth else None
+        if actual is None and not procs.alive(pid):
+            continue
+        if actual is not None and actual != birth:
+            continue
+        yield host, records[host], actual
+
+
+def llama_memory_reservations() -> tuple[int, int]:
+    """Total managed allocations and the portion that may still be loading."""
+    from brindle.native import runner
+
+    total = loading = 0
+    for host, entry, actual in _live_llama_records(_record_data(strict=True)):
+        memory, alias = (entry.get("memory"), entry.get("alias")) if isinstance(entry, dict) else (None, None)
+        if not actual or type(memory) is not int or memory <= 0 or not isinstance(alias, str) or not alias:
+            raise ValueError("unknown allocation for a running llama-server")
+        _, served = runner.llama_status(Endpoint(host + "/v1", alias), PROBE_SECONDS)
+        if served is False:
+            raise ValueError("running llama-server serves a different model than recorded")
+        total += memory
+        if served is None:
+            loading += memory
+    return total, loading
 
 
 def local_servers(repo_root: str | None) -> list[Server]:
@@ -300,32 +347,46 @@ def start_ollama(server: Server, log: Path | None = None) -> subprocess.Popen:
     return proc
 
 
+def llama_context_size(context_tokens: int, parallel: int) -> int:
+    return (context_tokens + CONTEXT_HEADROOM) * parallel
+
+
+def llama_server_present(host: str, answered: bool) -> bool:
+    """Whether the port answered or its recorded process is still starting."""
+    from brindle import procs
+
+    prior = _records(strict=True).get(host)
+    return answered or bool(prior and prior[1] and procs.birth_of(prior[0], steady=True) == prior[1])
+
+
 def start_llama(server: Server, *, context_tokens: int, parallel: int,
                 expected: runtime.Selection | None = None) -> subprocess.Popen | None:
     """Claim the runtime port and load the selected model, or reuse its server."""
-    from brindle import procs
     from brindle.local_setup import endpoint_memory_problem
     from brindle.native import runner
 
     if not is_llama(server.host) or len(server.models) != 1 or min(context_tokens, parallel) < 1:
         raise ValueError("llama-server requires one model and positive context and parallel slots")
-    host = _host(llama_base_url())
     model = server.models[0]
+    base = llama_base_url(model)
+    host = _host(base)
+    if urlparse(server.host).port != urlparse(base).port:
+        raise ValueError("The model has a different reserved llama-server port")
+    context = llama_context_size(context_tokens, parallel)
     with filelock.locked(_server_lock()):
         choice = runtime.selection(model)
         if expected is not None and choice != expected:
             raise ValueError("the local runtime selection changed before launch")
-        prior = _records().get(host)
-        answered, served = runner.llama_status(Endpoint(llama_base_url(), choice.alias), PROBE_SECONDS)
+        answered, served = runner.llama_status(Endpoint(base, choice.alias), PROBE_SECONDS)
         if served is False:
             raise ValueError(f"the running llama-server does not serve the selected configuration for {model}")
-        if answered or (prior and prior[1] and procs.birth_of(prior[0], steady=True) == prior[1]):
+        if llama_server_present(host, answered):
             if runtime.selection(model) != choice:
                 raise ValueError("the local runtime selection changed during the server check")
             if served is not True and choice.alias != model:
                 raise ValueError("the running llama-server has not confirmed the selected runtime configuration")
             return None
-        if problem := endpoint_memory_problem(server.host, model, None, choice):
+        if problem := endpoint_memory_problem(host, model, None, choice, context=context):
             raise ValueError(problem)
         engine = runtime.engine_path()
         weights = choice.weights or runtime.model_path(model)
@@ -335,12 +396,16 @@ def start_llama(server: Server, *, context_tokens: int, parallel: int,
         if runtime.selection(model) != choice:
             raise ValueError("the local runtime selection changed before launch")
         key_path.parent.mkdir(parents=True, exist_ok=True)
-        private_file.write_text(key_path, secrets.token_hex(32) + "\n")
+        # Rotate between groups of servers. A live peer still uses the current key.
+        if not any(_live_llama_records(_record_data(strict=True))):
+            private_file.write_text(key_path, secrets.token_hex(32) + "\n")
+        elif llama_key() is None:
+            raise OSError("missing API key for a running local runtime")
         # The engine's output can contain authentication diagnostics.
         proc = spawn.start(
-            [str(engine), "--host", "127.0.0.1", "--port", str(runtime.PORT), "--jinja",
+            [str(engine), "--host", "127.0.0.1", "--port", str(urlparse(base).port), "--jinja",
              "--model", str(weights), "--alias", choice.alias,
-             "--ctx-size", str((context_tokens + CONTEXT_HEADROOM) * parallel),
+             "--ctx-size", str(context),
              "--parallel", str(parallel), "--api-key-file", str(key_path),
              *(["--lora", str(choice.lora)] if choice.lora else []), *choice.extra],
             env={key: value for key, value in os.environ.items() if not key.startswith("LLAMA_ARG_")},
@@ -348,7 +413,8 @@ def start_llama(server: Server, *, context_tokens: int, parallel: int,
             start_new_session=True,
         )
         try:
-            _record_started(host, proc.pid)
+            _record_started(host, proc.pid, memory=choice.size + context * CONTEXT_BYTES_PER_TOKEN,
+                            alias=choice.alias)
         except OSError:
             proc.terminate()
             raise
@@ -436,9 +502,12 @@ def ensure(repo_root: str | None, cfg: RepoConfig, *, log: Path | None = None,
             try:
                 choice = runtime.selection(server.endpoint.model)
                 context, slots = llama_settings(cfg, server.context_tokens or DEFAULT_CONTEXT_TOKENS)
-                proc = start_llama(server, context_tokens=context, parallel=slots if parallel is None else parallel,
-                                   expected=choice)
-                if proc:
+                private_file.make_dir(llama_setup_lock().parent)
+                with filelock.locked(llama_setup_lock(), shared=True):
+                    proc = start_llama(server, context_tokens=context,
+                                       parallel=slots if parallel is None else parallel, expected=choice)
+                    if proc is None:
+                        continue
                     if wait_reachable(server, WARM_TIMEOUT, proc=proc, expected=choice):
                         if runtime.selection(server.endpoint.model) != choice:
                             raise ValueError("the local runtime selection changed while loading")
@@ -483,7 +552,8 @@ def llama_settings(cfg: RepoConfig, default_context: int) -> tuple[int, int]:
     return context, slots
 
 
-def llama_prompt_budget(requested: int, *, on_wait: Callable[[], None] | None = None) -> int:
+def llama_prompt_budget(requested: int, *, on_wait: Callable[[], None] | None = None,
+                        base_url: str | None = None) -> int:
     """Before fitting a prompt, wait for the server to report its live context."""
     from brindle.native.client import ClientError, CredentialError
 
@@ -500,7 +570,7 @@ def llama_prompt_budget(requested: int, *, on_wait: Callable[[], None] | None = 
     def read_slot() -> bool:
         nonlocal window
         try:
-            with llama_get("/props", PROBE_SECONDS) as response:
+            with llama_get("/props", PROBE_SECONDS, base_url=base_url) as response:
                 reported = json.load(response)["default_generation_settings"]["n_ctx"]
         except urllib.error.HTTPError as e:
             e.close()
@@ -604,7 +674,7 @@ def hosts_in_use(db) -> set[str]:
     for a in db.list_agents():
         if a.provider == "native" and a.profile in runtime.PROFILES:
             if a.status not in ("paused", "done") and (agents.is_alive(a, panes) or now - a.created_at < START_GRACE):
-                hosts.add(_host(llama_base_url()))
+                hosts.add(_host(llama_base_url(a.profile.split(".", 1)[1])))
         if a.mode != "interactive" or a.parent_id or a.status in ("paused", "done"):
             continue
         if agents.is_alive(a, panes) or now - a.created_at < START_GRACE:
@@ -640,6 +710,7 @@ def _stop_unused(db, grace: float, locks: ExitStack) -> list[str]:
     in_use = hosts_in_use(db)
     unknown = (OSError, subprocess.SubprocessError)
     lines = []
+    setup_locked = False
     for host, (pid, birth) in list(records.items()):
         if host in in_use:
             continue
@@ -651,13 +722,17 @@ def _stop_unused(db, grace: float, locks: ExitStack) -> list[str]:
                 continue
             identify = _is_llama_server if llama else _is_ollama_serve
             ours = birth is not None and actual_birth == birth and identify(pid)
+            if llama and birth is not None and actual_birth == birth and not ours:
+                continue
             if llama and ours:
                 # Setup holds this until the server has loaded its model. Never
                 # wait for it while holding the server record lock.
-                try:
-                    locks.enter_context(filelock.locked(llama_setup_lock(), blocking=False))
-                except BlockingIOError:
-                    continue
+                if not setup_locked:
+                    try:
+                        locks.enter_context(filelock.locked(llama_setup_lock(), blocking=False))
+                    except BlockingIOError:
+                        continue
+                    setup_locked = True
                 if host in hosts_in_use(db):
                     continue
         except unknown:
@@ -667,9 +742,12 @@ def _stop_unused(db, grace: float, locks: ExitStack) -> list[str]:
         spawn.begin_write()
         if ours:
             try:
-                if _stop_group(pid, birth, grace):
+                stopped = _stop_group(pid, birth, grace)
+                if stopped:
                     name = "llama-server" if llama else "ollama serve"
                     lines.append(f"stopped {name} at {host} (pid {pid}): no brindle session uses it")
+                if llama and procs.alive(pid) and procs.birth_of(pid, steady=True) in (birth, None):
+                    continue
             except unknown:
                 continue
         del records[host]

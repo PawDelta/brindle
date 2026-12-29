@@ -127,12 +127,21 @@ def test_runtime_rejects_insufficient_memory_before_download(repo, monkeypatch):
     result = local_setup.setup_runtime(repo)
     assert not result and result.fallback and result.reason
 
+    monkeypatch.setattr(local_setup, "machine_memory_gb", lambda: 32)
+    monkeypatch.setattr(local_setup, "free_memory_gb", lambda: 24)
+    monkeypatch.setattr(local_setup.config, "windows_memory", lambda: (32 * 2**30, 24 * 2**30))
+    monkeypatch.setattr(local_setup, "file_cache_gb", lambda: 0)
+    monkeypatch.setenv("BRINDLE_LOCAL_MEMORY_MARGIN_GB", "4")
+    monkeypatch.setattr(runner, "llama_status", lambda *args: (False, None))
+    result = local_setup.setup_runtime(repo)
+    assert not result and result.code == "memory"
+
 
 @pytest.mark.variant("Direct callers depend on the setup lock without the picker's outer lock")
 def test_direct_setup_protects_the_recorded_server_while_it_loads(db, repo, monkeypatch):
     monkeypatch.setattr(runtime, "supported", lambda: True)
     monkeypatch.setattr(local_setup, "machine_memory_gb", lambda: 64)
-    monkeypatch.setattr(local_setup, "endpoint_memory_problem", lambda *args: None)
+    monkeypatch.setattr(local_setup, "endpoint_memory_problem", lambda *args, **kwargs: None)
     monkeypatch.setattr(runtime, "ensure_engine", lambda say: repo / "llama-server")
     monkeypatch.setattr(runtime, "ensure_model", lambda model, say: repo / "weights.gguf")
     monkeypatch.setattr(runner, "llama_status", lambda *args: (False, None))
@@ -155,6 +164,36 @@ def test_direct_setup_protects_the_recorded_server_while_it_loads(db, repo, monk
     assert local_setup.setup_runtime(repo)
     serve.stop_unused(db)
     assert not serve.started_servers()
+
+
+def test_setup_reuses_a_loading_server_without_budgeting_for_a_second_copy(repo, monkeypatch):
+    model = runtime.PREFERRED_MODEL
+    host = serve.llama_base_url(model).removesuffix("/v1")
+    monkeypatch.setattr(runtime, "supported", lambda: True)
+    monkeypatch.setattr(local_setup, "machine_memory_gb", lambda: 64)
+    monkeypatch.setattr(local_setup, "free_memory_gb", lambda: 30)
+    monkeypatch.setattr(local_setup.config, "windows_memory", lambda: (64 * 2**30, 30 * 2**30))
+    monkeypatch.setenv("BRINDLE_LOCAL_MEMORY_MARGIN_GB", "4")
+    monkeypatch.setattr("brindle.procs.birth_of", lambda pid, **kwargs: "born")
+    monkeypatch.setattr(runtime, "ensure_engine", lambda say: repo / "llama-server")
+    monkeypatch.setattr(runtime, "ensure_model", lambda name, say: repo / "weights.gguf")
+    with serve.filelock.locked(serve._server_lock()):
+        serve._record_started(host, 4242, memory=23 * 2**30, alias=model)
+
+    loading = iter((True, True, False))
+
+    def open_url(request, **kwargs):
+        if next(loading):
+            raise urllib.error.HTTPError(request.full_url, 503, "loading", {}, None)
+        return io.BytesIO(f'{{"data": [{{"id": "{model}"}}]}}'.encode())
+
+    def unexpected_launch(*args, **kwargs):
+        pytest.fail("setup should reuse the existing model server")
+
+    monkeypatch.setattr(client, "_opener", lambda **kwargs: SimpleNamespace(open=open_url))
+    monkeypatch.setattr(serve.spawn, "start", unexpected_launch)
+    assert local_setup.setup_runtime(repo)
+    assert serve.started_servers() == {host: 4242}
 
 
 def test_runner_caps_prompt_budget_at_the_live_slot_size(db, repo, monkeypatch):

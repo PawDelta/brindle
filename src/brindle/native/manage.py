@@ -59,6 +59,8 @@ def _served(pids: list[int]) -> frozenset[str] | None:
             return None
         if " --model " not in command:
             return None
+        if f" --port {runtime.MODEL_PORTS[runtime.CUSTOM_MODEL]} " in command:
+            served.add(runtime.CUSTOM_MODEL)
         for name, spec in runtime.MODELS.items():
             folder = runtime._model_dir(spec)
             if any(f"{path}{os.sep}" in command for path in (folder, folder.resolve())):

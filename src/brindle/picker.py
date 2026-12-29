@@ -242,7 +242,7 @@ def workers_screen(acc=None, *, key: Callable[[], str] | None = None, is_ready=N
     cli_setup = cli_setup or sign_in
     local_setup = local_setup or (lambda model: local.setup_model(
         model, say=echo, ask=lambda p: typer.confirm(p.replace(" [y/N]", "").strip(), default=False)))
-    runtime_setup = runtime_setup or (lambda: local.setup_runtime(os.getcwd(), say=echo))
+    runtime_setup = runtime_setup or (lambda **kwargs: local.setup_runtime(os.getcwd(), say=echo, **kwargs))
     runtime_confirm = runtime_confirm or (lambda prompt: typer.confirm(prompt, default=False))
     read_secret = read_secret or (lambda name: typer.prompt(f"Paste the key for {name} (hidden; Enter to cancel)",
                                                             hide_input=True, default="", show_default=False))
@@ -270,10 +270,7 @@ def workers_screen(acc=None, *, key: Callable[[], str] | None = None, is_ready=N
             for m in group:
                 n += 1
                 state = "" if is_ready(m) else "  (needs setting up)"
-                label = m.label
-                if m.how == worker_models.RUNTIME and picks.get("local_runtime_model_path") is not None:
-                    label = "Custom GGUF (unverified)"
-                echo(f"  {n}) {label}{'  (current)' if current == m else ''}{state}")
+                echo(f"  {n}) {m.label}{'  (current)' if current == m else ''}{state}")
         echo("  0) built-in · q back")
         ordered = [m for how in worker_models.HOW for m in models if m.how == how]
         k = key()
@@ -302,7 +299,7 @@ def workers_screen(acc=None, *, key: Callable[[], str] | None = None, is_ready=N
                         if runtime.selection(m.model) != choice:
                             echo("✗ The local runtime selection changed. Choose it again to save routing.")
                             continue
-                        res = runtime_setup()
+                        res = runtime_setup(model=m.model, expected=choice)
                         if not res:
                             echo(f"✗ {res.reason}. Keeping the current worker routing.")
                             continue

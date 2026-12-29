@@ -224,7 +224,8 @@ BUILTIN: dict[str, Model] = dict([
     _model("gemini-3.8-flash", Price(1.5, 7.5, 1.5, 0.15), MEDIUM, efforts=AGY_EFFORTS,
            promo=(dt.date(2027, 1, 1), Price(0.75, 3.75, 0.75, 0.075))),
     _model("qwen3-coder:30b", FREE, MEDIUM, name=ModelName("Qwen", "Qwen3 Coder 30B", "Local")),
-    _model("qwen3.8-27b", FREE, LIGHT, name=ModelName("Qwen", "Qwen3.8 27B", "Local")),
+    _model("qwen3.8-27b", FREE, MEDIUM, name=ModelName("Qwen", "Qwen3.8 27B", "Local")),
+    _model("qwen4-35b", FREE, MEDIUM, name=ModelName("Qwen", "Qwen4 35B", "Local")),
     _model("qwen3.5-4b", FREE, LIGHT, name=ModelName("Qwen", "Qwen3.5 4B", "Local")),
     *[_model("opencode/" + model, FREE, MEDIUM, name=ModelName(family, display, maker), efforts=efforts)
       for model, family, display, maker, efforts in (

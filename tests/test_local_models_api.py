@@ -11,7 +11,7 @@ from types import SimpleNamespace
 import pytest
 
 from brindle import airgap, cascade, config, local_setup, model_availability, profiles, worker_models
-from brindle.native import client, local_models, manage, runtime, serve
+from brindle.native import client, local_models, manage, runner, runtime, serve
 from brindle.pro import team_policy
 from brindle.service.errors import ServiceError
 
@@ -238,7 +238,7 @@ def test_setup_runs_once_in_the_background_and_reports_bytes(repo, machine, monk
     offer = local_models.runtime_status(str(repo)).offer
     assert offer.model == runtime.PREFERRED_MODEL and not offer.custom and offer.size
     monkeypatch.setattr("brindle.native.runner.llama_status", lambda *args: (False, None))
-    monkeypatch.setattr(local_setup, "endpoint_memory_problem", lambda *args: None)
+    monkeypatch.setattr(local_setup, "endpoint_memory_problem", lambda *args, **kwargs: None)
 
     def engine(say, progress):
         progress(runtime.Progress("download", "engine", 5, 10))
@@ -362,7 +362,7 @@ def test_a_chosen_model_is_downloaded_set_up_and_routed(repo, machine, monkeypat
     assert local_models.setup_job().state == "done" and fetched == [small]
 
     monkeypatch.setattr("brindle.native.runner.llama_status", lambda *args: (False, None))
-    monkeypatch.setattr(local_setup, "endpoint_memory_problem", lambda *args: None)
+    monkeypatch.setattr(local_setup, "endpoint_memory_problem", lambda *args, **kwargs: None)
     monkeypatch.setattr(runtime, "ensure_engine", lambda say, progress: None)
     monkeypatch.setattr(serve, "start_llama", lambda server, **kw: started.extend(server.models))
     monkeypatch.setattr(serve, "wait_reachable", lambda *args, **kw: True)
@@ -375,9 +375,15 @@ def test_a_chosen_model_is_downloaded_set_up_and_routed(repo, machine, monkeypat
     assert refused(local_models.turn_on_routing, root, offer.id, model=small, size="medium") == "size_not_offered"
     local_models.turn_on_routing(root, offer.id, model=small)
     assert {m.name for m in local_models.runtime_models() if m.assigned} == {small}
-    assert config.load_repo_config(repo).routing["light"] == [f"dev.{small}"]
-    # One brindle has no agent for can be fetched, not run; one too large for the machine, neither.
-    assert local_models.runtime_status(root, "qwen4-35b").refusal[0] == "no_agent"
+    large = runtime.LARGE_MODEL
+    large_offer = local_models.runtime_status(root, large).offer
+    local_models.turn_on_routing(root, large_offer.id, model=large, size="medium")
+    routing = config.load_repo_config(repo).routing
+    assert (routing["light"], routing["medium"]) == ([f"dev.{small}"], [f"dev.{large}"])
+    assert {f"dev.{small}", f"dev.{large}"} <= runtime.active_profiles(root)
+    local_models.turn_off_routing("medium")
+    assert {m.name for m in local_models.runtime_models() if m.assigned} == {small}
+    assert f"dev.{large}" not in config.load_repo_config(repo).routing["medium"]
     monkeypatch.setattr(local_setup, "machine_memory_gb", lambda: 16)
     assert {m.name for m in local_models.runtime_models() if m.fits} == {small}
     assert refused(download, runtime.PREFERRED_MODEL) == "no_model"
@@ -391,8 +397,19 @@ def test_runtime_settings_are_the_persons_own_and_saved_together(repo, machine):
     saved = local_models.save_runtime_settings(good)
     assert {field: getattr(saved, field) for field in good} == good and saved.problem is None
     assert sys.platform == "win32" or not runtime._root().stat().st_mode & 0o077    # made before any install
-    assert local_models.runtime_status(str(repo)).offer.custom
-    assert refused(local_models.start_setup, str(repo), "any", model=runtime.SMALL_MODEL) == "settings"
+    custom = local_models.runtime_status(str(repo)).offer
+    assert custom.custom and custom.model == runtime.CUSTOM_MODEL
+    assert {m.name for m in local_models.runtime_models()} == {*runtime.MODELS, custom.model}
+    assert not local_models.runtime_status(str(repo), runtime.SMALL_MODEL).offer.custom
+    assert refused(local_models.start_download, str(repo), custom.model) == "unknown_model"
+    config.set_repo(repo, "local_runtime", True)
+    custom_review = f"review.{custom.model}"
+    assert custom_review in runtime.active_profiles(str(repo))
+    config.set_user("routing_light", runtime.PICK_ID)
+    config.set_repo(repo, "review_profile", custom_review)
+    assert custom_review in runtime.active_profiles(str(repo))
+    review = runner.endpoint_for(profiles.load_profile(custom_review, str(repo)))
+    assert (review.model, review.base_url) == (custom.model, serve.llama_base_url(custom.model))
     before = config.user_settings()
     for bad in ({"extra": {"host": 1}}, {"lora_path": str(repo / "missing.gguf")}, {"parallel": True}):
         assert refused(local_models.save_runtime_settings, {"context_tokens": 4096, **bad}) == "invalid_settings"
