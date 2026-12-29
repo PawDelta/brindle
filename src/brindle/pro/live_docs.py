@@ -269,10 +269,12 @@ def _rebuild(db: DB, doc_id: str, snapshot: bytes, peer: int | None, carry: bool
             link = _link(c, doc_id)
             base, since = _base(current, link), _base_version(link)
             ours = current.sections()
-            spans = None
+            spans, held = None, update_version(snapshot)
+            if link is None and any(current.sections_at(held).values()):
+                since = held    # made from the relay's draft by an earlier brindle, which kept no record of it
             if since is not None:
                 # What the snapshot holds of this replica's changes isn't unsent, even if its ack never came.
-                since = merge_versions(since, update_version(snapshot))
+                since = merge_versions(since, held)
                 # The changes since, letter by letter (which letters were typed and which removed),
                 # never a guess from how the texts look: an untouched letter is never re-typed.
                 base = current.sections_at(since)
@@ -404,10 +406,7 @@ def refresh_draft(db: DB, doc_id: str, snapshot: bytes) -> bool:
             # Seeded here from the same words under other ids: importing would put them in twice.
             seeded = row is not None and row["relay_version"] is None
             if replica is not None and not seeded:
-                # The Library holds all of this, whether or not an ack or an earlier sync said so: what
-                # is here past it is what changed here.
-                _put_relay_version(c, doc_id, merge_versions(standing[-1], update_version(snapshot)))
-                standing, held = _standing(c, doc_id), replica.version()
+                held = replica.version()
                 try:
                     fits = replica._doc.import_updates(snapshot)    # on this holder's copy: nothing is stored
                 except CrdtError:       # compacted here, and it holds a change built on what that left out
@@ -415,6 +414,7 @@ def refresh_draft(db: DB, doc_id: str, snapshot: bytes) -> bool:
                 if fits:
                     if not replica.holds(held):     # else nothing new: other holders' edits still stand
                         replica._stage(c, lambda d: d.import_updates(snapshot), incoming=snapshot)
+                    _put_relay_version(c, doc_id, merge_versions(standing[-1], update_version(snapshot)))
                     return replica.sections() != before
         # No replica, a seeded one, or one that can't take the snapshot in (either is compacted past what
         # the other needs): the snapshot, with what changed here re-typed onto it. Under a number of its
