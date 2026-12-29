@@ -909,14 +909,25 @@ def _has_checkout(db: DB, a: Agent) -> bool:
 def _pause_replaced(db: DB, chats: list[Agent]) -> None:
     """Record as paused each of ``chats`` still marked at work on a pane id that is now a
     newer agent's (tmux reuses ids after a restart), so it is resumed like any paused one.
-    Nothing is closed or stopped: the person may have a shell in its tmux session."""
-    for a in chats:
-        if (a.status in ("paused", "failed", "done") or not a.tmux_window or not agents.runs_process(a)
-                or not agents.same_server(a) or agents.owns_pane(db, a)):
+    Members still running are left as they are. Nothing is closed or stopped: the person
+    may have a shell in its tmux session."""
+    def in_a_pane(a: Agent) -> bool:
+        return any(p.agent == a.id and p.alive for p in tmux.agent_panes())
+
+    def replaced(a: Agent | None) -> bool:
+        return bool(a and a.status not in ("paused", "failed", "done") and a.tmux_window
+                    and agents.runs_process(a) and agents.same_server(a) and not agents.owns_pane(db, a)
+                    and not in_a_pane(a))   # else it runs in another pane than the one recorded
+
+    for chat in chats:
+        if not replaced(chat):
             continue
-        if any(p.agent == a.id and p.alive for p in tmux.agent_panes()):
-            continue        # it runs in another pane than the one recorded
-        view.record_stopped(db, agents.tree(db, a.id))
+        # A resume under way may be relaunching it: wait for that, then look again.
+        with agents.resume_lock(chat.id):
+            if not replaced(db.get_agent(chat.id)):
+                continue
+            view.record_stopped(db, [m for m in agents.tree(db, chat.id) if m.id == chat.id or not (
+                in_a_pane(m) or (agents.alive_or_starting(m) and agents.owns_pane(db, m)))])
 
 
 def _check_can_relaunch(db: DB, root_id: str, recovery_env: dict[str, str]) -> None:

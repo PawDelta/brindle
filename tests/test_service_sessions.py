@@ -1,6 +1,7 @@
 """brindle.service.sessions: the CLI's prompts come back as a Conflict the
 caller answers, and the answer is what the next call does."""
 
+import contextlib
 import dataclasses
 import shutil
 import time
@@ -300,3 +301,35 @@ def test_continue_reports_an_ambiguous_prefix_when_one_chat_lost_its_pane(db, re
     with pytest.raises(svc.ServiceError):
         svc.continue_(db, ws, "ab")
     assert db.get_agent("ab2").status == "paused"
+
+
+def test_replaced_chat_leaves_its_running_workers_alone(db, repo, monkeypatch):
+    ws = workspaces.adopt_root(db, str(repo))
+    add(db, ws, "old")
+    for worker in ("busy", "gone"):
+        db.add_agent(Agent(worker, ws.id, "developer", "claude", "old", "assign",
+                           "processing", f"%{worker}", None, time.time(), time.time()))
+    monkeypatch.setattr(agents, "is_alive", lambda a, panes=None: a.id != "gone")
+    monkeypatch.setattr(agents, "pane_owners", lambda db_, panes=None, **kw: {"%old": "newer"})
+    monkeypatch.setattr(svc.tmux, "agent_panes", lambda: [])
+    monkeypatch.setattr(agents, "resume", lambda db_, rid, **kw: [])
+    svc.continue_(db, ws, "old")
+    assert [db.get_agent(a).status for a in ("old", "busy", "gone")] == ["paused", "processing", "paused"]
+
+
+def test_replaced_chat_is_read_again_once_a_resume_under_way_ends(db, repo, monkeypatch):
+    ws = workspaces.adopt_root(db, str(repo))
+    add(db, ws, "old")
+
+    @contextlib.contextmanager
+    def resume_lock(root_id, **kw):
+        db.update_agent(root_id, tmux_window="%new")    # the other resume relaunched it
+        yield
+
+    monkeypatch.setattr(agents, "resume_lock", resume_lock)
+    monkeypatch.setattr(agents, "is_alive", lambda a, panes=None: True)
+    monkeypatch.setattr(agents, "pane_owners", lambda db_, panes=None, **kw: {"%old": "newer"})
+    monkeypatch.setattr(svc.tmux, "agent_panes", lambda: [])
+    monkeypatch.setattr(agents, "resume", lambda db_, rid, **kw: [])
+    svc.continue_(db, ws, "old")
+    assert db.get_agent("old").status == "idle"
