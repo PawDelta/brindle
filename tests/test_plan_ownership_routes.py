@@ -263,7 +263,7 @@ def test_an_ask_and_its_candidate_take_one_number(db, returned_plan, monkeypatch
     def unreachable(*a, **kw):
         raise RuntimeError("unreachable")
 
-    pid, _ = returned_plan
+    pid = returned_plan.id
     cur = plan_docs.revision(db, pid)
     with db.tx() as c:
         if not returned:
