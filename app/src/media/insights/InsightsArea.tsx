@@ -33,6 +33,7 @@ export function InsightsArea({ client, visit, onWentOut }: {
   const [platform, setPlatform] = useState<string | "all">("all");
   const [loaded, setLoaded] = useState<Loaded>();
   const [accounts, setAccounts] = useState<{ client: DaemonClient; ids: string[] }>();
+  const [seen, setSeen] = useState<{ client: DaemonClient; ids: string[] }>();
   const [again, setAgain] = useState(0);
   // A navigation to Insights again starts from the defaults
   useEffect(() => {
@@ -57,6 +58,7 @@ export function InsightsArea({ client, visit, onWentOut }: {
       (data) => {
         if (!live) return;
         setLoaded({ client, query, data });
+        setSeen((last) => ({ client, ids: [...(last?.client === client ? last.ids : []), ...data.posts.map((post) => post.platform)] }));
       },
       (error) => { if (live) setLoaded({ client, query, failure: { error } }); },
     );
@@ -72,7 +74,8 @@ export function InsightsArea({ client, visit, onWentOut }: {
   if (!data) return <ScreenState title="Insights" loading />;
   const networks = (Object.keys(PLATFORM_NAMES) as (keyof typeof PLATFORM_NAMES)[]).filter(
     (id, index) => index < 3 || id === platform || data.posts.some((post) => post.platform === id)
-      || (accounts?.client === client && accounts?.ids.includes(id)),
+      || (accounts?.client === client && accounts?.ids.includes(id))
+      || (seen?.client === client && seen?.ids.includes(id)),
   );
   return (
     <AnalyticsView

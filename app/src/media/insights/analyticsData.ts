@@ -18,8 +18,11 @@ export const DIMENSIONS = [
 ] as const;
 export type Dimension = (typeof DIMENSIONS)[number][0];
 
+/* The clock time written in a timestamp, without converting it from the engine's zone to this machine's. */
+const wall = (at: string) => new Date(at.slice(0, 19));
+
 export function groupKey(post: Post, dimension: string): string {
-  const at = new Date(post.sentAt);
+  const at = wall(post.sentAt);
   switch (dimension) {
     case "network": return post.platform;
     case "format": return post.format;
@@ -64,7 +67,7 @@ export function measure(posts: Post[]) {
 }
 
 export function calendarDay(at: string): number {
-  const date = new Date(at);
+  const date = wall(at);
   return Date.UTC(date.getFullYear(), date.getMonth(), date.getDate());
 }
 

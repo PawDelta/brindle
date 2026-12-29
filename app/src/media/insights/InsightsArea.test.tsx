@@ -4,6 +4,7 @@ import type { DaemonClient } from "../../api/client";
 import type { MediaAnalyticsDTO } from "../../api/schema";
 import { FakeDaemon } from "../../test/fakeDaemon";
 import { InsightsArea } from "./InsightsArea";
+import { groupKey } from "./analyticsData";
 
 afterEach(() => {
   cleanup();
@@ -175,4 +176,26 @@ it("offers a connected network with no posts in the range", async () => {
   fireEvent.click(networks.getByRole("button", { name: "X" }));
   await act(async () => {});
   expect(networks.getByRole<HTMLButtonElement>("button", { name: "Instagram" }).disabled).toBe(false);
+});
+
+it("groups a post by the engine's clock, whatever zone this machine is in", () => {
+  const post = { sentAt: "2026-12-14T09:00:00+14:00" } as MediaAnalyticsDTO["posts"][number];
+  expect([groupKey(post, "weekday"), groupKey(post, "time of day")]).toEqual(["Mon", "Morning"]);
+});
+
+it("keeps a disconnected account's network offered after filtering to another", async () => {
+  const daemon = new FakeDaemon();
+  const client = daemon.client() as DaemonClient;
+  const post = daemon.mediaAnalytics.posts[0];
+  vi.spyOn(client, "mediaAccounts").mockResolvedValue({ accounts: [] });
+  vi.spyOn(client, "mediaAnalytics")
+    .mockResolvedValueOnce({ ...daemon.mediaAnalytics, posts: [{ ...post, platform: "instagram" }] })
+    .mockResolvedValue({ ...daemon.mediaAnalytics, posts: [] });
+  render(<InsightsArea client={client} />);
+  await act(async () => {});
+
+  const networks = within(screen.getByRole("group", { name: "Network" }));
+  fireEvent.click(networks.getByRole("button", { name: "X" }));
+  await act(async () => {});
+  expect(networks.getByRole("button", { name: "Instagram" })).toBeTruthy();
 });

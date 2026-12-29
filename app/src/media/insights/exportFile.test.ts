@@ -10,10 +10,11 @@ it("writes numbers as they are and unknown measures as empty cells", () => {
 });
 
 it("writes a real .xlsx zip whose sheets carry the table, with the formula guard applied", () => {
-  const bytes = toXlsx([{ name: "Table", rows: [["=evil", 12]] }]);
+  const bytes = toXlsx([{ name: "Table", rows: [["=evil", 12, "a\u0001b"]] }]);
   const text = new TextDecoder("latin1").decode(bytes);
 
   expect(text.startsWith("PK\u0003\u0004")).toBe(true);
   expect(text).toContain("xl/worksheets/sheet1.xml");
   expect(text).toContain("&apos;=evil");
+  expect(text).toContain(">ab<");     // a character XML forbids is left out
 });
