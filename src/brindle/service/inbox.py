@@ -527,7 +527,7 @@ def _credential_route(db: DB, agent: Agent) -> tuple[str, str]:
     if profile is None:
         return agent.provider, f"agent:{agent.id}"
     return agent.provider, provider_health.credential_route(agent.provider, profile.env, profile.auth,
-                                                            agent.config_home or "")
+                                                            agent.config_home)
 
 
 def _explicit_key(agent: Agent, repo_root: str, profile) -> tuple[str, str] | None:

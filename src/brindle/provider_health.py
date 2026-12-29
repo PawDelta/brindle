@@ -27,6 +27,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import logging
 import os
 import re
 import time
@@ -38,6 +39,8 @@ from pathlib import Path
 
 from brindle import filelock, provider_homes, quota, subscription_usage
 from brindle.config import brindle_home
+
+log = logging.getLogger(__name__)
 
 OK = "ok"
 NOT_INSTALLED = "not_installed"
@@ -166,14 +169,15 @@ def record_success(provider: str, *, now: float | None = None) -> None:
             e["errors"] = []
 
 
-def _route_home(provider: str, env: dict[str, str], config_home: str | None) -> str:
+def credential_home(provider: str, env: dict[str, str], config_home: str | None = None) -> str:
     variable = provider_homes.VARIABLE.get(provider)
     if variable is None:
-        return ""
-    if config_home is None:
-        config_home = provider_homes.launch_env(provider).get(variable, "")
-    default = os.environ.get(variable) if provider == "opencode" else None
-    where = env.get(variable, config_home) or default or str(provider_homes.source(provider))
+        where = env.get("HOME") or str(Path.home())
+    else:
+        if config_home is None:
+            config_home = provider_homes.launch_env(provider).get(variable, "")
+        default = os.environ.get(variable) if provider == "opencode" else None
+        where = env.get(variable, config_home) or default or str(provider_homes.source(provider))
     return os.path.normcase(os.path.abspath(os.path.expanduser(where)))
 
 
@@ -181,7 +185,7 @@ def credential_route(provider: str, env: dict[str, str] | None, auth: str | None
                      config_home: str | None = None) -> str:
     """A profile's sign-in settings and effective CLI home, hashed for storage."""
     env = env or {}
-    home = _route_home(provider, env, config_home)
+    home = credential_home(provider, env, config_home)
     settings = sorted((k, v) for k, v in env.items() if k != provider_homes.VARIABLE.get(provider))
     return hashlib.sha256(json.dumps([settings, auth or "auto", home]).encode()).hexdigest()
 
@@ -208,17 +212,19 @@ def _login_changed(provider: str, home: str, refused_at: float) -> bool:
 
 def record_credentials_refused(provider: str, *, env: dict[str, str] | None = None, auth: str | None = None,
                                config_home: str | None = None, now: float | None = None,
-                               route: str | None = None, stored_key: list[str] | None = None,
-                               cli_login: bool = False) -> None:
+                               route: str | None = None, stored_keys: dict[str, str] | None = None,
+                               cli_login: bool = False, login_home: str | None = None) -> None:
     """Keep a temporary refusal for this credential route."""
     now = _clock() if now is None else now
     route = route or credential_route(provider, env, auth, config_home)
+    if cli_login and login_home is None:
+        login_home = credential_home(provider, env or {}, config_home)
     with _locked() as data:
         e = _entry(data, provider)
         live = {k: record for k, record in _refusals(e).items() if now - (_refused_at(record) or 0) < REFUSED_SECONDS}
         previous = _refused_at(live.get(route))
         if previous is None or previous <= now:
-            live[route] = {"at": now, "stored_key": stored_key, "cli_login": cli_login}
+            live[route] = {"at": now, "stored_keys": stored_keys, "login_home": login_home}
         e["credentials_refused"] = live
 
 
@@ -240,16 +246,34 @@ def key_fingerprint(value: str) -> str:
 def _stored_key_changed(record: dict) -> bool:
     from brindle import keystore
 
-    key = record.get("stored_key")
-    if not isinstance(key, list) or len(key) != 2 or not all(isinstance(s, str) for s in key):
+    keys = record.get("stored_keys")
+    if not isinstance(keys, dict) or not keys or not keystore.prompts_allowed():
         return False
-    if not keystore.prompts_allowed() or os.environ.get(key[0]):
-        return False
+    for name, fingerprint in keys.items():
+        if os.environ.get(name):
+            continue
+        try:
+            value = keystore.get_key(name)
+        except (keystore.CredentialError, OSError):
+            continue
+        if value and key_fingerprint(value) != fingerprint:
+            return True
+    return False
+
+
+def login_completed(provider: str, home: str, *, began_at: float) -> None:
+    """A confirmed sign-in repairs the CLI credentials used in this home."""
     try:
-        value = keystore.get_key(key[0])
-    except (keystore.CredentialError, OSError):
-        return False
-    return bool(value) and key_fingerprint(value) != key[1]
+        if not path().exists():
+            return
+        with _locked() as data:
+            refusals = _refusals(data.get(provider))
+            for route, record in list(refusals.items()):
+                if (isinstance(record, dict) and record.get("login_home") == home
+                        and (at := _refused_at(record)) is not None and at < began_at):
+                    del refusals[route]
+    except OSError:
+        log.warning("brindle: couldn't record the repaired sign-in", exc_info=True)
 
 
 def _clear_changed_credential(provider: str, route: str, record: dict) -> bool:
@@ -433,8 +457,7 @@ def check(provider: str, *, model: str | None = None, profile: str | None = None
     refused_at = _refused_at(record)
     if refused_at is not None and now < refused_at + REFUSED_SECONDS:
         changed = isinstance(record, dict) and (_stored_key_changed(record) or (
-            record.get("cli_login") is True and _login_changed(
-                provider, _route_home(provider, env or {}, config_home), refused_at)))
+            isinstance(home := record.get("login_home"), str) and _login_changed(provider, home, refused_at)))
         if not changed or not _clear_changed_credential(provider, route, record):
             return Health(REFUSED, refused_at + REFUSED_SECONDS,
                           f"{quota.NAMES.get(provider, provider)} is out for refused credentials (sign in again)")

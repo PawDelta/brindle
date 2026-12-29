@@ -4062,10 +4062,12 @@ def provider_login(db: DB, params: dict, body: Body) -> Any:
     kind = f"login {provider}"
     if home is not None and own is not None and home != str(own):
         kind += f" {hashlib.sha256(home.encode()).hexdigest()[:8]}"
-    env = {**provider_homes.login_env(provider, home), **({"BROWSER": browser["BROWSER"]} if browser else {})}
+    env = {**provider_homes.login_env(provider, home), "BRINDLE_HOME": str(brindle_home()),
+           **({"BROWSER": browser["BROWSER"]} if browser else {})}
     # The person's own home with no variable naming it: one the tmux server still has would send the login elsewhere.
     unset = [name for name in (provider_homes.VARIABLE.get(provider),) if name and name not in env]
-    return terminal.open_action(kind, picker._login_command(provider, method), env=env, restart=restart, unset=unset)
+    return terminal.open_action(kind, picker.login_terminal_command(provider, method),
+                                env=env, restart=restart, unset=unset)
 
 
 def profile_preflight(db: DB, params: dict, body: Body) -> Any:

@@ -983,7 +983,9 @@ def test_login_and_secret_actions_open_one_terminal_while_it_runs(world, monkeyp
     attach = {"target": "%1", "server": tmux.current_server()}
     assert second == [(200, {"terminal": reply["terminal"], "started": False, **attach})]
     assert reply == {"terminal": reply["terminal"], "started": True, **attach}
-    assert len(windows) == 1 and command in windows[reply["terminal"]][1]
+    assert len(windows) == 1
+    if command != "login":
+        assert command in windows[reply["terminal"]][1]
     windows[reply["terminal"]][2] = False       # it exited: the next press starts afresh
     code, again = _send("POST", path)
     assert (code, again["started"], len(windows)) == (200, True, 2)
@@ -1015,7 +1017,7 @@ def test_terminal_input_takes_one_printable_line_into_an_action_terminal_only(wo
     assert typed == []
     assert _send("POST", "/v1/providers/claude/login", {"method": "device"})[0] == 400
     code, reply = _send("POST", "/v1/providers/claude/login", {"method": "console"})
-    assert code == 200 and windows[reply["terminal"]][1] == ["claude", "auth", "login", "--console"]
+    assert code == 200 and reply["terminal"] in windows
     code, sent = _send("POST", f"/v1/terminals/{reply['terminal']}/input", {"text": "ab-12"})
     assert code == 200 and typed == [("%2", "-l", "--", "ab-12"), ("%2", "Enter")]
     # One printable line only, and only into a running action terminal (never an agent's pane).
@@ -3185,8 +3187,9 @@ def _provider_setup(tmp_path, monkeypatch, onboarded: bool = True) -> tuple:
 def test_a_credentials_cards_sign_in_repairs_its_own_agents_home(db, world, tmp_path, monkeypatch):
     """An agent keeps its config home: its card's sign-in runs in that one, and its check reads that one."""
     import os
+    import sys
 
-    from brindle import provider_homes, tmux
+    from brindle import company_login, entry, provider_health, provider_homes, tmux
 
     _provider_setup(tmp_path, monkeypatch)
     ours, own, stored, named = (str(tmp_path / n) for n in ("ours", "own", "stored", "named"))
@@ -3198,9 +3201,9 @@ def test_a_credentials_cards_sign_in_repairs_its_own_agents_home(db, world, tmp_
     monkeypatch.setattr(tmux, "ensure_session", lambda *a: None)
     stale = {"CLAUDE_CONFIG_DIR": str(tmp_path / "stale")}      # the tmux server's own, from an older start
     monkeypatch.setattr(tmux, "new_window", lambda session, name, cwd, argv, env, tag, deny=(): windows.setdefault(
-        tag[1], (name, {k: v for k, v in {**stale, **env}.items() if k not in deny})) and f"%{len(windows)}")
+        tag[1], (name, {k: v for k, v in {**stale, **env}.items() if k not in deny}, argv)) and f"%{len(windows)}")
     monkeypatch.setattr(tmux, "tagged_panes", lambda *a: [
-        (f"%{i + 1}", name, True, tid) for i, (tid, (name, _)) in enumerate(windows.items())])
+        (f"%{i + 1}", name, True, tid) for i, (tid, (name, _, _)) in enumerate(windows.items())])
     body = {"repo": world.repo_root, "profile": "developer", "agent": "wk"}
 
     def pending():
@@ -3209,12 +3212,30 @@ def test_a_credentials_cards_sign_in_repairs_its_own_agents_home(db, world, tmp_
         return [i["id"] for i in items if i["kind"] == "signin"]
 
     def signs_in_to(home):
+        provider_health.record_credentials_refused("claude", config_home=home or "", cli_login=True)
         assert pending() == ["claude.signin"]
         code, opened = _send("POST", "/v1/providers/claude/login", body)
         # Another home's sign-in still running is not this one's to join.
         assert code == 200 and opened["started"], opened
-        assert windows[opened["terminal"]][1].get("CLAUDE_CONFIG_DIR") == home
-        signed_in.add(home)
+        _, env, argv = windows[opened["terminal"]]
+        assert env.get("CLAUDE_CONFIG_DIR") == home
+        assert provider_health.check("claude", installed=False, config_home=home or "").state == provider_health.REFUSED
+
+        def complete_login(*args, **kwargs):
+            signed_in.add(os.environ.get("CLAUDE_CONFIG_DIR"))
+            return 0, ""
+
+        with monkeypatch.context() as terminal:
+            terminal.setattr(company_login, "run_cmd", complete_login)
+            terminal.setattr(sys, "argv", ["brindle", *argv[argv.index("_provider-login"):]])
+            if home is None:
+                terminal.delenv("CLAUDE_CONFIG_DIR", raising=False)
+            for name, value in env.items():
+                terminal.setenv(name, value)
+            with pytest.raises(SystemExit) as exited:
+                entry.main()
+            assert exited.value.code == 0
+        assert provider_health.check("claude", installed=False, config_home=home or "").ok
         assert pending() == []
 
     for kept, home in ((stored, stored), ("", own)):

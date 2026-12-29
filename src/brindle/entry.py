@@ -8,8 +8,8 @@ still read on each call (agents.pre_tool_decision). So is ``_launch-env <agent>
 it can first. So are the helpers the engine starts of itself, through the
 macOS app's launcher (providers.own_invocation), which runs only ``-m
 brindle``: ``_graphify-refresh`` (codemap), ``_discover-models``
-(model_availability), ``_active-ping`` (cli._launch_active_ping) and
-``_cloud-login`` (cloud_login). Anything else is cli:app.
+(model_availability), ``_active-ping`` (cli._launch_active_ping), ``_cloud-login``
+(cloud_login) and ``_provider-login`` (picker). Anything else is cli:app.
 
 ``_with-env [NAME=value ...] [--or-block] -- <brindle arguments>`` is a hook's
 or status line's command where no shell can be counted on (Windows:
@@ -86,6 +86,11 @@ def run() -> None:
         from brindle import cloud_login
 
         raise SystemExit(cloud_login.interactive_sign_in())
+
+    if len(sys.argv) in (3, 4) and sys.argv[1] == "_provider-login":
+        from brindle import picker
+
+        raise SystemExit(picker.run_provider_login(*sys.argv[2:]))
 
     if len(sys.argv) > 4 and sys.argv[1] == "_launch-env" and sys.argv[3] == "--":
         from brindle import login_shell_env

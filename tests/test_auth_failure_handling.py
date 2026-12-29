@@ -258,11 +258,15 @@ def test_worker_failure_is_the_supervisors_and_session_keeps_running(db, repo, m
     assert db.get_autopilot(sup.id).state == "blocked"
 
 
-def test_replacing_stored_key_lifts_only_refusals_that_used_it(db, repo, monkeypatch, no_pane):
+@pytest.mark.parametrize("oauth_token", [None, pytest.param(
+    "subscription-token", marks=pytest.mark.variant("an API key wins over a subscription token"))])
+def test_replacing_stored_key_lifts_only_refusals_that_used_it(db, repo, monkeypatch, no_pane, oauth_token):
     from brindle import keystore, provider_health, provider_homes
 
     ws = Workspace("ws-key-repair", str(repo), "main", "main", "main", "main", str(repo), 20000, "tmux-key", 0)
     db.add_workspace(ws)
+    if oauth_token:
+        monkeypatch.setenv("CLAUDE_CODE_OAUTH_TOKEN", oauth_token)
     keystore.set_key("ANTHROPIC_API_KEY", "old-key")
     worker = agents.spawn(db, ws, "developer", mode="assign")
     monkeypatch.setattr(agents, "_retest_keys", lambda provider: None)
@@ -294,6 +298,46 @@ def test_cli_credential_replacement_lifts_refusal_in_its_own_home(brindle_home, 
     os.utime(second / ".credentials.json", (101, 101))
     assert provider_health.check("claude", installed=False, config_home=str(first), now=101).state == provider_health.REFUSED
     assert provider_health.check("claude", installed=False, config_home=str(second), now=101).ok
+
+
+def test_picker_login_clears_only_the_completed_home(brindle_home, tmp_path, monkeypatch):
+    from brindle import doctor, picker, provider_health
+
+    first, second = tmp_path / "first", tmp_path / "second"
+    monkeypatch.setenv("BRINDLE_CLAUDE_CONFIG_HOME", str(first))
+    monkeypatch.setattr(doctor, "signin_providers", lambda: ["claude"])
+    # Claude's status can say logged in throughout a refused or cancelled login.
+    monkeypatch.setattr(doctor, "signed_in_providers", lambda: ["claude"])
+    for home in (first, second):
+        provider_health.record_credentials_refused("claude", config_home=str(home), cli_login=True)
+    picker.sign_in("claude", run=lambda *a, **kw: (1, ""), echo=lambda _: None)
+    assert provider_health.check("claude", installed=False, config_home=str(first)).state == provider_health.REFUSED
+    assert picker.sign_in("claude", run=lambda *a, **kw: (0, ""), echo=lambda _: None)
+    assert provider_health.check("claude", installed=False, config_home=str(first)).ok
+    assert provider_health.check("claude", installed=False, config_home=str(second)).state == provider_health.REFUSED
+
+
+def test_antigravity_login_requires_evidence_beyond_a_clean_terminal_exit(brindle_home, monkeypatch):
+    from types import SimpleNamespace
+
+    from brindle import picker, provider_health, providers
+
+    signed_in = False
+
+    def probe(*args, **kwargs):
+        return SimpleNamespace(confirmed=signed_in, reason=None if signed_in else "signed out")
+
+    def complete_login(*args, **kwargs):
+        nonlocal signed_in
+        signed_in = True
+        return 0, ""
+
+    monkeypatch.setattr(providers, "_agy_probe", probe)
+    provider_health.record_credentials_refused("antigravity", cli_login=True)
+    picker.run_provider_login("antigravity", run=lambda *a, **kw: (0, ""))
+    assert provider_health.check("antigravity", installed=False).state == provider_health.REFUSED
+    picker.run_provider_login("antigravity", run=complete_login)
+    assert provider_health.check("antigravity", installed=False).ok
 
 
 def test_paused_session_continue_clears_credential_block_and_resumes_autopilot_drive(db, repo, monkeypatch, no_pane):

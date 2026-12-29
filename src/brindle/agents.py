@@ -2567,26 +2567,38 @@ def _record_credential_launch(db: DB, agent: Agent, ws: Workspace, m) -> None:
         db.set_mark(agent.id, _CREDENTIAL_LAUNCH, None)
         return
     provider = agent.provider
-    route = provider_health.credential_route(provider, profile.env, profile.auth, agent.config_home or "")
+    route = provider_health.credential_route(provider, profile.env, profile.auth, agent.config_home)
     env = _effective_window_env(agent, ws, m)
     stored = getattr(agent, "_stored_launch_keys", {})
-    key, cli_login = None, False
+    names, cli_login = (), False
     if provider == "claude" and not providers.claude_org_managed() and not cloud_login.provider_from_env(env):
-        if not env.get("CLAUDE_CODE_OAUTH_TOKEN"):
-            key = next((name for name in ("ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_API_KEY") if env.get(name)), None)
-            cli_login = key is None and profile.auth not in ("api_key", "cloud")
+        names = tuple(name for name in ("ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_API_KEY", "CLAUDE_CODE_OAUTH_TOKEN")
+                      if env.get(name))[:1]
+        cli_login = not names
     elif provider == "codex":
-        names = ("CODEX_API_KEY",) if agent.headless else pane_auth.API_KEYS[provider]
-        key = next((name for name in names if env.get(name)), None)
-        if key and not agent.headless and providers.codex_chatgpt_login(env):
-            key = None
-        cli_login = key is None and profile.auth not in ("api_key", "cloud")
+        candidates = ("CODEX_API_KEY",) if agent.headless else pane_auth.API_KEYS[provider]
+        names = tuple(name for name in candidates if env.get(name))[:1]
+        if names and not agent.headless and providers.codex_chatgpt_login(env):
+            names = ()
+        cli_login = not names
     elif provider == "antigravity" and providers.agy_uses_gemini_key():
-        key = "GEMINI_API_KEY"
-    elif provider in ("native", "opencode"):
-        key = profile.api_key_env
-    credential = [key, provider_health.key_fingerprint(stored[key])] if key in stored and env.get(key) == stored[key] else None
-    db.set_mark(agent.id, _CREDENTIAL_LAUNCH, json.dumps([route, credential, cli_login]))
+        names = ("GEMINI_API_KEY",)
+    elif provider == "antigravity":
+        cli_login = True
+    elif provider == "opencode":
+        names = tuple(name for name in (*secrets.OPENCODE_CREDENTIALS, profile.api_key_env) if env.get(name))
+        cli_login = not names and not cloud_login.provider_from_env(env)
+    elif provider == "native":
+        from brindle.native import supervisor
+
+        fields = supervisor._recorded(db, agent)
+        key = fields.get("api_key_env") if fields is not None else profile.api_key_env
+        names = (key,) if key else ()
+    credentials = {name: provider_health.key_fingerprint(stored[name])
+                   for name in names if name in stored and env.get(name) == stored[name]}
+    home = (provider_health.credential_home(provider, profile.env, agent.config_home)
+            if cli_login and profile.auth not in ("api_key", "cloud") else None)
+    db.set_mark(agent.id, _CREDENTIAL_LAUNCH, json.dumps([route, credentials, home]))
 
 
 def _switch_billing_environment(agent: Agent, ws: Workspace, m, *, pin: bool = False) -> dict[str, str]:
@@ -10265,14 +10277,14 @@ def _keep_off_failed_route(db: DB, agent: Agent, is_auth: bool) -> None:
     try:
         if is_auth:
             if launch := db.mark(agent.id, _CREDENTIAL_LAUNCH):
-                route, stored_key, cli_login = json.loads(launch)
-                provider_health.record_credentials_refused(agent.provider, route=route, stored_key=stored_key,
-                                                           cli_login=cli_login)
+                route, stored_keys, login_home = json.loads(launch)
+                provider_health.record_credentials_refused(agent.provider, route=route, stored_keys=stored_keys,
+                                                           login_home=login_home)
                 return
             profile = limit_report._agent_route_profile(agent, ws)
             if profile is not None:
                 provider_health.record_credentials_refused(agent.provider, env=profile.env, auth=profile.auth,
-                                                           config_home=agent.config_home or "")
+                                                           config_home=agent.config_home)
             return
         # As a launch that failed on its model is recorded: by what it launched with.
         launched = db.conn.execute("SELECT fingerprint FROM launch_health WHERE agent_id=?", (agent.id,)).fetchone()
@@ -10316,7 +10328,7 @@ def turn_succeeded(db: DB, agent: Agent) -> None:
         if refused and (route or profile is not None):
             provider_health.credentials_worked(agent.provider, began_at=agent.status_since, route=route,
                                                env=profile.env if profile else None, auth=profile.auth if profile else None,
-                                               config_home=agent.config_home or "")
+                                               config_home=agent.config_home)
         if profile is None:
             return  # An unreadable profile proves nothing about a recorded route.
         if not limited:
