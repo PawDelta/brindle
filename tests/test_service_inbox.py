@@ -494,8 +494,6 @@ def test_credentials_cards_are_kept_apart_by_route(db, repo, tmp_path, monkeypat
     """One provider, but no one sign-in recovers them all: each profile's own key, and one name's key per repo.
     Each card carries its own route's repair, never a sign-in for a key and never the key."""
     from brindle import agents
-    from brindle.pro import managed_models
-    from brindle.pro.team_policy import ProviderConfig
 
     for name in ("ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "CLAUDE_CODE_OAUTH_TOKEN", "CLAUDE_CODE_USE_BEDROCK"):
         monkeypatch.delenv(name, raising=False)
@@ -549,16 +547,17 @@ def test_credentials_cards_are_kept_apart_by_route(db, repo, tmp_path, monkeypat
         shown = cards()
         assert (shown["codex"].preflight.kind, shown["codex"].preflight.id) == ("key", "key.OPENAI_API_KEY")
         assert shown["a2"].preflight.kind == "signin"
-    # Claude Code's own managed settings beat the org's Bedrock route and strip the profile's key at launch:
-    # replacing that key would repair nothing.
+    # Claude Code's own managed settings strip the profile's key at launch: replacing it would repair nothing.
+    # They say nothing of an agent still on Codex, whose profile was moved to Claude after it failed.
     settings = tmp_path / "managed-settings.json"
     settings.write_text(json.dumps({"apiKeyHelper": "/bin/true"}))
+    profile(repo, "codex-keyed", "env.OPENAI_API_KEY: key-four")
     with monkeypatch.context() as org:
-        org.setattr(agents, "managed", lambda root: managed_models.Managed(
-            "acme", ProviderConfig("bedrock", region="us-west-2"), False))
         org.setenv("BRINDLE_CLAUDE_MANAGED_SETTINGS", str(settings))
         assert agents.launch_identity(db.get_agent("a2"), db.get_workspace("here"))[0]["ANTHROPIC_API_KEY"] == ""
-        assert cards()["a2"].preflight.kind == "signin"
+        shown = cards()
+        assert shown["a2"].preflight.kind == "signin"
+        assert (shown["codex"].preflight.kind, shown["codex"].preflight.id) == ("key", "key.OPENAI_API_KEY")
     left.add("codex")
     # Each settles its own route only ("a2" with the older failure on its key), whatever failed before it.
     for name in ("lost2", "c", "a2"):

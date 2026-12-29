@@ -11,6 +11,7 @@ screen can't show reliably which request it is."""
 
 from __future__ import annotations
 
+import dataclasses
 import hashlib
 import json
 import logging
@@ -538,6 +539,8 @@ def _explicit_key(agent: Agent, repo_root: str, profile) -> tuple[str, str] | No
     if agent.provider == "antigravity" and not providers.agy_uses_gemini_key():
         return None
     m = agents.managed(repo_root)
+    # A relaunch keeps the agent's provider, though its profile was moved to another since.
+    profile = dataclasses.replace(profile, provider=agent.provider)
     # The route as a launch takes it: another provider's cloud setting says nothing of this one's.
     env = handover._route_env(profile, m)
     if env is None:      # Claude Code's managed settings sign it in: a launch strips every key of the person's
