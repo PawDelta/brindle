@@ -32,15 +32,23 @@ export function InsightsArea({ client, visit, onWentOut }: {
   const [range, setRange] = useState<Range>({ days: 30 });
   const [platform, setPlatform] = useState<string | "all">("all");
   const [loaded, setLoaded] = useState<Loaded>();
-  const [networkHistory, setNetworkHistory] = useState<{ client: DaemonClient; ids: string[] }>();
+  const [accounts, setAccounts] = useState<{ client: DaemonClient; ids: string[] }>();
   const [again, setAgain] = useState(0);
   // A navigation to Insights again starts from the defaults
   useEffect(() => {
     setRange({ days: 30 });
     setPlatform("all");
   }, [visit]);
+  useEffect(() => {
+    let live = true;
+    client?.mediaAccounts().then(
+      (found) => { if (live) setAccounts({ client, ids: found.accounts.map((account) => account.platform) }); },
+      () => {},     // the range's own posts still name their networks
+    );
+    return () => { live = false; };
+  }, [client, again]);
   const { from, to } = bounds(range);
-  const ready = Boolean(from && to && from <= to && Date.parse(to) - Date.parse(from) < 366 * DAY);
+  const ready = Boolean(from && to && from >= "1971" && to < "9999" && from <= to && Date.parse(to) - Date.parse(from) < 366 * DAY);
   const query = `${from}/${to}/${platform}`;
   useEffect(() => {
     if (!client || !ready) return;
@@ -49,7 +57,6 @@ export function InsightsArea({ client, visit, onWentOut }: {
       (data) => {
         if (!live) return;
         setLoaded({ client, query, data });
-        if (platform === "all") setNetworkHistory({ client, ids: data.posts.map((post) => post.platform) });
       },
       (error) => { if (live) setLoaded({ client, query, failure: { error } }); },
     );
@@ -65,7 +72,7 @@ export function InsightsArea({ client, visit, onWentOut }: {
   if (!data) return <ScreenState title="Insights" loading />;
   const networks = (Object.keys(PLATFORM_NAMES) as (keyof typeof PLATFORM_NAMES)[]).filter(
     (id, index) => index < 3 || id === platform || data.posts.some((post) => post.platform === id)
-      || (networkHistory?.client === client && networkHistory?.ids.includes(id)),
+      || (accounts?.client === client && accounts?.ids.includes(id)),
   );
   return (
     <AnalyticsView

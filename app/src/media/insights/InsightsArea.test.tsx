@@ -161,13 +161,12 @@ it("downloads current posts for the selected network from the Export menu", asyn
   expect(end).toBe("");
 });
 
-it("keeps an additional network available after loading only another network", async () => {
+it("offers a connected network with no posts in the range", async () => {
   const daemon = new FakeDaemon();
   const client = daemon.client() as DaemonClient;
   const post = daemon.mediaAnalytics.posts[0];
-  vi.spyOn(client, "mediaAnalytics")
-    .mockResolvedValueOnce({ ...daemon.mediaAnalytics, posts: [post, { ...post, id: "instagram", platform: "instagram" }] })
-    .mockResolvedValueOnce({ ...daemon.mediaAnalytics, posts: [{ ...post, platform: "x" }] });
+  vi.spyOn(client, "mediaAnalytics").mockResolvedValue({ ...daemon.mediaAnalytics, posts: [{ ...post, platform: "x" }] });
+  vi.spyOn(client, "mediaAccounts").mockResolvedValue({ accounts: [{ platform: "instagram" }] } as Awaited<ReturnType<DaemonClient["mediaAccounts"]>>);
   render(<InsightsArea client={client} />);
   await act(async () => {});
 

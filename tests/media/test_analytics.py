@@ -64,7 +64,12 @@ def test_analytics_puts_each_post_in_its_period_and_leaves_unknown_measures_null
 def test_analytics_keeps_the_format_a_post_was_published_in(media_store):  # noqa: F811
     post(media_store, "video", day_at(1), fmt="video")
     post(media_store, "link", day_at(2), fmt="link")
-    assert {row.id: row.format for row in run(media_store).posts} == {"video": "video", "link": "link"}
+    post(media_store, "edited", day_at(3))     # text now, but it went out as a thread
+    media_store.conn.execute(
+        "INSERT INTO media_learning_choices (delivery_id, team_id, choices_json) VALUES (?, ?, ?)",
+        ("edited", LOCAL_TEAM_ID, '{"format": "thread"}'))
+    assert {row.id: row.format for row in run(media_store).posts} == {
+        "video": "video", "link": "link", "edited": "thread"}
 
 
 def test_analytics_takeaway_names_the_clearer_group_only_when_it_differs_enough(media_store):  # noqa: F811
