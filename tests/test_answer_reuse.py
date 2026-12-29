@@ -25,7 +25,7 @@ def test_a_repos_air_gap_applies_before_the_first_answer_is_judged(db, repo, mon
 
 
 @pytest.mark.parametrize("how", [
-    "inbox",
+    pytest.param("inbox", marks=pytest.mark.variant("masked while being kept, after the Inbox delivered it whole")),
     pytest.param("native", marks=pytest.mark.variant("native mail is masked when queued, before it is kept")),
 ])
 def test_a_masked_answer_replaces_the_earlier_one_and_is_never_reused(db, repo, session, how):
