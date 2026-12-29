@@ -456,7 +456,7 @@ function detected(route: string, o: CloudOptionsDTO): string {
 
 /* The cloud sign-in's job: the browser opens on the first URL it prints;
    done, its result says how it went. */
-function CloudSignIn({ client, provider, route, openUrl, save, label, locked = false, onSignedIn }: {
+function CloudSignIn({ client, provider, route, openUrl, save, label, locked = false, onSignedIn, onBusy }: {
   client: DaemonClient;
   provider: string;
   route: string;
@@ -467,8 +467,13 @@ function CloudSignIn({ client, provider, route, openUrl, save, label, locked = f
   /* A write for the provider is in flight: no sign-in starts over it. */
   locked?: boolean;
   onSignedIn?(): void;
+  onBusy?(busy: boolean): void;
 }) {
   const { job, busy, start, clear } = useJob();
+  useEffect(() => {
+    onBusy?.(busy);
+    return () => onBusy?.(false);
+  }, [busy, onBusy]);
   const live = useLive();
   const opened = useRef<string | null>(null);
   const url = job?.status === "running" ? (job.progress.find((line) => /^https?:\/\//.test(line)) ?? null) : null;
@@ -494,14 +499,15 @@ function CloudSignIn({ client, provider, route, openUrl, save, label, locked = f
   return (
     <div className="flex flex-col gap-s1" data-testid="cloud-sign-in" data-state={result ?? job?.status ?? "idle"}>
       <div className="flex flex-wrap items-center gap-s2">
-        {result === "signed in" && !busy ? (
+        {result === "signed in" && !busy && (
           <span className="text-sm" role="status">
             <span aria-hidden className="text-pass">
               ✓{" "}
             </span>
             Signed in through {CLOUD_NAME[route] ?? route}
           </span>
-        ) : (
+        )}
+        {(label || result !== "signed in" || busy) && (
           // The button stays while the sign-in runs, and shows the wait (LoadingButton); what to do sits beside it.
           <LoadingButton className={button} busy={busy} disabled={locked || busy} onClick={() => begin()}>
             {failed ? "Try again" : (label ?? cloud.signIn)}
@@ -726,12 +732,13 @@ function CodexSignOut({ client, onDone }: { client: DaemonClient; onDone(connect
    action that fixes it (the engine's `ready`); nothing while it's ready.
    An action the caller has no handler for shows as words only, and a
    missing CLI not at all where its install is the flow's own business. */
-export function ReadyNote({ client, connection, onInstall, onSignIn, onSetKey, onChanged }: {
+export function ReadyNote({ client, connection, onInstall, onSignIn, onSetKey, onChanged, showRenew = true }: {
   client: DaemonClient;
   connection: ProviderConnection;
   onInstall?(): void;
   onSignIn?(): void;
   onSetKey?(): void;
+  showRenew?: boolean;
   onChanged(connection: ProviderConnection): void;
 }) {
   const r = connection.ready;
@@ -748,13 +755,13 @@ export function ReadyNote({ client, connection, onInstall, onSignIn, onSetKey, o
       {r.action === "install" && act("Install", onInstall)}
       {r.action === "sign_in" && act("Sign in", onSignIn)}
       {r.action === "set_key" && act("Set key", onSetKey)}
-      {r.action === "renew" && connection.cloud && <RenewLogin client={client} provider={connection.provider} route={connection.cloud} onSignedIn={() => void client.providerConnection(connection.provider).then(onChanged, () => undefined)} />}
+      {showRenew && r.action === "renew" && connection.cloud && !connection.managed && <RenewLogin client={client} provider={connection.provider} route={connection.cloud} onSignedIn={() => void client.providerConnection(connection.provider).then(onChanged, () => undefined)} />}
       {r.action === "sign_out" && <CodexSignOut client={client} onDone={onChanged} />}
     </div>
   );
 }
 
 /* The cloud login's sign-in alone, for Renew login on a row already set up. */
-export function RenewLogin({ client, provider, route, openUrl = openExternal, onSignedIn }: { client: DaemonClient; provider: string; route: string; openUrl?: OpenUrl; onSignedIn?(): void }) {
-  return <CloudSignIn client={client} provider={provider} route={route} openUrl={openUrl} save={async () => true} label="Renew login" onSignedIn={onSignedIn} />;
+export function RenewLogin({ client, provider, route, openUrl = openExternal, onSignedIn, onBusy }: { client: DaemonClient; provider: string; route: string; openUrl?: OpenUrl; onSignedIn?(): void; onBusy?(busy: boolean): void }) {
+  return <CloudSignIn client={client} provider={provider} route={route} openUrl={openUrl} save={async () => true} label="Renew login" onSignedIn={onSignedIn} onBusy={onBusy} />;
 }
