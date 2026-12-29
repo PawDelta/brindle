@@ -676,12 +676,14 @@ _YES_NO_TOO = re.compile(_CLAUSE + _VERB_FIRST, re.I)
 # Outside a question a clause can start so and ask nothing ("SQLite: is one file"), unless its subject follows.
 _YES_NO = re.compile(rf"^\W*{_VERB_FIRST}|{_CLAUSE}{_VERB_FIRST}\s+(?:I|we|you|it|this|that|they)\b"
                      r"|\b(?:want|like)\s+me\s+to\b", re.I)
-# An answer with a clause that gives leave, whatever the question looked like: no Which, What, Where
-# or How is answered so. "The Yes option" only names one.
-_ASSENT = re.compile(r"""(?:^|[^\w\s'"‘’“”]|\n|\b(?:and|but|so|then)\b)\s*
-    (?:(?:I|I['’]d|I['’]ll|say|please|just|also|then|well|oh)\s+)*
-    (?:yes|yep|yeah|yup|ok(?:ay)?|sure|fine|go\s+ahead|do\s+(?:it|so|that)|please\s+do|approved?|confirm(?:ed)?|proceed)\b
-""", re.I | re.X)
+# Words that give leave, wherever they stand in an answer and whatever the question looked like: no
+# Which, What, Where or How is answered so. Wide on purpose, as above; "sure" and "fine" only where a
+# clause starts, since "SQLite is fine" is a preference.
+_ASSENT = re.compile(r"""\b(?:yes|yep|yeah|yup|ok(?:ay)?|go[\s-]+ahead|do\s+(?:it|so|that)|please\s+do|approv\w*|
+    confirm\w*|proceed|permission|feel\s+free|you\s+(?:can|may))\b
+    |(?:^|\n|[^\w\s'"‘’“”]|\b(?:and|but|so|then|also|just|say|well|oh|that['’]s)\b)\s*(?:sure|fine)\b""", re.I | re.X)
+# A label named, not leave given: "the Yes option", "the 'OK' button".
+_LABEL = re.compile(r"""\bthe\s+["'‘“]?\w+["'’”]?\s+(?:option|label|button)\b""", re.I)
 
 
 def is_choice(question: str) -> bool:
@@ -710,7 +712,7 @@ def remember_answer(db: DB, repo_key: str, question: str, answer: str, *, sessio
     safe = [kb._safe_text(text) for text in (question, answer)]
     if all(safe):
         owner = signin_pause.recorded_identity(session) if session else None
-        if _ASSENT.search(answer) or (owner is None and signin_pause._read_state() is None):
+        if _ASSENT.search(_LABEL.sub("", answer)) or (owner is None and signin_pause._read_state() is None):
             choice = False    # leave for an action, or whose it is can't be told
         # The answer is kept in the same step that settles its question.
         with (nullcontext(db.conn) if db.conn.in_transaction else db.tx()) as c:

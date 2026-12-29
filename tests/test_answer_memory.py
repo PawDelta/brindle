@@ -138,6 +138,8 @@ SPARE = "The one on the spare disk"   # says nothing of leave, so only the quest
     *(pytest.param(text, [True], text, True, SPARE, marks=pytest.mark.variant(why)) for text, why in LEAVE),
     pytest.param(FORMAT, [True], FORMAT, True, "The spare one. Yes, go ahead",
                  marks=pytest.mark.variant("leave no reading of the question shows, but the answer gives")),
+    pytest.param(FORMAT, [True], FORMAT, True, "The spare one. You have my okay to proceed",
+                 marks=pytest.mark.variant("the same, but the clause giving it opens with its subject")),
     pytest.param(FORMAT, [True], FORMAT, False, SPARE,
                  marks=pytest.mark.variant("an unlisted action, undeclared now: reuse must be opted into")),
     pytest.param(FORMAT, [False], FORMAT, True, SPARE,
