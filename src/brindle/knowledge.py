@@ -650,7 +650,6 @@ def replay_chunks(db: DB, task_id: str) -> str:
 # -- the person's answers ---------------------------------------------------------
 
 ANSWER_CHARS = 2000    # each of a kept question and its answer is cut here
-CANDIDATES = 8         # the closest earlier questions, all answer_reuse's model reads
 # How alike two questions' words are (cosine) for the model to be asked
 # whether they are the same question. Low: it only decides what is read.
 RELATED = 0.3
@@ -726,10 +725,11 @@ def remember_answer(db: DB, repo_key: str, question: str, answer: str, *, sessio
 
 def related_answers(db: DB, repo_key: str, question: str) -> list[dict]:
     """The person's answers, in any repo, to questions worded like ``question``:
-    the closest few, newest first, as ``{question, answer, reported, ts, here,
-    repo, usable, earlier}``. ``here``: given in ``repo_key``. Only the newest
-    answer to one same question in one repo counts; ``earlier`` has the
-    different ones it replaced there. One that may be leave for an action isn't
+    newest first, as ``{question, answer, reported, ts, score, here, repo,
+    usable, earlier}``. ``score``: how alike the questions' words are.
+    ``here``: given in ``repo_key``. Only the newest answer to one same
+    question in one repo counts; ``earlier`` has the different ones it replaced
+    there. One that may be leave for an action isn't
     ``usable``: it can only replace an older answer. Those from an identity's
     session are left out unless that identity is verified to be the one signed
     in now."""
@@ -745,7 +745,7 @@ def related_answers(db: DB, repo_key: str, question: str) -> list[dict]:
 
     asked, words = terms(question), question.split()
     locked = cache(partial(identity_lock.locked_owner, fresh=True))
-    found: dict[tuple, tuple[float, dict]] = {}
+    found: dict[tuple, dict] = {}
     for row in db.conn.execute("SELECT repo_key, payload, session, ts FROM kb_events WHERE kind = ?"
                                " ORDER BY ts DESC, rowid DESC", (ANSWER,)):
         past = json.loads(row["payload"])
@@ -757,15 +757,14 @@ def related_answers(db: DB, repo_key: str, question: str) -> list[dict]:
         if locked((row["session"] and signin_pause.recorded_identity(row["session"])) or past["owner"]):
             continue
         if newer := found.get((row["repo_key"], *same)):
-            if past["answer"] not in (newer[1]["answer"], *newer[1]["earlier"]):
-                newer[1]["earlier"].append(past["answer"])
+            if past["answer"] not in (newer["answer"], *newer["earlier"]):
+                newer["earlier"].append(past["answer"])
             continue
-        found[(row["repo_key"], *same)] = score, {
+        found[(row["repo_key"], *same)] = {
             "question": past["question"], "answer": past["answer"], "reported": past["reported"], "ts": row["ts"],
-            "here": row["repo_key"] == repo_key, "repo": row["repo_key"], "earlier": [],
+            "score": score, "here": row["repo_key"] == repo_key, "repo": row["repo_key"], "earlier": [],
             "usable": past["choice"] and is_choice(past["question"])}
-    closest = sorted(found, key=lambda key: found[key][0], reverse=True)[:CANDIDATES]
-    return [past for key, (_, past) in found.items() if key in closest]
+    return list(found.values())
 
 
 def answer_line(a: dict) -> str:

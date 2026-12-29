@@ -31,17 +31,18 @@ Enter to select · ↑/↓ to navigate · Esc to cancel
 @pytest.fixture(autouse=True)
 def judge(monkeypatch):
     """The model, which finds every earlier answer the same question's, harmless and this repo's.
-    ``verdict`` and ``varies`` change its judgment, ``reply`` (called) the whole reply; ``read``
-    has what each call was given."""
-    model = SimpleNamespace(verdict={}, varies=False, reply=None, read=[])
+    ``verdict`` and ``varies`` change its judgment, ``about`` that of one answer, ``reply`` (called)
+    the whole reply; ``during`` runs while it judges; ``read`` has what each call was given."""
+    model = SimpleNamespace(verdict={}, about={}, varies=False, reply=None, during=lambda: None, read=[])
 
     def ask(binary, name, prompt, cwd, env, **kwargs):
         model.read.append(json.loads(prompt))
+        model.during()
         if model.reply:
             return model.reply()
         return json.dumps({"varies": model.varies, "answers": [
-            {"n": a["n"], "same": True, "kind": "repo", "safe": True, **model.verdict}
-            for a in model.read[-1]["answers"]]})
+            {"n": a["n"], "same": True, "applies": True, "kind": "repo", "safe": True, **model.verdict,
+             **model.about.get(a["answer"], {})} for a in model.read[-1]["answers"]]})
     monkeypatch.setattr(model_access, "ask", ask)
     return model
 
@@ -154,6 +155,8 @@ def fails():
                  marks=pytest.mark.variant("alike in words but another question")),
     pytest.param("here", {"verdict": {"safe": False}}, False,
                  marks=pytest.mark.variant("acting on it could do harm the word screen missed")),
+    pytest.param("here", {"varies": None}, False,
+                 marks=pytest.mark.variant("a verdict that would allow it, but malformed")),
     pytest.param("here", {"reply": fails}, False, marks=pytest.mark.variant("the model timed out")),
     pytest.param("here", {"reply": lambda: None}, False, marks=pytest.mark.variant("the model call failed")),
     pytest.param("here", {"reply": lambda: "Yes, reuse it."}, False, marks=pytest.mark.variant("not a verdict")),
@@ -180,7 +183,7 @@ def test_an_answer_is_reused_only_where_the_model_says_it_holds(db, repo, monkey
     assert len(cards(db, repo, boss)) == (0 if reused else 1)
 
 
-def test_a_later_answer_replaces_the_earlier_one_where_it_applies(db, judge):
+def test_a_later_answer_replaces_the_earlier_one_where_it_applies(db, monkeypatch, judge):
     def remember(repo, question, answer, choice=True):
         knowledge.remember_answer(db, repo, question, answer, choice=choice)
 
@@ -198,10 +201,16 @@ def test_a_later_answer_replaces_the_earlier_one_where_it_applies(db, judge):
     remember("a", "Where do we keep the response cache, in which database?", "DuckDB")
     assert settled("a") == "DuckDB"   # reworded, so only the model can tell it is the same question
 
-    judge.reply = lambda: remember("a", QUESTION, "Postgres") or json.dumps({"varies": False, "answers": [
-        {"n": a["n"], "same": True, "kind": "repo", "safe": True} for a in judge.read[-1]["answers"]]})
+    judge.about = {"DuckDB": {"applies": False}}
+    assert settled("a") is None   # no longer an option: the one it replaced isn't revived
+    judge.about = {}
+    with monkeypatch.context() as m:   # the older, closer question fills what the model can be shown
+        m.setattr(answer_reuse, "CANDIDATES", 1)
+        assert settled("a") is None
+
+    judge.during = lambda: remember("a", QUESTION, "Postgres")
     assert settled("a") is None   # answered again while the model was judging
-    judge.reply = None
+    judge.during = lambda: None
     remember("a", QUESTION, "Yes, go ahead", choice=False)
     assert settled("a") is None   # not reusable itself, and what it replaced isn't either
 
