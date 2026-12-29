@@ -4,13 +4,14 @@ import time
 
 import pytest
 
-from brindle import agents, autopilot, inbox as claude_inbox, knowledge, mcp_server, tmux, visuals, wake, workspaces
+from brindle import agents, autopilot, inbox as claude_inbox, mcp_server, tmux, visuals, wake, workspaces
 from brindle.daemon import routes_actions, routes_visuals
 from brindle.db import Agent
 from brindle.service import inbox
 
 QUESTION = "Which database should the response cache use?\nOptions: Redis (a server to run), SQLite (one file)."
 RELATED = "Should the new response cache live in a SQLite database or in Redis?"
+SECRET = "ghp_" + "a1B2" * 9
 MENU = """\
 Which database should the response cache use? Options: Redis (a server to run), SQLite (one file).
 
@@ -76,7 +77,7 @@ def answer(db, repo, monkeypatch, boss: Agent, how: str) -> None:
             routes_visuals.answer(db, {"id": shown["id"]}, {"rev": shown["rev"], "option": "b"})
         else:
             routes_actions.inbox_action(db, {"id": boss.id, "action": "answer"},
-                                        {"text": "SQLite, one file is simpler", "request_id": card.request_id})
+                                        {"text": f"SQLite, one file is simpler {SECRET}", "request_id": card.request_id})
 
 
 @pytest.mark.parametrize("how", [
@@ -95,7 +96,7 @@ def test_a_related_question_gets_the_earlier_answer_and_raises_no_card(db, repo,
 
     later = session("later")   # another session in the repo
     reply = mcp_server.need_user(RELATED)
-    assert "SQLite" in reply.split("they answered")[1]
+    assert "SQLite" in reply.split("they answered")[1] and SECRET not in reply
     assert cards(db, repo, later) == [] and db.get_autopilot(later.id).state == "running"
 
     if how == "inbox":
@@ -107,7 +108,8 @@ def test_a_related_question_gets_the_earlier_answer_and_raises_no_card(db, repo,
 
 
 @pytest.mark.parametrize("first, declared, second, asks_leave", [
-    ("Which database holds the stale response cache?", False, "Delete the stale response cache database?", False),
+    pytest.param("Which database holds the stale response cache?", False, "Delete the stale response cache database?",
+                 False, marks=pytest.mark.variant("a related answer must not stand in for leave to delete")),
     pytest.param("Delete the stale response cache database?", False, "Which database holds the stale response cache?",
                  False, marks=pytest.mark.variant("a yes to one action must not be handed on as an answer")),
     pytest.param("Is the stale response cache database finished with?", True,
@@ -126,11 +128,3 @@ def test_an_earlier_answer_never_authorizes_an_action(db, repo, session, first, 
     assert mcp_server.need_user(second, approval=asks_leave).startswith("Noted")
     assert [c.detail for c in cards(db, repo, boss)] == [second]
 
-
-def test_a_secret_in_an_answer_is_not_kept(db, repo, session):
-    boss = session("boss")
-    mcp_server.need_user(QUESTION)
-    secret = "ghp_" + "a1B2" * 9
-    inbox.answer_question(db, boss.id, f"SQLite, and here is {secret}")
-    [kept] = knowledge.related_answers(db, knowledge.repo_key(repo), QUESTION)
-    assert "SQLite" in kept["answer"] and secret not in kept["answer"]
