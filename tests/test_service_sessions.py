@@ -136,21 +136,27 @@ def test_continue_by_id_finds_a_session_in_another_workspace(db, repo, monkeypat
     ws = workspaces.adopt_root(db, str(repo))
     other = workspaces.checkout_for_target(db, str(repo), "feat/elsewhere")
     add(db, other, "faraway", status=status)
-    resumed = []
+    pulled = []
     monkeypatch.setattr(agents, "is_alive", lambda a, panes=None: True)
     monkeypatch.setattr(agents, "pane_owners", lambda db_, panes=None, **kw: {"%faraway": pane_owner})
-    monkeypatch.setattr(agents, "resume", lambda db_, rid, **kw: resumed.append(rid) or [])
+    monkeypatch.setattr(agents, "resume", lambda *a, **kw: [])
+    monkeypatch.setattr(svc, "pull_main", lambda db_, home: pulled.append(home.id) or [])
     got = svc.continue_(db, ws, "far")
     assert got.state == state and got.root.id == "faraway" and got.workspace.id == other.id
-    assert resumed == ["faraway"]
+    if status == "failed":
+        assert pulled == [other.id]
 
 
-def test_continue_elsewhere_resumes_paused_worker(db, repo, monkeypatch):
+@pytest.mark.parametrize("worker_status", [
+    "paused",
+    pytest.param("failed", marks=pytest.mark.variant("A failed worker must not trigger a merge under its live supervisor")),
+])
+def test_continue_elsewhere_resumes_paused_worker(db, repo, monkeypatch, worker_status):
     ws = workspaces.adopt_root(db, str(repo))
     other = workspaces.checkout_for_target(db, str(repo), "feat/elsewhere")
     add(db, other, "faraway", status="idle")
     db.add_agent(Agent("worker", other.id, "developer", "claude", "faraway", "assign",
-                       "paused", "%worker", None, time.time(), time.time()))
+                       worker_status, "%worker", None, time.time(), time.time()))
     launched, pulled = [], []
     monkeypatch.setattr(agents, "is_alive", lambda a, panes=None: a.id == "faraway")
     monkeypatch.setattr(agents, "pane_owners", lambda db_, panes=None, **kw: {"%faraway": "faraway"})
@@ -164,13 +170,14 @@ def test_continue_elsewhere_resumes_paused_worker(db, repo, monkeypatch):
     assert pulled == []
 
 
-def test_continue_command_attaches_to_the_sessions_own_workspace(db, repo, monkeypatch):
+@pytest.mark.parametrize("state", ["running", "recovered"])
+def test_continue_command_attaches_to_the_sessions_own_workspace(db, repo, monkeypatch, state):
     ws = workspaces.adopt_root(db, str(repo))
     other = workspaces.checkout_for_target(db, str(repo), "feat/elsewhere")
     root = add(db, other, "faraway")
     attached = []
     monkeypatch.setattr(svc, "continue_workspace", lambda *a: ws)
-    monkeypatch.setattr(svc, "continue_", lambda *a, **kw: svc.Continued("running", root, other))
+    monkeypatch.setattr(svc, "continue_", lambda *a, **kw: svc.Continued(state, root, other))
     monkeypatch.setattr(cli, "DB", lambda: db)
     monkeypatch.setattr(cli, "_check_updates", lambda *a: None)
     monkeypatch.setattr(cli, "_attach", lambda ws_, window=None: attached.append(ws_.id))

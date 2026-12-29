@@ -99,7 +99,7 @@ class Started:
 
 @dataclass
 class Continued:
-    """``state``: "recovered" (a live session's failed agents restarted),
+    """``state``: "recovered" (a live session's agents restarted),
     "running" (nothing paused; ``root`` is still running) or "resumed"."""
     state: str
     root: Agent
@@ -947,7 +947,7 @@ def continue_(db: DB, ws: Workspace, session_id: str | None = None, *,
         session_switch.check_ready_to_resume(db, live.id)
         home = db.get_workspace(live.workspace_id)
         # A healthy session elsewhere must not have main merged under its running chat.
-        if home and not (elsewhere and not live_needs_recovery):
+        if home and (not elsewhere or live.status == "failed"):
             pull_main(db, home)
         resumed = agents.resume(db, live.id, recovery_env=recovery_env)
         clear_credentials_block(db, live.id)
