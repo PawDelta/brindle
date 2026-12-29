@@ -1963,8 +1963,8 @@ def resolve_profile(db: DB, caller_id: str, repo_root: str, requested: str | Non
 
 
 # agent_marks: [occurrence, scope, memory] of the open question; ``memory`` (need_user's) is
-# {"repo": the repo_key its answer is kept for (None: it couldn't be told), "root": the asker's
-# repo_root, to tell it by then, "choice": whether that may be reused, "note": why it is asked again}.
+# {"asked_in": the repo_key of the asker's repo, which its answer is kept for (None: it couldn't be
+# told), "choice": whether that may be reused, "note": why it is asked again}.
 _ACTIVE_QUESTION = "inbox-active-question"
 # agent_marks: the question a chat message released, with the person's words since ("partial": not
 # all of them) and whose session it was ("owner"), until the agent says which question they answered
@@ -2009,15 +2009,9 @@ def _remember_answer(db: DB, root_id: str, question: str | None, answer: str | N
                      *, reported: bool = False) -> None:
     """Keep ``answer`` (None: there was none; empty: what it was isn't known,
     which still replaces an older one) for the repo the question was asked in."""
-    root = db.get_agent(root_id)
-    ws = db.get_workspace(root.workspace_id) if root else None
-    if ws is None or not question or answer is None:
-        return
-    checkout = str(Path(memory.get("root") or ws.repo_root).resolve())
-    repo = memory.get("repo") or knowledge.known_repo_key(checkout)
-    knowledge.remember_answer(db, repo or checkout, question, answer, session=root_id,
-                              choice=bool(memory.get("choice")), reported=reported,
-                              unresolved=None if repo else checkout)
+    if question and answer is not None:
+        knowledge.remember_answer(db, memory.get("asked_in"), question, answer, session=root_id,
+                                  choice=bool(memory.get("choice")), reported=reported)
 
 
 def _question_asker_live(db: DB, root_id: str, asked_by: str | None) -> bool:

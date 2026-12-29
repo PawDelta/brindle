@@ -324,11 +324,13 @@ def test_a_reply_in_a_session_adopted_since_is_not_the_adopters(db, repo, sessio
 
 def test_a_workers_answers_belong_to_the_repo_it_works_in(db, repo, tmp_path, monkeypatch, session):
     boss = session("boss")
-    web = tmp_path / "web"   # a second repo of boss's session
-    web.mkdir()
-    sh("git init -q -b main && git commit -q --allow-empty -m init", web)
-    ws = workspaces.create(db, str(web), "feat/web").workspace
-    db.add_agent(Agent("worker", ws.id, "developer", "claude", boss.id, "assign", "processing", "", None, time.time()))
+    web, clone = tmp_path / "web", tmp_path / "clone"   # a second repo of boss's session, and another clone of it
+    for checkout, worker in ((web, "worker"), (clone, "twin")):
+        checkout.mkdir()
+        sh("git init -q -b main && git commit -q --allow-empty -m init", checkout)
+        ws = workspaces.create(db, str(checkout), "feat/web").workspace
+        db.add_agent(Agent(worker, ws.id, "developer", "claude", boss.id, "assign", "processing", "", None,
+                           time.time()))
 
     def ask(agent_id: str, **kwargs) -> str:
         monkeypatch.setenv("BRINDLE_AGENT_ID", agent_id)
@@ -341,17 +343,24 @@ def test_a_workers_answers_belong_to_the_repo_it_works_in(db, repo, tmp_path, mo
     inbox.answer_question(db, boss.id, "SQLite")
     assert "SQLite" in ask("worker") and "Redis" in ask("boss")
 
-    sh("git remote add origin https://github.com/acme/web.git", web)   # now known by its remote
+    for checkout in (web, clone):   # now known by its remote
+        sh("git remote add origin https://github.com/acme/web.git", checkout)
     ask("worker")
     inbox.answer_question(db, boss.id, "SQLite")
-    assert "SQLite" in ask("worker")
+    assert "SQLite" in ask("worker") and "SQLite" in ask("twin")
     read = spawn.read
     with monkeypatch.context() as m:   # git can't say which repo that is, from the question to its answer
         m.setattr(spawn, "read", lambda argv, **kw: fails() if "remote.origin.url" in argv else read(argv, **kw))
         assert ask("worker").startswith("Noted")
         inbox.answer_question(db, boss.id, "DuckDB")
-    assert "Redis" in ask("boss")              # not taken for one about boss's repo
-    assert ask("worker").startswith("Noted")   # and what it replaced isn't revived
+    # It could have replaced the answer of any repo, whatever git says of that checkout by now.
+    web_key, boss_key = knowledge.repo_key(web), knowledge.repo_key(repo)
+    assert answer_reuse.settled(db, web_key, QUESTION) is None
+    sh("git remote set-url origin https://github.com/acme/elsewhere.git", web)
+    assert ask("twin").startswith("Noted")
+    inbox.answer_question(db, boss.id, "Postgres")
+    assert "Postgres" in ask("twin")   # until it is answered there again
+    assert answer_reuse.settled(db, boss_key, QUESTION) is None
 
 
 LONG = "one file is simpler, " * 150
