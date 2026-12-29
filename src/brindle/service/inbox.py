@@ -777,7 +777,21 @@ def items(db: DB, repo_root: str | None, panes: dict[str, bool] | None = None,
                and not (i.kind == "waiting" and i.agent_id in replaced_waits)]
     if (not scoped or me is not None) and (me is None or signin is not None):
         visible = _related_items(db, visible, me, signin=signin, org=expected_org)
+    visible = [_with_earlier_answer(db, i, menu_bindings, visual_questions) for i in visible]
     return _with_session_context(db, visible, askers) + _media_items(hidden)
+
+
+def _with_earlier_answer(db: DB, item: InboxItemDTO, menus: dict[tuple[str, str], tuple[str, str]],
+                         visual_questions: dict[str, tuple[str, str]]) -> InboxItemDTO:
+    """The card that asks a need_user question (its own, its menu's or its
+    visual's) also says why the person's related earlier answer didn't settle it."""
+    binding = None
+    if item.kind == "visual":
+        binding = visual_questions.get(item.visual_id)
+    elif item.kind == "question" and item.agent_id and item.request_id:
+        binding = menus.get((item.agent_id, item.request_id)) if item.choices else (item.agent_id, item.request_id)
+    note = autopilot.asked_again(db, *binding) if binding else None
+    return item.model_copy(update={"detail": f"{item.detail or ''}\n\n{note}"}) if note else item
 
 
 def _one_sign_in_each(db: DB, items: list[InboxItemDTO]) -> list[InboxItemDTO]:
@@ -1224,7 +1238,7 @@ def answer_question(db: DB, agent_id: str, text: str, request_id: str | None = N
             raise ServiceError("conflict", "that question is no longer waiting for this answer", 409)
         occurrence, asked_by = question
         status = agents.send_answer(db, agent_id, text, asked_by, typed=typed)
-        autopilot.settle_question(db, agent_id, occurrence)
+        autopilot.settle_question(db, agent_id, occurrence, answer=text)
     return {"status": status}
 
 
@@ -1292,7 +1306,7 @@ def choose_answer(db: DB, agent_id: str, token: str, choice: str | None = None, 
             raise ServiceError("conflict", "the agent's pane is gone", 409) from e
         db.finish_pane_question(fresh, menu.token(None))
         if binding:
-            autopilot.settle_question(db, *binding)
+            autopilot.settle_question(db, *binding, answer=text if choice is None else dict(menu.choices)[choice])
     return {"status": "chosen", "choice": key}
 
 

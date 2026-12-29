@@ -18,6 +18,7 @@ import re
 import subprocess
 import time
 import uuid
+from contextlib import nullcontext
 from pathlib import Path
 
 from brindle import bus, spawn
@@ -40,6 +41,10 @@ CLASH = "clash"
 # A coordinator event records one of its actions, a wake or an undo
 # (brindle.coordinator); no projection reads it.
 COORDINATOR = "coordinator"
+# An answer event keeps a need_user question with the person's answer; no
+# projection reads it (related_answers does). Not a decision: it binds no
+# worker's brief and is never shared to the Library.
+ANSWER = "answer"
 
 
 def repo_key(repo_root: str | Path, *, budget: float = GIT_TIMEOUT) -> str:
@@ -635,6 +640,86 @@ def replay_chunks(db: DB, task_id: str) -> str:
         found = kb._chunks_where(db, row["repo_key"], "c.id = ?", [item_id]) if row else []
         hits += [h for h in found if kb.content_hash(h["text"]) == digest]
     return _chunks_block(hits)[0]
+
+
+# -- the person's answers ---------------------------------------------------------
+
+ANSWER_CHARS = 2000    # each of a kept question and its answer is cut here
+ANSWERS_SHOWN = 3
+# How alike two questions' words are (cosine) for one's answer to be worth
+# reading before asking the other.
+RELATED = 0.4
+# Questions whose answer could let an agent destroy something, reach outside
+# this machine or touch security. Wide on purpose: a false match only asks.
+_PERSON_ONLY = re.compile(r"""\b(?:
+    delet|remov|drop(?:ped|ping)?\b|wip(?:e|ing)|eras|purg|destr[ou]|overwrit|discard|truncat|reset|revert|forc(?:e|ing)|prun|
+    uninstall|clean(?:ing)?[ -]?up|get(?:ting)?\ rid|kill|abandon|roll(?:ing)?[ -]?back|irrevers|rm\b|
+    push|publish|post(?:s|ed|ing)?\b|send|sent\b|e-?mail|announc|merg|deploy|releas|ship|shar(?:e|ing)|upload|submit|
+    (?:open|creat|clos|rais)\w*\ (?:\w+\ ){0,2}(?:prs?\b|pull\ request|issue)|invit|pay(?:s|ing|ment|ments)?\b|buy|purchas|spend|charg|refund|billing|subscri|prod(?:uction)?\b|public|
+    secret|passw|passphrase|credential|rotat|(?:api|auth|bearer|refresh|github)[ -]token|(?:api|ssh|signing|private|access)[ -]key|log[ -]?in\b|sign(?:ing)?[ -]?in\b|
+    permission|access|authori[sz]|authent|oauth|grant|allow|approv|bypass|disabl|sandbox|secur|certificate|encrypt|
+    sudo|admin|expos|vulnerab|firewall
+)""", re.I | re.X)
+
+
+def person_only(question: str) -> bool:
+    """Whether ``question`` may ask leave for something destructive,
+    outward-facing or security-related, which no earlier answer gives."""
+    return _PERSON_ONLY.search(question) is not None
+
+
+def remember_answer(db: DB, repo_key: str, question: str, answer: str, *, session: str | None = None,
+                    approval: bool = False, reported: bool = False) -> None:
+    """Keep the person's ``answer`` to ``question`` for ``repo_key``, secrets
+    redacted. ``approval``: it gave leave for one action, so it is never
+    reused. ``reported``: the words are the agent's account of the answer."""
+    from brindle import kb
+
+    safe = [kb._safe_text(text) for text in (question, answer)]
+    if all(safe):
+        # The answer is kept in the same step that settles its question.
+        with (nullcontext(db.conn) if db.conn.in_transaction else db.tx()) as c:
+            _write(c, repo_key, ANSWER, {"question": safe[0][:ANSWER_CHARS], "answer": safe[1][:ANSWER_CHARS],
+                                         "approval": approval, "reported": reported}, session=session)
+
+
+def related_answers(db: DB, repo_key: str, question: str) -> list[dict]:
+    """The person's answers in ``repo_key`` to questions like ``question``, the
+    closest few, newest first: ``{question, answer, reported, ts}``. Only the
+    newest answer to one same question counts. Answers that gave leave for an
+    action, or came from another identity's session, are left out."""
+    from brindle import identity_lock, inbox_related
+
+    terms, words = inbox_related._terms(question), question.split()
+    found, seen = [], set()
+    for row in db.conn.execute("SELECT payload, session, ts FROM kb_events WHERE repo_key = ? AND kind = ?"
+                               " ORDER BY ts DESC, rowid DESC", (repo_key, ANSWER)):
+        past = json.loads(row["payload"])
+        same = tuple(past["question"].split())
+        if same in seen:
+            continue
+        seen.add(same)
+        theirs = inbox_related._terms(past["question"])
+        shared = len(terms & theirs)
+        score = 1.0 if list(same) == words else (
+            shared / (len(terms) * len(theirs)) ** 0.5 if shared >= 2 else 0.0)
+        if score < RELATED or past["approval"] or person_only(past["question"]):
+            continue
+        if row["session"] and identity_lock.locked_by(row["session"]):
+            continue
+        found.append((score, {**past, "ts": row["ts"]}))
+    closest = sorted(found, key=lambda f: f[0], reverse=True)[:ANSWERS_SHOWN]
+    return sorted((past for _, past in closest), key=lambda past: past["ts"], reverse=True)
+
+
+def answers_block(answers: list[dict]) -> str:
+    """``answers`` one line each, their words quoted so none reads as brindle's own."""
+    def q(text: str) -> str:
+        return json.dumps(text, ensure_ascii=False)
+
+    return "\n".join(
+        f"- {time.strftime('%Y-%m-%d', time.localtime(a['ts']))}: asked {q(a['question'])}, they answered "
+        f"{q(a['answer'])}" + (" (as the asking agent reported it)" if a["reported"] else "") for a in answers)
 
 
 def export_markdown(db: DB, repo_key: str) -> str:

@@ -10475,7 +10475,8 @@ def _handle_hook(db: DB, agent_id: str, event: str, payload: dict) -> dict | Non
                 active_ping.note_supervisor_prompt(db, agent)
             from brindle import autopilot as pilot
 
-            pilot.user_spoke(db, agent)
+            # A prompt carrying brindle's delivery isn't all the person's words.
+            pilot.user_spoke(db, agent, None if carries_delivery else prompt)
             from brindle import visual_offers
 
             # A prompt carrying brindle's delivery isn't all the person's words: it answers no visual.

@@ -677,7 +677,7 @@ def test_person_typing_mid_paste_stops_it_and_message_goes_in_once_later(db, ws,
     db.update_agent("a1", provider="antigravity" if agy else "claude")
     monkeypatch.setattr(antigravity, "_flush_soon", lambda *a, **k: None)
     spoke = []
-    monkeypatch.setattr(autopilot, "user_spoke", lambda db_, a: spoke.append(a.id))
+    monkeypatch.setattr(autopilot, "user_spoke", lambda db_, a, words=None: spoke.append(a.id))
     db.enqueue("a1", "WORKER REPORT", None)
     s = {"composer": "", "typed": time.time() - 60, "at": typed_after}   # their client, idle a minute
     submitted = []

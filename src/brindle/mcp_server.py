@@ -2996,26 +2996,57 @@ def wait_on(pid: int | None = None, until: float | None = None, note: str = "",
 
 
 @mcp.tool()
-def need_user(question: str = "", answered: bool = False) -> str:
+def need_user(question: str = "", answered: bool = False, answer: str = "", approval: bool = False,
+              why_ask_again: str = "") -> str:
     """Autopilot: a step is blocked on something only the user can resolve (a
     decision, a denied action, an external job stuck on them). Ask them the
     question right after calling this, then keep working on whatever doesn't
     depend on it; brindle reminds you of the open question instead of pushing
-    you on. Call again with answered=true once they've answered."""
+    you on.
+
+    question must be readable by someone who hasn't seen this chat: the
+    question itself on its first line, then its context (what you are doing,
+    what you found, why it matters) and every option, each with what choosing
+    it means, and your pick. Name things in full: no "option 2", "as above" or
+    bare ids.
+
+    The user's answers are kept for this repo. If they already answered
+    something related, no card is raised and you get those answers: apply
+    them. If they don't settle it, call again with the same question and
+    why_ask_again, the reason they don't apply, which the card shows.
+
+    approval=true: a yes would let you do something destructive (delete,
+    overwrite, discard), outward-facing (push, publish, send, deploy, spend) or
+    security-related (credentials, permissions, access). That is always asked:
+    an earlier answer never authorizes it.
+
+    Call again with answered=true once they've answered, so the answer is
+    kept; answer: what they chose and why, in their words, for when they
+    didn't type it into this chat or the Inbox (a menu in your own CLI)."""
     db = DB()
     found = _session(db)
     if isinstance(found, str):
         return found
     asker = os.environ.get("BRINDLE_AGENT_ID") or found[0]
     if answered:
-        if not autopilot.answered(db, found[0], asked_by=asker):
+        if not autopilot.answered(db, found[0], asked_by=asker, answer=answer):
             if autopilot.inbox_question(db, found[0], asked_only=True) is None:
                 return "There is no open question to acknowledge."
             return "The current question belongs to another agent. Ask them to confirm the answer."
         return "Noted: the question is answered and autopilot drives again."
     if not question.strip():
         return "Give the question you need the user to answer, or answered=true once they have."
-    ref = autopilot.need_user(db, found[0], question, ask=True, asked_by=asker)
+    memory = {"repo": knowledge.repo_key(found[1].repo_root), "approval": approval or knowledge.person_only(question)}
+    if not memory["approval"] and autopilot.repeated_inbox_question(db, found[0], question) is None:
+        if earlier := knowledge.answers_block(knowledge.related_answers(db, memory["repo"], question)):
+            why = knowledge._one_line(why_ask_again, 500)
+            if not why:
+                return ("Not asked, no card was raised: the user already answered something related in this repo "
+                        f"(newest first).\n{earlier}\nIf these settle your question, apply them and carry on. If "
+                        "not, call need_user again with the same question and why_ask_again. They authorize nothing "
+                        "destructive, outward-facing or security-related: ask for that with approval=true.")
+            memory["note"] = f"You answered something related before:\n{earlier}\nWhy that doesn't settle this: {why}"
+    ref = autopilot.need_user(db, found[0], question, ask=True, asked_by=asker, memory=memory)
     if ref is None:
         if active := autopilot.repeated_inbox_question(db, found[0], question):
             ref, owner = active
