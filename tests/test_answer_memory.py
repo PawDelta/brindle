@@ -141,7 +141,8 @@ def fails():
 
 
 @pytest.mark.parametrize("asked_in, judged, reused", [
-    ("elsewhere", {"verdict": {"kind": "standing"}}, True),
+    pytest.param("elsewhere", {"verdict": {"kind": "standing"}}, True,
+                 marks=pytest.mark.variant("a lasting preference is found and reused in another repo")),
     pytest.param("elsewhere", {}, False, marks=pytest.mark.variant("a choice for one repo stays in it")),
     pytest.param("elsewhere", {"verdict": {"kind": "standing"}, "varies": True}, False,
                  marks=pytest.mark.variant("a preference that has varied holds only where it was given")),
