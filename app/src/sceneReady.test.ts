@@ -5,12 +5,22 @@ import { failSession, failedRoutes } from "../shots/failedScenes";
 import { REPO, data } from "../shots/fixtures";
 import { surfaceCard } from "./screens/Session/ProviderSurface";
 
-/* The settings-key scene's own entry (the one preview.tsx runs), over a page whose Claude Code row has a Replace
-   button: a working one opens the key box, an inert one (disabled, or its handler gone) opens nothing. */
-function pageWith(replace: "opens" | "inert") {
-  document.body.innerHTML = '<div data-testid="provider-claude"><button>Replace</button></div>';
-  const row = document.querySelector('[data-testid="provider-claude"]')!;
-  if (replace === "opens") row.querySelector("button")!.addEventListener("click", () => row.appendChild(document.createElement("input")));
+/* The two Settings scenes' own entries (the ones preview.tsx runs), over a row as the page has it: closed, its
+   actions there only once it is opened. A working action shows its result; an inert one shows nothing. */
+function pageWith(provider: "claude" | "codex", action: "opens" | "inert") {
+  const [name, label] = provider === "claude" ? ["Claude Code", "Replace key"] : ["Codex", "Sign in to Codex"];
+  document.body.innerHTML = `<div data-testid="provider-${provider}"><button aria-controls="d" aria-label="Change ${name}"></button></div>`;
+  const row = document.querySelector(`[data-testid="provider-${provider}"]`)!;
+  row.querySelector("button")!.addEventListener("click", () => {
+    const button = document.createElement("button");
+    button.textContent = label;
+    if (action === "opens") {
+      const result = document.createElement(provider === "claude" ? "input" : "div");
+      result.dataset.testid = "sign-in-flow";
+      button.addEventListener("click", () => row.appendChild(result));
+    }
+    row.appendChild(button);
+  }, { once: true });
 }
 
 describe("a screenshot scene's readiness", () => {
@@ -25,14 +35,17 @@ describe("a screenshot scene's readiness", () => {
     document.documentElement.removeAttribute("data-setup-error");
   });
 
-  it("settings-key stays unready when its Replace button exists but opens nothing, and is ready when the key box opens", () => {
-    pageWith("inert");
-    runScene("settings-key", STEPS["settings-key"], document.documentElement, fail);
+  it.each([
+    ["settings-key", "claude", "no key box opened in the Claude Code row"],
+    ["settings-signin", "codex", "the Codex sign-in card not found"],
+  ] as const)("%s opens its row, stays unready when the action does nothing, and is ready when it works", (scene, provider, why) => {
+    pageWith(provider, "inert");
+    runScene(scene, STEPS[scene], document.documentElement, fail);
     expect(document.documentElement.dataset.ready).toBeUndefined();
-    expect(failures).toEqual(["settings-key: no key box opened in the Claude Code row"]);
+    expect(failures).toEqual([`${scene}: ${why}`]);
 
-    pageWith("opens");
-    runScene("settings-key", STEPS["settings-key"], document.documentElement, fail);
+    pageWith(provider, "opens");
+    runScene(scene, STEPS[scene], document.documentElement, fail);
     expect(document.documentElement.dataset.ready).toBe("1");
     expect(failures).toHaveLength(1);
   });
@@ -65,7 +78,7 @@ describe("a screenshot scene's readiness", () => {
   });
 
   it("stays unready after a page error even when the screen looks right", () => {
-    pageWith("opens");
+    pageWith("claude", "opens");
     document.documentElement.dataset.setupError = "TypeError: x is not a function";
     runScene("settings-key", STEPS["settings-key"], document.documentElement, fail);
     expect(document.documentElement.dataset.ready).toBeUndefined();
