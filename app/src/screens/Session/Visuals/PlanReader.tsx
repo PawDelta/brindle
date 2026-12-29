@@ -1995,9 +1995,10 @@ function DesignDocBody({ source, author, teammate: receivedTeammate, plan: recei
   // An updated plan waits on the person: its actions are in the bottom bar.
   const asBuiltWaits = !!asBuiltClient && !readOnly && receivedPlan.comparison?.state === "proposed" && receivedPlan.comparison.version === receivedPlan.version?.version;
   const asBuiltActions = asBuiltWaits && <div ref={setAsBuiltHost} className="contents" />;
+  const backToSession = chrome?.onSession && <button type="button" className={button} onClick={chrome.onSession}>Back to the session</button>;
   const asBuilt = <>
     <AsBuiltRecord version={versions && !teammate ? versions.current.versions?.find((v) => !v.draft && v.version === versions.shown.version) : undefined} nameOf={nameOf} />
-    {!readOnly && <PlanAsBuilt plan={receivedPlan} client={asBuiltClient} busy={busy} actionsHost={asBuiltHost} run={runStep} />}
+    {!readOnly && <PlanAsBuilt plan={receivedPlan} client={asBuiltClient} busy={busy} actionsHost={asBuiltHost} actionsFallback={backToSession} run={runStep} />}
   </>;
   // Approval request controls and Library notices under the plan's status line.
   const gateNotes = (
@@ -2428,12 +2429,12 @@ function DesignDocBody({ source, author, teammate: receivedTeammate, plan: recei
               </> : <>{ownerHere && sendBack}{openInApp}</>}
             </PlanFooterRow>
           ) : plan.state === "approved" ? (
-            <PlanFooterRow status={
+            <PlanFooterRow stacked={asBuiltWaits} status={
               <div role="status" className={planFooterStatusClass} data-testid="plan-next" data-state={unbuilt ? "as-built" : "approved"}>
                 <span className="text-[13px] text-ink">{asBuiltWaits ? "The plan was updated to match the code." : unbuilt ? nothingToBuild : "Follow the work in the session."}</span>
               </div>
             }>
-              {asBuiltActions || (chrome?.onSession && <button type="button" className={button} onClick={chrome.onSession}>Back to the session</button>)}
+              {asBuiltActions || backToSession}
             </PlanFooterRow>
           ) : <PlanFooterRow status={decidedBar}>{(followUp || ended) && sendBack}</PlanFooterRow>}
           {error && !net && <p role="alert" className="m-0 basis-full text-right text-xs text-fail">{error}</p>}

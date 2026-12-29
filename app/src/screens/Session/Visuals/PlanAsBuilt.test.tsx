@@ -114,10 +114,25 @@ describe("simpler flow", () => {
     const approved: unknown[][] = [];
     const revision = { rev: 2, lede: "", sections: [], markdown: "", decisions: [], split: [] };
     const reply = async () => versionReply(shown);
+    let failRead!: (err: Error) => void;
+    const pending = new Promise<DocRevisionComparison>((_, reject) => { failRead = reject; });
+    let ready = ids.length === 1;
     const client = { visuals: async () => [visual], markVisualRead: async () => {}, plan: async () => shown, startPlanDraft: reply, discardPlanDraft: reply,
-      comparePlan: reply, choosePlanDifferences: reply, updatePlanAsBuilt: reply, planAsBuiltChanges: async () => ({ revision, previous: revision, changes: [] }),
+      comparePlan: reply, choosePlanDifferences: reply, updatePlanAsBuilt: reply, planAsBuiltChanges: async () => ready ? { revision, previous: revision, changes: [] } : pending,
       approvePlanAsBuilt: async (...args: unknown[]) => { approved.push(args); return versionReply(shown); } } as unknown as Parameters<typeof PlanReader>[0]["client"];
-    render(<PlanReader client={client} visual={visual} onBack={() => {}} onChanged={() => {}} />);
+    let returned = false;
+    render(<PlanReader client={client} visual={visual} onBack={() => { returned = true; }} onChanged={() => {}} />);
+    const footer = within(await screen.findByTestId("plan-verdict"));
+    if (!ready) {
+      await press(footer.getByRole("button"));
+      expect(returned).toBe(true);
+      returned = false;
+      await act(async () => failRead(new Error("unavailable")));
+      await press(footer.getByRole("button"));
+      expect(returned).toBe(true);
+      ready = true;
+      await press(screen.getByTestId("plan-as-built-reread"));
+    }
     await screen.findByTestId("plan-as-built-changes");
     await press(within(screen.getByTestId("plan-verdict")).getByTestId("plan-as-built-approve"));
     expect(approved).toEqual([["v_plan", 1, 6]]);

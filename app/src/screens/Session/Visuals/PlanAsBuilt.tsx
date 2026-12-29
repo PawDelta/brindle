@@ -25,7 +25,7 @@
 
    Without a `client` (someone who can't act on the plan) the state shows, with no actions. */
 
-import { useEffect, useId, useLayoutEffect, useState } from "react";
+import { useEffect, useId, useLayoutEffect, useState, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import type { DocRevisionComparison, Plan, PlanDifference, PlanVersionAction } from "../../../api/client";
 import { LoadingButton } from "../../../components/LoadingButton";
@@ -44,6 +44,7 @@ export interface PlanAsBuiltProps {
   busy: boolean;
   /* Where the bottom bar takes the actions on an updated plan. */
   actionsHost?: HTMLElement | null;
+  actionsFallback?: ReactNode;
   /* The reader's own way to take a step (PlanReader's runStep): it drops a reply for a plan or
      revision no longer on screen, and shows a refusal. Answers whether it went through. */
   run(step: AsBuiltStep, call: () => Promise<PlanVersionAction>): Promise<boolean>;
@@ -60,7 +61,7 @@ const KINDS: Record<PlanDifference["kind"], string> = { missing: "Missing from t
 const STATES: Record<PlanDifference["state"], string> = { open: "Not decided yet", to_fix: "To fix", accepted: "Accepted", fixed: "Fixed" };
 const differencesOf = (n: number) => `${n} ${n === 1 ? "difference" : "differences"}`;
 
-export function PlanAsBuilt({ plan, client, busy, actionsHost, run }: PlanAsBuiltProps) {
+export function PlanAsBuilt({ plan, client, busy, actionsHost, actionsFallback, run }: PlanAsBuiltProps) {
   const version = plan.version?.version;
   const compared = plan.comparison && plan.comparison.version === version ? plan.comparison : null;
   const differences = compared?.differences ?? [];
@@ -234,7 +235,7 @@ export function PlanAsBuilt({ plan, client, busy, actionsHost, run }: PlanAsBuil
           <DocHistoryComparison key={read.changes.revision.rev} comparison={read.changes} preview />
         </div>
       )}
-      {actions && (actionsHost ? createPortal(actions, actionsHost) : actions)}
+      {actionsHost ? createPortal(actions ?? actionsFallback, actionsHost) : actions}
     </section>
   );
 }
