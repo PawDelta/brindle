@@ -267,7 +267,10 @@ def test_a_worker_with_no_checkout_does_not_hide_paused_sessions(db, repo, monke
     assert got.state == "resumed" and got.root.id == "waiting"
 
 
-@pytest.mark.parametrize("refusal", ["preset", "identity"])
+@pytest.mark.parametrize("refusal", [
+    pytest.param("preset", marks=pytest.mark.variant("A stopped restricted session must not have main merged first")),
+    pytest.param("identity", marks=pytest.mark.variant("Another sign-in is refused by resume only after the merge")),
+])
 def test_continue_merges_nothing_for_a_relaunch_that_is_refused(db, repo, monkeypatch, refusal):
     ws = workspaces.adopt_root(db, str(repo))
     add(db, ws, "held", status="paused")
