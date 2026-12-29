@@ -101,6 +101,12 @@ def test_manual_saving_routes_automatic_reviews_and_preview(db, tmp_path, monkey
     cfg.routing_rules["reviewer"] = {"avoid": [other]}
     assert preview.picks(saving=False)[0]["reviewer"].pick == claude
     cfg.routing_rules.clear()
+    cfg.reviewer = "review.claude-sonnet.low"
+    available.add(cfg.reviewer)
+    assert agents._review_choice(db, ws, None, cfg)[0] == cfg.reviewer
+    assert preview.picks(saving=False)[0]["reviewer"].pick == cfg.reviewer
+    available.remove(cfg.reviewer)
+    cfg.reviewer = claude
     available.remove(other)
     assert agents._review_choice(db, ws, None, cfg)[0] == claude
 

@@ -7803,13 +7803,16 @@ class _ReviewerPool:
     compare_writer: bool
     beyond: int | None
 
-    def deferred_claude(self, db: DB, library: str | None, rule: dict) -> set[str]:
+    def deferred_claude(self, db: DB, library: str | None, cfg: RepoConfig) -> set[str]:
         """Manual saving only moves automatic choices behind other providers."""
-        from brindle import autopilot, routing_rules
+        from brindle import autopilot, pipeline, routing_rules
 
         if self.locked or not db.manual_token_saving():
             return set()
-        explicit = routing_rules.preferences(rule, self.pins)
+        rule = cfg.routing_rules.get("reviewer", {}) if cfg.routing_rules else {}
+        explicit = set(routing_rules.preferences(rule, self.pins))
+        if pipeline.reviewer_is_explicit(cfg.reviewer, library):
+            explicit.add(cfg.reviewer)
         return {n for n in self.names if n not in explicit and autopilot._on_claude(n, library)}
 
 
@@ -7944,7 +7947,7 @@ def _review_choice(db: DB, ws: Workspace, profile: str | None,
                     "because no different model in the reviewer pool can run.")
         return None
 
-    deferred = candidates.deferred_claude(db, ws.repo_root, rule)
+    deferred = candidates.deferred_claude(db, ws.repo_root, cfg)
     if preferred_profile:
         deferred.discard(preferred_profile)
     if preferred not in deferred and why_not(preferred) is None:

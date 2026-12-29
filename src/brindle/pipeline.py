@@ -766,7 +766,7 @@ def review_state(db: DB, ws: Workspace, *, head_reader=None, for_person: bool = 
 def _first_review_profile(db: DB, cfg: RepoConfig, worker: Agent, ws: Workspace, parent_id: str | None) -> str:
     """Use the same primary slot for dispatch and the pending-check lookup."""
     preferred = None
-    if not db.manual_token_saving() or cfg.reviewer != "review.claude-sonnet.high" or _repo_pins_reviewer(ws.repo_root):
+    if not db.manual_token_saving() or reviewer_is_explicit(cfg.reviewer, ws.repo_root):
         preferred = agents.default_review_profile(cfg, worker, db, ws.repo_root, worker.task, parent_id=parent_id)
     return agents._review_slot_profile(db, ws, cfg, preferred, parent_id=parent_id)
 
@@ -1042,9 +1042,10 @@ def _partial_findings(reviewer: Agent) -> str | None:
     return rewind._last_assistant_text(path)
 
 
-def _repo_pins_reviewer(repo_root: str | None) -> bool:
-    """Whether ``repo_root``'s own ``.brindle/config.json`` or
-    ``config.local.json`` explicitly sets ``reviewer`` or ``review_profile``."""
+def reviewer_is_explicit(name: str, repo_root: str | None) -> bool:
+    """Even the default reviewer can be explicitly selected in repository settings."""
+    if name != "review.claude-sonnet.high":
+        return True
     if not repo_root:
         return False
     from brindle.config import CONFIG_DIR, CONFIG_FILE, LOCAL_CONFIG_FILE, _read_json, config_root
@@ -1080,7 +1081,7 @@ def _fallback_reviewer(cfg: RepoConfig, reviewer: Agent,
         return cfg.review_profile, f"using {cfg.review_profile} (pinned by review_profile)"
     default = next(iter(existing_profiles([cfg.reviewer, *cfg.reviewer_fallbacks], repo_root)),
                    "review.claude-sonnet.high")
-    if default != "review.claude-sonnet.high" or _repo_pins_reviewer(repo_root):
+    if reviewer_is_explicit(default, repo_root):
         return default, f"using {default} (pinned by reviewer config)"
     from brindle import autopilot, pricing, profiles, review_scope
 
@@ -1311,7 +1312,7 @@ def _other_provider_reviewers(db: DB, cfg: RepoConfig, reviewer: Agent, ws: Work
 
     found = cascade.run("reviewer", pool, why_not, repo_root=ws.repo_root, pinned=candidates.locked)
     rule = cfg.routing_rules.get("reviewer", {}) if cfg.routing_rules else {}
-    deferred = candidates.deferred_claude(db, ws.repo_root, rule)
+    deferred = candidates.deferred_claude(db, ws.repo_root, cfg)
     order = sorted(found.order, key=lambda n: (n in same_model, n in taken, n in deferred))
     if cfg.routing_rules is not False:
         order = routing_rules.apply_rule("reviewer", rule, order, pins=candidates.pins)
