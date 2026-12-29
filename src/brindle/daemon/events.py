@@ -233,6 +233,7 @@ def _sweep_git(shared: _SessionChanges, db, now: float, git_status,
                 and previous.marker == marker and previous.roots == root_ids
                 and previous.finished_checkout == finished_checkout
                 and held is None and now - previous.checked_at < GIT_IDLE_SECONDS
+                and panes is not None
                 and not any(alive[agent.id] if agent.id in alive else agents.is_alive(agent, panes)
                             for agent in candidates.get(ws.id, ()))):
             observed[ws.id] = previous
@@ -298,7 +299,7 @@ class Feed:
         self._changes = _session_changes(db)
         self._git: dict[str, dict] = {}
         self._git_seen: dict[str, tuple[str, dict]] | None = None
-        self._last_panes = {}
+        self._last_panes = None
         self._bar: object = False        # nothing sent yet (None is a real "no bar")
         self._live_due = 0.0
 
@@ -385,7 +386,8 @@ class Feed:
         try:
             panes = self._panes() if self._panes else tmux.shared_panes()
         except tmux.PanesUnknown:
-            # Keep the last liveness state and deliver events already read this tick.
+            # Keep the last published state, but don't infer idleness from stale panes.
+            self._last_panes = None
             log.warning("brindle: skipping liveness update for an unknown pane listing", exc_info=True)
             return []
         self._last_panes = panes
