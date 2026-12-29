@@ -70,7 +70,8 @@ def test_review_routing_explains_missing_pin_and_uses_configured_fallback(db, wo
 
 
 @pytest.mark.parametrize("path", [
-    "slots",
+    pytest.param("slots", marks=pytest.mark.variant(
+        "immediate dispatch must retain the configured Claude second when the primary moves to GPT")),
     pytest.param("same-slot-profile", marks=pytest.mark.variant(
         "saving selects the configured second reviewer as primary even when it has no model id")),
     pytest.param("replacement", marks=pytest.mark.variant(

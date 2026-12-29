@@ -122,6 +122,7 @@ def test_second_review_fills_its_slot_with_an_available_model(db, repo, branch, 
     assert not pipeline.second_review_pending(db, cfg, worker, ws)
 
 
+@pytest.mark.variant("secondary checks can finish before a primary reviewer row records the saving choice")
 def test_manual_saving_second_helper_finishes_first(db, repo, branch, monkeypatch):
     ws, started, available, _ = branch
     available.add("codex")
