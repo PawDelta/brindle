@@ -18,6 +18,8 @@ import re
 import subprocess
 import time
 import uuid
+from contextlib import nullcontext
+from functools import cache, partial
 from pathlib import Path
 
 from brindle import bus, spawn
@@ -40,6 +42,10 @@ CLASH = "clash"
 # A coordinator event records one of its actions, a wake or an undo
 # (brindle.coordinator); no projection reads it.
 COORDINATOR = "coordinator"
+# An answer event keeps a need_user question with the person's answer; no
+# projection reads it (related_answers does). Not a decision: it binds no
+# worker's brief and is never shared to the Library.
+ANSWER = "answer"
 
 
 def repo_key(repo_root: str | Path, *, budget: float = GIT_TIMEOUT) -> str:
@@ -635,6 +641,125 @@ def replay_chunks(db: DB, task_id: str) -> str:
         found = kb._chunks_where(db, row["repo_key"], "c.id = ?", [item_id]) if row else []
         hits += [h for h in found if kb.content_hash(h["text"]) == digest]
     return _chunks_block(hits)[0]
+
+
+# -- the person's answers ---------------------------------------------------------
+
+ANSWER_CHARS = 2000    # each of a kept question and its answer is cut here
+ANSWERS_SHOWN = 3
+# How alike two questions' words are (cosine) for one's answer to be worth
+# reading before asking the other.
+RELATED = 0.4
+# Questions whose answer could let an agent destroy something, reach outside
+# this machine or touch security. Wide on purpose: a false match only asks.
+_PERSON_ONLY = re.compile(r"""\b(?:
+    delet|remov|drop(?:ped|ping)?\b|wip(?:e|ing)|eras|purg|destr[ou]|overwrit|discard|truncat|reset|revert|forc(?:e|ing)|prun|
+    uninstall|clean(?:ing)?[ -]?up|get(?:ting)?\ rid|kill|abandon|roll(?:ing)?[ -]?back|irrevers|rm\b|
+    push|publish|post(?:s|ed|ing)?\b|send|sent\b|e-?mail|announc|merg|deploy|releas|ship|shar(?:e|ing)|upload|submit|
+    (?:open|creat|clos|rais)\w*\ (?:\w+\ ){0,2}(?:prs?\b|pull\ request|issue)|invit|pay(?:s|ing|ment|ments)?\b|buy|purchas|spend|charg|refund|billing|subscri|prod(?:uction)?\b|public|
+    secret|passw|passphrase|credential|rotat|(?:api|auth|bearer|refresh|github)[ -]token|(?:api|ssh|signing|private|access)[ -]key|log[ -]?in\b|sign(?:ing)?[ -]?in\b|
+    permission|access|authori[sz]|authent|oauth|grant|allow|approv|bypass|disabl|sandbox|secur|certificate|encrypt|
+    sudo|admin|expos|vulnerab|firewall|
+    # Leave given or asked for outside a question: "Say if you still want me to", an option "go ahead".
+    ok(?:ay)?\ (?:to|if|with|for)\b|if\ you\ (?:\w+\ )?(?:want|like)\ me\ to\b|(?<!\w\ )(?:go\ ahead|proceed)\b
+)""", re.I | re.X)
+# The questions that ask for a preference or a fact. Any other form ("Is it ...?", "Should I ...?",
+# "Format it?") can ask leave in more ways than could be listed, so it isn't one.
+_CHOICE = re.compile(r"\W*(?:(?:at|by|for|from|in|on|to|under|with)\s+)?(?:which|what|where|how)\b"
+                     r"(?!\s+(?:about|if)\b)", re.I)
+# ... unless a yes-or-no question comes with it, with or without its question mark: a clause that
+# starts with one of these verbs ("Which is full, and should I format it?").
+_VERB_FIRST = (r"\s*(?:(?:and|or|so|then|also|now|still|maybe|perhaps|please)\s+)*"
+               r"(?:should|shall|may|might|must|can|could|will|would|am|is|are|was|were|do|does|did|have|has)(?:n['’]t)?\b")
+_CLAUSE = r"(?:[^\w\s'’]|\b(?:and|or|so|then)\b)"
+_YES_NO_TOO = re.compile(_CLAUSE + _VERB_FIRST, re.I)
+# Outside a question a clause can start so and ask nothing ("SQLite: is one file"), unless its subject follows.
+_YES_NO = re.compile(rf"^\W*{_VERB_FIRST}|{_CLAUSE}{_VERB_FIRST}\s+(?:I|we|you|it|this|that|they)\b"
+                     r"|\b(?:want|like)\s+me\s+to\b", re.I)
+# Words that give leave, wherever they stand in an answer and whatever the question looked like: no
+# Which, What, Where or How is answered so. Wide on purpose, as above; "sure" and "fine" only where a
+# clause starts, since "SQLite is fine" is a preference.
+_ASSENT = re.compile(r"""\b(?:yes|yep|yeah|yup|ok(?:ay)?|go[\s-]+ahead|do\s+(?:it|so|that)|please\s+do|approv\w*|
+    confirm\w*|proceed|permission|feel\s+free|you\s+(?:can|may))\b
+    |(?:^|\n|[^\w\s'"‘’“”]|\b(?:and|but|so|then|also|just|say|well|oh|that['’]s)\b)\s*(?:sure|fine)\b""", re.I | re.X)
+# A label named, not leave given: "the Yes option", "the 'OK' button".
+_LABEL = re.compile(r"""\bthe\s+["'‘“]?\w+["'’”]?\s+(?:option|label|button)\b""", re.I)
+
+
+def is_choice(question: str) -> bool:
+    """Whether ``question`` clearly asks only for a preference or a fact: it
+    opens with, and has no other question than, Which, What, Where or How, and
+    names nothing destructive, outward-facing or security-related. No earlier
+    answer settles any other."""
+    for n, sentence in enumerate(re.split(r"(?<=[.?!])\s+|\n+", question.strip())):
+        if n == 0 or "?" in sentence:
+            if not _CHOICE.match(sentence) or _YES_NO_TOO.search(sentence):
+                return False
+        elif _YES_NO.search(sentence):
+            return False
+    return not _PERSON_ONLY.search(question)
+
+
+def remember_answer(db: DB, repo_key: str, question: str, answer: str, *, session: str | None = None,
+                    choice: bool = False, reported: bool = False) -> None:
+    """Keep the person's ``answer`` to ``question`` for ``repo_key``, secrets
+    redacted. ``choice``: the asker declared it only a preference or a fact;
+    any other answer, or one that says yes, may be leave for one action, so it
+    is never reused.
+    ``reported``: the words are the agent's account of the answer."""
+    from brindle import kb, signin_pause
+
+    safe = [kb._safe_text(text) for text in (question, answer)]
+    if all(safe):
+        owner = signin_pause.recorded_identity(session) if session else None
+        if _ASSENT.search(_LABEL.sub("", answer)) or (owner is None and signin_pause._read_state() is None):
+            choice = False    # leave for an action, or whose it is can't be told
+        # The answer is kept in the same step that settles its question.
+        with (nullcontext(db.conn) if db.conn.in_transaction else db.tx()) as c:
+            _write(c, repo_key, ANSWER, {"question": safe[0][:ANSWER_CHARS], "answer": safe[1][:ANSWER_CHARS],
+                                         "choice": choice, "reported": reported, "owner": owner}, session=session)
+
+
+def related_answers(db: DB, repo_key: str, question: str) -> list[dict]:
+    """The person's answers in ``repo_key`` to questions like ``question``, the
+    closest few, newest first: ``{question, answer, reported, ts}``. Only the
+    newest answer to one same question counts. Answers that may be leave for an
+    action are left out, and so are those from an identity's session unless
+    that identity is verified to be the one signed in now."""
+    from brindle import identity_lock, inbox_related, signin_pause
+
+    terms, words = inbox_related._terms(question), question.split()
+    locked = cache(partial(identity_lock.locked_owner, fresh=True))
+    found, seen = [], set()
+    for row in db.conn.execute("SELECT payload, session, ts FROM kb_events WHERE repo_key = ? AND kind = ?"
+                               " ORDER BY ts DESC, rowid DESC", (repo_key, ANSWER)):
+        past = json.loads(row["payload"])
+        same = tuple(past["question"].split())
+        theirs = inbox_related._terms(past["question"])
+        shared = len(terms & theirs)
+        score = 1.0 if list(same) == words else (
+            shared / (len(terms) * len(theirs)) ** 0.5 if shared >= 2 else 0.0)
+        if score < RELATED or same in seen:
+            continue
+        # The session's record can be corrected after the answer, or forgotten with the session.
+        if locked((row["session"] and signin_pause.recorded_identity(row["session"])) or past["owner"]):
+            continue
+        seen.add(same)
+        if not past["choice"] or not is_choice(past["question"]):
+            continue
+        found.append((score, {**past, "ts": row["ts"]}))
+    closest = sorted(found, key=lambda f: f[0], reverse=True)[:ANSWERS_SHOWN]
+    return sorted((past for _, past in closest), key=lambda past: past["ts"], reverse=True)
+
+
+def answers_block(answers: list[dict]) -> str:
+    """``answers`` one line each, their words quoted so none reads as brindle's own."""
+    def q(text: str) -> str:
+        return json.dumps(text, ensure_ascii=False)
+
+    return "\n".join(
+        f"- {time.strftime('%Y-%m-%d', time.localtime(a['ts']))}: asked {q(a['question'])}, they answered "
+        f"{q(a['answer'])}" + (" (as the asking agent reported it)" if a["reported"] else "") for a in answers)
 
 
 def export_markdown(db: DB, repo_key: str) -> str:

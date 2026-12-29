@@ -686,11 +686,14 @@ def answer(db: DB, visual_id: str, rev: Any, option: Any = None, note: Any = Non
         raise ServiceError("answered", "this revision is already answered", 409)
     message = f"The person answered visual {v['id']} (r{rev})"
     message += f": option {option}." if option is not None else ":"
+    kept = [o["label"] for o in v["options"] or [] if o["id"] == option]   # their answer, readable without the visual
     for group in v["choices"] or []:
         pick = next(o for o in group["options"] if o["id"] == picks[group["id"]])
         message += f"\n{group['question']} ({group['id']}): {pick['id']} · {pick['label']}"
+        kept.append(f"{group['question']} {pick['label']}")
     if note:
         message += f"\nTheir note: {note}"
+        kept.append(note)
     if references:
         message += "\n" + "\n".join(references)
     occurrence, asker = binding or (None, None)
@@ -711,7 +714,7 @@ def answer(db: DB, visual_id: str, rev: Any, option: Any = None, note: Any = Non
         # refresh was refused still shows an earlier revision.
         c.execute("UPDATE kept_visuals SET answer=? WHERE id=? AND rev=?", (record, v["id"], rev))
         if occurrence is not None:
-            autopilot.settle_question(db, v["root_id"], occurrence)
+            autopilot.settle_question(db, v["root_id"], occurrence, answer="\n".join(kept))
     settle_offer_for_approval(db, v["root_id"])
     bus.publish(db, "visual.answered", repo_root=v["repo_root"], root_id=v["root_id"], visual=v["id"],
                 rev=rev, visual_rev=rev, option=option)

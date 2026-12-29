@@ -153,9 +153,12 @@ to be asked each step.
 - Keep going until every milestone passes. If you stop early, brindle will ask
   you to continue. A denied action, a stalled external job (a CI run no runner
   picks up) or a question only the user can answer blocks only the steps that
-  depend on it: call `need_user` with the question, ask it, keep working the
-  rest, and report the blocked item with it. Stop only when nothing else is
-  left; once the user answers, call `need_user(answered=true)`.
+  depend on it: call `need_user` with the question, its context and the
+  options, and `choice=true` when it only asks for a preference or a fact. If
+  it returns the user's earlier answers, apply them instead of asking.
+  Otherwise ask it, keep working the rest, and report the blocked item with
+  it. Stop only when nothing else is left; once the user answers, call
+  `need_user(answered=true)`, which keeps the answer for next time.
 - If the next step waits on an outside job, call `wait_on(pid=..., note=...)`
   or `wait_on(until=..., note=...)` (Unix timestamp in seconds); `path=...`
   can watch for a completion file. Autopilot holds reminders and stall counting,
@@ -1959,7 +1962,14 @@ def resolve_profile(db: DB, caller_id: str, repo_root: str, requested: str | Non
     return choose_profile(db, caller_id, repo_root, requested, task, files)[0]
 
 
+# agent_marks: [occurrence, scope, memory] of the open question; ``memory`` (need_user's) is
+# {"repo": the repo_key its answer is kept for, "choice": whether that may be reused, "note": why
+# it is asked again}.
 _ACTIVE_QUESTION = "inbox-active-question"
+# agent_marks: the question a chat message released, with the person's words since, until the
+# agent says which question they answered (need_user(answered=true)) or asks another.
+_REPLIED_QUESTION = "inbox-replied-question"
+_REPLY_CHARS = 2000
 
 
 def _question_scope(db: DB, root_id: str, question: str) -> str:
@@ -1976,6 +1986,33 @@ def _active_question(db: DB, root_id: str) -> tuple[str, str] | None:
         occurrence, scope, *_ = json.loads(value)
         return occurrence, scope
     return None
+
+
+def _question_memory(db: DB, root_id: str, occurrence: str) -> dict:
+    """What need_user kept with the open question ``occurrence``, {} when nothing."""
+    value = db.mark(root_id, _ACTIVE_QUESTION)
+    parts = json.loads(value) if value and value.startswith("[") else []
+    return parts[2] if len(parts) > 2 and parts[0] == occurrence else {}
+
+
+def _replied_question(db: DB, root_id: str) -> dict | None:
+    value = db.mark(root_id, _REPLIED_QUESTION)
+    return json.loads(value) if value else None
+
+
+def asked_again(db: DB, root_id: str, occurrence: str) -> str | None:
+    """For the question's card: the person's related earlier answer and why it didn't settle this."""
+    return _question_memory(db, root_id, occurrence).get("note")
+
+
+def _remember_answer(db: DB, root_id: str, question: str | None, answer: str | None, memory: dict,
+                     *, reported: bool = False) -> None:
+    root = db.get_agent(root_id)
+    ws = db.get_workspace(root.workspace_id) if root else None
+    if ws is None or not question or not (answer or "").strip():
+        return
+    knowledge.remember_answer(db, memory.get("repo") or knowledge.repo_key(ws.repo_root), question, answer,
+                              session=root_id, choice=bool(memory.get("choice")), reported=reported)
 
 
 def _question_asker_live(db: DB, root_id: str, asked_by: str | None) -> bool:
@@ -1996,11 +2033,12 @@ def repeated_inbox_question(db: DB, root_id: str, question: str) -> tuple[str, s
     return None
 
 
-def need_user(db: DB, root_id: str, question: str, ask: bool = False, *, asked_by: str | None = None) -> str | None:
+def need_user(db: DB, root_id: str, question: str, ask: bool = False, *, asked_by: str | None = None,
+              memory: dict | None = None) -> str | None:
     """Block autopilot on ``question``. brindle's own blocks (credentials,
     budget) stop the whole session until the user replies; a supervisor's
     question (``ask``) holds only the work that depends on it, until the
-    supervisor says it's answered."""
+    supervisor says it's answered. ``memory``: kept with it (_ACTIVE_QUESTION)."""
     note = question.strip() if ask else question.strip()[:500]
     with (nullcontext(db.conn) if db.conn.in_transaction else db.tx()) as c:
         if ask:
@@ -2013,9 +2051,14 @@ def need_user(db: DB, root_id: str, question: str, ask: bool = False, *, asked_b
                 agent = db.get_agent(root_id)
                 if agent and not question_was_dismissed(db, agent, previous[0]):
                     if active == (previous[0], scope):
+                        kept = _question_memory(db, root_id, previous[0])
+                        if kept.get("choice") and not (memory or {}).get("choice"):
+                            # Asked again as possible leave for an action: its answer is no longer reusable.
+                            DB.set_mark_tx(c, root_id, _ACTIVE_QUESTION,
+                                           json.dumps([previous[0], scope, {**kept, "choice": False}]))
                         return None
                     if active is None:
-                        DB.set_mark_tx(c, root_id, _ACTIVE_QUESTION, json.dumps([previous[0], scope]))
+                        DB.set_mark_tx(c, root_id, _ACTIVE_QUESTION, json.dumps([previous[0], scope, memory or {}]))
                         return None
         db.update_autopilot(root_id, state="blocked", note=note, nudges=0,
                             question=note if ask else None, nudged_time=time.time(),
@@ -2027,7 +2070,8 @@ def need_user(db: DB, root_id: str, question: str, ask: bool = False, *, asked_b
                 c.execute("INSERT INTO inbox_occurrences (source, generation) VALUES (?, 1) "
                           "ON CONFLICT(source) DO UPDATE SET generation=generation+1", (f"question:{root_id}",))
                 occurrence = inbox_question(db, root_id)
-            DB.set_mark_tx(c, root_id, _ACTIVE_QUESTION, json.dumps([occurrence[0], scope]))
+            DB.set_mark_tx(c, root_id, _ACTIVE_QUESTION, json.dumps([occurrence[0], scope, memory or {}]))
+            DB.set_mark_tx(c, root_id, _REPLIED_QUESTION, None)
             db.remember_inbox_question_time(root_id)
         bus.publish_agent(db, "autopilot.need_user", root_id, question=note, ask=ask)
     return f"{root_id}:{occurrence[0]}" if occurrence else None
@@ -2167,13 +2211,24 @@ def _release_answered_question(db: DB, root_id: str, *, dismissed: bool = False)
     bus.publish_agent(db, "autopilot.answered", root_id, dismissed=dismissed)
 
 
-def answered(db: DB, root_id: str, *, asked_by: str | None = None) -> bool:
+def answered(db: DB, root_id: str, *, asked_by: str | None = None, answer: str = "") -> bool:
+    """The agent says its question is answered. The answer kept is the person's
+    own words when they replied in chat, else ``answer``, the agent's report of it."""
     with (nullcontext() if db.conn.in_transaction else db.tx()):
         question = inbox_question(db, root_id, asked_only=True)
-        owner = (question[1] or root_id) if question else None
+        replied = None if question else _replied_question(db, root_id)
+        owner = (question[1] or root_id) if question else replied["asked_by"] if replied else None
         if asked_by not in (None, root_id, owner):
             return False
-        _release_answered_question(db, root_id)
+        if question:
+            _remember_answer(db, root_id, db.get_autopilot(root_id).question, answer,
+                             _question_memory(db, root_id, question[0]), reported=True)
+        elif replied:
+            _remember_answer(db, root_id, replied["question"], replied["words"] or answer, replied["memory"],
+                             reported=not replied["words"])
+            DB.set_mark_tx(db.conn, root_id, _REPLIED_QUESTION, None)
+        if question or asked_by in (None, root_id):
+            _release_answered_question(db, root_id)
     return True
 
 
@@ -2221,23 +2276,32 @@ def inbox_question(db: DB, root_id: str, *, questions: list[str] | None = None,
     return str(row["generation"]), row["asked_by"]
 
 
-def settle_question(db: DB, root_id: str, occurrence: str, *, dismissed: bool = False) -> None:
-    """Release only the block the person answered or dismissed."""
+def settle_question(db: DB, root_id: str, occurrence: str, *, dismissed: bool = False,
+                    answer: str | None = None) -> None:
+    """Release only the block the person answered or dismissed, keeping their ``answer``."""
     with (nullcontext() if db.conn.in_transaction else db.tx()):
         question = inbox_question(db, root_id)
         if question and question[0] == occurrence:
+            _remember_answer(db, root_id, db.get_autopilot(root_id).question, answer,
+                             _question_memory(db, root_id, occurrence))
             _release_answered_question(db, root_id, dismissed=dismissed)
+        elif answer and (replied := _replied_question(db, root_id)) and replied["occurrence"] == occurrence:
+            # A native supervisor's runner took the delivered answer in, as chat, before this.
+            _remember_answer(db, root_id, replied["question"], answer, replied["memory"])
+            DB.set_mark_tx(db.conn, root_id, _REPLIED_QUESTION, None)
 
 
-def user_spoke(db: DB, agent: Agent) -> None:
+def user_spoke(db: DB, agent: Agent, words: str | None = None) -> None:
     """The user typed into the supervisor's chat: whatever blocked autopilot
     is theirs to have answered, so it may drive again. That includes the
     supervisor's open question: the user has replied and the conversation has
     moved on, and a supervisor that never calls ``answered`` would otherwise
     show "has a question" indefinitely. Nothing here re-arms a reminder
     (#209): brindle can't always tell the user from whatever else woke the
-    chat."""
-    from brindle import session_sync
+    chat. ``words``: what they typed, when brindle has exactly that. Whether it
+    answered the question is the agent's to say, so it waits for ``answered``,
+    secrets redacted."""
+    from brindle import kb, session_sync
 
     if agent.parent_id is None:
         session_sync.on_session_use(db, agent.id)
@@ -2245,12 +2309,21 @@ def user_spoke(db: DB, agent: Agent) -> None:
         ap = db.get_autopilot(agent.id)
         if ap and ap.state in ("blocked", "stalled"):
             if held(ap):
+                if question := inbox_question(db, agent.id, asked_only=True):
+                    DB.set_mark_tx(db.conn, agent.id, _REPLIED_QUESTION, json.dumps(
+                        {"occurrence": question[0], "question": kb._safe_text(ap.question or ""),
+                         "asked_by": question[1] or agent.id, "words": "",
+                         "memory": _question_memory(db, agent.id, question[0])}))
                 _release_answered_question(db, agent.id)
             else:
                 db.update_autopilot(agent.id, state="running", note=None, question=None, nudges=0,
                                     nudged_at=None, nudged_time=None)
         elif ap:
             db.update_autopilot(agent.id, nudges=0)
+        if words and (replied := _replied_question(db, agent.id)) and (safe := kb._safe_text(words)):
+            # Redacted before it is cut: a cut can take off the prefix a secret is known by.
+            replied["words"] = f"{replied['words']}\n{safe}".strip()[-_REPLY_CHARS:]
+            DB.set_mark_tx(db.conn, agent.id, _REPLIED_QUESTION, json.dumps(replied))
 
 
 # -- checks ------------------------------------------------------------------
