@@ -7,7 +7,7 @@ import pytest
 from brindle import agents, config, identity_lock, mcp_server, tmux
 from brindle import visual_offers as offers
 from brindle.daemon.routes_actions import chat_enqueue, chat_send, message_agent
-from test_routing import boss  # noqa: F401 - fixture: a supervisor in this repo
+from test_routing import boss, config as repo_config  # noqa: F401 - boss is a fixture
 
 
 @pytest.mark.parametrize("send", [
@@ -41,7 +41,6 @@ def test_message_box_words_count_at_the_paste(db, repo, boss, monkeypatch):
     assert seen[0].startswith("Dry run")
 
 
-@pytest.mark.variant("a new session can assign and list the repo's choice, then withdraw it for the original session")
 def test_standing_model_choice(db, repo, boss, monkeypatch, distinct_clock):
     from brindle import model_choice, providers
 
@@ -55,12 +54,52 @@ def test_standing_model_choice(db, repo, boss, monkeypatch, distinct_clock):
     monkeypatch.setattr(providers, "unusable", lambda *args: None)
     assert asyncio.run(mcp_server.assign(profile, "do A", dry_run=True)).startswith("Dry run")
     assert f"{profile} (claude) [standing choice]" in mcp_server.list_agent_profiles()
+    repo_config(repo, exclude_providers=["claude"])
+    assert asyncio.run(mcp_server.assign(profile, "do A", dry_run=True)).startswith("Not started:")
+    repo_config(repo, exclude_providers=[])
     with pytest.raises(model_choice.ModelChoiceError):
         model_choice.check(db, second.id, str(repo / "other"), profile, None)
     offers.person_spoke(db, second, "Stop using Fable", typed=True)
     with pytest.raises(model_choice.ModelChoiceError):
         model_choice.check(db, first.id, str(repo), profile, None)
     assert f"{profile} (claude) [standing choice]" not in mcp_server.list_agent_profiles()
+
+
+@pytest.mark.variant("only repos attached at the time of the typed instruction receive its grant")
+def test_standing_model_choice_attached_repos(db, repo, boss, distinct_clock):
+    from brindle import model_choice
+
+    root = db.get_agent("boss")
+    attached = str(repo / "attached")
+    later = str(repo / "later")
+    profile = "dev.claude-fable"
+    db.add_session_repo(root.id, "attached", attached)
+    offers.person_spoke(db, root, "Use Fable", typed=True)
+    db.add_session_repo(root.id, "later", later)
+    assert model_choice.check(db, root.id, attached, profile)
+    assert not model_choice.standing(db, later, profile)
+    offers.person_spoke(db, root, "Stop using Fable", typed=True)
+    assert not model_choice.standing(db, attached, profile)
+
+
+@pytest.mark.variant("incidental negations and comments about defaults leave a prior grant in place")
+@pytest.mark.parametrize("text", [
+    "Why didn't Fable finish?",
+    "The Fable worker isn't responding",
+    "No Fable worker is responding",
+    "I don't think the Fable review is done",
+    "No, use Fable",
+    "Use Fable, don't ask me again",
+    "Use Fable and do not merge yet",
+    "The config defaults are wrong",
+])
+def test_standing_model_choice_requires_withdrawal(db, repo, boss, text, distinct_clock):
+    from brindle import model_choice
+
+    root = db.get_agent("boss")
+    offers.person_spoke(db, root, "Use Fable", typed=True)
+    offers.person_spoke(db, root, text, typed=True)
+    assert model_choice.standing(db, str(repo), "dev.claude-fable")
 
 
 def test_standing_model_choice_migrates_legacy_sessions(db, repo, boss):

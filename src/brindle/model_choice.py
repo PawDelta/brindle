@@ -1,7 +1,7 @@
 """Person authorization for explicit built-in model choices at agent entry points.
 
-Each sentence is one instruction. A negation withdraws every model named in
-that sentence, so "Use Sonnet, not Opus" withdraws both. An uncertain sentence
+Each sentence is one instruction. A negation can withdraw the model it
+governs, so "Use Sonnet, not Opus" withdraws Opus. An uncertain sentence
 grants nothing. A separate, affirmative sentence such as "Use Sonnet" can
 authorize the choice. Only a short list of filler words may come between the
 directive and the model name. A request for the model's output, such as "Use
@@ -24,7 +24,16 @@ _WITHDRAW = re.compile(r"n['’]t\b|\b(?:(?:don|doesn|didn|shouldn|wouldn|couldn
                        r"aren|isn|wasn|weren|haven|hasn|hadn|ain)t|"
                        r"not|never|no|stop|avoid|without|cannot|quit|skip|refuse|forget|drop|ditch|cancel|remove|except|"
                        r"instead\s+of|rather\s+than|other\s+than|anything\s+but|away\s+from)\b", re.I)
-_LEAD = r"(?:(?:please|ok|okay|yes|now|actually|and|also|then|let['’]s)[\s,]+)*"
+_LEAD = r"(?:(?:please|ok|okay|yes|now|actually|just|and|also|then|let['’]s)[\s,]+)*"
+_STOP_USING = re.compile(
+    _LEAD + r"(?:(?:(?:i|we|you)\s+)?(?:don['’]?t|shouldn['’]?t|won['’]?t|aren['’]?t|"
+    r"do\s+not|should\s+not|will\s+not|are\s+not|never)\s+(?:going\s+to\s+)?"
+    r"(?:use|pick|choose|run|switch\s+to)|(?:stop|quit)\s+using|"
+    r"avoid(?:\s+using)?|drop|ditch|use\s+anything\s+but)\s+(?:(?:the|claude|gpt)\s+)*", re.I)
+_BARE_REFUSAL = re.compile(_LEAD + r"(?:no|not)\s+(?:(?:claude|gpt)\s+)?", re.I)
+_REFUSAL_END = re.compile(r"(?:\s+(?:please|anymore|again|for\s+now|from\s+now\s+on))?\s*[.!]*", re.I)
+_NOT_THIS_MODEL = re.compile(r"(?:,\s*|\band\s+)(?:not|no)\s+(?:with\s+)?$", re.I)
+_REJECT_MODEL = re.compile(r"\s+(?:is\s+not|isn['’]?t)\s+what\s+(?:i|we)\s+want\s*[.!]*", re.I)
 _POLITE = r"(?:can|could|would|will)\s+you"
 _PREFERENCE = r"(?:(?:i|we)\s+want|i['’]d\s+like)"
 _DIRECTIVE = re.compile(_LEAD + "(?:" + _POLITE + r"[\s,]+" + _LEAD + r")?"
@@ -62,7 +71,8 @@ _UNSURE = re.compile(r"\b(?:if|unless|maybe|perhaps|wonder|or|whether|why|which|
 _QUESTION = re.compile(r"^(?!" + _LEAD + _POLITE + r"\b)"
                        r"(?:.*[?？]$|" + _LEAD + r"have\s+(?:we|you|i|they|it)\b)", re.I)
 _DEFAULTS = re.compile(_LEAD + r"(?:(?:use|go\s+back\s+to)\s+(?:the\s+)?(?:defaults|default\s+models?)|"
-                       r"let\s+brindle\s+(?:choose|pick|decide))(?:\s+please)?\s*[.!]*", re.I)
+                       r"let\s+brindle\s+(?:choose|pick|decide)(?:\s+(?:the\s+)?models?)?)"
+                       r"(?:\s+(?:again|from\s+now\s+on))?(?:,?\s+please)?\s*[.!]*", re.I)
 _SEPARATOR = r"[\s\-\u2010\u2011]+"
 _VERSION = r"\d+(?:\.\d+)*"
 _QUOTE_ENDS = dict(zip("`'\"“«「『„‘", "`'\"”»」』“’"))
@@ -126,18 +136,35 @@ def _mask_quote(match: re.Match[str]) -> str:
     return "\0" * len(span)
 
 
-def _picks_model(sentence: str, mention: re.Match[str]) -> bool:
+def _model_context(sentence: str, mention: re.Match[str]) -> tuple[str, str]:
     prefix, suffix = sentence[:mention.start()], sentence[mention.end():]
     if closing_quote := _QUOTE_ENDS.get(prefix[-1:]):
         prefix = prefix[:-1]
         suffix = suffix.removeprefix(closing_quote)
+    return prefix, _MODEL_QUALIFIERS.sub("", suffix)
+
+
+def _picks_model(sentence: str, mention: re.Match[str]) -> bool:
+    prefix, suffix = _model_context(sentence, mention)
     directive = _DIRECTIVE.fullmatch(prefix)
-    suffix = _MODEL_QUALIFIERS.sub("", suffix)
     if _WORK_WITH.fullmatch(prefix) and _WORK_END.fullmatch(suffix):
         return True
     if not directive or _POSSESSIVE_SUFFIX.match(suffix):
         return False
     return not _ARTIFACT_SUFFIX.match(suffix) or bool(directive["have_or_let"] and not directive["filler"])
+
+
+def _withdraws_model(sentence: str, mention: re.Match[str]) -> bool:
+    prefix, suffix = _model_context(sentence, mention)
+    if _POSSESSIVE_SUFFIX.match(suffix) or _ARTIFACT_SUFFIX.match(suffix):
+        return False
+    if _STOP_USING.fullmatch(prefix) or (not prefix and _REJECT_MODEL.fullmatch(suffix)):
+        return True
+    if _BARE_REFUSAL.fullmatch(prefix):
+        return bool(_REFUSAL_END.fullmatch(suffix))
+    contrast = _NOT_THIS_MODEL.search(prefix)
+    return bool(contrast and (_DIRECTIVE.match(prefix[:contrast.start()])
+                              or _WORK_WITH.fullmatch(prefix[:contrast.start()] + " with ")))
 
 
 def _instructions(text: str) -> dict[str, bool]:
@@ -151,7 +178,10 @@ def _instructions(text: str) -> dict[str, bool]:
             if _DEFAULTS.fullmatch(sentence):
                 choices = {profile: False for models in _model_labels().values() for profile in models}
         elif _WITHDRAW.search(sentence):
-            choices.update(dict.fromkeys(named, False))
+            if not _UNSURE.search(sentence) and not _QUESTION.match(sentence):
+                for mention in mentions:
+                    if _withdraws_model(sentence, mention):
+                        choices.update(dict.fromkeys(_mentioned(mention), False))
         elif (len({profile.split(".")[1] for profile in named}) == 1
               and _picks_model(sentence, mentions[0])
               and not _UNSURE.search(sentence) and not _QUESTION.match(sentence)):
@@ -160,15 +190,17 @@ def _instructions(text: str) -> dict[str, bool]:
 
 
 def note_person_words(c, root_id: str, text: str, at: float) -> None:
-    """Store per-model instructions from verified typed input, in input order."""
+    """Store typed instructions for the session's current repos, in input order."""
     if len(text) > visual_offers.MAX_KEPT_CHARS or visuals.secret_finding(text, "the message"):
         return
     c.executemany("INSERT INTO repo_model_grants (repo_root, profile, granted, said_at) "
-                  "SELECT path_key(w.repo_root), ?, ?, ? FROM agents a JOIN workspaces w ON w.id=a.workspace_id "
-                  "WHERE a.id=? ON CONFLICT(repo_root, profile) DO UPDATE SET "
+                  "SELECT path_key(repo_root), ?, ?, ? FROM ("
+                  "SELECT w.repo_root FROM agents a JOIN workspaces w ON w.id=a.workspace_id WHERE a.id=? "
+                  "UNION ALL SELECT repo_root FROM session_repos WHERE root_id=? AND added_at<=?"
+                  ") WHERE 1 ON CONFLICT(repo_root, profile) DO UPDATE SET "
                   "granted=excluded.granted, said_at=excluded.said_at "
                   "WHERE excluded.said_at>said_at OR (excluded.said_at=said_at AND excluded.granted=0)",
-                  [(profile, granted, at, root_id)
+                  [(profile, granted, at, root_id, root_id, at)
                    for profile, granted in _instructions(text).items()])
 
 
@@ -181,9 +213,9 @@ def named_model(profile: str | None, repo_root: str | None) -> str | None:
     return None
 
 
-def standing(db: DB, repo_root: str | None, profile: str) -> bool:
+def standing(db: DB | None, repo_root: str | None, profile: str) -> bool:
     """Read the repo's current typed authorization, including on an existing session."""
-    if repo_root is None:
+    if db is None or repo_root is None:
         return False
     row = db.conn.execute(
         f"SELECT granted FROM repo_model_grants WHERE {paths.sql_same('repo_root')} AND profile=? "
@@ -192,7 +224,7 @@ def standing(db: DB, repo_root: str | None, profile: str) -> bool:
     return bool(row and row["granted"])
 
 
-def standing_fable(db: DB, repo_root: str | None, tier: str | None) -> bool:
+def standing_fable(db: DB | None, repo_root: str | None, tier: str | None) -> bool:
     return tier in ("heavy", "advanced") and standing(db, repo_root, "dev.claude-fable")
 
 

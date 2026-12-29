@@ -426,7 +426,7 @@ def test_model_choice_needs_person_cancelling_terminal_prompt_is_not_quotable(db
     ("Use `opus.", set(), set()),
     ("Use Opus. Don't use Haiku.", {"opus"}, {"haiku"}),
     ("Use Opus. The routing screen is broken.", {"opus"}, set()),
-    ("Use Sonnet, not Opus", set(), {"sonnet", "opus"}),
+    ("Use Sonnet, not Opus", set(), {"opus"}),
     ("Use claude-opus-5-6 for this", {"opus"}, set()),
     ("Use 5.6 Opus", {"opus"}, set()),
     ("Use Claude-5.6 Opus", {"opus"}, set()),
@@ -443,12 +443,18 @@ def test_model_choice_needs_person_cancelling_terminal_prompt_is_not_quotable(db
     ("Use the Opus model's output to write the summary.", set(), set()),
     ("Use Opus 5.6's summary as a starting point.", set(), set()),
     ("Don't use Opus.", set(), {"opus"}),
+    ("No Opus for now.", set(), {"opus"}),
     ("Stop using `opus`.", set(), {"opus"}),
     ("We arent going to use Opus.", set(), {"opus"}),
     ("Opus isnt what I want", set(), {"opus"}),
     ("Drop Opus and use the defaults.", set(), {"opus"}),
     ("Use anything but Opus.", set(), {"opus"}),
     ("Go back to the defaults.", set(), {"opus", "sonnet", "haiku"}),
+    ("Let Brindle choose the model", set(), {"opus", "sonnet", "haiku"}),
+    ("Just use the defaults", set(), {"opus", "sonnet", "haiku"}),
+    ("Use defaults again", set(), {"opus", "sonnet", "haiku"}),
+    ("Use the default models from now on", set(), {"opus", "sonnet", "haiku"}),
+    ("Let brindle pick models", set(), {"opus", "sonnet", "haiku"}),
 ])
 @pytest.mark.variant("sentence-level directives accept clear choices and withdraw earlier grants")
 def test_model_choice_needs_person_sentences(db, repo, boss, words, granted, withdrawn, distinct_clock):
