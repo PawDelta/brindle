@@ -5325,11 +5325,12 @@ def send_message(db: DB, to_id: str, body: str, sender_id: str | None = None,
                  reported_at: float | None = None,
                  receipt: Callable[[str], None] | None = None,
                  dispatch: Callable[[], AbstractContextManager] | None = None,
-                 typed: bool = False) -> str:
+                 typed: bool = False, answer_complete: bool = False) -> str:
     """Deliver now if the agent is idle; otherwise queue until it is.
     Returns ``"delivered"`` or ``"queued"``. ``person`` marks a message from
     the person running brindle, which is always pushed. ``typed``: the app
-    watched them key in all of it (see visual_offers.person_spoke). ``reported_at``: the
+    watched them key in all of it (see visual_offers.person_spoke).
+    ``answer_complete``: the body is their entire input for native answer capture. ``reported_at``: the
     message is worker ``sender_id``'s report, or carries it, made then; a
     drawn lead credits its answer to that worker (db.enqueue). ``receipt``
     (a person's or a remote teammate's message only): told ``"sent"`` in the same transaction as the
@@ -5350,7 +5351,8 @@ def send_message(db: DB, to_id: str, body: str, sender_id: str | None = None,
         words = model_choice.prepare_person_words(body, time.time())
         with db.tx() as c:
             model_choice.note_person_words(c, db.live_recipient_tx(c, agent.id), words)
-            return send_message(db, agent.id, body, person=True, fold_visuals=fold_visuals)
+            return send_message(db, agent.id, body, person=True, fold_visuals=fold_visuals,
+                                answer_complete=answer_complete)
     if person:
         _note_person_message(db, agent, body, fold_visuals=fold_visuals, typed=typed)
     elif sender_id and sender_id != agent.id and agent.mode == "interactive" and agent.parent_id is None:
@@ -5382,6 +5384,7 @@ def send_message(db: DB, to_id: str, body: str, sender_id: str | None = None,
                          condensed=agent.mode == "interactive" and not person
                          and agent.provider != "shell", person=person, fold_visuals=fold_visuals,
                          reported_at=reported_at, receipt=receipt if person or remote else None,
+                         answer_complete=person and answer_complete,
                          **({"dispatch": dispatch} if dispatch is not None else {}))
 
 
@@ -5549,7 +5552,8 @@ def _send_message(db: DB, agent: Agent, body: str, sender_id: str | None,
                   condensed: bool = False, notice: bool = False, person: bool = False,
                   fold_visuals: bool = True, reported_at: float | None = None,
                   receipt: Callable[[str], None] | None = None,
-                  dispatch: Callable[[], AbstractContextManager] | None = None) -> str:
+                  dispatch: Callable[[], AbstractContextManager] | None = None,
+                  answer_complete: bool = False) -> str:
     if _remote_to_shell(agent, sender_id):
         raise RemoteShellDelivery("Team chat cannot deliver messages to a shell.")
     _ensure_message_recipient(db, agent)
@@ -5571,7 +5575,7 @@ def _send_message(db: DB, agent: Agent, body: str, sender_id: str | None,
         # supervisor reads ``fold_visuals`` back when it claims the message.
         with _receipted(db, receipt, dispatch):
             db.enqueue(agent.id, text, sender_id, reported_at=reported_at,
-                       fold_visuals=fold_visuals or not person)
+                       fold_visuals=fold_visuals or not person, answer_complete=answer_complete)
         return "delivered" if agent.status == "idle" and not db.queue_held(agent.id) else "queued"
     if not provider.uses_hooks and not _between_supervisors(db, agent):
         def pasting() -> Callable[[], None]:
@@ -10476,7 +10480,8 @@ def _handle_hook(db: DB, agent_id: str, event: str, payload: dict) -> dict | Non
             from brindle import autopilot as pilot
 
             # A prompt carrying brindle's delivery isn't all the person's words.
-            pilot.user_spoke(db, agent, None if carries_delivery else prompt)
+            pilot.user_spoke(db, agent, prompt,
+                             complete=not carries_delivery and isinstance(payload.get("prompt"), str))
             from brindle import visual_offers
 
             # A prompt carrying brindle's delivery isn't all the person's words: it answers no visual.

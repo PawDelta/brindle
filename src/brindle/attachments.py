@@ -23,6 +23,11 @@ MAX_START_BYTES = 50 * 1024 * 1024     # every file of one session start togethe
 MAX_START_FILES = 20                    # and how many: each is a file written and a path in the CLI's command line
 SYSTEM_ALIASES = {Path(f"/{name}"): Path(f"/private/{name}") for name in ("tmp", "var", "etc")}
 
+
+def has_reference(text: str) -> bool:
+    """Whether the text names a materialized attachment, including escaped Windows paths."""
+    return re.search(r"\.brindle[/\\]+attachments[/\\]+", text, re.I) is not None
+
 # Windows locations for the same CLI credentials and the profile's OS vaults.
 _WINDOWS_CREDENTIAL_STORES = (
     "AppData/Roaming/gh", "AppData/Roaming/GitHub CLI", "AppData/Roaming/gcloud",

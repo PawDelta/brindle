@@ -182,7 +182,8 @@ def _with_references(db: DB, agent: Agent, message: ChatMessageDTO) -> str:
 
 def _queue_native(db: DB, agent: Agent, message: ChatMessageDTO) -> None:
     # No outbox and no paste: the runner claims it between turns, the loop mid-turn.
-    supervisor.queue_person_message(db, agent.id, _with_references(db, agent, message))
+    supervisor.queue_person_message(db, agent.id, _with_references(db, agent, message),
+                                    answer_complete=not message.attachments)
 
 
 def _deliver(db: DB, agent_id: str, message: ChatMessageDTO, *, typed: bool = False) -> None:

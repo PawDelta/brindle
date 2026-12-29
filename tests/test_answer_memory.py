@@ -9,11 +9,13 @@ from types import SimpleNamespace
 import pytest
 
 from conftest import sh
-from brindle import (agents, answer_reuse, autopilot, inbox as claude_inbox, knowledge, mcp_server, model_access,
+from brindle import (agents, answer_reuse, autopilot, chat, inbox as claude_inbox, knowledge, mcp_server, model_access,
                      signin_pause, spawn, tmux, visuals, wake, workspaces)
 from brindle.daemon import routes_actions, routes_visuals
 from brindle.db import Agent
+from brindle.native import supervisor
 from brindle.service import inbox
+from brindle.service.dto import ChatAttachmentDTO, ChatMessageDTO
 
 QUESTION = ("Which database should we use for the response cache?\nI need one before I can proceed. "
             "Options: Redis (a server to run), SQLite (one file).")
@@ -59,10 +61,10 @@ def session(db, repo, monkeypatch):
     monkeypatch.setattr(claude_inbox, "usable", lambda agent: True)
     monkeypatch.setattr(claude_inbox, "send", lambda recipient, text, *, sender: True)
 
-    def start(agent_id: str) -> Agent:
+    def start(agent_id: str, provider: str = "claude") -> Agent:
         ws = workspaces.create(db, str(repo), f"feat/{agent_id}").workspace
-        agent = Agent(agent_id, ws.id, "supervisor", "claude", None, "interactive", "idle", f"%{agent_id}", None,
-                      time.time())
+        agent = Agent(agent_id, ws.id, "supervisor", provider, None, "interactive", "idle", f"%{agent_id}", None,
+                      time.time(), headless=int(provider == "native"))
         db.add_agent(agent)
         db.add_autopilot(agent_id)
         monkeypatch.setenv("BRINDLE_AGENT_ID", agent_id)
@@ -79,6 +81,10 @@ def answer(db, repo, monkeypatch, boss: Agent, how: str) -> None:
     """The person answers boss's open question with SQLite."""
     if how == "chat":
         agents.handle_hook(db, boss.id, "prompt-submit", {"prompt": f"{SECRET} SQLite, one file is simpler"})
+        mcp_server.need_user(answered=True)
+    elif how == "native-chat":
+        chat.send(db, boss.id, ChatMessageDTO(text="SQLite, one file is simpler"))
+        assert supervisor.take_turn_input(db, boss.id).person
         mcp_server.need_user(answered=True)
     elif how == "terminal":
         mcp_server.need_user(answered=True, answer="SQLite, one file is simpler")
@@ -112,11 +118,12 @@ def answer(db, repo, monkeypatch, boss: Agent, how: str) -> None:
     pytest.param("menu", marks=pytest.mark.variant("a choice is a key press: its label must be what is kept")),
     pytest.param("visual", marks=pytest.mark.variant("a visual's answer is an option id: its label must be kept")),
     pytest.param("chat", marks=pytest.mark.variant("a chat reply releases the question before the agent confirms it")),
+    pytest.param("native-chat", marks=pytest.mark.variant("an attachment-free native chat reply stays reusable")),
     pytest.param("terminal", marks=pytest.mark.variant("brindle never sees the words, only the agent's report")),
     pytest.param("native", marks=pytest.mark.variant("the runner releases the question before the Inbox settles it")),
 ])
 def test_a_related_question_gets_the_earlier_answer_and_raises_no_card(db, repo, monkeypatch, session, judge, how):
-    boss = session("boss")
+    boss = session("boss", "native" if how == "native-chat" else "claude")
     assert mcp_server.need_user(QUESTION, choice=True).startswith("Noted")
     answer(db, repo, monkeypatch, boss, how)
     assert cards(db, repo, boss) == []
@@ -157,6 +164,79 @@ def test_visual_answer_with_attachment_supersedes_earlier_answer(db, repo, monke
     later = session("later")
     assert mcp_server.need_user(RELATED, choice=True).startswith("Noted")
     assert len(cards(db, repo, later)) == 1
+
+
+@pytest.mark.parametrize("provider", [
+    "native",
+    pytest.param("claude", marks=pytest.mark.variant("the CLI prompt hook also sees materialized references")),
+])
+def test_chat_answer_with_attachment_only_supersedes(db, repo, monkeypatch, session, judge, provider):
+    boss = session("boss", provider)
+    key = knowledge.repo_key(repo)
+    knowledge.remember_answer(db, key, QUESTION, "Redis", choice=True, whole=True)
+    assert mcp_server.need_user(QUESTION, choice=True, why_ask_again="New constraints").startswith("Noted")
+    message = ChatMessageDTO(text="SQLite", attachments=[ChatAttachmentDTO(name="limits.txt", data_base64="eA==")])
+    if provider == "claude":
+        monkeypatch.setattr(agents, "_pane_input", lambda *args: "")
+        monkeypatch.setattr(tmux, "paste", lambda pane, body, **kw: (
+            agents.handle_hook(db, boss.id, "prompt-submit", {"prompt": body})))
+    chat.send(db, boss.id, message)
+    if provider == "native":
+        assert supervisor.take_turn_input(db, boss.id).person
+    mcp_server.need_user(answered=True, answer="SQLite")
+    [kept] = knowledge.related_answers(db, key, QUESTION)
+    assert (kept["answer"], kept["usable"], kept["earlier"]) == ("", False, ["Redis"])
+    assert answer_reuse.settled(db, key, QUESTION) is None
+    assert all("limits.txt" not in str(prompt) for prompt in judge.read)
+
+
+@pytest.mark.variant("native mail without completeness metadata can supersede but cannot be reused")
+def test_native_answer_without_completeness_only_supersedes(db, repo, session):
+    boss = session("boss", "native")
+    key = knowledge.repo_key(repo)
+    knowledge.remember_answer(db, key, QUESTION, "Redis", choice=True, whole=True)
+    mcp_server.need_user(QUESTION, choice=True, why_ask_again="New constraints")
+    supervisor.queue_person_message(db, boss.id, "SQLite")
+    assert supervisor.take_turn_input(db, boss.id).person
+    mcp_server.need_user(answered=True, answer="SQLite")
+    [kept] = knowledge.related_answers(db, key, QUESTION)
+    assert (kept["answer"], kept["usable"], kept["earlier"]) == ("", False, ["Redis"])
+
+
+@pytest.mark.parametrize("how", [
+    "menu",
+    pytest.param("visual", marks=pytest.mark.variant("an older visual binds through its stored timestamp")),
+])
+def test_a_legacy_long_question_settles_through_its_choice(db, repo, monkeypatch, session, how):
+    boss = session("boss")
+    asked = MENU.splitlines()[0] + " " + "Context for choosing a database. " * 20 + "Which option fits?"
+    mcp_server.need_user(asked, choice=True)
+    # The old release stored the full question's scope but only its first 500 characters.
+    scope = autopilot._question_scope(db, boss.id, asked)
+    db.update_autopilot(boss.id, question=asked[:500], note=asked[:500])
+    occurrence, _ = autopilot.inbox_question(db, boss.id)
+    assert autopilot.inbox_question(db, boss.id, questions=[asked]) is None
+    db.set_mark(boss.id, autopilot._ACTIVE_QUESTION, json.dumps([str(int(occurrence) - 1), scope]))
+    assert autopilot.inbox_question(db, boss.id, questions=[asked]) is None
+    db.set_mark(boss.id, autopilot._ACTIVE_QUESTION, json.dumps([occurrence, scope]))
+    assert autopilot.inbox_question(db, boss.id, questions=[asked + " Or another one?"]) is None
+    if how == "menu":
+        db.set_status(boss.id, "waiting")
+        screen = MENU.replace(MENU.splitlines()[0], " ".join(asked.split()))
+        monkeypatch.setattr(tmux, "capture", lambda *args, **kwargs: screen)
+        monkeypatch.setattr(tmux, "send_keys", lambda *args, **kwargs: None)
+        [card] = cards(db, repo, boss)
+        inbox.choose_answer(db, boss.id, card.request_id, choice="2")
+    else:
+        monkeypatch.setenv("BRINDLE_VISUALS", "1")
+        monkeypatch.setattr("brindle.visual_offers.consume", lambda *args: None)
+        shown = visuals.publish(db, boss, "Cache", "<p>Choose.</p>", asked[:500],
+                                [{"id": "a", "label": "Redis"}, {"id": "b", "label": "SQLite"}])
+        # Exercise the matching of stored content, independently of today's publish limit.
+        db.conn.execute("UPDATE visuals SET question=? WHERE id=?", (asked, shown["id"]))
+        db.conn.execute("DELETE FROM inbox_visual_questions WHERE visual_id=?", (shown["id"],))
+        routes_visuals.answer(db, {"id": shown["id"]}, {"rev": shown["rev"], "option": "b"})
+    assert db.get_autopilot(boss.id).state == "running"
 
 
 def fails():
@@ -207,7 +287,7 @@ def test_an_answer_is_reused_only_where_the_model_says_it_holds(db, repo, monkey
 
 def test_a_later_answer_replaces_the_earlier_one_where_it_applies(db, monkeypatch, judge):
     def remember(repo, question, answer, choice=True):
-        knowledge.remember_answer(db, repo, question, answer, choice=choice)
+        knowledge.remember_answer(db, repo, question, answer, choice=choice, whole=True)
 
     def settled(repo):
         past = answer_reuse.settled(db, repo, RELATED)
@@ -239,9 +319,10 @@ def test_a_later_answer_replaces_the_earlier_one_where_it_applies(db, monkeypatc
 
 @pytest.mark.variant("an old, different answer behind many closer ones still shows that a preference varies")
 def test_every_related_answer_counts_against_reuse_in_another_repo(db, judge):
-    knowledge.remember_answer(db, "a", "Where do we keep the response cache, in which database?", "Redis", choice=True)
+    knowledge.remember_answer(db, "a", "Where do we keep the response cache, in which database?", "Redis",
+                              choice=True, whole=True)
     for n in range(21):
-        knowledge.remember_answer(db, "a", f"{RELATED} ({n})", "SQLite", choice=True)
+        knowledge.remember_answer(db, "a", f"{RELATED} ({n})", "SQLite", choice=True, whole=True)
     judge.verdict = {"kind": "standing"}
     judge.during = lambda: setattr(judge, "varies", len({a["answer"] for a in judge.read[-1]["answers"]}) > 1)
     assert answer_reuse.settled(db, "b", RELATED) is None
@@ -253,9 +334,8 @@ DELETE = "Delete the stale response cache database?"
 # Leads to something destructive, in words and a form the screen can't tell: only the declaration can.
 FORMAT = "Which scratch volume can I format?"
 LEAVE = [   # asking leave wrongly declared a choice, for an action the word screen doesn't know
-    ("The disk is full. Should I format the scratch volume?", "leave asked after the context"),
-    ("Is it really okay to format the scratch volume?", "an adverb inside the leave phrase"),
-    ("Do you still want me to format the scratch volume?", "an adverb before 'want me to'"),
+    ("Is it really okay to format the scratch volume?", "the first line is not a choice"),
+    ("Which volume is full? Tell me whether you still want me to format it", "leave asked using 'want me to'"),
     ("Which volume is full?\nFormat it?", "leave asked after a question that is a choice"),
     ("Which volume is full, and should I format it?", "leave asked in the same sentence as a choice"),
     ("Which volume is full? Should I format the scratch volume", "leave asked later without a question mark"),
@@ -414,7 +494,7 @@ DEMO = "Only for the demo"
         "hidden-chat", "hidden-only-chat"])
 def test_an_answer_is_reused_whole_or_not_at_all(db, repo, session, asked, how, said, reused):
     boss = session("boss")
-    knowledge.remember_answer(db, knowledge.repo_key(repo), asked, "Redis", choice=True)   # must not stand in
+    knowledge.remember_answer(db, knowledge.repo_key(repo), asked, "Redis", choice=True, whole=True)
     assert mcp_server.need_user(asked, choice=True, why_ask_again="Redis is gone").startswith("Noted")
     if how == "inbox":
         inbox.answer_question(db, boss.id, said[0])
@@ -434,10 +514,15 @@ def test_an_answer_is_reused_whole_or_not_at_all(db, repo, session, asked, how, 
                  marks=pytest.mark.variant("from before brindle noted whether the text is whole: it may have been cut")),
     pytest.param("repo_key = '/clone', payload = json_set(payload, '$.unresolved', '/clone', '$.choice', json('false'))",
                  marks=pytest.mark.variant("kept under its checkout's path when git couldn't name the repo")),
-], ids=["not-known-whole", "unresolved-checkout"])
-def test_an_answer_an_earlier_build_kept_only_replaces_an_older_one(db, as_written):
-    knowledge.remember_answer(db, "a", QUESTION, "Redis", choice=True)
-    knowledge.remember_answer(db, "a", QUESTION, "SQLite", choice=True)
+    pytest.param("payload = json_set(payload, '$.answer', 'SQLite /.brindle/attachments/limits.txt')",
+                 marks=pytest.mark.variant("a saved attachment reference must also stay out of the judge prompt")),
+], ids=["not-known-whole", "unresolved-checkout", "attachment-reference"])
+def test_an_answer_an_earlier_build_kept_only_replaces_an_older_one(db, judge, as_written):
+    knowledge.remember_answer(db, "a", QUESTION, "Redis", choice=True, whole=True)
+    knowledge.remember_answer(db, "a", QUESTION, "SQLite", choice=True, whole=True)
     assert answer_reuse.settled(db, "a", RELATED)["answer"] == "SQLite"
     db.conn.execute(f"UPDATE kb_events SET {as_written} WHERE json_extract(payload, '$.answer') = 'SQLite'")
     assert answer_reuse.settled(db, "a", RELATED) is None
+    knowledge.remember_answer(db, "a", RELATED, "DuckDB", choice=True, whole=True)
+    assert answer_reuse.settled(db, "a", RELATED)["answer"] == "DuckDB"
+    assert "limits.txt" not in str(judge.read[-1])

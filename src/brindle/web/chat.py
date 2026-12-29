@@ -159,7 +159,7 @@ def api_message(req: Request) -> Response:
     if req.db.get_agent(req.params["id"]) is None:
         return json_response({"error": "no such agent"}, 404)
     try:
-        outcome = agents.send_message(req.db, req.params["id"], text, person=True)
+        outcome = agents.send_message(req.db, req.params["id"], text, person=True, answer_complete=True)
     except agents.AgentError as e:
         return json_response({"error": str(e)}, 409)
     return json_response({"status": outcome})
