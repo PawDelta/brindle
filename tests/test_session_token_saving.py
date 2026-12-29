@@ -85,7 +85,7 @@ def test_manual_dispatch(db, repo, routing, weight):
     pick.used["claude"] = 40
 
     def manual(on):
-        put_session_token_saving(db, {"root": "first"}, {"enabled": True, "manual": on})
+        put_session_token_saving(db, {"root": "first"}, {"manual": on})
 
     def preview():
         cfg = load_repo_config(str(repo))
@@ -113,7 +113,7 @@ def test_manual_dispatch(db, repo, routing, weight):
 def test_manual_saving_keeps_the_default_agent(db, repo, routing):
     config = repo / ".brindle" / "config.json"
     config.write_text(json.dumps({**json.loads(config.read_text()), "default_agent": "developer"}))
-    put_session_token_saving(db, {"root": "first"}, {"enabled": True, "manual": True})
+    put_session_token_saving(db, {"root": "first"}, {"manual": True})
     decision: dict = {}
     name, _ = autopilot.choose_profile(db, "first", str(repo), task="Implement a feature", decision=decision)
     assert (name, decision["agent"]) == (SAVING, "developer")
@@ -263,7 +263,7 @@ def test_manual_saving_is_global_and_leaves_session_choices(db, routing):
 
     put("first", enabled=False)
     assert get("second")["manual"] is False
-    on = put("first", enabled=True, manual=True)
+    on = put("first", manual=True)
     assert (on["manual"], on["enabled"]) == (True, False)
     assert (get("second")["manual"], get("second")["enabled"]) == (True, True)
     plans.close_with_session(db, "first", dismissed_at=now[0])
@@ -274,7 +274,7 @@ def test_manual_saving_is_global_and_leaves_session_choices(db, routing):
     with pytest.raises(ServiceError):
         put("second", enabled=False, manual=False)
     assert db.manual_token_saving() is True
-    assert put("second", enabled=True, manual=False)["manual"] is False
+    assert put("second", manual=False)["manual"] is False
     assert get("first")["manual"] is False
 
 

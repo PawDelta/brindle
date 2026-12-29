@@ -367,6 +367,9 @@ def test_session_switch_uses_current_quota_cycle(routing_client, db, monkeypatch
     assert routing.json()["saving"] == ["claude"]
     path = "/v1/sessions/session/token-saving"
     assert routing_client.get(path).json() == {"enabled": True, "low": True, "manual": False}
+    with monkeypatch.context() as restricted:
+        restricted.setenv("BRINDLE_AGENT_ID", "worker")
+        assert routing_client.put(path, json={"manual": True}).status_code == 403
     reply = routing_client.put("/v1/sessions/worker/token-saving", json={"enabled": False})
     assert reply.status_code == 200, reply.text
     assert reply.json() == {"enabled": False, "low": True, "manual": False}
@@ -376,6 +379,12 @@ def test_session_switch_uses_current_quota_cycle(routing_client, db, monkeypatch
         reply = routing_client.put(path, json={"enabled": True})
         assert reply.status_code == 200, reply.text
         assert reply.json() == {"enabled": True, "low": True, "manual": False}
+        # Global saving is usable without a forecast. An outage is not a low-quota reading.
+        assert routing_client.get(path).json() == {"enabled": True, "low": False, "manual": False}
+        assert routing_client.put(path, json={"manual": True}).json() == {
+            "enabled": True, "low": False, "manual": True,
+        }
+        assert routing_client.put(path, json={"manual": False}).json()["manual"] is False
         # An unreadable settings file must not turn a committed session change into a failed PUT.
         def unreadable(self):
             raise ValueError("invalid JSON")

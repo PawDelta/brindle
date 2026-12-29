@@ -1771,8 +1771,6 @@ export interface Cost {
   by_model: Record<string, CostBucket>;
 }
 
-export type SessionTokenSaving = SessionTokenSavingDTO & { manual?: boolean };
-
 /* One quota window a provider reports (quota.Window): percent used, when it
    resets (epoch seconds), its length in minutes. `name` and `short` are the
    window's words ("5-hour", "5h"), or for a one-model cap its model's name
@@ -4094,14 +4092,11 @@ export class DaemonClient {
 
   async sessionTokenSaving(root: string) {
     if (this.savingWrite) await this.savingWrite.catch(() => {});
-    return this.get<SessionTokenSaving>(`/sessions/${encodeURIComponent(root)}/token-saving`);
+    return this.get<SessionTokenSavingDTO>(`/sessions/${encodeURIComponent(root)}/token-saving`);
   }
 
-  async putSessionTokenSaving(root: string, enabled: boolean, manual?: boolean) {
-    const write = this.put<SessionTokenSaving>(
-      `/sessions/${encodeURIComponent(root)}/token-saving`,
-      manual === undefined ? { enabled } : { enabled: true, manual },
-    );
+  async putSessionTokenSaving(root: string, setting: { enabled: boolean } | { manual: boolean }) {
+    const write = this.put<SessionTokenSavingDTO>(`/sessions/${encodeURIComponent(root)}/token-saving`, setting);
     this.savingWrite = write;
     try {
       return await write;
