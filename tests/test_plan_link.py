@@ -431,7 +431,9 @@ def test_a_saved_copy_is_not_marked_shipped_while_its_plan_is_being_updated(db, 
     rev = db.latest_plan_version(pid)["rev"]
     db.conn.execute("INSERT INTO plan_library_saves (plan_id, owner, local_rev, remote_rev) VALUES (?,'u_maya',?,7)",
                     (pid, rev - 1))
-    refused(po.CONFLICT, lambda: po.move(db, "doc_private", "shipped", rev=7))      # the copy is an older version
+    refused(po.NOT_SYNCED, lambda: po.move(db, "doc_private", "shipped", rev=7))    # the copy is an older version
+    db.conn.execute("UPDATE plan_library_saves SET remote_rev=NULL WHERE plan_id=?", (pid,))    # the newer one's save was refused
+    refused(po.NOT_SYNCED, lambda: po.move(db, "doc_private", "shipped", rev=7))
     assert not asked
     plans.start_draft(db, pid, author=plan_docs.PERSON)
     refused("not_approved", lambda: po.move(db, "doc_private", "shipped"))

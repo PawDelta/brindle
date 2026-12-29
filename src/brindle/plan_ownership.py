@@ -93,6 +93,7 @@ RELEASE_RUNNING = "release_running"           # local only, 409: release or assi
                                               # release or assign of it is still under way (plan_releases)
 BUILT_ELSEWHERE = "built_elsewhere"           # local only, 409: release or assign of a build from a copy of
                                               # the plan that builds an older version than the claim's
+NOT_SYNCED = "not_synced"                     # local only, 409: ship of a version the Library doesn't have yet
 PART_TAKEN = "part_taken"                     # 409: someone else holds a named part; extra part, holder, since
 PART_MERGED = "part_merged"                   # 409: a named part is merged; extra part
 PART_UNPUSHED = "part_unpushed"               # 409: a merged part's code isn't on the remote; extra parts
@@ -2716,9 +2717,10 @@ def move(db, doc_id: str, to: str, expected: str | None = None, *, rev: int | No
             "SELECT 1 FROM plan_shares WHERE plan_id=?", (pid,)).fetchone() is None:
         # A saved copy, whose Library can't see that the plan is being updated here or has a newer version.
         v = _require_approved(db, plans._row(db, pid))
-        if db.conn.execute("SELECT 1 FROM plan_library_saves WHERE plan_id=? AND remote_rev=? AND local_rev<?",
-                           (pid, rev, v["rev"])).fetchone():
-            raise ServiceError(CONFLICT, _NOT_SYNCED, 409)
+        if db.conn.execute("SELECT 1 FROM plan_library_saves WHERE plan_id=? AND local_rev<?"
+                           " AND (remote_rev IS NULL OR remote_rev=?)",         # NULL: the Library refused the newer one
+                           (pid, v["rev"], rev)).fetchone():
+            raise ServiceError(NOT_SYNCED, _NOT_SYNCED, 409)
     block = _server(MOVE, doc_id, {"to": to, "expected": expected, "rev": rev}, client=client, store=store)
     _apply(db, doc_id, block, client=client, store=store)
     pid = _local(db, doc_id)
