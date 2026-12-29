@@ -27,6 +27,8 @@ route `POST /v1/sessions/{root}/provider-switch` (routes_actions.py),
    Across current and future sessions, automatic worker and reviewer selection
    then prefers eligible alternatives to Claude. Workers can use fallback models
    from other task sizes. Reviewers still follow the rules for independent review.
+   Both modes keep a custom agent's instructions when changing models. A custom
+   profile with its own model stays pinned, even as the default at 97%.
    Explicit choices and locked model orders still apply, as does the dedicated
    Opus escalation after a heavy task fails. Already assigned tasks keep their
    models, even if queued. Running supervisors stay on their provider.

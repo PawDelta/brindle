@@ -1900,12 +1900,11 @@ def choose_profile(db: DB, caller_id: str, repo_root: str, requested: str | None
                     name = candidates[0]
             routed.setdefault("baseline", default or name)
         routed["prior"] = learned and learning.used_prior(cfg, repo_root)
-    if saving or defer:
-        # On the manual switch, a role moves like an automatic pick and still does the task: it
-        # names who, not a model. A named model stays, and so does a default with its own model
-        # and prompt: the prompt wouldn't move with it.
-        role = routed_agent(name, repo_root) if defer else None
-        if role or (automatic and (name != cfg.default_agent or kind_of(name, repo_root) != "pinned")):
+    if (saving and automatic) or defer:
+        # An unsized role keeps its instructions on another model. A pinned
+        # profile's instructions cannot move separately from its model.
+        role = routed_agent(name, repo_root)
+        if role or (automatic and kind_of(name, repo_root) == "model"):
             low = _saving_forecast(name, repo_root, model_fields(name) if model_fields else None,
                                    time.time()) if saving else None
             if (low and low.state == "shortfall") or (defer and defer(name)):
@@ -1914,7 +1913,7 @@ def choose_profile(db: DB, caller_id: str, repo_root: str, requested: str | None
                 gate = budget.Gate(db, cfg, repo_root, caller_id)
                 if not gate.unavailable_reason:
                     preference: dict = {}
-                    doer = (who or role) if defer else None
+                    doer = who or role
                     alternative, _, note = _route_by_weight(
                         db, cfg, repo_root, profile_weight(name, cfg, repo_root), task, files, preference, gate,
                         ceiling=ceiling, policy=ctx, pin=pin, agent=doer, saving=saving, saving_from=name,

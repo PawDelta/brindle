@@ -109,14 +109,29 @@ def test_manual_dispatch(db, repo, routing, weight):
     assert pick("second", weight) == NORMAL
 
 
-@pytest.mark.variant("moving an unsized default agent off Claude must keep who does the task")
-def test_manual_saving_keeps_the_default_agent(db, repo, routing):
+@pytest.mark.parametrize("manual", [True, False])
+@pytest.mark.variant("both manual and automatic saving must keep the unsized default agent's instructions")
+def test_saving_keeps_the_default_agent(db, repo, routing, manual):
+    pick, _, _, shortfall = routing
+    if manual:
+        shortfall[0], pick.used["claude"] = False, 40
     config = repo / ".brindle" / "config.json"
     config.write_text(json.dumps({**json.loads(config.read_text()), "default_agent": "developer"}))
-    put_session_token_saving(db, {"root": "first"}, {"manual": True})
+    put_session_token_saving(db, {"root": "first"}, {"manual": manual})
     decision: dict = {}
     name, _ = autopilot.choose_profile(db, "first", str(repo), task="Implement a feature", decision=decision)
     assert (name, decision["agent"]) == (SAVING, "developer")
+
+
+@pytest.mark.variant("a learned profile with its own model cannot transfer its instructions to another model")
+def test_saving_keeps_a_learned_pinned_profile(db, repo, routing, monkeypatch):
+    library = repo / ".brindle" / "agents"
+    library.mkdir()
+    (library / "house.md").write_text("---\nname: house\nextends: developer\nmodel: sonnet\n---\nHouse rules.")
+    monkeypatch.setattr(learning, "choose", lambda *a, **kw: "house")
+    db.set_manual_token_saving(True)
+    name, _ = autopilot.choose_profile(db, "first", str(repo), task="Implement a feature")
+    assert name == "house"
 
 
 @pytest.mark.parametrize("default,requested,milestone,expected", [
