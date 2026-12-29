@@ -1,11 +1,16 @@
 """What keeps an earlier answer from being sent to the judging model, or reused."""
 
+from types import SimpleNamespace
+
 import pytest
 
+import pro_fixtures
 from conftest import sh
-from brindle import airgap, answer_reuse, knowledge, mcp_server, spawn
+from brindle import agents, airgap, answer_reuse, keystore, knowledge, mcp_server, spawn
 from brindle.native import supervisor
+from brindle.pro import auth, credentials
 from brindle.service import inbox
+from pro_fixtures import signing_key  # noqa: F401 -- fixture
 from test_answer_memory import QUESTION, RELATED, SECRET, judge, session  # noqa: F401 -- fixtures
 
 
@@ -59,6 +64,71 @@ def test_a_committed_only_air_gap_holds_for_later_asks_in_the_process(db, repo, 
     session("later")   # a workspace whose own config has no air gap
     assert mcp_server.need_user(RELATED, choice=True).startswith("Noted")
     assert judge.read == []
+
+
+def signin_record(signing_key, who: str) -> dict:
+    return {"refresh_token": "r", "base_url": pro_fixtures.BASE,
+            "entitlement": pro_fixtures.sign(signing_key, pro_fixtures.claims(sub=who))}
+
+
+@pytest.mark.variant("a stale cached read runs the same lines as a fresh one: only the account it names differs")
+def test_the_account_is_not_read_from_a_cached_keychain_read(monkeypatch, signing_key):
+    """A sign-in in another process doesn't drop this one's cached keychain read."""
+    record = signin_record(signing_key, "alice")
+    monkeypatch.setattr(keystore, "_keychain_reads", {})
+    monkeypatch.setattr(keystore.KeychainStore, "_run", lambda self, args, stdin=None: SimpleNamespace(
+        returncode=0, stdout=keystore._encode(record), stderr=""))
+    monkeypatch.setattr(credentials, "default_store", credentials.KeychainStore)
+    credentials.default_store().load()   # cached
+
+    record = signin_record(signing_key, "bob")
+    assert knowledge.account_principal() == "org_1/bob"
+
+
+def test_an_answer_stays_with_the_brindle_account_that_gave_it(db, repo, session, judge, signing_key):
+    """On Codex there is no Claude identity to tell two people on one installation apart."""
+    def sign_in(who):
+        credentials.default_store().save(signin_record(signing_key, who))
+        auth._note_signin()   # as a login does
+
+    boss = session("boss", "codex")
+    sign_in("alice")
+    mcp_server.need_user(QUESTION, choice=True)
+    inbox.answer_question(db, boss.id, "SQLite, one file is simpler")
+    assert "one file is simpler" in mcp_server.need_user(RELATED, choice=True)
+
+    sign_in("bob")
+    judge.read.clear()
+    assert mcp_server.need_user(RELATED, choice=True).startswith("Noted")
+    assert judge.read == []
+    inbox.answer_question(db, boss.id, "Redis")
+    reply = mcp_server.need_user(QUESTION, choice=True)
+    assert "Redis" in reply.split("they answered")[1] and "one file is simpler" not in reply
+    assert [a["answer"] for a in judge.read[-1]["answers"]] == ["Redis"]   # alice's never leaves the machine
+
+    # The person replies as bob and the agent confirms as alice: it is neither's, and replaces older ones.
+    sign_in("alice")
+    mcp_server.need_user(QUESTION, choice=True, why_ask_again="New constraints")
+    sign_in("bob")
+    agents.handle_hook(db, boss.id, "prompt-submit", {"prompt": "DuckDB"})
+    sign_in("alice")
+    mcp_server.need_user(answered=True)
+    judge.read.clear()
+    assert mcp_server.need_user(RELATED, choice=True).startswith("Noted")
+    assert judge.read == []
+
+    # alice answers out of band, and the question is reopened under bob before the agent reports it:
+    # only the agent saw the answer, so it isn't bob's, and his older one no longer stands.
+    mcp_server.need_user(QUESTION, choice=True, why_ask_again="New constraints")
+    sign_in("bob")
+    mcp_server.need_user(RELATED, choice=True, why_ask_again="Reopened")
+    mcp_server.need_user(answered=True, answer="Postgres")
+    judge.read.clear()
+    assert mcp_server.need_user(RELATED, choice=True).startswith("Noted")
+    assert judge.read == []
+
+    credentials.default_store().save({"refresh_token": "r", "entitlement": "garbled"})   # whose, can't be told
+    assert knowledge.related_answers(db, knowledge.repo_key(repo), RELATED) == []
 
 
 @pytest.mark.parametrize("how", [

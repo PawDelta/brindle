@@ -2014,12 +2014,13 @@ def asked_again(db: DB, root_id: str, occurrence: str) -> str | None:
 
 
 def _remember_answer(db: DB, root_id: str, question: str | None, answer: str | None, memory: dict,
-                     *, reported: bool = False, complete: bool = False) -> None:
+                     *, complete: bool = False, replied_as: str | None = ...) -> None:
     """Keep ``answer`` (None: there was none; empty: what it was isn't known,
     which still replaces an older one) for the repo the question was asked in."""
     if question and answer is not None:
         knowledge.remember_answer(db, memory.get("asked_in"), question, answer, session=root_id,
-                                  choice=bool(memory.get("choice")), reported=reported, whole=complete)
+                                  choice=bool(memory.get("choice")), whole=complete,
+                                  replied_as=replied_as)
 
 
 def _question_asker_live(db: DB, root_id: str, asked_by: str | None) -> bool:
@@ -2232,13 +2233,17 @@ def answered(db: DB, root_id: str, *, asked_by: str | None = None, answer: str =
         if asked_by not in (None, root_id, owner):
             return False
         if question:
+            # Only the agent's report: brindle saw nobody give it, and the question this call
+            # finds open need not be the one they answered. Whose it is can't be told.
             _remember_answer(db, root_id, db.get_autopilot(root_id).question, answer,
-                             _question_memory(db, root_id, question[0]), reported=True, complete=bool(answer))
+                             _question_memory(db, root_id, question[0]), complete=bool(answer),
+                             replied_as=None)
         elif replied:
             words, memory = replied["words"], replied["memory"]
             complete = (replied.get("complete") is True
                         and replied.get("owner") == signin_pause.recorded_identity(root_id))
-            _remember_answer(db, root_id, replied["question"], words, memory, complete=complete)
+            _remember_answer(db, root_id, replied["question"], words, memory, complete=complete,
+                             replied_as=replied.get("account"))
             DB.set_mark_tx(db.conn, root_id, _REPLIED_QUESTION, None)
         if question or asked_by in (None, root_id):
             _release_answered_question(db, root_id)
@@ -2320,7 +2325,8 @@ def settle_question(db: DB, root_id: str, occurrence: str, *, dismissed: bool = 
             from brindle import signin_pause
 
             _remember_answer(db, root_id, replied["question"], answer, replied["memory"],
-                             complete=complete and replied.get("owner") == signin_pause.recorded_identity(root_id))
+                             complete=complete and replied.get("owner") == signin_pause.recorded_identity(root_id),
+                             replied_as=replied.get("account"))
             DB.set_mark_tx(db.conn, root_id, _REPLIED_QUESTION, None)
 
 
@@ -2348,6 +2354,7 @@ def user_spoke(db: DB, agent: Agent, words: str | None = None, *, complete: bool
                     DB.set_mark_tx(db.conn, agent.id, _REPLIED_QUESTION, json.dumps(
                         {"occurrence": question[0], "question": asked, "asked_by": question[1] or agent.id,
                          "words": "", "complete": True, "owner": signin_pause.recorded_identity(agent.id),
+                         "account": knowledge.account_since(memory.get("signin")),
                          "memory": memory if whole else {**memory, "choice": False}}))
                 _release_answered_question(db, agent.id)
             else:
@@ -2358,6 +2365,8 @@ def user_spoke(db: DB, agent: Agent, words: str | None = None, *, complete: bool
         if replied := _replied_question(db, agent.id):
             text = words or ""
             safe, whole = knowledge.kept_text(text) if complete and not attachments.has_reference(text) else ("", False)
+            if replied.get("account") != knowledge.account_principal():
+                replied["account"] = None    # replies from two accounts: whose answer it is can't be told
             said = f"{replied['words']}\n{safe}".strip()
             replied["complete"] = replied.get("complete") is True and whole and len(said) <= knowledge.ANSWER_CHARS
             replied["words"] = said if replied["complete"] else ""

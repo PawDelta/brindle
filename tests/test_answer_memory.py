@@ -86,8 +86,6 @@ def answer(db, repo, monkeypatch, boss: Agent, how: str) -> None:
         chat.send(db, boss.id, ChatMessageDTO(text="SQLite, one file is simpler"))
         assert supervisor.take_turn_input(db, boss.id).person
         mcp_server.need_user(answered=True)
-    elif how == "terminal":
-        mcp_server.need_user(answered=True, answer="SQLite, one file is simpler")
     elif how == "menu":
         db.set_status(boss.id, "waiting")
         monkeypatch.setattr(tmux, "capture", lambda *args, **kwargs: MENU)
@@ -119,7 +117,6 @@ def answer(db, repo, monkeypatch, boss: Agent, how: str) -> None:
     pytest.param("visual", marks=pytest.mark.variant("a visual's answer is an option id: its label must be kept")),
     pytest.param("chat", marks=pytest.mark.variant("a chat reply releases the question before the agent confirms it")),
     pytest.param("native-chat", marks=pytest.mark.variant("an attachment-free native chat reply stays reusable")),
-    pytest.param("terminal", marks=pytest.mark.variant("brindle never sees the words, only the agent's report")),
     pytest.param("native", marks=pytest.mark.variant("the runner releases the question before the Inbox settles it")),
 ])
 def test_a_related_question_gets_the_earlier_answer_and_raises_no_card(db, repo, monkeypatch, session, judge, how):
