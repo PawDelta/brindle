@@ -1194,7 +1194,6 @@ class ChatLink:
 
     def flush_photo(self, db: DB) -> str | None:
         """Send an explicitly queued edit and return its delivery warning, if any."""
-        from brindle import profile_photo
         from brindle.pro import auth
 
         def owner() -> dict:
@@ -1213,19 +1212,14 @@ class ChatLink:
                     return "team_unshared"
                 if not queued or queued["sub"] != me.get("sub"):
                     return None
-                # A process can stop after the local write but before the queue
-                # update. The file can veto a send, never authorize one.
-                if queued["image"] != profile_photo.load():
-                    chat_cache.finish_photo(db, self.org)
-                    return "team_unshared"
             status = None
             try:
                 got = self.api.set_photo(queued["image"])
             except ChatError as e:
-                # Servers without the photo routes keep the existing local-only experience.
-                if e.status in (400, 413, 415, 422) or (e.status == 404 and e.code != "http_404"):
+                # Servers without photo routes can't share this account's edit.
+                if e.status in (400, 404, 405, 413, 415, 422, 501):
                     status = "team_unshared"
-                elif e.status not in (404, 405, 501):
+                else:
                     return "team_pending"
                 got = None
             except (auth.AuthError, OSError):
@@ -1240,7 +1234,8 @@ class ChatLink:
                 if pending != queued:
                     return "team_pending" if pending else None
                 chat_cache.finish_photo(db, self.org, {**me, "photo": got["photo"]} if got is not None else None,
-                                        refused_sub=me["sub"] if status == "team_unshared" else None)
+                                        refused={"sub": me["sub"], "image": queued["image"]}
+                                        if status == "team_unshared" else None)
                 self._publish(db, "state")
             return status
 

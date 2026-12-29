@@ -10,6 +10,7 @@ import { connectDaemon, inTestContext, renderApp } from "../../test/harness";
 import { cropRect } from "./crop";
 import { loadPhoto, renderPhoto, type Picked } from "./image";
 import { ProfilePhotoSheet } from "./ProfilePhotoSheet";
+import { ProfileAvatar } from "./ProfileAvatar";
 
 vi.mock("../PtyTerminal", () => import("../../test/panes"));
 // jsdom decodes and draws no pictures: the file is "read" as 800x400 and the crop "drawn" as a fixed JPEG.
@@ -143,6 +144,11 @@ it("keeps a crop through a reconnect and discards it and any pending read across
 it("lets an existing local photo be shared explicitly and shows when delivery is pending", async () => {
   const daemon = new FakeDaemon({ profilePhoto: SAVED });
   const { client, store } = connectDaemon(daemon);
+  const read = client.profilePhoto.bind(client);
+  let finishAccountRead!: (value: { photo: string | null }) => void;
+  vi.spyOn(client, "profilePhoto").mockImplementation((account) => account
+    ? new Promise((resolve) => { finishAccountRead = resolve; })
+    : read());
   const save = client.saveProfilePhoto.bind(client);
   vi.spyOn(client, "saveProfilePhoto").mockImplementation(async (image, account) => ({
     ...await save(image, account), team_pending: true,
@@ -150,7 +156,12 @@ it("lets an existing local photo be shared explicitly and shows when delivery is
   store.dispatch({ type: "chat_state", state: { on: true, org: "org_a", me: { sub: "sam", photo: null } } });
   render(inTestContext(<ProfilePhotoSheet client={client} onClose={cleanup} />, { client, store }, { daemon: true }));
   const sheet = await screen.findByRole("dialog", { name: "Profile photo" });
+  await waitFor(() => expect(finishAccountRead).toBeTypeOf("function"));
+  expect(within(sheet).getByRole("button", { name: "Save" }).hasAttribute("disabled")).toBe(true);
+  expect(within(sheet).getByTestId("photo-crop").querySelector("img")).toBeNull();
+  await act(async () => finishAccountRead({ photo: null }));
   await waitFor(() => expect(within(sheet).getByRole("button", { name: "Save" }).hasAttribute("disabled")).toBe(false));
+  expect(within(sheet).getByTestId("photo-crop").querySelector("img")?.src).toBe(SAVED);
   expect(within(sheet).getByText("Your team sees this in Team chat, the Inbox and plans.")).toBeTruthy();
   expect(daemon.savedPhotos).toEqual([]);
 
@@ -158,6 +169,55 @@ it("lets an existing local photo be shared explicitly and shows when delivery is
   await within(sheet).findByRole("status");
   expect(daemon.savedPhotos).toEqual([SAVED]);
   expect(within(sheet).getByTestId("photo-crop").querySelector("img")?.src).toBe(SAVED);
+
+  vi.spyOn(client, "removeProfilePhoto").mockResolvedValue({ photo: null, team_pending: true });
+  await act(async () => fireEvent.click(within(sheet).getByRole("button", { name: "Remove" })));
+  expect(within(sheet).getByRole("button", { name: "Save" }).hasAttribute("disabled")).toBe(true);
+  expect(within(sheet).getByTestId("photo-crop").querySelector("img")).toBeNull();
+});
+
+it("shows the Team account photo only while Team chat is served", async () => {
+  const daemon = new FakeDaemon({ profilePhoto: SAVED });
+  const { client, store } = connectDaemon(daemon);
+  const teamPhoto = "data:image/png;base64,TEAM";
+  vi.spyOn(client, "profilePhoto").mockImplementation(async (account) => ({ photo: account ? teamPhoto : SAVED }));
+  store.dispatch({ type: "chat_state", state: { on: true, org: "org_a", me: { sub: "sam", photo: 4 }, link: "live" } });
+  render(inTestContext(<ProfileAvatar size={24} fallback={<span>SM</span>} />, { client, store }, { daemon: true }));
+  await waitFor(() => expect(document.querySelector("img")?.getAttribute("src")).toBe(teamPhoto));
+
+  await act(async () => store.dispatch({ type: "chat_state", state: { on: true, org: "org_a", me: { sub: "sam", photo: 4 }, link: "unavailable" } }));
+  await waitFor(() => expect(document.querySelector("img")?.getAttribute("src")).toBe(SAVED));
+
+  await act(async () => store.dispatch({ type: "chat_state", state: { on: false, org: "org_a", me: { sub: "sam", photo: null }, link: "offline" } }));
+  await waitFor(() => expect(document.querySelector("img")?.getAttribute("src")).toBe(SAVED));
+});
+
+it("does not offer the local photo when a refreshed account read fails", async () => {
+  const daemon = new FakeDaemon({ profilePhoto: SAVED });
+  const { client, store } = connectDaemon(daemon);
+  let accountReads = 0;
+  let failNextAccountRead = false;
+  vi.spyOn(client, "profilePhoto").mockImplementation(async (account) => {
+    if (!account) return { photo: SAVED };
+    accountReads += 1;
+    if (failNextAccountRead) {
+      failNextAccountRead = false;
+      throw new Error("offline");
+    }
+    return { photo: null };
+  });
+  store.dispatch({ type: "chat_state", state: { on: true, org: "org_a", me: { sub: "sam", photo: null }, link: "live",
+    conversations: [{ conv: "c_general", type: "channel", name: "general" }] } });
+  render(inTestContext(<ProfilePhotoSheet client={client} onClose={cleanup} />, { client, store }, { daemon: true }));
+  const sheet = await screen.findByRole("dialog", { name: "Profile photo" });
+  await waitFor(() => expect(within(sheet).getByRole("button", { name: "Save" }).hasAttribute("disabled")).toBe(false));
+
+  failNextAccountRead = true;
+  await act(async () => store.dispatch({ type: "chat_directory", conv: "c_general", gen: 0, swept: 0, membership: undefined,
+    rows: new Map([["maya", { sub: "maya", photo: 1 }]]), memberCount: 1, memberKey: "maya" }));
+  await waitFor(() => expect(accountReads).toBeGreaterThan(1));
+  expect(within(sheet).getByRole("button", { name: "Save" }).hasAttribute("disabled")).toBe(true);
+  expect(within(sheet).getByTestId("photo-crop").querySelector("img")).toBeNull();
 });
 
 it("keeps the file chosen last when an earlier one is still being read, and can't be saved meanwhile", async () => {

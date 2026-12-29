@@ -6,6 +6,7 @@ from brindle import chat_cache, profile_photo
 from brindle.daemon.routes_chat import chat_person_photo, chat_state
 from brindle.daemon.routes_profile import delete_photo, get_photo, put_photo
 from brindle.pro import analysis_docs, auth, chat_link, session_log
+from brindle.service.errors import ServiceError
 from test_chat_link import FakeApi, FakeConnection, FakeTransport
 from test_daemon_api import PHOTO_PNG, _data_url
 
@@ -39,7 +40,13 @@ class PhotoApi(FakeApi):
                 raise self.failure
             self.version = 1 if method == "PUT" else None
             return {"photo": self.version}
+        if path == "/people/usr_me/photo" and self.version is not None:
+            if self.failure:
+                raise self.failure
+            return {auth.BINARY_KEY: PHOTO_PNG}
         if path in ("/people/maya/photo", "/people/far/photo") and self.teammate_exists:
+            if self.failure:
+                raise self.failure
             return {auth.BINARY_KEY: PHOTO_PNG}
         raise chat_link.ChatError(404, "not_found")
 
@@ -64,18 +71,77 @@ def test_an_existing_photo_stays_local_until_saved_explicitly(db, team):
         try:
             await link.resume()
             assert api.version is None
-            assert get_photo(db, {}, {}) == {"photo": IMAGE}
+            assert get_photo(db, params, {}) == {"photo": None}
             put_photo(db, {}, {"image": IMAGE})
             assert api.version is None
             put_photo(db, params, {"image": IMAGE})
             assert api.version == 1
             delete_photo(db, params, {})
             assert api.version is None
-            assert profile_photo.load() is None
+            assert get_photo(db, {}, {}) == {"photo": None}
         finally:
             await link.stop()
 
     asyncio.run(connect())
+
+
+def test_signed_in_photo_read_comes_from_the_account_not_this_computers_file(db, team):
+    api, _ = team
+    params = {"expected_org": api.org, "expected_sub": api.sub}
+    profile_photo.remove()
+    api.version = 1
+    chat_cache.set_person(db, api.org, "me", {"sub": api.sub, "photo": 1})
+
+    assert get_photo(db, params, {}) == {"photo": IMAGE}
+    assert get_photo(db, params, {}) == {"photo": IMAGE}
+    assert chat_person_photo(db, {"sub": api.sub}, {}) == {"photo": IMAGE}
+    assert api.calls.count(("GET", f"/people/{api.sub}/photo", None)) == 1
+
+    profile_photo.save(IMAGE)
+    chat_cache.set_person(db, api.org, "me", {"sub": api.sub, "photo": None})
+    assert get_photo(db, params, {}) == {"photo": None}
+
+
+def test_signed_in_photo_edits_do_not_replace_the_signed_out_local_photo(db, team):
+    api, _ = team
+    params = {"expected_org": api.org, "expected_sub": api.sub}
+    profile_photo.remove()
+
+    assert put_photo(db, params, {"image": IMAGE}) == {"photo": IMAGE}
+    assert api.version == 1
+    assert profile_photo.load() is None
+    assert get_photo(db, params, {}) == {"photo": IMAGE}
+    assert get_photo(db, {}, {}) == {"photo": None}
+
+
+@pytest.mark.parametrize("failure, code", [
+    (auth.TransportError("offline"), "chat_connecting"),
+    pytest.param(chat_link.ChatError(503, "unavailable"), "unavailable",
+                 marks=pytest.mark.variant("HTTP refusals must propagate as service errors")),
+])
+def test_failed_signed_in_photo_read_is_unknown_not_an_empty_photo(db, team, failure, code):
+    api, _ = team
+    params = {"expected_org": api.org, "expected_sub": api.sub}
+    api.version = 1
+    chat_cache.set_person(db, api.org, "me", {"sub": api.sub, "photo": 1})
+    api.failure = failure
+
+    with pytest.raises(ServiceError) as error:
+        get_photo(db, params, {})
+    assert error.value.code == code
+
+    api.failure = None
+    assert get_photo(db, params, {}) == {"photo": IMAGE}
+
+
+def test_failed_teammate_photo_read_is_not_cached_as_absent(db, team):
+    api, _ = team
+    api.failure = auth.TransportError("offline")
+    with pytest.raises(ServiceError, match="still connecting"):
+        chat_person_photo(db, {"sub": "maya"}, {})
+
+    api.failure = None
+    assert chat_person_photo(db, {"sub": "maya"}, {}) == {"photo": IMAGE}
 
 
 @pytest.mark.parametrize("connection", [
@@ -111,7 +177,7 @@ def test_photo_saved_offline_is_sent_when_the_link_connects(db, team, monkeypatc
 
         asyncio.run(upload())
         assert api.version == 1
-        assert get_photo(db, {}, {}) == {"photo": IMAGE}
+        assert get_photo(db, params, {}) == {"photo": IMAGE}
         return
 
     with monkeypatch.context() as signed_in:
@@ -121,7 +187,7 @@ def test_photo_saved_offline_is_sent_when_the_link_connects(db, team, monkeypatc
             api.failure = auth.TransportError("offline")
         assert put_photo(db, params, {"image": IMAGE}) == {"photo": IMAGE, "team_pending": True}
         assert get_photo(db, params, {}) == {"photo": IMAGE, "team_pending": True}
-    assert profile_photo.load() == IMAGE
+    assert profile_photo.load() is None
     assert api.version is None
     api.failure = None
 
@@ -136,23 +202,18 @@ def test_photo_saved_offline_is_sent_when_the_link_connects(db, team, monkeypatc
     assert api.version == 1
     assert api.calls.count(("PUT", "/me/photo", {"image": IMAGE})) == (2 if connection == "offline" else 1)
     assert chat_cache.person(db, api.org, "me")["photo"] == 1
-    assert get_photo(db, {}, {}) == {"photo": IMAGE}
+    assert get_photo(db, params, {}) == {"photo": IMAGE}
 
 
-@pytest.mark.parametrize("interrupted", [pytest.param(False, marks=pytest.mark.variant(
-    "Saving the same photo again on this computer alone must not revive the cancelled upload")), True])
-def test_a_local_removal_cancels_the_queued_team_photo(db, team, interrupted):
+@pytest.mark.variant("A signed-out local change must not cancel a separately authorized account upload")
+def test_local_photo_changes_do_not_cancel_the_account_photo_upload(db, team):
     api, link = team
     params = {"expected_org": api.org, "expected_sub": api.sub}
     api.failure = auth.TransportError("offline")
     assert put_photo(db, params, {"image": IMAGE})["team_pending"]
-    if interrupted:
-        # The local file was removed before the queue update could commit.
-        profile_photo.remove()
-    else:
-        assert delete_photo(db, {}, {}) == {"photo": None}
-        # Even when the bytes match again, a local save gives no permission to share.
-        assert put_photo(db, {}, {"image": IMAGE}) == {"photo": IMAGE}
+    assert delete_photo(db, {}, {}) == {"photo": None}
+    # Even when the bytes match again, a local save gives no permission to share.
+    assert put_photo(db, {}, {"image": IMAGE}) == {"photo": IMAGE}
     api.failure = None
 
     async def connect():
@@ -162,8 +223,8 @@ def test_a_local_removal_cancels_the_queued_team_photo(db, team, interrupted):
             await link.stop()
 
     asyncio.run(connect())
-    assert api.version is None
-    assert profile_photo.load() == (None if interrupted else IMAGE)
+    assert api.version == 1
+    assert profile_photo.load() == IMAGE
 
 
 def test_photo_reads_follow_the_directory_version_and_drop_with_the_account(db, team):
@@ -186,15 +247,18 @@ def test_photo_reads_follow_the_directory_version_and_drop_with_the_account(db, 
     assert not link.photos
 
 
-@pytest.mark.parametrize("code, warned", [("http_404", {}), pytest.param("not_found", {"team_unshared": True},
+@pytest.mark.parametrize("code, warned", [pytest.param("http_404", {"team_unshared": True}, marks=pytest.mark.variant(
+    "An older server without photo routes must report that account sharing is unavailable")), pytest.param("not_found", {"team_unshared": True},
     marks=pytest.mark.variant("a server with the routes refused the photo, and the person is told"))])
-def test_server_without_photo_routes_keeps_the_local_photo(db, team, code, warned):
+def test_server_without_photo_routes_reports_the_account_edit_unshared(db, team, code, warned):
     api, _ = team
     chat_cache.set_person(db, api.org, "me", {"sub": api.sub})
     api.failure = chat_link.ChatError(404, code)
     assert "photo" not in chat_state(db, {}, {})["me"]
-    assert put_photo(db, {"expected_org": api.org, "expected_sub": api.sub}, {"image": IMAGE}) == {"photo": IMAGE, **warned}
-    assert get_photo(db, {}, {}) == {"photo": IMAGE}
+    params = {"expected_org": api.org, "expected_sub": api.sub}
+    assert put_photo(db, params, {"image": IMAGE}) == {"photo": IMAGE, **warned}
+    assert get_photo(db, {}, {}) == {"photo": None}
+    assert get_photo(db, params, {}) == {"photo": IMAGE, "team_unshared": True}
 
 
 @pytest.mark.parametrize("changed_account", [False, True])
@@ -203,8 +267,17 @@ def test_unshareable_photo_stays_local_without_a_queued_send(db, team, changed_a
     params = {"expected_org": api.org, "expected_sub": "previous" if changed_account else api.sub}
     if not changed_account:
         api.failure = chat_link.ChatError(415, "unsupported_image")
-    assert put_photo(db, params, {"image": IMAGE}) == {"photo": IMAGE, "team_unshared": True}
-    assert profile_photo.load() == IMAGE
+    if changed_account:
+        profile_photo.save(IMAGE)
+        with pytest.raises(ServiceError, match="another account"):
+            put_photo(db, params, {"image": IMAGE})
+        with pytest.raises(ServiceError, match="another account"):
+            delete_photo(db, params, {})
+        with pytest.raises(ServiceError, match="another account"):
+            get_photo(db, params, {})
+    else:
+        assert put_photo(db, params, {"image": IMAGE}) == {"photo": IMAGE, "team_unshared": True}
+    assert profile_photo.load() == (IMAGE if changed_account else None)
     assert api.version is None
     assert chat_cache.person(db, api.org, "photo_pending") is None
     if not changed_account:

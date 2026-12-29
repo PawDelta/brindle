@@ -45,16 +45,16 @@ export interface Github {
   conn: GithubConnection | null;
   busy: boolean;
   error: string | null;
-  /* The new connection, or null when it was refused (`error` says why) or went stale. */
-  connect(body: GithubConnect): Promise<GithubConnection | null>;
+  /* A connection lands in `choosing`; a refusal in `error`. */
+  connect(body: GithubConnect): Promise<void>;
   /* The code to type on GitHub, while a device flow waits for it. */
   code: string | null;
   /* The device flow, start to finish: `open` gets GitHub's page for the code. */
-  signIn(open: (url: string) => void): Promise<GithubConnection | null>;
-  disconnect(): Promise<GithubConnection | null>;
+  signIn(open: (url: string) => void): Promise<void>;
+  disconnect(): Promise<void>;
   cancel(): void;
-  /* A sign-in that still needs the app installed on repositories: `conn` doesn't show it
-     until `finish`, so no screen moves on before the person has been told. */
+  /* A connection just made: `conn` doesn't show it until `finish`, so no screen
+     moves on before the person has been told. */
   choosing: GithubConnection | null;
   finish(): GithubConnection | null;
   /* Read the connection again (gh may have signed in since). */
@@ -103,17 +103,15 @@ export function useGithub(client: DaemonClient): Github {
       setCode(null);
       try {
         const c = await send(() => seq.current !== at);
-        if (seq.current !== at || !c) return null;
-        if (c.route === "device" && c.install_url) {
+        if (seq.current !== at || !c) return;
+        if (c.connected) {
           setChoosing(c);
-          return null;
+          return;
         }
         setChoosing(null);
         setConn(c);
-        return c;
       } catch (e) {
         if (seq.current === at) setError(describe(e));
-        return null;
       } finally {
         if (seq.current === at) {
           writing.current = false;
@@ -207,17 +205,23 @@ export function GithubConnectCard({ gh, openUrl = openExternal, onConnected, onS
   const [other, setOther] = useState<"gh" | "token" | null>(null);
   const [token, setToken] = useState("");
 
-  const done = (c: GithubConnection | null) => {
-    if (c) onConnected?.(c);
+  /* Continue runs `onConnected` as it was when the sign-in started: what the person
+     asked to resume then, not whatever the screen has moved on to since. */
+  const asked = useRef<typeof onConnected>(undefined);
+  const start = () => { asked.current = onConnected; };
+  const done = () => {
+    const c = gh.finish();
+    if (c) (asked.current ?? onConnected)?.(c);
   };
-  const useCli = () => void gh.connect({ route: "gh" }).then(done);
-  const signIn = () => void gh.signIn((url) => void openUrl(url).catch(() => undefined)).then(done);
+  const useCli = () => { start(); void gh.connect({ route: "gh" }); };
+  const signIn = () => { start(); void gh.signIn((url) => void openUrl(url).catch(() => undefined)); };
   const submit = (e: FormEvent) => {
     e.preventDefault();
     const value = token.trim();
     if (!value) return;
     setToken("");      // gone from the field as it is sent, whatever comes back
-    void gh.connect({ route: "token", token: value }).then(done);
+    start();
+    void gh.connect({ route: "token", token: value });
   };
 
   return (
@@ -234,9 +238,10 @@ export function GithubConnectCard({ gh, openUrl = openExternal, onConnected, onS
         <p className="text-[13px] text-ink-2">Clone and work in your private repositories over HTTPS.</p>
         {gh.choosing ? (
           <div className="flex w-full flex-col items-start gap-2 rounded-lg border border-line bg-surface p-3 text-[13px] text-ink-2" role="status">
-            <p className="text-ink">Signed in{gh.choosing.login ? ` as @${gh.choosing.login}` : ""}. One more step: choose which repositories brindle can reach.</p>
+            <p className="flex items-center gap-1.5 font-medium text-ink"><span aria-hidden className="text-pass">✓</span>Connected to GitHub{gh.choosing.login ? ` as @${gh.choosing.login}` : ""}</p>
+            {gh.choosing.install_url && <p>One more step: choose which repositories brindle can reach.</p>}
             <GithubRepositories conn={gh.choosing} openUrl={openUrl} />
-            <button type="button" className={main} onClick={() => done(gh.finish())}>Continue</button>
+            <button type="button" className={main} onClick={done}>Continue</button>
           </div>
         ) : gh.code ? (
           <div className="flex w-full flex-col items-start gap-2 rounded-lg border border-line bg-surface p-3 text-[13px] text-ink-2" role="status">

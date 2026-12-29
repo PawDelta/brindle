@@ -14,8 +14,8 @@ import { Sheet } from "../Sheet";
 import { notice, danger, main, quiet } from "../ui";
 import { MAX_ZOOM, MIN_ZOOM, VIEW, clampZoom, cropRect, frame, scaleOf, type Framing } from "./crop";
 import { ACCEPTED, MAX_PICK_BYTES, loadPhoto, renderPhoto, type Picked } from "./image";
-import { photoStoreOf, useProfilePhoto } from "./store";
-import { usePhotoChat } from "./team";
+import { photoStoreOf, useProfilePhoto, useProfilePhotoLoaded } from "./store";
+import { teamPhotoServed, usePhotoChat } from "./team";
 
 const STEP = 12;
 const START: Framing = { zoom: MIN_ZOOM, x: 0, y: 0 };
@@ -24,16 +24,19 @@ const photoIdentity = (chat: ReturnType<typeof usePhotoChat>) => JSON.stringify(
 
 /* `media` draws the buttons as Media's; the sheet's surface follows from Media's root (media/palette.css). */
 export function ProfilePhotoSheet({ client, onClose, media = false }: { client: DaemonClient; onClose(): void; media?: boolean }) {
-  const kept = useProfilePhoto();
   const chat = usePhotoChat();
   const store = useContext(StoreContext);
   const identity = photoIdentity(chat);
   const identityCurrent = () => !store || photoIdentity(store.getState().chat) === identity;
   const [openedFor] = useState(identity);
-  const teamOn = chat.on && chat.link !== "unavailable" && chat.me?.photo !== undefined;
+  const teamOn = teamPhotoServed(chat);
   const account = teamOn ? verifiedChatAccount(chat) : null;
+  const kept = useProfilePhoto(account ?? undefined);
+  const accountPhotoLoaded = useProfilePhotoLoaded(account ?? undefined);
+  const localKept = useProfilePhoto();
   // After an account change, Save requires a new selection instead of sharing the stored photo.
-  const canShareKept = account && kept && openedFor === identity;
+  const canShareKept = !!(account && accountPhotoLoaded && kept === null && localKept && openedFor === identity);
+  const shownKept = canShareKept ? localKept : kept;
   const { org, sub } = account ?? {};
   const accountKey = account ? identity : null;
   const input = useRef<HTMLInputElement>(null);
@@ -99,7 +102,7 @@ export function ProfilePhotoSheet({ client, onClose, media = false }: { client: 
     }
   };
 
-  const send = async (action: () => ReturnType<DaemonClient["saveProfilePhoto"]>) => {
+  const send = async (action: () => ReturnType<DaemonClient["saveProfilePhoto"]>, removing = false) => {
     if (sending.current || !identityCurrent()) return;
     sending.current = true;
     changes.current += 1;
@@ -107,7 +110,8 @@ export function ProfilePhotoSheet({ client, onClose, media = false }: { client: 
     setProblem(null);
     try {
       const { photo, team_pending, team_unshared } = await action();
-      photoStoreOf(client).set(photo);
+      if (removing && account) photoStoreOf(client).set(null);
+      photoStoreOf(client, account ?? undefined).set(photo);
       if (!identityCurrent()) return;
       if (team_pending || team_unshared) {
         setPicked(null);
@@ -153,9 +157,9 @@ export function ProfilePhotoSheet({ client, onClose, media = false }: { client: 
   const save = () => {
     if (reading) return;
     if (picked) void send(() => client.saveProfilePhoto(renderPhoto(picked, cropRect(picked, framing)), account ?? undefined));
-    else if (canShareKept) void send(() => client.saveProfilePhoto(kept, account));
+    else if (canShareKept) void send(() => client.saveProfilePhoto(localKept, account));
   };
-  const remove = () => send(() => client.removeProfilePhoto(account ?? undefined));
+  const remove = () => send(() => client.removeProfilePhoto(account ?? undefined), true);
 
   const scale = picked ? scaleOf(picked, framing.zoom) : 1;
   return (
@@ -181,7 +185,7 @@ export function ProfilePhotoSheet({ client, onClose, media = false }: { client: 
     >
       <div
         className="flex flex-1 flex-col items-center justify-center gap-s2"
-        data-state={picked ? "editing" : "empty"}
+        data-state={picked || canShareKept ? "editing" : "empty"}
         onDragOver={(e) => {
           e.preventDefault();
           setOver(true);
@@ -192,7 +196,7 @@ export function ProfilePhotoSheet({ client, onClose, media = false }: { client: 
         <div
           role="group"
           aria-label="Crop"
-          tabIndex={picked ? 0 : -1}
+          tabIndex={picked || canShareKept ? 0 : -1}
           data-testid="photo-crop"
           className={`relative touch-none select-none overflow-hidden rounded-full bg-surface-2 outline-offset-4 ${picked ? "cursor-grab active:cursor-grabbing" : ""} ${over ? "ring-2 ring-ink" : "ring-1 ring-line-strong"}`}
           style={{ width: VIEW, height: VIEW }}
@@ -211,8 +215,8 @@ export function ProfilePhotoSheet({ client, onClose, media = false }: { client: 
               className="pointer-events-none absolute left-1/2 top-1/2 max-w-none"
               style={{ width: picked.width * scale, height: picked.height * scale, transform: `translate(calc(-50% + ${framing.x}px), calc(-50% + ${framing.y}px))` }}
             />
-          ) : kept ? (
-            <img src={kept} alt="" className="size-full object-cover" />
+          ) : shownKept ? (
+            <img src={shownKept} alt="" className="size-full object-cover" />
           ) : (
             <svg aria-hidden="true" viewBox="0 0 24 24" className="size-full p-[72px] text-ink-3" fill="none" stroke="currentColor" strokeWidth="1.2" strokeLinecap="round" strokeLinejoin="round">
               <path d="M12 4a4 4 0 1 0 0 8 4 4 0 0 0 0-8M5 21v-2a7 7 0 0 1 14 0v2" />
@@ -250,7 +254,9 @@ export function ProfilePhotoSheet({ client, onClose, media = false }: { client: 
           <p role="status" className={notice}>
             {kept
               ? unshared ? `Saved on this ${machine()}. The new photo wasn’t shared with your team.` : `Saved on this ${machine()}. Your team can’t see the new photo yet.`
-              : `Removed from this ${machine()}. Your team may still see the old photo.`}
+              : unshared
+                ? `Removed from this ${machine()}. Your team may still see the old photo.`
+                : `Removed from this ${machine()}. Removal from Team chat is pending.`}
           </p>
         )}
         {problem && (

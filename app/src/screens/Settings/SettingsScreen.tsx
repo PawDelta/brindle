@@ -85,6 +85,7 @@ import type { About as AboutInfo, AppUpdater, AppUpdates, CliLink, ReleaseBuildU
 import { plain } from "../../api/wording";
 import { keyPlace } from "../../lib/platform";
 import { UpgradeCard, useEngineUpgrade } from "../../components/EngineUpgrade";
+import { BrandMark } from "../../components/BrandMark";
 import { GithubConnectCard, GithubRepositories, useGithub } from "../../components/GithubConnect";
 import { PageHeader } from "../../components/PageHeader";
 import { ProgressCard } from "../../components/ProgressCard";
@@ -270,32 +271,38 @@ function expiry(at: string | number): string {
 function GithubRow({ client }: { client: DaemonClient }) {
   const gh = useGithub(client);
   const [open, setOpen] = useState(false);
+  const [details, setDetails] = useState(false);
   const c = gh.conn;
-  const how = c?.route === "device" ? "through GitHub's sign-in" : c?.route === "gh" ? "through the GitHub CLI" :c?.route === "token" ? `with a token${c.storage === "keychain" ? " in your keychain" : c.storage === "file" ? " in a file" : ""}` : "";
+  const how = c?.route === "device" ? "through GitHub's sign-in" : c?.route === "gh" ? "through the GitHub CLI" : c?.route === "token" ? `with a token${c.storage === "keychain" ? " in your keychain" : c.storage === "file" ? " in a file" : ""}` : "";
+  const disconnect = () => void gh.disconnect();
   return (
     <>
-      <Row
-        label="GitHub"
-        help={
-          c?.connected
-            ? `Connected as @${c.login ?? "unknown"}${how ? ` ${how}` : ""}${c.expires_at != null ? ` · expires ${expiry(c.expires_at)}` : ""}${c.needs_reconnect ? " · needs to be connected again" : ""}`
-            : "Not connected. Optional: public repositories clone without it."
-        }
-        testId="github-row"
-        data={{ connected: String(!!c?.connected) }}
-      >
-        {c && (!c.connected || c.needs_reconnect) && (
-          <button type="button" className={button} disabled={gh.busy} onClick={() => setOpen(true)}>
-            {c.needs_reconnect ? "Reconnect" : "Connect"}
-          </button>
-        )}
-        {c?.connected && <GithubRepositories conn={c} />}
+      <div className="border-b border-line px-s2" data-testid="github-row" data-connected={String(!!c?.connected)}>
+        <div className="flex h-[52px] items-center gap-3">
+          <BrandMark name="github" />
+          <h3 className="w-[120px] shrink-0 text-sm font-medium">GitHub</h3>
+          <p className="min-w-0 flex-1 truncate text-[13px] text-ink-3">{c?.connected ? <GithubRepositories conn={c} /> : "Optional: public repositories clone without it"}</p>
+          {c?.connected && (
+            <button type="button" className={`inline-flex shrink-0 items-center gap-1.5 text-xs font-medium focus-visible:outline-2 focus-visible:outline-ink ${c.needs_reconnect ? "text-ink-3" : "text-pass"}`} aria-expanded={details} aria-controls="github-connection-details" onClick={() => setDetails(!details)}>
+              {c.needs_reconnect ? "Needs reconnecting" : <><span aria-hidden>✓</span>@{c.login ?? "unknown"}</>}
+              <span className="sr-only"> · GitHub connection details</span>
+            </button>
+          )}
+          <span className="flex shrink-0 justify-end">
+            {c?.connected && !c.needs_reconnect ? (
+              <button type="button" className={textAction} disabled={gh.busy} onClick={disconnect}>Sign out</button>
+            ) : (
+              <button type="button" className={solid} disabled={gh.busy || !c} onClick={() => setOpen(true)}>{c?.needs_reconnect ? "Reconnect" : "Connect"}</button>
+            )}
+          </span>
+        </div>
         {c?.connected && (
-          <button type="button" className={button} disabled={gh.busy} onClick={() => void gh.disconnect()}>
-            Disconnect
-          </button>
+          <div id="github-connection-details" hidden={!details} className="pb-3 pl-9 text-xs text-ink-3">
+            Connected as @{c.login ?? "unknown"}{how && ` ${how}`}{c.expires_at != null && ` · expires ${expiry(c.expires_at)}`}
+            {c.needs_reconnect && <button type="button" className={`${textAction} ml-3`} disabled={gh.busy} onClick={disconnect}>Sign out</button>}
+          </div>
         )}
-      </Row>
+      </div>
       {!open && gh.error && (
         <p className={`${notice} mx-s2`} role="alert">
           {gh.error}
@@ -921,6 +928,17 @@ function rowState(row: ProviderInstalled): RowState {
    own browser login (the browser-first card); Remove from brindle stops
    brindle using it and leaves it installed. No update controls: each CLI
    keeps itself up to date. */
+const TOOL_DESCRIPTION: Record<string, string> = {
+  claude: "Claude plan, API key or your cloud",
+  codex: "ChatGPT plan or API key",
+  antigravity: "Google account or API key",
+  opencode: "Many model providers, one key",
+};
+const textAction = "text-[13px] font-medium text-ink-2 hover:text-ink focus-visible:outline-2 focus-visible:outline-ink disabled:opacity-45";
+const solid = "h-[30px] rounded-md border border-pass/40 bg-pass/12 px-3 text-[13px] font-medium text-pass hover:bg-pass/20 focus-visible:outline-2 focus-visible:outline-ink disabled:opacity-45";
+const soft = "h-[30px] rounded-md bg-surface-2 px-3 text-[13px] font-medium text-ink-2 hover:text-ink focus-visible:outline-2 focus-visible:outline-ink disabled:opacity-45";
+const chevron = "grid size-7 place-items-center rounded-md text-ink-3 hover:bg-surface-2 hover:text-ink focus-visible:outline-2 focus-visible:outline-ink disabled:opacity-45";
+
 function ProviderRowView({ client, repo, connection, keys, onChanged, row, install, detectError, check, onInstall, onTurnOn, onDismiss, onRemove, onSignOut, onLookAgain }: {
   client: DaemonClient;
   repo: string | null;
@@ -944,7 +962,6 @@ function ProviderRowView({ client, repo, connection, keys, onChanged, row, insta
 }) {
   const f = factsOf(row);
   const state = rowState(row);
-  const signIn = stateAppearance(state === "signed_in" ? "done" : state === "signed_out" ? "attention" : "idle");
   const on = connected(row);
   const [signing, setSigning] = useState(false);
   const [expanded, setExpanded] = useState(false);
@@ -1004,23 +1021,31 @@ function ProviderRowView({ client, repo, connection, keys, onChanged, row, insta
       "remove the key of",
     );
   const ready = connection?.ready;
+  const readyWarning = on && !!ready && !ready.ok;
+  const renewWarning = viaCloud && readyWarning && ready.action === "renew";
   const help = (
     <>
       {(viaKey || viaCloud) && connection ? (
-        <Health connection={connection} keyInfo={keyInfo} />
+        <>
+          {viaCloud && Object.values(connection.settings ?? {}).filter(Boolean).length > 0 && (
+            <span className={`${mono} block`}>{Object.values(connection.settings ?? {}).filter(Boolean).join(" · ")}</span>
+          )}
+          <Health connection={connection} keyInfo={keyInfo} />
+        </>
       ) : method === "org" && connection?.managed ? (
         <span className="block">{plain(connection.managed)}</span>
       ) : auto ? (
         <>
           <span className="block" data-testid="provider-auto">
             Uses your key if set, else {f.name}'s own sign-in.
+            {keyInfo && <span className={mono}> · key ••••{keyInfo.last4}</span>}
           </span>
           {keyed && <Health connection={connection!} keyInfo={keyInfo} keyLine />}
         </>
       ) : (
         <span className="block">{SIGN_IN_HELP[state]}</span>
       )}
-      {on && connection && ready && !ready.ok && !(viaCloud && ready.action === "renew") && <ReadyNote client={client} connection={connection} onSetKey={() => setReplacing(true)} onChanged={onChanged} />}
+      {connection && readyWarning && <ReadyNote client={client} connection={connection} onSetKey={() => setReplacing(true)} onChanged={onChanged} />}
       <button type="button" className="mt-1 underline underline-offset-2 hover:text-ink" aria-expanded={expanded} aria-controls={`provider-details-${row.provider}`} onClick={() => setExpanded((value) => !value)}>
         Connection details
       </button>
@@ -1052,142 +1077,144 @@ function ProviderRowView({ client, repo, connection, keys, onChanged, row, insta
       )}
     </>
   );
+  const [open, setOpen] = useState(false);
+  const needsAttention = !!install || !!actionError || readyWarning;
+  const panel = open || signing || needsAttention || changing || replacing;
+  const good = !readyWarning && (viaKey || viaCloud || state === "signed_in");
+  const statusText = method === "org" ? "Managed by your organization" : viaKey ? `API key ${keyInfo ? `••••${keyInfo.last4}` : "not stored"}` : viaCloud ? CLOUD_NAME[connection!.cloud!] ?? connection!.cloud! : good ? "Ready" : STATE_TEXT[state];
+  const panelId = `provider-panel-${row.provider}`;
   return (
-    <Row
-      label={f.name}
-      help={help}
-      wide={signing || !!install || changing || replacing}
-      testId={`provider-${row.provider}`}
-      data={{ provider: row.provider, state, install: install?.status, method: method ?? "auto" }}
-      badges={
-        viaKey ? (
-          <span className="inline-flex items-center gap-1 text-xs font-normal text-ink-2" data-testid="provider-method">
-            API key {keyInfo ? <span className={mono}>••••{keyInfo.last4}</span> : "· none stored"}
-          </span>
-        ) : viaCloud ? (
-          <span className="inline-flex flex-wrap items-center gap-1 text-xs font-normal text-ink-2" data-testid="provider-method">
-            {CLOUD_NAME[connection!.cloud!] ?? connection!.cloud}
-            {Object.values(connection!.settings ?? {}).filter(Boolean).length > 0 && <span className={mono}>· {Object.values(connection!.settings ?? {}).filter(Boolean).join(" · ")}</span>}
-          </span>
-        ) : (
-          <span className={`inline-flex items-center gap-1 text-xs font-normal ${signIn.wordClass}`} data-testid="provider-state">
-            <StateMark mark={signIn.mark} />
-            {STATE_TEXT[state]}
-            {auto && keyInfo && <span className={`${mono} text-ink-2`}>· key ••••{keyInfo.last4}</span>}
-          </span>
-        )
-      }
-    >
-      {!on && !install && (
-        <button type="button" className={button} aria-label={`${installAction} ${f.name}`} disabled={busy !== null} onClick={connectNow}>
-          {busy === "connecting" ? "Connecting…" : installAction}
-        </button>
-      )}
-      {on && keyed && opencode && !changing && (
-        <label className="flex items-center gap-s1 text-xs text-ink-2">
-          Model provider
-          <select
-            className={field}
-            value={model.id}
-            onChange={(e) => {
-              setModel(KEY_MODELS.find((m) => m.id === e.target.value) ?? KEY_MODELS[0]);
-              setReplacing(false);
-            }}
-          >
-            {KEY_MODELS.map((m) => (
-              <option key={m.id} value={m.id}>
-                {m.name}
-              </option>
-            ))}
-          </select>
-        </label>
-      )}
-      {on && keyed && !replacing && (
-        <>
-          {keyInfo && (
-            <button type="button" className={button} disabled={busy !== null || locked} onClick={() => void testKey()}>
-              {busy === "testing" ? "Testing…" : "Test"}
+    <section data-testid={`provider-${row.provider}`} data-provider={row.provider} data-state={state} data-method={method ?? "auto"}>
+      <div className="flex h-[52px] items-center gap-3">
+        <BrandMark name={row.provider} />
+        <h3 className="w-[120px] shrink-0 whitespace-nowrap text-sm font-medium">{f.name}</h3>
+        <p className="min-w-0 flex-1 truncate text-[13px] text-ink-3">{TOOL_DESCRIPTION[row.provider] ?? f.blurb}</p>
+        {on && (good || panel || method === "org") && <span className={`inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap text-xs font-medium ${good ? "text-pass" : "text-ink-3"}`} data-testid={viaKey || viaCloud ? "provider-method" : undefined}>{good && <span aria-hidden>✓</span>}{statusText}</span>}
+        <span className="flex shrink-0 justify-end gap-1">
+          {!on && !install && (
+            <button type="button" className={soft} aria-label={`${installAction} ${f.name}`} disabled={busy !== null} onClick={connectNow}>{busy === "connecting" ? "Connecting…" : installAction}</button>
+          )}
+          {on && !good && !panel && !viaKey && !viaCloud ? (
+            <button type="button" className={solid} aria-label={`Sign in to ${f.name}`} aria-expanded={false} aria-controls={panelId} onClick={() => setOpen(true)}>Sign in</button>
+          ) : (
+            <button type="button" className={chevron} aria-label={`${panel ? "Close" : on ? "Change" : "Show details for"} ${f.name}`} aria-expanded={panel} aria-controls={panelId} disabled={signing || needsAttention || changing || replacing || locked || busy !== null} onClick={() => setOpen(!open)}>
+              <svg aria-hidden width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" style={{ transform: panel ? "rotate(180deg)" : undefined }}><path d="m6 9 6 6 6-6" /></svg>
             </button>
           )}
-          <button type="button" className={button} disabled={busy !== null || locked} onClick={() => setReplacing(true)}>
-            {keyInfo ? "Replace" : "Add a key"}
-          </button>
-          {(keyInfo || viaKey) && (
-            <button type="button" className={button} disabled={busy !== null || locked} onClick={() => void removeKey()}>
-              {busy === "removing-key" ? "Removing…" : "Remove"}
-            </button>
-          )}
-        </>
-      )}
-      {on && replacing && keyName && (
-        <div className="w-full">
-          <ApiKeyPaste key={keyName} client={client} provider={row.provider} expect={keyName} keys={keys} repo={repo} lock={lock} onSaved={() => (setReplacing(false), onChanged())} onCancel={() => setReplacing(false)} />
-        </div>
-      )}
-      {on && viaCloud && <RenewLogin client={client} provider={row.provider} route={connection!.cloud!} onSignedIn={onChanged} />}
-      {on && !viaKey && !viaCloud && canSignOut && state === "signed_in" && !signing && (
-        <button type="button" className={quiet} aria-label={`Sign out of ${f.name}`} disabled={busy !== null || locked} onClick={() => void act("signing-out", onSignOut, "sign out of")}>
-          {busy === "signing-out" ? "Signing out…" : "Sign out"}
-        </button>
-      )}
-      {on && !viaKey && !viaCloud && (row.signed_in !== true || signing) && <ProviderSignIn provider={row.provider} check={check} onActive={setSigning} details={false} />}
-      {on && connection && method !== "org" && !signing && (
-        <button type="button" className={quiet} aria-expanded={changing} disabled={locked} onClick={() => setEditor(changing ? null : "change")}>
-          Change method {changing ? "▴" : "▾"}
-        </button>
-      )}
-      {changing && connection && (
-        <ChangeMethod
-          client={client}
-          row={row}
-          connection={connection}
-          keys={keys}
-          repo={repo}
-          model={model}
-          onModel={(m) => setModel(KEY_MODELS.find((k) => k.id === m.id) ?? model)}
-          lock={lock}
-          onChanged={onChanged}
-          onClose={() => setEditor(null)}
-        />
-      )}
-      {install && (
-        <div className="w-full">
-          <ProgressCard
-            label={`Installing ${f.name}`}
-            testId={`provider-install-${row.provider}`}
-            title={
-              <>
-                <span className="font-semibold">{f.name}</span>
-                <span className="text-sm text-ink-3">{f.maker}'s official installer</span>
-              </>
-            }
-            status={installing ? "running" : install.status}
-            lines={install.lines}
-            failure={{ headline: "Install failed.", message: plain(install.error ?? "") }}
-            onRetry={onInstall}
-            other={{ label: "Dismiss", onClick: onDismiss }}
-          >
-            {/* Installed; the card stays until brindle has looked for the CLI again. Looking again runs no installer. */}
-            {install.status === "done" && (
-              <p className="flex flex-wrap items-center gap-s1 text-sm text-ink-2" data-testid={`provider-install-${row.provider}-detect`}>
-                {detectError ? (
-                  <>
-                    <span className="text-fail" role="alert">
-                      {f.name} is installed, but brindle couldn't look for it again: {plain(detectError)}
-                    </span>
-                    <button type="button" className={button} onClick={onLookAgain}>
-                      Look again
-                    </button>
-                  </>
-                ) : (
-                  <>{f.name} is installed. Looking for it…</>
-                )}
-              </p>
+        </span>
+      </div>
+      <div id={panelId} hidden={!panel}>
+        <div className="flex flex-col items-start gap-2 pb-3 pl-9">
+          <div className="flex w-full flex-wrap items-center gap-x-4 gap-y-2">
+            {on && !viaKey && !viaCloud && (row.signed_in !== true || signing) && <ProviderSignIn provider={row.provider} check={check} onActive={setSigning} details={false} />}
+            {on && keyed && opencode && !changing && (
+              <label className="flex items-center gap-s1 text-xs text-ink-2">
+                Model provider
+                <select
+                  className={field}
+                  value={model.id}
+                  onChange={(e) => {
+                    setModel(KEY_MODELS.find((m) => m.id === e.target.value) ?? KEY_MODELS[0]);
+                    setReplacing(false);
+                  }}
+                >
+                  {KEY_MODELS.map((m) => (
+                    <option key={m.id} value={m.id}>
+                      {m.name}
+                    </option>
+                  ))}
+                </select>
+              </label>
             )}
-          </ProgressCard>
+            {on && keyed && !replacing && (
+              <>
+                {keyInfo && (
+                  <button type="button" className={textAction} disabled={busy !== null || locked} onClick={() => void testKey()}>
+                    {busy === "testing" ? "Testing…" : "Test key"}
+                  </button>
+                )}
+                <button type="button" className={textAction} disabled={busy !== null || locked} onClick={() => setReplacing(true)}>
+                  {keyInfo ? "Replace key" : "Add a key"}
+                </button>
+                {(keyInfo || viaKey) && (
+                  <button type="button" className={textAction} disabled={busy !== null || locked} onClick={() => void removeKey()}>
+                    {busy === "removing-key" ? "Removing…" : "Remove key"}
+                  </button>
+                )}
+              </>
+            )}
+            {on && replacing && keyName && (
+              <div className="w-full">
+                <ApiKeyPaste key={keyName} client={client} provider={row.provider} expect={keyName} keys={keys} repo={repo} lock={lock} onSaved={() => (setReplacing(false), onChanged())} onCancel={() => setReplacing(false)} />
+              </div>
+            )}
+            {on && viaCloud && !renewWarning && <RenewLogin client={client} provider={row.provider} route={connection!.cloud!} onSignedIn={onChanged} />}
+            {on && !viaKey && !viaCloud && canSignOut && state === "signed_in" && !signing && (
+              <button type="button" className={textAction} aria-label={`Sign out of ${f.name}`} disabled={busy !== null || locked} onClick={() => void act("signing-out", onSignOut, "sign out of")}>
+                {busy === "signing-out" ? "Signing out…" : "Sign out"}
+              </button>
+            )}
+            {on && connection && method !== "org" && !signing && (
+              <button type="button" className={textAction} aria-expanded={changing} disabled={locked} onClick={() => setEditor(changing ? null : "change")}>
+                Change method {changing ? "▴" : "▾"}
+              </button>
+            )}
+            {changing && connection && (
+              <ChangeMethod
+                client={client}
+                row={row}
+                connection={connection}
+                keys={keys}
+                repo={repo}
+                model={model}
+                onModel={(m) => setModel(KEY_MODELS.find((k) => k.id === m.id) ?? model)}
+                lock={lock}
+                onChanged={onChanged}
+                onClose={() => setEditor(null)}
+              />
+            )}
+            {install && (
+              <div className="w-full">
+                <ProgressCard
+                  label={`Installing ${f.name}`}
+                  testId={`provider-install-${row.provider}`}
+                  title={
+                    <>
+                      <span className="font-semibold">{f.name}</span>
+                      <span className="text-sm text-ink-3">{f.maker}'s official installer</span>
+                    </>
+                  }
+                  status={installing ? "running" : install.status}
+                  lines={install.lines}
+                  failure={{ headline: "Install failed.", message: plain(install.error ?? "") }}
+                  onRetry={onInstall}
+                  other={{ label: "Dismiss", onClick: onDismiss }}
+                >
+                  {/* Installed; the card stays until brindle has looked for the CLI again. Looking again runs no installer. */}
+                  {install.status === "done" && (
+                    <p className="flex flex-wrap items-center gap-s1 text-sm text-ink-2" data-testid={`provider-install-${row.provider}-detect`}>
+                      {detectError ? (
+                        <>
+                          <span className="text-fail" role="alert">
+                            {f.name} is installed, but brindle couldn't look for it again: {plain(detectError)}
+                          </span>
+                          <button type="button" className={button} onClick={onLookAgain}>
+                            Look again
+                          </button>
+                        </>
+                      ) : (
+                        <>{f.name} is installed. Looking for it…</>
+                      )}
+                    </p>
+                  )}
+                </ProgressCard>
+              </div>
+            )}
+          </div>
+          <div className="text-xs text-ink-3 [&_[data-testid]]:ml-0 [&_[data-testid]]:pl-0">{help}</div>
         </div>
-      )}
-    </Row>
+      </div>
+    </section>
   );
 }
 
@@ -1584,8 +1611,8 @@ export function SettingsScreen({ client, installCli, appUpdater, appUpdates, rel
       <Pane id="providers" {...panes}>
       <Section
         id="providers"
-        title="Providers"
-        blurb="How brindle reaches each model. Each one can sign in, use an API key, or go through your cloud."
+        title="Coding tools"
+        blurb="The agents brindle runs for you."
         testId="providers"
       >
         {providers.rows === null ? (
@@ -1612,29 +1639,31 @@ export function SettingsScreen({ client, installCli, appUpdater, appUpdates, rel
                 </button>
               </div>
             )}
-            {providers.rows.map((r) => (
-              <ProviderRowView
-                key={r.provider}
-                client={client}
-                repo={repo}
-                connection={connections[r.provider] ?? null}
-                keys={config?.keys ?? null}
-                onChanged={() => {
-                  void loadConnection(r.provider);
-                  void loadConfig();
-                }}
-                row={r}
-                install={providers.installs[r.provider]}
-                detectError={providers.error}
-                check={signedIn(r.provider)}
-                onInstall={() => void providers.install(r.provider)}
-                onTurnOn={(path) => providers.turnOn(r.provider, path)}
-                onDismiss={() => providers.dismiss(r.provider)}
-                onRemove={() => providers.remove(r.provider)}
-                onSignOut={() => providers.signOut(r.provider)}
-                onLookAgain={() => void providers.reload()}
-              />
-            ))}
+            <div className="divide-y divide-line border-b border-line px-s2">
+              {providers.rows.map((r) => (
+                <ProviderRowView
+                  key={r.provider}
+                  client={client}
+                  repo={repo}
+                  connection={connections[r.provider] ?? null}
+                  keys={config?.keys ?? null}
+                  onChanged={() => {
+                    void loadConnection(r.provider);
+                    void loadConfig();
+                  }}
+                  row={r}
+                  install={providers.installs[r.provider]}
+                  detectError={providers.error}
+                  check={signedIn(r.provider)}
+                  onInstall={() => void providers.install(r.provider)}
+                  onTurnOn={(path) => providers.turnOn(r.provider, path)}
+                  onDismiss={() => providers.dismiss(r.provider)}
+                  onRemove={() => providers.remove(r.provider)}
+                  onSignOut={() => providers.signOut(r.provider)}
+                  onLookAgain={() => void providers.reload()}
+                />
+              ))}
+            </div>
           </>
         )}
         {/* A key the shell exports and brindle doesn't keep yet: imported on request, never on its own. */}
@@ -1700,7 +1729,7 @@ export function SettingsScreen({ client, installCli, appUpdater, appUpdates, rel
         )}
       </Section>
 
-      <Section id="github" title="GitHub" blurb="How brindle reaches your private repositories over HTTPS." testId="github">
+      <Section id="github" title="Code hosting" blurb="Private repositories, pull requests and CI results." testId="github">
         <GithubRow client={client} />
       </Section>
       </Pane>

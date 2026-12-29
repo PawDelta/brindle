@@ -91,6 +91,7 @@ it("uses one GitHub form to recover a failed private clone", async () => {
   expect(screen.getAllByRole("region", { name: "Connect GitHub" })).toHaveLength(1);
   fireEvent.click(await screen.findByRole("button", { name: "the GitHub CLI" }));
   fireEvent.click(screen.getByRole("button", { name: "Use my GitHub CLI sign-in" }));
+  fireEvent.click(await screen.findByRole("button", { name: "Continue" }));
   await screen.findByRole("button", { name: "Start in private" });
   expect(daemon.clones).toHaveLength(2);
 });

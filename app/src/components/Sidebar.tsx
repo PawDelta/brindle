@@ -61,7 +61,7 @@ import { useContinue } from "../screens/Session/useContinue";
 import { useRailWidth } from "../screens/Session/Visuals/ReviewRail";
 import { sidebarWaitingCount, subscribeInboxAttention } from "../store/appUpdates";
 import { cliStatus, formatAge, isFinished, isPaused, pausedNow, shownStatus, type CliStatus } from "../store/overview";
-import { busy, useSessions, useWorkingCounts } from "../store/sessions";
+import { busy, useSessions } from "../store/sessions";
 import { useAppState, useStore } from "../store/useStore";
 import { accountTicket, type AppState } from "../store/store";
 import { chatDraftKey, convMark } from "../store/chat";
@@ -1080,8 +1080,6 @@ export function Sidebar({ route, navigate, refresh, openUrl, onBackFromSettings,
     return selected ? { screen: "session", ...selected, agent: selected.root } : { screen: "new" };
   };
 
-  const { agents: runningAgents } = useWorkingCounts();
-
   // The panel follows the page on each navigation; a sheet opening or closing over the session
   // (a visual, Review changes) isn't one, so Back finds the panel as it was left.
   const lastRoute = useRef(route);
@@ -1235,14 +1233,13 @@ export function Sidebar({ route, navigate, refresh, openUrl, onBackFromSettings,
       <div hidden={swapped} className={swapped ? "hidden" : "contents"}>
       <div className="-mb-1.5 flex h-[60px] shrink-0 items-center gap-1.5 pl-2 pt-2">
         <h1 className="min-w-0 truncate text-[20px] font-[650] leading-7 tracking-[-0.02em]">{panel === "chat" ? orgName ?? "Chat" : "Sessions"}</h1>
-        {panel === "sessions" && runningAgents > 0 && (
+        {panel === "sessions" && live.length > 0 && (
           <span
-            className="inline-flex h-[18px] shrink-0 items-center gap-1 rounded-full bg-surface-2 px-1 font-mono text-[11px] font-bold leading-none text-work"
-            title={`${runningAgents} agent${runningAgents === 1 ? "" : "s"} running`}
-            aria-label={`${runningAgents} agent${runningAgents === 1 ? "" : "s"} running`}
+            className="inline-flex h-[18px] shrink-0 items-center rounded-full bg-surface-2 px-1.5 font-mono text-[11px] font-bold leading-none text-ink-2"
+            title={`${live.length} session${live.length === 1 ? "" : "s"}`}
+            aria-label={`${live.length} session${live.length === 1 ? "" : "s"}`}
           >
-            <StateMark {...stateAppearance("working")} />
-            {runningAgents}
+            {live.length}
           </span>
         )}
         <button

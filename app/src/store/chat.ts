@@ -231,6 +231,7 @@ export interface ChatPrincipalDTO {
   handle?: string;
   name?: string;
   member?: boolean;
+  photo?: string | number | null;
   size?: number;          // a team's people
   ai?: boolean;           // @brindle
 }
@@ -918,7 +919,11 @@ function reduceAction(state: ChatState, action: ChatAction | { type: string }): 
     case "chat_directory": {
       const { conv, gen, swept, membership, rows, memberCount, memberKey } = action;
       if (gen !== state.gen || swept !== state.swept || !state.convs[conv] || state.rejoins.get(conv) !== membership) return state;
-      return { ...state, directory: { ...state.directory, [conv]: { rows, memberCount, memberKey } } };
+      const previous = state.directory[conv]?.rows;
+      const people = new Set([...(previous?.keys() ?? []), ...rows.keys()]);
+      const photosChanged = [...people].some((sub) => (previous?.get(sub)?.photo ?? null) !== (rows.get(sub)?.photo ?? null));
+      return { ...state, directory: { ...state.directory, [conv]: { rows, memberCount, memberKey } },
+        avatarRevision: state.avatarRevision + (photosChanged ? 1 : 0) };
     }
     case "chat_card": {
       const { conv, doc, gen, swept, membership, card } = action;

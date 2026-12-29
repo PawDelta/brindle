@@ -974,7 +974,6 @@ def chat_people(db: DB, params: Params, body: Body) -> dict:
 
 def chat_person_photo(db: DB, params: Params, body: Body) -> dict:
     """The current photo for a Team chat subject, as a checked image data URL."""
-    from brindle import profile_photo
     from brindle.pro import auth
 
     org, sub, link = _expected_account(db, params)
@@ -986,29 +985,38 @@ def chat_person_photo(db: DB, params: Params, body: Body) -> dict:
             else:
                 people = _server(link.directory, sub, None, "people").get("people") or []
                 row = next((p for p in people if isinstance(p, dict) and p.get("sub") == target), None)
-        # The directory is capped. Someone it leaves out is asked for directly (the server checks they're a
-        # member); their version is unknown, so that answer isn't kept here. The app keeps it per session.
-        key = None
-        if row is not None:
-            version = row.get("photo")
-            if row.get("ai") or type(version) not in (str, int):
-                return {"photo": None}
-            key = (target, version)
-            with _cache_write(db, sub, link):
-                cached = link.photos.pop(key, None)
-                if cached is not None:
-                    link.photos[key] = cached
-                    return {"photo": cached}
+    except auth.AuthError:
+        raise ServiceError("chat_connecting", "Team chat is still connecting", 503) from None
+    # The capped directory may omit a member. Fetch their photo without caching an unknown version.
+    version = row.get("photo") if row is not None else None
+    if row is not None and (row.get("ai") or type(version) not in (str, int)):
+        return {"photo": None}
+    return {"photo": _fetch_photo(link, target, version, partial(_cache_write, db, sub, link))}
+
+
+def _fetch_photo(link: Any, target: str, version: str | int | None, cache_guard: Callable) -> str | None:
+    """Read shared photo bytes, checking the caller's cache ownership under its guard."""
+    from brindle import profile_photo
+    from brindle.pro import auth
+
+    key = (target, version) if version is not None else None
+    if key is not None:
+        with cache_guard():
+            cached = link.photos.pop(key, None)
+            if cached is not None:
+                link.photos[key] = cached
+                return cached
+    try:
         data = _server(link.api.photo, target)
         photo = profile_photo.from_bytes(data) if data is not None else None
     except auth.AuthError:
-        photo = None
-    with _cache_write(db, sub, link):
+        raise ServiceError("chat_connecting", "Team chat is still connecting", 503) from None
+    with cache_guard():
         if photo is not None and key is not None:
             link.photos[key] = photo
             while len(link.photos) > 32:
                 del link.photos[next(iter(link.photos))]
-        return {"photo": photo}
+        return photo
 
 
 def chat_repos(db: DB, params: Params, body: Body) -> dict:

@@ -1,11 +1,15 @@
 import { useContext, useEffect, useState, useSyncExternalStore } from "react";
 import type { DaemonClient } from "../../api/client";
 import { DaemonContext } from "../../api/context";
-import { initialChat } from "../../store/chat";
-import { verifiedChatAccount } from "../../store/chatAccount";
+import { initialChat, type ChatState } from "../../store/chat";
+import { chatServed, verifiedChatAccount } from "../../store/chatAccount";
 import { StoreContext } from "../../store/useStore";
 
 const noSubscription = () => () => undefined;
+
+export function teamPhotoServed(chat: ChatState): boolean {
+  return chatServed(chat) && chat.me?.photo !== undefined;
+}
 
 export function usePhotoChat() {
   const app = useContext(StoreContext);
@@ -21,7 +25,7 @@ export function useTeamPhoto(person?: string, you = false): string | null {
   const app = useContext(StoreContext);
   const revision = useSyncExternalStore(app?.subscribe ?? noSubscription, () => {
     const chat = app?.getState().chat;
-    if (!chat || !chat.on || chat.link === "unavailable" || !chat.org || !chat.me?.sub || chat.me.photo === undefined) return null;
+    if (!chat || !teamPhotoServed(chat) || !chat.org || !chat.me?.sub) return null;
     if (!person && !you) return null;
     return JSON.stringify([chat.org, chat.me.sub, chat.gen, chat.avatarRevision]);
   });
@@ -42,12 +46,15 @@ export function useTeamPhoto(person?: string, you = false): string | null {
     }
     let read = cache.photos.get(target);
     if (!read) {
-      read = client.chatPersonPhoto(target, { org, sub }).then(({ photo }) => photo, () => null);
+      read = client.chatPersonPhoto(target, { org, sub }).then(({ photo }) => photo);
       cache.photos.set(target, read);
       if (cache.photos.size > 64) cache.photos.delete(cache.photos.keys().next().value!);
     }
     let current = true;
-    void read.then((photo) => { if (current) setShown({ client, identity, photo }); });
+    void read.then((photo) => { if (current) setShown({ client, identity, photo }); }, () => {
+      const latest = reads.get(client);
+      if (latest?.revision === revision && latest.photos.get(target) === read) latest.photos.delete(target);
+    });
     return () => { current = false; };
   }, [client, identity, org, sub, target, revision, person, you]);
 

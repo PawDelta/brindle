@@ -291,8 +291,9 @@ RAW = (*PANE, "Trust and continue", "Allow always", "\n", "w1")
     ("claude", CLAUDE_BASH, False),
     ("codex", CODEX_EDITS, False),
     ("antigravity", AGY_COMMAND, False),
-    # Trust dialogs, menus and questions: its supervisor's, as a structured message.
-    ("codex", CODEX_TRUST, False),
+    # Menus and questions: its supervisor's, as a structured message. A trust dialog is the person's at
+    # once: nobody else may answer it.
+    ("codex", CODEX_TRUST, True),
     ("claude", CLAUDE_MENU, False),
     ("claude", CLAUDE_QUESTION, False),
 ])
@@ -313,3 +314,11 @@ def test_each_clis_prompts_reach_the_person_only_as_a_sentence(db, root, screens
     for item in shown:
         words = [item.detail or "", *([item.permission.wording or ""] if item.permission else [])]
         assert all(w.endswith(".") and not any(raw in w for raw in RAW) for w in words)
+
+    # What only a person can clear doesn't stay the supervisor's for ever (a task question is theirs to answer).
+    if screen == CLAUDE_QUESTION:
+        return
+    later = time.time() + 3600
+    monkeypatch.setattr(time, "time", lambda: later)
+    cull.note_stuck(db, later, {})
+    assert [i for i in inbox.items(db, ws.repo_root) if i.agent_id == "w1"]
