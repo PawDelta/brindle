@@ -649,7 +649,7 @@ def dismiss_item(db: DB, value: dict) -> dict:
             current = autopilot.inbox_question(db, item.agent_id, asked_only=True)
             if current and current[0] == item.request_id:
                 recipients = visuals.queue_dismissal_notice(db, item.agent_id, "the question", current[1])
-                autopilot.settle_question(db, item.agent_id, item.request_id, dismissed=True)
+                autopilot.settle_question(db, item.agent_id, item.request_id, dismissed=True, asked_by=current[1])
         if item.kind == "visual" and item.visual_id and item.visual_rev is not None and c.execute(
                 "SELECT 1 FROM visuals WHERE id=? AND rev=? AND kind='visual'", (item.visual_id, item.visual_rev)).fetchone():
             visual = visuals.get(db, item.visual_id)
@@ -1331,7 +1331,7 @@ def answer_question(db: DB, agent_id: str, text: str, request_id: str | None = N
             raise ServiceError("conflict", "that question is no longer waiting for this answer", 409)
         occurrence, asked_by = question
         status = agents.send_answer(db, agent_id, text, asked_by, typed=typed)
-        autopilot.settle_question(db, agent_id, occurrence, answer=text)
+        autopilot.settle_question(db, agent_id, occurrence, asked_by=asked_by, answer=text, complete=True)
     return {"status": status}
 
 
@@ -1399,7 +1399,8 @@ def choose_answer(db: DB, agent_id: str, token: str, choice: str | None = None, 
             raise ServiceError("conflict", "the agent's pane is gone", 409) from e
         db.finish_pane_question(fresh, menu.token(None))
         if binding:
-            autopilot.settle_question(db, *binding, answer=text if choice is None else dict(menu.choices)[choice])
+            autopilot.settle_question(db, *binding, asked_by=fresh.id if fresh.id != root_id else None,
+                                      answer=text if choice is None else dict(menu.choices)[choice], complete=True)
     return {"status": "chosen", "choice": key}
 
 

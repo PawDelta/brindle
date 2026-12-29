@@ -164,7 +164,8 @@ CREATE TABLE IF NOT EXISTS inbox (
     delivered_at REAL,
     held INTEGER,                  -- 1: a pull-mode message, read with read_messages instead of being delivered
     noticed_at REAL,               -- when a "new messages" notice covering it went out
-    supervisor_context INTEGER     -- authenticated before a handover changed the recipient's ancestry
+    supervisor_context INTEGER,    -- authenticated before a handover changed the recipient's ancestry
+    answer_complete INTEGER        -- sender knows the body carries all of the person's answer
 );
 -- A worker's report to its supervisor, or the pipeline's merge note that carries it: that worker
 -- as it was then, kept because merging removes its worktree, and the worker's row with it,
@@ -2881,6 +2882,7 @@ class Message:
     delivered_at: float | None
     held: int | None = None
     noticed_at: float | None = None
+    answer_complete: int | None = None
 
 
 @dataclass
@@ -3889,7 +3891,7 @@ class DB:
             self.conn.execute("ALTER TABLE history_usage_mark ADD COLUMN transcript_path TEXT")
         inbox_cols = {r["name"] for r in self.conn.execute("PRAGMA table_info(inbox)")}
         for col, kind in (("held", "INTEGER"), ("noticed_at", "REAL"),
-                          ("supervisor_context", "INTEGER")):
+                          ("supervisor_context", "INTEGER"), ("answer_complete", "INTEGER")):
             if col not in inbox_cols:
                 self.conn.execute(f"ALTER TABLE inbox ADD COLUMN {col} {kind}")
         self._migrate_inbox_startup()
@@ -5419,7 +5421,7 @@ class DB:
     def enqueue(self, agent_id: str, body: str, sender_id: str | None,
                 notice: bool = False, *, reported_at: float | None = None,
                 fold_visuals: bool = True, relaunch_notice: str | None = None,
-                generated_startup: bool = False) -> int:
+                generated_startup: bool = False, answer_complete: bool = False) -> int:
         """Queue ``body`` for delivery. ``notice``: it is a pull-mode "new
         messages" notice (noticed_at set), dropped once those are read (read_held).
         ``reported_at``: it is worker ``sender_id``'s report, or carries it, made
@@ -5432,8 +5434,9 @@ class DB:
             if not generated_startup:
                 agent_id = self.live_recipient(agent_id)
             cur = c.execute(
-                "INSERT INTO inbox (agent_id, sender_id, body, created_at, noticed_at) VALUES (?,?,?,?,?)",
-                (agent_id, sender_id, mask(body), now, now if notice else None),
+                "INSERT INTO inbox (agent_id, sender_id, body, created_at, noticed_at, answer_complete) "
+                "VALUES (?,?,?,?,?,?)",
+                (agent_id, sender_id, mask(body), now, now if notice else None, int(answer_complete)),
             )
             message_id = int(cur.lastrowid)
             if reported_at is not None:

@@ -717,7 +717,7 @@ def kept_text(text: str) -> tuple[str, bool]:
 
 
 def remember_answer(db: DB, repo_key: str | None, question: str, answer: str, *, session: str | None = None,
-                    choice: bool = False, reported: bool = False, whole: bool = True) -> None:
+                    choice: bool = False, reported: bool = False, whole: bool = False) -> None:
     """Keep the person's ``answer`` to ``question`` for ``repo_key``, secrets
     redacted. None: the repo couldn't be told when it was asked, and what git
     says of that checkout later is no evidence of it, so the answer is never
@@ -726,10 +726,13 @@ def remember_answer(db: DB, repo_key: str | None, question: str, answer: str, *,
     any other answer, or one that says yes, may be leave for one action, so it
     is never reused. Nor is one not kept whole (kept_text), which still
     replaces an older one.
-    ``reported``: the words are the agent's account of the answer. ``whole`` is
-    false when the answer includes material not represented in its text."""
-    from brindle import signin_pause
+    ``reported``: the words are the agent's account of the answer. The delivery
+    opts in with ``whole=True`` when the text represents all of the answer."""
+    from brindle import attachments, signin_pause
 
+    whole = whole and not attachments.has_reference(answer)
+    if not whole:
+        answer = ""
     (asked, all_asked), (said, all_said) = kept_text(question), kept_text(answer)
     if asked:
         owner = signin_pause.recorded_identity(session) if session else None
@@ -752,7 +755,7 @@ def related_answers(db: DB, repo_key: str, question: str) -> list[dict]:
     ``usable``: it can only replace an older answer. Nor is one whose repo
     couldn't be told, which is ``here`` in every repo. Those given under an identity are left
     out unless that identity is verified to be the one signed in now."""
-    from brindle import company_identity, identity_lock, inbox_related, signin_pause
+    from brindle import attachments, company_identity, identity_lock, inbox_related, signin_pause
 
     def terms(text: str) -> tuple[set[str], set[str]]:
         # The first line asks; the context below it differs from session to session.
@@ -779,15 +782,17 @@ def related_answers(db: DB, repo_key: str, question: str) -> list[dict]:
             continue
         # "": it couldn't be told. An earlier build kept such a row under its checkout's path, marked.
         repo = "" if past.get("unresolved") else row["repo_key"]
+        has_reference = attachments.has_reference(past["answer"])
+        said = "" if has_reference else past["answer"]
         if newer := found.get((repo, *same)):
-            if past["answer"] not in (newer["answer"], *newer["earlier"]):
-                newer["earlier"].append(past["answer"])
+            if said not in (newer["answer"], *newer["earlier"]):
+                newer["earlier"].append(said)
             continue
         found[(repo, *same)] = {
-            "question": past["question"], "answer": past["answer"], "reported": past["reported"], "ts": row["ts"],
+            "question": past["question"], "answer": said, "reported": past["reported"], "ts": row["ts"],
             "here": repo in ("", repo_key), "repo": repo, "earlier": [],
             # Rows from before "whole" was noted may have been cut.
-            "usable": (repo != "" and past["choice"] and past.get("whole") is True
+            "usable": (repo != "" and past["choice"] and past.get("whole") is True and not has_reference
                        and is_choice(past["question"]) and records_readable
                        and (not recorded or company_identity.matches(owner, recorded)))}
     return list(found.values())
