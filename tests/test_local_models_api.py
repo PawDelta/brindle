@@ -140,7 +140,7 @@ def _answers(what):
 @pytest.mark.parametrize("what, code", [
     (None, "unreachable"),
     (b"<html>a web page</html>", "unusable"),
-    (401, "key_required"),
+    pytest.param(401, "key_required", marks=pytest.mark.variant("a refused key is not reported as a broken server")),
 ])
 def test_tells_apart_why_a_server_cannot_be_used_and_whether_it_is_installed(monkeypatch, what, code):
     monkeypatch.setattr(model_availability.urllib.request, "build_opener", _answers(what))
@@ -570,7 +570,7 @@ def tiny(machine, monkeypatch):
 @pytest.mark.parametrize("cause, kept", [
     ("disk_full", False),
     ("interrupted", False),
-    ("checksum", False),
+    pytest.param("checksum", False, marks=pytest.mark.variant("a discarded part is not reported as resumable")),
     pytest.param("write", False, marks=pytest.mark.variant("the disk fills while the file is being written")),
 ])
 def test_a_stopped_download_says_why(repo, tiny, monkeypatch, cause, kept):
