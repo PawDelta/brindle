@@ -659,16 +659,19 @@ _PERSON_ONLY = re.compile(r"""\b(?:
     (?:open|creat|clos|rais)\w*\ (?:\w+\ ){0,2}(?:prs?\b|pull\ request|issue)|invit|pay(?:s|ing|ment|ments)?\b|buy|purchas|spend|charg|refund|billing|subscri|prod(?:uction)?\b|public|
     secret|passw|passphrase|credential|rotat|(?:api|auth|bearer|refresh|github)[ -]token|(?:api|ssh|signing|private|access)[ -]key|log[ -]?in\b|sign(?:ing)?[ -]?in\b|
     permission|access|authori[sz]|authent|oauth|grant|allow|approv|bypass|disabl|sandbox|secur|certificate|encrypt|
-    sudo|admin|expos|vulnerab|firewall|
-    # Asking leave, whatever for.
-    (?:should|shall|may|can|could)\ (?:I|we)\b|want\ me\ to|ok(?:ay)?\ (?:to|if)|go(?:ing)?\ ahead|proceed
+    sudo|admin|expos|vulnerab|firewall
 )""", re.I | re.X)
+# A clause that starts by asking leave, whatever for: "Should we ...?", not "Which ... should we ...?".
+_ASKS_LEAVE = re.compile(r"""(?:^|[^\w\s]|\n|\b(?:and|or|so|then)\b)\s*
+    (?:(?:is|would)\ (?:it|that)\ (?:be\ )?|(?:do|would|did)\ you\ |are\ you\ )?
+    (?:(?:should|shall|may|can|could)\ (?:I|we)\b|(?:want|like)\ me\ to\b|ok(?:ay)?\ (?:to|if|with)\b|go\ ahead\b|proceed\b)
+""", re.I | re.X)
 
 
 def person_only(question: str) -> bool:
     """Whether ``question`` may ask leave for something destructive,
     outward-facing or security-related, which no earlier answer gives."""
-    return _PERSON_ONLY.search(question) is not None
+    return bool(_PERSON_ONLY.search(question) or _ASKS_LEAVE.search(question))
 
 
 def remember_answer(db: DB, repo_key: str, question: str, answer: str, *, session: str | None = None,

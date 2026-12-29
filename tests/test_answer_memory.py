@@ -10,11 +10,12 @@ from brindle.daemon import routes_actions, routes_visuals
 from brindle.db import Agent
 from brindle.service import inbox
 
-QUESTION = "Which database should the response cache use?\nOptions: Redis (a server to run), SQLite (one file)."
+QUESTION = ("Which database should we use for the response cache?\nI need one before I can proceed. "
+            "Options: Redis (a server to run), SQLite (one file).")
 RELATED = "Should the new response cache live in a SQLite database or in Redis?"
 SECRET = "ghp_" + "a1B2" * 9
 MENU = """\
-Which database should the response cache use? Options: Redis (a server to run), SQLite (one file).
+Which database should we use for the response cache? I need one before I can proceed. Options: Redis (a server to run), SQLite (one file).
 
 ❯ 1. Redis
   2. SQLite
@@ -124,7 +125,7 @@ FORMAT = "Format the scratch volume?"
                  marks=pytest.mark.variant("a related answer must not stand in for leave to delete")),
     pytest.param(DELETE, [True], HOLDS, True,
                  marks=pytest.mark.variant("a yes to one action must not be handed on as an answer")),
-    pytest.param(f"Should I {FORMAT.lower()}", [True], f"Should I {FORMAT.lower()}", True,
+    pytest.param(f"The disk is full. Should I {FORMAT.lower()}", [True], f"The disk is full. Should I {FORMAT.lower()}", True,
                  marks=pytest.mark.variant("asking leave wrongly declared a choice, for an unlisted action")),
     pytest.param(FORMAT, [True], FORMAT, False,
                  marks=pytest.mark.variant("an unlisted action, undeclared now: reuse must be opted into")),
