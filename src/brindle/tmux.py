@@ -397,14 +397,14 @@ def inherited_names(session: str) -> set[str]:
 
 
 # The answers of inherited_names inside inherited_names_once, by session.
-_NAMES_ASKED: ContextVar[dict[str, set[str]] | None] = ContextVar("brindle_tmux_names_asked", default=None)
+_NAMES_ASKED: ContextVar[dict | None] = ContextVar("brindle_tmux_names_asked", default=None)
 
 
 @contextmanager
 def inherited_names_once() -> Iterator[None]:
-    """Within it, inherited_names asks tmux about a session once: one
-    window's launch reads the names for its scrub and for its report, and
-    nothing changes the session's environment in between."""
+    """Within it, tmux is asked for a session's environment once: one
+    window's launch reads it for its scrub, its report and its credential
+    record, and nothing changes the session's environment in between."""
     token = _NAMES_ASKED.set({})
     try:
         yield
@@ -436,7 +436,13 @@ def _show_environments(session: str) -> subprocess.CompletedProcess:
     """``show-environment`` for both of _env_scopes in one tmux process
     (``cmd ; cmd``): their output follows in that order. tmux stops a chain at
     its first failing command, so a caller asks each on its own after a failure."""
-    return _tmux(*_chain([["show-environment", *scope] for scope in _env_scopes(session)]), check=False)
+    asked = _NAMES_ASKED.get()
+    if asked is not None and ("show", session) in asked:
+        return asked["show", session]
+    shown = _tmux(*_chain([["show-environment", *scope] for scope in _env_scopes(session)]), check=False)
+    if asked is not None:
+        asked["show", session] = shown
+    return shown
 
 
 def _read_env(env: dict[str, str], out: str) -> dict[str, str]:

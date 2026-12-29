@@ -1295,7 +1295,7 @@ def _other_provider_reviewers(db: DB, cfg: RepoConfig, reviewer: Agent, ws: Work
 
     def why_not(name: str) -> str | None:
         try:
-            agents._reviewer_can_run(name, ws, cfg)
+            agents._reviewer_can_run(name, ws, cfg, parent_id=worker.parent_id if worker else None)
         except agents.AgentError as exc:
             return str(exc)
         return None
@@ -2234,7 +2234,8 @@ def _resolve_conflict(db: DB, worker: Agent, ws: Workspace, cfg: RepoConfig,
     if agents.is_alive(worker):
         # A pane can remain alive while its configured profile cannot run.
         # Queuing it more instructions would leave the conflict unattended.
-        problem = autopilot._unavailable(worker.profile, cfg, ws.repo_root)
+        problem = autopilot._unavailable(worker.profile, cfg, ws.repo_root, caller=worker.parent_id,
+                                         role=worker.agent)
         if problem:
             _conflict_needs_you(db, worker, ws, files, report, problem)
             return
@@ -2258,7 +2259,7 @@ def _resolve_conflict(db: DB, worker: Agent, ws: Workspace, cfg: RepoConfig,
         pin = session_switch.routing_pin(db, worker.id)
         if not cascade.on_provider([profile], ws.repo_root, pin):
             raise agents.AgentError(f"cannot use {profile!r}: session is pinned to {pin}")
-        problem = autopilot._unavailable(profile, cfg, ws.repo_root)
+        problem = autopilot._unavailable(profile, cfg, ws.repo_root, caller=parent_id)
         if problem:
             raise agents.AgentError(problem)
         resolver, _ws = agents.delegate(db, parent, ws, profile, task, "assign", isolate=False,

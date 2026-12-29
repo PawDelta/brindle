@@ -161,7 +161,7 @@ def test_weight_routing_prefers_available_candidates(db, repo, boss, monkeypatch
 def test_ranked_worker_fallback(db, repo, boss, monkeypatch, weight, blocked, expected):
     unavailable = autopilot._unavailable
     monkeypatch.setattr(autopilot, "_unavailable",
-                        lambda name, *args: "unavailable" if name in blocked else unavailable(name, *args))
+                        lambda name, *args, **kw: "unavailable" if name in blocked else unavailable(name, *args, **kw))
     assert choose(db, repo, weight=weight)[0] == expected
 
 
@@ -212,8 +212,8 @@ def test_learning_plugin_reorders_the_remaining_candidates(db, repo, boss, monke
 def test_an_exhausted_cascade_refuses_and_says_why(db, repo, boss, monkeypatch, pinned):
     if pinned:   # medium pinned to Sonnet, which can't run; everything else could
         unavailable = autopilot._unavailable
-        monkeypatch.setattr(autopilot, "_unavailable", lambda name, *args: "unavailable"
-                            if name == "dev.claude-sonnet" else unavailable(name, *args))
+        monkeypatch.setattr(autopilot, "_unavailable", lambda name, *args, **kw: "unavailable"
+                            if name == "dev.claude-sonnet" else unavailable(name, *args, **kw))
         config(repo, default_agent="dev.gpt", routing={"medium": ["dev.claude-sonnet"]},
                routing_locked={"medium": True}, routing_rules=False)
     else:
@@ -270,8 +270,8 @@ def test_assign_routes_an_agent_by_size(db, repo, boss, monkeypatch, launches, d
     from brindle import cascade
 
     unavailable = autopilot._unavailable
-    monkeypatch.setattr(autopilot, "_unavailable", lambda name, *args: "unavailable"
-                        if name == "dev.claude-haiku" else unavailable(name, *args))
+    monkeypatch.setattr(autopilot, "_unavailable", lambda name, *args, **kw: "unavailable"
+                        if name == "dev.claude-haiku" else unavailable(name, *args, **kw))
     monkeypatch.setattr(cascade, "table", lambda: None)   # the tier's own order, unmeasured
     plugin = Picker()
     install(monkeypatch, plugin)

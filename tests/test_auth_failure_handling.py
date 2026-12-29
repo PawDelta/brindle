@@ -1,4 +1,6 @@
 import functools
+import hashlib
+import json
 import os
 import sys
 import time
@@ -280,6 +282,109 @@ def test_replacing_stored_key_lifts_only_refusals_that_used_it(db, repo, monkeyp
         assert provider_health.check("claude", installed=False).state == provider_health.REFUSED
 
 
+def test_a_refused_key_holds_only_launches_that_would_use_it(db, repo, monkeypatch, no_pane):
+    from brindle.config import RepoConfig
+    from brindle.service import inbox
+
+    ws = Workspace("ws-env-key", str(repo), "main", "main", "main", "main", str(repo), 20000, "tmux-env", 0)
+    db.add_workspace(ws)
+    monkeypatch.delenv("ANTHROPIC_API_KEY", raising=False)
+    session_env = {"ANTHROPIC_API_KEY": "key-one"}
+    monkeypatch.setattr(agents, "_inherited_environment", lambda _: dict(session_env))
+    monkeypatch.setattr(agents, "_retest_keys", lambda provider: None)
+    first = agents.spawn(db, ws, "developer", mode="assign")
+    agents._record_credential_launch(db, first, ws, None)
+    agents._keep_off_failed_route(db, first, is_auth=True)
+
+    def skipped():
+        return autopilot._unavailable("developer", RepoConfig(), str(repo))
+
+    assert skipped()
+    session_env["ANTHROPIC_API_KEY"] = "key-two"
+    assert skipped() is None
+    second = agents.spawn(db, ws, "developer", mode="assign")
+    agents._record_credential_launch(db, second, ws, None)
+    assert inbox._credential_route(db, first) != inbox._credential_route(db, second)
+
+
+@pytest.mark.variant("two sessions with different stored keys: only the delegating one's refusal may hold")
+def test_routing_resolves_the_stored_credential_of_the_session_delegating(db, repo, monkeypatch, no_pane):
+    from brindle.config import RepoConfig
+
+    ws = Workspace("ws-roots", str(repo), "main", "main", "main", "main", str(repo), 20000, "tmux-roots", 0)
+    db.add_workspace(ws)
+    monkeypatch.delenv("ANTHROPIC_API_KEY", raising=False)
+    monkeypatch.setattr(agents, "_inherited_environment", lambda _: {})
+    monkeypatch.setattr(agents, "_retest_keys", lambda provider: None)
+    one, two = (agents.spawn(db, ws, "developer", mode="interactive") for _ in range(2))
+    db.set_session_credential(one.id, "ANTHROPIC_API_KEY", "key-one")
+    db.set_session_credential(two.id, "ANTHROPIC_API_KEY", "key-two")
+    # A role whose own env setting is part of the route its workers are refused on.
+    role = repo / ".brindle" / "agents" / "tuned.md"
+    role.parent.mkdir(parents=True, exist_ok=True)
+    role.write_text("---\nname: tuned\nextends: developer\nenv.MY_SETTING: on\n---\nWork.\n")
+    (repo / ".brindle" / "config.json").write_text(json.dumps(
+        {"exclude_providers": ["codex", "antigravity", "opencode", "native"]}))
+    worker = agents.spawn(db, ws, "dev.claude-sonnet", mode="assign", parent_id=one.id, agent_name="tuned")
+    agents._record_credential_launch(db, worker, ws, None)
+    agents._keep_off_failed_route(db, worker, is_auth=True)
+
+    def delegate(caller):
+        return autopilot.choose_profile(db, caller, str(repo), task="work", weight="medium", agent="tuned")
+
+    with pytest.raises(autopilot.AutopilotError):
+        delegate(one.id)
+    assert delegate(two.id)
+
+
+@pytest.mark.parametrize("name,keyed", [
+    pytest.param("developer", False, marks=pytest.mark.variant("a persisted three-element launch mark must still decode")),
+    pytest.param("open-worker", False, marks=pytest.mark.variant("OpenCode's historical config-only route and login home")),
+    pytest.param("open-worker", True, marks=pytest.mark.variant("a historical keyed route holds its key and no other")),
+])
+def test_a_refusal_from_an_older_launch_mark_still_holds_its_route(db, repo, monkeypatch, no_pane, name, keyed):
+    from brindle import provider_health
+
+    profile_file = repo / ".brindle" / "agents" / "open-worker.md"
+    profile_file.parent.mkdir(parents=True, exist_ok=True)
+    profile_file.write_text("---\nname: open-worker\nprovider: opencode\n---\nWork.\n")
+    ws = Workspace("ws-legacy", str(repo), "main", "main", "main", "main", str(repo), 20000, "tmux-old", 0)
+    db.add_workspace(ws)
+    pane_env = {"ANTHROPIC_API_KEY": "some-key"}
+    monkeypatch.setattr(agents, "_inherited_environment", lambda _: dict(pane_env))
+    monkeypatch.setattr(agents, "_retest_keys", lambda provider: None)
+    worker = agents.spawn(db, ws, name, mode="assign")
+    profile = agents._guarded_profile(worker, ws)
+    home = provider_health._config_home(worker.provider, profile.env, worker.config_home)
+
+    # The mark as it was written then: the route hashed with the config home alone.
+    def old(*keys):
+        parts = [sorted(profile.env.items()), profile.auth or "auto", home, *keys]
+        return hashlib.sha256(json.dumps(parts).encode()).hexdigest()
+
+    fingerprints = [("ANTHROPIC_API_KEY", provider_health.key_fingerprint("some-key"))]
+    mark = [old(fingerprints), {}, home, old()] if keyed else [old(), {}, home]
+    db.set_mark(worker.id, "credential-launch", json.dumps(mark))
+    agents._keep_off_failed_route(db, worker, is_auth=True)
+
+    def state():
+        return provider_health.check(
+            worker.provider, installed=False, env=profile.env, auth=profile.auth, config_home=worker.config_home,
+            credential=lambda: agents.launch_credential(name, worker.provider, ws)).state
+
+    assert state() == provider_health.REFUSED
+    if keyed:
+        pane_env["ANTHROPIC_API_KEY"] = "another-key"
+        assert state() == provider_health.OK
+        # A check that can't resolve the key holds the route.
+        assert provider_health.check(worker.provider, installed=False, env=profile.env, auth=profile.auth,
+                                     config_home=worker.config_home).state == provider_health.REFUSED
+        pane_env["ANTHROPIC_API_KEY"] = "some-key"
+    signed_in = provider_health.credential_home(worker.provider, {}, worker.config_home)
+    provider_health.login_completed(worker.provider, signed_in, began_at=time.time() + 1)
+    assert state() == provider_health.OK
+
+
 def test_cli_credential_replacement_lifts_refusal_in_its_own_home(brindle_home, tmp_path):
     from brindle import provider_health
 
@@ -292,11 +397,20 @@ def test_cli_credential_replacement_lifts_refusal_in_its_own_home(brindle_home, 
                                                    login_home=provider_health.credential_home("claude", {}, str(home)),
                                                    now=100)
         os.utime(home / ".credentials.json", (99, 99))
+    # Signing in to a folder whose name only starts like this one repairs nothing here.
+    provider_health.login_completed("claude", f"{first}{os.pathsep}other", began_at=101)
     assert provider_health.check("claude", installed=False, config_home=str(first), now=101).state == provider_health.REFUSED
     (second / ".credentials.json").write_text('{"new": true}')
     os.utime(second / ".credentials.json", (101, 101))
     assert provider_health.check("claude", installed=False, config_home=str(first), now=101).state == provider_health.REFUSED
     assert provider_health.check("claude", installed=False, config_home=str(second), now=101).ok
+    # The same settings, but the pane's own home is elsewhere (a company identity's): not this refusal's.
+    provider_health.record_credentials_refused(
+        "claude", config_home=str(first), now=101,
+        base=provider_health.credential_route("claude", None, None, str(first)))
+    elsewhere = provider_health.credential_home("claude", {}, str(tmp_path / "company"))
+    assert provider_health.check("claude", installed=False, config_home=str(first), now=101,
+                                 credential=lambda: ({}, None, {}, elsewhere)).ok
 
 
 def test_picker_login_clears_only_the_completed_home(brindle_home, tmp_path, monkeypatch):
@@ -362,7 +476,8 @@ def test_opencode_login_repairs_a_pane_with_unrelated_cloud_settings(db, repo, m
     profile.write_text("---\nname: open-worker\nprovider: opencode\n---\nWork.\n")
     ws = Workspace("ws-opencode", str(repo), "main", "main", "main", "main", str(repo), 20000, "tmux-open", 0)
     db.add_workspace(ws)
-    monkeypatch.setattr(agents, "_inherited_environment", lambda _: {"AWS_REGION": "us-east-1"})
+    pane_env = {"AWS_REGION": "us-east-1", "XDG_DATA_HOME": str(repo / "data")}
+    monkeypatch.setattr(agents, "_inherited_environment", lambda _: dict(pane_env))
     worker = agents.spawn(db, ws, "open-worker", mode="assign")
     agents._record_credential_launch(db, worker, ws, None)
     agents._keep_off_failed_route(db, worker, is_auth=True)
@@ -370,6 +485,11 @@ def test_opencode_login_repairs_a_pane_with_unrelated_cloud_settings(db, repo, m
     home = worker.config_home
     assert home
     assert provider_health.check("opencode", installed=False, config_home=home).state == provider_health.REFUSED
+    # Another data folder under the same config home holds another auth.json: its own route.
+    pane_env["XDG_DATA_HOME"] = str(repo / "other-data")
+    other = agents.spawn(db, ws, "open-worker", mode="assign")
+    agents._record_credential_launch(db, other, ws, None)
+    assert agents.launched_credential_route(db, other) != agents.launched_credential_route(db, worker)
     auth_file = repo / "data" / "opencode" / "auth.json"
 
     def complete_login(*args, **kwargs):
