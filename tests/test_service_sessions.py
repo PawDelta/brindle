@@ -304,6 +304,7 @@ def test_continue_reports_an_ambiguous_prefix_when_one_chat_lost_its_pane(db, re
     assert db.get_agent("ab2").status == "paused"
 
 
+@pytest.mark.variant("Pausing the whole tree marked running workers paused, so resume relaunched them")
 def test_replaced_chat_leaves_its_running_workers_alone(db, repo, monkeypatch):
     ws = workspaces.adopt_root(db, str(repo))
     add(db, ws, "old")
