@@ -598,7 +598,7 @@ class InboxItemDTO(_DTO):
     # its split cards merged of the total, and the titles of the ones not done
     plan_id: str | None = None
     doc_id: str | None = None
-    title: str | None = None
+    title: str | None = None   # also what a pr_failed, review, merge_failed or job_incident card is about
     merged: int | None = None
     total: int | None = None
     not_done: list[str] | None = None

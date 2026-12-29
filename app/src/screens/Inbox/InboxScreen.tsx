@@ -45,7 +45,7 @@ import { AskBody, PermissionItemCard, useAskDecisions, usePermissionAsks } from 
 import { QuotaWaits } from "./QuotaWaits";
 import { StorageNudge } from "./StorageNudge";
 import { askKey, forgetGone, inboxLine, isSentWork, isShelfOnly, isWaitingApproval, itemKey, markShown, opensVisual, pruneShown, seenKey, shownKeys, unseenKeys, type SentWorkItem } from "./items";
-import { isChatOnly } from "./queue";
+import { heldKey, isChatOnly, reopenGroups } from "./queue";
 import { useInboxActions } from "./useInboxActions";
 
 export interface InboxScreenProps {
@@ -155,9 +155,9 @@ export function InboxScreen({ client, refresh, onOpen, onNavigate, session = nul
   const availableAsks = useMemo(() => asks.groups
     .map((g) => ({ ...g, items: g.items.filter((a) => !pastWorkers.includes(a.agent_id)) }))
     .filter((g) => g.items.length > 0), [asks.groups, pastWorkers]);
-  const askGroups = availableAsks
-    .map((g) => ({ ...g, items: g.items.filter((a) => session === null || a.root_id === session || askKey(a) === permissionVisit?.key) }))
-    .filter((g) => g.items.length > 0);
+  // A session's filter keeps a whole group: its answer covers every request in it.
+  const askGroups = availableAsks.filter((g) => g.items.some((a) => session === null || a.root_id === session || askKey(a) === permissionVisit?.key));
+  useLayoutEffect(() => reopenGroups(availableAsks.map((g) => g.items.map((a) => heldKey(a.agent_id, a.request_id)))), [availableAsks]);
   // A Team chat permission row (c2) mirrors a hold on the session's own machine: it is a chat row here,
   // answered where the hold is, not a local permission card.
   const availablePermissions = eligible.filter((i) => i.kind === "permission" && !i.chat);

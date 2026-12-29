@@ -343,6 +343,7 @@ def _pr_items(db: DB, root_id: str, branch: str, home: Workspace, link: dict) ->
             _, detail, sha = problem
             # The desktop uses generation 1 to carry over notifications saved by URL.
             item = InboxItemDTO(kind="pr_failed", reason="PR needs attention", detail=detail, url=url,
+                                title=(opened or {}).get("title") or None,
                                 pr_head_sha=sha, request_id=f"{source}:{generation}", **link)
         else:
             item = InboxItemDTO(kind="pr_opened", reason="PR opened", url=url, request_id=source, **link,
@@ -371,7 +372,7 @@ def _pr_items(db: DB, root_id: str, branch: str, home: Workspace, link: dict) ->
             item = InboxItemDTO(kind="pr_ready", reason="PR ready for your approval", detail=prep["title"],
                                 request_id=request_id, **link)
         else:
-            item = InboxItemDTO(kind="pr_failed", reason=f"PR checks failed: {prep['check_cmd']}",
+            item = InboxItemDTO(kind="pr_failed", reason=f"PR checks failed: {prep['check_cmd']}", title=prep["title"] or None,
                                 detail=prep["output"], request_id=request_id, **link)
     if _legacy_pr_dismissed(declined["sha"] if declined else None, item, generation, prep_sha, first_pr=prior is None):
         if item.url:
@@ -457,7 +458,7 @@ def _dismiss_key(item: InboxItemDTO, *, legacy: bool = False) -> str:
               "related", "waiting_approval", "created_at", "set_aside", "set_aside_until", "set_aside_note"):
         data.pop(k, None)  # enrichment preserves existing dismissal keys
     for k in ("plan_id", "doc_id", "title", "merged", "total", "not_done"):
-        data.pop(k, None)  # only "Ready to ship?" (keyed above) sets these: other keys stay as stored
+        data.pop(k, None)  # "Ready to ship?" (keyed above) and card titles: keys stay as stored
     if item.kind == "visual" and item.reason == "plan is ready":
         data["reason"] = "visual is ready"  # wording used in stored dismissal keys
     if legacy and item.kind == "visual" and item.visual_kind != "plan":
@@ -653,6 +654,7 @@ def items(db: DB, repo_root: str | None, panes: dict[str, bool] | None = None,
                         else:
                             detail = worker_prompts.described(db, row)
                     out.append(InboxItemDTO(kind=kind, reason=reason, **link,
+                                            title=(ws or {}).get("branch") if kind == "review" else None,
                                             request_id=str(row.status_since) if kind in ("waiting", "credentials", "failed") else None,
                                             detail=detail,
                                             action=_sign_in(row.provider) if kind == "credentials" else None))
@@ -839,7 +841,7 @@ def _merge_failure_items(db: DB, repo_root: str | None, panes: dict[str, bool] |
         state = pipeline.review_state(db, ws, head_reader=lambda: status_cache.read_head(ws.path),
                                       for_person=True, now=now, panes=panes)
         if state and state.startswith("merge failed:"):
-            out.append(InboxItemDTO(kind="merge_failed", reason=state, agent_id=worker.id,
+            out.append(InboxItemDTO(kind="merge_failed", reason=state, agent_id=worker.id, title=ws.branch,
                                     workspace_id=ws.id, root_id=root))
     return out
 
@@ -1218,7 +1220,8 @@ def _job_items(db: DB, repo_root: str | None) -> list[InboxItemDTO]:
         out.append(InboxItemDTO(
             kind="job_incident",
             reason="Job needs attention",
-            detail=f"{job.command_display} ({job.id}) is {', '.join(incident.reason_list)}. {supervisor}",
+            title=job.command_display,
+            detail=f"{job.command_display} ({job.id}) is{', '.join(incident.reason_list)}. {supervisor}",
             request_id=incident.person_delivery_key,
             workspace_id=ws.id,
             agent_id=job.owner_agent_id if owner is not None and not view.past_worker(owner) else None,

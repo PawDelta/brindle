@@ -16,7 +16,7 @@ import { forgetReclaimable } from "../../store/storage";
 import { InboxScreen, type InboxScreenProps } from "./InboxScreen";
 import { tauriSink, watchInbox } from "./notify";
 import { usePermissionAsks } from "./PermissionAsks";
-import { resetTriage } from "./queue";
+import { forgetAnswered, resetTriage } from "./queue";
 
 afterEach(() => {
   cleanup();
@@ -176,6 +176,26 @@ describe("inbox", () => {
     sync.stop();
   });
 
+  it("keeps a whole group in Later through a feed update, and brings it back whole when a request joins it", async () => {
+    const held = (request: number) => ({ ...permission, agent_id: pushes.items[request].agent_id,
+      permission: { ...permission.permission!, request_id: pushes.items[request].request_id } });
+    const daemon = new FakeDaemon({ sessions: [session], workspaces: [root, worker], inbox: [held(0), held(1)], asks: [pushes] });
+    const { sync } = mount(daemon);
+    await permissionCard(pushes.title);
+    fireEvent.click(within(permissionRows()[0]).getByTestId("row-later"));
+    fireEvent.click(within(screen.getByTestId("later-menu")).getAllByRole("menuitem")[0]);
+    // The sidebar's reconciliation, on what the feed lists.
+    act(() => forgetAnswered(daemon.data.inbox));
+    expect(permissionRows()).toEqual([]);
+    daemon.data.asks = [{ ...pushes, items: [...pushes.items, ask("w1", "req-3", "push", "release → main @ origin", 1, "d-push-default")] }];
+    daemon.data.inbox = [...daemon.data.inbox, { ...held(0), permission: { ...permission.permission!, request_id: "req-3" } }];
+    await act(async () => sync.refresh());
+    const shown = await permissionCard(pushes.title);
+    for (const exact of ["fix/login", "chore/ci", "release"]) expect(shown.textContent).toContain(exact);
+    expect(screen.queryByTestId("inbox-later")).toBeNull();
+    sync.stop();
+  });
+
   it("renders a provider-switch notice with Switch back now and Dismiss, and the offer without them", async () => {
     const route = { method: "POST", path: "/v1/sessions/sup1/provider-switch" };
     /* Two sessions on one limit, switched to different providers: one notice names both. */
@@ -221,7 +241,6 @@ describe("inbox", () => {
     const members = within(row).getByTestId("provider-switch-members");
     for (const id of ["sup1", "sup2", "sup3", "w1", "w2"]) expect(members.textContent).toContain(id);
     /* Each session with its own destination; each worker with what continuing costs, before Continue. */
-    expect(row.textContent).toContain(`switch 3 sessions to ${providerLabel("codex")} and ${providerLabel("antigravity")}, each to its own`);
     const sessions = within(row).getByTestId("provider-switch-sessions").textContent;
     expect(sessions).toContain(`sup2 → ${providerLabel("codex")}`);
     expect(sessions).toContain(`sup3 → ${providerLabel("antigravity")}`);
@@ -810,7 +829,6 @@ describe("inbox", () => {
     daemon.fixFails = true;
     mount(daemon);
     const setup = await opened("setup");
-    expect(setup.textContent).toContain("brindle on this computer");
     expect(setup.textContent).toContain("Codex's trust of brindle's permission hook was removed");
     expect(setup.textContent).toContain("Fix makes Codex trust brindle's permission hook again");
     // Inline repair and dismissal; setup has no session to open.

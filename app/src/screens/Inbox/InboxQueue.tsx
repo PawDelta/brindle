@@ -21,6 +21,7 @@
 import { useEffect, useLayoutEffect, useMemo, useReducer, useRef, useState, type FormEvent, type ReactNode, type RefObject } from "react";
 import type { DaemonClient, LibraryPerson } from "../../api/client";
 import { providerLabel } from "../../api/providers";
+import { isNotice, offerOf } from "../../components/ProviderSwitch/ProviderSwitch";
 import { CHAT_CHANGED } from "../../api/events";
 import type { OpenUrl } from "../../api/open";
 import type { InboxItemDTO, PersonDTO, PlanThreadDTO, SharedDesignDTO } from "../../api/schema";
@@ -144,7 +145,8 @@ function titleOf(row: Row): string {
 }
 
 const windowPrompt = (item: InboxItemDTO) => !!item.permission?.terminal || !item.permission?.choices?.length;
-const pushToMain = (code: string | null) => /^git push( [\w.-]+)? (main|master)$/.test(code ?? "");
+const CLOUDS: Record<string, string> = { aws: "AWS", gcloud: "Google Cloud", az: "Azure" };
+const pushToMain =(code: string | null) => /^git push( [\w.-]+)? (main|master)$/.test(code ?? "");
 
 /* Line 1: what the person is asked. */
 function titleText(row: Row): string {
@@ -171,16 +173,32 @@ function titleText(row: Row): string {
     }
     case "credentials":
       return `Sign in to ${providerLabel(loginProvider(item))} again`;
-    case "login":
-      return "Sign in to brindle's cloud again";
+    // Its detail is the command that signs in again, which names the cloud.
+    case "login": {
+      const cli = /\b(aws|gcloud|az)\b/.exec(detail ?? "")?.[1];
+      return `Sign in to ${cli ? CLOUDS[cli] : "your cloud"} again`;
+    }
     case "failed":
       return `Restart the ${who}`;
+    case "provider_switch":
+    case "provider_switch_back": {
+      if (isNotice(item)) return describeItem(item);
+      const offer = offerOf(item);
+      return `Move this work ${offer.kind === "back" ? "back " : ""}to ${offer.toProvider.split("+").map(providerLabel).join(" and ")}?`;
+    }
+    case "setup":
+      return item.fix === "codex_hook_trust" ? "Let Codex trust brindle's hook" : describeItem(item);
+    case "review":
+      return item.title ? `Review the ${item.title} branch` : describeItem(item);
+    case "merge_failed":
+      return !item.title ? describeItem(item)
+        : /conflict/i.test(item.reason) ? `Fix the conflict in the ${item.title} branch` : `Fix the failed merge of the ${item.title} branch`;
     case "plan_offer":
       return "Plan this before building?";
     case "plan_paused":
       return "Approve the new draft to resume";
     case "job_incident":
-      return "Check the failing job";
+      return item.title ? `Check the failing ${inboxLine(item.title, 60)}` : "Check the failing job";
     case "proposed_checks":
       return "Pick which checks brindle runs";
     case "sync_conflict":
@@ -224,7 +242,7 @@ function titleText(row: Row): string {
     case "pr_ready":
       return detail ? `Open the pull request for ${detail}` : describeItem(item);
     case "pr_failed":
-      return "Fix the pull request";
+      return item.title ? `Fix the pull request for ${item.title}` : "Fix the pull request";
     case "pr_opened":
       return detail ? `Pull request opened for ${detail}` : item.reason;
     case "github_review":
@@ -311,6 +329,7 @@ function waitingOf(row: Row, ctx: QueueContext): ReactNode {
   const held = Math.max(0, ...row.items.map((i) => i.held_tasks ?? 0));
   const who = ctx.who(row.items[0]);
   const text = row.kind === "paused" ? "everything is paused"
+    : row.kind === "login" ? "work is paused"
     : held > 1 ? `${held} ${row.kind === "permission" ? "workers" : "tasks"} are waiting`
     : agents > 1 ? `${agents} workers are waiting`
     // A role takes "the" (the developer); brindle and a branch's name don't.
@@ -379,7 +398,16 @@ function aboutOf(row: Row, ctx: QueueContext): ReactNode[] {
     case "signed_off":
       return [item.detail, item.kind === "changes_requested" && item.excerpt && `“${item.excerpt}”`];
     case "setup":
-      return ["brindle on this computer", kindLabel(item)];
+      // What stops working without it.
+      return item.fix === "codex_hook_trust" ? [item.reason] : ["brindle on this computer", kindLabel(item)];
+    // The sessions say it all.
+    case "credentials":
+    case "login":
+    case "plan_paused":
+      return [];
+    case "provider_switch":
+    case "provider_switch_back":
+      return isNotice(item) ? [] : [`${providerLabel(offerOf(item).fromProvider)} is near its limit`];
     case "org_blocked":
       return ["set by your organization"];
     case "plan_offer":
