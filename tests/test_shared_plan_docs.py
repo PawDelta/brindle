@@ -3,6 +3,7 @@ of the API in pawdelta-web's docs/shared-designs-api.md."""
 
 import asyncio
 import base64
+import contextlib
 import copy
 import dataclasses
 import functools
@@ -2324,8 +2325,55 @@ def test_a_library_change_request_reaches_supervisor_only_on_author_send_back(db
     assert all(thread["sent"] for thread in plans.to_dto(db, plans.get(db, pid))["threads"])
 
 
+def _summary(db, pid):
+    return next(s["markdown"] for s in plan_docs.current(db, plans.get(db, pid))["sections"] if s["id"] == "summary")
+
+
+@pytest.mark.parametrize("opened", [
+    pytest.param("first-sync", marks=pytest.mark.variant(
+        "an edit made after only a first Library sync was left out of the version asked for, unsaid")),
+    pytest.param("reopened", marks=pytest.mark.variant(
+        "with no copy of the draft here at the reopen, the edit never went into the draft at all")),
+])
+def test_an_edit_in_a_draft_only_the_library_answered_for_waits_to_be_sent_and_outlives_a_teammates(
+        db, parts, backend, monkeypatch, opened):
+    from brindle import plan_drafts
+    from brindle.pro import live_docs
+    from test_plan_library_versions import VersionedLibrary
+
+    pid, _, net = parts
+    lib = VersionedLibrary(backend, newer=True)
+    monkeypatch.setattr(ad, "_session", lambda client=None, store=None: (net["client"], net["store"]))
+    monkeypatch.setattr(sd, "relays", {})
+    sd.share(db, pid, TEAM, **net)
+    lib.open_draft()
+    sd.sync(db, pid, **net)
+    if opened == "reopened":
+        lib.freeze()
+        sd.sync(db, pid, **net)
+        plan_drafts.drop(db, DOC)
+        plans.start_draft(db, pid, author=plan_docs.PERSON)
+    plans.decide(db, pid, plans.get(db, pid)["rev"], False, note="Add the relay.", approval=PERSON_IN_APP)
+    plans.edit(db, db.get_agent("boss"), pid,
+               [{"op": "replace", "id": "summary", "markdown": f"{SUMMARY} A relay connects them."}])
+
+    assert live_docs.docs_with_unsent(db) == [DOC]
+    frozen = lib.frozen
+    with pytest.raises(ServiceError) as blocked:
+        plans.ask_for_approval(db, pid, plans.get(db, pid)["rev"], approval=None, asked_by="supervisor")
+    assert blocked.value.code == "unsent" and lib.frozen is frozen is None
+
+    lib.draft.insert("summary", 0, "Typed there. ")
+    sd.sync(db, pid, **net)
+    assert _summary(db, pid) == f"Typed there. {SUMMARY} A relay connects them."
+    assert live_docs.docs_with_unsent(db) == [DOC]
+
+
 @pytest.mark.variant("comments written since the last sync are missed, or the next version freezes the old text")
-@pytest.mark.parametrize("source", ["sync-only", "joined", "local-seed"])
+@pytest.mark.parametrize("source", [
+    "sync-only", "joined", "local-seed",
+    pytest.param("recovered", marks=pytest.mark.variant("typed between a cut-short accept and its recovery: never read")),
+])
 def test_a_building_revision_request_brings_fresh_comments_and_a_version_that_waits_for_approval(
         db, parts, backend, monkeypatch, source):
     from brindle import plan_revision_requests
@@ -2366,16 +2414,27 @@ def test_a_building_revision_request_brings_fresh_comments_and_a_version_that_wa
     comment(92, "Name the regions.")
     assert messages(db)[told:] == [] and plans.phase(db, pid) == plans.P_BUILDING
 
-    got = plan_revision_requests.resolve(db, "boss", asked["id"], 1, built["rev"], True, "Use a relay.",
-                                         approval=PERSON_IN_APP)
+    with monkeypatch.context() as cut:
+        if source == "recovered":       # the daemon stops once the draft is open, before the feedback goes
+            cut.setattr(plans, "decide", lambda *a, **kw: 1 / 0)
+        with pytest.raises(ZeroDivisionError) if source == "recovered" else contextlib.nullcontext():
+            got = plan_revision_requests.resolve(db, "boss", asked["id"], 1, built["rev"], True, "Use a relay.",
+                                                 approval=PERSON_IN_APP)
+            assert got["draft_rev"] == plans.get(db, pid)["rev"]
+    if source == "recovered":
+        lib.draft.insert("summary", 0, "Typed before recovery. ")
+        assert plan_revision_requests.recover(db) == 1
     [message] = messages(db)[told:]
     assert [message.count(t) for t in ("Cover rollback.", "Name the regions.", "Use a relay.")] == [1, 1, 1]
-    assert got["draft_rev"] == plans.get(db, pid)["rev"] and plans.phase(db, pid) == plans.P_PAUSED
+    assert plans.phase(db, pid) == plans.P_PAUSED
 
-    # The builder revises the text it reads, and asks for approval of the next version itself.
-    current = plan_docs.current(db, plans.get(db, pid))
-    summary = next(s["markdown"] for s in current["sections"] if s["id"] == "summary")
-    assert summary == lib.draft.sections()["summary"]
+    # The builder revises the text it reads, what a teammate types after the accept included, and asks for
+    # approval of the next version itself.
+    assert _summary(db, pid) == lib.draft.text("summary")
+    lib.draft.insert("summary", 0, "Typed since. ")
+    sd.sync(db, pid, **net)
+    summary = _summary(db, pid)
+    assert summary == lib.draft.text("summary")
     assert not live_docs.unsent(db, DOC)
     plans.edit(db, boss, pid, [{"op": "replace", "id": "summary", "markdown": f"{summary} A relay connects them."}])
     with pytest.raises(ServiceError) as blocked:

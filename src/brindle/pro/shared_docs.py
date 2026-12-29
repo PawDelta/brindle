@@ -23,7 +23,8 @@ here too nothing is merged or sent: the build gate's state is ``conflict``
 
 Once the Library's document has a live draft that can't happen to the
 person's writing. This machine keeps a replica of the draft
-(:mod:`brindle.plan_drafts`), made once from the Library's snapshot, and the
+(:mod:`brindle.plan_drafts`), made from the Library's snapshot and brought up
+to it by every sync while the draft is open (:func:`_draft`), and the
 person's direct edits and accepted suggestions go into it, not into
 revisions (:func:`plan_docs.edit`, :func:`plan_docs.accept`). A sync trades
 Loro updates with the relay (a :class:`DraftLink` in ``relays``): first what teammates
@@ -736,14 +737,8 @@ def open_draft(db: DB, plan_id: str, *, client=None, store=None, now: float | No
         draft = review_policies.ask(db, p, "GET", _path(doc_id, "/draft"), document=False, client=client, store=store)
         # Once unfrozen, the local replica overlays the approved text. Merge the
         # edits it missed while disconnected, including when another window opened it.
-        if db.conn.execute("SELECT 1 FROM plan_drafts WHERE doc_id=?", (doc_id,)).fetchone():
-            try:
-                snapshot = base64.b64decode(draft["snapshot"], validate=True)
-                from brindle.pro import live_docs
-
-                live_docs.refresh_draft(db, doc_id, snapshot)
-            except (KeyError, TypeError, binascii.Error, CrdtError) as e:
-                raise RuntimeError("the Library's live draft can't be read here") from e
+        # With no replica here, this makes one, so the draft's first edit goes into it.
+        _take_snapshot(db, doc_id, draft)
         frozen = draft.get("frozen")
         if type(frozen) is not int:
             return None         # open already: another window or machine started this draft
@@ -2634,36 +2629,51 @@ def _carry_over(db: DB, p: dict, share_: dict, view: dict, replica: DraftReplica
     return int(claimed)
 
 
-def _draft(db: DB, p: dict, share_: dict, view: dict, client, store) -> DraftReplica | None:
-    """This machine's replica of the document's live draft, or None while the
-    Library has none. The first time, it starts from the Library's snapshot:
-    a draft's first state is the server's, so its text is never seeded twice."""
-    doc_id = share_["doc_id"]
-    if not view.get("draft"):
-        return None
-    if db.conn.execute("SELECT 1 FROM plan_drafts WHERE doc_id=?", (doc_id,)).fetchone():
-        return DraftReplica.open(db, doc_id)
-    status, got = ad._call("GET", _path(doc_id, "/draft"), client=client, store=store)
-    if status != 200:
-        raise ad.Refused.from_response(
-            status, got, message=f"the Library's live draft can't be read ({got.get('error') or status})")
+def _take_snapshot(db: DB, doc_id: str, got: dict) -> bool:
+    """Bring this machine's replica up to the live draft the Library answered with (``got``, GET
+    /design/draft's), making the first one from it: a draft's first state is the server's, so its
+    text is never seeded twice. Returns whether the text here changed."""
+    from brindle.pro import live_docs
+
     try:
-        replica = DraftReplica.open(db, doc_id, base64.b64decode(got["snapshot"], validate=True))
+        return live_docs.refresh_draft(db, doc_id, base64.b64decode(got["snapshot"], validate=True))
     except (KeyError, TypeError, binascii.Error, CrdtError) as e:
         raise RuntimeError("the Library's live draft can't be read here") from e
-    plan_docs._changed(db, p, p["rev"])
-    return replica
+
+
+def _draft(db: DB, p: dict, share_: dict, view: dict, client, store) -> tuple[DraftReplica | None, bool]:
+    """This machine's replica of the document's live draft (None while the Library has none), and
+    whether its text changed. While the draft is open it is read at every sync: no relay connection
+    need be up, and what teammates typed is what the person and the supervisor read next. A frozen
+    one's text comes in as a version."""
+    doc_id, draft = share_["doc_id"], view.get("draft")
+    if not draft:
+        return None, False
+    here = db.conn.execute("SELECT 1 FROM plan_drafts WHERE doc_id=?", (doc_id,)).fetchone() is not None
+    changed = False
+    if not here or draft.get("frozen") is None:
+        status, got = ad._call("GET", _path(doc_id, "/draft"), client=client, store=store)
+        if status != 200:
+            raise ad.Refused.from_response(
+                status, got, message=f"the Library's live draft can't be read ({got.get('error') or status})")
+        changed = _take_snapshot(db, doc_id, got)
+        if changed:
+            plan_docs._changed(db, p, p["rev"])
+    return DraftReplica.open(db, doc_id), changed and here
 
 
 def _trade(replica: DraftReplica, live: DraftLink) -> bool:
     """Take what teammates typed, then send the relay what it lacks from
-    here. Returns whether the text here changed."""
+    here; it then holds all of it. Returns whether the text here changed."""
+    from brindle.pro import live_docs
+
     before = replica.sections()
     theirs, version = live.pull(replica.doc_id, replica.version())
     if theirs:
         replica.apply_remote(theirs)
     if replica.lacks(version):
         live.push(replica.doc_id, replica.export_updates(version))
+    live_docs._acked(replica.db, replica.doc_id, replica.version())
     return replica.sections() != before
 
 
@@ -2716,10 +2726,10 @@ def _sync(db: DB, plan_id: str, *, client, store, now: float | None, include_acc
     # Threads as they stand before the draft is read: only what the relay then took can go with them.
     held = {r["id"]: r["status"] for r in db.conn.execute(
         "SELECT id, status FROM plan_threads WHERE plan_id=?", (p["id"],))}
-    replica = _draft(db, p, share_, view, client, store)
-    live, acked, typed = relays.get(share_["doc_id"]), None, False
+    replica, typed = _draft(db, p, share_, view, client, store)
+    live, acked = relays.get(share_["doc_id"]), None
     if replica is not None and live is not None:
-        typed, acked = _trade(replica, live), held
+        typed, acked = _trade(replica, live) or typed, held
     if not imported:
         imported = _carry_over(db, p, share_, view, replica)
         if imported:
