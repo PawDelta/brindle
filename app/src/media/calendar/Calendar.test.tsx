@@ -1,4 +1,5 @@
 import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { DraftsView } from "./DraftsView";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { demoMediaReview } from "../../../demo/mediaEmail";
 import type { DaemonClient } from "../../api/client";
@@ -327,4 +328,12 @@ it("takes an emoji from the picker into the words, at the caret", async () => {
   fireEvent.change(screen.getByLabelText("Search emoji"), { target: { value: "fire" } });
   fireEvent.click(await screen.findByRole("button", { name: /^fire$/ }));
   expect(words().value).toBe("a\u{1F525}b");
+});
+
+it("draws a saved picture from this computer on its draft row", async () => {
+  vi.spyOn(client, "mediaFile").mockResolvedValue(new Blob());
+  URL.createObjectURL = () => "blob:kept";
+  const post = { ...daemon.mediaCalendar.posts[0], status: "draft" as const, media: [{ kind: "image" as const, url: "brindle-file:kept.png" }] };
+  const { container } = render(<DraftsView posts={[post]} onOpen={() => {}} onWrite={() => {}} onDraft={async () => {}} client={client} />);
+  await waitFor(() => expect(container.querySelector("img.m-photo")?.getAttribute("src")).toBe("blob:kept"));
 });

@@ -2,6 +2,8 @@ import { useEffect, useMemo, useRef, useSyncExternalStore } from "react";
 import type { DaemonClient } from "../../api/client";
 import { DaemonError } from "../../api/errors";
 import { PageHeader } from "../../components/PageHeader";
+import { useDrawn } from "../composer/files";
+import type { Attached } from "../composer/rules";
 import { button, EMPTY, LIST, MarkSlots, PAGE_HEAD, ROW_PAD, rowTone, SectionHead } from "../parts";
 import { useMediaSessionRevision } from "../serverSignIn";
 import { firstTime, KIND_LABEL, KindIcon, Marks } from "./CalendarView";
@@ -31,6 +33,13 @@ function stateFor(client: DaemonClient | null | undefined, revision: number) {
     draftingByClient.set(client, entry);
   }
   return entry.state;
+}
+
+/* A picture kept on this computer is read from the engine first: its `brindle-file:` address draws nothing. */
+function Thumb({ client, image }: { client?: DaemonClient | null; image: Attached }) {
+  const [drawn] = useDrawn(client, [image]);
+  const src = drawn.src ?? drawn.url;
+  return src ? <img src={src} alt="" className="m-photo hidden size-12 shrink-0 @min-[450px]:block rounded-[var(--m-r-sm)] object-cover" /> : null;
 }
 
 export function DraftsView({ posts, onOpen, onWrite, client, onDraft, onChanged }: {
@@ -98,7 +107,7 @@ export function DraftsView({ posts, onOpen, onWrite, client, onDraft, onChanged 
                       </span>
                     </span>
                     <span className="flex min-w-0 items-center gap-3">
-                      {image && <img src={image.src ?? image.url} alt="" className="m-photo hidden size-12 shrink-0 @min-[450px]:block rounded-[var(--m-r-sm)] object-cover" />}
+                      {image && <Thumb client={client} image={image} />}
                       <span className="min-w-0">
                         <span className="block truncate text-sm font-medium leading-5">{p.title}</span>
                         <span className="block truncate text-[13px] leading-[19px] text-ink-2">{p.summary}</span>
