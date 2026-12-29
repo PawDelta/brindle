@@ -9,7 +9,7 @@
    doesn't yet, by the same kinds and share roles. */
 
 import type { InboxItemDTO } from "../../api/schema";
-import { OWNERSHIP_KINDS, isShelfOnly, itemKey, prDecision } from "./items";
+import { OWNERSHIP_KINDS, isShelfOnly, itemKey, prDecision, seenAt } from "./items";
 
 export type Part = "wait" | "team";
 
@@ -25,14 +25,14 @@ export function partOf(item: InboxItemDTO): Part {
 }
 
 const STOPPED_KINDS = [
-  "question", "paused", "waiting", "handover", "provider_switch", "credentials", "login", "setup", "plan_paused", "proposed_checks",
+  "question", "paused", "waiting", "handover", "provider_switch", "credentials", "login", "setup", "plan_paused",
 ];
 
 /* A waiting chat row can also be a request for new work. Only permissions and
    questions from an agent hold up a session. */
 export const isStopped = (item: InboxItemDTO) => {
   const chat = item.chat;
-  if (!chat) return STOPPED_KINDS.includes(item.kind);
+  if (!chat) return STOPPED_KINDS.includes(item.kind) || (item.kind === "visual" && ((item.held_tasks ?? 0) > 0 || (item.visual_has_choice ?? item.reason === "asks you to choose")));
   const senderKind = chat.sender_kind ?? chat.sender?.kind;
   return !!chat.waiting && (item.kind === "permission" ||
     (item.kind === "chat_question" && ["agent", "own_supervisor", "supervisor"].includes(senderKind ?? "")));
@@ -40,17 +40,7 @@ export const isStopped = (item: InboxItemDTO) => {
 
 const isPersonMessage = (item: InboxItemDTO) =>
   item.kind !== "chat_unsent" && item.chat && (item.chat.sender_kind ?? item.chat.sender?.kind ?? "person") === "person";
-const priority = (item: InboxItemDTO) => isStopped(item) ? 0 : isPersonMessage(item) ? 1 : 2;
-
-/* Preserve the existing order inside each priority group. Kinds not named keep the engine's order, last. */
-const WAIT_ORDER = [
-  "question", "paused", "waiting", "handover", "provider_switch", "provider_switch_back", "plan_offer", "credentials", "login", "setup",
-  "proposed_checks", "plan_paused", "plan_compare", "plan", "visual", "review_requested", "review", "merge_failed", "pr_ready", "pr_failed", "pr_opened", "github_review", "doc",
-];
-const rank = (item: InboxItemDTO) => {
-  const at = WAIT_ORDER.indexOf(item.kind);
-  return at < 0 ? WAIT_ORDER.length : at;
-};
+const priority = (item: InboxItemDTO) => item.kind === "paused" ? 0 : isStopped(item) && (item.held_tasks ?? 0) > 1 ? 1 : isStopped(item) ? 2 : isPersonMessage(item) ? 3 : 4;
 
 /* ---- Team chat rows (card c2; docs/design/team-chat/spec.md 5.9) ---- */
 
@@ -109,7 +99,7 @@ export interface Row {
   items: InboxItemDTO[];
 }
 
-export const isOwnNextStep = (row: Row) => ["pr_ready", "plan_approved", "plan_compared", "plan_ship_ready"].includes(row.kind);
+export const isOwnNextStep = (row: Row) => ["pr_ready", "pr_failed", "plan_approved", "plan_compared", "plan_ship_ready", "proposed_checks", "sync_conflict", "chat_rule_suggestion"].includes(row.kind);
 
 const personKey = (item: InboxItemDTO) => item.from_person?.sub ?? item.from_person?.name ?? "";
 
@@ -118,8 +108,9 @@ const personKey = (item: InboxItemDTO) => item.from_person?.sub ?? item.from_per
 export function rowsOf(items: InboxItemDTO[], part: Part, prefs?: ChatPrefs | null): Row[] {
   const mine = items.filter((i) => partOf(i) === part && chatShown(i, prefs));
   const ordered = part === "wait"
-    ? mine.map((item, at) => ({ item, at })).sort((a, b) =>
-      priority(a.item) - priority(b.item) || rank(a.item) - rank(b.item) || a.at - b.at).map((x) => x.item)
+    ? mine.map((item, at) => ({ item, at, since: seenAt(item) })).sort((a, b) =>
+      priority(a.item) - priority(b.item) || (priority(a.item) === 1 ? (b.item.held_tasks ?? 0) - (a.item.held_tasks ?? 0) : 0)
+      || a.since - b.since || a.at - b.at).map((x) => x.item)
     : mine;
   const rows: Row[] = [];
   const byGroup = new Map<string, Row>();
