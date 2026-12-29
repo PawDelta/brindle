@@ -306,6 +306,7 @@ def test_a_refused_key_holds_only_launches_that_would_use_it(db, repo, monkeypat
     assert inbox._credential_route(db, first) != inbox._credential_route(db, second)
 
 
+@pytest.mark.variant("two sessions with different stored keys: only the delegating one's refusal may hold")
 def test_routing_resolves_the_stored_credential_of_the_session_delegating(db, repo, monkeypatch, no_pane):
     from brindle.config import RepoConfig
 
@@ -325,6 +326,7 @@ def test_routing_resolves_the_stored_credential_of_the_session_delegating(db, re
     assert autopilot._unavailable("developer", RepoConfig(), str(repo), caller=two.id) is None
 
 
+@pytest.mark.variant("a persisted three-element launch mark must still decode and hold its route")
 def test_a_pane_launched_before_credentials_were_recorded_still_holds_its_route(db, repo, monkeypatch, no_pane):
     from brindle import provider_health
     from brindle.config import RepoConfig
