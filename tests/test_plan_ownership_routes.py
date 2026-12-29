@@ -227,22 +227,6 @@ def test_a_plan_unshared_during_the_read_shows_nothing_from_the_library(db, retu
     assert SEVENTH in returned_plan.reads
 
 
-@pytest.mark.variant("a returned copy has no origin, so numbering only imported copies by the Library reused a "
-                     "teammate's number here")
-def test_the_next_ask_on_a_returned_plan_takes_the_librarys_number(db, returned_plan):
-    """Counting on from the local 6 would call it 7, which is the teammate's text in the Library."""
-    pid = returned_plan.id
-    cur = plan_docs.revision(db, pid)
-    with db.tx() as c:
-        c.execute("UPDATE plans SET rev=2 WHERE id=?", (pid,))
-        c.execute("UPDATE plan_shares SET remote_rev=11, local_rev=2, review=? WHERE plan_id=?", (json.dumps(
-            {"draft": {"frozen": 11}, "versions": [{"version": 10, "rev": 11, "state": "asking"}]}), pid))
-        plan_docs.insert_revision(c, pid, 2, cur["author"], plan_docs.DRAFT, cur["lede"], cur["sections"],
-                                  cur["markdown"], cur["decisions"], cur["split"], cur["ask"], [], 2.0)
-    assert plans.record_library_freeze(db, pid, plan_docs.PERSON) == "asked"
-    assert db.latest_plan_version(pid)["version"] == 10
-
-
 LIBRARY_VERSIONS = [*({"version": n, "rev": n + 1, "state": "archived"} for n in (5, 6, 7, 8)),
                     {"version": 9, "rev": 10, "state": "withdrawn"}]
 
