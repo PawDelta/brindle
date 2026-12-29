@@ -10326,10 +10326,11 @@ def _note_health(record, provider: str | None, *args, **kwargs) -> None:
         log.exception("brindle: couldn't record provider health")
 
 
-def _keep_off_failed_route(db: DB, agent: Agent, is_auth: bool) -> None:
+def _keep_off_failed_route(db: DB, agent: Agent, is_auth: bool, upstream: str | None = None) -> None:
     """``agent`` stopped on refused credentials or a refused model: routing
     skips that route for a while, so its supervisor's next assignment goes
-    elsewhere. The CLI's own status can still say it is signed in. Never fails
+    elsewhere. The CLI's own status can still say it is signed in.
+    ``upstream``: which of OpenCode's providers refused, if known. Never fails
     the hook."""
     from brindle import limit_report, model_access, provider_health
 
@@ -10340,12 +10341,13 @@ def _keep_off_failed_route(db: DB, agent: Agent, is_auth: bool) -> None:
                 # A mark with no ``base`` was written before launches recorded their credential.
                 route, stored_keys, login_home, *base = json.loads(launch)
                 provider_health.record_credentials_refused(agent.provider, route=route, base=next(iter(base), None),
-                                                           stored_keys=stored_keys, login_home=login_home)
+                                                           stored_keys=stored_keys, login_home=login_home,
+                                                           upstream=upstream)
                 return
             profile = limit_report._agent_route_profile(agent, ws)
             if profile is not None:
                 provider_health.record_credentials_refused(agent.provider, env=profile.env, auth=profile.auth,
-                                                           config_home=agent.config_home)
+                                                           config_home=agent.config_home, upstream=upstream)
             return
         # As a launch that failed on its model is recorded: by what it launched with.
         launched = db.conn.execute("SELECT fingerprint FROM launch_health WHERE agent_id=?", (agent.id,)).fetchone()
@@ -10361,13 +10363,13 @@ def _keep_off_failed_route(db: DB, agent: Agent, is_auth: bool) -> None:
 TURN_ABORTED = "brindle_turn_aborted"
 
 
-def turn_succeeded(db: DB, agent: Agent) -> None:
+def turn_succeeded(db: DB, agent: Agent, upstream: str | None = None) -> None:
     """``agent``'s turn ended without a provider error: a run of provider
     errors (provider_health's erroring) is broken, and a limit recorded on
     its route before the turn began is lifted (``quota.note_success``).
     ``agent`` is its row as the turn ended, before the turn end changes it.
     Every provider's turn-end path calls this, including ones that skip the
-    Stop hook."""
+    Stop hook. ``upstream``: which of OpenCode's providers it ran on, if known."""
     from brindle import provider_health, quota
 
     _note_health(provider_health.record_success, agent.provider)
@@ -10389,7 +10391,7 @@ def turn_succeeded(db: DB, agent: Agent) -> None:
         if refused and (route or profile is not None):
             provider_health.credentials_worked(agent.provider, began_at=agent.status_since, route=route,
                                                env=profile.env if profile else None, auth=profile.auth if profile else None,
-                                               config_home=agent.config_home)
+                                               config_home=agent.config_home, upstream=upstream)
         if profile is None:
             return  # An unreadable profile proves nothing about a recorded route.
         if not limited:
@@ -10857,7 +10859,7 @@ def _handle_hook(db: DB, agent_id: str, event: str, payload: dict) -> dict | Non
             _note_health(provider_health.record_error, agent.provider)
         if is_auth or is_model:
             # Before anyone hears of the failure: whoever assigns next must see the route out.
-            _keep_off_failed_route(db, agent, is_auth)
+            _keep_off_failed_route(db, agent, is_auth, payload.get("upstream"))
             if is_auth:
                 from brindle import limit_report
 
