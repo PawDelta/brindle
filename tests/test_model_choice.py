@@ -92,6 +92,7 @@ def test_standing_model_choice_attached_repos(db, repo, boss, distinct_clock):
     "I told you not to stop using Fable",
     "Don't merge that yet",
     "The config defaults are wrong",
+    "Use defaults ‘for this task’\nOpus is expensive",
 ])
 def test_standing_model_choice_requires_withdrawal(db, repo, boss, text, distinct_clock):
     from brindle import model_choice

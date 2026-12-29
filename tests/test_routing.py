@@ -434,6 +434,8 @@ def test_model_choice_needs_person_cancelling_terminal_prompt_is_not_quotable(db
     ("Cancel Opus, please", set(), {"opus"}),
     ("If the tests fail, stop using Opus", set(), {"opus"}),
     ("Can you stop using Opus?", set(), {"opus"}),
+    pytest.param("When can you stop using Opus?", set(), {"opus"},
+                 marks=pytest.mark.variant("a request opening with a question word still withdraws")),
     ("Use Opus and do not merge yet", set(), {"opus"}),
     ("Use Sonnet, not Opus", set(), {"opus", "sonnet"}),
     ("Use Sonnet rather than Opus", set(), {"opus"}),

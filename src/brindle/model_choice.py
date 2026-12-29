@@ -46,9 +46,12 @@ _GRANT_TAIL = re.compile(
 _MODEL_QUALIFIERS = re.compile(r"\A(?:\s+(?:model|\d+(?:\.\d+)*)(?![\w-]|\.\w))+", re.I)
 # A question that only asks. A request worded as one ("can you stop", "why not drop") is not, and neither
 # is one with a second clause.
+_AUXILIARY = r"(?:did|does|is|are|was|were|has)(?:n['’]?t)?"
+# A question word counts only before an auxiliary or a past tense: "when can you" and "how about" ask for
+# something, and wording not listed here withdraws.
 _QUESTION = re.compile(
-    _LEAD + r"(?:(?:why|how|what|when|where|which|who)(?!(?:['’]s)?\s+(?:about|if|not|don['’]?t)\b)|"
-    r"(?:did|does|is|are|was|were|has)(?:n['’]?t)?|(?:do|have|should)\s+(?:we|you|i|they))\b[^,;:]*[?？]", re.I)
+    _LEAD + r"(?:(?:why|how|what|when|where|which|who)(?:['’]s)?\s+(?:" + _AUXILIARY + r"|do(?!n)|made|\w+ed)|"
+    + _AUXILIARY + r"|(?:do|have|should)\s+(?:we|you|i|they))\b[^,;:]*[?？]", re.I)
 _DEFAULTS = re.compile(_LEAD + r"(?:(?:use|go\s+back\s+to)\s+(?:the\s+)?(?:defaults|default\s+models?)|"
                        r"let\s+brindle\s+(?:choose|pick|decide)(?:\s+(?:the\s+)?models?)?)"
                        r"(?:\s+(?:again|from\s+now\s+on))?(?:,?\s+please)?\s*[.!]*", re.I)
@@ -155,7 +158,7 @@ def _instructions(text: str) -> dict[str, bool]:
         # The grant keeps the mask (\0) of a quote: whatever was quoted may have scoped it.
         sentence = part.strip(" \t\r\0")
         # A defaults command counts on its own line, whatever the lines around it say.
-        if any(_DEFAULTS.fullmatch(line.strip(" \t\r\0")) for line in sentence.split("\n")):
+        if any(_DEFAULTS.fullmatch(line.strip(" \t\r")) for line in part.split("\n")):
             choices = {profile: False for models in _model_labels().values() for profile in models}
         if granted := _grants(part.strip(" \t\r")):
             choices.update(dict.fromkeys(granted, True))
