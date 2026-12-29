@@ -158,6 +158,15 @@ def test_an_earlier_answer_never_authorizes_an_action(db, repo, session, first, 
     assert [c.detail for c in cards(db, repo, boss)] == [second]
 
 
+@pytest.mark.variant("naming a label that reads like a yes isn't giving leave, so it is still reused")
+def test_an_answer_naming_a_yes_label_is_reused(db, session):
+    boss = session("boss")
+    question = "Which label should the demo use for the affirmative button?"
+    mcp_server.need_user(question, choice=True)
+    inbox.answer_question(db, boss.id, "The Yes option")
+    assert "The Yes option" in mcp_server.need_user(question, choice=True)
+
+
 def test_an_owned_answer_needs_its_identity_verified(db, repo, monkeypatch, session):
     owner = "claude org Acme (org-1)"
     recorded = {"boss": owner}

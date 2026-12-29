@@ -676,9 +676,12 @@ _YES_NO_TOO = re.compile(_CLAUSE + _VERB_FIRST, re.I)
 # Outside a question a clause can start so and ask nothing ("SQLite: is one file"), unless its subject follows.
 _YES_NO = re.compile(rf"^\W*{_VERB_FIRST}|{_CLAUSE}{_VERB_FIRST}\s+(?:I|we|you|it|this|that|they)\b"
                      r"|\b(?:want|like)\s+me\s+to\b", re.I)
-# An answer that gives leave, whatever the question looked like: no Which, What, Where or How is answered so.
-_ASSENT = re.compile(r"^\W*(?:ok(?:ay)?|sure|fine)\b|\b(?:yes|yep|yeah|yup|go\s+ahead|do\s+it|please\s+do|approved?|"
-                     r"confirm(?:ed)?|proceed)\b", re.I)
+# An answer with a clause that gives leave, whatever the question looked like: no Which, What, Where
+# or How is answered so. "The Yes option" only names one.
+_ASSENT = re.compile(r"""(?:^|[^\w\s'"‘’“”]|\n|\b(?:and|but|so|then)\b)\s*
+    (?:(?:I|I['’]d|I['’]ll|say|please|just|also|then|well|oh)\s+)*
+    (?:yes|yep|yeah|yup|ok(?:ay)?|sure|fine|go\s+ahead|do\s+(?:it|so|that)|please\s+do|approved?|confirm(?:ed)?|proceed)\b
+""", re.I | re.X)
 
 
 def is_choice(question: str) -> bool:
