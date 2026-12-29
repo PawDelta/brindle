@@ -1,8 +1,10 @@
-import { cleanup, createEvent, fireEvent, render } from "@testing-library/react";
+import { cleanup, createEvent, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
 import { CalendarView } from "./calendar/CalendarView";
 import { CALENDAR } from "./calendar/fixtures";
 import { TODAY } from "./fixtures";
+import { ANALYTICS } from "./insights/analyticsFixture";
+import { AnalyticsView } from "./insights/AnalyticsView";
 import { PostLink, ViewPost } from "./PostLinks";
 import { TodayView } from "./TodayView";
 
@@ -47,4 +49,16 @@ it.each([
   fireEvent(link, click);
   expect(shell.open.mock.calls).toEqual(opened);
   expect(click.defaultPrevented).toBe(desktop);
+});
+
+it("opens an Insights post title through the desktop shell", () => {
+  shell.desktop = true;
+  const post = { ...ANALYTICS.posts[0], url: URL };
+  render(<AnalyticsView data={{ ...ANALYTICS, posts: [post] }} range={{ days: 30 }}
+    onRange={() => {}} platform="all" onPlatform={() => {}} networks={["x"]} />);
+
+  const click = createEvent.click(screen.getByRole("link", { name: post.title }));
+  fireEvent(screen.getByRole("link", { name: post.title }), click);
+  expect(click.defaultPrevented).toBe(true);
+  expect(shell.open).toHaveBeenCalledWith(URL);
 });

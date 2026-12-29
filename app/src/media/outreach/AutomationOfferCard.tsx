@@ -1,6 +1,6 @@
 import { CheckIcon, ChevronRightIcon } from "../../components/icons";
 import { button, CARD, main,PersonFace, PlatformMark } from "../parts";
-import { HandIcon, SparkleIcon } from "./icons";
+import { HandIcon } from "./icons";
 import type { Platform } from "../types";
 import type { AutomationOffer } from "./types";
 
@@ -17,8 +17,7 @@ export function AutomationOfferCard({ offer, rules, busy, onAccept, onDecline, o
 }) {
   return (
     <article aria-label={offer.title} className={CARD}>
-      <header className="flex items-center gap-s2 px-s3 pt-s2">
-        <span className="grid size-10 shrink-0 place-items-center rounded-full bg-surface-2 text-ink-2"><SparkleIcon size={18} /></span>
+      <header className="flex items-start gap-s2 px-s3 pt-s3">
         <div className="min-w-0 flex-1">
           <h2 className="text-[15px] font-semibold leading-5">{offer.title}</h2>
           <p className="flex items-center gap-2 text-[13px] text-ink-2">
@@ -29,7 +28,7 @@ export function AutomationOfferCard({ offer, rules, busy, onAccept, onDecline, o
         </div>
         <span className="font-mono text-[13px] text-ink-3">{offer.when}</span>
       </header>
-      <div className="px-s3 pb-s3 pl-[72px]">
+      <div className="px-s3 pb-s3">
         <h3 className="mt-s3 flex items-baseline gap-1.5 text-[14px] font-medium">
           Approved as written <span className="font-mono text-xs text-ink-3">{offer.examples.length + offer.more}</span>
         </h3>

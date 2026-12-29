@@ -585,7 +585,7 @@ it("a new empty post offers the sources Media reads, and Draft with Media puts a
   expect(screen.queryByRole("button", { name: /^Draft with Encore from/ })).toBeNull();
 });
 
-it("Draft with Encore on the Drafts screen saves a draft and stays on the list", async () => {
+it("Draft with Encore on the Drafts screen saves a draft and opens it for editing", async () => {
   const daemon = new FakeDaemon();
   daemon.mediaOn = true;
   daemon.mediaSourceDraft = () => "A first post from the blog.";
@@ -595,9 +595,9 @@ it("Draft with Encore on the Drafts screen saves a draft and stays on the list",
     return <CalendarArea view="drafts" calendar={calendar} visit={0} />;
   }
   render(<Shell />);
-  fireEvent.click(await screen.findByRole("button", { name: "Draft with Encore" }));
-  await waitFor(() => expect(screen.getAllByText("A first post from the blog.").length).toBeGreaterThan(0));
-  expect(screen.queryByRole("textbox", { name: "Post text" })).toBeNull();
+  fireEvent.click(await screen.findByRole("button", { name: "Draft a post from A blog post" }));
+  const editor = await screen.findByRole<HTMLTextAreaElement>("textbox", { name: "Post text for X" });
+  expect(editor.value).toBe("A first post from the blog.");
   const saved = daemon.mediaCalendar.posts.find((p) => p.status === "draft" && p.text === "A first post from the blog.");
   expect(saved?.sourceItemIds).toHaveLength(1);
   expect(Object.keys(saved?.sourceRules ?? {})).toEqual(saved?.sourceItemIds);
@@ -613,7 +613,7 @@ it("Draft with Encore does not save a second draft of an item another window dra
     return <CalendarArea view="drafts" calendar={calendar} visit={0} />;
   }
   render(<Shell />);
-  const button = await screen.findByRole("button", { name: "Draft with Encore" });
+  const button = await screen.findByRole("button", { name: "Draft a post from A blog post" });
   await daemon.client().saveMediaCalendarDraft({
     text: "From the other window.", date: "2026-12-16", status: "draft", slots: [], sourceItemIds: ["item-blog"], sourceRules: { "item-blog": null },
   });
@@ -629,6 +629,11 @@ it.each(["draftFromMediaSource", "saveMediaCalendarDraft"] as const)("a source d
   const client = daemon.client();
   let release!: () => void;
   const held = new Promise<void>((resolve) => { release = resolve; });
+  const source = daemon.mediaUnposted[0];
+  daemon.mediaUnposted.push(
+    { ...source, id: "another", title: "Another blog post" },
+    { ...source, id: "held", title: "Private article", reason: "Waiting for permission" },
+  );
   const real = client[step].bind(client) as (...args: unknown[]) => Promise<unknown>;
   const waiting = vi.spyOn(client, step).mockImplementation((async (...args: unknown[]) => {
     await held;
@@ -648,24 +653,33 @@ it.each(["draftFromMediaSource", "saveMediaCalendarDraft"] as const)("a source d
     return <CalendarArea view={view} calendar={calendar} visit={0} />;
   }
   const { rerender } = render(<Shell view="drafts" />);
-  fireEvent.click(await screen.findByRole("button", { name: "Draft with Encore" }));
+  const row = await screen.findByRole("button", { name: "Draft a post from A blog post" });
+  row.focus();
+  fireEvent.click(row);
+  expect(document.activeElement).toBe(row);
+  expect(row.getAttribute("aria-busy")).toBe("true");
+  const other = screen.getByRole("button", { name: "Draft a post from Another blog post" });
+  expect(other.getAttribute("aria-disabled")).toBe("true");
+  expect(screen.getByText("Private article").closest("button")).toBeNull();
+  fireEvent.click(other);
   await waitFor(() => expect(waiting).toHaveBeenCalled());
   rerender(<Shell view="calendar" />);
   rerender(<Shell view="drafts" />);
   expect(await screen.findByText("Writing…")).toBeTruthy();
-  expect(screen.queryByRole("button", { name: "Draft with Encore" })).toBeNull();
+  expect(screen.getByRole("button", { name: "Draft a post from A blog post" }).getAttribute("aria-busy")).toBe("true");
   rerender(<></>);
   rerender(<Shell view="drafts" />);
   expect(await screen.findByText("Writing…")).toBeTruthy();
-  expect(screen.queryByRole("button", { name: "Draft with Encore" })).toBeNull();
+  expect(screen.getByRole("button", { name: "Draft a post from A blog post" }).getAttribute("aria-busy")).toBe("true");
   release();
   await waitFor(() => expect(save).toHaveBeenCalled());
   await act(async () => { await save.mock.results[0].value; });
+  expect(daemon.mediaCalendar.posts.filter((post) => post.sourceItemIds?.length)).toHaveLength(1);
   await waitFor(() => expect(refreshStarted).toBe(true));
-  expect(screen.queryByRole("button", { name: "Draft with Encore" })).toBeNull();
+  expect(screen.queryByRole("button", { name: "Draft a post from A blog post" })).toBeNull();
   releaseRefresh();
   await screen.findAllByText("A first post from the blog.");
-  expect(screen.queryByRole("textbox", { name: "Post text" })).toBeNull();
+  expect(screen.queryByRole("textbox", { name: "Post text for X" })).toBeNull();
 });
 
 it("offers a source item again when its draft is deleted before returning to Drafts", async () => {
@@ -683,7 +697,7 @@ it("offers a source item again when its draft is deleted before returning to Dra
     return <CalendarArea view={view} calendar={calendar} visit={0} />;
   }
   const { rerender } = render(<Shell view="drafts" />);
-  fireEvent.click(await screen.findByRole("button", { name: "Draft with Encore" }));
+  fireEvent.click(await screen.findByRole("button", { name: "Draft a post from A blog post" }));
   rerender(<Shell view="calendar" />);
   release();
   await waitFor(() => expect(save).toHaveBeenCalled());
@@ -691,7 +705,7 @@ it("offers a source item again when its draft is deleted before returning to Dra
   await act(async () => { post = await save.mock.results[0].value; });
   await act(async () => { await client.deleteMediaCalendarDraft(post.id, post.revision!); });
   rerender(<Shell view="drafts" />);
-  expect(await screen.findByRole("button", { name: "Draft with Encore" })).toBeTruthy();
+  expect(await screen.findByRole("button", { name: "Draft a post from A blog post" })).toBeTruthy();
 });
 
 it("clears source items when the media store changes and its next read fails", async () => {
