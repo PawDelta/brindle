@@ -3,7 +3,7 @@ import type { MediaAnalyticsDTO, MediaAnalyticsPostDTO as Post } from "../../api
 import { PlatformMark } from "../parts";
 import { LIVE_POST_LINK } from "../PostLinks";
 import type { Platform } from "../types";
-import { calendarDay, DAY, DIMENSIONS, formatName, groupKey, groupLabel, measure, METRICS, metricValue, networkName, periodChange, type Dimension, type Metric } from "./analyticsData";
+import { usableRange, calendarDay, DAY, DIMENSIONS, formatName, groupKey, groupLabel, measure, METRICS, metricValue, networkName, periodChange, type Dimension, type Metric } from "./analyticsData";
 import { download, toCsv, toXlsx, type Cell } from "./exportFile";
 import "./AnalyticsView.css";
 
@@ -250,7 +250,7 @@ export function AnalyticsView({ data, range, onRange, platform, onPlatform, netw
         <label>From <input type="date" value={range.from} onChange={(event) => onRange({ ...range, from: event.target.value })} /></label>
         <label>To <input type="date" value={range.to} onChange={(event) => onRange({ ...range, to: event.target.value })} /></label>
       </div>}
-      {pending ? <p className="an-scope" role="status">{"from" in range && (!range.from || !range.to || range.from > range.to || Date.parse(range.to) - Date.parse(range.from) >= 366 * DAY) ? "Choose a date range of up to 366 days." : "Loading analytics…"}</p> : <>
+      {pending ? <p className="an-scope" role="status">{"from" in range && !usableRange(range.from, range.to) ? "Choose a date range of up to 366 days." : "Loading analytics…"}</p> : <>
         <p className="an-scope">{dateSpan(data.start, data.end)}, against the {days} days before ({date(data.priorStart)} to {date(data.priorEnd)}) · {current.length} posts</p>
         <div className="an-seg" role="group" aria-label="Chart metric">
           {METRICS.map(([key, label]) => <button type="button" key={key} aria-pressed={metric === key} onClick={() => setMetric(key)}>{label}</button>)}

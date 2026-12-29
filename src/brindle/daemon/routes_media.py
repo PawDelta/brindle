@@ -197,6 +197,7 @@ def get_today(db: DB, params: dict, body: dict) -> Any:
             # what has gone out shows when it went, as the Calendar and Results do
             slots = [{"platform": draft.platform.value, "time": _hhmm(at)}
                      for d in deliveries.get(draft.id, []) if d["id"] not in needs_attention
+                     and d["state"] != "cancelled"
                      and is_today(at := d["sent_at"] or d["due_at"])]
             title = draft.text.strip().splitlines()[0][:80] if draft.text.strip() else "Draft"
             if draft.kind in (DraftKind.REPLY, DraftKind.DM):
@@ -232,6 +233,8 @@ def get_today(db: DB, params: dict, body: dict) -> Any:
             if row["id"] in needs_attention:
                 out["issues"].append({"kind": "delivery", "deliveryId": row["id"], "title": title,
                                       "platform": row["platform"], "uncertain": row["state"] == "reconcile_required"})
+                continue
+            if row["state"] == "cancelled":          # it won't go out: nothing to show as coming
                 continue
             at = row["sent_at"] or row["due_at"]     # what has gone out is on the day, and at the time, it went
             if not is_today(at):

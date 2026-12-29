@@ -5,7 +5,7 @@ import { ScreenState, type LoadFailure } from "../ScreenState";
 import { type Range, AnalyticsView } from "./AnalyticsView";
 import { demoAnalytics } from "./analyticsFixture";
 import { PLATFORM_NAMES } from "../types";
-import { DAY } from "./analyticsData";
+import { usableRange } from "./analyticsData";
 
 /* The Insights page against the engine: a range and a network, and the analytics for them. Without a client (the
    demo) a made-up range stands in. */
@@ -48,7 +48,7 @@ export function InsightsArea({ client, visit, onWentOut }: {
     return () => { live = false; };
   }, [client, again]);
   const { from, to } = bounds(range);
-  const ready = Boolean(from && to && from >= "1971" && to < "9999" && from <= to && Date.parse(to) - Date.parse(from) < 366 * DAY);
+  const ready = usableRange(from, to);
   const query = `${from}/${to}/${platform}`;
   useEffect(() => {
     if (!client || !ready) return;

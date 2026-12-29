@@ -2,6 +2,9 @@ import type { MediaAnalyticsPostDTO as Post } from "../../api/schema";
 import { PLATFORM_NAMES, type Platform } from "../types";
 
 export const DAY = 86_400_000;
+/* Whether the engine will take these days: years it can work out, in order, and no more than a year of them. */
+export const usableRange = (from: string, to: string) =>
+  Boolean(from && to && from >= "1971" && to < "9999" && from <= to && Date.parse(to) - Date.parse(from) < 366 * DAY);
 export const networkName = (id: string) => PLATFORM_NAMES[id as Platform] ?? id;
 export const formatName = (id: string) => ({ image: "Photo", text: "Text", thread: "Thread", link: "Link", video: "Video" })[id] ?? id;
 export const METRICS = [
