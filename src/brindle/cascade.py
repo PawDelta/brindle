@@ -252,6 +252,13 @@ class Result:
     def first(self) -> str | None:
         return self.order[0] if self.order else None
 
+    def saving(self, defer: Callable[[str], bool] | None) -> list[str]:
+        """``order`` without the candidates token saving would ``defer``, while
+        any other can run and no explicit choice put one of them first."""
+        if defer is None or (self.preferred and defer(self.first)):
+            return self.order
+        return [n for n in self.order if not defer(n)] or self.order
+
 
 def run(role: str, pool: Iterable[str], why_not: Callable[[str], str | None], *, repo_root: str | None,
         kind: str | None = None, after: Iterable[str] = (), weights: dict | None = None,
