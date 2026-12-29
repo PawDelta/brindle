@@ -203,8 +203,10 @@ def test_upgrade_migrates_locked_list_and_preserves_reviewer_pin(brindle_home, t
 
 
 @pytest.mark.variant("every model of a locked list runs before one that was never on it")
-def test_upgrade_keeps_a_locked_lists_later_backups(brindle_home, tmp_path):
-    names = ["dev.claude-opus", "developer", "dev.claude-sonnet", "dev.claude-haiku"]
+def test_upgrade_keeps_a_locked_lists_later_backups(db, tmp_path):
+    from brindle.service.routing import RoutingPolicy, RoutingPreview
+
+    names = ["dev.claude-opus", "dev.gpt", "dev.claude-sonnet", "dev.claude-haiku"]
     directory = tmp_path / ".brindle"
     directory.mkdir()
     (directory / "config.json").write_text(json.dumps({"routing": {"medium": names}, "routing_locked": {"medium": True}}))
@@ -212,6 +214,11 @@ def test_upgrade_keeps_a_locked_lists_later_backups(brindle_home, tmp_path):
     order = cascade.workers(cfg, str(tmp_path), "medium",
                             availability=lambda n: "busy" if n in names[:2] else None).order
     assert order[:2] == names[2:] and len(order) > 2
+    db.set_manual_token_saving(True)
+    preview = RoutingPreview(db, cfg, RoutingPolicy.load(str(tmp_path)), None)
+    preview.availability = lambda name: "busy" if name == names[0] else None
+    row = preview.picks(saving=False)[0]["medium"]
+    assert (row.pick, row.fallback) == (names[1], names[2])
 
 
 @pytest.mark.variant("removed and over-ceiling pins must be skipped with a reason rather than silently dropped")

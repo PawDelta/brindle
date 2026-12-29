@@ -253,9 +253,8 @@ class Result:
         return self.order[0] if self.order else None
 
     def saving(self, defer: Callable[[str], bool] | None) -> list[str]:
-        """``order`` without the candidates token saving would ``defer``, while
-        any other can run and no explicit choice put one of them first."""
-        if defer is None or (self.preferred and defer(self.first)):
+        """Keep explicit choices and their backups in order. Filter only automatic picks."""
+        if defer is None or self.preferred:
             return self.order
         return [n for n in self.order if not defer(n)] or self.order
 

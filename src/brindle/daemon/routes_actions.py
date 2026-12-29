@@ -524,16 +524,20 @@ def _token_saving_reply(db: DB, ws: Workspace, enabled: bool, read: tuple[list, 
     return SessionTokenSavingDTO(enabled=enabled, low=low, manual=db.manual_token_saving()).to_json()
 
 
-def _read_token_saving(db: DB, root: Agent, ws: Workspace) -> Any:
+def _read_token_saving(db: DB, root: Agent, ws: Workspace, *, restored: bool = False) -> Any:
     from brindle import keystore
 
-    with keystore.no_prompts():   # re-read on every usage reading: a background read
-        try:
-            read = _token_saving_forecasts(ws, root)
-        except Exception:  # quota availability does not control manual saving
-            log.exception("forecast for %s's token saving failed", root.id)
-            read = [], set()
-    return _token_saving_reply(db, ws, db.session_token_saving(root.id), read)
+    enabled = db.session_token_saving(root.id)
+    try:
+        with keystore.no_prompts():
+            return _token_saving_reply(db, ws, enabled, _token_saving_forecasts(ws, root))
+    except Exception as exc:  # an unavailable forecast must not hide manual saving
+        log.warning("Token saving forecast unavailable (%s)", type(exc).__name__)
+        # Keep a just-restored session switch visible without claiming a new low-quota reading.
+        reply = {"enabled": enabled, "low": restored}
+        with contextlib.suppress(OSError, ValueError):
+            reply["manual"] = db.manual_token_saving()
+        return reply
 
 
 def session_token_saving(db: DB, params: dict, body: Body) -> Any:
@@ -542,8 +546,6 @@ def session_token_saving(db: DB, params: dict, body: Body) -> Any:
 
 def put_session_token_saving(db: DB, params: dict, body: Body) -> Any:
     """Change either global manual saving or this session's automatic saving."""
-    from brindle.service.dto import SessionTokenSavingDTO
-
     root, ws = _token_saving_session(db, params["root"])
     if "manual" in body:
         if "enabled" in body:
@@ -557,16 +559,8 @@ def put_session_token_saving(db: DB, params: dict, body: Body) -> Any:
         read = _token_saving_forecasts(ws, root)
         enabled = autopilot.set_session_token_saving(db, root.id, False, read[0])
         return _token_saving_reply(db, ws, enabled, read)
-    enabled = autopilot.set_session_token_saving(db, root.id, True)
-    try:
-        return _token_saving_reply(db, ws, enabled, _token_saving_forecasts(ws, root))
-    except Exception:  # noqa: BLE001 - the switch is saved; an unknown forecast keeps it shown
-        log.exception("forecast for %s's token saving failed", root.id)
-        try:
-            manual = db.manual_token_saving()
-        except (OSError, ValueError):
-            return {"enabled": enabled, "low": True}
-        return SessionTokenSavingDTO(enabled=enabled, low=True, manual=manual).to_json()
+    autopilot.set_session_token_saving(db, root.id, True)
+    return _read_token_saving(db, root, ws, restored=True)
 
 
 def switch_session_provider(db: DB, params: dict, body: Body) -> Any:
