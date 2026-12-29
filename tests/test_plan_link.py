@@ -803,8 +803,12 @@ def test_a_link_never_replaces_a_newer_version_the_library_has_not_got(db, sessi
     assert "POST" not in [method for method, _ in board.calls]
 
 
+@pytest.mark.parametrize("adopted, number", [
+    pytest.param({"version": 8, "rev": 4, "state": "approved"}, 8, id="listed"),
+    pytest.param({"version": 7, "rev": 4, "state": "withdrawn"}, 8, id="asked again after a withdrawal"),
+])
 @pytest.mark.variant("an imported copy never came back from anyone: only its origin says the Library numbers it")
-def test_imported_and_adopted_plans_keep_library_approval_numbers(db, session, board, monkeypatch):
+def test_imported_and_adopted_plans_keep_library_approval_numbers(db, session, board, monkeypatch, adopted, number):
     """Issue #858: imported/adopted copies keep the Library's approval number above 1 and full Library history."""
     boss, _ = session
     supervisor(db, boss, "other")
@@ -824,7 +828,7 @@ def test_imported_and_adopted_plans_keep_library_approval_numbers(db, session, b
     assert listed["kind"] == "design"
     assert "local_versions" not in listed
 
-    versions_v8 = [*versions_v6, {"version": 8, "rev": 4, "state": "approved"}]
+    versions_v8 = [*versions_v6, adopted]
     board.rev = 4
     real = po._read_design
     monkeypatch.setattr(po, "_read_design", lambda *a, **kw: {**real(*a, **kw), "versions": versions_v8,
@@ -832,7 +836,7 @@ def test_imported_and_adopted_plans_keep_library_approval_numbers(db, session, b
                                                                 "markdown": VIEW["markdown"] + "\n\nRevised."})
     po.link_session(db, DOC, "other")
     saved = [(v["version"], v["state"], v["library_rev"]) for v in db.plan_versions(pid)]
-    assert saved == [(6, "archived", 3), (8, "building", 4)]
+    assert saved == [(6, "archived", 3), (number, "building", 4)]
 
     # A newer Library freeze on an imported copy keeps the Library's approval number.
     import json

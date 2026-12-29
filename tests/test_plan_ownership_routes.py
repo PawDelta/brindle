@@ -191,3 +191,40 @@ def test_the_next_ask_on_a_returned_plan_takes_the_librarys_number(db, returned_
                                   cur["markdown"], cur["decisions"], cur["split"], cur["ask"], [], 2.0)
     assert plans.record_library_freeze(db, pid, plan_docs.PERSON) == "asked"
     assert db.latest_plan_version(pid)["version"] == 10
+
+
+LIBRARY_VERSIONS = [*({"version": n, "rev": n + 1, "state": "archived"} for n in (5, 6, 7, 8)),
+                    {"version": 9, "rev": 10, "state": "withdrawn"}]
+
+
+@pytest.mark.parametrize("returned, review, remote_rev, number", [
+    pytest.param(True, {"draft": {"frozen": None}}, 11, 10,
+                 id="the sync failed after the freeze, so no number is listed for it"),
+    pytest.param(True, {}, 10, 10, id="no live draft, and the revision's only number was withdrawn"),
+    pytest.param(True, {"versions": [{"version": 12, "rev": 11, "state": "asking"}]}, 11, 12,
+                 id="no live draft, and the Library numbers the revision"),
+    pytest.param(False, {}, 9, 7, id="a plan that never left counts its own"),
+])
+def test_an_ask_and_its_candidate_take_one_number(db, returned_plan, monkeypatch, returned, review, remote_rev,
+                                                  number):
+    """Issue #858: counting on from the local 6 reused the teammate's 7."""
+    from brindle.pro import live_docs, shared_docs
+
+    def unreachable(*a, **kw):
+        raise RuntimeError("unreachable")
+
+    pid, _ = returned_plan
+    cur = plan_docs.revision(db, pid)
+    with db.tx() as c:
+        if not returned:
+            c.execute("DELETE FROM plan_history_events WHERE plan_id=? AND kind=?", (pid, po.RETURNED))
+        c.execute("UPDATE plans SET rev=2 WHERE id=?", (pid,))
+        c.execute("UPDATE plan_shares SET remote_rev=?, local_rev=2, review=? WHERE plan_id=?",
+                  (remote_rev, json.dumps({"versions": LIBRARY_VERSIONS, **review}), pid))
+        plan_docs.insert_revision(c, pid, 2, cur["author"], plan_docs.DRAFT, cur["lede"], cur["sections"],
+                                  cur["markdown"], cur["decisions"], cur["split"], cur["ask"], [], 2.0)
+    monkeypatch.setattr(live_docs, "unsent", lambda db, doc_id: False)
+    monkeypatch.setattr(live_docs, "_library_freeze", lambda *a, **kw: 11)
+    monkeypatch.setattr(shared_docs, "sync", unreachable)
+    assert plans._candidate(db.conn, plans.get(db, pid), 2)["version"] == number
+    assert plans.ask_for_approval(db, pid, 2, asked_by=plan_docs.SUPERVISOR)["version"] == number

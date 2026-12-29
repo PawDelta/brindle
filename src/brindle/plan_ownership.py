@@ -490,7 +490,6 @@ def import_plan(db, doc_id: str, view: dict, ownership: dict, *, root_id: str, o
     import secrets
 
     from brindle import bus, plan_docs, plan_parts, plans, visuals
-    from brindle.pro import shared_docs
 
     author = (ownership.get("author") or {}).get("id")
     build = ownership.get("build") or {}
@@ -514,7 +513,6 @@ def import_plan(db, doc_id: str, view: dict, ownership: dict, *, root_id: str, o
     if ws is None:
         raise ServiceError("not_found", "the session to build this plan in is gone", 404)
     vid, now = "v_" + secrets.token_hex(6), time.time()
-    version = shared_docs.approval_number(view.get("versions"), view["rev"]) or 1
     decision = _built_verdict(picks, me, now, 1)
     repo_root = repo_root or ws.repo_root
     path = visuals.page_path(repo_root, root_id, vid, 1)
@@ -531,6 +529,7 @@ def import_plan(db, doc_id: str, view: dict, ownership: dict, *, root_id: str, o
         try:
             _insert_import(c, vid, doc_id, new, title, root_id, repo_root, me, plan_docs.TEAMMATE + author, now,
                            decision=decision, origin=origin)
+            version = plans._next_version(c, vid, view["rev"], view.get("versions"))
             c.execute("INSERT INTO plan_versions (plan_id, version, rev, state, asked_by, asked_at, approved_at,"
                       " built_at, library_rev) VALUES (?,?,1,'building',?,?,?,?,?)",
                       (vid, version, plan_docs.TEAMMATE + author, now, now, now, view["rev"]))
@@ -3294,8 +3293,7 @@ def _adopt(db, c, p: dict, view: dict, new: dict, block: dict, at: float) -> tup
     plan_docs.insert_revision(c, p["id"], rev, author, IMPORT, new["lede"], new["sections"], new["markdown"],
                               new["decisions"], new["split"], new["ask"], [s["id"] for s in new["sections"]], at,
                               title=title)
-    version = max(plans._next_version(c, p["id"]),
-                  shared_docs.approval_number(view.get("versions"), view["rev"]) or 0)
+    version = plans._next_version(c, p["id"], view["rev"], view.get("versions"))
     c.execute("INSERT INTO plan_versions (plan_id, version, rev, state, asked_by, asked_at, approved_at, built_at,"
               " library_rev) VALUES (?,?,?,?,?,?,?,?,?)",
               (p["id"], version, rev, plans.V_BUILDING, author, at, at, at, view["rev"]))
