@@ -2014,12 +2014,12 @@ def asked_again(db: DB, root_id: str, occurrence: str) -> str | None:
 
 
 def _remember_answer(db: DB, root_id: str, question: str | None, answer: str | None, memory: dict,
-                     *, reported: bool = False, complete: bool = False, replied_as: str | None = ...) -> None:
+                     *, complete: bool = False, replied_as: str | None = ...) -> None:
     """Keep ``answer`` (None: there was none; empty: what it was isn't known,
     which still replaces an older one) for the repo the question was asked in."""
     if question and answer is not None:
         knowledge.remember_answer(db, memory.get("asked_in"), question, answer, session=root_id,
-                                  choice=bool(memory.get("choice")), reported=reported, whole=complete,
+                                  choice=bool(memory.get("choice")), whole=complete,
                                   replied_as=replied_as)
 
 
@@ -2233,11 +2233,11 @@ def answered(db: DB, root_id: str, *, asked_by: str | None = None, answer: str =
         if asked_by not in (None, root_id, owner):
             return False
         if question:
-            # brindle didn't see the person answer: whose it is is known only if the sign-in never changed.
-            memory = _question_memory(db, root_id, question[0])
-            _remember_answer(db, root_id, db.get_autopilot(root_id).question, answer, memory,
-                             reported=True, complete=bool(answer),
-                             replied_as=knowledge.account_since(memory.get("signin")))
+            # Only the agent's report: brindle saw nobody give it, and the question this call
+            # finds open need not be the one they answered. Whose it is can't be told.
+            _remember_answer(db, root_id, db.get_autopilot(root_id).question, answer,
+                             _question_memory(db, root_id, question[0]), complete=bool(answer),
+                             replied_as=None)
         elif replied:
             words, memory = replied["words"], replied["memory"]
             complete = (replied.get("complete") is True

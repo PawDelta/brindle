@@ -3025,9 +3025,10 @@ def need_user(question: str = "", answered: bool = False, answer: str = "", choi
     whenever you're unsure. That is always asked, and so is any yes-or-no
     question ("Should I ...?"): an earlier answer never authorizes it.
 
-    Call again with answered=true once they've answered, so the answer is
-    kept; answer: what they chose and why, in their words, for when they
-    didn't type it into this chat or the Inbox (a menu in your own CLI)."""
+    Call again with answered=true once they've answered. answer: what they
+    chose and why, in their words, for when they didn't type it into this chat
+    or the Inbox (a menu in your own CLI). brindle didn't see who gave that
+    one, so it is never reused, and earlier answers like it aren't either."""
     db = DB()
     found = _session(db)
     if isinstance(found, str):

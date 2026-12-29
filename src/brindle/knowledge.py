@@ -758,7 +758,7 @@ def account_since(then: list | None) -> str | None:
 
 
 def remember_answer(db: DB, repo_key: str | None, question: str, answer: str, *, session: str | None = None,
-                    choice: bool = False, reported: bool = False, whole: bool = False,
+                    choice: bool = False, whole: bool = False,
                     replied_as: str | None = ...) -> None:
     """Keep the person's ``answer`` to ``question`` for ``repo_key``, secrets
     redacted. None: the repo couldn't be told when it was asked, and what git
@@ -768,7 +768,7 @@ def remember_answer(db: DB, repo_key: str | None, question: str, answer: str, *,
     any other answer, or one that says yes, may be leave for one action, so it
     is never reused. Nor is one not kept whole (kept_text), which still
     replaces an older one.
-    ``reported``: the words are the agent's account of the answer. The delivery
+    The delivery
     opts in with ``whole=True`` when the text represents all of the answer.
     It is kept as the account signed in now (account_principal). ``replied_as``:
     the account known to have given it, where that was earlier or brindle didn't
@@ -789,14 +789,14 @@ def remember_answer(db: DB, repo_key: str | None, question: str, answer: str, *,
         # The answer is kept in the same step that settles its question.
         with (nullcontext(db.conn) if db.conn.in_transaction else db.tx()) as c:
             _write(c, repo_key or "", ANSWER, {"question": asked, "answer": said, "whole": whole and all_asked and all_said,
-                                               "choice": choice, "reported": reported, "owner": owner,
+                                               "choice": choice, "owner": owner,
                                                "account": account},
                    session=session)
 
 
 def related_answers(db: DB, repo_key: str, question: str) -> list[dict]:
     """The person's answers, in any repo, to questions worded like ``question``:
-    newest first, as ``{question, answer, reported, ts, here, repo, usable,
+    newest first, as ``{question, answer, ts, here, repo, usable,
     earlier}``. ``here``: given in ``repo_key``. Only the newest answer to one
     same question in one repo counts; ``earlier`` has the different ones it
     replaced there. One that may be leave for an action, isn't known to be
@@ -850,11 +850,11 @@ def related_answers(db: DB, repo_key: str, question: str) -> list[dict]:
                 newer["earlier"].append(said)
             continue
         found[(repo, *same)] = {
-            "question": past["question"], "answer": said, "reported": past["reported"], "ts": row["ts"],
+            "question": past["question"], "answer": said, "ts": row["ts"],
             "here": repo in ("", repo_key), "repo": repo, "earlier": [],
             # Rows from before "whole" was noted may have been cut. A masked secret is part of the answer
             # that is gone, whether masked here or before it got here (DB.enqueue).
-            "usable": (repo != "" and not superseded and past["choice"]and past.get("whole") is True and not has_reference
+            "usable": (repo != "" and not superseded and past["choice"] and past.get("whole") is True and not has_reference
                        and REDACTED not in past["answer"]
                        and is_choice(past["question"]) and records_readable
                        and (not recorded or company_identity.matches(owner, recorded)))}
@@ -867,8 +867,7 @@ def answer_line(a: dict) -> str:
         return json.dumps(text, ensure_ascii=False)
 
     return (f"- {time.strftime('%Y-%m-%d', time.localtime(a['ts']))}{'' if a['here'] else ', in another repo'}: "
-            f"asked {q(a['question'])}, they answered {q(a['answer'])}"
-            + (" (as the asking agent reported it)" if a["reported"] else ""))
+            f"asked {q(a['question'])}, they answered {q(a['answer'])}")
 
 
 def export_markdown(db: DB, repo_key: str) -> str:

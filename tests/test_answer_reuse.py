@@ -117,9 +117,11 @@ def test_an_answer_stays_with_the_brindle_account_that_gave_it(db, repo, session
     assert mcp_server.need_user(RELATED, choice=True).startswith("Noted")
     assert judge.read == []
 
-    # Only the agent reports the answer, after someone else signed in: it isn't theirs.
+    # alice answers out of band, and the question is reopened under bob before the agent reports it:
+    # only the agent saw the answer, so it isn't bob's, and his older one no longer stands.
     mcp_server.need_user(QUESTION, choice=True, why_ask_again="New constraints")
     sign_in("bob")
+    mcp_server.need_user(RELATED, choice=True, why_ask_again="Reopened")
     mcp_server.need_user(answered=True, answer="Postgres")
     judge.read.clear()
     assert mcp_server.need_user(RELATED, choice=True).startswith("Noted")
