@@ -587,6 +587,13 @@ def test_dismissal_only_hides_the_current_occurrence(db, repo, kind, monkeypatch
         restarted.conn.close()
 
 
+@pytest.mark.variant("presentation fields added later must not revive a dismissed card")
+def test_dismissal_key_ignores_presentation_fields(db):
+    before = InboxItemDTO(kind="visual", reason="visual is ready", visual_id="v_1", root_id="r1")
+    after = before.model_copy(update={"visual_has_choice": False, "held_tasks": 2})
+    assert inbox._dismiss_key(after) == inbox._dismiss_key(before)
+
+
 @pytest.mark.variant("progress on a dismissed version stays hidden, a new version doesn't")
 def test_dismissing_waiting_approval_hides_only_the_version_shown(db, monkeypatch):
     waiting = WaitingApprovalDTO(plan="v_audit", version=1, waiting_on=[PersonDTO(sub="ana")], approved_by=[])
