@@ -313,6 +313,10 @@ def _merge_poll_soon_after_boot(db, monkeypatch):
                  marks=pytest.mark.variant("A window id that isn't one is no better than a missing one")),
     pytest.param("@1\t%1x\t0\t\t\ts\t\t1\n", id="malformed-pane-id",
                  marks=pytest.mark.variant("Text after a pane id lists another pane, so the live session is gone")),
+    pytest.param("@1\t%\uff11\t0\t\t\ts\t\t1\n", id="non-ascii-pane-id",
+                 marks=pytest.mark.variant("A digit that isn't 0-9 passes as a number but names no pane of tmux's")),
+    pytest.param("@\uff11\t%1\t1\t0\t\ts\t\t1\n", id="non-ascii-window-id",
+                 marks=pytest.mark.variant("The window id is matched on its own, so it can take such a digit alone")),
 ])
 def test_plan_update_survives_incomplete_pane_listing(db, monkeypatch, broken):
     from types import SimpleNamespace
