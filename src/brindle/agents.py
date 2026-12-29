@@ -8088,10 +8088,13 @@ def _automatic_review_pool(cfg: RepoConfig, profile: str | None) -> bool:
 
 
 def _review_request_key(profile: str | None, slot: str, automatic: bool, second: bool) -> str:
-    """Each required second review owns a check request even on the primary's profile."""
+    """Each required second review owns a check request even on the primary's profile.
+    The primary slot ("": the pipeline's review, or a request naming no
+    profile) keeps one key whichever profile is chosen, so a choice that
+    changes while its checks are pending (token saving) doesn't queue another."""
     if second:
         return f"second:{slot}"
-    return slot if automatic else profile or ""
+    return slot if automatic or slot == "" else profile or ""
 
 
 def _review_slot_profile(db: DB, ws: Workspace, cfg: RepoConfig, preferred: str | None, *,
@@ -8160,6 +8163,11 @@ def start_review(db: DB, caller: Agent | None, ws: Workspace, profile: str | Non
         if report is None:
             report = pipeline.review_claim(db, ws)
         if _review_pending(ws.id, request_key, sha, report):
+            return None
+        # A named request and a primary that chose the same reviewer are one
+        # review, whichever came first. (An automatic pool chooses again later.)
+        if (not second and not _automatic_review_pool(cfg, None)
+                and _review_pending(ws.id, "" if slot else profile, sha, report, profile=profile)):
             return None
         if automatic:
             profile = _review_profile(db, ws, profile, cfg, parent_id=parent_id)
@@ -8233,18 +8241,24 @@ def review_request_matches_model(ws: Workspace, profile: str, request_id: str | 
         return False
     resolved_slot = pipeline._slot(_review_claim_slot(profile, slot), ws.repo_root)
     key = _review_request_key(profile, resolved_slot, automatic, second)
-    try:
-        claim = _review_request_file(ws.id, key).read_text().splitlines()
-    except FileNotFoundError:
-        return False
-    return len(claim) >= 5 and claim[0] == request_id and claim[4] == profile
+    # An older brindle keyed a claim by profile; review_after_checks moves it.
+    for name in (key, profile):
+        try:
+            claim = _review_request_file(ws.id, name).read_text().splitlines()
+        except FileNotFoundError:
+            continue
+        if len(claim) >= 5 and claim[0] == request_id and claim[4] == profile:
+            return True
+    return False
 
 
-def _review_pending(workspace_id: str, request_key: str, sha: str | None, report: float | None = None) -> bool:
+def _review_pending(workspace_id: str, request_key: str, sha: str | None, report: float | None = None,
+                    *, profile: str | None = None) -> bool:
     """Find a queued or running helper for this report.
 
     A SHA restricts the match to that commit. Pass None when the helper can
-    follow HEAD within the same report."""
+    follow HEAD within the same report. ``profile`` restricts it to a claim
+    that recorded that reviewer."""
     from brindle import gates
 
     try:
@@ -8254,6 +8268,7 @@ def _review_pending(workspace_id: str, request_key: str, sha: str | None, report
     except (FileNotFoundError, ValueError):
         return False   # no request, or an older helper without commit metadata
     return ((sha is None or commit == sha) and queued_for == report
+            and (profile is None or bound[1:] == [profile])
             and (starting or gates.marked("review-request", request_id)))
 
 
@@ -8315,12 +8330,12 @@ def review_after_checks(db: DB, caller_id: str | None, ws: Workspace, profile: s
     if profile is None or (not auto_profile and report is None):
         profile = _review_profile(db, ws, profile, cfg, parent_id=caller_id)
     request_key = _review_request_key(profile, slot, auto_profile, second)
-    if second and profile and request_id:
+    if (second or slot == "") and profile and request_id:
         with review_dispatch_lock(ws.id):
             if (_review_requested(ws.id, profile, request_id) and _report_current(db, ws, report)
                     and not _review_pending(ws.id, request_key, sha=None, report=report)):
                 # The helper's arguments and request ID identify an older
-                # profile-keyed claim as a second-slot request.
+                # profile-keyed claim as a request for this slot.
                 _review_request_file(ws.id, profile).replace(_review_request_file(ws.id, request_key))
     with _review_request_run(ws.id, request_key, request_id), pipeline.review_run(ws.id):
         # ``report``: the report whose review queued this helper (start_review);

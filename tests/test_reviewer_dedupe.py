@@ -189,7 +189,7 @@ def test_second_request_for_the_same_commit_reuses_the_running_reviewer(db, ws, 
                     now[0] += agents.LAUNCH_GRACE + 1
                 ask(profile)
                 cancellations.append((was_cancelled, cancel(),
-                                      agents._review_requested(ws.id, profile or "reviewer", argv[-1])))
+                                      agents._review_requested(ws.id, profile or "", argv[-1])))
                 return "PASS"
 
             monkeypatch.setattr(gates, "check_summary", check)

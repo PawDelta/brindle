@@ -20,6 +20,7 @@ from brindle import agents, autopilot, bus, cli, cull, gates, pidctl, pipeline, 
 from brindle.config import RepoConfig
 from test_merge_order import add
 from test_pipeline_idempotent import drain
+from test_reviewer_dedupe import fake_spawn
 
 
 @pytest.mark.parametrize("guard", ["health", "unreported", "verdict", "queued", "standalone",
@@ -539,7 +540,7 @@ def test_issue186_a_reported_branch_nobody_is_checking_is_reviewed_again(db, rep
     monkeypatch.setattr(agents, "send_message", lambda db_, to, body, **k: told.append(body))
     monkeypatch.setattr(agents, "warm_checks", lambda ws_: None)
     agents.report_result(db, "w1", "done")
-    claim = agents._review_request_file(ws.id, "reviewer")
+    claim = agents._review_request_file(ws.id, "")
     original = claim.read_text()
     assert len(launched) == 1
     now += delay - 1
@@ -562,6 +563,72 @@ def test_issue186_a_reported_branch_nobody_is_checking_is_reviewed_again(db, rep
         # A report of its own: the helper still pending for the earlier one retires.
         assert claim.read_text() != active
     assert db.get_agent("w1").pipeline == "reviewing"
+
+
+@pytest.mark.parametrize("claimed_by", [
+    pytest.param("slot", marks=pytest.mark.variant(
+        "audit 77ee063b: a reviewer choice that changes mid-checks must not queue a second run")),
+    pytest.param("profile", marks=pytest.mark.variant(
+        "a helper queued by an older brindle, whose claim is keyed by profile, must still review")),
+])
+def test_manual_saving_keeps_the_pending_primary_check(db, repo, monkeypatch, claimed_by):
+    """Switching token saving on while the checks are pending changes which
+    reviewer would be chosen, not which review is pending."""
+    ws = _reported(db, repo)
+    (repo / ".brindle" / "config.json").write_text(json.dumps({"checks": [py("pass")], "review_sizing": False}))
+    claude, other = "review.claude-sonnet.high", "review.gpt"
+
+    def can_run(name, *args, **kwargs):
+        if name not in (claude, other):
+            raise agents.AgentError("offline")
+
+    queued = []
+    monkeypatch.setattr(agents, "_reviewer_can_run", can_run)
+    monkeypatch.setattr(agents, "_detach", queued.append)
+    monkeypatch.setattr(agents, "warm_checks", lambda ws_: None)
+    monkeypatch.setattr(agents, "send_message", lambda *a, **kw: None)
+    agents.report_result(db, "w1", "done")
+    worker = db.get_agent("w1")
+    [helper] = queued
+
+    db.set_manual_token_saving(True)
+    assert pipeline.restart_review(db, worker, ws, worker.reviewing_since) is None
+    pipeline._start_review(db, pipeline.load_repo_config(ws.repo_root), db.get_agent("boss"), worker, ws,
+                           worker.result, worker.reviewing_since)
+    assert len(queued) == 1 and db.get_agent("w1").review_restarted is None
+    # Naming the reviewer those checks chose asks for the same review; another
+    # reviewer is a request of its own, beside it.
+    agents.start_review(db, db.get_agent("boss"), ws, claude)
+    assert len(queued) == 1
+    agents.start_review(db, db.get_agent("boss"), ws, other)
+    assert len(queued) == 2
+
+    if claimed_by == "profile":
+        agents._review_request_file(ws.id, "").replace(agents._review_request_file(ws.id, claude))
+    started = fake_spawn(monkeypatch)
+    monkeypatch.setattr(gates, "check_summary", lambda *a, **kw: "PASS `checks`")
+    monkeypatch.setattr(cli, "_helper_db", lambda: db)
+    monkeypatch.setattr(cli, "_run_by_an_agent", lambda: True)   # the model it names is brindle's own choice
+    result = CliRunner().invoke(cli.app, helper[helper.index("_review-after-checks"):])
+    assert result.exit_code == 0, result.output
+    assert [a.profile for a in started] == [claude]
+
+
+@pytest.mark.variant("the reverse order: a named claim is pending under another key than the primary's")
+def test_a_primary_request_joins_the_pending_named_review(db, repo, monkeypatch):
+    """The reviewer is named first: a primary request that resolves to it is
+    that review, and the sweep keeps its one restart while it is pending."""
+    ws = _reported(db, repo, reviewing_since=time.time())
+    queued = []
+    monkeypatch.setattr(agents, "_detach", queued.append)
+    worker = db.get_agent("w1")
+
+    agents.start_review(db, db.get_agent("boss"), ws, "reviewer")
+    agents.start_review(db, db.get_agent("boss"), ws)
+
+    assert len(queued) == 1
+    assert pipeline.restart_review(db, worker, ws, worker.reviewing_since) is None
+    assert db.get_agent("w1").review_restarted is None
 
 
 def test_unchanged_branch_is_not_reviewed_again(db, tmp_path, monkeypatch):
