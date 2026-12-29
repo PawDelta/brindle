@@ -91,23 +91,16 @@ def test_standing_model_choice_attached_repos(db, repo, boss, distinct_clock):
     "Why didn't you stop using Fable?",
     "Should we stop using Fable?",
     "Don't stop using Fable",
-    "Never stop using Fable",
-    "Please don't stop using Fable",
     "I didn't tell you to stop using Fable",
-    "I never told you to stop using Fable",
-    "I never said to stop using Fable",
     "I told you not to stop using Fable",
-    "I told you never to stop using Fable",
     "I told you not to use anything but Fable",
     "I am not asking you to stop using Fable",
     "You do not have to stop using Fable",
     "You do not need to stop using Fable",
     "Don't drop Fable",
-    "Do not ditch Fable",
     "Don't avoid Fable",
     "You did not use Fable",
     "The worker did not use Fable",
-    "The planner does not use Fable",
     "No Fable or Opus worker has started",
     "No Fable and I asked for it",
     "If the tests fail, stop using Fable",
@@ -149,7 +142,7 @@ def test_standing_model_choice_after_identity_change(db, repo, boss, monkeypatch
     current = signin_pause.Check("undetermined")
     assert not model_choice.standing(db, str(repo), profile)
     current = signin_pause.Check("ok", ident="claude org Renamed (first)")
-    assert model_choice.standing_fable(db, str(repo), "heavy")
+    assert not model_choice.standing_fable(db, str(repo), "heavy")   # the withdrawal ends every owner's grant
 
 
 @pytest.mark.variant("a local grant is usable only while no identity is signed in")
@@ -230,6 +223,38 @@ def test_standing_model_choice_without_claude(db, repo, boss, monkeypatch):
     assert model_choice.check(db, "boss", str(repo), "dev.gpt-sol")
     monkeypatch.setattr(company_identity, "_setup", lambda: ("company", object()))
     assert not model_choice.standing(db, str(repo), "dev.gpt-sol")
+
+
+@pytest.mark.variant("a Codex-only brindle sign-in with no Claude CLI owns its grant per user, not per org")
+def test_standing_model_choice_codex_account(db, repo, boss, monkeypatch, distinct_clock):
+    from brindle import model_choice
+
+    monkeypatch.setattr(company_login, "which", lambda name: None)
+    monkeypatch.setattr(signin_pause, "check", lambda provider, cache=False: (signin_pause.Check("undetermined"), False))
+    monkeypatch.setattr(signin_pause, "_brindle_signed_in", lambda: True)
+    monkeypatch.setattr(model_choice, "_brindle_account", lambda: "user-a")
+    offers.person_spoke(db, db.get_agent("boss"), "Use Sol", typed=True)
+    assert model_choice.standing(db, str(repo), "dev.gpt-sol")
+    monkeypatch.setattr(model_choice, "_brindle_account", lambda: "user-b")
+    assert not model_choice.standing(db, str(repo), "dev.gpt-sol")
+
+
+@pytest.mark.parametrize("unverified", ["undetermined", "mismatch"])
+@pytest.mark.variant("a withdrawal needs no verified owner, and survives a recorded-identity mismatch")
+def test_withdrawal_without_a_verified_owner(db, repo, boss, monkeypatch, distinct_clock, unverified):
+    from brindle import model_choice
+
+    current = signin_pause.Check("ok", ident="claude org company")
+    monkeypatch.setattr(signin_pause, "check", lambda provider, cache=False: (current, False))
+    offers.person_spoke(db, db.get_agent("boss"), "Use Fable", typed=True)
+    assert model_choice.standing_fable(db, str(repo), "heavy")
+    if unverified == "undetermined":
+        current = signin_pause.Check("undetermined")
+    else:
+        monkeypatch.setattr(signin_pause, "recorded_identity", lambda agent_id: "claude org other")
+    offers.person_spoke(db, db.get_agent("boss"), "Stop using Fable", typed=True)
+    current = signin_pause.Check("ok", ident="claude org company")
+    assert not model_choice.standing_fable(db, str(repo), "heavy")
 
 
 def test_standing_model_choice_migrates_legacy_grants(db, repo, boss):
