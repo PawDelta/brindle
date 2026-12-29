@@ -657,7 +657,7 @@ def tiny(machine, monkeypatch):
 
 @pytest.mark.skipif(sys.platform == "win32", reason="The managed runtime installs on macOS")
 @pytest.mark.parametrize("cause, kept", [
-    ("disk_full", False),
+    pytest.param("disk_full", False, marks=pytest.mark.variant("the job carries the disk numbers to the screen")),
     ("interrupted", False),
     pytest.param("checksum", False, marks=pytest.mark.variant("a discarded part is not reported as resumable")),
     pytest.param("write", False, marks=pytest.mark.variant("the disk fills while the file is being written")),
@@ -694,6 +694,7 @@ def test_a_cancelled_download_keeps_what_it_has(repo, tiny, monkeypatch):
     assert not shown.installed and shown.on_disk      # the "Partly downloaded" row
 
 
+@pytest.mark.variant("a refused start carries both memory numbers to the job, and a launch can't be cancelled")
 def test_a_start_says_how_much_memory_it_needs_and_cannot_be_cancelled_once_launching(repo, machine, monkeypatch):
     offer = local_models.runtime_status(str(repo)).offer
     queued = []
