@@ -17,7 +17,11 @@ from __future__ import annotations
 import os
 import shlex
 import sys
+import time
+from contextvars import copy_context
 from dataclasses import dataclass, field
+from pathlib import Path
+from threading import Event, Thread
 from typing import Callable
 
 import typer
@@ -308,6 +312,86 @@ def _login_command(provider: str, method: str | None = None) -> list[str]:
     return [antigravity.binary()]      # agy signs in on its first screen
 
 
+def login_terminal_command(provider: str, method: str | None) -> list[str]:
+    from brindle.providers import own_invocation
+
+    return [*own_invocation(), "_provider-login", provider, *([method] if method else [])]
+
+
+def _opencode_auth_revision(env: dict[str, str]) -> tuple[int, int, int] | None:
+    root = Path(env.get("XDG_DATA_HOME") or Path(env.get("HOME") or Path.home()) / ".local" / "share")
+    try:
+        st = (root / "opencode" / "auth.json").stat()
+    except OSError:
+        return None
+    return st.st_ino, st.st_size, st.st_mtime_ns
+
+
+def _run_antigravity_login(open_terminal: Callable[[], int], env: dict[str, str], home: str) -> int:
+    from brindle import provider_health, providers
+
+    providers.invalidate_signed_in("antigravity")
+    before = providers._agy_probe(env, sign_in=True)
+    began_at = time.time()
+    stop, repaired = Event(), Event()
+
+    def confirm() -> None:
+        provider_health.login_completed("antigravity", home, began_at=began_at)
+        repaired.set()
+
+    def observe() -> None:
+        end = time.monotonic() + provider_health.REFUSED_SECONDS
+        while not stop.is_set() and time.monotonic() < end:
+            if providers._agy_probe(env, sign_in=True).confirmed and not stop.is_set():
+                confirm()
+                return
+            stop.wait(providers.LOGIN_CHECK_TTL)
+
+    signed_out = bool(before.reason) and before.reason != providers._AGY_NO_KEY
+    if signed_out:
+        # The browser can finish the login while agy stays at its chat prompt.
+        Thread(target=copy_context().run, args=(observe,), daemon=True).start()
+    try:
+        code = open_terminal()
+    finally:
+        stop.set()
+        providers.invalidate_signed_in("antigravity")
+    if code == 0 and signed_out and not repaired.is_set() and providers._agy_probe(env, sign_in=True).confirmed:
+        confirm()
+    return code
+
+
+def run_provider_login(provider: str, method: str | None = None, *, env=None, run=None,
+                       limit: float | None = LOGIN_TIMEOUT) -> int:
+    """Run sign-in in the caller's terminal and record evidence of repair."""
+    from brindle import company_login, provider_health, providers
+
+    run = run or company_login.run_cmd
+    full = dict(os.environ) if env is None else env
+    home = provider_health.credential_home(provider, full, "")
+
+    def open_terminal() -> int:
+        code, _ = run(_login_command(provider, method), timeout=limit, interactive=True, env=env)
+        return code
+
+    if provider == "antigravity":
+        return _run_antigravity_login(open_terminal, full, home)
+    before = _opencode_auth_revision(full) if provider == "opencode" else None
+    began_at = time.time()
+    code = open_terminal()
+    providers.invalidate_signed_in(provider)
+    if code != 0:
+        return code
+    confirmed = True
+    if provider == "opencode":
+        # Its login prompt can return normally on cancel.
+        after = _opencode_auth_revision(full)
+        confirmed = after is not None and after != before
+    if confirmed:
+        provider_health.login_completed(provider, home, began_at=began_at)
+    return code
+
+
 def _wsl_browser_env() -> dict[str, str] | None:
     """Under WSL with no Linux browser, an environment that opens a sign-in in
     the Windows browser; None (inherit) otherwise. Without any opener the CLI
@@ -344,14 +428,13 @@ def sign_in(provider: str, *, run=None, confirm: Callable[..., bool] = typer.con
             echo(f"✗ installing {name} failed; run `{cmd}` yourself, then pick it again.")
             return False
     echo(f"Opening {name}'s sign-in; come back here when you're done.")
-    from brindle import provider_homes, providers
+    from brindle import provider_homes
 
     # The CLI signs in to brindle's config home for it, which brindle uses from then on.
     homes, browser = provider_homes.login_env(provider), _wsl_browser_env()
     env = {**(browser or os.environ), **homes} if homes or browser else None
-    run(_login_command(provider), timeout=LOGIN_TIMEOUT, interactive=True, env=env)
-    providers.invalidate_signed_in(provider)      # an answer from while it was open says nothing now
-    if provider in doctor.signed_in_providers():
+    code = run_provider_login(provider, env=env, run=run)
+    if code == 0 and provider in doctor.signed_in_providers():
         echo(f"✓ {name} is signed in.")
         return True
     echo(f"✗ {name} still isn't signed in; `brindle doctor` shows what it sees.")

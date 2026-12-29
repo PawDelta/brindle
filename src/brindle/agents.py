@@ -22,7 +22,7 @@ import threading
 import time
 import uuid
 from collections.abc import Callable
-from contextlib import AbstractContextManager, ExitStack, contextmanager, suppress
+from contextlib import AbstractContextManager, ExitStack, contextmanager, nullcontext, suppress
 from contextvars import ContextVar, copy_context
 from dataclasses import dataclass, field, fields, replace
 from datetime import datetime
@@ -2355,9 +2355,11 @@ def _open_window(db: DB, agent: Agent, ws: Workspace, name: str, argv: list[str]
     previous_window, previous_server = agent.tmux_window, agent.tmux_server
     review = agent.mode == "review"
     previous_startup = db.mark(agent.id, _REVIEW_STARTUP_FAILURE) if review else None
+    previous_credentials = db.mark(agent.id, _CREDENTIAL_LAUNCH)
     stage = "pane registration"
     try:
         env, credentials, allow, deny, org_env = _window_environment(agent, ws, m)
+        _record_credential_launch(db, agent, ws, m)
         agent_env, enforce = _agent_env_policy(ws)
         # The pane's scrub and its report read the session's names from one ask.
         with secrets.org_key(org_env), tmux.inherited_names_once():
@@ -2374,6 +2376,7 @@ def _open_window(db: DB, agent: Agent, ws: Workspace, name: str, argv: list[str]
                 db.set_mark(agent.id, _REVIEW_STARTUP_FAILURE, _review_startup_record(target, server))
             _record_env_drops(agent, ws, env, credentials, allow, deny, agent_env, enforce)
         agent.__dict__.pop("_pane_environment", None)
+        agent.__dict__.pop("_stored_launch_keys", None)
         agent.__dict__.pop("_switch_pane_environment", None)
         # The pane id only means anything on the server that issued it (a
         # resumed agent may come back on a different one), so record both.
@@ -2411,8 +2414,10 @@ def _open_window(db: DB, agent: Agent, ws: Workspace, name: str, argv: list[str]
             tmux.open_gate(gate)
     except Exception:
         if target is None:
+            db.set_mark(agent.id, _CREDENTIAL_LAUNCH, previous_credentials)
             raise
         if gate and stage == "pane registration" and tmux.discard_gated_launch(target):
+            db.set_mark(agent.id, _CREDENTIAL_LAUNCH, previous_credentials)
             agent.__dict__.pop("_opening_pane", None)
             if review:
                 db.set_mark(agent.id, _REVIEW_STARTUP_FAILURE, previous_startup)
@@ -2515,6 +2520,7 @@ def _window_environment(agent: Agent, ws: Workspace, m=_UNREAD):
                if k in credentials and k not in no_stored}
     stored = keystore.pane_keys(credentials - no_stored, {**env, **org_env}) if keystore.prompts_allowed() else {}
     env = {**stored, **carried, **env, **org_env}
+    agent._stored_launch_keys = stored
     # The proxy and certificate settings the daemon read from the person's login
     # shell (it starts without them), only where the pane wouldn't have one anyway.
     # Claude Code's client key is kept past the scrub; `deny` still takes it out.
@@ -2543,6 +2549,56 @@ def _effective_window_env(agent: Agent, ws: Workspace, m=_UNREAD) -> dict[str, s
                                    deny=secrets.pane_deny(deny, env), agent_env=agent_env,
                                    enforce=enforce)
     return {k: v for k, v in {**inherited, **env}.items() if k not in unset}
+
+
+_CREDENTIAL_LAUNCH = "credential-launch"
+
+
+def launched_credential_route(db: DB, agent: Agent) -> str | None:
+    launch = db.mark(agent.id, _CREDENTIAL_LAUNCH)
+    return json.loads(launch)[0] if launch else None
+
+
+def _record_credential_launch(db: DB, agent: Agent, ws: Workspace, m) -> None:
+    from brindle import cloud_login, provider_health
+
+    profile = _guarded_profile(agent, ws)
+    if profile is None:
+        db.set_mark(agent.id, _CREDENTIAL_LAUNCH, None)
+        return
+    provider = agent.provider
+    route = provider_health.credential_route(provider, profile.env, profile.auth, agent.config_home)
+    env = _effective_window_env(agent, ws, m)
+    stored = getattr(agent, "_stored_launch_keys", {})
+    names, cli_login = (), False
+    if provider == "claude" and not providers.claude_org_managed() and not cloud_login.provider_from_env(env):
+        names = tuple(name for name in ("ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_API_KEY", "CLAUDE_CODE_OAUTH_TOKEN")
+                      if env.get(name))[:1]
+        cli_login = not names
+    elif provider == "codex":
+        candidates = ("CODEX_API_KEY",) if agent.headless else pane_auth.API_KEYS[provider]
+        names = tuple(name for name in candidates if env.get(name))[:1]
+        if names and not agent.headless and providers.codex_chatgpt_login(env):
+            names = ()
+        cli_login = not names
+    elif provider == "antigravity" and providers.agy_uses_gemini_key():
+        names = ("GEMINI_API_KEY",)
+    elif provider == "antigravity":
+        cli_login = True
+    elif provider == "opencode":
+        names = tuple(name for name in (*secrets.OPENCODE_CREDENTIALS, profile.api_key_env) if env.get(name))
+        cli_login = not cloud_login.provider_from_env(env)
+    elif provider == "native":
+        from brindle.native import supervisor
+
+        fields = supervisor._recorded(db, agent)
+        key = fields.get("api_key_env") if fields is not None else profile.api_key_env
+        names = (key,) if key else ()
+    credentials = {name: provider_health.key_fingerprint(stored[name])
+                   for name in names if name in stored and env.get(name) == stored[name]}
+    home = (provider_health.credential_home(provider, profile.env, agent.config_home)
+            if cli_login and profile.auth not in ("api_key", "cloud") else None)
+    db.set_mark(agent.id, _CREDENTIAL_LAUNCH, json.dumps([route, credentials, home]))
 
 
 def _switch_billing_environment(agent: Agent, ws: Workspace, m, *, pin: bool = False) -> dict[str, str]:
@@ -7965,6 +8021,7 @@ def _reviewer_can_run(name: str, ws: Workspace, cfg: RepoConfig, *, launch: Revi
     provider can't run an agent here (with the profile's own environment),
     can't take work now (``provider_health``: limited, refused, ...) or
     policy refuses it."""
+    from brindle import provider_homes
     from brindle.profiles import ProfileError, compose
 
     if cfg.routing_rules and name in cfg.routing_rules.get("reviewer", {}).get("avoid", []):
@@ -7980,7 +8037,9 @@ def _reviewer_can_run(name: str, ws: Workspace, cfg: RepoConfig, *, launch: Revi
 
     if why := memory_problem(chosen):
         raise AgentError(f"reviewer profile {name!r} can't run: {why}")
-    if why := unusable(chosen.provider, chosen.env):
+    with (provider_homes.using(chosen.provider, launch.config_home) if launch else nullcontext()):
+        why = unusable(chosen.provider, chosen.env)
+    if why:
         raise AgentError(
             f"reviewer profile {name!r} can't run: {why}. "
             "Fix that, or set review_profile (or pass profile) to a different reviewer"
@@ -7992,7 +8051,8 @@ def _reviewer_can_run(name: str, ws: Workspace, cfg: RepoConfig, *, launch: Revi
     model = launch.model if launch else effective_profile_model(chosen, ws.repo_root) or None
     health = provider_health.check(chosen.provider, model=model,
                                    profile=name,
-                                   repo_root=ws.repo_root, env=chosen.env, auth=chosen.auth, installed=False)
+                                   repo_root=ws.repo_root, env=chosen.env, auth=chosen.auth, installed=False,
+                                   config_home=launch.config_home if launch else None)
     if not health.ok:
         from brindle import limit_report
 
@@ -8004,8 +8064,6 @@ def _reviewer_can_run(name: str, ws: Workspace, cfg: RepoConfig, *, launch: Revi
                       time.time(), task="code review", agent="reviewer",
                       config_home=launch.config_home if launch else None)
     if cfg.skip_unrunnable and chosen.provider in ("codex", "antigravity"):
-        from brindle import provider_homes
-
         if launch is None:
             candidate.config_home = provider_homes.decide(chosen.provider)
         with provider_homes.using(chosen.provider, candidate.config_home), reading_launch_environment():
@@ -10222,9 +10280,15 @@ def _keep_off_failed_route(db: DB, agent: Agent, is_auth: bool) -> None:
     ws = db.get_workspace(agent.workspace_id)
     try:
         if is_auth:
+            if launch := db.mark(agent.id, _CREDENTIAL_LAUNCH):
+                route, stored_keys, login_home = json.loads(launch)
+                provider_health.record_credentials_refused(agent.provider, route=route, stored_keys=stored_keys,
+                                                           login_home=login_home)
+                return
             profile = limit_report._agent_route_profile(agent, ws)
             if profile is not None:
-                provider_health.record_credentials_refused(agent.provider, env=profile.env, auth=profile.auth)
+                provider_health.record_credentials_refused(agent.provider, env=profile.env, auth=profile.auth,
+                                                           config_home=agent.config_home)
             return
         # As a launch that failed on its model is recorded: by what it launched with.
         launched = db.conn.execute("SELECT fingerprint FROM launch_health WHERE agent_id=?", (agent.id,)).fetchone()
@@ -10264,11 +10328,13 @@ def turn_succeeded(db: DB, agent: Agent) -> None:
         ws = db.get_workspace(agent.workspace_id)
         repo_root = ws.repo_root if ws else None
         profile = limit_report._agent_route_profile(agent, ws)
+        route = launched_credential_route(db, agent) if refused else None
+        if refused and (route or profile is not None):
+            provider_health.credentials_worked(agent.provider, began_at=agent.status_since, route=route,
+                                               env=profile.env if profile else None, auth=profile.auth if profile else None,
+                                               config_home=agent.config_home)
         if profile is None:
             return  # An unreadable profile proves nothing about a recorded route.
-        if refused:
-            provider_health.credentials_worked(agent.provider, began_at=agent.status_since,
-                                               env=profile.env, auth=profile.auth)
         if not limited:
             return
         # status_since: when it last went into "processing", no earlier than

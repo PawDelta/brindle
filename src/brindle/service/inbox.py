@@ -26,7 +26,7 @@ from pathlib import Path
 
 from brindle import (agents, autopilot, bus, git, identity_lock, inbox_github, inbox_related, inbox_team, jobs,
                      knowledge, limit_report, paths, permission_routing, permissions, pidctl, pipeline, prompt_answer,
-                     provider_health, provider_homes, provider_switch, session_sync, sessions, tmux, signin_pause,
+                     provider_health, provider_switch, session_sync, sessions, tmux, signin_pause,
                      status_cache, view, worker_prompts)
 from brindle.config import load_repo_config
 from brindle.daemon.holds import HOLDS, LEASE_SECONDS
@@ -521,11 +521,13 @@ def _credential_route(db: DB, agent: Agent) -> tuple[str, str]:
     """What ``agent`` signs in with: its provider, and its profile's env and
     ``auth`` (as provider_health keeps a refusal) over its CLI's own home.
     A profile that can't be read is unknown: a route of that agent's alone."""
+    if route := agents.launched_credential_route(db, agent):
+        return agent.provider, route
     profile = limit_report._agent_route_profile(agent, db.get_workspace(agent.workspace_id))
     if profile is None:
         return agent.provider, f"agent:{agent.id}"
-    env = {**provider_homes.env_for(agent.provider, agent.config_home), **profile.env}
-    return agent.provider, provider_health._route(env, profile.auth)
+    return agent.provider, provider_health.credential_route(agent.provider, profile.env, profile.auth,
+                                                            agent.config_home)
 
 
 def _explicit_key(agent: Agent, repo_root: str, profile) -> tuple[str, str] | None:

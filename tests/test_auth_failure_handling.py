@@ -216,7 +216,7 @@ def test_continue_cmd_reloads_fresh_window_for_failed_root_with_attach(db, repo,
                  "model", marks=pytest.mark.variant("a refused model is recorded on its profile, not its provider")),
 ])
 def test_worker_failure_is_the_supervisors_and_session_keeps_running(db, repo, monkeypatch, no_pane, payload, why):
-    from brindle import launch_health, provider_health, provider_homes
+    from brindle import keystore, launch_health, provider_health, provider_homes
     from brindle.config import RepoConfig
 
     ws = Workspace("ws-enums", str(repo), "main", "main", "main", "main", str(repo), 20000, "tmux-e", 0)
@@ -246,12 +246,140 @@ def test_worker_failure_is_the_supervisors_and_session_keeps_running(db, repo, m
     assert skipped()
     if why == "auth":
         assert not provider_health.check("claude", installed=False).ok
+        provider_homes.login_env("claude")      # the person cancels without changing credentials
+        assert skipped()
+        keystore.set_key("OPENAI_API_KEY", "unrelated-key")
+        assert skipped()
+        with provider_homes.using("claude", str(repo / "other-cli-home")):
+            assert provider_health.check("claude", installed=False).ok
         assert provider_health.check("claude", env={"ANTHROPIC_BASE_URL": "https://gateway"}, installed=False).ok
-        provider_homes.login_env("claude")      # the person signs in again
-        assert skipped() is None
 
     agents.handle_hook(db, sup.id, "stop-failure", payload)     # the session itself can't go on
     assert db.get_autopilot(sup.id).state == "blocked"
+
+
+def test_replacing_stored_key_lifts_only_refusals_that_used_it(db, repo, monkeypatch, no_pane):
+    from brindle import keystore, provider_health, provider_homes
+
+    ws = Workspace("ws-key-repair", str(repo), "main", "main", "main", "main", str(repo), 20000, "tmux-key", 0)
+    db.add_workspace(ws)
+    monkeypatch.setenv("CLAUDE_CODE_OAUTH_TOKEN", "subscription-token")
+    keystore.set_key("ANTHROPIC_API_KEY", "old-key")
+    worker = agents.spawn(db, ws, "developer", mode="assign")
+    monkeypatch.setattr(agents, "_retest_keys", lambda provider: None)
+    agents._record_credential_launch(db, worker, ws, None)
+    agents.handle_hook(db, worker.id, "stop-failure", {"error": "oauth_org_not_allowed"})
+    other = str(repo / "other-cli-home")
+    provider_health.record_credentials_refused("claude", config_home=other)
+
+    keystore.set_key("ANTHROPIC_API_KEY", "old-key", status="verified")
+    assert provider_health.check("claude", installed=False).state == provider_health.REFUSED
+    keystore.set_key("ANTHROPIC_API_KEY", "new-key")
+    assert provider_health.check("claude", installed=False).ok
+    with provider_homes.using("claude", other):
+        assert provider_health.check("claude", installed=False).state == provider_health.REFUSED
+
+
+def test_cli_credential_replacement_lifts_refusal_in_its_own_home(brindle_home, tmp_path):
+    from brindle import provider_health
+
+    first, second = tmp_path / "first", tmp_path / "second"
+    first.mkdir()
+    second.mkdir()
+    for home in (first, second):
+        (home / ".credentials.json").write_text("{}")
+        provider_health.record_credentials_refused("claude", config_home=str(home),
+                                                   login_home=provider_health.credential_home("claude", {}, str(home)),
+                                                   now=100)
+        os.utime(home / ".credentials.json", (99, 99))
+    assert provider_health.check("claude", installed=False, config_home=str(first), now=101).state == provider_health.REFUSED
+    (second / ".credentials.json").write_text('{"new": true}')
+    os.utime(second / ".credentials.json", (101, 101))
+    assert provider_health.check("claude", installed=False, config_home=str(first), now=101).state == provider_health.REFUSED
+    assert provider_health.check("claude", installed=False, config_home=str(second), now=101).ok
+
+
+def test_picker_login_clears_only_the_completed_home(brindle_home, tmp_path, monkeypatch):
+    from brindle import doctor, picker, provider_health
+
+    first, second = tmp_path / "first", tmp_path / "second"
+    monkeypatch.setenv("BRINDLE_CLAUDE_CONFIG_HOME", str(first))
+    monkeypatch.setattr(doctor, "signin_providers", lambda: ["claude"])
+    # Claude's status can say logged in throughout a refused or cancelled login.
+    monkeypatch.setattr(doctor, "signed_in_providers", lambda: ["claude"])
+    for home in (first, second):
+        provider_health.record_credentials_refused("claude", config_home=str(home),
+                                                   login_home=provider_health.credential_home("claude", {}, str(home)))
+    picker.sign_in("claude", run=lambda *a, **kw: (1, ""), echo=lambda _: None)
+    assert provider_health.check("claude", installed=False, config_home=str(first)).state == provider_health.REFUSED
+    assert picker.sign_in("claude", run=lambda *a, **kw: (0, ""), echo=lambda _: None)
+    assert provider_health.check("claude", installed=False, config_home=str(first)).ok
+    assert provider_health.check("claude", installed=False, config_home=str(second)).state == provider_health.REFUSED
+
+
+def test_antigravity_login_requires_evidence_beyond_a_clean_terminal_exit(brindle_home, monkeypatch):
+    from threading import Event, current_thread
+    from types import SimpleNamespace
+
+    from brindle import picker, provider_health, providers
+
+    started, signed_in, repaired = Event(), Event(), Event()
+    caller = current_thread()
+
+    def probe(*args, **kwargs):
+        if started.is_set() and current_thread() is not caller:
+            assert signed_in.wait(2)
+        return SimpleNamespace(confirmed=signed_in.is_set(), reason=None if signed_in.is_set() else "signed out")
+
+    repair = provider_health.login_completed
+
+    def record_repair(*args, **kwargs):
+        repair(*args, **kwargs)
+        repaired.set()
+
+    def complete_login(*args, **kwargs):
+        signed_in.set()
+        assert repaired.wait(2)
+        assert provider_health.check("antigravity", installed=False).ok
+        return 0, ""
+
+    monkeypatch.setattr(providers, "_agy_probe", probe)
+    monkeypatch.setattr(provider_health, "login_completed", record_repair)
+    provider_health.record_credentials_refused("antigravity",
+                                               login_home=provider_health.credential_home("antigravity", os.environ))
+    picker.run_provider_login("antigravity", run=lambda *a, **kw: (0, ""))
+    assert provider_health.check("antigravity", installed=False).state == provider_health.REFUSED
+    started.set()
+    picker.run_provider_login("antigravity", run=complete_login)
+    assert provider_health.check("antigravity", installed=False).ok
+
+
+def test_opencode_login_repairs_a_pane_with_unrelated_cloud_settings(db, repo, monkeypatch, no_pane):
+    from brindle import picker, provider_health
+
+    profile = repo / ".brindle" / "agents" / "open-worker.md"
+    profile.parent.mkdir(parents=True, exist_ok=True)
+    profile.write_text("---\nname: open-worker\nprovider: opencode\n---\nWork.\n")
+    ws = Workspace("ws-opencode", str(repo), "main", "main", "main", "main", str(repo), 20000, "tmux-open", 0)
+    db.add_workspace(ws)
+    monkeypatch.setattr(agents, "_inherited_environment", lambda _: {"AWS_REGION": "us-east-1"})
+    worker = agents.spawn(db, ws, "open-worker", mode="assign")
+    agents._record_credential_launch(db, worker, ws, None)
+    agents._keep_off_failed_route(db, worker, is_auth=True)
+
+    home = worker.config_home
+    assert home
+    assert provider_health.check("opencode", installed=False, config_home=home).state == provider_health.REFUSED
+    auth_file = repo / "data" / "opencode" / "auth.json"
+
+    def complete_login(*args, **kwargs):
+        auth_file.parent.mkdir(parents=True)
+        auth_file.write_text("{}")
+        return 0, ""
+
+    picker.run_provider_login("opencode", run=complete_login,
+                              env={**os.environ, "OPENCODE_CONFIG_DIR": home, "XDG_DATA_HOME": str(repo / "data")})
+    assert provider_health.check("opencode", installed=False, config_home=home).ok
 
 
 def test_paused_session_continue_clears_credential_block_and_resumes_autopilot_drive(db, repo, monkeypatch, no_pane):

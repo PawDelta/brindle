@@ -2850,12 +2850,12 @@ def codex_subscription_limits(owner: tuple[str, str]) -> dict | None:
         server.close()
 
 
-def codex_chatgpt_login() -> bool:
+def codex_chatgpt_login(env: Mapping[str, str] | None = None) -> bool:
     """Whether Codex is signed in with ChatGPT (``auth_mode: "chatgpt"`` in its
     auth.json). Only that one field is kept; the tokens beside it are never
     read out or printed."""
     try:
-        with open(codex_auth_path()) as f:
+        with open(codex_auth_path(env)) as f:
             data = json.load(f)
     except (OSError, ValueError):
         return False

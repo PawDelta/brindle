@@ -1240,7 +1240,8 @@ def _unavailable(name: str, cfg: RepoConfig, repo_root: str, gate=None,
     # Use the same provider availability check as reviewer routing.
     model = resolved[1] if resolved else effective_profile_model(p, library) or None
     health = provider_health.check(p.provider, model=model,
-                                   profile=name, repo_root=repo_root, env=p.env, auth=p.auth, installed=bool(cli))
+                                   profile=name, repo_root=repo_root, env=p.env, auth=p.auth, installed=bool(cli),
+                                   config_home=agent.config_home if agent is not None and agent.provider == p.provider else None)
     if health.state == provider_health.SIGNED_OUT:
         return f"{cli} isn't signed in, skipped {name}"
     if health.state == provider_health.NOT_INSTALLED:
