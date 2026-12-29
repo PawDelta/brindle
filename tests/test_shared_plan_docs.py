@@ -2491,7 +2491,8 @@ def _lose_reply(backend, monkeypatch, key):
 
 
 @pytest.mark.parametrize("finisher", [
-    "restart",
+    pytest.param("restart", marks=pytest.mark.variant(
+        "recovery must take the draft the Library already opened: a second POST, or none found, would lose the answer")),
     pytest.param("press", marks=pytest.mark.variant("a second press must not open a second draft or drop the first note")),
 ])
 def test_an_accept_whose_library_reply_was_lost_is_finished_once_with_its_note(
