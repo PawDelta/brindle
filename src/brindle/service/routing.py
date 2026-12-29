@@ -404,8 +404,7 @@ class RoutingPreview:
             result.order.insert(0, lead)
         if decision is not None:
             original = result.first
-            deferred = candidates.deferred_claude(self.db, self.library, cfg)
-            result.order.sort(key=deferred.__contains__)
+            result.order.sort(key=candidates.deferred.__contains__)
             decision["token_saving"] = original != result.first
         return result, candidates.pins
 

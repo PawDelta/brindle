@@ -5,12 +5,12 @@ import { NetworkButton } from "./connect/NetworkButton";
 import { connectedLoginAccount, type ConnectSnapshot } from "./connect/officialConnect";
 import { PageHeader } from "../components/PageHeader";
 import { EmailPane, EmailSection, useEmail, type EmailSelection } from "./email/EmailAccounts";
-import { ChevronDownIcon, PlusIcon } from "../components/icons";
+import { ChevronDownIcon } from "../components/icons";
 import { PauseIcon } from "./setup/controls";
 import { ArrowUpRightIcon, DialIcon, FilterIcon, ListeningIcon, MessageIcon, PeopleIcon, PostIcon, ReplyIcon, SearchGlyph, StatsIcon, VoiceIcon } from "./icons";
 import type { MediaAccount, Platform } from "./types";
 import { PLATFORM_NAMES } from "./types";
-import { button, CARD, EMPTY, PAGE_HEAD, PersonFace, PlatformMark, quiet, SectionHead, WorkspaceLogo } from "./parts";
+import { button, CARD, EMPTY, LIST, PAGE_HEAD, PersonFace, PlatformMark, quiet, rowTone, SectionHead, Status, WorkspaceLogo } from "./parts";
 import type { ComponentType } from "react";
 
 /* Accounts: every account that can be posted from, grouped by platform, with a search, a platform filter,
@@ -18,7 +18,7 @@ import type { ComponentType } from "react";
 
 const ALL = "all";
 /* The search and the filter. */
-const FIELD = "min-h-[42px] w-full rounded-xl border border-line-strong bg-[var(--card)] px-3.5 py-2 text-sm leading-5 text-ink placeholder:text-ink-3 focus:border-ink-3 focus:outline-none";
+const FIELD = "min-h-[var(--m-h-lg)] w-full rounded-[var(--m-r-sm)] border border-line-strong bg-transparent px-3 py-1.5 text-sm leading-5 text-ink placeholder:text-ink-3 focus:border-ink-3 focus:outline-none";
 type Filter = Platform | typeof ALL;
 
 /* A brand's account wears the workspace's logo, a person's profile their own face; the platform is the badge
@@ -48,7 +48,7 @@ function AccountRow({ account, selected, reveal, onSelect }: { account: MediaAcc
         type="button"
         onClick={onSelect}
         aria-current={selected || undefined}
-        className={`grid w-full grid-cols-[28px_minmax(0,1fr)_112px] items-center min-[1280px]:grid-cols-[28px_minmax(0,1fr)_92px_112px] gap-x-[14px] rounded-2xl px-3 py-2 text-left ${selected ? "bg-[var(--m-selected-row)]" : "hover:bg-[var(--m-hover)]"}`}
+        className={`grid w-full grid-cols-[28px_minmax(0,1fr)_112px] items-center min-[1280px]:grid-cols-[28px_minmax(0,1fr)_92px_112px] gap-x-[14px] py-2.5 text-left ${rowTone(selected)}`}
       >
         <Avatar account={account} size={28} />
         <span className="min-w-0">
@@ -62,18 +62,19 @@ function AccountRow({ account, selected, reveal, onSelect }: { account: MediaAcc
   );
 }
 
-/* What sits at a row's end, in a slot of its own: a green dot, or the one thing to do about it. */
+/* What sits at a row's end, in a slot of its own: a green dot, or its state as a dot and plain words. */
 function Trailing({ account }: { account: MediaAccount }) {
   const slot = "flex justify-end";
+  const hollow = "border border-ink-3";
   if (account.state === "reconnect")
-    return <span className={`${slot} whitespace-nowrap text-sm text-sap`}>Needs sign-in</span>;
+    return <span className={slot}><Status tone="bg-sap" className="!text-sap">Needs sign-in</Status></span>;
   if (account.state === "paused")
-    return <span className={slot}><span data-state="paused" className="flex items-center gap-2 whitespace-nowrap text-sm text-ink-2"><PauseIcon size={13} />Paused</span></span>;
-  if (account.state === "not-connected") return <span className={`${slot} whitespace-nowrap text-sm text-ink-2`}>Not connected</span>;
-  if (account.state === "unknown") return <span className={`${slot} whitespace-nowrap text-sm text-ink-2`}>Connection unknown</span>;
-  if (account.state === "invited") return <span className={`${slot} whitespace-nowrap text-sm text-ink-3`}>Invite sent</span>;
+    return <span className={slot}><span data-state="paused" className="flex items-center gap-1.5 whitespace-nowrap text-[13px] text-ink-2"><PauseIcon size={13} />Paused</span></span>;
+  if (account.state === "not-connected") return <span className={slot}><Status tone={hollow}>Not connected</Status></span>;
+  if (account.state === "unknown") return <span className={slot}><Status tone={hollow}>Connection unknown</Status></span>;
+  if (account.state === "invited") return <span className={slot}><Status tone={hollow} className="!text-ink-3">Invite sent</Status></span>;
   return (
-    <span className={`${slot} pr-1`}>
+    <span className={slot}>
       <span data-state="connected" aria-label="Connected" className="size-1.5 rounded-full bg-pass" />
     </span>
   );
@@ -219,13 +220,13 @@ export function AccountsView({ accounts, engineAccounts, onAdd, onPause, focus, 
       <div className={PAGE_HEAD}>
         <PageHeader title="Accounts">
           <button type="button" className={button} onClick={onAdd}>
-            <PlusIcon size={14} /> Add account
+            Add account
           </button>
         </PageHeader>
       </div>
       {/* One row that may shrink to the pane (the lists scroll inside it), not one that grows to its content. */}
-      <div className="flex min-h-0 flex-1 flex-col overflow-y-auto min-[1280px]:grid min-[1280px]:grid-cols-[minmax(0,1fr)_minmax(0,1fr)] min-[1280px]:grid-rows-[minmax(0,1fr)] min-[1280px]:gap-x-6 min-[1280px]:overflow-hidden">
-        <div className="max-h-[360px] shrink-0 overflow-y-auto px-10 pb-s4 pt-2 min-[1280px]:max-h-none min-[1280px]:pr-0">
+      <div className="flex min-h-0 flex-1 flex-col overflow-y-auto min-[1280px]:grid min-[1280px]:grid-cols-[minmax(0,1fr)_minmax(0,1fr)] min-[1280px]:grid-rows-[minmax(0,1fr)] min-[1280px]:gap-x-3 min-[1280px]:overflow-hidden">
+        <div className="max-h-[360px] shrink-0 overflow-y-auto px-10 pb-s4 pt-2 min-[1280px]:max-h-none min-[1280px]:pr-3">
           <div className="flex gap-s1">
             <label className="relative min-w-0 flex-1">
               <span className="sr-only">Search accounts</span>
@@ -253,8 +254,8 @@ export function AccountsView({ accounts, engineAccounts, onAdd, onPause, focus, 
           {groups.length === 0 && <p data-empty className={`${EMPTY} mt-s3`}>{accounts.length ? "No account matches your search." : "No accounts yet. Add one to start posting."}</p>}
           {groups.map((g) => (
             <section key={g.name} aria-label={g.name} className="mt-s3">
-              <div className="pb-3"><SectionHead count={g.items.length}>{g.name}</SectionHead></div>
-              <ul className={`${CARD} space-y-0.5 p-2`}>
+              <div className="pb-2"><SectionHead count={g.items.length}>{g.name}</SectionHead></div>
+              <ul className={LIST}>
                 {g.items.map((a) => (
                   <AccountRow key={a.id} account={a} selected={a.id === selectedId && emailSel === null} reveal={a.id === focus ? visit ?? 0 : undefined} onSelect={() => { setSelectedId(a.id); setEmailSel(null); }} />
                 ))}

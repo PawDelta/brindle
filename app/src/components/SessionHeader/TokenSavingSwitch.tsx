@@ -2,7 +2,8 @@
    shared with its workers and only relevant when the daemon reports low quota. */
 
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
-import type { DaemonClient, SessionTokenSaving } from "../../api/client";
+import type { DaemonClient } from "../../api/client";
+import type { SessionTokenSavingDTO } from "../../api/schema";
 import { useUsage } from "../../store/usage";
 import { button } from "../ui";
 
@@ -14,7 +15,7 @@ export function TokenSavingSwitch({ client, root, onChanged, onFailed }: {
   onFailed(error: unknown): void;
 }) {
   const { usage } = useUsage();
-  const [value, setValue] = useState<SessionTokenSaving | null>(null);
+  const [value, setValue] = useState<SessionTokenSavingDTO | null>(null);
   const [saving, setSaving] = useState(false);
   const revision = useRef(0);
   const writing = useRef(false);
@@ -43,9 +44,8 @@ export function TokenSavingSwitch({ client, root, onChanged, onFailed }: {
     const write = ++revision.current;
     setSaving(true);
     try {
-      const next = scope === "manual"
-        ? await client.putSessionTokenSaving(root, true, !value.manual)
-        : await client.putSessionTokenSaving(root, !value.enabled);
+      const change = scope === "manual" ? { manual: !value.manual } : { enabled: !value.enabled };
+      const next = await client.putSessionTokenSaving(root, change);
       if (write !== revision.current) return;
       setValue(next);
       onChanged(scope, scope === "manual" ? !!next.manual : next.enabled);
@@ -63,7 +63,6 @@ export function TokenSavingSwitch({ client, root, onChanged, onFailed }: {
       type="button"
       role="switch"
       aria-checked={on}
-      aria-label={scope === "manual" ? "Save Claude for all sessions" : "Token saving for this session"}
       title={title}
       className={`${button} gap-[7px] font-medium ${on ? "border-line-strong bg-here text-ink" : "bg-surface-2 text-ink-2"}`}
       data-testid={scope === "manual" ? "save-claude" : "token-saving"}

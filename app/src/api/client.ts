@@ -84,6 +84,7 @@ import type {
   GoalDTO,
   InboxItemDTO,
   LibraryFolderDTO,
+  MediaAnalyticsDTO,
   MediaCustomerInsightsDTO,
   MediaDraftDTO,
   MediaLaunchPostActionDTO,
@@ -1770,8 +1771,6 @@ export interface Cost {
   total: CostBucket;
   by_model: Record<string, CostBucket>;
 }
-
-export type SessionTokenSaving = SessionTokenSavingDTO & { manual?: boolean };
 
 /* One quota window a provider reports (quota.Window): percent used, when it
    resets (epoch seconds), its length in minutes. `name` and `short` are the
@@ -4094,14 +4093,11 @@ export class DaemonClient {
 
   async sessionTokenSaving(root: string) {
     if (this.savingWrite) await this.savingWrite.catch(() => {});
-    return this.get<SessionTokenSaving>(`/sessions/${encodeURIComponent(root)}/token-saving`);
+    return this.get<SessionTokenSavingDTO>(`/sessions/${encodeURIComponent(root)}/token-saving`);
   }
 
-  async putSessionTokenSaving(root: string, enabled: boolean, manual?: boolean) {
-    const write = this.put<SessionTokenSaving>(
-      `/sessions/${encodeURIComponent(root)}/token-saving`,
-      manual === undefined ? { enabled } : { enabled: true, manual },
-    );
+  async putSessionTokenSaving(root: string, setting: { enabled: boolean } | { manual: boolean }) {
+    const write = this.put<SessionTokenSavingDTO>(`/sessions/${encodeURIComponent(root)}/token-saving`, setting);
     this.savingWrite = write;
     try {
       return await write;
@@ -4473,6 +4469,10 @@ export class DaemonClient {
 
   mediaInsights() {
     return this.get<MediaCustomerInsightsDTO>("/media/insights");
+  }
+
+  mediaAnalytics(range: { from: string; to: string; platform?: string }) {
+    return this.get<MediaAnalyticsDTO>("/media/analytics", range);
   }
 
   mediaResults(week?: string, delivery?: string) {
