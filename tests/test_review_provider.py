@@ -69,7 +69,13 @@ def test_review_routing_explains_missing_pin_and_uses_configured_fallback(db, wo
     assert name == "reviewer" and "retired-pin" in (why or "")
 
 
-@pytest.mark.parametrize("path", ["slots", "replacement", "fallback", "unscored"])
+@pytest.mark.parametrize("path", [
+    "slots",
+    pytest.param("replacement", marks=pytest.mark.variant(
+        "dead-reviewer replacement ranks Claude ahead of an available alternative independently of fallback pricing")),
+    "fallback",
+    "unscored",
+])
 def test_manual_saving_pipeline_reviewers(db, tmp_path, monkeypatch, path):
     from brindle import autopilot, gates
 
