@@ -1,29 +1,26 @@
-/* The Inbox's permission cards (design/inbox-permission-card.html): one
-   card for every request that needs a person, whoever holds it. A request
-   brindle's hook holds comes grouped by the daemon (GET /permissions/asks),
-   one card per kind and general form, decided at once for every request in
-   it (POST /permissions/asks/decide); a prompt only the agent's own window
-   can take is the same card with a note and a button to that window instead
-   of the choices. The card says who asks for what, in a `group › item` chip
-   (the capability group and subcategory the daemon's baseline named), why it
-   reached the person, and three actions: Deny, Allow once and Allow ▾
-   (this session, a duration, or always for the chip's group item, which
-   sets that subcategory's override: PUT /permissions/groups; an exact
-   request can still be saved as an action). The requests, the scope and the
-   rule sit under Details, collapsed. Above the cards, the stall banner: one
-   line, and a button to the first card. */
+/* What an opened permission row holds (InboxQueue.tsx draws the row itself,
+   in the one sorted queue). A request brindle's hook holds comes grouped by
+   the daemon (GET /permissions/asks), one row per kind and general form,
+   decided at once for every request in it (POST /permissions/asks/decide); a
+   prompt only the agent's own window can take has a note and a button to that
+   window instead of the choices. The body says who asks for what, in a
+   `group › item` chip (the capability group and subcategory the daemon's
+   baseline named), why it reached the person, and the answers as numbered
+   lines: Allow once, Deny and Allow ▾ (this session, a duration, or always for
+   the chip's group item, which sets that subcategory's override:
+   PUT /permissions/groups; an exact request can still be saved as an action).
+   The requests, the scope and the rule sit under Details, collapsed. */
 
-import { useCallback, useEffect, useReducer, useRef, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import type { AskDecide, DaemonClient } from "../../api/client";
 import { UNITS, covered, limitsText, minutesText, scopeWithin, splitMinutes, toMinutes, type Unit } from "../../api/permissions";
 import type { AskDTO, AskDecisionDTO, AskGroupDTO, AskResultDTO, InboxItemDTO, OrgControlViewDTO } from "../../api/schema";
 import { plain } from "../../api/wording";
 import { LoadingButton } from "../../components/LoadingButton";
-import { StateMark } from "../../components/StateMark";
-import { button, card, field, mainTone, quiet } from "../../components/ui";
+import { button, field } from "../../components/ui";
 import { formatAge } from "../../store/overview";
 import { BrindleAvatar } from "../../components/BrindleAvatar";
-import { askKey, describeItem, isSetAside, itemKey, permissionAnswer, permissionLine, seenAt, seenKey, setAsideRequests } from "./items";
+import { askKey, describeItem, itemKey, permissionAnswer, permissionLine } from "./items";
 import type { useInboxActions } from "./useInboxActions";
 
 const message = (e: unknown) => {
@@ -43,12 +40,12 @@ const ago = (since: number) => {
 const skippedText = (skipped: AskResultDTO[] | undefined) =>
   skipped?.length ? ` ${requests(skipped.length)} left waiting: ${skipped.map((s) => `${s.exact}${s.why ? ` (${s.why})` : ""}`).join(", ")}.` : "";
 
-/* The card's buttons: one size; Deny is quiet, Allow once secondary, Allow
-   the main action (ui.ts), each a LoadingButton while its answer is out. */
-const SHAPE = "min-h-8 gap-2 px-4";
-const BTN = SHAPE;
-const DENY = quiet;
+/* The answers are numbered lines (.iq-answer), each a LoadingButton while its
+   answer is out; BTN is what the menu and the window button use. */
+const BTN = "min-h-8 gap-2 px-4";
 const PLAIN = button;
+const ANSWER = "iq-answer";
+const key = (n: number, label: string) => <><kbd aria-hidden="true">{n}</kbd><span>{label}</span></>;
 const LINK = "text-xs text-ink underline underline-offset-2 disabled:opacity-50";
 
 const GROUP_NAMES: Record<string, string> = { files: "Files", shell: "Shell", git: "Git", network: "Network", mcp: "MCP" };
@@ -114,23 +111,11 @@ export function usePermissionAsks(client: DaemonClient, inbox: InboxItemDTO[]) {
   return { groups, loaded, reload, held };
 }
 
-export interface PermissionAsksProps {
-  requests?: Map<string, InboxItemDTO>;
-  client: DaemonClient;
-  groups: AskGroupDTO[];
-  /* askKeys of the requests not shown on this page before: their card is marked new. */
-  fresh?: Set<string>;
-  /* After a decision: the asks and the inbox read again. */
-  onDone(): void;
-  /* Settings › Permissions, with that rule's editor open (none: the unmatched setting). */
-  onOpenRule?(rule?: string): void;
-  sessionName?(root: string): string;
-  onOpenSession?(ask: AskDTO): void;
-}
-
 type Run = (work: () => Promise<string>) => Promise<void>;
 
-export function PermissionAsks({ client, groups, requests, fresh, onDone, onOpenRule, sessionName, onOpenSession }: PermissionAsksProps) {
+/* The decisions on held requests: one at a time across every row, and what the last one did. `onDone`
+   reads the asks and the inbox again. */
+export function useAskDecisions(onDone: () => void) {
   const [busy, setBusy] = useState(false);
   const [said, setSaid] = useState<{ text: string; failed?: boolean } | null>(null);
   const inflight = useRef(false);
@@ -149,24 +134,34 @@ export function PermissionAsks({ client, groups, requests, fresh, onDone, onOpen
       onDone();
     }
   };
-  if (groups.length === 0 && !said) return null;
-  return (
-    <section className="flex flex-col gap-s1" aria-label="Permissions waiting">
-      {groups.length > 0 && <StallBanner groups={groups} />}
-      {said && (
-        <p role={said.failed ? "alert" : "status"} className={`rounded-md px-s2 py-s1 text-[12.5px] ${said.failed ? "bg-surface-2 text-fail" : "bg-pass-soft text-pass"}`} data-testid="permission-resolution">
-          {said.text}
-        </p>
-      )}
-      {groups.map((g) => (
-        <AskCard key={g.key} client={client} g={g} groups={groups} isNew={!!fresh && g.items.some((a) => fresh.has(askKey(a)))} busy={busy} run={run} onOpenRule={onOpenRule}
-          sessions={[...new Map(g.items.map((ask) => [ask.root_id, ask])).values()].map((ask) => <PermissionSession key={ask.root_id}
-            repo={ask.repo.split(/[\\/]/).pop()} items={g.items.filter((a) => a.root_id === ask.root_id)
-              .flatMap((a) => requests?.get(askKey(a)) ?? [])}
-            title={sessionName?.(ask.root_id) ?? `Untitled session · ${ask.root_id.slice(-8)}`} onOpen={onOpenSession && (() => onOpenSession(ask))} />)} />
-      ))}
-    </section>
+  const resolution = said && (
+    <p role={said.failed ? "alert" : "status"} className={`rounded-md px-s2 py-s1 text-[12.5px] ${said.failed ? "bg-surface-2 text-fail" : "bg-pass-soft text-pass"}`} data-testid="permission-resolution">
+      {said.text}
+    </p>
   );
+  return { busy, run, resolution };
+}
+
+export interface AskBodyProps {
+  client: DaemonClient;
+  g: AskGroupDTO;
+  groups: AskGroupDTO[];
+  /* The inbox items of held requests, by askKey: their session's context. */
+  requests: Map<string, InboxItemDTO>;
+  decisions: ReturnType<typeof useAskDecisions>;
+  /* Settings › Permissions, with that rule's editor open (none: the unmatched setting). */
+  onOpenRule?(rule?: string): void;
+  sessionName(root: string): string;
+  onOpenSession?(ask: AskDTO): void;
+}
+
+/* One group's opened row. */
+export function AskBody({ client, g, groups, requests, decisions, onOpenRule, sessionName, onOpenSession }: AskBodyProps) {
+  return <AskCard key={g.key} client={client} g={g} groups={groups} busy={decisions.busy} run={decisions.run} onOpenRule={onOpenRule}
+    sessions={[...new Map(g.items.map((ask) => [ask.root_id, ask])).values()].map((ask) => <PermissionSession key={ask.root_id}
+      repo={ask.repo.split(/[\\/]/).pop()} items={g.items.filter((a) => a.root_id === ask.root_id)
+        .flatMap((a) => requests.get(askKey(a)) ?? [])}
+      title={sessionName(ask.root_id)} onOpen={onOpenSession && (() => onOpenSession(ask))} />)} />;
 }
 
 /* What a decision did, in a line. */
@@ -190,19 +185,14 @@ function decided(g: AskGroupDTO, got: AskDecisionDTO, duration: string): string 
   }
 }
 
-/* The one permission card: who asks for what, its chip, why it reached the person, the actions it is
-   given, and the details collapsed. */
-export function PermissionCard({ label, source, isNew, id, dataKey, who, what, chip, age, why, note, details, sessions, children }: {
+/* Who asks for what, its chip, why it reached the person, the answers it is given, and the details
+   collapsed. The row above (InboxQueue.tsx) has the headline and age. */
+function PermissionCard({ label, source, who, what, chip, why, note, details, sessions, children }: {
   label: string;
   source: "hook" | "window";
-  /* Not shown on this page before: marked "new" and briefly highlighted. */
-  isNew?: boolean;
-  id?: string;
-  dataKey?: string;
   who: ReactNode;
   what: ReactNode;
   chip: string | null;
-  age: string;
   why: ReactNode;
   note?: ReactNode;
   details: ReactNode;
@@ -210,37 +200,16 @@ export function PermissionCard({ label, source, isNew, id, dataKey, who, what, c
   children?: ReactNode;
 }) {
   return (
-    <article id={id} tabIndex={-1} aria-label={label} data-testid="permission-card" data-source={source} data-key={dataKey} data-new={isNew || undefined} className={`${isNew ? "inbox-new " : ""}${card} relative flex scroll-mt-s3 flex-col gap-s1 rounded-md bg-here-block py-s2 pl-5 pr-4 outline-none focus:ring-2 focus:ring-ink`}
-      onKeyDown={(event) => {
-        if (event.defaultPrevented || event.repeat || event.metaKey || event.ctrlKey || event.altKey || !["1", "2"].includes(event.key)) return;
-        if ((event.target as HTMLElement).closest("input, textarea, select, [contenteditable=true], [role=menu]")) return;
-        const answer = event.currentTarget.querySelector<HTMLButtonElement>(`[data-answer-key="${event.key}"]:enabled`);
-        if (!answer) return;
-        event.preventDefault();
-        answer.click();
-      }}>
-      <div className="flex items-start justify-between gap-3">
-        <div className="min-w-0">
-          <h3 className="text-[15px] font-semibold leading-[1.4]">
-            {isNew && <span className="mr-2 rounded-full bg-here px-1.5 align-middle text-[10px] font-semibold leading-4 text-ink" data-testid="new-mark">new</span>}
-            {who} <span className="font-normal text-ink-2">{what}</span>
-          </h3>
-          {chip && (
-            <span className="mt-2 inline-flex items-center text-xs text-ink-2" data-testid="permission-chip">
-              {chip}
-            </span>
-          )}
-        </div>
-        <span className="whitespace-nowrap pt-0.5 text-xs text-ink-3">{age}</span>
-      </div>
-      {sessions && <div className="flex flex-wrap gap-2 text-xs text-ink-2">{sessions}</div>}
-      <p className="flex items-center gap-2 text-[13px] text-ink-2" data-testid="permission-why">
-        <StateMark mark="needs" label="Needs you" />
-        <span className="text-ink">{why}</span>
+    <article tabIndex={-1} aria-label={label} data-testid="permission-card" data-source={source} className="flex scroll-mt-s3 flex-col gap-s1 outline-none">
+      <p>
+        {who} <span>{what}</span>
       </p>
+      {chip && <span className="text-xs text-ink-2" data-testid="permission-chip">{chip}</span>}
+      <p data-testid="permission-why">{why}</p>
+      {sessions && <div className="flex flex-wrap gap-2 text-xs text-ink-2">{sessions}</div>}
       {note}
       {children}
-      <details className="border-t border-line pt-2 text-xs text-ink-3">
+      <details className="text-xs text-ink-3">
         <summary className="cursor-pointer text-ink-3 hover:text-ink">Details</summary>
         <div className="mt-2 flex flex-col gap-2">{details}</div>
       </details>
@@ -248,46 +217,21 @@ export function PermissionCard({ label, source, isNew, id, dataKey, who, what, c
   );
 }
 
-/* mock.html's Later: a request set aside, neither answered nor lost. It stays listed and counted, and
-   Answer now brings its answers back. */
-function useSetAside(keys: string[]): [boolean, (aside: boolean) => void] {
-  const [, drawn] = useReducer((n: number) => n + 1, 0);
-  return [isSetAside(keys), (aside) => { setAsideRequests(keys, aside); drawn(); }];
-}
-
-function Later({ onClick }: { onClick(): void }) {
-  return (
-    <button type="button" className={`${quiet} ml-s2 text-xs`} title="Set it aside. It stays here and in your Inbox, still needs you." onClick={onClick}>
-      Later
-    </button>
-  );
-}
-
-function SetAside({ who, onBack }: { who: ReactNode; onBack(): void }) {
-  return (
-    <div className="mt-1 flex flex-wrap items-center justify-end gap-2" data-testid="permission-aside">
-      <span className="text-[13px] text-ink-2">Set aside · still needs you</span>
-      <button type="button" className={`${BTN} ${PLAIN}`} onClick={onBack}>Answer now</button>
-      <span className="basis-full text-right text-xs text-ink-3">{who} carries on with what it can. The request stays in your Inbox and stays counted.</span>
-    </div>
-  );
-}
-
-/* Allow ▾: the Allow button, and the other ways to allow in a menu. */
+/* Allow ▾: the Allow line, and the other ways to allow in a menu. */
 function AllowSplit({ label, disabled, busy, onPrimary, children }: { label: string; disabled: boolean; busy?: boolean; /* none: Allow only opens the menu */ onPrimary?(): unknown; children(): ReactNode }) {
   const [open, setOpen] = useState(false);
   const close = () => setOpen(false);
   return (
-    <div className="relative inline-flex" onKeyDown={(e) => e.key === "Escape" && close()}>
-      <LoadingButton className={`${SHAPE} ${mainTone} rounded-r-none border-r-0`} busy={busy} disabled={disabled} onClick={onPrimary ?? (() => setOpen((o) => !o))}>
-        {label}
+    <div className="relative flex items-center gap-1" onKeyDown={(e) => e.key === "Escape" && close()}>
+      <LoadingButton className={ANSWER} data-answer-key="3" busy={busy} disabled={disabled} onClick={onPrimary ?? (() => setOpen((o) => !o))}>
+        {key(3, label)}
       </LoadingButton>
-      <button type="button" className={`${SHAPE} ${mainTone} min-w-8 rounded-l-none px-2.5`} disabled={disabled} aria-haspopup="menu" aria-expanded={open} aria-label="More ways to allow" onClick={() => setOpen((o) => !o)}>
+      <button type="button" className="btn btn-quiet min-w-8 px-2" disabled={disabled} aria-haspopup="menu" aria-expanded={open} aria-label="More ways to allow" onClick={() => setOpen((o) => !o)}>
         ▾
       </button>
       {open && (
         // An item closes the menu once it has run, unless it only opens more of it (`keep`).
-        <div role="menu" aria-label="Allow" className="absolute right-0 top-[calc(100%+6px)] z-20 flex min-w-72 flex-col rounded-lg border border-line-strong bg-surface p-1 shadow-lg" onClick={(e) => (e.target as HTMLElement).closest("[role=menuitem]:not([data-keep]), [data-close]") && close()}>
+        <div role="menu" aria-label="Allow" className="absolute left-0 top-[calc(100%+6px)] z-20 flex min-w-72 flex-col rounded-lg border border-line-strong bg-surface p-1 shadow-lg" onClick={(e) => (e.target as HTMLElement).closest("[role=menuitem]:not([data-keep]), [data-close]") && close()}>
           {children()}
         </div>
       )}
@@ -324,7 +268,7 @@ function PermissionSession({ title, repo, items, onOpen }: { title: string; repo
   </span>;
 }
 
-function AskCard({ client, g, groups, isNew, busy, run, onOpenRule, sessions }: { client: DaemonClient; g: AskGroupDTO; groups: AskGroupDTO[]; isNew: boolean; busy: boolean; run: Run; onOpenRule?(rule?: string): void; sessions: ReactNode }) {
+function AskCard({ client, g, groups, busy, run, onOpenRule, sessions }: { client: DaemonClient; g: AskGroupDTO; groups: AskGroupDTO[]; busy: boolean; run: Run; onOpenRule?(rule?: string): void; sessions: ReactNode }) {
   const fits = (value: string) => {
     const candidate = g.scopes.find((s) => s.value === value);
     return !!candidate && (candidate.modes != null ? candidate.modes.length > 0 : scopeWithin(candidate, g.limits));
@@ -353,7 +297,6 @@ function AskCard({ client, g, groups, isNew, busy, run, onOpenRule, sessions }: 
   const subject = g.title.replace(/^Allow /, "").replace(/\?$/, "");
   const hasRoot = g.items.some((a) => a.agent_id === a.root_id);
   const names = [...new Set(g.items.filter((a) => a.agent_id !== a.root_id).map((a) => a.worker || a.agent_id))];
-  const [aside, setAside] = useSetAside(g.items.map(askKey));
 
   const decide = (mode: AskDecide["mode"], inMinutes = minutes, forScope = picked.value) => {
     if (mode === "timed" && !(inMinutes > 0)) return setHelp("Choose a valid positive duration.");
@@ -380,17 +323,16 @@ function AskCard({ client, g, groups, isNew, busy, run, onOpenRule, sessions }: 
     <PermissionCard
       label={g.title}
       source="hook"
-      isNew={isNew}
-      id={`ask-${g.key}`}
-      dataKey={g.key}
       sessions={<>{sessions}
         <ul className="flex w-full flex-col gap-1 break-words" aria-label="Requests">
           {g.items.map((a) => (
-            <li key={askKey(a)}>
-              <code className="whitespace-pre-wrap font-mono">{a.exact}</code>{" "}
-              <small className="text-ink-3">
-                · {a.agent_id === a.root_id ? "brindle" : a.worker || a.agent_id} · {ago(a.waiting_since)}
-              </small>
+            <li key={askKey(a)} className="iq-cmd">
+              <span>
+                <code className="font-mono">{a.exact}</code>{" "}
+                <small className="text-ink-3">
+                  · {a.agent_id === a.root_id ? "brindle" : a.worker || a.agent_id} · {ago(a.waiting_since)}
+                </small>
+              </span>
             </li>
           ))}
         </ul>
@@ -398,7 +340,6 @@ function AskCard({ client, g, groups, isNew, busy, run, onOpenRule, sessions }: 
       who={<>{hasRoot && <span className="inline-flex items-center gap-1 align-middle"><BrindleAvatar small />brindle</span>}{hasRoot && names.length > 0 && ", "}{names.join(", ")}</>}
       what={`asks to allow ${subject}`}
       chip={slot?.label ?? null}
-      age={`waiting ${ago(Math.min(...g.items.map((a) => a.waiting_since))).replace(/ ago$/, "")}`}
       note={g.save_reason}
       why={
         g.org ? (
@@ -445,18 +386,16 @@ function AskCard({ client, g, groups, isNew, busy, run, onOpenRule, sessions }: 
         </>
       }
     >
-      {aside ? <SetAside who={names.length ? names.join(", ") : "brindle"} onBack={() => setAside(false)} /> : (
-      <div className="mt-1 flex flex-wrap items-center justify-end gap-2">
       {modes.length > 0 && (
-        <div className="flex flex-wrap items-center justify-end gap-2" role="group" aria-label="Decision">
-          {modes.includes("deny") && (
-            <LoadingButton className={`${BTN} ${DENY}`} data-answer-key="2" disabled={busy} onClick={() => decide("deny")}>
-              Deny
+        <div className="iq-answers" role="group" aria-label="Decision">
+          {modes.includes("once") && (
+            <LoadingButton className={ANSWER} data-answer-key="1" disabled={busy} onClick={() => decide("once")}>
+              {key(1, "Allow once")}
             </LoadingButton>
           )}
-          {modes.includes("once") && (
-            <LoadingButton className={`${BTN} ${PLAIN}`} data-answer-key="1" disabled={busy} onClick={() => decide("once")}>
-              Allow once
+          {modes.includes("deny") && (
+            <LoadingButton className={ANSWER} data-answer-key="2" disabled={busy} onClick={() => decide("deny")}>
+              {key(2, "Deny")}
             </LoadingButton>
           )}
           {allowable && (
@@ -489,10 +428,7 @@ function AskCard({ client, g, groups, isNew, busy, run, onOpenRule, sessions }: 
           )}
         </div>
       )}
-      <Later onClick={() => setAside(true)} />
-      </div>
-      )}
-      {!aside && unchecked && onOpenRule && (
+      {unchecked && onOpenRule && (
         <button type="button" className={`${LINK} self-end`} onClick={() => onOpenRule("unchecked-commands")}>
           Stop asking for these…
         </button>
@@ -508,7 +444,7 @@ function AskCard({ client, g, groups, isNew, busy, run, onOpenRule, sessions }: 
 
 /* A permission /inbox lists as an item of its own: a prompt only the agent's window can take (a note, and the
    way to that window), or a hold brindle's hook has no group for (the provider's own choices). */
-export function PermissionItemCard({ item, isNew, actions, who, isRoot, onGo, sessionTitle, repoName, onOpenSession }: { item: InboxItemDTO; isNew?: boolean; actions: ReturnType<typeof useInboxActions>; who: string; isRoot?: boolean; onGo?(): void; sessionTitle?: string | null; repoName?: string | null; onOpenSession?(): void }) {
+export function PermissionItemCard({ item, actions, who, isRoot, onGo, sessionTitle, repoName, onOpenSession }: { item: InboxItemDTO; actions: ReturnType<typeof useInboxActions>; who: string; isRoot?: boolean; onGo?(): void; sessionTitle?: string | null; repoName?: string | null; onOpenSession?(): void }) {
   const p = item.permission;
   const line = permissionLine(item);
   const choices = p?.terminal ? [] : (p?.choices ?? []);
@@ -526,13 +462,10 @@ export function PermissionItemCard({ item, isNew, actions, who, isRoot, onGo, se
   const session = more.find((c) => c.choice.includes("session"));
   const sent = actions.notes[itemKey(item)];
   const window = choices.length === 0;
-  const age = formatAge((Date.now() - seenAt(item)) / 1000);
-  const [aside, setAside] = useSetAside([seenKey(item)]);
   return (
     <PermissionCard
       label={`${who} permission`}
       source={window ? "window" : "hook"}
-      isNew={isNew}
       sessions={sessionTitle && <PermissionSession title={sessionTitle} repo={repoName} items={[item]} onOpen={onOpenSession} />}
       who={isRoot ? <span className="inline-flex items-center gap-1 align-middle"><BrindleAvatar small />{who}</span> : who}
       what={
@@ -541,11 +474,10 @@ export function PermissionItemCard({ item, isNew, actions, who, isRoot, onGo, se
         ) : window ? (
           <>asks: <span className="whitespace-pre-wrap break-words">{line.whole}</span></>
         ) : (
-          <>wants to run <code className="font-mono text-[13px]">{line.code ?? line.whole}</code></>
+          <>wants to run <code className="iq-cmd"><span>{line.code ?? line.whole}</span></code></>
         )
       }
       chip={window ? "Agent prompt" : null}
-      age={`waiting ${age}`}
       why={window ? (p?.terminal ?? "Brindle can't answer this one: it is a question for the agent itself") : (item.reason || "Held by brindle")}
       note={
         <>
@@ -572,18 +504,16 @@ export function PermissionItemCard({ item, isNew, actions, who, isRoot, onGo, se
         </>
       }
     >
-      {aside ? <SetAside who={who} onBack={() => setAside(false)} /> : (
-      <div className="mt-1 flex flex-wrap items-center justify-end gap-2">
       {!window && (
-        <div className="flex flex-wrap items-center justify-end gap-2" role="group" aria-label="Decision">
-          {deny && (
-            <LoadingButton className={`${BTN} ${DENY}`} data-answer-key="2" busy={busy && answering === deny.choice} disabled={busy} title={deny.rule ?? undefined} onClick={() => answer(deny.choice)}>
-              Deny
+        <div className="iq-answers" role="group" aria-label="Decision">
+          {once && (
+            <LoadingButton className={ANSWER} data-answer-key="1" busy={busy && answering === once.choice} disabled={busy} title={once.rule ?? undefined} onClick={() => answer(once.choice)}>
+              {key(1, "Allow once")}
             </LoadingButton>
           )}
-          {once && (
-            <LoadingButton className={`${BTN} ${PLAIN}`} data-answer-key="1" busy={busy && answering === once.choice} disabled={busy} title={once.rule ?? undefined} onClick={() => answer(once.choice)}>
-              Allow once
+          {deny && (
+            <LoadingButton className={ANSWER} data-answer-key="2" busy={busy && answering === deny.choice} disabled={busy} title={deny.rule ?? undefined} onClick={() => answer(deny.choice)}>
+              {key(2, "Deny")}
             </LoadingButton>
           )}
           {more.length > 0 && (
@@ -593,32 +523,6 @@ export function PermissionItemCard({ item, isNew, actions, who, isRoot, onGo, se
           )}
         </div>
       )}
-      <Later onClick={() => setAside(true)} />
-      </div>
-      )}
     </PermissionCard>
-  );
-}
-
-/* The stall banner: one line, and the way to the first card. The cards carry every action. */
-function StallBanner({ groups }: { groups: AskGroupDTO[] }) {
-  const items = groups.flatMap((g) => g.items);
-  const review = () => {
-    const el = document.getElementById(`ask-${groups[0].key}`);
-    el?.scrollIntoView?.({ behavior: "smooth", block: "start" });
-    el?.focus();
-  };
-  return (
-    <div className="flex items-center gap-2 rounded-lg border border-line bg-here-block py-1.5 pl-3 pr-2 text-[13px]" role="status" data-testid="stall-notice">
-      <span className="text-ink" aria-hidden>
-        ●
-      </span>
-      <span>
-        <strong className="font-medium">{workers(distinct(items))} waiting</strong> · {requests(items.length)} in {groups.length} item{groups.length === 1 ? "" : "s"}
-      </span>
-      <button type="button" className="ml-auto rounded-md px-2 py-0.5 text-ink underline underline-offset-2 hover:bg-surface-2" onClick={review}>
-        Review all
-      </button>
-    </div>
   );
 }

@@ -25,7 +25,7 @@ export function partOf(item: InboxItemDTO): Part {
 }
 
 const STOPPED_KINDS = [
-  "question", "paused", "waiting", "handover", "provider_switch", "credentials", "login", "setup", "plan_paused",
+  "permission", "question", "paused", "waiting", "handover", "provider_switch", "credentials", "login", "setup", "plan_paused", "failed", "merge_failed",
 ];
 
 /* A waiting chat row can also be a request for new work. Only permissions and
@@ -117,17 +117,19 @@ export function rowsOf(items: InboxItemDTO[], part: Part, prefs?: ChatPrefs | nu
   for (const item of ordered) {
     const group = item.kind === "shared_doc_comment" ? `thread:${item.doc ?? ""}`
       : item.kind === "review_requested" && personKey(item) ? `asks:${personKey(item)}`
-      : item.kind === "org_notice" ? "notices" : null;
+      : item.kind === "org_notice" ? "notices"
+      // A held request's item_key names its group first (InboxScreen.tsx).
+      : item.kind === "permission" && !item.chat && item.item_key ? item.item_key.split("\n")[0] : null;
     const found = group ? byGroup.get(group) : undefined;
     if (found) {
       found.items.push(item);
       continue;
     }
-    const row: Row = { key: itemKey(item), part, kind: item.kind, items: [item] };
+    const row: Row = { key: item.kind === "permission" && group ? group : itemKey(item), part, kind: item.kind, items: [item] };
     rows.push(row);
     if (group) byGroup.set(group, row);
   }
-  for (const row of rows) if (row.items.length > 1 && row.kind !== "shared_doc_comment") row.key = `group:${row.kind}:${personKey(row.items[0])}`;
+  for (const row of rows) if (row.items.length > 1 && row.kind !== "shared_doc_comment" && row.kind !== "permission") row.key = `group:${row.kind}:${personKey(row.items[0])}`;
   return rows;
 }
 
@@ -158,10 +160,9 @@ export const TABS_FROM = 8;
 export function ageOf(ms: number): string {
   const s = Math.max(0, ms / 1000);
   if (s < 60) return "just now";
-  if (s < 3600) return `${Math.floor(s / 60)} min`;
-  if (s < 86400) return `${Math.floor(s / 3600)} h`;
-  if (s < 2 * 86400) return "yesterday";
-  return `${Math.floor(s / 86400)} d`;
+  if (s < 3600) return `${Math.floor(s / 60)}m`;
+  if (s < 86400) return `${Math.floor(s / 3600)}h`;
+  return `${Math.floor(s / 86400)}d`;
 }
 
 /* An agent's wait past thirty minutes: its age turns orange. */
@@ -265,6 +266,17 @@ export function setAside(row: Row, until: number, sig?: string) {
     for (const item of row.items) later[itemKey(item)] = { until, rowKey: row.key };
   }
   save({ ...t, later });
+}
+
+/* A permission prompt that left the inbox was answered: the next one under its key (a window prompt has no
+   request id) starts neither set aside nor done. `live`: the inbox's item keys. */
+export function forgetAnswered(live: Iterable<string>) {
+  const t = triageState();
+  const keep = new Set(live);
+  const gone = (key: string) => key.startsWith("permission:") && !keep.has(key);
+  if (![...Object.keys(t.later), ...Object.keys(t.cleared)].some(gone)) return;
+  const kept = <T,>(entries: Record<string, T>) => Object.fromEntries(Object.entries(entries).filter(([key]) => !gone(key)));
+  save({ ...t, later: kept(t.later), cleared: kept(t.cleared) });
 }
 
 export function clearRow(key: string, sig: string) {
