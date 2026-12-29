@@ -460,18 +460,16 @@ def _applying_refusals(provider: str, env, auth, config_home, credential) -> dic
             env, auth, keys, home = credential()
         except Exception:  # noqa: BLE001 - unknown is not a different credential
             log.debug("brindle: couldn't resolve %s's credential", provider, exc_info=True)
-    base = credential_route(provider, env, auth, config_home)
-    # Where a refusal with no recorded credential may be: this route, or as it
-    # was hashed before OpenCode's data folder was part of the home.
-    unrecorded = {base, credential_route(provider, env, auth, config_home,
-                                         home=_config_home(provider, env or {}, config_home))}
-    route = credential_route(provider, env, auth, config_home, keys, home) if home else None
+    # Each hash also as it was made before OpenCode's data folder was part of the home.
+    legacy = _config_home(provider, env or {}, config_home)
+    bases = {credential_route(provider, env, auth, config_home, home=h) for h in (None, legacy)}
+    routes = {credential_route(provider, env, auth, config_home, keys, h) for h in (home, legacy)} if home else None
 
     def applies(at: str, record) -> bool:
         recorded = record.get("base") if isinstance(record, dict) else None
-        if not recorded:
-            return at in unrecorded
-        return at == route if route else base in (at, recorded)
+        if not recorded:        # no credential recorded: any on this route
+            return at in bases
+        return at in routes if routes else at in bases or recorded in bases
 
     return {at: record for at, record in refusals.items() if applies(at, record)}
 

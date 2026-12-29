@@ -337,11 +337,12 @@ def test_routing_resolves_the_stored_credential_of_the_session_delegating(db, re
     assert delegate(two.id)
 
 
-@pytest.mark.parametrize("name", [
-    pytest.param("developer", marks=pytest.mark.variant("a persisted three-element launch mark must still decode")),
-    pytest.param("open-worker", marks=pytest.mark.variant("OpenCode's historical config-only route and login home")),
+@pytest.mark.parametrize("name,keyed", [
+    pytest.param("developer", False, marks=pytest.mark.variant("a persisted three-element launch mark must still decode")),
+    pytest.param("open-worker", False, marks=pytest.mark.variant("OpenCode's historical config-only route and login home")),
+    pytest.param("open-worker", True, marks=pytest.mark.variant("a historical keyed route holds its key and no other")),
 ])
-def test_a_pane_launched_before_credentials_were_recorded_still_holds_its_route(db, repo, monkeypatch, no_pane, name):
+def test_a_refusal_from_an_older_launch_mark_still_holds_its_route(db, repo, monkeypatch, no_pane, name, keyed):
     from brindle import provider_health
 
     profile_file = repo / ".brindle" / "agents" / "open-worker.md"
@@ -349,14 +350,21 @@ def test_a_pane_launched_before_credentials_were_recorded_still_holds_its_route(
     profile_file.write_text("---\nname: open-worker\nprovider: opencode\n---\nWork.\n")
     ws = Workspace("ws-legacy", str(repo), "main", "main", "main", "main", str(repo), 20000, "tmux-old", 0)
     db.add_workspace(ws)
-    monkeypatch.setattr(agents, "_inherited_environment", lambda _: {"ANTHROPIC_API_KEY": "some-key"})
+    pane_env = {"ANTHROPIC_API_KEY": "some-key"}
+    monkeypatch.setattr(agents, "_inherited_environment", lambda _: dict(pane_env))
     monkeypatch.setattr(agents, "_retest_keys", lambda provider: None)
     worker = agents.spawn(db, ws, name, mode="assign")
     profile = agents._guarded_profile(worker, ws)
     home = provider_health._config_home(worker.provider, profile.env, worker.config_home)
+
     # The mark as it was written then: the route hashed with the config home alone.
-    route = hashlib.sha256(json.dumps([sorted(profile.env.items()), profile.auth or "auto", home]).encode()).hexdigest()
-    db.set_mark(worker.id, "credential-launch", json.dumps([route, {}, home]))
+    def old(*keys):
+        parts = [sorted(profile.env.items()), profile.auth or "auto", home, *keys]
+        return hashlib.sha256(json.dumps(parts).encode()).hexdigest()
+
+    fingerprints = [("ANTHROPIC_API_KEY", provider_health.key_fingerprint("some-key"))]
+    mark = [old(fingerprints), {}, home, old()] if keyed else [old(), {}, home]
+    db.set_mark(worker.id, "credential-launch", json.dumps(mark))
     agents._keep_off_failed_route(db, worker, is_auth=True)
 
     def state():
@@ -365,6 +373,13 @@ def test_a_pane_launched_before_credentials_were_recorded_still_holds_its_route(
             credential=lambda: agents.launch_credential(name, worker.provider, ws)).state
 
     assert state() == provider_health.REFUSED
+    if keyed:
+        pane_env["ANTHROPIC_API_KEY"] = "another-key"
+        assert state() == provider_health.OK
+        # A check that can't resolve the key holds the route.
+        assert provider_health.check(worker.provider, installed=False, env=profile.env, auth=profile.auth,
+                                     config_home=worker.config_home).state == provider_health.REFUSED
+        pane_env["ANTHROPIC_API_KEY"] = "some-key"
     signed_in = provider_health.credential_home(worker.provider, {}, worker.config_home)
     provider_health.login_completed(worker.provider, signed_in, began_at=time.time() + 1)
     assert state() == provider_health.OK
