@@ -1,14 +1,14 @@
 import { useRef, useState, type ReactNode } from "react";
 import { DateTimeFields } from "../composer/TimePicker";
 import { LinkGlyph } from "../icons";
-import { main, PlatformMark, quiet, segment, SEGMENTS, type MarkKind } from "../parts";
+import { danger, main, PlatformMark, quiet, segment, SEGMENTS, type MarkKind } from "../parts";
 import { PLATFORM_NAMES } from "../types";
 import { ALL_NETWORKS, fromInput, localInput, type EndChoice, type HoldMode, type LaunchFields, type MadeLaunch, type MovePreview } from "./made";
 
 /* The launch's own dialogs: New launch, Edit launch (which says what a new day moves before it moves), End launch. */
 
 export const FLOAT = "rounded-[var(--m-r-lg)] bg-[var(--card)] shadow-[var(--m-shadow-float)]";
-export const FIELD = "w-full rounded-[var(--m-r-sm)] bg-surface-2 px-3 py-2 text-sm text-ink outline-none focus:ring-1 focus:ring-ink-3";
+export const FIELD = "min-h-[var(--m-h-lg)] w-full rounded-[var(--m-r-sm)] border border-line-strong bg-transparent px-3 py-1.5 text-sm leading-5 text-ink outline-none placeholder:text-ink-3 focus:border-ink-3";
 
 export function Dialog({ title, width = 520, onClose, children }: { title: string; width?: number; onClose(): void; children: ReactNode }) {
   return (
@@ -50,7 +50,7 @@ function Networks({ value, onChange }: { value: MarkKind[]; onChange(next: MarkK
         return (
           <button key={m} type="button" aria-pressed={on} aria-label={markName(m)}
             onClick={() => onChange(on ? value.filter((n) => n !== m) : [...value, m])}
-            className={`flex h-8 items-center gap-2 rounded-full px-3 text-[13px] ${on ? "bg-[var(--pass-soft)] text-ink" : "bg-surface-2 text-ink-3"}`}>
+            className={`flex h-[var(--m-h)] items-center gap-2 rounded-[var(--m-r-sm)] border px-2.5 text-[13px] font-medium ${on ? "border-line-strong bg-[var(--m-selected)] text-ink" : "border-line text-ink-3 hover:text-ink-2"}`}>
             <PlatformMark platform={m} size={14} />{markName(m)}
           </button>
         );
@@ -151,9 +151,9 @@ export function LaunchForm({ initial, launch, onPreview, onSubmit, onCancel }: {
           ))}
         </div>
         {fields.hold === "page" && (
-          <div className={`${FIELD} mt-2 flex items-center gap-2 focus-within:ring-1 focus-within:ring-ink-3`}>
+          <div className={`${FIELD} mt-2 flex items-center gap-2 text-ink-3 focus-within:border-ink-3`}>
             <LinkGlyph size={14} />
-            <input aria-label="Page that has to be live" className="min-w-0 flex-1 bg-transparent outline-none" value={fields.pageUrl}
+            <input aria-label="Page that has to be live" data-ringed className="min-w-0 flex-1 bg-transparent text-ink outline-none placeholder:text-ink-3" value={fields.pageUrl}
               onChange={(e) => set({ pageUrl: e.target.value })} placeholder="fernhill.coffee/winter-blend" />
           </div>
         )}
@@ -179,7 +179,7 @@ export function LaunchForm({ initial, launch, onPreview, onSubmit, onCancel }: {
 function Choice({ on, title, note, onPick }: { on: boolean; title: string; note: string; onPick(): void }) {
   return (
     <button type="button" role="radio" aria-checked={on} onClick={onPick}
-      className={`mt-2 flex w-full gap-3 rounded-[var(--m-r-md)] px-3 py-2.5 text-left ${on ? "bg-[var(--pass-soft)]" : "bg-surface-2"}`}>
+      className={`mt-2 flex w-full gap-3 rounded-[var(--m-r-sm)] border px-3 py-2.5 text-left ${on ? "border-line-strong bg-[var(--m-selected-row)]" : "border-line hover:bg-[var(--m-hover)]"}`}>
       <span className={`mt-0.5 size-4 shrink-0 rounded-full ${on ? "border-[5px] border-pass bg-[var(--card)]" : "border border-line-strong"}`} />
       <span>
         <span className="block text-sm font-medium">{title}</span>
@@ -219,19 +219,9 @@ export function EndLaunch({ launch, onEnd, onCancel }: { launch: MadeLaunch; onE
       <Actions>
         {failed && <span role="alert" className="flex-1 text-[13px] text-fail">Couldn't end it. Try again.</span>}
         <button type="button" className={quiet} onClick={onCancel}>Keep it running</button>
-        <button type="button" className={main} disabled={busy} onClick={() => void end()}>End launch</button>
+        <button type="button" className={danger} disabled={busy} onClick={() => void end()}>End launch</button>
       </Actions>
     </Dialog>
-  );
-}
-
-export function Pill({ children, dot }: { children: ReactNode; dot?: "pass" | "sap" | "ink" }) {
-  const tone = dot === "pass" ? "bg-pass" : dot === "sap" ? "bg-sap" : "bg-ink-3";
-  return (
-    <span className="inline-flex items-center gap-1.5 whitespace-nowrap rounded-full bg-surface-2 px-2.5 py-1 text-[13px] text-ink-2">
-      {dot && <span aria-hidden className={`size-1.5 rounded-full ${tone}`} />}
-      {children}
-    </span>
   );
 }
 

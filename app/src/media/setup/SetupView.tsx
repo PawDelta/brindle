@@ -1,13 +1,12 @@
 import { useEffect, useRef, useState } from "react";
 import { PageHeader } from "../../components/PageHeader";
-import { ChevronDownIcon, ChevronRightIcon, CheckIcon, CloseIcon, PlusIcon } from "../../components/icons";
+import { ChevronDownIcon, ChevronRightIcon, CheckIcon, CloseIcon } from "../../components/icons";
 import { ConnectStatus } from "../connect/ConnectStatus";
 import { NetworkButton } from "../connect/NetworkButton";
 import { connectedLoginAccount, type ConnectSnapshot } from "../connect/officialConnect";
 import { countText } from "../emoji/count";
 import { EmojiButton } from "../emoji/EmojiButton";
-import { ReturnIcon } from "../icons";
-import { brandCardStyle, button, CARD, mainTone, PhotoBackdrop, PAGE_HEAD, PlatformMark, quiet, SectionHead, SourceAddressInput, WorkspaceLogo } from "../parts";
+import { brandCardStyle, button, CARD, EMPTY, LIST, main, PhotoBackdrop, PAGE_HEAD, PlatformMark, quiet, SectionHead, SourceAddressInput, Status, WorkspaceLogo } from "../parts";
 import { PLATFORM_NAMES, type Platform } from "../types";
 import { Segmented, Switch } from "./controls";
 import { VOICES, type SavedSetup, type SetupAccount, type SetupData, type SetupSource, type Voice, type VoiceSample } from "./types";
@@ -19,7 +18,7 @@ const LIMITS: Record<Platform, number> = {
   x: 280, bluesky: 300, linkedin: 3000, instagram: 2200, facebook: 63206, youtube: 5000, tiktok: 2200,
 };
 const PLATFORMS: Platform[] = ["x", "bluesky", "linkedin"];
-const FIELD = "min-h-[38px] w-full rounded-xl border border-line-strong bg-transparent px-3 py-2 text-sm leading-5 text-ink placeholder:text-ink-3 focus:border-ink-3 focus:outline-none";
+const FIELD = "min-h-[var(--m-h-lg)] w-full rounded-[var(--m-r-sm)] border border-line-strong bg-transparent px-3 py-1.5 text-sm leading-5 text-ink placeholder:text-ink-3 focus:border-ink-3 focus:outline-none";
 
 /* What Set up hands back when it is finished: what the person connected and chose. */
 export interface SetupResult {
@@ -40,15 +39,13 @@ function AccountRow({ account, focus, busy, anotherSlot, onConnect, onAnother, l
   const statusHandle = login?.phase === "connected" || (!account.connected && login?.target?.accountId === account.id)
     ? account.handle : undefined;
   return (
-    <li ref={row} className={`flex min-h-[65px] items-center gap-s2 border-t border-line px-s2 first:border-t-0 ${login ? "py-1" : "py-[13px]"}`}>
+    <li ref={row} className={`flex min-h-[60px] items-center gap-s2 ${login ? "py-1" : "py-3"}`}>
       {login ? <ConnectStatus login={login} compact handle={statusHandle} /> : account.connected ? <>
         <span className="w-28 shrink-0 truncate text-sm font-medium">{account.name}</span>
         <span className="min-w-0 flex-1 truncate text-sm text-ink-2">{account.handle}</span>
       </> : <span className="min-w-0 flex-1 wrap-anywhere text-sm font-medium">{account.handle || network}</span>}
       {account.connected ? (
-        <span data-state="connected" className="flex shrink-0 items-center gap-2 text-[13px] text-pass">
-          <span aria-hidden className="size-1.5 rounded-full bg-pass" />Connected
-        </span>
+        <span data-state="connected" className="shrink-0"><Status tone="bg-pass">Connected</Status></span>
       ) : <NetworkButton platform={account.platform} compact disabled={busy} onClick={onConnect} />}
       {account.connected && anotherSlot && (!login || onAnother) && (
         <span className={`flex h-[38px] shrink-0 items-center justify-end ${login ? "" : "w-28"}`}>
@@ -61,13 +58,13 @@ function AccountRow({ account, focus, busy, anotherSlot, onConnect, onAnother, l
 
 function SourceRow({ source, added, onAdd }: { source: SetupSource; added: boolean; onAdd(): void }) {
   return (
-    <li className="flex items-center gap-s2 border-t border-line px-s2 py-[11px] first:border-t-0">
+    <li className="flex items-center gap-s2 py-2.5">
       <span className="min-w-0 flex-1">
         <span className="block truncate text-sm font-medium">{source.name}</span>
         <span className="block truncate text-[13px] text-ink-2">{source.detail}</span>
       </span>
       {added ? (
-        <span data-state="added" className="flex items-center gap-1.5 text-[13px] text-pass"><CheckIcon size={14} />Added</span>
+        <span data-state="added" className="flex items-center gap-1.5 text-[13px] text-ink-2"><CheckIcon size={14} className="text-pass" />Added</span>
       ) : (
         <button type="button" className={button} aria-label={`Add ${source.name}`} onClick={onAdd}>Add</button>
       )}
@@ -86,7 +83,7 @@ function SampleRow({ sample, onSave }: { sample: VoiceSample; onSave(text: strin
     setEditing(false);
   };
   return (
-    <li className="mb-1.5 flex items-center gap-s2 rounded-2xl bg-surface-2/60 px-4 py-2.5">
+    <li className="flex items-center gap-s2 py-2.5">
       {editing ? (
         <form className="flex min-w-0 flex-1 items-center gap-s1" onSubmit={(e) => { e.preventDefault(); save(); }}>
           <input ref={field} aria-label="Edit this post" autoFocus value={draft} onChange={(e) => setDraft(e.target.value)} onKeyDown={(e) => { if (e.key === "Escape") { e.preventDefault(); setEditing(false); } }} className={FIELD} />
@@ -124,7 +121,7 @@ function Preview({ preview: p, voice, own, platform, onPlatform, onOwn, onEdit }
         rows={5}
         placeholder="Write the post the way you would"
         onChange={(e) => onOwn(e.target.value)}
-        className="mt-1 block w-full resize-none rounded-md border border-line-strong bg-transparent p-2 text-sm leading-[21px] placeholder:text-ink-3 focus:border-ink-3 focus:outline-none"
+        className="mt-1 block w-full resize-none rounded-[var(--m-r-sm)] border border-line-strong bg-transparent p-2 text-sm leading-[21px] placeholder:text-ink-3 focus:border-ink-3 focus:outline-none"
       />
       <div className="mt-1 flex justify-end"><EmojiButton field={field} value={own} onChange={onOwn} label="Add an emoji to the first post" /></div>
     </>
@@ -159,7 +156,7 @@ function Preview({ preview: p, voice, own, platform, onPlatform, onOwn, onEdit }
       ) : writing ? (
         <article data-platform={platform} className={`${CARD} mt-s2 p-4`}>{writing}</article>
       ) : (
-        <div data-empty className={`${CARD} mt-s2 px-6 py-6 text-sm text-ink-2`}>The preview appears after your first draft.</div>
+        <div data-empty className={`${EMPTY} mt-2`}>The preview appears after your first draft.</div>
       )}
       {(p || own !== null) && (
         <p className="mt-s1 flex items-center justify-between px-1 text-[13px] text-ink-2">
@@ -262,8 +259,8 @@ export function SetupView({ data, saved, focusAccount, onFinish, onLater, onConn
       <div className={PAGE_HEAD}>
         <PageHeader title="Set up">
           <button type="button" className={quiet} onClick={onLater}>Later</button>
-          <button type="button" className={`${mainTone} px-4 py-2`} disabled={!ready} title={ready || saving || connecting ? undefined : !canSave ? "Add an account first" : "Write your first post first"} onClick={finish}>
-            Start drafting <ReturnIcon size={14} />
+          <button type="button" className={main} disabled={!ready} title={ready || saving || connecting ? undefined : !canSave ? "Add an account first" : "Write your first post first"} onClick={finish}>
+            Start drafting
           </button>
         </PageHeader>
       </div>
@@ -274,7 +271,7 @@ export function SetupView({ data, saved, focusAccount, onFinish, onLater, onConn
             <SectionHead>Accounts</SectionHead>
             {connectionWarning}
             {detachedLogin && login && <ConnectStatus login={login} compact />}
-            <ul className={`${CARD} mt-s2 overflow-hidden`}>
+            <ul className={`${LIST} mt-2`}>
               {accounts.map((a, i) => (
                 <AccountRow key={a.id} account={a} busy={connecting || saving || (login?.phase === "waiting" &&
                   (a === loginRow || (detachedLogin && a.platform === loginTarget.platform)))} anotherSlot={data.typed} focus={a.id === focusAccount}
@@ -292,12 +289,12 @@ export function SetupView({ data, saved, focusAccount, onFinish, onLater, onConn
 
           <section aria-label="Sources">
             <SectionHead>Sources</SectionHead>
-            <ul className={`${CARD} mt-s2 overflow-hidden`}>
+            <ul className={`${LIST} mt-2`}>
               {sources.map((s) => (
                 <SourceRow key={s.id} source={s} added={added.includes(s.id)} onAdd={() => setAdded((a) => [...a, s.id])} />
               ))}
               {data.typed && (
-                <li className="border-t border-line px-s2 py-[11px] first:border-t-0">
+                <li className="py-2.5">
                   <form className="flex items-center gap-s1" onSubmit={(e) => { e.preventDefault(); addAddress(); }}>
                     <SourceAddressInput value={address} onChange={(e) => setAddress(e.target.value)} />
                     <button type="submit" className={button} disabled={!address.trim()}>Add</button>
@@ -317,13 +314,13 @@ export function SetupView({ data, saved, focusAccount, onFinish, onLater, onConn
                 options={[...VOICES.map((v) => ({ id: v, label: v })), { id: "own" as const, label: "Write your own" }]}
               />
             </div>
-            <h3 className="mb-1 mt-s3 text-[13px] font-medium text-ink-2">Sounds like</h3>
-            <ul>
+            <h3 className="mb-2 mt-s3 text-[13px] font-semibold text-ink-3">Sounds like</h3>
+            <ul className={LIST}>
               {samples.map((s) => (
                 <SampleRow key={s.id} sample={s} onSave={(text) => editSample(s.id, text)} />
               ))}
             </ul>
-            <form className="mt-s1 flex gap-s1" onSubmit={(e) => { e.preventDefault(); addSample(); }}>
+            <form className="flex gap-s1 border-t border-line pt-3" onSubmit={(e) => { e.preventDefault(); addSample(); }}>
               <input ref={pasteField} aria-label="Paste a post of yours" placeholder="Paste a post of yours" value={paste} onChange={(e) => setPaste(e.target.value)} className={FIELD} />
               <EmojiButton field={pasteField} value={paste} onChange={setPaste} label="Add an emoji to the sample" />
               <button type="submit" className={button} disabled={!paste.trim()}>Add</button>
@@ -338,24 +335,23 @@ export function SetupView({ data, saved, focusAccount, onFinish, onLater, onConn
             {advanced && (
               <div className="mt-s2 space-y-s3">
                 <div>
-                  <h3 className="mb-1 text-[13px] font-medium text-ink-2">Never say</h3>
+                  <h3 className="mb-2 text-[13px] font-semibold text-ink-3">Never say</h3>
                   <ul className="flex flex-wrap items-center gap-s1">
                     {neverSay.map((n) => (
-                      <li key={n} className="flex items-center gap-2 rounded-md bg-surface-2 px-3 py-1.5 text-sm">
+                      <li key={n} className="flex h-[var(--m-h)] items-center gap-2 rounded-[var(--m-r-sm)] border border-line pl-2.5 pr-1.5 text-[13px]">
                         {n}
                         <button type="button" aria-label={`Remove ${n}`} className="text-ink-3 hover:text-ink" onClick={() => setNeverSay((l) => l.filter((x) => x !== n))}><CloseIcon size={14} /></button>
                       </li>
                     ))}
                     <li>
                       <form className="flex items-center gap-1.5" onSubmit={(e) => { e.preventDefault(); addPhrase(); }}>
-                        <PlusIcon size={14} className="text-ink-3" />
-                        <input ref={phraseField} aria-label="Add a phrase" placeholder="Add" value={phrase} onChange={(e) => setPhrase(e.target.value)} className="w-24 bg-transparent text-sm placeholder:text-ink-3 focus:outline-none" />
+                        <input ref={phraseField} aria-label="Add a phrase" placeholder="Add a phrase" value={phrase} onChange={(e) => setPhrase(e.target.value)} className="h-[var(--m-h)] w-32 rounded-[var(--m-r-sm)] border border-line-strong bg-transparent px-2.5 text-[13px] placeholder:text-ink-3 focus:border-ink-3 focus:outline-none" />
                         <EmojiButton field={phraseField} value={phrase} onChange={setPhrase} label="Add an emoji to the phrase" />
                       </form>
                     </li>
                   </ul>
                 </div>
-                <div className={`${CARD} flex items-center justify-between gap-s2 px-5 py-4`}>
+                <div className="flex items-center justify-between gap-s2 border-y border-line py-3.5">
                   <span className="text-sm">Approve each post before it goes out</span>
                   <Switch on={approve} label="Approve each post" onChange={setApprove} />
                 </div>

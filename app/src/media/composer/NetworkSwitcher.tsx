@@ -136,7 +136,7 @@ export function NetworkSwitcher(props: NetworkSwitcherProps) {
     </button>
   );
   return (
-    <div ref={row} data-network-row className="inline-flex items-center gap-0.5 rounded-[var(--m-r-md)] bg-[var(--tabs)] p-1">
+    <div ref={row} data-network-row className="inline-flex items-center gap-0.5">
       <div ref={list} role="tablist" aria-label="Networks" className="inline-flex items-center gap-0.5">
         {shown.map((t, i) => {
           const selected = t.platform === active && !email?.selected;
@@ -162,7 +162,7 @@ export function NetworkSwitcher(props: NetworkSwitcherProps) {
                   tabIndex={selected || (!email?.selected && i === 0 && !shown.some((s) => s.platform === active)) ? 0 : -1}
                   onClick={() => (selected ? toggle() : onPick(t.platform))}
                   onKeyDown={(e) => arrow(e, i)}
-                  className={`${PILL} gap-1.5 px-2 ${selected ? "bg-[var(--m-selected)] font-medium text-ink shadow-[var(--m-shadow-thumb)]" : "text-ink-2 hover:text-ink"}`}
+                  className={`${PILL} gap-1.5 px-2 ${selected ? "bg-[var(--m-selected)] font-medium text-ink" : "text-ink-2 hover:text-ink"}`}
                 >
                   <Mark platform={t.platform} />
                   {selected && name}
@@ -176,8 +176,8 @@ export function NetworkSwitcher(props: NetworkSwitcherProps) {
                   {unavailable ? <p data-unavailable className="px-3 py-2 text-[13px] text-ink-3">{unavailable}</p> : (
                     <button type="button" role="switch" aria-checked={t.on} disabled={readOnly} onClick={() => set(t.platform, !t.on)} className={`${ROW} justify-between gap-3 py-2 text-[14px] disabled:opacity-40`}>
                       Post to {name}
-                      <span aria-hidden className={`flex h-[18px] w-8 shrink-0 items-center rounded-full p-0.5 ${t.on ? "justify-end bg-pass" : "justify-start bg-line-strong"}`}>
-                        <span className="size-3.5 rounded-full bg-white" />
+                      <span aria-hidden className={`flex h-[18px] w-8 shrink-0 items-center rounded-full border p-0.5 ${t.on ? "justify-end border-pass bg-pass-soft" : "justify-start border-line-strong"}`}>
+                        <span className={`size-3 rounded-full ${t.on ? "bg-pass" : "bg-ink-3"}`} />
                       </span>
                     </button>
                   )}
@@ -191,7 +191,7 @@ export function NetworkSwitcher(props: NetworkSwitcherProps) {
           <button type="button" role="tab" data-platform="email" aria-selected={email.selected}
             tabIndex={email.selected || shown.length === 0 ? 0 : -1} onClick={email.pick} onKeyDown={(e) => arrow(e, shown.length)}
             aria-label="Email newsletter"
-            className={`${PILL} gap-1.5 px-2 ${email.selected ? "bg-[var(--m-selected)] font-medium text-ink shadow-[var(--m-shadow-thumb)]" : "text-ink-2 hover:text-ink"}`}>
+            className={`${PILL} gap-1.5 px-2 ${email.selected ? "bg-[var(--m-selected)] font-medium text-ink" : "text-ink-2 hover:text-ink"}`}>
             <Mark platform="email" />
             {email.selected && "Email"}
           </button>

@@ -1,7 +1,7 @@
 import { useState } from "react";
 import { PageHeader } from "../../components/PageHeader";
 import { ChevronDownIcon, ChevronRightIcon } from "../../components/icons";
-import { button, CARD, mainTone, PAGE_HEAD, PersonFace, PlatformMark, quiet, SectionHead } from "../parts";
+import { button, LIST, main, PAGE_HEAD, PersonFace, PlatformMark, quiet, ROW_PAD, rowTone, SectionHead, Status } from "../parts";
 import { PLATFORM_NAMES, type AccountState, type MediaAccount } from "../types";
 import { PauseIcon, Segmented, Switch } from "./controls";
 import type { PauseInfo, ResumeMode } from "./types";
@@ -13,7 +13,7 @@ const STATUS: Record<AccountState, string> = { connected: "Sending", paused: "Pa
 
 function Row({ when, title, note }: { when: string; title: string; note: string }) {
   return (
-    <li className="grid grid-cols-[88px_minmax(0,1fr)] gap-x-s1 border-t border-line py-[14px] first:border-t-0">
+    <li className={`grid grid-cols-[88px_minmax(0,1fr)] gap-x-s1 ${ROW_PAD}`}>
       <span className="font-mono text-[15px] leading-6">{when}</span>
       <span className="min-w-0">
         <span className="block truncate text-[15px] font-medium leading-6">{title}</span>
@@ -59,7 +59,7 @@ export function PauseView({ account, accounts, pause, prefs, failed, onResume, o
         >
           <button type="button" className={quiet} onClick={onPauseAll}>Pause all</button>
           {paused ? (
-            <button type="button" className={`${mainTone} px-4 py-2`} onClick={() => onResume(mode, askAgain)}>{reconnect ? `Reconnect ${platform}` : "Resume"}</button>
+            <button type="button" className={main} onClick={() => onResume(mode, askAgain)}>{reconnect ? `Reconnect ${platform}` : "Resume"}</button>
           ) : (
             <button type="button" className={button} onClick={onPause}>Pause {platform}</button>
           )}
@@ -68,8 +68,8 @@ export function PauseView({ account, accounts, pause, prefs, failed, onResume, o
       {failed && <p role="alert" data-state="error" className="px-10 pt-s2 text-sm text-[var(--fail)]">Couldn't finish that. Check what was saved before trying again.</p>}
       <div className="flex min-h-0 flex-1 flex-col overflow-y-auto min-[1280px]:grid min-[1280px]:grid-cols-[minmax(0,1fr)_minmax(0,0.5fr)] min-[1280px]:grid-rows-[minmax(0,1fr)] min-[1280px]:overflow-hidden">
         <div className="space-y-s4 px-10 pb-s4 pt-7 min-[1280px]:overflow-y-auto">
-          <section aria-label={`${account.name} status`} data-state={paused ? "paused" : "sending"} className={`${CARD} flex items-center gap-s2 px-s3 py-s2`}>
-            <span className="grid size-[52px] shrink-0 place-items-center rounded-2xl bg-surface-2"><PlatformMark platform={account.platform} size={28} /></span>
+          <section aria-label={`${account.name} status`} data-state={paused ? "paused" : "sending"} className="flex items-center gap-s2 border-y border-line py-4">
+            <PlatformMark platform={account.platform} size={28} />
             <div className="min-w-0 flex-1">
               <p className="flex items-center gap-2 text-[17px] font-medium leading-6">
                 {account.name}
@@ -92,22 +92,22 @@ export function PauseView({ account, accounts, pause, prefs, failed, onResume, o
             <>
               <section aria-label="When it's back">
                 <SectionHead>When it's back</SectionHead>
-                <div className={`${CARD} mt-s2 overflow-hidden`}>
+                <div className={`${LIST} mt-2`}>
                   {pause.maybeSent && (
-                    <div className="grid grid-cols-[88px_minmax(0,1fr)_auto] items-center gap-x-s1 px-s2 py-[14px]">
+                    <div className={`grid grid-cols-[88px_minmax(0,1fr)_auto] items-center gap-x-s1 ${ROW_PAD}`}>
                       <span className="font-mono text-[15px]">{pause.maybeSent.time}</span>
                       <span className="min-w-0">
                         <span className="block truncate text-[15px] font-medium leading-6">{pause.maybeSent.title}</span>
                         <span className="block truncate text-sm text-ink-2">{pause.maybeSent.note}</span>
                       </span>
-                      <span className="flex items-center gap-2 text-sm text-ink-2"><span aria-hidden className="size-2 rounded-full border border-ink-3" />Maybe sent</span>
+                      <Status tone="border border-ink-3">Maybe sent</Status>
                     </div>
                   )}
-                  <div className="flex items-center justify-between gap-s2 border-t border-line px-s2 py-s1">
+                  <div className="flex items-center justify-between gap-s2 py-2.5">
                     <span className="text-[15px]">Resume</span>
                     <Segmented<ResumeMode> label="Resume" value={mode} onChange={setMode} options={[{ id: "all", label: "All at once" }, { id: "one", label: "One at a time" }]} />
                   </div>
-                  <div className="flex items-center justify-between gap-s2 border-t border-line px-s2 py-[18px]">
+                  <div className="flex items-center justify-between gap-s2 py-3.5">
                     <span className="text-[15px]">Ask again for approvals older than a day</span>
                     <Switch on={askAgain} label="Ask again for approvals older than a day" onChange={setAskAgain} />
                   </div>
@@ -117,7 +117,7 @@ export function PauseView({ account, accounts, pause, prefs, failed, onResume, o
               {heldCount > 0 && (
                 <section aria-label="Held">
                   <SectionHead count={heldCount}>Held</SectionHead>
-                  <ul className={`${CARD} mt-s2 px-s2`}>{held.map((h) => <Row key={h.id} when={h.when} title={h.title} note={h.note} />)}</ul>
+                  <ul className={`${LIST} mt-2`}>{held.map((h) => <Row key={h.id} when={h.when} title={h.title} note={h.note} />)}</ul>
                   {pause.more.length > 0 && (
                     <button type="button" aria-expanded={more} onClick={() => setMore((m) => !m)} className="mt-s1 flex items-center gap-2 text-sm text-ink-2 hover:text-ink">
                       {more ? <ChevronDownIcon size={14} /> : <ChevronRightIcon size={14} />}
@@ -132,13 +132,13 @@ export function PauseView({ account, accounts, pause, prefs, failed, onResume, o
         </div>
 
         <aside aria-label="Accounts" className="space-y-s3 px-s4 pb-s4 pt-7 min-[1280px]:overflow-y-auto">
-          <section aria-label="Account status" className={`${CARD} px-6 py-5`}>
+          <section aria-label="Account status">
             <SectionHead>Accounts</SectionHead>
-            <ul className="mt-s1">
+            <ul className={`${LIST} mt-2`}>
               {/* the brand's own accounts: a person's profile pauses on its own page */}
               {accounts.filter((a) => !a.person).map((a) => (
                 <li key={a.id}>
-                  <button type="button" aria-current={a.id === account.id || undefined} onClick={() => onOpen(a.id)} className="flex w-full items-center gap-s2 rounded-md px-1 py-[11px] text-left hover:bg-[var(--m-hover)]">
+                  <button type="button" aria-current={a.id === account.id || undefined} onClick={() => onOpen(a.id)} className={`flex w-full items-center gap-s2 py-2.5 text-left ${rowTone(a.id === account.id)}`}>
                     <PlatformMark platform={a.platform} size={18} />
                     <span className="min-w-0 flex-1 truncate text-[15px]">{a.platform === "linkedin" ? a.name : a.handle}</span>
                     <span data-state={a.state} className={`flex items-center gap-2 text-sm ${a.state === "connected" ? "text-ink" : "text-ink-2"}`}>
@@ -151,11 +151,11 @@ export function PauseView({ account, accounts, pause, prefs, failed, onResume, o
             </ul>
           </section>
           {pause && pause.told.length > 0 && (
-            <section aria-label="Told" className={`${CARD} px-6 py-5`}>
+            <section aria-label="Told">
               <SectionHead>Told</SectionHead>
-              <ul className="mt-s1">
+              <ul className={`${LIST} mt-2`}>
                 {pause.told.map((t) => (
-                  <li key={t.id} className="grid grid-cols-[56px_48px_minmax(0,1fr)] items-center gap-x-s1 py-[10px]">
+                  <li key={t.id} className="grid grid-cols-[56px_48px_minmax(0,1fr)] items-center gap-x-s1 py-2.5">
                     <span className="font-mono text-sm text-ink-2">{t.at}</span>
                     {t.both ? <span aria-hidden className="flex"><PersonFace name="Sam Ortiz" size={28} tone={0} /><span className="-ml-2"><PersonFace name="Noor Haddad" size={28} tone={4} /></span></span> : <PersonFace name={t.name} size={32} tone={t.tone} />}
                     <span className="min-w-0">

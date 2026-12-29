@@ -47,7 +47,7 @@ it("shows live results for a post that was also previewed on another account", (
 
 it("opens as a feed of days, switches to a month and back, and a post opens from either", () => {
   const onOpen = vi.fn();
-  const { container } = render(<CalendarView data={CALENDAR} posts={CALENDAR.posts} onOpen={onOpen} onWrite={() => {}} />);
+  const { container, rerender } = render(<CalendarView data={CALENDAR} posts={CALENDAR.posts} onOpen={onOpen} onWrite={() => {}} />);
   // feed: today leads with the line between what has gone out and what has not, and an empty weekend is one row
   const today = container.querySelector("[data-day='2026-12-14']")!;
   const rows = [...today.querySelectorAll("li")];
@@ -79,6 +79,8 @@ it("opens as a feed of days, switches to a month and back, and a post opens from
   expect(container.querySelector("[data-today]")).toBeNull();
   fireEvent.click(screen.getByRole("button", { name: "Feed" }));
   expect(container.querySelector("[data-day='2026-12-14']")).toBeTruthy();
+  rerender(<CalendarView data={CALENDAR} posts={[]} onOpen={onOpen} onWrite={() => {}} />);
+  expect([...container.querySelectorAll<HTMLElement>("[data-day]")].map((day) => day.dataset.day)).toEqual(["2026-12-11", "2026-12-14", "2026-12-15"]);
 });
 
 function Shell({ view = "drafts" }: { view?: "calendar" | "drafts" }) {

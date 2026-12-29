@@ -236,7 +236,7 @@ def get_today(db: DB, params: dict, body: dict) -> Any:
             at = row["sent_at"] or row["due_at"]     # what has gone out is on the day, and at the time, it went
             if not is_today(at):
                 continue
-            events.append({"id": row["id"], "time": _hhmm(at),
+            events.append({"id": row["id"], "postId": row["draft_id"], "time": _hhmm(at),
                            "title": title, "slots": [{"platform": row["platform"], "time": ""}],
                            **({"done": True} if done else {}),
                            **({"previewed": True} if previewed else {}),

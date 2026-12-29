@@ -70,7 +70,7 @@ async function open(view: "accounts" | "setup" | "insights" | "today" | "setting
       }
     }
     if (outcome === "load-expired" && !saved &&
-      ["/v1/media/accounts", "/v1/media/setup", "/v1/media/calendar", "/v1/media/insights", "/v1/media/today"].includes(new URL(String(url)).pathname)) return signedOut();
+      ["/v1/media/accounts", "/v1/media/setup", "/v1/media/calendar", "/v1/media/analytics", "/v1/media/today"].includes(new URL(String(url)).pathname)) return signedOut();
     if (String(url).endsWith("/v1/media/server/session")) {
       if (init?.method === "DELETE") {
         await exchangeGate;
@@ -149,14 +149,13 @@ it("loads Accounts in place after one click to renew its expired Encore sign-in"
   expect(await screen.findByRole("button", { name: "Start drafting" })).toBeTruthy();
 });
 
-it("enables Insights drafting after one click to renew Encore sign-in", async () => {
+it("loads Insights after one click to renew Encore sign-in", async () => {
   const flow = await open("insights", "load-expired");
   fireEvent.click(screen.getByRole("button", { name: "Sign in to Encore" }));
   await waitFor(() => expect(oauthLoopback.wait).toHaveBeenCalledOnce());
   await flow.answer();
 
-  const buttons = await screen.findAllByRole<HTMLButtonElement>("button", { name: "Post more like this" });
-  expect(buttons.every((button) => !button.disabled)).toBe(true);
+  expect(await screen.findByRole("button", { name: "Everything that went out" })).toBeTruthy();
 });
 
 it("keeps the one click Today sign-in open while a reconnect re-reads the screen", async () => {

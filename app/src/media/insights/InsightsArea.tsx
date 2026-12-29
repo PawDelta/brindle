@@ -1,101 +1,82 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useState } from "react";
 import type { DaemonClient } from "../../api/client";
-import type { MediaCustomerInsightsDTO, MediaInsightPostDTO } from "../../api/schema";
-import { DEFAULT_SLOTS } from "../calendar/compose";
-import { addDays } from "../calendar/dates";
-import type { CalendarState } from "../calendar/state";
-import type { CalPost } from "../calendar/types";
-import { CalendarComposer } from "../composer/CalendarComposer";
-import { dueAt } from "../composer/doc";
+import type { MediaAnalyticsDTO } from "../../api/schema";
 import { ScreenState, type LoadFailure } from "../ScreenState";
-import { INSIGHTS } from "./fixtures";
-import { InsightsView } from "./InsightsView";
-import { moreRequest } from "./words";
+import { type Range, AnalyticsView } from "./AnalyticsView";
+import { demoAnalytics } from "./analyticsFixture";
+import { PLATFORM_NAMES } from "../types";
+import { DAY } from "./analyticsData";
 
-/* The Insights page against the engine, and the editor "Post more like this" opens over it. */
+/* The Insights page against the engine: a range and a network, and the analytics for them. Without a client (the
+   demo) a made-up range stands in. */
 
-type Loaded = { client: DaemonClient; data: MediaCustomerInsightsDTO } | { client: DaemonClient; failure: LoadFailure };
+type Loaded = { client: DaemonClient; query: string; data: MediaAnalyticsDTO } | { client: DaemonClient; query: string; failure: LoadFailure };
 
-export function InsightsArea({ client, calendar, visit, onWentOut, onAccounts }: {
-  /* Without one (the demo) the made-up insights stand in, and a draft starts from the topic alone. */
+const pad = (n: number) => String(n).padStart(2, "0");
+const day = (d: Date) => `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
+
+/* The range as days of this machine's calendar, ending today. */
+export function bounds(range: Range): { from: string; to: string } {
+  if ("from" in range) return { from: range.from, to: range.to };
+  const today = new Date();
+  const from = new Date(today);
+  from.setDate(today.getDate() - (range.days - 1));
+  return { from: day(from), to: day(today) };
+}
+
+export function InsightsArea({ client, visit, onWentOut }: {
   client?: DaemonClient;
-  calendar?: CalendarState;
   visit?: number;
-  onWentOut(): void;
-  onAccounts?(): void;
+  onWentOut?(): void;
 }) {
+  const [range, setRange] = useState<Range>({ days: 30 });
+  const [platform, setPlatform] = useState<string | "all">("all");
   const [loaded, setLoaded] = useState<Loaded>();
+  const [networkHistory, setNetworkHistory] = useState<{ client: DaemonClient; ids: string[] }>();
   const [again, setAgain] = useState(0);
-  const [drafting, setDrafting] = useState<string>();
-  const [failed, setFailed] = useState(false);
-  const [writing, setWriting] = useState<CalPost>();
-  /* Each navigation (the sidebar's Insights again) leaves the editor, and an answer still on its way. */
-  const turn = useRef(0);
+  // A navigation to Insights again starts from the defaults
   useEffect(() => {
-    turn.current++;
-    setWriting(undefined);
-    setDrafting(undefined);
-    setFailed(false);
-    return () => { turn.current++; };
+    setRange({ days: 30 });
+    setPlatform("all");
   }, [visit]);
+  const { from, to } = bounds(range);
+  const ready = Boolean(from && to && from <= to && Date.parse(to) - Date.parse(from) < 366 * DAY);
+  const query = `${from}/${to}/${platform}`;
   useEffect(() => {
-    if (!client) return;
+    if (!client || !ready) return;
     let live = true;
-    client.mediaInsights().then(
-      (data) => { if (live) setLoaded({ client, data }); },
-      (error) => { if (live) setLoaded({ client, failure: { error } }); },
+    client.mediaAnalytics({ from, to, platform: platform === "all" ? undefined : platform }).then(
+      (data) => {
+        if (!live) return;
+        setLoaded({ client, query, data });
+        if (platform === "all") setNetworkHistory({ client, ids: data.posts.map((post) => post.platform) });
+      },
+      (error) => { if (live) setLoaded({ client, query, failure: { error } }); },
     );
     return () => { live = false; };
-  }, [client, again]);
+  }, [client, again, from, to, platform, query, ready]);
 
-  const more = async (post: MediaInsightPostDTO) => {
-    const data = calendar?.data;
-    if (!calendar || !data || drafting) return;
-    const mine = turn.current;
-    setDrafting(post.id);
-    setFailed(false);
-    /* Without an answer from Media the draft still opens, holding the topic to write from. */
-    const written = (client && await client.askMediaComposer({ text: post.title, request: moreRequest(post), platform: post.platform })
-      .then((answer) => answer.text.trim(), () => "")) || post.title;
-    if (turn.current !== mine) return;
-    const [text, ...thread] = post.format === "thread" ? written.split(/\n\s*\n/) : [written];
-    const account = data.accounts?.find((a) => a.platform === post.platform);
-    const date = addDays(data.today, 1);
-    const time = DEFAULT_SLOTS.find((slot) => slot.platform === post.platform)?.time ?? "09:00";
-    try {
-      const kept = await calendar.save(undefined, {
-        // no account for that network: the draft goes nowhere, rather than to the usual others
-        text, link: "", thread, date, slots: account ? [{ accountId: account.id, dueAt: dueAt(date, time) }] : [],
-        wants: post.format === "text" ? undefined : post.format,
-      }, "draft");
-      if (turn.current === mine) setWriting(kept);
-    } catch {
-      if (turn.current === mine) setFailed(true);
-    } finally {
-      if (turn.current === mine) setDrafting(undefined);
-    }
-  };
-
-  if (writing && calendar?.data) {
-    return (
-      <CalendarComposer
-        key={writing.id}
-        client={client}
-        post={writing}
-        today={calendar.data.today}
-        accounts={calendar.data.accounts}
-        onAccounts={onAccounts}
-        onSave={calendar.save}
-        onDelete={calendar.remove}
-        onDone={() => setWriting(undefined)}
-      />
-    );
-  }
   const held = client && loaded?.client === client ? loaded : undefined;
   if (held && "failure" in held) {
     return <ScreenState title="Insights" failure={held.failure} client={client}
       onAgain={() => { setLoaded(undefined); setAgain((n) => n + 1); }} />;
   }
-  const data = client ? held?.data : INSIGHTS;
-  return data ? <InsightsView data={data} failed={failed} drafting={drafting} ready={!!calendar?.data} onMore={(post) => void more(post)} onWentOut={onWentOut} /> : <ScreenState title="Insights" loading />;
+  const data = client ? held?.data : ready ? demoAnalytics(from, to, platform) : demoAnalytics();
+  if (!data) return <ScreenState title="Insights" loading />;
+  const networks = (Object.keys(PLATFORM_NAMES) as (keyof typeof PLATFORM_NAMES)[]).filter(
+    (id, index) => index < 3 || id === platform || data.posts.some((post) => post.platform === id)
+      || (networkHistory?.client === client && networkHistory?.ids.includes(id)),
+  );
+  return (
+    <AnalyticsView
+      data={data}
+      range={range}
+      onRange={setRange}
+      platform={platform}
+      onPlatform={setPlatform}
+      networks={networks}
+      pending={!ready || Boolean(held && held.query !== query)}
+      onWentOut={onWentOut}
+    />
+  );
 }

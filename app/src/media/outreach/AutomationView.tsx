@@ -2,7 +2,7 @@ import { useState } from "react";
 import type { DaemonClient } from "../../api/client";
 import { ChevronDownIcon, ChevronRightIcon } from "../../components/icons";
 import { SearchGlyph } from "../icons";
-import { CARD } from "../parts";
+import { rowTone } from "../parts";
 import { MediaStoreBoundary } from "../ScreenState";
 import { BrandAvatar, Tabs } from "./parts";
 import type { AutomationAccount, AutomationData, AutomationRule, RuleState } from "./types";
@@ -36,7 +36,7 @@ function Switch({ label, on, disabled, onChange }: { label: string; on: boolean;
 function RuleRow({ rule, disabled, onToggle }: { rule: AutomationRule; disabled?: boolean; onToggle(on: boolean): void }) {
   const { state } = rule;
   return (
-    <li data-state={state} className={`${COLUMNS} border-t border-line py-[11px] pl-9 pr-3`}>
+    <li data-state={state} className={`${COLUMNS} border-t border-line py-2.5 pl-7`}>
       <span className={`min-w-0 text-sm ${state === "off" ? "text-ink-3" : ""}`}>{rule.name}</span>
       <span className="hidden truncate text-[13px] text-ink-2 min-[900px]:block">{rule.applies}</span>
       <span className="hidden text-right font-mono text-[13px] text-ink-2 min-[900px]:block">{rule.week ?? "–"}</span>
@@ -69,8 +69,8 @@ function AccountGroup({ account, rules, busy, onToggle }: {
   const [open, setOpen] = useState(true);
   const groups = [...new Set(rules.map((r) => r.group))];
   return (
-    <section aria-label={account.name} className={`${CARD} mb-s3 px-3 pb-1`}>
-      <button type="button" aria-expanded={open} onClick={() => setOpen((o) => !o)} className="flex w-full items-center gap-s2 py-s2 pl-1 pr-3 text-left hover:bg-[var(--m-hover)]">
+    <section aria-label={account.name} className="mb-s3 border-t border-line">
+      <button type="button" aria-expanded={open} onClick={() => setOpen((o) => !o)} className={`flex w-full items-center gap-s2 py-3 text-left ${rowTone(false)}`}>
         {open ? <ChevronDownIcon size={14} className="text-ink-3" /> : <ChevronRightIcon size={14} className="text-ink-3" />}
         <BrandAvatar platform={account.platform} size={28} />
         <span className="text-sm font-medium">{account.name}</span>
@@ -83,7 +83,7 @@ function AccountGroup({ account, rules, busy, onToggle }: {
       {open &&
         groups.map((g) => (
           <div key={g} className="pb-s1">
-            <h3 className="pb-1 pl-9 pt-s1 text-[13px] font-medium text-ink-2">{g}</h3>
+            <h3 className="pb-1.5 pl-7 pt-s1 text-[13px] font-semibold text-ink-3">{g}</h3>
             <ul>
               {rules.filter((r) => r.group === g).map((r) => <RuleRow key={r.id} rule={r} disabled={busy} onToggle={(on) => onToggle?.(r.id, on)} />)}
             </ul>
@@ -123,7 +123,7 @@ export function AutomationView({ data, busy, onToggle }: { data: AutomationData;
               value={query}
               onChange={(e) => setQuery(e.target.value)}
               placeholder="Search rules"
-              className="min-h-[38px] w-full rounded-[var(--m-r-sm)] border border-line-strong bg-transparent py-2 pl-9 pr-3 text-sm leading-5 text-ink placeholder:text-ink-3 focus:border-ink-3 focus:outline-none"
+              className="min-h-[var(--m-h-lg)] w-full rounded-[var(--m-r-sm)] border border-line-strong bg-transparent py-2 pl-9 pr-3 text-sm leading-5 text-ink placeholder:text-ink-3 focus:border-ink-3 focus:outline-none"
             />
           </label>
           <Tabs<Filter>
@@ -139,7 +139,7 @@ export function AutomationView({ data, busy, onToggle }: { data: AutomationData;
           />
       </div>
       <div className="mt-s3">
-        {shown.length === 0 && <p className="px-3 text-sm text-ink-3">No rule matches.</p>}
+        {shown.length === 0 && <p className="text-sm text-ink-3">No rule matches.</p>}
         {data.accounts.map((a) => {
           const rules = shown.filter((r) => r.account === a.id);
           return rules.length > 0 && <AccountGroup key={a.id} account={a} rules={rules} busy={busy} onToggle={onToggle} />;

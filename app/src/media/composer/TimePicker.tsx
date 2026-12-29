@@ -199,7 +199,7 @@ export function TimePicker({ label, value, onChange, disabled, className, pill }
           setInvalid(false);
           setEditing(true);
         }}
-        className={className ?? "flex h-10 min-w-0 items-center gap-2.5 whitespace-nowrap rounded-xl bg-surface-2 px-3.5 text-[15px] text-ink focus-visible:outline-2 focus-visible:outline-branch disabled:opacity-50 @max-[420px]:gap-1.5 @max-[420px]:px-2"}>
+        className={className ?? "flex h-[var(--m-h-lg)] min-w-0 items-center gap-2.5 whitespace-nowrap rounded-[var(--m-r-sm)] border border-line-strong px-3 text-sm text-ink focus-visible:outline-2 focus-visible:outline-branch disabled:opacity-50 @max-[420px]:gap-1.5 @max-[420px]:px-2"}>
         {pill && <ClockIcon size={16} className="shrink-0 text-ink-3" />}
         <span id={`${id}-value`} className="truncate">{shown}</span>
       </button>

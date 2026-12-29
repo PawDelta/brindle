@@ -54,7 +54,7 @@ it("keeps Media out of the app while its switch is off, even on its route", asyn
 it("shows a failed draft pass as one Today row and clears it after another pass", async () => {
   localStorage.setItem(MEDIA_KEY, "1");
   const daemon = mediaDaemon();
-  daemon.mediaToday = { ...daemon.mediaToday, posts: [], issues: [{ kind: "drafting" }] };
+  daemon.mediaToday = { ...daemon.mediaToday, posts: [], events: [], issues: [{ kind: "drafting" }] };
   show({ screen: "media", view: "today" }, daemon);
 
   const posts = within(await screen.findByRole("region", { name: "Posts" }));
@@ -283,7 +283,7 @@ it("keeps the sidebar when a screen fails to draw, and Back leaves it for one th
 
   const media = screen.getByRole("complementary", { name: "Media sidebar" });
   fireEvent.click(within(media).getByRole("button", { name: /Drafts/ }));
-  fireEvent.click((await screen.findAllByRole("button", { name: "Edit" }))[0]);
+  fireEvent.click(within(await screen.findByRole("list", { name: "Saved drafts" })).getAllByRole("button")[0]);
   await waitFor(() => expect(failed()).not.toBeNull());
   back();
   expect(screen.getByRole("heading", { level: 1, name: "Drafts" })).toBeTruthy();

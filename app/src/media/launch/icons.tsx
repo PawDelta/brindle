@@ -24,12 +24,6 @@ export const PinIcon = (p: Props) => (
     <path d="m14.5 4 5.5 5.5-2 .8-3 3 .4 3.7-1.3 1.3-3.2-3.2L5 20.5l-.5-.5 5.4-5.4-3.2-3.2 1.3-1.3 3.7.4 3-3z" />
   </Icon>
 );
-export const RefreshIcon = (p: Props) => (
-  <Icon {...p}>
-    <path d="M19.5 12a7.5 7.5 0 0 1-13 5.1M4.5 12a7.5 7.5 0 0 1 13-5.1" />
-    <path d="M17.5 3.5v4h-4M6.5 20.5v-4h4" />
-  </Icon>
-);
 export const ExternalIcon = (p: Props) => (
   <Icon {...p}>
     <path d="M13 4.5h6.5V11M19.5 4.5 11 13" />

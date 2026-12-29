@@ -1,7 +1,7 @@
 import { createContext, useContext, type ReactNode } from "react";
 import { CommentGlyph, HeartGlyph, RepostGlyph, ShareGlyph, BookmarkGlyph } from "../launch/icons";
 import { ImageIcon, LinkGlyph } from "../icons";
-import { PlatformMark } from "../parts";
+import { button, PlatformMark } from "../parts";
 import type { Platform } from "../types";
 import type { FormatId } from "./formats";
 import { LikeGlyph, PlayIcon, SendIcon, ViewsGlyph } from "./glyphs";
@@ -87,10 +87,7 @@ function NeedNote({ need, rules, onAttach, className = "" }: { need: { message: 
     <div data-need className={`rounded-xl border border-dashed border-line-strong px-4 py-6 text-center text-[14px] leading-5 text-ink-2 ${className}`}>
       <p>{need.message}</p>
       {need.attach && onAttach && (
-        <button type="button" onClick={onAttach} className="mt-3 inline-flex items-center gap-2 rounded-lg bg-surface-2 px-3 py-1.5 text-sm text-ink hover:bg-[var(--m-press)]">
-          <ImageIcon size={15} />
-          Add {nounOf(rules)}
-        </button>
+        <button type="button" onClick={onAttach} className={`${button} mt-3`}>Add {nounOf(rules)}</button>
       )}
     </div>
   );
@@ -109,7 +106,7 @@ function MediaSlot({ rules, onAttach, ratio }: { rules: NetworkRules; onAttach?(
 
 function LinkCard({ link, title }: { link: string; title?: string }) {
   return (
-    <div data-link-card className="overflow-hidden rounded-xl border border-line bg-surface-2/60 px-3 py-2.5">
+    <div data-link-card className="overflow-hidden rounded-xl border border-line px-3 py-2.5">
       <p className="truncate text-[14px] font-medium text-ink">{title || bare(link)}</p>
       <p className="truncate text-[13px] text-ink-3">{host(link)}</p>
     </div>

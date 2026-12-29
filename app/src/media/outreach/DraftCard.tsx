@@ -26,7 +26,7 @@ export function DraftCard({ to, brand, text, youSend, busy, onText, onApprove, o
   const used = countText(to.platform, text);
   return (
     <section aria-label={`Draft to ${to.name}`} className="mt-s3" data-draft={to.platform}>
-      <div className="rounded-[var(--m-r-md)] bg-surface-2 px-s2 pb-s1 pt-s2">
+      <div className="rounded-[var(--m-r-sm)] border border-line-strong px-s2 pb-s1 pt-s2">
         <header className="flex items-center gap-s1">
           <BrandAvatar platform={to.platform} size={26} />
           <span className="text-sm font-medium">{brand.name}</span>

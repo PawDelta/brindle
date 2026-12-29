@@ -1,4 +1,4 @@
-import type { HTMLAttributes, InputHTMLAttributes, ReactNode } from "react";
+import type { InputHTMLAttributes, ReactNode } from "react";
 import type { Platform, PostSlot } from "./types";
 import { PLATFORM_NAMES } from "./types";
 import facebook from "./connect/brand/facebook.png";
@@ -121,10 +121,17 @@ export function PersonFace({ name, size = 36, tone }: { name: string; size?: num
 /* The strip each Media page opens with: its title and action, with room around them. */
 export const PAGE_HEAD = "px-10 pb-3 pt-8";
 
-/* The post editor's look, shared by every Media screen: a soft raised card, generous round buttons and one green
-   main action. */
-/* One edge per thing: a card's edge is its shadow's hairline ring, never a border as well. */
+/* A card is for a real object (a post preview, a dialog, a popover, a detail panel), never for a list or a
+   section. One edge per thing: its edge is its shadow's hairline ring, never a border as well. */
 export const CARD = "rounded-[var(--m-r-lg)] bg-[var(--card)] shadow-[var(--m-shadow)]";
+/* A list is hairline rows on the canvas: one line above each row and none below the last. A row is square and
+   its words start on the same edge as the heading over it. Its hover or selected fill runs 12px past the
+   words on each side (--m-bleed-*), so the fill has room without pushing the row in. */
+export const LIST = "divide-y divide-line border-t border-line";
+export const ROW_PAD = "py-3";
+export const rowTone = (selected: boolean) => selected
+  ? "bg-[var(--m-selected-row)] shadow-[var(--m-bleed-selected)]"
+  : "hover:bg-[var(--m-hover)] hover:shadow-[var(--m-bleed-hover)]";
 
 /* A brand card's background: the brand's photo under a soft scrim, so the
    card's own words stay readable on top. Without a photo, the brand colour.
@@ -141,35 +148,37 @@ export function PhotoBackdrop({ photo }: { photo?: { url: string; alt: string } 
     </span>
   );
 }
-/* A section or screen with nothing in it. */
-export const EMPTY = `${CARD} px-6 py-5 text-sm text-ink-2`;
+/* A section or screen with nothing in it: one line where its rows would be, under the list's own hairline. */
+export const EMPTY = "border-t border-line py-4 text-sm leading-5 text-ink-2";
 
-/* Every button is 36px high on a 12px corner; a disabled one fades to 45%. */
-const BUTTON = "inline-flex h-[var(--m-h)] items-center justify-center gap-2 whitespace-nowrap rounded-[var(--m-r-sm)] text-sm focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-branch disabled:cursor-not-allowed disabled:opacity-45";
-/* `mainTone` is the main action's look for a screen that sets its own padding. */
-export const mainTone = `${BUTTON} bg-pass font-semibold text-[var(--on-fawn)] enabled:hover:brightness-[1.06] disabled:bg-surface-2 disabled:text-ink-3 disabled:opacity-100`;
-export const main = `${mainTone} px-4`;
-/* A secondary button is a soft fill, not an outline: the card it sits on already has an edge. */
-export const button = `${BUTTON} bg-surface-2 px-3.5 font-medium text-ink enabled:hover:bg-[var(--m-press)]`;
-export const quiet = `${BUTTON} px-3 text-ink-2 enabled:hover:bg-[var(--m-hover)] enabled:hover:text-ink`;
+/* Buttons are the app's own (components/ui.ts, styles.css .btn): 28px high on a 4px corner in 13px medium, and a
+   disabled one fades to 45%. `main` is the one main action a screen has, pass text on a 12% pass wash with a 40%
+   pass hairline and never a solid fill; `button` is a hairline on no fill; `quiet` is text only; `danger` is
+   main's shape in fail, for what can't be undone. `mainTone` is `main` for a screen that sets its own padding. */
+export { button, danger, main, mainTone, quiet } from "../components/ui";
 
-/* A switch between a few views, as the editor's network tabs: a 16px track, 4px in, holding 12px segments. */
-export const SEGMENTS = "inline-flex items-center gap-0.5 rounded-[var(--m-r-md)] bg-surface-2 p-1 text-[13px]";
+/* A switch between a few views, as the editor's network tabs: no track, the chosen one a faint fill. */
+export const SEGMENTS = "inline-flex items-center gap-0.5 text-[13px]";
 export const segment = (on: boolean) =>
-  `inline-flex h-[var(--m-h-sm)] items-center gap-1.5 whitespace-nowrap rounded-[var(--m-r-sm)] px-3 focus-visible:outline-2 focus-visible:outline-branch ${on ? "bg-[var(--m-selected)] text-ink shadow-[var(--m-shadow-thumb)]" : "text-ink-2 hover:text-ink"}`;
+  `inline-flex h-[var(--m-h)] items-center gap-1.5 whitespace-nowrap rounded-[var(--m-r-sm)] px-2.5 font-medium focus-visible:outline-2 focus-visible:outline-branch ${on ? "bg-[var(--m-selected)] text-ink" : "text-ink-2 hover:bg-[var(--m-hover)] hover:text-ink"}`;
 
-export function MediaCard({ as: Tag = "div", className = "", ...props }: HTMLAttributes<HTMLElement> & {
-  as?: "div" | "section" | "aside" | "article";
-}) {
-  return <Tag className={`${CARD} ${className}`} {...props} />;
-}
-
-/* A section heading with its count: "Posts 5". */
+/* A section heading is a quiet label over its rows, with its count in plain figures: "Posts 5". An empty
+   section shows no count. */
 export function SectionHead({ children, count }: { children: ReactNode; count?: number }) {
   return (
-    <h2 className="flex items-baseline gap-2 text-[15px] font-semibold text-ink">
+    <h2 className="flex items-baseline gap-2 text-[13px] font-semibold leading-5 text-ink-3">
       {children}
-      {count !== undefined && <span className="rounded-full bg-surface-2 px-2 py-px text-xs font-medium text-ink-2">{count}</span>}
+      {!!count && <span className="font-normal tabular-nums">{count}</span>}
     </h2>
+  );
+}
+
+/* A state: a dot in its tone beside plain text, never a pill or a chip. */
+export function Status({ tone = "bg-ink-3", children, className = "" }: { tone?: string; children: ReactNode; className?: string }) {
+  return (
+    <span className={`inline-flex items-center gap-1.5 whitespace-nowrap text-[13px] text-ink-2 ${className}`}>
+      <span aria-hidden className={`size-1.5 shrink-0 rounded-full ${tone}`} />
+      {children}
+    </span>
   );
 }

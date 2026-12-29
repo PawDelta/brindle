@@ -1,83 +1,179 @@
 import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
-import { afterEach, expect, it } from "vitest";
+import { afterEach, expect, it, vi } from "vitest";
 import type { DaemonClient } from "../../api/client";
+import type { MediaAnalyticsDTO } from "../../api/schema";
 import { FakeDaemon } from "../../test/fakeDaemon";
-import { useCalendar } from "../calendar/state";
 import { InsightsArea } from "./InsightsArea";
 
-afterEach(cleanup);
+afterEach(() => {
+  cleanup();
+  vi.restoreAllMocks();
+  vi.unstubAllGlobals();
+});
 
-function Page({ client }: { client: DaemonClient }) {
-  const calendar = useCalendar(client, true);
-  return <InsightsArea client={client} calendar={calendar} onWentOut={() => {}} />;
-}
-
-async function open(daemon: FakeDaemon) {
+async function open(daemon: FakeDaemon, onWentOut: () => void = () => {}) {
   daemon.mediaOn = true;
-  render(<Page client={daemon.client()} />);
+  render(<InsightsArea client={daemon.client() as DaemonClient} onWentOut={onWentOut} />);
   await act(async () => {});
 }
 
-it("draws the engine's cards", async () => {
+it("opens the sent list from the header", async () => {
+  const daemon = new FakeDaemon();
+  const onWentOut = vi.fn();
+  await open(daemon, onWentOut);
+
+  fireEvent.click(screen.getByRole("button", { name: "Everything that went out" }));
+
+  expect(onWentOut).toHaveBeenCalledOnce();
+});
+
+it("shows the current posts below the pinned period comparison and can group them by network", async () => {
   const daemon = new FakeDaemon();
   await open(daemon);
 
-  for (const region of ["How you’re doing", "Your best time", "LinkedIn", "Ideas from Encore that became posts", "Also worth knowing"]) {
-    expect(screen.getByRole("region", { name: region })).toBeTruthy();
-  }
-  // Bluesky reports no views: its card reads likes
-  expect(screen.getByRole("region", { name: "Bluesky" }).textContent).toContain("34 likes");
-  expect(document.querySelectorAll("[data-idea]")).toHaveLength(daemon.mediaInsights.ideas.length);
+  const table = screen.getByRole<HTMLTableElement>("table");
+  const current = daemon.mediaAnalytics.posts.filter((post) => post.period === "this");
+  const previous = daemon.mediaAnalytics.posts.filter((post) => post.period === "before");
+  expect(screen.getAllByRole("table")).toHaveLength(1);
+  expect(table.tHead?.rows[1].cells[0].textContent).toContain(String(current.length));
+  expect(table.tHead?.rows[2].cells[0].textContent).toContain(String(previous.length));
+  expect(within(table).queryByRole("columnheader", { name: "Posts" })).toBeNull();
+  expect(table.tBodies[0].rows.length).toBeLessThan(current.length);
+  fireEvent.click(screen.getByRole("button", { name: `Show all ${current.length} posts` }));
+  expect(table.tBodies[0].rows).toHaveLength(current.length);
+
+  fireEvent.click(within(screen.getByRole("group", { name: "Rows by" })).getByRole("button", { name: "Network" }));
+  expect(Array.from(table.tBodies[0].rows, (row) => row.cells[0].textContent).sort()).toEqual(["Bluesky", "LinkedIn", "X"]);
 });
 
-const pictureSlot = () => document.querySelector('[data-wants="image"]');
-const secondPost = () => screen.queryByRole("textbox", { name: "Post 2 of the thread" });
-const reel = () => document.querySelector('[data-format="reel"]');
-
-/* The sample's best posts have no video: Instagram's is one. */
-function withInstagramVideo(daemon: FakeDaemon) {
-  const [linkedin] = daemon.mediaInsights.networks;
-  daemon.mediaInsights.networks.push({ ...linkedin, platform: "instagram", best: { ...linkedin.best!, id: "reel", platform: "instagram", format: "video" } });
-}
-
-it("Post more like this for a network with no account leaves the draft aimed nowhere", async () => {
+it("sorts the table when a column header is pressed", async () => {
   const daemon = new FakeDaemon();
-  daemon.mediaSetup.accounts = [{ id: "x-1", platform: "x", handle: "@fernhill" }];
   await open(daemon);
 
-  await act(async () => { fireEvent.click(within(screen.getByRole("region", { name: "LinkedIn" })).getByRole("button", { name: "Post more like this" })); });
-
-  expect(daemon.mediaCalendarWrites[0].input.slots).toEqual([]);
+  const table = screen.getByRole<HTMLTableElement>("table");
+  const header = within(table).getByRole("button", { name: "Impressions" });
+  fireEvent.click(header);
+  const cell = () => table.tBodies[0].rows[0].cells[1].textContent;
+  const impressions = daemon.mediaAnalytics.posts.flatMap((post) =>
+    post.period === "this" && post.impressions !== null ? [post.impressions] : [],
+  );
+  expect(cell()).toBe(Math.max(...impressions).toLocaleString());
+  fireEvent.click(header);
+  expect(header.parentElement!.getAttribute("aria-sort")).toBe("ascending");
+  expect(cell()).toBe(Math.min(...impressions).toLocaleString());
 });
 
-it.each([
-  { network: "LinkedIn", platform: "linkedin", answer: "Twelve kilos at a time.", wants: "image", room: pictureSlot },
-  // Media gives no answer: the draft holds the topic, and still opens in the best post's shape
-  { network: "LinkedIn", platform: "linkedin", answer: null, wants: "image", room: pictureSlot },
-  { network: "X", platform: "x", answer: null, wants: "thread", room: secondPost },
-  { network: "Instagram", platform: "instagram", answer: null, wants: "video", room: reel, prepare: withInstagramVideo },
-])("Post more like this opens a $network draft with room for its $wants (answer: $answer)", async ({ network, platform, answer, wants, room, prepare }) => {
+it("says so when there are not enough posts to compare", async () => {
   const daemon = new FakeDaemon();
-  prepare?.(daemon);
-  daemon.mediaAsk = () => {
-    if (answer === null) throw new Error("no writer");
-    return answer;
+  daemon.mediaAnalytics = { ...daemon.mediaAnalytics, posts: [], takeaways: [] };
+  await open(daemon);
+
+  const findings = screen.getByRole("heading", { name: /What the data shows/ }).parentElement!;
+  expect(within(findings).queryAllByRole("listitem")).toHaveLength(0);
+});
+
+it("replaces the daily impression bars with the selected metric", async () => {
+  const daemon = new FakeDaemon();
+  const { end } = daemon.mediaAnalytics;
+  daemon.mediaAnalytics.posts = [{
+    id: "sample", sentAt: `${end}T12:00:00`, period: "this", platform: "x", title: "Sample", format: "text", url: null,
+    impressions: 264, likes: 17, reposts: null, replies: null, clicks: null,
+  }];
+  await open(daemon);
+
+  const impressions = screen.getByRole("img", { name: "Daily impressions" });
+  expect(within(impressions).getByTitle(/ · 264$/)).toBeTruthy();
+  fireEvent.click(within(screen.getByRole("group", { name: "Chart metric" })).getByRole("button", { name: "Likes" }));
+  const likes = screen.getByRole("img", { name: "Daily likes" });
+  expect(within(likes).getByTitle(/ · 17$/)).toBeTruthy();
+  expect(within(likes).queryByTitle(/ · 264$/)).toBeNull();
+});
+
+it("shows a rounded-zero engagement change without a direction", async () => {
+  const daemon = new FakeDaemon();
+  const { end, priorEnd } = daemon.mediaAnalytics;
+  const post = {
+    platform: "x", title: "Sample", format: "text", url: null,
+    impressions: 10000, likes: 101, reposts: 0, replies: 0, clicks: null,
   };
+  daemon.mediaAnalytics.posts = [
+    { ...post, id: "now", sentAt: `${end}T12:00:00`, period: "this" },
+    { ...post, id: "before", sentAt: `${priorEnd}T12:00:00`, period: "before", likes: 102 },
+  ];
   await open(daemon);
-  const best = daemon.mediaInsights.networks.find((n) => n.platform === platform)!.best!;
 
-  await act(async () => { fireEvent.click(within(screen.getByRole("region", { name: network })).getByRole("button", { name: "Post more like this" })); });
+  const change = screen.getByRole<HTMLTableElement>("table").tHead!.rows[3].cells;
+  expect(change[change.length - 1].textContent).toBe("no change");
+});
 
-  const words = screen.getByRole("textbox", { name: /^Post text for/ }) as HTMLTextAreaElement;
-  expect(words.value).toBe(answer ?? best.title);
-  expect(room()).toBeTruthy();
-  const [written] = daemon.mediaCalendarWrites;
-  expect([written.input.status, written.input.wants]).toEqual(["draft", wants]);
-  const accounts = (await daemon.client().mediaAccounts()).accounts;
-  expect(written.input.slots.map((slot) => accounts.find((a) => a.id === slot.accountId)?.platform)).toEqual([platform]);
+it("does not show the previous range while a newer selection is pending", async () => {
+  const daemon = new FakeDaemon();
+  const client = daemon.client() as DaemonClient;
+  let resolveFirst!: (data: MediaAnalyticsDTO) => void;
+  let resolveSecond!: (data: MediaAnalyticsDTO) => void;
+  const first = new Promise<MediaAnalyticsDTO>((resolve) => { resolveFirst = resolve; });
+  const second = new Promise<MediaAnalyticsDTO>((resolve) => { resolveSecond = resolve; });
+  vi.spyOn(client, "mediaAnalytics")
+    .mockResolvedValueOnce(daemon.mediaAnalytics).mockReturnValueOnce(first).mockReturnValueOnce(second);
+  render(<InsightsArea client={client} />);
+  await act(async () => {});
 
-  // the next save from the editor keeps the shape
-  fireEvent.change(words, { target: { value: "Changed." } });
-  await act(async () => { fireEvent.blur(words); });
-  expect(daemon.mediaCalendarWrites.at(-1)!.input).toMatchObject({ text: "Changed.", wants });
+  fireEvent.click(screen.getByRole("button", { name: "7 days" }));
+  fireEvent.click(screen.getByRole("button", { name: "90 days" }));
+  expect(screen.queryByRole("table")).toBeNull();
+  await act(async () => { resolveFirst(daemon.mediaAnalytics); });
+  expect(screen.queryByRole("table")).toBeNull();
+  await act(async () => { resolveSecond({ ...daemon.mediaAnalytics, posts: [], takeaways: [] }); });
+  expect(screen.getByRole<HTMLTableElement>("table").tBodies[0].rows).toHaveLength(0);
+});
+
+it("downloads current posts for the selected network from the Export menu", async () => {
+  const daemon = new FakeDaemon();
+  const post = { ...daemon.mediaAnalytics.posts[0], title: "Café tasting…", platform: "x" };
+  daemon.mediaAnalytics.posts = [
+    post,
+    { ...post, id: "other", platform: "linkedin", title: "Another network" },
+    { ...post, id: "before", period: "before", title: "Previous period" },
+  ];
+  const createObjectURL = vi.fn((_blob: Blob) => "blob:analytics");
+  vi.stubGlobal("URL", class extends URL {
+    static createObjectURL = createObjectURL;
+    static revokeObjectURL = vi.fn();
+  });
+  vi.spyOn(HTMLAnchorElement.prototype, "click").mockImplementation(() => {});
+  await open(daemon);
+  fireEvent.click(within(screen.getByRole("group", { name: "Network" })).getByRole("button", { name: "X" }));
+  await act(async () => {});
+  fireEvent.click(screen.getByText("Export", { selector: "summary" }));
+  fireEvent.click(screen.getByRole("button", { name: "Download Posts CSV" }));
+
+  const blob = createObjectURL.mock.calls[0][0];
+  const bytes = await new Promise<ArrayBuffer>((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(reader.result as ArrayBuffer);
+    reader.onerror = () => reject(reader.error);
+    reader.readAsArrayBuffer(blob);
+  });
+  const csv = new TextDecoder("utf-8", { ignoreBOM: true }).decode(bytes);
+  const [header, row, end] = csv.split("\r\n");
+  expect(header).toBe("\uFEFFDate,Network,Post,Format,Impressions,Likes,Reposts,Replies,Clicks,Engagement,Link");
+  expect(row).toContain(",X,Café tasting…,");
+  expect(end).toBe("");
+});
+
+it("keeps an additional network available after loading only another network", async () => {
+  const daemon = new FakeDaemon();
+  const client = daemon.client() as DaemonClient;
+  const post = daemon.mediaAnalytics.posts[0];
+  vi.spyOn(client, "mediaAnalytics")
+    .mockResolvedValueOnce({ ...daemon.mediaAnalytics, posts: [post, { ...post, id: "instagram", platform: "instagram" }] })
+    .mockResolvedValueOnce({ ...daemon.mediaAnalytics, posts: [{ ...post, platform: "x" }] });
+  render(<InsightsArea client={client} />);
+  await act(async () => {});
+
+  const networks = within(screen.getByRole("group", { name: "Network" }));
+  expect(networks.getByRole("button", { name: "Instagram" })).toBeTruthy();
+  fireEvent.click(networks.getByRole("button", { name: "X" }));
+  await act(async () => {});
+  expect(networks.getByRole<HTMLButtonElement>("button", { name: "Instagram" }).disabled).toBe(false);
 });

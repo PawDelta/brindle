@@ -1,11 +1,11 @@
 import { useState } from "react";
 import { PageHeader } from "../../components/PageHeader";
 import { CheckIcon, ChevronRightIcon } from "../../components/icons";
-import { ImageIcon, LinkGlyph, MailIcon, MoonIcon, PenIcon, TextIcon, ThreadIcon } from "../icons";
-import { button, CARD, FlaggedMark,PAGE_HEAD, PREVIEWED, segment, SEGMENTS } from "../parts";
+import { ImageIcon, LinkGlyph, MailIcon, MoonIcon, TextIcon, ThreadIcon } from "../icons";
+import { button, FlaggedMark, PAGE_HEAD, PREVIEWED, ROW_PAD, rowTone, segment, SEGMENTS } from "../parts";
 import { MarkLink } from "../PostLinks";
 import type { PostKind } from "../types";
-import { addDays, dayLabel, dayOfMonth, monthOf, monthTitle, monthWeeks, shiftMonth, weekday } from "./dates";
+import { addDays, dayLabel, dayOfMonth, monthOf, monthTitle, monthWeeks, shiftMonth } from "./dates";
 import type { CalendarData, CalPost } from "./types";
 
 /* Calendar: what is going out and when, as a feed of days or as a month. Clicking a post opens it. */
@@ -43,7 +43,7 @@ function HeldDot() {
   return <span aria-hidden className="size-1.5 shrink-0 rounded-full bg-sap" />;
 }
 
-const ROW = "grid w-full grid-cols-[104px_minmax(0,1fr)_auto_132px] items-center gap-x-4 rounded-2xl px-4 py-3.5 text-left";
+const ROW = `grid w-full grid-cols-[56px_minmax(0,1fr)_auto_minmax(0,72px)] items-center gap-x-2 @min-[650px]:grid-cols-[80px_minmax(0,1fr)_auto_132px] @min-[650px]:gap-x-4 ${ROW_PAD} text-left`;
 
 function FeedRow({ post, onOpen }: { post: CalPost; onOpen(): void }) {
   const linked = post.slots.some((s) => s.url);
@@ -51,7 +51,7 @@ function FeedRow({ post, onOpen }: { post: CalPost; onOpen(): void }) {
   const previewed = post.status === "sent" && !sent && post.slots.some((s) => s.state === "previewed");
   return (
     <li className="relative">
-      <button type="button" onClick={onOpen} data-status={previewed ? "previewed" : post.status} className={`${ROW} hover:bg-[var(--m-hover)]`}>
+      <button type="button" onClick={onOpen} data-status={previewed ? "previewed" : post.status} className={`${ROW} ${rowTone(false)}`}>
         <span className="flex flex-col gap-0.5">
           {post.status === "held" ? (
             <span className="flex items-center gap-2 text-[13px] text-ink">
@@ -100,50 +100,52 @@ function FeedRow({ post, onOpen }: { post: CalPost; onOpen(): void }) {
 /* The line between what has gone out today and what has not. */
 function NowLine({ now }: { now: string }) {
   return (
-    <li data-now={now} aria-label={`Now, ${now}`} className="flex items-center px-2 py-1">
+    <li data-now={now} aria-label={`Now, ${now}`} className="flex items-center py-1">
       <span aria-hidden className="size-2 rounded-full bg-ink-3" />
       <span aria-hidden className="h-px flex-1 bg-line-strong" />
-      <span className="pl-2 font-mono text-xs text-ink-2">{now}</span>
+      <span className="pl-2 font-mono text-[13px] text-ink-2">{now}</span>
     </li>
   );
 }
 
 function FeedDay({ day, label, sub, children }: { day: string; label: string; sub?: string; children: React.ReactNode }) {
   return (
-    <section data-day={day} aria-label={`${label}${sub ? ` ${sub}` : ""}`} className="grid grid-cols-[120px_minmax(0,1fr)] gap-x-4">
-      <div className="px-2 pt-6 text-sm leading-5 text-ink-2">
-        <p className={sub === "Today" ? "text-[15px] font-semibold text-ink" : "font-medium"}>{sub === "Today" ? "Today" : label}</p>
+    <section data-day={day} aria-label={`${label}${sub ? ` ${sub}` : ""}`} className="border-t border-line">
+      <header className="flex items-baseline gap-2 pt-3 pb-1 text-sm leading-5 text-ink-2">
+        <h2 className={sub === "Today" ? "text-[15px] font-semibold text-ink" : "font-medium"}>{sub === "Today" ? "Today" : label}</h2>
         {sub && <p className="text-ink-3">{sub === "Today" ? label : sub}</p>}
-      </div>
-      <div className={`${CARD} p-2`}>{children}</div>
+      </header>
+      {children}
     </section>
   );
 }
 
-const Quiet = ({ children }: { children: React.ReactNode }) => (
-  <p className="flex items-center gap-2 px-4 py-3.5 text-sm text-ink-3">
-    {children}
-  </p>
-);
-
 function Feed({ data, posts, onOpen }: { data: CalendarData; posts: CalPost[]; onOpen(id: string): void }) {
   const days = Array.from({ length: 7 }, (_, i) => addDays(data.today, i - 3));
   const quiet = data.quiet;
+  const inQuiet = (day: string) => !!quiet && day >= quiet.from && day <= quiet.to;
   const out: React.ReactNode[] = [];
   for (let i = 0; i < days.length; i++) {
     const day = days[i];
     const list = postsOn(posts, day);
-    const next = days[i + 1];
-    if (list.length === 0 && weekday(day) === 6 && next && postsOn(posts, next).length === 0) {
+    const today = day === data.today;
+    if (!today && list.length === 0) {
+      let last = i;
+      while (last + 1 < days.length && days[last + 1] !== data.today &&
+          inQuiet(days[last + 1]) === inQuiet(day) && postsOn(posts, days[last + 1]).length === 0) {
+        last++;
+      }
       out.push(
-        <FeedDay key={day} day={day} label={dayLabel(day)} sub={dayLabel(next)}>
-          <Quiet><MoonIcon size={16} />Quiet weekend</Quiet>
-        </FeedDay>,
+        <div key={day} data-day={day} className="flex flex-wrap items-baseline gap-x-3 border-t border-line py-3 text-[13px]">
+          <span className="font-medium">{dayLabel(day)}{last > i && ` – ${dayLabel(days[last])}`}</span>
+          <span className="flex items-center gap-2 text-ink-3">
+            {quiet && inQuiet(day) ? <><MoonIcon size={14} />Quiet until {quiet.until}</> : "Nothing planned"}
+          </span>
+        </div>,
       );
-      i++;
+      i = last;
       continue;
     }
-    const today = day === data.today;
     // today's posts that have gone out sit above the line, the rest below it, each half by time
     const hasGone = (p: CalPost) => p.status === "sent" || (p.status === "scheduled" && firstTime(p) <= data.now);
     const above = today ? list.filter(hasGone) : [];
@@ -151,20 +153,19 @@ function Feed({ data, posts, onOpen }: { data: CalendarData; posts: CalPost[]; o
     const gone = above.length;
     out.push(
       <FeedDay key={day} day={day} label={dayLabel(day)} sub={today ? "Today" : undefined}>
-        {list.length === 0 ? (
-          <Quiet>{quiet && day >= quiet.from && day <= quiet.to ? <><MoonIcon size={16} />Quiet until {quiet.until}</> : "Nothing planned"}</Quiet>
-        ) : (
-          <ul>
-            {rows.flatMap((p, n) => [
-              ...(today && n === gone ? [<NowLine key="now" now={data.now} />] : []),
-              <FeedRow key={p.id} post={p} onOpen={() => onOpen(p.id)} />,
-            ])}
-          </ul>
-        )}
+        <ul>
+          {rows.slice(0, gone).map((p) => <FeedRow key={p.id} post={p} onOpen={() => onOpen(p.id)} />)}
+          {today && <NowLine now={data.now} />}
+          {rows.slice(gone).map((p) => <FeedRow key={p.id} post={p} onOpen={() => onOpen(p.id)} />)}
+        </ul>
+        {list.length === 0 && <p className="flex items-center gap-2 py-3 text-[13px] text-ink-3">
+          {quiet && inQuiet(day) ? <><MoonIcon size={14} />Quiet until {quiet.until}</> : "Nothing planned"}
+        </p>}
       </FeedDay>,
     );
   }
-  return <div className="space-y-4">{out}</div>;
+  // A hairline starts each day or empty stretch.
+  return <div className="space-y-2">{out}</div>;
 }
 
 const MAX_IN_CELL = 3;
@@ -175,17 +176,17 @@ function MonthPost({ post, past, onOpen }: { post: CalPost; past: boolean; onOpe
       type="button"
       onClick={onOpen}
       data-status={post.status}
-      className={`flex w-full flex-col gap-0.5 rounded-md px-2 py-1 text-left text-[13px] leading-4 ${past ? "text-ink-2 hover:bg-surface-2/60" : "bg-surface-2 text-ink hover:bg-[var(--m-press)]"}`}
+      className={`flex w-full min-w-0 flex-col overflow-hidden rounded-md px-1.5 py-1 text-left text-[13px] leading-4 ${past ? "text-ink-2 hover:bg-surface-2/60" : "bg-surface-2 text-ink hover:bg-[var(--m-press)]"}`}
     >
-      <span className="flex items-center gap-1.5 whitespace-nowrap">
-        <Marks post={post} size={14} className="gap-1" />
+      <span className="flex w-full min-w-0 flex-wrap items-center gap-1 whitespace-nowrap">
+        <Marks post={post} size={14} className="flex-wrap gap-1" />
         {post.status === "held" ? (
           <span className="flex items-center gap-1.5"><HeldDot />Held</span>
         ) : (
           <span className="font-mono text-xs text-ink-2">{firstTime(post)}</span>
         )}
       </span>
-      <span className="truncate font-medium">{post.short ?? post.title}</span>
+      <span className="w-full truncate font-medium">{post.short ?? post.title}</span>
     </button>
   );
 }
@@ -202,7 +203,7 @@ function Month({ data, posts, month, onOpen }: { data: CalendarData; posts: CalP
       <div className="grid grid-cols-7 px-1 pb-2 text-[13px] text-ink-2">
         {["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"].map((d) => <span key={d} className="px-2">{d}</span>)}
       </div>
-      <div className={`${CARD} overflow-hidden`}>
+      <div className="overflow-hidden border border-line">
         {weeks.map((week) => {
           // the quiet stretch is one band across the week's cells it covers, spilled-in days included
           const first = week.findIndex(inQuiet);
@@ -217,14 +218,14 @@ function Month({ data, posts, month, onOpen }: { data: CalendarData; posts: CalP
                 const open = opened.has(day);
                 const shown = open ? list : list.slice(0, MAX_IN_CELL);
                 return (
-                  <div key={day} data-day={day} data-today={today || undefined} className="min-h-[124px] border-l border-line p-1 first:border-l-0">
+                  <div key={day} data-day={day} data-today={today || undefined} className="min-h-[100px] min-w-0 overflow-hidden border-l border-line p-1 first:border-l-0">
                     <p className="px-1.5 pb-1 pt-1 text-sm">
                       <span className={today ? "inline-grid size-[22px] place-items-center rounded-full bg-ink font-medium text-canvas" : here ? "text-ink" : "text-ink-3"}>{dayOfMonth(day)}</span>
                     </p>
                     <div className="flex flex-col gap-1">
                       {shown.map((p) => <MonthPost key={p.id} post={p} past={day < data.today || p.status === "sent"} onOpen={() => onOpen(p.id)} />)}
                       {list.length > MAX_IN_CELL && (
-                        <button type="button" aria-expanded={open} onClick={() => toggle(day)} className="px-2 text-left text-[13px] text-ink-2 hover:text-ink">
+                        <button type="button" aria-expanded={open} onClick={() => toggle(day)} className="min-w-0 px-1 text-left text-[13px] text-ink-2 [overflow-wrap:anywhere] hover:text-ink">
                           {open ? "Show less" : `+${list.length - MAX_IN_CELL} more`}
                         </button>
                       )}
@@ -236,11 +237,11 @@ function Month({ data, posts, month, onOpen }: { data: CalendarData; posts: CalP
                 <div
                   data-quiet-from={week[band.first]}
                   data-quiet-to={week[band.last]}
-                  className="absolute bottom-2 flex items-center gap-2.5 rounded-md bg-surface-2 px-3 py-2 text-[13px] text-ink-2"
+                  className="absolute bottom-2 flex min-w-0 items-center gap-1 overflow-hidden rounded-md bg-surface-2 px-1.5 py-2 text-[13px] text-ink-2"
                   style={{ left: `calc(${(band.first / 7) * 100}% + 4px)`, right: `calc(${((6 - band.last) / 7) * 100}% + 4px)` }}
                 >
-                  <MoonIcon size={16} />
-                  {week[band.first] === quiet.from && `Quiet until ${quiet.until}`}
+                  <span className="shrink-0"><MoonIcon size={16} /></span>
+                  {week[band.first] === quiet.from && <span className="truncate" title={`Quiet until ${quiet.until}`}>Quiet until {quiet.until}</span>}
                 </div>
               )}
             </div>
@@ -273,8 +274,8 @@ export function CalendarView({ data, posts, onOpen, onWrite }: { data: CalendarD
   const [mode, setMode] = useState<"feed" | "month">("feed");
   const [month, setMonth] = useState(monthOf(data.today));
   return (
-    <div className="flex min-h-0 flex-1 flex-col">
-      <div className={PAGE_HEAD}>
+    <div className="@container min-w-0 flex min-h-0 flex-1 flex-col">
+      <div className={`${PAGE_HEAD} !px-4 @min-[650px]:!px-10`}>
         <PageHeader
           title={
             <span className="flex items-baseline gap-4">
@@ -296,13 +297,10 @@ export function CalendarView({ data, posts, onOpen, onWrite }: { data: CalendarD
           }
         >
           <Toggle mode={mode} onMode={setMode} />
-          <button type="button" className={button} onClick={onWrite}>
-            <PenIcon size={14} />
-            Write a post
-          </button>
+          <button type="button" className={button} onClick={onWrite}>Write a post</button>
         </PageHeader>
       </div>
-      <div className="min-h-0 flex-1 overflow-y-auto px-10 pb-s4 pt-2">
+      <div className="min-h-0 flex-1 overflow-y-auto px-4 pb-s4 pt-2 @min-[650px]:px-10">
         {mode === "feed" ? <Feed data={data} posts={posts} onOpen={onOpen} /> : <Month data={data} posts={posts} month={month} onOpen={onOpen} />}
       </div>
     </div>

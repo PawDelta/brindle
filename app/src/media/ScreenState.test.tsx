@@ -28,7 +28,7 @@ it.each([
   ["pause", "mediaPause"],
   ["calendar", "mediaCalendar"],
   ["replies", "mediaOutreach"],
-  ["insights", "mediaInsights"],
+  ["insights", "mediaAnalytics"],
   ["launches", "mediaLaunches"],
   ["launches", "mediaHeldLaunches"],
   ["held launch", "mediaHeldLaunches"],
@@ -51,8 +51,8 @@ it.each([
   }
 });
 
-const PAGES: [string, "mediaInsights" | "mediaLaunches" | "mediaResults", (client: DaemonClient) => ReactNode][] = [
-  ["Insights", "mediaInsights", (client) => <InsightsArea client={client} onWentOut={() => {}} />],
+const PAGES: [string, "mediaAnalytics" | "mediaLaunches" | "mediaResults", (client: DaemonClient) => ReactNode][] = [
+  ["Insights", "mediaAnalytics", (client) => <InsightsArea client={client} />],
   ["Launches", "mediaLaunches", (client) => <ConnectedLaunches client={client} />],
   ["Everything that went out", "mediaResults", (client) => <ConnectedResults client={client} />],
 ];

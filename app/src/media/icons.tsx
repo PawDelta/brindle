@@ -50,9 +50,11 @@ export const AtIcon = (p: Props) => (
     <path d="M15.5 8.5v5a2.5 2.5 0 0 0 5 0V12a8.5 8.5 0 1 0-3.4 6.8" />
   </Icon>
 );
-export const SparkleIcon = (p: Props) => (
+/* Set up: a short list being ticked off. */
+export const SetupNavIcon = (p: Props) => (
   <Icon {...p}>
-    <path d="M10 4.5 11.8 9.2 16.5 11 11.8 12.8 10 17.5 8.2 12.8 3.5 11 8.2 9.2zM18 3.5v4M16 5.5h4M18 15v4M16 17h4" />
+    <path d="m4 6.5 1.5 1.5L8 5.5M4 12.500l1.500 1.500L8 11.500M4 18.500l1.500 1.500L8 17.500" />
+    <path d="M11.500 7H20M11.500 13H20M11.500 19H20" />
   </Icon>
 );
 export const SettingsIcon =(p: Props) => (
@@ -110,12 +112,6 @@ export const MoonIcon = (p: Props) => (
 export const TickCircleIcon = (p: Props) => (
   <Icon {...p}>
     <path d="m8 12.5 2.8 2.8L16.5 9.5" />
-  </Icon>
-);
-export const ReturnIcon = (p: Props) => (
-  <Icon {...p}>
-    <path d="M19 6v6a2 2 0 0 1-2 2H6" />
-    <path d="m9.5 10.5-3.5 3.5 3.5 3.5" />
   </Icon>
 );
 export const ArrowUpRightIcon = (p: Props) => (

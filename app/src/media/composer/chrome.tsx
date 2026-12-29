@@ -1,10 +1,10 @@
 import { useId,useRef, useState, type ReactNode, type RefObject } from "react";
 import { useTopEffect } from "../../lib/inFront";
 import { useDismiss } from "../useDismiss";
-import { CheckIcon, ChevronDownIcon, SlidersIcon } from "../../components/icons";
+import { CheckIcon, ChevronDownIcon } from "../../components/icons";
 import { shortcut } from "../../lib/platform";
-import { CalendarIcon, ImageIcon, MoreIcon, SparkleIcon, UndoIcon } from "../icons";
-import { PlatformMark } from "../parts";
+import { CalendarIcon, ImageIcon, MoreIcon } from "../icons";
+import { button, main, PlatformMark, quiet } from "../parts";
 import { PLATFORM_NAMES, type Platform } from "../types";
 import { ArrowRightIcon, CopyGlyph, HashIcon, ListIcon, TrashIcon, WarnIcon } from "./glyphs";
 import { activeTargets, type AccountOption, type PostDoc, type Target } from "./doc";
@@ -15,14 +15,12 @@ import { TimePicker } from "./TimePicker";
 
 /* The editor's furniture around the post card. */
 
-const FIELD = "rounded-lg border border-line-strong bg-transparent px-2.5 py-1.5 text-sm text-ink outline-none focus-visible:border-ink-3";
-const GHOST = "inline-flex h-[var(--m-h-sm)] items-center gap-2 rounded-[var(--m-r-sm)] bg-surface-2 px-3 text-sm text-ink hover:bg-[var(--m-press)] focus-visible:outline-2 focus-visible:outline-branch";
+const FIELD = "rounded-[var(--m-r-sm)] border border-line-strong bg-transparent px-2.5 py-1.5 text-sm text-ink outline-none focus-visible:border-ink-3";
 
 /* "Drafted by Media from <where the words came from>", on one line beside the networks. */
 export function Byline({ from, place, detail, story, checked }: { from: string; place?: string; detail?: string; story?: string; checked?: boolean }) {
   return (
     <span data-story={story} title={detail} className="flex min-w-0 items-center gap-2.5 whitespace-nowrap">
-      <SparkleIcon size={16} className="shrink-0 text-ink-3" />
       <span className="shrink-0">Drafted by Encore from</span>
       <span className="min-w-0 truncate text-ink underline decoration-line-strong underline-offset-4">{from}</span>
       {checked && <span data-checked className="shrink-0">· facts checked</span>}
@@ -44,27 +42,20 @@ export function StatusLine({ id, ok, headline, detail, fixName, onFix, busy }: {
         <span className="text-ink">{headline}</span>{detail ? ` ${detail}` : ""}
       </span>
       {fixName && onFix && (
-        <button type="button" onClick={onFix} disabled={busy} className={GHOST}>
-          <ScissorsLike />
-          Shorten for {fixName}
-        </button>
+        <button type="button" onClick={onFix} disabled={busy} className={button}>Shorten for {fixName}</button>
       )}
     </div>
   );
 }
 
-function ScissorsLike() {
-  return <svg aria-hidden width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round"><circle cx="6" cy="6.500" r="2.500" /><circle cx="6" cy="17.500" r="2.500" /><path d="M8 8l12 9M8 16 20 7" /></svg>;
-}
-
-export const CHIPS: { label: string; request: string }[] = [
+const SUGGESTIONS: { label: string; request: string }[] = [
   { label: "Shorter", request: "Make it shorter" },
   { label: "Less formal", request: "Make it less formal" },
   { label: "Add the date", request: "Add the date" },
 ];
 
-/* "Ask Media to change it": a plain request, or one of the chips. */
 export function AskBox({ onAsk, busy, error, disabled }: { onAsk(request: string): void; busy: boolean; error: string; disabled?: boolean }) {
+  const id = useId();
   const [value, setValue] = useState("");
   const send = (request: string) => {
     if (!request.trim() || busy || disabled) return;
@@ -73,31 +64,28 @@ export function AskBox({ onAsk, busy, error, disabled }: { onAsk(request: string
   };
   return (
     <div className="mt-5">
-      <form
-        onSubmit={(e) => { e.preventDefault(); send(value); }}
-        className="flex items-center gap-2 rounded-2xl border border-line-strong bg-[var(--card)] px-3 py-2 focus-within:border-ink-3"
-      >
-        <SparkleIcon size={16} className="text-ink-3" />
-        <input
-          aria-label="Ask Encore to change it"
-          value={value}
-          disabled={disabled}
-          onChange={(e) => setValue(e.target.value)}
-          placeholder="Ask Encore to change it"
-          className="min-w-0 flex-1 border-0 bg-transparent text-[15px] text-ink outline-none placeholder:text-ink-3"
-        />
+      <form onSubmit={(e) => { e.preventDefault(); send(value); }}>
+        <label htmlFor={id} className="mb-1 block text-[13px] text-ink-2">Ask Encore to change it</label>
+        <div className="flex items-center gap-2">
+          <input
+            id={id}
+            value={value}
+            disabled={disabled}
+            onChange={(e) => setValue(e.target.value)}
+            className={`${FIELD} min-h-[var(--m-h)] min-w-0 flex-1 disabled:opacity-50`}
+          />
+          <button type="submit" aria-label="Send request" disabled={!value.trim() || busy || disabled} className={button}>Send</button>
+        </div>
         {!value && (
-          <span role="group" aria-label="Suggestions" className="flex shrink-0 gap-2">
-            {CHIPS.map((c) => (
-              <button key={c.label} type="button" disabled={busy || disabled} onClick={() => send(c.request)} className="rounded-full bg-surface-2 px-3.5 py-1.5 text-[14px] text-ink-2 hover:text-ink disabled:opacity-50">
-                {c.label}
+          <div role="group" aria-label="Suggestions" className="mt-1 flex flex-wrap gap-x-4 gap-y-1">
+            {SUGGESTIONS.map(({ label, request }) => (
+              <button key={label} type="button" disabled={busy || disabled} onClick={() => send(request)}
+                className="py-1 text-[13px] text-ink-2 enabled:hover:text-ink enabled:hover:underline focus-visible:outline-2 focus-visible:outline-branch disabled:opacity-50">
+                {label}
               </button>
             ))}
-          </span>
+          </div>
         )}
-        <button type="submit" aria-label="Send request" disabled={!value.trim() || busy || disabled} className="grid size-8 place-items-center rounded-full text-ink-2 hover:bg-surface-2 disabled:opacity-40">
-          <ArrowRightIcon size={16} />
-        </button>
       </form>
       {error && <p role="alert" data-ask-error className="mt-2 px-1 text-sm text-fail">{error}</p>}
     </div>
@@ -108,12 +96,11 @@ export function AskBox({ onAsk, busy, error, disabled }: { onAsk(request: string
 export function ChangeBar({ request, summary, onKeep, onUndo }: { request?: string; summary: string; onKeep(): void; onUndo(): void }) {
   return (
     <div data-change className="mt-4">
-      {request && <div className="mb-3 flex justify-end"><p data-request className="max-w-[80%] rounded-2xl rounded-br-md bg-surface-2 px-4 py-2 text-[15px] text-ink">{request}</p></div>}
-      <div className="flex items-center gap-3 px-1">
-        <SparkleIcon size={16} className="shrink-0 text-ink-3" />
+      {request && <p data-request className="mb-3 ml-1 border-l-2 border-line-strong pl-3 text-[15px] leading-6 text-ink">{request}</p>}
+      <div className="flex items-center gap-2 px-1">
         <span className="flex-1 text-[15px] text-ink-2">{summary}</span>
-        <button type="button" onClick={onKeep} className={`${GHOST} text-[15px]`}><CheckIcon size={14} />Keep</button>
-        <button type="button" onClick={onUndo} className="inline-flex items-center gap-2 rounded-lg px-3 py-1.5 text-[15px] text-ink-2 hover:text-ink focus-visible:outline-2 focus-visible:outline-branch"><UndoIcon size={14} />Undo</button>
+        <button type="button" onClick={onKeep} className={button}>Keep</button>
+        <button type="button" onClick={onUndo} className={quiet}>Undo</button>
       </div>
     </div>
   );
@@ -121,7 +108,7 @@ export function ChangeBar({ request, summary, onKeep, onUndo }: { request?: stri
 
 /* The small row of things a post can carry, inside the card: a picture, a hashtag, a mention, a link. */
 /* A button on the toolbar, which the emoji picker's button matches. */
-export const TOOL = "grid size-9 place-items-center rounded-lg text-ink-3 hover:bg-surface-2 hover:text-ink focus-visible:outline-2 focus-visible:outline-branch disabled:opacity-40";
+export const TOOL = "grid size-9 place-items-center rounded-[var(--m-r-sm)] text-ink-3 hover:bg-surface-2 hover:text-ink focus-visible:outline-2 focus-visible:outline-branch disabled:opacity-40";
 
 export function Toolbar({ onPicture, onInsert, onLink, linkButton, hasLink, emoji, children }: { onPicture?(): void; onInsert(char: "#" | "@"): void; onLink(): void; linkButton?: RefObject<HTMLButtonElement | null>; hasLink: boolean; emoji?: ReactNode; children?: ReactNode }) {
   const tool = TOOL;
@@ -170,7 +157,7 @@ export function MediaPicker({ onAdd, onClose, opener }: { onAdd(item: Attached):
     onClose();
   };
   return (
-    <div ref={root} role="dialog" aria-label="Add a picture or video" className="mt-3 rounded-[var(--m-r-md)] bg-surface-2 p-3">
+    <div ref={root} role="dialog" aria-label="Add a picture or video" className="mt-3 rounded-[var(--m-r-md)] border border-line p-3">
       <label className="block text-sm text-ink-2">
         Address of the picture or video
         <input
@@ -184,8 +171,8 @@ export function MediaPicker({ onAdd, onClose, opener }: { onAdd(item: Attached):
       </label>
       {error && <p role="alert" className="mt-2 text-sm text-fail">{error}</p>}
       <div className="mt-3 flex gap-2">
-        <button type="button" onClick={submit} className={GHOST}>Add</button>
-        <button type="button" onClick={onClose} className="rounded-lg px-3 py-1.5 text-sm text-ink-2 hover:text-ink">Cancel</button>
+        <button type="button" onClick={submit} className={button}>Add</button>
+        <button type="button" onClick={onClose} className={quiet}>Cancel</button>
       </div>
     </div>
   );
@@ -236,7 +223,7 @@ export function WhenBar({ doc, whenText, emailWhen, canChange, changing, onChang
     <div className="@container relative border-t border-line bg-[var(--canvas)] px-8 py-3.5">
       {panel && <div className="absolute inset-x-8 bottom-full pb-2"><div ref={sheet} className="mx-auto w-full max-w-[680px]">{panel}</div></div>}
       <div className="mx-auto grid w-full max-w-[680px] items-center gap-x-3 gap-y-2 @min-[680px]:grid-cols-[minmax(0,1fr)_auto]">
-        <div ref={chip} data-when className="grid max-w-full grid-cols-[minmax(0,1fr)_auto] items-center gap-x-3 gap-y-1 justify-self-start rounded-[var(--m-r-md)] bg-[var(--card)] py-1.5 pl-3.5 pr-1.5 shadow-[var(--m-shadow)]">
+        <div ref={chip} data-when className="grid max-w-full grid-cols-[minmax(0,1fr)_auto] items-center gap-x-4 gap-y-1 justify-self-start">
           {(whenText || on.length > 0 || !emailWhen) && (
             <div className={`flex flex-wrap items-center gap-x-3 gap-y-1 ${emailWhen ? "col-span-2" : ""}`}>
               <CalendarIcon size={16} className="shrink-0 text-ink-3" />
@@ -251,16 +238,13 @@ export function WhenBar({ doc, whenText, emailWhen, canChange, changing, onChang
             </div>
           )}
           {canChange && (
-            <button type="button" aria-expanded={changing} onClick={onChange} className="inline-flex items-center gap-2 justify-self-end rounded-[var(--m-r-sm)] bg-surface-2 px-3.5 py-1.5 text-sm font-medium text-ink hover:bg-[var(--m-press)] focus-visible:outline-2 focus-visible:outline-branch">
-              <SlidersIcon size={14} />
-              Change
-            </button>
+            <button type="button" aria-expanded={changing} onClick={onChange} className={`${button} justify-self-end`}>Change</button>
           )}
         </div>
         {((onSkip && skipLabel) || primary) && (
           <div className="flex flex-wrap items-center justify-end gap-x-3 gap-y-2 @min-[680px]:flex-nowrap">
             {onSkip && skipLabel && (
-              <button type="button" onClick={onSkip} className="whitespace-nowrap rounded-lg px-3 py-2 text-[15px] text-ink-2 hover:text-ink focus-visible:outline-2 focus-visible:outline-branch">{skipLabel}</button>
+              <button type="button" onClick={onSkip} className={`${quiet} whitespace-nowrap`}>{skipLabel}</button>
             )}
             {primary && (
               <div className="flex shrink-0 items-center gap-2">
@@ -273,10 +257,10 @@ export function WhenBar({ doc, whenText, emailWhen, canChange, changing, onChang
                   aria-disabled={blocked}
                   aria-describedby={blocked ? describedBy : undefined}
                   onClick={() => { if (!blocked) onPrimary(); }}
-                  className={`inline-flex items-center gap-3 whitespace-nowrap rounded-xl px-5 py-2.5 text-[15px] font-semibold focus-visible:outline-2 focus-visible:outline-branch ${blocked ? "cursor-not-allowed bg-surface-2 text-ink-3" : "bg-pass text-[var(--on-fawn)] hover:brightness-110"}`}
+                  className={`${main} min-h-[var(--m-h-lg)] gap-2.5 whitespace-nowrap px-3.5 ${blocked ? "cursor-not-allowed opacity-45" : ""}`}
                 >
                   {primaryLabel}
-                  <kbd aria-hidden className={`whitespace-nowrap rounded-md px-1.5 py-0.5 font-sans text-xs font-medium ${blocked ? "" : "bg-black/15"}`}>{shortcut("⌘ ↵")}</kbd>
+                  <kbd aria-hidden className="whitespace-nowrap font-sans text-xs font-medium opacity-70">{shortcut("⌘ ↵")}</kbd>
                 </button>
               </div>
             )}
@@ -291,7 +275,7 @@ export function WhenBar({ doc, whenText, emailWhen, canChange, changing, onChang
 /* A date shown plainly, over the browser's own picker. */
 function PickPill({ icon, shown, children }: { icon: ReactNode; shown: string; children: ReactNode }) {
   return (
-    <span className="relative flex h-10 items-center gap-2.5 whitespace-nowrap rounded-xl bg-surface-2 px-3.5 text-[15px] text-ink focus-within:outline-2 focus-within:outline-branch has-[:disabled]:opacity-50">
+    <span className="relative flex h-[var(--m-h-lg)] items-center gap-2.5 whitespace-nowrap rounded-[var(--m-r-sm)] border border-line-strong px-3 text-sm text-ink focus-within:outline-2 focus-within:outline-branch has-[:disabled]:opacity-50">
       <span aria-hidden className="shrink-0 text-ink-3">{icon}</span>
       <span aria-hidden className="truncate">{shown}</span>
       {children}
@@ -315,7 +299,7 @@ export function ChangePanel({ doc, accounts, table, onTarget, onSame, onNow, sho
     onChange(date: string, time: string): void; onBlur(): void };
 }) {
   const platforms = showSocial ? [...new Set([...accounts.map((a) => a.platform), ...doc.targets.map((t) => t.platform)])] : [];
-  const toggle = "relative h-[22px] w-10 shrink-0 cursor-pointer appearance-none rounded-full bg-[var(--line-strong)] transition-colors checked:bg-pass focus-visible:outline-2 focus-visible:outline-branch before:absolute before:left-0.5 before:top-0.5 before:size-[18px] before:rounded-full before:bg-white before:transition-transform checked:before:translate-x-[18px]";
+  const toggle = "relative h-[22px] w-10 shrink-0 cursor-pointer appearance-none rounded-full border border-line-strong bg-transparent transition-colors checked:border-pass checked:bg-pass-soft focus-visible:outline-2 focus-visible:outline-branch before:absolute before:left-[2px] before:top-[2px] before:size-4 before:rounded-full before:bg-ink-3 before:transition-transform checked:before:translate-x-[18px] checked:before:bg-pass";
   const row = "grid grid-cols-[minmax(0,1fr)_minmax(0,1fr)] items-center gap-2 @min-[590px]:grid-cols-[9.5rem_minmax(0,1fr)_9.75rem_8.75rem] @min-[590px]:gap-3";
   return (
     <section aria-label="Where and when" data-change-panel className="rounded-[var(--m-r-lg)] bg-[var(--card)] p-3 shadow-[var(--m-shadow-float)] @min-[590px]:p-5">
@@ -332,7 +316,7 @@ export function ChangePanel({ doc, accounts, table, onTarget, onSame, onNow, sho
                 <PlatformMark platform={platform} size={16} />
                 {name}
               </label>
-              <span className="relative flex h-10 items-center rounded-xl bg-surface-2 px-3.5 text-[15px] text-ink has-[:disabled]:opacity-60">
+              <span className="relative flex h-[var(--m-h-lg)] items-center rounded-[var(--m-r-sm)] border border-line-strong px-3 text-sm text-ink has-[:disabled]:opacity-60">
                 <span aria-hidden className="truncate">{handle || "No account"}</span>
                 <ChevronDownIcon size={14} className="ml-auto text-ink-3" />
                 <select
@@ -388,7 +372,7 @@ export function MoreMenu({ actions, hasPicture }: { actions: MenuActions; hasPic
   const [open, setOpen] = useState(false);
   const id = useId();
   const root = useRef<HTMLDivElement>(null);
-  const item = "flex w-full items-center gap-3 rounded-lg px-3 py-2 text-left text-[15px] text-ink hover:bg-surface-2 disabled:cursor-not-allowed disabled:text-ink-3 disabled:hover:bg-transparent";
+  const item = "flex w-full items-center gap-3 rounded-[var(--m-r-sm)] px-3 py-2 text-left text-[15px] text-ink hover:bg-surface-2 disabled:cursor-not-allowed disabled:text-ink-3 disabled:hover:bg-transparent";
   const run = (fn?: () => void) => () => { setOpen(false); fn?.(); };
   useDismiss(open, () => setOpen(false), root);
   return (
@@ -397,7 +381,7 @@ export function MoreMenu({ actions, hasPicture }: { actions: MenuActions; hasPic
       className="relative"
       onBlur={(e) => { if (!root.current?.contains(e.relatedTarget as Node | null)) setOpen(false); }}
     >
-      <button type="button" aria-label="More" aria-haspopup="menu" aria-expanded={open} aria-controls={id} onClick={() => setOpen(!open)} className="grid size-9 place-items-center rounded-lg text-ink-2 hover:bg-surface-2 hover:text-ink focus-visible:outline-2 focus-visible:outline-branch">
+      <button type="button" aria-label="More" aria-haspopup="menu" aria-expanded={open} aria-controls={id} onClick={() => setOpen(!open)} className="grid size-9 place-items-center rounded-[var(--m-r-sm)] text-ink-2 hover:bg-surface-2 hover:text-ink focus-visible:outline-2 focus-visible:outline-branch">
         <MoreIcon size={20} />
       </button>
       {open && (
@@ -429,9 +413,9 @@ export function LeavePrompt({ canSave, onSave, onLeave, onStay }: { canSave: boo
         <h2 className="text-lg font-semibold text-ink">Save your changes?</h2>
         <p className="mt-1.5 text-[15px] text-ink-2">This post has changes that are not saved yet.</p>
         <div className="mt-5 flex flex-wrap justify-end gap-2">
-          <button type="button" autoFocus onClick={onStay} className={GHOST}>Stay</button>
-          <button type="button" onClick={onLeave} className={GHOST}>Leave without saving</button>
-          {canSave && <button type="button" onClick={onSave} className="rounded-lg bg-pass px-3.5 py-1.5 text-sm font-semibold text-[var(--on-fawn)] hover:brightness-110">Save and leave</button>}
+          <button type="button" autoFocus onClick={onStay} className={button}>Stay</button>
+          <button type="button" onClick={onLeave} className={button}>Leave without saving</button>
+          {canSave && <button type="button" onClick={onSave} className={main}>Save and leave</button>}
         </div>
       </div>
     </div>

@@ -13487,6 +13487,410 @@
       "title": "LibraryFolderDTO",
       "type": "object"
     },
+    "MediaAnalyticsDTO": {
+      "$defs": {
+        "MediaAnalyticsPostDTO": {
+          "description": "A live post in the range (``period`` \"this\") or the equal period before it (\"before\"). Null where a network\nreports no such measure, or none has been collected yet.",
+          "properties": {
+            "clicks": {
+              "anyOf": [
+                {
+                  "type": "integer"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Clicks"
+            },
+            "format": {
+              "title": "Format",
+              "type": "string"
+            },
+            "id": {
+              "title": "Id",
+              "type": "string"
+            },
+            "impressions": {
+              "anyOf": [
+                {
+                  "type": "integer"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Impressions"
+            },
+            "likes": {
+              "anyOf": [
+                {
+                  "type": "integer"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Likes"
+            },
+            "period": {
+              "title": "Period",
+              "type": "string"
+            },
+            "platform": {
+              "title": "Platform",
+              "type": "string"
+            },
+            "replies": {
+              "anyOf": [
+                {
+                  "type": "integer"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Replies"
+            },
+            "reposts": {
+              "anyOf": [
+                {
+                  "type": "integer"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Reposts"
+            },
+            "sentAt": {
+              "title": "Sentat",
+              "type": "string"
+            },
+            "title": {
+              "title": "Title",
+              "type": "string"
+            },
+            "url": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Url"
+            }
+          },
+          "required": [
+            "id",
+            "platform",
+            "title",
+            "sentAt",
+            "format",
+            "period",
+            "impressions",
+            "likes",
+            "reposts",
+            "replies",
+            "clicks",
+            "url"
+          ],
+          "title": "MediaAnalyticsPostDTO",
+          "type": "object"
+        },
+        "MediaAnalyticsTakeawayDTO": {
+          "description": "How two groups of this period's posts compare on reach. ``clear`` is false when the averages differ by less\nthan the threshold; ``sure`` and ``smallerSide`` are null then.",
+          "properties": {
+            "best": {
+              "title": "Best",
+              "type": "string"
+            },
+            "bestValue": {
+              "title": "Bestvalue",
+              "type": "number"
+            },
+            "clear": {
+              "title": "Clear",
+              "type": "boolean"
+            },
+            "dimension": {
+              "title": "Dimension",
+              "type": "string"
+            },
+            "gap": {
+              "title": "Gap",
+              "type": "number"
+            },
+            "smallerSide": {
+              "anyOf": [
+                {
+                  "type": "integer"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Smallerside"
+            },
+            "sure": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Sure"
+            },
+            "worst": {
+              "title": "Worst",
+              "type": "string"
+            },
+            "worstValue": {
+              "title": "Worstvalue",
+              "type": "number"
+            }
+          },
+          "required": [
+            "dimension",
+            "best",
+            "worst",
+            "bestValue",
+            "worstValue",
+            "gap",
+            "smallerSide",
+            "sure",
+            "clear"
+          ],
+          "title": "MediaAnalyticsTakeawayDTO",
+          "type": "object"
+        }
+      },
+      "properties": {
+        "end": {
+          "title": "End",
+          "type": "string"
+        },
+        "posts": {
+          "items": {
+            "$ref": "#/$defs/MediaAnalyticsPostDTO"
+          },
+          "title": "Posts",
+          "type": "array"
+        },
+        "priorEnd": {
+          "title": "Priorend",
+          "type": "string"
+        },
+        "priorStart": {
+          "title": "Priorstart",
+          "type": "string"
+        },
+        "start": {
+          "title": "Start",
+          "type": "string"
+        },
+        "takeaways": {
+          "items": {
+            "$ref": "#/$defs/MediaAnalyticsTakeawayDTO"
+          },
+          "title": "Takeaways",
+          "type": "array"
+        }
+      },
+      "required": [
+        "start",
+        "end",
+        "priorStart",
+        "priorEnd",
+        "posts",
+        "takeaways"
+      ],
+      "title": "MediaAnalyticsDTO",
+      "type": "object"
+    },
+    "MediaAnalyticsPostDTO": {
+      "description": "A live post in the range (``period`` \"this\") or the equal period before it (\"before\"). Null where a network\nreports no such measure, or none has been collected yet.",
+      "properties": {
+        "clicks": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Clicks"
+        },
+        "format": {
+          "title": "Format",
+          "type": "string"
+        },
+        "id": {
+          "title": "Id",
+          "type": "string"
+        },
+        "impressions": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Impressions"
+        },
+        "likes": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Likes"
+        },
+        "period": {
+          "title": "Period",
+          "type": "string"
+        },
+        "platform": {
+          "title": "Platform",
+          "type": "string"
+        },
+        "replies": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Replies"
+        },
+        "reposts": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Reposts"
+        },
+        "sentAt": {
+          "title": "Sentat",
+          "type": "string"
+        },
+        "title": {
+          "title": "Title",
+          "type": "string"
+        },
+        "url": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Url"
+        }
+      },
+      "required": [
+        "id",
+        "platform",
+        "title",
+        "sentAt",
+        "format",
+        "period",
+        "impressions",
+        "likes",
+        "reposts",
+        "replies",
+        "clicks",
+        "url"
+      ],
+      "title": "MediaAnalyticsPostDTO",
+      "type": "object"
+    },
+    "MediaAnalyticsTakeawayDTO": {
+      "description": "How two groups of this period's posts compare on reach. ``clear`` is false when the averages differ by less\nthan the threshold; ``sure`` and ``smallerSide`` are null then.",
+      "properties": {
+        "best": {
+          "title": "Best",
+          "type": "string"
+        },
+        "bestValue": {
+          "title": "Bestvalue",
+          "type": "number"
+        },
+        "clear": {
+          "title": "Clear",
+          "type": "boolean"
+        },
+        "dimension": {
+          "title": "Dimension",
+          "type": "string"
+        },
+        "gap": {
+          "title": "Gap",
+          "type": "number"
+        },
+        "smallerSide": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Smallerside"
+        },
+        "sure": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Sure"
+        },
+        "worst": {
+          "title": "Worst",
+          "type": "string"
+        },
+        "worstValue": {
+          "title": "Worstvalue",
+          "type": "number"
+        }
+      },
+      "required": [
+        "dimension",
+        "best",
+        "worst",
+        "bestValue",
+        "worstValue",
+        "gap",
+        "smallerSide",
+        "sure",
+        "clear"
+      ],
+      "title": "MediaAnalyticsTakeawayDTO",
+      "type": "object"
+    },
     "MediaBestTimeDTO": {
       "properties": {
         "days": {
@@ -37521,6 +37925,10 @@
     {
       "method": "PUT",
       "path": "/v1/media/accounts/{id}/pause"
+    },
+    {
+      "method": "GET",
+      "path": "/v1/media/analytics"
     },
     {
       "method": "GET",

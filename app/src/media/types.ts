@@ -57,6 +57,7 @@ export interface TodayReply {
 
 export interface TodayEvent {
   id: string;
+  postId?: string;
   time: string;
   title: string;
   /* Past events show a tick; the stat is what it did ("1.4k views"). */

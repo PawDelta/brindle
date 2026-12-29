@@ -84,6 +84,7 @@ import type {
   GoalDTO,
   InboxItemDTO,
   LibraryFolderDTO,
+  MediaAnalyticsDTO,
   MediaCustomerInsightsDTO,
   MediaDraftDTO,
   MediaLaunchPostActionDTO,
@@ -4458,6 +4459,10 @@ export class DaemonClient {
 
   mediaInsights() {
     return this.get<MediaCustomerInsightsDTO>("/media/insights");
+  }
+
+  mediaAnalytics(range: { from: string; to: string; platform?: string }) {
+    return this.get<MediaAnalyticsDTO>("/media/analytics", range);
   }
 
   mediaResults(week?: string, delivery?: string) {

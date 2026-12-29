@@ -4,7 +4,6 @@ import { DaemonError } from "../../api/errors";
 import { ArrowLeftIcon, CheckIcon } from "../../components/icons";
 import { StatusLine } from "../composer/chrome";
 import { DateTimeFields } from "../composer/TimePicker";
-import { SparkleIcon } from "../icons";
 import { button, main, PlatformMark, PREVIEWED } from "../parts";
 import { useCaptureMediaAction } from "../serverSignIn";
 import { EmailPreview, formatEmailDate as when } from "./EmailPreview";
@@ -181,8 +180,7 @@ export function EmailEditor({ client, draft: first, backLabel, onBack, onChanged
       </div>
       <div className="min-h-0 flex-1 overflow-y-auto px-8 pb-6">
         <div className="mx-auto w-full max-w-[680px] min-w-0">
-          <p className="mt-[15px] flex items-center gap-2.5 text-[13.5px] text-ink-2">
-            <SparkleIcon size={15} className="shrink-0 text-ink-3" />
+          <p className="mt-[15px] text-[13.5px] text-ink-2">
             Email drafted by Encore, sent by {draft.providerName}
           </p>
 

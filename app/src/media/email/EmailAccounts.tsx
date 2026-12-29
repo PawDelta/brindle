@@ -1,16 +1,14 @@
 import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import type { DaemonClient } from "../../api/client";
-import { PlusIcon } from "../../components/icons";
-import { danger } from "../../components/ui";
 import { SearchGlyph } from "../icons";
-import { CARD, main, SectionHead } from "../parts";
+import { CARD, danger, LIST, main, rowTone, SectionHead, Status } from "../parts";
 import type { EmailAccount, EmailAccountChanges, EmailAudiences, EmailData, EmailProviderInfo } from "./types";
 
 /* The Email part of Accounts. Which tools can be connected is the engine's list, so a tool added there shows up here
    with no change. Some tools also ask for the installation or data center URL. The key is sent to the engine once and
    never comes back to the screen. */
 
-const FIELD = "min-h-[42px] w-full rounded-xl border border-line-strong bg-transparent px-3.5 py-2 text-sm leading-5 text-ink placeholder:text-ink-3 focus:border-ink-3 focus:outline-none";
+const FIELD = "min-h-[var(--m-h-lg)] w-full rounded-[var(--m-r-sm)] border border-line-strong bg-transparent px-3 py-1.5 text-sm leading-5 text-ink placeholder:text-ink-3 focus:border-ink-3 focus:outline-none";
 export const ADD = "add" as const;
 export type EmailSelection = string | typeof ADD | null;
 
@@ -46,26 +44,22 @@ export function EmailSection({ data, selected, onSelect }: { data: EmailData; se
   const mine = data.accounts.filter((a) => a.state !== "not-connected");
   return (
     <section aria-label="Email" className="mt-s3">
-      <div className="pb-3"><SectionHead count={mine.length}>Email</SectionHead></div>
-      <ul className={`${CARD} space-y-0.5 p-2`}>
+      <div className="pb-2"><SectionHead count={mine.length}>Email</SectionHead></div>
+      <ul className={LIST}>
         {mine.map((a) => (
           <li key={a.id}>
-            <button type="button" onClick={() => onSelect(a.id)} aria-current={selected === a.id || undefined} className={`grid w-full grid-cols-[28px_minmax(0,1fr)_auto] items-center gap-x-[14px] rounded-2xl px-3 py-2 text-left ${selected === a.id ? "bg-[var(--m-selected-row)]" : "hover:bg-[var(--m-hover)]"}`}>
+            <button type="button" onClick={() => onSelect(a.id)} aria-current={selected === a.id || undefined} className={`grid w-full grid-cols-[28px_minmax(0,1fr)_auto] items-center gap-x-[14px] py-2.5 text-left ${rowTone(selected === a.id)}`}>
               <ProviderMark name={a.name} />
               <span className="min-w-0">
                 <span className="block truncate text-sm font-medium leading-[18px]">{a.name}</span>
                 <span className="block truncate text-xs leading-4 text-ink-2">{a.audienceName ?? "Choose who emails go to"}</span>
               </span>
-              <span data-state={a.state} className="flex items-center gap-2 whitespace-nowrap text-sm text-ink-2">
-                <span aria-hidden className={`size-1.5 rounded-full ${a.state === "connected" ? "bg-pass" : "bg-sap"}`} />
-                {stateWord(a)}
-              </span>
+              <span data-state={a.state}><Status tone={a.state === "connected" ? "bg-pass" : "bg-sap"}>{stateWord(a)}</Status></span>
             </button>
           </li>
         ))}
         <li>
-          <button type="button" onClick={() => onSelect(ADD)} aria-current={selected === ADD || undefined} className={`flex w-full items-center gap-[14px] rounded-2xl px-3 py-2 text-left text-sm text-ink-2 hover:text-ink ${selected === ADD ? "bg-[var(--m-selected-row)]" : "hover:bg-[var(--m-hover)]"}`}>
-            <span aria-hidden className="grid size-7 place-items-center rounded-lg border border-dashed border-line-strong"><PlusIcon size={13} /></span>
+          <button type="button" onClick={() => onSelect(ADD)} aria-current={selected === ADD || undefined} className={`flex min-h-11 w-full items-center py-2.5 text-left text-sm text-ink-2 hover:text-ink ${rowTone(selected === ADD)}`}>
             Connect an email tool
           </button>
         </li>
@@ -122,13 +116,13 @@ function Connect({ client, data, onDone }: { client: DaemonClient; data: EmailDa
       <ul className="mt-s2 grid gap-2 min-[1100px]:grid-cols-2">
         {shown.map((p) => (
           <li key={p.key}>
-            <button type="button" disabled={busy} onClick={() => { setPick(p); setKey(""); setBaseUrl(""); setError(""); }} aria-pressed={pick?.key === p.key} className={`flex w-full items-center gap-3 rounded-xl border px-3 py-3 text-left ${pick?.key === p.key ? "border-pass/50 bg-pass-soft" : "border-transparent bg-surface-2 hover:bg-[var(--m-press)]"}`}>
+            <button type="button" disabled={busy} onClick={() => { setPick(p); setKey(""); setBaseUrl(""); setError(""); }} aria-pressed={pick?.key === p.key} className={`flex w-full items-center gap-3 rounded-[var(--m-r-sm)] border px-3 py-2.5 text-left ${pick?.key === p.key ? "border-ink-3 bg-[var(--m-selected-row)]" : "border-line hover:border-line-strong hover:bg-[var(--m-hover)]"}`}>
               <ProviderMark name={p.name} size={32} />
               <span className="min-w-0 flex-1">
                 <span className="block text-sm font-medium">{p.name}</span>
                 <span className="block text-xs text-ink-3">{p.auth === "oauth" ? "Sign in to connect" : "Connects with a key"}</span>
               </span>
-              {connected.has(p.key) && <span className="text-xs text-pass">Connected</span>}
+              {connected.has(p.key) && <Status tone="bg-pass" className="!text-xs">Connected</Status>}
             </button>
           </li>
         ))}

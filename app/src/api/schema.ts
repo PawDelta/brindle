@@ -124,6 +124,9 @@ export interface ApiSchema {
   InboxRelatedTargetDTO: InboxRelatedTargetDTO;
   KeptVisualDTO: KeptVisualDTO;
   LibraryFolderDTO: LibraryFolderDTO;
+  MediaAnalyticsDTO: MediaAnalyticsDTO;
+  MediaAnalyticsPostDTO: MediaAnalyticsPostDTO;
+  MediaAnalyticsTakeawayDTO: MediaAnalyticsTakeawayDTO;
   MediaBestTimeDTO: MediaBestTimeDTO;
   MediaCustomerInsightsDTO: MediaCustomerInsightsDTO;
   MediaDraftDTO: MediaDraftDTO;
@@ -2274,6 +2277,57 @@ export interface LibraryFolderDTO {
   name: string;
   repo?: string | null;
   visibility?: "private" | "shared";
+}
+/**
+ * This interface was referenced by `ApiSchema`'s JSON-Schema
+ * via the `definition` "MediaAnalyticsDTO".
+ */
+export interface MediaAnalyticsDTO {
+  end: string;
+  posts: MediaAnalyticsPostDTO[];
+  priorEnd: string;
+  priorStart: string;
+  start: string;
+  takeaways: MediaAnalyticsTakeawayDTO[];
+}
+/**
+ * A live post in the range (``period`` "this") or the equal period before it ("before"). Null where a network
+ * reports no such measure, or none has been collected yet.
+ *
+ * This interface was referenced by `ApiSchema`'s JSON-Schema
+ * via the `definition` "MediaAnalyticsPostDTO".
+ */
+export interface MediaAnalyticsPostDTO {
+  clicks: number | null;
+  format: string;
+  id: string;
+  impressions: number | null;
+  likes: number | null;
+  period: string;
+  platform: string;
+  replies: number | null;
+  reposts: number | null;
+  sentAt: string;
+  title: string;
+  url: string | null;
+}
+/**
+ * How two groups of this period's posts compare on reach. ``clear`` is false when the averages differ by less
+ * than the threshold; ``sure`` and ``smallerSide`` are null then.
+ *
+ * This interface was referenced by `ApiSchema`'s JSON-Schema
+ * via the `definition` "MediaAnalyticsTakeawayDTO".
+ */
+export interface MediaAnalyticsTakeawayDTO {
+  best: string;
+  bestValue: number;
+  clear: boolean;
+  dimension: string;
+  gap: number;
+  smallerSide: number | null;
+  sure: string | null;
+  worst: string;
+  worstValue: number;
 }
 /**
  * This interface was referenced by `ApiSchema`'s JSON-Schema

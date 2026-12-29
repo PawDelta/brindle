@@ -758,6 +758,7 @@ def test_times_shown_without_a_zone_are_the_local_ones(api, eastern, monkeypatch
     assert post["sent"] is True and "scheduled" not in post
     assert today["sentToday"] == 1 and today["events"][0]["done"] is True
     assert today["events"][0]["time"] == "23:35"
+    assert today["events"][0]["postId"] == post["id"]
     receipts = api("GET", "/v1/media/results").json()["receipts"]
     [send] = receipts["sends"]
     assert (send["day"], send["time"]) == ("Wed", "23:35")
