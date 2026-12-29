@@ -324,6 +324,15 @@ OnProgress = Callable[[Progress], None]
 _PROGRESS_SECONDS = 0.5
 
 
+class DownloadError(RuntimeError):
+    """A download that stopped. ``cause``: interrupted (the part is kept), checksum
+    (the part is discarded) or disk_full, with the bytes ``free`` and ``needed``."""
+
+    def __init__(self, message: str, cause: str, *, free: int | None = None, needed: int | None = None):
+        super().__init__(message)
+        self.cause, self.free, self.needed = cause, free, needed
+
+
 def _unreported(progress: Progress) -> None:
     pass
 
@@ -374,7 +383,7 @@ def _receive(url: str, part: Path, offset: int, size: int | None, say: Callable[
                     say(f"Downloading {name}: {shown}")
                     last_report = now
         if expected is not None and received != expected:
-            raise RuntimeError(f"Incomplete download for {part.name}")
+            raise DownloadError(f"Incomplete download for {part.name}", "interrupted")
         progress(Progress("download", name, received, expected))
         say(f"Downloading {name}: 100% ({_display_size(received)})")
 
@@ -406,12 +415,12 @@ def _download(url: str, dest: Path, sha256: str, say: Callable[[str], None],
             part.unlink()
             _receive(url, part, 0, size, say, dest.name, progress)
     except urllib.error.URLError:
-        raise RuntimeError(f"Download failed for {dest.name}") from None
+        raise DownloadError(f"Download failed for {dest.name}", "interrupted") from None
 
     progress(Progress("verify", dest.name))
     if not _matches(part, sha256, size):
         part.unlink()
-        raise RuntimeError(f"Checksum mismatch for {dest.name}")
+        raise DownloadError(f"Checksum mismatch for {dest.name}", "checksum")
     private_file.replace(part, dest)
 
 
@@ -540,13 +549,35 @@ def ensure_engine(say: Callable[[str], None] = print, progress: OnProgress = _un
         return folder / binary.relative_to(staging)
 
 
+def _missing(path: Path, item: ModelFile) -> int:
+    """Bytes of ``item`` still to fetch. A file of the right size counts as here."""
+    part = path.with_name(f"{path.name}.{item.sha256}.part")
+    for found in (path, part):
+        try:
+            size = found.stat().st_size
+        except FileNotFoundError:
+            continue
+        if size == item.size:
+            return 0
+        if found == part and size < item.size:
+            return item.size - size
+    return item.size
+
+
 def ensure_model(name: str, say: Callable[[str], None] = print, progress: OnProgress = _unreported) -> Path:
-    """Download (resuming) and verify model ``name`` if needed. Raises on failure."""
+    """Download (resuming) and verify model ``name`` if needed. Raises on failure,
+    before fetching anything when the disk has no room for the rest of it."""
+    from brindle import disk
+
     _require_platform()
     spec = MODELS[name]
     folder = _model_dir(spec)
     private_file.make_dir(folder)
     with filelock.locked(folder / ".install.lock"):
+        needed = sum(_missing(folder / item.name, item) for item in spec.files)
+        if needed and needed > (free := disk.free_bytes(folder)):
+            raise DownloadError(f"Not enough free disk space for {name}: {_display_size(needed)} to download, "
+                                f"{_display_size(free)} free", "disk_full", free=free, needed=needed)
         for item in spec.files:
             url = f"https://huggingface.co/{spec.repo}/resolve/{spec.revision}/{item.name}"
             path = folder / item.name

@@ -21,6 +21,7 @@ the picker calls :func:`setup_model` to make that model ready on this machine:
 
 from __future__ import annotations
 
+import errno
 import http.client
 import json
 import os
@@ -60,17 +61,49 @@ class SetupResult:
     fallback: bool = False
     status: str = "ready"
     code: str = ""          # setup_runtime's failures: stable, where ``reason`` is for people
+    cause: str = ""         # why a download stopped: interrupted | checksum | disk_full
+    free: int | None = None     # bytes of memory, or of disk for disk_full, when too few
+    needed: int | None = None
 
     def __bool__(self) -> bool:
         return self.ready
+
+
+class MemoryShortage(str):
+    """Why a model doesn't fit in memory, with the bytes it was judged on."""
+
+    free: int | None
+    needed: int | None
+
+    def __new__(cls, text: str, free: int | None = None, needed: int | None = None):
+        self = super().__new__(cls, text)
+        self.free, self.needed = free, needed
+        return self
+
+
+def _shortage(text: str, free_gb: float, needed_gb: float) -> MemoryShortage:
+    return MemoryShortage(text, max(0, int(free_gb * 2**30)), int(needed_gb * 2**30))
+
+
+def _cause(error: BaseException | None) -> str:
+    if isinstance(error, runtime.DownloadError):
+        return error.cause
+    if isinstance(error, OSError) and error.errno in (errno.ENOSPC, errno.EDQUOT):
+        return "disk_full"
+    if isinstance(error, (ConnectionError, TimeoutError, http.client.HTTPException)):
+        return "interrupted"
+    return ""
 
 
 def _ready(model: str) -> SetupResult:
     return SetupResult(ready=True, model=model, reason="", fallback=False, status="ready")
 
 
-def _fallback(model: str, reason: str, code: str = "") -> SetupResult:
-    return SetupResult(ready=False, model=model, reason=reason, fallback=True, status="fallback", code=code)
+def _fallback(model: str, reason: str, code: str = "", error: BaseException | None = None) -> SetupResult:
+    numbers = reason if isinstance(reason, MemoryShortage) else error
+    return SetupResult(ready=False, model=model, reason=str(reason), fallback=True, status="fallback", code=code,
+                       cause=_cause(error), free=getattr(numbers, "free", None),
+                       needed=getattr(numbers, "needed", None))
 
 
 def required_memory_gb(model: str = DEFAULT_MODEL) -> float:
@@ -170,8 +203,9 @@ def endpoint_memory_problem(base_url: str, model: str, ollama: bool | None = Non
                         raise ValueError("unknown file cache size")
                     free = min(free + cache, physical)
                 if free < size + margin:
-                    return (f"insufficient free memory for {model}: {free:.1f} GiB available, "
-                            f"{size:.1f} GiB for weights and context + {margin:g} GiB margin")
+                    return _shortage(f"insufficient free memory for {model}: {free:.1f} GiB available, "
+                                     f"{size:.1f} GiB for weights and context + {margin:g} GiB margin",
+                                     free, size + margin)
                 return None
             if free >= size + margin:
                 return None
@@ -183,8 +217,9 @@ def endpoint_memory_problem(base_url: str, model: str, ollama: bool | None = Non
             free += cache
             resident = size if serve.llama_model_resident(choice.alias, base_url) else 0.0
             if free + resident < size + margin:
-                return (f"insufficient free memory for {model}: {free:.1f} GiB free, "
-                        f"{size:.1f} GiB model ({resident:.1f} GiB resident) + {margin:g} GiB margin")
+                return _shortage(f"insufficient free memory for {model}: {free:.1f} GiB free, "
+                                 f"{size:.1f} GiB model ({resident:.1f} GiB resident) + {margin:g} GiB margin",
+                                 free + resident, size + margin)
             return None
         sizes = []
         resident = 0.0
@@ -205,8 +240,9 @@ def endpoint_memory_problem(base_url: str, model: str, ollama: bool | None = Non
             return f"cannot determine local model size for {model}"
         size = max(sizes)
         if free + resident < size + margin:
-            return (f"insufficient free memory for {model}: {free:.1f} GiB free, "
-                    f"{size:.1f} GiB model ({resident:.1f} GiB resident) + {margin:g} GiB margin")
+            return _shortage(f"insufficient free memory for {model}: {free:.1f} GiB free, "
+                             f"{size:.1f} GiB model ({resident:.1f} GiB resident) + {margin:g} GiB margin",
+                             free + resident, size + margin)
     except (OSError, ValueError, TypeError, KeyError, AttributeError, subprocess.SubprocessError, spawn.Busy):
         return f"cannot verify free memory and local model size for {model}"
     return None
@@ -384,11 +420,11 @@ def download_model(
     try:
         runtime.ensure_model(model, say, **report)
     except RuntimeError as e:
-        return _fallback(model, str(e), "model")
+        return _fallback(model, str(e), "model", e)
     except OSError as e:
-        return _fallback(model, f"Could not install {model} ({e.strerror or type(e).__name__})", "model")
-    except (ValueError, http.client.HTTPException):
-        return _fallback(model, f"Could not download or verify {model}", "model")
+        return _fallback(model, f"Could not install {model} ({e.strerror or type(e).__name__})", "model", e)
+    except (ValueError, http.client.HTTPException) as e:
+        return _fallback(model, f"Could not download or verify {model}", "model", e)
     return _ready(model)
 
 
@@ -467,11 +503,12 @@ def setup_runtime(
     try:
         runtime.ensure_engine(say, **report)
     except RuntimeError as e:
-        return _fallback(model, str(e), "engine")
+        return _fallback(model, str(e), "engine", e)
     except OSError as e:
-        return _fallback(model, f"Could not install the llama.cpp engine ({e.strerror or type(e).__name__})", "engine")
-    except (ValueError, http.client.HTTPException, tarfile.TarError):
-        return _fallback(model, "Could not download or verify the pinned llama.cpp engine", "engine")
+        return _fallback(model, f"Could not install the llama.cpp engine ({e.strerror or type(e).__name__})",
+                         "engine", e)
+    except (ValueError, http.client.HTTPException, tarfile.TarError) as e:
+        return _fallback(model, "Could not download or verify the pinned llama.cpp engine", "engine", e)
     if choice.weights is None and not (downloaded := download_model(model, say=say, progress=progress)):
         return downloaded
 
@@ -486,6 +523,9 @@ def setup_runtime(
                     return _fallback(model, changed, "changed")
                 return _ready(model)
     except ValueError as e:
+        # start_llama checks memory again under its lock, and raises what it found.
+        if e.args and isinstance(e.args[0], MemoryShortage):
+            return _fallback(model, e.args[0], "memory")
         return _fallback(model, str(e), "launch")
     except (OSError, RuntimeError, subprocess.SubprocessError):
         return _fallback(model, "Could not start llama-server", "launch")

@@ -43,6 +43,7 @@ import math
 import os
 import re
 import selectors
+import ssl
 import subprocess
 import sys
 import threading
@@ -76,6 +77,7 @@ _MODEL_ID = re.compile(r"(?:[A-Za-z0-9][A-Za-z0-9._-]*/)*[A-Za-z0-9][A-Za-z0-9._
 class Availability:
     status: Status
     explanation: str
+    code: str = ""      # the discovery failure's name (a _FAILURES key); "" otherwise
 
 
 @dataclass(frozen=True)
@@ -112,6 +114,7 @@ _FAILURES = {
     "unsupported": "No supported read-only catalog for this provider; verify the model in its account console.",
     "platform": "Bounded discovery requires macOS, Linux or Windows; verify the model in the provider's console.",
     "failed": "Could not read a complete model catalog; check the CLI installation, login or endpoint and retry.",
+    "unreachable": "Nothing answered at the model endpoint; check that its server is running and retry.",
 }
 
 
@@ -219,9 +222,10 @@ class ModelAvailabilityChecker:
             try:
                 result = self._discover(request, discovery_timeout)
             except (TimeoutError, subprocess.TimeoutExpired):
-                result = Availability("unverified", _FAILURES["timeout"])
+                result = Availability("unverified", _FAILURES["timeout"], "timeout")
             except _DiscoveryError as exc:
-                result = Availability("unverified", _FAILURES.get(str(exc), _FAILURES["failed"]))
+                name = str(exc) if str(exc) in _FAILURES else "failed"
+                result = Availability("unverified", _FAILURES[name], name)
             except Exception:  # Discovery must not break provisioning, nor echo secrets from errors.
                 result = Availability("unverified", _FAILURES["failed"])
             if cacheable:
@@ -642,9 +646,15 @@ def _get_json(url: str, headers: Mapping[str, str], timeout: float) -> dict:
             body = response.read(MAX_BYTES + 1)
     except urllib.error.HTTPError as exc:
         raise _DiscoveryError("auth" if exc.code in (401, 403) else "failed") from None
+    except urllib.error.URLError as exc:
+        # A TLS failure means something is there; any other, that nothing answered.
+        raise _DiscoveryError("failed" if isinstance(exc.reason, ssl.SSLError) else "unreachable") from None
     if len(body) > MAX_BYTES:
         raise _DiscoveryError("failed")
-    return json.loads(body)
+    try:
+        return json.loads(body)
+    except ValueError:
+        raise _DiscoveryError("failed") from None
 
 
 def _native_catalog(request: Request, timeout: float, *, get=_get_json) -> Catalog:

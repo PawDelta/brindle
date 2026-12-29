@@ -1,16 +1,19 @@
 """brindle.native.local_models: what the desktop app's local model routes call."""
 
+import errno
 import hashlib
 import io
 import json
 import os
 import sys
+import time
 import urllib.error
 from types import SimpleNamespace
 
 import pytest
 
 from brindle import airgap, cascade, config, local_setup, model_availability, profiles, worker_models
+from brindle.db import Agent, Workspace
 from brindle.native import client, local_models, manage, runner, runtime, serve
 from brindle.pro import team_policy
 from brindle.service.errors import ServiceError
@@ -122,6 +125,68 @@ def test_tool_call(monkeypatch, answer, code):
     assert not request.has_header("Authorization") and "private" not in result.reason
 
 
+def _answers(what):
+    """An opener for discovery's real request: what listens at the port."""
+    def open_url(request, **kw):
+        if what is None:
+            raise urllib.error.URLError(ConnectionRefusedError())
+        if isinstance(what, int):
+            raise urllib.error.HTTPError(request.full_url, what, "no", {}, io.BytesIO())
+        return io.BytesIO(what)
+
+    return lambda *handlers: SimpleNamespace(open=open_url)
+
+
+@pytest.mark.parametrize("what, code", [
+    (None, "unreachable"),
+    (b"<html>a web page</html>", "unusable"),
+    (401, "key_required"),
+])
+def test_tells_apart_why_a_server_cannot_be_used_and_whether_it_is_installed(monkeypatch, what, code):
+    monkeypatch.setattr(model_availability.urllib.request, "build_opener", _answers(what))
+    monkeypatch.setattr(local_models, "_CHECKER", model_availability.ModelAvailabilityChecker(
+        discover=model_availability._native_catalog, ttl=0))
+    monkeypatch.setattr(local_models.providers, "which_cli", lambda name: "/bin/x" if name == "llama-server" else None)
+    monkeypatch.setattr(local_models, "_places", lambda name: [])
+    found = {server.name: (server.code, server.installed) for server in local_models.find_servers()}
+    assert found == {"Ollama": (code, False), "llama.cpp": (code, True),
+                     "LM Studio": (code, False if sys.platform in ("darwin", "win32") else None)}
+    # A place that can't be looked into says nothing either way.
+    monkeypatch.setattr(local_models, "_places", lambda name: [os.path.abspath("locked")])
+    stat = os.stat
+
+    def locked(path, *args, **kw):
+        if str(path).endswith("locked"):
+            raise PermissionError(path)
+        return stat(path, *args, **kw)
+
+    with monkeypatch.context() as denied:
+        denied.setattr(local_models.os, "stat", locked)
+        assert local_models._installed("Ollama") is None
+
+
+def test_another_server_is_kept_until_it_and_its_models_are_removed(asked, repo, monkeypatch):
+    kept = local_models.save_server("127.0.0.1:9000")
+    assert kept.models == ("a", "b")
+    assert local_models.save_server("http://127.0.0.1:1234").problem    # LM Studio's port: nothing answers
+    local_models.save_server("https://models.example.com", confirmed=True)
+    assert [s.base_url for s in local_models.saved_servers()] == [kept.base_url, "https://models.example.com/v1"]
+
+    def guard(*args):
+        raise airgap.AirGapError("air-gapped")
+
+    monkeypatch.setattr(airgap, "guard", guard)
+    del asked[:]
+    assert [s.code for s in local_models.saved_servers()] == ["", "airgap"]
+    assert len(asked) == 1
+    name = local_models.save_model(kept.base_url, "a", []).profile
+    assert refused(local_models.forget_server, kept.base_url) == "has_models"
+    local_models.forget_model(name, str(repo))
+    local_models.forget_server(kept.base_url)
+    local_models.forget_server("https://models.example.com/v1")
+    assert local_models.saved_servers() == []
+
+
 # -- saving it ---------------------------------------------------------------------
 
 
@@ -142,6 +207,13 @@ def test_save_routes_the_chosen_sizes_and_undo_restores(repo):
     again = local_models.save_model(SERVER, "qwen/coder:7b", ["light"])
     assert {m.profile: m.sizes for m in local_models.saved_models()} == {
         saved.profile: ("light",), other.profile: ("medium",)} and again.sizes == ("light",)
+    # A context size is written to the model's agent, and a save that names none keeps it.
+    for context in (20_000, 9_000, None):
+        local_models.save_model(SERVER, "qwen/coder:7b", ["light"], context_tokens=context)
+    assert profiles.load_profile(saved.profile, str(repo)).context_tokens == 9_000
+    assert refused(local_models.save_model, SERVER, "qwen/coder:7b", ["heavy"], context_tokens=1) == "already_routed"
+    assert {m.profile: m.context_tokens for m in local_models.saved_models()} == {
+        saved.profile: 9_000, other.profile: None}
     for name in (saved.profile, other.profile):
         local_models.forget_model(name, str(repo))
     assert config.user_settings()["routing_rules"] == before and not local_models.saved_models()
@@ -424,6 +496,138 @@ def test_runtime_settings_are_the_persons_own_and_saved_together(repo, machine):
     weights.unlink()
     assert local_models.runtime_settings().problem
     assert local_models.save_runtime_settings({"model_path": None}).problem is None
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="The managed runtime installs on macOS")
+def test_a_running_model_is_reported_and_stopped_only_once_unused(repo, db, machine, monkeypatch):
+    """What a restarted daemon still knows: the servers are on record, and no job is."""
+    used, loading = runtime.PREFERRED_MODEL, runtime.SMALL_MODEL
+    pids = {used: 4101, loading: 4102}
+    for name, pid in pids.items():
+        monkeypatch.setattr("brindle.procs.birth_of", lambda pid, **kw: "born")
+        serve.record_started(serve.llama_base_url(name).removesuffix("/v1"), pid)
+    monkeypatch.setattr(runner, "llama_status", lambda endpoint, seconds: (
+        True, None if endpoint.base_url == serve.llama_base_url(loading) else True))
+    monkeypatch.setattr("brindle.check_share.process_memory", lambda: {pids[used]: (1, 1, 5000)})
+    monkeypatch.setattr("brindle.tmux.list_panes", lambda: {})
+    db.add_workspace(Workspace("ws000001", str(repo), "proj", "root", "main", None, str(repo), None,
+                               "brindle-test-proj", time.time()))
+    db.add_agent(Agent("local001", "ws000001", f"dev.{used}", "native", None, "assign", "working", "", None,
+                       time.time()))
+
+    facts = {m.name: (m.running, m.starting, m.memory, m.agents) for m in local_models.runtime_models(db)}
+    assert facts == {used: (True, False, 5000, 1), loading: (True, True, None, 0),
+                     runtime.LARGE_MODEL: (False, False, 0, 0)}
+
+    stopped = []
+    monkeypatch.setattr(serve, "_is_llama_server", lambda pid: True)
+    monkeypatch.setattr(serve, "_stop_group", lambda pid, birth, grace: stopped.append(pid) or True)
+    monkeypatch.setattr("brindle.procs.alive", lambda pid: pid not in stopped)
+    with pytest.raises(ServiceError) as caught:
+        local_models.stop_model(db, used)
+    assert (caught.value.code, stopped) == ("in_use", [])
+    db.set_status("local001", "done")
+    assert local_models.stop_model(db, used) and stopped == [pids[used]]
+    assert not local_models.stop_model(db, used)
+    assert set(serve.started_servers().values()) == {pids[loading]}     # the other one is left alone
+
+
+def _download_fails(cause, monkeypatch, payload):
+    if cause == "disk_full":
+        monkeypatch.setattr("brindle.disk.free_bytes", lambda path: len(payload) - 1)
+    elif cause == "interrupted":
+        def refuse(*args, **kw):
+            raise urllib.error.URLError("connection reset")
+
+        monkeypatch.setattr(runtime.urllib.request, "urlopen", refuse)
+    elif cause == "checksum":
+        monkeypatch.setattr(runtime.urllib.request, "urlopen", lambda *a, **kw: _Body(b"x" * len(payload)))
+    else:
+        def full(*args, **kw):
+            raise OSError(errno.ENOSPC, "No space left on device")
+
+        monkeypatch.setattr(runtime, "_receive", full)
+
+
+class _Body(io.BytesIO):
+    status, headers = 200, {}
+
+    def read(self, size=-1):
+        return super().read(4)
+
+
+@pytest.fixture
+def tiny(machine, monkeypatch):
+    """A built-in model of a few bytes."""
+    payload = b"pinned model"
+    shard = runtime.ModelFile("model.gguf", hashlib.sha256(payload).hexdigest(), len(payload))
+    spec = runtime.ModelSpec("test-model", "test/model", "revision", (shard,), 1)
+    monkeypatch.setattr(runtime, "MODELS", {spec.name: spec})
+    return payload, runtime._model_dir(spec) / f"{shard.name}.{shard.sha256}.part"
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="The managed runtime installs on macOS")
+@pytest.mark.parametrize("cause, kept", [
+    ("disk_full", False),
+    ("interrupted", False),
+    ("checksum", False),
+    pytest.param("write", False, marks=pytest.mark.variant("the disk fills while the file is being written")),
+])
+def test_a_stopped_download_says_why(repo, tiny, monkeypatch, cause, kept):
+    payload, part = tiny
+    _download_fails(cause, monkeypatch, payload)
+    queued = []
+    local_models.start_download(str(repo), "test-model", background=queued.append)
+    queued.pop()()
+    job = local_models.setup_job()
+    assert (job.state, job.cause) == ("failed", "disk_full" if cause == "write" else cause)
+    assert (job.free, job.needed) == ((len(payload) - 1, len(payload)) if cause == "disk_full" else (None, None))
+    assert part.exists() == kept
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="The managed runtime installs on macOS")
+def test_a_cancelled_download_keeps_what_it_has(repo, tiny, monkeypatch):
+    payload, part = tiny
+    queued = []
+
+    class Cancelled(_Body):
+        def read(self, size=-1):
+            local_models.cancel_job(job.id)
+            return super().read(size)
+
+    monkeypatch.setattr(runtime.urllib.request, "urlopen", lambda *a, **kw: Cancelled(payload))
+    job = local_models.start_download(str(repo), "test-model", background=queued.append)
+    queued.pop()()
+    ended = local_models.setup_job()
+    assert (ended.state, ended.code) == ("failed", "cancelled") and part.stat().st_size
+    assert refused(local_models.cancel_job, job.id) == "changed"
+    shown = next(m for m in local_models.runtime_models() if m.name == "test-model")
+    assert not shown.installed and shown.on_disk      # the "Partly downloaded" row
+
+
+def test_a_start_says_how_much_memory_it_needs_and_cannot_be_cancelled_once_launching(repo, machine, monkeypatch):
+    offer = local_models.runtime_status(str(repo)).offer
+    queued = []
+    monkeypatch.setattr(runner, "llama_status", lambda *args: (False, None))
+    monkeypatch.setattr(local_setup, "free_memory_gb", lambda: 1)
+    monkeypatch.setattr(local_setup, "file_cache_gb", lambda: 0.0)
+    monkeypatch.setattr(local_setup.config, "windows_memory", lambda: (64 * 2**30, 2**30))
+    local_models.start_setup(str(repo), offer.id, background=queued.append)
+    queued.pop()()
+    job = local_models.setup_job()
+    assert (job.code, job.free) == ("memory", 2**30) and job.needed > offer.size
+
+    refusals = []
+
+    def launching(root, *, progress, **kw):
+        progress(runtime.Progress("launch"))
+        refusals.append(refused(local_models.cancel_job, local_models.setup_job().id))
+        return local_setup._ready("m")
+
+    monkeypatch.setattr(local_setup, "setup_runtime", launching)
+    local_models.start_setup(str(repo), offer.id, background=queued.append)
+    queued.pop()()
+    assert refusals == ["not_cancellable"] and local_models.setup_job().state == "done"
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="The managed runtime installs on macOS")
