@@ -717,13 +717,14 @@ def _set_draft_frozen(c, plan_id: str, frozen: int | None) -> None:
 
 
 def open_draft(db: DB, plan_id: str, *, client=None, store=None, now: float | None = None,
-               held: int | None = None) -> str | None:
+               held: int | None = None, preserve_signoffs: bool = False) -> str | None:
     """A new draft started on a shared plan whose latest version is out for sign-off at the
     Library (plans.start_draft): its live draft opens for editing again. ``"draft"``: the
     Library started a new draft on the version (POST /design/draft), which keeps the version
     and its sign-offs. ``"reopened"``: a Library without that route reopened the version
     instead (POST /design/reopen, which withdraws its sign-offs), and is remembered as such for
-    the process. None when nothing at the Library needed opening (not shared, no live draft
+    the process. With ``preserve_signoffs``, raise ``draft_unsupported`` instead of reopening.
+    None when nothing at the Library needed opening (not shared, no live draft
     there, or its draft is open already). A failed call raises (the Library's refusal, or the
     network's): nothing is known opened, so the caller starts nothing. One opening per plan at
     a time: a second waits for the first, then finds the draft open. ``held``: a Library revision
@@ -768,8 +769,11 @@ def open_draft(db: DB, plan_id: str, *, client=None, store=None, now: float | No
                         _remember(db, p["id"], view, connection=c)
                 return "draft"
             _no_draft_route.add(_server_key(client))
-            log.info("brindle: the Library has no POST /design/draft; reopening plan %s's version instead", p["id"])
+            log.info("brindle: the Library has no POST /design/draft")
         # An older Library: its reopen, as before plan versions, withdraws the version's sign-offs.
+        if preserve_signoffs:
+            raise ServiceError("draft_unsupported", "This Library can't open a draft without withdrawing the "
+                               "version's sign-offs.", 409, rev=p["rev"])
         review_policies.ask(db, p, "POST", _path(doc_id, "/reopen"), {"rev": frozen}, document=False,
                             client=client, store=store)
         record_freeze(db, doc_id, frozen, True, at, plan_id=p["id"])

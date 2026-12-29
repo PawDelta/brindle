@@ -187,6 +187,22 @@ def test_a_version_frozen_after_text_was_typed_in_the_library_draft_is_that_text
     assert [(v["version"], v["state"]) for v in db.plan_versions(pid)] == [(1, "archived"), (2, "building")]
 
 
+def test_older_library_preserves_signoffs_when_required(db, library, backend):  # noqa: F811
+    pid, lib, net = library(newer=False)
+    asking(db, pid, lib, net, [{"sub": "u_a"}])
+    signed = {"rev": 2, "sub": "u_a", "at": 9.0}
+    lib.sign_offs.append(signed)
+    sd.sync(db, pid, **net)
+
+    for _ in range(2):  # First discover the missing route, then use the cached result.
+        with pytest.raises(ServiceError) as exc:
+            sd.open_draft(db, pid, preserve_signoffs=True, **net)
+        assert exc.value.code == "draft_unsupported"
+    assert sent(backend, f"POST {DESIGN}/draft") == [{"rev": 2}]
+    assert lib.sign_offs == [signed]
+    assert lib.frozen == 2 and not sent(backend, f"POST {DESIGN}/reopen")
+
+
 def test_an_older_library_without_the_draft_route_reopens_the_version_as_before(db, library, backend):  # noqa: F811
     pid, lib, net = library(newer=False)
     asking(db, pid, lib, net, [])
