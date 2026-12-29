@@ -271,6 +271,8 @@ def _rebuild(db: DB, doc_id: str, snapshot: bytes, peer: int | None, carry: bool
             ours = current.sections()
             spans = None
             if since is not None:
+                # What the snapshot holds of this replica's changes isn't unsent, even if its ack never came.
+                since = merge_versions(since, update_version(snapshot))
                 # The changes since, letter by letter (which letters were typed and which removed),
                 # never a guess from how the texts look: an untouched letter is never re-typed.
                 base = current.sections_at(since)
@@ -406,13 +408,18 @@ def refresh_draft(db: DB, doc_id: str, snapshot: bytes) -> bool:
                 # is here past it is what changed here.
                 _put_relay_version(c, doc_id, merge_versions(standing[-1], update_version(snapshot)))
                 standing, held = _standing(c, doc_id), replica.version()
-                if replica._doc.import_updates(snapshot):       # tried on this holder's copy: nothing is stored
+                try:
+                    fits = replica._doc.import_updates(snapshot)    # on this holder's copy: nothing is stored
+                except CrdtError:       # compacted here, and it holds a change built on what that left out
+                    fits = False
+                if fits:
                     if not replica.holds(held):     # else nothing new: other holders' edits still stand
                         replica._stage(c, lambda d: d.import_updates(snapshot), incoming=snapshot)
                     return replica.sections() != before
-        # No replica, a seeded one, or one the Library compacted its draft past: the snapshot, with what
-        # changed here re-typed onto it. Under a number of its own, which no window or batch on the old
-        # replica has used: the next join re-types it under the relay's and has the windows load it.
+        # No replica, a seeded one, or one that can't take the snapshot in (either is compacted past what
+        # the other needs): the snapshot, with what changed here re-typed onto it. Under a number of its
+        # own, which no window or batch on the old replica has used: the next join re-types it under the
+        # relay's and has the windows load it.
         peer = plan_drafts._fresh_peer(SharedDoc.load(snapshot), taken=standing[1])
         try:
             return _rebuild(db, doc_id, snapshot, peer, carry=True, supervisor=standing[1],
@@ -831,8 +838,15 @@ class DocLink:
             await self.flush()
         elif kind == "update":
             batch = _unb64(said.get("batch"))
-            async with self.lock:
-                await self.manager.work(_remote, self.doc_id, batch)
+            try:
+                async with self.lock:
+                    await self.manager.work(_remote, self.doc_id, batch)
+            except CrdtError as e:
+                # Built on history this machine's compacted replica left out: join again, from the relay's draft.
+                log.info("brindle: the live draft of %s is read again: %s", self.doc_id, e)
+                self.rebase = True
+                await self.close()
+                return
             await self._to_windows({"update": said["batch"]})
         elif kind == "refused":
             await self._refused(said)

@@ -389,6 +389,17 @@ def test_a_compacted_draft_comes_in_under_unsent_edits_that_keep_their_writers(t
             DraftReplica.open(db, "doc1").supervise(c, lambda doc: doc.insert("lede", 0, "(sv) "))
 
         await b.link.connect()
+        slow = loro.LoroDoc()       # a teammate still typing on the draft as it was before all that follows
+        slow.import_(relay.snapshot())
+
+        def late(text: str) -> None:
+            before = slow.oplog_vv
+            slow.get_text("body").insert(len("World"), text)
+            slow.commit()
+            batch = slow.export(loro.ExportMode.Updates(before))
+            relay.doc.import_(batch)
+            relay._broadcast({"type": "update", "seq": 1, "batch": base64.b64encode(batch).decode(), "sub": "carol"})
+
         await b.type_in("body", 0, "Remote ")
         await settle(b.link)
         relay.compacted = True
@@ -402,9 +413,24 @@ def test_a_compacted_draft_comes_in_under_unsent_edits_that_keep_their_writers(t
             live_docs.refresh_draft(a.db(), "doc1", relay.snapshot())
             ours["body"] = "Very Remote World here"
             assert a.sections() == ours and live_docs.docs_with_unsent(a.db()) == ["doc1"]
+            late("!")       # built on history the compacted replica here no longer has
+            await settle(b.link)
+            live_docs.refresh_draft(a.db(), "doc1", relay.snapshot())
+            assert sorted(a.sections()["body"]) == sorted(ours["body"] + "!")
+            assert live_docs.docs_with_unsent(a.db()) == ["doc1"]
+            ours = a.sections()
 
         await a.link.connect()
         await settle(a.link, b.link)
+        if first == "joined":       # the same over the link, just before the relay takes a batch from here
+            late("!")
+            await a.type_in("lede", 0, "Mine. ")
+            await settle(a.link, b.link)
+            if a.link.conn is None:     # as its task does
+                await a.link.connect()
+                await settle(a.link, b.link)
+            assert sorted(a.sections()["body"]) == sorted(ours["body"] + "!")
+            ours = {"lede": "Mine. " + ours["lede"], "body": a.sections()["body"]}
         assert a.sections() == b.sections() == relay.sections() == ours
         assert live_docs.docs_with_unsent(a.db()) == [] and relay.refusals == []
         assert relay.marks[a.supervisor_peer()] == "supervisor"
