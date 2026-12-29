@@ -717,7 +717,7 @@ def kept_text(text: str) -> tuple[str, bool]:
 
 
 def remember_answer(db: DB, repo_key: str | None, question: str, answer: str, *, session: str | None = None,
-                    choice: bool = False, reported: bool = False) -> None:
+                    choice: bool = False, reported: bool = False, whole: bool = True) -> None:
     """Keep the person's ``answer`` to ``question`` for ``repo_key``, secrets
     redacted. None: the repo couldn't be told when it was asked, and what git
     says of that checkout later is no evidence of it, so the answer is never
@@ -726,7 +726,8 @@ def remember_answer(db: DB, repo_key: str | None, question: str, answer: str, *,
     any other answer, or one that says yes, may be leave for one action, so it
     is never reused. Nor is one not kept whole (kept_text), which still
     replaces an older one.
-    ``reported``: the words are the agent's account of the answer."""
+    ``reported``: the words are the agent's account of the answer. ``whole`` is
+    false when the answer includes material not represented in its text."""
     from brindle import signin_pause
 
     (asked, all_asked), (said, all_said) = kept_text(question), kept_text(answer)
@@ -736,7 +737,7 @@ def remember_answer(db: DB, repo_key: str | None, question: str, answer: str, *,
             choice = False    # leave for an action, or whose it is can't be told
         # The answer is kept in the same step that settles its question.
         with (nullcontext(db.conn) if db.conn.in_transaction else db.tx()) as c:
-            _write(c, repo_key or "", ANSWER, {"question": asked, "answer": said, "whole": all_asked and all_said,
+            _write(c, repo_key or "", ANSWER, {"question": asked, "answer": said, "whole": whole and all_asked and all_said,
                                                "choice": choice, "reported": reported, "owner": owner},
                    session=session)
 

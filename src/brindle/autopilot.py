@@ -2006,12 +2006,12 @@ def asked_again(db: DB, root_id: str, occurrence: str) -> str | None:
 
 
 def _remember_answer(db: DB, root_id: str, question: str | None, answer: str | None, memory: dict,
-                     *, reported: bool = False) -> None:
+                     *, reported: bool = False, whole: bool = True) -> None:
     """Keep ``answer`` (None: there was none; empty: what it was isn't known,
     which still replaces an older one) for the repo the question was asked in."""
     if question and answer is not None:
         knowledge.remember_answer(db, memory.get("asked_in"), question, answer, session=root_id,
-                                  choice=bool(memory.get("choice")), reported=reported)
+                                  choice=bool(memory.get("choice")), reported=reported, whole=whole)
 
 
 def _question_asker_live(db: DB, root_id: str, asked_by: str | None) -> bool:
@@ -2282,17 +2282,17 @@ def inbox_question(db: DB, root_id: str, *, questions: list[str] | None = None,
 
 
 def settle_question(db: DB, root_id: str, occurrence: str, *, dismissed: bool = False,
-                    answer: str | None = None) -> None:
+                    answer: str | None = None, whole: bool = True) -> None:
     """Release only the block the person answered or dismissed, keeping their ``answer``."""
     with (nullcontext() if db.conn.in_transaction else db.tx()):
         question = inbox_question(db, root_id)
         if question and question[0] == occurrence:
             _remember_answer(db, root_id, db.get_autopilot(root_id).question, answer,
-                             _question_memory(db, root_id, occurrence))
+                             _question_memory(db, root_id, occurrence), whole=whole)
             _release_answered_question(db, root_id, dismissed=dismissed)
         elif answer and (replied := _replied_question(db, root_id)) and replied["occurrence"] == occurrence:
             # A native supervisor's runner took the delivered answer in, as chat, before this.
-            _remember_answer(db, root_id, replied["question"], answer, replied["memory"])
+            _remember_answer(db, root_id, replied["question"], answer, replied["memory"], whole=whole)
             DB.set_mark_tx(db.conn, root_id, _REPLIED_QUESTION, None)
 
 
