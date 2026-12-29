@@ -224,7 +224,8 @@ def test_save_routes_the_chosen_sizes_and_undo_restores(repo):
     ("routing_rules", {"light": {"always": "developer"}}),
     pytest.param("routing_light", runtime.PICK_ID, marks=pytest.mark.variant(
         "the managed runtime's pick would still read as on while its tasks went elsewhere")),
-    ("routing", {"Light": ["developer"]}),
+    pytest.param("routing", {"Light": ["developer"]}, marks=pytest.mark.variant(
+        "the tier-list key, with a capitalised size, must count as routed too")),
 ])
 def test_save_refuses_a_size_the_person_already_routed(repo, key, value):
     config.set_user(key, value)

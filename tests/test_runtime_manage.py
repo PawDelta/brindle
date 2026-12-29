@@ -90,6 +90,7 @@ def test_remove_refuses_model_directory_link(downloads, tmp_path):
     assert not (outside / ".install.lock").exists()
 
 
+@pytest.mark.variant("a file replaced while the person decides must not be deleted")
 def test_remove_rechecks_after_confirmation(downloads):
     def confirm(_):
         downloads.write_bytes(b"replacement download")
@@ -99,6 +100,7 @@ def test_remove_rechecks_after_confirmation(downloads):
     assert downloads.read_bytes() == b"replacement download"
 
 
+@pytest.mark.variant("a server started while the person decides must block removal")
 def test_remove_refuses_server_started_during_confirmation(downloads, monkeypatch):
     host = serve.llama_base_url().removesuffix("/v1")
     monkeypatch.setattr(procs, "birth_of", lambda pid, steady: "started")
