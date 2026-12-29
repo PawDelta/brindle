@@ -816,34 +816,73 @@ def library_numbered(c, plan_id: str) -> bool:
                      (plan_id, RETURNED)).fetchone() is not None
 
 
-def library_version(db, plan_id: str, version: int, held: dict | None) -> dict | None:
-    """Version ``version`` of a ``library_numbered`` plan as the Library has it: ``{rev, state, title}``
-    and its text (``_content``). None when this copy's own row ``held`` is that version, or the Library
-    has no such version (or it was withdrawn there). The Library is asked only for a version not
-    ``held``, or one the review kept here names at another revision."""
+def _sharer(repo: str):
+    """``(client, store, entitlement)`` of one sign-in to read the Library with, as the plan's
+    repository allows it (its air-gap setting applies before any credential is read)."""
+    from brindle import airgap, config, keystore
+    from brindle.daemon.routes_actions import upstream_error
+    from brindle.pro import analysis_docs as ad
+    from brindle.pro import auth
+
+    config.load_repo_config(repo)
+    try:
+        client, store = (None, None) if airgap.enabled() else ad._session()
+        return client, store, ad.require_entitlement(store)
+    except (RuntimeError, auth.AuthError, keystore.KeychainReadBlocked) as e:
+        raise upstream_error(e) from e
+
+
+def library_version(db, p: dict, version: int, held: dict | None) -> dict | None:
+    """Version ``version`` of plan ``p`` as the Library has it, for a ``library_numbered`` copy whose
+    own row ``held`` isn't that version: ``{rev, state, title}`` and its text (``_content``). None when
+    this copy's rows answer for it, without asking the Library.
+
+    Once the Library is asked, only that version's own text answers: anything else is refused, never
+    replaced by a local version of the same number. It is asked for the account and org that shared the
+    plan, while the document stands for this copy and that account wasn't refused, before and after."""
     from brindle.pro import shared_docs
 
     share = db.conn.execute("SELECT doc_id, review FROM plan_shares WHERE plan_id=? AND doc_id IS NOT NULL",
-                            (plan_id,)).fetchone()
-    if share is None or not library_numbered(db.conn, plan_id):
+                            (p["id"],)).fetchone()
+    if share is None or not library_numbered(db.conn, p["id"]):
         return None
 
-    def listed(view: dict) -> dict | None:
-        return next((v for v in view.get("versions") or [] if isinstance(v, dict) and v.get("version") == version
-                     and type(v.get("rev")) is int and v.get("state") != shared_docs.WITHDRAWN), None)
+    def listed(view: dict) -> dict[int, dict]:
+        """The rows that name this version, by revision."""
+        rows = view.get("versions")
+        return {v["rev"]: v for v in (rows if isinstance(rows, list) else [])
+                if isinstance(v, dict) and type(v.get("version")) is int and v["version"] == version
+                and type(v.get("rev")) is int and v.get("state") != shared_docs.WITHDRAWN}
 
-    if held is not None:
-        row = listed(_loads(share["review"]))
-        if row is None or held["library_rev"] in (None, row["rev"]):
-            return None
-    view = _read_design(share["doc_id"])
-    row = listed(view)
-    if row is None:
+    if held is not None and set(listed(_loads(share["review"]))) <= {held["library_rev"]}:
         return None
-    text = view if view.get("rev") == row["rev"] else _read_design(share["doc_id"], f"/revisions/{row['rev']}")
+    missing = ServiceError("not_found", f"this plan has no version {version}", 404)
+    unreadable = ServiceError("unreadable", f"the Library's version {version} can't be read here", 422)
+    client, store, ent = _sharer(p["visual"]["repo_root"])
+
+    def require_bound() -> None:
+        row = shared_docs.plan_share_for_doc(db.conn, share["doc_id"], ent.sub, allow_retained=True)
+        if row is None or row["plan_id"] != p["id"] or shared_docs._not_its_sharer(row, ent) is not None:
+            raise missing
+
+    require_bound()
+    view = _read_design(share["doc_id"], client=client, store=store)
+    rows = listed(view)
+    if not rows:
+        raise missing
+    if len(rows) > 1:
+        raise unreadable
+    [(rev, row)] = rows.items()
+    text = _read_design(share["doc_id"], f"/revisions/{rev}", client=client, store=store)
+    markdown = text.get("markdown")
+    if text.get("rev", rev) != rev or not (text.get("sections") or isinstance(markdown, str) and markdown.strip()):
+        raise unreadable
+    content = _content(text)
+    require_bound()
     current = version == view.get("latest_version") and row.get("state") in ("asking", "approved")
-    return {**_content(text), "rev": row["rev"], "state": row["state"] if current else "archived",
-            "title": text.get("title")}
+    title = text.get("title")
+    return {**content, "rev": rev, "state": row["state"] if current else "archived",
+            "title": shared_docs.mask(title) if isinstance(title, str) else None}
 
 
 def _apply(db, doc_id: str, block: dict, *, client=None, store=None) -> None:

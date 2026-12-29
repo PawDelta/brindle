@@ -4,6 +4,7 @@ fixture, a refusal passed on with who won the race."""
 
 import json
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 from starlette.testclient import TestClient
@@ -131,16 +132,19 @@ def returned_plan(db, session, monkeypatch):
         return (200, answers[path]) if path in answers else (404, {"error": "not_found"})
 
     monkeypatch.setattr(ad, "_call", call)
+    monkeypatch.setattr(ad, "_session", lambda client=None, store=None: (client, store))
+    monkeypatch.setattr(ad, "require_entitlement", lambda store=None: SimpleNamespace(
+        sub="me", org_id="org_1", features=()))
     monkeypatch.setattr(routes_read, "own_scope", lambda repo: {"id": "me"})
     monkeypatch.setattr(routes_read, "docs_api", lambda method, path, **kw: call(method, path)[1])
-    return pid, reads
+    return SimpleNamespace(id=pid, reads=reads, answers=answers)
 
 
 def test_a_returned_plan_lists_the_versions_approved_while_it_was_away(db, returned_plan):
     """Issue #858: the local 6 masked 8, and once the plan's build adopted 8 the local 8, 6 still hid 7."""
     from brindle.daemon import routes_read
 
-    pid, _ = returned_plan
+    pid = returned_plan.id
 
     def listed(latest=8):
         [doc] = routes_read._with_plan_repos(db, [{"doc_id": "doc", "latest_version": latest}], None)
@@ -157,7 +161,7 @@ def test_a_returned_plan_lists_the_versions_approved_while_it_was_away(db, retur
 
 
 def test_a_version_only_the_library_has_opens_read_only(db, returned_plan):
-    pid, reads = returned_plan
+    pid, reads = returned_plan.id, returned_plan.reads
     with TestClient(build_app(TOKEN), headers=AUTH) as app:
         assert app.get(f"/v1/plans/{pid}/versions/6").json()["version"] == 6
         assert reads == []      # held here, so the Library isn't asked
@@ -168,20 +172,66 @@ def test_a_version_only_the_library_has_opens_read_only(db, returned_plan):
         assert "The teammate's seventh." in seventh["markdown"]
         # Withdrawn there, and never asked for.
         assert [app.get(f"/v1/plans/{pid}/versions/{n}").status_code for n in (9, 12)] == [404, 404]
-        # A local 7 counted on from 6 is another text than the 7 the Library lists.
-        with db.tx() as c:
-            c.execute("INSERT INTO plan_versions (plan_id, version, rev, state, asked_by, asked_at, library_rev)"
-                      " VALUES (?, 7, 1, 'asking', 'person', 1, 11)", (pid,))
-            c.execute("UPDATE plan_shares SET review=json_set(review, '$.versions', json(?)) WHERE plan_id=?",
-                      (json.dumps([{"version": 7, "rev": 8, "state": "archived"}]), pid))
+        other_local_seventh(db, pid)
         assert "The teammate's seventh." in app.get(f"/v1/plans/{pid}/versions/7").json()["markdown"]
+
+
+def other_local_seventh(db, pid) -> None:
+    """A local 7 counted on from 6: another text than the 7 the Library lists."""
+    with db.tx() as c:
+        c.execute("INSERT INTO plan_versions (plan_id, version, rev, state, asked_by, asked_at, library_rev)"
+                  " VALUES (?, 7, 1, 'asking', 'person', 1, NULL)", (pid,))
+        c.execute("UPDATE plan_shares SET review=json_set(review, '$.versions', json(?)) WHERE plan_id=?",
+                  (json.dumps([{"version": 7, "rev": 8, "state": "archived"}]), pid))
+
+
+SEVENTH = "/analysis-docs/doc/design/revisions/8"
+
+
+@pytest.mark.parametrize("share, answers, asked", [
+    pytest.param("owner='someone'", {}, False, marks=pytest.mark.variant("shared by another account than is signed in")),
+    pytest.param("org_id='org_2'", {}, False, marks=pytest.mark.variant("this account, signed in to another org")),
+    pytest.param("access_refused='not_found'", {}, False, marks=pytest.mark.variant("the Library refused this account")),
+    pytest.param(None, {SEVENTH: {**VIEW, "rev": 9}}, True, marks=pytest.mark.variant("another revision answered")),
+    pytest.param(None, {SEVENTH: {"rev": 8, "markdown": " "}}, True, marks=pytest.mark.variant("no text answered, which would show an empty plan")),
+    pytest.param(None, {SEVENTH: None}, True, marks=pytest.mark.variant("the revision's read failed")),
+    pytest.param(None, {"/analysis-docs/doc/design": {"versions": [
+        {"version": 7, "rev": 8, "state": "archived"}, {"version": 7, "rev": 9, "state": "archived"}]}}, True,
+        marks=pytest.mark.variant("two texts listed as 7")),
+])
+def test_a_library_version_that_cant_be_read_shows_no_other_text(db, returned_plan, share, answers, asked):
+    """Never the local 7 in its place, nor anything read for an account the plan isn't shared by."""
+    other_local_seventh(db, returned_plan.id)
+    if share:
+        db.conn.execute(f"UPDATE plan_shares SET {share} WHERE plan_id=?", (returned_plan.id,))
+    returned_plan.answers.update(answers)
+    for path in [p for p, a in answers.items() if a is None]:
+        del returned_plan.answers[path]
+    with TestClient(build_app(TOKEN), headers=AUTH) as app:
+        got = app.get(f"/v1/plans/{returned_plan.id}/versions/7")
+    assert 400 <= got.status_code < 500 and "markdown" not in got.json()
+    assert bool(returned_plan.reads) == asked
+
+
+def test_a_plan_unshared_during_the_read_shows_nothing_from_the_library(db, returned_plan, monkeypatch):
+    call = ad._call
+
+    def unshared_meanwhile(method, path, *a, **kw):
+        if path == SEVENTH:
+            db.conn.execute("DELETE FROM plan_shares WHERE plan_id=?", (returned_plan.id,))
+        return call(method, path, *a, **kw)
+
+    monkeypatch.setattr(ad, "_call", unshared_meanwhile)
+    with TestClient(build_app(TOKEN), headers=AUTH) as app:
+        assert app.get(f"/v1/plans/{returned_plan.id}/versions/7").status_code == 404
+    assert SEVENTH in returned_plan.reads
 
 
 @pytest.mark.variant("a returned copy has no origin, so numbering only imported copies by the Library reused a "
                      "teammate's number here")
 def test_the_next_ask_on_a_returned_plan_takes_the_librarys_number(db, returned_plan):
     """Counting on from the local 6 would call it 7, which is the teammate's text in the Library."""
-    pid, _ = returned_plan
+    pid = returned_plan.id
     cur = plan_docs.revision(db, pid)
     with db.tx() as c:
         c.execute("UPDATE plans SET rev=2 WHERE id=?", (pid,))

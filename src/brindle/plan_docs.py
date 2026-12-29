@@ -1892,7 +1892,7 @@ def version_dto(db: DB, plan_id: str, version: Any) -> dict:
         raise ServiceError("invalid", "version is a number from 1", 400)
     versions = db.plan_versions(p["id"])
     v = next((v for v in versions if v["version"] == n), None)
-    there = plan_ownership.library_version(db, p["id"], n, v)
+    there = plan_ownership.library_version(db, p, n, v)
     if there is not None:
         return PlanVersionDTO(version=n, plan_id=p["id"], **{**there, "split": []}).to_json()
     if v is None:
