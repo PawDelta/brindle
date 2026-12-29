@@ -164,8 +164,11 @@ CREATE TABLE IF NOT EXISTS inbox (
     delivered_at REAL,
     held INTEGER,                  -- 1: a pull-mode message, read with read_messages instead of being delivered
     noticed_at REAL,               -- when a "new messages" notice covering it went out
-    supervisor_context INTEGER,    -- authenticated before a handover changed the recipient's ancestry
-    answer_complete INTEGER        -- sender knows the body carries all of the person's answer
+    supervisor_context INTEGER     -- authenticated before a handover changed the recipient's ancestry
+);
+-- The messages whose sender knows the body carries all of the person's answer.
+CREATE TABLE IF NOT EXISTS inbox_answer_complete (
+    message_id INTEGER PRIMARY KEY REFERENCES inbox(id) ON DELETE CASCADE
 );
 -- A worker's report to its supervisor, or the pipeline's merge note that carries it: that worker
 -- as it was then, kept because merging removes its worktree, and the worker's row with it,
@@ -2882,7 +2885,6 @@ class Message:
     delivered_at: float | None
     held: int | None = None
     noticed_at: float | None = None
-    answer_complete: int | None = None
 
 
 @dataclass
@@ -3891,7 +3893,7 @@ class DB:
             self.conn.execute("ALTER TABLE history_usage_mark ADD COLUMN transcript_path TEXT")
         inbox_cols = {r["name"] for r in self.conn.execute("PRAGMA table_info(inbox)")}
         for col, kind in (("held", "INTEGER"), ("noticed_at", "REAL"),
-                          ("supervisor_context", "INTEGER"), ("answer_complete", "INTEGER")):
+                          ("supervisor_context", "INTEGER")):
             if col not in inbox_cols:
                 self.conn.execute(f"ALTER TABLE inbox ADD COLUMN {col} {kind}")
         self._migrate_inbox_startup()
@@ -5434,11 +5436,12 @@ class DB:
             if not generated_startup:
                 agent_id = self.live_recipient(agent_id)
             cur = c.execute(
-                "INSERT INTO inbox (agent_id, sender_id, body, created_at, noticed_at, answer_complete) "
-                "VALUES (?,?,?,?,?,?)",
-                (agent_id, sender_id, mask(body), now, now if notice else None, int(answer_complete)),
+                "INSERT INTO inbox (agent_id, sender_id, body, created_at, noticed_at) VALUES (?,?,?,?,?)",
+                (agent_id, sender_id, mask(body), now, now if notice else None),
             )
             message_id = int(cur.lastrowid)
+            if answer_complete:
+                c.execute("INSERT INTO inbox_answer_complete (message_id) VALUES (?)", (message_id,))
             if reported_at is not None:
                 self._record_worker(c, message_id, sender_id, reported_at)
             if not fold_visuals:
@@ -6054,6 +6057,11 @@ class DB:
         """Whether the person's message ``message_id`` may close their open visual prompts."""
         return self.conn.execute("SELECT 1 FROM inbox_unfolded WHERE message_id=?",
                                  (message_id,)).fetchone() is None
+
+    def message_answer_complete(self, message_id: int) -> bool:
+        """Whether message ``message_id`` was sent as all of the person's answer."""
+        return self.conn.execute("SELECT 1 FROM inbox_answer_complete WHERE message_id=?",
+                                 (message_id,)).fetchone() is not None
 
     def message_worker(self, message_id: int) -> tuple[str, str, float] | None:
         """If ``message_id`` is a worker's report, or carries it: that worker's profile, branch

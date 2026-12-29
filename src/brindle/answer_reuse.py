@@ -16,8 +16,8 @@ import re
 import time
 
 from brindle import airgap, kb, knowledge, model_access, provider_homes, providers
-from brindle.config import brindle_home
-from brindle.db import DB
+from brindle.config import brindle_home, confirmed_airgap
+from brindle.db import DB, Workspace
 
 log = logging.getLogger(__name__)
 
@@ -68,6 +68,16 @@ thing, or you can't tell; false if they did or there is only one.
 
 Reply with only this JSON, with one entry per answer, in order:
 {"varies": false, "answers": [{"n": 1, "same": false, "applies": false, "kind": "once", "safe": false}]}"""
+
+
+def air_gapped(ws: Workspace, *, session: bool) -> bool:
+    """Whether the config of the repo ``ws`` works in keeps the judging model
+    from being sent anything; one that can't be read might, so it does."""
+    try:
+        return confirmed_airgap(ws, session=session) or airgap.enabled()
+    except Exception as e:  # noqa: BLE001
+        log.warning("couldn't read the repo's config, so no earlier answer is judged: %s", type(e).__name__)
+        return True
 
 
 def _ask(prompt: str) -> str | None:
