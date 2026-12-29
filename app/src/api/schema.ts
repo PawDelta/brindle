@@ -2408,6 +2408,7 @@ export interface LocalRuntimeStatusDTO {
   engine: boolean | null;
   installed: boolean | null;
   job: LocalSetupJobDTO | null;
+  machine_memory?: number | null;
   memory: number | null;
   offer: LocalOfferDTO | null;
   overrides: {

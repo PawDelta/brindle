@@ -14281,6 +14281,18 @@
             }
           ]
         },
+        "machine_memory": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Machine Memory"
+        },
         "memory": {
           "anyOf": [
             {

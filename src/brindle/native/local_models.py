@@ -553,6 +553,7 @@ class RuntimeStatus:
     routing: dict[str, SizeRouting]     # for each size a built-in model can take
     overrides: dict[str, object] | None     # what this repo sets over the person's RuntimeSettings
     job: SetupJob | None
+    machine_memory: int | None = None   # bytes this computer has in all
 
 
 @dataclass(frozen=True)
@@ -691,7 +692,8 @@ def runtime_status(repo_root: str | None = None, model: str | None = None) -> Ru
         overrides = {field: layer[key] for layer in layers for field, key in _REPO_SETTINGS.items() if key in layer}
     routing = {weight: _size_routing(weight, user, layers) for weight in config.WEIGHTS
                if any(weight in pick.tiers for pick in worker_models.CATALOG if pick.how == worker_models.RUNTIME)}
-    return RuntimeStatus(offer, refusal, engine, installed, size, removable, running, memory, routing, overrides, _job)
+    return RuntimeStatus(offer, refusal, engine, installed, size, removable, running, memory, routing, overrides, _job,
+                         int(total * 2**30) if (total := local_setup.machine_memory_gb()) else None)
 
 
 def runtime_models(db=None) -> list[RuntimeModel]:

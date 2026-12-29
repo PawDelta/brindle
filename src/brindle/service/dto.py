@@ -3052,6 +3052,7 @@ class LocalRuntimeStatusDTO(_DTO):
     routing: dict[str, LocalSizeRoutingDTO]
     overrides: dict[str, Any] | None
     job: LocalSetupJobDTO | None
+    machine_memory: int | None = None
 
 
 class LocalRuntimeModelDTO(_DTO):

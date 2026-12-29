@@ -8,7 +8,7 @@ import "../src/styles.css";
 
 applyTheme(new URLSearchParams(location.search).get("theme") === "light" ? "light" : "dark");
 const client = {
-  localRuntime: async () => ({ offer: { id: "example", model: "qwen", size: 6000000000, custom: false }, refusal: null, engine: true, installed: true, size: 6000000000, memory: 32000000000, running: true, removable: true, routing: {}, overrides: {}, job: null }),
+  localRuntime: async () => ({ offer: { id: "example", model: "qwen", size: 6000000000, custom: false }, refusal: null, engine: true, installed: true, size: 6000000000, memory: 32000000000, machine_memory: 64000000000, running: true, removable: true, routing: {}, overrides: {}, job: null }),
   localRuntimeModels: async () => ({ models: [{ name: "qwen", size: 6000000000, min_memory_gb: 8, fits: true, installed: true, on_disk: 6000000000, in_use: true, sizes: ["light"], assigned: ["light"], running: true, agents: 1, memory: 8000000000 }] }),
   localRuntimeSettings: async () => ({}),
   localServers: async () => ({ servers: [{ name: "Ollama", base_url: "http://127.0.0.1:11434/v1", installed: true, models: ["qwen3:8b"] }, { name: "LM Studio", base_url: "http://127.0.0.1:1234/v1", installed: true, problem: "Start the server in LM Studio." }, { name: "llama.cpp", base_url: "http://127.0.0.1:8080/v1", installed: null, problem: "No server answered." }] }),
