@@ -68,17 +68,22 @@ def test_model_choice_needs_person_helper_allowed_without_model(monkeypatch, cap
     assert result.exit_code == 0 and result.stdout == ""
 
 
-def test_model_choice_needs_person_helper_allowed_when_person_asked(db, ws, distinct_clock):
-    from brindle import visual_offers
+def test_model_choice_needs_person_helper_allowed_when_person_asked(db, ws, distinct_clock, monkeypatch):
+    from brindle import config, visual_offers
 
     boss = Agent("boss", ws.id, "supervisor", "claude", None, "interactive", "processing", "%boss",
                  None, time.time())
     db.add_agent(boss)
     a = worker(db, ws)
+    db.add_agent(replace(boss, id="second"))
+    db.update_agent(a.id, parent_id="second")
     payload = {"tool_name": "Agent", "tool_input": {"model": "opus"}}
     visual_offers.person_spoke(db, boss, "Use Opus", typed=True)
     assert agents.handle_hook(db, a.id, "pre-tool", payload) is None
-    visual_offers.person_spoke(db, boss, "Don't use Opus", typed=True)
+    with monkeypatch.context() as patch:
+        patch.setattr(config, "load_repo_config", lambda *args, **kwargs: config.RepoConfig(exclude_providers=["claude"]))
+        assert agents.handle_hook(db, a.id, "pre-tool", payload)["hookSpecificOutput"]["permissionDecision"] == "deny"
+    visual_offers.person_spoke(db, db.get_agent("second"), "Don't use Opus", typed=True)
     assert agents.handle_hook(db, a.id, "pre-tool", payload)["hookSpecificOutput"]["permissionDecision"] == "deny"
 
 

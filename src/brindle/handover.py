@@ -323,7 +323,10 @@ def replacement(db: DB, agent: Agent, ws: Workspace, after: list[str], *, provid
     # The budgets a fresh assign by its supervisor would be held to (task, goal, month, the org's).
     gate = budget.Gate(db, cfg, ws.repo_root, agent.parent_id)
     pin = provider or session_switch.routing_pin(db, agent.parent_id)
+    from brindle import model_choice
+
     return cascade.workers(cfg, ws.repo_root, tier, gate=gate, after=after, policy=refusal, agent=agent.agent,
+                           standing_fable=model_choice.standing_fable(db, ws.repo_root, tier),
                            availability=role_availability if agent.agent else None,
                            **({"provider": pin} if pin else {})).first
 

@@ -1030,7 +1030,7 @@ def agent_findings(db: DB, repo: str, *, user_only: bool = False,
     # The Agents page asks on every load, so this reads no stored key (keystore.no_prompts).
     with profiles.reading(), agents.reading_launch_environment(), license.reading(), keystore.no_prompts():
         cfg = config.load_repo_config(repo, user_only=user_only)
-        findings = _agent_preference_issues(cfg, repo, workspace, user_only=user_only)
+        findings = _agent_preference_issues(db, cfg, repo, workspace, user_only=user_only)
     current = {signature(finding): finding for finding in findings}
     kept = signature(keep) if keep is not None else None
     stale = saved - current.keys()
@@ -1055,7 +1055,8 @@ def preference_reason(reason: str, model: str) -> str:
     return reason
 
 
-def _agent_preference_issues(cfg, repo, workspace, *, user_only):
+def _agent_preference_issues(db, cfg, repo, workspace, *, user_only):
+    from brindle import model_choice
     from brindle import autopilot, cascade, config, profiles, review_scope, routing_rules
     from brindle.service.dto import AgentDoctorFindingDTO
     from brindle.service.routing import RoutingPolicy, saved_pins
@@ -1118,14 +1119,16 @@ def _agent_preference_issues(cfg, repo, workspace, *, user_only):
             return cascade.run(size, reviewer_pool(), status, repo_root=library, lead=cfg.reviewer).order
         if size == "supervisor":
             return cascade.run(size, cascade.SUPERVISORS, status, repo_root=library).order
-        return cascade.workers(automatic, library, size, full=True, availability=status).order
+        return cascade.workers(
+            automatic, library, size, full=True, availability=status,
+            standing_fable=model_choice.standing_fable(db, repo, size)).order
 
     def preference_problem(size, model, candidates):
         reason = availability(model)
         if size in config.WEIGHTS and (not reason or isinstance(reason, autopilot._QuotaWait)):
             if model not in candidates:
                 return f"{model} is outside the allowed model pool for {size} tasks"
-            if not cfg.routing_allows(model):
+            if not cfg.routing_allows(model, standing_fable=model_choice.standing_fable(db, repo, size)):
                 return "Fable is reserved for design-heavy tasks"
         return reason
 
