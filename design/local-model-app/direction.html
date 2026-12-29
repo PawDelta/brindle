@@ -3241,8 +3241,10 @@ body { margin: 0px; overflow: hidden; background: var(--canvas); color: var(--in
   /* A mock: the data below stands in for what the daemon would report. */
   const rows = document.getElementById("rt-rows");
   // other: GB the rest of the Mac uses. engine: brindle's llama.cpp is on disk (it comes with the first start).
-  // off: why brindle local can't be used at all: "" | disabled | policy | unread
-  const mac = { memory: 64, supported: true, other: 4, engine: true, off: "" };
+  // off: why nothing can be started: "" | disabled | policy | unset (settings unreadable) | unread (nothing readable).
+  // What is on disk or still running stays listed in the first three, to stop and (but for unset) delete.
+  // bad: why the saved runtime settings can't be used (edited by hand, say): no model starts until they are fixed.
+  const mac = { memory: 64, supported: true, other: 4, engine: true, off: "", bad: "" };
   // state: none | part | getting | checking | failed | disk | starting | running
   // gb: the download. mem: what it holds while running, its context included. agents: agents working on it now.
   const models = [
@@ -3252,7 +3254,8 @@ body { margin: 0px; overflow: hidden; background: var(--canvas); color: var(--in
   ];
   // state: none | disk | starting | running | lost (the chosen file is gone)
   const own = { id: "own", custom: true, name: "~/Models/review-notes-q4.gguf", gb: 12, mem: 16, need: 0, state: "none", task: "", p: 0, agents: 0 };
-  const lora = { chosen: false, name: "~/Models/review-notes-lora.gguf" };
+  // lost: the chosen adapter is gone, so the models it loads with can't start.
+  const lora = { chosen: false, lost: false, name: "~/Models/review-notes-lora.gguf" };
   // state: missing | stopped | running | empty (it answers, with no model) | problem (it answers, unusably)
   // The context length matters: left at a runtime's small default, an agent's long task is cut short.
   const others = [
@@ -3295,7 +3298,11 @@ body { margin: 0px; overflow: hidden; background: var(--canvas); color: var(--in
   // One download or start runs at a time; the others wait for it.
   const job = () => all().find((m) => m.state === "getting" || m.state === "checking" || m.state === "starting");
   const hold = (m) => (job() && job() !== m ? `disabled title="Waits for the download or start under way"` : "");
-  const host = (url) => url.replace(/^https?:\/\//, "").replace(/[:/].*$/, "");
+  // Why a model can't be started as things are saved: the settings are unusable, or its adapter is gone.
+  const cant = (m) => (mac.bad ? "Fix the server settings first" : lora.chosen && lora.lost && !!m.custom === (own.state !== "none") ? "Its LoRA adapter can't be found" : "");
+  const startable = (m) => hold(m) || (cant(m) ? `disabled title="${cant(m)}"` : "");
+  // The host of an address, an IPv6 one in its brackets.
+  const host = (url) => url.replace(/^https?:\/\//, "").replace(/^(\[[^\]]*\]|[^:/]*).*$/, "$1");
   const names = (list) => list.slice(0, 3).map(esc).join(", ") + (list.length > 3 ? ` and ${list.length - 3} more` : "");
   // Why a download stopped, and what trying again does.
   const whys = {
@@ -3325,27 +3332,33 @@ body { margin: 0px; overflow: hidden; background: var(--canvas); color: var(--in
     // Deleting first checks the files against brindle's checksums, which takes a moment for a large model.
     const checking = `<span class="text-xs text-ink-2">Checking the files…</span>`;
     const planned = ui.plan === `del:${m.id}`;
+    // Turned off, not allowed or unreadable settings: nothing new is fetched or started. What is there can still be
+    // stopped, and deleted too unless the settings can't be read (they say which files are the person's own).
+    const run = !mac.off, del = mac.off !== "unset";
+    // The question stays up while another job starts: its answer waits like any other button.
+    const sure = (text) => `<span class="text-xs text-ink-2">${text}</span>${btn("secondary", "del", "Delete", m.id, hold(m))}${btn("quiet", "no", "Cancel")}`;
+    const wipe = del ? btn("quiet", "ask", "Delete", m.id, `data-ask="del" ${hold(m)}`) : "";
     if (m.custom && m.state === "none") {
       title = `<div class="text-sm">Your own model file</div>`;
       line = "A single-file GGUF on this Mac. brindle doesn't verify it.";
-      acts = btn("quiet", "choose", "Choose file…", m.id);
+      if (run) acts = btn("quiet", "choose", "Choose file…", m.id);
     } else if (m.state === "lost") {
       line = `<span class="text-fail" role="alert">This file can't be found any more.</span> Choose it again, or remove it from brindle.`;
-      acts = btn("quiet", "choose", "Choose file…", m.id) + btn("quiet", "forget", "Remove", m.id);
+      acts = (run ? btn("quiet", "choose", "Choose file…", m.id) : "") + (del ? btn("quiet", "forget", "Remove", m.id) : "");
     } else if (m.state === "none") {
       line = fits ? `${m.gb} GB download · needs ${m.need} GB memory` : `Needs ${m.need} GB memory; this Mac has ${mac.memory} GB.`;
-      if (fits) acts = ui.ask === `get:${m.id}` ? `<span class="text-xs text-ink-2">Download ${m.gb} GB?</span>${btn("secondary", "get", "Download", m.id)}${btn("quiet", "no", "Cancel")}` : btn("secondary", "ask", "Download", m.id, `data-ask="get" ${hold(m)}`);
+      if (fits && run) acts = ui.ask === `get:${m.id}` ? `<span class="text-xs text-ink-2">Download ${m.gb} GB?</span>${btn("secondary", "get", "Download", m.id, hold(m))}${btn("quiet", "no", "Cancel")}` : btn("secondary", "ask", "Download", m.id, `data-ask="get" ${hold(m)}`);
     } else if (m.state === "getting" || m.state === "checking") {
       under = bar(m);
       line = `<span class="tabular-nums" data-got="${m.id}">${m.state === "checking" ? "Checking the download…" : got(m)}</span> · one at a time; carries on if you leave this screen`;
     } else if (m.state === "part") {
       // Left by an earlier download: brindle no longer knows why it stopped.
-      line = `Partly downloaded: ${got(m)}. Resuming carries on from there.`;
-      acts = planned ? checking : ui.ask === `del:${m.id}` ? `<span class="text-xs text-ink-2">Delete the ${gb(m.gb * m.p)} GB downloaded so far?</span>${btn("secondary", "del", "Delete", m.id)}${btn("quiet", "no", "Cancel")}` : btn("secondary", "get", "Resume", m.id, hold(m)) + btn("quiet", "ask", "Delete", m.id, `data-ask="del" ${hold(m)}`);
+      line = `Partly downloaded: ${got(m)}.${run ? " Resuming carries on from there." : ""}`;
+      acts = planned ? checking : ui.ask === `del:${m.id}` ? sure(`Delete the ${gb(m.gb * m.p)} GB downloaded so far?`) : (run ? btn("secondary", "get", "Resume", m.id, hold(m)) : "") + wipe;
     } else if (m.state === "failed") {
       const [what, next] = why(m);
-      line = `<span class="text-fail" role="alert">${what}</span> ${next}`;
-      acts = planned ? checking : ui.ask === `del:${m.id}` ? `<span class="text-xs text-ink-2">Delete the ${gb(m.gb * m.p)} GB downloaded so far?</span>${btn("secondary", "del", "Delete", m.id)}${btn("quiet", "no", "Cancel")}` : btn("secondary", "get", "Try again", m.id, hold(m)) + (m.p ? btn("quiet", "ask", "Delete", m.id, `data-ask="del" ${hold(m)}`) : "");
+      line = `<span class="text-fail" role="alert">${what}</span>${run ? ` ${next}` : ""}`;
+      acts = planned ? checking : ui.ask === `del:${m.id}` ? sure(`Delete the ${gb(m.gb * m.p)} GB downloaded so far?`) : (run ? btn("secondary", "get", "Try again", m.id, hold(m)) : "") + (m.p ? wipe : "");
     } else if (m.state === "starting") {
       // No bytes to count: the engine is fetched on the first start, then the model is read into memory.
       under = `<span class="rt-bar rt-wait" style="--p:.3"><i></i></span>`;
@@ -3353,18 +3366,25 @@ body { margin: 0px; overflow: hidden; background: var(--canvas); color: var(--in
     } else {
       const size = m.custom ? `${m.gb} GB · your own file, not verified by brindle` : `${m.gb} GB on disk`;
       line = m.state === "running" ? `${size} · running, about ${m.mem} GB memory` : size;
-      if (m.task) line += ` · used for ${m.task} tasks${m.state === "running" ? "" : ", started when one needs it"}`;
+      if (m.task && run) line += ` · used for ${m.task} tasks${m.state === "running" ? "" : ", started when one needs it"}`;
       if (planned) acts = checking;
-      else if (ui.ask === `del:${m.id}`) acts = `<span class="text-xs text-ink-2">Delete ${m.gb} GB from this Mac?</span>${btn("secondary", "del", "Delete", m.id)}${btn("quiet", "no", "Cancel")}`;
+      else if (ui.ask === `del:${m.id}`) acts = sure(`Delete ${m.gb} GB from this Mac?`);
       else if (m.state === "running") acts = btn("quiet", "stop", "Stop", m.id);
-      else acts = btn("quiet", "start", "Start", m.id, hold(m)) + (m.custom ? btn("quiet", "forget", "Remove", m.id) : btn("quiet", "ask", "Delete", m.id, `data-ask="del" ${hold(m)}`));
+      else acts = (run ? btn("quiet", "start", "Start", m.id, startable(m)) : "") + (!m.custom ? wipe : del ? btn("quiet", "forget", "Remove", m.id) : "");
     }
     if (ui.note && ui.note.id === m.id) under += `<p class="text-xs text-fail" role="alert">${ui.note.text}</p>`;
     return `<div class="rt-item" data-model="${m.id}" data-state="${m.state}"><div class="min-w-0">${title}<p class="text-xs text-ink-3">${line}</p>${under}</div><div class="rt-acts">${acts}</div></div>`;
   };
 
   // One adapter is saved. It goes with the person's own file when there is one, else with the built-in models.
-  const adapter = () => `<div class="rt-item" data-model="lora"><div class="min-w-0"><div class="text-sm">${lora.chosen ? esc(lora.name) : "LoRA adapter"}</div><p class="text-xs text-ink-3">${lora.chosen ? `LoRA adapter · loaded with ${own.state === "none" ? "the built-in models" : "your own model file"} the next time one starts` : "A LoRA file made for the model it loads with: your own file, or the built-in models when you have none."}</p></div><div class="rt-acts">${lora.chosen ? btn("quiet", "unlora", "Remove") : btn("quiet", "lora", "Choose file…")}</div></div>`;
+  const adapter = () => {
+    const whose = own.state === "none" ? "the built-in models" : "your own model file";
+    const line = !lora.chosen ? "A LoRA file made for the model it loads with: your own file, or the built-in models when you have none."
+      : lora.lost ? `<span class="text-fail" role="alert">This file can't be found any more.</span> ${own.state === "none" ? "The built-in models" : "Your own model file"} can't start until you choose it again or remove it.`
+      : `LoRA adapter · loaded with ${whose} the next time one starts`;
+    const acts = (!mac.off && (!lora.chosen || lora.lost) ? btn("quiet", "lora", "Choose file…") : "") + (lora.chosen && mac.off !== "unset" ? btn("quiet", "unlora", "Remove") : "");
+    return `<div class="rt-item" data-model="lora"><div class="min-w-0"><div class="text-sm">${lora.chosen ? esc(lora.name) : "LoRA adapter"}</div><p class="text-xs text-ink-3">${line}</p></div><div class="rt-acts">${acts}</div></div>`;
+  };
 
   const field = ([key, label, unit]) => `<label class="rt-set text-sm"><span>${label}${unit ? ` <span class="text-xs text-ink-3">${unit}</span>` : ""}</span><input class="rounded-none border-0 border-b border-line-strong bg-transparent px-s1 py-1 text-sm text-ink focus:border-ink-2 focus:outline-none font-mono" data-set="${key}" value="${esc(draft[key])}" autocomplete="off"></label>`;
 
@@ -3377,29 +3397,48 @@ body { margin: 0px; overflow: hidden; background: var(--canvas); color: var(--in
     const changed = sets.some((s) => draft[s[0]] !== saved[s[0]]);
     const running = all().some(up);
     if (!running) ui.stale = false;
-    let foot = `<button type="button" class="text-xs text-ink-3 underline underline-offset-2 hover:text-ink" data-act="settings" aria-expanded="${ui.settings}">Server settings</button><span class="flex-1"></span>`;
+    // Turned off, not allowed or unreadable settings: the panel only clears up. It lists what is there, to stop and delete.
+    const run = !mac.off, del = mac.off !== "unset";
+    let foot = `${run ? `<button type="button" class="text-xs text-ink-3 underline underline-offset-2 hover:text-ink" data-act="settings" aria-expanded="${ui.settings}">Server settings</button>` : ""}<span class="flex-1"></span>`;
     const held = running ? "Stop the running models first." : job() ? "Wait for the download to finish first." : "";
     if (ui.plan === "all") foot += `<span class="text-xs text-ink-2">Checking the files…</span>`;
     else if (ui.ask === "all") foot += held ? `<span class="text-xs text-ink-2">${held}</span>${btn("quiet", "no", "OK")}` : `<span class="text-xs text-ink-2">Remove the engine and every downloaded model, ${disk} GB?${mine}</span>${btn("secondary", "all", "Remove all")}${btn("quiet", "no", "Cancel")}`;
-    else if (downloads) foot += btn("quiet", "ask", "Remove all downloads", "", `data-ask="all"`);
+    else if (downloads && del) foot += btn("quiet", "ask", "Remove all downloads", "", `data-ask="all"`);
     // A model started before a change to the threads, batches, GPU layers or adapter no longer matches what brindle asks for.
-    const stale = ui.stale ? `<p class="text-xs text-ink-2" role="status" style="padding-block:6px">Settings changed. The running models keep the old ones, and brindle gives them no new tasks until they are stopped and started again.</p>` : "";
+    const said = (text, role = "status", tone = "text-ink-2") => `<p class="text-xs ${tone}" role="${role}" style="padding-block:6px">${text}</p>`;
+    const stale = ui.stale ? said("Settings changed. The running models keep the old ones, and brindle gives them no new tasks until they are stopped and started again.") : "";
+    // Saved settings brindle can't use (edited by hand, say) stop every start until they are fixed.
+    const bad = run && mac.bad ? said(`${mac.bad} No model can start until that is fixed in your settings file.`, "alert", "text-fail") : "";
+    const only = run ? "" : said(del ? "Nothing new is downloaded or started. You can still stop and delete what is here."
+      : "brindle can't tell which files are its own without your settings, so it deletes nothing. A running model can still be stopped.");
     const engine = mac.engine ? "Engine: brindle's copy of llama.cpp, verified." : "Engine: llama.cpp, downloaded the first time a model starts.";
     const wrong = ui.setErr ? `<p class="text-xs text-fail" role="alert" style="margin-top:var(--s-1)">${ui.setErr}</p>` : "";
+    const list = models.filter((m) => run || m.state !== "none").map(item).join("") + (run || own.state !== "none" ? item(own) : "") + (run || lora.chosen ? adapter() : "");
     return `<div class="rt-panel">
       <div><div class="rt-head"><span class="text-xs font-medium text-ink-2">Models</span><span class="flex-1"></span><span class="text-xs text-ink-3 tabular-nums">Running models hold ${inUse} of ${mac.memory} GB memory</span><span class="rt-bar rt-meter" style="--p:${Math.min(1, inUse / mac.memory)}"><i></i></span></div>
-      ${stale}${models.map(item).join("")}${item(own)}${adapter()}</div>
+      ${only}${bad}${stale}${list}</div>
       <div><div class="rt-foot">${foot}</div>
-      ${ui.settings ? `<div class="rt-sets" style="margin-top:var(--s-1)">${sets.map(field).join("")}</div>${wrong}<div class="rt-foot" style="margin-top:var(--s-1)"><span class="text-xs text-ink-3">${engine} Changes are used the next time a model starts.</span><span class="flex-1"></span>${btn("secondary", "save", "Save", "", changed ? "" : "disabled")}</div>` : ""}</div></div>`;
+      ${ui.settings && run ? `<div class="rt-sets" style="margin-top:var(--s-1)">${sets.map(field).join("")}</div>${wrong}<div class="rt-foot" style="margin-top:var(--s-1)"><span class="text-xs text-ink-3">${engine} Changes are used the next time a model starts.</span><span class="flex-1"></span>${btn("secondary", "save", "Save", "", changed ? "" : "disabled")}</div>` : ""}</div></div>`;
   };
 
   const local = () => {
     const title = `${logo}brindle local`;
     // The runtimes below still work on a machine brindle's own can't run on.
     if (!mac.supported) return row({ id: "local", tone: "rt-own", title, state: word("Not available on this computer"), help: "brindle's own runtime needs a Mac with Apple silicon. The runtimes below work here." });
-    if (mac.off === "disabled") return row({ id: "local", tone: "rt-own", title, state: word("Turned off"), help: "Local models are turned off in your settings.", acts: btn("secondary", "on", "Turn on") });
-    if (mac.off === "policy") return row({ id: "local", tone: "rt-own", title, state: word("Not allowed"), help: "Your organization's policy doesn't allow brindle's local models." });
-    if (mac.off === "unread") return row({ id: "local", tone: "rt-own", title, state: word("Couldn't check", "text-fail"), help: `<span class="text-fail" role="alert">brindle couldn't read the runtime's files or your settings.</span>`, acts: btn("quiet", "on", "Look again") });
+    if (mac.off === "unread") return row({ id: "local", tone: "rt-own", title, state: word("Couldn't check", "text-fail"), help: `<span class="text-fail" role="alert">brindle couldn't read the runtime's files.</span>`, acts: btn("quiet", "on", "Look again") });
+    if (mac.off) {
+      // Nothing can be started, but what is on disk or still running is the person's to stop and clear away.
+      const [name, tone, why, act] = {
+        disabled: ["Turned off", "text-ink-2", "Local models are turned off in your settings.", btn("secondary", "on", "Turn on")],
+        policy: ["Not allowed", "text-ink-2", "Your organization's policy doesn't allow brindle's local models.", ""],
+        unset: ["Couldn't check", "text-fail", `<span class="text-fail" role="alert">brindle couldn't read your settings.</span>`, btn("quiet", "on", "Look again")],
+      }[mac.off];
+      const live = all().filter(up).length, there = mac.engine || all().some((m) => m.state !== "none") || lora.chosen;
+      const size = models.reduce((n, m) => n + (kept(m) ? m.gb : m.state === "none" ? 0 : m.gb * m.p), 0);
+      const manage = there ? `<button type="button" class="btn btn-quiet" data-act="fold" aria-expanded="${ui.open}">Manage ${ui.open ? "▴" : "▾"}</button>` : "";
+      return row({ id: "local", tone: "rt-own", title, state: word(name, tone, blank, live ? `${count(live, "model")} still running` : ""),
+        help: `${why}${there && !ui.open ? ` Still on this Mac: ${size ? `${gb(size)} GB of downloads` : "what you set up"}.` : ""}`, acts: act + manage, below: there && ui.open ? panel() : "" });
+    }
     const busy = all().find((m) => m.state === "getting" || m.state === "checking");
     const starting = all().find((m) => m.state === "starting");
     const failed = all().find((m) => m.state === "failed");
@@ -3410,6 +3449,7 @@ body { margin: 0px; overflow: hidden; background: var(--canvas); color: var(--in
     // Each model has its own server and port, behind brindle's key: there is no one address to show.
     if (running.length) { state = word("Running", "text-pass", check, count(running.length, "model")); if (!ui.open) help = `${count(running.length, "model")} running, holding ${used()} of ${mac.memory} GB memory`; }
     else if (files.length) { state = word("Not running"); if (!ui.open) help = `${count(files.length, "model")} on disk, ${files.reduce((n, m) => n + m.gb, 0)} GB. brindle starts one when a task needs it.`; }
+    if (mac.bad && !ui.open) help = `<span class="text-fail" role="alert">${mac.bad} No model can start until that is fixed.</span>`;
     // A running runtime stays "Running"; what a download is doing is said under it.
     if (failed) {
       if (!running.length) state = word("Download stopped", "text-fail");
@@ -3451,6 +3491,9 @@ body { margin: 0px; overflow: hidden; background: var(--canvas); color: var(--in
     if (server.state === "none") return row({ id: "server", title, state: "", help: about, acts: `<button type="button" class="btn btn-quiet" data-act="add" aria-expanded="false">Add ▾</button>` });
     const said = (text) => `<p class="text-xs text-fail" role="alert" style="margin-top:var(--s-1)">${text}</p>`;
     const fail = server.state === "failed" ? said(server.url ? `Couldn't reach ${esc(server.url)}: nothing answered there.` : "Enter the server's address.")
+      // It did answer: with a demand for a key (brindle sends none), or with something that isn't a list of models.
+      : server.state === "unusable" ? said(`${esc(host(server.url))} answered, but brindle can't use it: it asks for a key, or its list of models can't be read.`)
+      : server.state === "managed" ? said("That address is brindle's own runtime. Its models are under brindle local, above.")
       : server.state === "insecure" ? said(`${esc(host(server.url))} isn't this Mac, so brindle needs an https address for it.`)
       : server.state === "confirm" ? `<div class="rt-foot" style="margin-top:var(--s-1)"><span class="text-xs text-ink-2">${esc(host(server.url))} isn't this Mac. Tasks routed to it send your code there.</span>${btn("secondary", "sure", "Use this server")}</div>` : "";
     return row({ id: "server", title, state: "", help: about, acts: `<button type="button" class="btn btn-quiet" data-act="unadd" aria-expanded="true">Add ▴</button>`,
@@ -3485,7 +3528,8 @@ body { margin: 0px; overflow: hidden; background: var(--canvas); color: var(--in
     if (act === "get") { ui.ask = null; if (m.state !== "failed" && m.state !== "part") m.p = 0; m.state = "getting"; }
     if (act === "del") { ui.ask = null; m.state = "none"; m.p = 0; }
     if (act === "start") {
-      // The model and its context must fit in what is free now, with 4 GB to spare.
+      // The model must fit in what is free now, with 4 GB to spare. With several models at once its context is
+      // counted too (m.mem); the code on this branch counts the files alone.
       if (free() < m.mem + 4) ui.note = { id, text: `Not enough free memory: this model needs about ${m.mem + 4} GB free and ${free()} GB is free now. Stop another model or close other apps.` };
       else { m.state = "starting"; m.left = mac.engine ? 10 : 22; }
     }
@@ -3496,8 +3540,8 @@ body { margin: 0px; overflow: hidden; background: var(--canvas); color: var(--in
     }
     if (act === "choose") { own.state = "disk"; if (lora.chosen) ui.stale = all().some(up); }
     if (act === "forget") own.state = "none";
-    if (act === "lora") { lora.chosen = true; ui.stale = all().some(up); }
-    if (act === "unlora") { lora.chosen = false; ui.stale = all().some(up); }
+    if (act === "lora") { lora.chosen = true; lora.lost = false; ui.stale = all().some(up); }
+    if (act === "unlora") { lora.chosen = lora.lost = false; ui.stale = all().some(up); }
     if (act === "all") { ui.ask = null; models.forEach((x) => { x.state = "none"; x.p = 0; }); mac.engine = false; }
     if (act === "on") mac.off = "";
     if (act === "sure") { server.sure = true; server.state = "connected"; }
@@ -3528,9 +3572,11 @@ body { margin: 0px; overflow: hidden; background: var(--canvas); color: var(--in
   });
   rows.addEventListener("submit", (e) => {
     e.preventDefault();
-    // In the mock, a port that starts with 9 stands in for a server that doesn't answer.
+    // In the mock, a port that starts with 9 stands in for a server that doesn't answer, one that starts with 7 for
+    // one that answers unusably. Ports 11535 to 11538 on this Mac are brindle's own servers.
     const url = server.url, here = /^(localhost|127\.0\.0\.1|\[::1\])$/.test(host(url));
-    server.state = !url ? "failed" : !here && !/^https:/.test(url) ? "insecure" : /:9\d*\b/.test(url) ? "failed" : !here && !server.sure ? "confirm" : "connected";
+    server.state = !url ? "failed" : here && /:1153[5-8]\b/.test(url) ? "managed" : !here && !/^https:/.test(url) ? "insecure"
+      : /:9\d*\b/.test(url) ? "failed" : /:7\d*\b/.test(url) ? "unusable" : !here && !server.sure ? "confirm" : "connected";
     draw();
   });
 
@@ -3567,26 +3613,31 @@ body { margin: 0px; overflow: hidden; background: var(--canvas); color: var(--in
     "start failed": () => { both("disk"); ui.note = { id: "q27", text: "Couldn't start: the server stopped before the model was ready." }; },
     empty: () => { models.forEach((m) => { m.state = "none"; }); own.state = "none"; lora.chosen = false; ui.open = false; mac.engine = false; },
     unsupported: () => { models.forEach((m) => { m.state = "none"; }); mac.engine = false; },
-    "turned off": () => both("disk"),
+    // A hand-edited settings file: every start is refused until it is put right.
+    "settings unusable": () => { both("disk"); mac.bad = "Your settings name a llama-server option brindle doesn't support."; },
+    // Turned off under a session that still uses a model: it runs on until stopped.
+    "turned off": () => { both("disk"); models[1].state = "running"; },
     "not allowed": () => both("disk"),
-    unreadable: () => both("disk"),
+    "settings unreadable": () => { both("disk"); models[1].state = "running"; },
+    "files unreadable": () => both("disk"),
   };
-  const offs = { "turned off": "disabled", "not allowed": "policy", unreadable: "unread" };
+  const offs = { "turned off": "disabled", "not allowed": "policy", "settings unreadable": "unset", "files unreadable": "unread" };
   const pick = (label, name, options, value) => `<label>${label}<select data-pick="${name}">${options.map((o) => `<option${o === value ? " selected" : ""}>${o}</option>`).join("")}</select></label>`;
   const preview = document.createElement("details");
   preview.className = "rt-preview";
   preview.open = true;
   preview.innerHTML = `<summary>Mock preview (not in the app)</summary>` + pick("Theme", "theme", ["dark", "light"], "dark") + pick("brindle local", "local", Object.keys(scenes), "running")
-    + pick("Own file", "own", ["none", "chosen", "missing", "refused"], "none")
+    + pick("Own file", "own", ["none", "chosen", "missing", "refused"], "none") + pick("LoRA adapter", "lora", ["none", "chosen", "missing"], "none")
     + pick("Mac memory", "memory", ["64 GB", "32 GB", "16 GB", "8 GB"], "64 GB") + pick("Downloads", "frozen", ["moving", "held"], "moving")
-    + others.map((r) => pick(r.name, r.id, ["missing", "stopped", "running", "empty", "problem"], r.state)).join("") + pick("Another server", "server", ["none", "adding", "failed", "insecure", "confirm", "connected"], "none");
+    + others.map((r) => pick(r.name, r.id, ["missing", "stopped", "running", "empty", "problem"], r.state)).join("") + pick("Another server", "server", ["none", "adding", "failed", "unusable", "managed", "insecure", "confirm", "connected"], "none");
   document.body.append(preview);
   preview.addEventListener("change", (e) => {
     const name = e.target.dataset.pick, v = e.target.value, r = others.find((x) => x.id === name);
     if (name === "theme") document.documentElement.dataset.theme = v;
     if (name === "memory") mac.memory = parseInt(v, 10);
     if (name === "frozen") ui.frozen = v === "held";
-    if (name === "local") { ui.ask = null; ui.plan = ""; ui.note = null; ui.stale = false; mac.supported = v !== "unsupported"; mac.off = offs[v] || ""; models.forEach((m) => { m.p = 0; m.why = ""; }); scenes[v](); }
+    if (name === "local") { ui.ask = null; ui.plan = ""; ui.note = null; ui.stale = false; mac.supported = v !== "unsupported"; mac.off = offs[v] || ""; mac.bad = ""; models.forEach((m) => { m.p = 0; m.why = ""; }); scenes[v](); }
+    if (name === "lora") { lora.chosen = v !== "none"; lora.lost = v === "missing"; }
     if (name === "own") {
       own.state = v === "chosen" ? "disk" : v === "missing" ? "lost" : "none";
       ui.note = v === "refused" ? { id: "own", text: "brindle can only use a single-file GGUF. This one is split into parts." } : null;
@@ -3595,7 +3646,7 @@ body { margin: 0px; overflow: hidden; background: var(--canvas); color: var(--in
     // Keep the picked scene possible on the picked Mac: no model it couldn't hold, no more running than fits.
     models.forEach((m) => { if (m.need > mac.memory && m.state !== "none") { m.state = "none"; m.p = 0; } });
     while (used() + mac.other > mac.memory) all().filter(up).sort((a, b) => b.mem - a.mem)[0].state = "disk";
-    if (name === "server") { server.state = v; server.sure = v === "connected"; server.url = v === "none" || v === "adding" ? "" : v === "failed" ? "http://localhost:9000/v1" : v === "insecure" ? "http://192.168.1.20:8000/v1" : "https://models.example.net/v1"; }
+    if (name === "server") { server.state = v; server.sure = v === "connected"; server.url = v === "none" || v === "adding" ? "" : v === "failed" ? "http://localhost:9000/v1" : v === "unusable" ? "http://localhost:7000/v1" : v === "managed" ? "http://127.0.0.1:11535/v1" : v === "insecure" ? "http://192.168.1.20:8000/v1" : "https://models.example.net/v1"; }
     draw();
   });
   draw();

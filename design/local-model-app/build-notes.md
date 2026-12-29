@@ -24,8 +24,9 @@ this branch, and the app's Settings screen has no local models section yet.
    agent works on it (`serve.hosts_in_use`). Without it, leave the Stop button out.
 2. **Per-model running facts.** `Inventory.memory` is one total. The row needs, per model:
    memory held, whether it is starting, and how many agents use it. The Start refusal needs
-   two numbers (free now, and needed: weights + context + 4 GiB margin), not only
-   `code: memory` with an English sentence.
+   two numbers (free now, and needed), not only `code: memory` with an English sentence.
+   Needed is file sizes + a 4 GiB margin on this branch; context is added on
+   `feat/local-models-multi`, which is what the mock shows.
 3. **Is a runtime installed?** `find_servers()` knows only "answered with models" or a
    `problem` sentence. Add `installed` (true, false or unknown) and tell apart: nothing
    answers, something else answers, a key is asked for (401). While `installed` is unknown,
@@ -47,8 +48,16 @@ this branch, and the app's Settings screen has no local models section yet.
 
 - **One job at a time.** A second download or start is refused as `busy`; deleting is refused
   while a job runs. The mock disables those buttons.
-- **Row states from `refusal`:** `unsupported`, `disabled`, `policy`, `no_model`, `settings`.
-  Removal stays available whenever `removable` is true, whatever the refusal.
+- **Row states from `refusal`:** `unsupported`, `disabled`, `policy`, `no_model`, `settings`,
+  and `no_agent` when the status is asked for a model with no pick (download only).
+- **A refusal doesn't hide what is there.** With `disabled`, `policy` or `settings`, the row
+  keeps Manage and the panel only clears up: Stop for a running model, Delete and Remove all
+  downloads while `removable` is true, no Download or Start. `removable` is null when the
+  settings can't be read (they say which files are the person's own): then Stop only.
+- **`settings` has two causes.** The settings can't be read, or they hold something unusable:
+  an own file or LoRA that is gone, or a hand-edited option. The second keeps the normal
+  row, says why in the panel and disables Start. The API should say which setting is wrong;
+  today it is a sentence.
 - **Confirmations are checked.** Start sends the `Offer.id` it showed; `changed` means read
   the status again. A removal plan works once; `changed` or `incomplete` means read again.
 - **Deleting takes a moment.** The plan hashes the files (seconds for a large model), so
@@ -60,12 +69,15 @@ this branch, and the app's Settings screen has no local models section yet.
   once (`overrides`).
 - **Another server.** OpenAI-style API only. No key is sent. An address that isn't this
   machine must be https (`insecure_server`) and is confirmed first (`confirm_server`, then
-  `confirmed=true`). Also `invalid_url`, `managed_server`, `airgap`.
+  `confirmed=true`). Also `invalid_url`, `managed_server` (one of brindle's own ports) and
+  `airgap`. A server that answers unusably (asks for a key, or no readable list) comes back
+  with `problem`, a sentence: the screen needs a code to tell it from no answer.
 - **A listed model may still be unusable.** `try_tool_call` decides, when it is chosen in Agents.
 - **Not on this branch.** Several models at once, a port per model, Medium tasks, an agent
   for Qwen4 35B and the own file beside the built-in models come with
-  `feat/local-models-multi`. Here the own file replaces the built-in models, and a model
-  with no `sizes` can only be downloaded.
+  `feat/local-models-multi`. Here the own file replaces the built-in models (so a missing
+  one stops them too, where the mock stops only the own file), a model with no `sizes` can
+  only be downloaded, and the memory check leaves context out.
 
 ## Checked outside the code
 
