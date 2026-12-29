@@ -21,7 +21,8 @@ from brindle.db import DB, Milestone
 
 REQUESTED = "Requested by the person"
 
-_SENTENCE = re.compile(r"(?<=[.!?…？！。])\s+|\n+")
+# A single newline can be a wrapped line, which must not cut a scope or a negation off its model.
+_SENTENCE = re.compile(r"(?<=[.!?…？！。])\s+|\n[ \t\r]*\n\s*")
 _WITHDRAW = re.compile(
     r"n['’]t\b|\b(?:(?:don|doesn|didn|shouldn|wouldn|couldn|can|won|mustn|needn|aren|isn|wasn|weren|"
     r"haven|hasn|hadn|ain)t|not|never|no|nope|nor|neither|none|without|cannot|away|ban(?:ned)?|"
@@ -45,9 +46,10 @@ _GRANT_TAIL = re.compile(
 _MODEL_QUALIFIERS = re.compile(r"\A(?:\s+(?:model|\d+(?:\.\d+)*)(?![\w-]|\.\w))+", re.I)
 # A question that only asks. A request worded as one ("can you stop", "why not drop") is not, and neither
 # is one with a second clause.
+_AUXILIARY = r"(?:did|does|is|are|was|were|has|have|had)(?:n['’]?t)?"
 _QUESTION = re.compile(
-    _LEAD + r"(?:why(?!\s+(?:not|don['’]?t)\b)|how|what|when|where|which|who|(?:did|does|is|are|was|were|has)(?:n['’]?t)?|"
-    r"(?:do|have|should)\s+(?:we|you|i|they))\b[^,;:]*[?？]", re.I)
+    _LEAD + r"(?:(?:why|how|what|when|where|which|who)(?:['’]s)?\s+(?:" + _AUXILIARY + r"|do(?!n))|"
+    r"(?:did|does|is|are|was|were|has)(?:n['’]?t)?|(?:do|have|should)\s+(?:we|you|i|they))\b[^,;:\n]*[?？]", re.I)
 _DEFAULTS = re.compile(_LEAD + r"(?:(?:use|go\s+back\s+to)\s+(?:the\s+)?(?:defaults|default\s+models?)|"
                        r"let\s+brindle\s+(?:choose|pick|decide)(?:\s+(?:the\s+)?models?)?)"
                        r"(?:\s+(?:again|from\s+now\s+on))?(?:,?\s+please)?\s*[.!]*", re.I)
@@ -154,7 +156,7 @@ def _instructions(text: str) -> dict[str, bool]:
             choices.update(dict.fromkeys(granted, True))
         elif _model_mention().search(sentence):
             choices.update(dict.fromkeys(_withdrawals(sentence), False))
-        elif _DEFAULTS.fullmatch(sentence):
+        elif any(_DEFAULTS.fullmatch(line.strip(" \t\r\0")) for line in sentence.split("\n")):
             choices = {profile: False for models in _model_labels().values() for profile in models}
     return choices
 
