@@ -5,10 +5,12 @@ import pytest
 
 from brindle import (agents, autopilot, budget, cascade, keystore, learning, model_catalog, plans, provider_health,
                      quota, subscription_usage, workspaces)
+from brindle.config import load_repo_config
 from brindle.daemon.routes_actions import put_session_token_saving, session_token_saving
 from brindle.db import Agent
 from brindle.service import sessions
 from brindle.service.errors import ServiceError
+from brindle.service.routing import RoutingPolicy, RoutingPreview
 
 NORMAL = "dev.claude-sonnet"
 SAVING = "dev.gpt"
@@ -72,6 +74,49 @@ def test_a_forecast_alone_keeps_new_work_on_its_provider(routing, weight):
     assert pick(weight=weight) == NORMAL
     pick.used["claude"] = 97
     assert pick(weight=weight) == SAVING
+
+
+@pytest.mark.parametrize("weight", [pytest.param("heavy", marks=pytest.mark.variant(
+    "manual saving moves a sized task with no shortfall")), pytest.param(None, marks=pytest.mark.variant(
+    "manual saving moves an unsized task's default with no shortfall"))])
+def test_manual_dispatch(db, repo, routing, weight):
+    pick, _, _, shortfall = routing
+    shortfall[0] = False
+    pick.used["claude"] = 40
+
+    def manual(on):
+        put_session_token_saving(db, {"root": "first"}, {"enabled": True, "manual": on})
+
+    def preview():
+        cfg = load_repo_config(str(repo))
+        row = RoutingPreview(db, cfg, RoutingPolicy.load(str(repo)), None).picks(saving=cfg.make_it_last)[0]["heavy"]
+        return row.pick, row.source
+
+    assert pick("second", weight) == NORMAL
+    manual(True)
+    assert pick("second", weight) == SAVING
+    assert preview() == (SAVING, "saving")
+
+    config = repo / ".brindle" / "config.json"
+    settings = json.loads(config.read_text())
+    for kept in ({"routing_rules": {"heavy": {"always": NORMAL}, "medium": {"always": NORMAL}}},
+                 {"exclude_providers": ["codex", "antigravity", "opencode", "native"]}):
+        config.write_text(json.dumps({**settings, **kept}))
+        assert pick("second", weight) == NORMAL, kept
+
+    config.write_text(json.dumps(settings))
+    manual(False)
+    assert pick("second", weight) == NORMAL
+
+
+@pytest.mark.variant("moving an unsized default agent off Claude must keep who does the task")
+def test_manual_saving_keeps_the_default_agent(db, repo, routing):
+    config = repo / ".brindle" / "config.json"
+    config.write_text(json.dumps({**json.loads(config.read_text()), "default_agent": "developer"}))
+    put_session_token_saving(db, {"root": "first"}, {"enabled": True, "manual": True})
+    decision: dict = {}
+    name, _ = autopilot.choose_profile(db, "first", str(repo), task="Implement a feature", decision=decision)
+    assert (name, decision["agent"]) == (SAVING, "developer")
 
 
 @pytest.mark.variant("turning saving off then on must change new picks without rewriting existing agents")
