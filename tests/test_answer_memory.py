@@ -406,11 +406,15 @@ def test_an_answer_is_reused_whole_or_not_at_all(db, repo, session, asked, how, 
     assert (DEMO in reply, reply.startswith("Noted")) == (reused, not reused)
 
 
-@pytest.mark.variant("a row from before brindle noted whether the text is whole: it may have been cut")
-def test_an_answer_not_known_to_be_whole_only_replaces_an_older_one(db):
+@pytest.mark.parametrize("as_written", [
+    pytest.param("payload = json_remove(payload, '$.whole')",
+                 marks=pytest.mark.variant("from before brindle noted whether the text is whole: it may have been cut")),
+    pytest.param("repo_key = '/clone', payload = json_set(payload, '$.unresolved', '/clone', '$.choice', json('false'))",
+                 marks=pytest.mark.variant("kept under its checkout's path when git couldn't name the repo")),
+], ids=["not-known-whole", "unresolved-checkout"])
+def test_an_answer_an_earlier_build_kept_only_replaces_an_older_one(db, as_written):
     knowledge.remember_answer(db, "a", QUESTION, "Redis", choice=True)
     knowledge.remember_answer(db, "a", QUESTION, "SQLite", choice=True)
     assert answer_reuse.settled(db, "a", RELATED)["answer"] == "SQLite"
-    db.conn.execute("UPDATE kb_events SET payload = json_remove(payload, '$.whole')"
-                    " WHERE json_extract(payload, '$.answer') = 'SQLite'")
+    db.conn.execute(f"UPDATE kb_events SET {as_written} WHERE json_extract(payload, '$.answer') = 'SQLite'")
     assert answer_reuse.settled(db, "a", RELATED) is None

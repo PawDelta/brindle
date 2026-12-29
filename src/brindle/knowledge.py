@@ -776,15 +776,17 @@ def related_answers(db: DB, repo_key: str, question: str) -> list[dict]:
         owner, recorded = past["owner"], row["session"] and signin_pause.recorded_identity(row["session"])
         if locked(owner or recorded):
             continue
-        if newer := found.get((row["repo_key"], *same)):
+        # "": it couldn't be told. An earlier build kept such a row under its checkout's path, marked.
+        repo = "" if past.get("unresolved") else row["repo_key"]
+        if newer := found.get((repo, *same)):
             if past["answer"] not in (newer["answer"], *newer["earlier"]):
                 newer["earlier"].append(past["answer"])
             continue
-        found[(row["repo_key"], *same)] = {
+        found[(repo, *same)] = {
             "question": past["question"], "answer": past["answer"], "reported": past["reported"], "ts": row["ts"],
-            "here": row["repo_key"] in ("", repo_key), "repo": row["repo_key"], "earlier": [],
+            "here": repo in ("", repo_key), "repo": repo, "earlier": [],
             # Rows from before "whole" was noted may have been cut.
-            "usable": (row["repo_key"] != "" and past["choice"] and past.get("whole") is True
+            "usable": (repo != "" and past["choice"] and past.get("whole") is True
                        and is_choice(past["question"]) and records_readable
                        and (not recorded or company_identity.matches(owner, recorded)))}
     return list(found.values())
