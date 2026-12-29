@@ -85,7 +85,9 @@ def test_private_answers_replace_older_answers_without_leaving_the_repo(db, repo
     key = knowledge.repo_key(repo)
     assert knowledge.related_answers(db, key, RELATED)[0]["answer"] == "Private database"
     knowledge.remember_answer(db, key, RELATED, "Redis", choice=True, whole=True, airgap=False)
-    assert answer_reuse.settled(db, "other", RELATED)["answer"] == "Redis"
+    assert answer_reuse.settled(db, "other", RELATED) is None   # the hidden answer could show variation
+    knowledge.remember_answer(db, "other", RELATED, "DuckDB", choice=True, whole=True, airgap=False)
+    assert answer_reuse.settled(db, "other", RELATED)["answer"] == "DuckDB"
     assert "Private database" not in str(judge.read)
 
 

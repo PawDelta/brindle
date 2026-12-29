@@ -764,6 +764,8 @@ def remember_answer(db: DB, repo_key: str | None, question: str, answer: str, *,
     redacted. None: the repo couldn't be told when it was asked, and what git
     says of that checkout later is no evidence of it, so the answer is never
     reused and counts as newer than any repo's older one.
+    ``airgap`` defaults to True, keeping the answer out of other repos' judging
+    unless the asker's air gap was known to be off throughout.
     ``choice``: the asker declared it only a preference or a fact;
     any other answer, or one that says yes, may be leave for one action, so it
     is never reused. Nor is one not kept whole (kept_text), which still
@@ -808,7 +810,8 @@ def related_answers(db: DB, repo_key: str, question: str) -> list[dict]:
     those given signed out) are returned; none when that account can't be told.
     One whose account or repo isn't known could be this person's newer answer, so it is
     left out and leaves every older one not ``usable``. The same goes for another
-    repo's answer unless its air gap was known to be off."""
+    repo's answer unless its air gap was known to be off. Hiding that history
+    also prevents establishing a consistent preference across repos."""
     from brindle import attachments, company_identity, identity_lock, inbox_related, signin_pause
 
     def terms(text: str) -> tuple[set[str], set[str]]:
@@ -822,6 +825,7 @@ def related_answers(db: DB, repo_key: str, question: str) -> list[dict]:
     if (account := account_principal()) is None:
         return []
     superseded = False
+    hidden = False
     asked, words = terms(question), question.split()
     locked = cache(partial(identity_lock.locked_owner, fresh=True))
     records_readable = signin_pause._read_state() is not None
@@ -844,7 +848,7 @@ def related_answers(db: DB, repo_key: str, question: str) -> list[dict]:
         # "": it couldn't be told. An earlier build kept such a row under its checkout's path, marked.
         repo = "" if past.get("unresolved") else row["repo_key"]
         if not repo or (repo != repo_key and past.get("airgap") is not False):
-            superseded = True
+            hidden = superseded = True
             continue
         has_reference = attachments.has_reference(past["answer"])
         said = "" if has_reference else past["answer"]
@@ -861,6 +865,11 @@ def related_answers(db: DB, repo_key: str, question: str) -> list[dict]:
                        and REDACTED not in past["answer"]
                        and is_choice(past["question"]) and records_readable
                        and (not recorded or company_identity.matches(owner, recorded)))}
+    if hidden:
+        # Even a newer answer may have varied. It can only hold where it was given.
+        for answer in found.values():
+            if not answer["here"]:
+                answer["usable"] = False
     return list(found.values())
 
 
