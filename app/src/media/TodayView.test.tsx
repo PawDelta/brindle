@@ -7,14 +7,17 @@ afterEach(() => { cleanup(); vi.useRealTimers(); });
 
 it("on an empty day says so in place of blank cards, and leaves listing what was sent to Results", () => {
   const onResults = vi.fn();
+  const onReview = vi.fn();
   // the count is by when a post was sent; the events here are by the day each was due, so they can't list it
-  render(<TodayView data={{ ...TODAY, posts: [], events: [], replies: [], sentToday: 2 }} onResults={onResults} />);
+  render(<TodayView data={{ ...TODAY, posts: [], events: [], replies: [], sentToday: 2 }} onResults={onResults} onReview={onReview} />);
   for (const name of ["Posts", "Replies"]) {
     const region = screen.getByRole("region", { name });
     expect(region.querySelector("[data-empty]")).toBeTruthy();
     expect(within(region).queryByRole("list")).toBeNull();
   }
-  expect(screen.queryByRole("button", { name: /^Review/ })).toBeNull();
+  // Review holds things Today doesn't count, so it opens from an empty day too
+  fireEvent.click(screen.getByRole("button", { name: /^Review/ }));
+  expect(onReview).toHaveBeenCalledTimes(1);
   fireEvent.click(screen.getByRole("button", { name: /Sent today/ }));
   expect(onResults).toHaveBeenCalledTimes(1);
 });

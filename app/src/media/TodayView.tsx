@@ -208,7 +208,7 @@ export function TodayView({ data, onReview, onOpen, onResults, focus, visit, rep
     <div ref={root} className="@container min-w-0 flex min-h-0 flex-1 flex-col">
       <div className={`${PAGE_HEAD} !px-6 @min-[650px]:!px-10`}>
         <PageHeader title={data.dateLabel || "Today"} lede={summary || "Nothing waiting for review."}>
-          {reviewCount > 0 && <button type="button" className={main} onClick={onReview}>Review {reviewCount}</button>}
+          <button type="button" className={main} onClick={onReview}>{reviewCount > 0 ? `Review ${reviewCount}` : "Review"}</button>
         </PageHeader>
       </div>
       <div className="min-h-0 flex-1 overflow-y-auto px-6 pb-s4 pt-2 @min-[650px]:px-10">
