@@ -190,3 +190,35 @@ def test_continue_command_attaches_to_the_sessions_own_workspace(db, repo, monke
     monkeypatch.setattr(agents, "TERMINAL_LAUNCH", False)
     assert CliRunner().invoke(cli.app, ["continue", "far"]).exit_code == 0
     assert attached == [other.id]
+
+
+def test_continue_reports_a_worker_that_would_not_restart(db, repo, monkeypatch):
+    ws = workspaces.adopt_root(db, str(repo))
+    other = workspaces.checkout_for_target(db, str(repo), "feat/elsewhere")
+    add(db, other, "faraway")
+    db.add_agent(Agent("worker", other.id, "developer", "claude", "faraway", "assign",
+                       "paused", "%worker", None, time.time(), time.time()))
+
+    def launch(*a, **kw):
+        raise agents.AgentError("no CLI")
+
+    monkeypatch.setattr(agents, "is_alive", lambda a, panes=None: a.id == "faraway")
+    monkeypatch.setattr(agents, "pane_owners", lambda db_, panes=None, **kw: {"%faraway": "faraway"})
+    monkeypatch.setattr(agents, "settle_panes", lambda db_, group, **kw: set())
+    monkeypatch.setattr(agents, "_launch", launch)
+    monkeypatch.setattr(agents, "send_message", lambda *a, **kw: None)
+    got = svc.continue_(db, ws, "far")
+    assert got.state == "recovered" and got.restarted == 0
+    assert [n.tone for n in got.notes] == ["warn"]
+
+
+def test_continue_does_not_merge_under_a_healthy_chat_in_this_workspace(db, repo, monkeypatch):
+    ws = workspaces.adopt_root(db, str(repo))
+    add(db, ws, "nearby")
+    pulled = []
+    monkeypatch.setattr(agents, "is_alive", lambda a, panes=None: True)
+    monkeypatch.setattr(agents, "pane_owners", lambda db_, panes=None, **kw: {"%nearby": "nearby"})
+    monkeypatch.setattr(agents, "resume", lambda *a, **kw: [])
+    monkeypatch.setattr(svc, "pull_main", lambda db_, home: pulled.append(home.id) or [])
+    svc.continue_(db, ws, "near")
+    assert pulled == []

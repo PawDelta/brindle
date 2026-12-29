@@ -748,6 +748,7 @@ def continue_cmd(
         return
     if got.state == "recovered":
         typer.secho(f"↺ recovered live session {got.root.id} ({got.restarted} agent(s) restarted)", fg="green")
+        _say(got.notes)
         if attach:
             _attach(got.workspace, got.root.tmux_window)
         return

@@ -946,13 +946,18 @@ def continue_(db: DB, ws: Workspace, session_id: str | None = None, *,
     if live and (live.id.startswith(session_id) if session_id else live_needs_recovery):
         session_switch.check_ready_to_resume(db, live.id)
         home = db.get_workspace(live.workspace_id)
-        # A healthy session elsewhere must not have main merged under its running chat.
-        if home and (not elsewhere or live.status == "failed"):
+        # A healthy chat must not have main merged under it: only one this resume relaunches
+        # (failed, or its pane id now another's) gets it.
+        if home and (live.status == "failed" or not agents.owns_pane(db, live)):
             pull_main(db, home)
         resumed = agents.resume(db, live.id, recovery_env=recovery_env)
         clear_credentials_block(db, live.id)
-        state = "running" if elsewhere and not live_needs_recovery and not resumed else "recovered"
-        return Continued(state, db.get_agent(live.id) or live, home or ws, len(resumed))
+        # A worker that fails to launch is only marked failed, so it isn't in ``resumed``.
+        failed = [a.id for a in agents.tree(db, live.id) if a.status == "failed"]
+        notes = [Note(f"! Couldn't restart {', '.join(failed)}; run `brindle continue {live.id}` to try again.",
+                      "warn")] if failed else []
+        state = "running" if elsewhere and not live_needs_recovery and not resumed and not failed else "recovered"
+        return Continued(state, db.get_agent(live.id) or live, home or ws, len(resumed), notes=notes)
 
     available = sessions_mod.paused(db, ws.repo_root)
     if not available:
