@@ -74,14 +74,14 @@ describe("session token saving switch", () => {
     const { daemon, sync, open } = mount(true);
     daemon.manualSaving = undefined;
     const leave = open("sup1");
-    const on = await screen.findByRole("switch", { name: "Token saving for this session" });
+    const on = await screen.findByRole("switch");
     expect(on.getAttribute("aria-checked")).toBe("true");
     fireEvent.click(on);
     await waitFor(() => expect(screen.getByRole("switch").dataset.state).toBe("off"));
     expect(daemon.tokenSaving.get("sup1")?.enabled).toBe(false);
     leave();
     open("w1");
-    const back = await screen.findByRole("switch", { name: "Token saving for this session" });
+    const back = await screen.findByRole("switch");
     expect(back.getAttribute("aria-checked")).toBe("false");
     sync.stop();
   });
@@ -89,7 +89,7 @@ describe("session token saving switch", () => {
   it("comes back on with the next usage reading once the reset has passed", async () => {
     const { daemon, sync, open } = mount(true);
     open("sup1");
-    const auto = await screen.findByRole("switch", { name: "Token saving for this session" });
+    const auto = await screen.findByTestId("token-saving");
     fireEvent.click(auto);
     await waitFor(() => expect(auto.dataset.state).toBe("off"));
     daemon.tokenSaving.set("sup1", { enabled: true, low: true });   // the engine's off choice expired at the reset

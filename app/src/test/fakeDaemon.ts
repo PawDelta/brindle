@@ -21,8 +21,9 @@ import type { MediaSource, MediaAccount, TodayData } from "../media/types";
 import type { OfficialAccount } from "../media/connect/officialConnect";
 import { checkedAt, normalizePostUrl, releaseLaunch, type StoredLaunch, type StoredResults } from "../media/launch/model";
 import type { LaunchFields, MadeLaunch, TellReply } from "../media/launch/made";
-import type { MediaCustomerInsightsDTO } from "../api/schema";
+import type { MediaAnalyticsDTO, MediaCustomerInsightsDTO } from "../api/schema";
 import { INSIGHTS as MEDIA_INSIGHTS } from "../media/insights/fixtures";
+import { ANALYTICS as MEDIA_ANALYTICS } from "../media/insights/analyticsFixture";
 import { needsCountConsent, type ActivePingStatus } from "../api/activePing";
 import { DaemonClient, fromBase64, toBase64, type GithubConnection, type LiveDocState, type Plan, type RoutingGoalDTO, type RoutingWeights } from "../api/client";
 import { liveReviewGate } from "../api/liveReview";
@@ -917,7 +918,8 @@ const BODIES: [method: string, path: RegExp, body: Check][] = [
     acknowledged: isFlag, agent: nullable(isText), alternatives: isStrings, fallback: recordOf(nullable(isText)),
     model: isText, reason: isText, sizes: isStrings,
   }, ["acknowledged", "agent", "alternatives", "fallback", "model", "reason", "sizes"])],
-  ["PUT", /^\/v1\/sessions\/[^/]+\/token-saving$/, shaped<{ enabled: boolean; manual?: boolean }>({ enabled: isFlag, manual: isFlag }, ["enabled"])],
+  ["PUT", /^\/v1\/sessions\/[^/]+\/token-saving$/, (v) =>
+    isRecord(v) && Object.keys(v).length === 1 && (isFlag(v.manual) || isFlag(v.enabled))],
   ["POST", /^\/v1\/sessions\/[^/]+\/provider-switch$/, shaped<{ offer: string; accept?: boolean; always?: boolean; workers?: string }>(
     { offer: isName, accept: isFlag, always: isFlag, workers: isText }, ["offer"])],
   ["POST", /^\/v1\/sessions\/[^/]+\/(?:pause|continue)$/, shaped<object>({})],
@@ -3432,6 +3434,7 @@ export class FakeDaemon {
   mediaTell?: (sentence: string) => TellReply;
   mediaLaunchOfferDecisions: string[] = [];
   mediaInsights: MediaCustomerInsightsDTO = structuredClone(MEDIA_INSIGHTS);
+  mediaAnalytics: MediaAnalyticsDTO = structuredClone(MEDIA_ANALYTICS);
   mediaResults: StoredResults = {
     receipts: { dateLabel: "", today: "", sends: [], caps: [], resetAt: "" },
     digest: null,
@@ -3933,6 +3936,7 @@ export class FakeDaemon {
       return json({ offers: this.mediaToday.launchOffers ?? [] });
     }
     if (method === "GET" && path === "/media/insights") return json(this.mediaInsights);
+    if (method === "GET" && path === "/media/analytics") return json(this.mediaAnalytics);
     if (method === "GET" && path === "/media/results") {
       return json(this.mediaOn ? this.mediaResults : {
         receipts: { ...this.mediaResults.receipts, sends: [], caps: [] }, digest: null,
@@ -4279,9 +4283,9 @@ export class FakeDaemon {
       const state = this.tokenSaving.get(saving[1]) ?? { enabled: true, low: false };
       if (method === "PUT") {
         if (this.holdSaving) await this.holdSaving;
-        const { enabled, manual } = body as { enabled: boolean; manual?: boolean };
-        if (manual === undefined) this.tokenSaving.set(saving[1], { ...state, enabled });
-        else this.manualSaving = manual;
+        const change = body as { enabled: boolean } | { manual: boolean };
+        if ("manual" in change) this.manualSaving = change.manual;
+        else this.tokenSaving.set(saving[1], { ...state, enabled: change.enabled });
       }
       return json({ ...(this.tokenSaving.get(saving[1]) ?? state), manual: this.manualSaving });
     }

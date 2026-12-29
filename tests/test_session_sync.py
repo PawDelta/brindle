@@ -958,7 +958,12 @@ def test_a_clean_sync_merges_main_in_and_checks_what_it_brought(db, repo, sess, 
 
 @pytest.mark.slow("creates a real upstream conflict, merges its resolution, then merges the previously blocked worker")
 def test_drift_flag_sync_resolver_once_only(db, repo, sess, other, told, monkeypatch):
-    monkeypatch.setattr(autopilot, "choose_profile", lambda *a, **kw: ("developer", False))
+    def choose(*a, decision=None, **kw):
+        if decision is not None:
+            decision["agent"] = "developer"
+        return "dev.gpt", False
+
+    monkeypatch.setattr(autopilot, "choose_profile", choose)
     commit(Path(sess.path), "app.py", "session\n")
     main = commit(other, "app.py", "main\n", push=True)
     feat = worker(db, repo, "feat")
@@ -977,6 +982,7 @@ def test_drift_flag_sync_resolver_once_only(db, repo, sess, other, told, monkeyp
     [resolver] = db.list_tasks()
     assert resolver.caller_id == "lead" and resolver.caller_ws_id == sess.id
     assert resolver.isolate and resolver.state == "pending"
+    assert tasks.task_agent(db, resolver.id) == "developer"    # its role, joined to the routed model at launch
     assert not inbox.items(db, str(repo), panes={})
     assert session_sync._quiet(db, sess)       # the blocked merge must not hold its resolver off
     session_sync.sync(db, sess)
