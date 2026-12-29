@@ -24,7 +24,6 @@ import { addFile, drawnAt, IMAGE_TYPES, isLocal, isPictureOrVideo, useDrawn, VID
 import { typeInto } from "../typeInto";
 import { useDismiss } from "../useDismiss";
 import { defaultFormat, formatNote, formatsFor, needFor, widthMatters, type FormatId } from "./formats";
-import { PencilGlyph } from "./glyphs";
 import { useUnsavedGuard } from "./guard";
 import { Avatar, PostedAt, previewFor, RemoveMedia } from "./previews";
 import { linkFor, mediaFor, rulesOf, useNetworkRules, type Attached } from "./rules";
@@ -893,8 +892,7 @@ export function Composer(props: ComposerProps) {
                 {networks.length > 0 && sendable && (
                   <>
                     {hasOwn &&<span className="mr-2 text-sm text-ink-3">{rules.name} has its own words</span>}
-                    <button type="button" aria-pressed={hasOwn} onClick={toggleOwn} className={`inline-flex items-center gap-2 rounded-lg px-2.5 py-1.5 text-sm ${hasOwn ? "bg-surface-2 text-ink" :"text-ink-2 hover:text-ink"}`}>
-                      <PencilGlyph size={16} />
+                    <button type="button" aria-pressed={hasOwn} onClick={toggleOwn} className={`inline-flex h-[var(--m-h)] items-center rounded-[var(--m-r-sm)] px-2.5 text-[13px] font-medium ${hasOwn ? "bg-[var(--m-selected)] text-ink" :"text-ink-2 hover:bg-[var(--m-hover)] hover:text-ink"}`}>
                       Edit for {rules.name} only
                     </button>
                   </>

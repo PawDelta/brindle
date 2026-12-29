@@ -462,7 +462,7 @@ function Screens({ client, view, item, visit = 0, onView, onSettings, review, di
         }} />}
       {!client && <DemoLaunchResults view={shown} focus={item} visit={visit} onBack={() => go("insights")} />}
       {client && shown === "launches" && <ConnectedLaunches client={client} focus={item} visit={visit} />}
-      {shown === "insights" && <InsightsArea client={client} calendar={calendar} visit={visit} onWentOut={() => go("sent")} onAccounts={() => go("accounts")} />}
+      {shown === "insights" && <InsightsArea client={client} visit={visit} onWentOut={() => go("sent")} />}
       {client && shown === "sent" && <ConnectedResults key={item} client={client} focus={item} onBack={() => go("insights")} />}
       {shown === "sources" && <Sources client={client} focus={item} visit={visit} />}
       {shown === "accounts" && accounts && <AccountsView accounts={accounts} engineAccounts={engineAccounts} client={client} focus={item} visit={visit}

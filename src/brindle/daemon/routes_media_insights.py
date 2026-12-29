@@ -13,6 +13,7 @@ from brindle import bus, spawn
 from brindle.daemon.routes_media_support import media_endpoint, publish_drafts_changed
 from brindle.db import DB
 from brindle.media import entry, settings
+from brindle.media.analytics import parse_day, read_analytics
 from brindle.media.clock import Clock
 from brindle.media.customer_insights import read_customer_insights
 from brindle.media.sources import utc
@@ -111,8 +112,16 @@ def get_insights(store: MediaStore, clock: Clock, params: dict, body: dict) -> d
     return read_customer_insights(store, LOCAL_TEAM_ID, clock=clock).to_json()
 
 
+def get_analytics(store: MediaStore, clock: Clock, params: dict, body: dict) -> dict:
+    start = parse_day(params.get("from"), "from")
+    end = parse_day(params.get("to"), "to")
+    platform = params.get("platform") or None
+    return read_analytics(store, start, end, platform, now=utc(clock.now())).to_json()
+
+
 ROUTES = [
     Route("/v1/media/insights", media_endpoint(get_insights), methods=["GET"]),
+    Route("/v1/media/analytics", media_endpoint(get_analytics), methods=["GET"]),
     Route("/v1/media/settings", media_endpoint(get_insights_settings), methods=["GET"]),
     Route("/v1/media/settings", media_endpoint(put_insights_settings), methods=["PUT"]),
     Route("/v1/media/topics", media_endpoint(get_topics), methods=["GET"]),

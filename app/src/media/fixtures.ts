@@ -47,11 +47,11 @@ export const TODAY: TodayData = {
     { id: "r2", when: "You send", title: "2 for you to send", count: 2, body: "A direct message and a shared post, from your account.", platforms: ["x"] },
   ],
   events: [
-    { id: "e0", time: "09:00", title: "Winter Blend arrives today", done: true, stat: "1.4k views", slots: [{ platform: "x", time: "" }], url: "https://x.com/fernhillcoffee/status/1867866400113000448" },
-    { id: "e1", time: "10:30", title: "Winter Blend is back", slots: [{ platform: "x", time: "10:30" }, { platform: "bluesky", time: "11:00" }, { platform: "linkedin", time: "12:00" }] },
-    { id: "e2", time: "13:00", title: "Cupping night, Friday", extra: "Thread", slots: [{ platform: "x", time: "13:00" }, { platform: "bluesky", time: "13:00" }] },
-    { id: "e3", time: "15:30", title: "Meet the Nightjar Café", slots: [{ platform: "linkedin", time: "" }] },
-    { id: "e4", time: "17:00", title: "Holiday delivery dates", slots: [{ platform: "x", time: "" }] },
+    { id: "e0", postId: "p0", time: "09:00", title: "Winter Blend arrives today", done: true, stat: "1.4k views", slots: [{ platform: "x", time: "" }], url: "https://x.com/fernhillcoffee/status/1867866400113000448" },
+    { id: "e1", postId: "p1", time: "10:30", title: "Winter Blend is back", slots: [{ platform: "x", time: "10:30" }, { platform: "bluesky", time: "11:00" }, { platform: "linkedin", time: "12:00" }] },
+    { id: "e2", postId: "p2", time: "13:00", title: "Cupping night, Friday", extra: "Thread", slots: [{ platform: "x", time: "13:00" }, { platform: "bluesky", time: "13:00" }] },
+    { id: "e3", postId: "p3", time: "15:30", title: "Meet the Nightjar Café", slots: [{ platform: "linkedin", time: "" }] },
+    { id: "e4", postId: "p4", time: "17:00", title: "Holiday delivery dates", slots: [{ platform: "x", time: "" }] },
   ],
 };
 
