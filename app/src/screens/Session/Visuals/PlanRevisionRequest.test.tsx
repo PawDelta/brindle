@@ -9,8 +9,27 @@ afterEach(cleanup);
 
 const asked: RevisionRequest = {
   id: "r_1", plan_id: "v_1", title: "Org presets", version: 2, rev: 5, state: "open", requested_at: 1,
-  reason: "The API can't filter by org.",
+  reason: "The API can't filter by org.", note: null,
 };
+
+it("brings back the kept note when an accepted request has to be answered again", async () => {
+  const notes: string[] = [];
+  const client = {
+    planRevisionRequest: async () => ({ ...asked, note: "Add an org filter." }),
+    resolvePlanRevisionRequest: async (_root: string, _asked: RevisionRequest, _accept: boolean, note: string) => {
+      notes.push(note);
+      return { accepted: true, plan_id: "v_1", version: 2, draft_rev: 6 };
+    },
+  };
+  const { container } = render(inTestStore(<PlanRevisionRequest client={client} root="boss" />, createAppStore()));
+  await act(async () => undefined);
+  const box = screen.getByRole<HTMLTextAreaElement>("textbox");
+  expect(box.value).toBe("Add an org filter.");
+  await act(async () => { fireEvent.click(container.querySelector("[data-answer=accept]")!); });
+  fireEvent.change(box, { target: { value: "" } });       // cleared: the kept note must not come back
+  await act(async () => { fireEvent.click(container.querySelector("[data-answer=accept]")!); });
+  expect(notes).toEqual(["Add an org filter.", ""]);
+});
 
 it("keeps the feedback available when the plan is busy", async () => {
   const answers: unknown[][] = [];

@@ -2456,6 +2456,171 @@ def test_a_building_revision_request_brings_fresh_comments_and_a_version_that_wa
         plans.build(db, pid, 2, approval=PERSON_IN_APP)
 
 
+def _asked_to_revise(db, parts, backend, monkeypatch, *, newer):
+    """A signed, shared plan whose builder asks to revise the version it is building:
+    ``(plan id, the Library, its sign-offs then, the request)``."""
+    from brindle import plan_revision_requests
+    from test_plan_library_versions import VersionedLibrary
+
+    pid, _, net = parts
+    lib = VersionedLibrary(backend, newer=newer)
+    monkeypatch.setattr(ad, "_session", lambda client=None, store=None: (net["client"], net["store"]))
+    monkeypatch.setattr(sd, "relays", {})
+    sd.share(db, pid, TEAM, reviewers=[{"sub": "u_a", "required": True}], **net)
+    lib.open_draft()
+    sd.sync(db, pid, **net)
+    lib.freeze()
+    sd.sync(db, pid, **net)
+    lib.sign_offs.append({"rev": lib.rev, "sub": "u_a", "at": 9.0})
+    sd.sync(db, pid, **net)
+    plans.decide(db, pid, plans.get(db, pid)["rev"], True, approval=PERSON_IN_APP, then_build=True)
+    asked = plan_revision_requests.request(db, db.get_agent("boss"), pid, 1, plans.get(db, pid)["rev"],
+                                           "Workers can't reach the machine.")
+    return pid, lib, list(lib.sign_offs), asked
+
+
+def _lose_reply(backend, monkeypatch, key):
+    """The Library acts on ``key``, and its answer never arrives."""
+    act = backend.routes[key]
+
+    def lost(form, headers):
+        act(form, headers)
+        raise auth.AuthError("offline", code="network")
+
+    monkeypatch.setitem(backend.routes, key, lost)
+
+
+@pytest.mark.parametrize("finisher", [
+    pytest.param("restart", marks=pytest.mark.variant(
+        "recovery must take the draft the Library already opened: a second POST, or none found, would lose the answer")),
+    pytest.param("press", marks=pytest.mark.variant("a second press must not open a second draft or drop the first note")),
+])
+def test_an_accept_whose_library_reply_was_lost_is_finished_once_with_its_note(
+        db, parts, backend, monkeypatch, finisher):
+    from brindle import plan_as_built, plan_revision_requests
+    from brindle.db import DB
+
+    pid, lib, signed, asked = _asked_to_revise(db, parts, backend, monkeypatch, newer=True)
+    told = len(messages(db))
+
+    def answer(on, accept, note=None, approval=PERSON_IN_APP):
+        return plan_revision_requests.resolve(on, "boss", asked["id"], 1, asked["rev"], accept, note, approval=approval)
+
+    with monkeypatch.context() as cut:
+        _lose_reply(backend, cut, f"POST {DESIGN}/draft")
+        with pytest.raises(ServiceError) as lost:
+            answer(db, True, "Use a relay.")
+    assert lost.value.code == "library_refused" and lib.frozen is None
+
+    # The Library has the draft and nothing here does: the answer stands, and no queued work starts on Version 1.
+    after = DB(db.path)
+    try:
+        assert plan_revision_requests.current(after, "boss")["state"] == "accepting"
+        assert plans.holding(after, "boss")["id"] == pid and messages(after)[told:] == []
+        with pytest.raises(ServiceError) as declined:
+            answer(after, False)
+        with pytest.raises(ServiceError) as unguarded:
+            answer(after, True, approval=None)
+        with pytest.raises(ServiceError) as as_built:       # nor does an as-built version take Version 1's place
+            plan_as_built.compare(after, pid, 1, 0, approval=PERSON_IN_APP)
+        assert (declined.value.code, unguarded.value.code, as_built.value.code) == ("stale", "forbidden", "draft_open")
+
+        # Only the account that shared the plan finishes it.
+        after.conn.execute("UPDATE plan_shares SET owner='someone-else' WHERE plan_id=?", (pid,))
+        calls = len(backend.calls)
+        assert plan_revision_requests.recover(after) == 0
+        assert len(backend.calls) == calls and plans.phase(after, pid) == plans.P_BUILDING
+        after.conn.execute("UPDATE plan_shares SET owner='user_1' WHERE plan_id=?", (pid,))
+
+        if finisher == "press":
+            assert answer(after, True, "Another note.")["accepted"]
+        else:
+            assert plan_revision_requests.recover(after) == 1
+        assert plan_revision_requests.recover(after) == 0
+        [message] = messages(after)[told:]
+        assert message.count("Use a relay.") == 1 and "Another note." not in message
+        assert plans.phase(after, pid) == plans.P_PAUSED and plan_revision_requests.current(after, "boss") is None
+    finally:
+        after.conn.close()
+    assert len(sent(backend, f"POST {DESIGN}/draft")) == 1 and lib.sign_offs == signed
+
+
+@pytest.mark.parametrize("learned", [
+    pytest.param("at-the-press", marks=pytest.mark.variant(
+        "Accept itself must refuse an older Library, whose reopen withdrew the sign-offs and reported success")),
+    pytest.param("in-recovery", marks=pytest.mark.variant(
+        "the first reply was lost, so only recovery hears that the Library can't: the build must not stay held")),
+])
+def test_an_accept_an_older_library_cannot_keep_sign_offs_for_is_the_persons_to_answer_again(
+        db, parts, backend, monkeypatch, learned):
+    from brindle import plan_revision_requests
+
+    pid, lib, signed, asked = _asked_to_revise(db, parts, backend, monkeypatch, newer=False)
+    told = len(messages(db))
+    with monkeypatch.context() as cut:
+        if learned == "in-recovery":
+            _lose_reply(backend, cut, f"POST {DESIGN}/draft")
+        with pytest.raises(ServiceError) as refused:
+            plan_revision_requests.resolve(db, "boss", asked["id"], 1, asked["rev"], True, "Use a relay.",
+                                           approval=PERSON_IN_APP)
+    if learned == "in-recovery":
+        assert plans.holding(db, "boss")["id"] == pid
+        assert plan_revision_requests.recover(db) == 0
+    else:
+        assert refused.value.code == "draft_unsupported"
+
+    assert lib.sign_offs == signed and lib.frozen == lib.rev and not sent(backend, f"POST {DESIGN}/reopen")
+    assert messages(db)[told:] == []
+    _answered_again(db, pid, asked)
+
+
+def _answered_again(db, pid, asked):
+    """The accepted request is back with its note, the build goes on, and the person can decline."""
+    from brindle import plan_revision_requests
+
+    now = plan_revision_requests.current(db, "boss")
+    assert (now["state"], now["note"]) == ("open", "Use a relay.")
+    assert plans.phase(db, pid) == plans.P_BUILDING and plans.holding(db, "boss") is None
+    assert plan_revision_requests.resolve(db, "boss", asked["id"], 1, asked["rev"], False,
+                                          approval=PERSON_IN_APP)["accepted"] is False
+
+
+@pytest.mark.parametrize("stopped", [
+    pytest.param("signed-out", marks=pytest.mark.variant("nothing was sent, yet the build stayed held with no way out")),
+    pytest.param("document-gone", marks=pytest.mark.variant("a deleted document was waited on for good after a lost reply")),
+    pytest.param("team-ended", marks=pytest.mark.variant(
+        "a lost reply, then no Team plan: nothing else ever records that for a building plan, so it stayed held")),
+])
+def test_an_accept_the_library_can_no_longer_answer_never_leaves_the_build_held(
+        db, parts, backend, monkeypatch, stopped):
+    from brindle import plan_revision_requests
+
+    pid, _, _, asked = _asked_to_revise(db, parts, backend, monkeypatch, newer=True)
+    store, told, calls = parts[2]["store"], len(messages(db)), len(backend.calls)
+    with monkeypatch.context() as cut:
+        if stopped == "signed-out":
+            _no_sign_in(db, pid, backend, store)
+        else:
+            _lose_reply(backend, cut, f"POST {DESIGN}/draft")
+        with pytest.raises(ServiceError) as refused:
+            plan_revision_requests.resolve(db, "boss", asked["id"], 1, asked["rev"], True, "Use a relay.",
+                                           approval=PERSON_IN_APP)
+    assert refused.value.code == "library_refused"
+
+    if stopped == "signed-out":
+        assert len(backend.calls) == calls
+        return _answered_again(db, pid, asked)
+    assert plans.holding(db, "boss")["id"] == pid
+    if stopped == "document-gone":
+        backend.routes[f"GET {DESIGN}/draft"] = lambda f, h: (404, {"error": "not_found"})
+        assert plan_revision_requests.recover(db) == 0
+        return _answered_again(db, pid, asked)
+    # Team ended, and the server says so: the plan is a personal doc, revised here with the kept note.
+    _lapsed(db, pid, backend, store)
+    assert plan_revision_requests.recover(db) == 1
+    [message] = messages(db)[told:]
+    assert "Use a relay." in message and plans.phase(db, pid) == plans.P_PAUSED
+
 @pytest.mark.variant("a pick changed after approving must reach the author, not strand the plan")
 def test_a_reviewers_changed_pick_after_approving_reaches_the_authors_history(db, parts):
     pid, lib, net = parts

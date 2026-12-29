@@ -1167,7 +1167,7 @@ class _Request:
             return tasks.build_gate_refusal(db, caller.id)
         reason = " ".join((outside_plan or "").split())[:MAX_OUTSIDE_PLAN]
         if not reason:
-            return (f"Not started: plan {plan['id']} is open, so say how this task relates to it. Its own work "
+            return (f"Not started: plan {plan['id']} is holding its work, so say how this task relates to it. Its own work "
                     f"takes plan_worker=\"{plan['id']}:<split-id>\" (or the goal milestone it serves) and waits "
                     "for the person's approval. Separate work takes outside_plan=\"<why it can't wait>\": it "
                     "starts now and the plan's reader lists it, with that reason, as running alongside.")

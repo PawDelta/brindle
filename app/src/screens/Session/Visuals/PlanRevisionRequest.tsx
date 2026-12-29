@@ -3,8 +3,11 @@ import { DaemonError, type DaemonClient, type RevisionRequest } from "../../../a
 import { useAppState } from "../../../store/useStore";
 
 type Client = Pick<DaemonClient, "planRevisionRequest" | "resolvePlanRevisionRequest">;
-type Form = { note: string; error: string; busy: boolean };
-const BLANK: Form = { note: "", error: "", busy: false };
+/* `note` is null until the person types here: the box then shows the note the request keeps. */
+type Form = { note: string | null; error: string; busy: boolean };
+const BLANK: Form = { note: null, error: "", busy: false };
+/* Refusals whose own message says what to do about them. */
+const EXPLAINED = new Set(["library_refused", "draft_unsupported", "unsent", "not_sharer"]);
 
 /* A builder's request to revise the plan it is building, answered in the session without opening the plan
    (brindle.plan_revision_requests). Mounted as its own row under the session header in SessionScreen:
@@ -20,7 +23,9 @@ const BLANK: Form = { note: "", error: "", busy: false };
      since switched session, and the screen only re-reads when the session is still the one shown.
    - An answer that fails shows role="alert" and keeps the note. A "stale" one (409) also reads the request again
      and says so at session level, because the request it refers to may have been replaced.
-   - state "accepting": the person accepted already, so it offers only to finish, with no note box. */
+   - state "accepting": the person accepted already, so it offers only to finish, with no note box. Its draft may
+     not be open yet, so it doesn't say that it is. If the Library turns out not to be able to open one, the
+     request comes back as "open" with the note it kept, which the box shows. */
 export function PlanRevisionRequest({ client, root }: { client: Client; root: string }) {
   const [state, setState] = useState<{ root: string; asked: RevisionRequest | null } | null>(null);
   const [forms, setForms] = useState<Record<string, Form>>({});
@@ -55,20 +60,21 @@ export function PlanRevisionRequest({ client, root }: { client: Client; root: st
   const accepting = asked.state === "accepting";
   const key = `${root}\n${asked.id}`;
   const form = forms[key] ?? BLANK;
+  const note = form.note ?? asked.note ?? "";
   const update = (key: string, next: Partial<Form>) => setForms(f => ({ ...f, [key]: { ...(f[key] ?? BLANK), ...next } }));
 
   const answer = async (accept: boolean) => {
     if (form.busy) return;
-    const sent = accepting ? "" : form.note;
+    const sent = accepting ? "" : note;
     update(key, { busy: true, error: "" });
     try {
       await Promise.resolve().then(() => client.resolvePlanRevisionRequest(root, asked, accept, sent));
       setNotice(n => (n?.root === root ? null : n));
-      update(key, { busy: false, note: "" });
+      update(key, { busy: false, note: null });
       if (latest.current === root) await read(root);
     } catch (e) {
       const stale = e instanceof DaemonError && e.code === "stale";
-      const error = e instanceof DaemonError && e.status === 400
+      const error = e instanceof DaemonError && (e.status === 400 || EXPLAINED.has(e.code))
         ? e.message
         : "Couldn't send your answer. Your note is kept, so try again.";
       update(key, { busy: false, error: stale ? "" : error });
@@ -83,10 +89,10 @@ export function PlanRevisionRequest({ client, root }: { client: Client; root: st
   return <section aria-label="Plan revision request" className="flex w-full min-w-0 max-w-full flex-col gap-s1 border-b border-line px-s2 py-s1 text-sm">
     <p className="min-w-0 break-words"><strong>{asked.title}</strong> <span className="text-ink-3">· version {asked.version}</span></p>
     <p className="min-w-0 break-words text-ink-2">{asked.reason}</p>
-    {accepting ? <p className="min-w-0 break-words text-ink-3">You accepted this request. The draft is open; finish to send the builder your feedback.</p> : <>
+    {accepting ? <p className="min-w-0 break-words text-ink-3">You accepted this request, and queued work waits. brindle keeps trying to open the draft and send the builder your feedback; Finish tries now.</p> : <>
       <label className="flex min-w-0 flex-col gap-s1">
         <span className="text-ink-3">Note for the builder (optional)</span>
-        <textarea rows={2} className="min-w-0 w-full" value={form.note} disabled={form.busy} onChange={e => update(key, { note: e.target.value })} />
+        <textarea rows={2} className="min-w-0 w-full" value={note} disabled={form.busy} onChange={e => update(key, { note: e.target.value })} />
       </label>
       <p className="min-w-0 break-words text-ink-3">Accepting pauses the build. Work already running keeps running, and queued work waits for the draft. Declining sends the builder your note as its next message, and its queued work keeps its place.</p>
     </>}
