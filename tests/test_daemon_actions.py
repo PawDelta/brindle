@@ -234,7 +234,7 @@ def _review_lock_returns_busy_without_starting_work(db, world, monkeypatch, chec
         assert time.monotonic() - before < 1
         assert code == 409 and reply["error"]["code"] == "busy", reply
         assert started == [] and len(db.list_agents("w-1")) == 1
-        assert not agents._review_request_file("w-1", "reviewer").exists()
+        assert not agents._review_request_file("w-1", "").exists()
         filelock.release(holder)
         monkeypatch.setattr(filelock, "acquire", acquire)
         code, reply = _send("POST", "/v1/workspaces/w-1/review")

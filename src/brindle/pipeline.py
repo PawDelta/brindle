@@ -764,7 +764,7 @@ def review_state(db: DB, ws: Workspace, *, head_reader=None, for_person: bool = 
 
 
 def _first_review_profile(db: DB, cfg: RepoConfig, worker: Agent, ws: Workspace, parent_id: str | None) -> str:
-    """Use the same primary slot for dispatch and the pending-check lookup."""
+    """The primary slot's reviewer at dispatch, which the second review must differ from."""
     preferred = None
     if not db.manual_token_saving() or reviewer_is_explicit(cfg.reviewer, ws.repo_root):
         preferred = agents.default_review_profile(cfg, worker, db, ws.repo_root, worker.task, parent_id=parent_id)
@@ -889,14 +889,9 @@ def restart_review(db: DB, worker: Agent, ws: Workspace, since: float) -> bool |
         # A short configured delay can expire before the detached helper's
         # launch grace. Reusing that claim must not consume its one recovery.
         try:
-            second = second_profile(db, cfg, current, ws)
-            parent_id = parent.id if parent else None
-            first = _first_review_profile(db, cfg, current, ws, parent_id) if second else None
-            request_key = first or ""
-            if first is None and not agents._automatic_review_pool(cfg, first):
-                request_key = agents._review_choice(db, ws, None, cfg, parent_id=parent_id)[0]
-            live = agents._live_reviewer(db, ws, sha, slot="")
-            if live or (cfg.checks and agents._review_pending(ws.id, request_key, sha, current.reviewing_since)):
+            key = agents._review_request_key(None, "", False, False)   # the primary slot's, whoever fills it
+            if (agents._live_reviewer(db, ws, sha, slot="")
+                    or (cfg.checks and agents._review_pending(ws.id, key, sha, current.reviewing_since))):
                 return None
         except agents.AgentError:
             pass   # _start_review reports an unavailable reviewer through the usual escalation
