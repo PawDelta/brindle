@@ -300,7 +300,8 @@ export function setAside(row: Row, until: number, sig?: string) {
    request id) starts neither set aside nor done. `inbox`: what the feed lists now. */
 export function forgetAnswered(inbox: InboxItemDTO[]) {
   const t = triageState();
-  const keep = new Set(inbox.map(triageKey));
+  // Later is kept under triageKey, Done under the row's itemKey: a listed request keeps both.
+  const keep = new Set(inbox.flatMap((item) => [triageKey(item), itemKey(item)]));
   const gone = (key: string) => key.startsWith("permission:") && !keep.has(key);
   if (![...Object.keys(t.later), ...Object.keys(t.cleared)].some(gone)) return;
   const kept = <T,>(entries: Record<string, T>) => Object.fromEntries(Object.entries(entries).filter(([key]) => !gone(key)));

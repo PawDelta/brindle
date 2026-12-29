@@ -2,9 +2,18 @@ import { act, cleanup, fireEvent, render, screen, within } from "@testing-librar
 import { afterEach, expect, it } from "vitest";
 import { FakeDaemon } from "../../test/fakeDaemon";
 import { ConnectedResults } from "./ConnectedViews";
+import { ResultsView } from "./ResultsView";
 import type { StoredResults } from "./model";
 
 afterEach(cleanup);
+
+it("updates both the heading and empty history when switching to this week", () => {
+  render(<ResultsView data={{ receipts: { today: "Tue", dateLabel: "Dec 15", sends: [], caps: [], resetAt: "" }, digest: null }} />);
+  expect(screen.getByRole("heading", { name: /Dec 15/ })).toBeTruthy();
+  fireEvent.click(screen.getByRole("button", { name: "This week" }));
+  expect(screen.queryByRole("heading", { name: /Dec 15/ })).toBeNull();
+  expect(screen.getByText("Nothing has gone out yet this week.")).toBeTruthy();
+});
 
 const row = (id: string) => document.querySelector(`[data-send="${id}"]`)!.closest("li")!;
 

@@ -471,6 +471,46 @@ class MediaCustomerInsightsDTO(_DTO):
     notes: list[MediaFindingDTO]
 
 
+class MediaAnalyticsPostDTO(_DTO):
+    """A live post in the range (``period`` "this") or the equal period before it ("before"). Null where a network
+    reports no such measure, or none has been collected yet."""
+    id: str
+    platform: str
+    title: str
+    sentAt: str
+    format: str
+    period: str
+    impressions: int | None
+    likes: int | None
+    reposts: int | None
+    replies: int | None
+    clicks: int | None
+    url: str | None
+
+
+class MediaAnalyticsTakeawayDTO(_DTO):
+    """How two groups of this period's posts compare on reach. ``clear`` is false when the averages differ by less
+    than the threshold; ``sure`` and ``smallerSide`` are null then."""
+    dimension: str
+    best: str
+    worst: str
+    bestValue: float
+    worstValue: float
+    gap: float
+    smallerSide: int | None
+    sure: str | None
+    clear: bool
+
+
+class MediaAnalyticsDTO(_DTO):
+    start: str
+    end: str
+    priorStart: str
+    priorEnd: str
+    posts: list[MediaAnalyticsPostDTO]
+    takeaways: list[MediaAnalyticsTakeawayDTO]
+
+
 class MediaOfferExampleDTO(_DTO):
     handle: str
     text: str
