@@ -247,6 +247,9 @@ class Result:
     # Candidates that could run but the assignment policy refused (they are in ``skipped`` too).
     policy_refused: list[str] = field(default_factory=list)
     preferred: bool = False  # a runnable pin or explicit preference chose first
+    # Automatic candidates token saving put behind the rest, and the first choice without it.
+    deferred: list[str] = field(default_factory=list)
+    unsaved: str | None = None
 
     @property
     def first(self) -> str | None:
@@ -384,7 +387,8 @@ def workers(cfg, repo_root: str, tier: str, *, gate=None, ceiling: str | None = 
             weights: dict | None = None, policy: Callable[[str], str | None] | None = None,
             full: bool = False, agent: str | None = None,
             provider: str | None = None,
-            availability: Callable[[str], str | None] | None = None) -> Result:
+            availability: Callable[[str], str | None] | None = None,
+            defer: Callable[[str], bool] | None = None) -> Result:
     """The cascade for a worker of ``tier``: what ``autopilot.eligible``
     checks for its own tier, over the whole pool, plus the assignment
     policy (``policy``: why it refuses a profile for this task, as a fresh
@@ -394,7 +398,10 @@ def workers(cfg, repo_root: str, tier: str, *, gate=None, ceiling: str | None = 
     replacement even while the tier has a candidate (for a learner that
     weighs them all). ``agent``: who does the task; its own ``agent_models``
     order for ``tier`` (``agent_pool``), when set, takes precedence.
-    ``availability`` checks a candidate in a known launch context."""
+    ``availability`` checks a candidate in a known launch context.
+    ``defer``: automatic candidates to try only once no other can run (manual
+    token saving, ``autopilot.manual_saving``); a lock, pin or preference
+    keeps its place."""
     from brindle import autopilot
 
     refused: list[str] = []
@@ -417,6 +424,7 @@ def workers(cfg, repo_root: str, tier: str, *, gate=None, ceiling: str | None = 
     if legacy and own_order is not None:
         found = run(tier, on_provider(own_order, repo_root, provider), why_not, repo_root=repo_root,
                     kind=kind, after=after, pinned=True)
+        found.unsaved = found.first
         found.policy_refused = refused
         return found
     pool = worker_pool(cfg, repo_root, tier, ceiling)
@@ -425,14 +433,23 @@ def workers(cfg, repo_root: str, tier: str, *, gate=None, ceiling: str | None = 
     if pins:
         pool = list(dict.fromkeys([*pins, *pool]))
     pool = on_provider(pool, repo_root, provider)
-    found = run(tier, pool, why_not, repo_root=repo_root, kind=kind, after=after, weights=weights,
-                pinned=legacy and bool(cfg.routing_locked.get(tier)),
-                beyond=None if full or not legacy else sum(1 for n in pool if n in own))
+    locked = legacy and bool(cfg.routing_locked.get(tier))
+    if locked:
+        defer = None
+    found = run(tier, pool, why_not, repo_root=repo_root, kind=kind, after=after, weights=weights, pinned=locked,
+                beyond=None if full or defer or not legacy else sum(1 for n in pool if n in own))
     if not legacy:
         found.skipped[:0] = rejected_pins
         # found.order is the automatic ranking after eligibility and Avoid.
         # Keep the explicit choices ahead of any further automatic ordering.
         found.order = apply_rule(tier, rule, found.order, pins=pins)
         found.preferred = found.first in preferences(rule, pins)
+    found.unsaved = found.first
+    if defer:
+        chosen = preferences(rule, pins)
+        last = [n for n in found.order if n not in chosen and defer(n)]
+        if len(last) < len(found.order):
+            found.deferred = last
+            found.order = [n for n in found.order if n not in last] + last
     found.policy_refused = refused
     return found

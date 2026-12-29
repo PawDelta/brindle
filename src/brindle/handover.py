@@ -290,7 +290,7 @@ def _park(db: DB, h: Handover, now: float) -> str | None:
 def replacement(db: DB, agent: Agent, ws: Workspace, after: list[str], *, provider: str | None = None) -> str | None:
     """The cascade's best runnable profile for ``agent``'s task, on none of
     the providers ``after`` (the profiles it ran on) used, as a fresh assign
-    of it would be checked (the repo's policy included)."""
+    of it would be checked (the repo's policy and manual token saving included)."""
     from brindle import agents, autopilot, budget, cascade, policy as pol, profiles, provider_homes, session_switch
     from brindle.config import load_repo_config
 
@@ -325,6 +325,7 @@ def replacement(db: DB, agent: Agent, ws: Workspace, after: list[str], *, provid
     pin = provider or session_switch.routing_pin(db, agent.parent_id)
     return cascade.workers(cfg, ws.repo_root, tier, gate=gate, after=after, policy=refusal, agent=agent.agent,
                            availability=role_availability if agent.agent else None,
+                           defer=autopilot.manual_saving(db, ws.repo_root, resolved.get),
                            **({"provider": pin} if pin else {})).first
 
 

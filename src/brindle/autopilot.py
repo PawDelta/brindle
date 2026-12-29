@@ -1347,6 +1347,16 @@ def _on_claude(name: str, repo_root: str | None,
     return provider == "claude"
 
 
+def manual_saving(db: DB, repo_root: str | None,
+                  model_fields: Callable[[str], tuple[str, str | None] | None] | None = None,
+                  ) -> Callable[[str], bool] | None:
+    """What manual token saving (``DB.manual_token_saving``) has the cascade
+    ``defer``: the candidates on Claude. None while it is off."""
+    if not db.manual_token_saving():
+        return None
+    return lambda name: _on_claude(name, repo_root, model_fields)
+
+
 @reading_for_routing(join=True)     # every candidate is judged from the same profiles and environment
 def _route_by_weight(db: DB, cfg: RepoConfig, repo_root: str, weight: str, task: str | None,
                      files: list[str] | None,
@@ -1372,20 +1382,21 @@ def _route_by_weight(db: DB, cfg: RepoConfig, repo_root: str, weight: str, task:
     launch); its runnable ``agent_models`` pins take priority over a size
     preference. The learner weighs the remaining automatic choices.
 
-    Manual token saving (``DB.manual_token_saving``) leaves Claude out of the
-    automatic choices while another candidate can run; a lock, pin or rule that
-    puts Claude first stands. ``saving_from``: the pick this one would replace."""
+    Manual token saving (``manual_saving``) leaves Claude out of the automatic
+    choices while another candidate can run; a lock, pin or rule that puts
+    Claude first stands. ``saving_from``: an unsized task's pick, which this one
+    replaces only when ``decision["token_saving"]`` says it saves."""
     from brindle import cascade, learning, policy as pol, routing_goal
 
     own_order = (cfg.agent_models.get(agent, {}).get(weight) or None) if agent else None
     locked = cfg.routing_rules is False and (bool(cfg.routing_locked.get(weight)) or own_order is not None)
-    manual = not locked and db.manual_token_saving()
     if goal is None and not locked:
         goal = routing_goal.for_learner(repo_root)
     ctx = dict(policy or {})
     model_fields = ctx.get("model_fields")
     workspace = ctx.get("workspace")
     library = None if user_library else repo_root
+    defer = manual_saving(db, library, model_fields)
     try:
         running = pol.running_workers(db, repo_root)
     except Exception:  # noqa: BLE001 - the policy decides what an unknown count means
@@ -1411,7 +1422,7 @@ def _route_by_weight(db: DB, cfg: RepoConfig, repo_root: str, weight: str, task:
         learner = False
     found = cascade.workers(cfg, library, weight, gate=gate, ceiling=ceiling, design_heavy=design_heavy,
                             **({"provider": pin} if pin else {}),
-                            after=after or (), weights=goal, policy=refusal, full=learner or manual, agent=agent,
+                            after=after or (), weights=goal, policy=refusal, full=learner, agent=agent, defer=defer,
                             **({"availability": ctx.get("availability") or availability}
                                if workspace or preview else {}))
     if preview and decision is not None:
@@ -1427,7 +1438,7 @@ def _route_by_weight(db: DB, cfg: RepoConfig, repo_root: str, weight: str, task:
             decision["over_budget"] = list(over.values())
         else:
             first = next(iter(over))
-            if order.index(first) < order.index(remaining[0]):
+            if order.index(first) < order.index(found.unsaved):
                 decision["demoted_from"] = first
     if not remaining:
         if decision is not None:
@@ -1445,16 +1456,10 @@ def _route_by_weight(db: DB, cfg: RepoConfig, repo_root: str, weight: str, task:
         return None, False, f"every {weight} candidate{constraint} was out ({'; '.join(skipped) or 'none configured'})"
     if not in_tier:
         skipped.insert(0, f"every {weight} candidate was out, so the cascade went on")
-    moved = False
-    if manual:
-        others = [n for n in remaining if not _on_claude(n, library, model_fields)]
-        if others and not (found.preferred and _on_claude(remaining[0], library, model_fields)):
-            moved = _on_claude(saving_from or remaining[0], library, model_fields)
-            # A preview's fallback is read from the order, so Claude goes last in it.
-            found.order = [*others, *(n for n in remaining if n not in others)]
-            remaining = others
-        if moved and decision is not None:
-            decision["token_saving"] = True
+    remaining = [n for n in remaining if n not in found.deferred]
+    moved = defer is not None and defer(saving_from or found.unsaved) and not defer(remaining[0])
+    if moved and decision is not None:
+        decision["token_saving"] = True
     if locked or found.preferred:
         pick, reason = None, None   # the owner pinned this tier (or the agent's own order): learning never overrides it
     else:
@@ -1722,9 +1727,11 @@ def choose_profile(db: DB, caller_id: str, repo_root: str, requested: str | None
     ``default_agent`` when it is an agent. The task is then routed
     by size like any other (the agent's own ``agent_models`` order first) and
     ``decision["agent"]`` names who, for the launch to join to the pick.
-    Naming a model or a pinned profile runs that profile, as before."""
+    Naming a model or a pinned profile runs that profile, as before.
+    With no ``weight``, token saving moves an agent (named, a milestone's or
+    the default) to another model the same way."""
     from brindle import cascade, model_choice
-    from brindle.profiles import existing_profiles
+    from brindle.profiles import existing_profiles, kind_of
 
     pin = session_switch.routing_pin(db, caller_id)
     cfg = load_repo_config(repo_root)
@@ -1770,9 +1777,9 @@ def choose_profile(db: DB, caller_id: str, repo_root: str, requested: str | None
     else:
         name = ""
 
-    learned = False
+    learned = automatic = False     # automatic: nobody named the unsized pick
     routed: dict = {}
-    root = root_of(db, caller_id) if caller_id and not name else None
+    root = root_of(db, caller_id) if caller_id else None
     saving = bool(root and cfg.make_it_last and db.session_token_saving(root))
     if not name:
         pending = next((m for m in db.milestones(root or "") if m.status != "passed"), None)
@@ -1786,6 +1793,7 @@ def choose_profile(db: DB, caller_id: str, repo_root: str, requested: str | None
             if ceiling and weight_order[profile_weight(m_profile, cfg, repo_root)] > weight_order[ceiling]:
                 candidates = candidates_for_session([*cfg.routing.get(ceiling, []), cfg.default_agent])
                 name = next(iter(candidates), "")
+                automatic = bool(name)
                 if name and why is not None:
                     why.append(f"Milestone worker {m_profile} capped to {info(name)} by max_weight {ceiling}")
             else:
@@ -1853,6 +1861,7 @@ def choose_profile(db: DB, caller_id: str, repo_root: str, requested: str | None
             if why is not None:
                 why.append(f"{note} (as {who})" if who else note)
         if not name:
+            automatic = True
             defaults = candidates_for_session([cfg.default_agent, *cfg.learning_candidates])
             default = next(iter(defaults), None) if pin else cfg.default_agent
             learner_options = dict(options)
@@ -1880,29 +1889,33 @@ def choose_profile(db: DB, caller_id: str, repo_root: str, requested: str | None
                     if why is not None:
                         why.append(f"fallback profile {name} capped to {info(candidates[0])} by max_weight {ceiling}")
                     name = candidates[0]
-            manual = db.manual_token_saving()
-            if saving or manual:
-                low = _saving_forecast(name, repo_root, model_fields(name) if model_fields else None,
-                                       time.time()) if saving else None
-                if (low and low.state == "shortfall") or (manual and _on_claude(name, repo_root, model_fields)):
-                    from brindle import budget
-
-                    gate = budget.Gate(db, cfg, repo_root, caller_id)
-                    if not gate.unavailable_reason:
-                        preference: dict = {}
-                        # An agent standing in as the default still does the task on another model.
-                        doer = (who or routed_agent(name, repo_root)) if manual else None
-                        alternative, _, note = _route_by_weight(
-                            db, cfg, repo_root, profile_weight(name, cfg, repo_root), task, files, preference, gate,
-                            ceiling=ceiling, policy=ctx, pin=pin, agent=doer, saving=saving, saving_from=name,
-                            **options)
-                        if alternative and preference.get("token_saving"):
-                            name, learned, who = alternative, False, doer or who
-                            routed["token_saving"] = True
-                            if why is not None:
-                                why.append(note)
             routed.setdefault("baseline", default or name)
         routed["prior"] = learned and learning.used_prior(cfg, repo_root)
+    defer = manual_saving(db, repo_root, model_fields)
+    if not weight and (saving or defer):
+        # A role names who does the task, not a model, so it moves like an automatic pick and
+        # still does the task. A named model stays, and so does a default with its own model
+        # and prompt: the prompt wouldn't move with it.
+        role = routed_agent(name, repo_root)
+        if role or (automatic and not (name == cfg.default_agent and kind_of(name, repo_root) != "model")):
+            low = _saving_forecast(name, repo_root, model_fields(name) if model_fields else None,
+                                   time.time()) if saving else None
+            if (low and low.state == "shortfall") or (defer and defer(name)):
+                from brindle import budget
+
+                gate = budget.Gate(db, cfg, repo_root, caller_id)
+                if not gate.unavailable_reason:
+                    preference: dict = {}
+                    doer = who or role
+                    alternative, _, note = _route_by_weight(
+                        db, cfg, repo_root, profile_weight(name, cfg, repo_root), task, files, preference, gate,
+                        ceiling=ceiling, policy=ctx, pin=pin, agent=doer, saving=saving, saving_from=name,
+                        **options)
+                    if alternative and preference.get("token_saving"):
+                        name, learned, who = alternative, False, doer
+                        routed.update(token_saving=True, prior=False)
+                        if why is not None:
+                            why.append(f"{note} (as {who})" if who else note)
     if ceiling and weight_order[profile_weight(name, cfg, repo_root)] > weight_order[ceiling]:
         tiers = dict.fromkeys((ceiling, "medium", "light"))
         pool = dict.fromkeys(n for tier in tiers if weight_order[tier] <= weight_order[ceiling]
