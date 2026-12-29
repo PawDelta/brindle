@@ -195,7 +195,8 @@ def test_continue_command_attaches_to_the_sessions_own_workspace(db, repo, monke
 
 
 @pytest.mark.parametrize("checkout_gone, state, tones", [
-    (False, "recovered", ["warn"]),
+    pytest.param(False, "recovered", ["warn"], marks=pytest.mark.variant(
+        "A launch failure only marks the worker failed, so it used to read as already running")),
     pytest.param(True, "running", [], marks=pytest.mark.variant("A removed checkout can't be retried")),
 ])
 def test_continue_reports_a_worker_that_would_not_restart(db, repo, monkeypatch, checkout_gone, state, tones):
@@ -222,6 +223,7 @@ def test_continue_reports_a_worker_that_would_not_restart(db, repo, monkeypatch,
     assert [n.tone for n in got.notes] == tones
 
 
+@pytest.mark.variant("Merging under a working chat in the caller's own workspace, not only elsewhere")
 def test_continue_does_not_merge_under_a_healthy_chat_in_this_workspace(db, repo, monkeypatch):
     ws = workspaces.adopt_root(db, str(repo))
     add(db, ws, "nearby")
@@ -234,19 +236,22 @@ def test_continue_does_not_merge_under_a_healthy_chat_in_this_workspace(db, repo
     assert pulled == []
 
 
-@pytest.mark.parametrize("session_id", ["old", None])
+@pytest.mark.parametrize("session_id", [
+    pytest.param("old", marks=pytest.mark.variant("Named after a reboot: it was neither running nor listed as paused")),
+    pytest.param(None, marks=pytest.mark.variant("A bare continue must not attach to the newer agent's pane")),
+])
 def test_continue_resumes_a_chat_whose_pane_id_was_reused(db, repo, monkeypatch, session_id):
     ws = workspaces.adopt_root(db, str(repo))
     add(db, ws, "old", status="idle")
     monkeypatch.setattr(agents, "is_alive", lambda a, panes=None: True)
     monkeypatch.setattr(agents, "pane_owners", lambda db_, panes=None, **kw: {"%old": "newer"})
     monkeypatch.setattr(svc.tmux, "agent_panes", lambda: [])
-    monkeypatch.setattr(agents, "pause", lambda db_, aid, **kw: db_.set_status(aid, "paused"))
     monkeypatch.setattr(agents, "resume", lambda db_, rid, **kw: [db_.get_agent(rid)])
     got = svc.continue_(db, ws, session_id)
     assert got.state == "resumed" and got.root.id == "old"
 
 
+@pytest.mark.variant("A worker whose worktree was deleted used to keep a live session recovering for good")
 def test_a_worker_with_no_checkout_does_not_hide_paused_sessions(db, repo, monkeypatch):
     ws = workspaces.adopt_root(db, str(repo))
     add(db, ws, "live")
@@ -280,3 +285,15 @@ def test_continue_merges_nothing_for_a_relaunch_that_is_refused(db, repo, monkey
     with pytest.raises((svc.ServiceError, agents.AgentError)):
         svc.continue_(db, ws, "held")
     assert pulled == []
+
+
+def test_continue_reports_an_ambiguous_prefix_when_one_chat_lost_its_pane(db, repo, monkeypatch):
+    ws = workspaces.adopt_root(db, str(repo))
+    add(db, ws, "ab1", status="idle")
+    add(db, ws, "ab2", status="paused")
+    monkeypatch.setattr(agents, "is_alive", lambda a, panes=None: a.id == "ab1")
+    monkeypatch.setattr(agents, "pane_owners", lambda db_, panes=None, **kw: {"%ab1": "newer"})
+    monkeypatch.setattr(svc.tmux, "agent_panes", lambda: [])
+    with pytest.raises(svc.ServiceError):
+        svc.continue_(db, ws, "ab")
+    assert db.get_agent("ab2").status == "paused"

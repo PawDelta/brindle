@@ -894,7 +894,7 @@ def clear_credentials_block(db: DB, root_id: str) -> bool:
     if "credential" not in note and "sign in" not in note and "api key" not in note and "auth" not in note:
         return False
     tree = agents.tree(db, root_id)
-    failed = [a for a in tree if a.status == "failed"]
+    failed = [a for a in tree if a.status == "failed" and _has_checkout(db, a)]
     if failed:
         return False
     db.update_autopilot(root_id, state="running", note=None)
@@ -907,15 +907,16 @@ def _has_checkout(db: DB, a: Agent) -> bool:
 
 
 def _pause_replaced(db: DB, chats: list[Agent]) -> None:
-    """Pause each of ``chats`` still recorded at work on a pane id that is now a newer
-    agent's (tmux reuses ids after a restart), so it is resumed like any paused one."""
+    """Record as paused each of ``chats`` still marked at work on a pane id that is now a
+    newer agent's (tmux reuses ids after a restart), so it is resumed like any paused one.
+    Nothing is closed or stopped: the person may have a shell in its tmux session."""
     for a in chats:
         if (a.status in ("paused", "failed", "done") or not a.tmux_window or not agents.runs_process(a)
                 or not agents.same_server(a) or agents.owns_pane(db, a)):
             continue
         if any(p.agent == a.id and p.alive for p in tmux.agent_panes()):
             continue        # it runs in another pane than the one recorded
-        agents.pause(db, a.id, stop_local_models=False)
+        view.record_stopped(db, agents.tree(db, a.id))
 
 
 def _check_can_relaunch(db: DB, root_id: str, recovery_env: dict[str, str]) -> None:
@@ -924,11 +925,10 @@ def _check_can_relaunch(db: DB, root_id: str, recovery_env: dict[str, str]) -> N
 
     if agents.preset_missing(db, root_id):
         agents.resume(db, root_id, recovery_env=recovery_env)     # launches nothing: it stops the session
-        raise ServiceError("conflict", f"Session {root_id} was stopped: its permission preset is gone, "
-                           "so it can't be continued.", 409)
-    for a in agents.tree(db, root_id):
-        if a.status in ("paused", "failed"):
-            identity_lock.ensure(a)
+        raise ServiceError("conflict", f"Session {root_id} can't be continued: its permission preset "
+                           "is gone.", 409)
+    for a in agents.resume_candidates(db, root_id):
+        identity_lock.ensure(a)
 
 
 def continue_(db: DB, ws: Workspace, session_id: str | None = None, *,
@@ -948,8 +948,8 @@ def continue_(db: DB, ws: Workspace, session_id: str | None = None, *,
         if match:
             session_switch.check_ready_to_resume(db, match.id)
 
-    _pause_replaced(db, ([match] if match else []) if session_id else
-                    [a for a in db.list_agents(ws.id) if a.parent_id is None and a.mode == "interactive"])
+    _pause_replaced(db, [a for home in db.find_workspaces(ws.repo_root) for a in db.list_agents(home.id)
+                         if a.parent_id is None and a.mode == "interactive" and a.id.startswith(session_id or "")])
     if match:
         match = db.get_agent(match.id)
 

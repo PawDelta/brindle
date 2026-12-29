@@ -4473,6 +4473,26 @@ def _launch_step(name: str):
         steps[name] = steps.get(name, 0.0) + time.monotonic() - began
 
 
+def _resume_selects(a: Agent, switch_resume: bool, only) -> bool:
+    return ((only is None or a.id in only)
+            and (not switch_resume or (a.dismissed_at is None and a.status != "done")))
+
+
+def _restartable(a: Agent, switch_resume: bool, only=None, settle: bool = False) -> bool:
+    # One back at work left done: paused by a daemon from before finished_reporting
+    # knew of it (the update itself), or its pane died during the round.
+    return ((a.status in ("paused", "failed")
+             or (a.status == "done" and a.pipeline in BACK_AT_WORK and not finished_reporting(a))
+             or (settle and a.status != "done" and runs_process(a)))
+            and _resume_selects(a, switch_resume, only))
+
+
+def resume_candidates(db: DB, root_id: str) -> list[Agent]:
+    """The agents of session ``root_id`` a plain resume would relaunch."""
+    switch_resume = db.mark(root_id, session_switch.RESUME_MEMBERS) is not None
+    return [a for a in tree(db, root_id) if _restartable(a, switch_resume)]
+
+
 def _resume(db: DB, root_id: str, *, watch_pane: bool, only, recovery_env, settle=False, unstarted=None,
             prompts: dict[str, str] | None = None, on_chat_up=None) -> list[Agent]:
     from brindle import identity_lock
@@ -4540,16 +4560,10 @@ def _resume(db: DB, root_id: str, *, watch_pane: bool, only, recovery_env, settl
     switch_resume = db.mark(root_id, session_switch.RESUME_MEMBERS) is not None
 
     def selected(a: Agent) -> bool:
-        return ((only is None or a.id in only)
-                and (not switch_resume or (a.dismissed_at is None and a.status != "done")))
+        return _resume_selects(a, switch_resume, only)
 
     def restartable(a: Agent) -> bool:
-        # One back at work left done: paused by a daemon from before finished_reporting
-        # knew of it (the update itself), or its pane died during the round.
-        return ((a.status in ("paused", "failed")
-                 or (a.status == "done" and a.pipeline in BACK_AT_WORK and not finished_reporting(a))
-                 or (settle and a.status != "done" and runs_process(a)))
-                and selected(a))
+        return _restartable(a, switch_resume, only, settle)
 
     members = tree(db, root_id)
     candidates = [a for a in members if restartable(a)]
