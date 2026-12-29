@@ -457,6 +457,43 @@ describe("the Inbox queue", () => {
     expect(posts(daemon, "/inbox/next/choose")).toHaveLength(0);
   });
 
+  it("does not act on an open question while a document tile has focus", async () => {
+    const visual: InboxItemDTO = { kind: "visual", reason: "visual is ready", visual_id: "v_doc", detail: "Document", agent_id: "sup1", root_id: "sup1" };
+    const { daemon } = mount([menu, visual, permission]);
+    await opened("question");
+    const docs = await screen.findByRole("region", { name: "Docs to review" });
+    const tile = within(docs).getByRole<HTMLButtonElement>("button", { name: /Document/ });
+    await waitFor(() => expect(tile.disabled).toBe(false));
+    for (const control of [tile, within(docs).getByRole("button", { name: "Done" }), within(docs).getByRole("button", { name: "Later" })]) {
+      control.focus();
+      expect(document.activeElement).toBe(control);
+      fireEvent.keyDown(control, { key: "1" });
+      fireEvent.keyDown(control, { key: "e" });
+    }
+    const permissionCard = await screen.findByTestId("permission-card");
+    permissionCard.focus();
+    fireEvent.keyDown(permissionCard, { key: "e" });
+    expect(posts(daemon, "/inbox/sup1/choose")).toHaveLength(0);
+    expect(posts(daemon, "/inbox/sup1/dismiss")).toHaveLength(0);
+    expect(row("question").dataset.open).toBe("true");
+  });
+
+  it("uses the shortcuts of an expanded Done today row", async () => {
+    const item: InboxItemDTO = { kind: "pr_opened", reason: "Opened", agent_id: "sup1", root_id: "sup1", workspace_id: "proj" };
+    const { daemon } = mount([item]);
+    const done = await screen.findByTestId<HTMLDetailsElement>("done-today");
+    fireEvent.click(within(done).getByText("Done today"));
+    fireEvent(done, new Event("toggle"));
+    const summary = within(done).getByTestId("row-summary");
+    fireEvent.click(summary);
+    const trigger = summary.querySelector<HTMLElement>("[data-row-trigger]")!;
+    trigger.focus();
+    fireEvent.keyDown(trigger, { key: "h" });
+    expect(within(done).getByTestId("later-menu")).toBeTruthy();
+    fireEvent.keyDown(document.activeElement!, { key: "e" });
+    await waitFor(() => expect(posts(daemon, "/inbox/sup1/pr-not-now")).toHaveLength(1));
+  });
+
   it("a menu question replaced while its other answer is open drops the old draft", async () => {
     const { daemon, sync } = mount([menu]);
     fireEvent.click(within(await opened("question")).getByTestId("question-other"));
