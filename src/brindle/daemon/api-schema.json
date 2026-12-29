@@ -13487,6 +13487,1313 @@
       "title": "LibraryFolderDTO",
       "type": "object"
     },
+    "LocalCurrentJobDTO": {
+      "$defs": {
+        "LocalSetupJobDTO": {
+          "description": "A background setup or model download; also the payload (``job``) of ``local_models.job`` events.",
+          "properties": {
+            "cause": {
+              "default": "",
+              "title": "Cause",
+              "type": "string"
+            },
+            "code": {
+              "default": "",
+              "title": "Code",
+              "type": "string"
+            },
+            "file": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "title": "File"
+            },
+            "free": {
+              "anyOf": [
+                {
+                  "type": "integer"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "title": "Free"
+            },
+            "id": {
+              "title": "Id",
+              "type": "string"
+            },
+            "kind": {
+              "enum": [
+                "setup",
+                "download"
+              ],
+              "title": "Kind",
+              "type": "string"
+            },
+            "model": {
+              "title": "Model",
+              "type": "string"
+            },
+            "needed": {
+              "anyOf": [
+                {
+                  "type": "integer"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "title": "Needed"
+            },
+            "phase": {
+              "title": "Phase",
+              "type": "string"
+            },
+            "reason": {
+              "default": "",
+              "title": "Reason",
+              "type": "string"
+            },
+            "received": {
+              "default": 0,
+              "title": "Received",
+              "type": "integer"
+            },
+            "state": {
+              "enum": [
+                "running",
+                "done",
+                "failed"
+              ],
+              "title": "State",
+              "type": "string"
+            },
+            "total": {
+              "anyOf": [
+                {
+                  "type": "integer"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "title": "Total"
+            }
+          },
+          "required": [
+            "id",
+            "model",
+            "kind",
+            "state",
+            "phase"
+          ],
+          "title": "LocalSetupJobDTO",
+          "type": "object"
+        }
+      },
+      "properties": {
+        "job": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/LocalSetupJobDTO"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "job"
+      ],
+      "title": "LocalCurrentJobDTO",
+      "type": "object"
+    },
+    "LocalOfferDTO": {
+      "properties": {
+        "custom": {
+          "title": "Custom",
+          "type": "boolean"
+        },
+        "id": {
+          "title": "Id",
+          "type": "string"
+        },
+        "model": {
+          "title": "Model",
+          "type": "string"
+        },
+        "size": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Size"
+        }
+      },
+      "required": [
+        "id",
+        "model",
+        "custom",
+        "size"
+      ],
+      "title": "LocalOfferDTO",
+      "type": "object"
+    },
+    "LocalRefusalDTO": {
+      "properties": {
+        "code": {
+          "title": "Code",
+          "type": "string"
+        },
+        "reason": {
+          "title": "Reason",
+          "type": "string"
+        }
+      },
+      "required": [
+        "code",
+        "reason"
+      ],
+      "title": "LocalRefusalDTO",
+      "type": "object"
+    },
+    "LocalRemovalPlanDTO": {
+      "description": "The result of the ``local_models.removal_plan`` job.",
+      "properties": {
+        "files": {
+          "title": "Files",
+          "type": "integer"
+        },
+        "id": {
+          "title": "Id",
+          "type": "string"
+        },
+        "size": {
+          "title": "Size",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "id",
+        "size",
+        "files"
+      ],
+      "title": "LocalRemovalPlanDTO",
+      "type": "object"
+    },
+    "LocalRuntimeModelDTO": {
+      "properties": {
+        "agents": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Agents"
+        },
+        "assigned": {
+          "anyOf": [
+            {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Assigned"
+        },
+        "fits": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Fits"
+        },
+        "in_use": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "In Use"
+        },
+        "installed": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Installed"
+        },
+        "memory": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Memory"
+        },
+        "min_memory_gb": {
+          "title": "Min Memory Gb",
+          "type": "number"
+        },
+        "name": {
+          "title": "Name",
+          "type": "string"
+        },
+        "on_disk": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "On Disk"
+        },
+        "running": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Running"
+        },
+        "size": {
+          "title": "Size",
+          "type": "integer"
+        },
+        "sizes": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Sizes",
+          "type": "array"
+        },
+        "starting": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Starting"
+        }
+      },
+      "required": [
+        "name",
+        "size",
+        "min_memory_gb",
+        "fits",
+        "installed",
+        "on_disk",
+        "in_use",
+        "sizes",
+        "assigned"
+      ],
+      "title": "LocalRuntimeModelDTO",
+      "type": "object"
+    },
+    "LocalRuntimeModelsDTO": {
+      "$defs": {
+        "LocalRuntimeModelDTO": {
+          "properties": {
+            "agents": {
+              "anyOf": [
+                {
+                  "type": "integer"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "title": "Agents"
+            },
+            "assigned": {
+              "anyOf": [
+                {
+                  "items": {
+                    "type": "string"
+                  },
+                  "type": "array"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Assigned"
+            },
+            "fits": {
+              "anyOf": [
+                {
+                  "type": "boolean"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Fits"
+            },
+            "in_use": {
+              "anyOf": [
+                {
+                  "type": "boolean"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "In Use"
+            },
+            "installed": {
+              "anyOf": [
+                {
+                  "type": "boolean"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Installed"
+            },
+            "memory": {
+              "anyOf": [
+                {
+                  "type": "integer"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "title": "Memory"
+            },
+            "min_memory_gb": {
+              "title": "Min Memory Gb",
+              "type": "number"
+            },
+            "name": {
+              "title": "Name",
+              "type": "string"
+            },
+            "on_disk": {
+              "anyOf": [
+                {
+                  "type": "integer"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "On Disk"
+            },
+            "running": {
+              "anyOf": [
+                {
+                  "type": "boolean"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "title": "Running"
+            },
+            "size": {
+              "title": "Size",
+              "type": "integer"
+            },
+            "sizes": {
+              "items": {
+                "type": "string"
+              },
+              "title": "Sizes",
+              "type": "array"
+            },
+            "starting": {
+              "anyOf": [
+                {
+                  "type": "boolean"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "title": "Starting"
+            }
+          },
+          "required": [
+            "name",
+            "size",
+            "min_memory_gb",
+            "fits",
+            "installed",
+            "on_disk",
+            "in_use",
+            "sizes",
+            "assigned"
+          ],
+          "title": "LocalRuntimeModelDTO",
+          "type": "object"
+        }
+      },
+      "properties": {
+        "models": {
+          "items": {
+            "$ref": "#/$defs/LocalRuntimeModelDTO"
+          },
+          "title": "Models",
+          "type": "array"
+        }
+      },
+      "required": [
+        "models"
+      ],
+      "title": "LocalRuntimeModelsDTO",
+      "type": "object"
+    },
+    "LocalRuntimeSettingsDTO": {
+      "description": "The person's own runtime settings; null is brindle's default.",
+      "properties": {
+        "context_tokens": {
+          "default": null,
+          "title": "Context Tokens"
+        },
+        "extra": {
+          "default": null,
+          "title": "Extra"
+        },
+        "lora_path": {
+          "default": null,
+          "title": "Lora Path"
+        },
+        "model_path": {
+          "default": null,
+          "title": "Model Path"
+        },
+        "parallel": {
+          "default": null,
+          "title": "Parallel"
+        },
+        "problem": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Problem"
+        }
+      },
+      "title": "LocalRuntimeSettingsDTO",
+      "type": "object"
+    },
+    "LocalRuntimeStatusDTO": {
+      "$defs": {
+        "LocalOfferDTO": {
+          "properties": {
+            "custom": {
+              "title": "Custom",
+              "type": "boolean"
+            },
+            "id": {
+              "title": "Id",
+              "type": "string"
+            },
+            "model": {
+              "title": "Model",
+              "type": "string"
+            },
+            "size": {
+              "anyOf": [
+                {
+                  "type": "integer"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Size"
+            }
+          },
+          "required": [
+            "id",
+            "model",
+            "custom",
+            "size"
+          ],
+          "title": "LocalOfferDTO",
+          "type": "object"
+        },
+        "LocalRefusalDTO": {
+          "properties": {
+            "code": {
+              "title": "Code",
+              "type": "string"
+            },
+            "reason": {
+              "title": "Reason",
+              "type": "string"
+            }
+          },
+          "required": [
+            "code",
+            "reason"
+          ],
+          "title": "LocalRefusalDTO",
+          "type": "object"
+        },
+        "LocalSetupJobDTO": {
+          "description": "A background setup or model download; also the payload (``job``) of ``local_models.job`` events.",
+          "properties": {
+            "cause": {
+              "default": "",
+              "title": "Cause",
+              "type": "string"
+            },
+            "code": {
+              "default": "",
+              "title": "Code",
+              "type": "string"
+            },
+            "file": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "title": "File"
+            },
+            "free": {
+              "anyOf": [
+                {
+                  "type": "integer"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "title": "Free"
+            },
+            "id": {
+              "title": "Id",
+              "type": "string"
+            },
+            "kind": {
+              "enum": [
+                "setup",
+                "download"
+              ],
+              "title": "Kind",
+              "type": "string"
+            },
+            "model": {
+              "title": "Model",
+              "type": "string"
+            },
+            "needed": {
+              "anyOf": [
+                {
+                  "type": "integer"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "title": "Needed"
+            },
+            "phase": {
+              "title": "Phase",
+              "type": "string"
+            },
+            "reason": {
+              "default": "",
+              "title": "Reason",
+              "type": "string"
+            },
+            "received": {
+              "default": 0,
+              "title": "Received",
+              "type": "integer"
+            },
+            "state": {
+              "enum": [
+                "running",
+                "done",
+                "failed"
+              ],
+              "title": "State",
+              "type": "string"
+            },
+            "total": {
+              "anyOf": [
+                {
+                  "type": "integer"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "title": "Total"
+            }
+          },
+          "required": [
+            "id",
+            "model",
+            "kind",
+            "state",
+            "phase"
+          ],
+          "title": "LocalSetupJobDTO",
+          "type": "object"
+        },
+        "LocalSizeRoutingDTO": {
+          "properties": {
+            "configured": {
+              "anyOf": [
+                {
+                  "type": "boolean"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Configured"
+            },
+            "overridden": {
+              "anyOf": [
+                {
+                  "type": "boolean"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Overridden"
+            },
+            "routed": {
+              "anyOf": [
+                {
+                  "type": "boolean"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Routed"
+            }
+          },
+          "required": [
+            "routed",
+            "configured",
+            "overridden"
+          ],
+          "title": "LocalSizeRoutingDTO",
+          "type": "object"
+        }
+      },
+      "properties": {
+        "engine": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Engine"
+        },
+        "installed": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Installed"
+        },
+        "job": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/LocalSetupJobDTO"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "memory": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Memory"
+        },
+        "offer": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/LocalOfferDTO"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "overrides": {
+          "anyOf": [
+            {
+              "additionalProperties": true,
+              "type": "object"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Overrides"
+        },
+        "refusal": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/LocalRefusalDTO"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "removable": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Removable"
+        },
+        "routing": {
+          "additionalProperties": {
+            "$ref": "#/$defs/LocalSizeRoutingDTO"
+          },
+          "title": "Routing",
+          "type": "object"
+        },
+        "running": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Running"
+        },
+        "size": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Size"
+        }
+      },
+      "required": [
+        "offer",
+        "refusal",
+        "engine",
+        "installed",
+        "size",
+        "removable",
+        "running",
+        "memory",
+        "routing",
+        "overrides",
+        "job"
+      ],
+      "title": "LocalRuntimeStatusDTO",
+      "type": "object"
+    },
+    "LocalSavedModelDTO": {
+      "properties": {
+        "base_url": {
+          "title": "Base Url",
+          "type": "string"
+        },
+        "context_tokens": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Context Tokens"
+        },
+        "model": {
+          "title": "Model",
+          "type": "string"
+        },
+        "profile": {
+          "title": "Profile",
+          "type": "string"
+        },
+        "sizes": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Sizes",
+          "type": "array"
+        }
+      },
+      "required": [
+        "profile",
+        "base_url",
+        "model",
+        "sizes"
+      ],
+      "title": "LocalSavedModelDTO",
+      "type": "object"
+    },
+    "LocalSavedModelsDTO": {
+      "$defs": {
+        "LocalSavedModelDTO": {
+          "properties": {
+            "base_url": {
+              "title": "Base Url",
+              "type": "string"
+            },
+            "context_tokens": {
+              "anyOf": [
+                {
+                  "type": "integer"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "title": "Context Tokens"
+            },
+            "model": {
+              "title": "Model",
+              "type": "string"
+            },
+            "profile": {
+              "title": "Profile",
+              "type": "string"
+            },
+            "sizes": {
+              "items": {
+                "type": "string"
+              },
+              "title": "Sizes",
+              "type": "array"
+            }
+          },
+          "required": [
+            "profile",
+            "base_url",
+            "model",
+            "sizes"
+          ],
+          "title": "LocalSavedModelDTO",
+          "type": "object"
+        }
+      },
+      "properties": {
+        "models": {
+          "items": {
+            "$ref": "#/$defs/LocalSavedModelDTO"
+          },
+          "title": "Models",
+          "type": "array"
+        }
+      },
+      "required": [
+        "models"
+      ],
+      "title": "LocalSavedModelsDTO",
+      "type": "object"
+    },
+    "LocalServerDTO": {
+      "description": "A model server the person runs (brindle.native.local_models.LocalServer). ``problem`` with ``code``:\nwhy its models couldn't be listed. ``installed``: only for the usual ports; null can't be told.",
+      "properties": {
+        "base_url": {
+          "title": "Base Url",
+          "type": "string"
+        },
+        "code": {
+          "default": "",
+          "title": "Code",
+          "type": "string"
+        },
+        "installed": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Installed"
+        },
+        "models": {
+          "default": [],
+          "items": {
+            "type": "string"
+          },
+          "title": "Models",
+          "type": "array"
+        },
+        "name": {
+          "title": "Name",
+          "type": "string"
+        },
+        "problem": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Problem"
+        }
+      },
+      "required": [
+        "name",
+        "base_url"
+      ],
+      "title": "LocalServerDTO",
+      "type": "object"
+    },
+    "LocalServersDTO": {
+      "$defs": {
+        "LocalServerDTO": {
+          "description": "A model server the person runs (brindle.native.local_models.LocalServer). ``problem`` with ``code``:\nwhy its models couldn't be listed. ``installed``: only for the usual ports; null can't be told.",
+          "properties": {
+            "base_url": {
+              "title": "Base Url",
+              "type": "string"
+            },
+            "code": {
+              "default": "",
+              "title": "Code",
+              "type": "string"
+            },
+            "installed": {
+              "anyOf": [
+                {
+                  "type": "boolean"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "title": "Installed"
+            },
+            "models": {
+              "default": [],
+              "items": {
+                "type": "string"
+              },
+              "title": "Models",
+              "type": "array"
+            },
+            "name": {
+              "title": "Name",
+              "type": "string"
+            },
+            "problem": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "title": "Problem"
+            }
+          },
+          "required": [
+            "name",
+            "base_url"
+          ],
+          "title": "LocalServerDTO",
+          "type": "object"
+        }
+      },
+      "properties": {
+        "servers": {
+          "items": {
+            "$ref": "#/$defs/LocalServerDTO"
+          },
+          "title": "Servers",
+          "type": "array"
+        }
+      },
+      "required": [
+        "servers"
+      ],
+      "title": "LocalServersDTO",
+      "type": "object"
+    },
+    "LocalSetupJobDTO": {
+      "description": "A background setup or model download; also the payload (``job``) of ``local_models.job`` events.",
+      "properties": {
+        "cause": {
+          "default": "",
+          "title": "Cause",
+          "type": "string"
+        },
+        "code": {
+          "default": "",
+          "title": "Code",
+          "type": "string"
+        },
+        "file": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "File"
+        },
+        "free": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Free"
+        },
+        "id": {
+          "title": "Id",
+          "type": "string"
+        },
+        "kind": {
+          "enum": [
+            "setup",
+            "download"
+          ],
+          "title": "Kind",
+          "type": "string"
+        },
+        "model": {
+          "title": "Model",
+          "type": "string"
+        },
+        "needed": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Needed"
+        },
+        "phase": {
+          "title": "Phase",
+          "type": "string"
+        },
+        "reason": {
+          "default": "",
+          "title": "Reason",
+          "type": "string"
+        },
+        "received": {
+          "default": 0,
+          "title": "Received",
+          "type": "integer"
+        },
+        "state": {
+          "enum": [
+            "running",
+            "done",
+            "failed"
+          ],
+          "title": "State",
+          "type": "string"
+        },
+        "total": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Total"
+        }
+      },
+      "required": [
+        "id",
+        "model",
+        "kind",
+        "state",
+        "phase"
+      ],
+      "title": "LocalSetupJobDTO",
+      "type": "object"
+    },
+    "LocalSizeRoutingDTO": {
+      "properties": {
+        "configured": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Configured"
+        },
+        "overridden": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Overridden"
+        },
+        "routed": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Routed"
+        }
+      },
+      "required": [
+        "routed",
+        "configured",
+        "overridden"
+      ],
+      "title": "LocalSizeRoutingDTO",
+      "type": "object"
+    },
+    "LocalToolTestDTO": {
+      "description": "The result of the ``local_models.tool_test`` job.",
+      "properties": {
+        "code": {
+          "default": "",
+          "title": "Code",
+          "type": "string"
+        },
+        "ok": {
+          "title": "Ok",
+          "type": "boolean"
+        },
+        "reason": {
+          "default": "",
+          "title": "Reason",
+          "type": "string"
+        }
+      },
+      "required": [
+        "ok"
+      ],
+      "title": "LocalToolTestDTO",
+      "type": "object"
+    },
     "MediaAnalyticsDTO": {
       "$defs": {
         "MediaAnalyticsPostDTO": {
@@ -37909,6 +39216,94 @@
     {
       "method": "GET",
       "path": "/v1/library/work-items"
+    },
+    {
+      "method": "GET",
+      "path": "/v1/local-models/runtime"
+    },
+    {
+      "method": "POST",
+      "path": "/v1/local-models/runtime/download"
+    },
+    {
+      "method": "GET",
+      "path": "/v1/local-models/runtime/job"
+    },
+    {
+      "method": "POST",
+      "path": "/v1/local-models/runtime/job/{id}/cancel"
+    },
+    {
+      "method": "GET",
+      "path": "/v1/local-models/runtime/models"
+    },
+    {
+      "method": "POST",
+      "path": "/v1/local-models/runtime/models/{model}/stop"
+    },
+    {
+      "method": "POST",
+      "path": "/v1/local-models/runtime/removal-plan"
+    },
+    {
+      "method": "POST",
+      "path": "/v1/local-models/runtime/remove"
+    },
+    {
+      "method": "DELETE",
+      "path": "/v1/local-models/runtime/routing"
+    },
+    {
+      "method": "PUT",
+      "path": "/v1/local-models/runtime/routing"
+    },
+    {
+      "method": "GET",
+      "path": "/v1/local-models/runtime/settings"
+    },
+    {
+      "method": "PUT",
+      "path": "/v1/local-models/runtime/settings"
+    },
+    {
+      "method": "POST",
+      "path": "/v1/local-models/runtime/setup"
+    },
+    {
+      "method": "GET",
+      "path": "/v1/local-models/saved"
+    },
+    {
+      "method": "POST",
+      "path": "/v1/local-models/saved"
+    },
+    {
+      "method": "DELETE",
+      "path": "/v1/local-models/saved-servers"
+    },
+    {
+      "method": "GET",
+      "path": "/v1/local-models/saved-servers"
+    },
+    {
+      "method": "POST",
+      "path": "/v1/local-models/saved-servers"
+    },
+    {
+      "method": "DELETE",
+      "path": "/v1/local-models/saved/{profile}"
+    },
+    {
+      "method": "GET",
+      "path": "/v1/local-models/servers"
+    },
+    {
+      "method": "POST",
+      "path": "/v1/local-models/servers/check"
+    },
+    {
+      "method": "POST",
+      "path": "/v1/local-models/servers/tool-test"
     },
     {
       "method": "GET",

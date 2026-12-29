@@ -54,6 +54,7 @@ const message = (e: unknown) => (e instanceof Error ? e.message : String(e));
 function affectsSessionLists(event: BusEvent): boolean {
   switch (event.kind) {
     case "job.progress":
+    case "local_models.job":
     case "chat.changed":
     case "message.queued":
       return false;

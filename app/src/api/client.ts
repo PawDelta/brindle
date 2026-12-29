@@ -84,6 +84,15 @@ import type {
   GoalDTO,
   InboxItemDTO,
   LibraryFolderDTO,
+  LocalCurrentJobDTO,
+  LocalRuntimeModelsDTO,
+  LocalRuntimeSettingsDTO,
+  LocalRuntimeStatusDTO,
+  LocalSavedModelDTO,
+  LocalSavedModelsDTO,
+  LocalServerDTO,
+  LocalServersDTO,
+  LocalSetupJobDTO,
   MediaAnalyticsDTO,
   MediaCustomerInsightsDTO,
   MediaDraftDTO,
@@ -4477,6 +4486,100 @@ export class DaemonClient {
     return this.put<DigestState>(`/media/results/digest/${encodeURIComponent(week)}`, body);
   }
   /* END Media Launch and Results. */
+
+  /* Local models (routes_local_models.py). Refusals are DaemonErrors with a
+     stable code. A setup or download reports through `local_models.job` events. */
+  localServers() {
+    return this.get<LocalServersDTO>("/local-models/servers");
+  }
+
+  /* `confirmed`: the person agreed to use a server that isn't this machine. */
+  checkLocalServer(url: string, confirmed = false) {
+    return this.post<LocalServerDTO>("/local-models/servers/check", { url, confirmed });
+  }
+
+  /* A job; job.done's result is a LocalToolTestDTO. */
+  testLocalToolCall(url: string, model: string, confirmed = false) {
+    return this.post<Job>("/local-models/servers/tool-test", { url, model, confirmed });
+  }
+
+  savedLocalServers() {
+    return this.get<LocalServersDTO>("/local-models/saved-servers");
+  }
+
+  saveLocalServer(url: string, confirmed = false) {
+    return this.post<LocalServerDTO>("/local-models/saved-servers", { url, confirmed });
+  }
+
+  forgetLocalServer(baseUrl: string) {
+    return this.delete<{ removed: boolean }>("/local-models/saved-servers", { base_url: baseUrl });
+  }
+
+  savedLocalModels() {
+    return this.get<LocalSavedModelsDTO>("/local-models/saved");
+  }
+
+  saveLocalModel(body: { url: string; model: string; sizes: string[]; repo?: string; confirmed?: boolean; context_tokens?: number }) {
+    return this.post<LocalSavedModelDTO>("/local-models/saved", body);
+  }
+
+  forgetLocalModel(profile: string, repo: string) {
+    return this.delete<{ removed: boolean }>(`/local-models/saved/${encodeURIComponent(profile)}`, {}, { repo });
+  }
+
+  localRuntime(repo?: string, model?: string) {
+    return this.get<LocalRuntimeStatusDTO>("/local-models/runtime", { repo, model });
+  }
+
+  localRuntimeModels() {
+    return this.get<LocalRuntimeModelsDTO>("/local-models/runtime/models");
+  }
+
+  stopLocalModel(model: string) {
+    return this.post<{ stopped: boolean }>(`/local-models/runtime/models/${encodeURIComponent(model)}/stop`);
+  }
+
+  localRuntimeSettings() {
+    return this.get<LocalRuntimeSettingsDTO>("/local-models/runtime/settings");
+  }
+
+  /* null puts a setting back to brindle's default. */
+  saveLocalRuntimeSettings(changes: Partial<Omit<LocalRuntimeSettingsDTO, "problem">>) {
+    return this.put<LocalRuntimeSettingsDTO>("/local-models/runtime/settings", { changes });
+  }
+
+  localSetupJob() {
+    return this.get<LocalCurrentJobDTO>("/local-models/runtime/job");
+  }
+
+  cancelLocalSetupJob(id: string) {
+    return this.post<LocalSetupJobDTO>(`/local-models/runtime/job/${encodeURIComponent(id)}/cancel`);
+  }
+
+  startLocalSetup(body: { offer_id: string; model?: string; repo?: string }) {
+    return this.post<LocalSetupJobDTO>("/local-models/runtime/setup", body);
+  }
+
+  startLocalDownload(model: string, repo?: string) {
+    return this.post<LocalSetupJobDTO>("/local-models/runtime/download", { model, repo });
+  }
+
+  turnOnLocalRouting(body: { offer_id: string; model?: string; size?: string; repo?: string }) {
+    return this.put<{ saved: boolean }>("/local-models/runtime/routing", body);
+  }
+
+  turnOffLocalRouting(size = "light") {
+    return this.delete<{ saved: boolean }>("/local-models/runtime/routing", { size });
+  }
+
+  /* A job; job.done's result is a LocalRemovalPlanDTO. No model: everything brindle downloaded. */
+  planLocalRemoval(model?: string) {
+    return this.post<Job>("/local-models/runtime/removal-plan", { model });
+  }
+
+  removeLocalDownloads(planId: string) {
+    return this.post<{ removed: boolean }>("/local-models/runtime/remove", { plan_id: planId });
+  }
 
   /* The app's effective theme, so Claude Code panes launch in the matching ANSI theme. */
   putAppTheme(theme: "light" | "dark") {

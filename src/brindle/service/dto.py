@@ -2965,3 +2965,127 @@ class ChatSuggestionCardDTO(_DTO):
 class ChatSuggestionsDTO(_DTO):
     """``GET /v1/chat/suggestions``: the team's undecided rule suggestions; none when the server has no list."""
     suggestions: list[ChatSuggestionCardDTO] = []
+
+
+class LocalServerDTO(_DTO):
+    """A model server the person runs (brindle.native.local_models.LocalServer). ``problem`` with ``code``:
+    why its models couldn't be listed. ``installed``: only for the usual ports; null can't be told."""
+    name: str
+    base_url: str
+    models: list[str] = []
+    problem: str | None = None
+    code: str = ""
+    installed: bool | None = None
+
+
+class LocalServersDTO(_DTO):
+    servers: list[LocalServerDTO]
+
+
+class LocalToolTestDTO(_DTO):
+    """The result of the ``local_models.tool_test`` job."""
+    ok: bool
+    code: str = ""
+    reason: str = ""
+
+
+class LocalSavedModelDTO(_DTO):
+    profile: str
+    base_url: str
+    model: str
+    sizes: list[str]
+    context_tokens: int | None = None
+
+
+class LocalSavedModelsDTO(_DTO):
+    models: list[LocalSavedModelDTO]
+
+
+class LocalSetupJobDTO(_DTO):
+    """A background setup or model download; also the payload (``job``) of ``local_models.job`` events."""
+    id: str
+    model: str
+    kind: Literal["setup", "download"]
+    state: Literal["running", "done", "failed"]
+    phase: str
+    file: str | None = None
+    received: int = 0
+    total: int | None = None
+    code: str = ""
+    reason: str = ""
+    cause: str = ""
+    free: int | None = None
+    needed: int | None = None
+
+
+class LocalCurrentJobDTO(_DTO):
+    job: LocalSetupJobDTO | None
+
+
+class LocalOfferDTO(_DTO):
+    id: str
+    model: str
+    custom: bool
+    size: int | None
+
+
+class LocalRefusalDTO(_DTO):
+    code: str
+    reason: str
+
+
+class LocalSizeRoutingDTO(_DTO):
+    routed: bool | None
+    configured: bool | None
+    overridden: bool | None
+
+
+class LocalRuntimeStatusDTO(_DTO):
+    offer: LocalOfferDTO | None
+    refusal: LocalRefusalDTO | None
+    engine: bool | None
+    installed: bool | None
+    size: int | None
+    removable: bool | None
+    running: bool | None
+    memory: int | None
+    routing: dict[str, LocalSizeRoutingDTO]
+    overrides: dict[str, Any] | None
+    job: LocalSetupJobDTO | None
+
+
+class LocalRuntimeModelDTO(_DTO):
+    name: str
+    size: int
+    min_memory_gb: float
+    fits: bool | None
+    installed: bool | None
+    on_disk: int | None
+    in_use: bool | None
+    sizes: list[str]
+    assigned: list[str] | None
+    running: bool | None = None
+    starting: bool | None = None
+    memory: int | None = None
+    agents: int | None = None
+
+
+class LocalRuntimeModelsDTO(_DTO):
+    models: list[LocalRuntimeModelDTO]
+
+
+class LocalRuntimeSettingsDTO(_DTO):
+    """The person's own runtime settings; null is brindle's default."""
+    model_path: Any = None
+    lora_path: Any = None
+    context_tokens: Any = None
+    parallel: Any = None
+    extra: Any = None
+    problem: str | None = None
+
+
+class LocalRemovalPlanDTO(_DTO):
+    """The result of the ``local_models.removal_plan`` job."""
+    id: str
+    size: int
+    files: int

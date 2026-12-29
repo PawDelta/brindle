@@ -21,3 +21,39 @@
 - Setup and removal can span requests. Deduplicate in-flight operations, recheck the confirmed selection and routing before committing, and preserve edits from Agents or the CLI. Return changed state when a confirmation is stale. Use the existing setup and inventory locks.
 - A server can stay running after Turn off, including when another local profile uses it. Refresh recorded status and leave removal blocked until the server stops. Show removal only when eligible files are present and keep the engine’s refusal authoritative at confirmation. Re-read inventory after an error because removal can partially succeed. Model size and logical file bytes are approximate storage information.
 - Surface the actual failure stage and reason. Low free RAM can block setup before any download, including with custom GGUF files. Cover unsupported platform, no fitting bundled model, policy refusal before setup, policy or routing changes during setup, config/read errors, interruption and server start during removal in focused daemon and desktop tests.
+
+## Daemon routes (added)
+
+All under `/v1/local-models`, in `daemon/routes_local_models.py`, behind the daemon's usual guard.
+Typed calls are in `app/src/api/client.ts`; shapes are the `Local*DTO`s. `repo` is optional except
+where noted, and only judges the org's policy and shows that repo's overrides.
+
+| Method and path | Takes | Answers |
+| --- | --- | --- |
+| GET `/servers` | | the usual ports, with `installed` and `code` |
+| POST `/servers/check` | `url`, `confirmed` | server |
+| POST `/servers/tool-test` | `url`, `model`, `confirmed` | job → `LocalToolTestDTO` |
+| GET, POST, DELETE `/saved-servers` | POST `url`, `confirmed`; DELETE `base_url` | kept servers |
+| GET, POST `/saved` | POST `url`, `model`, `sizes`, `repo`, `confirmed`, `context_tokens` | saved models |
+| DELETE `/saved/{profile}` | `?repo=` (required) | |
+| GET `/runtime` | `?repo=&model=` | status |
+| GET `/runtime/models` | | every model with per-model running facts |
+| POST `/runtime/models/{model}/stop` | | `stopped` |
+| GET, PUT `/runtime/settings` | PUT `changes` | settings |
+| GET `/runtime/job` | | `job` or null |
+| POST `/runtime/job/{id}/cancel` | | job |
+| POST `/runtime/setup` | `offer_id`, `model`, `repo` | job |
+| POST `/runtime/download` | `model`, `repo` | job |
+| PUT, DELETE `/runtime/routing` | PUT `offer_id`, `model`, `size`, `repo`; DELETE `size` | |
+| POST `/runtime/removal-plan` | `model` (none: everything) | job → `LocalRemovalPlanDTO` |
+| POST `/runtime/remove` | `plan_id` | |
+
+- The tool test and the removal plan answer 202 (they can outlast a request): `job.done` carries
+  the result, `job.failed` the refusal code.
+- Setup and download progress arrives as `local_models.job` events (`payload.job`); read
+  `/runtime/job` on load.
+- File picker: `pickFile(title, ["gguf"])` in `app/src/api/open.ts` (app only; a browser tab has none).
+- Turn on: the existing `PATCH /v1/config`, scope `user`.
+- Not exposed: which setting is wrong when `settings` refuses. The engine gives a sentence only.
+- `DaemonError` keeps a refusal's code and message, not its extra fields (`host`, `size`, `agents`,
+  `profiles`).

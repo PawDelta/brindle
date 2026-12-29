@@ -166,6 +166,21 @@ def test_tells_apart_why_a_server_cannot_be_used_and_whether_it_is_installed(mon
         assert local_models._installed("Ollama") is None
 
 
+def test_the_app_reaches_it_through_the_daemons_routes(asked, machine):
+    from test_daemon_actions import _send
+
+    code, out = _send("POST", "/v1/local-models/saved-servers", {"url": "http://127.0.0.1:9000"})
+    assert code == 200 and out["models"] == ["a", "b"], out
+    assert _send("GET", "/v1/local-models/saved-servers")[1]["servers"] == [out]
+    code, out = _send("GET", "/v1/local-models/runtime")
+    assert code == 200 and out["offer"]["model"] == runtime.PREFERRED_MODEL and out["refusal"] is None, out
+    # A refusal keeps its code and status, and only a real true confirms another machine.
+    code, out = _send("POST", "/v1/local-models/runtime/job/gone/cancel")
+    assert (code, out["error"]["code"]) == (409, "changed")
+    remote = {"url": "https://models.example.com", "confirmed": "false"}
+    assert _send("POST", "/v1/local-models/servers/check", remote)[0] == 400
+
+
 def test_another_server_is_kept_until_it_and_its_models_are_removed(asked, repo, monkeypatch):
     kept = local_models.save_server("127.0.0.1:9000")
     assert kept.models == ("a", "b")
