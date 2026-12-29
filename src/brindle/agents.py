@@ -8169,11 +8169,10 @@ def start_review(db: DB, caller: Agent | None, ws: Workspace, profile: str | Non
             report = pipeline.review_claim(db, ws)
         if _review_pending(ws.id, request_key, sha, report):
             return None
-        # Naming the reviewer the pending primary already chose asks for that
-        # review. (An automatic pool chooses again after the checks.)
-        if (slot and not second and not _automatic_review_pool(cfg, None)
-                and _review_pending(ws.id, "", sha, report)
-                and _review_request_file(ws.id, "").read_text().split("\n")[4:] == [profile]):
+        # A named request and a primary that chose the same reviewer are one
+        # review, whichever came first. (An automatic pool chooses again later.)
+        if (not second and not _automatic_review_pool(cfg, None)
+                and _review_pending(ws.id, "" if slot else profile, sha, report, profile=profile)):
             return None
         if automatic:
             profile = _review_profile(db, ws, profile, cfg, parent_id=parent_id)
@@ -8258,11 +8257,13 @@ def review_request_matches_model(ws: Workspace, profile: str, request_id: str | 
     return False
 
 
-def _review_pending(workspace_id: str, request_key: str, sha: str | None, report: float | None = None) -> bool:
+def _review_pending(workspace_id: str, request_key: str, sha: str | None, report: float | None = None,
+                    *, profile: str | None = None) -> bool:
     """Find a queued or running helper for this report.
 
     A SHA restricts the match to that commit. Pass None when the helper can
-    follow HEAD within the same report."""
+    follow HEAD within the same report. ``profile`` restricts it to a claim
+    that recorded that reviewer."""
     from brindle import gates
 
     try:
@@ -8272,6 +8273,7 @@ def _review_pending(workspace_id: str, request_key: str, sha: str | None, report
     except (FileNotFoundError, ValueError):
         return False   # no request, or an older helper without commit metadata
     return ((sha is None or commit == sha) and queued_for == report
+            and (profile is None or bound[1:] == [profile])
             and (starting or gates.marked("review-request", request_id)))
 
 

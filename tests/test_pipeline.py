@@ -614,6 +614,23 @@ def test_manual_saving_keeps_the_pending_primary_check(db, repo, monkeypatch, cl
     assert [a.profile for a in started] == [claude]
 
 
+@pytest.mark.variant("the reverse order: a named claim is pending under another key than the primary's")
+def test_a_primary_request_joins_the_pending_named_review(db, repo, monkeypatch):
+    """The reviewer is named first: a primary request that resolves to it is
+    that review, and the sweep keeps its one restart while it is pending."""
+    ws = _reported(db, repo, reviewing_since=time.time())
+    queued = []
+    monkeypatch.setattr(agents, "_detach", queued.append)
+    worker = db.get_agent("w1")
+
+    agents.start_review(db, db.get_agent("boss"), ws, "reviewer")
+    agents.start_review(db, db.get_agent("boss"), ws)
+
+    assert len(queued) == 1
+    assert pipeline.restart_review(db, worker, ws, worker.reviewing_since) is None
+    assert db.get_agent("w1").review_restarted is None
+
+
 def test_unchanged_branch_is_not_reviewed_again(db, tmp_path, monkeypatch):
     from brindle.db import Workspace
 
