@@ -134,6 +134,7 @@ def test_failed_signed_in_photo_read_is_unknown_not_an_empty_photo(db, team, fai
     assert get_photo(db, params, {}) == {"photo": IMAGE}
 
 
+@pytest.mark.variant("the teammate route has its own cache: a failed read there must not be kept as no photo")
 def test_failed_teammate_photo_read_is_not_cached_as_absent(db, team):
     api, _ = team
     api.failure = auth.TransportError("offline")
