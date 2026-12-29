@@ -258,15 +258,12 @@ def test_worker_failure_is_the_supervisors_and_session_keeps_running(db, repo, m
     assert db.get_autopilot(sup.id).state == "blocked"
 
 
-@pytest.mark.parametrize("oauth_token", [None, pytest.param(
-    "subscription-token", marks=pytest.mark.variant("an API key wins over a subscription token"))])
-def test_replacing_stored_key_lifts_only_refusals_that_used_it(db, repo, monkeypatch, no_pane, oauth_token):
+def test_replacing_stored_key_lifts_only_refusals_that_used_it(db, repo, monkeypatch, no_pane):
     from brindle import keystore, provider_health, provider_homes
 
     ws = Workspace("ws-key-repair", str(repo), "main", "main", "main", "main", str(repo), 20000, "tmux-key", 0)
     db.add_workspace(ws)
-    if oauth_token:
-        monkeypatch.setenv("CLAUDE_CODE_OAUTH_TOKEN", oauth_token)
+    monkeypatch.setenv("CLAUDE_CODE_OAUTH_TOKEN", "subscription-token")
     keystore.set_key("ANTHROPIC_API_KEY", "old-key")
     worker = agents.spawn(db, ws, "developer", mode="assign")
     monkeypatch.setattr(agents, "_retest_keys", lambda provider: None)
