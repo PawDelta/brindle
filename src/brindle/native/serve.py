@@ -707,42 +707,48 @@ def _on_managed_model(agent) -> str | None:
     return None
 
 
-def llama_agent_counts(db) -> dict[str, int]:
-    """How many running agents each managed model has of its own."""
+class HostsUnknown(ValueError):
+    """Which hosts the running sessions use can't be told."""
+
+
+def _host_users(db) -> dict[str, set[str]]:
+    """Each local host some running brindle session uses, with the agents that
+    hold it: a native agent on a managed model, and each session root (a chat)
+    for the hosts its repo's native profiles point at. Running: not paused or
+    done, and its window alive or too new to have one. Raises HostsUnknown, or
+    TmuxError, when that can't be told."""
     from brindle import tmux
 
     panes = tmux.list_panes()
     now = time.time()
-    counts: dict[str, int] = {}
+    users: dict[str, set[str]] = {}
+    chats: dict[str, set[str]] = {}     # repo -> the session roots in it
     for a in db.list_agents():
         if (model := _on_managed_model(a)) and _running(a, panes, now):
-            counts[model] = counts.get(model, 0) + 1
-    return counts
-
-
-def hosts_in_use(db) -> set[str]:
-    """The local hosts some running brindle session's native profiles use: a
-    session root (a chat) that isn't paused or done and whose window is
-    alive, or that was started too recently to have one yet."""
-    from brindle import tmux
-
-    panes = tmux.list_panes()
-    now = time.time()
-    repos: set[str] = set()
-    hosts: set[str] = set()
-    for a in db.list_agents():
-        if (model := _on_managed_model(a)) and _running(a, panes, now):
-            hosts.add(_host(llama_base_url(model)))
+            users.setdefault(_host(llama_base_url(model)), set()).add(a.id)
         if a.mode == "interactive" and not a.parent_id and _running(a, panes, now):
             ws = db.get_workspace(a.workspace_id)
             if ws:
-                repos.add(ws.repo_root)
-    for repo in repos:
+                chats.setdefault(ws.repo_root, set()).add(a.id)
+    for repo, ids in chats.items():
         try:
-            hosts.update(s.host for s in local_servers(repo))
+            servers = local_servers(repo)
         except (OSError, ValueError):
-            continue
-    return hosts
+            raise HostsUnknown(f"could not read the agents of {repo}") from None
+        for server in servers:
+            users.setdefault(server.host, set()).update(ids)
+    return users
+
+
+def llama_agent_counts(db) -> dict[str, int]:
+    """How many running agents hold each managed model: what a stop is refused for."""
+    users = _host_users(db)
+    return {model: len(users.get(_host(llama_base_url(model)), ())) for model in runtime.MODEL_PORTS}
+
+
+def hosts_in_use(db) -> set[str]:
+    """The local hosts some running brindle session uses (:func:`_host_users`)."""
+    return set(_host_users(db))
 
 
 def stop_unused(db, grace: float = 5.0) -> list[str]:
@@ -753,7 +759,7 @@ def stop_unused(db, grace: float = 5.0) -> list[str]:
     try:
         with filelock.locked(_server_lock(), blocking=False), ExitStack() as locks:
             return _stop_unused(db, grace, locks)
-    except BlockingIOError:
+    except (BlockingIOError, HostsUnknown):     # unknown use: every server stays
         return []
 
 
@@ -782,7 +788,7 @@ def _stop_unused(db, grace: float, locks: ExitStack, *, only: str | None = None,
     if not records:
         return []
     in_use = hosts_in_use(db)
-    unknown = (OSError, subprocess.SubprocessError)
+    unknown = (OSError, subprocess.SubprocessError, HostsUnknown)
     lines = []
     for host, (pid, birth) in list(records.items()):
         if host in in_use or only not in (None, host):

@@ -12,7 +12,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from brindle import airgap, cascade, config, local_setup, model_availability, profiles, worker_models
+from brindle import airgap, cascade, config, local_setup, model_availability, profiles, tmux, worker_models
 from brindle.db import Agent, Workspace
 from brindle.native import client, local_models, manage, runner, runtime, serve
 from brindle.pro import team_policy
@@ -530,6 +530,95 @@ def test_a_running_model_is_reported_and_stopped_only_once_unused(repo, db, mach
     assert local_models.stop_model(db, used) and stopped == [pids[used]]
     assert not local_models.stop_model(db, used)
     assert set(serve.started_servers().values()) == {pids[loading]}     # the other one is left alone
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="The managed runtime installs on macOS")
+def test_a_chat_routed_to_a_model_holds_it_and_unknown_use_stops_nothing(repo, db, machine, monkeypatch):
+    model = runtime.PREFERRED_MODEL
+    host = serve.llama_base_url(model).removesuffix("/v1")
+    monkeypatch.setattr("brindle.procs.birth_of", lambda pid, **kw: "born")
+    serve.record_started(host, 4101)
+    stopped = []
+    monkeypatch.setattr(runner, "llama_status", lambda endpoint, seconds: (True, True))
+    monkeypatch.setattr("brindle.check_share.process_memory", lambda: {})
+    monkeypatch.setattr(serve, "_is_llama_server", lambda pid: True)
+    monkeypatch.setattr(serve, "_stop_group", lambda pid, birth, grace: stopped.append(pid) or True)
+    monkeypatch.setattr("brindle.tmux.list_panes", lambda: {})
+    monkeypatch.setattr(serve, "local_servers", lambda root: [serve.Server(host)])
+    db.add_workspace(Workspace("ws000001", str(repo), "proj", "root", "main", None, str(repo), None,
+                               "brindle-test-proj", time.time()))
+    db.add_agent(Agent("chat0001", "ws000001", "supervisor", "claude", None, "interactive", "working", "", None,
+                       time.time()))
+    agents_on = lambda: next(m.agents for m in local_models.runtime_models(db) if m.name == model)
+    assert agents_on() == 1 and refused(local_models.stop_model, db, model) == "in_use"
+
+    def unreadable(*args):
+        raise OSError("denied")
+
+    def no_panes():
+        raise tmux.PanesUnknown("no answer", {})
+
+    for target, name, fails in ((serve, "local_servers", unreadable), (tmux, "list_panes", no_panes)):
+        with monkeypatch.context() as broken:
+            broken.setattr(target, name, fails)
+            assert agents_on() is None and refused(local_models.stop_model, db, model) == "unreadable"
+    monkeypatch.setattr(serve, "local_servers", unreadable)
+    assert serve.stop_unused(db) == []
+    assert stopped == [] and serve.started_servers()
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="The managed runtime installs on macOS")
+def test_a_cancel_holds_through_the_final_check_and_is_refused_once_installing(repo, tiny, monkeypatch):
+    payload, part = tiny
+    dest = part.with_name(runtime.MODELS["test-model"].files[0].name)
+    queued, refusals = [], []
+    monkeypatch.setattr(runtime.urllib.request, "urlopen", lambda *a, **kw: _Body(payload))
+    matches, replace = runtime._matches, runtime.private_file.replace
+
+    def cancel_while_verifying(path, *args, **kw):
+        if path == part and part.exists():
+            local_models.cancel_job(job.id)
+        return matches(path, *args, **kw)
+
+    monkeypatch.setattr(runtime, "_matches", cancel_while_verifying)
+    job = local_models.start_download(str(repo), "test-model", background=queued.append)
+    queued.pop()()
+    assert local_models.setup_job().code == "cancelled" and part.exists() and not dest.exists()
+
+    def cancel_while_installing(source, target):
+        if source == part:
+            refusals.append(refused(local_models.cancel_job, job.id))
+        replace(source, target)
+
+    monkeypatch.setattr(runtime, "_matches", matches)
+    monkeypatch.setattr(runtime.private_file, "replace", cancel_while_installing)
+    job = local_models.start_download(str(repo), "test-model", background=queued.append)
+    queued.pop()()
+    assert refusals == ["not_cancellable"] and local_models.setup_job().state == "done" and dest.exists()
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="The managed runtime installs on macOS")
+@pytest.mark.parametrize("held", [
+    None,
+    pytest.param(b"x", marks=pytest.mark.variant("a right-sized file that fails its checksum is fetched whole")),
+])
+def test_no_fetch_starts_without_room_for_it(tiny, monkeypatch, held):
+    """None: the engine, whose size only the server tells."""
+    payload, part = tiny
+    folder = part.parent
+    folder.mkdir(parents=True)
+    monkeypatch.setattr("brindle.disk.free_bytes", lambda path: len(payload) - 1)
+    response = _Body(payload)
+    response.headers = {"Content-Length": str(len(payload))}
+    monkeypatch.setattr(runtime.urllib.request, "urlopen", lambda *a, **kw: response)
+    with pytest.raises(runtime.DownloadError) as caught:
+        if held is None:
+            runtime._download("https://example.com/engine", folder / "engine", "0" * 64, print)
+        else:
+            (folder / "model.gguf").write_bytes(held * len(payload))
+            runtime.ensure_model("test-model")
+    assert (caught.value.cause, caught.value.needed) == ("disk_full", len(payload))
+    assert not list(folder.glob("*.part"))
 
 
 def _download_fails(cause, monkeypatch, payload):

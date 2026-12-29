@@ -41,7 +41,7 @@ from urllib.parse import urlsplit
 
 from brindle import (
     agents, airgap, config, filelock, local_setup, model_availability, private_file, profiles, providers, spawn,
-    worker_models,
+    tmux, worker_models,
 )
 from brindle.native import client, manage, route, runtime, serve
 from brindle.pro import team_policy
@@ -570,7 +570,7 @@ class RuntimeModel:
     running: bool | None = None     # its server runs, or may
     starting: bool | None = None    # it is being set up, or its server is still loading
     memory: int | None = None       # resident bytes its server holds
-    agents: int | None = None       # running agents of its own; None too without a database
+    agents: int | None = None       # running agents that hold it; None too without a database
 
 
 @dataclass(frozen=True)
@@ -586,7 +586,7 @@ _LOCK = threading.Lock()        # guards the three below
 _job: SetupJob | None = None
 _cancelled: str | None = None   # the id of the job the person asked to stop
 _removal: tuple[str, manage.Removal] | None = None
-_UNTOLD = (OSError, ValueError, subprocess.SubprocessError, spawn.Busy)
+_UNTOLD = (OSError, ValueError, subprocess.SubprocessError, spawn.Busy, tmux.TmuxError)
 
 
 class _Cancelled(Exception):
@@ -760,7 +760,7 @@ def stop_model(db, model: str) -> bool:
                                agents=serve.llama_agent_counts(db).get(model, 0))
     except BlockingIOError:
         raise ServiceError("busy", "A local model is being loaded or removed. Try again once it has.", 409) from None
-    except (OSError, ValueError, subprocess.SubprocessError):
+    except _UNTOLD:
         raise ServiceError("unreadable", "Could not tell what is running, so nothing was stopped.", 409) from None
     if outcome == "unknown":
         raise ServiceError("not_stopped", "brindle couldn't stop this model's server.", 409)
@@ -950,8 +950,9 @@ def cancel_job(job_id: str) -> SetupJob:
         job = _job
         if job is None or job.id != job_id or job.state != "running":
             raise ServiceError("changed", "That download has already ended.", 409)
-        if job.phase == "launch":
-            raise ServiceError("not_cancellable", "The model is already starting. Stop it once it has.", 409)
+        # From these reports on, what was asked for is being put in place.
+        if job.phase in ("install", "launch"):
+            raise ServiceError("not_cancellable", "This step can't be stopped. It will finish shortly.", 409)
         _cancelled = job_id
     return job
 

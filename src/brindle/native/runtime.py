@@ -313,7 +313,8 @@ def _display_size(size: int) -> str:
 @dataclass(frozen=True)
 class Progress:
     """Where setup is, for a caller that draws it. ``total`` is None when the size
-    is unknown or the phase isn't a download."""
+    is unknown or the phase isn't a download. ``install`` and ``launch`` are
+    reported before what they name is done: a caller can still stop it there."""
     phase: str                  # prepare | download | verify | install | launch
     file: str | None = None
     received: int = 0           # bytes of ``file`` on disk, a resumed part included
@@ -335,6 +336,27 @@ class DownloadError(RuntimeError):
 
 def _unreported(progress: Progress) -> None:
     pass
+
+
+def _held(part: Path) -> int:
+    try:
+        return part.stat().st_size
+    except FileNotFoundError:
+        return 0
+
+
+def _require_free(folder: Path, needed: int, what: str) -> None:
+    from brindle import disk
+
+    if needed > 0 and needed > (free := disk.free_bytes(folder)):
+        raise DownloadError(f"Not enough free disk space for {what}: {_display_size(needed)} to download, "
+                            f"{_display_size(free)} free", "disk_full", free=free, needed=needed)
+
+
+def _require_room(part: Path, total: int, name: str) -> None:
+    """Room for the rest of a file of ``total`` bytes, what ``part`` holds counted:
+    it is appended to, or emptied first."""
+    _require_free(part.parent, total - _held(part), name)
 
 
 def _receive(url: str, part: Path, offset: int, size: int | None, say: Callable[[str], None],
@@ -359,6 +381,8 @@ def _receive(url: str, part: Path, offset: int, size: int | None, say: Callable[
         else:
             raise RuntimeError(f"Unexpected download status for {part.name}")
 
+        if expected is not None:
+            _require_room(part, expected, name)
         flags = os.O_WRONLY | os.O_CREAT
         if offset:
             flags |= os.O_APPEND
@@ -395,8 +419,10 @@ def _download(url: str, dest: Path, sha256: str, say: Callable[[str], None],
     if dest.exists() or part.exists():
         progress(Progress("verify", dest.name))     # hashing what an earlier setup left can take a while
     if _matches(dest, sha256, size, cached=True):
+        progress(Progress("install", dest.name))
         return
     if _matches(part, sha256, size):
+        progress(Progress("install", dest.name))
         private_file.replace(part, dest)
         return
     offset = part.stat().st_size if part.exists() else 0
@@ -404,6 +430,7 @@ def _download(url: str, dest: Path, sha256: str, say: Callable[[str], None],
         part.unlink(missing_ok=True)
         offset = 0
 
+    progress(Progress("download", dest.name, offset, size))
     say(f"Downloading {dest.name}")
     try:
         try:
@@ -421,6 +448,7 @@ def _download(url: str, dest: Path, sha256: str, say: Callable[[str], None],
     if not _matches(part, sha256, size):
         part.unlink()
         raise DownloadError(f"Checksum mismatch for {dest.name}", "checksum")
+    progress(Progress("install", dest.name))
     private_file.replace(part, dest)
 
 
@@ -550,34 +578,25 @@ def ensure_engine(say: Callable[[str], None] = print, progress: OnProgress = _un
 
 
 def _missing(path: Path, item: ModelFile) -> int:
-    """Bytes of ``item`` still to fetch. A file of the right size counts as here."""
-    part = path.with_name(f"{path.name}.{item.sha256}.part")
-    for found in (path, part):
-        try:
-            size = found.stat().st_size
-        except FileNotFoundError:
-            continue
-        if size == item.size:
-            return 0
-        if found == part and size < item.size:
-            return item.size - size
-    return item.size
+    """Bytes the disk still has to take for ``item``: none once verified, else what
+    its part doesn't hold already."""
+    if _matches(path, item.sha256, item.size, cached=True):
+        return 0
+    return max(0, item.size - _held(path.with_name(f"{path.name}.{item.sha256}.part")))
 
 
 def ensure_model(name: str, say: Callable[[str], None] = print, progress: OnProgress = _unreported) -> Path:
     """Download (resuming) and verify model ``name`` if needed. Raises on failure,
     before fetching anything when the disk has no room for the rest of it."""
-    from brindle import disk
-
     _require_platform()
     spec = MODELS[name]
     folder = _model_dir(spec)
     private_file.make_dir(folder)
     with filelock.locked(folder / ".install.lock"):
-        needed = sum(_missing(folder / item.name, item) for item in spec.files)
-        if needed and needed > (free := disk.free_bytes(folder)):
-            raise DownloadError(f"Not enough free disk space for {name}: {_display_size(needed)} to download, "
-                                f"{_display_size(free)} free", "disk_full", free=free, needed=needed)
+        for item in spec.files:
+            if (folder / item.name).exists():
+                progress(Progress("verify", item.name))     # hashing it can take a while
+        _require_free(folder, sum(_missing(folder / item.name, item) for item in spec.files), name)
         for item in spec.files:
             url = f"https://huggingface.co/{spec.repo}/resolve/{spec.revision}/{item.name}"
             path = folder / item.name

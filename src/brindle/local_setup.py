@@ -486,6 +486,8 @@ def setup_runtime(
                 return _fallback(model, changed, "changed")
         except (OSError, ValueError):
             return _fallback(model, changed, "changed")
+        if progress is not None:
+            progress(runtime.Progress("launch"))    # the last chance to stop, though nothing is left to do
         return _ready(model)
     if served is False:
         return _fallback(model, f"The running llama-server does not serve the selected configuration for {model}",
