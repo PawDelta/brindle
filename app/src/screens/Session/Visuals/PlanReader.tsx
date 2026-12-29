@@ -1993,7 +1993,7 @@ function DesignDocBody({ source, author, teammate: receivedTeammate, plan: recei
   const asBuiltClient = !teammate && receivedPlan.state !== "taken" && client?.comparePlan && client.choosePlanDifferences && client.updatePlanAsBuilt
     && client.planAsBuiltChanges && client.approvePlanAsBuilt ? (client as PlanAsBuiltClient) : undefined;
   // An updated plan waits on the person: its actions are in the bottom bar.
-  const asBuiltWaits = !!asBuiltClient && !readOnly && receivedPlan.comparison?.state === "proposed" && receivedPlan.comparison.version === receivedPlan.version?.version;
+  const asBuiltWaits = !!asBuiltClient && !readOnly && !historical && receivedPlan.comparison?.state === "proposed" && receivedPlan.comparison.version === receivedPlan.version?.version;
   const asBuiltActions = asBuiltWaits && <div ref={setAsBuiltHost} className="contents" />;
   const backToSession = chrome?.onSession && <button type="button" className={button} onClick={chrome.onSession}>Back to the session</button>;
   const asBuilt = <>

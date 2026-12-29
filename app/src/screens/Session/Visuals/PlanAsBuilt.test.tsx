@@ -118,20 +118,29 @@ describe("simpler flow", () => {
     const pending = new Promise<DocRevisionComparison>((_, reject) => { failRead = reject; });
     let ready = ids.length === 1;
     const client = { visuals: async () => [visual], markVisualRead: async () => {}, plan: async () => shown, startPlanDraft: reply, discardPlanDraft: reply,
+      planHistory: async () => ({ events: [{ id: "r1", kind: "revision", actor: "supervisor", at: 1, rev: 1, version: null }] }),
+      planRevisionChanges: async () => ({ revision: { ...revision, rev: 1 }, previous: null, changes: [] }),
       comparePlan: reply, choosePlanDifferences: reply, updatePlanAsBuilt: reply, planAsBuiltChanges: async () => ready ? { revision, previous: revision, changes: [] } : pending,
       approvePlanAsBuilt: async (...args: unknown[]) => { approved.push(args); return versionReply(shown); } } as unknown as Parameters<typeof PlanReader>[0]["client"];
     let returned = false;
     render(<PlanReader client={client} visual={visual} onBack={() => { returned = true; }} onChanged={() => {}} />);
     const footer = within(await screen.findByTestId("plan-verdict"));
-    if (!ready) {
-      await press(footer.getByRole("button"));
-      expect(returned).toBe(true);
+    const checkBack = async () => {
       returned = false;
-      await act(async () => failRead(new Error("unavailable")));
       await press(footer.getByRole("button"));
       expect(returned).toBe(true);
+    };
+    if (!ready) {
+      await checkBack();
+      await act(async () => failRead(new Error("unavailable")));
+      await checkBack();
       ready = true;
       await press(screen.getByTestId("plan-as-built-reread"));
+      await screen.findByTestId("plan-as-built-changes");
+      await press(screen.getByTestId("plan-rev"));
+      expect(screen.queryByTestId("plan-page")).toBeNull();
+      await checkBack();
+      await press(screen.getByTestId("plan-rev"));
     }
     await screen.findByTestId("plan-as-built-changes");
     await press(within(screen.getByTestId("plan-verdict")).getByTestId("plan-as-built-approve"));
