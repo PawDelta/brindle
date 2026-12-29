@@ -458,7 +458,12 @@ def confirmed_airgap(ws, *, session: bool = False) -> bool:
     sha = read("rev-parse", "--verify", f"{branch}^{{commit}}").strip()
     if not read("ls-tree", sha, "--", path).strip():    # none committed there
         return False
-    return bool(_read_json(Path(path), read("show", f"{sha}:{path}")).get("airgap"))
+    on = bool(_read_json(Path(path), read("show", f"{sha}:{path}")).get("airgap"))
+    if on:    # as load_repo_config does: it holds for the rest of the process
+        from brindle import airgap
+
+        airgap.arm()
+    return on
 
 
 def config_root(path: str | Path) -> Path:

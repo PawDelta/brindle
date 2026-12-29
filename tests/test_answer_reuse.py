@@ -44,6 +44,23 @@ def test_a_repos_air_gap_applies_before_the_first_answer_is_judged(db, repo, mon
     assert db.get_autopilot(boss.id).question == RELATED   # the person is asked
 
 
+def test_a_committed_only_air_gap_holds_for_later_asks_in_the_process(db, repo, monkeypatch, session, judge):
+    monkeypatch.setattr(airgap, "_armed", False)   # loading a config arms the whole process: put back after
+    shared = repo / ".brindle" / "config.json"
+    shared.parent.mkdir(exist_ok=True)
+    shared.write_text('{"airgap": true}', encoding="utf-8")
+    sh("git add -f .brindle/config.json && git commit -qm airgap", repo)
+    session("boss")   # its branch keeps the setting, which the checkout then drops
+    sh("git rm -q .brindle/config.json && git commit -qm off", repo)
+    knowledge.remember_answer(db, knowledge.repo_key(repo), QUESTION, "SQLite", choice=True, whole=True)
+    monkeypatch.setattr(airgap, "_armed", False)   # not by the setup above
+
+    assert mcp_server.need_user(RELATED, choice=True).startswith("Noted")
+    session("later")   # a workspace whose own config has no air gap
+    assert mcp_server.need_user(RELATED, choice=True).startswith("Noted")
+    assert judge.read == []
+
+
 @pytest.mark.parametrize("how", [
     pytest.param("inbox", marks=pytest.mark.variant("masked while being kept, after the Inbox delivered it whole")),
     pytest.param("native", marks=pytest.mark.variant("native mail is masked when queued, before it is kept")),
