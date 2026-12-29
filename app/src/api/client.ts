@@ -1771,6 +1771,8 @@ export interface Cost {
   by_model: Record<string, CostBucket>;
 }
 
+export type SessionTokenSaving = SessionTokenSavingDTO & { manual?: boolean };
+
 /* One quota window a provider reports (quota.Window): percent used, when it
    resets (epoch seconds), its length in minutes. `name` and `short` are the
    window's words ("5-hour", "5h"), or for a one-model cap its model's name
@@ -4087,12 +4089,25 @@ export class DaemonClient {
     return this.put<AgentsDoctorDTO>(`/agents/doctor?${params}`, finding);
   }
 
-  sessionTokenSaving(root: string) {
-    return this.get<SessionTokenSavingDTO>(`/sessions/${encodeURIComponent(root)}/token-saving`);
+  // A different session may open before a global change settles.
+  private savingWrite?: Promise<unknown>;
+
+  async sessionTokenSaving(root: string) {
+    if (this.savingWrite) await this.savingWrite.catch(() => {});
+    return this.get<SessionTokenSaving>(`/sessions/${encodeURIComponent(root)}/token-saving`);
   }
 
-  putSessionTokenSaving(root: string, enabled: boolean) {
-    return this.put<SessionTokenSavingDTO>(`/sessions/${encodeURIComponent(root)}/token-saving`, { enabled });
+  async putSessionTokenSaving(root: string, enabled: boolean, manual?: boolean) {
+    const write = this.put<SessionTokenSaving>(
+      `/sessions/${encodeURIComponent(root)}/token-saving`,
+      manual === undefined ? { enabled } : { enabled: true, manual },
+    );
+    this.savingWrite = write;
+    try {
+      return await write;
+    } finally {
+      if (this.savingWrite === write) this.savingWrite = undefined;
+    }
   }
 
   /* What routing aims for in the repo, with the preview at that point. */

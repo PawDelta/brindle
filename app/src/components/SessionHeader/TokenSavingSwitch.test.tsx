@@ -1,5 +1,5 @@
 import { connectDaemon, inTestContext } from "../../test/harness";
-import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it } from "vitest";
 import type { SessionDTO } from "../../api/schema";
 import { SessionScreen } from "../../screens/Session/SessionScreen";
@@ -13,14 +13,19 @@ const session: SessionDTO = { id: "sup1", workspace_id: "proj", profile: "superv
 
 /* The session screen showing `agent`; `leave` closes it, `open` comes back to another of its views. */
 function mount(low: boolean) {
-  const daemon = new FakeDaemon({ repos: [{ repo_root: REPO, name: "proj" }], sessions: [session], workspaces: [root, worker] });
+  const [supervisor] = root.agents!;
+  const daemon = new FakeDaemon({
+    repos: [{ repo_root: REPO, name: "proj" }],
+    sessions: [session, { ...session, id: "sup2" }],
+    workspaces: [{ ...root, agents: [supervisor, { ...supervisor, id: "sup2" }] }, worker],
+  });
   daemon.tokenSaving.set("sup1", { enabled: true, low });
   const client = daemon.client();
   const { store, sync } = connectDaemon(daemon, client);
   // As in the app, a usage provider wraps the screen: each new reading makes the switch read again.
   const open = (agent: string) => render(inTestContext(
     <UsageProvider client={client}>
-      <SessionScreen client={client} root="sup1" repo={REPO} refresh={sync.refresh} store={store} agent={agent} sheet={null} onSelect={() => {}} />
+      <SessionScreen client={client} root={agent === "w1" ? "sup1" : agent} repo={REPO} refresh={sync.refresh} store={store} agent={agent} sheet={null} onSelect={() => {}} />
     </UsageProvider>,
     { client, store }, { daemon: true, sessions: true, views: null },
   )).unmount;
@@ -30,8 +35,34 @@ function mount(low: boolean) {
 const reads = (daemon: FakeDaemon) => daemon.requests.filter((r) => r.method === "GET" && r.path.endsWith("/token-saving"));
 
 describe("session token saving switch", () => {
-  it("is absent while no subscription is running low", async () => {
+  it("shares manual saving below the threshold without changing session opt-outs", async () => {
     const { daemon, sync, open } = mount(false);
+    daemon.tokenSaving.set("sup1", { enabled: false, low: false });
+    const leave = open("sup1");
+    const control = await screen.findByRole("switch");
+    expect(control.getAttribute("aria-checked")).toBe("false");
+    fireEvent.click(control);
+    await waitFor(() => expect(control.getAttribute("aria-checked")).toBe("true"));
+    expect(daemon.tokenSaving.get("sup1")?.enabled).toBe(false);
+    leave();
+    const leaveOther = open("sup2");
+    const other = await screen.findByRole("switch");
+    expect(other.getAttribute("aria-checked")).toBe("true");
+    let finish!: () => void;
+    daemon.holdSaving = new Promise<void>((resolve) => { finish = resolve; });
+    fireEvent.click(other);
+    leaveOther();
+    await act(async () => { open("sup1"); });
+    expect(screen.queryByRole("switch")).toBeNull();
+    await act(async () => { finish(); });
+    expect((await screen.findByRole("switch")).getAttribute("aria-checked")).toBe("false");
+    expect(daemon.manualSaving).toBe(false);
+    sync.stop();
+  });
+
+  it("is absent on older daemons while no subscription is running low", async () => {
+    const { daemon, sync, open } = mount(false);
+    daemon.manualSaving = undefined;
     open("sup1");
     await waitFor(() => expect(reads(daemon).length).toBeGreaterThan(0));
     await screen.findByTestId("session-bar");
@@ -41,6 +72,7 @@ describe("session token saving switch", () => {
 
   it("stays off after leaving and coming back through a worker's view", async () => {
     const { daemon, sync, open } = mount(true);
+    daemon.manualSaving = undefined;
     const leave = open("sup1");
     const on = await screen.findByRole("switch", { name: "Token saving for this session" });
     expect(on.getAttribute("aria-checked")).toBe("true");
@@ -57,13 +89,14 @@ describe("session token saving switch", () => {
   it("comes back on with the next usage reading once the reset has passed", async () => {
     const { daemon, sync, open } = mount(true);
     open("sup1");
-    fireEvent.click(await screen.findByRole("switch", { name: "Token saving for this session" }));
-    await waitFor(() => expect(screen.getByRole("switch").dataset.state).toBe("off"));
+    const auto = await screen.findByRole("switch", { name: "Token saving for this session" });
+    fireEvent.click(auto);
+    await waitFor(() => expect(auto.dataset.state).toBe("off"));
     daemon.tokenSaving.set("sup1", { enabled: true, low: true });   // the engine's off choice expired at the reset
     const before = reads(daemon).length;
     fireEvent.focus(window);
     await waitFor(() => expect(reads(daemon).length).toBeGreaterThan(before));
-    await waitFor(() => expect(screen.getByRole("switch").dataset.state).toBe("on"));
+    await waitFor(() => expect(auto.dataset.state).toBe("on"));
     sync.stop();
   });
 });
