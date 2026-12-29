@@ -77,7 +77,7 @@ export function LocalModels({ client, repo }: { client: DaemonClient; repo?: str
   }, [reload, store]);
 
   const run = async (action: () => Promise<unknown>) => {
-    if (acting.current) return;
+    if (acting.current || planning.current) return;
     acting.current = true; setPending(true); setError(null);
     try { await action(); } catch (e) { setError(message(e)); }
     finally { await reload(); acting.current = false; setPending(false); }
