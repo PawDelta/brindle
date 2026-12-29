@@ -351,8 +351,13 @@ describe("the Inbox queue", () => {
   });
 
   it("lists a session brindle paused as stopped work, saying why, with no way to clear it", async () => {
-    mount([review, { ...asked, kind: "paused", reason: "paused", detail: "Over budget: $5 of $5 spent" }]);
+    const { onOpen } = mount([review, { ...asked, kind: "paused", reason: "paused", detail: "Over budget: $5 of $5 spent" }]);
     await opened("paused");
+    // The open row has one way to its session: the text link, with no button beside it.
+    const link = await within(row("paused")).findByTestId("open-session");
+    expect(within(within(row("paused")).getByTestId("row-body")).getAllByRole("button")).toEqual([link]);
+    fireEvent.click(link);
+    expect(onOpen).toHaveBeenLastCalledWith("sup1", REPO, "sup1");
     const waiting = screen.getByTestId("inbox-waiting");
     expect(within(waiting).getAllByTestId("inbox-row").map((r) => r.dataset.kind)).toEqual(["paused", "review_requested"]);
     expect(waiting.textContent).toContain("Over budget: $5 of $5 spent");
@@ -417,12 +422,17 @@ describe("the Inbox queue", () => {
 
   it("question card shows its source and full prompt without a loaded session", async () => {
     const detail = "Before deploying the production cache in both regions, which storage backend should we use?";
-    mount([{ ...asked, detail, root_id: "sup1", session_title: "Release", session_repo: "/work/catalog",
+    const { onOpen } = mount([{ ...asked, detail, root_id: "sup1", session_title: "Release", session_repo: "/work/catalog",
       session_goal: "Ship the cache", worker_name: "developer", worker_task: "Choose storage" }],
       { sessions: [], workspaces: [] });
     const question = await opened("question");
     for (const part of [detail, "Release", "developer"])
       expect(question.textContent).toContain(part);
+    // No crumb line repeating where it came from.
+    for (const crumb of ["catalog", "Ship the cache", "Choose storage"])
+      expect(question.textContent).not.toContain(crumb);
+    fireEvent.click(within(question).getByTestId("open-session"));
+    expect(onOpen).toHaveBeenLastCalledWith("sup1", "/work/catalog", "sup1");
   });
 
   it("answers a menu question with one key press", async () => {
