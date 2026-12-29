@@ -323,10 +323,12 @@ def replacement(db: DB, agent: Agent, ws: Workspace, after: list[str], *, provid
     # The budgets a fresh assign by its supervisor would be held to (task, goal, month, the org's).
     gate = budget.Gate(db, cfg, ws.repo_root, agent.parent_id)
     pin = provider or session_switch.routing_pin(db, agent.parent_id)
-    return cascade.workers(cfg, ws.repo_root, tier, gate=gate, after=after, policy=refusal, agent=agent.agent,
-                           availability=role_availability if agent.agent else None,
-                           defer=autopilot.manual_saving(db, ws.repo_root, resolved.get),
-                           **({"provider": pin} if pin else {})).first
+    defer = None if autopilot.tier_locked(cfg, tier, agent.agent) \
+        else autopilot.manual_saving(db, ws.repo_root, resolved.get)
+    found = cascade.workers(cfg, ws.repo_root, tier, gate=gate, after=after, policy=refusal, agent=agent.agent,
+                            availability=role_availability if agent.agent else None, full=defer is not None,
+                            **({"provider": pin} if pin else {}))
+    return next(iter(found.saving(defer)), None)
 
 
 def _tier(agent: Agent, cfg, ws: Workspace) -> str:

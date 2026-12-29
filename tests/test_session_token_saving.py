@@ -120,8 +120,6 @@ def test_manual_saving_keeps_the_default_agent(db, repo, routing):
 
 
 @pytest.mark.parametrize("default,requested,milestone,expected", [
-    pytest.param("developer", None, None, (SAVING, "developer"), id="default-role", marks=pytest.mark.variant(
-        "a forecast moving an unsized default role must keep who does the task, as the manual switch does")),
     pytest.param(NORMAL, "qa", None, (SAVING, "qa"), id="named-role", marks=pytest.mark.variant(
         "a role named without a size chose no model, so it saves and keeps its instructions")),
     pytest.param(NORMAL, None, "qa", (SAVING, "qa"), id="milestone-role", marks=pytest.mark.variant(
@@ -131,7 +129,7 @@ def test_manual_saving_keeps_the_default_agent(db, repo, routing):
     pytest.param("developer", NORMAL, None, (NORMAL, None), id="named-model", marks=pytest.mark.variant(
         "a model named without a size is an explicit choice")),
 ])
-def test_saving_moves_unsized_roles_but_not_chosen_models(db, repo, routing, default, requested, milestone, expected):
+def test_manual_saving_moves_unsized_roles_but_not_chosen_models(db, repo, routing, default, requested, milestone, expected):
     pick, _, _, shortfall = routing
     config = repo / ".brindle" / "config.json"
     config.write_text(json.dumps({**json.loads(config.read_text()), "default_agent": default}))
@@ -141,17 +139,18 @@ def test_saving_moves_unsized_roles_but_not_chosen_models(db, repo, routing, def
     if milestone:
         autopilot.set_goal(db, "first", "Goal", [("A", "true", None, milestone)])
 
+    shortfall[0] = False
+    pick.used["claude"] = 40
+
     def chosen():
         decision: dict = {}
         name, _ = autopilot.choose_profile(db, "first", str(repo), requested, task="Implement a feature",
                                            decision=decision)
         return name, decision["agent"]
 
-    assert chosen() == expected     # the plan is forecast to run short
-    shortfall[0] = False
-    pick.used["claude"] = 40
+    assert chosen() == (requested or milestone or default, None)
     db.set_manual_token_saving(True)
-    assert chosen() == expected     # the person's own switch
+    assert chosen() == expected
 
 
 @pytest.mark.variant("turning saving off then on must change new picks without rewriting existing agents")
