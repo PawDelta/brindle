@@ -21,7 +21,7 @@
 import { useEffect, useLayoutEffect, useMemo, useReducer, useRef, useState, type FormEvent, type ReactNode, type RefObject } from "react";
 import type { DaemonClient, LibraryPerson } from "../../api/client";
 import { providerLabel } from "../../api/providers";
-import { isNotice, offerOf } from "../../components/ProviderSwitch/ProviderSwitch";
+import { isNotice, offerOf, offerTargets, resetLine } from "../../components/ProviderSwitch/ProviderSwitch";
 import { CHAT_CHANGED } from "../../api/events";
 import type { OpenUrl } from "../../api/open";
 import type { InboxItemDTO, PersonDTO, PlanThreadDTO, SharedDesignDTO } from "../../api/schema";
@@ -184,7 +184,7 @@ function titleText(row: Row): string {
     case "provider_switch_back": {
       if (isNotice(item)) return describeItem(item);
       const offer = offerOf(item);
-      return `Move this work ${offer.kind === "back" ? "back " : ""}to ${offer.toProvider.split("+").map(providerLabel).join(" and ")}?`;
+      return `Move this work ${offer.kind === "back" ? "back " : ""}to ${offerTargets(offer)}?`;
     }
     case "setup":
       return item.fix === "codex_hook_trust" ? "Let Codex trust brindle's hook" : describeItem(item);
@@ -406,8 +406,11 @@ function aboutOf(row: Row, ctx: QueueContext): ReactNode[] {
     case "plan_paused":
       return [];
     case "provider_switch":
-    case "provider_switch_back":
-      return isNotice(item) ? [] : [`${providerLabel(offerOf(item).fromProvider)} is near its limit`];
+    case "provider_switch_back": {
+      if (isNotice(item)) return [];
+      const offer = offerOf(item);
+      return [offer.kind === "back" ? `${offerTargets(offer)} has quota again` : resetLine(offer)];
+    }
     case "org_blocked":
       return ["set by your organization"];
     case "plan_offer":

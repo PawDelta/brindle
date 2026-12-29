@@ -1996,6 +1996,7 @@ export interface InboxItemDTO {
   inbox_group?: string | null;
   item_key?: string | null;
   kind: string;
+  limited_until?: number | null;
   media_offer?: MediaOfferDTO | null;
   media_stories?: MediaStoryDTO[] | null;
   merged?: number | null;

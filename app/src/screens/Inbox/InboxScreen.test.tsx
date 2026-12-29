@@ -223,6 +223,19 @@ describe("inbox", () => {
     vi.restoreAllMocks();
   });
 
+  it.each([
+    ["provider_switch", "claude → opencode · billed per token: opencode", "has no known reset"],
+    ["provider_switch_back", "opencode → claude", "has quota again"],
+  ])("a %s offer's row says what it costs and why it is offered", async (kind, detail, why) => {
+    const offer: InboxItemDTO = { kind, reason: "Switch provider or choose Not now", detail, agent_id: "sup1", workspace_id: "proj", root_id: "sup1", request_id: "sw1" };
+    const { sync } = mount(new FakeDaemon({ sessions: [session], workspaces: [root, worker], inbox: [offer] }));
+    await waitFor(() => expect(card(kind)).toBeTruthy());
+    const summary = within(card(kind)).getByTestId("row-summary").textContent;
+    expect(summary).toContain(why);
+    expect(summary?.includes("billed per token")).toBe(detail.includes("billed per token"));
+    sync.stop();
+  });
+
   it("shows one limit's card with every session and waiting worker it answers, and sends the workers' answer to all", async () => {
     const route = { method: "POST", path: "/v1/sessions/sup1/provider-switch" };
     const alert: InboxItemDTO = { kind: "provider_switch", reason: "Switch provider or choose Not now for 3 sessions",

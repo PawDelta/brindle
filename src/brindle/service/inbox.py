@@ -455,7 +455,7 @@ def _dismiss_key(item: InboxItemDTO, *, legacy: bool = False) -> str:
     for k in ("decision_count", "from_name", "file_count", "checks_state", "access_role", "share_role", "pr_head_sha",
               "session_title", "session_repo", "session_goal", "worker_name", "worker_task",
               "visual_kind", "visual_rev", "preflight", "plan_version", "plan_writing", "product", "media_stories", "media_offer",
-              "related", "waiting_approval", "created_at", "set_aside", "set_aside_until", "set_aside_note"):
+              "related", "waiting_approval", "created_at", "set_aside", "set_aside_until", "set_aside_note", "limited_until"):
         data.pop(k, None)  # enrichment preserves existing dismissal keys
     for k in ("plan_id", "doc_id", "title", "merged", "total", "not_done"):
         data.pop(k, None)  # "Ready to ship?" (keyed above) and card titles: keys stay as stored
@@ -1221,7 +1221,7 @@ def _job_items(db: DB, repo_root: str | None) -> list[InboxItemDTO]:
             kind="job_incident",
             reason="Job needs attention",
             title=job.command_display,
-            detail=f"{job.command_display} ({job.id}) is{', '.join(incident.reason_list)}. {supervisor}",
+            detail=f"{job.command_display} ({job.id}) is {','.join(incident.reason_list)}. {supervisor}",
             request_id=incident.person_delivery_key,
             workspace_id=ws.id,
             agent_id=job.owner_agent_id if owner is not None and not view.past_worker(owner) else None,
