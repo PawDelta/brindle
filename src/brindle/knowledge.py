@@ -725,14 +725,12 @@ def remember_answer(db: DB, repo_key: str, question: str, answer: str, *, sessio
 
 def related_answers(db: DB, repo_key: str, question: str) -> list[dict]:
     """The person's answers, in any repo, to questions worded like ``question``:
-    newest first, as ``{question, answer, reported, ts, score, here, repo,
-    usable, earlier}``. ``score``: how alike the questions' words are.
-    ``here``: given in ``repo_key``. Only the newest answer to one same
-    question in one repo counts; ``earlier`` has the different ones it replaced
-    there. One that may be leave for an action isn't
-    ``usable``: it can only replace an older answer. Those from an identity's
-    session are left out unless that identity is verified to be the one signed
-    in now."""
+    newest first, as ``{question, answer, reported, ts, here, repo, usable,
+    earlier}``. ``here``: given in ``repo_key``. Only the newest answer to one
+    same question in one repo counts; ``earlier`` has the different ones it
+    replaced there. One that may be leave for an action isn't ``usable``: it
+    can only replace an older answer. Those from an identity's session are left
+    out unless that identity is verified to be the one signed in now."""
     from brindle import identity_lock, inbox_related, signin_pause
 
     def terms(text: str) -> tuple[set[str], set[str]]:
@@ -750,8 +748,7 @@ def related_answers(db: DB, repo_key: str, question: str) -> list[dict]:
                                " ORDER BY ts DESC, rowid DESC", (ANSWER,)):
         past = json.loads(row["payload"])
         same = past["question"].split()
-        score = 1.0 if same == words else max(map(alike, asked, terms(past["question"])))
-        if score < RELATED:
+        if same != words and max(map(alike, asked, terms(past["question"]))) < RELATED:
             continue
         # The session's record can be corrected after the answer, or forgotten with the session.
         if locked((row["session"] and signin_pause.recorded_identity(row["session"])) or past["owner"]):
@@ -762,7 +759,7 @@ def related_answers(db: DB, repo_key: str, question: str) -> list[dict]:
             continue
         found[(row["repo_key"], *same)] = {
             "question": past["question"], "answer": past["answer"], "reported": past["reported"], "ts": row["ts"],
-            "score": score, "here": row["repo_key"] == repo_key, "repo": row["repo_key"], "earlier": [],
+            "here": row["repo_key"] == repo_key, "repo": row["repo_key"], "earlier": [],
             "usable": past["choice"] and is_choice(past["question"])}
     return list(found.values())
 

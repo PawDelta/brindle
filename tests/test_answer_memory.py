@@ -204,8 +204,8 @@ def test_a_later_answer_replaces_the_earlier_one_where_it_applies(db, monkeypatc
     judge.about = {"DuckDB": {"applies": False}}
     assert settled("a") is None   # no longer an option: the one it replaced isn't revived
     judge.about = {}
-    with monkeypatch.context() as m:   # the older, closer question fills what the model can be shown
-        m.setattr(answer_reuse, "CANDIDATES", 1)
+    with monkeypatch.context() as m:   # too much to read whole: what is left out could be the newer one
+        m.setattr(answer_reuse, "PROMPT_CHARS", 500)
         assert settled("a") is None
 
     judge.during = lambda: remember("a", QUESTION, "Postgres")
@@ -213,6 +213,17 @@ def test_a_later_answer_replaces_the_earlier_one_where_it_applies(db, monkeypatc
     judge.during = lambda: None
     remember("a", QUESTION, "Yes, go ahead", choice=False)
     assert settled("a") is None   # not reusable itself, and what it replaced isn't either
+
+
+@pytest.mark.variant("an old, different answer behind many closer ones still shows that a preference varies")
+def test_every_related_answer_counts_against_reuse_in_another_repo(db, judge):
+    knowledge.remember_answer(db, "a", "Where do we keep the response cache, in which database?", "Redis", choice=True)
+    for n in range(21):
+        knowledge.remember_answer(db, "a", f"{RELATED} ({n})", "SQLite", choice=True)
+    judge.verdict = {"kind": "standing"}
+    judge.during = lambda: setattr(judge, "varies", len({a["answer"] for a in judge.read[-1]["answers"]}) > 1)
+    assert answer_reuse.settled(db, "b", RELATED) is None
+    assert judge.varies   # asked because the model saw it, not for want of a verdict
 
 
 HOLDS = "Which database holds the stale response cache?"

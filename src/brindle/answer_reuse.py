@@ -23,9 +23,9 @@ log = logging.getLogger(__name__)
 
 MODEL = "haiku"          # Claude's cheapest model
 JUDGE_SECONDS = 30.0     # with the CLI's start-up; past it the person is asked
-CANDIDATES = 20          # the closest earlier questions, all the model reads
-EARLIER_SHOWN = 3        # of the different answers one replaced, each cut to EARLIER_CHARS
-EARLIER_CHARS = 300
+# Any answer left out could be the one that replaced another, or show that it varied. So the model
+# reads them all, whole, or past this many characters in all the person is asked.
+PROMPT_CHARS = 100_000
 
 STANDING = "standing"    # a lasting preference: holds in every repo
 REPO = "repo"            # holds in the repo it was given in
@@ -87,7 +87,7 @@ def _prompt(question: str, answers: list[dict]) -> str:
     text = json.dumps({"today": day(time.time()), "question": question, "answers": [
         {"n": n, "question": a["question"], "answer": a["answer"], "date": day(a["ts"]),
          "repo": "this" if a["here"] else f"other {others.index(a['repo']) + 1}",
-         "earlier": [knowledge._one_line(e, EARLIER_CHARS) for e in a["earlier"][:EARLIER_SHOWN]]}
+         "earlier": a["earlier"]}
         for n, a in enumerate(answers, 1)]}, ensure_ascii=False)
     # Claude Code attaches the file an @path in a prompt names. In JSON this escape is the same text.
     return text.replace("@", "\\u0040")
@@ -131,21 +131,19 @@ def settled(db: DB, repo_key: str, question: str) -> dict | None:
     """The person's earlier answer (knowledge.related_answers') that settles
     ``question`` in ``repo_key``, or None to ask them. ``question`` has passed
     knowledge.is_choice."""
-    related = knowledge.related_answers(db, repo_key, question)
-    closest = sorted(range(len(related)), key=lambda i: related[i]["score"], reverse=True)[:CANDIDATES]
-    answers = [related[i] for i in sorted(closest)]
+    answers = knowledge.related_answers(db, repo_key, question)
     if not any(a["usable"] for a in answers) or not (safe := kb._safe_text(question)):
         return None
+    prompt = _prompt(safe, answers)
+    if len(prompt) > PROMPT_CHARS:
+        return None
     try:
-        judged = _parse(_ask(_prompt(safe, answers)), len(answers))
+        judged = _parse(_ask(prompt), len(answers))
     except Exception as e:  # noqa: BLE001 -- no judgment, whatever the reason: the person is asked
         log.warning("couldn't judge an earlier answer: %s", type(e).__name__)
         return None
     picked = _pick(answers, *judged) if judged else None
-    # A newer one the model wasn't shown may have replaced it.
-    if picked is None or any(i not in closest for i in range(related.index(picked))):
-        return None
     # Answered, or signed in as someone else, while the model was read: its verdict is about what was.
-    if knowledge.related_answers(db, repo_key, question) != related:
+    if picked is None or knowledge.related_answers(db, repo_key, question) != answers:
         return None
     return picked
