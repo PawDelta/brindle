@@ -566,7 +566,8 @@ def test_issue186_a_reported_branch_nobody_is_checking_is_reviewed_again(db, rep
 
 
 @pytest.mark.parametrize("claimed_by", [
-    "slot",
+    pytest.param("slot", marks=pytest.mark.variant(
+        "audit 77ee063b: a reviewer choice that changes mid-checks must not queue a second run")),
     pytest.param("profile", marks=pytest.mark.variant(
         "a helper queued by an older brindle, whose claim is keyed by profile, must still review")),
 ])
