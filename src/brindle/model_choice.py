@@ -41,6 +41,7 @@ _NOT_THIS_MODEL = re.compile(r"(?:(?:,\s*|\band\s+)(?:not|no)\s+(?:with\s+)?|"
 _MODEL_LIST_LINK = re.compile(r"\s*,?\s+(?:and|or)\s+(?:(?:claude|gpt)\s+)?", re.I)
 _WITHDRAW_UNSURE = re.compile(r"\b(?:if|unless|maybe|perhaps|wonder|whether|why|which|"
                               r"suggested|quoted|heard)\b", re.I)
+_REPORTING_A_FACT = re.compile(r"\b(?:did|does)\s*$", re.I)
 _REJECT_MODEL = re.compile(r"\s+(?:is\s+not|isn['’]?t)\s+what\s+(?:i|we)\s+want\s*[.!]*", re.I)
 _POLITE = r"(?:can|could|would|will)\s+you"
 _PREFERENCE = r"(?:(?:i|we)\s+want|i['’]d\s+like)"
@@ -162,16 +163,36 @@ def _picks_model(sentence: str, mention: re.Match[str]) -> bool:
     return not _ARTIFACT_SUFFIX.match(suffix) or bool(directive["have_or_let"] and not directive["filler"])
 
 
+def _bare_refusal_end(suffix: str) -> bool:
+    """A bare refusal can end with a list of models followed by a refusal ending."""
+    while link := _MODEL_LIST_LINK.match(suffix):
+        model = suffix[link.end():]
+        closing_quote = _QUOTE_ENDS.get(model[:1])
+        mention = _model_mention().match(model[1:] if closing_quote else model)
+        if not mention:
+            return False
+        suffix = model[mention.end() + bool(closing_quote):]
+        if closing_quote:
+            if not suffix.startswith(closing_quote):
+                return False
+            suffix = suffix[1:]
+        suffix = _MODEL_QUALIFIERS.sub("", suffix)
+    return bool(_REFUSAL_END.fullmatch(suffix))
+
+
 def _withdraws_model(sentence: str, mention: re.Match[str], *, after_refusal: str | None) -> bool:
     prefix, suffix = _model_context(sentence, mention)
     if _POSSESSIVE_SUFFIX.match(suffix) or _ARTIFACT_SUFFIX.match(suffix):
         return False
     if after_refusal is not None and _MODEL_LIST_LINK.fullmatch(prefix.removeprefix(after_refusal)):
         return True
-    if _STOP_USING.search(prefix) or (not prefix and _REJECT_MODEL.fullmatch(suffix)):
+    if refusal := _STOP_USING.search(prefix):
+        lead_in = prefix[:refusal.start()].rpartition(",")[2]
+        return not (_WITHDRAW.search(lead_in) or _REPORTING_A_FACT.search(lead_in))
+    if not prefix and _REJECT_MODEL.fullmatch(suffix):
         return True
     if _BARE_REFUSAL.fullmatch(prefix):
-        return bool(_REFUSAL_END.fullmatch(suffix) or _MODEL_LIST_LINK.match(suffix))
+        return _bare_refusal_end(suffix)
     contrast = _NOT_THIS_MODEL.search(prefix)
     return bool(contrast and (_DIRECTIVE.match(prefix[:contrast.start()])
                               or _WORK_WITH.fullmatch(prefix[:contrast.start()] + " with ")))
