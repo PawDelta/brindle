@@ -3182,6 +3182,31 @@ def _provider_setup(tmp_path, monkeypatch, onboarded: bool = True) -> tuple:
     return claude, tmp_path / "codex-home" / "config.toml"
 
 
+def test_a_credentials_cards_check_reads_its_own_agents_sign_in(db, world, tmp_path, monkeypatch):
+    """The sign-in went to brindle's home: an agent kept on another one is still signed out there."""
+    from brindle import provider_homes
+
+    _provider_setup(tmp_path, monkeypatch)
+    signed_in, elsewhere = str(tmp_path / "signed-in"), str(tmp_path / "elsewhere")
+    monkeypatch.setattr(provider_homes, "decide", lambda provider: signed_in)
+    monkeypatch.setattr(providers, "signed_out", lambda p, env=None: (
+        None if provider_homes.launch_env(p).get("CLAUDE_CONFIG_DIR") == signed_in else "not signed in"))
+    body = {"repo": world.repo_root, "profile": "developer", "agent": "wk"}
+
+    def pending():
+        code, items = _send("POST", "/v1/providers/claude/preflight", body)
+        assert code == 200, items
+        return [i["id"] for i in items if i["kind"] == "signin"]
+
+    db.update_agent("wk", config_home=elsewhere)
+    assert pending() == ["claude.signin"]
+    db.update_agent("wk", config_home=signed_in)
+    assert pending() == []
+    # A profile that can't be read any more is unknown, never signed in.
+    db.update_agent("wk", profile="gone")
+    assert _send("POST", "/v1/providers/claude/preflight", body)[0] == 404
+
+
 def _codex_trust(codex, repo, level):
     import os
 

@@ -64,9 +64,11 @@ export function ItemActions({ item, actions, onGo, onNavigate, repo, onDone, com
           <ProviderSignIn
             provider={provider}
             small={compact}
+            loginContext={item.preflight?.action?.body}
+            // The agent's own next launch, not any profile of the provider's: a trust or a consent isn't the sign-in's.
             check={async () => {
-              const routing = await client.routing(repo ?? "");
-              return routing.profiles.some((x) => x.provider === provider && x.installed && x.signed_in);
+              const next = await client.preflight(provider, repo, item.preflight?.action?.body);
+              return next.items.every((i) => i.done || i.kind === "trust" || i.kind === "consent");
             }}
             onDone={onDone}
           />

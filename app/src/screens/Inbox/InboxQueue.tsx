@@ -172,7 +172,7 @@ function titleText(row: Row): string {
       return line.code ? `Allow ${line.code}?` : line.lead ?? `Allow ${line.whole}?`;
     }
     case "credentials":
-      return `Sign in to ${providerLabel(loginProvider(item))} again`;
+      return item.preflight?.kind === "key" ? item.preflight.title : `Sign in to ${providerLabel(loginProvider(item))} again`;
     // Its detail is the command that signs in again, which names the cloud.
     case "login": {
       const cli = /\b(aws|gcloud|az)\b/.exec(detail ?? "")?.[1];

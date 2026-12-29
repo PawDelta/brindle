@@ -4042,12 +4042,28 @@ def profile_preflight(db: DB, params: dict, body: Body) -> Any:
 
     Unlike the read-only GET probe, this may run the configured cloud CLI.
     The POST uses the same profile and session resolution as sign-in.
+    ``agent``: that agent's own next launch instead, in the config home it
+    keeps (an Inbox credentials card's), which a sign-in elsewhere doesn't reach.
     """
+    from brindle import provider_homes
+
     provider = params["provider"]
     if provider not in preflight.PROVIDERS:
         raise ServiceError("invalid", "unknown provider")
     repo, profile = _get(body, "repo", required=True), _get(body, "profile", required=True)
-    session = _get(body, "session")
+    session, agent_id = _get(body, "session"), _get(body, "agent")
+    if agent_id is not None:
+        agent = _agent(db, agent_id)
+        if agent.provider != provider:
+            raise ServiceError("conflict", f"{agent_id} doesn't run on {provider} any more", 409)
+        ws = _workspace(db, agent.workspace_id)
+        found = agents._guarded_profile(agent, ws)
+        if found is None:      # unknown, not ready
+            raise ServiceError("not_found", f"no profile {agent.profile!r}", 404)
+        provider_homes.confirm_login(provider)
+        home = agent.config_home if agent.config_home is not None else provider_homes.decide(provider)
+        with provider_homes.using(provider, home):
+            return [i.to_json() for i in agents.launch_blockers(agent, ws, found)]
     identity = agents.consent_identity(db, repo, profile, provider, session)
     launch = {"repo": repo, "profile": profile, **({"session": session} if session else {})}
     return [i.to_json() for i in preflight.check(provider, repo, env=identity, launch=launch)]

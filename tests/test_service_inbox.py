@@ -490,8 +490,11 @@ def test_one_credentials_card_per_provider(db, repo, monkeypatch):
     assert shown() == [("credentials", "w1"), ("credentials", "w3"), ("paused", "r1")]
 
 
-def test_credentials_cards_are_kept_apart_by_route(db, repo, tmp_path):
-    """One provider, but no one sign-in recovers them all: each profile's own key, and one name's key per repo."""
+def test_credentials_cards_are_kept_apart_by_route(db, repo, tmp_path, monkeypatch):
+    """One provider, but no one sign-in recovers them all: each profile's own key, and one name's key per repo.
+    Each card carries its own route's repair, never a sign-in for a key and never the key."""
+    for name in ("ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "CLAUDE_CODE_OAUTH_TOKEN"):
+        monkeypatch.delenv(name, raising=False)
     other = tmp_path / "other"
 
     def profile(root, name, *lines):
@@ -499,13 +502,14 @@ def test_credentials_cards_are_kept_apart_by_route(db, repo, tmp_path):
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text("\n".join(["---", f"name: {name}", "provider: claude", *lines, "---", "Work."]))
 
-    profile(repo, "keyed", "auth: api_key", "env.ANTHROPIC_API_KEY: one")
-    profile(repo, "keyed-too", "auth: api_key", "env.ANTHROPIC_API_KEY: two")
-    profile(other, "keyed", "auth: api_key", "env.ANTHROPIC_API_KEY: three")
+    profile(repo, "keyed", "auth: api_key", "env.ANTHROPIC_API_KEY: key-one")
+    profile(repo, "keyed-too", "auth: api_key", "env.ANTHROPIC_API_KEY: key-two")
+    profile(other, "keyed", "auth: api_key", "env.ANTHROPIC_API_KEY: key-three")
+    profile(repo, "saved", "auth: api_key")     # `brindle keys`' own
     for ws, root in (("here", repo), ("there", other)):
         db.add_workspace(Workspace(ws, str(root), ws, "root", ws, "main", str(root), None, "s", 1))
     for at, (name, ws, of) in enumerate([("login", "here", "developer"), ("a", "here", "keyed"), ("a2", "here", "keyed"),
-                                         ("b", "here", "keyed-too"), ("c", "there", "keyed"),
+                                         ("b", "here", "keyed-too"), ("c", "there", "keyed"), ("d", "here", "saved"),
                                          # Their profiles can't be read: nothing says one sign-in answers both.
                                          ("lost", "here", "gone"), ("lost2", "here", "gone")], start=100):
         db.add_agent(Agent(name, ws, of, "claude", None, "assign", "failed", "@2", None, 1))
@@ -520,8 +524,18 @@ def test_credentials_cards_are_kept_apart_by_route(db, repo, tmp_path):
                  for a in db.list_agents(ws.id)]} for ws in db.find_workspaces()]
         return {i.agent_id: i for i in inbox.items(db, None, snapshot_rows=rows) if i.kind == "credentials"}
 
-    left = {"isolated", "login", "a2", "b", "c", "lost", "lost2"}
-    assert set(cards()) == left
+    left = {"isolated", "login", "a2", "b", "c", "d", "lost", "lost2"}
+    shown = cards()
+    assert set(shown) == left
+    for name, of in (("a2", "keyed"), ("b", "keyed-too"), ("c", "keyed"), ("d", "saved")):
+        repair = shown[name].preflight
+        assert shown[name].action is None and (repair.kind, repair.id) == ("key", "key.ANTHROPIC_API_KEY")
+        assert of in repair.title and "key-" not in json.dumps(shown[name].to_json())
+        # brindle can replace only the key it stores: the profile's own wins over that one.
+        assert (repair.action and repair.action.path) == ("/v1/keys/ANTHROPIC_API_KEY" if name == "d" else None)
+    for name in ("login", "isolated"):
+        assert shown[name].preflight.action.path == shown[name].action.path == "/v1/providers/claude/login"
+        assert shown[name].preflight.action.body == {"repo": str(repo), "profile": "developer", "agent": name}
     # Each settles its own route only ("a2" with the older failure on its key), whatever failed before it.
     for name in ("lost2", "c", "a2"):
         inbox.dismiss_item(db, cards()[name].to_json())

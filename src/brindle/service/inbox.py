@@ -14,6 +14,7 @@ from __future__ import annotations
 import hashlib
 import json
 import logging
+import os
 import re
 import time
 import uuid
@@ -43,6 +44,8 @@ from brindle.service.dto import (
     PermissionDTO,
     PlanOfferDTO,
     PlanOfferMilestoneDTO,
+    PreflightActionDTO,
+    PreflightItemDTO,
     WaitingApprovalDTO,
 )
 from brindle.service.errors import ServiceError
@@ -465,6 +468,9 @@ def _dismiss_key(item: InboxItemDTO, *, legacy: bool = False) -> str:
         data["reason"] = "visual is ready"  # wording used in stored dismissal keys
     if legacy and item.kind == "visual" and item.visual_kind != "plan":
         data["request_id"] = None
+    if item.kind == "credentials" and item.preflight and item.preflight.kind == "key":
+        # A key's card offers no sign-in; its key is the one it had when it did.
+        data["action"] = action.to_json() if (action := _sign_in(item.preflight.provider)) else None
     if data.get("choices") is None:
         data.pop("choices", None)   # added later: an item without choices keeps the key it always had
     if data.get("chat") is None:
@@ -518,6 +524,62 @@ def _credential_route(db: DB, agent: Agent) -> tuple[str, str]:
         return agent.provider, f"agent:{agent.id}"
     env = {**provider_homes.env_for(agent.provider, agent.config_home), **profile.env}
     return agent.provider, provider_health._route(env, profile.auth)
+
+
+def _explicit_key(agent: Agent, repo_root: str, profile) -> tuple[str, str] | None:
+    """The key ``agent`` runs with by its profile's or the environment's word,
+    which no sign-in replaces: its variable, and where it is set ("profile",
+    "environment", or "stored" for ``auth: api_key`` with neither). Never the
+    value. A stored key an ``auto`` profile picks up isn't looked for: the
+    Inbox is read in the background, which must not open the keychain."""
+    from brindle import cloud_login, pane_auth, providers
+
+    if agent.provider == "antigravity" and not providers.agy_uses_gemini_key():
+        return None
+    if cloud_login.provider_from_env({**os.environ, **profile.env}):
+        return None
+    org_managed = agent.provider == "claude" and bool(providers.claude_org_managed())
+    denied = pane_auth.deny_names(agent.provider, profile.auth, agents.managed(repo_root), org_managed)
+    keys = pane_auth.API_KEYS.get(agent.provider, ())
+    # Claude Code takes the token over the key, and its subscription token last.
+    names = ("ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_API_KEY", "CLAUDE_CODE_OAUTH_TOKEN") if agent.provider == "claude" else keys
+    for name in names:
+        # A blank line in the profile keeps the environment's key out.
+        if name not in denied and profile.env.get(name, os.environ.get(name, "")).strip():
+            return name, "profile" if name in profile.env else "environment"
+    stored = [n for n in keys if n not in denied and n not in profile.env]
+    return (stored[0], "stored") if profile.auth == "api_key" and stored else None
+
+
+def _with_recovery(db: DB, item: InboxItemDTO) -> InboxItemDTO:
+    """A credentials card with what repairs its agent's own route: a sign-in,
+    checked for that agent, or the key to replace and where it is set. One
+    whose route can't be read keeps the provider's plain sign-in."""
+    if item.kind != "credentials" or item.action is None or (agent := db.get_agent(item.agent_id)) is None:
+        return item
+    ws = db.get_workspace(agent.workspace_id)
+    profile = limit_report._agent_route_profile(agent, ws)
+    if ws is None or profile is None:
+        return item
+    try:
+        key = _explicit_key(agent, ws.repo_root, profile)
+    except agents.AgentError:      # the org's rules can't be read: nothing says which key it may use
+        return item
+    if key is None:
+        login = PreflightActionDTO(name="login", method=item.action.method, path=item.action.path,
+                                   body={"repo": ws.repo_root, "profile": profile.name, "agent": agent.id})
+        return item.model_copy(update={"preflight": PreflightItemDTO(
+            kind="signin", id=f"{agent.provider}.signin", provider=agent.provider, title="Sign in again",
+            detail="", action=login)})
+    name, where = key
+    detail = {"profile": f"Profile {profile.name} (or one it extends) sets env.{name}. Put a working key there",
+              "environment": f"{name} is set in the environment brindle runs in. Change it there, restart brindle",
+              "stored": f"Profile {profile.name} runs on an API key. Save a working {name}"}[where]
+    # Only a stored key is brindle's to replace: a profile's or the environment's own wins over it.
+    save = PreflightActionDTO(name="set_key", method="PUT", path=f"/v1/keys/{name}") if where == "stored" else None
+    return item.model_copy(update={"action": None, "preflight": PreflightItemDTO(
+        kind="key", id=f"key.{name}", provider=agent.provider, title=f"Replace {name} for {profile.name}",
+        detail=f"{detail}, then restart the agent.", action=save)})
 
 
 def _same_sign_in(db: DB, item: InboxItemDTO) -> list[InboxItemDTO]:
@@ -795,7 +857,7 @@ def items(db: DB, repo_root: str | None, panes: dict[str, bool] | None = None,
                and not (i.kind == "waiting" and i.agent_id in replaced_waits)]
     if (not scoped or me is not None) and (me is None or signin is not None):
         visible = _related_items(db, visible, me, signin=signin, org=expected_org)
-    visible = [_with_earlier_answer(db, i, menu_bindings, visual_questions) for i in visible]
+    visible = [_with_recovery(db, _with_earlier_answer(db, i, menu_bindings, visual_questions)) for i in visible]
     return _with_session_context(db, visible, askers) + _media_items(hidden)
 
 
