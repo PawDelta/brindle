@@ -227,7 +227,7 @@ export function SessionScreen({ client, root, repo, launched, refresh, store, ag
 
   const closeSheet = () => select(selected, null);
   // A lapsed sign-in of the shown agent: its card says so; the sign-in itself is the Inbox's.
-  // The Inbox has one card per provider, so it can be another session's.
+  // The Inbox has one card per sign-in or key, so it can be another session's.
   const signIns = inbox.filter((i) => i.kind === "credentials");
   const credentials = node ? (signIns.find((i) => i.agent_id === node.agent.id)
     ?? (node.agent.failed_why === "auth" ? signIns.find((i) => loginProvider(i) === node.agent.provider) : null) ?? null) : null;

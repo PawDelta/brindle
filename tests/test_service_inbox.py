@@ -490,6 +490,45 @@ def test_one_credentials_card_per_provider(db, repo, monkeypatch):
     assert shown() == [("credentials", "w1"), ("credentials", "w3"), ("paused", "r1")]
 
 
+def test_credentials_cards_are_kept_apart_by_route(db, repo, tmp_path):
+    """One provider, but no one sign-in recovers them all: each profile's own key, and one name's key per repo."""
+    other = tmp_path / "other"
+
+    def profile(root, name, *lines):
+        path = root / ".brindle" / "agents" / f"{name}.md"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text("\n".join(["---", f"name: {name}", "provider: claude", *lines, "---", "Work."]))
+
+    profile(repo, "keyed", "auth: api_key", "env.ANTHROPIC_API_KEY: one")
+    profile(repo, "keyed-too", "auth: api_key", "env.ANTHROPIC_API_KEY: two")
+    profile(other, "keyed", "auth: api_key", "env.ANTHROPIC_API_KEY: three")
+    for ws, root in (("here", repo), ("there", other)):
+        db.add_workspace(Workspace(ws, str(root), ws, "root", ws, "main", str(root), None, "s", 1))
+    for at, (name, ws, of) in enumerate([("login", "here", "developer"), ("a", "here", "keyed"), ("a2", "here", "keyed"),
+                                         ("b", "here", "keyed-too"), ("c", "there", "keyed"),
+                                         # Their profiles can't be read: nothing says one sign-in answers both.
+                                         ("lost", "here", "gone"), ("lost2", "here", "gone")], start=100):
+        db.add_agent(Agent(name, ws, of, "claude", None, "assign", "failed", "@2", None, 1))
+        db.update_agent(name, failed_why="auth", status_since=at)
+    # On brindle's own Claude login: the person's own, which "login" uses, is another.
+    db.add_agent(Agent("isolated", "here", "developer", "claude", None, "assign", "failed", "@2", None, 1,
+                       config_home=str(tmp_path / "claude-home")))
+    db.update_agent("isolated", failed_why="auth", status_since=99)
+
+    def cards():
+        rows = [{"id": ws.id, "branch": ws.branch, "agents": [{"id": a.id, "status": a.status, "failed_why": a.failed_why}
+                 for a in db.list_agents(ws.id)]} for ws in db.find_workspaces()]
+        return {i.agent_id: i for i in inbox.items(db, None, snapshot_rows=rows) if i.kind == "credentials"}
+
+    left = {"isolated", "login", "a2", "b", "c", "lost", "lost2"}
+    assert set(cards()) == left
+    # Each settles its own route only ("a2" with the older failure on its key), whatever failed before it.
+    for name in ("lost2", "c", "a2"):
+        inbox.dismiss_item(db, cards()[name].to_json())
+        left.remove(name)
+        assert set(cards()) == left
+
+
 @pytest.mark.variant("catches a dismiss that approves or answers the permission ask or plan it hides")
 def test_dismiss_persists_without_answering_permission_or_plan(db, repo, monkeypatch):
     from brindle import permissions, tmux

@@ -23,8 +23,9 @@ from datetime import datetime
 from pathlib import Path
 
 from brindle import (agents, autopilot, bus, git, identity_lock, inbox_github, inbox_related, inbox_team, jobs,
-                     knowledge, paths, permission_routing, permissions, pidctl, pipeline, prompt_answer, provider_switch,
-                     session_sync, sessions, tmux, signin_pause, status_cache, view, worker_prompts)
+                     knowledge, limit_report, paths, permission_routing, permissions, pidctl, pipeline, prompt_answer,
+                     provider_health, provider_homes, provider_switch, session_sync, sessions, tmux, signin_pause,
+                     status_cache, view, worker_prompts)
 from brindle.config import load_repo_config
 from brindle.daemon.holds import HOLDS, LEASE_SECONDS
 from brindle.db import DB, Agent, Workspace, request_subagent
@@ -508,9 +509,21 @@ def question_was_dismissed(db: DB, agent: Agent, occurrence: str) -> bool:
     return db.conn.execute("SELECT 1 FROM inbox_dismissed WHERE key=?", (_dismiss_key(card),)).fetchone() is not None
 
 
+def _credential_route(db: DB, agent: Agent) -> tuple[str, str]:
+    """What ``agent`` signs in with: its provider, and its profile's env and
+    ``auth`` (as provider_health keeps a refusal) over its CLI's own home.
+    A profile that can't be read is unknown: a route of that agent's alone."""
+    profile = limit_report._agent_route_profile(agent, db.get_workspace(agent.workspace_id))
+    if profile is None:
+        return agent.provider, f"agent:{agent.id}"
+    env = {**provider_homes.env_for(agent.provider, agent.config_home), **profile.env}
+    return agent.provider, provider_health._route(env, profile.auth)
+
+
 def _same_sign_in(db: DB, item: InboxItemDTO) -> list[InboxItemDTO]:
-    """The credentials cards ``item`` stood for (``_one_sign_in_each``): its
-    provider's other agents that had failed by then. A later failure asks again."""
+    """The credentials cards ``item`` stood for (``_one_sign_in_each``): the
+    other agents on its credential route that had failed by then. A later
+    failure asks again."""
     agent = db.get_agent(item.agent_id) if item.agent_id else None
     if agent is None:
         return []
@@ -518,9 +531,11 @@ def _same_sign_in(db: DB, item: InboxItemDTO) -> list[InboxItemDTO]:
                            " AND status = 'failed' AND failed_why = 'auth' AND dismissed_at IS NULL"
                            " AND COALESCE(status_since, 0) <= ?",
                            (agent.provider, agent.id, _failed_at(item))).fetchall()
+    route = _credential_route(db, agent) if rows else None
     return [item.model_copy(update={"agent_id": r["id"], "workspace_id": r["workspace_id"],
                                     "root_id": autopilot.root_of(db, r["id"]), "request_id": str(r["status_since"])})
-            for r in rows if not identity_lock.locked_by(r["id"])]
+            for r in rows if not identity_lock.locked_by(r["id"])
+            and (other := db.get_agent(r["id"])) is not None and _credential_route(db, other) == route]
 
 
 def _failed_at(item: InboxItemDTO) -> float:
@@ -551,11 +566,11 @@ def dismiss_item(db: DB, value: dict) -> dict:
     recipients = []
     visual_dismissal = None
     share = _share_occurrence(item, *_my_identity(None, None)) if item.kind == inbox_team.SHARED else None
+    # Before the write: it reads profiles.
+    same_sign_in = _same_sign_in(db, item) if item.kind == "credentials" else []
     with db.tx() as c:
-        c.execute("INSERT OR IGNORE INTO inbox_dismissed (key) VALUES (?)", (_dismiss_key(item),))
-        if item.kind == "credentials":
-            c.executemany("INSERT OR IGNORE INTO inbox_dismissed (key) VALUES (?)",
-                          [(_dismiss_key(card),) for card in _same_sign_in(db, item)])
+        c.executemany("INSERT OR IGNORE INTO inbox_dismissed (key) VALUES (?)",
+                      [(_dismiss_key(card),) for card in (item, *same_sign_in)])
         if share:
             c.execute("INSERT OR IGNORE INTO inbox_dismissed (key) VALUES (?)", (share,))
         if item.kind == "question" and item.agent_id and item.request_id and not item.choices:
@@ -798,17 +813,19 @@ def _with_earlier_answer(db: DB, item: InboxItemDTO, menus: dict[tuple[str, str]
 
 
 def _one_sign_in_each(db: DB, items: list[InboxItemDTO]) -> list[InboxItemDTO]:
-    """One credentials card per provider, its newest failure's: one sign-in
-    answers them all."""
-    newest: dict[str, InboxItemDTO] = {}
-    failed: dict[str, str] = {}     # agent -> its provider, for each credentials card
+    """One credentials card per credential route (``_credential_route``), its
+    newest failure's: one sign-in, or one new key, answers them all."""
+    if sum(i.kind == "credentials" for i in items) < 2:
+        return items
+    newest: dict[tuple[str, str], InboxItemDTO] = {}
+    failed: dict[str, tuple[str, str]] = {}     # agent -> its route, for each credentials card
     for item in items:
         if item.kind != "credentials" or (agent := db.get_agent(item.agent_id)) is None:
             continue
-        failed[agent.id] = agent.provider
-        best = newest.get(agent.provider)
+        route = failed[agent.id] = _credential_route(db, agent)
+        best = newest.get(route)
         if best is None or _failed_at(item) > _failed_at(best):
-            newest[agent.provider] = item
+            newest[route] = item
     return [i for i in items if i.kind != "credentials" or i.agent_id not in failed
             or newest[failed[i.agent_id]] is i]
 
