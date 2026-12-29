@@ -513,7 +513,7 @@ def _token_saving_forecasts(ws: Workspace, root: Agent) -> tuple[list, set[str]]
                                  saving=saving), saving
 
 
-def _token_saving_reply(ws: Workspace, enabled: bool, read: tuple[list, set[str]]) -> Any:
+def _token_saving_reply(db: DB, ws: Workspace, enabled: bool, read: tuple[list, set[str]]) -> Any:
     """``low``: a plan is at its limit and saving would apply, so the switch is offered."""
     from brindle import config
     from brindle.service.dto import SessionTokenSavingDTO
@@ -521,7 +521,7 @@ def _token_saving_reply(ws: Workspace, enabled: bool, read: tuple[list, set[str]
     forecasts, saving = read
     low = config.load_repo_config(ws.repo_root).make_it_last and bool(
         autopilot.saving_cycles(f for f in forecasts if f.provider in saving))
-    return SessionTokenSavingDTO(enabled=enabled, low=low).to_json()
+    return SessionTokenSavingDTO(enabled=enabled, low=low, manual=db.manual_token_saving()).to_json()
 
 
 def session_token_saving(db: DB, params: dict, body: Body) -> Any:
@@ -530,23 +530,37 @@ def session_token_saving(db: DB, params: dict, body: Body) -> Any:
     root, ws = _token_saving_session(db, params["root"])
     with keystore.no_prompts():   # re-read on every usage reading: a background read
         read = _token_saving_forecasts(ws, root)
-    return _token_saving_reply(ws, db.session_token_saving(root.id), read)
+    return _token_saving_reply(db, ws, db.session_token_saving(root.id), read)
 
 
 def put_session_token_saving(db: DB, params: dict, body: Body) -> Any:
+    """With ``manual``, set only the global manual switch; without it, this
+    session's own choice."""
+    from brindle import keystore
     from brindle.service.dto import SessionTokenSavingDTO
 
     root, ws = _token_saving_session(db, params["root"])
-    if not _get(body, "enabled", bool, required=True):
+    on = _get(body, "enabled", bool, required=True)
+    manual = _get(body, "manual", bool)
+    prompts = contextlib.nullcontext()
+    if manual is not None:
+        if not on:
+            raise ServiceError("invalid", "manual needs enabled: true")
+        db.set_manual_token_saving(manual)
+        enabled, prompts = db.session_token_saving(root.id), keystore.no_prompts()
+    elif not on:
         # Turning off records the windows forecast to run short, so those are needed first.
         read = _token_saving_forecasts(ws, root)
-        return _token_saving_reply(ws, autopilot.set_session_token_saving(db, root.id, False, read[0]), read)
-    enabled = autopilot.set_session_token_saving(db, root.id, True)
+        enabled = autopilot.set_session_token_saving(db, root.id, False, read[0])
+        return _token_saving_reply(db, ws, enabled, read)
+    else:
+        enabled = autopilot.set_session_token_saving(db, root.id, True)
     try:
-        return _token_saving_reply(ws, enabled, _token_saving_forecasts(ws, root))
-    except Exception:  # noqa: BLE001 - saving is back on; an unknown forecast keeps the switch shown
+        with prompts:
+            return _token_saving_reply(db, ws, enabled, _token_saving_forecasts(ws, root))
+    except Exception:  # noqa: BLE001 - the switch is saved; an unknown forecast keeps it shown
         log.exception("forecast for %s's token saving failed", root.id)
-        return SessionTokenSavingDTO(enabled=enabled, low=True).to_json()
+        return SessionTokenSavingDTO(enabled=enabled, low=True, manual=db.manual_token_saving()).to_json()
 
 
 def switch_session_provider(db: DB, params: dict, body: Body) -> Any:
