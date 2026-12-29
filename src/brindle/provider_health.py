@@ -226,33 +226,84 @@ def _login_changed(provider: str, home: str, refused_at: float) -> bool:
         return False
 
 
+def _upstream_logins(home: str) -> dict[str, str] | None:
+    """A digest of each upstream provider's login in the OpenCode auth.json of
+    ``home`` (credential_home). None when that can't be read."""
+    data = home.partition("\0")[2]
+    if not data:
+        return None
+    try:
+        logins = json.loads((Path(data) / "opencode" / "auth.json").read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        return {}
+    except (OSError, ValueError):
+        return None
+    if not isinstance(logins, dict):
+        return None
+    return {name: key_fingerprint(json.dumps(login, sort_keys=True)) for name, login in logins.items()}
+
+
+def _upstreams(record) -> dict[str, list]:
+    """The upstream logins an OpenCode refusal is for, each with when it was
+    refused and its digest then ("" for no login, None for unknown). A failure
+    whose upstream wasn't known is under ""."""
+    found = record.get("upstreams") if isinstance(record, dict) else None
+    return found if isinstance(found, dict) and found else {"": [_refused_at(record) or 0, None]}
+
+
+def _lift_upstreams(refusals: dict, route: str, lifted: Callable[[str, float, str | None], bool]) -> None:
+    """Drop the upstreams that are ``lifted`` from an OpenCode refusal, and the refusal with its last one."""
+    record = refusals[route]
+    kept = {name: [at, digest] for name, (at, digest) in _upstreams(record).items() if not lifted(name, at, digest)}
+    if kept:
+        refusals[route] = {**(record if isinstance(record, dict) else {}),
+                           "at": max(at for at, _ in kept.values()), "upstreams": kept}
+    else:
+        del refusals[route]
+
+
 def record_credentials_refused(provider: str, *, env: dict[str, str] | None = None, auth: str | None = None,
                                config_home: str | None = None, now: float | None = None,
                                route: str | None = None, stored_keys: dict[str, str] | None = None,
-                               login_home: str | None = None, base: str | None = None) -> None:
+                               login_home: str | None = None, base: str | None = None,
+                               upstream: str | None = None) -> None:
     """Keep a temporary refusal for this credential route. ``base``: the route
     as the profile alone gives it, for a check that can't resolve more; None
     when the launch's credential was never recorded, so the refusal holds any
-    launch on that route."""
+    launch on that route. ``upstream``: for OpenCode, which of its providers
+    refused, where known; one route can hold a refusal of each."""
     now = _clock() if now is None else now
     route = route or credential_route(provider, env, auth, config_home)
+    record = {"at": now, "stored_keys": stored_keys, "login_home": login_home, "base": base}
+    if provider == "opencode":
+        logins = _upstream_logins(login_home) if upstream and login_home else None
+        record["upstreams"] = {upstream or "": [now, None if logins is None else logins.get(upstream, "")]}
     with _locked() as data:
         e = _entry(data, provider)
-        live = {k: record for k, record in _refusals(e).items() if now - (_refused_at(record) or 0) < REFUSED_SECONDS}
+        live = {k: r for k, r in _refusals(e).items() if now - (_refused_at(r) or 0) < REFUSED_SECONDS}
         previous = _refused_at(live.get(route))
         if previous is None or previous <= now:
-            live[route] = {"at": now, "stored_keys": stored_keys, "login_home": login_home, "base": base}
+            if previous is not None and provider == "opencode":
+                earlier = {name: found for name, found in _upstreams(live[route]).items()
+                           if now - found[0] < REFUSED_SECONDS}
+                record["upstreams"] = {**earlier, **record["upstreams"]}
+            live[route] = record
         e["credentials_refused"] = live
 
 
 def credentials_worked(provider: str, *, began_at: float, env: dict[str, str] | None = None,
                        auth: str | None = None, config_home: str | None = None,
-                       route: str | None = None) -> None:
-    """A turn that began at ``began_at`` finished on this route: a refusal from before it is over."""
+                       route: str | None = None, upstream: str | None = None) -> None:
+    """A turn that began at ``began_at`` finished on this route: a refusal from
+    before it is over. For OpenCode, only that of the ``upstream`` it ran on."""
     route = route or credential_route(provider, env, auth, config_home)
     with _locked() as data:
         refusals = _refusals(data.get(provider))
-        if (at := _refused_at(refusals.get(route))) is not None and at < began_at:
+        if route not in refusals:
+            return
+        if provider == "opencode":
+            _lift_upstreams(refusals, route, lambda name, at, _: bool(name) and name == upstream and at < began_at)
+        elif (at := _refused_at(refusals[route])) is not None and at < began_at:
             del refusals[route]
 
 
@@ -279,17 +330,25 @@ def _stored_key_changed(record: dict) -> bool:
 
 
 def login_completed(provider: str, home: str, *, began_at: float) -> None:
-    """A confirmed sign-in repairs the CLI credentials used in this home."""
+    """A confirmed sign-in repairs the CLI credentials used in this home. An
+    OpenCode one is to one of its providers: it repairs only the logins that
+    differ from the refused ones, and none where that can't be told."""
     try:
         if not path().exists():
             return
-        # An older refusal names OpenCode's config home alone.
-        homes = (home, home.partition("\0")[0])
+        logins = (_upstream_logins(home) or {}) if provider == "opencode" else {}
+
+        def replaced(name: str, at: float, digest: str | None) -> bool:
+            return at < began_at and digest is not None and name in logins and logins[name] != digest
+
         with _locked() as data:
             refusals = _refusals(data.get(provider))
             for route, record in list(refusals.items()):
-                if (isinstance(record, dict) and record.get("login_home") in homes
-                        and (at := _refused_at(record)) is not None and at < began_at):
+                if not isinstance(record, dict) or record.get("login_home") != home:
+                    continue
+                if provider == "opencode":
+                    _lift_upstreams(refusals, route, replaced)
+                elif (at := _refused_at(record)) is not None and at < began_at:
                     del refusals[route]
     except OSError:
         log.warning("brindle: couldn't record the repaired sign-in", exc_info=True)
