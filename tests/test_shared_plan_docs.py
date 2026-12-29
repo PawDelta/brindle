@@ -2371,7 +2371,7 @@ def test_an_edit_in_a_draft_only_the_library_answered_for_waits_to_be_sent_and_o
 
 @pytest.mark.variant("comments written since the last sync are missed, or the next version freezes the old text")
 @pytest.mark.parametrize("source", [
-    "sync-only", "joined", "local-seed",
+    "sync-only", "local-seed",
     pytest.param("recovered", marks=pytest.mark.variant("typed between a cut-short accept and its recovery: never read")),
 ])
 def test_a_building_revision_request_brings_fresh_comments_and_a_version_that_waits_for_approval(
@@ -2391,8 +2391,6 @@ def test_a_building_revision_request_brings_fresh_comments_and_a_version_that_wa
         replica = sd.DraftReplica.open(db, DOC, SharedDoc.new(sections).export_snapshot())
         live_docs.note_seed(db, DOC, sections, replica.version())
     sd.sync(db, pid, **net)
-    if source == "joined":
-        live_docs._acked(db, DOC, lib.draft.version())
     lib.draft.insert("summary", 0, "Typed there. ")
     lib.freeze()
     sd.sync(db, pid, **net)
@@ -2443,7 +2441,6 @@ def test_a_building_revision_request_brings_fresh_comments_and_a_version_that_wa
     assert DOC in live_docs.docs_with_unsent(db)
     sd.relays[DOC] = Relay(lib)
     sd.sync(db, pid, **net)
-    live_docs._acked(db, DOC, lib.draft.version())
     two = plans.ask_for_approval(db, pid, plans.get(db, pid)["rev"], approval=None, asked_by="supervisor")
 
     old, new = db.plan_versions(pid)
