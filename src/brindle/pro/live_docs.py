@@ -373,6 +373,20 @@ def _acked(db: DB, doc_id: str, version: bytes) -> None:
     _set_relay_version(db, doc_id, merge_versions(row["relay_version"] if row else None, version))
 
 
+def refresh_draft(db: DB, doc_id: str, snapshot: bytes) -> None:
+    """Import a Library snapshot and its acknowledgement as one change."""
+    with db.tx() as c:
+        replica = _replica(db, doc_id)
+        if replica is None:
+            return
+        _, _, _, waiting = replica._stage(c, lambda d: d.import_updates(snapshot), incoming=snapshot)
+        if snapshot in waiting:
+            raise RuntimeError("the Library's live draft is incomplete")
+        row = _link(c, doc_id)
+        if row is not None:
+            _put_relay_version(c, doc_id, merge_versions(row["relay_version"], update_version(snapshot)))
+
+
 def _remote(db: DB, doc_id: str, batch: bytes) -> None:
     """Another writer's batch, which the relay holds: into the replica."""
     replica, row = _replica(db, doc_id), _link(db, doc_id)

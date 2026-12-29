@@ -739,8 +739,9 @@ def open_draft(db: DB, plan_id: str, *, client=None, store=None, now: float | No
         if db.conn.execute("SELECT 1 FROM plan_drafts WHERE doc_id=?", (doc_id,)).fetchone():
             try:
                 snapshot = base64.b64decode(draft["snapshot"], validate=True)
-                if not DraftReplica.open(db, doc_id).apply_remote(snapshot):
-                    raise RuntimeError("the Library's live draft is incomplete")
+                from brindle.pro import live_docs
+
+                live_docs.refresh_draft(db, doc_id, snapshot)
             except (KeyError, TypeError, binascii.Error, CrdtError) as e:
                 raise RuntimeError("the Library's live draft can't be read here") from e
         frozen = draft.get("frozen")

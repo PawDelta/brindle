@@ -2328,6 +2328,7 @@ def test_a_library_change_request_reaches_supervisor_only_on_author_send_back(db
 def test_a_building_revision_request_brings_fresh_comments_and_a_version_that_waits_for_approval(
         db, parts, backend, monkeypatch):
     from brindle import plan_revision_requests
+    from brindle.pro import live_docs
     from test_plan_library_versions import VersionedLibrary
 
     pid, _, net = parts
@@ -2337,6 +2338,7 @@ def test_a_building_revision_request_brings_fresh_comments_and_a_version_that_wa
     sd.share(db, pid, TEAM, reviewers=[{"sub": "u_a", "required": True}], **net)
     lib.open_draft()
     sd.sync(db, pid, **net)
+    live_docs._acked(db, DOC, lib.draft.version())
     lib.draft.insert("summary", 0, "Typed there. ")
     lib.freeze()
     sd.sync(db, pid, **net)
@@ -2368,9 +2370,11 @@ def test_a_building_revision_request_brings_fresh_comments_and_a_version_that_wa
     current = plan_docs.current(db, plans.get(db, pid))
     summary = next(s["markdown"] for s in current["sections"] if s["id"] == "summary")
     assert summary.startswith("Typed there. ")
+    assert not live_docs.unsent(db, DOC)
     plans.edit(db, boss, pid, [{"op": "replace", "id": "summary", "markdown": f"{summary} A relay connects them."}])
     sd.relays[DOC] = Relay(lib)
     sd.sync(db, pid, **net)
+    live_docs._acked(db, DOC, lib.draft.version())
     two = plans.ask_for_approval(db, pid, plans.get(db, pid)["rev"], approval=None, asked_by="supervisor")
 
     old, new = db.plan_versions(pid)
