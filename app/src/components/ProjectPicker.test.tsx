@@ -162,6 +162,17 @@ describe("ProjectPicker", () => {
     await act(async () => daemon.releaseGithub());
   });
 
+  it("a failed clone's recovery card replaces the form's open GitHub card", async () => {
+    const daemon = new FakeDaemon();
+    daemon.privateRepos = [URL];
+    setup(daemon, null, false, "rows");
+    fireEvent.click(screen.getByRole("button", { name: /Clone a repository/ }));
+    fireEvent.click(within(await screen.findByText(/A private GitHub repo/)).getByRole("button", { name: "Connect GitHub" }));
+    clone();
+    fireEvent.click(within(await screen.findByTestId("clone-failed")).getByRole("button", { name: "Connect GitHub" }));
+    expect(screen.getAllByRole("region", { name: "Connect GitHub" })).toHaveLength(1);
+  });
+
   it("an unused recovery card doesn't come back for a different clone that fails", async () => {
     const daemon = new FakeDaemon();
     const other = "https://github.com/sam/other.git";

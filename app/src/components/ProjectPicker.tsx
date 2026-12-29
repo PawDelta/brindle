@@ -210,6 +210,9 @@ function Picker({ client, pickFolder, onPicked, offerGithub = false, openUrl, on
     {openProblems}
   </section>;
 
+  // One GitHub card at a time: the failed clone's wins over the form's own.
+  const recovering = !!failureCard && !ready && ((githubFailure && failureCard === cloning.current) || gh.busy || !!gh.choosing || !!gh.error);
+
   return (
     <div className="flex flex-col gap-s2" data-testid="project-picker">
       {offerGithub && !skipped && gh.conn !== null && !ready && (
@@ -269,7 +272,7 @@ function Picker({ client, pickFolder, onPicked, offerGithub = false, openUrl, on
                     A private GitHub repo?{" "}
                     <button type="button" className="text-ink-2 underline decoration-line-strong underline-offset-2 hover:text-ink" onClick={() => {
                       // One card only: an idle leftover from a failed clone would join this one mid sign-in.
-                      if (!gh.busy && !gh.choosing && !gh.error) setFailureCard(null);
+                      if (!(githubFailure && failureCard === cloning.current) && !gh.busy && !gh.choosing && !gh.error) setFailureCard(null);
                       setAskGithub(true);
                     }}>
                       Connect GitHub
@@ -366,7 +369,7 @@ function Picker({ client, pickFolder, onPicked, offerGithub = false, openUrl, on
         </form>
       </div>
       )}
-      {askGithub && !ready && (
+      {askGithub && !ready && !recovering && (
         <GithubConnectCard gh={gh} openUrl={openUrl} skipLabel="Not now" onSkip={() => setAskGithub(false)} onConnected={() => setAskGithub(false)} />
       )}
       {missing !== null && (
@@ -420,12 +423,15 @@ function Picker({ client, pickFolder, onPicked, offerGithub = false, openUrl, on
         />
       )}
       {/* Shown for its own failed clone, and past it while a sign-in still has something to say. */}
-      {failureCard && !ready && ((githubFailure && failureCard === cloning.current) || gh.busy || gh.choosing || gh.error) && (
+      {recovering && failureCard && (
         <GithubConnectCard
           gh={gh}
           openUrl={openUrl}
           skipLabel="Not now"
-          onSkip={() => setFailureCard(null)}
+          onSkip={() => {
+            setFailureCard(null);
+            setAskGithub(false);
+          }}
           onConnected={(() => {
             const at = githubFailure && failureCard === cloning.current ? generation.current : null;
             return () => {

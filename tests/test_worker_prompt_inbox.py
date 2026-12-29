@@ -284,6 +284,13 @@ PANE = ("Do you want to proceed", "Would you like", "Requesting permission", "Pe
 RAW = (*PANE, "Trust and continue", "Allow always", "\n", "w1")
 
 
+def test_the_phrase_in_an_agents_own_words_is_no_trust_dialog():
+    from brindle import worker_prompts
+
+    said = "⏺ I do not know if you trust this folder. Should I continue?\n\n" + CLAUDE_QUESTION.split("2. Postgres\n\n")[1]
+    assert getattr(worker_prompts.classify("claude", said), "kind", None) != "trust"
+
+
 @pytest.mark.parametrize("provider,screen,person", [
     # A permission no rule decides: its supervisor's first, never the person's yet, whether or not
     # brindle can press its answer (Antigravity's it can't: the supervisor escalates those). OpenCode's
@@ -298,6 +305,8 @@ RAW = (*PANE, "Trust and continue", "Allow always", "\n", "w1")
     ("claude", CLAUDE_QUESTION, False),
     # A question that only quotes a trust dialog stays a question: the supervisor's.
     ("claude", CLAUDE_QUESTION.replace("SQLite", "one you trust").replace("  1.", "❯ 1."), False),
+    pytest.param("claude", CLAUDE_QUESTION.replace("SQLite", "Exit, unless one you trust"), False,
+                 marks=pytest.mark.variant("a way out but no cursor: still a question")),
 ])
 @pytest.mark.variant("each CLI's recorded prompt shape must route the same way")
 def test_each_clis_prompts_reach_the_person_only_as_a_sentence(db, root, screens, monkeypatch,  # noqa: F811
