@@ -39,7 +39,7 @@ function stateFor(client: DaemonClient | null | undefined, revision: number) {
 function Thumb({ client, image }: { client?: DaemonClient | null; image: Attached }) {
   const [drawn] = useDrawn(client, [image]);
   const src = drawn.src ?? drawn.url;
-  return src ? <img src={src} alt="" className="m-photo hidden size-12 shrink-0 @min-[450px]:block rounded-[var(--m-r-sm)] object-cover" /> : null;
+  return /^(blob:|https?:|data:image\/)/.test(src ?? "") ? <img src={src} alt="" className="m-photo hidden size-12 shrink-0 @min-[450px]:block rounded-[var(--m-r-sm)] object-cover" /> : null;
 }
 
 export function DraftsView({ posts, onOpen, onWrite, client, onDraft, onChanged }: {
