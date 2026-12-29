@@ -79,6 +79,7 @@ def test_refuses_a_server_before_asking_it(asked, url, code):
     assert not asked and not local_models.saved_models()
 
 
+@pytest.mark.variant("a yes for another machine must not get past the air gap")
 def test_another_machine_needs_a_yes_and_no_air_gap(asked, monkeypatch):
     url = "https://models.example.com"
     assert local_models.check_server(url, confirmed=True).models == ("a", "b")
@@ -221,7 +222,8 @@ def test_save_routes_the_chosen_sizes_and_undo_restores(repo):
 
 
 @pytest.mark.parametrize("key, value", [
-    ("routing_rules", {"light": {"always": "developer"}}),
+    pytest.param("routing_rules", {"light": {"always": "developer"}}, marks=pytest.mark.variant(
+        "a per-size rule the person wrote must count as routed")),
     pytest.param("routing_light", runtime.PICK_ID, marks=pytest.mark.variant(
         "the managed runtime's pick would still read as on while its tasks went elsewhere")),
     pytest.param("routing", {"Light": ["developer"]}, marks=pytest.mark.variant(

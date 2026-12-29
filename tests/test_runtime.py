@@ -113,6 +113,7 @@ def test_engine_install(runtime_home, monkeypatch, unsafe):
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="The runtime only installs on macOS arm64")
+@pytest.mark.variant("a wrong-digest file must be refused and removed, never left to be loaded")
 def test_model_rejects_wrong_digest_and_recovers(runtime_home, monkeypatch):
     file = runtime.ModelFile("model.gguf", _sha(b"valid"), 5)
     spec = runtime.ModelSpec("test-model", "test/model", "pinned", (file,), 32)
