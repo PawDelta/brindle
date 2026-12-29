@@ -916,11 +916,16 @@ def holding(db: DB, root_id: str) -> dict | None:
     approval source (brindle.approval_sources) releases it, never because
     nobody can answer right now. A plan shared for review is held the same
     way; only the approval checks the sign-offs with the Library and closes
-    the review."""
+    the review. A building plan holds its work too once the person accepts
+    revising it, before its draft is known to be open."""
+    from brindle import plan_revision_requests
+
     if not root_id:
         return None
     enabled = visuals.enabled()
-    plan = open_plan(db, root_id) if enabled else None
+    # The accepted request first: once its draft opens, the plan itself is open.
+    revising = plan_revision_requests.unopened(db.conn, root_id=root_id) if enabled else None
+    plan = (open_plan(db, root_id) or (_row(db, revising) if revising else None)) if enabled else None
     # Read the delivery hold after the open plan. If approval committed while
     # reading the plan, the same transaction published its hold.
     if _approval_reply_held(db, root_id):
@@ -3241,7 +3246,7 @@ def _mark_building(db: DB, c, p: dict, v: dict, at: float, *, sender_id: str | N
 
 
 def start_draft(db: DB, plan_id: str, *, author: str, rev: Any = None, on_screen_version: Any = NOT_SAID,
-                now: float | None = None, claim: Callable[[Any, int], None] | None = None) -> dict:
+                now: float | None = None, preserve_signoffs: bool = False) -> dict:
     """Open a new draft on the plan, from its latest version's text (an edit, a supervisor
     revision or a restore on a frozen version starts one). If that version is building,
     pause it (``paused``): its queued plan work waits, running workers are left running,
@@ -3249,9 +3254,9 @@ def start_draft(db: DB, plan_id: str, *, author: str, rev: Any = None, on_screen
     A draft already open (another window started one) is that draft: it is returned, never
     replaced by a second one. A caller that sends ``rev`` or ``on_screen_version``, what is
     on its screen, is refused (``stale``) once the plan has moved past it.
-    ``claim(connection, draft_rev)`` runs in the draft's own transaction, before the plan
-    changes, and starts nothing if it raises; it isn't run for a draft already open."""
-    from brindle import plan_as_built, plan_docs
+    An accepted request to revise the plan whose draft wasn't open yet takes this one,
+    whoever starts it (plan_revision_requests.opened). ``preserve_signoffs``: see _library_draft."""
+    from brindle import plan_as_built, plan_docs, plan_revision_requests
 
     if author not in (plan_docs.PERSON, plan_docs.SUPERVISOR):
         raise ServiceError("invalid", "a draft is started by the person or the supervisor", 400)
@@ -3264,7 +3269,8 @@ def start_draft(db: DB, plan_id: str, *, author: str, rev: Any = None, on_screen
         _check_on_screen(p, rev)
         _check_version_on_screen(db.conn, p, on_screen_version)     # before the sync, which can record a freeze
         if not _draft_open(p, db.latest_plan_version(p["id"])) and p["state"] in ("open", "redirected", "approved"):
-            _library_draft(db, p, at)   # before anything here: refused or unreachable, no draft is started
+            # Before anything here: refused or unreachable, no draft is started.
+            _library_draft(db, p, at, preserve_signoffs=preserve_signoffs)
     with plan_docs.revision_guard(db, p["id"]), db.tx() as c:
         # Read again under the write lock: a draft started meanwhile is the one to keep.
         p = _row(db, p["id"])
@@ -3279,8 +3285,7 @@ def start_draft(db: DB, plan_id: str, *, author: str, rev: Any = None, on_screen
         paused = latest["state"] == V_BUILDING
         plan_docs.keep(c, plan_docs.revision(db, p["id"]))     # the version's own text, which the draft starts from
         rev = db.next_plan_rev(c, p["id"])
-        if claim is not None:
-            claim(c, rev)
+        plan_revision_requests.opened(c, p["id"], rev)      # judged on the plan as it still is
         # The draft is the plans row's next revision, holding the version's text; it is stored as
         # a revision of its own (plan_docs.revision reads who opened it here) when it is first changed.
         plan_docs.record_event(c, p["id"], f"{plan_docs.DRAFT}:{rev}", plan_docs.DRAFT, author, at, rev=rev,
@@ -3319,14 +3324,28 @@ def _check_version_on_screen(c, p: dict, on_screen_version: Any) -> None:
         raise ServiceError("stale", "the plan's version has changed; read it again", 409, rev=p["rev"])
 
 
-def _library_draft(db: DB, p: dict, at: float) -> None:
+def _library_draft(db: DB, p: dict, at: float, *, preserve_signoffs: bool = False) -> None:
     """A shared plan's side of a new draft: the Library's live draft, frozen while its latest
     version is out for sign-off, opens for editing again (shared_docs.open_draft: a newer Library
     keeps the version and its sign-offs; an older one reopens it, as before). A failed call is
-    unknown, so nothing is started."""
-    from brindle.pro import shared_docs
+    unknown, so nothing is started. ``preserve_signoffs`` (an accepted request to revise, which the
+    daemon may finish later): an older Library is refused (``draft_unsupported``), and only the
+    account that shared the plan, by the one sign-in read here, opens it."""
+    from brindle.pro import analysis_docs, shared_docs
 
-    _in_library("open a new draft of this plan", lambda: shared_docs.open_draft(db, p["id"], now=at))
+    def opening() -> None:
+        client = store = None
+        share = shared_docs.link(db, p["id"]) if preserve_signoffs else None
+        if share is not None and share["doc_id"] is not None and not shared_docs.lapse_stands(share, p):
+            client, store = analysis_docs._session()
+            ent = shared_docs._require_team(store)
+            try:
+                shared_docs._own(share, ent)
+            except RuntimeError as e:
+                raise ServiceError("not_sharer", str(e), 409) from e
+        shared_docs.open_draft(db, p["id"], client=client, store=store, now=at, preserve_signoffs=preserve_signoffs)
+
+    _in_library("open a new draft of this plan", opening)
 
 
 def _in_library(couldnt: str, call: Callable[[], Any]) -> Any:

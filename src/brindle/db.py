@@ -1681,8 +1681,8 @@ CREATE TABLE IF NOT EXISTS plan_revision_requests (
     rev INTEGER NOT NULL,          -- plans.rev then: an open request ends once the plan moves past either
     reason TEXT NOT NULL,          -- the builder's words, shown to the person
     state TEXT NOT NULL,           -- open | accepting | accepted | declined | expired
-    draft_rev INTEGER,             -- the draft accepting it opened, set with state accepting: feedback still owed
-    note TEXT,                     -- the person's feedback, kept with their answer
+    draft_rev INTEGER,             -- the draft accepting it opened; NULL while accepting: not known to be open yet
+    note TEXT,                     -- the person's feedback, kept with their answer before the Library is asked
     created_at REAL NOT NULL,
     changed_at REAL NOT NULL
 );

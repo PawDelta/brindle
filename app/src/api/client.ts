@@ -1637,6 +1637,8 @@ export interface RevisionRequest {
   rev: number;
   reason: string;
   state: "open" | "accepting";
+  /** The note kept with an Accept, still here if the request came back to be answered again. */
+  note: string | null;
   requested_at: number;
 }
 

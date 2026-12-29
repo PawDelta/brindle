@@ -107,7 +107,7 @@ def test_a_declined_request_never_opens_the_librarys_draft(db, plan, clock, monk
             except ServiceError as e:
                 declined[0] = e.code
 
-    def library_draft(*a):
+    def library_draft(*a, **kw):
         opened.append(True)
         if opening:
             decline()

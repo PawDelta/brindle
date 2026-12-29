@@ -8,30 +8,35 @@ feedback. The next version is asked for, signed off, approved and built as any o
 
 **The view** (a plain dict, as visual_offers returns; no DTO)::
 
-    {"id", "plan_id", "title", "version", "rev", "reason", "state": "open" | "accepting", "requested_at"}
+    {"id", "plan_id", "title", "version", "rev", "reason", "state": "open" | "accepting", "note", "requested_at"}
 
 **Pins.** A row names the plan, the session that asked, the version building and ``plans.rev`` then. An
 ``open`` request counts only while all four still hold and that version is building. An ``accepting``
-one has been answered: it follows its plan to another session, and counts while the draft it opened
-(``draft_rev``) is the plan's draft: the pinned version is still the latest, the newest
-``draft:<rev>`` event in plan_history_events is ``draft:<draft_rev>``, and ``plans.rev >= draft_rev``.
+one has been answered: it follows its plan to another session. Until its draft is open here
+(``draft_rev`` NULL) it counts while the pinned version and revision are still the plan's, then while
+the draft it opened (``draft_rev``) is the plan's draft: the pinned version is still the latest, the
+newest ``draft:<rev>`` event in plan_history_events is ``draft:<draft_rev>``, and ``plans.rev >= draft_rev``.
 (A discard takes ``plans.rev`` back below it, and a draft started later has a newer event.) Nor does it
 count once the plan is cancelled or taken. A row that no longer counts is not shown, is refused as
 ``stale``, and becomes ``expired`` at the next :func:`request` or :func:`recover`.
 
-**Accepting** takes two steps, each recorded in the transaction of its own effect, so stopping
-anywhere leaves either an ``open`` request and an untouched plan, or an ``accepting`` one that
-:func:`recover` or a second press finishes::
+**Accepting** records the answer and its note first, then takes two steps, each recorded in the
+transaction of its own effect. Stopping anywhere after the answer leaves an ``accepting`` request that
+:func:`recover` or a second press finishes with the first press's note::
 
-    open --start_draft's transaction--> accepting --decide's transaction--> accepted
+    open --the answer--> accepting --start_draft's transaction--> draft_rev set --decide's--> accepted
 
-1. ``plans.start_draft(author=PERSON, rev=<pinned>, on_screen_version=<pinned>, claim=...)``. ``claim`` is
-   an optional ``(connection, draft_rev)`` callback run in its write transaction once the new
-   revision is numbered and before anything is written. It sets state, draft_rev and note while the
-   request is ``open`` and still counts, and raises ``stale`` when no row matched, which rolls the draft
-   back. start_draft opens the Library's draft first, so an unreachable Library leaves the request open.
-   The plan's revision guard is held from the look that finds the request open until the claim, and a
-   decline takes it exclusively: a declined request can't open the Library's draft.
+1. The answer is committed before the Library is asked for anything, because the Library can open its
+   draft and the reply be lost, or brindle stop. ``plans.start_draft(author=PERSON, rev=<pinned>,
+   on_screen_version=<pinned>, preserve_signoffs=True)`` then opens the Library's draft (one already open
+   there is taken as it is, so asking again opens no second one) and, in the transaction that opens
+   the draft here, :func:`opened` records its ``draft_rev``. A draft another window opens meanwhile is
+   taken the same way. Until then the plan's queued work waits (:func:`unopened`, plans.holding), and
+   no as-built version replaces the pinned one.
+   Only when the Library's draft is known not to be open (:func:`_never_opened`) does the request go
+   back to ``open``, note kept, for the person to answer again; an unknown outcome stays ``accepting``.
+   The plan's revision guard is held from the answer until the draft is open, and a decline or going
+   back takes it exclusively: neither can cross an opening in flight.
 2. A shared plan is synced *after* the draft opens and before the verdict, which brings in comments
    teammates wrote since the last pass; a sync that fails sends nothing and leaves the request
    ``accepting``. Then ``plans.decide(rev=<plans.rev now>, approved=False, note=<the row's>,
@@ -45,8 +50,10 @@ frozen version. ``plan_docs.draft`` recognizes the unwritten draft opened on tha
 builder's first edit reaches the live Library draft before the next version is frozen.
 
 Errors (ServiceError): ``invalid`` 400, ``forbidden`` 403, ``not_found`` 404, ``not_building`` 409,
-``already_requested`` 409, ``stale`` 409, ``library_refused`` 503; ``locked`` 403 under another sign-in;
-``plan_busy`` and ``restore_in_progress`` 409 while the plan is being changed or synced (try again).
+``already_requested`` 409, ``stale`` 409, ``library_refused`` 503; ``draft_unsupported`` 409 when the
+Library is too old to open a draft and keep the sign-offs, ``unsent`` 409 when it lacks this version;
+``not_sharer`` 409 under another account than the one that shared the plan; ``locked`` 403 under another
+sign-in; ``plan_busy`` and ``restore_in_progress`` 409 while the plan is being changed or synced (try again).
 
 Events, both with ``visual`` (the plan) and ``request``: ``visual.plan_revision_requested`` and
 ``visual.plan_revision_resolved``. The app reads the request again on either.
@@ -69,7 +76,7 @@ log = logging.getLogger(__name__)
 
 # plan_revision_requests.state
 OPEN = "open"               # waiting for the person
-ACCEPTING = "accepting"     # accepted, its draft opened; the builder hasn't been sent the feedback yet
+ACCEPTING = "accepting"     # accepted; its draft isn't open yet, or the builder hasn't been sent the feedback
 ACCEPTED = "accepted"
 DECLINED = "declined"
 EXPIRED = "expired"         # the plan moved on before it was answered, or its draft was discarded
@@ -82,6 +89,9 @@ _COUNTS = (
     " WHERE latest.version=r.version AND ("
     f"(r.state='{OPEN}' AND p.root_id=r.root_id AND p.rev=r.rev AND latest.rev=r.rev"
     f" AND p.state='approved' AND latest.state='{plans.V_BUILDING}')"
+    # Marked shipped meanwhile, the answer still stands.
+    f" OR (r.state='{ACCEPTING}' AND r.draft_rev IS NULL AND p.rev=r.rev AND latest.rev=r.rev"
+    f" AND p.state='approved' AND latest.state IN ('{plans.V_BUILDING}','{plans.V_SHIPPED}'))"
     f" OR (r.state='{ACCEPTING}' AND p.rev>=r.draft_rev AND p.state IN ('open','redirected','{plans.CLOSED}')"
     " AND r.draft_rev=(SELECT MAX(rev) FROM plan_history_events"
     f" WHERE plan_id=p.id AND event_key GLOB '{plan_docs.DRAFT}:*')))"
@@ -121,7 +131,7 @@ def _publish(db: DB, kind: str, plan_id: str, request_id: str) -> None:
 
 
 def _view(row: Row) -> dict:
-    return {**{k: row[k] for k in ("id", "plan_id", "title", "version", "rev", "reason", "state")},
+    return {**{k: row[k] for k in ("id", "plan_id", "title", "version", "rev", "reason", "state", "note")},
             "requested_at": row["created_at"]}
 
 
@@ -196,27 +206,82 @@ def resolve(db: DB, root_id: str, request_id: str, version: Any, rev: Any, accep
     if not accept:
         _decline(db, asked, note)
         return {"accepted": False, "plan_id": plan_id, "version": version, "draft_rev": None}
-    if asked["state"] == OPEN:
-        def claim(c: Connection, draft_rev: int) -> None:
-            if not c.execute("UPDATE plan_revision_requests SET state=?, draft_rev=?, note=?, changed_at=?"
-                             f" WHERE id=? AND state=? AND id IN {_COUNTING_IDS}",
-                             (ACCEPTING, draft_rev, note, time.time(), request_id, OPEN)).rowcount:
-                raise _stale()
-
-        try:
-            # Held from this look until the claim: start_draft opens the Library's draft before it claims, and a
-            # decline landing between the two would leave that draft open.
-            with plan_docs.revision_guard(db, plan_id):
-                if _counting(db.conn, "r.id=? AND r.state=?", request_id, OPEN) is None:
-                    raise _stale()
-                plans.start_draft(db, plan_id, author=plan_docs.PERSON, rev=rev, on_screen_version=version,
-                                  claim=claim)
-        except ServiceError:
-            # Another press of the same Accept got there first: this one finishes it with that one's note.
-            if _stored(db, request_id)["state"] not in (ACCEPTING, ACCEPTED):
-                raise
+    if asked["draft_rev"] is None:
+        _open_draft(db, asked, note, answered=True)
     done = _send_feedback(db, request_id, approval)
     return {"accepted": True, "plan_id": plan_id, "version": version, "draft_rev": done["draft_rev"]}
+
+
+def unopened(c: Connection, *, root_id: str | None = None, plan_id: str | None = None) -> str | None:
+    """The plan (session ``root_id``'s, or ``plan_id``) whose accepted request has no draft here yet, if
+    any. The Library may have opened it already, so the plan can't go on as if nobody had accepted."""
+    row = _counting(c, f"r.state='{ACCEPTING}' AND r.draft_rev IS NULL AND (p.root_id=? OR p.id=?)", root_id, plan_id)
+    return row["plan_id"] if row is not None else None
+
+
+def opened(c: Connection, plan_id: str, draft_rev: int) -> None:
+    """In plans.start_draft's transaction, before it changes the plan: the draft it opens is the one the
+    plan's accepted request was waiting for."""
+    c.execute("UPDATE plan_revision_requests SET draft_rev=?, changed_at=? WHERE plan_id=? AND state=?"
+              f" AND draft_rev IS NULL AND id IN {_COUNTING_IDS}", (draft_rev, time.time(), plan_id, ACCEPTING))
+
+
+def _open_draft(db: DB, asked: Row, note: str | None = None, *, answered: bool) -> None:
+    """Accepting's first step: record the answer, then open the draft. ``answered``: the person is
+    pressing Accept, with ``note``; otherwise only an answer already recorded is carried on. Each attempt
+    stamps the row, so one that learns the draft isn't open can't undo a later attempt."""
+    request_id, plan_id, at, first = asked["id"], asked["plan_id"], time.time(), False
+    try:
+        with plan_docs.revision_guard(db, plan_id):
+            with db.tx() as c:
+                if answered:
+                    first = c.execute("UPDATE plan_revision_requests SET state=?, note=?, changed_at=?"
+                                      f" WHERE id=? AND state=? AND id IN {_COUNTING_IDS}",
+                                      (ACCEPTING, note, at, request_id, OPEN)).rowcount == 1
+                if not first and not c.execute(
+                        "UPDATE plan_revision_requests SET changed_at=? WHERE id=? AND state=? AND draft_rev IS NULL"
+                        f" AND id IN {_COUNTING_IDS}", (at, request_id, ACCEPTING)).rowcount:
+                    raise _stale()
+            plans.start_draft(db, plan_id, author=plan_docs.PERSON, rev=asked["rev"],
+                              on_screen_version=asked["version"], preserve_signoffs=True)
+    except ServiceError as e:
+        # Another press, or another window's draft, got there first: this one finishes it with the first note.
+        if _stored(db, request_id)["draft_rev"] is not None:
+            return
+        if _never_opened(e, first):
+            _ask_again(db, asked, at)
+        _publish(db, "requested", plan_id, request_id)      # accepted, or back to be answered: read it again
+        raise
+
+
+def _never_opened(e: ServiceError, first: bool) -> bool:
+    """Whether a failed attempt shows that the Library's draft isn't open. shared_docs.open_draft reads the
+    draft and finds it frozen before it refuses or posts, so its own refusals and a 4xx to the post show
+    it. ``first``: no earlier attempt can have opened it, so it is enough that this one sent no post."""
+    from brindle.pro import analysis_docs, auth
+
+    if e.code in ("draft_unsupported", "unsent", "stale"):
+        return True
+    cause = e.__cause__
+    if isinstance(cause, analysis_docs.Refused):
+        return (400 <= cause.status < 500 and cause.status not in (408, 425, 429)
+                and (first or cause.request_bytes is not None))
+    unsent = getattr(cause, "unsent", False) or (isinstance(cause, auth.AuthError) and cause.revoked)
+    return first and (e.code == "not_sharer" or unsent)
+
+
+def _ask_again(db: DB, asked: Row, at: float) -> None:
+    """Put an accepted request back to ``open``, its note kept, if attempt ``at`` is still the latest, and
+    let the work it held go on. While another attempt is in flight it stays ``accepting``."""
+    try:
+        with plan_docs.revision_guard(db, asked["plan_id"], withdrawing=True), db.tx() as c:
+            back = c.execute("UPDATE plan_revision_requests SET state=?, changed_at=? WHERE id=? AND state=?"
+                             " AND draft_rev IS NULL AND changed_at=?",
+                             (OPEN, time.time(), asked["id"], ACCEPTING, at)).rowcount
+    except ServiceError:        # plan_busy: the next pass learns it again
+        return
+    if back:
+        plans._dispatch_approved_tasks(db, asked["plan_root"])
 
 
 def _decline(db: DB, asked: Row, note: str | None) -> None:
@@ -295,9 +360,9 @@ def finished(db: DB, plan_id: str) -> None:
 
 
 def recover(db: DB) -> int:
-    """The daemon's pass: finish each ``accepting`` request that still counts and whose plan is ``open``,
-    and expire those that no longer count. One on a plan closed with its session waits for it to reopen.
-    One failure is logged and left for the next pass. Returns how many it finished."""
+    """The daemon's pass: finish each ``accepting`` request that still counts, opening its draft first if it
+    isn't open yet, and expire those that no longer count. One on a plan closed with its session waits for it
+    to reopen. One failure is logged and left for the next pass. Returns how many it finished."""
     if not visuals.enabled() or db.conn.execute("SELECT 1 FROM plan_revision_requests WHERE state IN (?,?)",
                                                 (OPEN, ACCEPTING)).fetchone() is None:
         return 0
@@ -309,6 +374,10 @@ def recover(db: DB) -> int:
     for row in db.conn.execute("SELECT id, plan_id FROM plan_revision_requests WHERE state=? ORDER BY created_at",
                                (ACCEPTING,)).fetchall():
         try:
+            waiting = _counting(db.conn, "r.id=? AND r.state=? AND r.draft_rev IS NULL", row["id"], ACCEPTING)
+            if waiting is not None:
+                plans.require_kept_owner(db, row["plan_id"])
+                _open_draft(db, waiting, answered=False)
             if plans._row(db, row["plan_id"])["state"] == "open":
                 # Only the person's own accept, through the guarded route, makes a request ``accepting``.
                 _send_feedback(db, row["id"], approval_sources.PERSON_IN_APP)
