@@ -12,12 +12,16 @@ from sqlite3 import Connection, Row
 from urllib.parse import urlsplit
 from uuid import uuid4
 
-from brindle.media import drafts, files, hosted, queue, settings
+from brindle.media import drafts, files, hosted, queue, settings, voice
 from brindle.media.clock import Clock, SystemClock
 from brindle.media.results import post_url
 from brindle.media.store import MediaStore
 from brindle.media.types import DraftState, Media, MediaKind, Platform
 from brindle.service.errors import ServiceError
+
+
+class SourceRefused(ServiceError):
+    """A save refused because a source's rule no longer allows the post."""
 
 
 _PLATFORMS = {platform.value for platform in Platform}
@@ -59,7 +63,35 @@ def _platform_text(text: str, details: dict, opening: int | None, platform: str)
 def composition_context(row: Row) -> dict:
     details = json.loads(row["details_json"])
     text = _platform_text(row["text"], details, row["opening"], "")
-    return {"text": text or next((v for v in details.get("edits", {}).values() if v.strip()), ""), "link": row["link"]}
+    return {"text": text or next((v for v in details.get("edits", {}).values() if v.strip()), ""), "link": row["link"],
+            "sourceRules": details.get("sourceRules", {})}
+
+
+def _outgoing(text: str, details: dict, opening: int | None) -> set[str]:
+    """Every wording a post can go out with, on any network."""
+    return {words for words in (*(_platform_text(text, details, opening, p) for p in _PLATFORMS),
+                                *details.get("thread", ())) if words}
+
+
+def _source_rules(store: MediaStore, sources: tuple[str, ...], stored: dict, snapshots: object, kept: set[str],
+                  now: datetime) -> dict:
+    """The rule each source was drafted under. A snapshot that is not the stored one comes from drafting again: it
+    must be the rule in force, and it replaces the stored rules of its source unless words ``kept`` from before could
+    not be drafted under it."""
+    if not isinstance(snapshots, dict):
+        raise ValueError("sourceRules must map source item ids to rules")
+    drafted = drafts.required_evidence(
+        store, tuple(key for key in sources if key not in stored or snapshots.get(key, stored[key]) != stored[key]),
+        now, rule_snapshots=snapshots)
+    if not all(source.can_quote() for source in drafted):
+        raise ValueError("The source changed or no longer allows quoting. Draft this post again.")
+    renewed = {source.item.source_id for source in drafted}
+    if kept and renewed and drafts.review_content("\n".join(sorted(kept)), voice.load(store), drafted):
+        renewed = set()
+    return {**stored, **{
+        source.id: source.rule_json for source in drafts.required_evidence(store, sources, now)
+        if source.id not in stored or (source.item.source_id in renewed and source.can_quote())
+    }}
 
 
 def _local(stamp: str) -> datetime:
@@ -196,9 +228,13 @@ def _details(body: dict) -> dict:
     wants = body.get("wants")
     if wants not in (None, "image", "video", "link", "thread"):
         raise ValueError("wants must be image, video, link or thread")
+    sources = body.get("sourceItemIds", [])
+    if not isinstance(sources, list) or any(not isinstance(v, str) or not v for v in sources):
+        raise ValueError("sourceItemIds must be a list of ids")
     return {k: v for k, v in {"edits": edits, "customOpening": custom.strip(), "openings": openings,
                               "media": _media(body.get("media", [])), "postTitle": title.strip(),
-                              "thread": [part.strip() for part in thread], "wants": wants}.items() if v}
+                              "thread": [part.strip() for part in thread], "wants": wants,
+                              "sourceItemIds": sources}.items() if v}
 
 
 def _thread(details: dict, platform: Platform) -> tuple[str, ...]:
@@ -335,6 +371,9 @@ def save(store: MediaStore, post_id: str | None, body: dict, clock: Clock, *, la
     opening = body.get("opening")
     if opening is not None and (type(opening) is not int or opening < 0):
         raise ValueError("opening must be a non-negative index")
+    unposted = body.get("unposted", False)
+    if type(unposted) is not bool:
+        raise ValueError("unposted must be true or false")
     details = _details(body)
     now = clock.now()
     stamp = now.isoformat()
@@ -368,6 +407,21 @@ def save(store: MediaStore, post_id: str | None, body: dict, clock: Clock, *, la
             post_id, revision = uuid4().hex, 1
         else:
             revision, withdrawing, _ = _clear_slots(conn, post_id, body.get("revision"))
+        # What a post was drafted from stays with it: a later save can add to it, never drop it.
+        previous = conn.execute("SELECT * FROM media_calendar_posts WHERE id = ?", (post_id,)).fetchone()
+        before = json.loads(previous["details_json"]) if previous else {}
+        sources = tuple(dict.fromkeys((*before.get("sourceItemIds", ()), *details.get("sourceItemIds", ()))))
+        # Drafting from an item that waits in Drafts is for one post: another window may have saved it first.
+        if previous is None and unposted and any(conn.execute(
+                f"SELECT 1 FROM media_source_items i WHERE i.id = ? AND {drafts.ITEM_USED}", (key,)).fetchone()
+                for key in sources):
+            raise ServiceError("conflict", "There is already a post, draft or email about this.", 409)
+        if sources:
+            details["sourceItemIds"] = list(sources)
+            kept = (_outgoing(previous["text"], before, previous["opening"]) & _outgoing(text, details, opening)
+                    if previous else set())
+            details["sourceRules"] = _source_rules(store, sources, before.get("sourceRules", {}),
+                                                   body.get("sourceRules", {}), kept, now)
         conn.execute(
             """INSERT INTO media_calendar_posts (id, revision, day, text, link, opening, details_json, updated_at, launch_id)
                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
@@ -376,6 +430,11 @@ def save(store: MediaStore, post_id: str | None, body: dict, clock: Clock, *, la
             (post_id, revision, day, text, link or None, opening, json.dumps(details), stamp, launch_id),
         )
         email = body.get("email")
+        if status == "scheduled" and (required := tuple(details.get("sourceItemIds", ()))):
+            # before the email or any slot is queued, so every refusal reads as the source's
+            if any(source.rule_changed or not source.can_quote() for source in drafts.required_evidence(
+                    store, required, now, rule_snapshots=details.get("sourceRules", {}))):
+                raise SourceRefused("conflict", "The source this was drafted from no longer allows quoting it.", 409)
         if status == "scheduled" and email is not None:
             from brindle.media.batch import DraftConflict
             from brindle.media.email import delivery as email_delivery
@@ -406,7 +465,8 @@ def save(store: MediaStore, post_id: str | None, body: dict, clock: Clock, *, la
                 published = _outgoing_text(target, version, link)
                 problems = drafts.networks.media_problems(target, published, media, title)
                 problems += drafts.networks.copy_problems(target, published, title)
-                problems += files.refusal(target, media, hosted=hosted_posting)
+                # copy drafted from a source is sent from here even with hosted posting on (``queue.local_only``)
+                problems += files.refusal(target, media, hosted=hosted_posting and not sources, from_source=bool(sources))
                 if problems:
                     # Never schedule what the network would refuse.
                     raise ValueError(" ".join(problems))
@@ -423,20 +483,26 @@ def save(store: MediaStore, post_id: str | None, body: dict, clock: Clock, *, la
                 conn.execute(
                     """INSERT INTO media_drafts
                            (id, account_id, platform, kind, text, stakes, state, revision, content_hash, created_at, updated_at,
-                            media_json, title)
-                       VALUES (?, ?, ?, ?, ?, 'low', 'approved', ?, ?, ?, ?, ?, ?)""",
+                            media_json, title, source_item_ids_json, person_hash)
+                       VALUES (?, ?, ?, ?, ?, 'low', 'approved', ?, ?, ?, ?, ?, ?, ?, ?)""",
                     (draft_id, account, platform, kind, stored, revision, drafts.content_hash(stored), stamp, stamp,
-                     drafts._media_json(media), title or None),
+                     drafts._media_json(media), title or None, json.dumps(sources),
+                     drafts.content_hash(stored) if sources else None),
                 )
+            # The slot row marks the draft as calendar copy, so it comes before anything that asks.
+            conn.execute(
+                "INSERT INTO media_calendar_slots (post_id, account_id, requested_at, draft_id) VALUES (?, ?, ?, ?)",
+                (post_id, account, requested.astimezone(timezone.utc).isoformat() if requested else None, draft_id),
+            )
+            if draft_id:
                 earliest = requested or datetime.combine(planned, time.min).astimezone()
                 drafts.record_approval(store, draft_id, revision, stored)
                 delivery = queue.enqueue(store, draft_id, now, earliest=earliest)
                 if delivery is None and not thread:
                     raise ServiceError("conflict", "a matching post is already queued or sent", 409)
-            conn.execute(
-                "INSERT INTO media_calendar_slots (post_id, account_id, requested_at, draft_id) VALUES (?, ?, ?, ?)",
-                (post_id, account, requested.astimezone(timezone.utc).isoformat() if requested else None, draft_id),
-            )
+                # Refusing rolls the whole save back.
+                if problems := queue.source_problems(store, queue._draft(conn, draft_id), now):
+                    raise SourceRefused("conflict", " ".join(problems), 409)
         row = conn.execute("SELECT * FROM media_calendar_posts WHERE id = ?", (post_id,)).fetchone()
         result = _composition(row, conn.execute(_SLOT_ROWS + " WHERE s.post_id = ? ORDER BY s.rowid", (post_id,)).fetchall())
         if linked:

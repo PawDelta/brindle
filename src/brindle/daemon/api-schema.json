@@ -37592,6 +37592,10 @@
     },
     {
       "method": "GET",
+      "path": "/v1/media/composer/unposted"
+    },
+    {
+      "method": "GET",
       "path": "/v1/media/connect/accounts"
     },
     {
@@ -37833,6 +37837,10 @@
     {
       "method": "POST",
       "path": "/v1/media/sources"
+    },
+    {
+      "method": "POST",
+      "path": "/v1/media/sources/{id}/draft"
     },
     {
       "method": "PUT",

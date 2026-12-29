@@ -32,6 +32,7 @@ _MODEL_ROUTES = {
     "/v1/media/launches",               # may write the launch's email
     "/v1/media/launches/tell",          # reads the sentence
     "/v1/media/missed/{id}/draft",
+    "/v1/media/sources/{id}/draft",
     "/v1/media/today/draft",
     "/v1/media/topics/{id}/draft",
 }
