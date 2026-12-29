@@ -49,7 +49,11 @@ def test_a_repos_air_gap_applies_before_the_first_answer_is_judged(db, repo, mon
     assert db.get_autopilot(boss.id).question == RELATED   # the person is asked
 
 
-@pytest.mark.parametrize("when", ["question", "reply", "chat"])
+@pytest.mark.parametrize("when", [
+    pytest.param("question", marks=pytest.mark.variant("the air gap is lifted before the Inbox reply")),
+    pytest.param("reply", marks=pytest.mark.variant("the air gap starts while the Inbox question is open")),
+    pytest.param("chat", marks=pytest.mark.variant("only the chat reply is air-gapped, not its later confirmation")),
+])
 def test_private_answers_replace_older_answers_without_leaving_the_repo(db, repo, monkeypatch, session, judge, when):
     monkeypatch.setattr(airgap, "_armed", False)
     boss = session("boss")
