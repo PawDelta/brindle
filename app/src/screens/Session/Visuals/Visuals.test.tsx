@@ -8,6 +8,7 @@ import { DaemonClient, DaemonError, type AccountInfo, type Plan, type PlanVerdic
 import { ONBOARDED_KEY } from "../../../api/providers";
 import type { InboxItemDTO, SessionDTO } from "../../../api/schema";
 import { createAppStore } from "../../../store/store";
+import { libraryChanged } from "../../../store/libraryReader";
 import { FakeDaemon } from "../../../test/fakeDaemon";
 import { REPO, question, root, waiting } from "../../../test/fixtures";
 import dockChoicesHtml from "../../../test/fixtures/choices-test.html?raw";
@@ -1749,7 +1750,7 @@ describe("visuals", () => {
     ["approved, and shared with a team from the Library", "approved", { move: [], team: true }, []],
     ["marked shipped here only", "shipped", { move: ["shipped"] }, ["plan-move-back"]],
     ["marked shipped here and on the Library", "shipped", { move: ["approved"], moved: true }, ["move-approved"]],
-    ...(from === "session" ? [["being updated by its session", "paused", { move: ["shipped"] }, []]] as const : []),
+    ["being updated by its session", "paused", { move: ["shipped"] }, []],
   ] as const)("the reader of a never-shared plan's Library copy has one shipped control: %s", async (_case, phase, library: { move: readonly string[]; moved?: boolean; team?: boolean }, controls) => {
     const maya = { id: "u_maya", name: "Maya" };
     const plan: Plan = atPhase({ id: "v_own", session: "sup1", title: "Owned", rev: 3, state: "approved", markdown: "Owned", created_at: now, queued: 0,
@@ -1775,6 +1776,28 @@ describe("visuals", () => {
       .map((b) => b.dataset.action ?? b.dataset.testid);
     await waitFor(() => expect(shown()).toEqual(controls));
   }));
+
+  it("makes no new shipped mark here once the Library's copy can't be read again", async () => {
+    const maya = { id: "u_maya", name: "Maya" };
+    const plan: Plan = atPhase({ id: "v_own", session: "sup1", title: "Owned", rev: 3, state: "approved", markdown: "Owned", created_at: now, queued: 0,
+      lede: "", split: [], decisions: [], sections: [], library_doc: "doc_own" }, "approved");
+    const client = new FakeDaemon().client();
+    vi.spyOn(client, "plan").mockResolvedValue(plan);
+    vi.spyOn(client, "meta").mockResolvedValue({ api_version: "1.1" } as Awaited<ReturnType<DaemonClient["meta"]>>);
+    vi.spyOn(client, "account").mockResolvedValue({ signed_in: true, subject: "u_maya", org_id: "org_1" } as Awaited<ReturnType<DaemonClient["account"]>>);
+    const doc = vi.spyOn(client, "doc").mockResolvedValue({ id: "doc_own", title: "Owned", updated_at: 1, files: [], mentions: [], shared_with: [],
+      design: { rev: 3, ready: true, sign_offs: [], ownership: { author: maya, owner: { ...maya, member: true, since: 1 }, assigned: null, build: null,
+        last_release: null, awaiting_owner_sync: false, moved: null,
+        can: { take: false, assign: true, build: false, release: true, admin_release: false, move: [] } } } } as unknown as Awaited<ReturnType<DaemonClient["doc"]>>);
+    render(<VisualReader client={client} visual={{ ...visual, id: plan.id, kind: "plan", title: plan.title }} onBack={() => {}} onAnswered={() => {}} />);
+    await screen.findByTestId("plan-mark-shipped");
+
+    doc.mockRejectedValue(new DaemonError("unavailable", "offline", 503));    // it may have been shared since
+    act(() => libraryChanged());
+    await waitFor(() => expect(screen.queryByTestId("plan-mark-shipped")).toBeNull());
+    await act(async () => {});
+    expect(screen.queryByTestId("plan-mark-shipped")).toBeNull();
+  });
 
   it("an archived version of the author's shipped plan says who has it and offers no action on the live plan", async () => {
     const plan: Plan = atPhase({ id: "v_own", session: "sup1", title: "Owned", rev: 3, state: "approved", markdown: "Owned", created_at: now, queued: 0,

@@ -2681,6 +2681,25 @@ def _mark_private_copy(db, plan_id: str, block: dict) -> None:
             follow_mark(db, c, plan_id, {}, block, time.time())
 
 
+def _copy_marked_shipped(db, plan_id: str, *, client=None, store=None) -> str | None:
+    """The saved copy of never-shared plan ``plan_id``, when the Library has it marked shipped. A Library
+    that can't answer just now is an error, as its mark would bring the plan back as shipped; one that
+    refuses this person (signed out, no copy there) has no mark they could undo."""
+    from brindle import plans
+    from brindle.daemon.routes_actions import refused_for_now
+
+    doc_id = plans._row(db, plan_id)["library_doc_id"]
+    if not doc_id:
+        return None
+    try:
+        block = _read_design(doc_id, client=client, store=store).get("ownership")
+    except ServiceError as e:
+        if refused_for_now(e):
+            raise
+        return None
+    return doc_id if isinstance(block, dict) and _marked_shipped(block) else None
+
+
 def move(db, doc_id: str, to: str, expected: str | None = None, *, rev: int | None = None,
          client=None, store=None) -> dict:
     """Mark the shared plan of ``doc_id`` shipped, or move it back (``to``), on the Library first
@@ -2688,6 +2707,10 @@ def move(db, doc_id: str, to: str, expected: str | None = None, *, rev: int | No
     revision of the version they were asked about. Answers ``PlanOwnershipReplyDTO``'s fields."""
     from brindle import bus, plans
 
+    pid = _local(db, doc_id)
+    if to == COLUMN_SHIPPED and pid is not None and db.conn.execute(
+            "SELECT 1 FROM plan_shares WHERE plan_id=?", (pid,)).fetchone() is None:
+        _require_approved(db, plans._row(db, pid))      # a saved copy's plan being updated here, which the Library can't see
     block = _server(MOVE, doc_id, {"to": to, "expected": expected, "rev": rev}, client=client, store=store)
     _apply(db, doc_id, block, client=client, store=store)
     pid = _local(db, doc_id)
@@ -2711,7 +2734,8 @@ def _refuse_newer_version(db, plan_id: str | None, version: int | None) -> dict 
 
 def ship(db, ref: str, to: str, *, version: int | None = None, client=None, store=None) -> dict:
     """``PlanShipReplyDTO``'s fields: ``ref``'s plan marked shipped or moved back. A shared plan
-    goes through the Library (``move``); a never-shared one is this machine's person's alone.
+    goes through the Library (``move``); a never-shared one is this machine's person's alone, but
+    moving it back also takes off the mark the Library has on its saved copy.
     ``version``: the one the person was asked about; refused when the plan has a newer one."""
     from brindle import plans
 
@@ -2728,6 +2752,8 @@ def ship(db, ref: str, to: str, *, version: int | None = None, client=None, stor
         block = move(db, doc_id, to, rev=rev, client=client, store=store)["ownership"]
         phase = "shipped" if _marked_shipped(block) else "building" if block.get("build") else "approved"
         return {"plan_id": pid, "phase": phase, "ownership": block}
+    if to == COLUMN_APPROVED and (copy := _copy_marked_shipped(db, pid, client=client, store=store)):
+        move(db, copy, to, client=client, store=store)
     _ship_here(db, pid, to, version)
     return {"plan_id": pid, "phase": plans.phase(db, pid), "ownership": None}
 

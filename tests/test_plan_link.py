@@ -389,6 +389,39 @@ def test_a_mark_the_library_takes_on_a_private_copy_is_put_on_the_plan_here(db, 
     po.move(db, "doc_private", "approved")
     assert plans.phase(db, pid) == "approved"
 
+    # Undone from the plan's own card, which stands for the copy while it is shipped: the Library's mark goes
+    # too, or the copy's card comes back as Shipped.
+    library = {"moved": None}
+
+    def server(action, doc_id, body, **kw):
+        library["moved"] = marks[body["to"]]
+        return {**ownership("take"), **library}
+
+    monkeypatch.setattr(po, "_server", server)
+    monkeypatch.setattr(po, "_read_design", lambda doc_id, **kw: {"ownership": {**ownership("take"), **library}})
+    po.move(db, "doc_private", "shipped")
+    assert po.ship(db, pid, "approved")["phase"] == "approved"
+    assert library["moved"] is None
+
+    def offline(*a, **kw):
+        raise ServiceError("unavailable", "offline", 503)
+
+    po.move(db, "doc_private", "shipped")
+    monkeypatch.setattr(po, "_read_design", offline)
+    refused("unavailable", lambda: po.ship(db, pid, "approved"))    # not said undone while the Library's mark may stand
+    assert po.is_shipped(db, pid)
+
+
+@pytest.mark.variant("the Library can't see a draft open on a never-shared plan, so it would ship the version it replaces")
+def test_a_saved_copy_is_not_marked_shipped_while_its_plan_is_being_updated(db, session, monkeypatch):
+    pid = written_plan(db, session[0])
+    db.conn.execute("UPDATE plans SET library_doc_id='doc_private' WHERE id=?", (pid,))
+    asked = []
+    monkeypatch.setattr(po, "_server", lambda *a, **kw: asked.append(a) or ownership("take"))
+    plans.start_draft(db, pid, author=plan_docs.PERSON)
+    refused("not_approved", lambda: po.move(db, "doc_private", "shipped"))
+    assert not asked
+
 
 @pytest.mark.parametrize("state", [
     pytest.param(None, id="another-sessions-copy", marks=pytest.mark.variant(
