@@ -714,7 +714,7 @@ def answer(db: DB, visual_id: str, rev: Any, option: Any = None, note: Any = Non
         # refresh was refused still shows an earlier revision.
         c.execute("UPDATE kept_visuals SET answer=? WHERE id=? AND rev=?", (record, v["id"], rev))
         if occurrence is not None:
-            autopilot.settle_question(db, v["root_id"], occurrence, answer="\n".join(kept))
+            autopilot.settle_question(db, v["root_id"], occurrence, answer="\n".join(kept), whole=not bool(names))
     settle_offer_for_approval(db, v["root_id"])
     bus.publish(db, "visual.answered", repo_root=v["repo_root"], root_id=v["root_id"], visual=v["id"],
                 rev=rev, visual_rev=rev, option=option)

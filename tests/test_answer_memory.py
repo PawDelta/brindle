@@ -3,6 +3,7 @@
 import json
 import subprocess
 import time
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
@@ -134,6 +135,27 @@ def test_a_related_question_gets_the_earlier_answer_and_raises_no_card(db, repo,
         [card] = cards(db, repo, later)
         assert card.detail.startswith(RELATED)
         assert "SQLite, one file is simpler" in card.detail and "shared by two machines" in card.detail
+
+
+def test_visual_answer_with_attachment_supersedes_earlier_answer(db, repo, monkeypatch, session):
+    boss = session("boss")
+    assert mcp_server.need_user(QUESTION, choice=True).startswith("Noted")
+    answer(db, repo, monkeypatch, boss, "visual")
+    assert mcp_server.need_user(QUESTION, choice=True, why_ask_again="New constraints").startswith("Noted")
+    [card] = cards(db, repo, boss)
+    folder = Path(db.get_workspace(boss.workspace_id).path) / ".brindle" / "attachments"
+    folder.mkdir(parents=True, exist_ok=True)
+    attachment = folder / "constraints.txt"
+    attachment.write_text("Use SQLite only under these constraints.")
+    shown = visuals.publish(db, boss, "Cache", "<p>Choose.</p>", "Pick a backend",
+                            [{"id": "a", "label": "Redis"}, {"id": "b", "label": "SQLite"}],
+                            question_ref=f"{boss.id}:{card.request_id}")
+    routes_visuals.answer(db, {"id": shown["id"]}, {"rev": shown["rev"], "option": "b",
+                                                      "note": "Subject to the attached constraints",
+                                                      "attachments": [str(attachment)]})
+    later = session("later")
+    assert mcp_server.need_user(RELATED, choice=True).startswith("Noted")
+    assert len(cards(db, repo, later)) == 1
 
 
 def fails():
