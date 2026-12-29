@@ -8,7 +8,7 @@ Two separate things live here:
 - brindle's managed llama.cpp runtime: its status and built-in models, setup or
   one model's download in the background, its settings, the routing pick per task
   size, and removal (all of it, or one model) as a plan the person confirms.
-  Everything is asked per model name and per size, though one server runs today.
+  Each model has its own server and each task size has its own routing pick.
 
 Only the person's own settings choose a server, a file or a flag: a repo's
 config is never read for them. ``repo_root`` is taken to judge the org's policy
@@ -46,7 +46,7 @@ log = logging.getLogger(__name__)
 
 SERVER_LOOK = 5.0           # seconds to wait on a server's model list
 TOOL_TEST_SECONDS = 180.0   # a large model may have to load before it answers
-PICKS = (runtime.PICK_ID, runtime.SMALL_PICK_ID)
+PICKS = tuple(pick.id for pick in worker_models.CATALOG if pick.how == worker_models.RUNTIME)
 
 # The discovery New session's list uses (native.leads), but never a kept answer:
 # the person may have started the server a moment ago.
@@ -455,14 +455,16 @@ def _allowed(repo_root: str | None, model: str | None,
     platform, the person's settings and the org's policy allow it."""
     if not runtime.supported():
         raise ServiceError("unsupported", "The local runtime requires macOS on Apple Silicon.", 409)
-    if model is not None and model not in runtime.MODELS:
-        raise ServiceError("unknown_model", "brindle has no built-in model of this name.", 404)
+    if model is not None and model not in runtime.MODELS and model != runtime.CUSTOM_MODEL:
+        raise ServiceError("unknown_model", "brindle has no local model of this name.", 404)
     with _told():
         user = config.user_settings()
         spec = fitting(local_setup.machine_memory_gb())
     if user.get("local_models") is False or user.get("local_runtime") is False:
         raise ServiceError("disabled", "The local runtime is turned off in your settings.", 409)
     if spec is None:
+        if model == runtime.CUSTOM_MODEL:
+            raise ServiceError("no_model", "Choose a GGUF file for the custom local model.", 409)
         raise ServiceError("no_model", "No local model fits this machine's memory." if model is None else
                            f"This model needs {runtime.MODELS[model].min_memory_gb:g} GB of memory.", 409)
     pick, access = _pick(spec.name), team_policy.access(repo_root)
@@ -552,11 +554,22 @@ def runtime_models() -> list[RuntimeModel]:
         return None if user is None else tuple(
             size for size in _sizes_of(name) if pick is not None and user.get(f"routing_{size}") == pick.id)
 
-    return [RuntimeModel(
+    models = [RuntimeModel(
         name, spec.size, spec.min_memory_gb, spec.min_memory_gb <= memory_gb if memory_gb else None,
         found and found.models[name], found and found.model_size(name),
         None if found is None or found.in_use is None else name in found.in_use,
         _sizes_of(name), assigned(name)) for name, spec in runtime.MODELS.items()]
+    if user is not None and user.get("local_runtime_model_path") is not None:
+        name = runtime.CUSTOM_MODEL
+        custom_size = None
+        with suppress(ValueError):
+            custom_size = runtime.selection(name, user).size
+        models.append(RuntimeModel(
+            name, custom_size or 0, 0, custom_size < memory_gb * 2**30 if custom_size and memory_gb else None,
+            found and found.engine and bool(custom_size), custom_size,
+            None if found is None or found.in_use is None else name in found.in_use,
+            _sizes_of(name), assigned(name)))
+    return models
 
 
 # The person's settings for the runtime, by the name the app uses. A repo may set
@@ -579,7 +592,8 @@ class RuntimeSettings:
 
 def _settings_problem(user: dict) -> str | None:
     try:
-        runtime.selection(runtime.PREFERRED_MODEL, user)
+        runtime.selection(runtime.CUSTOM_MODEL if user.get("local_runtime_model_path") is not None
+                          else runtime.PREFERRED_MODEL, user)
         given = {key: user[key] for key in _REPO_SETTINGS.values() if key in user}
         serve.llama_settings(config.RepoConfig(**given), local_setup.DEFAULT_CONTEXT_TOKENS)
     except ValueError as e:
@@ -668,6 +682,8 @@ def start_download(repo_root: str | None, model: str, *, on_change: Callable[[Se
     :func:`start_setup` does, without starting or choosing it."""
     if job := _under_way("download", model):
         return job
+    if model not in runtime.MODELS:
+        raise ServiceError("unknown_model", "brindle has no built-in model of this name.", 404)
     spec = _allowed(repo_root, model, lambda memory: (
         runtime.MODELS[model] if runtime.MODELS[model].min_memory_gb <= memory else None))
     return _start("download", spec.name, lambda progress: local_setup.download_model(

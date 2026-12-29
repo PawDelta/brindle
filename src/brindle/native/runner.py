@@ -163,7 +163,7 @@ def endpoint_for(profile: Profile) -> Endpoint:
     from brindle.native import serve
 
     if serve.is_llama(profile.base_url):
-        return Endpoint(serve.llama_base_url(), profile.model, api=api)
+        return Endpoint(serve.llama_base_url(profile.model), profile.model, api=api)
     key = os.environ.get(profile.api_key_env) if profile.api_key_env else None
     if profile.api_key_env and not key:
         raise ValueError(f"profile {profile.name!r} needs the {profile.api_key_env} environment variable")
@@ -242,7 +242,7 @@ def _probe_models(endpoint: Endpoint, timeout: float) -> tuple[bool, list[str] |
         headers["x-api-key"] = endpoint.api_key
     try:
         if serve.is_llama(base):
-            response = serve.llama_get("/v1/models", timeout)
+            response = serve.llama_get("/v1/models", timeout, base_url=base)
         else:
             request = urllib.request.Request(url, headers=headers)
             response = urllib.request.urlopen(request, timeout=timeout)
@@ -614,7 +614,8 @@ def _run_native(db: DB, agent_id: str, resume: str | None, poll: float,
 
     def live_prompt_budget() -> int:
         return serve.llama_prompt_budget(
-            context_tokens, on_wait=lambda: log("Waiting for the local runtime to report its context size"))
+            context_tokens, base_url=endpoint.base_url,
+            on_wait=lambda: log("Waiting for the local runtime to report its context size"))
 
     loop = NativeAgent(
         Client(endpoint, fallback=on_refusal), toolbox, permissions,

@@ -186,7 +186,7 @@ def test_progress(runtime_home, monkeypatch):
 def test_small_mac(runtime_home, repo, monkeypatch):
     monkeypatch.chdir(repo)
     monkeypatch.setattr(local_setup, "machine_memory_gb", lambda: 16)
-    monkeypatch.setattr(local_setup, "endpoint_memory_problem", lambda *args: None)
+    monkeypatch.setattr(local_setup, "endpoint_memory_problem", lambda *args, **kwargs: None)
     monkeypatch.setattr(runner, "llama_status", lambda *args: (False, None))
     monkeypatch.setattr(runtime, "ensure_engine", lambda say: repo / "llama-server")
     installed = []

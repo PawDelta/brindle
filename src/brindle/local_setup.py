@@ -32,7 +32,7 @@ from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Callable
 
-from brindle import config, filelock
+from brindle import config, filelock, spawn
 from brindle.native import runtime, serve
 
 DEFAULT_MODEL = "qwen3-coder:30b"
@@ -127,7 +127,7 @@ def memory_problem(profile) -> str | None:
 
 
 def endpoint_memory_problem(base_url: str, model: str, ollama: bool | None = None,
-                            choice: runtime.Selection | None = None) -> str | None:
+                            choice: runtime.Selection | None = None, *, context: int = 0) -> str | None:
     """Check free RAM against the Ollama or managed llama model plus margin.
 
     Remote and unmanaged non-Ollama servers skip this check. ``ollama`` is
@@ -146,6 +146,7 @@ def endpoint_memory_problem(base_url: str, model: str, ollama: bool | None = Non
         return f"cannot tell whether {base_url} is Ollama, so cannot verify free memory for {model}"
     host = base_url.rstrip("/").removesuffix("/v1")
     try:
+        total, loading = serve.llama_memory_reservations() if llama and context else (0, 0)
         free = config.windows_memory()[1] / 2**30 if llama and sys.platform == "win32" else free_memory_gb()
         margin = float(os.environ.get("BRINDLE_LOCAL_MEMORY_MARGIN_GB", "4"))
         if margin < 0 or not margin < float("inf"):
@@ -155,6 +156,23 @@ def endpoint_memory_problem(base_url: str, model: str, ollama: bool | None = Non
             size = choice.size / 2**30 if choice.size is not None else 0
             if not 0 < size < float("inf") or not 0 < free < float("inf"):
                 raise ValueError("unknown model size or free memory")
+            if context:
+                size += context * serve.CONTEXT_BYTES_PER_TOKEN / 2**30
+                physical = machine_memory_gb()
+                if not 0 < physical < float("inf"):
+                    raise ValueError("unknown physical memory")
+                if total:
+                    # File cache can contain the weights of a managed server.
+                    free = min(free - loading / 2**30, physical - total / 2**30)
+                else:
+                    cache = file_cache_gb() if free < size + margin else 0.0
+                    if not 0 <= cache < float("inf"):
+                        raise ValueError("unknown file cache size")
+                    free = min(free + cache, physical)
+                if free < size + margin:
+                    return (f"insufficient free memory for {model}: {free:.1f} GiB available, "
+                            f"{size:.1f} GiB for weights and context + {margin:g} GiB margin")
+                return None
             if free >= size + margin:
                 return None
             # A just-downloaded model fills the file cache, which would
@@ -163,7 +181,7 @@ def endpoint_memory_problem(base_url: str, model: str, ollama: bool | None = Non
             if not 0 <= cache < float("inf"):
                 raise ValueError("unknown file cache size")
             free += cache
-            resident = size if serve.llama_model_resident(choice.alias) else 0.0
+            resident = size if serve.llama_model_resident(choice.alias, base_url) else 0.0
             if free + resident < size + margin:
                 return (f"insufficient free memory for {model}: {free:.1f} GiB free, "
                         f"{size:.1f} GiB model ({resident:.1f} GiB resident) + {margin:g} GiB margin")
@@ -189,7 +207,7 @@ def endpoint_memory_problem(base_url: str, model: str, ollama: bool | None = Non
         if free + resident < size + margin:
             return (f"insufficient free memory for {model}: {free:.1f} GiB free, "
                     f"{size:.1f} GiB model ({resident:.1f} GiB resident) + {margin:g} GiB margin")
-    except (OSError, ValueError, TypeError, KeyError, AttributeError):
+    except (OSError, ValueError, TypeError, KeyError, AttributeError, subprocess.SubprocessError, spawn.Busy):
         return f"cannot verify free memory and local model size for {model}"
     return None
 
@@ -413,9 +431,9 @@ def setup_runtime(
         return _fallback(preferred, f"No local runtime model fits this machine's {memory:.0f} GiB of memory", "no_model")
 
     model = spec.name
-    server = serve.Server(serve.llama_base_url().removesuffix("/v1"), models=[model])
+    server = serve.Server(serve.llama_base_url(model).removesuffix("/v1"), models=[model])
     try:
-        settings()
+        context, parallel = settings()
         choice = runtime.selection(model)
     except ValueError as e:
         return _fallback(model, str(e), "settings")
@@ -425,7 +443,7 @@ def setup_runtime(
         return _fallback(model, changed, "changed")
     if choice.unverified:
         say("User-supplied GGUF model and adapter files are unverified.")
-    _, served = runner.llama_status(replace(server.endpoint, model=choice.alias), serve.PROBE_SECONDS)
+    answered, served = runner.llama_status(replace(server.endpoint, model=choice.alias), serve.PROBE_SECONDS)
     if served is True:
         try:
             if runtime.selection(model) != choice:
@@ -436,8 +454,15 @@ def setup_runtime(
     if served is False:
         return _fallback(model, f"The running llama-server does not serve the selected configuration for {model}",
                          "other_server")
-    if problem := endpoint_memory_problem(server.host, model, None, choice):
-        return _fallback(model, problem, "memory")
+    try:
+        with filelock.locked(serve._server_lock()):
+            if not serve.llama_server_present(server.host, answered):
+                if problem := endpoint_memory_problem(
+                    server.host, model, None, choice, context=serve.llama_context_size(context, parallel)
+                ):
+                    return _fallback(model, problem, "memory")
+    except (OSError, ValueError, subprocess.SubprocessError, spawn.Busy):
+        return _fallback(model, "Could not verify local runtime memory", "memory")
 
     try:
         runtime.ensure_engine(say, **report)
