@@ -1,6 +1,7 @@
 """A model the person names in the app (the sentence rules are in test_routing)."""
 import asyncio
 import dataclasses
+from types import SimpleNamespace
 
 import pytest
 
@@ -176,6 +177,27 @@ def test_standing_model_choice_probes_before_write(db, repo, boss, monkeypatch):
     monkeypatch.setattr(signin_pause, "check", check)
     offers.person_spoke(db, db.get_agent("boss"), "Use Fable", typed=True)
     assert model_choice.standing_fable(db, str(repo), "heavy")
+
+
+@pytest.mark.variant("the identity probe can outlast a timely terminal input's deadline")
+def test_standing_model_choice_terminal_input_deadline(db, repo, boss, monkeypatch):
+    from brindle import model_choice
+
+    now = offers.time.time()
+    expires_at = now + 0.25
+
+    def clock():
+        return now
+
+    def check(provider, cache=False):
+        nonlocal now
+        now += 0.5
+        return signin_pause.Check("ok", ident="claude org company"), False
+
+    monkeypatch.setattr(offers, "time", SimpleNamespace(time=clock, monotonic=clock))
+    monkeypatch.setattr(signin_pause, "check", check)
+    offers.person_spoke(db, db.get_agent("boss"), "Use Sol", typed=True, expires_at=expires_at)
+    assert model_choice.check(db, "boss", str(repo), "dev.gpt-sol")
 
 
 @pytest.mark.variant("a sign-in change between preparation and the write invalidates the prepared grant")

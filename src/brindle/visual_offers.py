@@ -403,8 +403,16 @@ def person_spoke(db: DB, agent: Agent, text: str, *, expires_at: float | None = 
     message_at = said_at if said_at is not None else submitted_at
     if message_at is None:
         message_at = time.time()
-    words = (model_choice.prepare_person_words(text, message_at)
-             if not fold_only and (typed or (cli_prompt and not carries_delivery)) else None)
+    words = None
+    if not fold_only and (typed or (cli_prompt and not carries_delivery)):
+        if expires_at is not None and time.time() >= expires_at:
+            raise ServiceError("stale", "this input observation expired", 409)
+        started = time.monotonic() if expires_at is not None else 0.0
+        words = model_choice.prepare_person_words(text, message_at)
+        if expires_at is not None:
+            # The identity probe runs outside the write lock. Count time
+            # spent waiting for the transaction against the input deadline.
+            expires_at += time.monotonic() - started
     scope = request_intent(text) if visual_input_enabled else None
     closed_prompts = []
     prefetch = None
