@@ -2632,9 +2632,10 @@ def sign_in_environment(agent: Agent, ws: Workspace) -> dict[str, str]:
 
 def launch_credential(profile_name: str, provider: str, ws: Workspace, *, agent: Agent | None = None,
                       parent_id: str | None = None, role: str | None = None,
-                      config_home: str | None = None) -> tuple[dict[str, str], str]:
-    """The credential (fingerprints) and CLI home a launch of ``profile_name``
-    would resolve, for routing's check of a refused one. ``parent_id``: who
+                      config_home: str | None = None) -> tuple[dict[str, str], str | None, dict[str, str], str]:
+    """The profile env and auth, credential (fingerprints) and CLI home a
+    launch of ``profile_name`` would resolve, for routing's check of a refused
+    one. ``parent_id``: who
     would start it (their session's stored credentials); ``role``: the agent
     doing the task. ``agent``: the launch candidate itself, over both."""
     from brindle import provider_health
@@ -2645,7 +2646,7 @@ def launch_credential(profile_name: str, provider: str, ws: Workspace, *, agent:
     if profile is None:
         raise AgentError(f"no profile {profile_name!r}")
     env = sign_in_environment(who, ws)
-    return (_effective_credential(None, who, profile, env)[0],
+    return (profile.env, profile.auth, _effective_credential(None, who, profile, env)[0],
             provider_health.credential_home(provider, env, who.config_home))
 
 

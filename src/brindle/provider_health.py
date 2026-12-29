@@ -282,10 +282,12 @@ def login_completed(provider: str, home: str, *, began_at: float) -> None:
     try:
         if not path().exists():
             return
+        # An older refusal names OpenCode's config home alone.
+        homes = (home, home.partition(os.pathsep)[0])
         with _locked() as data:
             refusals = _refusals(data.get(provider))
             for route, record in list(refusals.items()):
-                if (isinstance(record, dict) and record.get("login_home") == home
+                if (isinstance(record, dict) and record.get("login_home") in homes
                         and (at := _refused_at(record)) is not None and at < began_at):
                     del refusals[route]
     except OSError:
@@ -450,32 +452,40 @@ def _applying_refusals(provider: str, env, auth, config_home, credential) -> dic
     refusals = _refusals(_load().get(provider))
     if not refusals:
         return {}
+    keys = home = None
+    if credential is not None:
+        try:
+            # The launch's own profile settings, which a composed role can add to.
+            env, auth, keys, home = credential()
+        except Exception:  # noqa: BLE001 - unknown is not a different credential
+            log.debug("brindle: couldn't resolve %s's credential", provider, exc_info=True)
     base = credential_route(provider, env, auth, config_home)
-    found = {route: record for route, record in refusals.items()
-             if route == base or (isinstance(record, dict) and record.get("base") == base)}
-    if not found or credential is None:
-        return found
-    try:
-        keys, home = credential()
-        route = credential_route(provider, env, auth, config_home, keys, home)
-    except Exception:  # noqa: BLE001 - unknown is not a different credential
-        log.debug("brindle: couldn't resolve %s's credential", provider, exc_info=True)
-        return found
-    # A refusal with no recorded credential (no ``base``) may be this one's.
-    return {r: record for r, record in found.items()
-            if r == route or (r == base and not (isinstance(record, dict) and record.get("base")))}
+    # Where a refusal with no recorded credential may be: this route, or as it
+    # was hashed before OpenCode's data folder was part of the home.
+    unrecorded = {base, credential_route(provider, env, auth, config_home,
+                                         home=_config_home(provider, env or {}, config_home))}
+    route = credential_route(provider, env, auth, config_home, keys, home) if home else None
+
+    def applies(at: str, record) -> bool:
+        recorded = record.get("base") if isinstance(record, dict) else None
+        if not recorded:
+            return at in unrecorded
+        return at == route if route else base in (at, recorded)
+
+    return {at: record for at, record in refusals.items() if applies(at, record)}
 
 
 def check(provider: str, *, model: str | None = None, profile: str | None = None,
           repo_root: str | None = None, env: dict[str, str] | None = None,
           installed: bool = True, now: float | None = None, auth: str | None = None,
           config_home: str | None = None,
-          credential: Callable[[], tuple[dict[str, str], str]] | None = None) -> Health:
+          credential: Callable[[], tuple[dict[str, str], str | None, dict[str, str], str]] | None = None) -> Health:
     """Whether ``provider`` (running ``model``, for ``profile``) can take work
     now. ``installed=False`` skips the install and sign-in probe for callers
-    that check it themselves. ``credential`` resolves the credential variables
-    and CLI home a launch would use (agents.launch_credential), asked only when
-    a refusal might apply; without it any refusal of this profile and home does."""
+    that check it themselves. ``credential`` resolves the profile env and auth,
+    credential variables and CLI home a launch would use
+    (agents.launch_credential), asked only when there is a refusal to match;
+    without it any refusal of this profile and home applies."""
     if profile is not None:
         from brindle import model_access
 

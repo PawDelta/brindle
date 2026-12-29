@@ -1,4 +1,5 @@
 import functools
+import hashlib
 import json
 import os
 import sys
@@ -318,30 +319,55 @@ def test_routing_resolves_the_stored_credential_of_the_session_delegating(db, re
     one, two = (agents.spawn(db, ws, "developer", mode="interactive") for _ in range(2))
     db.set_session_credential(one.id, "ANTHROPIC_API_KEY", "key-one")
     db.set_session_credential(two.id, "ANTHROPIC_API_KEY", "key-two")
-    worker = agents.spawn(db, ws, "developer", mode="assign", parent_id=one.id)
+    # A role whose own env setting is part of the route its workers are refused on.
+    role = repo / ".brindle" / "agents" / "tuned.md"
+    role.parent.mkdir(parents=True, exist_ok=True)
+    role.write_text("---\nname: tuned\nextends: developer\nenv.MY_SETTING: on\n---\nWork.\n")
+    (repo / ".brindle" / "config.json").write_text(json.dumps(
+        {"exclude_providers": ["codex", "antigravity", "opencode", "native"]}))
+    worker = agents.spawn(db, ws, "dev.claude-sonnet", mode="assign", parent_id=one.id, agent_name="tuned")
     agents._record_credential_launch(db, worker, ws, None)
     agents._keep_off_failed_route(db, worker, is_auth=True)
 
-    assert autopilot._unavailable("developer", RepoConfig(), str(repo), caller=one.id)
-    assert autopilot._unavailable("developer", RepoConfig(), str(repo), caller=two.id) is None
+    def delegate(caller):
+        return autopilot.choose_profile(db, caller, str(repo), task="work", weight="medium", agent="tuned")
+
+    with pytest.raises(autopilot.AutopilotError):
+        delegate(one.id)
+    assert delegate(two.id)
 
 
-@pytest.mark.variant("a persisted three-element launch mark must still decode and hold its route")
-def test_a_pane_launched_before_credentials_were_recorded_still_holds_its_route(db, repo, monkeypatch, no_pane):
+@pytest.mark.parametrize("name", [
+    pytest.param("developer", marks=pytest.mark.variant("a persisted three-element launch mark must still decode")),
+    pytest.param("open-worker", marks=pytest.mark.variant("OpenCode's historical config-only route and login home")),
+])
+def test_a_pane_launched_before_credentials_were_recorded_still_holds_its_route(db, repo, monkeypatch, no_pane, name):
     from brindle import provider_health
-    from brindle.config import RepoConfig
 
+    profile_file = repo / ".brindle" / "agents" / "open-worker.md"
+    profile_file.parent.mkdir(parents=True, exist_ok=True)
+    profile_file.write_text("---\nname: open-worker\nprovider: opencode\n---\nWork.\n")
     ws = Workspace("ws-legacy", str(repo), "main", "main", "main", "main", str(repo), 20000, "tmux-old", 0)
     db.add_workspace(ws)
     monkeypatch.setattr(agents, "_inherited_environment", lambda _: {"ANTHROPIC_API_KEY": "some-key"})
     monkeypatch.setattr(agents, "_retest_keys", lambda provider: None)
-    worker = agents.spawn(db, ws, "developer", mode="assign")
+    worker = agents.spawn(db, ws, name, mode="assign")
     profile = agents._guarded_profile(worker, ws)
-    route = provider_health.credential_route("claude", profile.env, profile.auth, worker.config_home)
-    db.set_mark(worker.id, "credential-launch", json.dumps([route, {}, None]))
+    home = provider_health._config_home(worker.provider, profile.env, worker.config_home)
+    # The mark as it was written then: the route hashed with the config home alone.
+    route = hashlib.sha256(json.dumps([sorted(profile.env.items()), profile.auth or "auto", home]).encode()).hexdigest()
+    db.set_mark(worker.id, "credential-launch", json.dumps([route, {}, home]))
     agents._keep_off_failed_route(db, worker, is_auth=True)
 
-    assert autopilot._unavailable("developer", RepoConfig(), str(repo))
+    def state():
+        return provider_health.check(
+            worker.provider, installed=False, env=profile.env, auth=profile.auth, config_home=worker.config_home,
+            credential=lambda: agents.launch_credential(name, worker.provider, ws)).state
+
+    assert state() == provider_health.REFUSED
+    signed_in = provider_health.credential_home(worker.provider, {}, worker.config_home)
+    provider_health.login_completed(worker.provider, signed_in, began_at=time.time() + 1)
+    assert state() == provider_health.OK
 
 
 def test_cli_credential_replacement_lifts_refusal_in_its_own_home(brindle_home, tmp_path):
