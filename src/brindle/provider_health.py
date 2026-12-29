@@ -182,12 +182,15 @@ def credential_home(provider: str, env: dict[str, str], config_home: str | None 
 
 
 def credential_route(provider: str, env: dict[str, str] | None, auth: str | None,
-                     config_home: str | None = None) -> str:
-    """A profile's sign-in settings and effective CLI home, hashed for storage."""
+                     config_home: str | None = None, keys: dict[str, str] | None = None) -> str:
+    """A profile's sign-in settings, effective CLI home and, when its CLI signs
+    in with credential variables, their fingerprints (``keys``), hashed for
+    storage."""
     env = env or {}
     home = credential_home(provider, env, config_home)
     settings = sorted((k, v) for k, v in env.items() if k != provider_homes.VARIABLE.get(provider))
-    return hashlib.sha256(json.dumps([settings, auth or "auto", home]).encode()).hexdigest()
+    parts = [settings, auth or "auto", home, *([sorted(keys.items())] if keys else [])]
+    return hashlib.sha256(json.dumps(parts).encode()).hexdigest()
 
 
 def _refusals(entry) -> dict:
@@ -213,8 +216,9 @@ def _login_changed(provider: str, home: str, refused_at: float) -> bool:
 def record_credentials_refused(provider: str, *, env: dict[str, str] | None = None, auth: str | None = None,
                                config_home: str | None = None, now: float | None = None,
                                route: str | None = None, stored_keys: dict[str, str] | None = None,
-                               login_home: str | None = None) -> None:
-    """Keep a temporary refusal for this credential route."""
+                               login_home: str | None = None, base: str | None = None) -> None:
+    """Keep a temporary refusal for this credential route. ``base``: the route
+    without its credential variables, for a check that can't resolve them."""
     now = _clock() if now is None else now
     route = route or credential_route(provider, env, auth, config_home)
     with _locked() as data:
@@ -222,7 +226,7 @@ def record_credentials_refused(provider: str, *, env: dict[str, str] | None = No
         live = {k: record for k, record in _refusals(e).items() if now - (_refused_at(record) or 0) < REFUSED_SECONDS}
         previous = _refused_at(live.get(route))
         if previous is None or previous <= now:
-            live[route] = {"at": now, "stored_keys": stored_keys, "login_home": login_home}
+            live[route] = {"at": now, "stored_keys": stored_keys, "login_home": login_home, "base": base or route}
         e["credentials_refused"] = live
 
 
@@ -426,13 +430,35 @@ def limited_until(provider: str, model: str | None = None, *, now: float | None 
     return h.until if h.state == LIMITED else None
 
 
+def _applying_refusals(provider: str, env, auth, config_home, credential) -> dict:
+    """The refusals that could stop a launch of this profile and home: the one
+    on the credential it would use, or all of them when that can't be told."""
+    refusals = _refusals(_load().get(provider))
+    if not refusals:
+        return {}
+    base = credential_route(provider, env, auth, config_home)
+    found = {route: record for route, record in refusals.items()
+             if route == base or (isinstance(record, dict) and record.get("base") == base)}
+    if not found or credential is None:
+        return found
+    try:
+        route = credential_route(provider, env, auth, config_home, credential())
+    except Exception:  # noqa: BLE001 - unknown is not a different credential
+        log.debug("brindle: couldn't resolve %s's credential", provider, exc_info=True)
+        return found
+    return {route: found[route]} if route in found else {}
+
+
 def check(provider: str, *, model: str | None = None, profile: str | None = None,
           repo_root: str | None = None, env: dict[str, str] | None = None,
           installed: bool = True, now: float | None = None, auth: str | None = None,
-          config_home: str | None = None) -> Health:
+          config_home: str | None = None,
+          credential: Callable[[], dict[str, str]] | None = None) -> Health:
     """Whether ``provider`` (running ``model``, for ``profile``) can take work
     now. ``installed=False`` skips the install and sign-in probe for callers
-    that check it themselves."""
+    that check it themselves. ``credential`` resolves the credential variables
+    a launch would use (agents.launch_credential_keys), asked only when a
+    refusal might apply; without it any refusal of this profile and home does."""
     if profile is not None:
         from brindle import model_access
 
@@ -449,11 +475,10 @@ def check(provider: str, *, model: str | None = None, profile: str | None = None
         if why:
             return Health(SIGNED_OUT if signed_out else NOT_INSTALLED, None, why)
     now = _clock() if now is None else now
-    refusals = _refusals(_load().get(provider))
-    route = credential_route(provider, env, auth, config_home) if refusals else ""
-    record = refusals.get(route)
-    refused_at = _refused_at(record)
-    if refused_at is not None and now < refused_at + REFUSED_SECONDS:
+    for route, record in _applying_refusals(provider, env, auth, config_home, credential).items():
+        refused_at = _refused_at(record)
+        if refused_at is None or now >= refused_at + REFUSED_SECONDS:
+            continue
         changed = isinstance(record, dict) and (_stored_key_changed(record) or (
             isinstance(home := record.get("login_home"), str) and _login_changed(provider, home, refused_at)))
         if not changed or not _clear_changed_credential(provider, route, record):

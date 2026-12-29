@@ -280,6 +280,31 @@ def test_replacing_stored_key_lifts_only_refusals_that_used_it(db, repo, monkeyp
         assert provider_health.check("claude", installed=False).state == provider_health.REFUSED
 
 
+def test_a_refused_key_holds_only_launches_that_would_use_it(db, repo, monkeypatch, no_pane):
+    from brindle.config import RepoConfig
+    from brindle.service import inbox
+
+    ws = Workspace("ws-env-key", str(repo), "main", "main", "main", "main", str(repo), 20000, "tmux-env", 0)
+    db.add_workspace(ws)
+    monkeypatch.delenv("ANTHROPIC_API_KEY", raising=False)
+    session_env = {"ANTHROPIC_API_KEY": "key-one"}
+    monkeypatch.setattr(agents, "_inherited_environment", lambda _: dict(session_env))
+    monkeypatch.setattr(agents, "_retest_keys", lambda provider: None)
+    first = agents.spawn(db, ws, "developer", mode="assign")
+    agents._record_credential_launch(db, first, ws, None)
+    agents._keep_off_failed_route(db, first, is_auth=True)
+
+    def skipped():
+        return autopilot._unavailable("developer", RepoConfig(), str(repo))
+
+    assert skipped()
+    session_env["ANTHROPIC_API_KEY"] = "key-two"
+    assert skipped() is None
+    second = agents.spawn(db, ws, "developer", mode="assign")
+    agents._record_credential_launch(db, second, ws, None)
+    assert inbox._credential_route(db, first) != inbox._credential_route(db, second)
+
+
 def test_cli_credential_replacement_lifts_refusal_in_its_own_home(brindle_home, tmp_path):
     from brindle import provider_health
 

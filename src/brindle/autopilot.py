@@ -1239,9 +1239,12 @@ def _unavailable(name: str, cfg: RepoConfig, repo_root: str, gate=None,
     cli = CLI_FOR_PROVIDER.get(p.provider)
     # Use the same provider availability check as reviewer routing.
     model = resolved[1] if resolved else effective_profile_model(p, library) or None
+    same = agent if agent is not None and agent.provider == p.provider else None
+    home = same.config_home if same else None
     health = provider_health.check(p.provider, model=model,
                                    profile=name, repo_root=repo_root, env=p.env, auth=p.auth, installed=bool(cli),
-                                   config_home=agent.config_home if agent is not None and agent.provider == p.provider else None)
+                                   config_home=home,
+                                   credential=lambda: agents.launch_credential_keys(name, p.provider, ws, agent=same))
     if health.state == provider_health.SIGNED_OUT:
         return f"{cli} isn't signed in, skipped {name}"
     if health.state == provider_health.NOT_INSTALLED:

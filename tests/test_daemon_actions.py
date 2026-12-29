@@ -3262,6 +3262,25 @@ def test_a_credentials_cards_sign_in_repairs_its_own_agents_home(db, world, tmp_
     assert _send("POST", "/v1/providers/claude/preflight", body)[0] == 404
 
 
+def test_an_opencode_sign_in_uses_the_data_folder_its_profile_names(db, world, tmp_path, monkeypatch):
+    from brindle import tmux
+
+    _provider_setup(tmp_path, monkeypatch)
+    data = str(tmp_path / "profile-data")
+    profile = Path(world.repo_root) / ".brindle" / "agents" / "moved.md"
+    profile.parent.mkdir(parents=True, exist_ok=True)
+    profile.write_text(f"---\nname: moved\nprovider: opencode\nenv.XDG_DATA_HOME: {data}\n---\nWork.\n")
+    opened = {}
+    monkeypatch.setattr(tmux, "ensure_session", lambda *a: None)
+    monkeypatch.setattr(tmux, "new_window", lambda session, name, cwd, argv, env, tag, deny=(): opened.update(env) or "%1")
+    monkeypatch.setattr(tmux, "tagged_panes", lambda *a: [])
+
+    code, got = _send("POST", "/v1/providers/opencode/login", {"repo": world.repo_root, "profile": "moved"})
+
+    assert code == 200, got
+    assert opened["XDG_DATA_HOME"] == data
+
+
 def _codex_trust(codex, repo, level):
     import os
 

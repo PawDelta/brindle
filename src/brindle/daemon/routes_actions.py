@@ -4031,11 +4031,15 @@ def provider_login(db: DB, params: dict, body: Body) -> Any:
         raise ServiceError("invalid", "repo and profile must be supplied together")
     # "Try again" in the app: end the sign-in still running and start a fresh one.
     restart = _get(body, "restart", bool, False)
-    agent_id, home = _get(body, "agent"), None
+    agent_id, home, signing_profile = _get(body, "agent"), None, None
     if agent_id is not None:
-        _, _, _, (identity, _, _), home = _signing_in_agent(db, provider, agent_id)
+        _, _, signing_profile, (identity, _, _), home = _signing_in_agent(db, provider, agent_id)
     elif repo:
         identity = agents.consent_identity(db, repo, profile, provider, _get(body, "session"))
+        if provider == "opencode":
+            from brindle.profiles import load_profile
+
+            signing_profile = load_profile(profile, repo)
     else:
         identity = company_login.stored_env() if provider == "claude" else {}
     if ((provider == "claude" and not providers.claude_org_managed()) or
@@ -4053,7 +4057,7 @@ def provider_login(db: DB, params: dict, body: Body) -> Any:
             return terminal.open_action(f"login cloud-{cloud_login.action_key(identity)}",
                                         cloud_login.interactive_command(),
                                         env=env, restart=restart)
-    from brindle import provider_homes
+    from brindle import provider_health, provider_homes
 
     browser = picker._wsl_browser_env()      # WSL with no Linux browser: open it in Windows'
     # The CLI signs in to brindle's config home for it, which brindle uses from then on; an
@@ -4064,6 +4068,14 @@ def provider_login(db: DB, params: dict, body: Body) -> Any:
         kind += f" {hashlib.sha256(home.encode()).hexdigest()[:8]}"
     env = {**provider_homes.login_env(provider, home), "BRINDLE_HOME": str(brindle_home()),
            **({"BROWSER": browser["BROWSER"]} if browser else {})}
+    # OpenCode keeps its sign-in in its data folder, which the profile's env can move.
+    if provider == "opencode" and signing_profile is not None:
+        moved = {name: signing_profile.env[name] for name in ("XDG_DATA_HOME", "HOME") if signing_profile.env.get(name)}
+        if moved:
+            # The config home as the agent's launch reads it: a moved HOME mustn't change it.
+            env.setdefault("OPENCODE_CONFIG_DIR", provider_health.credential_home(provider, signing_profile.env, home))
+            env.update(moved)
+            kind += f" {hashlib.sha256(json.dumps(moved, sort_keys=True).encode()).hexdigest()[:8]}"
     # The person's own home with no variable naming it: one the tmux server still has would send the login elsewhere.
     unset = [name for name in (provider_homes.VARIABLE.get(provider),) if name and name not in env]
     return terminal.open_action(kind, picker.login_terminal_command(provider, method),
