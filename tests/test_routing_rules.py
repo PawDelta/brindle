@@ -110,6 +110,34 @@ def test_manual_saving_routes_automatic_reviews_and_preview(db, tmp_path, monkey
     available.remove(other)
     assert agents._review_choice(db, ws, None, cfg)[0] == claude
 
+    # A repository pin protects its cheaper small-review choice too.
+    settings = tmp_path / ".brindle" / "config.json"
+    settings.parent.mkdir(exist_ok=True)
+    settings.write_text(json.dumps({"reviewer": claude}))
+    available.update({other, "review.claude-sonnet.low"})
+    cfg.review_sizing = True
+    monkeypatch.setattr("brindle.review_scope.small_branch", lambda *_: True)
+    assert agents._review_choice(db, ws, None, cfg)[0] == "review.claude-sonnet.low"
+    assert preview.picks(saving=False)[0]["reviewer"].pick == claude
+
+
+@pytest.mark.variant("an offline review_profile must not pin the unchosen default Claude fallback")
+def test_manual_saving_offline_review_profile_does_not_pin_default(db, tmp_path, monkeypatch):
+    repo = str(tmp_path)
+    ws = Workspace("ws", repo, "feat", "branch", "feat", "main", repo, None, "", 0)
+    settings = tmp_path / ".brindle" / "config.json"
+    settings.parent.mkdir(exist_ok=True)
+    settings.write_text(json.dumps({"review_profile": "review.gpt"}))
+    cfg = load_repo_config(repo)
+
+    def check(name, *args, **kwargs):
+        if name not in {"review.claude-sonnet.high", "review.gemini"}:
+            raise agents.AgentError("offline")
+
+    monkeypatch.setattr(agents, "_reviewer_can_run", check)
+    db.set_manual_token_saving(True)
+    assert agents._review_choice(db, ws, None, cfg)[0] == "review.gemini"
+
 
 @pytest.mark.variant("a Codex Free reviewer pin must fall back to Sonnet even when its CLI is installed")
 def test_free_codex_reviewer_pin_uses_scenario_fallback(account, tmp_path, db, monkeypatch):

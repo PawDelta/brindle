@@ -7802,6 +7802,7 @@ class _ReviewerPool:
     locked: bool
     compare_writer: bool
     beyond: int | None
+    sized_reviewer: str | None = None
 
     def deferred_claude(self, db: DB, library: str | None, cfg: RepoConfig) -> set[str]:
         """Manual saving only moves automatic choices behind other providers."""
@@ -7813,6 +7814,9 @@ class _ReviewerPool:
         explicit = set(routing_rules.preferences(rule, self.pins))
         if pipeline.reviewer_is_explicit(cfg.reviewer, library):
             explicit.add(cfg.reviewer)
+            # Saving must not promote the full-price reviewer over its sized variant.
+            if self.sized_reviewer:
+                explicit.add(self.sized_reviewer)
         return {n for n in self.names if n not in explicit and autopilot._on_claude(n, library)}
 
 
@@ -7828,6 +7832,7 @@ def _reviewer_pool(db: DB, ws: Workspace, cfg: RepoConfig, worker: Agent | None,
     library = None if user_library else ws.repo_root
     rule = {} if legacy else cfg.routing_rules.get("reviewer", {})
     pinned = profile is not None or (legacy and bool(cfg.routing_locked.get("reviewer")))
+    sized_reviewer = None
     size_pool = None
     review_pin = existing_profiles([cfg.review_profile], library)
     pins = [cfg.review_profile] if cfg.review_profile else []
@@ -7854,6 +7859,8 @@ def _reviewer_pool(db: DB, ws: Workspace, cfg: RepoConfig, worker: Agent | None,
             cheap = _sized_review_profile(pick, worker, ws.repo_root)
             if cheap:
                 candidates.insert(0, cheap)
+                if pick == cfg.reviewer:
+                    sized_reviewer = cheap
     candidates = cascade.on_provider(candidates, library, provider)
     pool = candidates if pinned or (legacy and size_pool is not None) else [*candidates, *cascade.REVIEWERS]
     if not legacy and profile is None:
@@ -7869,7 +7876,7 @@ def _reviewer_pool(db: DB, ws: Workspace, cfg: RepoConfig, worker: Agent | None,
         pool = [n for n in names if n in existing or (not legacy and n in pins)]
     pool = cascade.on_provider(pool, library, provider)
     return _ReviewerPool(pool, pins, pinned, size_pool is not None or (not pinned and not review_pin),
-                         None if rule or size_pool is not None else len(candidates))
+                         None if rule or size_pool is not None else len(candidates), sized_reviewer)
 
 
 def _review_choice(db: DB, ws: Workspace, profile: str | None,

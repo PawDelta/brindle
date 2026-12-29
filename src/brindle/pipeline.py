@@ -1051,12 +1051,12 @@ def reviewer_is_explicit(name: str, repo_root: str | None) -> bool:
     from brindle.config import CONFIG_DIR, CONFIG_FILE, LOCAL_CONFIG_FILE, _read_json, config_root
 
     base = config_root(repo_root) / CONFIG_DIR
-    for name in (LOCAL_CONFIG_FILE, CONFIG_FILE):
+    for filename in (LOCAL_CONFIG_FILE, CONFIG_FILE):
         try:
-            raw = _read_json(base / name)
+            raw = _read_json(base / filename)
         except ValueError:
             continue
-        if "review_profile" in raw or "reviewer" in raw:
+        if "reviewer" in raw:
             return True
     return False
 
