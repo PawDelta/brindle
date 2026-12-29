@@ -593,8 +593,14 @@ function SessionBar({ client, root, repo, node, sessionProvider, alive, sessionS
       <TokenSavingSwitch
         client={client}
         root={root}
-        onChanged={(enabled) => setNotice({
-          text: (enabled ? "Saving quota for new assignments in this session." : "Using normal model selection in this session until you turn saving on or the quota resets.")
+        onChanged={(scope, enabled) => setNotice({
+          text: (scope === "manual"
+            ? enabled
+              ? "Saving Claude quota for new assignments in all sessions."
+              : "Manual Claude saving is off for all sessions. Automatic saving still applies where enabled when quota runs low."
+            : enabled
+              ? "Automatic saving is on for this session."
+              : "Automatic saving is off for this session until you turn it on or quota resets.")
             + (node && !isBrindle ? " This worker keeps its current model." : ""),
           failed: false,
         })}
