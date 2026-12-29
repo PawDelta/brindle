@@ -3045,7 +3045,8 @@ def need_user(question: str = "", answered: bool = False, answer: str = "", choi
     caller, here = _caller(db)
     repo = knowledge.known_repo_key(here.repo_root)
     # In a repo that can't be told, an answer is neither reused nor kept for reuse.
-    memory = {"asked_in": repo, "choice": choice and repo is not None and knowledge.is_choice(question)}
+    memory = {"asked_in": repo, "choice": choice and repo is not None and knowledge.is_choice(question),
+              "signin": knowledge.signin_now()}
     if memory["choice"] and autopilot.repeated_inbox_question(db, found[0], question) is None:
         from brindle import answer_reuse
 

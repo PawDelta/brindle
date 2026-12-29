@@ -720,20 +720,41 @@ def kept_text(text: str) -> tuple[str, bool]:
 def account_principal() -> str | None:
     """The brindle account signed in now, as ``org/subject``; ``""`` when
     nobody is (signed out, or never signed in); None when it can't be told (the
-    store can't be read, or what it holds doesn't verify), which matches no
-    answer."""
+    store can't be read, what it holds doesn't verify, or the sign-in changed
+    while it was read), which matches no answer. Read from the store itself:
+    another process may have signed in since a cached read."""
+    from brindle import keystore
     from brindle.pro import auth, credentials, license
 
+    generation = auth.signin_generation_or_none()
     try:
-        creds = credentials.default_store().load() or {}
+        with keystore.uncached_reading():
+            creds = credentials.default_store().load() or {}
         if not (creds.get("entitlement") or creds.get("refresh_token")):
-            return ""
-        # An entitlement awaiting renewal still says whose sign-in this is.
-        ent = license.verify(creds.get("entitlement") or "", issuer=auth.base_url(creds.get("base_url")),
-                             grace=license.MAX_GRACE)
+            account = ""
+        else:
+            # An entitlement awaiting renewal still says whose sign-in this is.
+            ent = license.verify(creds.get("entitlement") or "", issuer=auth.base_url(creds.get("base_url")),
+                                 grace=license.MAX_GRACE)
+            account = f"{ent.org_id}/{ent.sub}" if ent.sub else None
     except Exception:  # noqa: BLE001 - unknown is not signed out
         return None
-    return f"{ent.org_id}/{ent.sub}" if ent.sub else None
+    return account if generation is not None and auth.signin_generation_or_none() == generation else None
+
+
+def signin_now() -> list | None:
+    """The sign-in now, as ``[generation, account]``: kept with a question, so
+    that account_since can say whether the sign-in was replaced after it."""
+    from brindle.pro import auth
+
+    generation, account = auth.signin_generation_or_none(), account_principal()
+    return None if generation is None or account is None else [generation, account]
+
+
+def account_since(then: list | None) -> str | None:
+    """The account that has been signed in ever since ``then`` (signin_now),
+    or None when it can't be told that nothing replaced that sign-in."""
+    return then[1] if then and then == signin_now() else None
 
 
 def remember_answer(db: DB, repo_key: str | None, question: str, answer: str, *, session: str | None = None,
@@ -750,8 +771,8 @@ def remember_answer(db: DB, repo_key: str | None, question: str, answer: str, *,
     ``reported``: the words are the agent's account of the answer. The delivery
     opts in with ``whole=True`` when the text represents all of the answer.
     It is kept as the account signed in now (account_principal). ``replied_as``:
-    the account signed in when the person replied, where that was earlier; a
-    different one now leaves it unknown whose the answer is."""
+    the account known to have given it, where that was earlier or brindle didn't
+    see it given; None, or a different one now, leaves it unknown whose it is."""
     from brindle import attachments, signin_pause
 
     whole = whole and not attachments.has_reference(answer)

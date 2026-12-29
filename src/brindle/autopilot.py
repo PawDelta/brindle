@@ -2233,8 +2233,11 @@ def answered(db: DB, root_id: str, *, asked_by: str | None = None, answer: str =
         if asked_by not in (None, root_id, owner):
             return False
         if question:
-            _remember_answer(db, root_id, db.get_autopilot(root_id).question, answer,
-                             _question_memory(db, root_id, question[0]), reported=True, complete=bool(answer))
+            # brindle didn't see the person answer: whose it is is known only if the sign-in never changed.
+            memory = _question_memory(db, root_id, question[0])
+            _remember_answer(db, root_id, db.get_autopilot(root_id).question, answer, memory,
+                             reported=True, complete=bool(answer),
+                             replied_as=knowledge.account_since(memory.get("signin")))
         elif replied:
             words, memory = replied["words"], replied["memory"]
             complete = (replied.get("complete") is True
@@ -2351,7 +2354,7 @@ def user_spoke(db: DB, agent: Agent, words: str | None = None, *, complete: bool
                     DB.set_mark_tx(db.conn, agent.id, _REPLIED_QUESTION, json.dumps(
                         {"occurrence": question[0], "question": asked, "asked_by": question[1] or agent.id,
                          "words": "", "complete": True, "owner": signin_pause.recorded_identity(agent.id),
-                         "account": knowledge.account_principal(),
+                         "account": knowledge.account_since(memory.get("signin")),
                          "memory": memory if whole else {**memory, "choice": False}}))
                 _release_answered_question(db, agent.id)
             else:
