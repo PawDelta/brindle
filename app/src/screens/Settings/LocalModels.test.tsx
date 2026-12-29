@@ -208,7 +208,7 @@ it("asks before connecting a remote server and shows its models after it is kept
     saveLocalServer: async () => { kept = true; return server; },
   } as unknown as DaemonClient;
   render(<StoreContext.Provider value={createAppStore()}><LocalModels client={client} repo="/project" /></StoreContext.Provider>);
-  fireEvent.click(await screen.findByRole("button", { name: "Add" }));
+  fireEvent.click(await screen.findByRole("button", { name: "Add another server" }));
   fireEvent.change(screen.getByLabelText("Server address"), { target: { value: url } });
   fireEvent.click(screen.getByRole("button", { name: "Connect" }));
   fireEvent.click(await screen.findByRole("button", { name: "Use this server" }));

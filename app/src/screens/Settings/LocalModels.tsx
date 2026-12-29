@@ -4,6 +4,7 @@ import { openExternal, pickFile } from "../../api/open";
 import type { LocalRemovalPlanDTO, LocalRuntimeModelsDTO, LocalRuntimeSettingsDTO, LocalRuntimeStatusDTO, LocalSavedModelDTO, LocalServerDTO, LocalSetupJobDTO, LocalToolTestDTO } from "../../api/schema";
 import { button, card, field, h2, quiet } from "../../components/ui";
 import Logo from "../../components/Logo";
+import { BrandMark } from "../../components/BrandMark";
 import { StateMark } from "../../components/StateMark";
 import { useStore } from "../../store/useStore";
 import { useJob } from "../Branch/useJob";
@@ -22,9 +23,9 @@ function DownloadBar({ job }: { job: LocalSetupJobDTO }) {
   return <div role="progressbar" aria-label={`${job.model} download progress`} aria-valuemin={0} aria-valuemax={job.total} aria-valuenow={value} className="local-download-bar relative mt-1.5 mb-1 h-[3px] w-full max-w-[420px] overflow-hidden rounded-sm bg-line"><div className="absolute inset-0" style={{ clipPath: `inset(0 ${100 - value / job.total * 100}% 0 0)` }} /></div>;
 }
 
-function RuntimeRow({ title, detail, state, children, actions, own }: { title: string; detail: ReactNode; state?: string; children?: ReactNode; actions?: ReactNode; own?: boolean }) {
+function RuntimeRow({ title, detail, state, children, actions, own, mark }: { mark?: ReactNode; title: string; detail: ReactNode; state?: string; children?: ReactNode; actions?: ReactNode; own?: boolean }) {
   return <div className={`${row} ${own ? "bg-[color-mix(in_srgb,var(--fawn)_4%,transparent)]" : ""}`}>
-    <div className="min-w-0"><div className="flex flex-wrap items-center gap-s1 text-sm font-medium">{own && <Logo mark className="text-[9px]" />}{title} {state && <span className={`inline-flex items-center gap-1 text-xs font-normal ${state === "Running" || state === "Connected" ? "text-pass" : ["Couldn't check", "Can't use it", "Download stopped"].includes(state) ? "text-fail" : "text-ink-2"}`}><StateMark mark={state === "Running" || state === "Connected" ? "done" : "none"} />{state}</span>}</div><div className="text-xs text-ink-3">{detail}</div></div>
+    <div className="flex min-w-0 items-center gap-3"><span aria-hidden className="grid size-6 shrink-0 place-items-center">{own ? <Logo mark className="text-[9px]" /> : mark ?? <BrandMark name={title} />}</span><div className="min-w-0"><div className="flex flex-wrap items-center gap-s1 text-sm font-medium">{title} {state && <span className={`inline-flex items-center gap-1 text-xs font-normal ${state === "Running" || state === "Connected" ? "text-pass" : ["Couldn't check", "Can't use it", "Download stopped"].includes(state) ? "text-fail" : "text-ink-2"}`}><StateMark mark={state === "Running" || state === "Connected" ? "done" : "none"} />{state}</span>}</div><div className="text-xs text-ink-3">{detail}</div></div></div>
     <div className="flex flex-wrap justify-end gap-s1">{actions}</div>
     {children && <div className="col-span-full flex min-w-0 flex-col gap-s2 pt-s1">{children}</div>}
   </div>;
@@ -285,7 +286,7 @@ function AnotherServer({ client, reload }: { client: DaemonClient; reload: () =>
     catch (e) { if (e instanceof DaemonError && e.code === "confirm_server") setConfirm(true); else setError(message(e)); }
     finally { connecting.current = false; setBusy(false); }
   };
-  return <RuntimeRow title="Another server" detail="Any server with an OpenAI-compatible API. A server on another machine needs HTTPS." actions={<button className={quiet} aria-expanded={open} onClick={() => setOpen(!open)}>Add</button>}>
+  return <RuntimeRow mark={<span className="text-lg text-ink-3">+</span>} title="Another server" detail="Any server with an OpenAI-compatible API. A server on another machine needs HTTPS." actions={<button className={quiet} aria-label="Add another server" aria-expanded={open} onClick={() => setOpen(!open)}><svg aria-hidden width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" style={{ transform: open ? "rotate(180deg)" : undefined }}><path d="m6 9 6 6 6-6" /></svg></button>}>
     {open && <div className="flex flex-wrap items-center gap-s1"><label className="text-sm">Server address <input className={field} value={url} disabled={busy} onChange={(e) => { setUrl(e.target.value); setConfirm(false); }} placeholder="http://localhost:8000/v1" /></label><button className={button} disabled={busy || !url} onClick={() => void connect(false)}>Connect</button>{confirm && <><span className="text-xs text-ink-2">Tasks routed to this server send your code there.</span><button className={button} disabled={busy} onClick={() => void connect(true)}>Use this server</button></>}{error && <p role="alert" className="text-xs text-fail">{error}</p>}</div>}
   </RuntimeRow>;
 }
