@@ -729,6 +729,12 @@ def release_due(store: MediaStore, clock: Clock, *, launch_id: str | None = None
                 if not _due(store.conn, post_id, now, automatic=True):
                     continue
                 saved = _resave(store, post_id, "scheduled", clock)
+        except calendar.SourceRefused as exc:
+            # it would be refused on every pass: take the approval back, so the launch asks for the post again
+            log.warning("Media held a launch post (%s)", exc)
+            with store.transaction():
+                store.conn.execute("UPDATE media_launch_posts SET approved_at = NULL WHERE post_id = ?", (post_id,))
+            continue
         except ServiceError as exc:
             if exc.http_status != 409:
                 raise

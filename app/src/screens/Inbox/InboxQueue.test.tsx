@@ -216,6 +216,8 @@ describe("the Inbox queue", () => {
     const card = await opened("plan_ship_ready");
     expect(card.querySelector<HTMLElement>("[data-total]")!.dataset).toMatchObject({ merged: "5", total: "6" });
     expect(within(card).getByTestId("not-done").children).toHaveLength(1);
+    expect(within(card).getAllByTestId("row-later")).toHaveLength(1);
+    expect(card.querySelectorAll('[data-action="not-yet"]')).toHaveLength(1);
 
     fireEvent.click(card.querySelector('[data-action="ship"]')!);
 
@@ -352,7 +354,8 @@ describe("the Inbox queue", () => {
     expect(within(waiting).getAllByTestId("inbox-row").map((r) => r.dataset.kind)).toEqual(["paused", "review_requested"]);
     expect(waiting.textContent).toContain("Over budget: $5 of $5 spent");
     expect(row("paused").dataset.open).toBeTruthy();
-    for (const control of ["row-done", "row-later"]) expect(within(row("paused")).queryByTestId(control)).toBeNull();
+    expect(within(row("paused")).queryByTestId("row-done")).toBeNull();
+    expect(within(row("paused")).getByTestId("row-later")).toBeTruthy();
     const other = within(await opened("review_requested"));
     for (const control of ["row-done", "row-later"]) expect(other.getByTestId(control)).toBeTruthy();
   });
@@ -419,7 +422,7 @@ describe("the Inbox queue", () => {
       expect(summary.textContent).toContain(part);
   });
 
-  it("a question with menu choices lists them in order and sends the selected choice on Answer", async () => {
+  it("answers a menu question with one key press", async () => {
     expect(itemKey(menu)).not.toBe(itemKey(asked));
     const { daemon } = mount([menu]);
     const card = await within(await opened("question")).findByTestId("question-card");
@@ -428,12 +431,7 @@ describe("the Inbox queue", () => {
     expect(row("question").querySelector(".mono")).toBeNull();
     const picks = within(card).getAllByTestId("question-choice");
     expect(picks.map((b) => b.dataset.choice)).toEqual(["1", "2"]);
-    fireEvent.click(picks[1]);
-    picks[1].focus();
-    fireEvent.keyDown(picks[1], { key: "h" });
-    expect(screen.getByTestId("later-menu")).toBeTruthy();
-    expect(posts(daemon, "/inbox/sup1/choose")).toHaveLength(0);
-    fireEvent.click(within(row("question")).getByTestId("answer-send"));
+    fireEvent.keyDown(window, { key: "2" });
     await waitFor(() => expect(posts(daemon, "/inbox/sup1/choose").map((r) => r.body)).toEqual([{ token: "q7", choice: "2" }]));
     await waitFor(() => expect(document.querySelector<HTMLElement>("[data-testid=inbox-line]")?.dataset.what).toBe("Answered"));
   });
@@ -442,10 +440,69 @@ describe("the Inbox queue", () => {
     const { daemon } = mount([menu]);
     fireEvent.click(within(await opened("question")).getByTestId("question-other"));
     const box = within(row("question")).getByTestId("answer-box");
+    expect(document.activeElement).toBe(box);
     fireEvent.change(box, { target: { value: "Postgres" } });
     fireEvent.keyDown(box, { key: "Enter" });
     await waitFor(() => expect(posts(daemon, "/inbox/sup1/choose").map((r) => r.body)).toEqual([{ token: "q7", text: "Postgres" }]));
     expect(posts(daemon, "/inbox/sup1/answer")).toEqual([]);
+  });
+
+  it("does not answer the next question when an answer key repeats", async () => {
+    const next = { ...menu, agent_id: "next", request_id: "q8" };
+    const { daemon } = mount([menu, next]);
+    await opened("question");
+    fireEvent.keyDown(window, { key: "1" });
+    await waitFor(() => expect(posts(daemon, "/inbox/sup1/choose")).toHaveLength(1));
+    fireEvent.keyDown(window, { key: "1", repeat: true });
+    expect(posts(daemon, "/inbox/next/choose")).toHaveLength(0);
+  });
+
+  it("does not act on an open question while a document tile has focus", async () => {
+    const visual: InboxItemDTO = { kind: "visual", reason: "visual is ready", visual_id: "v_doc", detail: "Document", agent_id: "sup1", root_id: "sup1" };
+    const { daemon } = mount([menu, visual, permission]);
+    await opened("question");
+    const docs = await screen.findByRole("region", { name: "Docs to review" });
+    const tile = within(docs).getByRole<HTMLButtonElement>("button", { name: /Document/ });
+    await waitFor(() => expect(tile.disabled).toBe(false));
+    for (const control of [tile, within(docs).getByRole("button", { name: "Done" }), within(docs).getByRole("button", { name: "Later" })]) {
+      control.focus();
+      expect(document.activeElement).toBe(control);
+      fireEvent.keyDown(control, { key: "1" });
+      fireEvent.keyDown(control, { key: "e" });
+    }
+    const permissionCard = await screen.findByTestId("permission-card");
+    permissionCard.focus();
+    fireEvent.keyDown(permissionCard, { key: "e" });
+    expect(posts(daemon, "/inbox/sup1/choose")).toHaveLength(0);
+    expect(posts(daemon, "/inbox/sup1/dismiss")).toHaveLength(0);
+    expect(row("question").dataset.open).toBe("true");
+  });
+
+  it("moves from a collapsed row with the keyboard", async () => {
+    mount([menu]);
+    const question = await opened("question");
+    const trigger = within(question).getByRole("button", { expanded: true });
+    trigger.focus();
+    fireEvent.keyDown(trigger, { key: " " });
+    expect(question.dataset.open).toBeUndefined();
+    fireEvent.keyDown(trigger, { key: "j" });
+    expect(question.dataset.open).toBe("true");
+  });
+
+  it("uses the shortcuts of an expanded Done today row", async () => {
+    const item: InboxItemDTO = { kind: "pr_opened", reason: "Opened", agent_id: "sup1", root_id: "sup1", workspace_id: "proj" };
+    const { daemon } = mount([item]);
+    const done = await screen.findByTestId<HTMLDetailsElement>("done-today");
+    fireEvent.click(within(done).getByText("Done today"));
+    fireEvent(done, new Event("toggle"));
+    const summary = within(done).getByTestId("row-summary");
+    fireEvent.click(summary);
+    const trigger = summary.querySelector<HTMLElement>("[data-row-trigger]")!;
+    trigger.focus();
+    fireEvent.keyDown(trigger, { key: "h" });
+    expect(within(done).getByTestId("later-menu")).toBeTruthy();
+    fireEvent.keyDown(document.activeElement!, { key: "e" });
+    await waitFor(() => expect(posts(daemon, "/inbox/sup1/pr-not-now")).toHaveLength(1));
   });
 
   it("a menu question replaced while its other answer is open drops the old draft", async () => {
@@ -498,9 +555,9 @@ describe("the Inbox queue", () => {
     const { daemon } = mount(openWith === "J" ? [asked, notice] : [notice]);
     await waitFor(() => expect(row("org_notice")).toBeTruthy());
     expandTeam();
-    const summary = within(row("org_notice")).getByTestId("row-summary");
+    const summary = within(row("org_notice")).getByTestId("row-summary").querySelector<HTMLElement>("[data-row-trigger]")!;
     if (openWith === "J") {
-      const previous = within(await opened("question")).getByTestId("row-summary");
+      const previous = within(await opened("question")).getByTestId("row-summary").querySelector<HTMLElement>("[data-row-trigger]")!;
       previous.focus();
       fireEvent.keyDown(previous, { key: "j" });
       expect(document.activeElement).toBe(summary);
@@ -914,6 +971,16 @@ describe("the Inbox queue", () => {
     expect(document.querySelector("[data-testid=inbox-line]")).toBeNull();
   });
 
+  it("folds only ready work when the queue is long", async () => {
+    const stopped = Array.from({ length: 10 }, (_, i) => ({ ...asked, agent_id: `agent-${i}`, request_id: `question-${i}` }));
+    const ready: InboxItemDTO[] = Array.from({ length: 2 }, (_, i) => ({ kind: "pr_ready", reason: "Ready", agent_id: `pr-${i}`, request_id: `pr-${i}` }));
+    mount([...ready, ...stopped]);
+    const waiting = await screen.findByTestId("inbox-waiting");
+    expect(within(waiting).getAllByTestId("inbox-row")).toHaveLength(10);
+    fireEvent.click(within(waiting).getByRole("button", { name: /2 more, ready when you are/ }));
+    expect(within(waiting).getAllByTestId("inbox-row")).toHaveLength(12);
+  });
+
   it("stopped sessions come before messages from people", async () => {
     const state = { on: true, org: "o_acme", me: { sub: "u_me" }, conversations: [{ conv: "c_general" }] };
     const chat = { org: state.org, conv: "c_general", waiting: true };
@@ -934,17 +1001,17 @@ describe("the Inbox queue", () => {
       request_id: "k_unsent1", detail: "forbidden", excerpt: "Unsent draft", read: true,
       chat: { ...chat, key: "chat-unsent:c_gone:k_unsent1", conv: "c_gone" },
     };
-    const { store, unmount, view } = mount([
-      unsent, work, agentQuestion, supervisorQuestion, review, asked,
-    ], { chat: { state, messages: {}, threads: {}, pending: [], members: {}, people: [] } });
+    const items = [unsent, work, agentQuestion, supervisorQuestion, review, asked]
+      .map((item, index) => ({ ...item, created_at: index + 1 }));
+    const { store, unmount, view } = mount(items, { chat: { state, messages: {}, threads: {}, pending: [], members: {}, people: [] } });
     act(() => store.dispatch({ type: "chat_state", state }));
 
     const waiting = await screen.findByTestId("inbox-waiting");
     const keys = () => [...waiting.querySelectorAll<HTMLElement>('[data-testid="inbox-row"], [data-testid="chat-row"]')]
       .map((r) => r.dataset.key);
     await waitFor(() => expect(keys()).toHaveLength(6));
-    expect(keys()).toEqual([asked, agentQuestion, supervisorQuestion, work, review, unsent].map(itemKey));
-    await waitFor(() => expect(row("question").dataset.open).toBe("true"));
+    expect(keys()).toEqual([agentQuestion, supervisorQuestion, asked, work, unsent, review].map(itemKey));
+    await waitFor(() => expect(screen.getAllByTestId("chat-row").find((r) => r.dataset.key === itemKey(agentQuestion))?.dataset.open).toBe("true"));
 
     // A link to the request and a return to that open row still take precedence.
     const openedRequest = () => screen.getAllByTestId("chat-row").find((r) => r.dataset.request === "wr_1")?.dataset.open;
@@ -999,9 +1066,10 @@ describe("the Inbox queue", () => {
     const team = within(screen.getByTestId("inbox-team")).getByRole("button", { name: /from the team/i });
     expect(team.textContent).toContain("2");
     expect(within(screen.getByTestId("inbox-team")).getByTestId("team-count").querySelector("[aria-label]")?.getAttribute("aria-label")).toContain("2");
+    expect(chatRow("chat_told").closest("[hidden]")).toBeNull();
+    fireEvent.click(team);
     expect(chatRow("chat_told").closest("[hidden]")).toBeTruthy();
     fireEvent.click(team);
-    expect(chatRow("chat_told").closest("[hidden]")).toBeNull();
     const waiting = within(screen.getByTestId("inbox-waiting")).getAllByTestId("chat-row");
     expect(waiting.map((r) => [r.dataset.kind, r.dataset.state])).toEqual([
       ["permission", "waiting"], ["chat_question", "waiting"], ["chat_work_request", "waiting"]]);

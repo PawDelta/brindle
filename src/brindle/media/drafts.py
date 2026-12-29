@@ -76,6 +76,7 @@ class WriterOutput:
     text: str
     stakes: Stakes                        # the writer's own assessment; never lowers the baseline
     reasons: tuple[str, ...] = ()
+    source_rules: tuple[tuple[str, str | None], ...] = ()  # item and rule used by source_post
 
 
 class DraftWriter(Protocol):
@@ -88,6 +89,13 @@ class Evidence:
     id: str
     item: SourceItem
     decision: rules.QuoteDecision
+    must_quote: bool = False      # calendar copy drafted from it: it goes out only while the rule says QUOTE
+    rule_changed: bool = False
+    rule_json: str | None = None
+
+    def can_quote(self) -> bool:
+        """Calendar copy needs permission without asking, under the rule used to draft it."""
+        return not self.rule_changed and self.decision.outcome is rules.Outcome.QUOTE
 
     def quotable(self) -> SourceItem | None:
         if self.decision.outcome not in (rules.Outcome.QUOTE, rules.Outcome.ASK):
@@ -137,12 +145,21 @@ def _evidence(row: sqlite3.Row, events: list[rules.Happened], now: datetime, *,
     if rule.mode is rules.QuoteMode.AFTER_EVENT and released_rule == (item.source_id, row["rule_json"]):
         rule = replace(rule, mode=rules.QuoteMode.QUOTE_FREELY)
     decision = rules.decide(rule, item, events=events, now=now)
-    return Evidence(row["id"], item, decision)
+    return Evidence(row["id"], item, decision, rule_json=row["rule_json"])
 
 
 _SOURCE_ITEMS = (
     "SELECT i.*, s.kind AS connector_kind, s.visibility AS source_visibility, s.rule_json FROM media_source_items i "
     "JOIN media_sources s ON s.id = i.source_id WHERE s.paused = 0"
+)
+# Whether source item ``i`` is already in a post, a draft or an email.
+ITEM_USED = (
+    "(EXISTS (SELECT 1 FROM media_drafts d JOIN json_each(d.source_item_ids_json) j "
+    "ON j.value = i.id WHERE d.kind IN ('post', 'thread') AND d.state != 'skipped') "
+    "OR EXISTS (SELECT 1 FROM media_email_drafts d JOIN json_each(d.source_item_ids_json) j "
+    "ON j.value = i.id WHERE d.state != 'skipped') "
+    "OR EXISTS (SELECT 1 FROM media_calendar_posts p JOIN json_each(p.details_json, '$.sourceItemIds') j "
+    "ON j.value = i.id))"
 )
 
 
@@ -162,8 +179,8 @@ def composition_evidence(post_id: str, text: str, link: str | None, now: datetim
 
 def draft_evidence(store: MediaStore, draft: Draft, now: datetime, *,
                    released_rule: tuple[str, str] | None = None) -> tuple[Evidence, ...]:
-    if not draft.source_item_ids and draft.kind is DraftKind.POST:
-        # Catch-up drafts from Calendar use the person's saved composition as their evidence.
+    if draft.kind in (DraftKind.POST, DraftKind.THREAD):
+        # Calendar copy uses the person's saved composition as its evidence.
         from brindle.media.calendar import _platform_text
 
         composition = store.conn.execute(
@@ -171,10 +188,33 @@ def draft_evidence(store: MediaStore, draft: Draft, now: datetime, *,
             "WHERE s.draft_id = ? AND s.account_id = ?", (draft.id, draft.account_id),
         ).fetchone()
         if composition is not None:
-            text = _platform_text(composition["text"], json.loads(composition["details_json"]),
-                                  composition["opening"], draft.platform.value)
-            return (composition_evidence(composition["id"], text, composition["link"], now),)
+            if draft.source_item_ids:
+                details = json.loads(composition["details_json"])
+                return (composition_evidence(composition["id"], draft.text, composition["link"], now),
+                        *required_evidence(store, draft.source_item_ids, now, released_rule=released_rule,
+                                           rule_snapshots=details.get("sourceRules", {})))
+            if draft.kind is DraftKind.POST:
+                text = _platform_text(composition["text"], json.loads(composition["details_json"]),
+                                      composition["opening"], draft.platform.value)
+                return (composition_evidence(composition["id"], text, composition["link"], now),)
     return source_evidence(store, draft.source_item_ids, now, released_rule=released_rule)
+
+
+def required_evidence(store: MediaStore, ids: tuple[str, ...], now: datetime, *,
+                      released_rule: tuple[str, str] | None = None,
+                      rule_snapshots: dict[str, str | None] | None = None) -> tuple[Evidence, ...]:
+    """The sources calendar copy was drafted from, each of which must still allow quoting. One that is paused or
+    gone stays in the list, as something that may not be quoted."""
+    found = {source.id: source for source in source_evidence(store, ids, now, released_rule=released_rule)}
+    gone = rules.QuoteDecision(rules.Outcome.BACKGROUND, rules.ALWAYS_EXCLUDED, "The source is unavailable.")
+    result = []
+    for key in ids:
+        evidence = found.get(key) or Evidence(key, SourceItem("", key, "", "", None, None), gone)
+        changed = rule_snapshots is not None and (
+            key not in rule_snapshots or evidence.rule_json != rule_snapshots[key]
+        )
+        result.append(replace(evidence, must_quote=True, rule_changed=changed))
+    return tuple(result)
 
 
 def source_evidence(store: MediaStore, ids: tuple[str, ...], now: datetime, *,
@@ -269,6 +309,17 @@ def review_content(text: str, voice: Voice, evidence: tuple[Evidence, ...], *,
     shown = _URL.sub(without_story_link, text)
     if rules.redact(shown, rules.ALWAYS_EXCLUDED).strip() != shown.strip():
         reasons.append("The draft may disclose excluded material.")
+    for source, item in quoted:
+        if source.rule_changed:
+            reasons.append("The source rule changed. Draft this post again.")
+            break
+        # A tightened rule also refuses the sentences of its source that it now takes something out of.
+        own_link = {_normalize(source.item.link)} if source.item.link else set()
+        if source.must_quote and (not source.can_quote() or item is None or _claims(text) & (
+                _claims(source.item.title) | _claims(source.item.text))
+                - _claims(item.title) - _claims(item.text) - own_link):
+            reasons.append("The source this was drafted from no longer allows quoting it.")
+            break
     if not claims:
         return reasons
     allowed = set()
@@ -460,6 +511,43 @@ def write_drafts(store: MediaStore, *, items: list[SourceItem] | None = None, ac
                 if len(written) == 1 and on_first_draft is not None:
                     on_first_draft()
     return written
+
+
+def source_post(store: MediaStore, source_id: str, platform: Platform, *, voice: Voice, writer: DraftWriter,
+                clock: Clock, item_id: str | None = None) -> WriterOutput | str | None:
+    """A first version from the newest item of a source that its rule allows, for the editor; nothing is stored.
+    Returns the post, why there is none, or None if the model did not answer."""
+    rows = store.conn.execute(
+        _SOURCE_ITEMS + " AND i.source_id = ? AND (? IS NULL OR i.id = ?) "
+        "ORDER BY COALESCE(i.published_at, i.fetched_at) DESC, i.rowid",
+        (source_id, item_id, item_id),
+    ).fetchall()
+    if item_id is not None and not rows:
+        return "This source item is unavailable."
+    events, now = _events(store), clock.now()
+    for row in rows:
+        source = _evidence(row, events, now)
+        quote = source.quotable()
+        # "Ask me each time" needs the approval a stored draft gets, which bare editor text cannot carry
+        if quote is None or not source.can_quote():
+            continue
+        network = networks.RULES[platform]
+        link = quote.link if network.caption_links else None
+        room = network.max_chars - (_length("\n\n" + link, platform) if link else 0)
+        given = quote if link else replace(quote, link=None)
+        request = WriterInput(Account("", platform, ""), DraftKind.POST, voice, (given,), (),
+                              room if room > network.max_chars // 2 else network.max_chars)
+        output = writer.write(request)
+        if output is None or not output.text.strip():
+            return None
+        fitted = _fit_post(writer, request, output, link, _source_media(row), _title(quote, platform), source)
+        if not isinstance(fitted, WriterOutput):
+            return fitted
+        if source_evidence(store, (source.id,), clock.now()) != (source,):
+            return "The source changed while Encore was drafting. Try again."
+        problems = review_content(fitted.text, voice, (source,))
+        return problems[0] if problems else replace(fitted, source_rules=((source.id, source.rule_json),))
+    return "This source has nothing Encore may quote without asking you first."
 
 
 def topic_draft_id(platform: Platform, topic_id: str) -> str:

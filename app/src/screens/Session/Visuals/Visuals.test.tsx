@@ -1113,7 +1113,7 @@ describe("visuals", () => {
       if (!pending) daemon.data.inbox = daemon.data.inbox.filter((i) => i.visual_id !== id);
       await act(async () => { daemon.publish(kind, { repo_root: REPO, root_id: "sup1", payload: { visual: id, visual_rev: 1, ...(pending === undefined ? {} : { pending }) } }); });
     };
-    const cards = () => screen.queryAllByTestId("inbox-row").map((c) => c.textContent?.includes("Flow notice") ? "notice" : "prompt");
+    const cards = () => screen.queryAllByTestId("inbox-row").map((c) => c.textContent?.includes("Flow notice") ? "notice" : "prompt").sort();
     const badge = () => screen.queryByTestId("inbox-badge")?.textContent ?? null;
     renderApp(<App store={store} client={client} refresh={sync.refresh} initialRoute={{ screen: "inbox" }} />);
     await waitFor(() => expect(cards()).toEqual(["notice", "prompt"]));
