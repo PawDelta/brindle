@@ -395,8 +395,10 @@ def refresh_draft(db: DB, doc_id: str, snapshot: bytes) -> None:
         if snapshot in waiting:
             raise RuntimeError("the Library's live draft is incomplete")
         row = _link(c, doc_id)
-        if row is not None:
-            _put_relay_version(c, doc_id, merge_versions(row["relay_version"], update_version(snapshot)))
+        # A replica loaded by Library sync may never have joined the relay.
+        # Its next edit must enter the outbox before approval can freeze it.
+        version = merge_versions(row["relay_version"] if row else None, update_version(snapshot))
+        _put_relay_version(c, doc_id, version)
 
 
 def _remote(db: DB, doc_id: str, batch: bytes) -> None:

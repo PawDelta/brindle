@@ -2325,9 +2325,9 @@ def test_a_library_change_request_reaches_supervisor_only_on_author_send_back(db
 
 
 @pytest.mark.variant("comments written since the last sync are missed, or the next version freezes the old text")
-@pytest.mark.parametrize("seeded", [False, True], ids=["joined", "local-seed"])
+@pytest.mark.parametrize("source", ["sync-only", "joined", "local-seed"])
 def test_a_building_revision_request_brings_fresh_comments_and_a_version_that_waits_for_approval(
-        db, parts, backend, monkeypatch, seeded):
+        db, parts, backend, monkeypatch, source):
     from brindle import plan_revision_requests
     from brindle.pro import live_docs
     from test_plan_library_versions import VersionedLibrary
@@ -2338,12 +2338,12 @@ def test_a_building_revision_request_brings_fresh_comments_and_a_version_that_wa
     monkeypatch.setattr(sd, "relays", {})
     sd.share(db, pid, TEAM, reviewers=[{"sub": "u_a", "required": True}], **net)
     lib.open_draft()
-    if seeded:
+    if source == "local-seed":
         sections = lib.draft.sections()
         replica = sd.DraftReplica.open(db, DOC, SharedDoc.new(sections).export_snapshot())
         live_docs.note_seed(db, DOC, sections, replica.version())
     sd.sync(db, pid, **net)
-    if not seeded:
+    if source == "joined":
         live_docs._acked(db, DOC, lib.draft.version())
     lib.draft.insert("summary", 0, "Typed there. ")
     lib.freeze()
@@ -2378,6 +2378,10 @@ def test_a_building_revision_request_brings_fresh_comments_and_a_version_that_wa
     assert summary == lib.draft.sections()["summary"]
     assert not live_docs.unsent(db, DOC)
     plans.edit(db, boss, pid, [{"op": "replace", "id": "summary", "markdown": f"{summary} A relay connects them."}])
+    with pytest.raises(ServiceError) as blocked:
+        plans.ask_for_approval(db, pid, plans.get(db, pid)["rev"], approval=None, asked_by="supervisor")
+    assert blocked.value.code == "unsent"
+    assert DOC in live_docs.docs_with_unsent(db)
     sd.relays[DOC] = Relay(lib)
     sd.sync(db, pid, **net)
     live_docs._acked(db, DOC, lib.draft.version())
