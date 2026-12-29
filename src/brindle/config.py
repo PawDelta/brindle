@@ -430,7 +430,35 @@ def workspace_config(ws, *, session: bool = False) -> RepoConfig:
     """``load_repo_config`` for workspace ``ws``, reading the shared file
     from its base branch (see ``_read_shared``). A session's own workspace
     (``session``) reads its own branch; its workers' base is that branch."""
-    return load_repo_config(ws.repo_root, branch=ws.branch if session and ws.kind == "worktree" else ws.base_branch)
+    return load_repo_config(ws.repo_root, branch=_workspace_branch(ws, session))
+
+
+def _workspace_branch(ws, session: bool) -> str | None:
+    return ws.branch if session and ws.kind == "worktree" else ws.base_branch
+
+
+def confirmed_airgap(ws, *, session: bool = False) -> bool:
+    """Whether the config ``workspace_config`` reads, or the checkout's, turns air-gap
+    mode on. For a check that must not take "couldn't tell" for off: it raises when a
+    file or the branch's commit can't be read, where the others fall back."""
+    if load_repo_config(ws.repo_root).airgap:
+        return True
+    branch = _workspace_branch(ws, session)
+    if not branch:
+        return False
+    root = config_root(ws.repo_root)
+
+    def read(*args: str) -> str:
+        proc = spawn.read(["git", *args], cwd=root)
+        if proc.returncode != 0:
+            raise OSError(f"git {args[0]} failed")
+        return proc.stdout
+
+    path = f"{CONFIG_DIR}/{CONFIG_FILE}"
+    sha = read("rev-parse", "--verify", f"{branch}^{{commit}}").strip()
+    if not read("ls-tree", sha, "--", path).strip():    # none committed there
+        return False
+    return bool(_read_json(Path(path), read("show", f"{sha}:{path}")).get("airgap"))
 
 
 def config_root(path: str | Path) -> Path:

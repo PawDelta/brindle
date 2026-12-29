@@ -16,7 +16,7 @@ import re
 import time
 
 from brindle import airgap, kb, knowledge, model_access, provider_homes, providers
-from brindle.config import brindle_home, load_repo_config, workspace_config
+from brindle.config import brindle_home, confirmed_airgap
 from brindle.db import DB, Workspace
 
 log = logging.getLogger(__name__)
@@ -74,12 +74,10 @@ def air_gapped(ws: Workspace, *, session: bool) -> bool:
     """Whether the config of the repo ``ws`` works in keeps the judging model
     from being sent anything; one that can't be read might, so it does."""
     try:
-        # The checkout's file, and the shared one as committed on the branch the work is cut from.
-        configs = (load_repo_config(ws.repo_root), workspace_config(ws, session=session))
+        return confirmed_airgap(ws, session=session) or airgap.enabled()
     except Exception as e:  # noqa: BLE001
         log.warning("couldn't read the repo's config, so no earlier answer is judged: %s", type(e).__name__)
         return True
-    return any(airgap.enabled(cfg) for cfg in configs)
 
 
 def _ask(prompt: str) -> str | None:

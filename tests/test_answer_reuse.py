@@ -2,7 +2,8 @@
 
 import pytest
 
-from brindle import airgap, answer_reuse, knowledge, mcp_server
+from conftest import sh
+from brindle import airgap, answer_reuse, knowledge, mcp_server, spawn
 from brindle.native import supervisor
 from brindle.service import inbox
 from test_answer_memory import QUESTION, RELATED, SECRET, judge, session  # noqa: F401 -- fixtures
@@ -11,13 +12,32 @@ from test_answer_memory import QUESTION, RELATED, SECRET, judge, session  # noqa
 @pytest.mark.parametrize("config", [
     pytest.param('{"airgap": true}', id="air-gapped"),
     pytest.param("{", id="unreadable", marks=pytest.mark.variant("a config that can't be read may say air gap")),
+    pytest.param(None, id="committed-unreadable",
+                 marks=pytest.mark.variant("git can't read the branch's config, and the checkout's says nothing")),
 ])
 def test_a_repos_air_gap_applies_before_the_first_answer_is_judged(db, repo, monkeypatch, session, judge, config):
-    monkeypatch.setattr(airgap, "_armed", False)   # loading the config arms the whole process
+    monkeypatch.setattr(airgap, "_armed", False)   # loading a config arms the whole process: put back after
+    shared = repo / ".brindle" / "config.json"
+    shared.parent.mkdir(exist_ok=True)
+    if config is None:
+        shared.write_text('{"airgap": true}', encoding="utf-8")
+        sh("git add -f .brindle/config.json && git commit -qm airgap", repo)
     boss = session("boss")
     knowledge.remember_answer(db, knowledge.repo_key(repo), QUESTION, "SQLite", choice=True, whole=True)
-    (repo / ".brindle").mkdir(exist_ok=True)
-    (repo / ".brindle" / "config.local.json").write_text(config, encoding="utf-8")
+    if config is None:
+        shared.unlink()
+        read = spawn.read
+
+        def failing(argv, **kwargs):
+            if "show" in argv:
+                raise OSError("git show failed")
+            return read(argv, **kwargs)
+
+        monkeypatch.setattr(spawn, "read", failing)
+        monkeypatch.setattr("brindle.config._COMMITTED", {})   # nothing read before the failure
+    else:
+        (shared.parent / "config.local.json").write_text(config, encoding="utf-8")
+    monkeypatch.setattr(airgap, "_armed", False)   # not by the setup above
 
     assert mcp_server.need_user(RELATED, choice=True).startswith("Noted")
     assert judge.read == []
