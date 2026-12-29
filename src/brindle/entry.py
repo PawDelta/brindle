@@ -90,7 +90,7 @@ def run() -> None:
     if len(sys.argv) in (3, 4) and sys.argv[1] == "_provider-login":
         from brindle import picker
 
-        raise SystemExit(picker.run_provider_login(*sys.argv[2:]))
+        raise SystemExit(picker.run_provider_login(*sys.argv[2:], limit=None))
 
     if len(sys.argv) > 4 and sys.argv[1] == "_launch-env" and sys.argv[3] == "--":
         from brindle import login_shell_env

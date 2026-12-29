@@ -18,8 +18,10 @@ import os
 import shlex
 import sys
 import time
+from contextvars import copy_context
 from dataclasses import dataclass, field
 from pathlib import Path
+from threading import Event, Thread
 from typing import Callable
 
 import typer
@@ -325,21 +327,58 @@ def _opencode_auth_revision(env: dict[str, str]) -> tuple[int, int, int] | None:
     return st.st_ino, st.st_size, st.st_mtime_ns
 
 
-def run_provider_login(provider: str, method: str | None = None, *, env=None, run=None) -> int:
+def _run_antigravity_login(open_terminal: Callable[[], int], env: dict[str, str], home: str) -> int:
+    from brindle import provider_health, providers
+
+    providers.invalidate_signed_in("antigravity")
+    before = providers._agy_probe(env, sign_in=True)
+    began_at = time.time()
+    stop, repaired = Event(), Event()
+
+    def confirm() -> None:
+        provider_health.login_completed("antigravity", home, began_at=began_at)
+        repaired.set()
+
+    def observe() -> None:
+        end = time.monotonic() + provider_health.REFUSED_SECONDS
+        while not stop.is_set() and time.monotonic() < end:
+            if providers._agy_probe(env, sign_in=True).confirmed and not stop.is_set():
+                confirm()
+                return
+            stop.wait(providers.LOGIN_CHECK_TTL)
+
+    signed_out = bool(before.reason) and before.reason != providers._AGY_NO_KEY
+    if signed_out:
+        # The browser can finish the login while agy stays at its chat prompt.
+        Thread(target=copy_context().run, args=(observe,), daemon=True).start()
+    try:
+        code = open_terminal()
+    finally:
+        stop.set()
+        providers.invalidate_signed_in("antigravity")
+    if code == 0 and signed_out and not repaired.is_set() and providers._agy_probe(env, sign_in=True).confirmed:
+        confirm()
+    return code
+
+
+def run_provider_login(provider: str, method: str | None = None, *, env=None, run=None,
+                       limit: float | None = LOGIN_TIMEOUT) -> int:
     """Run sign-in in the caller's terminal and record evidence of repair."""
     from brindle import company_login, provider_health, providers
 
     run = run or company_login.run_cmd
     full = dict(os.environ) if env is None else env
     home = provider_health.credential_home(provider, full, "")
-    before = None
-    if provider == "opencode":
-        before = _opencode_auth_revision(full)
-    elif provider == "antigravity":
-        providers.invalidate_signed_in(provider)
-        before = providers._agy_probe(full, sign_in=True).reason
+
+    def open_terminal() -> int:
+        code, _ = run(_login_command(provider, method), timeout=limit, interactive=True, env=env)
+        return code
+
+    if provider == "antigravity":
+        return _run_antigravity_login(open_terminal, full, home)
+    before = _opencode_auth_revision(full) if provider == "opencode" else None
     began_at = time.time()
-    code, _ = run(_login_command(provider, method), timeout=LOGIN_TIMEOUT, interactive=True, env=env)
+    code = open_terminal()
     providers.invalidate_signed_in(provider)
     if code != 0:
         return code
@@ -348,9 +387,6 @@ def run_provider_login(provider: str, method: str | None = None, *, env=None, ru
         # Its login prompt can return normally on cancel.
         after = _opencode_auth_revision(full)
         confirmed = after is not None and after != before
-    elif provider == "antigravity":
-        # Running the full TUI can exit successfully without signing in.
-        confirmed = bool(before) and providers._agy_probe(full, sign_in=True).confirmed
     if confirmed:
         provider_health.login_completed(provider, home, began_at=began_at)
     return code

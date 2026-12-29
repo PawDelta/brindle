@@ -1017,7 +1017,7 @@ def test_terminal_input_takes_one_printable_line_into_an_action_terminal_only(wo
     assert typed == []
     assert _send("POST", "/v1/providers/claude/login", {"method": "device"})[0] == 400
     code, reply = _send("POST", "/v1/providers/claude/login", {"method": "console"})
-    assert code == 200 and reply["terminal"] in windows
+    assert code == 200 and windows[reply["terminal"]][1][-3:] == ["_provider-login", "claude", "console"]
     code, sent = _send("POST", f"/v1/terminals/{reply['terminal']}/input", {"text": "ab-12"})
     assert code == 200 and typed == [("%2", "-l", "--", "ab-12"), ("%2", "Enter")]
     # One printable line only, and only into a running action terminal (never an agent's pane).
@@ -3212,7 +3212,8 @@ def test_a_credentials_cards_sign_in_repairs_its_own_agents_home(db, world, tmp_
         return [i["id"] for i in items if i["kind"] == "signin"]
 
     def signs_in_to(home):
-        provider_health.record_credentials_refused("claude", config_home=home or "", cli_login=True)
+        provider_health.record_credentials_refused("claude", config_home=home or "",
+                                                   login_home=provider_health.credential_home("claude", {}, home or ""))
         assert pending() == ["claude.signin"]
         code, opened = _send("POST", "/v1/providers/claude/login", body)
         # Another home's sign-in still running is not this one's to join.

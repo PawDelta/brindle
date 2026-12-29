@@ -213,12 +213,10 @@ def _login_changed(provider: str, home: str, refused_at: float) -> bool:
 def record_credentials_refused(provider: str, *, env: dict[str, str] | None = None, auth: str | None = None,
                                config_home: str | None = None, now: float | None = None,
                                route: str | None = None, stored_keys: dict[str, str] | None = None,
-                               cli_login: bool = False, login_home: str | None = None) -> None:
+                               login_home: str | None = None) -> None:
     """Keep a temporary refusal for this credential route."""
     now = _clock() if now is None else now
     route = route or credential_route(provider, env, auth, config_home)
-    if cli_login and login_home is None:
-        login_home = credential_home(provider, env or {}, config_home)
     with _locked() as data:
         e = _entry(data, provider)
         live = {k: record for k, record in _refusals(e).items() if now - (_refused_at(record) or 0) < REFUSED_SECONDS}

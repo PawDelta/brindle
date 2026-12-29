@@ -2587,7 +2587,7 @@ def _record_credential_launch(db: DB, agent: Agent, ws: Workspace, m) -> None:
         cli_login = True
     elif provider == "opencode":
         names = tuple(name for name in (*secrets.OPENCODE_CREDENTIALS, profile.api_key_env) if env.get(name))
-        cli_login = not names and not cloud_login.provider_from_env(env)
+        cli_login = not cloud_login.provider_from_env(env)
     elif provider == "native":
         from brindle.native import supervisor
 
