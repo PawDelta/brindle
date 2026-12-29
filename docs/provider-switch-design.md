@@ -24,12 +24,13 @@ route `POST /v1/sessions/{root}/provider-switch` (routes_actions.py),
    longer confirmed. A withdrawn offer doesn't consume the limit. Automatic token
    saving (`make_it_last`) also waits for 97% usage and a forecast shortfall.
    To conserve Claude earlier, turn on manual saving in any session header.
-   Across current and future sessions, new automatic assignments then prefer an
-   eligible alternative to Claude, including fallback models from other task
-   sizes. Explicit model choices still apply. Already assigned tasks keep their
+   Across current and future sessions, automatic worker and reviewer selection
+   then prefers eligible alternatives to Claude. Workers can use fallback models
+   from other task sizes. Reviewers still follow the rules for independent review.
+   Explicit choices and locked model orders still apply, as does the dedicated
+   Opus escalation after a heavy task fails. Already assigned tasks keep their
    models, even if queued. Running supervisors stay on their provider.
-   Turning manual saving off restores
-   each session's automatic settings.
+   Turning manual saving off restores each session's automatic settings.
 2. **Target**: a provider other than the current one that `preflight.check` finds
    installed, turned on and signed in, that the org policy allows, and that is below
    97% itself. The supervisor's own backups from the Agents page come first, in their
