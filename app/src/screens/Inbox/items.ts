@@ -325,6 +325,9 @@ export const itemKey = (item: InboxItemDTO) => {
     id = item.visual_id ?? "";
   } else if (item.kind === "question" && item.choices?.length) {
     id = `menu:${id}`;
+  } else if (item.kind === "permission" && !item.item_key) {
+    // An agent's next request is another item: Later on one must not hold the next.
+    id = `${id}:${item.permission?.request_id ?? ""}`;
   } else if (item.kind === "setup") {
     const consent = item.preflight;
     id = consent ? JSON.stringify([item.root_id, consent.id, consent.action?.body]) : item.fix ?? "";
@@ -337,7 +340,7 @@ export const itemKey = (item: InboxItemDTO) => {
     id = item.request_id;
   } else if (isWaitingApproval(item)) {
     id = JSON.stringify([item.root_id, item.waiting_approval?.plan ?? item.doc]);
-  } else if ((TEAM_ROW_KINDS.includes(item.kind) || item.chat) && item.item_key) {
+  } else if ((TEAM_ROW_KINDS.includes(item.kind) || item.chat || item.kind === "permission") && item.item_key) {
     // A team row belongs to no agent: its Library key tells one design's progress, or one thread, from the next.
     id = item.item_key;
   }
@@ -398,19 +401,6 @@ export const askKey = (a: { agent_id: string; request_id: string }) => `ask:${a.
 /* What "new" is told by: a permission request by its own identity (the one a group holds
    has the same), anything else by itemKey. */
 export const seenKey = (item: InboxItemDTO) => (item.kind === "permission" && item.agent_id && item.permission?.request_id ? askKey({ agent_id: item.agent_id, request_id: item.permission.request_id }) : itemKey(item));
-
-/* Requests set aside with Later (UC-24), by seenKey (askKey for a held one). Kept only while the app runs
-   and the request is in the inbox: a key can come back for another prompt (a window prompt's is its agent's,
-   a pane's and some holds' its words'), which must offer its answers. */
-const aside = new Set<string>();
-export const isSetAside = (keys: string[]): boolean => keys.length > 0 && keys.every((k) => aside.has(k));
-export function setAsideRequests(keys: string[], on: boolean): void {
-  for (const k of keys) if (on) aside.add(k); else aside.delete(k);
-}
-export function pruneAside(live: Iterable<string>): void {
-  const keep = new Set(live);
-  for (const key of aside) if (!keep.has(key)) aside.delete(key);
-}
 
 /* Forget shown keys no longer live, so a returning one counts as new. `asks`
    picks which kind: askKey's, or the inbox items'. */

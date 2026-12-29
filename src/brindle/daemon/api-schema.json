@@ -12689,6 +12689,18 @@
           "title": "Kind",
           "type": "string"
         },
+        "limited_until": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Limited Until"
+        },
         "media_offer": {
           "anyOf": [
             {

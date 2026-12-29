@@ -99,7 +99,10 @@ describe("the Inbox queue", () => {
       root_id: "sup1", agent_id: "sup1", workspace_id: "proj", checks_state: "failed",
     }], { sessions: [{ ...session, name: "? @ ?", goal }] });
     const failed = await opened("pr_failed");
-    expect(failed.querySelector('[data-field="title"]')?.textContent).toBe("Checks failed: check_new_tests");
+    // The check's name stands in the two lines; the raw output only behind the expander.
+    const lines = within(failed).getByTestId("row-summary").textContent;
+    expect(lines).toContain("Checks failed: check_new_tests");
+    expect(lines).not.toContain("Detailed diagnostic output");
     const output = failed.querySelector("details");
     expect(output?.open).toBe(false);
     expect(output?.textContent).toContain(log.trim());
@@ -417,9 +420,9 @@ describe("the Inbox queue", () => {
     mount([{ ...asked, detail, root_id: "sup1", session_title: "Release", session_repo: "/work/catalog",
       session_goal: "Ship the cache", worker_name: "developer", worker_task: "Choose storage" }],
       { sessions: [], workspaces: [] });
-    const summary = within(await opened("question")).getByTestId("row-summary");
+    const question = await opened("question");
     for (const part of [detail, "Release", "catalog", "Ship the cache", "developer", "Choose storage"])
-      expect(summary.textContent).toContain(part);
+      expect(question.textContent).toContain(part);
   });
 
   it("answers a menu question with one key press", async () => {
@@ -470,9 +473,9 @@ describe("the Inbox queue", () => {
       fireEvent.keyDown(control, { key: "1" });
       fireEvent.keyDown(control, { key: "e" });
     }
-    const permissionCard = await screen.findByTestId("permission-card");
-    permissionCard.focus();
-    fireEvent.keyDown(permissionCard, { key: "e" });
+    const other = within(row("permission")).getByTestId("row-summary");
+    other.focus();
+    fireEvent.keyDown(other, { key: "e" });
     expect(posts(daemon, "/inbox/sup1/choose")).toHaveLength(0);
     expect(posts(daemon, "/inbox/sup1/dismiss")).toHaveLength(0);
     expect(row("question").dataset.open).toBe("true");
@@ -1261,7 +1264,8 @@ describe("the Inbox queue", () => {
     const prompt: InboxItemDTO = { ...permissionInTerminal, permission: { ...permissionInTerminal.permission!, request_id: undefined } };
     const { daemon, client, store, sync, view, unmount } = mount([prompt]);
     mountSidebar(client, store);
-    fireEvent.click(within(await screen.findByTestId("permission-card")).getByRole("button", { name: "Later" }));
+    fireEvent.click(within(await opened("permission")).getByTestId("row-later"));
+    fireEvent.click(within(screen.getByTestId("later-menu")).getAllByRole("menuitem")[0]);
     // Answered and asked again while the Inbox is closed.
     unmount();
     daemon.data.inbox = [];
@@ -1269,7 +1273,7 @@ describe("the Inbox queue", () => {
     daemon.data.inbox = [prompt];
     await act(async () => sync.refresh());
     view();
-    expect(within(await screen.findByTestId("permission-card")).getByRole("button", { name: "Later" })).toBeTruthy();
+    await waitFor(() => expect(row("permission")).toBeTruthy());
   });
 
   it.each(["synced", "failed"] as const)("chooses an Inbox row after local rows arrive before chat status (%s)", async (chatRead) => {

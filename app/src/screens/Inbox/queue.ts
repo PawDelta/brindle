@@ -25,7 +25,7 @@ export function partOf(item: InboxItemDTO): Part {
 }
 
 const STOPPED_KINDS = [
-  "question", "paused", "waiting", "handover", "provider_switch", "credentials", "login", "setup", "plan_paused",
+  "permission", "question", "paused", "waiting", "handover", "provider_switch", "credentials", "login", "setup", "plan_paused", "failed", "merge_failed",
 ];
 
 /* A waiting chat row can also be a request for new work. Only permissions and
@@ -117,17 +117,19 @@ export function rowsOf(items: InboxItemDTO[], part: Part, prefs?: ChatPrefs | nu
   for (const item of ordered) {
     const group = item.kind === "shared_doc_comment" ? `thread:${item.doc ?? ""}`
       : item.kind === "review_requested" && personKey(item) ? `asks:${personKey(item)}`
-      : item.kind === "org_notice" ? "notices" : null;
+      : item.kind === "org_notice" ? "notices"
+      // A held request's item_key names its group first (InboxScreen.tsx).
+      : item.kind === "permission" && !item.chat && item.item_key ? item.item_key.split("\n")[0] : null;
     const found = group ? byGroup.get(group) : undefined;
     if (found) {
       found.items.push(item);
       continue;
     }
-    const row: Row = { key: itemKey(item), part, kind: item.kind, items: [item] };
+    const row: Row = { key: item.kind === "permission" && group ? group : itemKey(item), part, kind: item.kind, items: [item] };
     rows.push(row);
     if (group) byGroup.set(group, row);
   }
-  for (const row of rows) if (row.items.length > 1 && row.kind !== "shared_doc_comment") row.key = `group:${row.kind}:${personKey(row.items[0])}`;
+  for (const row of rows) if (row.items.length > 1 && row.kind !== "shared_doc_comment" && row.kind !== "permission") row.key = `group:${row.kind}:${personKey(row.items[0])}`;
   return rows;
 }
 
@@ -158,10 +160,9 @@ export const TABS_FROM = 8;
 export function ageOf(ms: number): string {
   const s = Math.max(0, ms / 1000);
   if (s < 60) return "just now";
-  if (s < 3600) return `${Math.floor(s / 60)} min`;
-  if (s < 86400) return `${Math.floor(s / 3600)} h`;
-  if (s < 2 * 86400) return "yesterday";
-  return `${Math.floor(s / 86400)} d`;
+  if (s < 3600) return `${Math.floor(s / 60)}m`;
+  if (s < 86400) return `${Math.floor(s / 3600)}h`;
+  return `${Math.floor(s / 86400)}d`;
 }
 
 /* An agent's wait past thirty minutes: its age turns orange. */
@@ -257,14 +258,40 @@ export function recordDone(entry: DoneEntry) {
   save({ ...t, done: [entry, ...t.done.filter((d) => d.key !== entry.key || d.what !== entry.what)] });
 }
 
+/* What Later is kept under. A held request by its own identity: the Inbox feed lists it as an item and the
+   page as a member of its group, and both must find the same entry. */
+export const heldKey = (agent: string | null | undefined, request: string) => `permission:${agent}:${request}`;
+const triageKey = (item: InboxItemDTO) =>
+  item.kind === "permission" && !item.chat && item.permission?.request_id ? heldKey(item.agent_id, item.permission.request_id) : itemKey(item);
+
+/* A group is set aside whole or not at all, as one answer covers all of it: one with a member not set aside
+   comes back entire. `groups`: each held group's heldKeys. */
+export function reopenGroups(groups: string[][], now = Date.now()) {
+  const t = triageState();
+  const deferred = (key: string) => (t.later[key]?.until ?? 0) > now;
+  const gone = new Set(groups.filter((keys) => keys.some(deferred) && !keys.every(deferred)).flat());
+  if (gone.size) save({ ...t, later: Object.fromEntries(Object.entries(t.later).filter(([key]) => !gone.has(key))) });
+}
+
 export function setAside(row: Row, until: number, sig?: string) {
   const t = triageState();
   const later = { ...t.later };
   if (sig !== undefined) later[row.key] = { until, sig };
   else {
-    for (const item of row.items) later[itemKey(item)] = { until, rowKey: row.key };
+    for (const item of row.items) later[triageKey(item)] = { until, rowKey: row.key };
   }
   save({ ...t, later });
+}
+
+/* A permission prompt that left the inbox was answered: the next one under its key (a window prompt has no
+   request id) starts neither set aside nor done. `inbox`: what the feed lists now. */
+export function forgetAnswered(inbox: InboxItemDTO[]) {
+  const t = triageState();
+  const keep = new Set(inbox.map(triageKey));
+  const gone = (key: string) => key.startsWith("permission:") && !keep.has(key);
+  if (![...Object.keys(t.later), ...Object.keys(t.cleared)].some(gone)) return;
+  const kept = <T,>(entries: Record<string, T>) => Object.fromEntries(Object.entries(entries).filter(([key]) => !gone(key)));
+  save({ ...t, later: kept(t.later), cleared: kept(t.cleared) });
 }
 
 export function clearRow(key: string, sig: string) {
@@ -293,7 +320,7 @@ export function activeRows(items: InboxItemDTO[], part: Part, settled?: Readonly
   const now = Date.now();
   const { later } = triageState();
   const ready = items.filter((item) => {
-    const entry = later[itemKey(item)];
+    const entry = later[triageKey(item)];
     return !entry || entry.sig !== undefined || now >= entry.until;
   });
   return rowsOf(ready, part, prefs).filter((row) => {
@@ -311,7 +338,7 @@ export function laterRows(items: InboxItemDTO[], prefs?: ChatPrefs | null): { ro
     if (entry?.sig !== undefined && entry.sig === signoffSig(row)) return [{ row, key: row.key }];
     const groups = new Map<string, { row: Row; key: string; until: number }>();
     for (const item of row.items) {
-      const key = itemKey(item);
+      const key = triageKey(item);
       const scheduled = later[key] ?? entry;
       if (!scheduled || scheduled.sig !== undefined || scheduled.until <= now) continue;
       const groupKey = scheduled.rowKey ?? (later[key] ? key : row.key);

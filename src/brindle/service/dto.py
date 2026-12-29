@@ -585,6 +585,8 @@ class InboxItemDTO(_DTO):
     visual_rev: int | None = None  # a "visual" item's: the revision whose read or answer clears this card
     visual_has_choice: bool | None = Field(default=None, exclude_if=lambda value: value is None)
     held_tasks: int | None = Field(default=None, exclude_if=lambda value: value is None)
+    # A provider switch's: when the limited provider resets (Unix seconds; none: unknown).
+    limited_until: float | None = Field(default=None, exclude_if=lambda value: value is None)
     plan_writing: bool | None = None    # an empty plan draft awaiting its first proposal
     # A plan_approved item's: the version ``from_person`` approved. A plan_compare's: the version
     # compared; a plan_compared's: that one, or the as-built version made from it.
@@ -598,7 +600,7 @@ class InboxItemDTO(_DTO):
     # its split cards merged of the total, and the titles of the ones not done
     plan_id: str | None = None
     doc_id: str | None = None
-    title: str | None = None
+    title: str | None = None   # also what a pr_failed, review, merge_failed or job_incident card is about
     merged: int | None = None
     total: int | None = None
     not_done: list[str] | None = None

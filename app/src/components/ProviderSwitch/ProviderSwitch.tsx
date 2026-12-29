@@ -85,7 +85,7 @@ export function offerOf(item: InboxItemDTO): ProviderSwitchOffer {
     kind: item.kind === "provider_switch_back" ? "back" : "switch",
     fromProvider: from ?? "",
     toProvider: to ?? "",
-    limitedUntil: null,
+    limitedUntil: item.limited_until ?? null,
     billed: parts.find((p) => p.startsWith(BILLED))?.slice(BILLED.length).split("+") ?? [],
   };
 }
@@ -99,16 +99,19 @@ export function switchLine(offer: ProviderSwitchOffer, variant: "offer" | "notic
   const each = targets.includes(" and ") ? ", each to its own" : "";
   /* A switch comes from about 97% used, so neither line says the quota is gone. */
   const from = providerLabel(offer.fromProvider);
-  if (variant === "notice") {
-    const at = offer.resetAt ?? (offer.limitedUntil === null ? "" : new Date(offer.limitedUntil * 1000).toLocaleTimeString("en-US", { hour: "numeric", minute: "2-digit" }).replace(/\s/g, "").toLowerCase());
-    return `Switched${them} to ${targets}${each} · ${from}’s limit ${at ? `resets at ${at}` : "has no known reset"}`;
-  }
+  if (variant === "notice") return `Switched${them} to ${targets}${each} · ${resetLine(offer)}`;
   return offer.kind === "back"
     ? `${targets} has quota again, switch${them} back`
     : `${from} is at or near its limit, switch${them} to ${targets}${each}`;
 }
 
-const offerTargets = (offer: ProviderSwitchOffer) =>
+export function resetLine(offer: ProviderSwitchOffer): string {
+  const at = offer.resetAt ?? (offer.limitedUntil === null ? "" : new Date(offer.limitedUntil * 1000).toLocaleTimeString("en-US", { hour: "numeric", minute: "2-digit" }).replace(/\s/g, "").toLowerCase());
+  return `${providerLabel(offer.fromProvider)}’s limit ${at && at !== "reset unknown" ? `resets at ${at}` : "has no known reset"}`;
+}
+
+/* Where Switch goes, each with what it costs when that bills per token. */
+export const offerTargets = (offer: ProviderSwitchOffer) =>
   offer.toProvider.split("+").map((p) => providerLabel(p) + cost(offer, p)).join(" and ");
 const cost = (offer: ProviderSwitchOffer, provider: string) => (offer.billed?.includes(provider) ? " (billed per token)" : "");
 
@@ -137,7 +140,7 @@ export function ProviderSwitchCard({ offer, onAnswer, workerChoices, onWorkers, 
         <div className="basis-full text-xs text-ink-3" data-testid="provider-switch-members">
           {sessions.length > 1 && <div data-testid="provider-switch-sessions">Sessions: {sessions.map((id, i) => {
             const target = offer.sessionTargets?.[id];
-            return <span key={id}>{i > 0 && ", "}<span className="font-mono">{id}</span>{target && ` → ${providerLabel(target)}`}</span>;
+            return <span key={id}>{i > 0 && ", "}<span className="font-mono">{id}</span>{target && ` → ${providerLabel(target)}${cost(offer, target)}`}</span>;
           })}</div>}
           {/* Each worker as the engine words it: its replacement, and whether continuing bills per token. */}
           {workers.length > 0 && <div data-testid="provider-switch-workers">Workers waiting: {workers.map((w, i) => <span key={w}>{i > 0 && "; "}{w}</span>)}</div>}
