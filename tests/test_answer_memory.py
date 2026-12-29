@@ -80,7 +80,7 @@ def cards(db, repo, agent: Agent) -> list:
 def answer(db, repo, monkeypatch, boss: Agent, how: str) -> None:
     """The person answers boss's open question with SQLite."""
     if how == "chat":
-        agents.handle_hook(db, boss.id, "prompt-submit", {"prompt": f"{SECRET} SQLite, one file is simpler"})
+        agents.handle_hook(db, boss.id, "prompt-submit", {"prompt": "SQLite, one file is simpler"})
         mcp_server.need_user(answered=True)
     elif how == "native-chat":
         chat.send(db, boss.id, ChatMessageDTO(text="SQLite, one file is simpler"))
@@ -110,7 +110,7 @@ def answer(db, repo, monkeypatch, boss: Agent, how: str) -> None:
             routes_visuals.answer(db, {"id": shown["id"]}, {"rev": shown["rev"], "option": "b"})
         else:
             routes_actions.inbox_action(db, {"id": boss.id, "action": "answer"},
-                                        {"text": f"SQLite, one file is simpler {SECRET}", "request_id": card.request_id})
+                                        {"text": "SQLite, one file is simpler", "request_id": card.request_id})
 
 
 @pytest.mark.parametrize("how", [
@@ -130,7 +130,7 @@ def test_a_related_question_gets_the_earlier_answer_and_raises_no_card(db, repo,
 
     later = session("later")   # another session in the repo
     reply = mcp_server.need_user(RELATED, choice=True)
-    assert "SQLite" in reply.split("they answered")[1] and SECRET not in reply
+    assert "SQLite" in reply.split("they answered")[1]
     assert cards(db, repo, later) == [] and db.get_autopilot(later.id).state == "running"
 
     if how == "inbox":

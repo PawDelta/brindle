@@ -1,0 +1,46 @@
+"""What keeps an earlier answer from being sent to the judging model, or reused."""
+
+import pytest
+
+from brindle import airgap, answer_reuse, knowledge, mcp_server
+from brindle.native import supervisor
+from brindle.service import inbox
+from test_answer_memory import QUESTION, RELATED, SECRET, judge, session  # noqa: F401 -- fixtures
+
+
+@pytest.mark.parametrize("config", [
+    pytest.param('{"airgap": true}', id="air-gapped"),
+    pytest.param("{", id="unreadable", marks=pytest.mark.variant("a config that can't be read may say air gap")),
+])
+def test_a_repos_air_gap_applies_before_the_first_answer_is_judged(db, repo, monkeypatch, session, judge, config):
+    monkeypatch.setattr(airgap, "_armed", False)   # loading the config arms the whole process
+    boss = session("boss")
+    knowledge.remember_answer(db, knowledge.repo_key(repo), QUESTION, "SQLite", choice=True, whole=True)
+    (repo / ".brindle").mkdir(exist_ok=True)
+    (repo / ".brindle" / "config.local.json").write_text(config, encoding="utf-8")
+
+    assert mcp_server.need_user(RELATED, choice=True).startswith("Noted")
+    assert judge.read == []
+    assert db.get_autopilot(boss.id).question == RELATED   # the person is asked
+
+
+@pytest.mark.parametrize("how", [
+    "inbox",
+    pytest.param("native", marks=pytest.mark.variant("native mail is masked when queued, before it is kept")),
+])
+def test_a_masked_answer_replaces_the_earlier_one_and_is_never_reused(db, repo, session, how):
+    boss = session("boss", "native" if how == "native" else "claude")
+    key = knowledge.repo_key(repo)
+    knowledge.remember_answer(db, key, QUESTION, "Redis", choice=True, whole=True)
+    mcp_server.need_user(QUESTION, choice=True, why_ask_again="New constraints")
+    if how == "native":
+        supervisor.queue_person_message(db, boss.id, f"SQLite {SECRET}", answer_complete=True)
+        assert supervisor.take_turn_input(db, boss.id).person
+        mcp_server.need_user(answered=True)
+    else:
+        inbox.answer_question(db, boss.id, f"SQLite {SECRET}")
+
+    [kept] = knowledge.related_answers(db, key, QUESTION)
+    assert kept["answer"].startswith("SQLite") and SECRET not in kept["answer"]
+    assert (kept["usable"], kept["earlier"]) == (False, ["Redis"])
+    assert answer_reuse.settled(db, key, QUESTION) is None

@@ -3042,13 +3042,15 @@ def need_user(question: str = "", answered: bool = False, answer: str = "", choi
     if not question.strip():
         return "Give the question you need the user to answer, or answered=true once they have."
     # The asker's own repo, which for a worker in an attached one isn't the session's.
-    repo = knowledge.known_repo_key(_caller(db)[1].repo_root)
+    caller, here = _caller(db)
+    repo = knowledge.known_repo_key(here.repo_root)
     # In a repo that can't be told, an answer is neither reused nor kept for reuse.
     memory = {"asked_in": repo, "choice": choice and repo is not None and knowledge.is_choice(question)}
     if memory["choice"] and autopilot.repeated_inbox_question(db, found[0], question) is None:
         from brindle import answer_reuse
 
-        if past := answer_reuse.settled(db, repo, question):
+        session = caller is None or caller.parent_id is None
+        if not answer_reuse.air_gapped(here, session=session) and (past := answer_reuse.settled(db, repo, question)):
             earlier, why = knowledge.answer_line(past), knowledge._one_line(why_ask_again, 500)
             if not why:
                 return (f"Not asked, no card was raised: the user already answered this.\n{earlier}\nApply it and "

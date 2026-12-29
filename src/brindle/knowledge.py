@@ -25,6 +25,7 @@ from pathlib import Path
 from brindle import bus, spawn
 from brindle.db import Agent, DB, Workspace
 from brindle.pro.orgkey import GIT_TIMEOUT, normalize_remote
+from brindle.redact import REDACTED
 
 # An intent event announces (or replaces) what a session will change and makes
 # it live; a pause event marks that session's intent paused.
@@ -791,8 +792,10 @@ def related_answers(db: DB, repo_key: str, question: str) -> list[dict]:
         found[(repo, *same)] = {
             "question": past["question"], "answer": said, "reported": past["reported"], "ts": row["ts"],
             "here": repo in ("", repo_key), "repo": repo, "earlier": [],
-            # Rows from before "whole" was noted may have been cut.
+            # Rows from before "whole" was noted may have been cut. A masked secret is part of the answer
+            # that is gone, whether masked here or before it got here (DB.enqueue).
             "usable": (repo != "" and past["choice"] and past.get("whole") is True and not has_reference
+                       and REDACTED not in past["answer"]
                        and is_choice(past["question"]) and records_readable
                        and (not recorded or company_identity.matches(owner, recorded)))}
     return list(found.values())
