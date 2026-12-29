@@ -675,7 +675,7 @@ def tiny(machine, monkeypatch):
 @pytest.mark.skipif(sys.platform == "win32", reason="The managed runtime installs on macOS")
 @pytest.mark.parametrize("cause, kept", [
     pytest.param("disk_full", False, marks=pytest.mark.variant("the job carries the disk numbers to the screen")),
-    ("interrupted", False),
+    pytest.param("interrupted", False, marks=pytest.mark.variant("a dropped connection is not reported as a fault")),
     pytest.param("checksum", False, marks=pytest.mark.variant("a discarded part is not reported as resumable")),
     pytest.param("write", False, marks=pytest.mark.variant("the disk fills while the file is being written")),
 ])
@@ -692,6 +692,7 @@ def test_a_stopped_download_says_why(repo, tiny, monkeypatch, cause, kept):
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="The managed runtime installs on macOS")
+@pytest.mark.variant("an accepted cancel is not overtaken by a failure that no progress report precedes")
 def test_a_failure_after_an_accepted_cancel_ends_cancelled(repo, tiny, monkeypatch):
     """Nothing reports progress between the request and the failure."""
     queued = []
