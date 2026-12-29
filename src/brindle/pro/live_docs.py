@@ -32,7 +32,9 @@ for it, signed in with the account's Library credentials. Over it:
   replica's number (:func:`plan_drafts.retype`), in one write transaction
   with reading the old one (:func:`plan_drafts.rebuild`). An app window's
   edit that arrives on the old replica after that is re-typed onto the new
-  one, and windows are told to open the channel again (``RELOAD``).
+  one, and windows are told to open the channel again (``RELOAD``). A batch
+  the relay may have taken without its ack arriving is never re-typed by a
+  sync onto a snapshot without it (``live_docs.sent_version``).
 - **Stale offline edits.** After an author-offline lock lapsed (24 hours),
   the relay refuses the author's old replicas (``stale_offline``). In the
   write that drops the replica, each of their edits is kept in
@@ -66,7 +68,7 @@ from dataclasses import dataclass, field
 from typing import Any, Protocol
 
 from brindle import plan_drafts, sweep_timing
-from brindle.crdt import CrdtError, SharedDoc, merge_versions, update_version
+from brindle.crdt import CrdtError, SharedDoc, covers, merge_versions, update_version
 from brindle.db import DB
 from brindle.plan_drafts import matched, retype
 
@@ -113,7 +115,14 @@ def note_seed(db: DB, doc_id: str, sections: dict[str, str], version: bytes | No
 
 def _link(db: DB | sqlite3.Connection, doc_id: str):
     c = db.conn if isinstance(db, DB) else db
-    return c.execute("SELECT relay_version, seed, seed_version FROM live_docs WHERE doc_id=?", (doc_id,)).fetchone()
+    return c.execute("SELECT relay_version, seed, seed_version, sent_version FROM live_docs WHERE doc_id=?",
+                     (doc_id,)).fetchone()
+
+
+def _note_sent(c: sqlite3.Connection, doc_id: str, version: bytes | None) -> None:
+    """The replica as it goes to the relay, which may hold it from now on whether or not its
+    ack arrives (None: nothing sent from this replica is held there unknown to it)."""
+    c.execute("UPDATE live_docs SET sent_version=? WHERE doc_id=?", (version, doc_id))
 
 
 def _put_relay_version(c: sqlite3.Connection, doc_id: str, version: bytes) -> None:
@@ -240,11 +249,11 @@ def docs_with_unsent(db: DB) -> list[str]:
 
 
 def _standing(c: sqlite3.Connection, doc_id: str) -> tuple:
-    """Which replica is stored, the supervisor's number in it, and what the
-    relay is known to hold of it (each None without one)."""
+    """Which replica is stored, the supervisor's number in it, what the relay
+    is known to hold of it, and what it was last sent (each None without one)."""
     draft = c.execute("SELECT created_at, supervisor_peer FROM plan_drafts WHERE doc_id=?", (doc_id,)).fetchone()
     link = _link(c, doc_id)
-    return (*(draft or (None, None)), link["relay_version"] if link is not None else None)
+    return (*(draft or (None, None)), *((link["relay_version"], link["sent_version"]) if link else (None, None)))
 
 
 def _rebuild(db: DB, doc_id: str, snapshot: bytes, peer: int | None, carry: bool,
@@ -293,6 +302,7 @@ def _rebuild(db: DB, doc_id: str, snapshot: bytes, peer: int | None, carry: bool
                                 for s, who in current.deleters_since(since).items()}
             retype(doc, doc.sections() if base is None else base, ours, writers, deleters, spans)
         _put_relay_version(c, doc_id, update_version(snapshot))
+        _note_sent(c, doc_id, None)     # the new replica has sent nothing
         return doc
 
     return plan_drafts.rebuild(db, doc_id, make, supervisor=supervisor)
@@ -380,11 +390,22 @@ def _missing_supervisor(db: DB, doc_id: str) -> bool:
 
 
 def _next_batch(db: DB, doc_id: str) -> tuple[bytes, bytes] | None:
-    """The unsent changes, and the version the relay holds once it took them."""
-    replica, row = _replica(db, doc_id), _link(db, doc_id)
-    if replica is None or row is None or row["relay_version"] is None or replica.holds(row["relay_version"]):
-        return None
-    return replica.export_updates(row["relay_version"]), replica.version()
+    """The unsent changes, and the version the relay holds once it took them:
+    recorded as sent in the same write, before they go, so no sync re-types
+    them in between (:func:`refresh_draft`)."""
+    with db.tx() as c:
+        replica, row = _replica(db, doc_id), _link(c, doc_id)
+        if replica is None or row is None or row["relay_version"] is None or replica.holds(row["relay_version"]):
+            return None
+        version = replica.version()
+        _note_sent(c, doc_id, version)
+        return replica.export_updates(row["relay_version"]), version
+
+
+def _not_taken(db: DB, doc_id: str) -> None:
+    """The relay refused the last batch: it holds nothing of it."""
+    with db.tx() as c:
+        _note_sent(c, doc_id, None)
 
 
 def _acked(db: DB, doc_id: str, version: bytes) -> None:
@@ -398,7 +419,11 @@ def refresh_draft(db: DB, doc_id: str, snapshot: bytes) -> bool:
     Library holds is recorded in the same write, so an edit made here is
     unsent (it enters the outbox, and nothing is frozen without it) even if
     this machine never joined the relay. Edits not sent yet are kept, each
-    under its own writer. Returns whether the text here changed."""
+    under its own writer. A snapshot that can only replace the replica, and
+    was read before the Library held what was last sent from here, is left
+    out: re-typed, that would be there twice once the Library has it. The
+    next sync, or the next join, brings the draft in. Returns whether the
+    text here changed."""
     while True:
         with db.tx() as c:
             standing, row, replica = _standing(c, doc_id), _link(c, doc_id), _replica(db, doc_id)
@@ -414,8 +439,12 @@ def refresh_draft(db: DB, doc_id: str, snapshot: bytes) -> bool:
                 if fits:
                     if not replica.holds(held):     # else nothing new: other holders' edits still stand
                         replica._stage(c, lambda d: d.import_updates(snapshot), incoming=snapshot)
-                    _put_relay_version(c, doc_id, merge_versions(standing[-1], update_version(snapshot)))
+                    _put_relay_version(c, doc_id, merge_versions(row["relay_version"] if row is not None else None,
+                                                                 update_version(snapshot)))
                     return replica.sections() != before
+                if row is not None and row["sent_version"] is not None \
+                        and not covers(update_version(snapshot), row["sent_version"]):
+                    return False
         # No replica, a seeded one, or one that can't take the snapshot in (either is compacted past what
         # the other needs): the snapshot, with what changed here re-typed onto it. Under a number of its
         # own, which no window or batch on the old replica has used: the next join re-types it under the
@@ -867,7 +896,8 @@ class DocLink:
     async def _refused(self, said: dict) -> None:
         error = said.get("error")
         async with self.lock:
-            self.inflight.pop(said.get("id"), None)
+            if self.inflight.pop(said.get("id"), None) is not None:
+                await self.manager.work(_not_taken, self.doc_id)
         if error == "stale_offline":
             kept = await self.manager.work(_hold_offline, self.doc_id)
             left = await self.manager.work(_file_offline, self.doc_id)

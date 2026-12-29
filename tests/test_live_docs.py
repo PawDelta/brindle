@@ -364,6 +364,8 @@ def test_two_machines_converge_and_an_app_window_writes_under_a_number_the_relay
     pytest.param("unrecorded", marks=pytest.mark.variant("a replica an earlier brindle's sync made, with no record of what "
                                                          "the Library held: catching up undid the teammate's words")),
     pytest.param("joined", marks=pytest.mark.variant("a join took a compacted snapshot as held while its text was missing")),
+    pytest.param("unacknowledged", marks=pytest.mark.variant("a sync re-typed a batch the relay had taken but not yet "
+                                                             "acknowledged, putting its text in twice")),
 ])
 def test_a_compacted_draft_comes_in_under_unsent_edits_that_keep_their_writers(tmp_path, monkeypatch, first):
     def broken(*args):
@@ -381,7 +383,8 @@ def test_a_compacted_draft_comes_in_under_unsent_edits_that_keep_their_writers(t
             DraftReplica.open(a.db(), "doc1", relay.snapshot())
         else:
             await a.link.connect()
-            await a.link.close()
+            if first == "joined":
+                await a.link.close()
         assert not live_docs.unsent(a.db(), "doc1")
         holder = a.replica()
         if first == "synced":       # a sync that brings nothing refuses nobody's edit
@@ -407,6 +410,18 @@ def test_a_compacted_draft_comes_in_under_unsent_edits_that_keep_their_writers(t
         await settle(b.link)
         relay.compacted = True
         ours = {"lede": "(sv) " + REVISION["lede"], "body": "Remote World here"}
+        if first == "unacknowledged":
+            await a.manager.changed("doc1")
+            await settle(a.link, b.link)
+            await b.type_in("body", 0, "Re: ")
+            early = relay.snapshot()        # a sync reads the draft just before the relay takes the next edit
+            await a.type_in("body", len(ours["body"]), " now")
+            assert relay.sections()["body"].endswith(" now") and a.link.inflight
+            a.replica().insert("body", len(ours["body"] + " now"), " too")      # never sent
+            live_docs.refresh_draft(a.db(), "doc1", early)
+            relay.drop("alice")             # and the ack never comes
+            await settle(b.link)
+            ours["body"] = f"Re: {ours['body']} now too"
         if first != "joined":
             live_docs.refresh_draft(a.db(), "doc1", relay.snapshot())
             assert a.sections() == ours
@@ -414,7 +429,7 @@ def test_a_compacted_draft_comes_in_under_unsent_edits_that_keep_their_writers(t
             await b.type_in("body", 0, "Very ")
             await settle(b.link)
             live_docs.refresh_draft(a.db(), "doc1", relay.snapshot())
-            ours["body"] = "Very Remote World here"
+            ours["body"] = "Very " + ours["body"]
             assert a.sections() == ours and live_docs.docs_with_unsent(a.db()) == ["doc1"]
             late("!")       # built on history the compacted replica here no longer has
             await settle(b.link)
