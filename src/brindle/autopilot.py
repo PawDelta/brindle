@@ -2013,9 +2013,11 @@ def _remember_answer(db: DB, root_id: str, question: str | None, answer: str | N
     ws = db.get_workspace(root.workspace_id) if root else None
     if ws is None or not question or answer is None:
         return
-    repo = memory.get("repo") or knowledge.repo_key(memory.get("root") or ws.repo_root)
-    knowledge.remember_answer(db, repo, question, answer, session=root_id, choice=bool(memory.get("choice")),
-                              reported=reported)
+    checkout = str(Path(memory.get("root") or ws.repo_root).resolve())
+    repo = memory.get("repo") or knowledge.known_repo_key(checkout)
+    knowledge.remember_answer(db, repo or checkout, question, answer, session=root_id,
+                              choice=bool(memory.get("choice")), reported=reported,
+                              unresolved=None if repo else checkout)
 
 
 def _question_asker_live(db: DB, root_id: str, asked_by: str | None) -> bool:
@@ -2232,7 +2234,7 @@ def answered(db: DB, root_id: str, *, asked_by: str | None = None, answer: str =
             words, memory = replied["words"], replied["memory"]
             if replied.get("owner") != signin_pause.recorded_identity(root_id):
                 words = answer = ""    # adopted since: what one person said is never kept as another's
-            elif words and replied.get("partial"):
+            elif replied.get("partial"):    # nor can the agent's report be told to have all of it
                 memory = {**memory, "choice": False}
             _remember_answer(db, root_id, replied["question"], words or answer, memory, reported=not words)
             DB.set_mark_tx(db.conn, root_id, _REPLIED_QUESTION, None)

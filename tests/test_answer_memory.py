@@ -341,10 +341,15 @@ def test_a_workers_answers_belong_to_the_repo_it_works_in(db, repo, tmp_path, mo
     inbox.answer_question(db, boss.id, "SQLite")
     assert "SQLite" in ask("worker") and "Redis" in ask("boss")
 
-    with monkeypatch.context() as m:   # git can't say which repo the worker is in while it asks
-        m.setattr(knowledge, "known_repo_key", lambda root, **kwargs: None)
+    sh("git remote add origin https://github.com/acme/web.git", web)   # now known by its remote
+    ask("worker")
+    inbox.answer_question(db, boss.id, "SQLite")
+    assert "SQLite" in ask("worker")
+    read = spawn.read
+    with monkeypatch.context() as m:   # git can't say which repo that is, from the question to its answer
+        m.setattr(spawn, "read", lambda argv, **kw: fails() if "remote.origin.url" in argv else read(argv, **kw))
         assert ask("worker").startswith("Noted")
-    inbox.answer_question(db, boss.id, "DuckDB")
+        inbox.answer_question(db, boss.id, "DuckDB")
     assert "Redis" in ask("boss")              # not taken for one about boss's repo
     assert ask("worker").startswith("Noted")   # and what it replaced isn't revived
 
@@ -363,7 +368,7 @@ DEMO = "Only for the demo"
                  marks=pytest.mark.variant("a long question keeps its end")),
     pytest.param(QUESTION, "inbox", [f"SQLite. {TOO_LONG}{DEMO}"], False,
                  marks=pytest.mark.variant("an answer too long to keep whole")),
-    pytest.param(QUESTION, "chat", [f"{DEMO} {SECRET}", TOO_LONG, "SQLite"], False,
+    pytest.param(QUESTION, "chat", [f"{DEMO} {SECRET}", LONG * 2, LONG * 2, "SQLite"], False,
                  marks=pytest.mark.variant("chat replies too long to keep whole, together")),
     pytest.param(f"{QUESTION}\n{TOO_LONG}\n{DEMO}.", "inbox", ["SQLite"], False,
                  marks=pytest.mark.variant("a question too long to keep whole")),
@@ -371,8 +376,10 @@ DEMO = "Only for the demo"
                  marks=pytest.mark.variant("an answer with hidden text, which isn't kept")),
     pytest.param(QUESTION, "chat", ["SQLite", f"{DEMO}\u200b"], False,
                  marks=pytest.mark.variant("one of two chat replies has hidden text, so only the other is kept")),
+    pytest.param(QUESTION, "chat", [f"SQLite. {DEMO}\u200b"], False,
+                 marks=pytest.mark.variant("nothing of the reply is kept, and the agent's report leaves out its limit")),
 ], ids=["long-answer", "long-chat", "long-question", "cut-answer", "cut-chat", "cut-question", "hidden-answer",
-        "hidden-chat"])
+        "hidden-chat", "hidden-only-chat"])
 def test_an_answer_is_reused_whole_or_not_at_all(db, repo, session, asked, how, said, reused):
     boss = session("boss")
     knowledge.remember_answer(db, knowledge.repo_key(repo), asked, "Redis", choice=True)   # must not stand in
@@ -384,7 +391,17 @@ def test_an_answer_is_reused_whole_or_not_at_all(db, repo, session, asked, how, 
             agents.handle_hook(db, boss.id, "prompt-submit", {"prompt": words})
             marks = db.conn.execute("SELECT * FROM agent_marks WHERE agent_id = ?", (boss.id,)).fetchall()
             assert SECRET[-8:] not in str([tuple(m) for m in marks])   # not even until the agent confirms it
-        mcp_server.need_user(answered=True)
+        mcp_server.need_user(answered=True, answer="SQLite")
 
     reply = mcp_server.need_user(RELATED, choice=True)
     assert (DEMO in reply, reply.startswith("Noted")) == (reused, not reused)
+
+
+@pytest.mark.variant("a row from before brindle noted whether the text is whole: it may have been cut")
+def test_an_answer_not_known_to_be_whole_only_replaces_an_older_one(db):
+    knowledge.remember_answer(db, "a", QUESTION, "Redis", choice=True)
+    knowledge.remember_answer(db, "a", QUESTION, "SQLite", choice=True)
+    assert answer_reuse.settled(db, "a", RELATED)["answer"] == "SQLite"
+    db.conn.execute("UPDATE kb_events SET payload = json_remove(payload, '$.whole')"
+                    " WHERE json_extract(payload, '$.answer') = 'SQLite'")
+    assert answer_reuse.settled(db, "a", RELATED) is None
