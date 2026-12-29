@@ -142,7 +142,26 @@ def test_continue_by_id_finds_a_session_in_another_workspace(db, repo, monkeypat
     monkeypatch.setattr(agents, "resume", lambda db_, rid, **kw: resumed.append(rid) or [])
     got = svc.continue_(db, ws, "far")
     assert got.state == state and got.root.id == "faraway" and got.workspace.id == other.id
-    assert resumed == ([] if state == "running" else ["faraway"])
+    assert resumed == ["faraway"]
+
+
+def test_continue_elsewhere_resumes_paused_worker(db, repo, monkeypatch):
+    ws = workspaces.adopt_root(db, str(repo))
+    other = workspaces.checkout_for_target(db, str(repo), "feat/elsewhere")
+    add(db, other, "faraway", status="idle")
+    db.add_agent(Agent("worker", other.id, "developer", "claude", "faraway", "assign",
+                       "paused", "%worker", None, time.time(), time.time()))
+    launched, pulled = [], []
+    monkeypatch.setattr(agents, "is_alive", lambda a, panes=None: a.id == "faraway")
+    monkeypatch.setattr(agents, "pane_owners", lambda db_, panes=None, **kw: {"%faraway": "faraway"})
+    monkeypatch.setattr(agents, "settle_panes", lambda db_, group, **kw: set())
+    monkeypatch.setattr(agents, "_launch", lambda db_, a, ws_, **kw: launched.append(a.id))
+    monkeypatch.setattr(svc, "pull_main", lambda db_, ws_: pulled.append(ws_.id) or [])
+    got = svc.continue_(db, ws, "far")
+    assert got.state == "recovered" and got.restarted == 1
+    assert got.root.id == "faraway" and got.workspace.id == other.id
+    assert launched == ["worker"]
+    assert pulled == []
 
 
 def test_continue_command_attaches_to_the_sessions_own_workspace(db, repo, monkeypatch):

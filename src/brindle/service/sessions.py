@@ -940,20 +940,19 @@ def continue_(db: DB, ws: Workspace, session_id: str | None = None, *,
         is_blocked = ap and ap.state == "blocked"
         if failed_workers or is_blocked or live.status == "failed":
             live_needs_recovery = True
-    # A healthy one elsewhere is only reported: no merge under its working agent.
-    if elsewhere and not live_needs_recovery:
-        return Continued("running", live, db.get_workspace(live.workspace_id) or ws)
 
     recovery_env = {k: os.environ[k] for k in keystore.known_names() if k in os.environ and os.environ[k] and not secrets.is_job_secret(k)}
 
     if live and (live.id.startswith(session_id) if session_id else live_needs_recovery):
         session_switch.check_ready_to_resume(db, live.id)
         home = db.get_workspace(live.workspace_id)
-        if home:
+        # A healthy session elsewhere must not have main merged under its running chat.
+        if home and not (elsewhere and not live_needs_recovery):
             pull_main(db, home)
         resumed = agents.resume(db, live.id, recovery_env=recovery_env)
         clear_credentials_block(db, live.id)
-        return Continued("recovered", db.get_agent(live.id) or live, home or ws, len(resumed))
+        state = "running" if elsewhere and not live_needs_recovery and not resumed else "recovered"
+        return Continued(state, db.get_agent(live.id) or live, home or ws, len(resumed))
 
     available = sessions_mod.paused(db, ws.repo_root)
     if not available:
