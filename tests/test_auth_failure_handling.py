@@ -382,6 +382,8 @@ def test_cli_credential_replacement_lifts_refusal_in_its_own_home(brindle_home, 
                                                    login_home=provider_health.credential_home("claude", {}, str(home)),
                                                    now=100)
         os.utime(home / ".credentials.json", (99, 99))
+    # Signing in to a folder whose name only starts like this one repairs nothing here.
+    provider_health.login_completed("claude", f"{first}{os.pathsep}other", began_at=101)
     assert provider_health.check("claude", installed=False, config_home=str(first), now=101).state == provider_health.REFUSED
     (second / ".credentials.json").write_text('{"new": true}')
     os.utime(second / ".credentials.json", (101, 101))

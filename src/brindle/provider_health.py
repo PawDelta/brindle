@@ -176,7 +176,8 @@ def credential_home(provider: str, env: dict[str, str], config_home: str | None 
     if provider != "opencode":
         return home
     data = env.get("XDG_DATA_HOME") or str(Path(env.get("HOME") or Path.home()) / ".local" / "share")
-    return home + os.pathsep + os.path.normcase(os.path.abspath(os.path.expanduser(data)))
+    # NUL: in no path, so the config home can be read back exactly.
+    return home + "\0" + os.path.normcase(os.path.abspath(os.path.expanduser(data)))
 
 
 def _config_home(provider: str, env: dict[str, str], config_home: str | None) -> str:
@@ -283,7 +284,7 @@ def login_completed(provider: str, home: str, *, began_at: float) -> None:
         if not path().exists():
             return
         # An older refusal names OpenCode's config home alone.
-        homes = (home, home.partition(os.pathsep)[0])
+        homes = (home, home.partition("\0")[0])
         with _locked() as data:
             refusals = _refusals(data.get(provider))
             for route, record in list(refusals.items()):
