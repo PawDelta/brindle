@@ -347,7 +347,8 @@ def _session(db, repo, *workers):
 
 
 @pytest.mark.parametrize("question, prompt", [
-    ("Which database should we use for the cache?", "Which database?"),
+    pytest.param("Which database should we use for the cache?", "Which database?",
+                 marks=pytest.mark.variant("an abbreviated menu takes priority without settling a differently worded question")),
     pytest.param("We need to choose a cache store.\nWhich database?", "We need to choose a cache store.\nWhich database?",
                  marks=pytest.mark.variant("a menu flattens the line breaks of the question it settles")),
 ])
