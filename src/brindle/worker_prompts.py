@@ -19,8 +19,9 @@ kind is one more parser and, if it routes differently, one more branch in
   is answered in the pane, where its menu is one brindle can answer
   (``Prompt.keys``); anything else is its supervisor's (answer_permission,
   as a hook's ask), then the person's;
-- a trust dialog, menu, confirmation or question is its supervisor's, as a
-  structured message: the question and the numbered options, never the pane;
+- a menu, confirmation or question is its supervisor's, as a structured
+  message: the question and the numbered options, never the pane; a trust
+  dialog is the person's at once, and its supervisor is told;
 - the person gets only what a rule leaves to them, what the supervisor
   escalates or leaves unanswered, or what has no live supervisor: one
   sentence (``sentence``), with Allow and Deny where brindle can answer it.
@@ -254,10 +255,14 @@ TRUST = re.compile(r"(?i)\btrust (?:this|the files in this|the contents of this)
 
 
 def _trust(lines: list[str], provider: str) -> Prompt | None:
-    text = "\n".join(lines)
-    if not TRUST.search(text):
+    # A dialog is below anything the agent said: a quoted phrase higher up is not one.
+    said = max((i for i, ln in enumerate(lines) if ln.startswith(("⏺", "•", "●"))), default=-1)
+    lines = lines[said + 1:]
+    if not TRUST.search("\n".join(lines)):
         return None
     menu = _menu(lines)
+    if menu and not any(selected for _, _, selected in menu[1]):
+        return None     # a numbered question quoting the phrase: a dialog has its cursor on a choice
     question = next((ln.strip() for ln in lines if TRUST.search(ln)), "Trust this folder?")
     return Prompt("trust", provider, question, options=menu[1] if menu else ())
 
@@ -370,8 +375,8 @@ def supervisor_note(db: DB, agent: Agent, prompt: Prompt, screen: str = "") -> s
         lines.append("What its screen shows:\n" + prompt_answer.redact("\n".join(shown)))
     how = {"question": "If it is a task question, answer it with send_message; otherwise requeue its task or "
                        "remove its workspace.",
-           "trust": "brindle never trusts a folder for a running worker: requeue its task or remove its "
-                    "workspace, or ask the person with need_user if the folder is one it needs.",
+           "trust": "Only the person can answer a worker's folder trust dialog. "
+                    "Requeue its task or remove its workspace if it shouldn't wait.",
            }.get(prompt.kind, "brindle can't pick an option for it: send it guidance with send_message, requeue its "
                               "task, or ask the person with need_user if only they can decide.")
     lines.append(how)
@@ -476,8 +481,11 @@ def route(db: DB, agent: Agent, screen: str | None = None, prompt: Prompt | None
 
 
 def _route_other(db: DB, agent: Agent, prompt: Prompt, fresh: dict, screen: str = "") -> str:
-    """A trust dialog, menu, question or unreadable prompt: its supervisor's, as a structured message."""
+    """A trust dialog, menu, question or unreadable prompt: its supervisor's, as a structured message.
+    A trust dialog with choices goes to the person at once. A menu or unreadable prompt goes to them
+    when the supervisor's time is up. A task question stays the supervisor's."""
     from brindle import agents
+    from brindle.config import load_repo_config
 
     won, previous = db.claim_note(agent.id, _since(agent))
     if won:     # queued for a supervisor that isn't running now, as any message to it is
@@ -492,7 +500,14 @@ def _route_other(db: DB, agent: Agent, prompt: Prompt, fresh: dict, screen: str 
     if _supervisor(db, agent) is None:
         _set(db, agent, {**fresh, "stage": "person"})    # nobody running will answer it
         return "person"
-    _set(db, agent, {**fresh, "stage": "supervisor"})
+    seconds = load_repo_config(db.get_workspace(agent.workspace_id).repo_root).permission_supervisor_hold_seconds
+    if prompt.kind == "question":
+        _set(db, agent, {**fresh, "stage": "supervisor"})
+        return "supervisor"
+    # Only a real dialog, with its choices: a transcript quoting the phrase waits its turn.
+    if (prompt.kind == "trust" and prompt.options) or seconds <= 0:
+        return _to_person(db, agent, prompt, fresh)
+    _set(db, agent, {**fresh, "stage": "supervisor", "until": time.time() + seconds})
     return "supervisor"
 
 

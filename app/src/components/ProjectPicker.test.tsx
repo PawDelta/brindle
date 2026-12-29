@@ -90,12 +90,13 @@ describe("ProjectPicker", () => {
 
     fireEvent.change(screen.getByLabelText("GitHub token"), { target: { value: "github_pat_ok" } });
     fireEvent.click(screen.getByRole("button", { name: "Save token" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Continue" }));
     await waitFor(() => expect(picked).toHaveBeenCalledWith({ repo_root: "~/Projects/proj", name: "proj" }));
     expect(daemon.githubRoutes).toEqual(["token", "token"]);
     expect(daemon.clones).toHaveLength(2);
   });
 
-  it("a connect still in flight when the failed clone is dismissed does not clone again", async () => {
+  it.each([["Dismiss", 1], ["Retry", 2]])("a connect still in flight after %s on the failed clone does not clone again", async (choice, clones) => {
     const daemon = new FakeDaemon();
     daemon.privateRepos = [URL];
     const { picked } = setup(daemon, null);
@@ -105,11 +106,58 @@ describe("ProjectPicker", () => {
     daemon.holdGithub = true;
     fireEvent.click(await screen.findByRole("button", { name: "the GitHub CLI" }));
     fireEvent.click(await screen.findByRole("button", { name: "Use my GitHub CLI sign-in" }));
-    fireEvent.click(within(failed).getByRole("button", { name: "Dismiss" }));
+    fireEvent.click(within(failed).getByRole("button", { name: choice }));
+    if (choice === "Retry") await screen.findByTestId("clone-failed");     // the replacement failed too
     await act(async () => daemon.releaseGithub());
+    // Still confirmed, and Continue starts nothing.
+    await act(async () => { fireEvent.click(screen.getByRole("button", { name: "Continue" })); });
     expect(daemon.githubRoutes).toEqual(["gh"]);
-    expect(daemon.clones).toHaveLength(1);
+    expect(daemon.clones).toHaveLength(clones);
     expect(picked).not.toHaveBeenCalled();
+    expect(screen.queryByRole("region", { name: "Connect GitHub" })).toBeNull();
+  });
+
+  // Retry carries the recovery on; submitting the form again is a new clone the old card may not restart.
+  it.each([["Retry", 3], ["Clone", 2]])("after a sign-in fails and %s was pressed meanwhile, the alert stays and a fresh sign-in leaves %i clones", async (again, clones) => {
+    const daemon = new FakeDaemon();
+    daemon.privateRepos = [URL];
+    setup(daemon, null);
+    clone();
+    const failed = await screen.findByTestId("clone-failed");
+    fireEvent.click(within(failed).getByRole("button", { name: "Connect GitHub" }));
+    daemon.holdGithub = true;
+    fireEvent.click(await screen.findByRole("button", { name: "an access token" }));
+    fireEvent.change(screen.getByLabelText("GitHub token"), { target: { value: "bad-token" } });
+    fireEvent.click(screen.getByRole("button", { name: "Save token" }));
+    // Pressed once the sign-in has failed for "Clone": the alert must survive it.
+    if (again === "Clone") await act(async () => daemon.releaseGithub());
+    fireEvent.click(screen.getByRole("button", { name: again }));
+    await screen.findByTestId("clone-failed");
+    if (again === "Retry") await act(async () => daemon.releaseGithub());
+    within(screen.getByRole("region", { name: "Connect GitHub" })).getByRole("alert");
+
+    daemon.holdGithub = false;
+    fireEvent.change(screen.getByLabelText("GitHub token"), { target: { value: "github_pat_ok" } });
+    fireEvent.click(screen.getByRole("button", { name: "Save token" }));
+    const next = await screen.findByRole("button", { name: "Continue" });
+    await act(async () => { fireEvent.click(next); });
+    expect(daemon.clones).toHaveLength(clones);
+  });
+
+  it("an unused recovery card doesn't come back for a different clone that fails", async () => {
+    const daemon = new FakeDaemon();
+    const other = "https://github.com/sam/other.git";
+    daemon.privateRepos = [URL, other];
+    setup(daemon, null);
+    clone();
+    const failed = await screen.findByTestId("clone-failed");
+    fireEvent.click(within(failed).getByRole("button", { name: "Connect GitHub" }));
+    await screen.findByRole("region", { name: "Connect GitHub" });
+    fireEvent.click(within(failed).getByRole("button", { name: "Dismiss" }));
+    fireEvent.change(screen.getByLabelText("Repository URL"), { target: { value: other } });
+    fireEvent.click(screen.getByRole("button", { name: "Clone" }));
+    await screen.findByTestId("clone-failed");
+    expect(screen.queryByRole("region", { name: "Connect GitHub" })).toBeNull();
   });
 
   it("initializes a plain folder with one click after opening it", async () => {
