@@ -238,6 +238,30 @@ def test_withdrawal_without_a_verified_owner(db, repo, boss, monkeypatch, distin
     assert not model_choice.standing_fable(db, str(repo), "heavy")
 
 
+def test_withdrawal_precedes_commit_of_an_older_grant(db, repo, boss, monkeypatch):
+    from brindle import model_choice
+    from brindle.pro import auth
+
+    owner = model_choice._GrantOwner("org:company", "claude org company", "same")
+    current = owner
+    monkeypatch.setattr(model_choice, "_current_owner", lambda **kwargs: current)
+    monkeypatch.setattr(auth, "signin_generation_or_none", lambda: owner.generation)
+    older = model_choice.prepare_person_words("Use Fable", 1)
+    current = None
+    withdrawal = model_choice.prepare_person_words("Stop using Fable", 2)
+    with db.tx() as c:
+        model_choice.note_person_words(c, "boss", withdrawal)
+    current = owner
+    with db.tx() as c:
+        model_choice.note_person_words(c, "boss", older)
+    assert not model_choice.standing_fable(db, str(repo), "heavy")
+
+    newer = model_choice.prepare_person_words("Use Fable", 3)
+    with db.tx() as c:
+        model_choice.note_person_words(c, "boss", newer)
+    assert model_choice.standing_fable(db, str(repo), "heavy")
+
+
 def test_standing_model_choice_migrates_legacy_grants(db, repo, boss):
     from brindle import model_choice
 
