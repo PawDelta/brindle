@@ -49,6 +49,42 @@ def test_a_repos_air_gap_applies_before_the_first_answer_is_judged(db, repo, mon
     assert db.get_autopilot(boss.id).question == RELATED   # the person is asked
 
 
+@pytest.mark.parametrize("when", ["question", "reply", "chat"])
+def test_private_answers_replace_older_answers_without_leaving_the_repo(db, repo, monkeypatch, session, judge, when):
+    monkeypatch.setattr(airgap, "_armed", False)
+    boss = session("boss")
+    mcp_server.need_user(QUESTION, choice=True)
+    inbox.answer_question(db, boss.id, "SQLite")
+    config = repo / ".brindle" / "config.local.json"
+    config.parent.mkdir(exist_ok=True)
+    if when == "question":
+        config.write_text('{"airgap": true}', encoding="utf-8")
+    mcp_server.need_user(RELATED, choice=True, why_ask_again="Changed requirements")
+    if when != "question":
+        config.write_text('{"airgap": true}', encoding="utf-8")
+    else:
+        config.unlink()
+    monkeypatch.setattr(airgap, "_armed", False)
+    if when == "chat":
+        agents.handle_hook(db, boss.id, "prompt-submit", {"prompt": "Private database"})
+        config.unlink()
+        monkeypatch.setattr(airgap, "_armed", False)
+        mcp_server.need_user(answered=True)
+    else:
+        inbox.answer_question(db, boss.id, "Private database")
+
+    monkeypatch.setattr(airgap, "_armed", False)   # another repo's process
+    judge.read.clear()
+    judge.verdict = {"kind": "standing"}
+    assert answer_reuse.settled(db, "other", RELATED) is None
+    assert judge.read == []
+    key = knowledge.repo_key(repo)
+    assert knowledge.related_answers(db, key, RELATED)[0]["answer"] == "Private database"
+    knowledge.remember_answer(db, key, RELATED, "Redis", choice=True, whole=True, airgap=False)
+    assert answer_reuse.settled(db, "other", RELATED)["answer"] == "Redis"
+    assert "Private database" not in str(judge.read)
+
+
 def test_a_committed_only_air_gap_holds_for_later_asks_in_the_process(db, repo, monkeypatch, session, judge):
     monkeypatch.setattr(airgap, "_armed", False)   # loading a config arms the whole process: put back after
     shared = repo / ".brindle" / "config.json"

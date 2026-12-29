@@ -303,7 +303,7 @@ def test_an_answer_is_reused_only_where_the_model_says_it_holds(db, repo, monkey
 
 def test_a_later_answer_replaces_the_earlier_one_where_it_applies(db, monkeypatch, judge):
     def remember(repo, question, answer, choice=True):
-        knowledge.remember_answer(db, repo, question, answer, choice=choice, whole=True)
+        knowledge.remember_answer(db, repo, question, answer, choice=choice, whole=True, airgap=False)
 
     def settled(repo):
         past = answer_reuse.settled(db, repo, RELATED)
@@ -336,9 +336,9 @@ def test_a_later_answer_replaces_the_earlier_one_where_it_applies(db, monkeypatc
 @pytest.mark.variant("an old, different answer behind many closer ones still shows that a preference varies")
 def test_every_related_answer_counts_against_reuse_in_another_repo(db, judge):
     knowledge.remember_answer(db, "a", "Where do we keep the response cache, in which database?", "Redis",
-                              choice=True, whole=True)
+                              choice=True, whole=True, airgap=False)
     for n in range(21):
-        knowledge.remember_answer(db, "a", f"{RELATED} ({n})", "SQLite", choice=True, whole=True)
+        knowledge.remember_answer(db, "a", f"{RELATED} ({n})", "SQLite", choice=True, whole=True, airgap=False)
     judge.verdict = {"kind": "standing"}
     judge.during = lambda: setattr(judge, "varies", len({a["answer"] for a in judge.read[-1]["answers"]}) > 1)
     assert answer_reuse.settled(db, "b", RELATED) is None
