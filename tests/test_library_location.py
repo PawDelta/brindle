@@ -103,7 +103,8 @@ def test_local_mode_approval_is_listed_and_nothing_is_sent(db, session, remote, 
     assert code == 200
     assert detail["local_versions"] == listed["local_versions"]
     team = "GET /analysis-docs?scope_kind=group&scope_id=team_1"
-    remote.routes[team] = [(200, {"docs": [dict(linked_doc, latest_version=8)]})]
+    # A malformed sibling must not prevent the team plan's approval history from loading.
+    remote.routes[team] = [(200, {"docs": [{}, dict(linked_doc, latest_version=8)]})]
     [listed] = _get(path, AUTH, "drafts=true&scope=team:team_1")[1]["docs"]
     assert listed["latest_version"] == 8
     assert [v["version"] for v in listed["local_versions"]] == [6, 3]

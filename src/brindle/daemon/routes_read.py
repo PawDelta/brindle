@@ -1764,7 +1764,8 @@ def analysis_docs(db: DB, request: Request) -> Any:
                                                                    scope=scope, query=query), expected=expected)
         if not isinstance(got.get("docs"), list):
             return got
-        docs = _designs_marked(local_library.with_archives(got["docs"]))
+        listed = [d for d in got["docs"] if isinstance(d, dict) and isinstance(d.get("doc_id"), str)]
+        docs = _designs_marked(local_library.with_archives(listed))
         if local_drafts_allowed and (archived or q.get("drafts") == "true"):
             docs = _with_plan_repos(db, docs, _repo(request))
         if archived and local_drafts_allowed:
