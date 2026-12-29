@@ -6,7 +6,7 @@
    `automatic`) has one. */
 
 import type { AppUpdateStatus, AppUpdates } from "../api/tauri";
-import { activeRows, isChat, isOwnNextStep, onTriage, unread, type ChatPrefs, type Part } from "../screens/Inbox/queue";
+import { activeRows, isChat, isDocToReview, isOwnNextStep, onTriage, unread, type ChatPrefs, type Part } from "../screens/Inbox/queue";
 import { inboxActionHidden, type AppState, type AppStore } from "./store";
 
 export interface AppUpdateItem {
@@ -38,7 +38,8 @@ export function chatPrefs(state: Pick<AppState, "chat">): ChatPrefs {
 
 function attentionRows(state: AppState, part: Part) {
   const { inbox, inboxActions } = state;
-  return activeRows(inbox.filter((item) => !inboxActionHidden(inboxActions, item)), part, null, chatPrefs(state));
+  return activeRows(inbox.filter((item) => !inboxActionHidden(inboxActions, item)), part, null, chatPrefs(state))
+    .filter((row) => !isDocToReview(row));
 }
 
 /* Everything waiting on the person: the engine's inbox, the Team chat messages to them not read yet (a

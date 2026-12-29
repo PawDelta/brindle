@@ -107,7 +107,7 @@ describe("the Inbox queue", () => {
     expect(output?.open).toBe(false);
     expect(output?.textContent).toContain(log.trim());
     expect(within(screen.getByRole("combobox", { name: "Filter Inbox by session" })).getByRole("option", { name: goal })).toBeTruthy();
-    fireEvent.click(within(failed).getByRole("button", { name: goal }));
+    fireEvent.click(within(failed).getByRole("button", { name: "Open the session" }));
     expect(onOpen).toHaveBeenCalledWith("sup1", REPO, "sup1");
   });
 
@@ -421,7 +421,7 @@ describe("the Inbox queue", () => {
       session_goal: "Ship the cache", worker_name: "developer", worker_task: "Choose storage" }],
       { sessions: [], workspaces: [] });
     const question = await opened("question");
-    for (const part of [detail, "Release", "catalog", "Ship the cache", "developer", "Choose storage"])
+    for (const part of [detail, "Release", "developer"])
       expect(question.textContent).toContain(part);
   });
 

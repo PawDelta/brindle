@@ -101,6 +101,9 @@ export interface Row {
 
 export const isOwnNextStep = (row: Row) => ["pr_ready", "pr_failed", "plan_approved", "plan_compared", "plan_ship_ready", "proposed_checks", "sync_conflict", "chat_rule_suggestion"].includes(row.kind);
 
+/* A visual that asks nothing: listed under Docs to review, outside Needs you and the counts of what waits. */
+export const isDocToReview = (row: Row) => row.kind === "visual" && row.items[0].reason === "visual is ready" && !row.items[0].visual_has_choice;
+
 const personKey = (item: InboxItemDTO) => item.from_person?.sub ?? item.from_person?.name ?? "";
 
 /* The rows of one part, in order. Comment threads on one design are one row (its threads inside);
