@@ -75,6 +75,36 @@ def test_agent_pin_precedes_always_only_while_runnable(brindle_home, tmp_path):
         blocked[expected] = "busy"
 
 
+def test_manual_saving_routes_automatic_reviews_and_preview(db, tmp_path, monkeypatch):
+    from brindle.service.routing import RoutingPolicy, RoutingPreview
+
+    repo = str(tmp_path)
+    ws = Workspace("ws", repo, "feat", "branch", "feat", "main", repo, None, "", 0)
+    cfg = RepoConfig(routing_rules={}, review_sizing=False, skip_unrunnable=False)
+    claude, other = "review.claude-sonnet.high", "review.gpt"
+    available = {claude, other}
+
+    def check(name, *args, **kwargs):
+        if name not in available:
+            raise agents.AgentError("offline")
+
+    monkeypatch.setattr(agents, "_reviewer_can_run", check)
+    preview = RoutingPreview(db, cfg, RoutingPolicy.load(repo), None)
+    preview.availability = lambda name: None if name in available else "offline"
+    db.set_manual_token_saving(True)
+    assert agents._review_choice(db, ws, None, cfg) == (other, None)
+    row = preview.picks(saving=False)[0]["reviewer"]
+    assert (row.pick, row.fallback, row.source) == (other, claude, "saving")
+    assert agents._review_choice(db, ws, claude, cfg)[0] == claude
+    cfg.routing_rules["reviewer"] = {"always": claude}
+    assert agents._review_choice(db, ws, None, cfg)[0] == preview.picks(saving=False)[0]["reviewer"].pick == claude
+    cfg.routing_rules["reviewer"] = {"avoid": [other]}
+    assert preview.picks(saving=False)[0]["reviewer"].pick == claude
+    cfg.routing_rules.clear()
+    available.remove(other)
+    assert agents._review_choice(db, ws, None, cfg)[0] == claude
+
+
 @pytest.mark.variant("a Codex Free reviewer pin must fall back to Sonnet even when its CLI is installed")
 def test_free_codex_reviewer_pin_uses_scenario_fallback(account, tmp_path, db, monkeypatch):
     scenario = SCENARIOS / "unavailable-reviewer"
