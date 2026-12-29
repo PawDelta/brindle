@@ -94,7 +94,8 @@ def test_engine_install(runtime_home, monkeypatch, unsafe):
             archive.addfile(link)
     payload = data.getvalue()
     monkeypatch.setattr(runtime, "_ENGINE_SHA256", _sha(payload))
-    monkeypatch.setattr("urllib.request.urlopen", lambda *a, **kw: Response(payload))
+    monkeypatch.setattr("urllib.request.urlopen",
+                        lambda *a, **kw: Response(payload, headers={"Content-Length": str(len(payload))}))
     if unsafe:
         with pytest.raises(tarfile.FilterError):
             runtime.ensure_engine()

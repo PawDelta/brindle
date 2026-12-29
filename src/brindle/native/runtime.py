@@ -381,8 +381,10 @@ def _receive(url: str, part: Path, offset: int, size: int | None, say: Callable[
         else:
             raise RuntimeError(f"Unexpected download status for {part.name}")
 
-        if expected is not None:
-            _require_room(part, expected, name)
+        if expected is None:    # no room can be checked for a transfer with no end
+            raise RuntimeError(f"Unknown download size for {name}")
+        _require_room(part, expected, name)
+        progress(Progress("download", name, offset, expected))     # before the part is written over
         flags = os.O_WRONLY | os.O_CREAT
         if offset:
             flags |= os.O_APPEND
@@ -390,11 +392,10 @@ def _receive(url: str, part: Path, offset: int, size: int | None, say: Callable[
             if not offset:
                 dest.truncate(0)
             received = offset
-            progress(Progress("download", name, received, expected))
             last_report = last_progress = time.monotonic()
             while chunk := response.read(_CHUNK_SIZE):
                 received += len(chunk)
-                if expected is not None and received > expected:
+                if received > expected:
                     raise RuntimeError(f"Oversized download for {part.name}")
                 dest.write(chunk)
                 now = time.monotonic()
@@ -403,10 +404,10 @@ def _receive(url: str, part: Path, offset: int, size: int | None, say: Callable[
                     last_progress = now
                 if now - last_report >= 2 and received != expected:
                     shown = (f"{received * 100 // expected}% ({_display_size(received)} / "
-                             f"{_display_size(expected)})" if expected else _display_size(received))
+                             f"{_display_size(expected)})")
                     say(f"Downloading {name}: {shown}")
                     last_report = now
-        if expected is not None and received != expected:
+        if received != expected:
             raise DownloadError(f"Incomplete download for {part.name}", "interrupted")
         progress(Progress("download", name, received, expected))
         say(f"Downloading {name}: 100% ({_display_size(received)})")
@@ -426,11 +427,11 @@ def _download(url: str, dest: Path, sha256: str, say: Callable[[str], None],
         private_file.replace(part, dest)
         return
     offset = part.stat().st_size if part.exists() else 0
-    if size is not None and offset >= size:
+    stale = size is not None and offset >= size
+    offset = 0 if stale else offset
+    progress(Progress("download", dest.name, offset, size))     # before a stale part is discarded
+    if stale:
         part.unlink(missing_ok=True)
-        offset = 0
-
-    progress(Progress("download", dest.name, offset, size))
     say(f"Downloading {dest.name}")
     try:
         try:
@@ -439,16 +440,18 @@ def _download(url: str, dest: Path, sha256: str, say: Callable[[str], None],
             if exc.code != 416 or not offset:
                 raise
             exc.close()
+            progress(Progress("download", dest.name, 0, size))     # before the part is discarded
             part.unlink()
             _receive(url, part, 0, size, say, dest.name, progress)
     except urllib.error.URLError:
         raise DownloadError(f"Download failed for {dest.name}", "interrupted") from None
 
     progress(Progress("verify", dest.name))
-    if not _matches(part, sha256, size):
+    verified = _matches(part, sha256, size)
+    progress(Progress("install", dest.name))    # the last chance to stop, whichever way it went
+    if not verified:
         part.unlink()
         raise DownloadError(f"Checksum mismatch for {dest.name}", "checksum")
-    progress(Progress("install", dest.name))
     private_file.replace(part, dest)
 
 

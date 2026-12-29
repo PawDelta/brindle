@@ -584,6 +584,13 @@ def test_a_cancel_holds_through_the_final_check_and_is_refused_once_installing(r
     job = local_models.start_download(str(repo), "test-model", background=queued.append)
     queued.pop()()
     assert local_models.setup_job().code == "cancelled" and part.exists() and not dest.exists()
+    # The same when the check then fails: nothing is discarded.
+    part.write_bytes(b"")
+    with monkeypatch.context() as corrupt:
+        corrupt.setattr(runtime.urllib.request, "urlopen", lambda *a, **kw: _Body(b"x" * len(payload)))
+        job = local_models.start_download(str(repo), "test-model", background=queued.append)
+        queued.pop()()
+    assert local_models.setup_job().code == "cancelled" and part.exists() and not dest.exists()
 
     def cancel_while_installing(source, target):
         if source == part:
@@ -608,9 +615,19 @@ def test_no_fetch_starts_without_room_for_it(tiny, monkeypatch, held):
     folder = part.parent
     folder.mkdir(parents=True)
     monkeypatch.setattr("brindle.disk.free_bytes", lambda path: len(payload) - 1)
-    response = _Body(payload)
-    response.headers = {"Content-Length": str(len(payload))}
-    monkeypatch.setattr(runtime.urllib.request, "urlopen", lambda *a, **kw: response)
+    headers = {}
+
+    def answer(*args, **kw):
+        response = _Body(payload)
+        response.headers = headers
+        return response
+
+    monkeypatch.setattr(runtime.urllib.request, "urlopen", answer)
+    if held is None:    # a server that gives no size is refused before anything is written
+        with pytest.raises(RuntimeError):
+            runtime._download("https://example.com/engine", folder / "engine", "0" * 64, print)
+        assert not list(folder.iterdir())
+        headers["Content-Length"] = str(len(payload))
     with pytest.raises(runtime.DownloadError) as caught:
         if held is None:
             runtime._download("https://example.com/engine", folder / "engine", "0" * 64, print)
@@ -672,6 +689,22 @@ def test_a_stopped_download_says_why(repo, tiny, monkeypatch, cause, kept):
     assert (job.state, job.cause) == ("failed", "disk_full" if cause == "write" else cause)
     assert (job.free, job.needed) == ((len(payload) - 1, len(payload)) if cause == "disk_full" else (None, None))
     assert part.exists() == kept
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="The managed runtime installs on macOS")
+def test_a_failure_after_an_accepted_cancel_ends_cancelled(repo, tiny, monkeypatch):
+    """Nothing reports progress between the request and the failure."""
+    queued = []
+
+    def refuse(*args, **kw):
+        local_models.cancel_job(job.id)
+        raise urllib.error.URLError("connection reset")
+
+    monkeypatch.setattr(runtime.urllib.request, "urlopen", refuse)
+    job = local_models.start_download(str(repo), "test-model", background=queued.append)
+    queued.pop()()
+    ended = local_models.setup_job()
+    assert (ended.state, ended.code, ended.cause) == ("failed", "cancelled", "cancelled")
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="The managed runtime installs on macOS")

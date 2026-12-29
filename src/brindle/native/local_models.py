@@ -906,10 +906,6 @@ def _start(kind: str, model: str, run: Callable[[runtime.OnProgress], local_setu
             except Exception:  # noqa: BLE001 - a listener's failure must not stop the download
                 log.exception("local runtime setup: progress wasn't delivered")
 
-    def update(**fields) -> None:
-        keep(**fields)
-        tell()
-
     def report(p: runtime.Progress) -> None:
         with _LOCK:     # with cancel_job: it sees the launch, or this sees its request
             if _cancelled == job.id:
@@ -917,34 +913,41 @@ def _start(kind: str, model: str, run: Callable[[runtime.OnProgress], local_setu
             keep(phase=p.phase, file=p.file, received=p.received, total=p.total)
         tell()
 
+    def finish(state: str, **outcome) -> None:
+        with _LOCK:     # with cancel_job: a cancel it accepted decides how a job that didn't succeed ends
+            if state != "done" and _cancelled == job.id:
+                outcome = {"code": "cancelled", "cause": "cancelled",
+                           "reason": "Stopped at your request. What was downloaded is kept."}
+            keep(state=state, **outcome)
+        tell()
+
     def work() -> None:
         try:
             result = run(report)
         except _Cancelled:
-            update(state="failed", code="cancelled", cause="cancelled",
-                   reason="Stopped at your request. What was downloaded is kept.")
+            finish("failed")
             return
         except Exception:  # noqa: BLE001 - every failure is the job's result
             log.exception("local runtime setup failed")
-            update(state="failed", code="internal", reason="Setup stopped on an unexpected error.")
+            finish("failed", code="internal", reason="Setup stopped on an unexpected error.")
             return
         if result:
-            update(state="done")
+            finish("done")
         else:
-            update(state="failed", code=result.code, reason=result.reason, cause=result.cause,
+            finish("failed", code=result.code, reason=result.reason, cause=result.cause,
                    free=result.free, needed=result.needed)
 
     try:
         background(work)
     except BaseException:
-        update(state="failed", code="internal", reason="Setup couldn't start.")
+        finish("failed", code="internal", reason="Setup couldn't start.")
         raise
     return job
 
 
 def cancel_job(job_id: str) -> SetupJob:
-    """Ask the running download or setup to stop. It ends as failed with code
-    cancelled at its next report, keeping what was downloaded."""
+    """Ask the running download or setup to stop. Once accepted, it ends as failed
+    with code cancelled, keeping what was downloaded."""
     global _cancelled
     with _LOCK:
         job = _job
