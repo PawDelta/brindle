@@ -758,6 +758,7 @@ def test_times_shown_without_a_zone_are_the_local_ones(api, eastern, monkeypatch
     assert post["sent"] is True and "scheduled" not in post
     assert today["sentToday"] == 1 and today["events"][0]["done"] is True
     assert today["events"][0]["time"] == "23:35"
+    assert today["events"][0]["postId"] == post["id"]
     receipts = api("GET", "/v1/media/results").json()["receipts"]
     [send] = receipts["sends"]
     assert (send["day"], send["time"]) == ("Wed", "23:35")
@@ -1273,3 +1274,16 @@ def test_team_coverage_is_saved_per_person_and_checked_when_saved(api):
             cover("phone", None).status_code, cover("hold", "ghost").status_code, cover("hold", "").status_code] == [400] * 6
     done = cover("phone", "hannah").json()["coverage"]
     assert (done["choice"], done["personId"], done["eligible"]) == ("phone", "hannah", True)
+
+
+def test_a_cancelled_send_is_not_shown_as_coming_today(api, monkeypatch):
+    api("PUT", "/v1/media/switch", json={"enabled": True})
+    later = datetime(2026, 12, 16, 15).astimezone()
+    hold_clock(monkeypatch, datetime(2026, 12, 16, 12))
+    with closing(MediaStore()) as store:
+        add_delivery(store, Platform.X, "Coldframe 2.14 is out", later.astimezone(timezone.utc).isoformat(),
+                     state="approved")
+        # as unscheduling and disconnecting leave it: the send cancelled and its row kept
+        store.conn.execute("UPDATE media_deliveries SET state = 'cancelled'")
+        store.conn.execute("UPDATE media_drafts SET state = 'skipped'")
+    assert api("GET", "/v1/media/today").json()["events"] == []

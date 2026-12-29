@@ -2,7 +2,7 @@ import { useState } from "react";
 import type { DaemonClient } from "../../api/client";
 import type { OpenUrl } from "../../api/open";
 import { title } from "../../components/ui";
-import { CARD, EMPTY, PAGE_HEAD, SectionHead } from "../parts";
+import { EMPTY, LIST, PAGE_HEAD, SectionHead } from "../parts";
 import { ScreenState } from "../ScreenState";
 import type { Platform } from "../types";
 import { ItemDraft, type Act } from "./act";
@@ -30,9 +30,9 @@ function ReplyList({ replies, act }: { replies: WaitingReply[]; act: Act }) {
     <Split
       list={
         <section aria-label="Waiting">
-          <div className="pb-3"><SectionHead count={replies.length}>Waiting for you</SectionHead></div>
+          <div className="pb-2"><SectionHead count={replies.length}>Waiting for you</SectionHead></div>
           {replies.length === 0 && <p data-empty className={EMPTY}>Nobody is waiting for an answer. New replies show up here.</p>}
-          <ul className={replies.length ? `${CARD} space-y-0.5 p-2` : ""}>
+          <ul className={replies.length ? LIST : ""}>
             {replies.map((r) => (
               <Row
                 key={r.id}
@@ -129,7 +129,7 @@ export function RepliesView({ data, initial = "replies", onDecision, busy, error
           />
         </div>
       </div>
-      {error && !handoff && <p role="alert" className="px-3 text-sap">{error}</p>}
+      {error && !handoff && <p role="alert" className="px-10 pb-2 text-[13px] text-sap">{error}</p>}
       {tab === "replies" && <ReplyList replies={replies} act={act} />}
       {tab === "listening" && <ListeningTab leads={leads} searches={data.searches} setAside={data.setAside} act={act} />}
       {tab === "outreach" && <OutreachTab prospects={prospects} pacing={data.pacing} closed={data.closed} act={act} />}

@@ -51,12 +51,12 @@ export function ResultsView({ data, initial = "receipts", outcomes, decision, re
 }) {
   const [tab, setTab] = useState<Tab>(initial);
   const [range, setRange] = useState<ReceiptRange>("today");
-  const label = tab === "receipts" ? data.receipts.dateLabel : data.digest?.range;
+  const label = tab === "receipts" ? (range === "today" ? data.receipts.dateLabel : undefined) : data.digest?.range;
   return (
-    <div className="flex min-h-0 flex-1 flex-col">
+    <div className="@container min-w-0 flex min-h-0 flex-1 flex-col">
       <div className={PAGE_HEAD}>
         {onBack && <BackToInsights onBack={onBack} />}
-        <PageHeader title={<>Everything that went out <span className="ml-1 text-[13px] font-normal text-ink-2">{label}</span></>}>
+        <PageHeader title={<>Everything that went out {label && <span className="ml-1 text-[13px] font-normal text-ink-2">{label}</span>}</>}>
           <Segmented label="Show" items={TABS} value={tab} onChange={setTab} />
           {tab === "receipts" && <Segmented label="Range" items={RANGES} value={range} onChange={setRange} />}
           {tab === "digest" && data.digest && (

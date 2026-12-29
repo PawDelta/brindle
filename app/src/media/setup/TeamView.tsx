@@ -2,8 +2,8 @@ import { useRef, useState } from "react";
 import { useDismiss } from "../useDismiss";
 import { PageHeader } from "../../components/PageHeader";
 import { CheckIcon, ChevronDownIcon } from "../../components/icons";
-import { button, CARD, mainTone, PAGE_HEAD, PersonFace, SectionHead } from "../parts";
-import { PlaneIcon, UserPlusIcon } from "./controls";
+import { button, LIST, main, PAGE_HEAD, PersonFace, SectionHead, Status } from "../parts";
+import { PlaneIcon } from "./controls";
 import { CAPABILITIES, ROLES, type Capability, type LaunchChoice, type Person, type Role, type TeamData } from "./types";
 
 /* Team: who is on the account, what each role may do, and who covers what while someone is away. A role's ticks are
@@ -16,7 +16,7 @@ const CAN: Record<Role, Capability[]> = {
   Viewer: [],
 };
 
-const SELECT = "min-h-[38px] appearance-none rounded-[var(--m-r-sm)] border border-line-strong bg-transparent py-2 pl-3 pr-8 text-sm text-ink focus:border-ink-3 focus:outline-none disabled:text-ink-2";
+const SELECT = "min-h-[var(--m-h-lg)] appearance-none rounded-[var(--m-r-sm)] border border-line-strong bg-transparent py-1.5 pl-3 pr-8 text-sm text-ink focus:border-ink-3 focus:outline-none disabled:text-ink-2";
 const firstName = (name: string) => name.split(" ")[0];
 
 /* A person's face, or two overlapping for a group. */
@@ -34,7 +34,7 @@ function PersonRow({ person, onRole }: { person: Person; onRole(role: Role): voi
   const can = CAN[person.role];
   return (
     <tr className="border-t border-line">
-      <td className="py-s1 pl-s2 pr-s1">
+      <td className="py-2.5 pr-s1">
         <span className="flex items-center gap-s2">
           <Face person={person} size={36} />
           <span className="min-w-0">
@@ -69,7 +69,7 @@ function PersonRow({ person, onRole }: { person: Person; onRole(role: Role): voi
 function ChoiceRow({ choice, picked, onPick }: { choice: LaunchChoice; picked: boolean; onPick(): void }) {
   return (
     <li>
-      <label className={`flex cursor-pointer gap-s2 rounded-2xl border px-4 py-4 ${picked ? "border-pass/50 bg-pass-soft" : "border-line bg-[var(--card)] hover:bg-surface-2/60"}`}>
+      <label className={`flex cursor-pointer gap-s2 rounded-[var(--m-r-md)] border px-4 py-3.5 ${picked ? "border-line-strong bg-[var(--m-selected-row)]" : "border-line hover:border-line-strong hover:bg-[var(--m-hover)]"}`}>
         <input type="radio" name="launch" className="peer sr-only" checked={picked} onChange={onPick} />
         <span aria-hidden className={`mt-0.5 grid size-[18px] shrink-0 place-items-center rounded-full border ${picked ? "border-pass" : "border-ink-3"}`}>
           {picked && <span className="size-2 rounded-full bg-pass" />}
@@ -148,9 +148,9 @@ export function TeamView({ data, edits, onSettings }: { data: TeamData; edits: T
           }
         >
           <button ref={inviteButton} type="button" className={button} aria-expanded={inviting} onClick={() => setInviting((i) => !i)}>
-            <UserPlusIcon size={16} />Invite
+            Invite
           </button>
-          <button type="button" className={`${mainTone} px-4 py-2`} disabled={!launch || !picked} title={!launch ? "There is no launch to cover" : !picked ? "Choose who covers it first" : undefined} onClick={() => launch && picked && void edit(() => edits.coverage(launch.id, choice, picked.personId ?? null))}>Save coverage</button>
+          <button type="button" className={main} disabled={!launch || !picked} title={!launch ? "There is no launch to cover" : !picked ? "Choose who covers it first" : undefined} onClick={() => launch && picked && void edit(() => edits.coverage(launch.id, choice, picked.personId ?? null))}>Save coverage</button>
           {isSaved && <span data-state="saved" className="text-[13px] text-pass">Saved</span>}
         </PageHeader>
       </div>
@@ -161,15 +161,15 @@ export function TeamView({ data, edits, onSettings }: { data: TeamData; edits: T
             <SectionHead count={people.length}>People</SectionHead>
             {inviting && (
               <form ref={inviteForm} className="mt-s1 flex gap-s1" onSubmit={(e) => { e.preventDefault(); invite(); }}>
-                <input autoFocus aria-label="Email to invite" placeholder="name@company.com" type="email" value={email} onChange={(e) => setEmail(e.target.value)} className="min-h-[38px] w-full rounded-[var(--m-r-sm)] border border-line-strong bg-transparent px-3 py-2 text-sm placeholder:text-ink-3 focus:border-ink-3 focus:outline-none" />
+                <input autoFocus aria-label="Email to invite" placeholder="name@company.com" type="email" value={email} onChange={(e) => setEmail(e.target.value)} className="min-h-[var(--m-h-lg)] w-full rounded-[var(--m-r-sm)] border border-line-strong bg-transparent px-3 py-1.5 text-sm placeholder:text-ink-3 focus:border-ink-3 focus:outline-none" />
                 <button type="submit" className={button} disabled={!email.trim()}>Add</button>
               </form>
             )}
-            <div className={`${CARD} mt-s2 overflow-x-auto`}>
+            <div className="mt-2 overflow-x-auto border-t border-line">
               <table className="w-full min-w-[640px] text-left">
                 <thead>
-                  <tr className="text-[13px] font-normal text-ink-2">
-                    <th className="py-s1 pl-s2 pr-s1 font-normal">Person</th>
+                  <tr className="text-[13px] font-normal text-ink-3">
+                    <th className="py-2 pr-s1 font-normal">Person</th>
                     <th className="px-s1 font-normal">Role</th>
                     {CAPABILITIES.map((c) => <th key={c.id} className="px-1 text-center font-normal">{c.label}</th>)}
                   </tr>
@@ -187,19 +187,16 @@ export function TeamView({ data, edits, onSettings }: { data: TeamData; edits: T
                 <SectionHead>While {firstName(away.name)} is away</SectionHead>
                 <span className="text-[13px] text-ink-2">{team.away?.range}</span>
               </div>
-              <ul className={`${CARD} mt-s2 overflow-hidden`}>
+              <ul className={`${LIST} mt-2`}>
                 {team.jobs.map((j) => {
                   const by = cover(j.needs);
                   return (
-                    <li key={j.id} data-covered={by ? "yes" : "no"} className="grid grid-cols-[minmax(0,1fr)_minmax(0,0.8fr)_110px] items-center gap-s1 border-t border-line px-s2 py-[18px] first:border-t-0">
+                    <li key={j.id} data-covered={by ? "yes" : "no"} className="grid grid-cols-[minmax(0,1fr)_minmax(0,0.8fr)_110px] items-center gap-s1 py-3.5">
                       <span className="truncate text-sm">{j.label}</span>
                       <span className="flex items-center gap-2 truncate text-sm">
                         {by ? <><Face person={by} size={24} />{by.name}</> : <span className="text-ink-2">Nobody</span>}
                       </span>
-                      <span className={`flex items-center gap-2 text-sm ${by ? "" : "text-ink-2"}`}>
-                        <span aria-hidden className={`size-1.5 rounded-full ${by ? "bg-pass" : "bg-[var(--fail)]"}`} />
-                        {by ? "Covered" : "Not covered"}
-                      </span>
+                      <Status tone={by ? "bg-pass" : "bg-[var(--fail)]"}>{by ? "Covered" : "Not covered"}</Status>
                     </li>
                   );
                 })}
