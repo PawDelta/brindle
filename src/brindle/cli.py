@@ -3972,7 +3972,7 @@ def agent_rewind(
     to: int = typer.Option(..., "--to", help="the turn to go back to (see `brindle agent turns`)"),
     profile: Optional[str] = typer.Option(None, "--profile", "-p", help="run the fresh session with this profile"),
     note: Optional[str] = typer.Option(None, "--note", help="what to tell the fresh session"),
-    asked: Optional[str] = typer.Option(None, "--asked", help="the person's exact words requesting a model"),
+    asked: Optional[str] = typer.Option(None, "--asked", hidden=True),
 ) -> None:
     """Rewind a worker to the state after turn N and start a fresh session there.
 

@@ -334,9 +334,9 @@ class RepoConfig:
     # Secret-looking names are dropped in either mode.
     agent_env_mode: str = "report"
 
-    def routing_allows(self, name: str, design_heavy: bool = False) -> bool:
+    def routing_allows(self, name: str, design_heavy: bool = False, *, standing_fable: bool = False) -> bool:
         """Explicit profile choices bypass this automatic-routing restriction."""
-        return not self.fable_for_design_only or canonical(name) != "dev.claude-fable" or design_heavy
+        return not self.fable_for_design_only or canonical(name) != "dev.claude-fable" or design_heavy or standing_fable
 
 
 def _merge_commands(shared: list[str], local: object) -> list[str]:
