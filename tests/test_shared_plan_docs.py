@@ -2545,7 +2545,8 @@ def test_an_accept_whose_library_reply_was_lost_is_finished_once_with_its_note(
 
 
 @pytest.mark.parametrize("learned", [
-    "at-the-press",
+    pytest.param("at-the-press", marks=pytest.mark.variant(
+        "Accept itself must refuse an older Library, whose reopen withdrew the sign-offs and reported success")),
     pytest.param("in-recovery", marks=pytest.mark.variant(
         "the first reply was lost, so only recovery hears that the Library can't: the build must not stay held")),
 ])
