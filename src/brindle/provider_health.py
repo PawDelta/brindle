@@ -10,7 +10,7 @@ states only this module records:
 - ``erroring``: ERROR_COUNT turn-ending provider errors within
   ERROR_SPAN_SECONDS with no success between; out for ERROR_OUT_SECONDS.
 - ``refused``, for credentials: an agent's turn ended on a sign-in failure.
-  Kept per route (a profile's own env and ``auth``), read by ``check`` only.
+  Kept per provider, profile env/auth and effective CLI home.
 - ``closing``: a live window reads CLOSING_PERCENT or more and resets more
   than CLOSING_MIN_RESET_SECONDS away. ``closing`` reads this alone,
   unmasked by a rate limit, for brindle.checkpoint. ``check`` still allows
@@ -27,19 +27,17 @@ from __future__ import annotations
 
 import hashlib
 import json
-import logging
 import os
 import re
 import time
 import uuid
 from collections.abc import Callable
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from dataclasses import dataclass
+from pathlib import Path
 
-from brindle import filelock, quota, subscription_usage
+from brindle import filelock, provider_homes, quota, subscription_usage
 from brindle.config import brindle_home
-
-log = logging.getLogger(__name__)
 
 OK = "ok"
 NOT_INSTALLED = "not_installed"
@@ -168,9 +166,24 @@ def record_success(provider: str, *, now: float | None = None) -> None:
             e["errors"] = []
 
 
-def _route(env: dict[str, str] | None, auth: str | None) -> str:
-    """A profile's own sign-in settings, hashed: they can hold a key."""
-    return hashlib.sha256(json.dumps([sorted((env or {}).items()), auth or "auto"]).encode()).hexdigest()
+def _route_home(provider: str, env: dict[str, str], config_home: str | None) -> str:
+    variable = provider_homes.VARIABLE.get(provider)
+    if variable is None:
+        return ""
+    if config_home is None:
+        config_home = provider_homes.launch_env(provider).get(variable, "")
+    default = os.environ.get(variable) if provider == "opencode" else None
+    where = env.get(variable, config_home) or default or str(provider_homes.source(provider))
+    return os.path.normcase(os.path.abspath(os.path.expanduser(where)))
+
+
+def credential_route(provider: str, env: dict[str, str] | None, auth: str | None,
+                     config_home: str | None = None) -> str:
+    """A profile's sign-in settings and effective CLI home, hashed for storage."""
+    env = env or {}
+    home = _route_home(provider, env, config_home)
+    settings = sorted((k, v) for k, v in env.items() if k != provider_homes.VARIABLE.get(provider))
+    return hashlib.sha256(json.dumps([settings, auth or "auto", home]).encode()).hexdigest()
 
 
 def _refusals(entry) -> dict:
@@ -178,38 +191,78 @@ def _refusals(entry) -> dict:
     return found if isinstance(found, dict) else {}
 
 
+def _refused_at(record) -> float | None:
+    return _num(record.get("at") if isinstance(record, dict) else record)
+
+
+def _login_changed(provider: str, home: str, refused_at: float) -> bool:
+    """A CLI credential file was replaced or written after the refusal."""
+    name = {"claude": ".credentials.json", "codex": "auth.json"}.get(provider)
+    if not name:
+        return False
+    try:
+        return (Path(home) / name).stat().st_mtime > refused_at
+    except OSError:
+        return False
+
+
 def record_credentials_refused(provider: str, *, env: dict[str, str] | None = None, auth: str | None = None,
-                               now: float | None = None) -> None:
-    """``provider`` refused the credentials of a profile with this ``env`` and
-    ``auth``, whatever its CLI's own status says: out for a while, or until the
-    person signs in or saves a key (``forget_refused_credentials``)."""
+                               config_home: str | None = None, now: float | None = None,
+                               route: str | None = None, stored_key: list[str] | None = None,
+                               cli_login: bool = False) -> None:
+    """Keep a temporary refusal for this credential route."""
     now = _clock() if now is None else now
+    route = route or credential_route(provider, env, auth, config_home)
     with _locked() as data:
-        e = _entry(data, _key(provider))
-        live = {k: at for k, at in _refusals(e).items() if now - (_num(at) or 0) < REFUSED_SECONDS}
-        e["credentials_refused"] = {**live, _route(env, auth): now}
+        e = _entry(data, provider)
+        live = {k: record for k, record in _refusals(e).items() if now - (_refused_at(record) or 0) < REFUSED_SECONDS}
+        previous = _refused_at(live.get(route))
+        if previous is None or previous <= now:
+            live[route] = {"at": now, "stored_key": stored_key, "cli_login": cli_login}
+        e["credentials_refused"] = live
 
 
 def credentials_worked(provider: str, *, began_at: float, env: dict[str, str] | None = None,
-                       auth: str | None = None) -> None:
+                       auth: str | None = None, config_home: str | None = None,
+                       route: str | None = None) -> None:
     """A turn that began at ``began_at`` finished on this route: a refusal from before it is over."""
+    route = route or credential_route(provider, env, auth, config_home)
     with _locked() as data:
-        refusals, route = _refusals(data.get(_key(provider))), _route(env, auth)
-        if (at := _num(refusals.get(route))) is not None and at < began_at:
+        refusals = _refusals(data.get(provider))
+        if (at := _refused_at(refusals.get(route))) is not None and at < began_at:
             del refusals[route]
 
 
-def forget_refused_credentials(provider: str | None = None) -> None:
-    """The person changed ``provider``'s credentials (every provider's when None). Never raises."""
+def key_fingerprint(value: str) -> str:
+    return hashlib.sha256(value.encode()).hexdigest()
+
+
+def _stored_key_changed(record: dict) -> bool:
+    from brindle import keystore
+
+    key = record.get("stored_key")
+    if not isinstance(key, list) or len(key) != 2 or not all(isinstance(s, str) for s in key):
+        return False
+    if not keystore.prompts_allowed() or os.environ.get(key[0]):
+        return False
     try:
-        if not path().exists():
-            return
+        value = keystore.get_key(key[0])
+    except (keystore.CredentialError, OSError):
+        return False
+    return bool(value) and key_fingerprint(value) != key[1]
+
+
+def _clear_changed_credential(provider: str, route: str, record: dict) -> bool:
+    """Consume the repair only if the refusal we checked still stands."""
+    try:
         with _locked() as data:
-            for key, e in data.items():
-                if isinstance(e, dict) and (provider is None or key == provider or key.startswith(f"{provider}:")):
-                    e.pop("credentials_refused", None)
+            refusals = _refusals(data.get(provider))
+            if refusals.get(route) == record:
+                del refusals[route]
+                return True
+            return route not in refusals
     except OSError:
-        log.warning("brindle: couldn't clear refused credentials", exc_info=True)
+        return False
 
 
 # -- reading -----------------------------------------------------------------------
@@ -218,7 +271,8 @@ def forget_refused_credentials(provider: str | None = None) -> None:
 def credentials_refused(provider: str) -> bool:
     """Whether a refusal still holds on any of ``provider``'s routes."""
     now = _clock()
-    return any(now < (_num(at) or 0) + REFUSED_SECONDS for at in _refusals(_load().get(_key(provider))).values())
+    return any(now < (_refused_at(record) or 0) + REFUSED_SECONDS
+               for record in _refusals(_load().get(provider)).values())
 
 
 def _cap_applies(name: str, model: str | None) -> bool:
@@ -352,7 +406,8 @@ def limited_until(provider: str, model: str | None = None, *, now: float | None 
 
 def check(provider: str, *, model: str | None = None, profile: str | None = None,
           repo_root: str | None = None, env: dict[str, str] | None = None,
-          installed: bool = True, now: float | None = None, auth: str | None = None) -> Health:
+          installed: bool = True, now: float | None = None, auth: str | None = None,
+          config_home: str | None = None) -> Health:
     """Whether ``provider`` (running ``model``, for ``profile``) can take work
     now. ``installed=False`` skips the install and sign-in probe for callers
     that check it themselves."""
@@ -365,14 +420,23 @@ def check(provider: str, *, model: str | None = None, profile: str | None = None
     if installed:
         from brindle import providers
 
-        why = providers.unusable(provider, env)
+        probe_env = {**provider_homes.env_for(provider, config_home), **(env or {})} if config_home else env
+        with (provider_homes.using(provider, config_home) if config_home is not None else nullcontext()):
+            why = providers.unusable(provider, probe_env)
+            signed_out = why and providers.signed_out(provider, probe_env)
         if why:
-            return Health(SIGNED_OUT, None, why) if providers.signed_out(provider, env) \
-                else Health(NOT_INSTALLED, None, why)
+            return Health(SIGNED_OUT if signed_out else NOT_INSTALLED, None, why)
     now = _clock() if now is None else now
-    refused_at = _num(_refusals(_load().get(_key(provider))).get(_route(env, auth)))
+    refusals = _refusals(_load().get(provider))
+    route = credential_route(provider, env, auth, config_home) if refusals else ""
+    record = refusals.get(route)
+    refused_at = _refused_at(record)
     if refused_at is not None and now < refused_at + REFUSED_SECONDS:
-        return Health(REFUSED, refused_at + REFUSED_SECONDS,
-                      f"{quota.NAMES.get(provider, provider)} is out for refused credentials (sign in again)")
+        changed = isinstance(record, dict) and (_stored_key_changed(record) or (
+            record.get("cli_login") is True and _login_changed(
+                provider, _route_home(provider, env or {}, config_home), refused_at)))
+        if not changed or not _clear_changed_credential(provider, route, record):
+            return Health(REFUSED, refused_at + REFUSED_SECONDS,
+                          f"{quota.NAMES.get(provider, provider)} is out for refused credentials (sign in again)")
     health = limit(provider, model, now=now, repo_root=repo_root, env=env, auth=auth)
     return _OK if health.state == CLOSING else health
