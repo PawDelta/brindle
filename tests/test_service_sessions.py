@@ -10,6 +10,7 @@ import pytest
 from typer.testing import CliRunner
 
 from brindle import agents, cli, codemap, doctor, identity_lock, workspaces
+from brindle import sessions
 from brindle.db import Agent
 from brindle.service import sessions as svc
 
@@ -309,12 +310,15 @@ def test_replaced_chat_leaves_its_running_workers_alone(db, repo, monkeypatch):
     for worker in ("busy", "gone"):
         db.add_agent(Agent(worker, ws.id, "developer", "claude", "old", "assign",
                            "processing", f"%{worker}", None, time.time(), time.time()))
+    db.add_agent(Agent("sub", ws.id, "developer", "subagent", "old", "assign",
+                       "processing", "", None, time.time(), time.time()))
     monkeypatch.setattr(agents, "is_alive", lambda a, panes=None: a.id != "gone")
     monkeypatch.setattr(agents, "pane_owners", lambda db_, panes=None, **kw: {"%old": "newer"})
     monkeypatch.setattr(svc.tmux, "agent_panes", lambda: [])
     monkeypatch.setattr(agents, "resume", lambda db_, rid, **kw: [])
     svc.continue_(db, ws, "old")
-    assert [db.get_agent(a).status for a in ("old", "busy", "gone")] == ["paused", "processing", "paused"]
+    assert [db.get_agent(a).status for a in ("old", "busy", "gone", "sub")] == [
+        "paused", "processing", "paused", "paused"]
 
 
 def test_replaced_chat_is_read_again_once_a_resume_under_way_ends(db, repo, monkeypatch):
@@ -333,3 +337,36 @@ def test_replaced_chat_is_read_again_once_a_resume_under_way_ends(db, repo, monk
     monkeypatch.setattr(agents, "resume", lambda db_, rid, **kw: [])
     svc.continue_(db, ws, "old")
     assert db.get_agent("old").status == "idle"
+
+
+@pytest.mark.variant("Another chat mid-resume must not stall or fail this continue")
+def test_replaced_chat_being_resumed_elsewhere_is_skipped(db, repo, monkeypatch):
+    ws = workspaces.adopt_root(db, str(repo))
+    add(db, ws, "old")
+    add(db, ws, "waiting", status="paused")
+
+    @contextlib.contextmanager
+    def resume_lock(root_id, *, wait=True):
+        if root_id == "old":
+            assert not wait
+            raise BlockingIOError
+        yield
+
+    monkeypatch.setattr(agents, "resume_lock", resume_lock)
+    monkeypatch.setattr(agents, "is_alive", lambda a, panes=None: False)
+    monkeypatch.setattr(agents, "pane_owners", lambda db_, panes=None, **kw: {"%old": "newer"})
+    monkeypatch.setattr(svc.tmux, "agent_panes", lambda: [])
+    monkeypatch.setattr(agents, "resume", lambda db_, rid, **kw: [])
+    assert svc.continue_(db, ws).root.id == "waiting"
+    assert db.get_agent("old").status == "idle"
+
+
+def test_an_old_paused_session_with_a_working_worker_is_kept(db, repo, monkeypatch):
+    ws = workspaces.adopt_root(db, str(repo))
+    add(db, ws, "old", status="paused", since=1)
+    db.add_agent(Agent("busy", ws.id, "developer", "claude", "old", "assign",
+                       "processing", "%busy", None, 1.0, 1.0))
+    monkeypatch.setattr(agents, "pane_owners", lambda db_, panes=None, **kw: {"%busy": "busy"})
+    monkeypatch.setattr(agents, "is_alive", lambda a, panes=None: a.id == "busy")
+    assert sessions.drop_expired(db, db.get_agent("old"), ws, time.time()) is False
+    assert db.get_agent("busy")

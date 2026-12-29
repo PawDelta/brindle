@@ -17,6 +17,7 @@ import os
 import threading
 import time
 from concurrent.futures import Future
+from contextlib import ExitStack
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Callable, Iterator
@@ -922,12 +923,16 @@ def _pause_replaced(db: DB, chats: list[Agent]) -> None:
     for chat in chats:
         if not replaced(chat):
             continue
-        # A resume under way may be relaunching it: wait for that, then look again.
-        with agents.resume_lock(chat.id):
+        with ExitStack() as lock:
+            try:    # a resume under way may be relaunching it: that one is its business, not this one's
+                lock.enter_context(agents.resume_lock(chat.id, wait=False))
+            except BlockingIOError:
+                continue
             if not replaced(db.get_agent(chat.id)):
                 continue
+            # A member with no process of its own (a subagent) ended with the chat.
             view.record_stopped(db, [m for m in agents.tree(db, chat.id) if m.id == chat.id or not (
-                in_a_pane(m) or (agents.alive_or_starting(m) and agents.owns_pane(db, m)))])
+                in_a_pane(m) or (agents.runs_process(m) and agents.alive_or_starting(m) and agents.owns_pane(db, m)))])
 
 
 def _check_can_relaunch(db: DB, root_id: str, recovery_env: dict[str, str]) -> None:
