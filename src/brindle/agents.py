@@ -7803,6 +7803,15 @@ class _ReviewerPool:
     compare_writer: bool
     beyond: int | None
 
+    def deferred_claude(self, db: DB, library: str | None, rule: dict) -> set[str]:
+        """Manual saving only moves automatic choices behind other providers."""
+        from brindle import autopilot, routing_rules
+
+        if self.locked or not db.manual_token_saving():
+            return set()
+        explicit = routing_rules.preferences(rule, self.pins)
+        return {n for n in self.names if n not in explicit and autopilot._on_claude(n, library)}
+
 
 def _reviewer_pool(db: DB, ws: Workspace, cfg: RepoConfig, worker: Agent | None, *, profile: str | None = None,
                    preferred_profile: str | None = None, extra: str | None = None,
@@ -7877,7 +7886,8 @@ def _review_choice(db: DB, ws: Workspace, profile: str | None,
     uses it so the supervisor hears the reason once. Past those, the cascade
     (brindle.cascade) goes on to the other built-in reviewers (unless the
     owner pinned the reviewer), ordered by the measured table; the first
-    candidate keeps its place while it can run. A slot's preferred profile is
+    candidate keeps its place while it can run unless manual token saving
+    favors another provider among otherwise equal choices. A slot's preferred profile is
     part of its pool and can be demoted if it uses the first reviewer's model."""
     from brindle import cascade, review_scope, routing_rules
     from brindle.profiles import existing_profiles
@@ -7934,12 +7944,17 @@ def _review_choice(db: DB, ws: Workspace, profile: str | None,
                     "because no different model in the reviewer pool can run.")
         return None
 
-    if why_not(preferred) is None:
+    deferred = candidates.deferred_claude(db, ws.repo_root, rule)
+    if preferred_profile:
+        deferred.discard(preferred_profile)
+    if preferred not in deferred and why_not(preferred) is None:
         return preferred, same_model_note(preferred)
     found = cascade.run("reviewer", pool, why_not, repo_root=ws.repo_root, lead=preferred_profile or preferred,
-                        pinned=candidates.locked, beyond=None if same_model or different_from else candidates.beyond)
-    found.order.sort(key=preference)
-    first = next((errors[n] for n in found.pool if n in errors), None)
+                        pinned=candidates.locked,
+                        beyond=None if deferred or same_model or different_from else candidates.beyond)
+    # If saving found no equally diverse alternative, keep the original lead.
+    found.order.sort(key=lambda n: (preference(n), n in deferred, n in deferred and n != preferred))
+    first = errors.get(preferred)
     if found.first is None:
         if first is None:
             raise AgentError("No reviewer model can run")
@@ -7950,7 +7965,7 @@ def _review_choice(db: DB, ws: Workspace, profile: str | None,
         raise first
     name = found.first
     notes = ([f"Review of {ws.branch}: {first}; reviewing with {name} instead."]
-             if first is not None and found.pool.index(name) > 0 else [])
+             if first is not None else [])
     if note := same_model_note(name):
         notes.append(note)
     return name, " ".join(notes) or None

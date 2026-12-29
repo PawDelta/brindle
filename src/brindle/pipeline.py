@@ -763,6 +763,14 @@ def review_state(db: DB, ws: Workspace, *, head_reader=None, for_person: bool = 
     return f"{'approved' if review.approved else 'changes requested'} at {review.sha[:8]}"
 
 
+def _first_review_profile(db: DB, cfg: RepoConfig, worker: Agent, ws: Workspace, parent_id: str | None) -> str:
+    """Use the same primary slot for dispatch and the pending-check lookup."""
+    preferred = None
+    if not db.manual_token_saving() or cfg.reviewer != "review.claude-sonnet.high" or _repo_pins_reviewer(ws.repo_root):
+        preferred = agents.default_review_profile(cfg, worker, db, ws.repo_root, worker.task, parent_id=parent_id)
+    return agents._review_slot_profile(db, ws, cfg, preferred, parent_id=parent_id)
+
+
 def _start_review(db: DB, cfg: RepoConfig, parent: Agent, worker: Agent, ws: Workspace,
                   result: str, report: float) -> None:
     """Start the review(s) of ``worker``'s reported branch; when no reviewer
@@ -791,8 +799,7 @@ def _start_report_review(db: DB, cfg: RepoConfig, parent: Agent, worker: Agent, 
         approved_slots = set()
         if second:
             approved_slots = _approved_review_slots(db, ws, gates.head(ws))
-            preferred = agents.default_review_profile(cfg, worker, db, ws.repo_root, worker.task, parent_id=parent_id)
-            first = agents._review_slot_profile(db, ws, cfg, preferred, parent_id=parent_id)
+            first = _first_review_profile(db, cfg, worker, ws, parent_id)
             second_reviewer = agents._review_slot_profile(db, ws, cfg, second, parent_id=parent_id,
                                                          different_from=first)
         focus = FAST_PATH_REVIEW if fast_path(db, cfg, worker) else None
@@ -884,9 +891,7 @@ def restart_review(db: DB, worker: Agent, ws: Workspace, since: float) -> bool |
         try:
             second = second_profile(db, cfg, current, ws)
             parent_id = parent.id if parent else None
-            preferred = agents.default_review_profile(cfg, current, db, ws.repo_root, current.task,
-                                                      parent_id=parent_id) if second else None
-            first = agents._review_slot_profile(db, ws, cfg, preferred, parent_id=parent_id) if second else None
+            first = _first_review_profile(db, cfg, current, ws, parent_id) if second else None
             request_key = first or ""
             if first is None and not agents._automatic_review_pool(cfg, first):
                 request_key = agents._review_choice(db, ws, None, cfg, parent_id=parent_id)[0]
@@ -1079,6 +1084,7 @@ def _fallback_reviewer(cfg: RepoConfig, reviewer: Agent,
         return default, f"using {default} (pinned by reviewer config)"
     from brindle import autopilot, pricing, profiles, review_scope
 
+    manual = db is not None and db.manual_token_saving() and not cfg.routing_locked.get("reviewer")
     allow_local = "review.qwen3-coder" in (
         *(canonical(n) for n in cfg.learning_candidates),
         *(canonical(n) for n in cfg.second_review.values()),
@@ -1111,12 +1117,20 @@ def _fallback_reviewer(cfg: RepoConfig, reviewer: Agent,
         order, same_model = review_scope.writer_model_last([item[1] for item in scored], worker, repo_root or "",
                                                            db=db, workspace=ws,
                                                            parent_id=worker.parent_id if worker else None)
+        cheapest = order[0]
+        if manual:
+            order.sort(key=lambda n: (n in same_model, autopilot._on_claude(n, repo_root)))
         best = order[0]
         _, _, tier = next(item for item in scored if item[1] == best)
         info = autopilot.model_cost_info(best, cfg, repo_root)
         if best in same_model:
             return best, f"using {info} (the writer's model; no different reviewer model can run)"
+        if best != cheapest:
+            return best, f"using {info} to save Claude tokens"
         return best, f"using {info} (cheapest available {tier} reviewer tier)"
+    if manual and db is not None and ws is not None:
+        name, why = agents._review_choice(db, ws, None, cfg, parent_id=worker.parent_id if worker else None)
+        return name, why or f"using {name} from the reviewer pool"
     tier = autopilot.profile_weight(default, cfg, repo_root)
     return default, f"using {default} ({tier} reviewer tier; no other reviewer available)"
 
@@ -1296,9 +1310,11 @@ def _other_provider_reviewers(db: DB, cfg: RepoConfig, reviewer: Agent, ws: Work
         return None
 
     found = cascade.run("reviewer", pool, why_not, repo_root=ws.repo_root, pinned=candidates.locked)
-    order = sorted(found.order, key=lambda n: (n in same_model, n in taken))
+    rule = cfg.routing_rules.get("reviewer", {}) if cfg.routing_rules else {}
+    deferred = candidates.deferred_claude(db, ws.repo_root, rule)
+    order = sorted(found.order, key=lambda n: (n in same_model, n in taken, n in deferred))
     if cfg.routing_rules is not False:
-        order = routing_rules.apply_rule("reviewer", cfg.routing_rules.get("reviewer", {}), order, pins=candidates.pins)
+        order = routing_rules.apply_rule("reviewer", rule, order, pins=candidates.pins)
     order.sort(key=dead_model.__contains__)
     reasons = [why for _, why in found.skipped]
     if order and all(n in same_model for n in order):
