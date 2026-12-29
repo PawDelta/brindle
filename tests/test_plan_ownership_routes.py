@@ -250,10 +250,13 @@ LIBRARY_VERSIONS = [*({"version": n, "rev": n + 1, "state": "archived"} for n in
 @pytest.mark.parametrize("returned, review, remote_rev, number", [
     pytest.param(True, {"draft": {"frozen": None}}, 11, 10,
                  id="the sync failed after the freeze, so no number is listed for it"),
-    pytest.param(True, {}, 10, 10, id="no live draft, and the revision's only number was withdrawn"),
+    pytest.param(True, {}, 10, 10, id="no live draft, and the revision's only number was withdrawn",
+                 marks=pytest.mark.variant("the listed number for this revision must not be handed out again")),
     pytest.param(True, {"versions": [{"version": 12, "rev": 11, "state": "asking"}]}, 11, 12,
-                 id="no live draft, and the Library numbers the revision"),
-    pytest.param(False, {}, 9, 7, id="a plan that never left counts its own"),
+                 id="no live draft, and the Library numbers the revision",
+                 marks=pytest.mark.variant("the ask and the candidate must pass the revision to get its number")),
+    pytest.param(False, {}, 9, 7, id="a plan that never left counts its own",
+                 marks=pytest.mark.variant("the Library's list must not renumber a plan that never left")),
 ])
 def test_an_ask_and_its_candidate_take_one_number(db, returned_plan, monkeypatch, returned, review, remote_rev,
                                                   number):
