@@ -148,6 +148,10 @@ def test_manual_saving_moves_unsized_roles_but_not_chosen_models(db, repo, routi
                                            decision=decision)
         return name, decision["agent"]
 
+    if default == "house-dev":
+        shortfall[0], pick.used["claude"] = True, 97
+        assert chosen() == expected
+        shortfall[0], pick.used["claude"] = False, 40
     assert chosen() == (requested or milestone or default, None)
     db.set_manual_token_saving(True)
     assert chosen() == expected

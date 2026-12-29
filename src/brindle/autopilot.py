@@ -1905,8 +1905,7 @@ def choose_profile(db: DB, caller_id: str, repo_root: str, requested: str | None
         # names who, not a model. A named model stays, and so does a default with its own model
         # and prompt: the prompt wouldn't move with it.
         role = routed_agent(name, repo_root) if defer else None
-        if role or (automatic and not (defer and name == cfg.default_agent
-                                       and kind_of(name, repo_root) != "model")):
+        if role or (automatic and (name != cfg.default_agent or kind_of(name, repo_root) != "pinned")):
             low = _saving_forecast(name, repo_root, model_fields(name) if model_fields else None,
                                    time.time()) if saving else None
             if (low and low.state == "shortfall") or (defer and defer(name)):
