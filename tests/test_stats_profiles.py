@@ -1,6 +1,7 @@
 """`brindle cost report`'s per-profile section: finished tasks, merge rate, review rounds, and
 tokens and dollars per merged branch, from seeded routing decisions and history rows."""
 import json
+import time
 
 import pytest
 
@@ -30,10 +31,15 @@ def test_merge_rate_rounds_and_cost_per_merged_branch(db):
     task(db, "a2", "developer", "medium", "merged", rounds=3, output=300_000)       # $3
     task(db, "a3", "developer", "medium", "removed_unmerged", rounds=2, output=900_000)   # not counted
     task(db, "b1", "developer-codex", "heavy", "removed_unmerged")
+    task(db, "c1", "developer-slow", "light", "merged", output=1, ts=time.time() - 600)
+    db.add_history(ROOT, "merge", agent_id="c1", branch="feat/c1")
     db.add_routing_decision(ROOT, task_id="t-live", agent_id="a4", weight="medium",
                             baseline_profile="developer", profile="developer", learned=False)   # unfinished
     stats = cost.report(db, ROOT).stats
-    assert set(stats) == {("developer", "medium"), ("developer-codex", "heavy")}
+    assert set(stats) == {("developer", "medium"), ("developer-codex", "heavy"), ("developer-slow", "light")}
+    slow = stats[("developer-slow", "light")]
+    assert slow.report_seconds == [pytest.approx(600, abs=5)]
+    assert slow.merge_seconds == [pytest.approx(600, abs=5)]
     s = stats[("developer", "medium")]
     assert (s.finished, s.merged, s.unmerged) == (3, 2, 1)
     assert s.merge_rate == pytest.approx(2 / 3)
