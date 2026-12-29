@@ -94,7 +94,8 @@ def test_engine_install(runtime_home, monkeypatch, unsafe):
             archive.addfile(link)
     payload = data.getvalue()
     monkeypatch.setattr(runtime, "_ENGINE_SHA256", _sha(payload))
-    monkeypatch.setattr("urllib.request.urlopen", lambda *a, **kw: Response(payload))
+    monkeypatch.setattr("urllib.request.urlopen",
+                        lambda *a, **kw: Response(payload, headers={"Content-Length": str(len(payload))}))
     if unsafe:
         with pytest.raises(tarfile.FilterError):
             runtime.ensure_engine()
@@ -175,11 +176,11 @@ def test_progress(runtime_home, monkeypatch):
                       events.append)
     assert 2 < len(messages) < 10
     assert "100%" in messages[-1] and "100 B" in messages[-1]
-    *moving, checking = events
+    *moving, checking, installing = events
     received = [event.received for event in moving]
     assert received == sorted(received) and (received[0], received[-1]) == (0, 100) and 10 < len(received) < 50
     assert {(event.phase, event.file, event.total) for event in moving} == {("download", "model", 100)}
-    assert checking == runtime.Progress("verify", "model")
+    assert (checking, installing) == (runtime.Progress("verify", "model"), runtime.Progress("install", "model"))
 
 
 @pytest.mark.variant("A 16 GiB Mac must confirm the smaller download and save routing for the installed 4B model")

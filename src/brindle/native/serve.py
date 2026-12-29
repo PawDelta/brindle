@@ -278,6 +278,36 @@ def llama_memory_reservations() -> tuple[int, int]:
     return total, loading
 
 
+@dataclass(frozen=True)
+class LlamaServer:
+    """A managed server that runs, or may."""
+
+    starting: bool          # it hasn't said yet that it serves its model
+    memory: int | None      # resident bytes, its loaded weights included; None: can't be told
+
+
+def llama_servers() -> dict[str, LlamaServer]:
+    """The managed servers brindle started that run, or may, by model. Raises when
+    that can't be told (OSError, ValueError, SubprocessError, spawn.Busy)."""
+    from brindle import check_share
+    from brindle.native import runner
+
+    records = _record_data(strict=True)
+    pids = _records(strict=True, data=records)
+    ports = {port: model for model, port in runtime.MODEL_PORTS.items()}
+    found = {}
+    processes = None
+    for host, entry, _ in _live_llama_records(records):
+        model = ports[urlparse(host).port]
+        alias = entry.get("alias") if isinstance(entry, dict) else None
+        _, served = runner.llama_status(Endpoint(host + "/v1", alias or model), PROBE_SECONDS)
+        if processes is None:
+            processes = check_share.process_memory()
+        row = processes.get(pids[host][0])
+        found[model] = LlamaServer(served is None, row[2] if row else None)
+    return found
+
+
 def local_servers(repo_root: str | None) -> list[Server]:
     """The loopback endpoints the native profiles point at, one per host."""
     from brindle.native import runner
@@ -661,32 +691,64 @@ def _stop_group(pid: int, birth: str, grace: float) -> bool:
     return True
 
 
-def hosts_in_use(db) -> set[str]:
-    """The local hosts some running brindle session's native profiles use: a
-    session root (a chat) that isn't paused or done and whose window is
-    alive, or that was started too recently to have one yet."""
-    from brindle import agents, tmux
+def _running(agent, panes, now: float) -> bool:
+    """Whether ``agent`` is at work or about to be: not paused or done, and its
+    window alive or too new to have one."""
+    from brindle import agents
+
+    return agent.status not in ("paused", "done") and (
+        agents.is_alive(agent, panes) or now - agent.created_at < START_GRACE)
+
+
+def _on_managed_model(agent) -> str | None:
+    """The managed model a native agent's own profile runs it on."""
+    if agent.provider == "native" and agent.profile in runtime.PROFILES:
+        return agent.profile.split(".", 1)[1]
+    return None
+
+
+class HostsUnknown(ValueError):
+    """Which hosts the running sessions use can't be told."""
+
+
+def _host_users(db) -> dict[str, set[str]]:
+    """Each local host some running brindle session uses, with the agents that
+    hold it: a native agent on a managed model, and each session root (a chat)
+    for the hosts its repo's native profiles point at. Running: not paused or
+    done, and its window alive or too new to have one. Raises HostsUnknown, or
+    TmuxError, when that can't be told."""
+    from brindle import tmux
 
     panes = tmux.list_panes()
     now = time.time()
-    repos: set[str] = set()
-    hosts: set[str] = set()
+    users: dict[str, set[str]] = {}
+    chats: dict[str, set[str]] = {}     # repo -> the session roots in it
     for a in db.list_agents():
-        if a.provider == "native" and a.profile in runtime.PROFILES:
-            if a.status not in ("paused", "done") and (agents.is_alive(a, panes) or now - a.created_at < START_GRACE):
-                hosts.add(_host(llama_base_url(a.profile.split(".", 1)[1])))
-        if a.mode != "interactive" or a.parent_id or a.status in ("paused", "done"):
-            continue
-        if agents.is_alive(a, panes) or now - a.created_at < START_GRACE:
+        if (model := _on_managed_model(a)) and _running(a, panes, now):
+            users.setdefault(_host(llama_base_url(model)), set()).add(a.id)
+        if a.mode == "interactive" and not a.parent_id and _running(a, panes, now):
             ws = db.get_workspace(a.workspace_id)
             if ws:
-                repos.add(ws.repo_root)
-    for repo in repos:
+                chats.setdefault(ws.repo_root, set()).add(a.id)
+    for repo, ids in chats.items():
         try:
-            hosts.update(s.host for s in local_servers(repo))
+            servers = local_servers(repo)
         except (OSError, ValueError):
-            continue
-    return hosts
+            raise HostsUnknown(f"could not read the agents of {repo}") from None
+        for server in servers:
+            users.setdefault(server.host, set()).update(ids)
+    return users
+
+
+def llama_agent_counts(db) -> dict[str, int]:
+    """How many running agents hold each managed model: what a stop is refused for."""
+    users = _host_users(db)
+    return {model: len(users.get(_host(llama_base_url(model)), ())) for model in runtime.MODEL_PORTS}
+
+
+def hosts_in_use(db) -> set[str]:
+    """The local hosts some running brindle session uses (:func:`_host_users`)."""
+    return set(_host_users(db))
 
 
 def stop_unused(db, grace: float = 5.0) -> list[str]:
@@ -697,22 +759,39 @@ def stop_unused(db, grace: float = 5.0) -> list[str]:
     try:
         with filelock.locked(_server_lock(), blocking=False), ExitStack() as locks:
             return _stop_unused(db, grace, locks)
-    except BlockingIOError:
+    except (BlockingIOError, HostsUnknown):     # unknown use: every server stays
         return []
 
 
-def _stop_unused(db, grace: float, locks: ExitStack) -> list[str]:
+def stop_llama(db, host: str, grace: float = 5.0) -> str:
+    """Stop the managed server brindle started at ``host``, on the person's request:
+    what :func:`stop_unused` does, for this one. Returns stopped, not_running,
+    in_use (a running session uses it) or unknown (it can't be told to be ours, or
+    wouldn't stop). BlockingIOError: a model is being loaded or removed."""
+    with filelock.locked(_server_lock()):
+        if host not in _records(strict=True):
+            return "not_running"
+        private_file.make_dir(llama_setup_lock().parent)
+        with filelock.locked(llama_setup_lock(), blocking=False), ExitStack() as locks:
+            stopped = _stop_unused(db, grace, locks, only=host, setup_locked=True)
+        if host in _records(strict=True):
+            return "in_use" if host in hosts_in_use(db) else "unknown"
+        # No line: its process had already ended.
+        return "stopped" if stopped else "not_running"
+
+
+def _stop_unused(db, grace: float, locks: ExitStack, *, only: str | None = None,
+                 setup_locked: bool = False) -> list[str]:
     from brindle import procs
 
     records = _records()
     if not records:
         return []
     in_use = hosts_in_use(db)
-    unknown = (OSError, subprocess.SubprocessError)
+    unknown = (OSError, subprocess.SubprocessError, HostsUnknown)
     lines = []
-    setup_locked = False
     for host, (pid, birth) in list(records.items()):
-        if host in in_use:
+        if host in in_use or only not in (None, host):
             continue
         try:
             llama = is_llama(host)
@@ -745,7 +824,8 @@ def _stop_unused(db, grace: float, locks: ExitStack) -> list[str]:
                 stopped = _stop_group(pid, birth, grace)
                 if stopped:
                     name = "llama-server" if llama else "ollama serve"
-                    lines.append(f"stopped {name} at {host} (pid {pid}): no brindle session uses it")
+                    lines.append(f"stopped {name} at {host} (pid {pid}): "
+                                 + ("no brindle session uses it" if only is None else "asked to"))
                 if llama and procs.alive(pid) and procs.birth_of(pid, steady=True) in (birth, None):
                     continue
             except unknown:

@@ -4,10 +4,12 @@ Two separate things live here:
 
 - a model server the person runs (Ollama, LM Studio, llama.cpp or another URL):
   find it, check it, try a tool call, save it as the person's own native
-  profile with a routing preference per task size, and undo that;
+  profile with a routing preference per task size, and undo that; keep another
+  server's address;
 - brindle's managed llama.cpp runtime: its status and built-in models, setup or
-  one model's download in the background, its settings, the routing pick per task
-  size, and removal (all of it, or one model) as a plan the person confirms.
+  one model's download in the background (and cancel), stopping one model's
+  server, its settings, the routing pick per task size, and removal (all of it,
+  or one model) as a plan the person confirms.
   Each model has its own server and each task size has its own routing pick.
 
 Only the person's own settings choose a server, a file or a flag: a repo's
@@ -27,6 +29,8 @@ import logging
 import os
 import re
 import secrets
+import subprocess
+import sys
 import threading
 from collections.abc import Callable, Iterable, Iterator
 from concurrent.futures import ThreadPoolExecutor
@@ -36,7 +40,8 @@ from pathlib import Path
 from urllib.parse import urlsplit
 
 from brindle import (
-    agents, airgap, config, filelock, local_setup, model_availability, private_file, profiles, worker_models,
+    agents, airgap, config, filelock, local_setup, model_availability, private_file, profiles, providers, spawn,
+    tmux, worker_models,
 )
 from brindle.native import client, manage, route, runtime, serve
 from brindle.pro import team_policy
@@ -62,6 +67,8 @@ class LocalServer:
     base_url: str
     models: tuple[str, ...] = ()
     problem: str | None = None      # why its models couldn't be listed; it may still be running
+    code: str = ""                  # with problem: unreachable | unusable | key_required | airgap | unknown
+    installed: bool | None = None   # find_servers only; None: can't be told
 
 
 def _server_url(url: str, confirmed: bool) -> tuple[str, str]:
@@ -103,20 +110,66 @@ def _server_url(url: str, confirmed: bool) -> tuple[str, str]:
     return base, host
 
 
+# A discovery failure's name, as what a screen tells apart.
+_PROBLEMS = {"unreachable": "unreachable", "timeout": "unreachable", "auth": "key_required", "failed": "unusable"}
+
+
 def _look(name: str, base_url: str) -> LocalServer:
     asked = profiles.Profile(name="", description="", provider="native", prompt="", api="openai", base_url=base_url)
     found = _CHECKER._catalog(asked, dict(os.environ), None, None, None, None)
     if isinstance(found, model_availability.Catalog):
         return LocalServer(name, base_url, tuple(sorted(found.models)))
-    return LocalServer(name, base_url, problem=found.explanation)
+    return LocalServer(name, base_url, problem=found.explanation, code=_PROBLEMS.get(found.code, "unknown"))
+
+
+def _places(name: str) -> list[Path]:
+    """Where the runtime's installer puts it on this platform, apart from PATH."""
+    home, local = Path.home(), os.environ.get("LOCALAPPDATA")
+    if sys.platform == "win32":
+        if not local:
+            raise OSError("LOCALAPPDATA isn't set")
+        return {"Ollama": [Path(local, "Programs", "Ollama", "ollama.exe")],
+                "LM Studio": [Path(local, "Programs", "LM Studio", "LM Studio.exe"),
+                              home / ".lmstudio" / "bin" / "lms.exe"]}.get(name, [])
+    brewed = [Path("/opt/homebrew/bin"), Path("/usr/local/bin")]
+    apps = [Path("/Applications"), home / "Applications"] if sys.platform == "darwin" else []
+    return {"Ollama": [*(folder / "Ollama.app" for folder in apps), *(folder / "ollama" for folder in brewed)],
+            "LM Studio": [*(folder / "LM Studio.app" for folder in apps), home / ".lmstudio" / "bin" / "lms"],
+            "llama.cpp": [folder / "llama-server" for folder in brewed]}[name]
+
+
+def _installed(name: str) -> bool | None:
+    """Whether this runtime is on this machine. False only where its installer
+    has a fixed place and it isn't there. None: it can't be told, as for a
+    llama.cpp someone built, or LM Studio's AppImage."""
+    command = {"Ollama": "ollama", "LM Studio": "lms", "llama.cpp": "llama-server"}[name]
+    if providers.which_cli(command):
+        return True
+    try:
+        for place in _places(name):
+            try:
+                os.stat(place)
+                return True
+            except (FileNotFoundError, NotADirectoryError):
+                continue
+    except (OSError, RuntimeError):     # RuntimeError: no home folder
+        return None
+    fixed = name == "Ollama" or (name == "LM Studio" and sys.platform in ("darwin", "win32"))
+    return False if fixed else None
 
 
 def find_servers() -> list[LocalServer]:
     """What answers on this machine at the usual ports of Ollama, LM Studio and
-    llama.cpp: all three, each with its models or why they couldn't be listed."""
+    llama.cpp: all three, each with its models or why they couldn't be listed,
+    and whether it is installed."""
     places = [(name, f"http://127.0.0.1:{port}/v1") for port, name in route.LOCAL_PORTS.items()]
+
+    def look(place: tuple[str, str]) -> LocalServer:
+        found = _look(*place)
+        return replace(found, installed=True if found.problem is None else _installed(found.name))
+
     with ThreadPoolExecutor(len(places)) as pool:
-        return list(pool.map(lambda place: _look(*place), places))
+        return list(pool.map(look, places))
 
 
 def check_server(url: str, *, confirmed: bool = False) -> LocalServer:
@@ -171,6 +224,7 @@ class SavedModel:
     base_url: str
     model: str
     sizes: tuple[str, ...]      # the task sizes that prefer it
+    context_tokens: int | None = None   # None: the agent's usual context size
 
 
 _PREFIX = "dev.local-"
@@ -181,14 +235,15 @@ _DESCRIPTION = "Implements a small task on a local model (saved in Settings)"
 _MARK = re.compile(r"^# Saved by brindle, unedited: ([0-9a-f]{64})\n", re.M)
 
 
-def _profile(base_url: str, model: str) -> tuple[str, str]:
+def _profile(base_url: str, model: str, context_tokens: int | None = None) -> tuple[str, str]:
     """The name and text of the profile for ``model``. A comment in it holds the rest's
     hash: a file is brindle's to change or delete only while that matches, whatever
     version wrote it. Once edited, it's the person's."""
     slug = re.sub(r"[^a-z0-9]+", "-", model.lower()).strip("-")[:40]
     name = f"{_PREFIX}{slug}-" + agents.revision(f"{base_url}\n{model}")[:8]
     rest = (f"name: {name}\ndescription: {_DESCRIPTION}\n"
-            f"extends: dev.qwen3-coder\napi: openai\nbase_url: {base_url}\nmodel: {model}\n---\n")
+            f"extends: dev.qwen3-coder\napi: openai\nbase_url: {base_url}\nmodel: {model}\n"
+            + (f"context_tokens: {context_tokens}\n" if context_tokens else "") + "---\n")
     mark = agents.revision("---\n" + rest)
     return name, f"---\n# Saved by brindle, unedited: {mark}\n{rest}"
 
@@ -250,21 +305,25 @@ def saved_models() -> list[SavedModel]:
     """The models saved here, for the list and its undo."""
     _settings()     # refused whether or not there is a model to list
     names = sorted(path.stem for path in config.user_profiles_dir().glob(f"{_PREFIX}*.md"))
-    return [SavedModel(name, saved[0].base_url or "", saved[0].model or "", _sizes(name))
+    return [SavedModel(name, saved[0].base_url or "", saved[0].model or "", _sizes(name), saved[0].context_tokens)
             for name in names if (saved := _saved(name)) is not None]
 
 
 def save_model(url: str, model: str, sizes: Iterable[str], *, repo_root: str | None = None,
-               confirmed: bool = False) -> SavedModel:
+               confirmed: bool = False, context_tokens: int | None = None) -> SavedModel:
     """Save ``model`` as the person's own native profile, and prefer it for ``sizes``
     (exactly those: saving again changes them). A size the person already routed
     some other way (a rule, a list or a pick) is refused: that is changed first.
-    While the server is down, tasks go on to the usual models, as for any local one."""
+    ``context_tokens``: the model's context less room for its reply; None keeps
+    what was saved, or the agent's usual size. While the server is down, tasks go
+    on to the usual models, as for any local one."""
     base, _ = _server_url(url, confirmed)
     sizes = tuple(dict.fromkeys(sizes))
     if unknown := [size for size in sizes if size not in config.WEIGHTS]:
         raise ServiceError("invalid", f"Unknown task size {unknown[0]!r}; use {', '.join(config.WEIGHTS)}")
-    name, text = _profile(base, model)
+    if context_tokens is not None and (type(context_tokens) is not int or context_tokens < 1):
+        raise ServiceError("invalid", "The context size must be a positive whole number of tokens.")
+    name, text = _profile(base, model, context_tokens)
     parsed = profiles._parse(text, name) if model.isprintable() else None
     if not model or parsed is None or (parsed.name, parsed.model, parsed.base_url) != (name, model, base):
         raise ServiceError("invalid_model", "This model's name can't be written to an agent file.")
@@ -298,15 +357,19 @@ def save_model(url: str, model: str, sizes: Iterable[str], *, repo_root: str | N
     with _SAVE:
         path = _path(name)
         path.parent.mkdir(parents=True, exist_ok=True)
-        created = False
+        created, replaced = False, None
         try:
             with open(path, "x", encoding="utf-8") as out:
                 created = True
                 out.write(text)
         except FileExistsError:
-            if _saved(name) is None:
+            saved = _saved(name)
+            if saved is None:
                 raise ServiceError("profile_exists", f"You have an agent named {name} that brindle didn't write "
                                                      "or that was edited since. It was kept.", 409) from None
+            if context_tokens is not None and saved[0].context_tokens != context_tokens:
+                private_file.write_text(path, text)
+                replaced = saved[1]
         except OSError:
             if created:
                 path.unlink(missing_ok=True)
@@ -319,8 +382,11 @@ def save_model(url: str, model: str, sizes: Iterable[str], *, repo_root: str | N
             with suppress(OSError, ServiceError):   # unknown routing: a profile it may name is kept
                 if created and not _sizes(name):
                     path.unlink(missing_ok=True)
+                elif replaced is not None:
+                    private_file.write_text(path, replaced)
             raise
-    return SavedModel(name, base, model, _sizes(name))
+        kept = _saved(name)
+    return SavedModel(name, base, model, _sizes(name), kept[0].context_tokens if kept else None)
 
 
 def forget_model(name: str, repo_root: str) -> None:
@@ -366,6 +432,81 @@ def forget_model(name: str, repo_root: str) -> None:
                                else "The agent's file couldn't be removed.", 409) from None
 
 
+# -- another server, kept ----------------------------------------------------------
+
+
+_SERVERS = "local_model_servers"    # the person's own setting: base URLs
+
+
+def _server_list(value: object) -> list[str]:
+    if value is None:
+        return []
+    if not isinstance(value, list) or not all(isinstance(url, str) for url in value):
+        raise ValueError(f"{_SERVERS} in your settings must be a list of addresses")
+    return value
+
+
+def _servers() -> list[str]:
+    with _told():
+        return _server_list(config.user_settings().get(_SERVERS))
+
+
+def save_server(url: str, *, confirmed: bool = False) -> LocalServer:
+    """Look at the server at ``url`` and keep it, if its models can be listed.
+    The result says why not; then nothing was saved."""
+    base, host = _server_url(url, confirmed)
+    found = _look(host, base)
+    if found.problem is None:
+        def add(now: object):
+            urls = _server_list(now)
+            return config.KEEP_SETTING if base in urls else [*urls, base]
+
+        with _SAVE:
+            _update(_SERVERS, add)
+            if base not in _servers():
+                raise ServiceError("not_saved", "The server couldn't be saved.", 409)
+    return found
+
+
+def saved_servers() -> list[LocalServer]:
+    """The kept servers, each looked at now. One that may no longer be contacted
+    (an air gap) is listed with why, and isn't asked."""
+
+    def look(url: str) -> LocalServer | None:
+        try:
+            base, host = _server_url(url, True)     # kept servers were confirmed when saved
+        except ServiceError as e:
+            # An address edited in by hand may hold a password: it is never repeated.
+            return None if e.code == "invalid_url" else LocalServer(urlsplit(url).hostname or "", url,
+                                                                    problem=e.message, code=e.code)
+        return _look(host, base)
+
+    urls = _servers()
+    if not urls:
+        return []
+    with ThreadPoolExecutor(min(len(urls), 8)) as pool:
+        return [server for server in pool.map(look, urls) if server is not None]
+
+
+def forget_server(base_url: str) -> None:
+    """Stop keeping the server listed at ``base_url``. Refused while a saved
+    model is on it: forget those first."""
+
+    def drop(now: object):
+        urls = _server_list(now)
+        if base_url not in urls:
+            return config.KEEP_SETTING
+        return [url for url in urls if url != base_url] or config.DROP_SETTING
+
+    with _SAVE:
+        if names := [saved.profile for saved in saved_models() if saved.base_url == base_url]:
+            raise ServiceError("has_models", "Models from this server are still saved. Remove them first.",
+                               409, profiles=names)
+        _update(_SERVERS, drop)
+        if base_url in _servers():
+            raise ServiceError("not_saved", "The server couldn't be removed.", 409)
+
+
 # -- brindle's own runtime ---------------------------------------------------------
 
 
@@ -381,8 +522,11 @@ class SetupJob:
     file: str | None = None
     received: int = 0
     total: int | None = None
-    code: str = ""              # local_setup.SetupResult's, or internal
+    code: str = ""              # local_setup.SetupResult's, or internal, or cancelled
     reason: str = ""
+    cause: str = ""             # why a download stopped: interrupted | checksum | disk_full | cancelled
+    free: int | None = None     # for code memory, bytes of memory; for disk_full, of disk
+    needed: int | None = None
 
 
 @dataclass(frozen=True)
@@ -423,6 +567,10 @@ class RuntimeModel:
     in_use: bool | None         # a running server was started on it
     sizes: tuple[str, ...]      # the task sizes it can take; none: brindle has no agent for it yet
     assigned: tuple[str, ...] | None    # those the person's pick gives it
+    running: bool | None = None     # its server runs, or may
+    starting: bool | None = None    # it is being set up, or its server is still loading
+    memory: int | None = None       # resident bytes its server holds
+    agents: int | None = None       # running agents that hold it; None too without a database
 
 
 @dataclass(frozen=True)
@@ -434,9 +582,15 @@ class Offer:
     size: int | None            # bytes: the download, or the custom files
 
 
-_LOCK = threading.Lock()        # guards the two below
+_LOCK = threading.Lock()        # guards the three below
 _job: SetupJob | None = None
+_cancelled: str | None = None   # the id of the job the person asked to stop
 _removal: tuple[str, manage.Removal] | None = None
+_UNTOLD = (OSError, ValueError, subprocess.SubprocessError, spawn.Busy, tmux.TmuxError)
+
+
+class _Cancelled(Exception):
+    """Raised from a job's progress report, so no step of it catches this."""
 
 
 def _pick(model: object) -> worker_models.Model | None:
@@ -540,14 +694,31 @@ def runtime_status(repo_root: str | None = None, model: str | None = None) -> Ru
     return RuntimeStatus(offer, refusal, engine, installed, size, removable, running, memory, routing, overrides, _job)
 
 
-def runtime_models() -> list[RuntimeModel]:
-    """Every built-in model, for the list to choose, download and delete from."""
+def runtime_models(db=None) -> list[RuntimeModel]:
+    """Every built-in model, for the list to choose, download and delete from.
+    ``db``: the session database, to count each model's agents."""
     memory_gb = local_setup.machine_memory_gb()
-    found = user = None
+    found = user = servers = counts = None
     with suppress(manage.RuntimeFilesError):
         found = manage.inventory()
     with suppress(OSError, ValueError):
         user = config.user_settings()
+    with suppress(*_UNTOLD):
+        servers = serve.llama_servers()
+    if db is not None:
+        with suppress(*_UNTOLD):
+            counts = serve.llama_agent_counts(db)
+    job = _job
+
+    def facts(name: str) -> dict:
+        setting_up = job is not None and (job.state, job.kind, job.model) == ("running", "setup", name)
+        server = None if servers is None else servers.get(name)
+        return {
+            "running": None if servers is None else server is not None,
+            "starting": True if setting_up else None if servers is None else server is not None and server.starting,
+            "memory": None if servers is None else server.memory if server else 0,
+            "agents": None if counts is None else counts.get(name, 0),
+        }
 
     def assigned(name: str) -> tuple[str, ...] | None:
         pick = _pick(name)
@@ -558,18 +729,42 @@ def runtime_models() -> list[RuntimeModel]:
         name, spec.size, spec.min_memory_gb, spec.min_memory_gb <= memory_gb if memory_gb else None,
         found and found.models[name], found and found.model_size(name),
         None if found is None or found.in_use is None else name in found.in_use,
-        _sizes_of(name), assigned(name)) for name, spec in runtime.MODELS.items()]
-    if user is not None and user.get("local_runtime_model_path") is not None:
-        name = runtime.CUSTOM_MODEL
+        _sizes_of(name), assigned(name), **facts(name)) for name, spec in runtime.MODELS.items()]
+    name = runtime.CUSTOM_MODEL
+    chosen = user is not None and user.get("local_runtime_model_path") is not None
+    if chosen or (servers and name in servers):     # a running one is listed to be stopped
         custom_size = None
-        with suppress(ValueError):
-            custom_size = runtime.selection(name, user).size
+        if chosen:
+            with suppress(ValueError):
+                custom_size = runtime.selection(name, user).size
         models.append(RuntimeModel(
             name, custom_size or 0, 0, custom_size < memory_gb * 2**30 if custom_size and memory_gb else None,
             found and found.engine and bool(custom_size), custom_size,
             None if found is None or found.in_use is None else name in found.in_use,
-            _sizes_of(name), assigned(name)))
+            _sizes_of(name), assigned(name), **facts(name)))
     return models
+
+
+def stop_model(db, model: str) -> bool:
+    """Stop the server brindle started for one model, freeing its memory. False:
+    none was running. Refused while a running session uses it. Works whatever the
+    settings or the policy say, as cleanup does."""
+    if model not in runtime.MODEL_PORTS:
+        raise ServiceError("unknown_model", "brindle has no local model of this name.", 404)
+    if _job is not None and (_job.state, _job.kind, _job.model) == ("running", "setup", model):
+        raise ServiceError("busy", "This model is still starting.", 409)
+    try:
+        outcome = serve.stop_llama(db, serve.llama_base_url(model).removesuffix("/v1"))
+        if outcome == "in_use":
+            raise ServiceError("in_use", "A running session uses this model. Pause or close it first.", 409,
+                               agents=serve.llama_agent_counts(db).get(model, 0))
+    except BlockingIOError:
+        raise ServiceError("busy", "A local model is being loaded or removed. Try again once it has.", 409) from None
+    except _UNTOLD:
+        raise ServiceError("unreadable", "Could not tell what is running, so nothing was stopped.", 409) from None
+    if outcome == "unknown":
+        raise ServiceError("not_stopped", "brindle couldn't stop this model's server.", 409)
+    return outcome == "stopped"
 
 
 # The person's settings for the runtime, by the name the app uses. A repo may set
@@ -699,33 +894,69 @@ def _start(kind: str, model: str, run: Callable[[runtime.OnProgress], local_setu
             return running
         _job = job = SetupJob(secrets.token_hex(8), model, kind)
 
-    def update(**fields) -> None:
+    def keep(**fields) -> None:
         global _job
         nonlocal job
         _job = job = replace(job, **fields)
+
+    def tell() -> None:
         if on_change is not None:
             try:
                 on_change(job)
             except Exception:  # noqa: BLE001 - a listener's failure must not stop the download
                 log.exception("local runtime setup: progress wasn't delivered")
 
+    def report(p: runtime.Progress) -> None:
+        with _LOCK:     # with cancel_job: it sees the launch, or this sees its request
+            if _cancelled == job.id:
+                raise _Cancelled
+            keep(phase=p.phase, file=p.file, received=p.received, total=p.total)
+        tell()
+
+    def finish(state: str, **outcome) -> None:
+        with _LOCK:     # with cancel_job: a cancel it accepted decides how a job that didn't succeed ends
+            if state != "done" and _cancelled == job.id:
+                outcome = {"code": "cancelled", "cause": "cancelled",
+                           "reason": "Stopped at your request. What was downloaded is kept."}
+            keep(state=state, **outcome)
+        tell()
+
     def work() -> None:
         try:
-            result = run(lambda p: update(phase=p.phase, file=p.file, received=p.received, total=p.total))
+            result = run(report)
+        except _Cancelled:
+            finish("failed")
+            return
         except Exception:  # noqa: BLE001 - every failure is the job's result
             log.exception("local runtime setup failed")
-            update(state="failed", code="internal", reason="Setup stopped on an unexpected error.")
+            finish("failed", code="internal", reason="Setup stopped on an unexpected error.")
             return
         if result:
-            update(state="done")
+            finish("done")
         else:
-            update(state="failed", code=result.code, reason=result.reason)
+            finish("failed", code=result.code, reason=result.reason, cause=result.cause,
+                   free=result.free, needed=result.needed)
 
     try:
         background(work)
     except BaseException:
-        update(state="failed", code="internal", reason="Setup couldn't start.")
+        finish("failed", code="internal", reason="Setup couldn't start.")
         raise
+    return job
+
+
+def cancel_job(job_id: str) -> SetupJob:
+    """Ask the running download or setup to stop. Once accepted, it ends as failed
+    with code cancelled, keeping what was downloaded."""
+    global _cancelled
+    with _LOCK:
+        job = _job
+        if job is None or job.id != job_id or job.state != "running":
+            raise ServiceError("changed", "That download has already ended.", 409)
+        # From these reports on, what was asked for is being put in place.
+        if job.phase in ("install", "launch"):
+            raise ServiceError("not_cancellable", "This step can't be stopped. It will finish shortly.", 409)
+        _cancelled = job_id
     return job
 
 
