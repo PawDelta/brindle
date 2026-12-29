@@ -47,6 +47,7 @@ def run(store, days=7, platform=None):
     return read_analytics(store, today - timedelta(days=days - 1), today, platform, now=Clock().now())
 
 
+@pytest.mark.variant("a measure nothing collected stays null, not zero")
 def test_analytics_puts_each_post_in_its_period_and_leaves_unknown_measures_null(media_store):  # noqa: F811
     post(media_store, "now", day_at(1), impressions=120, likes=4)
     post(media_store, "before", day_at(9), platform=Platform.BLUESKY)     # no impressions on Bluesky, no likes
@@ -90,6 +91,7 @@ def test_analytics_unknown_range_or_bad_dates_are_refused(api):  # noqa: F811
         assert api("GET", f"/v1/media/analytics?from={edge}&to={edge}").status_code == 400
 
 
+@pytest.mark.variant("a revoked source's title is not shown")
 def test_analytics_falls_back_to_the_post_title_after_revocation(media_store):  # noqa: F811
     add_story(media_store, "story", "SQLite backups are faster")
     add_topic(media_store, LOCAL_TEAM_ID)
