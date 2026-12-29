@@ -137,6 +137,7 @@ def test_a_related_question_gets_the_earlier_answer_and_raises_no_card(db, repo,
         assert "SQLite, one file is simpler" in card.detail and "shared by two machines" in card.detail
 
 
+@pytest.mark.variant("an attachment makes a visual answer incomplete and supersedes an older answer")
 def test_visual_answer_with_attachment_supersedes_earlier_answer(db, repo, monkeypatch, session):
     boss = session("boss")
     assert mcp_server.need_user(QUESTION, choice=True).startswith("Noted")
