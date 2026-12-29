@@ -226,13 +226,14 @@ def _save_draft(store: MediaStore, event: Event, text: str, now: datetime) -> in
         if not store.switched_on():
             return 0
         stamp = now.isoformat()
+        sources = json.loads(row["details_json"]).get("sourceItemIds", []) if launch else []
         changed = conn.execute(
             """INSERT INTO media_drafts (id, account_id, platform, kind, text, stakes, state,
-                   content_hash, target, created_at, updated_at)
-               SELECT ?, id, platform, ?, ?, 'high', 'awaiting_approval', ?, ?, ?, ?
+                   content_hash, target, created_at, updated_at, source_item_ids_json, person_hash)
+               SELECT ?, id, platform, ?, ?, 'high', 'awaiting_approval', ?, ?, ?, ?, ?, ?
                FROM media_accounts WHERE id = ? AND paused = 0 ON CONFLICT(id) DO NOTHING""",
             (draft_id, kind.value, text, drafts.content_hash(text), None if launch else row["external_id"],
-             stamp, stamp, row["account_id"]),
+             stamp, stamp, json.dumps(sources), drafts.content_hash(text) if sources else None, row["account_id"]),
         ).rowcount
         if not changed:
             return 0

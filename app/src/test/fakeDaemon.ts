@@ -3464,6 +3464,8 @@ export class FakeDaemon {
   /* What the post editor reads and asks for: the engine's rules (empty keeps the editor's own), and its rewrites. */
   mediaNetworks: Record<string, unknown> = {};
   mediaAsk: ((text: string, request: string) => string) | null = null;
+  mediaSourceDraft: ((id: string) => string) | null = null;
+  mediaUnposted = [{ id: "item-blog", sourceId: "blog", sourceName: "Blog", title: "A blog post", date: "2026-12-14", reason: null as string | null }];
   mediaAsks: { text: string; request: string; platform?: string }[] = [];
   /* Each save the calendar took, as the editor sent it. */
   mediaCalendarWrites: { method: string; input: CalendarDraftInput }[] = [];
@@ -3838,6 +3840,9 @@ export class FakeDaemon {
       if (slots.length !== input.slots.length || (input.status === "scheduled" && !slots.length && !input.email)) {
         return error("invalid", "Invalid account slots", 400);
       }
+      if (!existing && input.unposted && posts.some((post) => post.sourceItemIds?.some((item) => input.sourceItemIds?.includes(item)))) {
+        return error("conflict", "There is already a post, draft or email about this.", 409);
+      }
       const generated = previewText(input.text, input.openings, input.opening, input.customOpening);
       const fallback = slots.map(({ platform }) => input.edits?.[platform] ?? generated).find((text) => text.trim())
         ?? (generated || Object.values(input.edits ?? {}).find((text) => text.trim()));
@@ -3849,6 +3854,8 @@ export class FakeDaemon {
         revision: (existing?.revision ?? 0) + 1, accountSlots: input.slots,
         media: input.media?.length ? input.media : undefined, postTitle: input.postTitle || undefined,
         thread: input.thread?.length ? input.thread : undefined, wants: input.wants,
+        sourceItemIds: input.sourceItemIds ?? existing?.sourceItemIds,
+        sourceRules: existing?.sourceRules ?? input.sourceRules,
       };
       if (input.status === "scheduled" && input.email) {
         if (!post.email || post.email.id !== input.email.id || post.email.revision !== input.email.revision) {
@@ -3867,6 +3874,17 @@ export class FakeDaemon {
       this.mediaFiles.push(file);
       const kind = file.type.startsWith("video/") ? "video" : "image";
       return json({ url: `brindle-file:${this.mediaFiles.length}.${kind === "video" ? "mp4" : "png"}`, kind });
+    }
+    if (method === "GET" && path === "/media/composer/unposted") return json({ items: this.mediaUnposted.filter(
+      (item) => !this.mediaCalendar.posts.some((post) => post.sourceItemIds?.includes(item.id)),
+    ) });
+    if (method === "POST" && /^\/media\/sources\/[^/]+\/draft$/.test(path)) {
+      if (!this.mediaOn) return error("conflict", "Media is off", 409);
+      const id = decodeURIComponent(path.split("/")[3]);
+      const item = typeof body.itemId === "string" ? body.itemId : `item-${id}`;
+      return this.mediaSourceDraft
+        ? json({ text: this.mediaSourceDraft(id), sourceItemIds: [item], sourceRules: { [item]: null } })
+        : error("unavailable", "Media could not draft from that just now", 503);
     }
     if (method === "POST" && path === "/media/composer/ask") {
       if (!this.mediaOn) return error("conflict", "Media is off", 409);
