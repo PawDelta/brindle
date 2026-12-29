@@ -236,3 +236,15 @@ def test_continue_does_not_merge_under_a_chat_it_will_not_relaunch(db, repo, mon
     monkeypatch.setattr(svc, "pull_main", lambda db_, home: pulled.append(home.id) or [])
     svc.continue_(db, ws, "near")
     assert pulled == []
+
+
+def test_continue_merges_for_a_paused_chat_it_will_relaunch(db, repo, monkeypatch):
+    ws = workspaces.adopt_root(db, str(repo))
+    add(db, ws, "nearby", status="paused")
+    pulled = []
+    monkeypatch.setattr(agents, "is_alive", lambda a, panes=None: True)
+    monkeypatch.setattr(agents, "pane_owners", lambda db_, panes=None, **kw: {"%nearby": "newer"})
+    monkeypatch.setattr(agents, "resume", lambda *a, **kw: [])
+    monkeypatch.setattr(svc, "pull_main", lambda db_, home: pulled.append(home.id) or [])
+    svc.continue_(db, ws, "near")
+    assert pulled == [ws.id]
