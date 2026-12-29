@@ -240,7 +240,7 @@ def docs_with_unsent(db: DB) -> list[str]:
 
 
 def _rebuild(db: DB, doc_id: str, snapshot: bytes, peer: int | None, carry: bool,
-             supervisor: int | None = None) -> None:
+             supervisor: int | None = None, *, from_seed: bool = False) -> None:
     """The replica becomes the relay's draft, written under ``peer`` (None:
     a reader's, which writes nothing) and the supervisor's under
     ``supervisor``; with ``carry``, what changed here since the base re-typed
@@ -249,6 +249,10 @@ def _rebuild(db: DB, doc_id: str, snapshot: bytes, peer: int | None, carry: bool
     commits meanwhile lands before (and is carried) or after (and is
     re-typed onto the new replica: DraftReplica.apply_remote)."""
     def make(c: sqlite3.Connection, current: SharedDoc | None) -> SharedDoc:
+        if from_seed:
+            link = _link(c, doc_id)
+            if current is None or current.peer_id != peer or link is None or link["relay_version"] is not None:
+                raise RuntimeError("the draft changed while opening it")
         doc = SharedDoc.load(snapshot)
         if peer is not None:
             # The number's earlier changes are the relay's, all in the snapshot: only now may it write.
@@ -375,6 +379,14 @@ def _acked(db: DB, doc_id: str, version: bytes) -> None:
 
 def refresh_draft(db: DB, doc_id: str, snapshot: bytes) -> None:
     """Import a Library snapshot and its acknowledgement as one change."""
+    row = _link(db, doc_id)
+    if row is not None and row["relay_version"] is None:
+        # A window seeded the same words under independent IDs before its
+        # first join. Carry only what changed here, as on that first join.
+        replica = _replica(db, doc_id)
+        if replica is not None:
+            _rebuild(db, doc_id, snapshot, replica.peer_id, carry=True, from_seed=True)
+        return
     with db.tx() as c:
         replica = _replica(db, doc_id)
         if replica is None:
