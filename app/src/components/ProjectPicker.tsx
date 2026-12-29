@@ -210,6 +210,9 @@ function Picker({ client, pickFolder, onPicked, offerGithub = false, openUrl, on
     {openProblems}
   </section>;
 
+  // One GitHub card at a time: the failed clone's wins over the form's own.
+  const recovering = !!failureCard && !ready && ((githubFailure && failureCard === cloning.current) || gh.busy || !!gh.choosing || !!gh.error);
+
   return (
     <div className="flex flex-col gap-s2" data-testid="project-picker">
       {offerGithub && !skipped && gh.conn !== null && !ready && (
@@ -267,7 +270,11 @@ function Picker({ client, pickFolder, onPicked, offerGithub = false, openUrl, on
                 {gh.conn !== null && !ready && (
                   <p className="mt-1 text-xs text-ink-3">
                     A private GitHub repo?{" "}
-                    <button type="button" className="text-ink-2 underline decoration-line-strong underline-offset-2 hover:text-ink" onClick={() => setAskGithub(true)}>
+                    <button type="button" className="text-ink-2 underline decoration-line-strong underline-offset-2 hover:text-ink" onClick={() => {
+                      // One card only: an idle leftover from a failed clone would join this one mid sign-in.
+                      if (!(githubFailure && failureCard === cloning.current) && !gh.busy && !gh.choosing && !gh.error) setFailureCard(null);
+                      setAskGithub(true);
+                    }}>
                       Connect GitHub
                     </button>{" "}
                     first, or clone and we'll ask if it's needed.
@@ -362,8 +369,27 @@ function Picker({ client, pickFolder, onPicked, offerGithub = false, openUrl, on
         </form>
       </div>
       )}
-      {askGithub && !ready && (
-        <GithubConnectCard gh={gh} openUrl={openUrl} skipLabel="Not now" onSkip={() => setAskGithub(false)} onConnected={() => setAskGithub(false)} />
+      {/* One element for the form's card and a failed clone's, so a half-done sign-in survives the change.
+          The failed clone's shows for its own failure, and past it while a sign-in still has something to say. */}
+      {((askGithub && !ready) || recovering) && (
+        <GithubConnectCard
+          gh={gh}
+          openUrl={openUrl}
+          skipLabel="Not now"
+          onSkip={() => {
+            setFailureCard(null);
+            setAskGithub(false);
+          }}
+          onConnected={(() => {
+            const at = recovering && githubFailure && failureCard === cloning.current ? generation.current : null;
+            return () => {
+              setFailureCard(null);
+              setAskGithub(false);
+              // Dismissed, retried or replaced by another operation while connecting: no clone of the old failure.
+              if (at !== null && generation.current === at) clone();
+            };
+          })()}
+        />
       )}
       {missing !== null && (
         <div className={`${card} flex flex-col items-start gap-s1 p-s2`} role="alert" data-testid="developer-tools-missing">
@@ -413,23 +439,6 @@ function Picker({ client, pickFolder, onPicked, offerGithub = false, openUrl, on
               </button>
             )
           }
-        />
-      )}
-      {/* Shown for its own failed clone, and past it while a sign-in still has something to say. */}
-      {failureCard && !ready && ((githubFailure && failureCard === cloning.current) || gh.busy || gh.choosing || gh.error) && (
-        <GithubConnectCard
-          gh={gh}
-          openUrl={openUrl}
-          skipLabel="Not now"
-          onSkip={() => setFailureCard(null)}
-          onConnected={(() => {
-            const at = githubFailure && failureCard === cloning.current ? generation.current : null;
-            return () => {
-              setFailureCard(null);
-              // Dismissed, retried or replaced by another operation while connecting: no clone of the old failure.
-              if (generation.current === at) clone();
-            };
-          })()}
         />
       )}
     </div>
