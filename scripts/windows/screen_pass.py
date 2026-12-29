@@ -358,7 +358,7 @@ class Pass:
 
     def settings(self, page, app: str) -> None:
         side = page.get_by_test_id("sidebar")
-        loaded = {"Agents": "Task size", "General": "Your settings", "Workers & providers": "Connection details"}
+        loaded = {"Agents": "Task size", "General": "Your settings", "Workers & providers": "Coding tools"}
 
         def open_rail():
             page.goto(app)

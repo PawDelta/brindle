@@ -273,7 +273,7 @@ export function InboxScreen({ client, refresh, onOpen, onNavigate, session = nul
         requests={new Map(inbox.filter((i) => i.permission?.via === "hook").map((i) => [seenKey(i), i]))}
         onOpenSession={onOpen && ((ask) => onOpen(ask.root_id, ask.repo, ask.root_id))} />;
       return <PermissionItemCard item={item} actions={actions} who={ctx.who(item) ?? "An agent"} isRoot={!!item.agent_id && item.agent_id === rootFor(item)} onGo={ctx.goTo(item)}
-        sessionTitle={ctx.sessionTitle(item)} repoName={ctx.repoName(item)} onOpenSession={ctx.goTo({ ...item, agent_id: rootFor(item) })} />;
+        onOpenSession={ctx.goTo({ ...item, agent_id: rootFor(item) })} />;
     },
   };
 

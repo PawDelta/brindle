@@ -36,7 +36,7 @@ import { displayName, teammateSub } from "../Session/Visuals/PlanCards";
 import { isBrindleAuthor } from "../Session/Visuals/Mentions";
 import { describeItem, dismissible, inboxLine, isPlan, itemDecision, itemKey, kindLabel, loginProvider, opensVisual, permissionLine, seenAt, seenKey, OWNERSHIP_KINDS, PLAN_CARD_KINDS, REVIEW_KINDS } from "./items";
 import {
-  TABS, TABS_FROM, activeRows, ageOf, clearRow, isChatOnly, isOwnNextStep, isStopped, laterRows, laterTimes, onTriage, putBack, recordDone, rowSig, setAside, signoffSig,
+  TABS, TABS_FROM, activeRows, ageOf, clearRow, isChatOnly, isDocToReview, isOwnNextStep, isStopped, laterRows, laterTimes, onTriage, putBack, recordDone, rowSig, setAside, signoffSig,
   teamKeys, triageState, unread, type DoneEntry, type Part, type Row,
 } from "./queue";
 import { MediaBatch } from "./MediaBatch";
@@ -429,16 +429,6 @@ function aboutOf(row: Row, ctx: QueueContext): ReactNode[] {
   }
 }
 
-/* The context the two lines leave out, on the opened row. */
-function contextOf(row: Row, ctx: QueueContext): ReactNode[] {
-  const item = row.items[0];
-  const session = ctx.sessionTitle(item);
-  const branch = ctx.branch(item);
-  const who = ctx.who(item);
-  return [ctx.repoName(item), item.session_goal !== session && item.session_goal, who && <b>{who}</b>,
-    !menuQuestion(item) && branch && <span className="mono">{branch}</span>, item.worker_task];
-}
-
 export function InboxQueue({ items, synced, fresh, actions, client, refresh, ctx, workRequest, place, scrollRef, visit }: InboxQueueProps) {
   const store = useStore();
   const chat = useAppState((s) => s.chat);
@@ -604,7 +594,7 @@ export function InboxQueue({ items, synced, fresh, actions, client, refresh, ctx
   }
   const anyChat = [...waitRows, ...teamRows].some((r) => r.items.some((i) => i.chat));
   const fyi = [...waitRows, ...teamRows].filter((row) => ["pr_opened", "idle_stopped", "provider_switch_back", "provider_update"].includes(row.kind));
-  const docs = waitRows.filter((row) => row.kind === "visual" && !(row.items[0].visual_has_choice ?? row.items[0].reason === "asks you to choose") && row.items[0].reason === "visual is ready")
+  const docs = waitRows.filter(isDocToReview)
     .sort((a, b) => seenAt(b.items[0]) - seenAt(a.items[0]));
   const waitingRows = waitRows.filter((row) => sectionOf(row) === "wait" && !docs.includes(row) && !fyi.includes(row));
   const newsRows = teamRows.filter((row) => sectionOf(row) === "team" && !fyi.includes(row));
@@ -852,7 +842,12 @@ export function InboxQueue({ items, synced, fresh, actions, client, refresh, ctx
       const el = openRowElement();
       const box = el?.querySelector("textarea");
       if (box) box.focus();
-      else el?.querySelector<HTMLElement>("[data-primary], [data-primary-wrap] button")?.click();
+      else {
+        // A row with nothing of its own to do opens its session.
+        (el?.querySelector<HTMLElement>("[data-primary], [data-primary-wrap] button")
+          ?? (el?.querySelector(".iq-acts:not(.iq-triage) button, .iq-answers button") ? null
+            : el?.querySelector<HTMLElement>("[data-testid=open-session]")))?.click();
+      }
     } else {
       return;
     }
@@ -1004,7 +999,7 @@ export function InboxQueue({ items, synced, fresh, actions, client, refresh, ctx
                     ? <InboxPreview client={client} id={item.visual_id} rev={item.visual_rev} />
                     : <span className="iq-doc-art" aria-hidden="true"><FileIcon /></span>}
                   <span className="iq-t">{item.detail || kindLabel(item)}</span>
-                  <span className="iq-m">Design{ctx.sessionTitle(item) && ` · ${ctx.sessionTitle(item)}`} <span>{ageOf(Date.now() - seenAt(item))}</span></span>
+                  <span className="iq-m"><span>Design{ctx.sessionTitle(item) && ` · ${ctx.sessionTitle(item)}`}</span> <span>{ageOf(Date.now() - seenAt(item))}</span></span>
                 </button>
                 <div className="iq-doc-actions">
                   <button type="button" className="btn btn-quiet text-xs" disabled={actions.busy.has(itemKey(item))} onClick={() => done(row)}>Done</button>
@@ -1291,10 +1286,9 @@ function goOf({ row, ctx, actions, settle, markRead, refresh, client }: RowProps
       if (!opensVisual(item)) return null;
       if (isPlan(item) || PLAN_CARD_KINDS.includes(item.kind)) return ctx.goTo(item) ? null : btn("Open plan", undefined);
       return btn("Open visual", ctx.goTo(item));
-    case "org_blocked":
-      return null;
     default:
-      return ctx.goTo(item) ? btn("Open session", ctx.goTo(item)) : null;
+      // Its way to the session is the row's text link (ItemLinks).
+      return null;
   }
 }
 
@@ -1312,14 +1306,14 @@ function RowBody(props: RowProps & { title: string }) {
     } : undefined;
   const primaryLink = OWNERSHIP_KINDS.includes(row.kind) || ["doc", "signed_off", "changes_requested"].includes(row.kind)
     || (opensVisual(item) && (isPlan(item) || PLAN_CARD_KINDS.includes(row.kind)));
+  const sessions = linkedSessions(row.items, ctx);
   return (
     <div className="iq-body" data-testid="row-body">
-      {promptRow(row) && <div className="iq-facts">{joined(contextOf(row, ctx))}</div>}
       {row.kind === "permission" ? ctx.permission(row) : <>
       {row.kind === "question" && itemDetail(item, titleOf(row))}
-      <ItemLinks item={item} ctx={ctx} primary={primaryLink} showDocument={row.kind !== "org_notice" && row.kind !== "review_requested"} onOpenDocument={planLink} />
-      {linkedSessions(row.items, ctx).filter((i) => ctx.sessionRoot(i) !== ctx.sessionRoot(item))
-        .map((i) => <ItemLinks key={ctx.sessionRoot(i)} item={i} ctx={ctx} showDocument={false} />)}
+      <ItemLinks item={item} ctx={ctx} named={sessions.length > 1} primary={primaryLink} showDocument={row.kind !== "org_notice" && row.kind !== "review_requested"} onOpenDocument={planLink} />
+      {sessions.filter((i) => ctx.sessionRoot(i) !== ctx.sessionRoot(item))
+        .map((i) => <ItemLinks key={ctx.sessionRoot(i)} item={i} ctx={ctx} named showDocument={false} />)}
       {row.kind === "question" && <RelatedInfo results={row.items[0].related ?? undefined} onNavigate={ctx.onNavigate} />}
       <RowContents {...props} />
       </>}
@@ -1451,11 +1445,11 @@ function RowContents(props: RowProps & { title: string }) {
   return (
     <>
       {detail && <div className="text-[13px] leading-[1.55] text-ink-2">{detail}</div>}
-      <div className="iq-acts">
+      {(controls || primary) && <div className="iq-acts">
         {controls}
         {primary && <span data-primary-wrap>{primary}</span>}
         {triage}
-      </div>
+      </div>}
     </>
   );
 }
