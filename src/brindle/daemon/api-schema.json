@@ -12927,6 +12927,18 @@
           "default": null,
           "title": "Section"
         },
+        "session_goal": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Session Goal"
+        },
         "session_repo": {
           "anyOf": [
             {
@@ -13137,6 +13149,30 @@
             }
           ],
           "default": null
+        },
+        "worker_name": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Worker Name"
+        },
+        "worker_task": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Worker Task"
         },
         "workspace_id": {
           "anyOf": [

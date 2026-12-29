@@ -314,9 +314,9 @@ def classify(provider: str, screen: str, brief: str = "") -> Prompt | None:
 # -- words ----------------------------------------------------------------------------------
 
 
-def _one_line(text: str, width: int = 300) -> str:
+def _one_line(text: str, width: int | None = 300) -> str:
     text = " ".join(prompt_answer.redact(text).split())
-    return text if len(text) <= width else text[: width - 1] + "…"
+    return text if width is None or len(text) <= width else text[: width - 1] + "…"
 
 
 def who(db: DB, agent: Agent) -> str:
@@ -332,17 +332,17 @@ def sentence(db: DB, agent: Agent, prompt: Prompt) -> str:
 
 def predicate(prompt: Prompt) -> str:
     """``sentence`` after who asks: what the app shows beside the worker's name."""
-    why = _one_line(prompt.reason).rstrip(".?!")
+    why = _one_line(prompt.reason, None).rstrip(".?!")
     because = f", saying “{why}”" if why else ""
     if prompt.kind == "permission":
         if not prompt.target:
             return "is waiting on a permission prompt brindle can't read; open its terminal to see what it asks."
         verb = {"run": "run", "edit": "edit", "reach": "reach"}.get(prompt.action, "use")
         where = " outside its sandbox" if prompt.sandbox else ""
-        return f"wants to {verb} {_one_line(prompt.target)}{where}{because}."
+        return f"wants to {verb} {_one_line(prompt.target, None)}{where}{because}."
     if prompt.kind == "trust":
         return "is asking whether to trust a folder, which brindle never answers for a running worker."
-    question = _one_line(prompt.question).rstrip(".:")
+    question = _one_line(prompt.question, None).rstrip(".:")
     if not question:
         return "is waiting on a prompt brindle can't read; open its terminal to see it."
     choices = ", ".join(_one_line(t, 60) for _, t, _ in prompt.options[:6])

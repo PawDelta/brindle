@@ -452,7 +452,7 @@ def _dismiss_key(item: InboxItemDTO, *, legacy: bool = False) -> str:
         return json.dumps([item.kind, item.root_id, waiting.plan, waiting.version])
     data = item.to_json()
     for k in ("decision_count", "from_name", "file_count", "checks_state", "access_role", "share_role", "pr_head_sha",
-              "session_title", "session_repo",
+              "session_title", "session_repo", "session_goal", "worker_name", "worker_task",
               "visual_kind", "visual_rev", "preflight", "plan_version", "plan_writing", "product", "media_stories", "media_offer",
               "related", "waiting_approval", "created_at", "set_aside", "set_aside_until", "set_aside_note"):
         data.pop(k, None)  # enrichment preserves existing dismissal keys
@@ -477,8 +477,8 @@ def _dismiss_key(item: InboxItemDTO, *, legacy: bool = False) -> str:
     if item.kind not in inbox_team.NEW_KINDS and not (item.kind == inbox_team.CHANGES and item.item_key):
         for k in ("from_person", "item_key", "thread_id", "excerpt", "signoff"):
             data.pop(k, None)
-    if item.kind == "question":
-        data["detail"] = None       # its words came later; request_id tells one question from the next
+    if item.kind == "question" or (item.kind == "waiting" and item.agent_id == item.root_id):
+        data["detail"] = None       # its words came later; request_id tells one occurrence from the next
     return hashlib.sha256(json.dumps(data, sort_keys=True).encode()).hexdigest()
 
 
@@ -591,6 +591,8 @@ def items(db: DB, repo_root: str | None, panes: dict[str, bool] | None = None,
 
     out: list[InboxItemDTO] = provider_updates.inbox_items(db)
     shown: set[str] = set()
+    questions: dict[str, tuple[str, str, str]] = {}
+    pane_questions: dict[str, worker_prompts.Prompt] = {}
     occurrences = {r["source"]: r["generation"] for r in db.conn.execute("SELECT source, generation FROM inbox_occurrences")}
     if snapshot_rows is None:
         snapshot_rows = view.snapshot(db, repo_root, panes=panes, known_git=known_git)
@@ -610,7 +612,8 @@ def items(db: DB, repo_root: str | None, panes: dict[str, bool] | None = None,
             reason = needs_you(a, ws)
             # A request the hook holds is pending whatever the screen shows meanwhile.
             drop_orphan_requests(db, row)   # whatever the agent's status: a cancelled call's row
-            pending = pending_permissions(db, row) if a["status"] == "waiting" or HOLDS.of_agent(row.id) else []
+            pending = (pending_permissions(db, row, pane_questions=pane_questions)
+                       if a["status"] == "waiting" or HOLDS.of_agent(row.id) else [])
             asking = [p for p in pending if _answerable(row, p)]
             out += [InboxItemDTO(kind="permission", reason="asks permission", detail=p.request.summary() if p.request
                                  else None, permission=p.dto, **link) if p.via != "pane"
@@ -636,11 +639,16 @@ def items(db: DB, repo_root: str | None, panes: dict[str, bool] | None = None,
                 # The live autopilot row below is authoritative for questions, even with a cached snapshot.
                 if kind not in ("question", "merge_failed") and not (
                         kind == "review" and row.merge_failed and not row.pipeline):
+                    detail = None
+                    if (row.failed_why or "").startswith("review: "):
+                        detail = row.failed_why.removeprefix("review: ")
+                    elif kind == "waiting":
+                        detail = (worker_prompts.predicate(pane_questions[row.id])
+                                  if row.parent_id is None and row.id in pane_questions
+                                  else worker_prompts.described(db, row))
                     out.append(InboxItemDTO(kind=kind, reason=reason, **link,
                                             request_id=str(row.status_since) if kind in ("waiting", "credentials", "failed") else None,
-                                            detail=row.failed_why.removeprefix("review: ")
-                                            if (row.failed_why or "").startswith("review: ")
-                                            else worker_prompts.described(db, row) if kind == "waiting" else None,
+                                            detail=detail,
                                             action=_sign_in(row.provider) if kind == "credentials" else None))
             # A worker's plan proposal is its supervisor's to approve (approve_plan); it is
             # never an Inbox card. The supervisor decides whether the person should weigh in.
@@ -652,7 +660,9 @@ def items(db: DB, repo_root: str | None, panes: dict[str, bool] | None = None,
             # successor carries on, and the switch has its own card.
             if ap and ap.state == "blocked" and not sessions.handed_away(ap):
                 occurrence = str(occurrences.get(f"question:{a['id']}", 0))
-                if ap.question and not any(i.kind == "question" and i.agent_id == a["id"] for i in out):
+                if ap.question and (question := autopilot.inbox_question(db, row.id, questions=[ap.question])):
+                    occurrence, asker = question
+                    questions[row.id] = (asker or row.id, ap.question, occurrence)
                     out.append(InboxItemDTO(kind="question", reason="has a question", **link, detail=ap.question,
                                             request_id=occurrence))
                 if not autopilot.held(ap):
@@ -743,11 +753,28 @@ def items(db: DB, repo_root: str | None, panes: dict[str, bool] | None = None,
                    if _requires_consent(i) or not _is_dismissed(i, hidden)]
     shown_items = _one_sign_in_each(db, shown_items)
     choosing = {visual_questions[i.visual_id] for i in shown_items if i.kind == "visual" and i.visual_id in visual_questions}
+    # As in choose_answer, only the owner's matching menu settles this question.
+    # Resolve after dismissals so a hidden visual or menu can't hide the remaining way to answer.
+    replaced = choosing.copy()
+    replaced_waits = set()
+    for item in shown_items:
+        if item.kind != "question" or item.root_id not in questions:
+            continue
+        owner, prompt, occurrence = questions[item.root_id]
+        if not item.choices:
+            if owner in pane_questions and pane_questions[owner].question == prompt:
+                replaced_waits.add(owner)
+        elif (owner, prompt) == (item.agent_id, item.detail):
+            if (item.root_id, occurrence) in choosing:
+                replaced.add((item.agent_id, item.request_id))
+            else:
+                replaced.add((item.root_id, occurrence))
     visible = [i.model_copy(update={"inbox_group": inbox_team.group(i.kind, i.share_role, i.chat, read=i.read)})
-               for i in shown_items if i.kind != "question" or (i.agent_id, i.request_id) not in choosing]
+               for i in shown_items if not (i.kind == "question" and (i.agent_id, i.request_id) in replaced)
+               and not (i.kind == "waiting" and i.agent_id in replaced_waits)]
     if (not scoped or me is not None) and (me is None or signin is not None):
         visible = _related_items(db, visible, me, signin=signin, org=expected_org)
-    return _with_session_context(db, visible) + _media_items(hidden)
+    return _with_session_context(db, visible, questions) + _media_items(hidden)
 
 
 def _one_sign_in_each(db: DB, items: list[InboxItemDTO]) -> list[InboxItemDTO]:
@@ -800,17 +827,36 @@ def _merge_failure_items(db: DB, repo_root: str | None, panes: dict[str, bool] |
     return out
 
 
-def _with_session_context(db: DB, items: list[InboxItemDTO]) -> list[InboxItemDTO]:
+def _with_session_context(db: DB, items: list[InboxItemDTO],
+                          questions: dict[str, tuple[str, str, str]]) -> list[InboxItemDTO]:
     context = {}
+    goals = {}
     for root in {i.root_id for i in items if i.root_id}:
         agent = db.get_agent(root)
         if agent is None or identity_lock.locked_by(root):
             continue
         ws = db.get_workspace(agent.workspace_id)
         ap = db.get_autopilot(root)
-        label = sessions.display_name(db, root) or (sessions.clean_label(ap.goal) if ap else None)
+        goals[root] = sessions.clean_label(ap.goal) if ap else None
+        label = sessions.display_name(db, root) or goals[root]
         context[root] = {"session_title": label, "session_repo": ws.repo_root if ws else None}
-    return [i.model_copy(update=context[i.root_id]) if i.root_id in context else i for i in items]
+    out = []
+    for item in items:
+        if item.root_id not in context:
+            out.append(item)
+            continue
+        fields = context[item.root_id].copy()
+        if item.kind in ("question", "waiting", "permission", PAUSED) and not item.chat:
+            fields["session_goal"] = goals[item.root_id] or None
+            owner = item.agent_id
+            if item.kind == "question" and not item.choices and item.root_id in questions:
+                owner = questions[item.root_id][0]
+            if owner and owner != item.root_id and not identity_lock.locked_by(owner):
+                worker = db.get_agent(owner)
+                if worker and autopilot.root_of(db, owner) == item.root_id:
+                    fields.update(worker_name=worker.name or worker.profile, worker_task=worker.task)
+        out.append(item.model_copy(update=fields))
+    return out
 
 
 def _review_failures(db: DB, items: list[InboxItemDTO], hidden: set[str]) -> list[InboxItemDTO]:
@@ -1691,7 +1737,8 @@ def drop_orphan_requests(db: DB, agent: Agent) -> None:
             db.writer.pop_permission_request(agent.id, lambda r, t=row["tool_use_id"]: r["tool_use_id"] == t)
 
 
-def pending_permissions(db: DB, agent: Agent) -> list[Pending]:
+def pending_permissions(db: DB, agent: Agent, *,
+                        pane_questions: dict[str, worker_prompts.Prompt] | None = None) -> list[Pending]:
     """The permission requests ``agent`` waits on: every one the daemon holds
     for a hook of its now, oldest first (each with its ``request_id``, the
     digest of the exact request and suggested rule it shows, and when the
@@ -1739,10 +1786,16 @@ def pending_permissions(db: DB, agent: Agent) -> list[Pending]:
     except tmux.TmuxError:
         return []
     stage = worker_prompts.route(db, agent, screen)
+    # Keep the structured question from the same screen, before adding wording and options.
+    # Supervisors have no routing stage, but can also be waiting at a menu.
+    prompt = None
+    if stage is not None or (pane_questions is not None and not agent.parent_id):
+        prompt = worker_prompts.current(db, agent, screen)
+    if pane_questions is not None and stage in (None, "person") and prompt and prompt.kind in ("question", "menu"):
+        pane_questions[agent.id] = prompt
     if stage is not None:
         # A worker's own prompt: the rules', then its supervisor's (worker_prompts.route).
         # The person gets a permission only, in a sentence; anything else is the "waiting" item's.
-        prompt = worker_prompts.current(db, agent, screen)
         if stage not in ("person", "hook") or prompt is None or prompt.kind != "permission":
             return []
         # The app shows ``wording`` beside the worker's name; ``detail`` (items) is the whole sentence.

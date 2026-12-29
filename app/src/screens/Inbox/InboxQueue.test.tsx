@@ -409,11 +409,23 @@ describe("the Inbox queue", () => {
 
   const menu: InboxItemDTO = { ...asked, request_id: "q7", choices: [{ id: "1", label: "Redis" }, { id: "2", label: "SQLite" }] };
 
+  it("question card shows its source and full prompt without a loaded session", async () => {
+    const detail = "Before deploying the production cache in both regions, which storage backend should we use?";
+    mount([{ ...asked, detail, root_id: "sup1", session_title: "Release", session_repo: "/work/catalog",
+      session_goal: "Ship the cache", worker_name: "developer", worker_task: "Choose storage" }],
+      { sessions: [], workspaces: [] });
+    const summary = within(await opened("question")).getByTestId("row-summary");
+    for (const part of [detail, "Release", "catalog", "Ship the cache", "developer", "Choose storage"])
+      expect(summary.textContent).toContain(part);
+    // The same supervisor can have an unrelated menu open at the same time.
+    expect(itemKey(menu)).not.toBe(itemKey(asked));
+  });
+
   it("a question with menu choices lists them in order and sends the selected choice on Answer", async () => {
     const { daemon } = mount([menu]);
     const card = await within(await opened("question")).findByTestId("question-card");
     expect(within(card).queryByTestId("answer-box")).toBeNull();
-    // The card names no session: its row shows no branch.
+    // The session is named without a branch.
     expect(row("question").querySelector(".mono")).toBeNull();
     const picks = within(card).getAllByTestId("question-choice");
     expect(picks.map((b) => b.dataset.choice)).toEqual(["1", "2"]);
