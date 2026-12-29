@@ -6,6 +6,7 @@ import { FakeDaemon } from "../../test/fakeDaemon";
 import { holdMediaWrite } from "../../test/mediaSession";
 import { BLEND_PICTURE } from "../art";
 import { CalendarArea } from "../calendar/CalendarArea";
+import { DraftsView } from "../calendar/DraftsView";
 import type { CalPost } from "../calendar/types";
 import { CalendarComposer } from "./CalendarComposer";
 import { calendarFixture } from "../calendar/fixtures";
@@ -13,6 +14,7 @@ import { useCalendar } from "../calendar/state";
 import { Composer, type ComposerProps } from "./Composer";
 import { textFor, type PostDoc } from "./doc";
 import { confirmLeave } from "./guard";
+import { changeMediaStore } from "../enabled";
 
 afterEach(cleanup);
 
@@ -506,13 +508,13 @@ it("Discard pressed while the first save is still out waits for it and deletes t
 it("an answer from Draft with Media that arrives after the person has written their own words is left out", async () => {
   const daemon = new FakeDaemon();
   daemon.mediaOn = true;
-  daemon.mediaAsk = () => "Media's version of the post.";
+  daemon.mediaSourceDraft = () => "Media's version of the post.";
   const client = daemon.client();
   let release!: () => void;
   const held = new Promise<void>((resolve) => { release = resolve; });
-  const real = client.askMediaComposer.bind(client);
+  const real = client.draftFromMediaSource.bind(client);
   let answered = false;
-  vi.spyOn(client, "askMediaComposer").mockImplementation(async (...args) => {
+  vi.spyOn(client, "draftFromMediaSource").mockImplementation(async (...args) => {
     await held;
     const answer = await real(...args);
     answered = true;
@@ -564,13 +566,143 @@ it("will not schedule a TikTok video until its length is known, and then sends i
 it("a new empty post offers the sources Media reads, and Draft with Media puts a first version in the box", async () => {
   const daemon = new FakeDaemon();
   daemon.mediaOn = true;
-  daemon.mediaAsk = (text) => `A first post from: ${text}`;
-  const accounts = [{ id: "x", platform: "x" as const, handle: "@fernhill", name: "Fernhill" }];
-  render(<CalendarComposer client={daemon.client()} today="2026-12-15" accounts={accounts} onSave={vi.fn()} onDone={() => {}} />);
+  daemon.mediaSourceDraft = (id) => `A first post from: ${id}`;
+  const client = daemon.client();
+  function Shell() {
+    const calendar = useCalendar(client, true);
+    return calendar.data && <CalendarComposer client={client} today={calendar.data.today}
+      accounts={calendar.data.accounts} onSave={calendar.save} onDone={() => {}} />;
+  }
+  render(<Shell />);
   fireEvent.click((await screen.findAllByRole("button", { name: /^Draft with Encore from/ }))[0]);
   await waitFor(() => expect((words() as HTMLTextAreaElement).value).toMatch(/^A first post from: /));
+  // the save carries what the words were drafted from, so the engine can hold the post to that source's rule
+  fireEvent.blur(words());
+  const saved = () => daemon.mediaCalendar.posts.find((p) => p.text?.startsWith("A first post from:"));
+  await waitFor(() => expect(saved()?.sourceItemIds).toHaveLength(1));
+  expect(Object.keys(saved()?.sourceRules ?? {})).toEqual(saved()?.sourceItemIds);
   // with words in the box the starters go away
   expect(screen.queryByRole("button", { name: /^Draft with Encore from/ })).toBeNull();
+});
+
+it("Draft with Encore on the Drafts screen saves a draft and stays on the list", async () => {
+  const daemon = new FakeDaemon();
+  daemon.mediaOn = true;
+  daemon.mediaSourceDraft = () => "A first post from the blog.";
+  const client = daemon.client();
+  function Shell() {
+    const calendar = useCalendar(client, true);
+    return <CalendarArea view="drafts" calendar={calendar} visit={0} />;
+  }
+  render(<Shell />);
+  fireEvent.click(await screen.findByRole("button", { name: "Draft with Encore" }));
+  await waitFor(() => expect(screen.getAllByText("A first post from the blog.").length).toBeGreaterThan(0));
+  expect(screen.queryByRole("textbox", { name: "Post text" })).toBeNull();
+  const saved = daemon.mediaCalendar.posts.find((p) => p.status === "draft" && p.text === "A first post from the blog.");
+  expect(saved?.sourceItemIds).toHaveLength(1);
+  expect(Object.keys(saved?.sourceRules ?? {})).toEqual(saved?.sourceItemIds);
+});
+
+it("Draft with Encore does not save a second draft of an item another window drafted meanwhile", async () => {
+  const daemon = new FakeDaemon();
+  daemon.mediaOn = true;
+  daemon.mediaSourceDraft = () => "A first post from the blog.";
+  const client = daemon.client();
+  function Shell() {
+    const calendar = useCalendar(client, true);
+    return <CalendarArea view="drafts" calendar={calendar} visit={0} />;
+  }
+  render(<Shell />);
+  const button = await screen.findByRole("button", { name: "Draft with Encore" });
+  await daemon.client().saveMediaCalendarDraft({
+    text: "From the other window.", date: "2026-12-16", status: "draft", slots: [], sourceItemIds: ["item-blog"], sourceRules: { "item-blog": null },
+  });
+  fireEvent.click(button);
+  await waitFor(() => expect(screen.getAllByText("From the other window.").length).toBeGreaterThan(0));
+  expect(daemon.mediaCalendar.posts.filter((p) => p.sourceItemIds?.includes("item-blog"))).toHaveLength(1);
+});
+
+it.each(["draftFromMediaSource", "saveMediaCalendarDraft"] as const)("a source draft held at %s stays in progress after navigation", async (step) => {
+  const daemon = new FakeDaemon();
+  daemon.mediaOn = true;
+  daemon.mediaSourceDraft = () => "A first post from the blog.";
+  const client = daemon.client();
+  let release!: () => void;
+  const held = new Promise<void>((resolve) => { release = resolve; });
+  const real = client[step].bind(client) as (...args: unknown[]) => Promise<unknown>;
+  const waiting = vi.spyOn(client, step).mockImplementation((async (...args: unknown[]) => {
+    await held;
+    return real(...args);
+  }) as never);
+  const save = vi.spyOn(client, "saveMediaCalendarDraft");
+  let releaseRefresh!: () => void;
+  const refreshHeld = new Promise<void>((resolve) => { releaseRefresh = resolve; });
+  const readItems = client.unpostedMediaItems.bind(client);
+  let refreshStarted = false;
+  vi.spyOn(client, "unpostedMediaItems").mockImplementation(async () => {
+    if (daemon.mediaCalendarWrites.length) { refreshStarted = true; await refreshHeld; }
+    return readItems();
+  });
+  function Shell({ view }: { view: "drafts" | "calendar" }) {
+    const calendar = useCalendar(client, true);
+    return <CalendarArea view={view} calendar={calendar} visit={0} />;
+  }
+  const { rerender } = render(<Shell view="drafts" />);
+  fireEvent.click(await screen.findByRole("button", { name: "Draft with Encore" }));
+  await waitFor(() => expect(waiting).toHaveBeenCalled());
+  rerender(<Shell view="calendar" />);
+  rerender(<Shell view="drafts" />);
+  expect(await screen.findByText("Writing…")).toBeTruthy();
+  expect(screen.queryByRole("button", { name: "Draft with Encore" })).toBeNull();
+  rerender(<></>);
+  rerender(<Shell view="drafts" />);
+  expect(await screen.findByText("Writing…")).toBeTruthy();
+  expect(screen.queryByRole("button", { name: "Draft with Encore" })).toBeNull();
+  release();
+  await waitFor(() => expect(save).toHaveBeenCalled());
+  await act(async () => { await save.mock.results[0].value; });
+  await waitFor(() => expect(refreshStarted).toBe(true));
+  expect(screen.queryByRole("button", { name: "Draft with Encore" })).toBeNull();
+  releaseRefresh();
+  await screen.findAllByText("A first post from the blog.");
+  expect(screen.queryByRole("textbox", { name: "Post text" })).toBeNull();
+});
+
+it("offers a source item again when its draft is deleted before returning to Drafts", async () => {
+  const daemon = new FakeDaemon();
+  daemon.mediaOn = true;
+  daemon.mediaSourceDraft = () => "A first post from the blog.";
+  const client = daemon.client();
+  let release!: () => void;
+  const held = new Promise<void>((resolve) => { release = resolve; });
+  const write = client.draftFromMediaSource.bind(client);
+  vi.spyOn(client, "draftFromMediaSource").mockImplementation(async (...args) => { await held; return write(...args); });
+  const save = vi.spyOn(client, "saveMediaCalendarDraft");
+  function Shell({ view }: { view: "drafts" | "calendar" }) {
+    const calendar = useCalendar(client, true);
+    return <CalendarArea view={view} calendar={calendar} visit={0} />;
+  }
+  const { rerender } = render(<Shell view="drafts" />);
+  fireEvent.click(await screen.findByRole("button", { name: "Draft with Encore" }));
+  rerender(<Shell view="calendar" />);
+  release();
+  await waitFor(() => expect(save).toHaveBeenCalled());
+  let post!: Awaited<ReturnType<typeof client.saveMediaCalendarDraft>>;
+  await act(async () => { post = await save.mock.results[0].value; });
+  await act(async () => { await client.deleteMediaCalendarDraft(post.id, post.revision!); });
+  rerender(<Shell view="drafts" />);
+  expect(await screen.findByRole("button", { name: "Draft with Encore" })).toBeTruthy();
+});
+
+it("clears source items when the media store changes and its next read fails", async () => {
+  const daemon = new FakeDaemon();
+  daemon.mediaOn = true;
+  const client = daemon.client();
+  render(<DraftsView posts={[]} client={client} onOpen={() => {}} onWrite={() => {}} onDraft={async () => {}} />);
+  expect(await screen.findByText("A blog post")).toBeTruthy();
+  vi.spyOn(client, "unpostedMediaItems").mockRejectedValue(new Error("Unavailable"));
+  await act(async () => { await changeMediaStore(client, async () => ({ available: true, connected: true, store: "new-store", enabled: true })); });
+  expect(screen.queryByText("A blog post")).toBeNull();
 });
 
 it("adds posts to a thread from the menu, holds each to the network's limit, and sends them with the post", async () => {

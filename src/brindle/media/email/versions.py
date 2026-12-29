@@ -24,8 +24,12 @@ def _calendar_story(store: MediaStore, post_id: str, revision: int, now: datetim
         drafts._SOURCE_ITEMS + " AND i.link = ? ORDER BY i.fetched_at DESC, i.rowid DESC LIMIT 1", (context["link"],)
     )) if context["link"] else ()
     written = drafts.composition_evidence(post_id, context["text"], context["link"], now)
-    evidence = (written, *drafts.source_evidence(store, source_ids, now))
-    return context, evidence, source_ids, date.fromisoformat(row["day"])
+    drafted = tuple(json.loads(row["details_json"]).get("sourceItemIds", ()))
+    source_rules = json.loads(row["details_json"]).get("sourceRules", {})
+    source_ids = tuple(key for key in source_ids if key not in drafted)
+    evidence = (written, *drafts.source_evidence(store, source_ids, now),
+                *drafts.required_evidence(store, drafted, now, rule_snapshots=source_rules))
+    return context, evidence, source_ids + drafted, date.fromisoformat(row["day"])
 
 
 def _review_story(store: MediaStore, anchor: str, revision: int, clock: Clock):
@@ -36,9 +40,16 @@ def _review_story(store: MediaStore, anchor: str, revision: int, clock: Clock):
     draft = review._draft(store, anchor, revision)
     evidence = drafts.draft_evidence(store, draft, clock.now())
     context = None
-    if not draft.source_item_ids and evidence:
+    # evidence that is not one of the draft's sources is its calendar composition
+    if evidence and evidence[0].id not in draft.source_item_ids:
         context = {"text": evidence[0].item.text, "link": evidence[0].item.link}
-    return story["id"], draft.text, evidence, context
+        row = store.conn.execute(
+            "SELECT p.details_json FROM media_calendar_posts p JOIN media_calendar_slots s ON s.post_id = p.id "
+            "WHERE s.draft_id = ? LIMIT 1", (anchor,),
+        ).fetchone()
+        if row:
+            context["sourceRules"] = json.loads(row["details_json"]).get("sourceRules", {})
+    return story["id"], draft.text, evidence, context, draft.source_item_ids
 
 
 def create(store: MediaStore, clock: Clock, writer: drafting.NewsletterWriter, *, account_id: str,
@@ -52,7 +63,7 @@ def create(store: MediaStore, clock: Clock, writer: drafting.NewsletterWriter, *
     current_voice = voice.load(store)
     day, context = now.astimezone().date(), None
     if in_review:
-        story_id, words, evidence, context = _review_story(store, parent_id, revision, clock)
+        story_id, words, evidence, context, _ = _review_story(store, parent_id, revision, clock)
         post_id = None
         if drafts.review_content(words, current_voice, evidence):
             words = ""
@@ -65,6 +76,8 @@ def create(store: MediaStore, clock: Clock, writer: drafting.NewsletterWriter, *
     existing = get(store, draft_id)
     if existing and existing.state is not DraftState.SKIPPED:
         return delivery.project(store, existing)
+    if any(source.must_quote and not source.can_quote() for source in evidence):
+        raise DraftConflict("The source changed or no longer allows quoting. Draft this post again.")
     quotes = tuple(item for source in evidence if (item := source.quotable()) is not None and item.text.strip())
     output = writer.write(drafting.NewsletterRequest(current_voice, quotes, account[1]["sender_name"], words)) if quotes else None
     if output is None or not output.blocks:
@@ -73,8 +86,7 @@ def create(store: MediaStore, clock: Clock, writer: drafting.NewsletterWriter, *
     at = datetime.combine(max(day, now.astimezone().date() + timedelta(days=1)), time(9)).astimezone()
     with store.transaction() as conn:
         if in_review:
-            _, _, evidence, context = _review_story(store, parent_id, revision, clock)
-            source_ids = tuple(e.id for e in evidence) if context is None else ()
+            _, _, evidence, context, source_ids = _review_story(store, parent_id, revision, clock)
         else:
             _, evidence, source_ids, _ = _calendar_story(store, post_id, revision, now)
         account = accounts.provider_for(store, account_id)

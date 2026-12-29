@@ -16,7 +16,7 @@ import { recoverMediaStore } from "../media/serverSignIn";
 import type { MissedData } from "../media/missed/types";
 import type { PauseState, SavedSetup, TeamData } from "../media/setup/types";
 import type { MediaReviewData, ReviewDecision, ReviewDecisionResult } from "../media/review/types";
-import type { CalendarData, CalendarDraftInput, CalPost } from "../media/calendar/types";
+import type { CalendarData, CalendarDraftInput, CalPost, SourceDraft } from "../media/calendar/types";
 import type { EmailAccount, EmailAccountChanges, EmailAudiences, EmailData, EmailDecision, EmailDraft, EmailStats } from "../media/email/types";
 import type { NetworkRules } from "../media/composer/rules";
 import type { AutomationData, AutomationOffer, OutreachData, OutreachDecision } from "../media/outreach/types";
@@ -4199,6 +4199,15 @@ export class DaemonClient {
   /* The engine reads the address as a feed, a website or a GitHub repository; one it already holds comes back as it is. */
   addMediaSource(address: string) {
     return this.post<MediaSource>("/media/sources", { address });
+  }
+
+  unpostedMediaItems() {
+    return this.get<{ items: { id: string; sourceId: string; sourceName: string; title: string; date: string; reason: string | null }[] }>("/media/composer/unposted");
+  }
+
+  /* A first version of a post from what the source holds. */
+  draftFromMediaSource(id: string, itemId?: string) {
+    return this.post<SourceDraft>(`/media/sources/${encodeURIComponent(id)}/draft`, { itemId });
   }
 
   /* `was` is the rule the screen last saw: the engine refuses (409) when it holds a newer one. */

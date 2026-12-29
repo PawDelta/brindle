@@ -19,6 +19,7 @@ _POSTS = """
     JOIN media_accounts a ON a.id = d.account_id
     LEFT JOIN media_deliveries q ON q.draft_id = d.id AND q.revision = d.revision
     WHERE i.source_id = ? AND d.kind IN ('post', 'thread')
+      AND NOT EXISTS (SELECT 1 FROM media_calendar_slots s WHERE s.draft_id = d.id)
 """
 
 
