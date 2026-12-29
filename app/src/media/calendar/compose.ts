@@ -59,6 +59,9 @@ export interface PostInput {
   postTitle?: string;
   thread?: string[];
   wants?: Wants;
+  sourceItemIds?: string[];
+  sourceRules?: CalPost["sourceRules"];
+  unposted?: boolean;
   /* Where and when, as the editor's Change set them; absent, the post keeps its own or takes tomorrow's defaults. */
   date?: string;
   slots?: AccountSlot[];
