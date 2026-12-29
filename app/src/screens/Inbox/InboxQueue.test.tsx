@@ -216,6 +216,8 @@ describe("the Inbox queue", () => {
     const card = await opened("plan_ship_ready");
     expect(card.querySelector<HTMLElement>("[data-total]")!.dataset).toMatchObject({ merged: "5", total: "6" });
     expect(within(card).getByTestId("not-done").children).toHaveLength(1);
+    expect(within(card).getAllByTestId("row-later")).toHaveLength(1);
+    expect(card.querySelectorAll('[data-action="not-yet"]')).toHaveLength(1);
 
     fireEvent.click(card.querySelector('[data-action="ship"]')!);
 
@@ -438,10 +440,21 @@ describe("the Inbox queue", () => {
     const { daemon } = mount([menu]);
     fireEvent.click(within(await opened("question")).getByTestId("question-other"));
     const box = within(row("question")).getByTestId("answer-box");
+    expect(document.activeElement).toBe(box);
     fireEvent.change(box, { target: { value: "Postgres" } });
     fireEvent.keyDown(box, { key: "Enter" });
     await waitFor(() => expect(posts(daemon, "/inbox/sup1/choose").map((r) => r.body)).toEqual([{ token: "q7", text: "Postgres" }]));
     expect(posts(daemon, "/inbox/sup1/answer")).toEqual([]);
+  });
+
+  it("does not answer the next question when an answer key repeats", async () => {
+    const next = { ...menu, agent_id: "next", request_id: "q8" };
+    const { daemon } = mount([menu, next]);
+    await opened("question");
+    fireEvent.keyDown(window, { key: "1" });
+    await waitFor(() => expect(posts(daemon, "/inbox/sup1/choose")).toHaveLength(1));
+    fireEvent.keyDown(window, { key: "1", repeat: true });
+    expect(posts(daemon, "/inbox/next/choose")).toHaveLength(0);
   });
 
   it("a menu question replaced while its other answer is open drops the old draft", async () => {
@@ -494,9 +507,9 @@ describe("the Inbox queue", () => {
     const { daemon } = mount(openWith === "J" ? [asked, notice] : [notice]);
     await waitFor(() => expect(row("org_notice")).toBeTruthy());
     expandTeam();
-    const summary = within(row("org_notice")).getByTestId("row-summary");
+    const summary = within(row("org_notice")).getByTestId("row-summary").querySelector<HTMLElement>("[data-row-trigger]")!;
     if (openWith === "J") {
-      const previous = within(await opened("question")).getByTestId("row-summary");
+      const previous = within(await opened("question")).getByTestId("row-summary").querySelector<HTMLElement>("[data-row-trigger]")!;
       previous.focus();
       fireEvent.keyDown(previous, { key: "j" });
       expect(document.activeElement).toBe(summary);

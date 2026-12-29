@@ -26,6 +26,15 @@ it("orders paused work ahead of waiting workers and ready work, oldest first wit
   expect(rowsOf(items, "wait").map((row) => row.items[0].reason)).toEqual(["paused", "older", "newer", "ready"]);
 });
 
+it("keeps dated questions ordered when another question has no timestamp", () => {
+  const items: InboxItemDTO[] = [
+    { kind: "question", reason: "new", agent_id: "new", created_at: 20 },
+    { kind: "question", reason: "unknown", agent_id: "unknown" },
+    { kind: "question", reason: "old", agent_id: "old", created_at: 10 },
+  ];
+  expect(rowsOf(items, "wait").map((row) => row.items[0].reason)).toEqual(["old", "new", "unknown"]);
+});
+
 describe("the notification level decides notifications only", () => {
   it("lists a followed thread's reply in the Inbox at the default (mentions) level", () => {
     const rows = rowsOf([reply], "team", { notify: "mentions" });

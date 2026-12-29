@@ -15,7 +15,7 @@
    the day's lines live under Done today, folded away.
 
    Read state is the person's (the Library keeps it, POST /v1/inbox/read):
-   an unread team row has a dot and a bolder title, and opening it, or Done,
+   an unread team row has a bolder title, and opening it, or Done,
    marks it read on every machine. */
 
 import { useEffect, useLayoutEffect, useMemo, useReducer, useRef, useState, type FormEvent, type ReactNode, type RefObject } from "react";
@@ -498,7 +498,7 @@ export function InboxQueue({ items, synced, fresh, actions, client, refresh, ctx
     const row = [...(container.current?.querySelectorAll<HTMLElement>("[data-open][data-key]") ?? [])]
       .find((node) => node.dataset.key === keyboardFocus.current);
     keyboardFocus.current = undefined;
-    row?.querySelector<HTMLElement>("[data-testid=row-summary]")?.focus();
+    row?.querySelector<HTMLElement>("[data-row-trigger]")?.focus();
   }, [openKey]);
   useLayoutEffect(() => {
     place.teamExpanded = teamExpanded;
@@ -680,6 +680,7 @@ export function InboxQueue({ items, synced, fresh, actions, client, refresh, ctx
       .find((node) => node.dataset.key === row?.key);
     const key = e.key.toLowerCase();
     if (["1", "2", "3"].includes(key) && row) {
+      if (e.repeat) return;
       const answer = openRowElement()?.querySelector<HTMLButtonElement>(`[data-answer-key="${key}"]:enabled`);
       if (!answer) return;
       answer.click();
@@ -1008,18 +1009,19 @@ function QueueRow(props: RowProps & { stacked: boolean }) {
     <div className={`iq-item${isNew ? " new" : ""}${read ? " read" : ""}${open ? " open" : ""}${menu ? " hov" : ""}`} data-testid="inbox-row" data-kind={row.kind} data-key={row.key}
       data-part={row.part} data-layout={stacked ? "stacked" : "inline"} data-open={open || undefined} data-new={isNew || undefined} data-read={read || undefined} aria-label={title}>
       <div className="iq-r" data-testid="row-summary" data-waiting-plan={agent.visual_kind === "plan" ? agent.visual_id : undefined}
-        role="button" tabIndex={0} aria-expanded={open} onClick={onToggle}
+        onClick={onToggle}>
+        <span className="iq-u">
+          {row.items.some(isStopped) && <StateMark mark="needs" shape="dot" label="Needs you" />}
+        </span>
+        <Avatar row={row} isRoot={isRoot} />
+        <div className="iq-tx" data-row-trigger role="button" tabIndex={0} aria-expanded={open}
         onKeyDown={(event) => {
           if (event.key !== "Enter" && event.key !== " ") return;
           if (event.key === "Enter" && open) return;
           event.preventDefault();
           onToggle();
         }}>
-        <span className="iq-u">
-          {row.items.some(isStopped) && <StateMark mark="needs" shape="dot" label="Needs you" />}
-        </span>
-        <Avatar row={row} isRoot={isRoot} />
-        <div className="iq-tx">
+          {row.part === "team" && unread(row) && <span className="sr-only">Unread </span>}
           <div className="iq-t" data-field="title" title={title}>{title}</div>
           <div className="iq-m">{joined([...metaOf(row, ctx), ...(!promptRow(row)
             ? linkedSessions(row.items, ctx).map(ctx.sessionTitle) : [])])}</div>
@@ -1028,7 +1030,8 @@ function QueueRow(props: RowProps & { stacked: boolean }) {
           {open && <div className="iq-acts iq-triage" onClick={(event) => event.stopPropagation()}
             onKeyDown={(event) => { if (event.key === " " || event.key === "Enter") event.stopPropagation(); }}>
             {props.onDone && <button type="button" className="btn btn-quiet text-xs" data-testid="row-done"
-              disabled={props.doing || row.items.some((i) => actions.busy.has(itemKey(i)))} onClick={props.onDone}>Done <Kbd k="E" /></button>}
+              data-action={row.kind === "plan_ship_ready" ? "not-yet" : undefined}
+              disabled={props.doing || row.items.some((i) => actions.busy.has(itemKey(i)))} onClick={props.onDone}>{row.kind === "plan_ship_ready" ? "Not yet" : "Done"} <Kbd k="E" /></button>}
             <LaterControl {...props} />
           </div>}
           <span className="iq-age">{ageOf(age)}</span>
@@ -1310,7 +1313,7 @@ function RowContents(props: RowProps & { title: string }) {
 /* "Ready to ship?": what was done against the plan, Mark shipped (the plan is marked, the row settles) and
    Not yet (the Inbox's dismiss, which brings it back once more of the plan merges). */
 function ShipReady(props: RowProps & { title: string }) {
-  const { row, client, actions, refresh, onDone, doing, settle, title } = props;
+  const { row, client, actions, refresh, doing, settle, title } = props;
   const item = row.items[0];
   const ship = () => {
     const plan = item.plan_id;
@@ -1333,9 +1336,6 @@ function ShipReady(props: RowProps & { title: string }) {
       )}
       <div className="iq-acts">
         <button type="button" className="btn btn-primary text-xs" data-primary data-action="ship" disabled={busy || !item.plan_id} onClick={ship}>Mark shipped <Kbd k="⏎" /></button>
-        {onDone && <button type="button" className="btn btn-quiet text-xs" data-action="not-yet" disabled={busy} onClick={onDone}>Not yet <Kbd k="E" /></button>}
-        <span className="grow" />
-        <LaterControl {...props} />
       </div>
     </>
   );

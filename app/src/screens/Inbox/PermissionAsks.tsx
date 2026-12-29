@@ -212,7 +212,7 @@ export function PermissionCard({ label, source, isNew, id, dataKey, who, what, c
   return (
     <article id={id} tabIndex={-1} aria-label={label} data-testid="permission-card" data-source={source} data-key={dataKey} data-new={isNew || undefined} className={`${isNew ? "inbox-new " : ""}${card} relative flex scroll-mt-s3 flex-col gap-s1 rounded-md bg-here-block py-s2 pl-5 pr-4 outline-none focus:ring-2 focus:ring-ink`}
       onKeyDown={(event) => {
-        if (event.defaultPrevented || event.metaKey || event.ctrlKey || event.altKey || !["1", "2"].includes(event.key)) return;
+        if (event.defaultPrevented || event.repeat || event.metaKey || event.ctrlKey || event.altKey || !["1", "2"].includes(event.key)) return;
         if ((event.target as HTMLElement).closest("input, textarea, select, [contenteditable=true], [role=menu]")) return;
         const answer = event.currentTarget.querySelector<HTMLButtonElement>(`[data-answer-key="${event.key}"]:enabled`);
         if (!answer) return;
