@@ -348,7 +348,7 @@ def _session(db, repo, *workers):
 
 @pytest.mark.parametrize("question, prompt", [
     pytest.param("Which database should we use for the cache?", "Which database?",
-                 marks=pytest.mark.variant("an abbreviated menu takes priority without settling a differently worded question")),
+                 marks=pytest.mark.variant("an abbreviated menu cannot hide or settle a differently worded question")),
     pytest.param("We need to choose a cache store.\nWhich database?", "We need to choose a cache store.\nWhich database?",
                  marks=pytest.mark.variant("a menu flattens the line breaks of the question it settles")),
 ])
@@ -361,8 +361,18 @@ def test_question_context_supervisor_menu(db, repo, monkeypatch, question, promp
     monkeypatch.setattr(tmux, "send_keys", lambda *args, **kwargs: None)
     autopilot.need_user(db, "r1", question, ask=True)
     db.set_status("r1", "waiting")
-    [menu] = cards("question")
-    assert menu.choices
+    shown = cards("question")
+    [menu] = [card for card in shown if card.choices]
+    assert [card.detail for card in shown if not card.choices] == ([] if prompt == question else [question])
+    if prompt == question:
+        # Reopening the same question leaves the pane unchanged but invalidates the old card.
+        autopilot.answered(db, "r1")
+        autopilot.need_user(db, "r1", question, ask=True)
+        with pytest.raises(inbox.ServiceError) as stale:
+            inbox.choose_answer(db, "r1", menu.request_id, choice="1")
+        assert stale.value.code == "conflict"
+        assert db.get_autopilot("r1").question == question
+        [menu] = cards("question")
     inbox.choose_answer(db, "r1", menu.request_id, choice="1")
     # Different words alone don't authorize clearing a potentially unrelated question.
     assert db.get_autopilot("r1").question == (None if prompt == question else question)

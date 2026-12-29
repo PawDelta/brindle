@@ -591,7 +591,8 @@ def items(db: DB, repo_root: str | None, panes: dict[str, bool] | None = None,
 
     out: list[InboxItemDTO] = provider_updates.inbox_items(db)
     shown: set[str] = set()
-    questions: dict[str, tuple[str, str, str]] = {}
+    askers: dict[str, str] = {}
+    menu_bindings: dict[tuple[str, str], tuple[str, str]] = {}
     pane_questions: dict[str, worker_prompts.Prompt] = {}
     occurrences = {r["source"]: r["generation"] for r in db.conn.execute("SELECT source, generation FROM inbox_occurrences")}
     if snapshot_rows is None:
@@ -630,9 +631,11 @@ def items(db: DB, repo_root: str | None, panes: dict[str, bool] | None = None,
             menu = _pane_question(row) if reason and not asking and a["status"] == "waiting" else None
             if menu:
                 # Claude's question menu: a question card with its choices (choose_answer picks one).
-                # request_id names this question: choose_answer takes it back as its token.
+                token, binding = _menu_request(db, row, link["root_id"], menu)
+                if binding:
+                    menu_bindings[row.id, token] = binding
                 out.append(InboxItemDTO(kind="question", reason="has a question", **link, detail=menu.question,
-                                        request_id=menu.token(row.status_since),
+                                        request_id=token,
                                         choices=[InboxChoiceDTO(id=n, label=label) for n, label in menu.choices]))
             elif reason and not asking:
                 kind = _kind(a, ws, reason)
@@ -665,7 +668,7 @@ def items(db: DB, repo_root: str | None, panes: dict[str, bool] | None = None,
                 occurrence = str(occurrences.get(f"question:{a['id']}", 0))
                 if ap.question and (question := autopilot.inbox_question(db, row.id, questions=[ap.question])):
                     occurrence, asker = question
-                    questions[row.id] = (asker or row.id, ap.question, occurrence)
+                    askers[row.id] = asker or row.id
                     out.append(InboxItemDTO(kind="question", reason="has a question", **link, detail=ap.question,
                                             request_id=occurrence))
                 if not autopilot.held(ap):
@@ -756,31 +759,25 @@ def items(db: DB, repo_root: str | None, panes: dict[str, bool] | None = None,
                    if _requires_consent(i) or not _is_dismissed(i, hidden)]
     shown_items = _one_sign_in_each(db, shown_items)
     choosing = {visual_questions[i.visual_id] for i in shown_items if i.kind == "visual" and i.visual_id in visual_questions}
-    # As in choose_answer, only the owner's matching menu settles this question.
     # Resolve after dismissals so a hidden visual or menu can't hide the remaining way to answer.
     replaced = choosing.copy()
     replaced_waits = set()
     for item in shown_items:
-        if item.kind != "question" or item.root_id not in questions:
+        if item.kind != "question":
             continue
-        owner, prompt, occurrence = questions[item.root_id]
-        if not item.choices:
-            if owner in pane_questions and autopilot.same_question(pane_questions[owner].question, prompt):
+        key = (item.agent_id, item.request_id)
+        if binding := menu_bindings.get(key):
+            replaced.add(key if binding in choosing else binding)
+        elif not item.choices and item.root_id in askers:
+            owner = askers[item.root_id]
+            if owner in pane_questions and autopilot.same_question(pane_questions[owner].question, item.detail or ""):
                 replaced_waits.add(owner)
-        elif owner == item.agent_id:
-            matches = autopilot.same_question(prompt, item.detail or "")
-            if matches and (item.root_id, occurrence) in choosing:
-                replaced.add((item.agent_id, item.request_id))
-            elif matches or owner == item.root_id:
-                # A supervisor's own dialog takes priority even if abbreviated.
-                # Only matching words authorize settling the question on answer.
-                replaced.add((item.root_id, occurrence))
     visible = [i.model_copy(update={"inbox_group": inbox_team.group(i.kind, i.share_role, i.chat, read=i.read)})
                for i in shown_items if not (i.kind == "question" and (i.agent_id, i.request_id) in replaced)
                and not (i.kind == "waiting" and i.agent_id in replaced_waits)]
     if (not scoped or me is not None) and (me is None or signin is not None):
         visible = _related_items(db, visible, me, signin=signin, org=expected_org)
-    return _with_session_context(db, visible, questions) + _media_items(hidden)
+    return _with_session_context(db, visible, askers) + _media_items(hidden)
 
 
 def _one_sign_in_each(db: DB, items: list[InboxItemDTO]) -> list[InboxItemDTO]:
@@ -833,8 +830,7 @@ def _merge_failure_items(db: DB, repo_root: str | None, panes: dict[str, bool] |
     return out
 
 
-def _with_session_context(db: DB, items: list[InboxItemDTO],
-                          questions: dict[str, tuple[str, str, str]]) -> list[InboxItemDTO]:
+def _with_session_context(db: DB, items: list[InboxItemDTO], askers: dict[str, str]) -> list[InboxItemDTO]:
     context = {}
     goals = {}
     for root in {i.root_id for i in items if i.root_id}:
@@ -858,8 +854,8 @@ def _with_session_context(db: DB, items: list[InboxItemDTO],
             if goal and fields["session_title"] == sessions.clean_label(goal):
                 fields["session_title"] = fields["session_goal"]
             owner = item.agent_id
-            if item.kind == "question" and not item.choices and item.root_id in questions:
-                owner = questions[item.root_id][0]
+            if item.kind == "question" and not item.choices:
+                owner = askers.get(item.root_id)
             if owner and owner != item.root_id and not identity_lock.locked_by(owner):
                 worker = db.get_agent(owner)
                 if worker and autopilot.root_of(db, owner) == item.root_id:
@@ -1243,6 +1239,15 @@ def _pane_question(agent: Agent) -> prompt_answer.QuestionMenu | None:
     return prompt_answer.question_menu(screen)
 
 
+def _menu_request(db: DB, agent: Agent, root_id: str, menu: prompt_answer.QuestionMenu) -> tuple[str, tuple[str, str] | None]:
+    """Bind the pane token to the exact question occurrence this menu can answer."""
+    token = menu.token(agent.status_since)
+    question = autopilot.inbox_question(db, root_id, questions=[menu.question])
+    if question and (question[1] or root_id) == agent.id:
+        return f"{token}:{root_id}:{question[0]}", (root_id, question[0])
+    return token, None
+
+
 def choose_answer(db: DB, agent_id: str, token: str, choice: str | None = None, text: str | None = None) -> dict:
     """Answer the question menu ``agent_id``'s pane shows: choice ``choice``
     (its number key), or ``text`` typed into Claude's own "Type something."
@@ -1260,10 +1265,10 @@ def choose_answer(db: DB, agent_id: str, token: str, choice: str | None = None, 
             raise ServiceError("not_found", f"no agent {agent_id}", 404)
         identity_lock.ensure(fresh)   # another identity's session: never read or type into its pane
         menu = _pane_question(fresh) if fresh.status == "waiting" else None
-        if menu is None or menu.token(fresh.status_since) != token:
-            raise ServiceError("conflict", "that question is no longer waiting for this answer", 409)
         root_id = autopilot.root_of(db, fresh.id)
-        question = autopilot.inbox_question(db, root_id, questions=[menu.question])
+        expected, binding = _menu_request(db, fresh, root_id, menu) if menu else (None, None)
+        if menu is None or expected != token:
+            raise ServiceError("conflict", "that question is no longer waiting for this answer", 409)
         key = choice if choice is not None else menu.other
         if key is None or (choice is not None and choice not in {n for n, _ in menu.choices}):
             raise ServiceError("conflict", "the question doesn't offer that answer", 409)
@@ -1286,8 +1291,8 @@ def choose_answer(db: DB, agent_id: str, token: str, choice: str | None = None, 
         except tmux.TmuxError as e:
             raise ServiceError("conflict", "the agent's pane is gone", 409) from e
         db.finish_pane_question(fresh, menu.token(None))
-        if question and (question[1] or root_id) == fresh.id:
-            autopilot.settle_question(db, root_id, question[0])
+        if binding:
+            autopilot.settle_question(db, *binding)
     return {"status": "chosen", "choice": key}
 
 
