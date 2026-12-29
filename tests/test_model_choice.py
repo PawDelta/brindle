@@ -126,6 +126,7 @@ def test_standing_model_choice_requires_withdrawal(db, repo, boss, text, distinc
     assert model_choice.standing(db, str(repo), "dev.claude-fable")
 
 
+@pytest.mark.variant("a grant given under one identity must not apply after the sign-in changes")
 def test_standing_model_choice_after_identity_change(db, repo, boss, monkeypatch, distinct_clock):
     from brindle import model_choice
 

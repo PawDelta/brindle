@@ -593,7 +593,9 @@ export function InboxQueue({ items, synced, fresh, actions, client, refresh, ctx
     waitRows.splice(destination, 0, row);
   }
   const anyChat = [...waitRows, ...teamRows].some((r) => r.items.some((i) => i.chat));
-  const fyi = [...waitRows, ...teamRows].filter((row) => ["pr_opened", "idle_stopped", "provider_switch_back", "provider_update"].includes(row.kind));
+  // A switch-back row is news only once the switch is done; a live offer still asks.
+  const fyi = [...waitRows, ...teamRows].filter((row) => ["pr_opened", "idle_stopped", "provider_update"].includes(row.kind)
+    || (row.kind === "provider_switch_back" && isNotice(row.items[0])));
   const docs = waitRows.filter(isDocToReview)
     .sort((a, b) => seenAt(b.items[0]) - seenAt(a.items[0]));
   const waitingRows = waitRows.filter((row) => sectionOf(row) === "wait" && !docs.includes(row) && !fyi.includes(row));

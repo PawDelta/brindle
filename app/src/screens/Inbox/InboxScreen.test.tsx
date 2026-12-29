@@ -237,6 +237,7 @@ agent_id: "sup1", workspace_id: "proj", root_id: "sup1", request_id: "sw1" };
     const summary = within(card(kind)).getByTestId("row-summary").textContent;
     expect(summary).toContain(why);
     expect(summary?.includes("billed per token")).toBe(detail.includes("billed per token"));
+    expect(screen.getByTestId("inbox-waiting").contains(card(kind))).toBe(true);   // a live offer isn't filed as done
     sync.stop();
   });
 

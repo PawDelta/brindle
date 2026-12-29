@@ -331,6 +331,7 @@ def test_model_choice_needs_person_reusable_and_revocable(db, repo, boss, monkey
     assert len(db.list_tasks(str(repo))) == 2
 
 
+@pytest.mark.variant("a standing grant steers weight routing until it is withdrawn")
 def test_standing_model_choice_weight_routing(db, repo, boss, distinct_clock):
     fable, sol = "dev.claude-fable", "dev.gpt-sol"
     routing = {tier: [fable, sol] for tier in ("heavy", "advanced")}
