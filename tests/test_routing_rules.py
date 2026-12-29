@@ -123,8 +123,8 @@ def test_manual_saving_routes_automatic_reviews_and_preview(db, tmp_path, monkey
     assert preview.picks(saving=False)[0]["reviewer"].pick == claude
 
     # Sizing a non-Claude review can introduce a Claude profile the owner never chose.
-    writer = Agent("w", ws.id, "developer", "codex", None, "assign", "done", "", None, 0)
-    monkeypatch.setattr(agents, "workspace_worker", lambda *_: writer)
+    db.add_workspace(ws)
+    db.add_agent(Agent("w", ws.id, "developer", "codex", None, "assign", "done", "", None, 0))
     settings.write_text(json.dumps({"reviewer": other}))
     cfg = load_repo_config(repo)
     assert agents._review_choice(db, ws, None, cfg)[0] == other
