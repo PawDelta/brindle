@@ -95,6 +95,7 @@ class FakeRelay:
         self.retired: set[int] = set()
         self.lock: dict | None = None
         self.frozen: int | None = None      # a version out for sign-off (freeze and reopen are REST calls)
+        self.compacted = False              # its snapshots leave out the history behind the text
         self.pipes: list[Pipe] = []
         self.closes: list[tuple[str, int]] = []
         self.refusals: list[str] = []
@@ -110,6 +111,10 @@ class FakeRelay:
 
     def sections(self) -> dict[str, str]:
         return {k: v for k, v in self.doc.get_deep_value().items() if isinstance(v, str)}
+
+    def snapshot(self) -> bytes:
+        return self.doc.export(loro.ExportMode.ShallowSnapshot(self.doc.state_frontiers) if self.compacted
+                               else loro.ExportMode.Snapshot())
 
     def _lock_view(self) -> dict | None:
         if self.lock and self.clock() < self.lock["at"] + LOCK_HOLDS:
@@ -151,7 +156,7 @@ class FakeRelay:
         pipe.writers, pipe.author = writers, pipe.sub == self.author
         self.pipes.append(pipe)
         pipe.deliver({"type": "state", "conn": str(id(pipe)), "replicas": sorted(writers),
-                      "snapshot": base64.b64encode(self.doc.export(loro.ExportMode.Snapshot())).decode(),
+                      "snapshot": base64.b64encode(self.snapshot()).decode(),
                       "seq": 0, "version": "", "rev": 1, "frozen": self.frozen, "author": self.author,
                       "author_offline": self._lock_view(), "present": []})
 
@@ -318,7 +323,9 @@ def test_two_machines_converge_and_an_app_window_writes_under_a_number_the_relay
         assert a.sections() == b.sections() == relay.sections() == {"lede": "#># Design\n\n (sv)", "body": "World here!"}
 
         relay.drop("alice")                                   # A is away a while; its window stays open
-        await b.type_in("body", 0, "Remote ")
+        await b.type_in("body", 0, "Re")
+        live_docs.refresh_draft(a.db(), "doc1", relay.snapshot())     # a Library sync, before the link is back
+        await b.type_in("body", 2, "mote ")
         await settle(b.link)
         await a.link.connect()                                # the relay replays nothing to a returning machine
         await settle(a.link, b.link)
@@ -345,6 +352,100 @@ def test_two_machines_converge_and_an_app_window_writes_under_a_number_the_relay
         assert a.supervisor_peer() == supervisor
         assert edits_by(relay, supervisor) == (len(" (sv)Also: "), len("HelloRemote "))
         assert edits_by(relay, a.replica().peer_id)[1] == 0
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("first", [
+    pytest.param("seeded", marks=pytest.mark.variant("a supervisor's letters in a locally seeded replica were re-typed "
+                                                     "as the person's")),
+    pytest.param("synced", marks=pytest.mark.variant("a replica only a Library sync made never took a compacted snapshot, "
+                                                     "or could not be read back once it had")),
+    pytest.param("unrecorded", marks=pytest.mark.variant("a replica an earlier brindle's sync made, with no record of what "
+                                                         "the Library held: catching up undid the teammate's words")),
+    pytest.param("joined", marks=pytest.mark.variant("a join took a compacted snapshot as held while its text was missing")),
+])
+def test_a_compacted_draft_comes_in_under_unsent_edits_that_keep_their_writers(tmp_path, monkeypatch, first):
+    def broken(*args):
+        raise OSError("the disk is full")
+
+    async def run():
+        relay = FakeRelay(Clock(), author="bob")
+        a, b = Machine(relay, tmp_path / "a.db", "alice"), Machine(relay, tmp_path / "b.db", "bob")
+        if first == "seeded":
+            replica = DraftReplica.open(a.db(), "doc1", SharedDoc.new(REVISION).export_snapshot())
+            live_docs.note_seed(a.db(), "doc1", REVISION, replica.version())
+        elif first == "synced":
+            live_docs.refresh_draft(a.db(), "doc1", relay.snapshot())
+        elif first == "unrecorded":
+            DraftReplica.open(a.db(), "doc1", relay.snapshot())
+        else:
+            await a.link.connect()
+            await a.link.close()
+        assert not live_docs.unsent(a.db(), "doc1")
+        holder = a.replica()
+        if first == "synced":       # a sync that brings nothing refuses nobody's edit
+            live_docs.refresh_draft(a.db(), "doc1", relay.snapshot())
+        holder.insert("body", 5, " here")
+        db = a.db()
+        with db.tx() as c:
+            DraftReplica.open(db, "doc1").supervise(c, lambda doc: doc.insert("lede", 0, "(sv) "))
+
+        await b.link.connect()
+        slow = loro.LoroDoc()       # a teammate still typing on the draft as it was before all that follows
+        slow.import_(relay.snapshot())
+
+        def late(text: str) -> None:
+            before = slow.oplog_vv
+            slow.get_text("body").insert(len("World"), text)
+            slow.commit()
+            batch = slow.export(loro.ExportMode.Updates(before))
+            relay.doc.import_(batch)
+            relay._broadcast({"type": "update", "seq": 1, "batch": base64.b64encode(batch).decode(), "sub": "carol"})
+
+        await b.type_in("body", 0, "Remote ")
+        await settle(b.link)
+        relay.compacted = True
+        ours = {"lede": "(sv) " + REVISION["lede"], "body": "Remote World here"}
+        if first != "joined":
+            live_docs.refresh_draft(a.db(), "doc1", relay.snapshot())
+            assert a.sections() == ours
+            assert a.replica().editors("lede")[:6] == [a.supervisor_peer()] * 5 + [SEED_PEER]
+            await b.type_in("body", 0, "Very ")
+            await settle(b.link)
+            live_docs.refresh_draft(a.db(), "doc1", relay.snapshot())
+            ours["body"] = "Very Remote World here"
+            assert a.sections() == ours and live_docs.docs_with_unsent(a.db()) == ["doc1"]
+            late("!")       # built on history the compacted replica here no longer has
+            await settle(b.link)
+            # A rebuild that fails leaves no word of the snapshot behind: not its text, nor that the
+            # Library's answer is held here.
+            stood = live_docs._link(a.db(), "doc1")["relay_version"]
+            with monkeypatch.context() as m, pytest.raises(OSError):
+                m.setattr(live_docs, "retype", broken)
+                live_docs.refresh_draft(a.db(), "doc1", relay.snapshot())
+            assert live_docs._link(a.db(), "doc1")["relay_version"] == stood
+            assert a.sections() == ours and live_docs.docs_with_unsent(a.db()) == ["doc1"]
+            live_docs.refresh_draft(a.db(), "doc1", relay.snapshot())
+            assert sorted(a.sections()["body"]) == sorted(ours["body"] + "!")
+            assert live_docs.docs_with_unsent(a.db()) == ["doc1"]
+            ours = a.sections()
+
+        await a.link.connect()
+        await settle(a.link, b.link)
+        if first == "joined":       # the same over the link, just before the relay takes a batch from here
+            late("!")
+            await a.type_in("lede", 0, "Mine. ")
+            await settle(a.link, b.link)
+            if a.link.conn is None:     # as its task does
+                await a.link.connect()
+                await settle(a.link, b.link)
+            assert sorted(a.sections()["body"]) == sorted(ours["body"] + "!")
+            ours = {"lede": "Mine. " + ours["lede"], "body": a.sections()["body"]}
+        assert a.sections() == b.sections() == relay.sections() == ours
+        assert live_docs.docs_with_unsent(a.db()) == [] and relay.refusals == []
+        assert relay.marks[a.supervisor_peer()] == "supervisor"
+        assert edits_by(relay, a.supervisor_peer()) == (len("(sv) "), 0)
 
     asyncio.run(run())
 
