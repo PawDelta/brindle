@@ -2,6 +2,7 @@
 caller answers, and the answer is what the next call does."""
 
 import dataclasses
+import shutil
 import time
 
 import pytest
@@ -141,11 +142,12 @@ def test_continue_by_id_finds_a_session_in_another_workspace(db, repo, monkeypat
     monkeypatch.setattr(agents, "is_alive", lambda a, panes=None: True)
     monkeypatch.setattr(agents, "pane_owners", lambda db_, panes=None, **kw: {"%faraway": pane_owner})
     monkeypatch.setattr(agents, "resume", lambda *a, **kw: [])
-    monkeypatch.setattr(svc, "pull_main", lambda db_, home: pulled.append(home.id) or [])
+    monkeypatch.setattr(svc, "pull_main", lambda db_, home: pulled.append(home.id) or [svc.Note("conflict", "warn")])
     got = svc.continue_(db, ws, "far")
     assert got.state == state and got.root.id == "faraway" and got.workspace.id == other.id
     if status == "failed":
         assert pulled == [other.id]
+        assert svc.Note("conflict", "warn") in got.notes
 
 
 @pytest.mark.parametrize("worker_status", [
@@ -192,12 +194,20 @@ def test_continue_command_attaches_to_the_sessions_own_workspace(db, repo, monke
     assert attached == [other.id]
 
 
-def test_continue_reports_a_worker_that_would_not_restart(db, repo, monkeypatch):
+@pytest.mark.parametrize("checkout_gone, tones", [
+    (False, ["warn"]),
+    pytest.param(True, [], marks=pytest.mark.variant("A removed checkout can't be retried")),
+])
+def test_continue_reports_a_worker_that_would_not_restart(db, repo, monkeypatch, checkout_gone, tones):
     ws = workspaces.adopt_root(db, str(repo))
     other = workspaces.checkout_for_target(db, str(repo), "feat/elsewhere")
     add(db, other, "faraway")
     db.add_agent(Agent("worker", other.id, "developer", "claude", "faraway", "assign",
                        "paused", "%worker", None, time.time(), time.time()))
+    if checkout_gone:
+        gone = workspaces.checkout_for_target(db, str(repo), "feat/gone")
+        db.update_agent("worker", workspace_id=gone.id, status="failed")
+        shutil.rmtree(gone.path)
 
     def launch(*a, **kw):
         raise agents.AgentError("no CLI")
@@ -209,15 +219,19 @@ def test_continue_reports_a_worker_that_would_not_restart(db, repo, monkeypatch)
     monkeypatch.setattr(agents, "send_message", lambda *a, **kw: None)
     got = svc.continue_(db, ws, "far")
     assert got.state == "recovered" and got.restarted == 0
-    assert [n.tone for n in got.notes] == ["warn"]
+    assert [n.tone for n in got.notes] == tones
 
 
-def test_continue_does_not_merge_under_a_healthy_chat_in_this_workspace(db, repo, monkeypatch):
+@pytest.mark.parametrize("pane_owner", [
+    "nearby",
+    pytest.param("newer", marks=pytest.mark.variant("A stale idle chat on a reused pane id isn't relaunched")),
+])
+def test_continue_does_not_merge_under_a_chat_it_will_not_relaunch(db, repo, monkeypatch, pane_owner):
     ws = workspaces.adopt_root(db, str(repo))
     add(db, ws, "nearby")
     pulled = []
     monkeypatch.setattr(agents, "is_alive", lambda a, panes=None: True)
-    monkeypatch.setattr(agents, "pane_owners", lambda db_, panes=None, **kw: {"%nearby": "nearby"})
+    monkeypatch.setattr(agents, "pane_owners", lambda db_, panes=None, **kw: {"%nearby": pane_owner})
     monkeypatch.setattr(agents, "resume", lambda *a, **kw: [])
     monkeypatch.setattr(svc, "pull_main", lambda db_, home: pulled.append(home.id) or [])
     svc.continue_(db, ws, "near")

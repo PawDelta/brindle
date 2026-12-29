@@ -947,15 +947,19 @@ def continue_(db: DB, ws: Workspace, session_id: str | None = None, *,
         session_switch.check_ready_to_resume(db, live.id)
         home = db.get_workspace(live.workspace_id)
         # A healthy chat must not have main merged under it: only one this resume relaunches
-        # (failed, or its pane id now another's) gets it.
-        if home and (live.status == "failed" or not agents.owns_pane(db, live)):
-            pull_main(db, home)
+        # (failed, or paused with its pane id now another's) gets it.
+        notes = []
+        if home and (live.status == "failed" or (live.status == "paused" and not agents.owns_pane(db, live))):
+            notes += pull_main(db, home)
         resumed = agents.resume(db, live.id, recovery_env=recovery_env)
         clear_credentials_block(db, live.id)
         # A worker that fails to launch is only marked failed, so it isn't in ``resumed``.
-        failed = [a.id for a in agents.tree(db, live.id) if a.status == "failed"]
-        notes = [Note(f"! Couldn't restart {', '.join(failed)}; run `brindle continue {live.id}` to try again.",
-                      "warn")] if failed else []
+        # One whose checkout is gone can't be retried, so it isn't named.
+        failed = [a.id for a in agents.tree(db, live.id) if a.status == "failed"
+                  and (where := db.get_workspace(a.workspace_id)) and os.path.isdir(where.path)]
+        if failed:
+            notes.append(Note(f"! Couldn't restart {', '.join(failed)}; "
+                              f"run `brindle continue {live.id}` to try again.", "warn"))
         state = "running" if elsewhere and not live_needs_recovery and not resumed and not failed else "recovered"
         return Continued(state, db.get_agent(live.id) or live, home or ws, len(resumed), notes=notes)
 
