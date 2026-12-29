@@ -16,13 +16,13 @@ afterEach(() => {
 });
 
 /* `pickFolder` null: a browser tab, with no folder picker. */
-function setup(daemon = new FakeDaemon(), pickFolder: ((title: string) => Promise<string | null>) | null = vi.fn(() => Promise.resolve("/home/u/Code")), offerGithub = false) {
+function setup(daemon = new FakeDaemon(), pickFolder: ((title: string) => Promise<string | null>) | null = vi.fn(() => Promise.resolve("/home/u/Code")), offerGithub = false, layout?: "rows") {
   const store = createAppStore();
   const client = daemon.client();
   sync = startSync({ client, store, connect: daemon.connect });
   const picked = vi.fn<(repo: Repo) => void>();
   render(
-    inTestStore(<><ProjectPicker client={client} pickFolder={pickFolder ?? undefined} onPicked={picked} offerGithub={offerGithub} openUrl={() => Promise.resolve()} /></>, store),
+    inTestStore(<><ProjectPicker client={client} pickFolder={pickFolder ?? undefined} onPicked={picked} offerGithub={offerGithub} layout={layout} openUrl={() => Promise.resolve()} /></>, store),
   );
   return { daemon, picked, pickFolder };
 }
@@ -142,6 +142,24 @@ describe("ProjectPicker", () => {
     const next = await screen.findByRole("button", { name: "Continue" });
     await act(async () => { fireEvent.click(next); });
     expect(daemon.clones).toHaveLength(clones);
+  });
+
+  it("a dismissed recovery card does not join the form's own GitHub card during its sign-in", async () => {
+    const daemon = new FakeDaemon();
+    daemon.privateRepos = [URL];
+    setup(daemon, null, false, "rows");
+    fireEvent.click(screen.getByRole("button", { name: /Clone a repository/ }));
+    clone();
+    const failed = await screen.findByTestId("clone-failed");
+    fireEvent.click(within(failed).getByRole("button", { name: "Connect GitHub" }));
+    await screen.findByRole("region", { name: "Connect GitHub" });
+    fireEvent.click(within(failed).getByRole("button", { name: "Dismiss" }));
+    fireEvent.click(within(screen.getByText(/A private GitHub repo/)).getByRole("button", { name: "Connect GitHub" }));
+    daemon.holdGithub = true;
+    fireEvent.click(await screen.findByRole("button", { name: "the GitHub CLI" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Use my GitHub CLI sign-in" }));
+    expect(screen.getAllByRole("region", { name: "Connect GitHub" })).toHaveLength(1);
+    await act(async () => daemon.releaseGithub());
   });
 
   it("an unused recovery card doesn't come back for a different clone that fails", async () => {

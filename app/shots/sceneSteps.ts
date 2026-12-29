@@ -22,9 +22,10 @@ export const STEPS: Record<string, Step> = {
   },
   // Claude Code's row, a new key being pasted (write-only): Replace where one is stored, else Add a key.
   "settings-key": {
+    open: 'css:[data-testid="provider-claude"] button[aria-controls][aria-label$=" Claude Code"]',
     then: () => {
       const row = need(document.querySelector('[data-testid="provider-claude"]'), "the Claude Code provider row");
-      need([...row.querySelectorAll("button")].find((b) => ["Add a key", "Replace"].includes(b.textContent?.trim() ?? "")), "the Add a key / Replace button").click();
+      need([...row.querySelectorAll("button")].find((b) => /^(Add( a)? key|Replace( key)?)$/.test(b.textContent?.trim() ?? "")), "the Add a key / Replace button").click();
       row.scrollIntoView({ block: "center" });
     },
     shows: () => {
@@ -33,10 +34,10 @@ export const STEPS: Record<string, Step> = {
   },
   // The sign-in card, up in its provider's row, brought into view.
   "settings-signin": {
-    open: "Sign in to Codex",
+    open: 'css:[data-testid="provider-codex"] button[aria-controls][aria-label$=" Codex"]',
     then: () => {
       const row = need(document.querySelector('[data-testid="provider-codex"]'), "the Codex provider row");
-      need(row.querySelector('[data-testid="sign-in-flow"]'), "the Codex sign-in card");
+      need([...row.querySelectorAll("button")].find((b) => b.textContent?.trim() === "Sign in to Codex"), "Sign in to Codex").click();
       row.scrollIntoView({ block: "center" });
     },
     shows: () => void need(document.querySelector('[data-testid="provider-codex"] [data-testid="sign-in-flow"]'), "the Codex sign-in card"),

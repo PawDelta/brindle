@@ -267,7 +267,11 @@ function Picker({ client, pickFolder, onPicked, offerGithub = false, openUrl, on
                 {gh.conn !== null && !ready && (
                   <p className="mt-1 text-xs text-ink-3">
                     A private GitHub repo?{" "}
-                    <button type="button" className="text-ink-2 underline decoration-line-strong underline-offset-2 hover:text-ink" onClick={() => setAskGithub(true)}>
+                    <button type="button" className="text-ink-2 underline decoration-line-strong underline-offset-2 hover:text-ink" onClick={() => {
+                      // One card only: an idle leftover from a failed clone would join this one mid sign-in.
+                      if (!gh.busy && !gh.choosing && !gh.error) setFailureCard(null);
+                      setAskGithub(true);
+                    }}>
                       Connect GitHub
                     </button>{" "}
                     first, or clone and we'll ask if it's needed.
