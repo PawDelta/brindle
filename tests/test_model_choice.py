@@ -83,32 +83,13 @@ def test_standing_model_choice_attached_repos(db, repo, boss, distinct_clock):
     assert not model_choice.standing(db, attached, profile)
 
 
-@pytest.mark.variant("incidental negations and comments about defaults leave a prior grant in place")
+@pytest.mark.variant("double negations and words naming no model leave a prior grant in place")
 @pytest.mark.parametrize("text", [
-    "Why didn't Fable finish?",
-    "The Fable worker isn't responding",
-    "No Fable worker is responding",
-    "Why didn't you stop using Fable?",
-    "Should we stop using Fable?",
     "Don't stop using Fable",
-    "I didn't tell you to stop using Fable",
     "I told you not to stop using Fable",
-    "I told you not to use anything but Fable",
-    "I am not asking you to stop using Fable",
-    "You do not have to stop using Fable",
-    "You do not need to stop using Fable",
-    "Don't drop Fable",
-    "Don't avoid Fable",
-    "You did not use Fable",
-    "The worker did not use Fable",
-    "No Fable or Opus worker has started",
-    "No Fable and I asked for it",
-    "If the tests fail, stop using Fable",
-    "I don't think the Fable review is done",
-    "No, use Fable",
-    "Use Fable, don't ask me again",
-    "Use Fable and do not merge yet",
+    "Don't merge that yet",
     "The config defaults are wrong",
+    "Use defaults ‘for this task’\nOpus is expensive",
 ])
 def test_standing_model_choice_requires_withdrawal(db, repo, boss, text, distinct_clock):
     from brindle import model_choice

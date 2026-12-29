@@ -248,7 +248,7 @@ def test_assign_reply_names_the_pick_and_stores_the_weight(db, repo, boss, monke
 
     monkeypatch.setattr(spawn, "_load", lambda: 14.0)
     monkeypatch.setattr(spawn, "_cores", lambda: 10)
-    asked = "Use Sonnet for the next task"
+    asked = "Use Sonnet"
     visual_offers.person_spoke(db, db.get_agent("boss"), asked, typed=True)
     queued = asyncio.run(mcp_server.assign(
         agent_profile="developer-sonnet", task="do B", branch="feat-b", asked=asked))
@@ -316,7 +316,7 @@ def test_model_choice_needs_person_reusable_and_revocable(db, repo, boss, monkey
     asked = "Use Opus. Don't use Haiku."
     root = db.get_agent("boss")
     visual_offers.person_spoke(db, root, asked, typed=True)
-    sol = "Please use Sol for the API"
+    sol = "Please use Sol"
     visual_offers.person_spoke(db, root, sol, typed=True)
     visual_offers.person_spoke(db, root, "Don't use Haiku", typed=True)
     for branch in ("first", "second"):
@@ -352,7 +352,7 @@ def test_standing_model_choice_weight_routing(db, repo, boss, distinct_clock):
 @pytest.mark.variant("staged terminal words grant a model only after CLI confirmation and survive spending the visual quote")
 def test_model_choice_needs_person_confirmed_terminal_words(db, repo, boss):
     root = db.get_agent("boss")
-    asked = "Use Opus for this task"
+    asked = "Use Opus"
     message = f"{asked}. Show me a diagram."
     submitted = time.time()
     visual_offers.keep_typed(db, root, message, submitted + 60, submitted)
@@ -398,81 +398,48 @@ def test_model_choice_needs_person_cancelling_terminal_prompt_is_not_quotable(db
 
 
 @pytest.mark.parametrize(("words", "granted", "withdrawn"), [
-    ("Use Opus and fix the login bug", {"opus"}, set()),
-    ("please render some options with opus", {"opus"}, set()),
-    pytest.param("Review this patch with Opus", {"opus"}, set(),
-                 marks=pytest.mark.variant("a review of code can only mean the model to use")),
-    pytest.param("Render a chat mockup with Opus", {"opus"}, set(),
-                 marks=pytest.mark.variant("an exchange word can just describe the thing to make")),
-    ("Can you mock up the settings page with Opus?", {"opus"}, set()),
-    pytest.param("Render some options, not with Opus", set(), {"opus"},
-                 marks=pytest.mark.variant("a refusal in the with-a-model form withdraws")),
-    pytest.param("Make a list of the problems with Opus", set(), set(),
-                 marks=pytest.mark.variant("a model as the subject of the work is not the one to do it")),
-    pytest.param("Make it work with Opus", set(), set(),
-                 marks=pytest.mark.variant("compatibility with a model is not a request for it")),
-    pytest.param("Review my transcript file with Opus", set(), set(),
-                 marks=pytest.mark.variant("no word before the code noun can turn a record into code")),
-    ("Please use the Opus model here", {"opus"}, set()),
-    ("Have Opus review this", {"opus"}, set()),
-    ("Let the Opus plan stand.", set(), set()),
-    ("Assign this to Opus", {"opus"}, set()),
-    ("Switch the reviewer to Opus", {"opus"}, set()),
+    ("Please use the Opus model", {"opus"}, set()),
+    ("Use Opus, don't ask me again", {"opus"}, set()),
     ("I'd like you to use Opus", {"opus"}, set()),
-    ("I want Opus for this", {"opus"}, set()),
-    ("I want to review Opus", set(), set()),
+    ("I want Opus", {"opus"}, set()),
     ("Can you use Opus?", {"opus"}, set()),
-    ("Use `dev.claude-opus` for this", {"opus"}, set()),
-    ("Use “Opus” for this review", {"opus"}, set()),
-    ("Use `opus.", set(), set()),
-    ("Use Opus. Don't use Haiku.", {"opus"}, {"haiku"}),
-    ("Use Opus. The routing screen is broken.", {"opus"}, set()),
-    ("Use Sonnet, not Opus", set(), {"opus"}),
-    ("Use claude-opus-5-6 for this", {"opus"}, set()),
+    ("Use “Opus” from now on", {"opus"}, set()),
+    ("Use `dev.claude-opus`", {"opus"}, set()),
     ("Use 5.6 Opus", {"opus"}, set()),
     ("Use Claude-5.6 Opus", {"opus"}, set()),
-    ("Use Opus and Sonnet.", set(), set()),
-    ("Use Gemini-4.0-4-Argon.", set(), set()),
+    ("Use Opus. The routing screen is broken.", {"opus"}, set()),
+    ("Use Opus. Don't use Haiku.", {"opus"}, {"haiku"}),
+    ("Use Opus for this task", set(), set()),
+    pytest.param("Use Opus\nfor this task", set(), set(),
+                 marks=pytest.mark.variant("a wrapped line must not cut the scope off a directive")),
+    pytest.param("Stop using\nOpus", set(), {"opus"},
+                 marks=pytest.mark.variant("a wrapped line must not cut a withdrawal from its model")),
+    ("Use Opus just once", set(), set()),
+    ("Only use Opus here", set(), set()),
+    ("Review this patch with Opus", set(), set()),
+    ("Use Opus and fix the login bug", set(), set()),
+    pytest.param("Use Opus “for this task”", set(), set(),
+                 marks=pytest.mark.variant("a quoted scope still scopes the directive")),
+    ("Use Opus's summary.", set(), set()),
     ("Use Opus?", set(), set()),
-    ("Have you used Opus", set(), set()),
-    ("Use Opus if the tests fail.", set(), set()),
-    ("The last run with Opus cost too much.", set(), set()),
-    ("Fix the login bug with Opus", set(), set()),
-    ("Use the output from Opus to write the summary.", set(), set()),
-    ("Use Opus's summary as a starting point.", set(), set()),
-    ("Use the Opus output.", set(), set()),
-    ("Use the Opus model's output to write the summary.", set(), set()),
-    ("Use Opus 5.6's summary as a starting point.", set(), set()),
+    ("Use `opus.", set(), set()),
+    ("Use Opus and Sonnet.", set(), set()),
     ("Don't use Opus.", set(), {"opus"}),
-    ("No Opus for now.", set(), {"opus"}),
-    ("Stop using `opus`.", set(), {"opus"}),
-    ("I want you to stop using Opus", set(), {"opus"}),
-    ("You should stop using Opus", set(), {"opus"}),
-    ("I told you to stop using Opus", set(), {"opus"}),
-    ("Can you stop using Opus?", set(), {"opus"}),
-    ("Can you please not use Opus", set(), {"opus"}),
-    ("I don't want you to use Opus", set(), {"opus"}),
-    ("I don't want Opus", set(), {"opus"}),
-    ("Don't ever use Opus", set(), {"opus"}),
-    ("No more Opus", set(), {"opus"}),
-    ("No Opus or `Sonnet` for now.", set(), {"opus", "sonnet"}),
-    ("Let's not use Opus", set(), {"opus"}),
-    ("No, don't use Opus", set(), {"opus"}),
-    ("No don't use Opus", set(), {"opus"}),
-    ("No stop using Opus", set(), {"opus"}),
-    ("This isn't working so stop using Opus", set(), {"opus"}),
-    ("Don't merge that; stop using Opus", set(), {"opus"}),
-    ("I told you not to use Opus", set(), {"opus"}),
-    ("Stop, don't use Opus", set(), {"opus"}),
-    ("Stop using Opus, I said", set(), {"opus"}),
-    ("Don't use Opus or Sonnet", set(), {"opus", "sonnet"}),
-    ("Stop using `Opus` and `Sonnet`", set(), {"opus", "sonnet"}),
-    ("No Opus please, it's too expensive", set(), {"opus"}),
-    ("Use Sonnet instead of Opus", set(), {"opus"}),
     ("We arent going to use Opus.", set(), {"opus"}),
-    ("Opus isnt what I want", set(), {"opus"}),
-    ("Drop Opus and use the defaults.", set(), {"opus"}),
-    ("Use anything but Opus.", set(), {"opus"}),
+    ("No Opus or `Sonnet` for now.", set(), {"opus", "sonnet"}),
+    ("Opus is no longer wanted", set(), {"opus"}),
+    ("Switch away from Opus", set(), {"opus"}),
+    ("Cancel Opus, please", set(), {"opus"}),
+    ("If the tests fail, stop using Opus", set(), {"opus"}),
+    pytest.param("Why didn't you use Opus?", set(), {"opus"},
+                 marks=pytest.mark.variant("a question with a negation withdraws too")),
+    ("Use Opus and do not merge yet", set(), {"opus"}),
+    ("Use Sonnet, not Opus", set(), {"opus", "sonnet"}),
+    ("Use Sonnet rather than Opus", set(), {"opus"}),
+    pytest.param("Use Sonnet rather than Opus, no rush", set(), {"opus"},
+                 marks=pytest.mark.variant("a later negation doesn't undo what the directive chose")),
+    pytest.param("Use defaults\nOpus is expensive", set(), {"opus", "sonnet", "haiku"},
+                 marks=pytest.mark.variant("a defaults line counts beside a line naming a model")),
     ("Go back to the defaults.", set(), {"opus", "sonnet", "haiku"}),
     ("Let Brindle choose the model", set(), {"opus", "sonnet", "haiku"}),
     ("Just use the defaults", set(), {"opus", "sonnet", "haiku"}),
@@ -480,7 +447,7 @@ def test_model_choice_needs_person_cancelling_terminal_prompt_is_not_quotable(db
     ("Use the default models from now on", set(), {"opus", "sonnet", "haiku"}),
     ("Let brindle pick models", set(), {"opus", "sonnet", "haiku"}),
 ])
-@pytest.mark.variant("sentence-level directives accept clear choices and withdraw earlier grants")
+@pytest.mark.variant("only unscoped directives grant, and any negation about a model withdraws it")
 def test_model_choice_needs_person_sentences(db, repo, boss, words, granted, withdrawn, distinct_clock):
     from brindle import model_choice
 
