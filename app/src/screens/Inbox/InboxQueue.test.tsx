@@ -144,7 +144,7 @@ describe("the Inbox queue", () => {
 
   it("brings a permission cleared with Done back after midnight, while the Inbox stays open", async () => {
     vi.useFakeTimers({ shouldAdvanceTime: true });
-    onTestFinished(() => vi.useRealTimers());
+    onTestFinished(() => { vi.useRealTimers(); });
     vi.setSystemTime(new Date(2026, 5, 10, 23, 0));
     mount([permission]);
     fireEvent.click(within(await opened("permission")).getByTestId("row-done"));
