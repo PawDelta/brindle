@@ -36,7 +36,7 @@ import { displayName, teammateSub } from "../Session/Visuals/PlanCards";
 import { isBrindleAuthor } from "../Session/Visuals/Mentions";
 import { describeItem, dismissible, inboxLine, isPlan, itemDecision, itemKey, kindLabel, loginProvider, opensVisual, permissionLine, seenAt, seenKey, OWNERSHIP_KINDS, PLAN_CARD_KINDS, REVIEW_KINDS } from "./items";
 import {
-  TABS, TABS_FROM, activeRows, ageOf, clearRow, isChatOnly, isDocToReview, isOwnNextStep, isStopped, laterRows, laterTimes, onTriage, putBack, recordDone, rowSig, setAside, signoffSig,
+  TABS, TABS_FROM, activeRows, ageOf, clearRow, clearedSig, isChatOnly, isDocToReview, isNoticeRow, isOwnNextStep, isStopped, laterRows, laterTimes, onTriage, putBack, recordDone, rowSig, setAside, signoffSig,
   teamKeys, triageState, unread, type DoneEntry, type Part, type Row,
 } from "./queue";
 import { MediaBatch } from "./MediaBatch";
@@ -594,8 +594,7 @@ export function InboxQueue({ items, synced, fresh, actions, client, refresh, ctx
   }
   const anyChat = [...waitRows, ...teamRows].some((r) => r.items.some((i) => i.chat));
   // A switch-back row is news only once the switch is done; a live offer still asks.
-  const fyi = [...waitRows, ...teamRows].filter((row) => ["pr_opened", "idle_stopped", "provider_update"].includes(row.kind)
-    || (row.kind === "provider_switch_back" && isNotice(row.items[0])));
+  const fyi = [...waitRows, ...teamRows].filter(isNoticeRow);
   const docs = waitRows.filter(isDocToReview)
     .sort((a, b) => seenAt(b.items[0]) - seenAt(a.items[0]));
   const waitingRows = waitRows.filter((row) => sectionOf(row) === "wait" && !docs.includes(row) && !fyi.includes(row));
@@ -712,7 +711,7 @@ export function InboxQueue({ items, synced, fresh, actions, client, refresh, ctx
     const done: DoneEntry = { ...entry, key, at: Date.now() };
     recordDone(done);
     setLines((ls) => [...ls.filter((l) => l.key !== key), {
-      key, place, sig: rowSig(row), part: sectionOf(row), entry: done, meta, after, partial,
+      key, place, sig: clearedSig(row), part: sectionOf(row), entry: done, meta, after, partial,
     }]);
     if (!replaced) setOpenKey((k) => (k === place ? next : k));
     setMenu((key) => key === place ? null : key);
@@ -733,7 +732,7 @@ export function InboxQueue({ items, synced, fresh, actions, client, refresh, ctx
     const title = titleOf(row);
     if (row.kind === "permission") {
       // Hidden here only: the request is neither answered nor dismissed, so Put back still finds it.
-      clearRow(row.key, rowSig(row));
+      clearRow(row.key, clearedSig(row));
       settle(row, { what: "Done", text: title, where: ctx.sessionTitle(row.items[0]) ?? "", back: true });
       return;
     }

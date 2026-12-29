@@ -142,6 +142,18 @@ describe("the Inbox queue", () => {
     expect(posts(daemon, "/inbox/E1/dismiss")).toHaveLength(1);
   });
 
+  it("brings a permission cleared with Done back after midnight, while the Inbox stays open", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    onTestFinished(() => { vi.useRealTimers(); });
+    vi.setSystemTime(new Date(2026, 5, 10, 23, 0));
+    mount([permission]);
+    fireEvent.click(within(await opened("permission")).getByTestId("row-done"));
+    expect(row("permission")).toBeNull();
+    // Crossing local midnight: the cleared request is pending still, so it comes back without another update.
+    act(() => vi.advanceTimersByTime(60 * 60 * 1000 + 1000));
+    expect(row("permission")).toBeTruthy();
+  });
+
   it("opens the weekly digest under Media", async () => {
     const digest: InboxItemDTO = {
       kind: "media_digest", product: "media", inbox_group: "from_team", request_id: "2026-12-07",
