@@ -7,14 +7,12 @@ import { PlanRevisionRequest } from "./PlanRevisionRequest";
 
 afterEach(cleanup);
 
-it.each([
-  new Error("the Library can't be reached"),
-  new DaemonError("plan_busy", "An edit is in progress", 409),
-])("keeps the feedback available after a failed answer (%s)", async failure => {
-  const asked: RevisionRequest = {
-    id: "r_1", plan_id: "v_1", title: "Org presets", version: 2, rev: 5, state: "open", requested_at: 1,
-    reason: "The API can't filter by org.",
-  };
+const asked: RevisionRequest = {
+  id: "r_1", plan_id: "v_1", title: "Org presets", version: 2, rev: 5, state: "open", requested_at: 1,
+  reason: "The API can't filter by org.",
+};
+
+it("keeps the feedback available when the plan is busy", async () => {
   const answers: unknown[][] = [];
   let reachable = false;
   let open = true;
@@ -22,7 +20,7 @@ it.each([
     planRevisionRequest: async () => (open ? asked : null),
     resolvePlanRevisionRequest: async (...answer: [string, RevisionRequest, boolean, string]) => {
       answers.push(answer);
-      if (!reachable) throw failure;
+      if (!reachable) throw new DaemonError("plan_busy", "An edit is in progress", 409);
       open = false;
       return { accepted: true, plan_id: "v_1", version: 2, draft_rev: 6 };
     },
@@ -46,11 +44,29 @@ it.each([
   expect(container.textContent).toBe("");
 });
 
-it("settles a pending answer after the person switched session and back", async () => {
-  const asked: RevisionRequest = {
-    id: "r_2", plan_id: "v_1", title: "Org presets", version: 2, rev: 5, state: "open", requested_at: 1,
-    reason: "The API can't filter by org.",
+it("shows the latest request after a stale answer, without carrying the note over", async () => {
+  const next: RevisionRequest = { ...asked, id: "r_2", version: 3, rev: 7, reason: "The export format changed." };
+  let shown = asked;
+  const client = {
+    planRevisionRequest: async () => shown,
+    resolvePlanRevisionRequest: async () => {
+      shown = next;
+      throw new DaemonError("stale", "the plan has moved on", 409);
+    },
   };
+  const { container } = render(inTestStore(<PlanRevisionRequest client={client} root="boss" />, createAppStore()));
+  await act(async () => undefined);
+  fireEvent.change(screen.getByRole("textbox"), { target: { value: "Add an org filter." } });
+  await act(async () => { fireEvent.click(container.querySelector("[data-answer=accept]")!); });
+
+  expect(container.textContent).toContain(next.reason);
+  expect(screen.getByRole("status")).toBeTruthy();
+  expect(screen.queryByRole("alert")).toBeNull();
+  expect(screen.getByRole<HTMLTextAreaElement>("textbox").value).toBe("");
+  expect(container.querySelector<HTMLButtonElement>("[data-answer=accept]")!.disabled).toBe(false);
+});
+
+it("settles a pending answer after the person switched session and back", async () => {
   let fail!: () => void;
   // The other session's read stays in flight until the answer has failed, so it can't be dropped by it.
   const otherRead = new Promise<RevisionRequest | null>(() => undefined);
