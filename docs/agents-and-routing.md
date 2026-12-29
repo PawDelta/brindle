@@ -214,6 +214,12 @@ choose among the candidates in a kind's `routing` list instead of always taking
 the first. That means **the profile used for a kind of work can differ from the
 default**; the reply to the supervisor says `learning picked it` when it did.
 
+When the hosted learner advertises support for model signals, brindle can send
+the provider and public model ID for the agent that ran and for each routing
+candidate. Model IDs outside Brindle's public catalog or the learner's accepted
+format are reported as `other`. Task text, paths and branch names stay on your
+machine.
+
 Your choices are never overridden. To keep a choice fixed:
 
 - **Name the agent.** A task's `agent_profile` or a milestone's `profile`

@@ -150,6 +150,41 @@ def test_new_signals_go_only_to_a_server_that_said_it_takes_them(parts, remote):
     no_forbidden(after)
 
 
+def test_negotiated_model_signals_use_the_run_and_candidate_models(parts, remote, waited, monkeypatch):
+    from brindle import profiles
+
+    known = profiles.Profile("developer", "", "codex", "", model="gpt-5.4")
+    private = "account-specific-deployment"
+    candidates = {"developer": known, "reviewer": replace(known, model=private)}
+    monkeypatch.setattr(profiles, "load_profile", lambda name, root: candidates[name])
+    lr = make(parts, remote)
+    suggest = remote.routes["POST /learning/suggest"]
+    remote.routes["POST /learning/suggest"] = lambda form, headers: (
+        200, {**suggest(form, headers)[1], "signals": 2})
+    record = remote.routes["POST /learning/record"]
+    remote.routes["POST /learning/record"] = lambda form, headers: (
+        200, {**record(form, headers)[1], "signals": 3})
+    lr.suggest(task(), list(candidates))
+    lr.suggest(task(), list(candidates))
+    lr.record(task(), Outcome("reported"))
+    lr.record(task(), Outcome("reported"))
+    lr.record(replace(task(), model=private), Outcome("reported"))
+    lr.flush()
+    old, actual, custom = remote.records
+    assert "provider" not in old and "model" not in old
+    assert (actual["provider"], actual["model"]) == ("claude", "claude-opus-4")
+    assert custom["model"] == "other"
+    lr.suggest(task(), list(candidates))
+    lr.suggest(task(), list(candidates))
+    first, level_two, supported, downgraded = remote.suggests
+    assert all("models" not in body for body in (first, level_two, downgraded))
+    assert supported["models"] == {
+        "developer": {"provider": "codex", "model": "gpt-5.4"},
+        "reviewer": {"provider": "codex", "model": "other"},
+    }
+    assert private not in json.dumps(remote.records + remote.suggests)
+
+
 def test_unsafe_and_rogue_profile_names_are_never_sent_or_followed(parts, remote):
     lr = make(parts, remote)
     lr.record(task(profile="my profile/../x"), Outcome("merged"))

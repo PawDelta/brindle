@@ -124,6 +124,7 @@ def test_removal_records_what_the_worktree_and_reviewers_showed_before_teardown(
     w = Agent("w1", ws.id, "developer", "claude", "boss", "assign", "idle", "@0",
               "done", time.time() - 30, task="the task")
     db.add_agent(w)
+    db.record_agent_launch_model(w.id, "claude-fable-5-2")
     rewind.mark_baseline(w, ws)   # what its session start records
     if branch != "untouched":
         (Path(ws.path) / "new.py").write_text("x = 1\n")
@@ -147,6 +148,8 @@ def test_removal_records_what_the_worktree_and_reviewers_showed_before_teardown(
     [(task, outcome)] = mine
     assert outcome.event == "removed_unmerged" and outcome.failure == failure
     assert outcome.review_cost_usd == pytest.approx(price.cost(500, 100, 0, 0))
+    body = pro_learning.record_payload(KEY, "repo", task, outcome, signals=3)
+    assert (body["provider"], body["model"]) == ("claude", "claude-fable-5-2")
 
 
 def test_real_cost_and_time_are_in_the_record(db, ws, recorder, monkeypatch):
