@@ -7,6 +7,7 @@ from types import SimpleNamespace
 
 import pytest
 
+from conftest import sh
 from brindle import (agents, answer_reuse, autopilot, inbox as claude_inbox, knowledge, mcp_server, model_access,
                      signin_pause, spawn, tmux, visuals, wake, workspaces)
 from brindle.daemon import routes_actions, routes_visuals
@@ -17,6 +18,7 @@ QUESTION = ("Which database should we use for the response cache?\nI need one be
             "Options: Redis (a server to run), SQLite (one file).")
 RELATED = "Where should the new response cache live: in a SQLite database or in Redis?"
 SECRET = "ghp_" + "a1B2" * 9
+ACME, OTHER = "claude org Acme (org-1)", "claude org Other (org-2)"
 MENU = """\
 Which database should we use for the response cache? I need one before I can proceed. Options: Redis (a server to run), SQLite (one file).
 
@@ -75,10 +77,7 @@ def cards(db, repo, agent: Agent) -> list:
 def answer(db, repo, monkeypatch, boss: Agent, how: str) -> None:
     """The person answers boss's open question with SQLite."""
     if how == "chat":
-        # Long enough that keeping only its end cuts the secret's prefix off.
-        agents.handle_hook(db, boss.id, "prompt-submit", {"prompt": f"{SECRET} {'one file is simpler, ' * 94}SQLite"})
-        marks = db.conn.execute("SELECT * FROM agent_marks WHERE agent_id = ?", (boss.id,)).fetchall()
-        assert SECRET[-8:] not in str([tuple(m) for m in marks])   # not even until the agent confirms it
+        agents.handle_hook(db, boss.id, "prompt-submit", {"prompt": f"{SECRET} SQLite, one file is simpler"})
         mcp_server.need_user(answered=True)
     elif how == "terminal":
         mcp_server.need_user(answered=True, answer="SQLite, one file is simpler")
@@ -281,19 +280,111 @@ def test_an_answer_naming_a_yes_label_is_reused(db, session):
     assert "The Yes option" in mcp_server.need_user(question, choice=True)
 
 
-def test_an_owned_answer_needs_its_identity_verified(db, repo, monkeypatch, session):
-    owner = "claude org Acme (org-1)"
-    recorded = {"boss": owner}
-    now = [signin_pause.Check("ok", owner)]
-    monkeypatch.setattr(signin_pause, "recorded_identity", recorded.get)
-    monkeypatch.setattr(signin_pause, "check", lambda provider, cache=False: (now[0], False))
+@pytest.fixture
+def identity(monkeypatch):
+    """``recorded``: the identity on record per session. ``now``: the sign-in check's result."""
+    fake = SimpleNamespace(recorded={"boss": ACME}, now=signin_pause.Check("ok", ACME))
+    monkeypatch.setattr(signin_pause, "recorded_identity", lambda agent_id: fake.recorded.get(agent_id))
+    monkeypatch.setattr(signin_pause, "check", lambda provider, cache=False: (fake.now, False))
+    return fake
+
+
+def test_an_owned_answer_needs_its_identity_verified(db, repo, monkeypatch, session, identity):
     boss = session("boss")
     mcp_server.need_user(QUESTION, choice=True)
     inbox.answer_question(db, boss.id, "SQLite")
-    recorded.clear()   # the session is gone; whose answer it was must not be
+    key = knowledge.repo_key(repo)
+    identity.recorded.clear()   # the session is gone; whose answer it was must not be
 
     session("later")
     assert "SQLite" in mcp_server.need_user(RELATED, choice=True)
-    for now[0] in (signin_pause.Check("undetermined"), signin_pause.Check("ok", "claude org Other (org-2)")):
-        assert knowledge.related_answers(db, knowledge.repo_key(repo), RELATED) == []
+    for identity.now in (signin_pause.Check("undetermined"), signin_pause.Check("ok", OTHER)):
+        assert knowledge.related_answers(db, key, RELATED) == []
+
+    identity.recorded["boss"] = OTHER   # adopted by the account that signed in next (signin_pause.adopt)
+    assert knowledge.related_answers(db, key, RELATED) == []
+    identity.now = signin_pause.Check("ok", ACME)   # the two records disagree on whose it is
+    assert answer_reuse.settled(db, key, RELATED) is None
+    identity.recorded.clear()
+    monkeypatch.setattr(signin_pause, "_read_state", lambda: None)   # who has the session now can't be told
+    assert answer_reuse.settled(db, key, RELATED) is None
     assert mcp_server.need_user(RELATED, choice=True).startswith("Noted")
+
+
+@pytest.mark.variant("the session is adopted after the person replied, before the agent confirms the answer")
+def test_a_reply_in_a_session_adopted_since_is_not_the_adopters(db, repo, session, identity):
+    boss = session("boss")
+    mcp_server.need_user(QUESTION, choice=True)
+    agents.handle_hook(db, boss.id, "prompt-submit", {"prompt": "SQLite"})
+    identity.recorded["boss"], identity.now = OTHER, signin_pause.Check("ok", OTHER)
+    mcp_server.need_user(answered=True, answer="SQLite")
+    [kept] = knowledge.related_answers(db, knowledge.repo_key(repo), RELATED)
+    assert (kept["answer"], kept["usable"]) == ("", False)   # only that there was one, so no older one stands in
+
+
+def test_a_workers_answers_belong_to_the_repo_it_works_in(db, repo, tmp_path, monkeypatch, session):
+    boss = session("boss")
+    web = tmp_path / "web"   # a second repo of boss's session
+    web.mkdir()
+    sh("git init -q -b main && git commit -q --allow-empty -m init", web)
+    ws = workspaces.create(db, str(web), "feat/web").workspace
+    db.add_agent(Agent("worker", ws.id, "developer", "claude", boss.id, "assign", "processing", "", None, time.time()))
+
+    def ask(agent_id: str, **kwargs) -> str:
+        monkeypatch.setenv("BRINDLE_AGENT_ID", agent_id)
+        return mcp_server.need_user(QUESTION, choice=True, **kwargs)
+
+    ask("boss")
+    inbox.answer_question(db, boss.id, "Redis")
+    assert ask("worker").startswith("Noted")   # boss's answer was for boss's repo
+    assert len(cards(db, repo, boss)) == 1     # though the card is boss's session's
+    inbox.answer_question(db, boss.id, "SQLite")
+    assert "SQLite" in ask("worker") and "Redis" in ask("boss")
+
+    with monkeypatch.context() as m:   # git can't say which repo the worker is in while it asks
+        m.setattr(knowledge, "known_repo_key", lambda root, **kwargs: None)
+        assert ask("worker").startswith("Noted")
+    inbox.answer_question(db, boss.id, "DuckDB")
+    assert "Redis" in ask("boss")              # not taken for one about boss's repo
+    assert ask("worker").startswith("Noted")   # and what it replaced isn't revived
+
+
+LONG = "one file is simpler, " * 150
+TOO_LONG = LONG * 4
+DEMO = "Only for the demo"
+
+
+@pytest.mark.parametrize("asked, how, said, reused", [
+    pytest.param(QUESTION, "inbox", [f"SQLite. {LONG}{DEMO}"], True,
+                 marks=pytest.mark.variant("a long answer keeps its end")),
+    pytest.param(QUESTION, "chat", [f"{DEMO}. {LONG}SQLite"], True,
+                 marks=pytest.mark.variant("a long chat reply keeps its start")),
+    pytest.param(f"{QUESTION}\n{LONG}\n{DEMO}.", "inbox", ["SQLite"], True,
+                 marks=pytest.mark.variant("a long question keeps its end")),
+    pytest.param(QUESTION, "inbox", [f"SQLite. {TOO_LONG}{DEMO}"], False,
+                 marks=pytest.mark.variant("an answer too long to keep whole")),
+    pytest.param(QUESTION, "chat", [f"{DEMO} {SECRET}", TOO_LONG, "SQLite"], False,
+                 marks=pytest.mark.variant("chat replies too long to keep whole, together")),
+    pytest.param(f"{QUESTION}\n{TOO_LONG}\n{DEMO}.", "inbox", ["SQLite"], False,
+                 marks=pytest.mark.variant("a question too long to keep whole")),
+    pytest.param(QUESTION, "inbox", [f"SQLite. {DEMO}\u200b"], False,
+                 marks=pytest.mark.variant("an answer with hidden text, which isn't kept")),
+    pytest.param(QUESTION, "chat", ["SQLite", f"{DEMO}\u200b"], False,
+                 marks=pytest.mark.variant("one of two chat replies has hidden text, so only the other is kept")),
+], ids=["long-answer", "long-chat", "long-question", "cut-answer", "cut-chat", "cut-question", "hidden-answer",
+        "hidden-chat"])
+def test_an_answer_is_reused_whole_or_not_at_all(db, repo, session, asked, how, said, reused):
+    boss = session("boss")
+    knowledge.remember_answer(db, knowledge.repo_key(repo), asked, "Redis", choice=True)   # must not stand in
+    assert mcp_server.need_user(asked, choice=True, why_ask_again="Redis is gone").startswith("Noted")
+    if how == "inbox":
+        inbox.answer_question(db, boss.id, said[0])
+    else:
+        for words in said:
+            agents.handle_hook(db, boss.id, "prompt-submit", {"prompt": words})
+            marks = db.conn.execute("SELECT * FROM agent_marks WHERE agent_id = ?", (boss.id,)).fetchall()
+            assert SECRET[-8:] not in str([tuple(m) for m in marks])   # not even until the agent confirms it
+        mcp_server.need_user(answered=True)
+
+    reply = mcp_server.need_user(RELATED, choice=True)
+    assert (DEMO in reply, reply.startswith("Noted")) == (reused, not reused)
