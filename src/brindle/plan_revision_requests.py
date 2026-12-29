@@ -257,16 +257,20 @@ def _open_draft(db: DB, asked: Row, note: str | None = None, *, answered: bool) 
 def _never_opened(e: ServiceError, first: bool) -> bool:
     """Whether a failed attempt shows that the Library's draft isn't open. shared_docs.open_draft reads the
     draft and finds it frozen before it refuses or posts, so its own refusals and a 4xx to the post show
-    it. ``first``: no earlier attempt can have opened it, so it is enough that this one sent no post."""
+    it. So does the Library's own ``not_found``: a document that is gone has no draft. ``first``: no earlier
+    attempt can have opened it, so it is enough that this one sent no post, as when the sign-in or its
+    entitlement stopped it (analysis_docs.require_entitlement raises before anything is sent)."""
     from brindle.pro import analysis_docs, auth
 
     if e.code in ("draft_unsupported", "unsent", "stale"):
         return True
     cause = e.__cause__
     if isinstance(cause, analysis_docs.Refused):
-        return (400 <= cause.status < 500 and cause.status not in (408, 425, 429)
-                and (first or cause.request_bytes is not None))
-    unsent = getattr(cause, "unsent", False) or (isinstance(cause, auth.AuthError) and cause.revoked)
+        return (cause.status, cause.code) == (404, "not_found") or (
+            400 <= cause.status < 500 and cause.status not in (408, 425, 429)
+            and (first or cause.request_bytes is not None))
+    unsent = (isinstance(cause, (analysis_docs.NotEntitled, analysis_docs.SignInBusy))
+              or getattr(cause, "unsent", False) or (isinstance(cause, auth.AuthError) and cause.revoked))
     return first and (e.code == "not_sharer" or unsent)
 
 

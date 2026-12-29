@@ -3338,7 +3338,13 @@ def _library_draft(db: DB, p: dict, at: float, *, preserve_signoffs: bool = Fals
         share = shared_docs.link(db, p["id"]) if preserve_signoffs else None
         if share is not None and share["doc_id"] is not None and not shared_docs.lapse_stands(share, p):
             client, store = analysis_docs._session()
-            ent = shared_docs._require_team(store)
+            try:
+                ent = shared_docs._require_team(store)
+            except analysis_docs.NotEntitled:
+                # As a sync does: once the server confirms that Team has ended, this is a personal doc.
+                if shared_docs._note_ended(db, p, shared_docs._issued(client, store)):
+                    return
+                raise
             try:
                 shared_docs._own(share, ent)
             except RuntimeError as e:
