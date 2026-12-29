@@ -261,8 +261,9 @@ def _trust(lines: list[str], provider: str) -> Prompt | None:
     if not TRUST.search("\n".join(lines)):
         return None
     menu = _menu(lines)
-    if menu and not any(selected for _, _, selected in menu[1]):
-        return None     # a numbered question quoting the phrase: a dialog has its cursor on a choice
+    if menu and not (any(selected for _, _, selected in menu[1])
+                     and any(re.search(r"(?i)\b(exit|quit)\b", text) for _, text, _ in menu[1])):
+        return None     # a dialog has its cursor on a choice and offers a way out; a question doesn't
     question = next((ln.strip() for ln in lines if TRUST.search(ln)), "Trust this folder?")
     return Prompt("trust", provider, question, options=menu[1] if menu else ())
 
