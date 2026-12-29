@@ -42,9 +42,9 @@ _MODEL_LIST_LINK = re.compile(r"\s*,?\s+(?:and|or)\s+(?:(?:claude|gpt)\s+)?", re
 _WITHDRAW_UNSURE = re.compile(r"\b(?:if|unless|maybe|perhaps|wonder|whether|why|which|"
                               r"suggested|quoted|heard)\b", re.I)
 _NEGATED_REFUSAL = re.compile(
-    r"(?:(?:n['’]t|\bnot|\bnever)\s+(?:ever\s+)?"
-    r"(?:(?:tell|told|say|said|ask(?:ed)?|want(?:ed)?|mean|meant)\s+"
-    r"(?:(?:you|me)\s+)?(?:to\s+)?)?|\b(?:did|does)\s+)\Z", re.I)
+    r"(?:(?:n['’]t|\bnot|\bnever)\s+(?:(?:ever|to)\s+)*"
+    r"(?:(?:tell|told|say|said|saying|ask(?:ed|ing)?|want(?:ed)?|mean|meant)\s+"
+    r"(?:(?:you|me)\s+)?(?:to\s+)?|(?:have|need)\s+to\s+)?|\b(?:did|does)\s+)\Z", re.I)
 _REJECT_MODEL = re.compile(r"\s+(?:is\s+not|isn['’]?t)\s+what\s+(?:i|we)\s+want\s*[.!]*", re.I)
 _POLITE = r"(?:can|could|would|will)\s+you"
 _PREFERENCE = r"(?:(?:i|we)\s+want|i['’]d\s+like)"
