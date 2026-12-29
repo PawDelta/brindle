@@ -146,8 +146,13 @@ describe("the Inbox queue", () => {
     vi.useFakeTimers({ shouldAdvanceTime: true });
     onTestFinished(() => { vi.useRealTimers(); });
     vi.setSystemTime(new Date(2026, 5, 10, 23, 0));
-    mount([permission]);
+    const { client, store, sync, view, unmount } = mount([permission]);
+    // The sidebar drops records of answered prompts on every update: a pending one keeps its Done.
+    mountSidebar(client, store);
     fireEvent.click(within(await opened("permission")).getByTestId("row-done"));
+    await act(() => sync.refresh());
+    unmount();
+    view();
     expect(row("permission")).toBeNull();
     // Crossing local midnight: the cleared request is pending still, so it comes back without another update.
     act(() => vi.advanceTimersByTime(60 * 60 * 1000 + 1000));
