@@ -127,7 +127,9 @@ def review_data(store: MediaStore, clock: Clock) -> dict:
     ):
         draft = drafts.from_row(row)
         if draft.state is DraftState.YOU_SEND:
-            if draft.kind in (*_REPLIES, DraftKind.THREAD):
+            # a thread is copied out by hand, so this is where its source's rule is last applied
+            if draft.kind in _REPLIES or draft.kind is DraftKind.THREAD and not queue.source_problems(
+                    store, draft, now, released_rule=queue.released_rule(store.conn, draft.id, draft.revision)):
                 data["replies"].append(_reply(draft))
         else:
             pending.append(draft)

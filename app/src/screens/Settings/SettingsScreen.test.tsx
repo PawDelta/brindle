@@ -226,10 +226,20 @@ describe("settings screen", () => {
     fireEvent.click(await within(row).findByRole("button", { name: "Connect" }));
     fireEvent.click(await screen.findByRole("button", { name: "the GitHub CLI" }));
     fireEvent.click(await screen.findByRole("button", { name: "Use my GitHub CLI sign-in" }));
+    // The card confirms it and stays until Continue.
+    const next = await screen.findByRole("button", { name: "Continue" });
+    expect(within(screen.getByRole("region", { name: "Connect GitHub" })).getByRole("status").textContent).toContain("@sam");
+    expect(row.getAttribute("data-connected")).toBe("false");
+    fireEvent.click(next);
     await waitFor(() => expect(row.getAttribute("data-connected")).toBe("true"));
+    expect(screen.queryByRole("region", { name: "Connect GitHub" })).toBeNull();
     expect(row.textContent).toContain("@sam");
     expect(daemon.githubRoutes).toEqual(["gh"]);
-    fireEvent.click(within(row).getByRole("button", { name: "Disconnect" }));
+    const details = within(row).getByRole("button", { name: /GitHub connection details/ });
+    fireEvent.click(details);
+    expect(details.getAttribute("aria-expanded")).toBe("true");
+    expect(within(row).getByText(/through the GitHub CLI/).closest("[hidden]")).toBeNull();
+    fireEvent.click(within(row).getByRole("button", { name: "Sign out" }));
     await waitFor(() => expect(row.getAttribute("data-connected")).toBe("false"));
     expect(daemon.requests.some((r) => r.method === "DELETE" && r.path === "/github/connection")).toBe(true);
   });
@@ -476,17 +486,19 @@ describe("settings screen", () => {
 
     // API key: its last four, verified.
     await waitFor(() => expect(within(claude).getByTestId("provider-method").textContent).toContain("WXYZ"));
+    fireEvent.click(within(claude).getByRole("button", { name: "Change Claude Code" }));
     await waitFor(() => expect(health("claude").getAttribute("data-state")).toBe("done"));
     // Test: Anthropic refuses it now: the fail tone, naming the one agent its credentials stopped.
     daemon.rejectedKeys.add("ANTHROPIC_API_KEY");
-    fireEvent.click(within(claude).getByRole("button", { name: "Test" }));
+    fireEvent.click(within(claude).getByRole("button", { name: "Test key" }));
     await waitFor(() => expect(health("claude").getAttribute("data-state")).toBe("failed"));
     expect(health("claude").getAttribute("data-stopped")).toBe("1");
+    expect(within(claude).getByRole("button", { name: "Close Claude Code" })).toHaveProperty("disabled", true);
     expect(health("claude").textContent).toContain("fix-login");
     // Replace: one editor at a time, so opening it closes Change method.
     daemon.rejectedKeys.clear();
     fireEvent.click(within(claude).getByRole("button", { name: "Change method ▾" }));
-    fireEvent.click(within(claude).getByRole("button", { name: "Replace" }));
+    fireEvent.click(within(claude).getByRole("button", { name: "Replace key" }));
     expect(within(claude).queryByTestId("connect-method")).toBeNull();
     // A fresh key pasted in place; while its check is pending Change method can't open (a Sign in there would be
     // overwritten by this save's method write).
@@ -504,7 +516,7 @@ describe("settings screen", () => {
     expect(health("claude").getAttribute("data-state")).toBe("done");
     expect(screen.queryByDisplayValue("sk-ant-api03-new-k7Qa")).toBeNull();
     // Remove: the key and the method go; the row is on auto.
-    fireEvent.click(within(claude).getByRole("button", { name: "Remove" }));
+    fireEvent.click(within(claude).getByRole("button", { name: "Remove key" }));
     await waitFor(() => expect(screen.getByTestId("provider-claude").getAttribute("data-method")).toBe("auto"));
     expect(daemon.requests.filter((r) => r.method === "DELETE").map((r) => r.path)).toEqual(["/keys/ANTHROPIC_API_KEY"]);
     expect(puts()).toEqual(["api_key", "auto"]);
@@ -530,7 +542,8 @@ describe("settings screen", () => {
 
     // Your cloud: the route and its settings, the login near its end, and Renew login runs it again.
     const opencode = screen.getByTestId("provider-opencode");
-    expect(within(opencode).getByTestId("provider-method").textContent).toContain("my-project");
+    expect(health("opencode").closest("[hidden]")).toBeNull();
+    expect(within(opencode).getByText(/my-project/)).toBeTruthy();
     expect(health("opencode").getAttribute("data-state")).toBe("waiting");
     fireEvent.click(within(opencode).getByRole("button", { name: "Renew login" }));
     await waitFor(() => expect(daemon.cloudSignIns).toEqual(["opencode"]));
@@ -547,7 +560,7 @@ describe("settings screen", () => {
   it("providers: a key on an auto row stays manageable, an imported one too, OpenCode's controls follow its model provider's own key, and keys no provider reads keep a row", async () => {
     const stored = (name: string, last4: string) => ({ name, set: true, last4, status: "verified" as const, checked_at: Date.now() / 1000 });
     const { daemon } = setup({
-      providers: freshProviders({ codex: { path: "/opt/homebrew/bin/codex", version: "0.48.0" }, opencode: { path: "/home/u/.opencode/bin/opencode", version: "1.2.8" }, antigravity: { path: "/home/u/.local/bin/agy", version: "1.3.0" } }),
+      providers: freshProviders({ codex: { path: "/opt/homebrew/bin/codex", version: "0.48.0", signed_in: false }, opencode: { path: "/home/u/.opencode/bin/opencode", version: "1.2.8" }, antigravity: { path: "/home/u/.local/bin/agy", version: "1.3.0", signed_in: false } }),
       connections: { opencode: { method: "api_key" } },
       config: { user: {}, repo: {}, local: {}, keys: [stored("OPENAI_API_KEY", "1111"), stored("OPENROUTER_API_KEY", "2222"), stored("ANTHROPIC_API_KEY", "3333"), stored("REVIEW_KEY", "4444")] },
     }, { tab: "providers" });
@@ -556,11 +569,19 @@ describe("settings screen", () => {
 
     // Codex left on auto with a key stored: the row says auto, and the key keeps Test and Remove; removing it leaves the method alone.
     const codex = await screen.findByTestId("provider-codex");
-    await waitFor(() => expect(within(codex).getByTestId("provider-auto")).toBeTruthy());
-    await waitFor(() => expect(within(codex).getByTestId("provider-state").textContent).toContain("1111"));
-    fireEvent.click(within(codex).getByRole("button", { name: "Test" }));
+    await waitFor(() => expect(within(codex).getByTestId("provider-auto").textContent).toContain("1111"));
+    fireEvent.click(within(codex).getByRole("button", { name: "Change Codex" }));
+    // ChatGPT takes precedence in interactive Codex. Only the stored key details keep its suffix.
+    fireEvent.click(within(codex).getByRole("button", { name: "Sign in to Codex" }));
+    const flow = await within(codex).findByTestId("sign-in-flow");
+    daemon.signInProvider("codex");
+    await waitFor(() => expect(flow.dataset.phase).toBe("done"));
+    fireEvent.click(within(flow).getByRole("button", { name: "Close" }));
+    expect(codex.dataset.state).toBe("signed_in");
+    expect(within(codex).getByTestId("provider-auto").contains(within(codex).getByText(/1111/))).toBe(true);
+    fireEvent.click(within(codex).getByRole("button", { name: "Test key" }));
     await waitFor(() => expect(posts(daemon).map((r) => r.path)).toContain("/keys/OPENAI_API_KEY/test"));
-    fireEvent.click(within(codex).getByRole("button", { name: "Remove" }));
+    fireEvent.click(within(codex).getByRole("button", { name: "Remove key" }));
     await waitFor(() => expect(deletes()).toEqual(["/keys/OPENAI_API_KEY"]));
     expect(daemon.requests.some((r) => r.method === "PUT" && r.path === "/providers/codex/connection")).toBe(false);
 
@@ -568,20 +589,24 @@ describe("settings screen", () => {
     // controls onto it, so Test and Remove reach that key, never OpenRouter's.
     const opencode = screen.getByTestId("provider-opencode");
     await waitFor(() => expect(within(opencode).getByTestId("provider-method").textContent).toContain("2222"));
+    fireEvent.click(within(opencode).getByRole("button", { name: "Change OpenCode" }));
     fireEvent.click(within(opencode).getByRole("button", { name: "Change method ▾" }));
     fireEvent.change(within(opencode).getByLabelText("Model provider"), { target: { value: "anthropic" } });
     fireEvent.change(within(opencode).getByLabelText("Paste your key"), { target: { value: "sk-ant-api03-new-5555" } });
     fireEvent.click(within(opencode).getByRole("button", { name: "Save" }));
     await waitFor(() => expect(within(opencode).getByTestId("provider-method").textContent).toContain("5555"));
-    fireEvent.click(within(opencode).getByRole("button", { name: "Test" }));
+    fireEvent.click(within(opencode).getByRole("button", { name: "Test key" }));
     await waitFor(() => expect(posts(daemon).map((r) => r.path)).toContain("/keys/ANTHROPIC_API_KEY/test"));
-    fireEvent.click(within(opencode).getByRole("button", { name: "Remove" }));
+    fireEvent.click(within(opencode).getByRole("button", { name: "Remove key" }));
     await waitFor(() => expect(deletes()).toEqual(["/keys/OPENAI_API_KEY", "/keys/ANTHROPIC_API_KEY"]));
 
     // A key imported from the shell lands on its provider's auto row, with its controls.
     fireEvent.click(within(await screen.findByTestId("key-import-GEMINI_API_KEY")).getByRole("button", { name: "Import" }));
     const agy = screen.getByTestId("provider-antigravity");
-    await waitFor(() => expect(within(agy).getByRole("button", { name: "Test" })).toBeTruthy());
+    await waitFor(() => expect(within(agy).getByTestId("provider-auto").textContent).toMatch(/••••/));
+    // Import alone does not switch agy's model provider to Gemini.
+    fireEvent.click(within(agy).getByRole("button", { name: "Sign in to Antigravity" }));
+    expect(within(agy).getByRole("button", { name: "Test key" })).toBeTruthy();
 
     // A profile's own key, read by no provider: listed, and removable.
     const other = within(screen.getByTestId("other-keys")).getByTestId("other-key-REVIEW_KEY");
@@ -590,11 +615,49 @@ describe("settings screen", () => {
     await waitFor(() => expect(deletes()).toContain("/keys/REVIEW_KEY"));
   });
 
+  it("providers: a managed cloud shows its policy and offers no writes the engine refuses", async () => {
+    setup({ connections: { claude: { method: "cloud", managed: "Company account", cloud: "vertex", login: { valid: false, expired: true, expires_at: null } } } }, { tab: "providers" });
+    const row = within(await screen.findByTestId("provider-claude"));
+    await row.findByTestId("provider-ready");
+    expect(row.queryByRole("button", { name: /Change method|Renew login/ })).toBeNull();
+    expect(row.getByText(/Company account/).closest("[hidden]")).toBeNull();
+  });
+
+  it("providers: renewing a valid cloud login keeps progress visible and allows another renewal after success", async () => {
+    const { daemon } = setup({ connections: { claude: { method: "cloud", cloud: "vertex", login: { valid: true, expired: false, expires_at: null } } } }, { tab: "providers" });
+    const row = within(await screen.findByTestId("provider-claude"));
+    fireEvent.click(await row.findByRole("button", { name: "Change Claude Code" }));
+    fireEvent.click(await row.findByRole("button", { name: "Renew login" }));
+    await row.findByRole("button", { name: "Open the tab again" });
+    fireEvent.click(row.getByRole("button", { name: "Close Claude Code" }));
+    expect(row.getByTestId("cloud-sign-in").closest("[hidden]")).toBeNull();
+    daemon.completeCloudSignIn();
+    await waitFor(() => expect(row.getByTestId("cloud-sign-in").dataset.state).toBe("signed in"));
+    expect(row.getByRole("button", { name: "Renew login" })).toHaveProperty("disabled", false);
+  });
+
+  it("providers: renewing an expired login holds the method until the job finishes", async () => {
+    const { daemon } = setup({ connections: { claude: { method: "cloud", cloud: "vertex", login: { valid: false, expired: true, expires_at: null } } } }, { tab: "providers" });
+    const row = within(await screen.findByTestId("provider-claude"));
+    fireEvent.click(await row.findByRole("button", { name: "Renew login" }));
+    await row.findByRole("button", { name: "Open the tab again" });
+    expect(row.getByRole("button", { name: /Change method/ })).toHaveProperty("disabled", true);
+    daemon.completeCloudSignIn("failed");
+    fireEvent.click(await row.findByRole("button", { name: "Try again" }));
+    await row.findByRole("button", { name: "Open the tab again" });
+    daemon.completeCloudSignIn();
+    await waitFor(() => expect(row.queryByTestId("provider-ready")).toBeNull());
+  });
+
   it("providers: one row per provider, found at its path with its version or not installed, signed in or not, with the settings note and no update controls", async () => {
     setup({}, { tab: "providers" });
     const section = await screen.findByTestId("providers");
-    expect(within(section).getByRole("heading", { name: "Providers" })).toBeTruthy();
     const claude = await within(section).findByTestId("provider-claude");
+    const change = await within(claude).findByRole("button", { name: "Change Claude Code" });
+    expect(change.getAttribute("aria-expanded")).toBe("false");
+    expect(within(claude).queryByRole("button", { name: "Connection details" })).toBeNull();
+    fireEvent.click(change);
+    expect(change.getAttribute("aria-expanded")).toBe("true");
     const details = within(claude).getByRole("button", { name: "Connection details" });
     expect(details.getAttribute("aria-expanded")).toBe("false");
     expect(within(claude).queryByRole("button", { name: "Remove Claude Code from brindle" })).toBeNull();
@@ -610,14 +673,15 @@ describe("settings screen", () => {
     fireEvent.click(within(codex).getByRole("button", { name: "Connection details" }));
     const opencode = screen.getByTestId("provider-opencode");
     expect(opencode.getAttribute("data-state")).toBe("not_installed");
+    fireEvent.click(within(opencode).getByRole("button", { name: "Show details for OpenCode" }));
     fireEvent.click(within(opencode).getByRole("button", { name: "Connection details" }));
     expect(within(opencode).getByRole("button", { name: "Install OpenCode" })).toBeTruthy();
     expect(within(opencode).queryByRole("button", { name: /Remove/ })).toBeNull();
     // Each found CLI can be taken out of brindle; one not installed can't.
     expect(within(claude).getByRole("button", { name: "Remove Claude Code from brindle" })).toBeTruthy();
     expect(within(codex).getByRole("button", { name: "Remove Codex from brindle" })).toBeTruthy();
-    fireEvent.click(details);
-    expect(details.getAttribute("aria-expanded")).toBe("false");
+    fireEvent.click(within(claude).getByRole("button", { name: "Close Claude Code" }));
+    expect(change.getAttribute("aria-expanded")).toBe("false");
     expect(within(claude).queryByRole("button", { name: "Remove Claude Code from brindle" })).toBeNull();
     // The CLI keeps itself up to date: nothing here offers or reports an update.
     expect(within(section).queryByRole("button", { name: /update/i })).toBeNull();
@@ -640,9 +704,11 @@ describe("settings screen", () => {
     // Done: the rows are read again, and the row says where the installer put it.
     await waitFor(() => expect(screen.getByTestId("provider-opencode").getAttribute("data-state")).toBe("signed_out"));
     expect(daemon.requests.filter((r) => r.path === "/providers/installed").length).toBeGreaterThan(asked);
-    fireEvent.click(within(opencode).getByRole("button", { name: "Connection details" }));
     expect(screen.queryByTestId("provider-install-opencode")).toBeNull();
-    expect(within(screen.getByTestId("provider-opencode")).getByRole("button", { name: "Sign in to OpenCode" })).toBeTruthy();
+    // The stored Anthropic key also works with OpenCode. Its own sign-in is still available.
+    fireEvent.click(await within(opencode).findByRole("button", { name: "Change OpenCode" }));
+    expect(within(opencode).getByRole("button", { name: "Sign in to OpenCode" })).toBeTruthy();
+    expect(daemon.actions).toHaveLength(0);
 
     // A failed install: the installer's words on the row, Retry runs it again, Dismiss lets it go.
     daemon.deferInstall = false;
@@ -662,7 +728,9 @@ describe("settings screen", () => {
     const codex = await screen.findByTestId("provider-codex");
     await waitFor(() => expect(codex.getAttribute("data-state")).toBe("signed_out"));
     // The engine reads it not ready, wanting a sign-in.
-    expect((await within(codex).findByTestId("provider-ready")).getAttribute("data-action")).toBe("sign_in");
+    const warning = await within(codex).findByTestId("provider-ready");
+    expect(warning.getAttribute("data-action")).toBe("sign_in");
+    expect(warning.closest("[hidden]")).toBeNull();
     fireEvent.click(within(codex).getByRole("button", { name: "Sign in to Codex" }));
     const flow = await within(codex).findByTestId("sign-in-flow");
     expect(posts(daemon).at(-1)).toEqual({ method: "POST", path: "/providers/codex/login", query: {}, body: {} });
