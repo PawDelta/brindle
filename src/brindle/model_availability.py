@@ -114,7 +114,7 @@ _FAILURES = {
     "unsupported": "No supported read-only catalog for this provider; verify the model in its account console.",
     "platform": "Bounded discovery requires macOS, Linux or Windows; verify the model in the provider's console.",
     "failed": "Could not read a complete model catalog; check the CLI installation, login or endpoint and retry.",
-    "unreachable": "Nothing answered at the model endpoint; check that its server is running and retry.",
+    "unreachable": "Nothing answered at the model endpoint; check that its server is running.",
 }
 
 
