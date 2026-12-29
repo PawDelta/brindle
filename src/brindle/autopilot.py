@@ -1966,9 +1966,9 @@ def resolve_profile(db: DB, caller_id: str, repo_root: str, requested: str | Non
 # {"asked_in": the repo_key of the asker's repo, which its answer is kept for (None: it couldn't be
 # told), "choice": whether that may be reused, "note": why it is asked again}.
 _ACTIVE_QUESTION = "inbox-active-question"
-# agent_marks: the question a chat message released, with the person's words since ("partial": not
-# all of them) and whose session it was ("owner"), until the agent says which question they answered
-# (need_user(answered=true)) or asks another.
+# agent_marks: the question a chat message released, with the person's words since ("complete":
+# whether they include the whole answer) and whose session it was ("owner").
+# Cleared when the agent confirms the answer (need_user(answered=true)) or asks another question.
 _REPLIED_QUESTION = "inbox-replied-question"
 
 
@@ -2044,7 +2044,9 @@ def need_user(db: DB, root_id: str, question: str, ask: bool = False, *, asked_b
             scope = _question_scope(db, root_id, question)
             previous = inbox_question(db, root_id, questions=[question], asked_only=True)
             active = _active_question(db, root_id)
-            if previous and _question_asker_live(db, root_id, previous[1]):
+            # A prefix match can bind a legacy card, but a renewed ask stores the full text.
+            if (previous and same_question(db.get_autopilot(root_id).question, question)
+                    and _question_asker_live(db, root_id, previous[1])):
                 from brindle.service.inbox import question_was_dismissed
 
                 agent = db.get_agent(root_id)
@@ -2263,13 +2265,19 @@ def inbox_question(db: DB, root_id: str, *, questions: list[str] | None = None,
         if not stored:
             return None
         if not any(same_question(stored, q) for q in questions):
-            value = db.mark(root_id, _ACTIVE_QUESTION)
-            parts = json.loads(value) if value and value.startswith("[") else []
-            # Before full-text storage the marker had two entries and hashed the uncut question.
-            if (len(stored) != 500 or len(parts) != 2 or parts[0] != str(row["generation"])
-                    or not any(q.strip()[:500] == stored and _question_scope(db, root_id, q) == parts[1]
-                               for q in questions)):
+            if len(stored) != 500:
                 return None
+            candidates = [q for q in questions if q.strip()[:500] == stored]
+            if not candidates:
+                return None
+            value = db.mark(root_id, _ACTIVE_QUESTION)
+            # Released prefix rows have no marker. Early development builds also
+            # wrote a two-entry marker with the occurrence and original scope.
+            if value is not None:
+                parts = json.loads(value) if value.startswith("[") else []
+                if (len(parts) != 2 or parts[0] != str(row["generation"])
+                        or not any(_question_scope(db, root_id, q) == parts[1] for q in candidates)):
+                    return None
     if asked_before is not None:
         asked_at = row["asked_at"] if row["asked_at"] is not None else row["nudged_time"]
         if asked_at is not None and asked_at < 0:

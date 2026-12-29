@@ -25,8 +25,10 @@ SYSTEM_ALIASES = {Path(f"/{name}"): Path(f"/private/{name}") for name in ("tmp",
 
 
 def has_reference(text: str) -> bool:
-    """Whether the text names a materialized attachment, including escaped Windows paths."""
-    return re.search(r"\.brindle[/\\]+attachments[/\\]+", text, re.I) is not None
+    """Whether the text refers to an attachment whose contents are missing."""
+    return re.search(r"""\.brindle[/\\]+attachments[/\\]+|(?<![\w@])@[\w./\\~"'-]|\[Image #\d+\]""",
+                     text, re.I) is not None
+
 
 # Windows locations for the same CLI credentials and the profile's OS vaults.
 _WINDOWS_CREDENTIAL_STORES = (

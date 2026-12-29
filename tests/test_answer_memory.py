@@ -166,23 +166,33 @@ def test_visual_answer_with_attachment_supersedes_earlier_answer(db, repo, monke
     assert len(cards(db, repo, later)) == 1
 
 
-@pytest.mark.parametrize("provider", [
-    pytest.param("native", marks=pytest.mark.variant("attachment completeness survives the native inbox queue")),
-    pytest.param("claude", marks=pytest.mark.variant("the CLI prompt hook also sees materialized references")),
+@pytest.mark.parametrize("provider, terminal_text", [
+    pytest.param("native", None, marks=pytest.mark.variant("native chat delivers an attachment-qualified answer"),
+                 id="native"),
+    pytest.param("claude", None, marks=pytest.mark.variant("the CLI prompt hook also sees materialized references"),
+                 id="claude"),
+    pytest.param("claude", "SQLite, limits in @notes/limits.md",
+                 marks=pytest.mark.variant("terminal input can name a file outside the app's attachment directory"),
+                 id="terminal-file"),
+    pytest.param("claude", "SQLite, subject to [Image #1]",
+                 marks=pytest.mark.variant("an inline image placeholder contains no file path"), id="terminal-image"),
 ])
-def test_chat_answer_with_attachment_only_supersedes(db, repo, monkeypatch, session, judge, provider):
+def test_chat_answer_with_attachment_only_supersedes(db, repo, monkeypatch, session, judge, provider, terminal_text):
     boss = session("boss", provider)
     key = knowledge.repo_key(repo)
     knowledge.remember_answer(db, key, QUESTION, "Redis", choice=True, whole=True)
     assert mcp_server.need_user(QUESTION, choice=True, why_ask_again="New constraints").startswith("Noted")
-    message = ChatMessageDTO(text="SQLite", attachments=[ChatAttachmentDTO(name="limits.txt", data_base64="eA==")])
-    if provider == "claude":
-        monkeypatch.setattr(agents, "_pane_input", lambda *args: "")
-        monkeypatch.setattr(tmux, "paste", lambda pane, body, **kw: (
-            agents.handle_hook(db, boss.id, "prompt-submit", {"prompt": body})))
-    chat.send(db, boss.id, message)
-    if provider == "native":
-        assert supervisor.take_turn_input(db, boss.id).person
+    if terminal_text:
+        agents.handle_hook(db, boss.id, "prompt-submit", {"prompt": terminal_text})
+    else:
+        message = ChatMessageDTO(text="SQLite", attachments=[ChatAttachmentDTO(name="limits.txt", data_base64="eA==")])
+        if provider == "claude":
+            monkeypatch.setattr(agents, "_pane_input", lambda *args: "")
+            monkeypatch.setattr(tmux, "paste", lambda pane, body, **kw: (
+                agents.handle_hook(db, boss.id, "prompt-submit", {"prompt": body})))
+        chat.send(db, boss.id, message)
+        if provider == "native":
+            assert supervisor.take_turn_input(db, boss.id).person
     mcp_server.need_user(answered=True, answer="SQLite")
     [kept] = knowledge.related_answers(db, key, QUESTION)
     assert (kept["answer"], kept["usable"], kept["earlier"]) == ("", False, ["Redis"])
@@ -206,12 +216,14 @@ def test_native_answer_without_completeness_only_supersedes(db, repo, session):
 @pytest.mark.parametrize("how", [
     pytest.param("menu", marks=pytest.mark.variant("a pane menu must settle the legacy question it binds to")),
     pytest.param("visual", marks=pytest.mark.variant("an older visual binds through its stored timestamp")),
+    pytest.param("reasked-menu",
+                 marks=pytest.mark.variant("re-asking a truncated question must restore its full text before marking it")),
 ])
 def test_a_legacy_long_question_settles_through_its_choice(db, repo, monkeypatch, session, how):
     boss = session("boss")
     asked = MENU.splitlines()[0] + " " + "Context for choosing a database. " * 20 + "Which option fits?"
     mcp_server.need_user(asked, choice=True)
-    # The old release stored the full question's scope but only its first 500 characters.
+    # Check the scoped marker used before full-text storage on main.
     scope = autopilot._question_scope(db, boss.id, asked)
     db.update_autopilot(boss.id, question=asked[:500], note=asked[:500])
     occurrence, _ = autopilot.inbox_question(db, boss.id)
@@ -220,7 +232,14 @@ def test_a_legacy_long_question_settles_through_its_choice(db, repo, monkeypatch
     assert autopilot.inbox_question(db, boss.id, questions=[asked]) is None
     db.set_mark(boss.id, autopilot._ACTIVE_QUESTION, json.dumps([occurrence, scope]))
     assert autopilot.inbox_question(db, boss.id, questions=[asked + " Or another one?"]) is None
-    if how == "menu":
+    # The previous release stored only the prefix and had no active marker.
+    db.set_mark(boss.id, autopilot._ACTIVE_QUESTION, None)
+    if how == "reasked-menu":
+        assert autopilot.inbox_question(db, boss.id, questions=[asked]) == (occurrence, None)
+        mcp_server.need_user(asked, choice=True)
+        assert db.get_autopilot(boss.id).question == asked
+        assert autopilot.inbox_question(db, boss.id, questions=[asked + " Or another one?"]) is None
+    if how != "visual":
         db.set_status(boss.id, "waiting")
         screen = MENU.replace(MENU.splitlines()[0], " ".join(asked.split()))
         monkeypatch.setattr(tmux, "capture", lambda *args, **kwargs: screen)
