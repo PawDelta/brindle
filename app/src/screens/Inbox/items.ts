@@ -232,7 +232,7 @@ export function describeItem(item: InboxItemDTO): string {
       return `Proposes ${n === 1 ? "a check command" : `${n} check commands`} for the repo (below)`;
     }
     case "credentials":
-      return `${providerLabel(loginProvider(item))} needs a sign-in`;
+      return item.preflight?.kind === "key" ? item.preflight.title : `${providerLabel(loginProvider(item))} needs a sign-in`;
     case "login":
       return "brindle's cloud sign-in expired";
     case "plan_offer":

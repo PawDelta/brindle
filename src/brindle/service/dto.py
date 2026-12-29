@@ -576,7 +576,7 @@ class InboxItemDTO(_DTO):
     # A part_ready's or part_moved's: the part of the plan ``doc`` it is about.
     part: str | None = Field(default=None, exclude_if=lambda value: value is None)
     fix: str | None = None        # a setup item's: what the app's fix button repairs (codex_hook_trust)
-    preflight: PreflightItemDTO | None = None  # a worker's first-run consent
+    preflight: PreflightItemDTO | None = None  # a worker's first-run consent, or a credentials card's repair
     permission: PermissionDTO | None = None
     action: InboxActionDTO | None = None
     choices: list[InboxChoiceDTO] | None = None   # a handover card's answers, each posted to ``action``

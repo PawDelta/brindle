@@ -821,6 +821,39 @@ agent_id: "sup1", workspace_id: "proj", root_id: "sup1", request_id: "sw1" };
     await waitFor(() => expect(within(cloud).getByTestId("cloud-login").textContent).toContain("Signed in again"));
   });
 
+  it("offers a key's replacement, not a sign-in, and checks a sign-in for its own agent", async () => {
+    const key = (action: NonNullable<InboxItemDTO["preflight"]>["action"], id: string): InboxItemDTO => ({
+      kind: "credentials", reason: "credentials need attention", agent_id: id, workspace_id: "proj/feat-ls", root_id: "sup1", action: null,
+      preflight: { kind: "key", id: "key.ANTHROPIC_API_KEY", provider: "claude", title: `Replace ANTHROPIC_API_KEY for ${id}`, detail: `Set in ${id}.`, action },
+    });
+    const daemon = new FakeDaemon({ repos: [{ repo_root: REPO, name: "proj" }], sessions: [session], workspaces: [root, worker], inbox: [key(null, "w1")] });
+    const { unmount } = mount(daemon);
+    const own = await opened("credentials");
+    expect(own.textContent).toContain("Set in w1.");
+    expect(within(own).queryByRole("button", { name: /Sign in/ })).toBeNull();
+    // The profile's own key wins over a stored one: no field that would save one in vain.
+    expect(within(own).queryByLabelText("ANTHROPIC_API_KEY value")).toBeNull();
+    unmount();
+
+    daemon.data.inbox = [key({ name: "set_key", method: "PUT", path: "/v1/keys/ANTHROPIC_API_KEY", body: {} }, "w1")];
+    const stored = mount(daemon);
+    await waitFor(() => expect(within(openRow("credentials")).getByLabelText("ANTHROPIC_API_KEY value")).toBeTruthy());
+    stored.unmount();
+
+    const body = { repo: REPO, profile: "developer", agent: "w1" };
+    daemon.data.inbox = [{ ...key(null, "w1"), action: { method: "POST", path: "/v1/providers/claude/login" },
+      preflight: { kind: "signin", id: "claude.signin", provider: "claude", title: "Sign in again", detail: "", action: { name: "login", method: "POST", path: "/v1/providers/claude/login", body } } }];
+    mount(daemon);
+    const row = await opened("credentials");
+    const signIn = within(row).getByRole("button", { name: "Sign in to Claude" });
+    vi.useFakeTimers();
+    onTestFinished(() => { vi.useRealTimers(); });
+    await act(async () => { fireEvent.click(signIn); await vi.advanceTimersByTimeAsync(3000); });
+    await act(async () => { await vi.advanceTimersByTimeAsync(3000); });
+    expect(posts(daemon).find((r) => r.path === "/providers/claude/preflight")?.body).toEqual(body);
+    expect(posts(daemon).find((r) => r.path === "/providers/claude/login")?.body).toEqual(body);
+  });
+
   it("accepts or declines proposed checks, on the card, at once; a refusal comes back as one line on the card", async () => {
     const checks: InboxItemDTO = { kind: "proposed_checks", reason: "checks proposed", agent_id: "sup1", workspace_id: "proj", root_id: "sup1", detail: "npm test\nnpm run build" };
     const review: InboxItemDTO = { kind: "review", reason: "to review", agent_id: "w1", workspace_id: "proj/feat-ls", root_id: "sup1" };

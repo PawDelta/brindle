@@ -746,7 +746,7 @@ describe("SessionScreen", () => {
   });
 
   it("shows a locked agent as a card, and a failed one saying why, with nothing popping up over it", async () => {
-    // The Inbox has one sign-in card per provider: here another agent's, for the same CLI.
+    // Another agent's item, on the same CLI but another key: never the failed worker's to show.
     const credentials: InboxItemDTO = { kind: "credentials", reason: "credentials need attention", agent_id: "w9", workspace_id: "proj/other", detail: `${worker.agents![0].provider} auth login` };
     const failed = { ...worker, agents: [{ ...worker.agents![0], status: "failed", failed_why: "auth" }] };
     const locked = { ...root, agents: [{ ...root.agents![0], locked: "sam@example.com" }] };
@@ -761,7 +761,8 @@ describe("SessionScreen", () => {
     pick("w1");
     const why = await screen.findByTestId("state-card");
     expect(why.dataset.kind).toBe("failed");
-    expect(why.textContent).toContain(credentials.detail);
+    expect(why.textContent).not.toContain(credentials.detail);
+    expect(why.textContent).not.toContain("Sign in");
     expect(screen.getByTestId("session-status").textContent).toContain("credentials need attention");
     expect(screen.queryByTestId("terminal")).toBeNull(); // its pane, a shell prompt by now, is never the surface
     expect(within(why).queryByRole("button", { name: /Sign in/ })).toBeNull();
