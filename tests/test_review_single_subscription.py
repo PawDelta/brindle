@@ -122,6 +122,27 @@ def test_second_review_fills_its_slot_with_an_available_model(db, repo, branch, 
     assert not pipeline.second_review_pending(db, cfg, worker, ws)
 
 
+def test_manual_saving_second_helper_finishes_first(db, repo, branch, monkeypatch):
+    ws, started, available, _ = branch
+    available.add("codex")
+    second = "review.claude-sonnet.high"
+    config(repo, second_review={"heavy": second}, review_sizing=False, checks=["checks"])
+    cfg = workspaces.config_for(db, ws)
+    db.set_manual_token_saving(True)
+    queued = []
+    monkeypatch.setattr(agents, "_detach", queued.append)
+    monkeypatch.setattr(gates, "check_summary", lambda *a, **kw: "PASS")
+    monkeypatch.setattr(cli, "_helper_db", lambda: db)
+    monkeypatch.setattr(cli, "_run_by_an_agent", lambda: None)
+    worker = db.get_agent("writer")
+    pipeline._start_review(db, cfg, db.get_agent("boss"), worker, ws, worker.result, worker.reviewing_since)
+    primary, secondary = queued
+    for helper in (secondary, primary):
+        result = CliRunner().invoke(cli.app, helper[helper.index("_review-after-checks"):])
+        assert result.exit_code == 0, result.output
+    assert {db.review_slot(a.id): a.profile for a in started} == {second: second, "": "review.gpt"}
+
+
 def test_dead_reviewer_can_restart_on_another_claude_model(db, branch, repo, monkeypatch):
     ws, started, _, dead = branch
     scenarios = Path(__file__).parent / "fixtures" / "agents_routing"

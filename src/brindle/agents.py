@@ -7919,6 +7919,9 @@ def _review_choice(db: DB, ws: Workspace, profile: str | None,
     if candidates.compare_writer or different_from:
         pool, same_model = review_scope.writer_model_last(pool, reference, ws.repo_root, db=db, workspace=ws,
                                                           parent_id=parent_id, launches=launches)
+        if different_from:
+            # A provider can resolve its model only at launch. The same profile is still a match.
+            same_model.add(different_from)
     pins = sorted(candidates.pins, key=same_model.__contains__)
     priority = routing_rules.preferences(rule, pins) if cfg.routing_rules is not False and profile is None else []
     rank = {name: i for i, name in enumerate(priority)}
@@ -8259,6 +8262,12 @@ def _review_pending(workspace_id: str, request_key: str, sha: str | None, report
     A SHA restricts the match to that commit. Pass None when the helper can
     follow HEAD within the same report. ``profile`` restricts it to a claim
     that recorded that reviewer."""
+    pending = _pending_review_profile(workspace_id, request_key, sha, report)
+    return pending is not None and (profile is None or pending == profile)
+
+
+def _pending_review_profile(workspace_id: str, request_key: str, sha: str | None, report: float | None) -> str | None:
+    """The live claim's chosen reviewer, empty for legacy claims without a profile."""
     from brindle import gates
 
     try:
@@ -8266,10 +8275,12 @@ def _review_pending(workspace_id: str, request_key: str, sha: str | None, report
         starting = time.time() - float(queued_at) < LAUNCH_GRACE
         queued_for = float(bound[0]) if bound and bound[0] else None
     except (FileNotFoundError, ValueError):
-        return False   # no request, or an older helper without commit metadata
-    return ((sha is None or commit == sha) and queued_for == report
-            and (profile is None or bound[1:] == [profile])
-            and (starting or gates.marked("review-request", request_id)))
+        return None
+    if (sha is not None and commit != sha) or queued_for != report:
+        return None
+    if starting or gates.marked("review-request", request_id):
+        return bound[1] if len(bound) > 1 else ""
+    return None
 
 
 def _report_current(db: DB, ws: Workspace, report: float | None) -> bool:
@@ -8399,7 +8410,9 @@ def review_after_checks(db: DB, caller_id: str | None, ws: Workspace, profile: s
                         first = max((a for a in db.list_agents(ws.id) if a.mode == "review"
                                      and a.review_sha == sha and a.review_slot == ""),
                                     key=lambda a: a.created_at, default=None)
-                        primary = first.profile if first else cfg.review_profile or cfg.reviewer
+                        # Checks can finish in either order. The primary claim records the
+                        # actual choice, which can differ from the configured default.
+                        primary = _pending_review_profile(ws.id, "", None, report) or (first.profile if first else None)
                     selected = _review_slot_profile(db, ws, cfg, selected, parent_id=caller_id, different_from=primary)
                 try:
                     return request_review(db, caller, ws, selected, focus, cfg, check_summary=text,

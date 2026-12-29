@@ -71,6 +71,8 @@ def test_review_routing_explains_missing_pin_and_uses_configured_fallback(db, wo
 
 @pytest.mark.parametrize("path", [
     "slots",
+    pytest.param("same-slot-profile", marks=pytest.mark.variant(
+        "saving selects the configured second reviewer as primary even when it has no model id")),
     pytest.param("replacement", marks=pytest.mark.variant(
         "dead-reviewer replacement ranks Claude ahead of an available alternative independently of fallback pricing")),
     "fallback",
@@ -100,6 +102,8 @@ def test_manual_saving_pipeline_reviewers(db, tmp_path, monkeypatch, path):
         monkeypatch.setattr(autopilot, "profile_weight", lambda n, *a: "light" if n == claude else "heavy")
         assert pipeline._fallback_reviewer(cfg, failed, repo, db=db, ws=ws)[0] == other
     else:
+        if path == "same-slot-profile":
+            cfg.second_review["heavy"] = other
         monkeypatch.setattr(pipeline, "still_claimed", lambda *a: True)
         monkeypatch.setattr(pipeline, "second_profile", lambda *a: cfg.second_review["heavy"])
         monkeypatch.setattr(gates, "head", lambda ws: "sha")
@@ -110,7 +114,7 @@ def test_manual_saving_pipeline_reviewers(db, tmp_path, monkeypatch, path):
 
         monkeypatch.setattr(agents, "start_review", launch)
         pipeline._start_review(db, cfg, None, worker(), ws, "done", 1.0)
-        assert launched == {"": other, claude: claude}
+        assert launched == {"": other, cfg.second_review["heavy"]: claude}
 
 
 def test_without_a_learner_it_is_the_baseline_and_nothing_is_probed(env, db):
