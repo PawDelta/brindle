@@ -284,6 +284,7 @@ PANE = ("Do you want to proceed", "Would you like", "Requesting permission", "Pe
 RAW = (*PANE, "Trust and continue", "Allow always", "\n", "w1")
 
 
+@pytest.mark.variant("no menu: only the below-the-transcript guard keeps the agent's own words from reading as a dialog")
 def test_the_phrase_in_an_agents_own_words_is_no_trust_dialog():
     from brindle import worker_prompts
 
