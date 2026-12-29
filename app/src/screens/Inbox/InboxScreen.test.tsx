@@ -225,9 +225,11 @@ describe("inbox", () => {
 
   it.each([
     ["provider_switch", "claude → opencode · billed per token: opencode", "has no known reset"],
+    ["provider_switch", "claude → codex", "resets at 9:00am", new Date(2026, 10, 16, 9).getTime() / 1000],
     ["provider_switch_back", "opencode → claude", "has quota again"],
-  ])("a %s offer's row says what it costs and why it is offered", async (kind, detail, why) => {
-    const offer: InboxItemDTO = { kind, reason: "Switch provider or choose Not now", detail, agent_id: "sup1", workspace_id: "proj", root_id: "sup1", request_id: "sw1" };
+  ])("a %s offer's row (%s) says what it costs and why it is offered", async (kind, detail, why, limited_until?: number) => {
+    const offer: InboxItemDTO = { kind, reason: "Switch provider or choose Not now", detail, limited_until,
+agent_id: "sup1", workspace_id: "proj", root_id: "sup1", request_id: "sw1" };
     const { sync } = mount(new FakeDaemon({ sessions: [session], workspaces: [root, worker], inbox: [offer] }));
     await waitFor(() => expect(card(kind)).toBeTruthy());
     const summary = within(card(kind)).getByTestId("row-summary").textContent;

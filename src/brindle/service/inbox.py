@@ -1221,7 +1221,7 @@ def _job_items(db: DB, repo_root: str | None) -> list[InboxItemDTO]:
             kind="job_incident",
             reason="Job needs attention",
             title=job.command_display,
-            detail=f"{job.command_display} ({job.id}) is {','.join(incident.reason_list)}. {supervisor}",
+            detail=f"{job.command_display} ({job.id}) is {', '.join(incident.reason_list)}. {supervisor}",
             request_id=incident.person_delivery_key,
             workspace_id=ws.id,
             agent_id=job.owner_agent_id if owner is not None and not view.past_worker(owner) else None,
