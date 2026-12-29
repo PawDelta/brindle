@@ -30,6 +30,7 @@ from brindle import (agents, autopilot, bus, git, identity_lock, inbox_github, i
 from brindle.config import load_repo_config
 from brindle.daemon.holds import HOLDS, LEASE_SECONDS
 from brindle.db import DB, Agent, Workspace, request_subagent
+from brindle.profiles import ProfileError
 from brindle.providers import get_provider
 from brindle.service.dto import (
     ChatInboxDTO,
@@ -532,14 +533,19 @@ def _explicit_key(agent: Agent, repo_root: str, profile) -> tuple[str, str] | No
     "environment", or "stored" for ``auth: api_key`` with neither). Never the
     value. A stored key an ``auto`` profile picks up isn't looked for: the
     Inbox is read in the background, which must not open the keychain."""
-    from brindle import cloud_login, pane_auth, providers
+    from brindle import cloud_login, company_login, pane_auth, providers
+    from brindle.pro import managed_models
 
     if agent.provider == "antigravity" and not providers.agy_uses_gemini_key():
         return None
-    if cloud_login.provider_from_env({**os.environ, **profile.env}):
+    m = agents.managed(repo_root)
+    # The cloud route as a launch takes it (agents.agent_env): another provider's says nothing of this one's.
+    env = {**(company_login.stored_env() if agent.provider == "claude" else {}), **profile.env,
+           **managed_models.agent_env(m, agent.provider)}
+    if cloud_login.provider_from_env({**os.environ, **env, **cloud_login.profile_env(profile, env)}):
         return None
     org_managed = agent.provider == "claude" and bool(providers.claude_org_managed())
-    denied = pane_auth.deny_names(agent.provider, profile.auth, agents.managed(repo_root), org_managed)
+    denied = pane_auth.deny_names(agent.provider, profile.auth, m, org_managed)
     keys = pane_auth.API_KEYS.get(agent.provider, ())
     # Claude Code takes the token over the key, and its subscription token last.
     names = ("ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_API_KEY", "CLAUDE_CODE_OAUTH_TOKEN") if agent.provider == "claude" else keys
@@ -563,7 +569,7 @@ def _with_recovery(db: DB, item: InboxItemDTO) -> InboxItemDTO:
         return item
     try:
         key = _explicit_key(agent, ws.repo_root, profile)
-    except agents.AgentError:      # the org's rules can't be read: nothing says which key it may use
+    except (agents.AgentError, ProfileError):      # the org's rules or the route can't be read: nothing says which key
         return item
     if key is None:
         login = PreflightActionDTO(name="login", method=item.action.method, path=item.action.path,

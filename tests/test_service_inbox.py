@@ -493,14 +493,14 @@ def test_one_credentials_card_per_provider(db, repo, monkeypatch):
 def test_credentials_cards_are_kept_apart_by_route(db, repo, tmp_path, monkeypatch):
     """One provider, but no one sign-in recovers them all: each profile's own key, and one name's key per repo.
     Each card carries its own route's repair, never a sign-in for a key and never the key."""
-    for name in ("ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "CLAUDE_CODE_OAUTH_TOKEN"):
+    for name in ("ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "CLAUDE_CODE_OAUTH_TOKEN", "CLAUDE_CODE_USE_BEDROCK"):
         monkeypatch.delenv(name, raising=False)
     other = tmp_path / "other"
 
-    def profile(root, name, *lines):
+    def profile(root, name, *lines, provider="claude"):
         path = root / ".brindle" / "agents" / f"{name}.md"
         path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text("\n".join(["---", f"name: {name}", "provider: claude", *lines, "---", "Work."]))
+        path.write_text("\n".join(["---", f"name: {name}", f"provider: {provider}", *lines, "---", "Work."]))
 
     profile(repo, "keyed", "auth: api_key", "env.ANTHROPIC_API_KEY: key-one")
     profile(repo, "keyed-too", "auth: api_key", "env.ANTHROPIC_API_KEY: key-two")
@@ -536,6 +536,16 @@ def test_credentials_cards_are_kept_apart_by_route(db, repo, tmp_path, monkeypat
     for name in ("login", "isolated"):
         assert shown[name].preflight.action.path == shown[name].action.path == "/v1/providers/claude/login"
         assert shown[name].preflight.action.body == {"repo": str(repo), "profile": "developer", "agent": name}
+    # Claude's cloud setting in brindle's environment: Claude runs on that login, Codex still on its own key.
+    profile(repo, "codex-keyed", "env.OPENAI_API_KEY: key-four", provider="codex")
+    db.add_agent(Agent("codex", "here", "codex-keyed", "codex", None, "assign", "failed", "@2", None, 1))
+    db.update_agent("codex", failed_why="auth", status_since=1)
+    with monkeypatch.context() as cloud:
+        cloud.setenv("CLAUDE_CODE_USE_BEDROCK", "1")
+        shown = cards()
+        assert (shown["codex"].preflight.kind, shown["codex"].preflight.id) == ("key", "key.OPENAI_API_KEY")
+        assert shown["a2"].preflight.kind == "signin"
+    left.add("codex")
     # Each settles its own route only ("a2" with the older failure on its key), whatever failed before it.
     for name in ("lost2", "c", "a2"):
         inbox.dismiss_item(db, cards()[name].to_json())

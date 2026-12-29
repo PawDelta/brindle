@@ -251,14 +251,19 @@ def using(provider: str, stored: str | None):
         _agent_home.reset(token)
 
 
-def login_env(provider: str) -> dict[str, str]:
+def login_env(provider: str, stored: str | None = None) -> dict[str, str]:
     """The environment for the CLI's own login inside brindle: always
     brindle's home, which brindle starts using once a status check there says
-    signed in. Empty for Antigravity."""
+    signed in. Empty for Antigravity. ``stored``: the home of the one agent the
+    login is for (decide()), which keeps it: on another home than brindle's,
+    the login goes there, and brindle's own use of the CLI doesn't change."""
     from brindle import provider_health
 
     provider_health.forget_refused_credentials(provider)     # the person is signing in: let agents try it
     where = home(provider)
+    if where is not None and stored is not None and stored != str(where):
+        # "" is the person's own: the one this process's environment names, as the sign-in check reads it.
+        return env_for(provider, stored or os.environ.get(VARIABLE[provider]))
     if where is None:
         if provider == "antigravity":
             from brindle import providers

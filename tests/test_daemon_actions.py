@@ -3182,15 +3182,24 @@ def _provider_setup(tmp_path, monkeypatch, onboarded: bool = True) -> tuple:
     return claude, tmp_path / "codex-home" / "config.toml"
 
 
-def test_a_credentials_cards_check_reads_its_own_agents_sign_in(db, world, tmp_path, monkeypatch):
-    """The sign-in went to brindle's home: an agent kept on another one is still signed out there."""
-    from brindle import provider_homes
+def test_a_credentials_cards_sign_in_repairs_its_own_agents_home(db, world, tmp_path, monkeypatch):
+    """An agent keeps its config home: its card's sign-in runs in that one, and its check reads that one."""
+    import os
+
+    from brindle import provider_homes, tmux
 
     _provider_setup(tmp_path, monkeypatch)
-    signed_in, elsewhere = str(tmp_path / "signed-in"), str(tmp_path / "elsewhere")
-    monkeypatch.setattr(provider_homes, "decide", lambda provider: signed_in)
-    monkeypatch.setattr(providers, "signed_out", lambda p, env=None: (
-        None if provider_homes.launch_env(p).get("CLAUDE_CONFIG_DIR") == signed_in else "not signed in"))
+    ours, own, stored, named = (str(tmp_path / n) for n in ("ours", "own", "stored", "named"))
+    monkeypatch.setenv("BRINDLE_CLAUDE_CONFIG_HOME", ours)
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", own)       # the person's
+    signed_in, windows = set(), {}
+    monkeypatch.setattr(providers, "signed_out", lambda p, env=None: None if {
+        **os.environ, **provider_homes.launch_env(p), **(env or {})}["CLAUDE_CONFIG_DIR"] in signed_in else "not signed in")
+    monkeypatch.setattr(tmux, "ensure_session", lambda *a: None)
+    monkeypatch.setattr(tmux, "new_window", lambda session, name, cwd, argv, env, tag:
+                        windows.setdefault(tag[1], (name, env)) and f"%{len(windows)}")
+    monkeypatch.setattr(tmux, "tagged_panes", lambda *a: [
+        (f"%{i + 1}", name, True, tid) for i, (tid, (name, _)) in enumerate(windows.items())])
     body = {"repo": world.repo_root, "profile": "developer", "agent": "wk"}
 
     def pending():
@@ -3198,10 +3207,28 @@ def test_a_credentials_cards_check_reads_its_own_agents_sign_in(db, world, tmp_p
         assert code == 200, items
         return [i["id"] for i in items if i["kind"] == "signin"]
 
-    db.update_agent("wk", config_home=elsewhere)
-    assert pending() == ["claude.signin"]
-    db.update_agent("wk", config_home=signed_in)
-    assert pending() == []
+    def signs_in_to(home):
+        assert pending() == ["claude.signin"]
+        code, opened = _send("POST", "/v1/providers/claude/login", body)
+        # Another home's sign-in still running is not this one's to join.
+        assert code == 200 and opened["started"], opened
+        assert windows[opened["terminal"]][1]["CLAUDE_CONFIG_DIR"] == home
+        signed_in.add(home)
+        assert pending() == []
+
+    for kept, home in ((stored, stored), ("", own)):
+        db.update_agent("wk", config_home=kept)
+        signs_in_to(home)
+    # Neither was a sign-in to brindle's own home, which would have moved every new agent to it.
+    assert not (Path(ours) / provider_homes.LOGIN_STARTED).exists()
+    db.update_agent("wk", config_home=ours)
+    signs_in_to(ours)
+    # The profile's own line wins over the stored home at launch, so here too.
+    profile = Path(world.repo_root) / ".brindle" / "agents" / "homed.md"
+    profile.parent.mkdir(parents=True, exist_ok=True)
+    profile.write_text(f"---\nname: homed\nprovider: claude\nenv.CLAUDE_CONFIG_DIR: {named}\n---\nWork.\n")
+    db.update_agent("wk", profile="homed")
+    signs_in_to(named)
     # A profile that can't be read any more is unknown, never signed in.
     db.update_agent("wk", profile="gone")
     assert _send("POST", "/v1/providers/claude/preflight", body)[0] == 404
