@@ -128,7 +128,8 @@ def test_continue_lists_the_paused_sessions_then_resumes_the_one_picked(db, repo
 
 
 @pytest.mark.parametrize("status, pane_owner, state", [
-    ("idle", "faraway", "running"),
+    pytest.param("idle", "faraway", "running", marks=pytest.mark.variant(
+        "With nothing to restart, a live session elsewhere stays running instead of reporting recovery")),
     pytest.param("failed", "faraway", "recovered", marks=pytest.mark.variant("A failed one is restarted")),
     pytest.param("paused", "newer", "resumed", marks=pytest.mark.variant("Its pane id was reused after a reboot")),
 ])
@@ -148,7 +149,8 @@ def test_continue_by_id_finds_a_session_in_another_workspace(db, repo, monkeypat
 
 
 @pytest.mark.parametrize("worker_status", [
-    "paused",
+    pytest.param("paused", marks=pytest.mark.variant(
+        "A paused worker does not flag the session as failed and used to be skipped by the healthy-chat return")),
     pytest.param("failed", marks=pytest.mark.variant("A failed worker must not trigger a merge under its live supervisor")),
 ])
 def test_continue_elsewhere_resumes_paused_worker(db, repo, monkeypatch, worker_status):
@@ -170,7 +172,11 @@ def test_continue_elsewhere_resumes_paused_worker(db, repo, monkeypatch, worker_
     assert pulled == []
 
 
-@pytest.mark.parametrize("state", ["running", "recovered"])
+@pytest.mark.parametrize("state", [
+    "running",
+    pytest.param("recovered", marks=pytest.mark.variant(
+        "The separate recovered CLI branch must attach to the worker's session, not the caller's workspace")),
+])
 def test_continue_command_attaches_to_the_sessions_own_workspace(db, repo, monkeypatch, state):
     ws = workspaces.adopt_root(db, str(repo))
     other = workspaces.checkout_for_target(db, str(repo), "feat/elsewhere")
