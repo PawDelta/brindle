@@ -1066,8 +1066,10 @@ def list_panes(server: object = _THIS_SERVER) -> PaneSnapshot:
                            result.outcome)
     for line in proc.stdout.splitlines():
         fields = line.split("\t")
-        if len(fields) != len(columns) or fields[2].strip() not in ("0", "1"):
-            # A partial owner tag would override the database's full pane claim.
+        if (len(fields) != len(columns) or fields[2].strip() not in ("0", "1")
+                or not re.fullmatch(r"@\d+", fields[0]) or not re.fullmatch(r"%\d+", fields[1])):
+            # A partial owner tag would override the database's full pane claim, and a
+            # pane listed under no id, or a wrong one, would read as gone.
             raise PanesUnknown(f"incomplete tmux pane listing: {result.outcome}", result.outcome)
         window_id, pane_id, dead, status, sig, *values = fields
         alive = dead.strip() == "0"

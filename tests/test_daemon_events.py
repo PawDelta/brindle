@@ -305,6 +305,14 @@ def _merge_poll_soon_after_boot(db, monkeypatch):
                  marks=pytest.mark.variant("A two-field row crashes the parser before it can read pane_dead")),
     pytest.param("@1\t%1\t\t\t\ts\t\t1\n", id="missing-liveness",
                  marks=pytest.mark.variant("An empty pane_dead field falsely reports a live session as gone")),
+    pytest.param("\t%1\t1\t0\t\ts\t\t1\n", id="missing-window-id",
+                 marks=pytest.mark.variant("A full-width row without its window is believed about its pane")),
+    pytest.param("@1\t\t0\t\t\ts\t\t1\n", id="missing-pane-id",
+                 marks=pytest.mark.variant("A full-width row without its pane leaves a live session unlisted, so gone")),
+    pytest.param("1\t%1\t1\t0\t\ts\t\t1\n", id="malformed-window-id",
+                 marks=pytest.mark.variant("A window id that isn't one is no better than a missing one")),
+    pytest.param("@1\t%1x\t0\t\t\ts\t\t1\n", id="malformed-pane-id",
+                 marks=pytest.mark.variant("Text after a pane id lists another pane, so the live session is gone")),
 ])
 def test_plan_update_survives_incomplete_pane_listing(db, monkeypatch, broken):
     from types import SimpleNamespace
