@@ -71,6 +71,7 @@ def signin_record(signing_key, who: str) -> dict:
             "entitlement": pro_fixtures.sign(signing_key, pro_fixtures.claims(sub=who))}
 
 
+@pytest.mark.variant("a stale cached read runs the same lines as a fresh one: only the account it names differs")
 def test_the_account_is_not_read_from_a_cached_keychain_read(monkeypatch, signing_key):
     """A sign-in in another process doesn't drop this one's cached keychain read."""
     record = signin_record(signing_key, "alice")
