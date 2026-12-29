@@ -67,6 +67,11 @@ def merge_versions(a: bytes | None, b: bytes | None) -> bytes:
     return vv.encode()
 
 
+def covers(version: bytes, other: bytes) -> bool:
+    """Whether ``version`` holds every change ``other`` holds."""
+    return _vv(version).includes_vv(_vv(other))
+
+
 def update_version(data: bytes) -> bytes:
     """The version a replica reaches once it holds everything in ``data``
     (updates or a snapshot), read from the bytes' header alone."""
