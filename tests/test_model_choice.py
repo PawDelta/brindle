@@ -4,7 +4,7 @@ import dataclasses
 
 import pytest
 
-from brindle import agents, config, identity_lock, mcp_server, signin_pause, tmux
+from brindle import agents, company_identity, company_login, config, identity_lock, mcp_server, signin_pause, tmux
 from brindle import visual_offers as offers
 from brindle.daemon.routes_actions import chat_enqueue, chat_send, message_agent
 from test_routing import boss, choose, config as repo_config  # noqa: F401 - boss is a fixture
@@ -155,6 +155,7 @@ def test_standing_model_choice_signed_out(db, repo, boss, monkeypatch, distinct_
     from brindle import model_choice
 
     current = signin_pause.Check("signed_out")
+    monkeypatch.setattr(company_login, "which", lambda name: name)
     monkeypatch.setattr(signin_pause, "check", lambda provider, cache=False: (current, False))
     offers.person_spoke(db, db.get_agent("boss"), "Use Fable", typed=True)
     assert model_choice.standing_fable(db, str(repo), "heavy")
@@ -162,6 +163,49 @@ def test_standing_model_choice_signed_out(db, repo, boss, monkeypatch, distinct_
     assert not model_choice.standing_fable(db, str(repo), "heavy")
     current = signin_pause.Check("ok", ident="claude org company")
     assert not model_choice.standing_fable(db, str(repo), "heavy")
+
+
+def test_standing_model_choice_probes_before_write(db, repo, boss, monkeypatch):
+    from brindle import model_choice
+
+    def check(provider, cache=False):
+        assert not db.conn.in_transaction
+        return signin_pause.Check("ok", ident="claude org company"), False
+
+    monkeypatch.setattr(signin_pause, "check", check)
+    offers.person_spoke(db, db.get_agent("boss"), "Use Fable", typed=True)
+    assert model_choice.standing_fable(db, str(repo), "heavy")
+
+
+@pytest.mark.variant("a sign-in change between preparation and the write invalidates the prepared grant")
+def test_standing_model_choice_rechecks_signin_at_write(db, repo, boss, monkeypatch):
+    from brindle import model_choice
+    from brindle.pro import auth
+
+    generation = "before"
+    recipient = type(db).live_recipient_tx
+
+    def switch(cls, c, agent_id):
+        nonlocal generation
+        generation = "after"
+        return recipient(c, agent_id)
+
+    monkeypatch.setattr(auth, "signin_generation_or_none", lambda: generation)
+    monkeypatch.setattr(type(db), "live_recipient_tx", classmethod(switch))
+    offers.person_spoke(db, db.get_agent("boss"), "Use Fable", typed=True)
+    assert not model_choice.standing_fable(db, str(repo), "heavy")
+
+
+@pytest.mark.variant("a Codex-only setup has no Claude CLI to verify")
+def test_standing_model_choice_without_claude(db, repo, boss, monkeypatch):
+    from brindle import model_choice
+
+    monkeypatch.setattr(company_login, "which", lambda name: None)
+    monkeypatch.setattr(signin_pause, "check", lambda provider, cache=False: (signin_pause.Check("undetermined"), False))
+    offers.person_spoke(db, db.get_agent("boss"), "Use Sol", typed=True)
+    assert model_choice.check(db, "boss", str(repo), "dev.gpt-sol")
+    monkeypatch.setattr(company_identity, "_setup", lambda: ("company", object()))
+    assert not model_choice.standing(db, str(repo), "dev.gpt-sol")
 
 
 def test_standing_model_choice_migrates_legacy_grants(db, repo, boss):
@@ -186,12 +230,14 @@ def test_standing_model_choice_windows_repo_spelling(db, boss, monkeypatch):
     from brindle import model_choice, paths
 
     monkeypatch.setattr(paths, "windows", lambda: True)
+    grant = model_choice.prepare_person_words("Use Fable", 1)
+    withdrawal = model_choice.prepare_person_words("Stop using Fable", 2)
     with db.tx() as c:
         c.execute("UPDATE workspaces SET repo_root=? WHERE id=?", ("C:/Projects/Repo", boss.id))
-        model_choice.note_person_words(c, "boss", "Use Fable", 1)
+        model_choice.note_person_words(c, "boss", grant)
         assert model_choice.standing(db, r"c:\projects\repo", "dev.claude-fable")
         c.execute("UPDATE workspaces SET repo_root=? WHERE id=?", (r"c:\projects\repo", boss.id))
-        model_choice.note_person_words(c, "boss", "Stop using Fable", 2)
+        model_choice.note_person_words(c, "boss", withdrawal)
         assert not model_choice.standing(db, "C:/Projects/Repo", "dev.claude-fable")
 
 

@@ -403,6 +403,8 @@ def person_spoke(db: DB, agent: Agent, text: str, *, expires_at: float | None = 
     message_at = said_at if said_at is not None else submitted_at
     if message_at is None:
         message_at = time.time()
+    words = (model_choice.prepare_person_words(text, message_at)
+             if not fold_only and (typed or (cli_prompt and not carries_delivery)) else None)
     scope = request_intent(text) if visual_input_enabled else None
     closed_prompts = []
     prefetch = None
@@ -458,7 +460,7 @@ def person_spoke(db: DB, agent: Agent, text: str, *, expires_at: float | None = 
             c.execute("UPDATE visual_person_words SET source='pasted' WHERE root_id=? "
                       "AND staged=1 AND words='' AND created_at<=?", (root.id, message_at))
         if own_words and not fold_only:
-            model_choice.note_person_words(c, root.id, text, message_at)
+            model_choice.note_person_words(c, root.id, words)
         if cancelled:
             c.execute("DELETE FROM visual_person_words WHERE root_id=? AND words=?", (root.id, _words(text)))
         if not visual_input_enabled:

@@ -86,6 +86,8 @@ choices apply only while signed out. The supervisor can see standing choices
 in `list_agent_profiles` and select the model directly. The instruction also
 applies to repos already attached to the session. Repos attached later keep
 their own standing choices.
+After upgrading from a version that did not record grant owners, type the
+instruction again to restore a standing choice.
 Weight routing and hosted learning can also
 consider Fable for heavy and advanced jobs under the repo's routing and policy
 rules. Type “Stop using Fable” to withdraw that choice or “Use the defaults”
