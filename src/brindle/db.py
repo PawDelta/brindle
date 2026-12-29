@@ -58,6 +58,17 @@ CREATE TABLE IF NOT EXISTS kept_visual_versions (
 );
 """
 
+_REPO_MODEL_GRANTS_SCHEMA = """
+CREATE TABLE IF NOT EXISTS repo_model_grants (
+    repo_root TEXT NOT NULL,
+    profile TEXT NOT NULL,
+    owner TEXT NOT NULL,
+    granted INTEGER NOT NULL,
+    said_at REAL NOT NULL,
+    PRIMARY KEY (repo_root, profile, owner)
+);
+"""
+
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS workspaces (
     id TEXT PRIMARY KEY,
@@ -1505,13 +1516,7 @@ CREATE TABLE IF NOT EXISTS visual_person_turns (
     root_id TEXT PRIMARY KEY REFERENCES agents(id) ON DELETE CASCADE,
     turn INTEGER NOT NULL
 );
-CREATE TABLE IF NOT EXISTS repo_model_grants (
-    repo_root TEXT NOT NULL,
-    profile TEXT NOT NULL,
-    granted INTEGER NOT NULL,
-    said_at REAL NOT NULL,
-    PRIMARY KEY (repo_root, profile)
-);
+""" + _REPO_MODEL_GRANTS_SCHEMA + """
 CREATE TABLE IF NOT EXISTS agent_milestone_profiles (
     root_id TEXT NOT NULL REFERENCES agents(id) ON DELETE CASCADE,
     title TEXT NOT NULL,
@@ -3565,21 +3570,15 @@ class DB:
 
     def _migrate(self) -> None:
         """Bring databases created by older versions up to the current schema."""
-        if self._has_schema_object("person_model_grants"):
+        if (self._has_schema_object("person_model_grants")
+                or "owner" not in {r["name"] for r in self.conn.execute("PRAGMA table_info(repo_model_grants)")}):
             with self.tx() as c:
-                if self._has_schema_object("person_model_grants"):
-                    c.execute("INSERT INTO repo_model_grants "
-                              "SELECT path_key(w.repo_root), g.profile, g.words<>'', g.said_at "
-                              "FROM person_model_grants g JOIN agents a ON a.id=g.root_id "
-                              "JOIN workspaces w ON w.id=a.workspace_id "
-                              "UNION ALL SELECT path_key(r.repo_root), g.profile, g.words<>'', g.said_at "
-                              "FROM person_model_grants g JOIN session_repos r "
-                              "ON r.root_id=g.root_id AND r.added_at<=g.said_at WHERE 1 "
-                              "ON CONFLICT(repo_root, profile) DO UPDATE SET "
-                              "granted=excluded.granted, said_at=excluded.said_at "
-                              "WHERE excluded.said_at>said_at OR "
-                              "(excluded.said_at=said_at AND excluded.granted=0)")
-                    c.execute("DROP TABLE person_model_grants")
+                # Neither legacy table verified an owner at input time. Even
+                # the session's recorded identity can change during adoption.
+                c.execute("DROP TABLE IF EXISTS person_model_grants")
+                if "owner" not in {r["name"] for r in c.execute("PRAGMA table_info(repo_model_grants)")}:
+                    c.execute("DROP TABLE IF EXISTS repo_model_grants")
+                    c.execute(_REPO_MODEL_GRANTS_SCHEMA)
         self._migrate_agent_waits()
         question_columns = {"answer": "TEXT", "reply_after": "INTEGER", "message_id": "INTEGER",
                             "waiting_prompt": "TEXT"}

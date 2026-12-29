@@ -229,19 +229,51 @@ def _instructions(text: str) -> dict[str, bool]:
     return choices
 
 
+def _current_owner(root_id: str | None = None) -> str | None:
+    """Return the verified company key, empty for local use, or None if unknown."""
+    from brindle import company_identity, signin_pause
+    from brindle.pro import auth
+
+    generation = auth.signin_generation_or_none()
+    if generation is None:
+        return None
+    try:
+        got = signin_pause.check("claude", cache=False)
+        recorded = signin_pause.recorded_identity(root_id) if root_id else None
+        local = False
+        if not recorded and (got is None or (not got[1] and (
+                got[0].kind == "signed_out" or got[0].ident == "claude org none"))):
+            local = not signin_pause._brindle_signed_in() and (got is not None or company_identity._setup() is None)
+    except Exception:  # A failed identity lookup must leave the typed message deliverable.
+        return None
+    if auth.signin_generation_or_none() != generation:
+        return None
+    if got is not None and got[0].kind == "ok":
+        ident = got[0].ident
+        if ident and ident != "claude org none":
+            if recorded and not company_identity.matches(recorded, ident):
+                return None
+            company = company_identity._company_of(ident)
+            return ":".join(company) if company else f"identity:{ident.casefold()}"
+    return "" if local else None
+
+
 def note_person_words(c, root_id: str, text: str, at: float) -> None:
     """Store typed instructions for the session's current repos, in input order."""
     if len(text) > visual_offers.MAX_KEPT_CHARS or visuals.secret_finding(text, "the message"):
         return
-    c.executemany("INSERT INTO repo_model_grants (repo_root, profile, granted, said_at) "
-                  "SELECT path_key(repo_root), ?, ?, ? FROM ("
+    choices = _instructions(text)
+    if not choices or (owner := _current_owner(root_id)) is None:
+        return
+    c.executemany("INSERT INTO repo_model_grants (repo_root, profile, owner, granted, said_at) "
+                  "SELECT path_key(repo_root), ?, ?, ?, ? FROM ("
                   "SELECT w.repo_root FROM agents a JOIN workspaces w ON w.id=a.workspace_id WHERE a.id=? "
                   "UNION ALL SELECT repo_root FROM session_repos WHERE root_id=? AND added_at<=?"
-                  ") WHERE 1 ON CONFLICT(repo_root, profile) DO UPDATE SET "
+                  ") WHERE 1 ON CONFLICT(repo_root, profile, owner) DO UPDATE SET "
                   "granted=excluded.granted, said_at=excluded.said_at "
                   "WHERE excluded.said_at>said_at OR (excluded.said_at=said_at AND excluded.granted=0)",
-                  [(profile, granted, at, root_id, root_id, at)
-                   for profile, granted in _instructions(text).items()])
+                  [(profile, owner, granted, at, root_id, root_id, at)
+                   for profile, granted in choices.items()])
 
 
 def named_model(profile: str | None, repo_root: str | None) -> str | None:
@@ -257,10 +289,16 @@ def standing(db: DB | None, repo_root: str | None, profile: str) -> bool:
     """Read the repo's current typed authorization, including on an existing session."""
     if db is None or repo_root is None:
         return False
+    where = f"{paths.sql_same('repo_root')} AND profile=?"
+    args = (paths.sql_arg(repo_root), profile)
+    if not db.conn.execute(f"SELECT 1 FROM repo_model_grants WHERE {where} LIMIT 1", args).fetchone():
+        return False
+    owner = _current_owner()
+    if owner is None:
+        return False
     row = db.conn.execute(
-        f"SELECT granted FROM repo_model_grants WHERE {paths.sql_same('repo_root')} AND profile=? "
-        "ORDER BY said_at DESC, granted ASC LIMIT 1",
-        (paths.sql_arg(repo_root), profile)).fetchone()
+        f"SELECT granted FROM repo_model_grants WHERE {where} AND owner=? "
+        "ORDER BY said_at DESC, granted ASC LIMIT 1", (*args, owner)).fetchone()
     return bool(row and row["granted"])
 
 
