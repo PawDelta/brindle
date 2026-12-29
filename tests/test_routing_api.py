@@ -376,6 +376,13 @@ def test_session_switch_uses_current_quota_cycle(routing_client, db, monkeypatch
         reply = routing_client.put(path, json={"enabled": True})
         assert reply.status_code == 200, reply.text
         assert reply.json() == {"enabled": True, "low": True, "manual": False}
+        # An unreadable settings file must not turn a committed session change into a failed PUT.
+        def unreadable(self):
+            raise ValueError("invalid JSON")
+
+        broken.setattr(type(db), "manual_token_saving", unreadable)
+        reply = routing_client.put(path, json={"enabled": True})
+        assert reply.status_code == 200 and reply.json() == {"enabled": True, "low": True}
     assert routing_client.put(path, json={"enabled": False}).json() == {"enabled": False, "low": True,
                                                                        "manual": False}
     now = affected.resets_at

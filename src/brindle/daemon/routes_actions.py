@@ -560,7 +560,13 @@ def put_session_token_saving(db: DB, params: dict, body: Body) -> Any:
             return _token_saving_reply(db, ws, enabled, _token_saving_forecasts(ws, root))
     except Exception:  # noqa: BLE001 - the switch is saved; an unknown forecast keeps it shown
         log.exception("forecast for %s's token saving failed", root.id)
-        return SessionTokenSavingDTO(enabled=enabled, low=True, manual=db.manual_token_saving()).to_json()
+        if manual is None:
+            try:
+                manual = db.manual_token_saving()
+            except (OSError, ValueError):
+                # The same unreadable settings can break both reads. Only report known state.
+                return {"enabled": enabled, "low": True}
+        return SessionTokenSavingDTO(enabled=enabled, low=True, manual=manual).to_json()
 
 
 def switch_session_provider(db: DB, params: dict, body: Body) -> Any:
