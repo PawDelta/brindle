@@ -224,11 +224,13 @@ def test_worker_failure_is_the_supervisors_and_session_keeps_running(db, repo, m
     sup = agents.spawn(db, ws, "developer", mode="interactive", autopilot=True)
     worker = agents.spawn(db, ws, "developer", mode="assign", parent_id=sup.id)
     told = []
-    monkeypatch.setattr(agents, "send_message", lambda db_, to, body, **k: told.append(to))
     monkeypatch.setattr(agents, "_retest_keys", lambda provider: None)
 
     def skipped():
         return autopilot._unavailable("developer", RepoConfig(), str(repo))
+
+    # An idle supervisor can assign again as soon as it's told: the route is out by then.
+    monkeypatch.setattr(agents, "send_message", lambda db_, to, body, **k: told.append((to, bool(skipped()))))
 
     assert skipped() is None
     # What a real launch records for its worker (no_pane skips it).
@@ -238,7 +240,7 @@ def test_worker_failure_is_the_supervisors_and_session_keeps_running(db, repo, m
                     (worker.id, fp))
     agents.handle_hook(db, worker.id, "stop-failure", payload)
     failed = db.get_agent(worker.id)
-    assert (failed.status, failed.failed_why, told) == ("failed", why, [sup.id])
+    assert (failed.status, failed.failed_why, told) == ("failed", why, [(sup.id, True)])
     assert db.get_autopilot(sup.id).state == "running"
     # Routing goes elsewhere, for a reviewer and a supervisor (installed=False) too.
     assert skipped()

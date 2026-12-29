@@ -1026,6 +1026,7 @@ function LaterMenu({ row, onPick }: { row: Row; onPick(until: number, sig?: stri
 }
 
 function LaterControl({ row, menu, actions, onLater, onLaterAt }: Pick<RowProps, "row" | "menu" | "actions" | "onLater" | "onLaterAt">) {
+  if (!row.items.every(dismissible)) return null;
   return <>
     <button type="button" className="btn btn-quiet text-xs" data-testid="row-later" aria-haspopup="menu"
       aria-expanded={menu} disabled={rowSending(row, actions)} onClick={onLater}>Later <Kbd k="H" /></button>

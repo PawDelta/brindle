@@ -352,8 +352,9 @@ describe("the Inbox queue", () => {
     expect(within(waiting).getAllByTestId("inbox-row").map((r) => r.dataset.kind)).toEqual(["paused", "review_requested"]);
     expect(waiting.textContent).toContain("Over budget: $5 of $5 spent");
     expect(row("paused").dataset.open).toBeTruthy();
-    expect(within(row("paused")).queryByTestId("row-done")).toBeNull();
-    expect(within(await opened("review_requested")).getByTestId("row-done")).toBeTruthy();
+    for (const control of ["row-done", "row-later"]) expect(within(row("paused")).queryByTestId(control)).toBeNull();
+    const other = within(await opened("review_requested"));
+    for (const control of ["row-done", "row-later"]) expect(other.getByTestId(control)).toBeTruthy();
   });
 
   it("puts each row in its part, threads on one design in one row, sign-off progress as dots", async () => {

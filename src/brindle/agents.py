@@ -10726,6 +10726,8 @@ def _handle_hook(db: DB, agent_id: str, event: str, payload: dict) -> dict | Non
         elif not is_auth and not is_model:
             _note_health(provider_health.record_error, agent.provider)
         if is_auth or is_model:
+            # Before anyone hears of the failure: whoever assigns next must see the route out.
+            _keep_off_failed_route(db, agent, is_auth)
             if is_auth:
                 from brindle import limit_report
 
@@ -10767,7 +10769,6 @@ def _handle_hook(db: DB, agent_id: str, event: str, payload: dict) -> dict | Non
                         db.enqueue(agent.parent_id, msg, "brindle")
                     except Exception:
                         pass
-            _keep_off_failed_route(db, agent, is_auth)
             # A worker's or reviewer's failure is its supervisor's to handle: only
             # the session's own agent failing stops the session.
             if pilot.root_of(db, agent_id) == agent_id and db.get_autopilot(agent_id):

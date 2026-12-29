@@ -752,11 +752,9 @@ def items(db: DB, repo_root: str | None, panes: dict[str, bool] | None = None,
 
 def _one_sign_in_each(db: DB, items: list[InboxItemDTO]) -> list[InboxItemDTO]:
     """One credentials card per provider, its newest failure's: one sign-in
-    answers them all. A session paused by its own supervisor's failure needs no
-    second card while the one for that failure shows."""
+    answers them all."""
     newest: dict[str, InboxItemDTO] = {}
     failed: dict[str, str] = {}     # agent -> its provider, for each credentials card
-    stopped = {i.agent_id for i in items if i.kind == "failed"}
     for item in items:
         if item.kind != "credentials" or (agent := db.get_agent(item.agent_id)) is None:
             continue
@@ -764,9 +762,8 @@ def _one_sign_in_each(db: DB, items: list[InboxItemDTO]) -> list[InboxItemDTO]:
         best = newest.get(agent.provider)
         if best is None or _failed_at(item) > _failed_at(best):
             newest[agent.provider] = item
-    return [i for i in items if not (
-        (i.kind == "credentials" and i.agent_id in failed and newest[failed[i.agent_id]] is not i)
-        or (i.kind == PAUSED and (i.agent_id in failed or i.agent_id in stopped)))]
+    return [i for i in items if i.kind != "credentials" or i.agent_id not in failed
+            or newest[failed[i.agent_id]] is i]
 
 
 def _merge_failure_items(db: DB, repo_root: str | None, panes: dict[str, bool] | None) -> list[InboxItemDTO]:

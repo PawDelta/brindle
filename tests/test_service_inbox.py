@@ -365,6 +365,12 @@ def test_brindle_pause_says_why_and_stays_until_released(db, repo):
     assert cards("paused") == [card]
     autopilot.user_spoke(db, db.get_agent("r1"))
     assert cards("paused", "question") == []
+    # Its own agent failing: the generic failure card doesn't stand in for the reason.
+    db.update_agent("r1", failed_why="model")
+    db.set_status("r1", "failed")
+    autopilot.need_user(db, "r1", "The model needs attention for agent r1")
+    assert {(i.kind, i.detail) for i in cards("paused", "failed")} >= {("paused", "The model needs attention for agent r1")}
+    assert len(cards("paused", "failed")) == 2
 
 
 def test_one_credentials_card_per_provider(db, repo, monkeypatch):
@@ -385,10 +391,10 @@ def test_one_credentials_card_per_provider(db, repo, monkeypatch):
     for name in ("w1", "w2", "w3"):
         fail(name)
     assert shown() == [("credentials", "w2"), ("credentials", "w3")]
-    # The session's own failure pauses it: the sign-in card already says so.
+    # The session's own failure also pauses it, and the pause has its own card.
     fail("r1")
     autopilot.need_user(db, "r1", "Credentials need attention for agent r1: 401")
-    assert shown() == [("credentials", "r1"), ("credentials", "w3")]
+    assert shown() == [("credentials", "r1"), ("credentials", "w3"), ("paused", "r1")]
     # Done settles every agent the card stood for, but not the session's pause.
     inbox.dismiss_item(db, next(i for i in cards("credentials") if i.agent_id == "r1").to_json())
     assert shown() == [("credentials", "w3"), ("paused", "r1")]
