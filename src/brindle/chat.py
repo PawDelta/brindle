@@ -117,13 +117,14 @@ def _validate_message(message: ChatMessageDTO) -> None:
         raise ServiceError("invalid", "give text or attachments")
 
 
-def _note_typed(db: DB, c, agent: Agent, message: ChatMessageDTO) -> None:
+def _prepare_typed(agent: Agent, message: ChatMessageDTO, typed: bool) -> model_choice.PersonWords | None:
     """Words the person keyed into the box can name a model, so they are kept
     before the message can reach the CLI, for whoever gets mail sent to
     ``agent`` in this transaction. Only that: a queued draft answers no visual
     offer, which is for the CLI's own report of it to say."""
-    if agent.parent_id is None:
-        model_choice.note_person_words(c, db.live_recipient_tx(c, agent.id), message.text, time.time())
+    if typed and agent.parent_id is None:
+        return model_choice.prepare_person_words(message.text, time.time())
+    return None
 
 
 def send(db: DB, agent_id: str, message: ChatMessageDTO, *, typed: bool = False) -> ChatResultDTO:
@@ -139,9 +140,10 @@ def send(db: DB, agent_id: str, message: ChatMessageDTO, *, typed: bool = False)
         agent = _live_agent(db, agent_id, native=True)
         _validate_message(message)
         if supervisor.is_native_supervisor(agent):
+            words = _prepare_typed(agent, message, typed)
             with db.tx() as c:      # the runner can claim it as soon as it is visible
-                if typed:
-                    _note_typed(db, c, agent, message)
+                if words is not None:
+                    model_choice.note_person_words(c, db.live_recipient_tx(c, agent.id), words)
                 _queue_native(db, agent, message)
             return ChatResultDTO(status="delivered")
         if _ready(db, agent) and not _items(db, agent.id):
@@ -199,10 +201,11 @@ def _deliver(db: DB, agent_id: str, message: ChatMessageDTO, *, typed: bool = Fa
                 != (agent.tmux_window, agent.tmux_server, agent.workspace_id, agent.provider, agent.created_at)):
             raise ServiceError("conflict", "the agent's CLI changed before delivery", 409)
 
+    words = _prepare_typed(agent, message, typed)
     authorize()
-    if typed:
+    if words is not None:
         with db.tx() as c:
-            _note_typed(db, c, agent, message)
+            model_choice.note_person_words(c, db.live_recipient_tx(c, agent.id), words)
 
     state = {}
 
@@ -295,11 +298,11 @@ def enqueue(db: DB, agent_id: str, message: ChatMessageDTO, *, typed: bool = Fal
             files.decode_clipboard(attachment.name, attachment.data_base64)
     item = {"id": uuid.uuid4().hex[:12], "text": message.text,
             "attachments": [a.to_json() for a in message.attachments]}
+    words = _prepare_typed(agent, message, typed)
     with db.tx() as c:
         holder = db.live_recipient_tx(c, agent.id)
         _store(c, holder, [*_items(db, holder), item])
-        if typed:
-            _note_typed(db, c, agent, message)
+        model_choice.note_person_words(c, holder, words)
     _changed(db, holder)
     return ChatResultDTO(status="queued", message_id=item["id"])
 

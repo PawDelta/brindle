@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import os
 import re
+from dataclasses import dataclass
 from functools import lru_cache
 from pathlib import Path
 
@@ -229,19 +230,84 @@ def _instructions(text: str) -> dict[str, bool]:
     return choices
 
 
-def note_person_words(c, root_id: str, text: str, at: float) -> None:
-    """Store typed instructions for the session's current repos, in input order."""
+@dataclass(frozen=True)
+class _GrantOwner:
+    key: str
+    identity: str | None
+    generation: str
+
+
+def _current_owner(*, reuse_verified: bool = False) -> _GrantOwner | None:
+    """Resolve the company owner, or the empty owner for signed-out local use."""
+    from brindle import company_identity, company_login, provider_homes, providers, signin_pause
+    from brindle.pro import auth
+
+    generation = auth.signin_generation_or_none()
+    if generation is None:
+        return None
+    try:
+        ident = (signin_pause.verified_claude_identity()
+                 if reuse_verified and "claude" not in provider_homes._agent_home.get() else None)
+        local = False
+        if not ident:
+            got = signin_pause.check("claude", cache=False)
+            if got is not None and got[0].kind == "ok" and got[0].ident != "claude org none":
+                ident = got[0].ident
+            elif got is not None and not got[1] and (got[0].kind == "signed_out" or got[0].ident == "claude org none"):
+                local = not signin_pause._brindle_signed_in()
+            elif got is None or (got[0].kind == "undetermined" and not company_login.which(providers.claude_binary())):
+                local = not signin_pause._brindle_signed_in() and company_identity._setup() is None
+    except Exception:  # A failed identity lookup must leave the typed message deliverable.
+        return None
+    if auth.signin_generation_or_none() != generation:
+        return None
+    if ident:
+        company = company_identity._company_of(ident)
+        key = ":".join(company) if company else f"identity:{ident.casefold()}"
+        return _GrantOwner(key, ident, generation)
+    return _GrantOwner("", None, generation) if local else None
+
+
+@dataclass(frozen=True)
+class PersonWords:
+    choices: dict[str, bool]
+    owner: _GrantOwner
+    at: float
+
+
+def prepare_person_words(text: str, at: float) -> PersonWords | None:
+    """Resolve any typed model instructions before taking a database write lock."""
     if len(text) > visual_offers.MAX_KEPT_CHARS or visuals.secret_finding(text, "the message"):
+        return None
+    choices = _instructions(text)
+    if choices and (owner := _current_owner()) is not None:
+        return PersonWords(choices, owner, at)
+    return None
+
+
+def note_person_words(c, root_id: str, words: PersonWords | None) -> None:
+    """Store prepared instructions with the same transaction as their input."""
+    from brindle import company_identity, signin_pause
+    from brindle.pro import auth
+
+    if words is None:
         return
-    c.executemany("INSERT INTO repo_model_grants (repo_root, profile, granted, said_at) "
-                  "SELECT path_key(repo_root), ?, ?, ? FROM ("
+    owner, at = words.owner, words.at
+    with signin_pause.reading(fresh=True):
+        recorded = signin_pause.recorded_identity(root_id)
+    if recorded and not company_identity.matches(recorded, owner.identity):
+        return
+    if auth.signin_generation_or_none() != owner.generation:
+        return
+    c.executemany("INSERT INTO repo_model_grants (repo_root, profile, owner, granted, said_at) "
+                  "SELECT path_key(repo_root), ?, ?, ?, ? FROM ("
                   "SELECT w.repo_root FROM agents a JOIN workspaces w ON w.id=a.workspace_id WHERE a.id=? "
                   "UNION ALL SELECT repo_root FROM session_repos WHERE root_id=? AND added_at<=?"
-                  ") WHERE 1 ON CONFLICT(repo_root, profile) DO UPDATE SET "
+                  ") WHERE 1 ON CONFLICT(repo_root, profile, owner) DO UPDATE SET "
                   "granted=excluded.granted, said_at=excluded.said_at "
                   "WHERE excluded.said_at>said_at OR (excluded.said_at=said_at AND excluded.granted=0)",
-                  [(profile, granted, at, root_id, root_id, at)
-                   for profile, granted in _instructions(text).items()])
+                  [(profile, owner.key, granted, at, root_id, root_id, at)
+                   for profile, granted in words.choices.items()])
 
 
 def named_model(profile: str | None, repo_root: str | None) -> str | None:
@@ -257,10 +323,16 @@ def standing(db: DB | None, repo_root: str | None, profile: str) -> bool:
     """Read the repo's current typed authorization, including on an existing session."""
     if db is None or repo_root is None:
         return False
+    where = f"{paths.sql_same('repo_root')} AND profile=?"
+    args = (paths.sql_arg(repo_root), profile)
+    if not db.conn.execute(f"SELECT 1 FROM repo_model_grants WHERE {where} LIMIT 1", args).fetchone():
+        return False
+    owner = _current_owner(reuse_verified=True)
+    if owner is None:
+        return False
     row = db.conn.execute(
-        f"SELECT granted FROM repo_model_grants WHERE {paths.sql_same('repo_root')} AND profile=? "
-        "ORDER BY said_at DESC, granted ASC LIMIT 1",
-        (paths.sql_arg(repo_root), profile)).fetchone()
+        f"SELECT granted FROM repo_model_grants WHERE {where} AND owner=? "
+        "ORDER BY said_at DESC, granted ASC LIMIT 1", (*args, owner.key)).fetchone()
     return bool(row and row["granted"])
 
 

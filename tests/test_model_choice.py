@@ -1,13 +1,14 @@
 """A model the person names in the app (the sentence rules are in test_routing)."""
 import asyncio
 import dataclasses
+from types import SimpleNamespace
 
 import pytest
 
-from brindle import agents, config, identity_lock, mcp_server, tmux
+from brindle import agents, company_identity, company_login, config, identity_lock, mcp_server, signin_pause, tmux
 from brindle import visual_offers as offers
 from brindle.daemon.routes_actions import chat_enqueue, chat_send, message_agent
-from test_routing import boss, config as repo_config  # noqa: F401 - boss is a fixture
+from test_routing import boss, choose, config as repo_config  # noqa: F401 - boss is a fixture
 
 
 @pytest.mark.parametrize("send", [
@@ -125,27 +126,126 @@ def test_standing_model_choice_requires_withdrawal(db, repo, boss, text, distinc
     assert model_choice.standing(db, str(repo), "dev.claude-fable")
 
 
-def test_standing_model_choice_migrates_legacy_sessions(db, repo, boss):
+def test_standing_model_choice_after_identity_change(db, repo, boss, monkeypatch, distinct_clock):
     from brindle import model_choice
 
-    db.add_agent(dataclasses.replace(db.get_agent("boss"), id="second"))
-    attached = str(repo / "attached")
-    db.add_session_repo("boss", "attached", attached)
-    db.add_session_repo("second", "attached", attached)
-    with db.tx() as c:
-        c.execute("UPDATE session_repos SET added_at=0")
-        c.execute("CREATE TABLE person_model_grants (root_id TEXT, profile TEXT, words TEXT, said_at REAL)")
-        c.executemany("INSERT INTO person_model_grants VALUES (?, ?, ?, ?)", [
-            ("second", "dev.claude-opus", "", 2),
-            ("boss", "dev.claude-opus", "Use Opus", 1),
-            ("boss", "dev.claude-fable", "Use Fable", 1),
-        ])
-    db._migrate()
-    assert model_choice.check(db, "second", str(repo), "dev.claude-fable", None)
-    assert model_choice.check(db, "second", attached, "dev.claude-fable", None)
+    current = signin_pause.Check("ok", ident="claude org first")
+    monkeypatch.setattr(signin_pause, "check", lambda provider, cache=False: (current, False))
+    profile = "dev.claude-fable"
+    fallback = "dev.gpt-sol"
+    repo_config(repo, routing={tier: [profile, fallback] for tier in ("heavy", "advanced")})
+    offers.person_spoke(db, db.get_agent("boss"), "Use Fable", typed=True)
+    assert model_choice.check(db, "boss", str(repo), profile)
+    assert choose(db, repo, weight="heavy")[0] == profile
+    current = signin_pause.Check("ok", ident="claude org second")
+    db.add_agent(dataclasses.replace(db.get_agent("boss"), id="fresh"))
+    monkeypatch.setenv("BRINDLE_AGENT_ID", "fresh")
     with pytest.raises(model_choice.ModelChoiceError):
-        model_choice.check(db, "second", str(repo), "dev.claude-opus", None)
-    assert not model_choice.standing(db, attached, "dev.claude-opus")
+        model_choice.check(db, "fresh", str(repo), profile)
+    for tier in ("heavy", "advanced"):
+        assert choose(db, repo, weight=tier)[0] == fallback
+    offers.person_spoke(db, db.get_agent("fresh"), "Stop using Fable", typed=True)
+    current = signin_pause.Check("undetermined")
+    assert not model_choice.standing(db, str(repo), profile)
+    current = signin_pause.Check("ok", ident="claude org Renamed (first)")
+    assert model_choice.standing_fable(db, str(repo), "heavy")
+
+
+@pytest.mark.variant("a local grant is usable only while no identity is signed in")
+def test_standing_model_choice_signed_out(db, repo, boss, monkeypatch, distinct_clock):
+    from brindle import model_choice
+
+    current = signin_pause.Check("signed_out")
+    monkeypatch.setattr(company_login, "which", lambda name: name)
+    monkeypatch.setattr(signin_pause, "check", lambda provider, cache=False: (current, False))
+    offers.person_spoke(db, db.get_agent("boss"), "Use Fable", typed=True)
+    assert model_choice.standing_fable(db, str(repo), "heavy")
+    current = signin_pause.Check("undetermined")
+    assert not model_choice.standing_fable(db, str(repo), "heavy")
+    current = signin_pause.Check("ok", ident="claude org company")
+    assert not model_choice.standing_fable(db, str(repo), "heavy")
+
+
+@pytest.mark.variant("identity probing must happen before the database write lock is acquired")
+def test_standing_model_choice_probes_before_write(db, repo, boss, monkeypatch):
+    from brindle import model_choice
+
+    def check(provider, cache=False):
+        assert not db.conn.in_transaction
+        return signin_pause.Check("ok", ident="claude org company"), False
+
+    monkeypatch.setattr(signin_pause, "check", check)
+    offers.person_spoke(db, db.get_agent("boss"), "Use Fable", typed=True)
+    assert model_choice.standing_fable(db, str(repo), "heavy")
+
+
+@pytest.mark.variant("the identity probe can outlast a timely terminal input's deadline")
+def test_standing_model_choice_terminal_input_deadline(db, repo, boss, monkeypatch):
+    from brindle import model_choice
+
+    now = offers.time.time()
+    expires_at = now + 0.25
+
+    def clock():
+        return now
+
+    def check(provider, cache=False):
+        nonlocal now
+        now += 0.5
+        return signin_pause.Check("ok", ident="claude org company"), False
+
+    monkeypatch.setattr(offers, "time", SimpleNamespace(time=clock, monotonic=clock))
+    monkeypatch.setattr(signin_pause, "check", check)
+    offers.person_spoke(db, db.get_agent("boss"), "Use Sol", typed=True, expires_at=expires_at)
+    assert model_choice.check(db, "boss", str(repo), "dev.gpt-sol")
+
+
+@pytest.mark.variant("a sign-in change between preparation and the write invalidates the prepared grant")
+def test_standing_model_choice_rechecks_signin_at_write(db, repo, boss, monkeypatch):
+    from brindle import model_choice
+    from brindle.pro import auth
+
+    generation = "before"
+    recipient = type(db).live_recipient_tx
+
+    def switch(cls, c, agent_id):
+        nonlocal generation
+        generation = "after"
+        return recipient(c, agent_id)
+
+    monkeypatch.setattr(auth, "signin_generation_or_none", lambda: generation)
+    monkeypatch.setattr(type(db), "live_recipient_tx", classmethod(switch))
+    offers.person_spoke(db, db.get_agent("boss"), "Use Fable", typed=True)
+    assert not model_choice.standing_fable(db, str(repo), "heavy")
+
+
+@pytest.mark.variant("a Codex-only setup has no Claude CLI to verify")
+def test_standing_model_choice_without_claude(db, repo, boss, monkeypatch):
+    from brindle import model_choice
+
+    monkeypatch.setattr(company_login, "which", lambda name: None)
+    monkeypatch.setattr(signin_pause, "check", lambda provider, cache=False: (signin_pause.Check("undetermined"), False))
+    offers.person_spoke(db, db.get_agent("boss"), "Use Sol", typed=True)
+    assert model_choice.check(db, "boss", str(repo), "dev.gpt-sol")
+    monkeypatch.setattr(company_identity, "_setup", lambda: ("company", object()))
+    assert not model_choice.standing(db, str(repo), "dev.gpt-sol")
+
+
+def test_standing_model_choice_migrates_legacy_grants(db, repo, boss):
+    from brindle import model_choice
+
+    with db.tx() as c:
+        c.execute("CREATE TABLE person_model_grants (root_id TEXT, profile TEXT, words TEXT, said_at REAL)")
+        c.execute("INSERT INTO person_model_grants VALUES ('boss', 'dev.claude-opus', 'Use Opus', 1)")
+        c.execute("DROP TABLE repo_model_grants")
+        c.execute("CREATE TABLE repo_model_grants (repo_root TEXT, profile TEXT, granted INTEGER, said_at REAL)")
+        c.execute("INSERT INTO repo_model_grants VALUES (?, 'dev.claude-fable', 1, 1)", (str(repo),))
+    db._migrate()
+    assert not model_choice.standing(db, str(repo), "dev.claude-fable")
+    assert not model_choice.standing(db, str(repo), "dev.claude-opus")
+    offers.person_spoke(db, db.get_agent("boss"), "Use Fable", typed=True)
+    db._migrate()
+    assert model_choice.standing(db, str(repo), "dev.claude-fable")
 
 
 @pytest.mark.variant("Windows repo spellings share one grant and withdrawal")
@@ -153,12 +253,14 @@ def test_standing_model_choice_windows_repo_spelling(db, boss, monkeypatch):
     from brindle import model_choice, paths
 
     monkeypatch.setattr(paths, "windows", lambda: True)
+    grant = model_choice.prepare_person_words("Use Fable", 1)
+    withdrawal = model_choice.prepare_person_words("Stop using Fable", 2)
     with db.tx() as c:
         c.execute("UPDATE workspaces SET repo_root=? WHERE id=?", ("C:/Projects/Repo", boss.id))
-        model_choice.note_person_words(c, "boss", "Use Fable", 1)
+        model_choice.note_person_words(c, "boss", grant)
         assert model_choice.standing(db, r"c:\projects\repo", "dev.claude-fable")
         c.execute("UPDATE workspaces SET repo_root=? WHERE id=?", (r"c:\projects\repo", boss.id))
-        model_choice.note_person_words(c, "boss", "Stop using Fable", 2)
+        model_choice.note_person_words(c, "boss", withdrawal)
         assert not model_choice.standing(db, "C:/Projects/Repo", "dev.claude-fable")
 
 

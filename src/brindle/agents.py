@@ -5347,8 +5347,9 @@ def send_message(db: DB, to_id: str, body: str, sender_id: str | None = None,
 
         # One transaction: the runner can claim the message as soon as it is
         # visible, and a send that fails grants nothing.
+        words = model_choice.prepare_person_words(body, time.time())
         with db.tx() as c:
-            model_choice.note_person_words(c, db.live_recipient_tx(c, agent.id), body, time.time())
+            model_choice.note_person_words(c, db.live_recipient_tx(c, agent.id), words)
             return send_message(db, agent.id, body, person=True, fold_visuals=fold_visuals)
     if person:
         _note_person_message(db, agent, body, fold_visuals=fold_visuals, typed=typed)
@@ -5387,7 +5388,7 @@ def send_message(db: DB, to_id: str, body: str, sender_id: str | None = None,
 def send_answer(db: DB, root_id: str, text: str, *workers: str | None, fold_visuals: bool = True,
                 typed: bool = False) -> str:
     """Queue the session's and its asking workers' copies together before dispatch."""
-    from brindle import antigravity, identity_lock
+    from brindle import antigravity, identity_lock, model_choice
     from brindle.service.errors import ServiceError
 
     root_id = db.live_recipient(root_id)
@@ -5406,12 +5407,11 @@ def send_answer(db: DB, root_id: str, text: str, *workers: str | None, fold_visu
     identity_lock.ensure(root)
     _ensure_message_recipient(db, root)
     _note_person_message(db, root, text, fold_visuals=fold_visuals, typed=typed)
+    words = model_choice.prepare_person_words(text, time.time()) if _typed_to_native(db, root, typed) else None
     queued = []
     with db.tx() as c:
-        if _typed_to_native(db, root, typed):
-            from brindle import model_choice
-
-            model_choice.note_person_words(c, db.live_recipient_tx(c, root.id), text, time.time())
+        if words is not None:
+            model_choice.note_person_words(c, db.live_recipient_tx(c, root.id), words)
         for recipient in [root, *recipients]:
             body = antigravity.format_delivered_message(text) if recipient.provider == "antigravity" else text
             message_id = db.enqueue(recipient.id, body, PERSON_SENDER,
