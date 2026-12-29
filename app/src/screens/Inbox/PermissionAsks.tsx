@@ -20,6 +20,8 @@ import { LoadingButton } from "../../components/LoadingButton";
 import { button, field } from "../../components/ui";
 import { formatAge } from "../../store/overview";
 import { BrindleAvatar } from "../../components/BrindleAvatar";
+import { TerminalIcon } from "../../components/icons";
+import { ItemActionLink } from "./ItemLinks";
 import { askKey, describeItem, itemKey, permissionAnswer, permissionLine } from "./items";
 import type { useInboxActions } from "./useInboxActions";
 
@@ -157,8 +159,9 @@ export interface AskBodyProps {
 
 /* One group's opened row. */
 export function AskBody({ client, g, groups, requests, decisions, onOpenRule, sessionName, onOpenSession }: AskBodyProps) {
+  const asked = [...new Map(g.items.map((ask) => [ask.root_id, ask])).values()];
   return <AskCard key={g.key} client={client} g={g} groups={groups} busy={decisions.busy} run={decisions.run} onOpenRule={onOpenRule}
-    sessions={[...new Map(g.items.map((ask) => [ask.root_id, ask])).values()].map((ask) => <PermissionSession key={ask.root_id}
+    sessions={asked.map((ask) => <PermissionSession key={ask.root_id} named={asked.length > 1}
       repo={ask.repo.split(/[\\/]/).pop()} items={g.items.filter((a) => a.root_id === ask.root_id)
         .flatMap((a) => requests.get(askKey(a)) ?? [])}
       title={sessionName(ask.root_id)} onOpen={onOpenSession && (() => onOpenSession(ask))} />)} />;
@@ -205,7 +208,7 @@ function PermissionCard({ label, source, who, what, chip, why, note, details, se
         {who} <span>{what}</span>
       </p>
       {chip && <span className="text-xs text-ink-2" data-testid="permission-chip">{chip}</span>}
-      <p data-testid="permission-why">{why}</p>
+      {why && <p data-testid="permission-why">{why}</p>}
       {sessions && <div className="flex flex-wrap gap-2 text-xs text-ink-2">{sessions}</div>}
       {note}
       {children}
@@ -259,8 +262,10 @@ function OrgWhy({ org, blocked }: { org: OrgControlViewDTO; blocked?: boolean })
   );
 }
 
-/* A request brindle's hook holds, with the others like it. */
-function PermissionSession({ title, repo, items, onOpen }: { title: string; repo?: string | null; items: InboxItemDTO[]; onOpen?(): void }) {
+/* The way to a request's session: the row's second line names a single one, so only several (`named`) say
+   which each is, and what it was doing. */
+function PermissionSession({ named, title, repo, items, onOpen }: { named?: boolean; title: string; repo?: string | null; items: InboxItemDTO[]; onOpen?(): void }) {
+  if (!named) return onOpen ? <ItemActionLink label="Open the session" icon={TerminalIcon} onOpen={onOpen} /> : null;
   const context = new Set([repo, ...items.flatMap((item) => [item.session_goal !== title && item.session_goal, item.worker_task])]);
   return <span className="break-words">
     {onOpen ? <button type="button" className={LINK} onClick={onOpen}>{title}</button> : title}
@@ -444,7 +449,7 @@ function AskCard({ client, g, groups, busy, run, onOpenRule, sessions }: { clien
 
 /* A permission /inbox lists as an item of its own: a prompt only the agent's window can take (a note, and the
    way to that window), or a hold brindle's hook has no group for (the provider's own choices). */
-export function PermissionItemCard({ item, actions, who, isRoot, onGo, sessionTitle, repoName, onOpenSession }: { item: InboxItemDTO; actions: ReturnType<typeof useInboxActions>; who: string; isRoot?: boolean; onGo?(): void; sessionTitle?: string | null; repoName?: string | null; onOpenSession?(): void }) {
+export function PermissionItemCard({ item, actions, who, isRoot, onGo, onOpenSession }: { item: InboxItemDTO; actions: ReturnType<typeof useInboxActions>; who: string; isRoot?: boolean; onGo?(): void; onOpenSession?(): void }) {
   const p = item.permission;
   const line = permissionLine(item);
   const choices = p?.terminal ? [] : (p?.choices ?? []);
@@ -466,7 +471,8 @@ export function PermissionItemCard({ item, actions, who, isRoot, onGo, sessionTi
     <PermissionCard
       label={`${who} permission`}
       source={window ? "window" : "hook"}
-      sessions={sessionTitle && <PermissionSession title={sessionTitle} repo={repoName} items={[item]} onOpen={onOpenSession} />}
+      // A window prompt's own button already goes to the session.
+      sessions={!(window && onGo) && onOpenSession && <ItemActionLink label="Open the session" icon={TerminalIcon} onOpen={onOpenSession} />}
       who={isRoot ? <span className="inline-flex items-center gap-1 align-middle"><BrindleAvatar small />{who}</span> : who}
       what={
         p?.via === "pane" && line.lead ? (
@@ -478,7 +484,8 @@ export function PermissionItemCard({ item, actions, who, isRoot, onGo, sessionTi
         )
       }
       chip={window ? "Agent prompt" : null}
-      why={window ? (p?.terminal ?? "Brindle can't answer this one: it is a question for the agent itself") : (item.reason || "Held by brindle")}
+      // The engine's plain "asks permission" says nothing the line above doesn't.
+      why={window ? (p?.terminal ?? "Brindle can't answer this one: it is a question for the agent itself") : item.reason === "asks permission" ? null : (item.reason || "Held by brindle")}
       note={
         <>
           {sent && (

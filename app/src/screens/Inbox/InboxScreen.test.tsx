@@ -90,9 +90,11 @@ describe("inbox", () => {
     const { sync, onOpen } = mount(daemon);
     try {
       await waitFor(() => expect(permissionRows()).toHaveLength(2));
-      fireEvent.click(within(await permissionCard(0)).getByRole("button", { name: "Documentation refresh" }));
+      // The engine's plain reason isn't said a second time under the command.
+      expect(within(await permissionCard(0)).queryByTestId("permission-why")).toBeNull();
+      fireEvent.click(within(await permissionCard(0)).getByRole("button", { name: "Open the session" }));
       expect(onOpen).toHaveBeenLastCalledWith("docs-root", "/repos/docs", "docs-root");
-      fireEvent.click(within(await permissionCard(1)).getByRole("button", { name: "Untitled session · web-root" }));
+      fireEvent.click(within(await permissionCard(1)).getByRole("button", { name: "Open the session" }));
       expect(onOpen).toHaveBeenLastCalledWith("web-root", "/repos/web", "web-root");
       for (const [kind, label, id, repo] of [
         ["pr_opened", "Documentation refresh", "docs-root", "/repos/docs"],
@@ -100,7 +102,7 @@ describe("inbox", () => {
       ]) {
         const item = await opened(kind);
         expect(within(item).getByTestId("row-summary").textContent).toContain(label);
-        fireEvent.click(within(item).getByRole("button", { name: label }));
+        fireEvent.click(within(item).getByRole("button", { name: "Open the session" }));
         expect(onOpen).toHaveBeenLastCalledWith(id, repo, id);
       }
     } finally {
@@ -467,14 +469,16 @@ agent_id: "sup1", workspace_id: "proj", root_id: "sup1", request_id: "sw1" };
     expect(openUrl).toHaveBeenCalledWith("https://github.com/example/proj/pull/1");
     expect(onOpen).not.toHaveBeenCalled();
 
-    // A row: what is asked, who (the worker by its branch; the supervisor as such), the session, and the way to
-    // the agent in its session; nothing is answered on a row that only links (no answer box).
+    // A row: what is asked, the session, and the way to the agent in its session, by its link or Enter; nothing
+    // is answered on a row that only links (no answer box).
     const w = openRow("waiting");
     expect(w.getAttribute("aria-label")).toMatch(/^Answer the /);
-    expect(w.textContent).toContain("feat/ls");
     expect(w.textContent).toContain("Ship ls --json");
     expect(within(w).queryByTestId("answer-box")).toBeNull();
-    fireEvent.click(within(w).getByTestId("row-go"));
+    fireEvent.click(within(w).getByTestId("open-session"));
+    expect(onOpen).toHaveBeenLastCalledWith("sup1", REPO, "w1");
+    onOpen.mockClear();
+    fireEvent.keyDown(window, { key: "Enter" });
     expect(onOpen).toHaveBeenLastCalledWith("sup1", REPO, "w1");
     const q = openRow("question");
     expect(within(q).getByTestId("row-summary").querySelector('[data-avatar="brindle"]')).toBeTruthy();
@@ -832,7 +836,7 @@ agent_id: "sup1", workspace_id: "proj", root_id: "sup1", request_id: "sw1" };
     await waitFor(() => expect(within(card("proposed_checks")).getByRole("alert").textContent).toContain("no agent sup1"));
     // A branch to review only goes to the session.
     expect(within(card("review")).queryByRole("button", { name: /Request review|Merge/ })).toBeNull();
-    fireEvent.click(within(openRow("review")).getByTestId("row-go"));
+    fireEvent.click(within(openRow("review")).getByTestId("open-session"));
     expect(onOpen).toHaveBeenLastCalledWith("sup1", REPO, "w1");
   });
 
