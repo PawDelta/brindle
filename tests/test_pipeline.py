@@ -614,8 +614,11 @@ def test_manual_saving_keeps_the_pending_primary_check(db, repo, monkeypatch, cl
     assert [a.profile for a in started] == [claude]
 
 
-@pytest.mark.variant("the reverse order: a named claim is pending under another key than the primary's")
-def test_a_primary_request_joins_the_pending_named_review(db, repo, monkeypatch):
+@pytest.mark.parametrize("named", [
+    pytest.param("reviewer", marks=pytest.mark.variant("a matching named claim precedes the primary")),
+    pytest.param("review.gpt", marks=pytest.mark.variant("an unrelated named check cannot prevent primary recovery")),
+])
+def test_a_primary_request_joins_the_pending_named_review(db, repo, monkeypatch, named):
     """The reviewer is named first: a primary request that resolves to it is
     that review, and the sweep keeps its one restart while it is pending."""
     ws = _reported(db, repo, reviewing_since=time.time())
@@ -623,7 +626,13 @@ def test_a_primary_request_joins_the_pending_named_review(db, repo, monkeypatch)
     monkeypatch.setattr(agents, "_detach", queued.append)
     worker = db.get_agent("w1")
 
-    agents.start_review(db, db.get_agent("boss"), ws, "reviewer")
+    if named != "reviewer":
+        monkeypatch.setattr(agents, "_reviewer_can_run", lambda *a, **kw: None)
+    agents.start_review(db, db.get_agent("boss"), ws, named)
+    if named != "reviewer":
+        assert pipeline.restart_review(db, worker, ws, worker.reviewing_since) is True
+        assert len(queued) == 2
+        return
     agents.start_review(db, db.get_agent("boss"), ws)
 
     assert len(queued) == 1

@@ -866,8 +866,6 @@ def restart_review(db: DB, worker: Agent, ws: Workspace, since: float) -> bool |
     the last two. Start the review again, once per such wait, unless a check
     run for it is still at work. Return None while work is in progress,
     otherwise whether the review was restarted."""
-    from brindle.profiles import profile_names
-
     if _review_in_progress(ws.id):
         return None
     try:
@@ -891,12 +889,19 @@ def restart_review(db: DB, worker: Agent, ws: Workspace, since: float) -> bool |
         # A short configured delay can expire before the detached helper's
         # launch grace. Reusing that claim must not consume its one recovery.
         try:
-            # The primary slot's claim, or a named request's: a primary request
-            # joins that one (start_review), so it is work in progress too.
-            keys = {agents._review_request_key(None, "", False, False), *profile_names(ws.repo_root)}
-            if (agents._live_reviewer(db, ws, sha, slot="") or (cfg.checks and any(
-                    agents._review_pending(ws.id, key, sha, current.reviewing_since) for key in keys))):
+            if agents._live_reviewer(db, ws, sha, slot=""):
                 return None
+            if cfg.checks:
+                if agents._review_pending(ws.id, "", sha, current.reviewing_since):
+                    return None
+                # Only a named request the primary would join can stand in for it.
+                if not agents._automatic_review_pool(cfg, None):
+                    if second_profile(db, cfg, current, ws):
+                        name = _first_review_profile(db, cfg, current, ws, parent.id)
+                    else:
+                        name, _ = agents._review_choice(db, ws, None, cfg, parent_id=parent.id)
+                    if agents._review_pending(ws.id, name, sha, current.reviewing_since, profile=name):
+                        return None
         except agents.AgentError:
             pass   # _start_review reports an unavailable reviewer through the usual escalation
         if current.review_restarted == since:
