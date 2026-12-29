@@ -300,12 +300,14 @@ def _ending(db: DB, worker: Agent, ws: Workspace, merged: bool = False) -> dict:
 
 def capture(db: DB, ws: Workspace, worker: Agent | None) -> None:
     """Before removing ``ws`` unmerged: note how ``worker``'s task ended
-    (failure, idle time, its own and its reviewers' spend) while its worktree
+    (model, failure, idle time, its own and its reviewers' spend) while its worktree
     and rows still exist, for the ``note(merged=False)`` that follows the
     removal. Never raises."""
     try:
         if worker is not None:
-            _captured[worker.id] = _ending(db, worker, ws)
+            _captured[worker.id] = {
+                **_ending(db, worker, ws), "model": _agent_model(db, worker, ws.repo_root),
+            }
     except Exception:  # noqa: BLE001
         log.info("brindle: couldn't capture a worker's ending for the learner", exc_info=True)
 
@@ -316,14 +318,21 @@ def forget_capture(worker: Agent | None) -> None:
         _captured.pop(worker.id, None)
 
 
-def _task_info(db: DB, worker: Agent, ws: Workspace) -> TaskInfo:
+def _agent_model(db: DB, agent: Agent, repo_root: str) -> str | None:
     from brindle.profiles import load_profile
 
-    model = None
     try:
-        model = load_profile(worker.profile, ws.repo_root).model
+        model = db.agent_launch_model(agent.id)
+        if model:
+            return model
+        profile = load_profile(agent.profile, repo_root)
+        return profile.model if profile.provider == agent.provider else None
     except Exception:
-        pass
+        return None
+
+
+def _task_info(db: DB, worker: Agent, ws: Workspace, captured: dict | None = None) -> TaskInfo:
+    model = captured["model"] if captured is not None else _agent_model(db, worker, ws.repo_root)
     files, weight = _task_files(db, worker, ws.repo_root)
     return TaskInfo(
         repo_root=ws.repo_root, task=worker.task or "", files=files, weight=weight,
@@ -335,16 +344,12 @@ def _task_info(db: DB, worker: Agent, ws: Workspace) -> TaskInfo:
 def _reviewer_info(db: DB, reviewer: Agent, ws: Workspace,
                    worker: Agent | None = None) -> TaskInfo:
     from brindle import agents
-    from brindle.profiles import builtin_names, load_profile
+    from brindle.profiles import builtin_names
     from brindle.model_names import canonical
 
     if worker is None:
         worker = agents.workspace_worker(db, ws)
-    model = None
-    try:
-        model = load_profile(reviewer.profile, ws.repo_root).model
-    except Exception:
-        pass
+    model = _agent_model(db, reviewer, ws.repo_root)
     files, weight = _task_files(db, worker, ws.repo_root) if worker else ((), None)
     task = (worker.task if worker and worker.task else "") or (reviewer.task or "")
     profile = canonical(reviewer.profile)
@@ -373,7 +378,7 @@ def note(db: DB, cfg: RepoConfig, worker: Agent | None, ws: Workspace, *,
         p = plugin(cfg, ws.repo_root)
         if p is None or worker is None:
             return
-        info = _task_info(db, worker, ws)
+        info = _task_info(db, worker, ws, captured)
         now = time.time()
         cause, parked, _since = _stop(db, worker, now)
         if reported:
@@ -385,6 +390,7 @@ def note(db: DB, cfg: RepoConfig, worker: Agent | None, ws: Workspace, *,
         if merged is not None:
             ending = dict(captured if captured is not None and not merged
                           else _ending(db, worker, ws, merged=bool(merged)))
+            ending.pop("model", None)
             wall = max(0.0, now - worker.created_at - ending.pop("parked_seconds", 0.0))
             event = ("merged" if merged else
                      "interrupted" if ending.get("cause") else "removed_unmerged")
