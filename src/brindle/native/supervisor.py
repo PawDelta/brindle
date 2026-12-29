@@ -121,12 +121,12 @@ def is_native_supervisor(agent: Any) -> bool:
             and bool(agent.headless))
 
 
-def queue_person_message(db: DB, agent_id: str, text: str) -> int:
+def queue_person_message(db: DB, agent_id: str, text: str, *, answer_complete: bool = False) -> int:
     """The chat ingress for a native supervisor (chat.send hands it a
     headless native agent's message, attachments already turned into file
     references): queued with PERSON_SENDER, never pasted into a pane.
     Returns the queued row's id."""
-    return db.enqueue(agent_id, text, PERSON_SENDER)
+    return db.enqueue(agent_id, text, PERSON_SENDER, answer_complete=answer_complete)
 
 
 def _sender(db: DB, sender_id: str | None) -> str | None:
@@ -171,7 +171,7 @@ def take_turn_input(db: DB, agent_id: str, *, mid_turn: bool = False) -> TurnInp
         if agent is not None:
             from brindle import autopilot, visual_offers
 
-            autopilot.user_spoke(db, agent, msg.body)
+            autopilot.user_spoke(db, agent, msg.body, complete=bool(msg.answer_complete))
             visual_offers.person_spoke(db, agent, msg.body, said_at=msg.created_at, mid_turn=mid_turn,
                                        fold_visuals=db.message_folds(msg.id))
     sender = _sender(db, msg.sender_id)
