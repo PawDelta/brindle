@@ -153,9 +153,10 @@ def test_new_signals_go_only_to_a_server_that_said_it_takes_them(parts, remote):
 def test_negotiated_model_signals_use_the_run_and_candidate_models(parts, remote, waited, monkeypatch):
     from brindle import profiles
 
-    known = profiles.Profile("developer", "", "codex", "", model="gpt-5.4")
+    known = profiles.Profile("developer", "", "antigravity", "", model="gemini-4-argon-high")
     private = "account-specific-deployment"
-    candidates = {"developer": known, "reviewer": replace(known, model=private)}
+    candidates = {"developer": known, "reviewer": replace(known, model=private),
+                  "unpinned": replace(known, model=None)}
     monkeypatch.setattr(profiles, "load_profile", lambda name, root: candidates[name])
     lr = make(parts, remote)
     suggest = remote.routes["POST /learning/suggest"]
@@ -167,20 +168,26 @@ def test_negotiated_model_signals_use_the_run_and_candidate_models(parts, remote
     lr.suggest(task(), list(candidates))
     lr.suggest(task(), list(candidates))
     lr.record(task(), Outcome("reported"))
-    lr.record(task(), Outcome("reported"))
+    lr.record(replace(task(), model="claude-sonnet-5-6[1m]"), Outcome("reported"))
+    lr.record(replace(task(), model="claude-haiku-4-5-20251001"), Outcome("reported"))
     lr.record(replace(task(), model=private), Outcome("reported"))
+    lr.record(replace(task(), model=None), Outcome("reported"))
+    lr.record(replace(task(), provider="custom-provider"), Outcome("reported"))
     lr.flush()
-    old, actual, custom = remote.records
+    old, actual, dated, custom, unpinned, custom_provider = remote.records
     assert "provider" not in old and "model" not in old
-    assert (actual["provider"], actual["model"]) == ("claude", "claude-opus-4")
+    assert (actual["provider"], actual["model"]) == ("claude", "claude-sonnet-5-6")
+    assert dated["model"] == "claude-haiku-4-5"
     assert custom["model"] == "other"
+    assert unpinned["provider"] == "claude" and "model" not in unpinned
+    assert "provider" not in custom_provider and "model" not in custom_provider
     lr.suggest(task(), list(candidates))
     lr.suggest(task(), list(candidates))
     first, level_two, supported, downgraded = remote.suggests
     assert all("models" not in body for body in (first, level_two, downgraded))
     assert supported["models"] == {
-        "developer": {"provider": "codex", "model": "gpt-5.4"},
-        "reviewer": {"provider": "codex", "model": "other"},
+        "developer": {"provider": "antigravity", "model": "gemini-4-argon"},
+        "reviewer": {"provider": "antigravity", "model": "other"},
     }
     assert private not in json.dumps(remote.records + remote.suggests)
 

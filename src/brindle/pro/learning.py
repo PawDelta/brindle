@@ -41,7 +41,8 @@ first_try}, after the org clamp; see :mod:`brindle.routing_goal`) when one is
 set, else ``BALANCED_WEIGHTS``. At ``"signals": 3`` or higher, records can
 include the run's provider and model, and suggestions can describe each
 candidate's provider and model. Model IDs must be public IDs known to the
-catalog and fit the wire format; unknown or private IDs are sent as "other".
+catalog and fit the wire format. Unrecognized IDs are sent as "other" and
+missing model IDs are omitted.
 Task text, file paths, repo paths and branch names stay on the machine.
 
 ``repo_key`` and ``agent_ref`` are HMACs under the active org's learning key
@@ -206,15 +207,17 @@ def ticket_size(task: TaskInfo) -> dict[str, int]:
 
 def _model_signal(provider: str | None, model: str | None) -> dict[str, str]:
     from brindle import model_catalog
+    from brindle.providers import PROVIDERS
 
-    if not isinstance(provider, str) or not PROVIDER_RE.fullmatch(provider):
+    if (not isinstance(provider, str) or not PROVIDER_RE.fullmatch(provider)
+            or provider not in PROVIDERS):
         return {}
-    if not isinstance(model, str) or not MODEL_RE.fullmatch(model):
-        return {"provider": provider, "model": "other"}
+    if not isinstance(model, str) or not model:
+        return {"provider": provider}
     with model_catalog.one_list():
-        # Only exact catalog IDs and published aliases count. Pricing overrides
-        # and normalization of arbitrary deployment IDs do not establish a public ID.
-        public = model_catalog.ALIASES.get(model, model)
+        # Only the canonical catalog key goes on the wire, including for
+        # aliases, dated IDs and models launched with an effort suffix.
+        public = model_catalog.normalize(model)
         if public not in model_catalog.CATALOG or not MODEL_RE.fullmatch(public):
             public = "other"
     return {"provider": provider, "model": public}
@@ -351,7 +354,8 @@ def suggest_payload(key: OrgKey, identity: str, task: TaskInfo, candidates: list
                 profile = load_profile(c, task.repo_root)
             except Exception:  # noqa: BLE001 - omit metadata for an unreadable profile
                 continue
-            if model := _model_signal(profile.provider, profile.model):
+            model = _model_signal(profile.provider, profile.model)
+            if "model" in model:
                 models[c] = model
         if models:
             body["models"] = models
