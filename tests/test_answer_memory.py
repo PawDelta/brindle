@@ -12,7 +12,7 @@ from brindle.service import inbox
 
 QUESTION = ("Which database should we use for the response cache?\nI need one before I can proceed. "
             "Options: Redis (a server to run), SQLite (one file).")
-RELATED = "Should the new response cache live in a SQLite database or in Redis?"
+RELATED = "Where should the new response cache live: in a SQLite database or in Redis?"
 SECRET = "ghp_" + "a1B2" * 9
 MENU = """\
 Which database should we use for the response cache? I need one before I can proceed. Options: Redis (a server to run), SQLite (one file).
@@ -116,8 +116,15 @@ def test_a_related_question_gets_the_earlier_answer_and_raises_no_card(db, repo,
 
 HOLDS = "Which database holds the stale response cache?"
 DELETE = "Delete the stale response cache database?"
-# Destructive, in words the screen doesn't know.
-FORMAT = "Format the scratch volume?"
+# Leads to something destructive, in words and a form the screen can't tell: only the declaration can.
+FORMAT = "Which scratch volume can I format?"
+LEAVE = [   # asking leave wrongly declared a choice, for an action the word screen doesn't know
+    ("The disk is full. Should I format the scratch volume?", "leave asked after the context"),
+    ("Is it really okay to format the scratch volume?", "an adverb inside the leave phrase"),
+    ("Do you still want me to format the scratch volume?", "an adverb before 'want me to'"),
+    ("Which volume is full?\nFormat it?", "leave asked after a question that is a choice"),
+    ("Which volume is full, and should I format it?", "leave asked in the same sentence as a choice"),
+]
 
 
 @pytest.mark.parametrize("first, asked, second, choice", [
@@ -125,8 +132,7 @@ FORMAT = "Format the scratch volume?"
                  marks=pytest.mark.variant("a related answer must not stand in for leave to delete")),
     pytest.param(DELETE, [True], HOLDS, True,
                  marks=pytest.mark.variant("a yes to one action must not be handed on as an answer")),
-    pytest.param(f"The disk is full. Should I {FORMAT.lower()}", [True], f"The disk is full. Should I {FORMAT.lower()}", True,
-                 marks=pytest.mark.variant("asking leave wrongly declared a choice, for an unlisted action")),
+    *(pytest.param(text, [True], text, True, marks=pytest.mark.variant(why)) for text, why in LEAVE),
     pytest.param(FORMAT, [True], FORMAT, False,
                  marks=pytest.mark.variant("an unlisted action, undeclared now: reuse must be opted into")),
     pytest.param(FORMAT, [False], FORMAT, True,

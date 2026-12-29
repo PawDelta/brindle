@@ -659,19 +659,28 @@ _PERSON_ONLY = re.compile(r"""\b(?:
     (?:open|creat|clos|rais)\w*\ (?:\w+\ ){0,2}(?:prs?\b|pull\ request|issue)|invit|pay(?:s|ing|ment|ments)?\b|buy|purchas|spend|charg|refund|billing|subscri|prod(?:uction)?\b|public|
     secret|passw|passphrase|credential|rotat|(?:api|auth|bearer|refresh|github)[ -]token|(?:api|ssh|signing|private|access)[ -]key|log[ -]?in\b|sign(?:ing)?[ -]?in\b|
     permission|access|authori[sz]|authent|oauth|grant|allow|approv|bypass|disabl|sandbox|secur|certificate|encrypt|
-    sudo|admin|expos|vulnerab|firewall
+    sudo|admin|expos|vulnerab|firewall|
+    # Leave given or asked for outside a question: "Say if you still want me to", an option "go ahead".
+    ok(?:ay)?\ (?:to|if|with|for)\b|if\ you\ (?:\w+\ )?(?:want|like)\ me\ to\b|(?<!\w\ )(?:go\ ahead|proceed)\b
 )""", re.I | re.X)
-# A clause that starts by asking leave, whatever for: "Should we ...?", not "Which ... should we ...?".
-_ASKS_LEAVE = re.compile(r"""(?:^|[^\w\s]|\n|\b(?:and|or|so|then)\b)\s*
-    (?:(?:is|would)\ (?:it|that)\ (?:be\ )?|(?:do|would|did)\ you\ |are\ you\ )?
-    (?:(?:should|shall|may|can|could)\ (?:I|we)\b|(?:want|like)\ me\ to\b|ok(?:ay)?\ (?:to|if|with)\b|go\ ahead\b|proceed\b)
-""", re.I | re.X)
+# The questions that ask for a preference or a fact. Any other form ("Is it ...?", "Should I ...?",
+# "Format it?") can ask leave in more ways than could be listed, so it isn't one.
+_CHOICE = re.compile(r"\W*(?:(?:at|by|for|from|in|on|to|under|with)\s+)?(?:which|what|where|how)\b"
+                     r"(?!\s+(?:about|if)\b)", re.I)
+# ... unless a yes-or-no question follows in the same sentence: "Which is full, and should I format it?"
+_YES_NO_TOO = re.compile(r"(?:[,;:(–—]|\s-|\b(?:and|or|so|then)\b)\s*(?:(?:and|or|so|then|also|now|still|maybe|perhaps)\s+)*"
+                         r"(?:should|shall|may|might|can|could|will|would|is|are|do|does|did|have|has)\b", re.I)
 
 
-def person_only(question: str) -> bool:
-    """Whether ``question`` may ask leave for something destructive,
-    outward-facing or security-related, which no earlier answer gives."""
-    return bool(_PERSON_ONLY.search(question) or _ASKS_LEAVE.search(question))
+def is_choice(question: str) -> bool:
+    """Whether ``question`` clearly asks only for a preference or a fact: it
+    opens with, and has no other question than, Which, What, Where or How, and
+    names nothing destructive, outward-facing or security-related. No earlier
+    answer settles any other."""
+    for n, sentence in enumerate(re.split(r"(?<=[.?!])\s+|\n+", question.strip())):
+        if (n == 0 or "?" in sentence) and (not _CHOICE.match(sentence) or _YES_NO_TOO.search(sentence)):
+            return False
+    return not _PERSON_ONLY.search(question)
 
 
 def remember_answer(db: DB, repo_key: str, question: str, answer: str, *, session: str | None = None,
@@ -718,7 +727,7 @@ def related_answers(db: DB, repo_key: str, question: str) -> list[dict]:
         if locked((row["session"] and signin_pause.recorded_identity(row["session"])) or past["owner"]):
             continue
         seen.add(same)
-        if not past["choice"] or person_only(past["question"]):
+        if not past["choice"] or not is_choice(past["question"]):
             continue
         found.append((score, {**past, "ts": row["ts"]}))
     closest = sorted(found, key=lambda f: f[0], reverse=True)[:ANSWERS_SHOWN]
