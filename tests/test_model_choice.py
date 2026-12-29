@@ -87,6 +87,8 @@ def test_standing_model_choice_attached_repos(db, repo, boss, distinct_clock):
     "Why didn't Fable finish?",
     "The Fable worker isn't responding",
     "No Fable worker is responding",
+    "Why didn't you stop using Fable?",
+    "If the tests fail, stop using Fable",
     "I don't think the Fable review is done",
     "No, use Fable",
     "Use Fable, don't ask me again",
@@ -106,7 +108,11 @@ def test_standing_model_choice_migrates_legacy_sessions(db, repo, boss):
     from brindle import model_choice
 
     db.add_agent(dataclasses.replace(db.get_agent("boss"), id="second"))
+    attached = str(repo / "attached")
+    db.add_session_repo("boss", "attached", attached)
+    db.add_session_repo("second", "attached", attached)
     with db.tx() as c:
+        c.execute("UPDATE session_repos SET added_at=0")
         c.execute("CREATE TABLE person_model_grants (root_id TEXT, profile TEXT, words TEXT, said_at REAL)")
         c.executemany("INSERT INTO person_model_grants VALUES (?, ?, ?, ?)", [
             ("second", "dev.claude-opus", "", 2),
@@ -115,8 +121,10 @@ def test_standing_model_choice_migrates_legacy_sessions(db, repo, boss):
         ])
     db._migrate()
     assert model_choice.check(db, "second", str(repo), "dev.claude-fable", None)
+    assert model_choice.check(db, "second", attached, "dev.claude-fable", None)
     with pytest.raises(model_choice.ModelChoiceError):
         model_choice.check(db, "second", str(repo), "dev.claude-opus", None)
+    assert not model_choice.standing(db, attached, "dev.claude-opus")
 
 
 @pytest.mark.variant("Windows repo spellings share one grant and withdrawal")

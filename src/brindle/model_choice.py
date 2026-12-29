@@ -25,14 +25,22 @@ _WITHDRAW = re.compile(r"n['’]t\b|\b(?:(?:don|doesn|didn|shouldn|wouldn|couldn
                        r"not|never|no|stop|avoid|without|cannot|quit|skip|refuse|forget|drop|ditch|cancel|remove|except|"
                        r"instead\s+of|rather\s+than|other\s+than|anything\s+but|away\s+from)\b", re.I)
 _LEAD = r"(?:(?:please|ok|okay|yes|now|actually|just|and|also|then|let['’]s)[\s,]+)*"
+_DO_NOT = (r"(?:don['’]?t|shouldn['’]?t|won['’]?t|aren['’]?t|"
+           r"do\s+not|should\s+not|will\s+not|are\s+not|never|not)")
 _STOP_USING = re.compile(
-    _LEAD + r"(?:(?:(?:i|we|you)\s+)?(?:don['’]?t|shouldn['’]?t|won['’]?t|aren['’]?t|"
-    r"do\s+not|should\s+not|will\s+not|are\s+not|never)\s+(?:going\s+to\s+)?"
-    r"(?:use|pick|choose|run|switch\s+to)|(?:stop|quit)\s+using|"
-    r"avoid(?:\s+using)?|drop|ditch|use\s+anything\s+but)\s+(?:(?:the|claude|gpt)\s+)*", re.I)
-_BARE_REFUSAL = re.compile(_LEAD + r"(?:no|not)\s+(?:(?:claude|gpt)\s+)?", re.I)
-_REFUSAL_END = re.compile(r"(?:\s+(?:please|anymore|again|for\s+now|from\s+now\s+on))?\s*[.!]*", re.I)
-_NOT_THIS_MODEL = re.compile(r"(?:,\s*|\band\s+)(?:not|no)\s+(?:with\s+)?$", re.I)
+    r"\b(?:(?:" + _DO_NOT + r"\s+(?:(?:ever|going\s+to)\s+)*|"
+    + _DO_NOT + r"\s+want\s+(?:(?:you\s+)?to\s+)?)"
+    r"(?:use|pick|choose|run|switch\s+to)|" + _DO_NOT + r"\s+want|"
+    r"(?:stop|quit)\s+using|avoid(?:\s+using)?|drop|ditch|use\s+anything\s+but)"
+    r"\s+(?:(?:the|claude|gpt)\s+)*$", re.I)
+_BARE_REFUSAL = re.compile(_LEAD + r"(?:no(?:\s+more)?|not)\s+(?:(?:claude|gpt)\s+)?", re.I)
+_REFUSAL_END = re.compile(r"(?:\s+(?:please|anymore|again|for\s+now|from\s+now\s+on))?"
+                          r"\s*(?:,.*|[.!]*)", re.I)
+_NOT_THIS_MODEL = re.compile(r"(?:(?:,\s*|\band\s+)(?:not|no)\s+(?:with\s+)?|"
+                             r"\binstead\s+of\s+)$", re.I)
+_MODEL_LIST_LINK = re.compile(r"\s*,?\s+(?:and|or)\s+(?:(?:claude|gpt)\s+)?", re.I)
+_WITHDRAW_UNSURE = re.compile(r"\b(?:if|unless|maybe|perhaps|wonder|whether|why|which|"
+                              r"suggested|quoted|heard)\b", re.I)
 _REJECT_MODEL = re.compile(r"\s+(?:is\s+not|isn['’]?t)\s+what\s+(?:i|we)\s+want\s*[.!]*", re.I)
 _POLITE = r"(?:can|could|would|will)\s+you"
 _PREFERENCE = r"(?:(?:i|we)\s+want|i['’]d\s+like)"
@@ -154,14 +162,16 @@ def _picks_model(sentence: str, mention: re.Match[str]) -> bool:
     return not _ARTIFACT_SUFFIX.match(suffix) or bool(directive["have_or_let"] and not directive["filler"])
 
 
-def _withdraws_model(sentence: str, mention: re.Match[str]) -> bool:
+def _withdraws_model(sentence: str, mention: re.Match[str], *, after_refusal: str | None) -> bool:
     prefix, suffix = _model_context(sentence, mention)
     if _POSSESSIVE_SUFFIX.match(suffix) or _ARTIFACT_SUFFIX.match(suffix):
         return False
-    if _STOP_USING.fullmatch(prefix) or (not prefix and _REJECT_MODEL.fullmatch(suffix)):
+    if after_refusal is not None and _MODEL_LIST_LINK.fullmatch(prefix.removeprefix(after_refusal)):
+        return True
+    if _STOP_USING.search(prefix) or (not prefix and _REJECT_MODEL.fullmatch(suffix)):
         return True
     if _BARE_REFUSAL.fullmatch(prefix):
-        return bool(_REFUSAL_END.fullmatch(suffix))
+        return bool(_REFUSAL_END.fullmatch(suffix) or _MODEL_LIST_LINK.match(suffix))
     contrast = _NOT_THIS_MODEL.search(prefix)
     return bool(contrast and (_DIRECTIVE.match(prefix[:contrast.start()])
                               or _WORK_WITH.fullmatch(prefix[:contrast.start()] + " with ")))
@@ -178,10 +188,17 @@ def _instructions(text: str) -> dict[str, bool]:
             if _DEFAULTS.fullmatch(sentence):
                 choices = {profile: False for models in _model_labels().values() for profile in models}
         elif _WITHDRAW.search(sentence):
-            if not _UNSURE.search(sentence) and not _QUESTION.match(sentence):
+            if not _WITHDRAW_UNSURE.search(sentence) and not _QUESTION.match(sentence):
+                after_refusal = None
                 for mention in mentions:
-                    if _withdraws_model(sentence, mention):
+                    if _withdraws_model(sentence, mention, after_refusal=after_refusal):
                         choices.update(dict.fromkeys(_mentioned(mention), False))
+                        end = mention.end()
+                        if sentence[end:end + 1] == _QUOTE_ENDS.get(sentence[mention.start() - 1:mention.start()]):
+                            end += 1
+                        after_refusal = sentence[:end]
+                    else:
+                        after_refusal = None
         elif (len({profile.split(".")[1] for profile in named}) == 1
               and _picks_model(sentence, mentions[0])
               and not _UNSURE.search(sentence) and not _QUESTION.match(sentence)):
