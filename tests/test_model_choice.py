@@ -165,6 +165,7 @@ def test_standing_model_choice_signed_out(db, repo, boss, monkeypatch, distinct_
     assert not model_choice.standing_fable(db, str(repo), "heavy")
 
 
+@pytest.mark.variant("identity probing must happen before the database write lock is acquired")
 def test_standing_model_choice_probes_before_write(db, repo, boss, monkeypatch):
     from brindle import model_choice
 
