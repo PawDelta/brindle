@@ -9,6 +9,32 @@ vi.mock("../../api/open", () => ({ pickFile: async () => "/models/own.gguf", ope
 
 afterEach(cleanup);
 
+it("does not label a failed setup as a download failure", async () => {
+  const client = {
+    localRuntime: async () => ({ refusal: null, engine: true, installed: true, running: false }),
+    localRuntimeModels: async () => ({ models: [{ name: "example", installed: true, on_disk: 1, running: false, sizes: ["light"] }] }),
+    localRuntimeSettings: async () => ({}), localServers: async () => ({ servers: [] }), savedLocalServers: async () => ({ servers: [] }), savedLocalModels: async () => ({ models: [] }),
+    localSetupJob: async () => ({ job: { id: "setup", kind: "setup", model: "example", state: "failed", phase: "launch", reason: "Could not start" } }),
+  } as unknown as DaemonClient;
+  render(<StoreContext.Provider value={createAppStore()}><LocalModels client={client} /></StoreContext.Provider>);
+  await screen.findByRole("button", { name: "Manage" });
+  expect(screen.queryByText("Download stopped")).toBeNull();
+});
+
+it("does not show a refusal alert for a model that does not fit", async () => {
+  let respond!: (value: unknown) => void;
+  const client = {
+    localRuntime: async (_repo?: string, model?: string) => model ? new Promise((resolve) => { respond = resolve; }) : { refusal: null },
+    localRuntimeModels: async () => ({ models: [{ name: "large", installed: false, on_disk: 0, running: false, fits: false, min_memory_gb: 64, sizes: [] }] }),
+    localRuntimeSettings: async () => ({}), localServers: async () => ({ servers: [] }), savedLocalServers: async () => ({ servers: [] }), savedLocalModels: async () => ({ models: [] }), localSetupJob: async () => ({ job: null }),
+  } as unknown as DaemonClient;
+  render(<StoreContext.Provider value={createAppStore()}><LocalModels client={client} /></StoreContext.Provider>);
+  fireEvent.click(await screen.findByRole("button", { name: "Set up" }));
+  const item = within(document.querySelector('[data-model="large"]') as HTMLElement);
+  await act(async () => { respond({ refusal: { code: "no_model", reason: "Too large" } }); });
+  expect(item.queryByRole("alert")).toBeNull();
+});
+
 it("keeps running models manageable when runtime status cannot be read", async () => {
   let running = true;
   const client = {
@@ -21,6 +47,21 @@ it("keeps running models manageable when runtime status cannot be read", async (
   fireEvent.click(await screen.findByRole("button", { name: "Manage" }));
   fireEvent.click(screen.getByRole("button", { name: "Stop" }));
   await waitFor(() => expect(running).toBe(false));
+});
+
+it("does not treat a pending or failed models read as an empty inventory", async () => {
+  let fail!: (error: Error) => void;
+  const client = {
+    localRuntime: async () => ({ refusal: null, engine: false, installed: false, running: false }),
+    localRuntimeModels: () => new Promise((_resolve, reject) => { fail = reject; }),
+    localRuntimeSettings: async () => ({}), localServers: async () => ({ servers: [] }), savedLocalServers: async () => ({ servers: [] }), savedLocalModels: async () => ({ models: [] }), localSetupJob: async () => ({ job: null }),
+  } as unknown as DaemonClient;
+  render(<StoreContext.Provider value={createAppStore()}><LocalModels client={client} /></StoreContext.Provider>);
+  await screen.findByText("Checking…");
+  expect(screen.queryByRole("button", { name: "Set up" })).toBeNull();
+  await act(async () => { fail(new Error("Inventory unavailable")); });
+  expect(screen.getByText("Couldn't check")).toBeTruthy();
+  expect(screen.queryByRole("button", { name: "Set up" })).toBeNull();
 });
 
 it("shows a refused removal while a server is collapsed", async () => {

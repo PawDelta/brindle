@@ -20,10 +20,11 @@
    (components/ThemeToggle.tsx). */
 @import "tailwindcss";
 
-.local-download-bar > div { background: linear-gradient(90deg, #b98a72, #4fae8c); }
-:root[data-theme="light"] .local-download-bar > div { background: linear-gradient(90deg, #b4795a, #3b9072); }
-@media (prefers-color-scheme: light) { :root:not([data-theme="dark"]) .local-download-bar > div { background: linear-gradient(90deg, #b4795a, #3b9072); } }
-.local-start-bar > div { width: 30%; height: 100%; background: linear-gradient(90deg, #b98a72, #4fae8c); animation: local-start 1.1s ease-in-out infinite alternate; }
+:root { --local-progress-start: #b98a72; --local-progress-end: #4fae8c; }
+:root[data-theme="light"] { --local-progress-start: #b4795a; --local-progress-end: #3b9072; }
+@media (prefers-color-scheme: light) { :root:not([data-theme="dark"]) { --local-progress-start: #b4795a; --local-progress-end: #3b9072; } }
+.local-download-bar > div, .local-start-bar > div { background: linear-gradient(90deg, var(--local-progress-start), var(--local-progress-end)); }
+.local-start-bar > div { width: 30%; height: 100%; animation: local-start 1.1s ease-in-out infinite alternate; }
 @keyframes local-start { from { margin-left: 0; } to { margin-left: 70%; } }
 @media (prefers-reduced-motion: reduce) { .local-start-bar > div { animation: none; } }
 
