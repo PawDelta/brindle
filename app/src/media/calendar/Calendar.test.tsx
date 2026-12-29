@@ -1,4 +1,5 @@
 import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { DraftsView } from "./DraftsView";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { demoMediaReview } from "../../../demo/mediaEmail";
 import type { DaemonClient } from "../../api/client";
@@ -47,7 +48,7 @@ it("shows live results for a post that was also previewed on another account", (
 
 it("opens as a feed of days, switches to a month and back, and a post opens from either", () => {
   const onOpen = vi.fn();
-  const { container } = render(<CalendarView data={CALENDAR} posts={CALENDAR.posts} onOpen={onOpen} onWrite={() => {}} />);
+  const { container, rerender } = render(<CalendarView data={CALENDAR} posts={CALENDAR.posts} onOpen={onOpen} onWrite={() => {}} />);
   // feed: today leads with the line between what has gone out and what has not, and an empty weekend is one row
   const today = container.querySelector("[data-day='2026-12-14']")!;
   const rows = [...today.querySelectorAll("li")];
@@ -79,6 +80,8 @@ it("opens as a feed of days, switches to a month and back, and a post opens from
   expect(container.querySelector("[data-today]")).toBeNull();
   fireEvent.click(screen.getByRole("button", { name: "Feed" }));
   expect(container.querySelector("[data-day='2026-12-14']")).toBeTruthy();
+  rerender(<CalendarView data={CALENDAR} posts={[]} onOpen={onOpen} onWrite={() => {}} />);
+  expect([...container.querySelectorAll<HTMLElement>("[data-day]")].map((day) => day.dataset.day)).toEqual(["2026-12-11", "2026-12-14", "2026-12-15"]);
 });
 
 function Shell({ view = "drafts" }: { view?: "calendar" | "drafts" }) {
@@ -325,4 +328,12 @@ it("takes an emoji from the picker into the words, at the caret", async () => {
   fireEvent.change(screen.getByLabelText("Search emoji"), { target: { value: "fire" } });
   fireEvent.click(await screen.findByRole("button", { name: /^fire$/ }));
   expect(words().value).toBe("a\u{1F525}b");
+});
+
+it("draws a saved picture from this computer on its draft row", async () => {
+  vi.spyOn(client, "mediaFile").mockResolvedValue(new Blob());
+  URL.createObjectURL = () => "blob:kept";
+  const post = { ...daemon.mediaCalendar.posts[0], status: "draft" as const, media: [{ kind: "image" as const, url: "brindle-file:kept.png" }] };
+  const { container } = render(<DraftsView posts={[post]} onOpen={() => {}} onWrite={() => {}} onDraft={async () => {}} client={client} />);
+  await waitFor(() => expect(container.querySelector("img.m-photo")?.getAttribute("src")).toBe("blob:kept"));
 });

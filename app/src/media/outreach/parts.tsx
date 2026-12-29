@@ -1,6 +1,6 @@
 import { useState, type ReactNode } from "react";
 import { ChevronRightIcon } from "../../components/icons";
-import { CARD, PersonFace, PlatformMark, segment, SEGMENTS, WorkspaceLogo } from "../parts";
+import { CARD, PersonFace, PlatformMark, ROW_PAD, rowTone, segment, SEGMENTS, WorkspaceLogo } from "../parts";
 import { HeartIcon, RepostIcon, SpeechIcon } from "./icons";
 import type { Counts, Past, Who } from "./types";
 
@@ -74,8 +74,8 @@ export function CountsLine({ counts }: { counts?: Counts }) {
 /* A tab's body: the list on the left, the selected one on the right (stacked on a narrow window). */
 export function Split({ list, detail }: { list: ReactNode; detail: ReactNode }) {
   return (
-    <div className="flex min-h-0 flex-1 flex-col overflow-y-auto min-[1100px]:grid min-[1100px]:grid-cols-[minmax(0,1fr)_420px] min-[1100px]:grid-rows-[minmax(0,1fr)] min-[1100px]:gap-x-6 min-[1100px]:overflow-hidden">
-      <div className="px-10 pb-s4 pt-2 min-[1100px]:overflow-y-auto min-[1100px]:pr-0">{list}</div>
+    <div className="flex min-h-0 flex-1 flex-col overflow-y-auto min-[1100px]:grid min-[1100px]:grid-cols-[minmax(0,1fr)_420px] min-[1100px]:grid-rows-[minmax(0,1fr)] min-[1100px]:gap-x-3 min-[1100px]:overflow-hidden">
+      <div className="px-10 pb-s4 pt-2 min-[1100px]:overflow-y-auto min-[1100px]:pr-3">{list}</div>
       <aside className="px-10 pb-s4 pt-2 min-[1100px]:overflow-y-auto min-[1100px]:pl-0"><div className={`${CARD} px-6 py-5 empty:hidden`}>{detail}</div></aside>
     </div>
   );
@@ -89,7 +89,7 @@ export function Row({ who, name, line, tail, selected, onSelect }: { who: Who; n
         type="button"
         onClick={onSelect}
         aria-current={selected || undefined}
-        className={`grid w-full grid-cols-[32px_minmax(0,1fr)_auto] items-center gap-x-4 rounded-2xl px-4 py-3.5 text-left ${selected ? "bg-[var(--m-selected-row)]" : "hover:bg-[var(--m-hover)]"}`}
+        className={`grid w-full grid-cols-[32px_minmax(0,1fr)_auto] items-center gap-x-4 ${ROW_PAD} text-left ${rowTone(selected)}`}
       >
         <Avatar who={who} size={32} />
         <span className="min-w-0">
@@ -129,14 +129,14 @@ export function Folded({ label, rows }: { label: string; rows: Past[] }) {
   if (rows.length === 0) return null;
   return (
     <div className="mt-s4">
-      <button type="button" aria-expanded={open} onClick={() => setOpen((o) => !o)} className="flex items-center gap-2 px-3 text-[13px] text-ink-2 hover:text-ink">
+      <button type="button" aria-expanded={open} onClick={() => setOpen((o) => !o)} className="flex items-center gap-2 text-[13px] text-ink-2 hover:text-ink">
         <ChevronRightIcon size={14} className={open ? "rotate-90" : ""} />
         {label} <span className="font-mono text-xs text-ink-3">{rows.length}</span>
       </button>
       {open && (
-        <ul aria-label={label} className="mt-s1">
+        <ul aria-label={label} className="mt-2">
           {rows.map((r) => (
-            <li key={r.id} className="grid grid-cols-[32px_minmax(0,1fr)_auto] items-center gap-x-s2 border-t border-line px-3 py-[11px] first:border-t-0">
+            <li key={r.id} className="grid grid-cols-[32px_minmax(0,1fr)_auto] items-center gap-x-4 border-t border-line py-2.5">
               <Avatar who={r.who} size={32} />
               <span className="min-w-0">
                 <span className="block truncate text-sm leading-5 text-ink-2"><NameLine who={r.who} /></span>

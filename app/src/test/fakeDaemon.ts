@@ -21,8 +21,9 @@ import type { MediaSource, MediaAccount, TodayData } from "../media/types";
 import type { OfficialAccount } from "../media/connect/officialConnect";
 import { checkedAt, normalizePostUrl, releaseLaunch, type StoredLaunch, type StoredResults } from "../media/launch/model";
 import type { LaunchFields, MadeLaunch, TellReply } from "../media/launch/made";
-import type { MediaCustomerInsightsDTO } from "../api/schema";
+import type { MediaAnalyticsDTO, MediaCustomerInsightsDTO } from "../api/schema";
 import { INSIGHTS as MEDIA_INSIGHTS } from "../media/insights/fixtures";
+import { ANALYTICS as MEDIA_ANALYTICS } from "../media/insights/analyticsFixture";
 import { needsCountConsent, type ActivePingStatus } from "../api/activePing";
 import { DaemonClient, fromBase64, toBase64, type GithubConnection, type LiveDocState, type Plan, type RoutingGoalDTO, type RoutingWeights } from "../api/client";
 import { liveReviewGate } from "../api/liveReview";
@@ -3430,6 +3431,7 @@ export class FakeDaemon {
   mediaTell?: (sentence: string) => TellReply;
   mediaLaunchOfferDecisions: string[] = [];
   mediaInsights: MediaCustomerInsightsDTO = structuredClone(MEDIA_INSIGHTS);
+  mediaAnalytics: MediaAnalyticsDTO = structuredClone(MEDIA_ANALYTICS);
   mediaResults: StoredResults = {
     receipts: { dateLabel: "", today: "", sends: [], caps: [], resetAt: "" },
     digest: null,
@@ -3931,6 +3933,7 @@ export class FakeDaemon {
       return json({ offers: this.mediaToday.launchOffers ?? [] });
     }
     if (method === "GET" && path === "/media/insights") return json(this.mediaInsights);
+    if (method === "GET" && path === "/media/analytics") return json(this.mediaAnalytics);
     if (method === "GET" && path === "/media/results") {
       return json(this.mediaOn ? this.mediaResults : {
         receipts: { ...this.mediaResults.receipts, sends: [], caps: [] }, digest: null,

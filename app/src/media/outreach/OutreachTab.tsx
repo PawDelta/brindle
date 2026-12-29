@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { CARD, EMPTY, SectionHead } from "../parts";
+import { EMPTY, LIST, SectionHead } from "../parts";
 import { ArrowUpRightIcon } from "../icons";
 import { ItemDraft, type Act } from "./act";
 import { youSend } from "./sendRules";
@@ -48,9 +48,9 @@ function Pacing({ pacing }: { pacing: Pace[] }) {
   return (
     <section aria-label="Pacing" className="mt-s4 border-t border-line pt-s3">
       <h3 className="text-[13px] font-medium text-ink-2">Left for today</h3>
-      <ul className="mt-s1 rounded-2xl bg-surface-2/60">
+      <ul className="mt-s1">
         {pacing.map((p) => (
-          <li key={`${p.platform}:${p.handle}`} className="flex items-center gap-s2 border-t border-line px-s2 py-s1 first:border-t-0">
+          <li key={`${p.platform}:${p.handle}`} className="flex items-center gap-s2 border-t border-line py-2.5 first:border-t-0">
             <BrandAvatar platform={p.platform} size={28} />
             <span className="min-w-0 flex-1">
               <span className="block text-[13px]">{p.left}</span>
@@ -92,8 +92,8 @@ export function OutreachTab({ prospects, pacing, closed, act }: { prospects: Pro
   const section = (name: string, items: Prospect[]) =>
     items.length > 0 && (
       <section aria-label={name} className="mb-s4">
-        <div className="pb-3"><SectionHead count={items.length}>{name}</SectionHead></div>
-        <ul className={`${CARD} space-y-0.5 p-2`}>{items.map((p) => <ProspectRow key={p.id} p={p} selected={p.id === selected?.id} onSelect={() => setPicked(p.id)} />)}</ul>
+        <div className="pb-2"><SectionHead count={items.length}>{name}</SectionHead></div>
+        <ul className={LIST}>{items.map((p) => <ProspectRow key={p.id} p={p} selected={p.id === selected?.id} onSelect={() => setPicked(p.id)} />)}</ul>
       </section>
     );
   return (
