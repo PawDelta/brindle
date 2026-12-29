@@ -199,6 +199,11 @@ def gh_credential_helper() -> str | None:
     return helper
 
 
+def forget_gh_lookup() -> None:
+    """Ask gh again next time: the person may have just signed in."""
+    _gh_seen.clear()
+
+
 def _gh_hosts_file() -> Path:
     """Where gh keeps its hosts, in gh's own order (go-gh's config.ConfigDir)."""
     if path := os.environ.get("GH_CONFIG_DIR"):
@@ -1760,12 +1765,32 @@ class PushRefused(GitError):
         self.branch, self.reason = branch, reason
 
 
-def _pushed(path: str | Path, args: list[str], branch: str) -> None:
+_PUSH_STATUS = re.compile(r"^[ =*+!\-]\t[^\t]+\t")
+
+
+def _push_destinations(output: str) -> list[str]:
+    lines = output.splitlines()
+    return [line[3:] for line, following in zip(lines, lines[1:])
+            if line.startswith("To ") and _PUSH_STATUS.match(following)]
+
+
+def _pushed(path: str | Path, args: list[str], branch: str) -> str:
     proc = run(args, path, check=False)
     if proc.returncode == 0:
-        return
+        return proc.stdout or ""
     # A hook may say why on either stream; git's own summary goes to stderr.
-    said = "\n".join(s.strip() for s in (proc.stdout or "", proc.stderr or "") if s.strip())
+    stdout = proc.stdout or ""
+    if "--porcelain" in args:
+        destinations = {f"To {url}" for url in _push_destinations(stdout)}
+        lines = []
+        for line in stdout.splitlines():
+            if line not in destinations and line != "Done":
+                if not _PUSH_STATUS.match(line):
+                    lines.append(line)
+                elif line.startswith("!\t"):
+                    lines.append(line.split("\t", 2)[2])
+        stdout = "\n".join(lines)
+    said = "\n".join(stream.strip() for stream in (stdout, proc.stderr or "") if stream.strip())
     lines = [line for line in said.splitlines()
              if line.strip() and not line.startswith("error: failed to push some refs")]
     if not lines or any(line.startswith("fatal:") for line in lines):
@@ -1774,21 +1799,28 @@ def _pushed(path: str | Path, args: list[str], branch: str) -> None:
 
 
 def push(path: str | Path, branch: str, sha: str | None = None, track: bool = True,
-         lease: str | None = None) -> None:
+         lease: str | None = None, *, report_destination: bool = False) -> str | None:
     """Push ``branch``; with ``sha``, exactly that commit to it (the local
     branch never moves; ``track``: the local ``branch`` follows the pushed
     one; ``lease``: replace what is there, only while the remote branch is
     still at that commit). Signed in to github.com through brindle's connection when the
     person made one. ``PushRefused`` when a pre-push hook or the remote
-    turns it down."""
+    turns it down. With ``report_destination``, return git's actual destination
+    when it pushed to exactly one URL."""
     signed_in = connected_github_config()
+    flags = ["--porcelain"] if report_destination else []
     if sha is None:
-        _pushed(path, [*signed_in, "push", "--set-upstream", "origin", branch], branch)
-        return
-    held = [f"--force-with-lease=refs/heads/{branch}:{lease}"] if lease else []
-    _pushed(path, [*signed_in, "push", *held, "origin", f"{sha}:refs/heads/{branch}"], branch)
-    if track:
-        run(["branch", "--set-upstream-to", f"origin/{branch}", branch], path, check=False)
+        output = _pushed(path, [*signed_in, "push", *flags, "--set-upstream", "origin", branch], branch)
+    else:
+        held = [f"--force-with-lease=refs/heads/{branch}:{lease}"] if lease else []
+        output = _pushed(path, [*signed_in, "push", *flags, *held, "origin", f"{sha}:refs/heads/{branch}"], branch)
+        if track:
+            run(["branch", "--set-upstream-to", f"origin/{branch}", branch], path, check=False)
+    if report_destination:
+        destinations = _push_destinations(output)
+        if len(destinations) == 1:
+            return destinations[0]
+    return None
 
 
 def remote_tip(path: str | Path, branch: str) -> str | None:

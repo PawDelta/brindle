@@ -70,6 +70,7 @@ it("does not clone after the failed clone is dismissed during GitHub connection"
   const failed = await screen.findByTestId("clone-failed");
   fireEvent.click(within(failed).getByRole("button", { name: "Connect GitHub" }));
   daemon.holdGithub = true;
+  fireEvent.click(await screen.findByRole("button", { name: "the GitHub CLI" }));
   fireEvent.click(await screen.findByRole("button", { name: "Use my GitHub CLI sign-in" }));
   fireEvent.click(within(failed).getByRole("button", { name: "Dismiss" }));
   await act(async () => daemon.releaseGithub());
@@ -88,6 +89,7 @@ it("uses one GitHub form to recover a failed private clone", async () => {
   fireEvent.click(within(screen.getByRole("region", { name: "GitHub" })).getByRole("button", { name: "Connect GitHub" }));
   fireEvent.click(within(failed).getByRole("button", { name: "Connect GitHub" }));
   expect(screen.getAllByRole("region", { name: "Connect GitHub" })).toHaveLength(1);
+  fireEvent.click(await screen.findByRole("button", { name: "the GitHub CLI" }));
   fireEvent.click(screen.getByRole("button", { name: "Use my GitHub CLI sign-in" }));
   await screen.findByRole("button", { name: "Start in private" });
   expect(daemon.clones).toHaveLength(2);

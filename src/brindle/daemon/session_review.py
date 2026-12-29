@@ -487,7 +487,7 @@ def pr_state_of(url: str, payload: dict | None, *, previous: dict[str, Any] | No
         out["state"] = "failed"
     elif "wait" in marks:
         out["state"] = "ci"
-    elif marks and mergeable == "MERGEABLE":
+    elif marks and mergeable == "MERGEABLE" and not payload.get("statusesUnknown"):
         out["state"] = "ready"
     return out
 
