@@ -116,6 +116,7 @@ import { LoadingButton } from "../../components/LoadingButton";
 import { button, card, field, h2, main, mono, notice, pill, quiet } from "../../components/ui";
 import { StateMark, stateAppearance } from "../../components/StateMark";
 import { useProviders } from "../../store/providers";
+import { LocalModels } from "./LocalModels";
 import { Notifications } from "./Notifications";
 import { chatServed } from "../../store/chatAccount";
 import { StoreContext, useAppState } from "../../store/useStore";
@@ -1739,6 +1740,8 @@ export function SettingsScreen({ client, installCli, appUpdater, appUpdates, rel
           </Row>
         )}
       </Section>
+
+      <LocalModels key={repo ?? ""} client={client} repo={repo ?? undefined} />
 
       <Section id="github" title="Code hosting" blurb="Private repositories, pull requests and CI results." testId="github">
         <GithubRow client={client} />

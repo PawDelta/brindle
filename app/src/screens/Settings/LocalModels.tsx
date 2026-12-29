@@ -1,0 +1,235 @@
+import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
+import { DaemonError, type DaemonClient } from "../../api/client";
+import { openExternal, pickFile } from "../../api/open";
+import type { LocalRemovalPlanDTO, LocalRuntimeModelsDTO, LocalRuntimeSettingsDTO, LocalRuntimeStatusDTO, LocalSavedModelDTO, LocalServerDTO, LocalSetupJobDTO, LocalToolTestDTO } from "../../api/schema";
+import { button, card, field, h2, quiet } from "../../components/ui";
+import { useStore } from "../../store/useStore";
+import { useJob } from "../Branch/useJob";
+
+const message = (e: unknown) => e instanceof Error ? e.message : String(e);
+const gb = (bytes: number) => `${(bytes / 2 ** 30).toFixed(1)} GB`;
+const row = "grid grid-cols-[minmax(0,1fr)_auto] items-center gap-x-s3 gap-y-s1 px-s2 py-s2";
+const installPages: Record<string, string> = { Ollama: "https://ollama.com/download", "LM Studio": "https://lmstudio.ai/download", "llama.cpp": "https://github.com/ggml-org/llama.cpp" };
+
+function RuntimeRow({ title, detail, state, children, actions, own }: { title: string; detail: ReactNode; state?: string; children?: ReactNode; actions?: ReactNode; own?: boolean }) {
+  return <div className={`${row} ${own ? "bg-[color-mix(in_srgb,var(--fawn)_4%,transparent)]" : ""}`}>
+    <div className="min-w-0"><div className="flex flex-wrap items-baseline gap-s1 text-sm font-medium">{title} {state && <span className="text-xs font-normal text-ink-3">{state}</span>}</div><div className="text-xs text-ink-3">{detail}</div></div>
+    <div className="flex flex-wrap justify-end gap-s1">{actions}</div>
+    {children && <div className="col-span-full flex min-w-0 flex-col gap-s2 pt-s1">{children}</div>}
+  </div>;
+}
+
+export function LocalModels({ client, repo }: { client: DaemonClient; repo?: string }) {
+  const store = useStore();
+  const [status, setStatus] = useState<LocalRuntimeStatusDTO | null>(null);
+  const [models, setModels] = useState<LocalRuntimeModelsDTO | null>(null);
+  const [settings, setSettings] = useState<LocalRuntimeSettingsDTO | null>(null);
+  const [servers, setServers] = useState<LocalServerDTO[] | null>(null);
+  const [savedServers, setSavedServers] = useState<LocalServerDTO[]>([]);
+  const [saved, setSaved] = useState<LocalSavedModelDTO[] | null>(null);
+  const [job, setJob] = useState<LocalSetupJobDTO | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [open, setOpen] = useState(false);
+  const [settingsOpen, setSettingsOpen] = useState(false);
+  const [pending, setPending] = useState(false);
+  const [plan, setPlan] = useState<LocalRemovalPlanDTO | null>(null);
+  const [download, setDownload] = useState<string | null>(null);
+  const reads = useRef(0);
+  const jobVersion = useRef(0);
+  const acting = useRef(false);
+  const planning = useRef(false);
+  const removal = useJob();
+  useEffect(() => { if (removal.job?.status === "done" || removal.job?.status === "failed") planning.current = false; }, [removal.job?.status]);
+
+  const reload = useCallback(async () => {
+    const read = ++reads.current;
+    const version = jobVersion.current;
+    const take = async <T,>(request: Promise<T>, apply: (value: T) => void, failed?: () => void) => {
+      try { const value = await request; if (read === reads.current) apply(value); }
+      catch (e) { if (read === reads.current) { failed?.(); setError(message(e)); } }
+    };
+    await Promise.all([
+      take(client.localRuntime(repo), setStatus, () => setStatus(null)),
+      take(client.localRuntimeModels(), setModels, () => setModels(null)),
+      take(client.localRuntimeSettings(), setSettings, () => setSettings(null)),
+      take(client.localServers(), (value) => setServers(value.servers)),
+      take(client.savedLocalServers(), (value) => setSavedServers(value.servers)),
+      take(client.savedLocalModels(), (value) => setSaved(value.models), () => setSaved(null)),
+      take(client.localSetupJob(), (value) => { if (version === jobVersion.current) setJob(value.job); }),
+    ]);
+  }, [client, repo]);
+
+  useEffect(() => {
+    void reload();
+    let seen = store.getState().lastEventId;
+    const unsubscribe = store.subscribe(() => {
+      const events = store.getState().recent.filter((event) => event.id > seen);
+      if (events.length) seen = events[events.length - 1].id;
+      for (const event of events) {
+        if (event.kind !== "local_models.job" || !event.payload.job || typeof event.payload.job !== "object") continue;
+        const next = event.payload.job as LocalSetupJobDTO;
+        ++jobVersion.current;
+        setJob(next);
+        if (next.state !== "running") void reload();
+      }
+    });
+    return () => { ++reads.current; unsubscribe(); };
+  }, [reload, store]);
+
+  const run = async (action: () => Promise<unknown>) => {
+    if (acting.current) return;
+    acting.current = true; setPending(true); setError(null);
+    try { await action(); } catch (e) { setError(message(e)); }
+    finally { await reload(); acting.current = false; setPending(false); }
+  };
+  const busy = pending || removal.busy || job?.state === "running";
+  const blocked = !status || (!!status.refusal && status.refusal.code !== "no_agent");
+  const configurable = !blocked || (status?.refusal?.code === "settings" && !!settings?.problem);
+  const setup = (model: string) => run(async () => {
+    const current = await client.localRuntime(repo, model);
+    if (!current.offer || current.refusal) throw new Error(current.refusal?.reason ?? "No model is available.");
+    const version = jobVersion.current;
+    const started = await client.startLocalSetup({ offer_id: current.offer.id, model, repo });
+    if (version === jobVersion.current) setJob(started);
+  });
+  const remove = (model?: string) => {
+    if (planning.current || acting.current || job?.state === "running") return;
+    planning.current = true;
+    setPlan(null);
+    void removal.start("Checking the files", () => client.planLocalRemoval(model), (result) => setPlan(result as LocalRemovalPlanDTO));
+  };
+  const turnOn = () => run(() => client.patchConfig({ scope: "user", values: { local_models: true, local_runtime: true } }));
+  const setFile = (key: "model_path" | "lora_path", value: string | null, expected = settings?.[key]) => run(async () => {
+    const current = await client.localRuntimeSettings();
+    if (JSON.stringify(current[key] ?? null) !== JSON.stringify(expected ?? null)) throw new Error("This file setting changed elsewhere. Look again before changing it.");
+    return client.saveLocalRuntimeSettings({ [key]: value } as unknown as Partial<LocalRuntimeSettingsDTO>);
+  });
+  const chooseFile = async (key: "model_path" | "lora_path") => {
+    if (!pickFile) return;
+    const expected = settings?.[key];
+    try { const path = await pickFile("Choose a GGUF file", ["gguf"]); if (path) await setFile(key, path, expected); } catch (e) { setError(message(e)); }
+  };
+
+  const there = !!status?.engine || !!models?.models.some((m) => m.installed || m.on_disk || m.running);
+  return <section id="local-models" className="flex flex-col gap-s1" data-testid="local-models">
+    <header className="flex flex-wrap items-baseline gap-x-s2"><h2 className={h2}>Local models</h2><span className="text-xs text-ink-3">Runtimes on this computer. Choose which tasks use them in Agents.</span></header>
+    {error && <p className="text-xs text-fail" role="alert">{error} <button className={quiet} onClick={() => { setError(null); void reload(); }}>Look again</button></p>}
+    <div className={`${card} flex flex-col divide-y divide-line`}>
+      <RuntimeRow own title="brindle local" state={status?.refusal ? status.refusal.code === "disabled" ? "Turned off" : "Unavailable" : job?.state === "failed" ? "Stopped" : job?.state === "running" ? job.phase : status?.running ? "Running" : there ? "Not running" : "No models yet"} detail={status?.refusal?.reason ?? (job?.state === "failed" ? job.reason ?? job.code : job?.state === "running" ? `${job.model} · ${job.phase}${job.total ? ` · ${gb(job.received ?? 0)} of ${gb(job.total)}` : ""}` : "brindle's own runtime downloads and runs models on this computer.")} actions={<>
+        {status?.refusal?.code === "disabled" && <button className={button} disabled={busy} onClick={turnOn}>Turn on</button>}
+        {status && (status.refusal?.code !== "unsupported" || there) && <button className={quiet} aria-expanded={open} onClick={() => setOpen(!open)}>{there ? "Manage" : "Set up"}</button>}
+      </>}>
+        {open && <>
+          {blocked && <p className="text-xs text-ink-2">Nothing new can be downloaded or started. Existing models can still be stopped and eligible downloads removed.</p>}
+          {settings?.problem && <p role="alert" className="text-xs text-fail">{settings.problem}</p>}
+          <div><div className="text-xs font-medium text-ink-2">Models {status?.memory != null && <span className="font-normal text-ink-3">· {gb(status.memory)} memory</span>}</div>
+            {models?.models.filter((m) => !blocked || m.installed || m.on_disk || m.running || (configurable && m.name === "custom-gguf" && settings?.model_path)).map((m) => <div key={m.name} className="flex flex-wrap items-center gap-s1 py-1.5" data-model={m.name}>
+              <div className="min-w-0 flex-1"><div className="text-sm">{m.name === "custom-gguf" ? "Your model file" : m.name}</div><div className="text-xs text-ink-3">{m.running ? `Running${m.memory != null ? ` · ${gb(m.memory)} memory` : ""}${m.agents ? ` · ${m.agents} agents` : ""}` : m.name === "custom-gguf" ? "Your own file, not verified by brindle" : m.installed ? "On disk" : m.on_disk ? "Partly downloaded" : m.installed === null ? "Couldn't check files" : "Not downloaded"}{m.on_disk ? ` · ${gb(m.on_disk)}` : ""}{m.assigned?.length ? ` · ${m.assigned.join(", ")} tasks` : ""}</div>
+                {job?.model === m.name && <div className="text-xs text-ink-2" role={job.state === "failed" ? "alert" : "status"}>{job.state === "failed" ? job.reason : job.phase}{job.total ? ` · ${gb(job.received ?? 0)} of ${gb(job.total)}` : ""}{job.state === "running" && job.total != null && job.total > 0 && <progress className="block w-full max-w-96" value={job.received ?? 0} max={job.total} aria-label={`${m.name} download progress`} />}</div>}
+              </div>
+              {m.running ? <button className={quiet} disabled={pending} onClick={() => void run(() => client.stopLocalModel(m.name))}>Stop</button> : !blocked && m.running === false && (m.installed || (m.name === "custom-gguf" && !!settings?.model_path)) && m.sizes.length > 0 ? <button className={quiet} disabled={busy} onClick={() => void setup(m.name)}>Start</button> : null}
+              {!blocked && m.name !== "custom-gguf" && m.installed === false && (download === m.name ? <><span className="text-xs text-ink-2">Download about {gb(m.size)}?</span><button className={button} disabled={busy} onClick={() => { setDownload(null); void run(async () => { const version = jobVersion.current; const started = await client.startLocalDownload(m.name, repo); if (version === jobVersion.current) setJob(started); }); }}>Confirm download</button><button className={quiet} onClick={() => setDownload(null)}>Cancel</button></> : <button className={button} disabled={busy} onClick={() => setDownload(m.name)}>Download</button>)}
+              {m.name === "custom-gguf" ? configurable && settings?.model_path != null && <>{pickFile && <button className={quiet} disabled={busy} onClick={() => void chooseFile("model_path")}>Choose file…</button>}<button className={quiet} disabled={busy} onClick={() => void setFile("model_path", null)}>Remove</button></> : !!m.on_disk && status?.removable && <button className={quiet} disabled={busy} onClick={() => remove(m.name)}>Delete</button>}
+            </div>)}
+            {configurable && settings && !settings.model_path && <div className="flex items-center gap-s1 py-1.5"><div className="flex-1"><div className="text-sm">Your model file</div><p className="text-xs text-ink-3">Use your own GGUF file in place of the built-in choice.</p></div>{pickFile && <button className={quiet} disabled={busy} onClick={() => void chooseFile("model_path")}>Choose file…</button>}</div>}
+            {configurable && settings && <div className="flex items-center gap-s1 py-1.5"><div className="min-w-0 flex-1"><div className="text-sm">LoRA adapter</div><p className="break-all text-xs text-ink-3">{settings.lora_path ? String(settings.lora_path) : "A GGUF adapter for the model."}</p></div>{pickFile && <button className={quiet} disabled={busy} onClick={() => void chooseFile("lora_path")}>Choose file…</button>}{settings.lora_path != null && <button className={quiet} disabled={busy} onClick={() => void setFile("lora_path", null)}>Remove</button>}</div>}
+          </div>
+          {removal.busy && <p className="text-xs text-ink-2" role="status">Checking the files…</p>}
+          {removal.job?.status === "failed" && <p className="text-xs text-fail" role="alert">{removal.job.error}</p>}
+          {plan && <div className="flex flex-wrap items-center gap-s1 text-xs text-ink-2">Remove {plan.files} files ({gb(plan.size)})? Your own files stay. <button className={button} disabled={busy} onClick={() => { const id = plan.id; setPlan(null); void run(() => client.removeLocalDownloads(id)); }}>Remove</button><button className={quiet} onClick={() => setPlan(null)}>Cancel</button></div>}
+          <div className="flex flex-wrap items-center gap-s1">
+            {configurable && <button className={quiet} aria-expanded={settingsOpen} onClick={() => setSettingsOpen(!settingsOpen)}>Server settings</button>}
+            <span className="flex-1" />
+            {job?.state === "running" && <button className={quiet} disabled={pending} onClick={() => void run(() => client.cancelLocalSetupJob(job.id))}>Cancel {job.kind}</button>}
+            {status?.removable && <button className={quiet} disabled={busy} onClick={() => remove()}>Remove all downloads</button>}
+          </div>
+          {settingsOpen && configurable && settings && <>{status?.overrides && Object.keys(status.overrides).length > 0 && <p className="text-xs text-ink-3">This project overrides: {Object.entries(status.overrides).map(([key, value]) => `${key}: ${String(value)}`).join(", ")}.</p>}<RuntimeSettings settings={settings} busy={!!busy} client={client} run={run} /></>}
+        </>}
+      </RuntimeRow>
+      {servers?.map((server) => <ServerRow key={`discovered:${server.base_url}`} client={client} server={server} saved={saved} repo={repo} reload={reload} />)}
+      {savedServers.map((server) => <ServerRow key={`saved:${server.base_url}`} client={client} server={server} saved={saved} repo={repo} reload={reload} remote />)}
+      <AnotherServer client={client} reload={reload} />
+    </div>
+  </section>;
+}
+
+function RuntimeSettings({ settings, busy, client, run }: { settings: LocalRuntimeSettingsDTO; busy: boolean; client: DaemonClient; run: (action: () => Promise<unknown>) => Promise<void> }) {
+  const [context, setContext] = useState(String(settings.context_tokens ?? ""));
+  const [parallel, setParallel] = useState(String(settings.parallel ?? ""));
+  const [extra, setExtra] = useState<Record<string, string>>(() => Object.fromEntries(Object.entries(settings.extra ?? {}).map(([key, value]) => [key, String(value)])));
+  const base = useRef(settings);
+  const save = () => run(async () => {
+    const draft = { context_tokens: context ? Number(context) : null, parallel: parallel ? Number(parallel) : null, extra: Object.fromEntries(Object.entries(extra).filter(([, value]) => value !== "").map(([key, value]) => [key, Number(value)])) };
+    const original = base.current as unknown as Record<string, unknown>;
+    const changes = Object.fromEntries(Object.entries(draft).filter(([key, value]) => JSON.stringify(value ?? null) !== JSON.stringify(original[key] ?? (key === "extra" ? {} : null))));
+    if (!Object.keys(changes).length) return;
+    const current = await client.localRuntimeSettings() as unknown as Record<string, unknown>;
+    if (Object.keys(changes).some((key) => JSON.stringify(current[key] ?? null) !== JSON.stringify(original[key] ?? null))) throw new Error("Server settings changed elsewhere. Close settings and open them again before saving.");
+    base.current = await client.saveLocalRuntimeSettings(changes as Partial<LocalRuntimeSettingsDTO>);
+  });
+  return <div className="flex flex-col gap-s1 text-sm">
+    <p className="text-xs text-ink-3">Changes apply the next time a model starts.</p>
+    <label>Context size <input className={field} type="number" min="1" value={context} onChange={(e) => setContext(e.target.value)} /></label>
+    <label>Agents at once <input className={field} type="number" min="1" value={parallel} onChange={(e) => setParallel(e.target.value)} /></label>
+    {[["threads", "Threads"], ["threads-batch", "Batch threads"], ["batch-size", "Batch size"], ["ubatch-size", "Microbatch size"], ["n-gpu-layers", "GPU layers"]].map(([key, label]) => <label key={key}>{label} <input className={field} type="number" min={key === "n-gpu-layers" ? "0" : "1"} value={extra[key] ?? ""} placeholder="Auto" onChange={(e) => setExtra({ ...extra, [key]: e.target.value })} /></label>)}
+    <button className={`${button} self-start`} disabled={busy} onClick={() => void save()}>Save settings</button>
+  </div>;
+}
+
+function ServerRow({ client, server, saved, repo, reload, remote = false }: { client: DaemonClient; server: LocalServerDTO; saved: LocalSavedModelDTO[] | null; repo?: string; reload: () => Promise<void>; remote?: boolean }) {
+  const [open, setOpen] = useState(false);
+  const [steps, setSteps] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+  const acting = useRef(false);
+  const testingJob = useRef(false);
+  const test = useJob();
+  const [testing, setTesting] = useState<string | null>(null);
+  useEffect(() => { if (test.job?.status === "done" || test.job?.status === "failed") testingJob.current = false; }, [test.job?.status]);
+  const act = async (fn: () => Promise<unknown>) => { if (acting.current) return; acting.current = true; setBusy(true); setError(null); try { await fn(); } catch (e) { setError(message(e)); } finally { await reload(); acting.current = false; setBusy(false); } };
+  const names = [...new Set([...(server.models ?? []), ...(saved ?? []).filter((m) => m.base_url === server.base_url).map((m) => m.model)])];
+  return <RuntimeRow title={remote ? "Another server" : server.name} state={server.problem ? server.code !== "unreachable" ? "Can't use it" : server.installed ? "Not running" : "Not found" : remote ? "Connected" : "Running"} detail={server.problem ?? `${server.base_url} · ${names.length} models`} actions={<><button className={quiet} onClick={() => void reload()}>Look again</button>{!remote && server.code === "unreachable" && !server.installed && <button className={quiet} aria-expanded={steps} onClick={() => setSteps(!steps)}>How to install</button>}<button className={quiet} aria-expanded={open} onClick={() => setOpen(!open)}>Manage</button>{remote && <button className={quiet} disabled={busy} onClick={() => void act(() => client.forgetLocalServer(server.base_url))}>Remove server</button>}</>}>
+    {steps && <ol className="list-decimal space-y-1 pl-5 text-sm text-ink-2"><li>Get {server.name} {installPages[server.name] && <button className="underline underline-offset-2" onClick={() => void openExternal(installPages[server.name])}>from its website</button>}.</li><li>Start its server and download a model in its own app.</li><li>Look again here; brindle checks <span className="font-mono">{server.base_url}</span>.</li></ol>}
+    {open && <>
+      {server.problem && <p className="text-xs text-ink-2">Start and download models in {remote ? "the server's own app" : server.name}, then look again. {server.problem}</p>}
+      {saved === null ? <p className="text-xs text-ink-2">Saved models couldn't be read. Look again before changing them.</p> : names.map((name) => <ExternalModel key={name} client={client} server={server} name={name} saved={saved.find((m) => m.base_url === server.base_url && m.model === name)} repo={repo} busy={busy || test.busy} act={act} onTest={() => { if (testingJob.current) return; testingJob.current = true; setTesting(name); void test.start("Testing tool calling", () => client.testLocalToolCall(server.base_url, name, remote)); }} />)}
+      {test.busy && <p className="text-xs text-ink-2" role="status">Testing {testing}…</p>}
+      {test.job?.status === "failed" && <p role="alert" className="text-xs text-fail">{test.job.error}</p>}
+      {test.job?.status === "done" && <p role="status" className="text-xs text-ink-2">{testing}: {(test.job.result as LocalToolTestDTO)?.ok ? "Tool calling works." : (test.job.result as LocalToolTestDTO)?.reason}</p>}
+      {error && <p role="alert" className="text-xs text-fail">{error}</p>}
+    </>}
+  </RuntimeRow>;
+}
+
+function ExternalModel({ client, server, name, saved, repo, busy, act, onTest }: { client: DaemonClient; server: LocalServerDTO; name: string; saved?: LocalSavedModelDTO; repo?: string; busy: boolean; act: (fn: () => Promise<unknown>) => Promise<void>; onTest: () => void }) {
+  const [context, setContext] = useState(saved?.context_tokens ? String(saved.context_tokens) : "");
+  const [sizes, setSizes] = useState<string[]>(saved?.sizes ?? []);
+  const base = useRef(saved);
+  const save = () => act(async () => {
+    const current = (await client.savedLocalModels()).models.find((m) => m.base_url === server.base_url && m.model === name);
+    if (JSON.stringify(current ?? null) !== JSON.stringify(base.current ?? null)) throw new Error("This model changed elsewhere. Close Manage and open it again before saving.");
+    base.current = await client.saveLocalModel({ url: server.base_url, model: name, sizes, repo, confirmed: true, ...(context ? { context_tokens: Number(context) } : {}) });
+  });
+  return <div className="flex flex-col gap-1 border-t border-line py-s1"><div className="flex flex-wrap items-center gap-s1"><span className="flex-1 text-sm">{name}</span><button className={quiet} disabled={busy} onClick={onTest}>Test tool calling</button>{saved && repo && <button className={quiet} disabled={busy} onClick={() => void act(() => client.forgetLocalModel(saved.profile, repo))}>Remove</button>}</div>
+    <div className="flex flex-wrap items-center gap-s1 text-xs text-ink-2"><label>Context size <input className={`${field} w-24`} type="number" min="1" value={context} onChange={(e) => setContext(e.target.value)} /></label><span>Tasks:</span>{["light", "medium", "heavy", "advanced"].map((size) => <label key={size} className="flex items-center gap-1"><input type="checkbox" checked={sizes.includes(size)} onChange={(e) => setSizes(e.target.checked ? [...sizes, size] : sizes.filter((s) => s !== size))} />{size}</label>)}<button className={button} disabled={busy || (saved?.context_tokens != null && !context)} onClick={() => void save()}>Use</button>{saved?.context_tokens != null && !context && <span>Enter a context size to save this model.</span>}</div>
+  </div>;
+}
+
+function AnotherServer({ client, reload }: { client: DaemonClient; reload: () => Promise<void> }) {
+  const [open, setOpen] = useState(false);
+  const [url, setUrl] = useState("");
+  const [confirm, setConfirm] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+  const connecting = useRef(false);
+  const connect = async (confirmed: boolean) => {
+    if (connecting.current) return;
+    connecting.current = true; setBusy(true); setError(null);
+    try { const server = await client.checkLocalServer(url, confirmed); if (server.problem) throw new Error(server.problem); const kept = await client.saveLocalServer(url, confirmed); if (kept.problem) throw new Error(kept.problem); setOpen(false); setConfirm(false); setUrl(""); await reload(); }
+    catch (e) { if (e instanceof DaemonError && e.code === "confirm_server") setConfirm(true); else setError(message(e)); }
+    finally { connecting.current = false; setBusy(false); }
+  };
+  return <RuntimeRow title="Another server" detail="Any server with an OpenAI-compatible API. A server on another machine needs HTTPS." actions={<button className={quiet} aria-expanded={open} onClick={() => setOpen(!open)}>Add</button>}>
+    {open && <div className="flex flex-wrap items-center gap-s1"><label className="text-sm">Server address <input className={field} value={url} disabled={busy} onChange={(e) => { setUrl(e.target.value); setConfirm(false); }} placeholder="http://localhost:8000/v1" /></label><button className={button} disabled={busy || !url} onClick={() => void connect(false)}>Connect</button>{confirm && <><span className="text-xs text-ink-2">Tasks routed to this server send your code there.</span><button className={button} disabled={busy} onClick={() => void connect(true)}>Use this server</button></>}{error && <p role="alert" className="text-xs text-fail">{error}</p>}</div>}
+  </RuntimeRow>;
+}
