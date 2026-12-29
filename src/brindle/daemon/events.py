@@ -233,7 +233,7 @@ def _sweep_git(shared: _SessionChanges, db, now: float, git_status,
                 and previous.marker == marker and previous.roots == root_ids
                 and previous.finished_checkout == finished_checkout
                 and held is None and now - previous.checked_at < GIT_IDLE_SECONDS
-                and panes is not None
+                and (ws.id not in candidates or panes is not None)
                 and not any(alive[agent.id] if agent.id in alive else agents.is_alive(agent, panes)
                             for agent in candidates.get(ws.id, ()))):
             observed[ws.id] = previous
