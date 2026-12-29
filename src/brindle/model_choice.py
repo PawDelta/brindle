@@ -137,7 +137,8 @@ def _grants(sentence: str) -> set[str]:
 
 def _withdrawals(sentence: str) -> set[str]:
     """The profiles a sentence with a negation or withdrawal word takes back."""
-    if _QUESTION.fullmatch(sentence):
+    # A plain question has one such word at most: "why haven't you stopped" repeats a withdrawal.
+    if _QUESTION.fullmatch(sentence) and len(_WITHDRAW.findall(sentence)) < 2:
         return set()
     sentence = _DOUBLE_NEGATION.sub(" ", sentence)
     contrast = _CONTRAST.search(sentence)
