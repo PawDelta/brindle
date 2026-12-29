@@ -2928,7 +2928,7 @@ def record_library_freeze(db: DB, plan_id: str, asked_by: str, *, now: float | N
 
     at = time.time() if now is None else now
     with db.tx() as c:
-        p = c.execute("SELECT id, root_id, rev, state, origin FROM plans WHERE id=?", (plan_id,)).fetchone()
+        p = c.execute("SELECT id, root_id, rev, state FROM plans WHERE id=?", (plan_id,)).fetchone()
         share = c.execute("SELECT remote_rev, local_rev, review FROM plan_shares WHERE plan_id=? AND doc_id IS NOT NULL",
                           (plan_id,)).fetchone()
         review = json.loads(share["review"] or "{}") if share is not None else {}
@@ -2957,7 +2957,9 @@ def record_library_freeze(db: DB, plan_id: str, asked_by: str, *, now: float | N
             froze = c.execute("SELECT actor FROM plan_history_events WHERE plan_id=? AND event_key=?",
                               (plan_id, f"freeze:{frozen}")).fetchone()
             version = _next_version(c, plan_id)
-            if p["origin"] is not None:
+            from brindle import plan_ownership
+
+            if plan_ownership.library_numbered(c, plan_id):
                 from brindle.pro import shared_docs
 
                 version = max(version, shared_docs.approval_number(review.get("versions"), frozen) or 0)

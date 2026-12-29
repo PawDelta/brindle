@@ -809,6 +809,44 @@ def _content(view: dict) -> dict:
         raise ServiceError("unreadable", str(e), 422) from e
 
 
+def library_numbered(c, plan_id: str) -> bool:
+    """Whether the Library's approval numbers are plan ``plan_id``'s, over this copy's own: it was
+    imported, or it came back from another holder, whose approvals this copy may not have."""
+    return c.execute("SELECT 1 FROM plans p WHERE p.id=? AND (p.origin IS NOT NULL OR EXISTS"
+                     " (SELECT 1 FROM plan_history_events e WHERE e.plan_id=p.id AND e.kind=?))",
+                     (plan_id, RETURNED)).fetchone() is not None
+
+
+def library_version(db, plan_id: str, version: int, held: dict | None) -> dict | None:
+    """Version ``version`` of a ``library_numbered`` plan as the Library has it: ``{rev, state, title}``
+    and its text (``_content``). None when this copy's own row ``held`` is that version, or the Library
+    has no such version (or it was withdrawn there). The Library is asked only for a version not
+    ``held``, or one the review kept here names at another revision."""
+    from brindle.pro import shared_docs
+
+    share = db.conn.execute("SELECT doc_id, review FROM plan_shares WHERE plan_id=? AND doc_id IS NOT NULL",
+                            (plan_id,)).fetchone()
+    if share is None or not library_numbered(db.conn, plan_id):
+        return None
+
+    def listed(view: dict) -> dict | None:
+        return next((v for v in view.get("versions") or [] if isinstance(v, dict) and v.get("version") == version
+                     and type(v.get("rev")) is int and v.get("state") != shared_docs.WITHDRAWN), None)
+
+    if held is not None:
+        row = listed(_loads(share["review"]))
+        if row is None or held["library_rev"] in (None, row["rev"]):
+            return None
+    view = _read_design(share["doc_id"])
+    row = listed(view)
+    if row is None:
+        return None
+    text = view if view.get("rev") == row["rev"] else _read_design(share["doc_id"], f"/revisions/{row['rev']}")
+    current = version == view.get("latest_version") and row.get("state") in ("asking", "approved")
+    return {**_content(text), "rev": row["rev"], "state": row["state"] if current else "archived",
+            "title": text.get("title")}
+
+
 def _apply(db, doc_id: str, block: dict, *, client=None, store=None) -> None:
     """The block, on the local copy of the plan that links ``doc_id``, if there is one; and an
     import of a build this account holds resumed if its supervisor was made (``resume_import``,

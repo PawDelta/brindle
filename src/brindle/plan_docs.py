@@ -1881,8 +1881,9 @@ def _version_summaries(p: dict, versions: list[dict]) -> list[dict]:
 def version_dto(db: DB, plan_id: str, version: Any) -> dict:
     """Version ``version`` as the reader shows it, read-only: its frozen revision's text,
     its state (``archived`` for every version but the latest), who asked, who approved and
-    when it built. The reader's version picker lists them (the plan's ``versions``)."""
-    from brindle import plans
+    when it built. The reader's version picker lists them (the plan's ``versions``). One approved while
+    another machine held the plan is read from the Library (``rev`` is then the Library's)."""
+    from brindle import plan_ownership, plans
     from brindle.service.dto import PlanVersionDTO
 
     p = _plan(db, plan_id)
@@ -1891,6 +1892,9 @@ def version_dto(db: DB, plan_id: str, version: Any) -> dict:
         raise ServiceError("invalid", "version is a number from 1", 400)
     versions = db.plan_versions(p["id"])
     v = next((v for v in versions if v["version"] == n), None)
+    there = plan_ownership.library_version(db, p["id"], n, v)
+    if there is not None:
+        return PlanVersionDTO(version=n, plan_id=p["id"], **{**there, "split": []}).to_json()
     if v is None:
         raise ServiceError("not_found", f"this plan has no version {n}", 404)
     r = revision(db, p["id"], v["rev"])

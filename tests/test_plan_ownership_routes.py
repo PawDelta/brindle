@@ -8,10 +8,13 @@ from pathlib import Path
 import pytest
 from starlette.testclient import TestClient
 
+from brindle import plan_docs, plans
+from brindle import plan_ownership as po
 from brindle.daemon.app import build_app
 from brindle.pro import analysis_docs as ad
 from test_plan_link import written_plan
-from test_plan_take import board  # noqa: F401 - fixture
+from test_plan_take import VIEW, board  # noqa: F401 - board is a fixture
+from test_plan_taken import approved_shared_plan, mine, ownership
 from test_plans import AUTH, TOKEN, session  # noqa: F401 - session is a fixture
 
 FIXTURES = Path(__file__).parent / "fixtures" / "plan_ownership"
@@ -74,6 +77,8 @@ def test_board_build_route_answers_the_imported_plan_and_its_session(db, board):
     assert db.conn.execute("SELECT root_id FROM plans WHERE id=?", (body["plan_id"],)).fetchone()[0] == body["session"]
 
 
+@pytest.mark.variant("a plan still with its new holder, which has no `returned` event to go by; and an author whose "
+                     "plan never left keeps the local numbers, whatever the Library lists")
 def test_taken_plan_read_uses_library_history_instead_of_stale_local_versions(db, session, monkeypatch):
     """Issue #858: once handed off (`taken`), routes_read omits stale local_versions so Library history wins."""
     from brindle.daemon import routes_read
@@ -96,3 +101,93 @@ def test_taken_plan_read_uses_library_history_instead_of_stale_local_versions(db
     [taken] = routes_read._with_plan_repos(db, [{"doc_id": "doc_taken", "latest_version": 7}], None)
     assert taken["kind"] == "design"
     assert "local_versions" not in taken
+
+
+@pytest.fixture
+def returned_plan(db, session, monkeypatch):
+    """The author's own Version 6, passed to a teammate who approved 7 and 8 in the Library (and withdrew
+    9), then handed back: its id and the Library paths read."""
+    from brindle.daemon import routes_read
+
+    pid = approved_shared_plan(db, session[0])
+    with db.tx() as c:
+        c.execute("DELETE FROM plan_versions WHERE plan_id=?", (pid,))
+        c.executemany("INSERT INTO plan_versions (plan_id, version, rev, state, asked_by, asked_at, library_rev)"
+                      " VALUES (?, ?, 1, ?, 'person', 1, ?)", [(pid, 5, "archived", 6), (pid, 6, "approved", 7)])
+    po.apply_ownership(db, pid, ownership("take"))
+    assert plans.get(db, pid)["state"] == po.TAKEN
+    po.apply_ownership(db, pid, mine(ownership("take")))
+    assert plans.get(db, pid)["state"] == "open"
+    view = {**VIEW, "rev": 9, "latest_version": 8, "versions": [
+        *({"version": n, "rev": n + 1, "state": "archived"} for n in (5, 6, 7)),
+        {"version": 8, "rev": 9, "state": "approved"}, {"version": 9, "rev": 10, "state": "withdrawn"}]}
+    answers = {"/analysis-docs/doc": {"doc_id": "doc", "design": view}, "/analysis-docs/doc/design": view,
+               "/analysis-docs/doc/design/revisions/8": {
+                   **VIEW, "rev": 8, "markdown": "# Org presets\n\n## Summary\n\nThe teammate's seventh."}}
+    reads = []
+
+    def call(method, path, body=None, **kw):
+        reads.append(path)
+        return (200, answers[path]) if path in answers else (404, {"error": "not_found"})
+
+    monkeypatch.setattr(ad, "_call", call)
+    monkeypatch.setattr(routes_read, "own_scope", lambda repo: {"id": "me"})
+    monkeypatch.setattr(routes_read, "docs_api", lambda method, path, **kw: call(method, path)[1])
+    return pid, reads
+
+
+def test_a_returned_plan_lists_the_versions_approved_while_it_was_away(db, returned_plan):
+    """Issue #858: the local 6 masked 8, and once the plan's build adopted 8 the local 8, 6 still hid 7."""
+    from brindle.daemon import routes_read
+
+    pid, _ = returned_plan
+
+    def listed(latest=8):
+        [doc] = routes_read._with_plan_repos(db, [{"doc_id": "doc", "latest_version": latest}], None)
+        return [v["version"] for v in doc.get("local_versions", [])]
+
+    assert listed() == []
+    with TestClient(build_app(TOKEN), headers=AUTH) as app:
+        assert "local_versions" not in app.get("/v1/analysis-docs/doc").json()
+    assert listed(None) == [6, 5]       # an older Library names no versions, so the author's are all there is
+    with db.tx() as c:
+        c.execute("INSERT INTO plan_versions (plan_id, version, rev, state, asked_by, asked_at, library_rev)"
+                  " VALUES (?, 8, 1, 'building', 'person', 1, 9)", (pid,))
+    assert listed() == []
+
+
+def test_a_version_only_the_library_has_opens_read_only(db, returned_plan):
+    pid, reads = returned_plan
+    with TestClient(build_app(TOKEN), headers=AUTH) as app:
+        assert app.get(f"/v1/plans/{pid}/versions/6").json()["version"] == 6
+        assert reads == []      # held here, so the Library isn't asked
+        got = app.get(f"/v1/plans/{pid}/versions/7")
+        assert got.status_code == 200
+        seventh = got.json()
+        assert (seventh["plan_id"], seventh["version"], seventh["rev"], seventh["state"]) == (pid, 7, 8, "archived")
+        assert "The teammate's seventh." in seventh["markdown"]
+        # Withdrawn there, and never asked for.
+        assert [app.get(f"/v1/plans/{pid}/versions/{n}").status_code for n in (9, 12)] == [404, 404]
+        # A local 7 counted on from 6 is another text than the 7 the Library lists.
+        with db.tx() as c:
+            c.execute("INSERT INTO plan_versions (plan_id, version, rev, state, asked_by, asked_at, library_rev)"
+                      " VALUES (?, 7, 1, 'asking', 'person', 1, 11)", (pid,))
+            c.execute("UPDATE plan_shares SET review=json_set(review, '$.versions', json(?)) WHERE plan_id=?",
+                      (json.dumps([{"version": 7, "rev": 8, "state": "archived"}]), pid))
+        assert "The teammate's seventh." in app.get(f"/v1/plans/{pid}/versions/7").json()["markdown"]
+
+
+@pytest.mark.variant("a returned copy has no origin, so numbering only imported copies by the Library reused a "
+                     "teammate's number here")
+def test_the_next_ask_on_a_returned_plan_takes_the_librarys_number(db, returned_plan):
+    """Counting on from the local 6 would call it 7, which is the teammate's text in the Library."""
+    pid, _ = returned_plan
+    cur = plan_docs.revision(db, pid)
+    with db.tx() as c:
+        c.execute("UPDATE plans SET rev=2 WHERE id=?", (pid,))
+        c.execute("UPDATE plan_shares SET remote_rev=11, local_rev=2, review=? WHERE plan_id=?", (json.dumps(
+            {"draft": {"frozen": 11}, "versions": [{"version": 10, "rev": 11, "state": "asking"}]}), pid))
+        plan_docs.insert_revision(c, pid, 2, cur["author"], plan_docs.DRAFT, cur["lede"], cur["sections"],
+                                  cur["markdown"], cur["decisions"], cur["split"], cur["ask"], [], 2.0)
+    assert plans.record_library_freeze(db, pid, plan_docs.PERSON) == "asked"
+    assert db.latest_plan_version(pid)["version"] == 10

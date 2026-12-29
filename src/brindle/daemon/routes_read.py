@@ -1576,6 +1576,8 @@ def _with_plan_repos(db: DB, docs: list[dict], repo: str | None) -> list[dict]:
         " (SELECT json_group_array(json_object('version', version, 'rev', rev))"
         " FROM plan_versions WHERE plan_id=p.id) AS local_versions,"
         " (SELECT state FROM plan_versions pv WHERE pv.plan_id=p.id ORDER BY version DESC LIMIT 1) AS phase,"
+        " EXISTS (SELECT 1 FROM plan_history_events e WHERE e.plan_id=p.id AND e.kind=:returned) AS returned,"
+        " json_extract(s.review, '$.latest_version') AS library_latest,"
         " s.plan_id IS NOT NULL OR EXISTS (SELECT 1 FROM plan_unshares u WHERE u.doc_id=p.library_doc_id) AS sharing"
         " FROM plans p"
         " JOIN visuals v ON v.id=p.id LEFT JOIN plan_shares s ON s.plan_id=p.id"
@@ -1585,7 +1587,8 @@ def _with_plan_repos(db: DB, docs: list[dict], repo: str | None) -> list[dict]:
         " OR p.id IN (SELECT value FROM json_each(:refs))))"
         " OR (p.state='closed' AND p.rev=0 AND p.id IN (SELECT value FROM json_each(:refs)))"
         f" ORDER BY {shared_docs.PLAN_SHARE_ORDER}",
-        {"docs": json.dumps([d["doc_id"] for d in docs]), "refs": json.dumps(list({ref for ref, _ in sources.values()}))},
+        {"docs": json.dumps([d["doc_id"] for d in docs]), "refs": json.dumps(list({ref for ref, _ in sources.values()})),
+         "returned": plan_ownership.RETURNED},
     ).fetchall()
     hidden = plans.hidden_kept_plans(db, [r["id"] for r in rows])
     # Select the same origin as the reader before refusing a hidden or inaccessible copy.
@@ -1624,7 +1627,11 @@ def _with_plan_repos(db: DB, docs: list[dict], repo: str | None) -> list[dict]:
                 # A list response can omit the grants _designs_marked looks for. Open
                 # the plan reader even before the separate design detail read arrives.
                 d["kind"] = "design"
-                if row["origin"] is None and row["state"] != plan_ownership.TAKEN and row["local_versions"] != "[]":
+                # A copy that came back can lack versions approved elsewhere, so once the Library
+                # names any, its history is the whole one.
+                returned = row["returned"] and (d.get("latest_version") or row["library_latest"])
+                if (row["origin"] is None and row["state"] != plan_ownership.TAKEN and not returned
+                        and row["local_versions"] != "[]"):
                     d["local_versions"] = sorted(json.loads(row["local_versions"]), key=lambda v: v["version"], reverse=True)
             if row["shared_id"] is None and row["phase"] in (plans.V_BUILDING, plans.V_SHIPPED):
                 d["plan_phase"] = row["phase"]
@@ -2015,7 +2022,8 @@ def analysis_doc(db: DB, request: Request) -> Any:
         got = docs_api("GET", f"/analysis-docs/{quote(doc_id, safe='')}", repo=repo)
         # Request panels read a single document without first loading the Library list.
         if isinstance(got, dict):
-            linked = _with_plan_repos(db, [{"doc_id": doc_id}], repo)
+            latest = (got.get("design") or {}).get("latest_version")
+            linked = _with_plan_repos(db, [{"doc_id": doc_id, "latest_version": latest}], repo)
             if linked and "local_versions" in linked[0]:
                 got = dict(got, local_versions=linked[0]["local_versions"])
     else:

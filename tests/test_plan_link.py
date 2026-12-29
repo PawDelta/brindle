@@ -803,6 +803,7 @@ def test_a_link_never_replaces_a_newer_version_the_library_has_not_got(db, sessi
     assert "POST" not in [method for method, _ in board.calls]
 
 
+@pytest.mark.variant("an imported copy never came back from anyone: only its origin says the Library numbers it")
 def test_imported_and_adopted_plans_keep_library_approval_numbers(db, session, board, monkeypatch):
     """Issue #858: imported/adopted copies keep the Library's approval number above 1 and full Library history."""
     boss, _ = session
