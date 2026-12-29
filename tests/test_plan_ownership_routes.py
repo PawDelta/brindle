@@ -105,20 +105,11 @@ def test_taken_plan_read_uses_library_history_instead_of_stale_local_versions(db
 
 
 @pytest.fixture
-def returned_plan(db, session, monkeypatch):
-    """The author's own Version 6, passed to a teammate who approved 7 and 8 in the Library (and withdrew
-    9), then handed back: its id and the Library paths read."""
+def library_plan(monkeypatch):
+    """The Library's copy of the plan, approved up to Version 8 (9 was withdrawn): its design view, what
+    it answers and the paths read."""
     from brindle.daemon import routes_read
 
-    pid = approved_shared_plan(db, session[0])
-    with db.tx() as c:
-        c.execute("DELETE FROM plan_versions WHERE plan_id=?", (pid,))
-        c.executemany("INSERT INTO plan_versions (plan_id, version, rev, state, asked_by, asked_at, library_rev)"
-                      " VALUES (?, ?, 1, ?, 'person', 1, ?)", [(pid, 5, "archived", 6), (pid, 6, "approved", 7)])
-    po.apply_ownership(db, pid, ownership("take"))
-    assert plans.get(db, pid)["state"] == po.TAKEN
-    po.apply_ownership(db, pid, mine(ownership("take")))
-    assert plans.get(db, pid)["state"] == "open"
     view = {**VIEW, "rev": 9, "latest_version": 8, "versions": [
         *({"version": n, "rev": n + 1, "state": "archived"} for n in (5, 6, 7)),
         {"version": 8, "rev": 9, "state": "approved"}, {"version": 9, "rev": 10, "state": "withdrawn"}]}
@@ -128,7 +119,8 @@ def returned_plan(db, session, monkeypatch):
     reads = []
 
     def call(method, path, body=None, **kw):
-        reads.append(path)
+        if path.startswith("/analysis-docs/"):      # not the settings an approval's own save reads
+            reads.append(path)
         return (200, answers[path]) if path in answers else (404, {"error": "not_found"})
 
     monkeypatch.setattr(ad, "_call", call)
@@ -137,28 +129,84 @@ def returned_plan(db, session, monkeypatch):
         sub="me", org_id="org_1", features=()))
     monkeypatch.setattr(routes_read, "own_scope", lambda repo: {"id": "me"})
     monkeypatch.setattr(routes_read, "docs_api", lambda method, path, **kw: call(method, path)[1])
-    return SimpleNamespace(id=pid, reads=reads, answers=answers)
+    return SimpleNamespace(view=view, reads=reads, answers=answers)
+
+
+def approved_at_six(db, boss) -> str:
+    """The author's own copy, which holds Versions 5 and 6 only."""
+    pid = approved_shared_plan(db, boss)
+    with db.tx() as c:
+        c.execute("DELETE FROM plan_versions WHERE plan_id=?", (pid,))
+        c.executemany("INSERT INTO plan_versions (plan_id, version, rev, state, asked_by, asked_at, library_rev)"
+                      " VALUES (?, ?, 1, ?, 'person', 1, ?)", [(pid, 5, "archived", 6), (pid, 6, "approved", 7)])
+    return pid
+
+
+@pytest.fixture
+def returned_plan(db, session, library_plan):
+    """The author's own Version 6, passed to a teammate who approved 7 and 8 in the Library (and withdrew
+    9), then handed back: its id and the Library paths read."""
+    pid = approved_at_six(db, session[0])
+    po.apply_ownership(db, pid, ownership("take"))
+    assert plans.get(db, pid)["state"] == po.TAKEN
+    po.apply_ownership(db, pid, mine(ownership("take")))
+    assert plans.get(db, pid)["state"] == "open"
+    return SimpleNamespace(id=pid, reads=library_plan.reads, answers=library_plan.answers)
+
+
+def local_numbers(db, latest=8) -> list[int]:
+    """The local version numbers the Library's list shows for the plan, over the Library's own."""
+    from brindle.daemon import routes_read
+
+    [doc] = routes_read._with_plan_repos(db, [{"doc_id": "doc", "latest_version": latest}], None)
+    return [v["version"] for v in doc.get("local_versions", [])]
+
+
+@pytest.mark.variant("a recovered copy has neither an origin nor a hand-back: only its imported first revision says so")
+def test_a_recovered_draft_keeps_the_library_history_and_numbers(db, session, library_plan):
+    """Issue #858: recovered text has no origin, so its first approval restarted at Version 1 and hid the rest."""
+    pid = po.recover_draft(db, "doc", library_plan.view, root_id=session[0].id, owner="me", org_id="org_1")
+    assert plans.ask_for_approval(db, pid, 1, asked_by=plan_docs.SUPERVISOR)["version"] == 8
+    assert local_numbers(db) == []
+    with TestClient(build_app(TOKEN), headers=AUTH) as app:
+        assert "local_versions" not in app.get("/v1/analysis-docs/doc").json()
+        assert "The teammate's seventh." in app.get(f"/v1/plans/{pid}/versions/7").json()["markdown"]
+
+
+def test_a_version_approved_on_another_computer_is_listed_and_opens(db, session, library_plan):
+    """Issue #858: this computer's 6, 5 hid the author's own 7 and 8, on a plan that never changed hands."""
+    pid = approved_at_six(db, session[0])
+    with TestClient(build_app(TOKEN), headers=AUTH) as app:
+        # Before the next sync: the document just read names them, and each opens.
+        assert "local_versions" not in app.get("/v1/analysis-docs/doc").json()
+        assert "The teammate's seventh." in app.get(f"/v1/plans/{pid}/versions/7").json()["markdown"]
+        assert app.get(f"/v1/plans/{pid}/versions/12").status_code == 404
+        library_plan.reads.clear()
+        assert app.get(f"/v1/plans/{pid}/versions/6").json()["version"] == 6
+        assert library_plan.reads == []
+    assert local_numbers(db) == [6, 5]
+    with db.tx() as c:
+        c.execute("UPDATE plan_shares SET review=json_set(review, '$.versions', json(?)) WHERE plan_id=?",
+                  (json.dumps(library_plan.view["versions"]), pid))
+    assert local_numbers(db) == []
+    with db.tx() as c:      # a version asked for before the plan was shared, which only this computer has
+        c.execute("INSERT INTO plan_versions (plan_id, version, rev, state, asked_by, asked_at)"
+                  " VALUES (?, 4, 1, 'archived', 'person', 1)", (pid,))
+    assert local_numbers(db) == [6, 5, 4]
 
 
 @pytest.mark.variant("After ownership returns, adopting version 8 must not let local versions 8 and 6 hide Library version 7")
 def test_a_returned_plan_lists_the_versions_approved_while_it_was_away(db, returned_plan):
     """Issue #858: the local 6 masked 8, and once the plan's build adopted 8 the local 8, 6 still hid 7."""
-    from brindle.daemon import routes_read
-
     pid = returned_plan.id
-
-    def listed(latest=8):
-        [doc] = routes_read._with_plan_repos(db, [{"doc_id": "doc", "latest_version": latest}], None)
-        return [v["version"] for v in doc.get("local_versions", [])]
-
-    assert listed() == []
+    assert local_numbers(db) == []
     with TestClient(build_app(TOKEN), headers=AUTH) as app:
         assert "local_versions" not in app.get("/v1/analysis-docs/doc").json()
-    assert listed(None) == [6, 5]       # an older Library names no versions, so the author's are all there is
+    assert local_numbers(db, None) == [6, 5]    # an older Library names no versions, so the author's are all there is
     with db.tx() as c:
         c.execute("INSERT INTO plan_versions (plan_id, version, rev, state, asked_by, asked_at, library_rev)"
                   " VALUES (?, 8, 1, 'building', 'person', 1, 9)", (pid,))
-    assert listed() == []
+    assert local_numbers(db) == []
 
 
 def test_a_version_only_the_library_has_opens_read_only(db, returned_plan):
@@ -240,8 +288,11 @@ LIBRARY_VERSIONS = [*({"version": n, "rev": n + 1, "state": "archived"} for n in
     pytest.param(True, {"versions": [{"version": 12, "rev": 11, "state": "asking"}]}, 11, 12,
                  id="no live draft, and the Library numbers the revision",
                  marks=pytest.mark.variant("the ask and the candidate must pass the revision to get its number")),
-    pytest.param(False, {}, 9, 7, id="a plan that never left counts its own",
-                 marks=pytest.mark.variant("the Library's list must not renumber a plan that never left")),
+    pytest.param(False, {}, 11, 10, id="a plan that never left, with 7 and 8 approved on another computer",
+                 marks=pytest.mark.variant("the author's own 7 from the other computer must not be handed out again")),
+    pytest.param(False, {"versions": LIBRARY_VERSIONS[1:]}, 9, 7,
+                 id="a plan that never left counts its own while the Library lacks one of its versions",
+                 marks=pytest.mark.variant("the Library's list must not renumber a plan it hasn't all of")),
 ])
 def test_an_ask_and_its_candidate_take_one_number(db, returned_plan, monkeypatch, returned, review, remote_rev,
                                                   number):

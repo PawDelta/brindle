@@ -808,12 +808,43 @@ def _content(view: dict) -> dict:
         raise ServiceError("unreadable", str(e), 422) from e
 
 
-def library_numbered(c, plan_id: str) -> bool:
-    """Whether the Library's approval numbers are plan ``plan_id``'s, over this copy's own: it was
-    imported, or it came back from another holder, whose approvals this copy may not have."""
-    return c.execute("SELECT 1 FROM plans p WHERE p.id=? AND (p.origin IS NOT NULL OR EXISTS"
-                     " (SELECT 1 FROM plan_history_events e WHERE e.plan_id=p.id AND e.kind=?))",
-                     (plan_id, RETURNED)).fetchone() is not None
+def _held_versions(c, plan_id: str) -> dict[int, int | None]:
+    """``{version: Library revision}`` of the versions this copy holds: the revision frozen for it, else
+    the one its text was shared as (a version asked for before the share), else None."""
+    return {r["version"]: r["library_rev"] for r in c.execute(
+        "SELECT v.version, COALESCE(v.library_rev, m.remote_rev) AS library_rev FROM plan_versions v"
+        " LEFT JOIN plan_shares s ON s.plan_id=v.plan_id"
+        " LEFT JOIN plan_share_revs m ON m.plan_id=v.plan_id AND m.doc_id=s.doc_id AND m.local_rev=v.rev"
+        " WHERE v.plan_id=?", (plan_id,))}
+
+
+def library_numbered(c, plan_id: str, versions: Any = None) -> bool:
+    """Whether the Library's approval numbers and history are plan ``plan_id``'s, over this copy's own:
+    the one answer for numbering a version, listing them and opening one.
+
+    They are when the text came from the Library (imported or recovered), the plan is or was with
+    another holder, or the Library lists a version this copy lacks (its author approved one on another
+    computer). In that last case the copy's own stand while it holds an earlier version the Library
+    doesn't list, which only they can show. ``versions``: the Library's list as just read, else as the
+    last sync kept it."""
+    from brindle.pro import shared_docs
+
+    p = c.execute("SELECT s.review, p.origin IS NOT NULL OR p.state=? OR EXISTS"
+                  " (SELECT 1 FROM plan_history_events e WHERE e.plan_id=p.id AND e.kind=?) OR EXISTS"
+                  " (SELECT 1 FROM plan_revisions r WHERE r.plan_id=p.id AND r.rev=1 AND r.source=?) AS theirs"
+                  " FROM plans p LEFT JOIN plan_shares s ON s.plan_id=p.id WHERE p.id=?",
+                  (TAKEN, RETURNED, IMPORT, plan_id)).fetchone()
+    if p is None or p["theirs"]:
+        return p is not None
+    if versions is None:
+        versions = _loads(p["review"]).get("versions")
+    rows = [v for v in (versions if isinstance(versions, list) else [])
+            if isinstance(v, dict) and type(v.get("version")) is int and type(v.get("rev")) is int]
+    held, known = _held_versions(c, plan_id), {v["rev"] for v in rows}
+    if not {v["rev"] for v in rows if v.get("state") != shared_docs.WITHDRAWN} - set(held.values()):
+        return False
+    newest = max(v["version"] for v in rows)
+    return all(rev in known or version > newest for version, rev in held.items())
 
 
 def _sharer(repo: str):
@@ -835,7 +866,8 @@ def _sharer(repo: str):
 def library_version(db, p: dict, version: int, held: dict | None) -> dict | None:
     """Version ``version`` of plan ``p`` as the Library has it, for a ``library_numbered`` copy whose
     own row ``held`` isn't that version: ``{rev, state, title}`` and its text (``_content``). None when
-    this copy's rows answer for it, without asking the Library.
+    this copy's rows answer for it, without asking the Library. One this copy doesn't hold is asked for
+    even if the last sync knew of none: it may have been approved on another computer since.
 
     Once the Library is asked, only that version's own text answers: anything else is refused, never
     replaced by a local version of the same number. It is asked for the account and org that shared the
@@ -844,7 +876,8 @@ def library_version(db, p: dict, version: int, held: dict | None) -> dict | None
 
     share = db.conn.execute("SELECT doc_id, review FROM plan_shares WHERE plan_id=? AND doc_id IS NOT NULL",
                             (p["id"],)).fetchone()
-    if share is None or not library_numbered(db.conn, p["id"]):
+    numbered = share is not None and library_numbered(db.conn, p["id"])
+    if share is None or held is not None and not numbered:
         return None
 
     def listed(view: dict) -> dict[int, dict]:
@@ -854,7 +887,7 @@ def library_version(db, p: dict, version: int, held: dict | None) -> dict | None
                 if isinstance(v, dict) and type(v.get("version")) is int and v["version"] == version
                 and type(v.get("rev")) is int and v.get("state") != shared_docs.WITHDRAWN}
 
-    if held is not None and set(listed(_loads(share["review"]))) <= {held["library_rev"]}:
+    if held is not None and set(listed(_loads(share["review"]))) <= {_held_versions(db.conn, p["id"]).get(version)}:
         return None
     missing = ServiceError("not_found", f"this plan has no version {version}", 404)
     unreadable = ServiceError("unreadable", f"the Library's version {version} can't be read here", 422)
@@ -868,7 +901,7 @@ def library_version(db, p: dict, version: int, held: dict | None) -> dict | None
     require_bound()
     view = _read_design(share["doc_id"], client=client, store=store)
     rows = listed(view)
-    if not rows:
+    if not rows or not (numbered or library_numbered(db.conn, p["id"], view.get("versions"))):
         raise missing
     if len(rows) > 1:
         raise unreadable
