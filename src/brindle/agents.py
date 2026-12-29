@@ -7952,7 +7952,8 @@ def _review_choice(db: DB, ws: Workspace, profile: str | None,
     found = cascade.run("reviewer", pool, why_not, repo_root=ws.repo_root, lead=preferred_profile or preferred,
                         pinned=candidates.locked,
                         beyond=None if deferred or same_model or different_from else candidates.beyond)
-    found.order.sort(key=lambda n: (preference(n), n in deferred, n != preferred))
+    # If saving found no equally diverse alternative, keep the original lead.
+    found.order.sort(key=lambda n: (preference(n), n in deferred, n in deferred and n != preferred))
     first = errors.get(preferred)
     if found.first is None:
         if first is None:

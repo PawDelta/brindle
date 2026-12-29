@@ -69,6 +69,44 @@ def test_review_routing_explains_missing_pin_and_uses_configured_fallback(db, wo
     assert name == "reviewer" and "retired-pin" in (why or "")
 
 
+@pytest.mark.parametrize("path", ["slots", "replacement", "fallback", "unscored"])
+def test_manual_saving_pipeline_reviewers(db, tmp_path, monkeypatch, path):
+    from brindle import autopilot, gates
+
+    repo = str(tmp_path)
+    ws = Workspace("ws1", repo, "feat", "branch", "feat", "main", repo, None, "", 0)
+    claude, other = "review.claude-sonnet.high", "review.gpt"
+    cfg = RepoConfig(second_review={"heavy": claude}, review_sizing=False)
+    failed = Agent("rev", ws.id, "review.gemini", "gemini", None, "review", "done", "@1", None, 0)
+    db.set_manual_token_saving(True)
+
+    def check(name, *args, **kwargs):
+        if name not in (claude, other):
+            raise agents.AgentError("offline")
+
+    monkeypatch.setattr(agents, "_reviewer_can_run", check)
+    if path == "replacement":
+        order, _ = pipeline._other_provider_reviewers(db, cfg, failed, ws, "sha")
+        assert order == [other, claude]
+    elif path in ("fallback", "unscored"):
+        available = (claude, other) if path == "fallback" else ()
+        monkeypatch.setattr(autopilot, "_unavailable", lambda n, *a: None if n in available else "offline")
+        monkeypatch.setattr(autopilot, "profile_weight", lambda n, *a: "light" if n == claude else "heavy")
+        assert pipeline._fallback_reviewer(cfg, failed, repo, db=db, ws=ws)[0] == other
+    else:
+        monkeypatch.setattr(pipeline, "still_claimed", lambda *a: True)
+        monkeypatch.setattr(pipeline, "second_profile", lambda *a: cfg.second_review["heavy"])
+        monkeypatch.setattr(gates, "head", lambda ws: "sha")
+        launched = {}
+
+        def launch(db, parent, ws, profile, focus, cfg, *, slot, **kwargs):
+            launched[slot] = profile
+
+        monkeypatch.setattr(agents, "start_review", launch)
+        pipeline._start_review(db, cfg, None, worker(), ws, "done", 1.0)
+        assert launched == {"": other, claude: claude}
+
+
 def test_without_a_learner_it_is_the_baseline_and_nothing_is_probed(env, db):
     env["codex"] = True
     assert agents.default_review_profile(RepoConfig(), worker(), db, "/repo") == "review.claude-sonnet.high"
