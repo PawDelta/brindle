@@ -1,11 +1,69 @@
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
-import { afterEach, expect, it } from "vitest";
+import { afterEach, expect, it, vi } from "vitest";
 import { DaemonError, type DaemonClient } from "../../api/client";
 import { createAppStore } from "../../store/store";
 import { StoreContext } from "../../store/useStore";
 import { LocalModels } from "./LocalModels";
 
+vi.mock("../../api/open", () => ({ pickFile: async () => "/models/own.gguf", openExternal: vi.fn() }));
+
 afterEach(cleanup);
+
+it("allows an own file when no built-in model fits", async () => {
+  let path: string | null = null;
+  let started = false;
+  const client = {
+    localRuntime: async () => ({ refusal: path ? null : { code: "no_model", reason: "No model fits" }, offer: path ? { id: "own", model: "custom-gguf" } : null }),
+    localRuntimeModels: async () => ({ models: path ? [{ name: "custom-gguf", installed: false, on_disk: 1, running: started, sizes: ["light"] }] : [] }), localRuntimeSettings: async () => ({ model_path: path }),
+    localServers: async () => ({ servers: [] }), savedLocalServers: async () => ({ servers: [] }), savedLocalModels: async () => ({ models: [] }), localSetupJob: async () => ({ job: null }),
+    saveLocalRuntimeSettings: async (value: { model_path: string }) => { path = value.model_path; return value; },
+    startLocalSetup: async () => { started = true; return { state: "done" }; },
+  } as unknown as DaemonClient;
+  render(<StoreContext.Provider value={createAppStore()}><LocalModels client={client} /></StoreContext.Provider>);
+  fireEvent.click(await screen.findByRole("button", { name: "Set up" }));
+  fireEvent.click((await screen.findAllByRole("button", { name: "Choose file…" }))[0]);
+  await waitFor(() => expect(path).toBe("/models/own.gguf"));
+  fireEvent.click(await screen.findByRole("button", { name: "Start" }));
+  await waitFor(() => expect(started).toBe(true));
+});
+
+it("starts with the offer loaded for the model", async () => {
+  let offer = "offer-1";
+  let submitted = "";
+  const client = {
+    localRuntime: async () => ({ refusal: null, offer: { id: offer, model: "example" } }),
+    localRuntimeModels: async () => ({ models: [{ name: "example", installed: true, on_disk: 1, running: false, sizes: ["light"] }] }),
+    localRuntimeSettings: async () => ({}), localServers: async () => ({ servers: [] }), savedLocalServers: async () => ({ servers: [] }), savedLocalModels: async () => ({ models: [] }), localSetupJob: async () => ({ job: null }),
+    startLocalSetup: async (body: { offer_id: string }) => { submitted = body.offer_id; if (submitted === "offer-1") throw new DaemonError("changed", "Changed", 409); return { state: "done" }; },
+  } as unknown as DaemonClient;
+  render(<StoreContext.Provider value={createAppStore()}><LocalModels client={client} /></StoreContext.Provider>);
+  fireEvent.click(await screen.findByRole("button", { name: "Manage" }));
+  const start = await screen.findByRole("button", { name: "Start" });
+  offer = "offer-2";
+  fireEvent.click(start);
+  await waitFor(() => expect(submitted).toBe("offer-1"));
+  await screen.findByRole("alert");
+  fireEvent.click(await screen.findByRole("button", { name: "Start" }));
+  await waitFor(() => expect(submitted).toBe("offer-2"));
+});
+
+it("updates untouched assignments after another model takes a task", async () => {
+  const url = "http://127.0.0.1:11434/v1";
+  let profiles = [{ base_url: url, model: "one", profile: "one", sizes: ["light"], context_tokens: null }, { base_url: url, model: "two", profile: "two", sizes: [], context_tokens: null }];
+  const client = {
+    localRuntime: async () => ({ refusal: null }), localRuntimeModels: async () => ({ models: [] }), localRuntimeSettings: async () => ({}),
+    localServers: async () => ({ servers: [{ name: "Ollama", base_url: url, models: ["one", "two"] }] }), savedLocalServers: async () => ({ servers: [] }), savedLocalModels: async () => ({ models: profiles }), localSetupJob: async () => ({ job: null }),
+    saveLocalModel: async (body: { model: string; sizes: string[] }) => { profiles = profiles.map((p) => ({ ...p, sizes: p.model === body.model ? body.sizes : p.sizes.filter((s) => !body.sizes.includes(s)) })); return profiles.find((p) => p.model === body.model); },
+  } as unknown as DaemonClient;
+  render(<StoreContext.Provider value={createAppStore()}><LocalModels client={client} repo="/project" /></StoreContext.Provider>);
+  fireEvent.click(await screen.findByRole("button", { name: "Manage" }));
+  const rows = screen.getAllByLabelText("light") as HTMLInputElement[];
+  fireEvent.click(rows[1]);
+  fireEvent.click(screen.getAllByRole("button", { name: "Use" })[1]);
+  await waitFor(() => expect(rows[0].checked).toBe(false));
+  fireEvent.click(screen.getAllByRole("button", { name: "Use" })[0]);
+  await waitFor(() => expect(profiles[1].sizes).toEqual(["light"]));
+});
 
 it("downloads and starts a model through the runtime panel", async () => {
   let installed = false;
