@@ -141,7 +141,12 @@ def test_native_continue_resend(db, tmp_path, monkeypatch, scenario):
     monkeypatch.setattr(runner, "Client", Model)
     monkeypatch.setattr(agents, "_open_window", open_pane)
     monkeypatch.setattr(agents.tmux, "agent_panes", lambda: [])
-    monkeypatch.setattr(agents.tmux, "list_panes", lambda: {"%1": pane_alive})
+    def list_panes():
+        panes = agents.tmux.PaneSnapshot(agents.tmux.current_server())
+        panes["%1"] = pane_alive
+        return panes
+
+    monkeypatch.setattr(agents.tmux, "list_panes", list_panes)
     monkeypatch.setattr(agents.tmux, "window_alive", lambda *args, **kwargs: pane_alive)
     monkeypatch.setattr(agents.tmux, "mark_launched", lambda target: None)
 

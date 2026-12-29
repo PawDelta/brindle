@@ -901,6 +901,36 @@ def clear_credentials_block(db: DB, root_id: str) -> bool:
     return True
 
 
+def _has_checkout(db: DB, a: Agent) -> bool:
+    home = db.get_workspace(a.workspace_id)
+    return home is not None and os.path.isdir(home.path)
+
+
+def _pause_replaced(db: DB, chats: list[Agent]) -> None:
+    """Pause each of ``chats`` still recorded at work on a pane id that is now a newer
+    agent's (tmux reuses ids after a restart), so it is resumed like any paused one."""
+    for a in chats:
+        if (a.status in ("paused", "failed", "done") or not a.tmux_window or not agents.runs_process(a)
+                or not agents.same_server(a) or agents.owns_pane(db, a)):
+            continue
+        if any(p.agent == a.id and p.alive for p in tmux.agent_panes()):
+            continue        # it runs in another pane than the one recorded
+        agents.pause(db, a.id, stop_local_models=False)
+
+
+def _check_can_relaunch(db: DB, root_id: str, recovery_env: dict[str, str]) -> None:
+    """Refuse what a resume would refuse, before anything is merged for it."""
+    from brindle import identity_lock
+
+    if agents.preset_missing(db, root_id):
+        agents.resume(db, root_id, recovery_env=recovery_env)     # launches nothing: it stops the session
+        raise ServiceError("conflict", f"Session {root_id} was stopped: its permission preset is gone, "
+                           "so it can't be continued.", 409)
+    for a in agents.tree(db, root_id):
+        if a.status in ("paused", "failed"):
+            identity_lock.ensure(a)
+
+
 def continue_(db: DB, ws: Workspace, session_id: str | None = None, *,
               ask: bool = False) -> Continued | Conflict:
     """Pick up a paused session in ``ws``'s repo (``session_id``: one whose id
@@ -918,24 +948,33 @@ def continue_(db: DB, ws: Workspace, session_id: str | None = None, *,
         if match:
             session_switch.check_ready_to_resume(db, match.id)
 
+    _pause_replaced(db, ([match] if match else []) if session_id else
+                    [a for a in db.list_agents(ws.id) if a.parent_id is None and a.mode == "interactive"])
+    if match:
+        match = db.get_agent(match.id)
+
+    def running(a: Agent) -> bool:
+        return agents.is_alive(a) and agents.owns_pane(db, a)
+
     chats = (a for a in reversed(db.list_agents(ws.id))
              if a.mode == "interactive" and (not session_id or a.id.startswith(session_id))
              and not db.mark(a.id, sessions_mod.TRANSFERRED_TO)
-             and (agents.is_alive(a) or a.status == "failed"))
+             and (a.status == "failed" or running(a)))
     live = None if session_id else agents.find_running(db, ws, "supervisor")
-    if not live or db.mark(live.id, sessions_mod.TRANSFERRED_TO):
+    if not live or db.mark(live.id, sessions_mod.TRANSFERRED_TO) or not agents.owns_pane(db, live):
         live = next(chats, None)
     # A named session can be running in any of the repo's workspaces. Only a live
     # one that still owns its pane (tmux reuses ids after a restart): the rest are
     # paused()'s to resume.
     elsewhere = bool(not live and match and not db.mark(match.id, sessions_mod.TRANSFERRED_TO)
-                     and agents.is_alive(match) and agents.owns_pane(db, match))
+                     and running(match))
     if elsewhere:
         live = match
     live_needs_recovery = False
     if live:
         workers = agents.tree(db, live.id)
-        failed_workers = [a for a in workers if a.status == "failed"]
+        # One whose checkout is gone can't be relaunched: it mustn't keep this session "recovering".
+        failed_workers = [a for a in workers if a.status == "failed" and _has_checkout(db, a)]
         ap = db.get_autopilot(live.id)
         is_blocked = ap and ap.state == "blocked"
         if failed_workers or is_blocked or live.status == "failed":
@@ -945,18 +984,17 @@ def continue_(db: DB, ws: Workspace, session_id: str | None = None, *,
 
     if live and (live.id.startswith(session_id) if session_id else live_needs_recovery):
         session_switch.check_ready_to_resume(db, live.id)
+        _check_can_relaunch(db, live.id, recovery_env)
         home = db.get_workspace(live.workspace_id)
-        # A healthy chat must not have main merged under it: only one this resume relaunches
-        # (failed, or paused with its pane id now another's) gets it.
+        # A healthy chat must not have main merged under it: only a failed one is relaunched here.
         notes = []
-        if home and (live.status == "failed" or (live.status == "paused" and not agents.owns_pane(db, live))):
+        if home and live.status == "failed":
             notes += pull_main(db, home)
         resumed = agents.resume(db, live.id, recovery_env=recovery_env)
         clear_credentials_block(db, live.id)
         # A worker that fails to launch is only marked failed, so it isn't in ``resumed``.
-        # One whose checkout is gone can't be retried, so it isn't named.
-        failed = [a.id for a in agents.tree(db, live.id) if a.status == "failed"
-                  and (where := db.get_workspace(a.workspace_id)) and os.path.isdir(where.path)]
+        # One whose checkout is gone can't be relaunched, so it isn't named.
+        failed = [a.id for a in agents.tree(db, live.id) if a.status == "failed" and _has_checkout(db, a)]
         if failed:
             notes.append(Note(f"! Couldn't restart {', '.join(failed)}; "
                               f"run `brindle continue {live.id}` to try again.", "warn"))
@@ -979,6 +1017,7 @@ def continue_(db: DB, ws: Workspace, session_id: str | None = None, *,
     else:
         chosen = available[0]
     session_switch.check_ready_to_resume(db, chosen.root.id)
+    _check_can_relaunch(db, chosen.root.id, recovery_env)
     others = [s for s in available if s.root.id != chosen.root.id]
     notes = pause_transferred(db, ws)
     notes += pull_main(db, chosen.workspace)

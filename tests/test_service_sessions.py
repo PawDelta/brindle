@@ -8,7 +8,7 @@ import time
 import pytest
 from typer.testing import CliRunner
 
-from brindle import agents, cli, codemap, doctor, workspaces
+from brindle import agents, cli, codemap, doctor, identity_lock, workspaces
 from brindle.db import Agent
 from brindle.service import sessions as svc
 
@@ -194,11 +194,11 @@ def test_continue_command_attaches_to_the_sessions_own_workspace(db, repo, monke
     assert attached == [other.id]
 
 
-@pytest.mark.parametrize("checkout_gone, tones", [
-    (False, ["warn"]),
-    pytest.param(True, [], marks=pytest.mark.variant("A removed checkout can't be retried")),
+@pytest.mark.parametrize("checkout_gone, state, tones", [
+    (False, "recovered", ["warn"]),
+    pytest.param(True, "running", [], marks=pytest.mark.variant("A removed checkout can't be retried")),
 ])
-def test_continue_reports_a_worker_that_would_not_restart(db, repo, monkeypatch, checkout_gone, tones):
+def test_continue_reports_a_worker_that_would_not_restart(db, repo, monkeypatch, checkout_gone, state, tones):
     ws = workspaces.adopt_root(db, str(repo))
     other = workspaces.checkout_for_target(db, str(repo), "feat/elsewhere")
     add(db, other, "faraway")
@@ -218,33 +218,65 @@ def test_continue_reports_a_worker_that_would_not_restart(db, repo, monkeypatch,
     monkeypatch.setattr(agents, "_launch", launch)
     monkeypatch.setattr(agents, "send_message", lambda *a, **kw: None)
     got = svc.continue_(db, ws, "far")
-    assert got.state == "recovered" and got.restarted == 0
+    assert got.state == state and got.restarted == 0
     assert [n.tone for n in got.notes] == tones
 
 
-@pytest.mark.parametrize("pane_owner", [
-    "nearby",
-    pytest.param("newer", marks=pytest.mark.variant("A stale idle chat on a reused pane id isn't relaunched")),
-])
-def test_continue_does_not_merge_under_a_chat_it_will_not_relaunch(db, repo, monkeypatch, pane_owner):
+def test_continue_does_not_merge_under_a_healthy_chat_in_this_workspace(db, repo, monkeypatch):
     ws = workspaces.adopt_root(db, str(repo))
     add(db, ws, "nearby")
     pulled = []
     monkeypatch.setattr(agents, "is_alive", lambda a, panes=None: True)
-    monkeypatch.setattr(agents, "pane_owners", lambda db_, panes=None, **kw: {"%nearby": pane_owner})
+    monkeypatch.setattr(agents, "pane_owners", lambda db_, panes=None, **kw: {"%nearby": "nearby"})
     monkeypatch.setattr(agents, "resume", lambda *a, **kw: [])
     monkeypatch.setattr(svc, "pull_main", lambda db_, home: pulled.append(home.id) or [])
     svc.continue_(db, ws, "near")
     assert pulled == []
 
 
-def test_continue_merges_for_a_paused_chat_it_will_relaunch(db, repo, monkeypatch):
+@pytest.mark.parametrize("session_id", ["old", None])
+def test_continue_resumes_a_chat_whose_pane_id_was_reused(db, repo, monkeypatch, session_id):
     ws = workspaces.adopt_root(db, str(repo))
-    add(db, ws, "nearby", status="paused")
-    pulled = []
+    add(db, ws, "old", status="idle")
     monkeypatch.setattr(agents, "is_alive", lambda a, panes=None: True)
-    monkeypatch.setattr(agents, "pane_owners", lambda db_, panes=None, **kw: {"%nearby": "newer"})
+    monkeypatch.setattr(agents, "pane_owners", lambda db_, panes=None, **kw: {"%old": "newer"})
+    monkeypatch.setattr(svc.tmux, "agent_panes", lambda: [])
+    monkeypatch.setattr(agents, "pause", lambda db_, aid, **kw: db_.set_status(aid, "paused"))
+    monkeypatch.setattr(agents, "resume", lambda db_, rid, **kw: [db_.get_agent(rid)])
+    got = svc.continue_(db, ws, session_id)
+    assert got.state == "resumed" and got.root.id == "old"
+
+
+def test_a_worker_with_no_checkout_does_not_hide_paused_sessions(db, repo, monkeypatch):
+    ws = workspaces.adopt_root(db, str(repo))
+    add(db, ws, "live")
+    add(db, ws, "waiting", status="paused")
+    gone = workspaces.checkout_for_target(db, str(repo), "feat/gone")
+    db.add_agent(Agent("worker", gone.id, "developer", "claude", "live", "assign",
+                       "failed", "", None, time.time(), time.time()))
+    shutil.rmtree(gone.path)
+    monkeypatch.setattr(agents, "is_alive", lambda a, panes=None: a.id == "live")
+    monkeypatch.setattr(agents, "pane_owners", lambda db_, panes=None, **kw: {"%live": "live"})
+    monkeypatch.setattr(agents, "resume", lambda db_, rid, **kw: [db_.get_agent(rid)])
+    got = svc.continue_(db, ws)
+    assert got.state == "resumed" and got.root.id == "waiting"
+
+
+@pytest.mark.parametrize("refusal", ["preset", "identity"])
+def test_continue_merges_nothing_for_a_relaunch_that_is_refused(db, repo, monkeypatch, refusal):
+    ws = workspaces.adopt_root(db, str(repo))
+    add(db, ws, "held", status="paused")
+    pulled = []
+
+    def ensure(a, fresh=False):
+        if refusal == "identity":
+            raise agents.AgentError("another identity")
+
+    monkeypatch.setattr(agents, "is_alive", lambda a, panes=None: False)
+    monkeypatch.setattr(agents, "preset_missing", lambda db_, aid: refusal == "preset")
+    monkeypatch.setattr(identity_lock, "ensure", ensure)
     monkeypatch.setattr(agents, "resume", lambda *a, **kw: [])
     monkeypatch.setattr(svc, "pull_main", lambda db_, home: pulled.append(home.id) or [])
-    svc.continue_(db, ws, "near")
-    assert pulled == [ws.id]
+    with pytest.raises((svc.ServiceError, agents.AgentError)):
+        svc.continue_(db, ws, "held")
+    assert pulled == []
