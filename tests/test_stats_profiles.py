@@ -32,7 +32,7 @@ def test_merge_rate_rounds_and_cost_per_merged_branch(db):
     task(db, "a3", "developer", "medium", "removed_unmerged", rounds=2, output=900_000)   # not counted
     task(db, "b1", "developer-codex", "heavy", "removed_unmerged")
     task(db, "c1", "developer-slow", "light", "merged", output=1, ts=time.time() - 600)
-    db.add_history(ROOT, "merge", agent_id="c1", branch="feat/c1")
+    db.add_history(ROOT, "merge", agent_id="sup1", branch="feat/c1")   # the pipeline records its caller
     db.add_routing_decision(ROOT, task_id="t-live", agent_id="a4", weight="medium",
                             baseline_profile="developer", profile="developer", learned=False)   # unfinished
     stats = cost.report(db, ROOT).stats
