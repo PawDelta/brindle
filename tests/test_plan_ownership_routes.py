@@ -72,3 +72,27 @@ def test_board_build_route_answers_the_imported_plan_and_its_session(db, board):
     body = got.json()
     assert body["ownership"] == local["body"]["ownership"] and body["session"] == board.sessions[0]
     assert db.conn.execute("SELECT root_id FROM plans WHERE id=?", (body["plan_id"],)).fetchone()[0] == body["session"]
+
+
+def test_taken_plan_read_uses_library_history_instead_of_stale_local_versions(db, session, monkeypatch):
+    """Issue #858: once handed off (`taken`), routes_read omits stale local_versions so Library history wins."""
+    from brindle.daemon import routes_read
+
+    pid = written_plan(db, session[0])
+    with db.tx() as c:
+        c.execute("UPDATE plans SET library_doc_id='doc_taken' WHERE id=?", (pid,))
+        c.execute("INSERT INTO plan_shares (plan_id, doc_id, owner, remote_rev, local_rev)"
+                  " VALUES (?, 'doc_taken', 'u_author', 7, 1)", (pid,))
+        c.execute("DELETE FROM plan_versions WHERE plan_id=?", (pid,))
+        c.executemany("INSERT INTO plan_versions (plan_id, version, rev, state, asked_by, asked_at, library_rev)"
+                      " VALUES (?, ?, 1, ?, 'person', 1, ?)",
+                      [(pid, 5, "archived", 6), (pid, 6, "approved", 7)])
+    monkeypatch.setattr(routes_read, "own_scope", lambda repo: {"id": "u_author"})
+    [live] = routes_read._with_plan_repos(db, [{"doc_id": "doc_taken", "latest_version": 6}], None)
+    assert [v["version"] for v in live["local_versions"]] == [6, 5]
+
+    with db.tx() as c:
+        c.execute("UPDATE plans SET state='taken' WHERE id=?", (pid,))
+    [taken] = routes_read._with_plan_repos(db, [{"doc_id": "doc_taken", "latest_version": 7}], None)
+    assert taken["kind"] == "design"
+    assert "local_versions" not in taken

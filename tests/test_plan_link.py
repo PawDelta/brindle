@@ -801,3 +801,49 @@ def test_a_link_never_replaces_a_newer_version_the_library_has_not_got(db, sessi
     refused(po.CONFLICT, lambda: po.link_session(db, DOC, "other"))
     assert "Newer." in plans.get(db, pid)["markdown"] and plans.get(db, pid)["root_id"] == boss.id
     assert "POST" not in [method for method, _ in board.calls]
+
+
+def test_imported_and_adopted_plans_keep_library_approval_numbers(db, session, board, monkeypatch):
+    """Issue #858: imported/adopted copies keep the Library's approval number above 1 and full Library history."""
+    boss, _ = session
+    supervisor(db, boss, "other")
+    versions_v6 = [
+        {"version": 1, "rev": 1, "state": "archived"},
+        {"version": 6, "rev": 3, "state": "approved"},
+    ]
+    view_v6 = {**VIEW, "rev": 3, "versions": versions_v6, "latest_version": 6}
+    pid = po.import_plan(db, DOC, view_v6, ownership("build"), root_id=boss.id)
+    assert db.latest_plan_version(pid)["version"] == 6
+    built = db.conn.execute(
+        "SELECT version FROM plan_history_events WHERE plan_id=? AND kind='built'", (pid,)).fetchone()
+    assert built["version"] == 6
+
+    monkeypatch.setattr(routes_read, "own_scope", lambda repo: {"id": "u_priya"})
+    [listed] = routes_read._with_plan_repos(db, [{"doc_id": DOC, "latest_version": 6}], None)
+    assert listed["kind"] == "design"
+    assert "local_versions" not in listed
+
+    versions_v8 = [*versions_v6, {"version": 8, "rev": 4, "state": "approved"}]
+    board.rev = 4
+    real = po._read_design
+    monkeypatch.setattr(po, "_read_design", lambda *a, **kw: {**real(*a, **kw), "versions": versions_v8,
+                                                                "latest_version": 8,
+                                                                "markdown": VIEW["markdown"] + "\n\nRevised."})
+    po.link_session(db, DOC, "other")
+    saved = [(v["version"], v["state"], v["library_rev"]) for v in db.plan_versions(pid)]
+    assert saved == [(6, "archived", 3), (8, "building", 4)]
+
+    # A newer Library freeze on an imported copy keeps the Library's approval number.
+    import json
+
+    versions_v10 = [*versions_v8, {"version": 10, "rev": 5, "state": "asking"}]
+    cur = plan_docs.revision(db, pid, 2)
+    with db.tx() as c:
+        c.execute("UPDATE plans SET state='open', rev=3 WHERE id=?", (pid,))
+        c.execute("UPDATE plan_shares SET remote_rev=5, local_rev=3, review=? WHERE plan_id=?",
+                  (json.dumps({"draft": {"frozen": 5}, "versions": versions_v10}), pid))
+        plan_docs.insert_revision(c, pid, 3, cur["author"], cur["source"], cur["lede"], cur["sections"],
+                                  cur["markdown"], cur["decisions"], cur["split"], cur["ask"], [], time.time(),
+                                  title=cur.get("title"))
+    assert plans.record_library_freeze(db, pid, plan_docs.PERSON) == "asked"
+    assert db.latest_plan_version(pid)["version"] == 10

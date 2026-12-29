@@ -170,6 +170,26 @@ it("shows the active approval number and keeps earlier versions archived, newest
   expect(versionLine(local, { design: { latest_version: 7, versions: [] } })).toEqual({
     latest: 6, newerPending: false, archived: [{ version: 5, rev: 6, state: "archived" }],
   });
+  // A handed-off copy uses the Library's newer approval and history instead of stale local versions.
+  const handedOff: DesignRecord = {
+    design: {
+      latest_version: 7,
+      versions: [
+        { version: 5, rev: 6, state: "archived" },
+        { version: 6, rev: 7, state: "archived" },
+        { version: 7, rev: 8, state: "approved" },
+      ],
+      ownership: { author: { id: "u_author" }, owner: { id: "u_teammate" }, can: {} },
+    },
+  };
+  expect(versionLine(local, handedOff)).toEqual({
+    latest: 7,
+    newerPending: false,
+    archived: [
+      { version: 6, rev: 7, state: "archived" },
+      { version: 5, rev: 6, state: "archived" },
+    ],
+  });
 });
 
 it("the sidebar groups folders by the repo each was made for, newest first, and folders of an unknown repo by their scope", () => {

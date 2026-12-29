@@ -1562,7 +1562,7 @@ def _local_plan_drafts(db: DB, session: str | None, listed: set | None, shared_c
 def _with_plan_repos(db: DB, docs: list[dict], repo: str | None) -> list[dict]:
     """Place saved plans in the Library with their repo, linked local approval and archive numbers,
     a never-shared one's build phase and any delete action, omitting empty closed drafts."""
-    from brindle import identity_lock, plans
+    from brindle import identity_lock, plan_ownership, plans
     from brindle.pro import shared_docs
 
     if not docs:
@@ -1571,7 +1571,7 @@ def _with_plan_repos(db: DB, docs: list[dict], repo: str | None) -> list[dict]:
                if isinstance(s := d.get("source"), dict) and s.get("kind") == "goal"
                and isinstance(s.get("ref"), str) and isinstance(s.get("session"), str)}
     rows = db.conn.execute(
-        "SELECT p.id, p.root_id, p.state, p.rev, v.repo_root, s.doc_id AS shared_id, s.owner, s.access_refused,"
+        "SELECT p.id, p.root_id, p.state, p.rev, p.origin, v.repo_root, s.doc_id AS shared_id, s.owner, s.access_refused,"
         " p.library_doc_id, p.rev>0 AND a.id IS NULL AS retained,"
         " (SELECT json_group_array(json_object('version', version, 'rev', rev))"
         " FROM plan_versions WHERE plan_id=p.id) AS local_versions,"
@@ -1624,7 +1624,7 @@ def _with_plan_repos(db: DB, docs: list[dict], repo: str | None) -> list[dict]:
                 # A list response can omit the grants _designs_marked looks for. Open
                 # the plan reader even before the separate design detail read arrives.
                 d["kind"] = "design"
-                if row["local_versions"] != "[]":
+                if row["origin"] is None and row["state"] != plan_ownership.TAKEN and row["local_versions"] != "[]":
                     d["local_versions"] = sorted(json.loads(row["local_versions"]), key=lambda v: v["version"], reverse=True)
             if row["shared_id"] is None and row["phase"] in (plans.V_BUILDING, plans.V_SHIPPED):
                 d["plan_phase"] = row["phase"]

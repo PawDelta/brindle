@@ -2928,10 +2928,11 @@ def record_library_freeze(db: DB, plan_id: str, asked_by: str, *, now: float | N
 
     at = time.time() if now is None else now
     with db.tx() as c:
-        p = c.execute("SELECT id, root_id, rev, state FROM plans WHERE id=?", (plan_id,)).fetchone()
+        p = c.execute("SELECT id, root_id, rev, state, origin FROM plans WHERE id=?", (plan_id,)).fetchone()
         share = c.execute("SELECT remote_rev, local_rev, review FROM plan_shares WHERE plan_id=? AND doc_id IS NOT NULL",
                           (plan_id,)).fetchone()
-        draft = json.loads(share["review"] or "{}").get("draft") if share is not None else None
+        review = json.loads(share["review"] or "{}") if share is not None else {}
+        draft = review.get("draft")
         if p is None or p["state"] != "open" or not isinstance(draft, dict):
             return None
         frozen, latest = draft.get("frozen"), _latest_version(c, plan_id)
@@ -2955,7 +2956,12 @@ def record_library_freeze(db: DB, plan_id: str, asked_by: str, *, now: float | N
             # which is who last wrote the text: a person asking on a teammate's words is the person.
             froze = c.execute("SELECT actor FROM plan_history_events WHERE plan_id=? AND event_key=?",
                               (plan_id, f"freeze:{frozen}")).fetchone()
-            _insert_ask(c, plan_id, _next_version(c, plan_id), p["rev"],
+            version = _next_version(c, plan_id)
+            if p["origin"] is not None:
+                from brindle.pro import shared_docs
+
+                version = max(version, shared_docs.approval_number(review.get("versions"), frozen) or 0)
+            _insert_ask(c, plan_id, version, p["rev"],
                         froze["actor"] if froze else asked_by, at, frozen)
             outcome = "asked"
     bus.publish_agent(db, "visual.plan_changed", p["root_id"], visual=plan_id, rev=p["rev"])
