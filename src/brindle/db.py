@@ -1520,6 +1520,14 @@ CREATE TABLE IF NOT EXISTS visual_person_turns (
     root_id TEXT PRIMARY KEY REFERENCES agents(id) ON DELETE CASCADE,
     turn INTEGER NOT NULL
 );
+-- v0.6.24 still expects this table when sharing the database.
+CREATE TABLE IF NOT EXISTS person_model_grants (
+    root_id TEXT NOT NULL REFERENCES agents(id) ON DELETE CASCADE,
+    profile TEXT NOT NULL,
+    words TEXT NOT NULL,
+    said_at REAL NOT NULL,
+    PRIMARY KEY (root_id, profile)
+);
 """ + _REPO_MODEL_GRANTS_SCHEMA + """
 CREATE TABLE IF NOT EXISTS agent_milestone_profiles (
     root_id TEXT NOT NULL REFERENCES agents(id) ON DELETE CASCADE,
@@ -3574,12 +3582,9 @@ class DB:
 
     def _migrate(self) -> None:
         """Bring databases created by older versions up to the current schema."""
-        if (self._has_schema_object("person_model_grants")
-                or "owner" not in {r["name"] for r in self.conn.execute("PRAGMA table_info(repo_model_grants)")}):
+        if "owner" not in {r["name"] for r in self.conn.execute("PRAGMA table_info(repo_model_grants)")}:
             with self.tx() as c:
-                # Neither legacy table verified an owner at input time. Even
-                # the session's recorded identity can change during adoption.
-                c.execute("DROP TABLE IF EXISTS person_model_grants")
+                # Owner-less grants cannot be attributed to a verified owner.
                 if "owner" not in {r["name"] for r in c.execute("PRAGMA table_info(repo_model_grants)")}:
                     c.execute("DROP TABLE IF EXISTS repo_model_grants")
                     c.execute(_REPO_MODEL_GRANTS_SCHEMA)
