@@ -46,10 +46,9 @@ _GRANT_TAIL = re.compile(
 _MODEL_QUALIFIERS = re.compile(r"\A(?:\s+(?:model|\d+(?:\.\d+)*)(?![\w-]|\.\w))+", re.I)
 # A question that only asks. A request worded as one ("can you stop", "why not drop") is not, and neither
 # is one with a second clause.
-_AUXILIARY = r"(?:did|does|is|are|was|were|has|have|had)(?:n['’]?t)?"
 _QUESTION = re.compile(
-    _LEAD + r"(?:(?:why|how|what|when|where|which|who)(?:['’]s)?\s+(?:" + _AUXILIARY + r"|do(?!n))|"
-    r"(?:did|does|is|are|was|were|has)(?:n['’]?t)?|(?:do|have|should)\s+(?:we|you|i|they))\b[^,;:\n]*[?？]", re.I)
+    _LEAD + r"(?:(?:why|how|what|when|where|which|who)(?!(?:['’]s)?\s+(?:about|if|not|don['’]?t)\b)|"
+    r"(?:did|does|is|are|was|were|has)(?:n['’]?t)?|(?:do|have|should)\s+(?:we|you|i|they))\b[^,;:]*[?？]", re.I)
 _DEFAULTS = re.compile(_LEAD + r"(?:(?:use|go\s+back\s+to)\s+(?:the\s+)?(?:defaults|default\s+models?)|"
                        r"let\s+brindle\s+(?:choose|pick|decide)(?:\s+(?:the\s+)?models?)?)"
                        r"(?:\s+(?:again|from\s+now\s+on))?(?:,?\s+please)?\s*[.!]*", re.I)
@@ -137,12 +136,15 @@ def _withdrawals(sentence: str) -> set[str]:
     if _QUESTION.fullmatch(sentence):
         return set()
     sentence = _DOUBLE_NEGATION.sub(" ", sentence)
-    start = 0
-    if not _WITHDRAW.search(_CONTRAST.sub(" ", sentence)):
-        contrast = _CONTRAST.search(sentence)
-        if not contrast:
-            return set()
+    contrast = _CONTRAST.search(sentence)
+    negated = _WITHDRAW.search(_CONTRAST.sub(" ", sentence))
+    # "Use Sonnet rather than Opus, ..." chose Sonnet, whatever follows: only the later models go.
+    if contrast and (not negated or _grants(sentence[:contrast.start()].rstrip(" ,"))):
         start = contrast.end()
+    elif negated:
+        start = 0
+    else:
+        return set()
     return {profile for mention in _model_mention().finditer(sentence, start) for profile in _mentioned(mention)}
 
 
@@ -152,12 +154,13 @@ def _instructions(text: str) -> dict[str, bool]:
     for part in _SENTENCE.split(visual_offers._QUOTED.sub(_mask_quote, text)):
         # The grant keeps the mask (\0) of a quote: whatever was quoted may have scoped it.
         sentence = part.strip(" \t\r\0")
+        # A defaults command counts on its own line, whatever the lines around it say.
+        if any(_DEFAULTS.fullmatch(line.strip(" \t\r\0")) for line in sentence.split("\n")):
+            choices = {profile: False for models in _model_labels().values() for profile in models}
         if granted := _grants(part.strip(" \t\r")):
             choices.update(dict.fromkeys(granted, True))
         elif _model_mention().search(sentence):
             choices.update(dict.fromkeys(_withdrawals(sentence), False))
-        elif any(_DEFAULTS.fullmatch(line.strip(" \t\r\0")) for line in sentence.split("\n")):
-            choices = {profile: False for models in _model_labels().values() for profile in models}
     return choices
 
 
