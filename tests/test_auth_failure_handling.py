@@ -404,6 +404,13 @@ def test_cli_credential_replacement_lifts_refusal_in_its_own_home(brindle_home, 
     os.utime(second / ".credentials.json", (101, 101))
     assert provider_health.check("claude", installed=False, config_home=str(first), now=101).state == provider_health.REFUSED
     assert provider_health.check("claude", installed=False, config_home=str(second), now=101).ok
+    # The same settings, but the pane's own home is elsewhere (a company identity's): not this refusal's.
+    provider_health.record_credentials_refused(
+        "claude", config_home=str(first), now=101,
+        base=provider_health.credential_route("claude", None, None, str(first)))
+    elsewhere = provider_health.credential_home("claude", {}, str(tmp_path / "company"))
+    assert provider_health.check("claude", installed=False, config_home=str(first), now=101,
+                                 credential=lambda: ({}, None, {}, elsewhere)).ok
 
 
 def test_picker_login_clears_only_the_completed_home(brindle_home, tmp_path, monkeypatch):

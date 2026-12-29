@@ -461,9 +461,11 @@ def _applying_refusals(provider: str, env, auth, config_home, credential) -> dic
         except Exception:  # noqa: BLE001 - unknown is not a different credential
             log.debug("brindle: couldn't resolve %s's credential", provider, exc_info=True)
     # Each hash also as it was made before OpenCode's data folder was part of the home.
-    legacy = _config_home(provider, env or {}, config_home)
-    bases = {credential_route(provider, env, auth, config_home, home=h) for h in (None, legacy)}
-    routes = {credential_route(provider, env, auth, config_home, keys, h) for h in (home, legacy)} if home else None
+    bases = {credential_route(provider, env, auth, config_home, home=h)
+             for h in (None, _config_home(provider, env or {}, config_home))}
+    # A resolved launch's older hash is of its own config home (every other provider's whole home).
+    routes = {credential_route(provider, env, auth, config_home, keys, h)
+              for h in (home, home.partition("\0")[0])} if home else None
 
     def applies(at: str, record) -> bool:
         recorded = record.get("base") if isinstance(record, dict) else None
