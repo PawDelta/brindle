@@ -2430,7 +2430,7 @@ function DesignDocBody({ source, author, teammate: receivedTeammate, plan: recei
           ) : plan.state === "approved" ? (
             <PlanFooterRow stacked={asBuiltWaits} status={
               <div role="status" className={planFooterStatusClass} data-testid="plan-next" data-state={unbuilt ? "as-built" : "approved"}>
-                <span className="text-[13px] text-ink">{asBuiltWaits ? "The plan was updated to match the code." : unbuilt ? nothingToBuild : "Follow the work in the session."}</span>
+                <span className="text-[13px] text-ink">{asBuiltWaits ? "An update to match the code is waiting for your approval." : unbuilt ? nothingToBuild : "Follow the work in the session."}</span>
               </div>
             }>
               {asBuiltActions}
