@@ -667,9 +667,18 @@ _PERSON_ONLY = re.compile(r"""\b(?:
 # "Format it?") can ask leave in more ways than could be listed, so it isn't one.
 _CHOICE = re.compile(r"\W*(?:(?:at|by|for|from|in|on|to|under|with)\s+)?(?:which|what|where|how)\b"
                      r"(?!\s+(?:about|if)\b)", re.I)
-# ... unless a yes-or-no question follows in the same sentence: "Which is full, and should I format it?"
-_YES_NO_TOO = re.compile(r"(?:[,;:(–—]|\s-|\b(?:and|or|so|then)\b)\s*(?:(?:and|or|so|then|also|now|still|maybe|perhaps)\s+)*"
-                         r"(?:should|shall|may|might|can|could|will|would|is|are|do|does|did|have|has)\b", re.I)
+# ... unless a yes-or-no question comes with it, with or without its question mark: a clause that
+# starts with one of these verbs ("Which is full, and should I format it?").
+_VERB_FIRST = (r"\s*(?:(?:and|or|so|then|also|now|still|maybe|perhaps|please)\s+)*"
+               r"(?:should|shall|may|might|must|can|could|will|would|am|is|are|was|were|do|does|did|have|has)(?:n['’]t)?\b")
+_CLAUSE = r"(?:[^\w\s'’]|\b(?:and|or|so|then)\b)"
+_YES_NO_TOO = re.compile(_CLAUSE + _VERB_FIRST, re.I)
+# Outside a question a clause can start so and ask nothing ("SQLite: is one file"), unless its subject follows.
+_YES_NO = re.compile(rf"^\W*{_VERB_FIRST}|{_CLAUSE}{_VERB_FIRST}\s+(?:I|we|you|it|this|that|they)\b"
+                     r"|\b(?:want|like)\s+me\s+to\b", re.I)
+# An answer that gives leave, whatever the question looked like: no Which, What, Where or How is answered so.
+_ASSENT = re.compile(r"^\W*(?:ok(?:ay)?|sure|fine)\b|\b(?:yes|yep|yeah|yup|go\s+ahead|do\s+it|please\s+do|approved?|"
+                     r"confirm(?:ed)?|proceed)\b", re.I)
 
 
 def is_choice(question: str) -> bool:
@@ -678,7 +687,10 @@ def is_choice(question: str) -> bool:
     names nothing destructive, outward-facing or security-related. No earlier
     answer settles any other."""
     for n, sentence in enumerate(re.split(r"(?<=[.?!])\s+|\n+", question.strip())):
-        if (n == 0 or "?" in sentence) and (not _CHOICE.match(sentence) or _YES_NO_TOO.search(sentence)):
+        if n == 0 or "?" in sentence:
+            if not _CHOICE.match(sentence) or _YES_NO_TOO.search(sentence):
+                return False
+        elif _YES_NO.search(sentence):
             return False
     return not _PERSON_ONLY.search(question)
 
@@ -687,15 +699,16 @@ def remember_answer(db: DB, repo_key: str, question: str, answer: str, *, sessio
                     choice: bool = False, reported: bool = False) -> None:
     """Keep the person's ``answer`` to ``question`` for ``repo_key``, secrets
     redacted. ``choice``: the asker declared it only a preference or a fact;
-    any other answer may be leave for one action, so it is never reused.
+    any other answer, or one that says yes, may be leave for one action, so it
+    is never reused.
     ``reported``: the words are the agent's account of the answer."""
     from brindle import kb, signin_pause
 
     safe = [kb._safe_text(text) for text in (question, answer)]
     if all(safe):
         owner = signin_pause.recorded_identity(session) if session else None
-        if owner is None and signin_pause._read_state() is None:
-            choice = False    # whose it is can't be told
+        if _ASSENT.search(answer) or (owner is None and signin_pause._read_state() is None):
+            choice = False    # leave for an action, or whose it is can't be told
         # The answer is kept in the same step that settles its question.
         with (nullcontext(db.conn) if db.conn.in_transaction else db.tx()) as c:
             _write(c, repo_key, ANSWER, {"question": safe[0][:ANSWER_CHARS], "answer": safe[1][:ANSWER_CHARS],

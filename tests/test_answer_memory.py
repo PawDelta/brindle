@@ -124,30 +124,35 @@ LEAVE = [   # asking leave wrongly declared a choice, for an action the word scr
     ("Do you still want me to format the scratch volume?", "an adverb before 'want me to'"),
     ("Which volume is full?\nFormat it?", "leave asked after a question that is a choice"),
     ("Which volume is full, and should I format it?", "leave asked in the same sentence as a choice"),
+    ("Which volume is full? Should I format the scratch volume", "leave asked later without a question mark"),
+    ("Which volume is full? It is nearly out of space, so can I format it", "the same, inside a sentence"),
 ]
+SPARE = "The one on the spare disk"   # says nothing of leave, so only the question can be what is screened
 
 
-@pytest.mark.parametrize("first, asked, second, choice", [
-    pytest.param(HOLDS, [True], DELETE, True,
+@pytest.mark.parametrize("first, asked, second, choice, said", [
+    pytest.param(HOLDS, [True], DELETE, True, SPARE,
                  marks=pytest.mark.variant("a related answer must not stand in for leave to delete")),
-    pytest.param(DELETE, [True], HOLDS, True,
+    pytest.param(DELETE, [True], HOLDS, True, SPARE,
                  marks=pytest.mark.variant("a yes to one action must not be handed on as an answer")),
-    *(pytest.param(text, [True], text, True, marks=pytest.mark.variant(why)) for text, why in LEAVE),
-    pytest.param(FORMAT, [True], FORMAT, False,
+    *(pytest.param(text, [True], text, True, SPARE, marks=pytest.mark.variant(why)) for text, why in LEAVE),
+    pytest.param(FORMAT, [True], FORMAT, True, "The spare one. Yes, go ahead",
+                 marks=pytest.mark.variant("leave no reading of the question shows, but the answer gives")),
+    pytest.param(FORMAT, [True], FORMAT, False, SPARE,
                  marks=pytest.mark.variant("an unlisted action, undeclared now: reuse must be opted into")),
-    pytest.param(FORMAT, [False], FORMAT, True,
+    pytest.param(FORMAT, [False], FORMAT, True, SPARE,
                  marks=pytest.mark.variant("an unlisted action, undeclared when answered")),
-    pytest.param(FORMAT, [True, False], FORMAT, True,
+    pytest.param(FORMAT, [True, False], FORMAT, True, SPARE,
                  marks=pytest.mark.variant("asked again undeclared while open: the open card must take that on")),
-    pytest.param(FORMAT, [False, True], FORMAT, True,
+    pytest.param(FORMAT, [False, True], FORMAT, True, SPARE,
                  marks=pytest.mark.variant("a repeat must not make an undeclared open card reusable")),
 ])
-def test_an_earlier_answer_never_authorizes_an_action(db, repo, session, first, asked, second, choice):
+def test_an_earlier_answer_never_authorizes_an_action(db, repo, session, first, asked, second, choice, said):
     boss = session("boss")
     for declared in asked:
         mcp_server.need_user(first, choice=declared)
     [card] = cards(db, repo, boss)
-    inbox.answer_question(db, boss.id, "Yes", card.request_id)
+    inbox.answer_question(db, boss.id, said, card.request_id)
 
     assert mcp_server.need_user(second, choice=choice).startswith("Noted")
     assert [c.detail for c in cards(db, repo, boss)] == [second]
