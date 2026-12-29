@@ -140,6 +140,7 @@ def returned_plan(db, session, monkeypatch):
     return SimpleNamespace(id=pid, reads=reads, answers=answers)
 
 
+@pytest.mark.variant("After ownership returns, adopting version 8 must not let local versions 8 and 6 hide Library version 7")
 def test_a_returned_plan_lists_the_versions_approved_while_it_was_away(db, returned_plan):
     """Issue #858: the local 6 masked 8, and once the plan's build adopted 8 the local 8, 6 still hid 7."""
     from brindle.daemon import routes_read
