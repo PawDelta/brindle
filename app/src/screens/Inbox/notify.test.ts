@@ -7,6 +7,29 @@ import { READY_TITLE, tauriSink, watchInbox } from "./notify";
 
 beforeEach(() => localStorage.clear());
 
+it("only stopped work notifies, with the question or reason for a pause or wait", () => {
+  const store = createAppStore();
+  const notices = new Map<string | undefined, string>();
+  const stop = watchInbox(store, { notify: (_, body, _link, session) => notices.set(session, body), count: () => {} });
+  const snapshot = (...inbox: InboxItemDTO[]) => store.dispatch({ type: "snapshot", workspaces: [], inbox });
+  const item = (kind: string): InboxItemDTO => ({ kind, reason: kind, root_id: kind, agent_id: kind });
+  const ready = { ...item("visual"), visual_id: "v1", reason: "visual is ready" };
+  snapshot();
+  snapshot(ready, item("doc"), item("signed_off"), item("plan_approved"), item("unknown"),
+    item("access_requested"), item("job_incident"),
+    { ...item("question"), detail: "Which branch?" },
+    { ...item("paused"), detail: "Budget reached" },
+    { ...item("waiting"), detail: "Choose a target" });
+  expect.soft([...notices.keys()]).toEqual(["access_requested", "job_incident", "question", "paused", "waiting"]);
+  expect.soft(notices.get("question")).toContain("Which branch?");
+  expect.soft(notices.get("paused")).toContain("Budget reached");
+  expect.soft(notices.get("waiting")).toContain("Choose a target");
+  notices.clear();
+  snapshot({ ...ready, reason: "asks you to choose", visual_rev: 2 });
+  expect([...notices.keys()]).toEqual(["visual"]);
+  stop();
+});
+
 it("keeps an outstanding approval quiet when the feed gains one", () => {
   const store = createAppStore();
   const notify = vi.fn();
@@ -517,7 +540,7 @@ it.each<InboxItemDTO>([
   stop();
 });
 
-it("announces only a PR's opening and its new failure through CI, dismissal, and a push", () => {
+it("announces only a PR's new failure through CI, dismissal, and a push", () => {
   let store = createAppStore();
   const notify = vi.fn();
   const sink = { notify, count: () => {} };
@@ -533,15 +556,15 @@ it("announces only a PR's opening and its new failure through CI, dismissal, and
   const stop = watchInbox(store, sink);
   snapshot();
   snapshot(opened);
-  expect(notify).toHaveBeenCalledTimes(1);
+  expect(notify).toHaveBeenCalledTimes(0);
   snapshot({ ...opened, checks_state: "running" });
   snapshot({ ...opened, checks_state: "failed" }); // A worker is still busy.
-  expect(notify).toHaveBeenCalledTimes(1);
+  expect(notify).toHaveBeenCalledTimes(0);
   snapshot(failed); // Idle, so the failure surfaces.
-  expect(notify).toHaveBeenCalledTimes(2);
+  expect(notify).toHaveBeenCalledTimes(1);
   snapshot(); // The person dismisses the failure card.
   snapshot({ ...opened, checks_state: "failed" }); // A worker picks it up again.
-  expect(notify).toHaveBeenCalledTimes(2);
+  expect(notify).toHaveBeenCalledTimes(1);
 
   snapshot(); // The push is visible locally before the PR lookup catches up.
   stop();
@@ -550,7 +573,7 @@ it("announces only a PR's opening and its new failure through CI, dismissal, and
   snapshot();
   snapshot({ ...opened, checks_state: "running" });
   snapshot({ ...opened, checks_state: "passed" });
-  expect(notify).toHaveBeenCalledTimes(2);
+  expect(notify).toHaveBeenCalledTimes(1);
   stopRelaunched();
 });
 
@@ -571,51 +594,25 @@ it("announces a new failure after passing and ignores changes within a failed ru
   // The same session can open another PR without an intervening empty poll.
   const next = { ...opened, url: "https://github.com/o/r/pull/409" };
   snapshot(next);
-  expect(notify).toHaveBeenCalledTimes(1);
+  expect(notify).toHaveBeenCalledTimes(0);
   snapshot();
   snapshot({ ...next });
-  expect(notify).toHaveBeenCalledTimes(1);
+  expect(notify).toHaveBeenCalledTimes(0);
 
   const failed = { ...next, kind: "pr_failed", detail: "test failed" };
   snapshot(failed);
-  expect(notify).toHaveBeenCalledTimes(2);
+  expect(notify).toHaveBeenCalledTimes(1);
   snapshot(next);
   snapshot();
   snapshot({ ...failed });
   snapshot(next);
-  expect(notify).toHaveBeenCalledTimes(2);
+  expect(notify).toHaveBeenCalledTimes(1);
   snapshot({ ...failed, detail: "lint failed", pr_head_sha: "def" });
-  expect(notify).toHaveBeenCalledTimes(2);
+  expect(notify).toHaveBeenCalledTimes(1);
   snapshot({ ...next, checks_state: "passed" });
   snapshot(failed);
-  expect(notify).toHaveBeenCalledTimes(3);
+  expect(notify).toHaveBeenCalledTimes(2);
   stop();
-});
-
-it("remembers an open PR after hundreds of later openings and a relaunch", () => {
-  let store = createAppStore();
-  const notify = vi.fn();
-  const sink = { notify, count: () => {} };
-  const snapshot = (...inbox: InboxItemDTO[]) => store.dispatch({ type: "snapshot", workspaces: [], inbox });
-  const opened: InboxItemDTO = { kind: "pr_opened", reason: "PR opened", url: "https://github.com/o/r/pull/1" };
-  const later = Array.from({ length: 501 }, (_, index) => ({ ...opened, url: `https://github.com/o/r/pull/${index + 2}` }));
-  const stop = watchInbox(store, sink);
-  snapshot();
-  snapshot(opened);
-  snapshot(opened, ...later);
-  expect(notify).toHaveBeenCalledTimes(later.length + 1);
-
-  const running: InboxItemDTO = { ...opened, checks_state: "running" };
-  snapshot(running, ...later);
-  expect(notify).toHaveBeenCalledTimes(later.length + 1);
-  stop();
-
-  store = createAppStore();
-  const stopRelaunched = watchInbox(store, sink);
-  snapshot(...later); // The first PR's card is temporarily absent on launch.
-  snapshot(running, ...later);
-  expect(notify).toHaveBeenCalledTimes(later.length + 1);
-  stopRelaunched();
 });
 
 it.each([false, true])("remembers a PR failure hidden at launch (legacy history: %s)", (legacy) => {

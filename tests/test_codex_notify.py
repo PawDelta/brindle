@@ -120,6 +120,33 @@ def test_real_codex_footer_allows_placeholder_but_protects_grey_input(db, ws, mo
     assert db.pending_count("c1") == 0
 
 
+def test_sweep_delivers_after_midturn_draft(db, ws, monkeypatch):
+    from brindle import cull
+
+    codex_agent(db, ws)
+    message = db.enqueue("c1", "next step please", None)
+    screen = [CODEX_EMPTY_PANE.replace("\x1b[2mAsk Codex to do anything\x1b[0m", "half a request")]
+    pasted = []
+    panes = tmux.PaneSnapshot(tmux.current_server())
+    panes["@0"] = True
+    monkeypatch.setattr(tmux, "list_panes", lambda *a, **k: panes)
+    monkeypatch.setattr(tmux, "capture", lambda *a, **k: screen[0])
+    monkeypatch.setattr(tmux, "pane_input", lambda *a, **k: None)
+    monkeypatch.setattr(tmux, "paste", lambda target, body, **k: pasted.append(body))
+    now = time.time() + 600
+
+    assert not agents.deliver_through(db, "c1", message)
+    cull.sweep(db, now=now)
+    assert not pasted and db.pending_count("c1") == 1
+    assert db.get_agent("c1").status == "processing"
+    screen[0] = CODEX_EMPTY_PANE
+    cull.sweep(db, now=now)
+    assert pasted == ["next step please"]
+    assert db.pending_count("c1") == 0
+    cull.sweep(db, now=now)
+    assert len(pasted) == 1
+
+
 # Real Codex 0.171 rows (capture-pane -p -J -e): the status line at 80, 49 and
 # 34 columns, where it wraps. Codex colours it, never a draft.
 MODEL = "  \x1b[38;2;246;226;183mGPT-6.3-Astra default\x1b[39m · \x1b[38;2;171;223;167m"

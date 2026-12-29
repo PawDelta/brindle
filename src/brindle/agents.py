@@ -5634,7 +5634,8 @@ def _hand_over(db: DB, agent: Agent, message_id: int, text: str, sender_id: str 
     reconcile(db, agent)
     if db.message_delivered(message_id):
         return "delivered"  # the idle correction above already flushed it
-    return "delivered" if flush(db, agent.id) else "queued"
+    flush(db, agent.id)  # May deliver only an older message.
+    return "delivered" if db.message_delivered(message_id) else "queued"
 
 
 def reconcile(db: DB, agent: Agent, samples: int = 2, gap: float = 0.7) -> Agent:
