@@ -167,7 +167,7 @@ def test_visual_answer_with_attachment_supersedes_earlier_answer(db, repo, monke
 
 
 @pytest.mark.parametrize("provider", [
-    "native",
+    pytest.param("native", marks=pytest.mark.variant("attachment completeness survives the native inbox queue")),
     pytest.param("claude", marks=pytest.mark.variant("the CLI prompt hook also sees materialized references")),
 ])
 def test_chat_answer_with_attachment_only_supersedes(db, repo, monkeypatch, session, judge, provider):
@@ -204,7 +204,7 @@ def test_native_answer_without_completeness_only_supersedes(db, repo, session):
 
 
 @pytest.mark.parametrize("how", [
-    "menu",
+    pytest.param("menu", marks=pytest.mark.variant("a pane menu must settle the legacy question it binds to")),
     pytest.param("visual", marks=pytest.mark.variant("an older visual binds through its stored timestamp")),
 ])
 def test_a_legacy_long_question_settles_through_its_choice(db, repo, monkeypatch, session, how):
