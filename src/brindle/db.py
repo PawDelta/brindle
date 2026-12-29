@@ -2030,6 +2030,7 @@ CREATE TABLE IF NOT EXISTS live_docs (
     relay_version BLOB,            -- a Loro version vector; NULL until the first join
     seed TEXT,                     -- JSON {section: text}, until the first join
     seed_version BLOB,             -- the replica's version once seeded (who changed what since), likewise
+    sent_version BLOB,             -- the replica's version as last sent: the relay may hold it, acknowledged or not
     updated_at REAL NOT NULL
 );
 -- Replica numbers the relay issued to this account for a doc: the replica's
@@ -3744,6 +3745,8 @@ class DB:
             self.conn.execute("ALTER TABLE plan_shares ADD COLUMN reviewers_at_draft TEXT")
         if "supervisor_peer" not in {r["name"] for r in self.conn.execute("PRAGMA table_info(plan_drafts)")}:
             self.conn.execute("ALTER TABLE plan_drafts ADD COLUMN supervisor_peer INTEGER")
+        if "sent_version" not in {r["name"] for r in self.conn.execute("PRAGMA table_info(live_docs)")}:
+            self.conn.execute("ALTER TABLE live_docs ADD COLUMN sent_version BLOB")
         review_cols = {r["name"] for r in self.conn.execute("PRAGMA table_info(reviews)")}
         for col, kind in (("review_slot", "TEXT"), ("reviewer_created_at", "REAL")):
             if col not in review_cols:
