@@ -533,19 +533,18 @@ def _explicit_key(agent: Agent, repo_root: str, profile) -> tuple[str, str] | No
     "environment", or "stored" for ``auth: api_key`` with neither). Never the
     value. A stored key an ``auto`` profile picks up isn't looked for: the
     Inbox is read in the background, which must not open the keychain."""
-    from brindle import cloud_login, company_login, pane_auth, providers
-    from brindle.pro import managed_models
+    from brindle import cloud_login, handover, pane_auth, providers
 
     if agent.provider == "antigravity" and not providers.agy_uses_gemini_key():
         return None
     m = agents.managed(repo_root)
-    # The cloud route as a launch takes it (agents.agent_env): another provider's says nothing of this one's.
-    env = {**(company_login.stored_env() if agent.provider == "claude" else {}), **profile.env,
-           **managed_models.agent_env(m, agent.provider)}
+    # The route as a launch takes it: another provider's cloud setting says nothing of this one's.
+    env = handover._route_env(profile, m)
+    if env is None:      # Claude Code's managed settings sign it in: a launch strips every key of the person's
+        return None
     if cloud_login.provider_from_env({**os.environ, **env, **cloud_login.profile_env(profile, env)}):
         return None
-    org_managed = agent.provider == "claude" and bool(providers.claude_org_managed())
-    denied = pane_auth.deny_names(agent.provider, profile.auth, m, org_managed)
+    denied = pane_auth.deny_names(agent.provider, profile.auth, m)
     keys = pane_auth.API_KEYS.get(agent.provider, ())
     # Claude Code takes the token over the key, and its subscription token last.
     names = ("ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_API_KEY", "CLAUDE_CODE_OAUTH_TOKEN") if agent.provider == "claude" else keys
