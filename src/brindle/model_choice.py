@@ -26,7 +26,7 @@ _WITHDRAW = re.compile(r"n['’]t\b|\b(?:(?:don|doesn|didn|shouldn|wouldn|couldn
                        r"instead\s+of|rather\s+than|other\s+than|anything\s+but|away\s+from)\b", re.I)
 _LEAD = r"(?:(?:please|ok|okay|yes|now|actually|just|and|also|then|let['’]s)[\s,]+)*"
 _DO_NOT = (r"(?:don['’]?t|shouldn['’]?t|won['’]?t|aren['’]?t|"
-           r"do\s+not|should\s+not|will\s+not|are\s+not|never|not)")
+           r"do\s+not|should\s+not|will\s+not|are\s+not|never|not(?:\s+to)?)")
 _STOP_USING = re.compile(
     r"\b(?:(?:" + _DO_NOT + r"\s+(?:(?:ever|going\s+to)\s+)*|"
     + _DO_NOT + r"\s+want\s+(?:(?:you\s+)?to\s+)?)"
@@ -41,7 +41,10 @@ _NOT_THIS_MODEL = re.compile(r"(?:(?:,\s*|\band\s+)(?:not|no)\s+(?:with\s+)?|"
 _MODEL_LIST_LINK = re.compile(r"\s*,?\s+(?:and|or)\s+(?:(?:claude|gpt)\s+)?", re.I)
 _WITHDRAW_UNSURE = re.compile(r"\b(?:if|unless|maybe|perhaps|wonder|whether|why|which|"
                               r"suggested|quoted|heard)\b", re.I)
-_REPORTING_A_FACT = re.compile(r"\b(?:did|does)\s*$", re.I)
+_NEGATED_REFUSAL = re.compile(
+    r"(?:(?:n['’]t|\bnot|\bnever)\s+(?:ever\s+)?"
+    r"(?:(?:tell|told|say|said|ask(?:ed)?|want(?:ed)?|mean|meant)\s+"
+    r"(?:(?:you|me)\s+)?(?:to\s+)?)?|\b(?:did|does)\s+)\Z", re.I)
 _REJECT_MODEL = re.compile(r"\s+(?:is\s+not|isn['’]?t)\s+what\s+(?:i|we)\s+want\s*[.!]*", re.I)
 _POLITE = r"(?:can|could|would|will)\s+you"
 _PREFERENCE = r"(?:(?:i|we)\s+want|i['’]d\s+like)"
@@ -187,8 +190,7 @@ def _withdraws_model(sentence: str, mention: re.Match[str], *, after_refusal: st
     if after_refusal is not None and _MODEL_LIST_LINK.fullmatch(prefix.removeprefix(after_refusal)):
         return True
     if refusal := _STOP_USING.search(prefix):
-        lead_in = prefix[:refusal.start()].rpartition(",")[2]
-        return not (_WITHDRAW.search(lead_in) or _REPORTING_A_FACT.search(lead_in))
+        return not _NEGATED_REFUSAL.search(prefix[:refusal.start()])
     if not prefix and _REJECT_MODEL.fullmatch(suffix):
         return True
     if _BARE_REFUSAL.fullmatch(prefix):
