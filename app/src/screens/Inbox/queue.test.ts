@@ -16,6 +16,16 @@ it("uses the feed timestamp, clamped to this window's clock", () => {
   expect(seenAt(dated, 100_000)).toBe(100_000);
 });
 
+it("orders paused work ahead of waiting workers and ready work, oldest first within a level", () => {
+  const items: InboxItemDTO[] = [
+    { kind: "pr_ready", reason: "ready", created_at: 1 },
+    { kind: "question", reason: "newer", created_at: 30 },
+    { kind: "paused", reason: "paused", created_at: 40 },
+    { kind: "question", reason: "older", created_at: 20 },
+  ];
+  expect(rowsOf(items, "wait").map((row) => row.items[0].reason)).toEqual(["paused", "older", "newer", "ready"]);
+});
+
 describe("the notification level decides notifications only", () => {
   it("lists a followed thread's reply in the Inbox at the default (mentions) level", () => {
     const rows = rowsOf([reply], "team", { notify: "mentions" });

@@ -586,12 +586,23 @@ body {
 .iq-end { display: flex; align-items: center; gap: 10px; white-space: nowrap; }
 .iq-age { min-width: 52px; text-align: right; font: 400 12px var(--sans); color: var(--ink-3); }
 .iq-go { min-width: 78px; }
-.iq-item.open { margin: 4px 0; border-radius: var(--s-1); background: var(--iq-open-surface); }
-.iq-item.open > .iq-r { position: sticky; top: 0; z-index: 2; align-items: start; padding-top: 12px; padding-bottom: 8px; border-radius: inherit; background: inherit; }
-.iq-item.open > .iq-r .iq-u { margin-top: 11px; opacity: 0; }
-.iq-item.open > .iq-r .iq-t { white-space: normal; overflow-wrap: anywhere; font-size: 14.5px; line-height: 1.45; }
+.iq-item.open { margin: 0; background: none; }
+.iq-item.open::before, .iq-item.open::after { content: ""; position: absolute; left: 0; right: 10px; height: 1px; background: var(--line-strong); }
+.iq-item.open::before { top: 0; }
+.iq-item.open::after { bottom: 0; }
+.iq-sec-h + .iq-item.open::before { display: none; }
+.iq-item.open > .iq-r { position: static; align-items: start; padding: 18px 10px 0 0; border-radius: 0; background: none; }
+.iq-sec-h + .iq-item.open > .iq-r { padding-top: 9px; }
+.iq-item.open > .iq-r .iq-u { margin-top: 11px; opacity: 1; }
+.iq-item.open > .iq-r .iq-t { white-space: normal; overflow-wrap: anywhere; font: 600 16px/1.35 var(--sans); letter-spacing: -0.012em; }
 .iq-item.open > .iq-r .iq-m { margin-top: 3px; }
 .iq-item.open > .iq-r .iq-end { margin-top: 3px; }
+.iq-triage { display: flex; gap: 2px; }
+.iq-answers { margin: 8px 0 0 calc(-1 * var(--row-indent)); }
+.iq-answer { display: grid; grid-template-columns: 6px 28px minmax(0, 1fr); column-gap: 12px; align-items: center; width: 100%; min-height: 30px; padding: 0 10px 0 0; border: 0; border-radius: var(--r); background: none; color: var(--ink); font: 500 13.5px/1.4 var(--sans); text-align: left; cursor: pointer; }
+.iq-answer kbd { grid-column: 2; justify-self: center; }
+.iq-answer span { grid-column: 3; }
+.iq-answer:hover { background: color-mix(in srgb, var(--surface-2) 62%, transparent); }
 .iq-item[data-layout="stacked"] > .iq-r { row-gap: 2px; }
 .iq-item[data-layout="stacked"] > .iq-r .iq-u,
 .iq-item[data-layout="stacked"] > .iq-r :is(.iq-av, [data-avatar]) { grid-row: 1 / span 2; }

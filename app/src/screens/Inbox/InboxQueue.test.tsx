@@ -352,7 +352,8 @@ describe("the Inbox queue", () => {
     expect(within(waiting).getAllByTestId("inbox-row").map((r) => r.dataset.kind)).toEqual(["paused", "review_requested"]);
     expect(waiting.textContent).toContain("Over budget: $5 of $5 spent");
     expect(row("paused").dataset.open).toBeTruthy();
-    for (const control of ["row-done", "row-later"]) expect(within(row("paused")).queryByTestId(control)).toBeNull();
+    expect(within(row("paused")).queryByTestId("row-done")).toBeNull();
+    expect(within(row("paused")).getByTestId("row-later")).toBeTruthy();
     const other = within(await opened("review_requested"));
     for (const control of ["row-done", "row-later"]) expect(other.getByTestId(control)).toBeTruthy();
   });
@@ -419,7 +420,7 @@ describe("the Inbox queue", () => {
       expect(summary.textContent).toContain(part);
   });
 
-  it("a question with menu choices lists them in order and sends the selected choice on Answer", async () => {
+  it("answers a menu question with one key press", async () => {
     expect(itemKey(menu)).not.toBe(itemKey(asked));
     const { daemon } = mount([menu]);
     const card = await within(await opened("question")).findByTestId("question-card");
@@ -428,12 +429,7 @@ describe("the Inbox queue", () => {
     expect(row("question").querySelector(".mono")).toBeNull();
     const picks = within(card).getAllByTestId("question-choice");
     expect(picks.map((b) => b.dataset.choice)).toEqual(["1", "2"]);
-    fireEvent.click(picks[1]);
-    picks[1].focus();
-    fireEvent.keyDown(picks[1], { key: "h" });
-    expect(screen.getByTestId("later-menu")).toBeTruthy();
-    expect(posts(daemon, "/inbox/sup1/choose")).toHaveLength(0);
-    fireEvent.click(within(row("question")).getByTestId("answer-send"));
+    fireEvent.keyDown(window, { key: "2" });
     await waitFor(() => expect(posts(daemon, "/inbox/sup1/choose").map((r) => r.body)).toEqual([{ token: "q7", choice: "2" }]));
     await waitFor(() => expect(document.querySelector<HTMLElement>("[data-testid=inbox-line]")?.dataset.what).toBe("Answered"));
   });
@@ -999,9 +995,10 @@ describe("the Inbox queue", () => {
     const team = within(screen.getByTestId("inbox-team")).getByRole("button", { name: /from the team/i });
     expect(team.textContent).toContain("2");
     expect(within(screen.getByTestId("inbox-team")).getByTestId("team-count").querySelector("[aria-label]")?.getAttribute("aria-label")).toContain("2");
+    expect(chatRow("chat_told").closest("[hidden]")).toBeNull();
+    fireEvent.click(team);
     expect(chatRow("chat_told").closest("[hidden]")).toBeTruthy();
     fireEvent.click(team);
-    expect(chatRow("chat_told").closest("[hidden]")).toBeNull();
     const waiting = within(screen.getByTestId("inbox-waiting")).getAllByTestId("chat-row");
     expect(waiting.map((r) => [r.dataset.kind, r.dataset.state])).toEqual([
       ["permission", "waiting"], ["chat_question", "waiting"], ["chat_work_request", "waiting"]]);

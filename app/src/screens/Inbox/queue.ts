@@ -40,13 +40,9 @@ export const isStopped = (item: InboxItemDTO) => {
 
 const isPersonMessage = (item: InboxItemDTO) =>
   item.kind !== "chat_unsent" && item.chat && (item.chat.sender_kind ?? item.chat.sender?.kind ?? "person") === "person";
-const priority = (item: InboxItemDTO) => isStopped(item) ? 0 : isPersonMessage(item) ? 1 : 2;
-
-/* Preserve the existing order inside each priority group. Kinds not named keep the engine's order, last. */
-const WAIT_ORDER = [
-  "question", "paused", "waiting", "handover", "provider_switch", "provider_switch_back", "plan_offer", "credentials", "login", "setup",
-  "proposed_checks", "plan_paused", "plan_compare", "plan", "visual", "review_requested", "review", "merge_failed", "pr_ready", "pr_failed", "pr_opened", "github_review", "doc",
-];
+const priority = (item: InboxItemDTO) => item.kind === "paused" ? 0 : isStopped(item) ? 1 : isPersonMessage(item) ? 2 : 3;
+const WAIT_ORDER = ["question", "waiting", "handover", "provider_switch", "provider_switch_back", "plan_offer", "credentials", "login", "setup",
+  "proposed_checks", "plan_paused", "plan_compare", "plan", "visual", "review_requested", "review", "merge_failed", "pr_ready", "pr_failed", "pr_opened", "github_review", "doc"];
 const rank = (item: InboxItemDTO) => {
   const at = WAIT_ORDER.indexOf(item.kind);
   return at < 0 ? WAIT_ORDER.length : at;
@@ -117,9 +113,11 @@ const personKey = (item: InboxItemDTO) => item.from_person?.sub ?? item.from_per
    two or more review requests from one person, or notices from the org, are one row as well. */
 export function rowsOf(items: InboxItemDTO[], part: Part, prefs?: ChatPrefs | null): Row[] {
   const mine = items.filter((i) => partOf(i) === part && chatShown(i, prefs));
+  const dated = mine.every((item) => item.created_at != null);
   const ordered = part === "wait"
     ? mine.map((item, at) => ({ item, at })).sort((a, b) =>
-      priority(a.item) - priority(b.item) || rank(a.item) - rank(b.item) || a.at - b.at).map((x) => x.item)
+      priority(a.item) - priority(b.item) || (dated
+        ? a.item.created_at! - b.item.created_at! : rank(a.item) - rank(b.item)) || a.at - b.at).map((x) => x.item)
     : mine;
   const rows: Row[] = [];
   const byGroup = new Map<string, Row>();

@@ -57,27 +57,27 @@ export function QuestionMenu({ item, actions, onAnswered, placeholder, view, tri
   return (
     <form onSubmit={send} data-testid="answer-form">
       {options && <div className="iq-question" data-testid="question-card">
-        <fieldset className="iq-choices" aria-label="Your answer" data-testid="question-choices" disabled={busy}>
-          {item.choices!.map((choice) => (
-            <label key={choice.id} className="btn btn-secondary text-xs">
-              <input type="radio" name="answer-choice" data-testid="question-choice" data-choice={choice.id}
-                checked={selected?.id === choice.id} onChange={() => draft.choose(`choice:${choice.id}`)} />
-              {choice.label}
-            </label>
+        <div className="iq-answers" aria-label="Your answer" data-testid="question-choices">
+          {item.choices!.map((choice, index) => (
+            <button key={choice.id} type="button" className="iq-answer" data-testid="question-choice" data-choice={choice.id}
+              data-answer-key={index < 3 ? index + 1 : undefined} disabled={busy}
+              onClick={() => actions.run(item, "choose", { token: item.request_id, choice: choice.id }, done(choice.label), draft.text || choice.label)}>
+              <kbd>{index + 1}</kbd><span>{choice.label}</span>
+            </button>
           ))}
-          <label className="btn btn-secondary text-xs">
-            <input type="radio" name="answer-choice" data-testid="question-other" checked={draft.choice === "other"} onChange={() => draft.choose("other")} />
-            Something else
-          </label>
-        </fieldset>
+          <button type="button" className="iq-answer" data-testid="question-other" data-answer-key={item.choices!.length < 3 ? item.choices!.length + 1 : undefined} disabled={busy} onClick={() => draft.choose("other")}>
+            <kbd>{item.choices!.length + 1}</kbd><span>Something else…</span>
+          </button>
+        </div>
       </div>}
       {(!options || draft.choice === "other") && <div className="iq-box"><textarea rows={2} placeholder={placeholder} aria-label="Your answer" data-testid="answer-box"
         readOnly={!!draftKey && sending} {...draft.textarea}
         onKeyDown={(e) => { if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) send(e); }} /></div>}
       {draftKey && sending && <span role="status">Sending…</span>}
       <div className="iq-acts">
-        <button type="submit" className="btn btn-primary text-xs" data-primary data-testid="answer-send"
+        {(!options || draft.choice === "other") && <button type="submit" className="btn btn-primary text-xs" data-primary data-testid="answer-send"
           disabled={busy || (options && !selected && (draft.choice !== "other" || !draft.text.trim()))}>Answer</button>
+        }
         {view}{triage}
       </div>
     </form>

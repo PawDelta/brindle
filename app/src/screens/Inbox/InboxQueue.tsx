@@ -660,7 +660,11 @@ export function InboxQueue({ items, synced, fresh, actions, client, refresh, ctx
     const openRowElement = () => [...(container.current?.querySelectorAll<HTMLElement>("[data-open][data-key]") ?? [])]
       .find((node) => node.dataset.key === row?.key);
     const key = e.key.toLowerCase();
-    if (key === "j" || key === "k") {
+    if (["1", "2", "3"].includes(key) && row) {
+      const answer = openRowElement()?.querySelector<HTMLButtonElement>(`[data-answer-key="${key}"]:enabled`);
+      if (!answer) return;
+      answer.click();
+    } else if (key === "j" || key === "k") {
       const next = order[at < 0 ? 0 : Math.min(Math.max(at + (key === "j" ? 1 : -1), 0), order.length - 1)];
       if (next && rowPlace(next) !== openKey) {
         keyboardFocus.current = next.key;
@@ -884,7 +888,7 @@ function LaterRows({ entries, onBack }: { entries: ReturnType<typeof laterRows>;
 }
 
 /* An offer is answered with Allow or Keep asking, either of which dismisses it: no Done of its own. */
-const canDone = (row: Row) => row.kind !== "org_notice" && row.kind !== "media_batch" && row.kind !== "media_offer"
+const canDone = (row: Row) => row.kind !== "paused" && row.kind !== "org_notice" && row.kind !== "media_batch" && row.kind !== "media_offer"
   && row.items.every(dismissible) && !row.items.some((item) => item.preflight?.kind === "consent");
 
 const quoted = (d: DoneEntry) => d.what === "Answered" || d.what === "Replied";
@@ -968,7 +972,7 @@ function QueueRow(props: RowProps & { stacked: boolean }) {
           onToggle();
         }}>
         <span className="iq-u">
-          {row.part === "wait" ? <StateMark mark={sectionOf(row) === "own" ? "waiting" : "needs"} shape="dot" label={sectionOf(row) === "own" ? "Your work" : "Needs you"} /> : isNew && <StateMark mark="waiting" label="Unread" />}
+          {row.items.some(isStopped) && <StateMark mark="needs" shape="dot" label="Needs you" />}
         </span>
         <Avatar row={row} isRoot={isRoot} />
         <div className="iq-tx">
@@ -977,6 +981,12 @@ function QueueRow(props: RowProps & { stacked: boolean }) {
             ? linkedSessions(row.items, ctx).map(ctx.sessionTitle) : [])])}</div>
         </div>
         <div className="iq-end">
+          {open && <div className="iq-acts iq-triage" onClick={(event) => event.stopPropagation()}
+            onKeyDown={(event) => { if (event.key === " " || event.key === "Enter") event.stopPropagation(); }}>
+            {props.onDone && <button type="button" className="btn btn-quiet text-xs" data-testid="row-done"
+              disabled={props.doing || row.items.some((i) => actions.busy.has(itemKey(i)))} onClick={props.onDone}>Done <Kbd k="E" /></button>}
+            <LaterControl {...props} />
+          </div>}
           <span className="iq-age">{ageOf(age)}</span>
         </div>
       </div>
@@ -1031,7 +1041,7 @@ function LaterMenu({ row, onPick }: { row: Row; onPick(until: number, sig?: stri
 }
 
 function LaterControl({ row, menu, actions, onLater, onLaterAt }: Pick<RowProps, "row" | "menu" | "actions" | "onLater" | "onLaterAt">) {
-  if (!row.items.every(dismissible)) return null;
+  if (!row.items.every((item) => item.kind === "paused" || dismissible(item))) return null;
   return <>
     <button type="button" className="btn btn-quiet text-xs" data-testid="row-later" aria-haspopup="menu"
       aria-expanded={menu} disabled={rowSending(row, actions)} onClick={onLater}>Later <Kbd k="H" /></button>
@@ -1120,15 +1130,9 @@ function RowBody(props: RowProps & { title: string }) {
 }
 
 function RowContents(props: RowProps & { title: string }) {
-  const { row, ctx, actions, refresh, onDone, settle, markRead, title } = props;
+  const { row, ctx, actions, refresh, settle, markRead, title } = props;
   const item = row.items[0];
-  const triage = (
-    <>
-      {onDone && <button type="button" className="btn btn-quiet text-xs" data-testid="row-done"
-        disabled={props.doing || row.items.some((i) => actions.busy.has(itemKey(i)))} onClick={onDone}>Done <Kbd k="E" /></button>}
-      <LaterControl {...props} />
-    </>
-  );
+  const triage = null;
   const go = ctx.goTo(item);
   const nav = ctx.onNavigate;
 
