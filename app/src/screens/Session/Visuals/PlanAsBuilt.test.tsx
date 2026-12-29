@@ -114,33 +114,49 @@ describe("simpler flow", () => {
     const approved: unknown[][] = [];
     const revision = { rev: 2, lede: "", sections: [], markdown: "", decisions: [], split: [] };
     const reply = async () => versionReply(shown);
-    let failRead!: (err: Error) => void;
-    const pending = new Promise<DocRevisionComparison>((_, reject) => { failRead = reject; });
-    let ready = ids.length === 1;
+    const planningDoc = ids.length > 1;
+    let read!: { answer(changes: DocRevisionComparison): void; fail(err: Error): void };
     const client = { visuals: async () => [visual], markVisualRead: async () => {}, plan: async () => shown, startPlanDraft: reply, discardPlanDraft: reply,
       planHistory: async () => ({ events: [{ id: "r1", kind: "revision", actor: "supervisor", at: 1, rev: 1, version: null }] }),
       planRevisionChanges: async () => ({ revision: { ...revision, rev: 1 }, previous: null, changes: [] }),
-      comparePlan: reply, choosePlanDifferences: reply, updatePlanAsBuilt: reply, planAsBuiltChanges: async () => ready ? { revision, previous: revision, changes: [] } : pending,
+      comparePlan: reply, choosePlanDifferences: reply, updatePlanAsBuilt: reply, planAsBuiltChanges: () => new Promise((answer, fail) => { read = { answer, fail }; }),
       approvePlanAsBuilt: async (...args: unknown[]) => { approved.push(args); return versionReply(shown); } } as unknown as Parameters<typeof PlanReader>[0]["client"];
     let returned = false;
     render(<PlanReader client={client} visual={visual} onBack={() => { returned = true; }} onChanged={() => {}} />);
     const footer = within(await screen.findByTestId("plan-verdict"));
+    const buttons = () => footer.queryAllByRole<HTMLButtonElement>("button");
+    const approve = () => footer.queryByTestId<HTMLButtonElement>("plan-as-built-approve");
+    // While the changes load the actions hold their place, disabled. Only a planning doc has Back.
+    expect(approve()?.disabled).toBe(true);
+    const back = buttons().filter((b) => !b.disabled);
+    expect(back).toHaveLength(planningDoc ? 1 : 0);
+    // Back is the same button at the end of the bar whatever the actions beside it do.
     const checkBack = async () => {
+      if (!planningDoc) return;
+      expect(buttons().at(-1)).toBe(back[0]);
       returned = false;
-      await press(footer.getByRole("button"));
+      await press(back[0]!);
       expect(returned).toBe(true);
     };
-    if (!ready) {
-      await checkBack();
-      await act(async () => failRead(new Error("unavailable")));
-      await checkBack();
-      ready = true;
-      await press(screen.getByTestId("plan-as-built-reread"));
-      await screen.findByTestId("plan-as-built-changes");
+    await checkBack();
+    await act(async () => read.fail(new Error("unavailable")));
+    expect(buttons()).toEqual(back);
+    await checkBack();
+    await press(screen.getByTestId("plan-as-built-reread"));
+    expect(approve()?.disabled).toBe(true);
+    await checkBack();
+    const loading = buttons();
+    await act(async () => read.answer({ revision, previous: revision, changes: [] }));
+    expect(buttons()).toEqual(loading);
+    expect(approve()?.disabled).toBe(false);
+    await checkBack();
+    if (planningDoc) {
       await press(screen.getByTestId("plan-rev"));
       expect(screen.queryByTestId("plan-page")).toBeNull();
+      expect(buttons()).toEqual(back);
       await checkBack();
       await press(screen.getByTestId("plan-rev"));
+      await act(async () => read.answer({ revision, previous: revision, changes: [] }));
     }
     await screen.findByTestId("plan-as-built-changes");
     await press(within(screen.getByTestId("plan-verdict")).getByTestId("plan-as-built-approve"));

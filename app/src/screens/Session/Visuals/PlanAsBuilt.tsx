@@ -15,7 +15,7 @@
      (`planAsBuiltChanges`, read for the `as_built_rev` on screen; an answer for another is dropped)
      and the commit it was checked against (`commit_sha`). Approve as the current plan, and a note
      to write it again, are in the reader's bottom bar (`actionsHost`), or here while it has no place
-     for them
+     for them. They hold their place, disabled, while the changes are read, and go if that fails
    While it is the session's turn, Ask again shows only if `session_stopped`: it starts a new one.
    There is no sign-off step: an as-built version's approvers are only told. PlanReader offers no
    Build on a version with `as_built`, even one in the approved phase, shows it as As built, and
@@ -25,7 +25,7 @@
 
    Without a `client` (someone who can't act on the plan) the state shows, with no actions. */
 
-import { useEffect, useId, useLayoutEffect, useState, type ReactNode } from "react";
+import { useEffect, useId, useLayoutEffect, useState } from "react";
 import { createPortal } from "react-dom";
 import type { DocRevisionComparison, Plan, PlanDifference, PlanVersionAction } from "../../../api/client";
 import { LoadingButton } from "../../../components/LoadingButton";
@@ -44,7 +44,6 @@ export interface PlanAsBuiltProps {
   busy: boolean;
   /* Where the bottom bar takes the actions on an updated plan. */
   actionsHost?: HTMLElement | null;
-  actionsFallback?: ReactNode;
   /* The reader's own way to take a step (PlanReader's runStep): it drops a reply for a plan or
      revision no longer on screen, and shows a refusal. Answers whether it went through. */
   run(step: AsBuiltStep, call: () => Promise<PlanVersionAction>): Promise<boolean>;
@@ -61,7 +60,7 @@ const KINDS: Record<PlanDifference["kind"], string> = { missing: "Missing from t
 const STATES: Record<PlanDifference["state"], string> = { open: "Not decided yet", to_fix: "To fix", accepted: "Accepted", fixed: "Fixed" };
 const differencesOf = (n: number) => `${n} ${n === 1 ? "difference" : "differences"}`;
 
-export function PlanAsBuilt({ plan, client, busy, actionsHost, actionsFallback, run }: PlanAsBuiltProps) {
+export function PlanAsBuilt({ plan, client, busy, actionsHost, run }: PlanAsBuiltProps) {
   const version = plan.version?.version;
   const compared = plan.comparison && plan.comparison.version === version ? plan.comparison : null;
   const differences = compared?.differences ?? [];
@@ -177,15 +176,17 @@ export function PlanAsBuilt({ plan, client, busy, actionsHost, actionsFallback, 
     </LoadingButton>
   );
 
-  const actions = read?.changes && (
+  // Nothing is approved or sent back before its changes are on screen.
+  const unread = !read?.changes;
+  const actions = wanted && !read?.failed && (
     <div className="flex min-w-0 flex-wrap items-center justify-end gap-2">
-      <input type="text" className={`${field} w-[220px] min-w-0`} aria-label="What to write differently" placeholder="What to write differently"
+      <input type="text" className={`${field} w-[220px] min-w-0`} aria-label="What to write differently" placeholder="What to write differently" disabled={unread}
         data-testid="plan-as-built-note" value={note} onChange={(e) => setRewrite({ rev: rev!, text: e.target.value })} />
-      <LoadingButton className={`${button} text-xs`} disabled={busy || !note.trim()} data-testid="plan-as-built-rewrite" data-again="update"
+      <LoadingButton className={`${button} text-xs`} disabled={busy || unread || !note.trim()} data-testid="plan-as-built-rewrite" data-again="update"
         onClick={() => press("update", (c) => c.updatePlanAsBuilt(plan.id, version, turn, note.trim()))}>
         Write it again
       </LoadingButton>
-      <LoadingButton className={`${main} text-xs`} disabled={busy} data-testid="plan-as-built-approve" data-again="approve-as-built"
+      <LoadingButton className={`${main} text-xs`} disabled={busy || unread} data-testid="plan-as-built-approve" data-again="approve-as-built"
         onClick={() => press("approve-as-built", (c) => c.approvePlanAsBuilt(plan.id, version, turn))}>
         Approve as the current plan
       </LoadingButton>
@@ -235,7 +236,7 @@ export function PlanAsBuilt({ plan, client, busy, actionsHost, actionsFallback, 
           <DocHistoryComparison key={read.changes.revision.rev} comparison={read.changes} preview />
         </div>
       )}
-      {actionsHost ? createPortal(actions ?? actionsFallback, actionsHost) : actions}
+      {actions && (actionsHost ? createPortal(actions, actionsHost) : actions)}
     </section>
   );
 }
