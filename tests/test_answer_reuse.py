@@ -2,10 +2,13 @@
 
 import pytest
 
+import pro_fixtures
 from conftest import sh
-from brindle import airgap, answer_reuse, knowledge, mcp_server, spawn
+from brindle import agents, airgap, answer_reuse, knowledge, mcp_server, spawn
 from brindle.native import supervisor
+from brindle.pro import credentials
 from brindle.service import inbox
+from pro_fixtures import signing_key  # noqa: F401 -- fixture
 from test_answer_memory import QUESTION, RELATED, SECRET, judge, session  # noqa: F401 -- fixtures
 
 
@@ -59,6 +62,42 @@ def test_a_committed_only_air_gap_holds_for_later_asks_in_the_process(db, repo, 
     session("later")   # a workspace whose own config has no air gap
     assert mcp_server.need_user(RELATED, choice=True).startswith("Noted")
     assert judge.read == []
+
+
+def test_an_answer_stays_with_the_brindle_account_that_gave_it(db, repo, session, judge, signing_key):
+    """On Codex there is no Claude identity to tell two people on one installation apart."""
+    def sign_in(who):
+        credentials.default_store().save({"refresh_token": "r", "base_url": pro_fixtures.BASE,
+                                          "entitlement": pro_fixtures.sign(signing_key, pro_fixtures.claims(sub=who))})
+
+    boss = session("boss", "codex")
+    sign_in("alice")
+    mcp_server.need_user(QUESTION, choice=True)
+    inbox.answer_question(db, boss.id, "SQLite, one file is simpler")
+    assert "one file is simpler" in mcp_server.need_user(RELATED, choice=True)
+
+    sign_in("bob")
+    judge.read.clear()
+    assert mcp_server.need_user(RELATED, choice=True).startswith("Noted")
+    assert judge.read == []
+    inbox.answer_question(db, boss.id, "Redis")
+    reply = mcp_server.need_user(QUESTION, choice=True)
+    assert "Redis" in reply.split("they answered")[1] and "one file is simpler" not in reply
+    assert [a["answer"] for a in judge.read[-1]["answers"]] == ["Redis"]   # alice's never leaves the machine
+
+    # The person replies as bob and the agent confirms as alice: it is neither's, and replaces older ones.
+    sign_in("alice")
+    mcp_server.need_user(QUESTION, choice=True, why_ask_again="New constraints")
+    sign_in("bob")
+    agents.handle_hook(db, boss.id, "prompt-submit", {"prompt": "DuckDB"})
+    sign_in("alice")
+    mcp_server.need_user(answered=True)
+    judge.read.clear()
+    assert mcp_server.need_user(RELATED, choice=True).startswith("Noted")
+    assert judge.read == []
+
+    credentials.default_store().save({"refresh_token": "r", "entitlement": "garbled"})   # whose, can't be told
+    assert knowledge.related_answers(db, knowledge.repo_key(repo), RELATED) == []
 
 
 @pytest.mark.parametrize("how", [

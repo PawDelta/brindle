@@ -717,8 +717,28 @@ def kept_text(text: str) -> tuple[str, bool]:
     return safe[:ANSWER_CHARS], whole
 
 
+def account_principal() -> str | None:
+    """The brindle account signed in now, as ``org/subject``; ``""`` when
+    nobody is (signed out, or never signed in); None when it can't be told (the
+    store can't be read, or what it holds doesn't verify), which matches no
+    answer."""
+    from brindle.pro import auth, credentials, license
+
+    try:
+        creds = credentials.default_store().load() or {}
+        if not (creds.get("entitlement") or creds.get("refresh_token")):
+            return ""
+        # An entitlement awaiting renewal still says whose sign-in this is.
+        ent = license.verify(creds.get("entitlement") or "", issuer=auth.base_url(creds.get("base_url")),
+                             grace=license.MAX_GRACE)
+    except Exception:  # noqa: BLE001 - unknown is not signed out
+        return None
+    return f"{ent.org_id}/{ent.sub}" if ent.sub else None
+
+
 def remember_answer(db: DB, repo_key: str | None, question: str, answer: str, *, session: str | None = None,
-                    choice: bool = False, reported: bool = False, whole: bool = False) -> None:
+                    choice: bool = False, reported: bool = False, whole: bool = False,
+                    replied_as: str | None = ...) -> None:
     """Keep the person's ``answer`` to ``question`` for ``repo_key``, secrets
     redacted. None: the repo couldn't be told when it was asked, and what git
     says of that checkout later is no evidence of it, so the answer is never
@@ -728,7 +748,10 @@ def remember_answer(db: DB, repo_key: str | None, question: str, answer: str, *,
     is never reused. Nor is one not kept whole (kept_text), which still
     replaces an older one.
     ``reported``: the words are the agent's account of the answer. The delivery
-    opts in with ``whole=True`` when the text represents all of the answer."""
+    opts in with ``whole=True`` when the text represents all of the answer.
+    It is kept as the account signed in now (account_principal). ``replied_as``:
+    the account signed in when the person replied, where that was earlier; a
+    different one now leaves it unknown whose the answer is."""
     from brindle import attachments, signin_pause
 
     whole = whole and not attachments.has_reference(answer)
@@ -737,12 +760,16 @@ def remember_answer(db: DB, repo_key: str | None, question: str, answer: str, *,
     (asked, all_asked), (said, all_said) = kept_text(question), kept_text(answer)
     if asked:
         owner = signin_pause.recorded_identity(session) if session else None
+        account = account_principal()
+        if replied_as is not ... and replied_as != account:
+            account = None
         if _ASSENT.search(_LABEL.sub("", answer)) or (owner is None and signin_pause._read_state() is None):
             choice = False    # leave for an action, or whose it is can't be told
         # The answer is kept in the same step that settles its question.
         with (nullcontext(db.conn) if db.conn.in_transaction else db.tx()) as c:
             _write(c, repo_key or "", ANSWER, {"question": asked, "answer": said, "whole": whole and all_asked and all_said,
-                                               "choice": choice, "reported": reported, "owner": owner},
+                                               "choice": choice, "reported": reported, "owner": owner,
+                                               "account": account},
                    session=session)
 
 
@@ -755,7 +782,12 @@ def related_answers(db: DB, repo_key: str, question: str) -> list[dict]:
     whole, or whose session is on record as someone else's by now isn't
     ``usable``: it can only replace an older answer. Nor is one whose repo
     couldn't be told, which is ``here`` in every repo. Those given under an identity are left
-    out unless that identity is verified to be the one signed in now."""
+    out unless that identity is verified to be the one signed in now.
+
+    Only the answers of the brindle account signed in now (or, signed out,
+    those given signed out) are returned; none when that account can't be told.
+    One whose account isn't known could be this person's newer answer, so it is
+    left out and leaves every older one not ``usable``."""
     from brindle import attachments, company_identity, identity_lock, inbox_related, signin_pause
 
     def terms(text: str) -> tuple[set[str], set[str]]:
@@ -766,6 +798,9 @@ def related_answers(db: DB, repo_key: str, question: str) -> list[dict]:
         shared = len(a & b)
         return shared / (len(a) * len(b)) ** 0.5 if shared >= 2 else 0.0
 
+    if (account := account_principal()) is None:
+        return []
+    superseded = False
     asked, words = terms(question), question.split()
     locked = cache(partial(identity_lock.locked_owner, fresh=True))
     records_readable = signin_pause._read_state() is not None
@@ -775,6 +810,10 @@ def related_answers(db: DB, repo_key: str, question: str) -> list[dict]:
         past = json.loads(row["payload"])
         same = past["question"].split()
         if same != words and max(map(alike, asked, terms(past["question"]))) < RELATED:
+            continue
+        # None: it couldn't be told, or the row is from before it was noted.
+        if past.get("account") != account:
+            superseded = superseded or past.get("account") is None
             continue
         # Whose it was when it was given decides: the session's record can have been given to
         # whoever signed in next (signin_pause.adopt), or forgotten with the session.
@@ -794,7 +833,7 @@ def related_answers(db: DB, repo_key: str, question: str) -> list[dict]:
             "here": repo in ("", repo_key), "repo": repo, "earlier": [],
             # Rows from before "whole" was noted may have been cut. A masked secret is part of the answer
             # that is gone, whether masked here or before it got here (DB.enqueue).
-            "usable": (repo != "" and past["choice"] and past.get("whole") is True and not has_reference
+            "usable": (repo != "" and not superseded and past["choice"]and past.get("whole") is True and not has_reference
                        and REDACTED not in past["answer"]
                        and is_choice(past["question"]) and records_readable
                        and (not recorded or company_identity.matches(owner, recorded)))}
