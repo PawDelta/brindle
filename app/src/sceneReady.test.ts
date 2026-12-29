@@ -8,9 +8,9 @@ import { surfaceCard } from "./screens/Session/ProviderSurface";
 /* The settings-key scene's own entry (the one preview.tsx runs), over a page whose Claude Code row has a Replace
    button: a working one opens the key box, an inert one (disabled, or its handler gone) opens nothing. */
 function pageWith(replace: "opens" | "inert") {
-  document.body.innerHTML = '<div data-testid="provider-claude"><button>Replace</button></div>';
+  document.body.innerHTML = '<div data-testid="provider-claude"><button aria-controls="d" aria-label="Change Claude Code"></button><button>Replace</button></div>';
   const row = document.querySelector('[data-testid="provider-claude"]')!;
-  if (replace === "opens") row.querySelector("button")!.addEventListener("click", () => row.appendChild(document.createElement("input")));
+  if (replace === "opens") row.querySelectorAll("button")[1].addEventListener("click", () => row.appendChild(document.createElement("input")));
 }
 
 describe("a screenshot scene's readiness", () => {

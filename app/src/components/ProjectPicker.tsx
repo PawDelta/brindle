@@ -369,8 +369,27 @@ function Picker({ client, pickFolder, onPicked, offerGithub = false, openUrl, on
         </form>
       </div>
       )}
-      {askGithub && !ready && !recovering && (
-        <GithubConnectCard gh={gh} openUrl={openUrl} skipLabel="Not now" onSkip={() => setAskGithub(false)} onConnected={() => setAskGithub(false)} />
+      {/* One element for the form's card and a failed clone's, so a half-done sign-in survives the change.
+          The failed clone's shows for its own failure, and past it while a sign-in still has something to say. */}
+      {((askGithub && !ready) || recovering) && (
+        <GithubConnectCard
+          gh={gh}
+          openUrl={openUrl}
+          skipLabel="Not now"
+          onSkip={() => {
+            setFailureCard(null);
+            setAskGithub(false);
+          }}
+          onConnected={(() => {
+            const at = recovering && githubFailure && failureCard === cloning.current ? generation.current : null;
+            return () => {
+              setFailureCard(null);
+              setAskGithub(false);
+              // Dismissed, retried or replaced by another operation while connecting: no clone of the old failure.
+              if (at !== null && generation.current === at) clone();
+            };
+          })()}
+        />
       )}
       {missing !== null && (
         <div className={`${card} flex flex-col items-start gap-s1 p-s2`} role="alert" data-testid="developer-tools-missing">
@@ -420,26 +439,6 @@ function Picker({ client, pickFolder, onPicked, offerGithub = false, openUrl, on
               </button>
             )
           }
-        />
-      )}
-      {/* Shown for its own failed clone, and past it while a sign-in still has something to say. */}
-      {recovering && failureCard && (
-        <GithubConnectCard
-          gh={gh}
-          openUrl={openUrl}
-          skipLabel="Not now"
-          onSkip={() => {
-            setFailureCard(null);
-            setAskGithub(false);
-          }}
-          onConnected={(() => {
-            const at = githubFailure && failureCard === cloning.current ? generation.current : null;
-            return () => {
-              setFailureCard(null);
-              // Dismissed, retried or replaced by another operation while connecting: no clone of the old failure.
-              if (generation.current === at) clone();
-            };
-          })()}
         />
       )}
     </div>
