@@ -109,6 +109,14 @@ def schedule(store: MediaStore, draft_id: str, clock: Clock, *,
         return enqueue(store, draft_id, clock.now(), pacing=pacing, earliest=earliest)
 
 
+def local_only(conn: Connection, draft: Draft) -> bool:
+    """Calendar copy drafted from a source. The hosted service publishes without asking, so it is sent from here,
+    where the source's rule is checked at the due time."""
+    return bool(draft.source_item_ids) and conn.execute(
+        "SELECT 1 FROM media_calendar_slots WHERE draft_id = ?", (draft.id,),
+    ).fetchone() is not None
+
+
 def enqueue(store: MediaStore, draft_id: str, now: datetime, *, earliest: datetime | None = None,
             pacing: dict[Platform, Pacing] | None = None) -> Delivery | None:
     """Queue within the caller's write transaction, optionally reserving a future slot."""
@@ -156,7 +164,7 @@ def enqueue(store: MediaStore, draft_id: str, now: datetime, *, earliest: dateti
     ).fetchone()
     approval_id = approval["id"] if approval else None
     delivery_id = uuid4().hex
-    if prefs.hosted_posting and not dry_run and approval_id:
+    if prefs.hosted_posting and not dry_run and approval_id and not local_only(conn, draft):
         state = DeliveryState.HOSTED_PENDING
         delivery_id = sha256(json.dumps([draft.id, draft.revision, approval_id]).encode()).hexdigest()
     delivery = Delivery(delivery_id, draft.id, draft.revision, account.id, draft.kind,
@@ -488,18 +496,37 @@ def _claim_due(store: MediaStore, clock: Clock, accounts: set[str] | None = None
     return claimed
 
 
+def source_problems(store: MediaStore, draft: Draft, now: datetime, *,
+                    released_rule: tuple[str, str] | None = None) -> tuple[str, ...]:
+    """Why what the draft was written from no longer lets it go out."""
+    if not draft.source_item_ids:
+        return ()
+    evidence = drafts.draft_evidence(store, draft, now, released_rule=released_rule)
+    if draft.kind is DraftKind.THREAD:
+        # Stored as one text of several posts, so no network limit applies to the whole; each part was measured when saved.
+        problems = tuple(drafts.review_content(draft.text, voice.load(store), evidence, own=draft.own))
+    else:
+        problems = drafts.review(draft.text, draft.platform, voice.load(store), evidence, media=draft.media,
+                                 title=draft.title, own=draft.own)
+    if set(draft.source_item_ids) - {source.id for source in evidence}:
+        problems += ("A source is no longer available to quote.",)
+    return problems
+
+
+def released_rule(conn: Connection, draft_id: str, revision: int) -> tuple[str, str] | None:
+    """The source rule the person released when approving this revision, if they did."""
+    approval = conn.execute(
+        "SELECT released_rule_json FROM media_post_approvals WHERE draft_id = ? AND revision = ? "
+        "ORDER BY rowid DESC LIMIT 1", (draft_id, revision),
+    ).fetchone()
+    return tuple(json.loads(approval[0])) if approval and approval[0] else None
+
+
 def _hold_if_source_changed(store: MediaStore, row: Row, draft: Draft, now: datetime) -> bool:
     if not draft.source_item_ids:
         return False
     conn = store.conn
-    approval = conn.execute("SELECT released_rule_json FROM media_post_approvals WHERE id = ?",
-                            (row["approval_id"],)).fetchone()
-    released_rule = tuple(json.loads(approval[0])) if approval and approval[0] else None
-    evidence = drafts.draft_evidence(store, draft, now, released_rule=released_rule)
-    problems = drafts.review(draft.text, draft.platform, voice.load(store), evidence, media=draft.media,
-                             title=draft.title, own=draft.own)
-    if len(evidence) != len(draft.source_item_ids):
-        problems += ("A source is no longer available to quote.",)
+    problems = source_problems(store, draft, now, released_rule=released_rule(conn, draft.id, draft.revision))
     if not problems:
         return False
     conn.execute("UPDATE media_deliveries SET state = 'cancelled' WHERE id = ?", (row["id"],))

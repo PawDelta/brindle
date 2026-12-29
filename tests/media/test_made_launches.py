@@ -279,6 +279,19 @@ def test_releasing_a_held_launch_post_drops_disconnected_slots(api, media, remai
         assert (shown["status"], shown["platforms"]) == (("scheduled", ["bluesky"]) if remaining else ("draft", []))
 
 
+@pytest.mark.variant("A source rule's refusal must not pass for a concurrent save, which leaves the post approved.")
+def test_a_held_launch_post_its_source_refuses_loses_its_approval(api, media, monkeypatch):
+    launch = make(api, networks=["x"], hold="time", holdUntil=LAUNCH_AT.isoformat())
+    day = next(post for post in launch["posts"] if post["phase"] == "day")
+    assert_media_ok(api("POST", f"/v1/media/launches/{launch['id']}/posts/{day['id']}/approve"))
+    monkeypatch.setattr(queue, "source_problems", lambda *args: ("The source rule changed.",))
+
+    with closing(MediaStore()) as store:
+        assert made_launches.release_due(store, At(LAUNCH_AT)) == []
+        assert store.conn.execute("SELECT approved_at FROM media_launch_posts WHERE post_id = ?",
+                                  (day["id"],)).fetchone()[0] is None
+
+
 @pytest.mark.variant(
     "Moving a paced post must store the new requested time independently of the delivery's existing due time."
 )
@@ -837,3 +850,21 @@ def test_launch_requests_that_ask_the_model_get_the_model_time_on_the_server(api
     response = api("POST", path, params={"_media_source": "server-if-connected"}, json={"sentence": "Out Thursday."})
     assert response.status_code == 200
     assert asked == [("POST", path.removeprefix("/v1"), True)]
+
+
+@pytest.mark.variant("The email is queued before the social posts, on a path of its own that must refuse the same way.")
+def test_a_held_launch_email_its_source_refuses_loses_the_approval(mailchimp):
+    store, _ = mailchimp
+    clock = Clock()
+    add_account(store, Platform.X)
+    launch = _launch_email(store, clock, networks=["x", "email"], hold="time", holdUntil=LAUNCH_AT.isoformat())
+    day = next(post for post in launch["posts"] if post["phase"] == "day")
+    made_launches.approve(store, launch["id"], day["id"], clock)
+    # drafted from a source that is no longer there to be quoted
+    store.conn.execute("UPDATE media_calendar_posts SET details_json = json_set(details_json, "
+                       "'$.sourceItemIds', json('[\"gone\"]'), '$.sourceRules', json('{\"gone\": null}')) WHERE id = ?",
+                       (day["id"],))
+
+    assert made_launches.release_due(store, At(LAUNCH_AT)) == []
+    assert store.conn.execute("SELECT approved_at FROM media_launch_posts WHERE post_id = ?",
+                              (day["id"],)).fetchone()[0] is None

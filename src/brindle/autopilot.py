@@ -155,7 +155,7 @@ to be asked each step.
   picks up) or a question only the user can answer blocks only the steps that
   depend on it: call `need_user` with the question, its context and the
   options, and `choice=true` when it only asks for a preference or a fact. If
-  it returns the user's earlier answers, apply them instead of asking.
+  it returns the user's earlier answer, apply that instead of asking.
   Otherwise ask it, keep working the rest, and report the blocked item with
   it. Stop only when nothing else is left; once the user answers, call
   `need_user(answered=true)`, which keeps the answer for next time.
@@ -1963,8 +1963,8 @@ def resolve_profile(db: DB, caller_id: str, repo_root: str, requested: str | Non
 
 
 # agent_marks: [occurrence, scope, memory] of the open question; ``memory`` (need_user's) is
-# {"repo": the repo_key its answer is kept for, "choice": whether that may be reused, "note": why
-# it is asked again}.
+# {"repo": the repo_key its answer is kept for (None: it couldn't be told), "choice": whether that
+# may be reused, "note": why it is asked again}.
 _ACTIVE_QUESTION = "inbox-active-question"
 # agent_marks: the question a chat message released, with the person's words since, until the
 # agent says which question they answered (need_user(answered=true)) or asks another.
