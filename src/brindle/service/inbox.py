@@ -1388,6 +1388,8 @@ def _visual_items(db: DB, repo_root: str | None,
         # Old plan dismissals did not record a revision, so applying one here could hide a new proposal.
         out.append(InboxItemDTO(kind="visual", reason=reason, detail=v["title"], created_at=int(v["updated_at"]),
                                 request_id=str(v["rev"]),
+                                visual_has_choice=bool(v["options"] or v.get("choices")),
+                                held_tasks=plans.holding_count(db, root.id, v["id"]) if visual_kind == "plan" else None,
                                 plan_writing=True if v.get("plan_state") == plans.WRITING else None,
                                 visual_id=v["id"], visual_kind=visual_kind, visual_rev=None if v["id"] in refused else v["rev"],
                                 agent_id=root.id, workspace_id=root.workspace_id, root_id=root.id))
@@ -1427,7 +1429,8 @@ def _paused_plan_items(db: DB, repo_root: str | None) -> list[InboxItemDTO]:
     """"Building paused" cards: a new draft holds a building plan's queued work (plans.pause_notice)."""
     from brindle import plans
 
-    return _unlocked(plans.paused_inbox_items(db, repo_root))
+    return [item.model_copy(update={"held_tasks": plans.holding_count(db, item.root_id, item.visual_id)})
+            if item.root_id and item.visual_id else item for item in _unlocked(plans.paused_inbox_items(db, repo_root))]
 
 
 def _ship_ready_items(db: DB, repo_root: str | None, me: str | None) -> list[InboxItemDTO]:

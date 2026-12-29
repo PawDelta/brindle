@@ -12649,6 +12649,18 @@
           ],
           "default": null
         },
+        "held_tasks": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Held Tasks"
+        },
         "inbox_group": {
           "anyOf": [
             {
@@ -13098,6 +13110,18 @@
           ],
           "default": null,
           "title": "Url"
+        },
+        "visual_has_choice": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Visual Has Choice"
         },
         "visual_id": {
           "anyOf": [

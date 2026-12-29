@@ -63,6 +63,10 @@ def test_plan_worker_task_stays_held_while_alongside_work_runs(db, session):
     assert tasks.sweep(db) == 0 and started == ["bump the release version"]
     # "Holding N tasks" counts only the plan's own work.
     assert plans.holding_count(db, boss.id, pid) == 1
+    from brindle.service import inbox
+    rows, _ = inbox._visual_items(db, None, set())
+    plan_row = next(row for row in rows if row.visual_id == pid)
+    assert (plan_row.held_tasks, plan_row.visual_has_choice) == (1, False)
     plans.decide(db, pid, 1, True, approval=PERSON_IN_APP, then_build=True)
     assert started == ["bump the release version", "build the schema"]
 

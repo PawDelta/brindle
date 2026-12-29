@@ -32,7 +32,7 @@ const STOPPED_KINDS = [
    questions from an agent hold up a session. */
 export const isStopped = (item: InboxItemDTO) => {
   const chat = item.chat;
-  if (!chat) return STOPPED_KINDS.includes(item.kind);
+  if (!chat) return STOPPED_KINDS.includes(item.kind) || (item.kind === "visual" && ((item.held_tasks ?? 0) > 0 || (item.visual_has_choice ?? item.reason === "asks you to choose")));
   const senderKind = chat.sender_kind ?? chat.sender?.kind;
   return !!chat.waiting && (item.kind === "permission" ||
     (item.kind === "chat_question" && ["agent", "own_supervisor", "supervisor"].includes(senderKind ?? "")));
@@ -40,7 +40,7 @@ export const isStopped = (item: InboxItemDTO) => {
 
 const isPersonMessage = (item: InboxItemDTO) =>
   item.kind !== "chat_unsent" && item.chat && (item.chat.sender_kind ?? item.chat.sender?.kind ?? "person") === "person";
-const priority = (item: InboxItemDTO) => item.kind === "paused" ? 0 : isStopped(item) ? 1 : isPersonMessage(item) ? 2 : 3;
+const priority = (item: InboxItemDTO) => item.kind === "paused" ? 0 : isStopped(item) && (item.held_tasks ?? 0) > 1 ? 1 : isStopped(item) ? 2 : isPersonMessage(item) ? 3 : 4;
 
 /* ---- Team chat rows (card c2; docs/design/team-chat/spec.md 5.9) ---- */
 
@@ -109,7 +109,8 @@ export function rowsOf(items: InboxItemDTO[], part: Part, prefs?: ChatPrefs | nu
   const mine = items.filter((i) => partOf(i) === part && chatShown(i, prefs));
   const ordered = part === "wait"
     ? mine.map((item, at) => ({ item, at, since: seenAt(item) })).sort((a, b) =>
-      priority(a.item) - priority(b.item) || a.since - b.since || a.at - b.at).map((x) => x.item)
+      priority(a.item) - priority(b.item) || (priority(a.item) === 1 ? (b.item.held_tasks ?? 0) - (a.item.held_tasks ?? 0) : 0)
+      || a.since - b.since || a.at - b.at).map((x) => x.item)
     : mine;
   const rows: Row[] = [];
   const byGroup = new Map<string, Row>();

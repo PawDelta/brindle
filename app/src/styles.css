@@ -544,6 +544,8 @@ body {
 .iq-doc:hover .iq-doc-actions, .iq-doc:focus-within .iq-doc-actions { opacity: 1; }
 .iq-doc-art { display: grid; place-items: center; aspect-ratio: 220 / 120; margin-bottom: 9px; border: 1px solid var(--line); border-radius: 10px; color: var(--ink-3); background: var(--surface-2); }
 .iq-doc-art svg { width: 30px; height: 30px; }
+.iq-doc-art { position: relative; overflow: hidden; }
+.iq-doc-art iframe { position: absolute; top: 0; left: 0; width: 400%; height: 400%; border: 0; transform: scale(0.25); transform-origin: top left; pointer-events: none; }
 .iq-doc .iq-t, .iq-doc .iq-m { display: block; }
 .iq-doc .iq-m { display: flex; justify-content: space-between; gap: 8px; }
 @media (max-width: 900px) { .iq-docs { grid-template-columns: repeat(2, minmax(0, 1fr)); } }

@@ -527,6 +527,15 @@ describe("inbox", () => {
     expect(done.open).toBe(true);
   });
 
+  it("places a paused session ahead of a grouped permission", async () => {
+    const paused = { ...question, kind: "paused", reason: "paused", detail: "Session paused" };
+    const daemon = new FakeDaemon({ sessions: [session], workspaces: [root, worker], inbox: [paused, permission], asks: [pushes] });
+    mount(daemon);
+    const card = await screen.findByTestId("permission-card");
+    const pausedRow = await screen.findByText("Session paused");
+    expect(pausedRow.compareDocumentPosition(card) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  });
+
   it("visual ready card opens the reader and dismisses independently on a read refresh", async () => {
     const visualItem: InboxItemDTO = { kind: "visual", agent_id: "sup1", root_id: "sup1", workspace_id: "proj", visual_id: "v_8f2c", reason: "visual is ready", detail: "Flow A" };
     const visualB = { ...visualItem, visual_id: "v_b", detail: "Flow B" };

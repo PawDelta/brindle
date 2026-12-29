@@ -35,6 +35,16 @@ it("keeps dated questions ordered when another question has no timestamp", () =>
   expect(rowsOf(items, "wait").map((row) => row.items[0].reason)).toEqual(["old", "new", "unknown"]);
 });
 
+it("prioritizes the decision holding the most queued work", () => {
+  const items: InboxItemDTO[] = [
+    { kind: "question", reason: "one", agent_id: "one", created_at: 1 },
+    { kind: "plan_paused", reason: "two", agent_id: "two", held_tasks: 2, created_at: 2 },
+    { kind: "plan_paused", reason: "four", agent_id: "four", held_tasks: 4, created_at: 3 },
+    { kind: "paused", reason: "session", agent_id: "session", created_at: 4 },
+  ];
+  expect(rowsOf(items, "wait").map((row) => row.items[0].reason)).toEqual(["session", "four", "two", "one"]);
+});
+
 describe("the notification level decides notifications only", () => {
   it("lists a followed thread's reply in the Inbox at the default (mentions) level", () => {
     const rows = rowsOf([reply], "team", { notify: "mentions" });

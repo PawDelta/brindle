@@ -1992,6 +1992,7 @@ export interface InboxItemDTO {
   fix?: string | null;
   from_name?: string | null;
   from_person?: PersonDTO | null;
+  held_tasks?: number | null;
   inbox_group?: string | null;
   item_key?: string | null;
   kind: string;
@@ -2030,6 +2031,7 @@ export interface InboxItemDTO {
   to_person?: PersonDTO | null;
   total?: number | null;
   url?: string | null;
+  visual_has_choice?: boolean | null;
   visual_id?: string | null;
   visual_kind?: ("plan" | "visual") | null;
   visual_rev?: number | null;
