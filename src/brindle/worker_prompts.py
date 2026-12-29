@@ -269,7 +269,7 @@ def _question(lines: list[str], provider: str) -> Prompt | None:
     menu = _menu(lines)
     if menu is not None:
         start, options = menu
-        question = next((ln.strip() for ln in reversed(lines[:start]) if ln.strip()), "")
+        question = prompt_answer.menu_question_text(lines[:start])
         question = re.sub(r"^[⏺•●]\s*", "", question)
         kind = "question" if prompt_answer._numbered_question(tail) else "menu"
         return Prompt(kind, provider, question, options=options, keys=any(s for _, _, s in options))
@@ -325,24 +325,24 @@ def who(db: DB, agent: Agent) -> str:
     return f"The {label} worker on branch {ws.branch}" if ws else f"A {label} worker"
 
 
-def sentence(db: DB, agent: Agent, prompt: Prompt) -> str:
+def sentence(db: DB, agent: Agent, prompt: Prompt, *, width: int | None = 300) -> str:
     """What the person reads: who asks, for what, and why, in one sentence."""
-    return f"{who(db, agent)} {predicate(prompt)}"
+    return f"{who(db, agent)} {predicate(prompt, width=width)}"
 
 
-def predicate(prompt: Prompt) -> str:
+def predicate(prompt: Prompt, *, width: int | None = 300) -> str:
     """``sentence`` after who asks: what the app shows beside the worker's name."""
-    why = _one_line(prompt.reason, None).rstrip(".?!")
+    why = _one_line(prompt.reason, width).rstrip(".?!")
     because = f", saying “{why}”" if why else ""
     if prompt.kind == "permission":
         if not prompt.target:
             return "is waiting on a permission prompt brindle can't read; open its terminal to see what it asks."
         verb = {"run": "run", "edit": "edit", "reach": "reach"}.get(prompt.action, "use")
         where = " outside its sandbox" if prompt.sandbox else ""
-        return f"wants to {verb} {_one_line(prompt.target, None)}{where}{because}."
+        return f"wants to {verb} {_one_line(prompt.target, width)}{where}{because}."
     if prompt.kind == "trust":
         return "is asking whether to trust a folder, which brindle never answers for a running worker."
-    question = _one_line(prompt.question, None).rstrip(".:")
+    question = _one_line(prompt.question, width).rstrip(".:")
     if not question:
         return "is waiting on a prompt brindle can't read; open its terminal to see it."
     choices = ", ".join(_one_line(t, 60) for _, t, _ in prompt.options[:6])

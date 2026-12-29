@@ -346,6 +346,27 @@ def _session(db, repo, *workers):
     return cards
 
 
+@pytest.mark.parametrize("question, prompt", [
+    ("Which database should we use for the cache?", "Which database?"),
+    pytest.param("We need to choose a cache store.\nWhich database?", "We need to choose a cache store.\nWhich database?",
+                 marks=pytest.mark.variant("a menu flattens the line breaks of the question it settles")),
+])
+def test_question_context_supervisor_menu(db, repo, monkeypatch, question, prompt):
+    from brindle import autopilot, tmux
+
+    cards = _session(db, repo)
+    monkeypatch.setattr(tmux, "capture", lambda *args, **kwargs:
+                        f"{prompt}\n\n❯ 1. Redis\n  2. SQLite\n\nEnter to select · ↑/↓ to navigate · Esc to cancel")
+    monkeypatch.setattr(tmux, "send_keys", lambda *args, **kwargs: None)
+    autopilot.need_user(db, "r1", question, ask=True)
+    db.set_status("r1", "waiting")
+    [menu] = cards("question")
+    assert menu.choices
+    inbox.choose_answer(db, "r1", menu.request_id, choice="1")
+    # Different words alone don't authorize clearing a potentially unrelated question.
+    assert db.get_autopilot("r1").question == (None if prompt == question else question)
+
+
 def test_question_context_follows_the_asking_worker(db, repo, monkeypatch):
     from brindle import agents, autopilot, tmux, worker_prompts
 
@@ -358,8 +379,8 @@ def test_question_context_follows_the_asking_worker(db, repo, monkeypatch):
         return [i for i in inbox.items(db, str(repo), snapshot_rows=rows) if i.kind == kind]
 
     db.update_agent("r1", name="Release")
-    db.update_autopilot("r1", goal="Ship the cache")
-    db.update_agent("w1", task="Choose storage")
+    db.update_autopilot("r1", goal="Ship the cache\nDetails of the release")
+    db.update_agent("w1", task="Choose storage\nLong implementation brief")
     prompt = "Which database?"
     monkeypatch.setattr(agents, "send_message", lambda *args, **kwargs: None)
     monkeypatch.setattr(worker_prompts, "_supervisor", lambda *args: None)
@@ -394,10 +415,10 @@ def test_question_context_follows_the_asking_worker(db, repo, monkeypatch):
     db.set_status("w1", "idle")
     db.update_agent("r1", provider="codex")
     db.set_status("r1", "waiting")
-    autopilot.need_user(db, "r1", "Another question?", ask=True)
+    prompt = "Before we deploy in both\nregions, which database?"
     [waiting] = cards("waiting")
-    assert prompt in waiting.detail
-    prompt = "Another question?"
+    assert " ".join(prompt.split()) in waiting.detail
+    autopilot.need_user(db, "r1", prompt, ask=True)
     assert not cards("waiting")
 
 

@@ -417,11 +417,10 @@ describe("the Inbox queue", () => {
     const summary = within(await opened("question")).getByTestId("row-summary");
     for (const part of [detail, "Release", "catalog", "Ship the cache", "developer", "Choose storage"])
       expect(summary.textContent).toContain(part);
-    // The same supervisor can have an unrelated menu open at the same time.
-    expect(itemKey(menu)).not.toBe(itemKey(asked));
   });
 
   it("a question with menu choices lists them in order and sends the selected choice on Answer", async () => {
+    expect(itemKey(menu)).not.toBe(itemKey(asked));
     const { daemon } = mount([menu]);
     const card = await within(await opened("question")).findByTestId("question-card");
     expect(within(card).queryByTestId("answer-box")).toBeNull();

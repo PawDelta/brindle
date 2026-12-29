@@ -643,9 +643,12 @@ def items(db: DB, repo_root: str | None, panes: dict[str, bool] | None = None,
                     if (row.failed_why or "").startswith("review: "):
                         detail = row.failed_why.removeprefix("review: ")
                     elif kind == "waiting":
-                        detail = (worker_prompts.predicate(pane_questions[row.id])
-                                  if row.parent_id is None and row.id in pane_questions
-                                  else worker_prompts.described(db, row))
+                        if row.id in pane_questions:
+                            prompt = pane_questions[row.id]
+                            detail = (worker_prompts.sentence(db, row, prompt, width=None) if row.parent_id
+                                      else worker_prompts.predicate(prompt, width=None))
+                        else:
+                            detail = worker_prompts.described(db, row)
                     out.append(InboxItemDTO(kind=kind, reason=reason, **link,
                                             request_id=str(row.status_since) if kind in ("waiting", "credentials", "failed") else None,
                                             detail=detail,
@@ -762,12 +765,15 @@ def items(db: DB, repo_root: str | None, panes: dict[str, bool] | None = None,
             continue
         owner, prompt, occurrence = questions[item.root_id]
         if not item.choices:
-            if owner in pane_questions and pane_questions[owner].question == prompt:
+            if owner in pane_questions and autopilot.same_question(pane_questions[owner].question, prompt):
                 replaced_waits.add(owner)
-        elif (owner, prompt) == (item.agent_id, item.detail):
-            if (item.root_id, occurrence) in choosing:
+        elif owner == item.agent_id:
+            matches = autopilot.same_question(prompt, item.detail or "")
+            if matches and (item.root_id, occurrence) in choosing:
                 replaced.add((item.agent_id, item.request_id))
-            else:
+            elif matches or owner == item.root_id:
+                # A supervisor's own dialog takes priority even if abbreviated.
+                # Only matching words authorize settling the question on answer.
                 replaced.add((item.root_id, occurrence))
     visible = [i.model_copy(update={"inbox_group": inbox_team.group(i.kind, i.share_role, i.chat, read=i.read)})
                for i in shown_items if not (i.kind == "question" and (i.agent_id, i.request_id) in replaced)
@@ -837,8 +843,8 @@ def _with_session_context(db: DB, items: list[InboxItemDTO],
             continue
         ws = db.get_workspace(agent.workspace_id)
         ap = db.get_autopilot(root)
-        goals[root] = sessions.clean_label(ap.goal) if ap else None
-        label = sessions.display_name(db, root) or goals[root]
+        goals[root] = ap.goal if ap else None
+        label = sessions.display_name(db, root) or (sessions.clean_label(ap.goal) if ap else None)
         context[root] = {"session_title": label, "session_repo": ws.repo_root if ws else None}
     out = []
     for item in items:
@@ -847,14 +853,18 @@ def _with_session_context(db: DB, items: list[InboxItemDTO],
             continue
         fields = context[item.root_id].copy()
         if item.kind in ("question", "waiting", "permission", PAUSED) and not item.chat:
-            fields["session_goal"] = goals[item.root_id] or None
+            goal = goals[item.root_id]
+            fields["session_goal"] = sessions.clean_label(agents.first_line(goal)) if goal else None
+            if goal and fields["session_title"] == sessions.clean_label(goal):
+                fields["session_title"] = fields["session_goal"]
             owner = item.agent_id
             if item.kind == "question" and not item.choices and item.root_id in questions:
                 owner = questions[item.root_id][0]
             if owner and owner != item.root_id and not identity_lock.locked_by(owner):
                 worker = db.get_agent(owner)
                 if worker and autopilot.root_of(db, owner) == item.root_id:
-                    fields.update(worker_name=worker.name or worker.profile, worker_task=worker.task)
+                    fields.update(worker_name=worker.name or worker.profile,
+                                  worker_task=agents.first_line(worker.task) if worker.task else None)
         out.append(item.model_copy(update=fields))
     return out
 
@@ -1804,7 +1814,7 @@ def pending_permissions(db: DB, agent: Agent, *,
                                   "Bash" if prompt.action == "run" else "Tool", command=prompt.target or None)
         return [Pending("pane", None, req, None, PermissionDTO(
             via="pane", request_id=prompt.request_id, tool=req.tool, kind=req.kind, target=prompt.target or None,
-            digest=prompt.key, wording=worker_prompts.predicate(prompt),
+            digest=prompt.key, wording=worker_prompts.predicate(prompt, width=None),
             # A prompt brindle can't press (its keys unknown, or its hook's request ended there): its terminal.
             terminal=None if pressable else TERMINAL,
             choices=[PermissionChoiceDTO(choice="allow_once", label="Allow"),
