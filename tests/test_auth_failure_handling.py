@@ -382,7 +382,8 @@ def test_a_refusal_from_an_older_launch_mark_still_holds_its_route(db, repo, mon
         pane_env["ANTHROPIC_API_KEY"] = "some-key"
     signed_in = provider_health.credential_home(worker.provider, {}, worker.config_home)
     provider_health.login_completed(worker.provider, signed_in, began_at=time.time() + 1)
-    assert state() == provider_health.OK
+    # Which of OpenCode's upstream logins refused wasn't recorded, so no sign-in is known to repair it.
+    assert state() == (provider_health.REFUSED if worker.provider == "opencode" else provider_health.OK)
 
 
 def test_cli_credential_replacement_lifts_refusal_in_its_own_home(brindle_home, tmp_path):
@@ -480,7 +481,7 @@ def test_opencode_login_repairs_a_pane_with_unrelated_cloud_settings(db, repo, m
     monkeypatch.setattr(agents, "_inherited_environment", lambda _: dict(pane_env))
     worker = agents.spawn(db, ws, "open-worker", mode="assign")
     agents._record_credential_launch(db, worker, ws, None)
-    agents._keep_off_failed_route(db, worker, is_auth=True)
+    agents._keep_off_failed_route(db, worker, is_auth=True, upstream="anthropic")
 
     home = worker.config_home
     assert home
@@ -494,12 +495,69 @@ def test_opencode_login_repairs_a_pane_with_unrelated_cloud_settings(db, repo, m
 
     def complete_login(*args, **kwargs):
         auth_file.parent.mkdir(parents=True)
-        auth_file.write_text("{}")
+        auth_file.write_text(json.dumps({"anthropic": {"type": "api", "key": "first-key"}}))
         return 0, ""
 
     picker.run_provider_login("opencode", run=complete_login,
                               env={**os.environ, "OPENCODE_CONFIG_DIR": home, "XDG_DATA_HOME": str(repo / "data")})
     assert provider_health.check("opencode", installed=False, config_home=home).ok
+
+
+def test_opencode_login_repairs_only_the_upstream_it_changed(db, repo, monkeypatch, no_pane):
+    """One auth.json holds every upstream's login: signing in to one lifted the others' refusals too."""
+    from brindle import opencode, picker, provider_health
+
+    profile = repo / ".brindle" / "agents" / "open-worker.md"
+    profile.parent.mkdir(parents=True, exist_ok=True)
+    profile.write_text("---\nname: open-worker\nprovider: opencode\n---\nWork.\n")
+    ws = Workspace("ws-upstreams", str(repo), "main", "main", "main", "main", str(repo), 20000, "tmux-up", 0)
+    db.add_workspace(ws)
+    monkeypatch.setattr(agents, "_inherited_environment", lambda _: {"XDG_DATA_HOME": str(repo / "data")})
+    monkeypatch.setattr(agents, "_retest_keys", lambda provider: None)
+    monkeypatch.setattr(agents, "send_message", lambda *a, **k: None)
+    # Refusals come a minute before the sign-ins and turns that follow, whatever the clock's resolution.
+    monkeypatch.setattr(provider_health, "_clock", lambda: time.time() - 60)
+    auth_file = repo / "data" / "opencode" / "auth.json"
+    auth_file.parent.mkdir(parents=True)
+    logins = {name: {"type": "api", "key": f"old-{name}-key"} for name in ("anthropic", "openai", "google")}
+    auth_file.write_text(json.dumps(logins))
+    sup = agents.spawn(db, ws, "developer", mode="interactive")
+    worker = agents.spawn(db, ws, "open-worker", mode="assign", parent_id=sup.id)
+    agents._record_credential_launch(db, worker, ws, None)
+
+    def turn(upstream, error=""):
+        db.set_status(worker.id, "processing")
+        opencode.handle_hook(db, worker.id, "opencode-stop", {"error": error, "upstream": upstream})
+
+    def sign_in(upstream):
+        def complete_login(*args, **kwargs):
+            logins[upstream] = {"type": "api", "key": f"new-{upstream}-key"}
+            auth_file.write_text(json.dumps(logins, indent=2))
+            return 0, ""
+
+        picker.run_provider_login("opencode", run=complete_login, env={
+            **os.environ, "OPENCODE_CONFIG_DIR": worker.config_home, "XDG_DATA_HOME": str(repo / "data")})
+
+    def state():
+        return provider_health.check("opencode", installed=False, config_home=worker.config_home).state
+
+    # Both fail on the one route the profile and data folder give.
+    turn("anthropic", "APIError: 401 Unauthorized")
+    turn("openai", "APIError: 401 Unauthorized")
+    assert "-key" not in provider_health.path().read_text()
+    sign_in("google")
+    sign_in("openai")
+    turn("openai")      # a turn that works on one says nothing of the other
+    assert state() == provider_health.REFUSED
+    sign_in("anthropic")
+    assert state() == provider_health.OK
+
+    turn("anthropic", "APIError: 401 Unauthorized")
+    turn("anthropic")
+    assert state() == provider_health.OK
+    turn(None, "APIError: 401 Unauthorized")
+    sign_in("google")
+    assert state() == provider_health.REFUSED
 
 
 def test_paused_session_continue_clears_credential_block_and_resumes_autopilot_drive(db, repo, monkeypatch, no_pane):
