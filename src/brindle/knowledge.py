@@ -43,22 +43,26 @@ CLASH = "clash"
 # (brindle.coordinator); no projection reads it.
 COORDINATOR = "coordinator"
 # An answer event keeps a need_user question with the person's answer; no
-# projection reads it (related_answers does). Not a decision: it binds no
-# worker's brief and is never shared to the Library.
+# projection reads it (related_answers does, for answer_reuse). Not a decision:
+# it binds no worker's brief and is never shared to the Library.
 ANSWER = "answer"
 
 
 def repo_key(repo_root: str | Path, *, budget: float = GIT_TIMEOUT) -> str:
     """``host/owner/repo`` of the origin remote, else the repo's absolute path."""
+    return (known_repo_key(repo_root, budget=budget) if budget > 0 else None) or str(Path(repo_root).resolve())
+
+
+def known_repo_key(repo_root: str | Path, *, budget: float = GIT_TIMEOUT) -> str | None:
+    """:func:`repo_key`, but None when git couldn't say whether there is a remote."""
     root = str(Path(repo_root).resolve())
-    if budget <= 0:
-        return root
     try:
         r = spawn.read(["git", "-C", root, "config", "--get", "remote.origin.url"], timeout=budget)
-        url = r.stdout if r.returncode == 0 else ""
     except (OSError, subprocess.SubprocessError):
-        url = ""
-    return normalize_remote(url) or root
+        return None
+    if r.returncode not in (0, 1):    # 1: no such setting
+        return None
+    return normalize_remote(r.stdout if r.returncode == 0 else "") or root
 
 
 def repo_key_from_config(root: Path, entries: str) -> str:
@@ -646,10 +650,10 @@ def replay_chunks(db: DB, task_id: str) -> str:
 # -- the person's answers ---------------------------------------------------------
 
 ANSWER_CHARS = 2000    # each of a kept question and its answer is cut here
-ANSWERS_SHOWN = 3
-# How alike two questions' words are (cosine) for one's answer to be worth
-# reading before asking the other.
-RELATED = 0.4
+CANDIDATES = 8         # the closest earlier questions, all answer_reuse's model reads
+# How alike two questions' words are (cosine) for the model to be asked
+# whether they are the same question. Low: it only decides what is read.
+RELATED = 0.3
 # Questions whose answer could let an agent destroy something, reach outside
 # this machine or touch security. Wide on purpose: a false match only asks.
 _PERSON_ONLY = re.compile(r"""\b(?:
@@ -721,45 +725,57 @@ def remember_answer(db: DB, repo_key: str, question: str, answer: str, *, sessio
 
 
 def related_answers(db: DB, repo_key: str, question: str) -> list[dict]:
-    """The person's answers in ``repo_key`` to questions like ``question``, the
-    closest few, newest first: ``{question, answer, reported, ts}``. Only the
-    newest answer to one same question counts. Answers that may be leave for an
-    action are left out, and so are those from an identity's session unless
-    that identity is verified to be the one signed in now."""
+    """The person's answers, in any repo, to questions worded like ``question``:
+    the closest few, newest first, as ``{question, answer, reported, ts, here,
+    repo, usable, earlier}``. ``here``: given in ``repo_key``. Only the newest
+    answer to one same question in one repo counts; ``earlier`` has the
+    different ones it replaced there. One that may be leave for an action isn't
+    ``usable``: it can only replace an older answer. Those from an identity's
+    session are left out unless that identity is verified to be the one signed
+    in now."""
     from brindle import identity_lock, inbox_related, signin_pause
 
-    terms, words = inbox_related._terms(question), question.split()
+    def terms(text: str) -> tuple[set[str], set[str]]:
+        # The first line asks; the context below it differs from session to session.
+        return inbox_related._terms(text), inbox_related._terms(text.strip().partition("\n")[0])
+
+    def alike(a: set[str], b: set[str]) -> float:
+        shared = len(a & b)
+        return shared / (len(a) * len(b)) ** 0.5 if shared >= 2 else 0.0
+
+    asked, words = terms(question), question.split()
     locked = cache(partial(identity_lock.locked_owner, fresh=True))
-    found, seen = [], set()
-    for row in db.conn.execute("SELECT payload, session, ts FROM kb_events WHERE repo_key = ? AND kind = ?"
-                               " ORDER BY ts DESC, rowid DESC", (repo_key, ANSWER)):
+    found: dict[tuple, tuple[float, dict]] = {}
+    for row in db.conn.execute("SELECT repo_key, payload, session, ts FROM kb_events WHERE kind = ?"
+                               " ORDER BY ts DESC, rowid DESC", (ANSWER,)):
         past = json.loads(row["payload"])
-        same = tuple(past["question"].split())
-        theirs = inbox_related._terms(past["question"])
-        shared = len(terms & theirs)
-        score = 1.0 if list(same) == words else (
-            shared / (len(terms) * len(theirs)) ** 0.5 if shared >= 2 else 0.0)
-        if score < RELATED or same in seen:
+        same = past["question"].split()
+        score = 1.0 if same == words else max(map(alike, asked, terms(past["question"])))
+        if score < RELATED:
             continue
         # The session's record can be corrected after the answer, or forgotten with the session.
         if locked((row["session"] and signin_pause.recorded_identity(row["session"])) or past["owner"]):
             continue
-        seen.add(same)
-        if not past["choice"] or not is_choice(past["question"]):
+        if newer := found.get((row["repo_key"], *same)):
+            if past["answer"] not in (newer[1]["answer"], *newer[1]["earlier"]):
+                newer[1]["earlier"].append(past["answer"])
             continue
-        found.append((score, {**past, "ts": row["ts"]}))
-    closest = sorted(found, key=lambda f: f[0], reverse=True)[:ANSWERS_SHOWN]
-    return sorted((past for _, past in closest), key=lambda past: past["ts"], reverse=True)
+        found[(row["repo_key"], *same)] = score, {
+            "question": past["question"], "answer": past["answer"], "reported": past["reported"], "ts": row["ts"],
+            "here": row["repo_key"] == repo_key, "repo": row["repo_key"], "earlier": [],
+            "usable": past["choice"] and is_choice(past["question"])}
+    closest = sorted(found, key=lambda key: found[key][0], reverse=True)[:CANDIDATES]
+    return [past for key, (_, past) in found.items() if key in closest]
 
 
-def answers_block(answers: list[dict]) -> str:
-    """``answers`` one line each, their words quoted so none reads as brindle's own."""
+def answer_line(a: dict) -> str:
+    """One of related_answers, its words quoted so none reads as brindle's own."""
     def q(text: str) -> str:
         return json.dumps(text, ensure_ascii=False)
 
-    return "\n".join(
-        f"- {time.strftime('%Y-%m-%d', time.localtime(a['ts']))}: asked {q(a['question'])}, they answered "
-        f"{q(a['answer'])}" + (" (as the asking agent reported it)" if a["reported"] else "") for a in answers)
+    return (f"- {time.strftime('%Y-%m-%d', time.localtime(a['ts']))}{'' if a['here'] else ', in another repo'}: "
+            f"asked {q(a['question'])}, they answered {q(a['answer'])}"
+            + (" (as the asking agent reported it)" if a["reported"] else ""))
 
 
 def export_markdown(db: DB, repo_key: str) -> str:

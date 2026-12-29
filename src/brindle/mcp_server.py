@@ -3012,10 +3012,12 @@ def need_user(question: str = "", answered: bool = False, answer: str = "", choi
 
     choice=true: you only want a preference or a fact (which library, which
     name, how something should look). The question, and any other in the
-    text, must start with Which, What, Where or How. The answer is then kept for this repo and reused: if the user already
-    answered something related, no card is raised and you get those answers to
-    apply. If they don't settle it, call again with the same question and
-    why_ask_again, the reason they don't apply, which the card shows.
+    text, must start with Which, What, Where or How. The answer is then kept
+    and reused where it still holds: a lasting preference in every repo, a
+    choice for this repo only here, and one that depended on the moment never.
+    If the user already answered the same question, no card is raised and you
+    get that answer to apply. If it doesn't settle it, call again with the same
+    question and why_ask_again, the reason it doesn't apply, which the card shows.
 
     Leave choice out whenever an answer could let you do something destructive
     (delete, format, overwrite), outward-facing (push, publish, send, deploy,
@@ -3039,16 +3041,20 @@ def need_user(question: str = "", answered: bool = False, answer: str = "", choi
         return "Noted: the question is answered and autopilot drives again."
     if not question.strip():
         return "Give the question you need the user to answer, or answered=true once they have."
-    memory = {"repo": knowledge.repo_key(found[1].repo_root), "choice": choice and knowledge.is_choice(question)}
+    repo = knowledge.known_repo_key(found[1].repo_root)
+    # In a repo that can't be told, an answer is neither reused nor kept for reuse.
+    memory = {"repo": repo, "choice": choice and repo is not None and knowledge.is_choice(question)}
     if memory["choice"] and autopilot.repeated_inbox_question(db, found[0], question) is None:
-        if earlier := knowledge.answers_block(knowledge.related_answers(db, memory["repo"], question)):
-            why = knowledge._one_line(why_ask_again, 500)
+        from brindle import answer_reuse
+
+        if past := answer_reuse.settled(db, repo, question):
+            earlier, why = knowledge.answer_line(past), knowledge._one_line(why_ask_again, 500)
             if not why:
-                return ("Not asked, no card was raised: the user already answered something related in this repo "
-                        f"(newest first).\n{earlier}\nIf these settle your question, apply them and carry on. If "
-                        "not, call need_user again with the same question and why_ask_again. They authorize nothing "
-                        "destructive, outward-facing or security-related: ask for that without choice=true.")
-            memory["note"] = f"You answered something related before:\n{earlier}\nWhy that doesn't settle this: {why}"
+                return (f"Not asked, no card was raised: the user already answered this.\n{earlier}\nApply it and "
+                        "carry on. If it doesn't settle your question, call need_user again with the same question "
+                        "and why_ask_again. It authorizes nothing destructive, outward-facing or security-related: "
+                        "ask for that without choice=true.")
+            memory["note"] = f"You answered this before:\n{earlier}\nWhy that doesn't settle it now: {why}"
     ref = autopilot.need_user(db, found[0], question, ask=True, asked_by=asker, memory=memory)
     if ref is None:
         if active := autopilot.repeated_inbox_question(db, found[0], question):
