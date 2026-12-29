@@ -21,9 +21,13 @@ route `POST /v1/sessions/{root}/provider-switch` (routes_actions.py),
    counts (`provider_switch.confirmed_until`): a forecast that a plan will run out, a
    429 (`rate_limited`) or an error run (`erroring`) never warns, offers or moves
    anything. The sweep withdraws (state `withdrawn`) any open offer whose limit is no
-   longer confirmed. A withdrawn offer doesn't consume the limit. New worker tasks
-   follow the same rule: token saving (`make_it_last`) changes a task's model only
-   once the plan of its usual model is at 97%.
+   longer confirmed. A withdrawn offer doesn't consume the limit. Automatic token
+   saving (`make_it_last`) also waits for 97% usage and a forecast shortfall.
+   To conserve Claude earlier, turn on manual saving in any session header.
+   Across current and future sessions, new automatic assignments then prefer an
+   eligible alternative to Claude. Explicit model choices still apply. Running
+   workers and supervisors keep their models. Turning manual saving off restores
+   each session's automatic settings.
 2. **Target**: a provider other than the current one that `preflight.check` finds
    installed, turned on and signed in, that the org policy allows, and that is below
    97% itself. The supervisor's own backups from the Agents page come first, in their
