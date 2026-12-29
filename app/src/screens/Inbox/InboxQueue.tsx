@@ -673,17 +673,18 @@ export function InboxQueue({ items, synced, fresh, actions, client, refresh, ctx
     }
     const target = e.target as HTMLElement | null;
     if (target && (target.matches?.("input:not([type=radio]), textarea, select") || target.isContentEditable || target.closest?.(".inbox-shelf"))) return;
-    if (target instanceof HTMLElement && target !== document.body && !container.current.contains(target)) return;
+    const key = e.key.toLowerCase();
+    const rowAction = ["1", "2", "3", "e", "h", "enter"].includes(key);
+    if (rowAction && target instanceof HTMLElement && target !== document.body && !container.current.contains(target)) return;
     // Enter on a focused control is that control's own (Later opens its menu); only elsewhere is it the open row's action.
     if (e.key === "Enter" && target?.closest?.("button, a, summary, input, [role=menuitem], [role=tab]")) return;
     const at = order.findIndex((r) => rowPlace(r) === openKey);
     const row = at >= 0 ? order[at] : undefined;
     const focusedRow = target?.closest?.<HTMLElement>('[data-testid="inbox-row"], [data-testid="chat-row"]');
-    if (focusedRow && (!row || focusedRow.dataset.key !== row.key)) return;
-    if (!focusedRow && target?.closest?.('button, a, summary, [role="button"], [role="tab"], [role="menuitem"], [data-testid="permission-card"]')) return;
+    if (rowAction && focusedRow && (!row || focusedRow.dataset.key !== row.key)) return;
+    if (rowAction && !focusedRow && target?.closest?.('button, a, summary, [role="button"], [role="tab"], [role="menuitem"], [data-testid="permission-card"]')) return;
     const openRowElement = () => [...(container.current?.querySelectorAll<HTMLElement>("[data-open][data-key]") ?? [])]
       .find((node) => node.dataset.key === row?.key);
-    const key = e.key.toLowerCase();
     if (["1", "2", "3"].includes(key) && row) {
       if (e.repeat) return;
       const answer = openRowElement()?.querySelector<HTMLButtonElement>(`[data-answer-key="${key}"]:enabled`);

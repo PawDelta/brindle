@@ -478,6 +478,17 @@ describe("the Inbox queue", () => {
     expect(row("question").dataset.open).toBe("true");
   });
 
+  it("moves from a collapsed row with the keyboard", async () => {
+    mount([menu]);
+    const question = await opened("question");
+    const trigger = within(question).getByRole("button", { expanded: true });
+    trigger.focus();
+    fireEvent.keyDown(trigger, { key: " " });
+    expect(question.dataset.open).toBeUndefined();
+    fireEvent.keyDown(trigger, { key: "j" });
+    expect(question.dataset.open).toBe("true");
+  });
+
   it("uses the shortcuts of an expanded Done today row", async () => {
     const item: InboxItemDTO = { kind: "pr_opened", reason: "Opened", agent_id: "sup1", root_id: "sup1", workspace_id: "proj" };
     const { daemon } = mount([item]);
