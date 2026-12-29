@@ -50,7 +50,8 @@ _AUXILIARY = r"(?:did|does|is|are|was|were|has)(?:n['’]?t)?"
 # A question word counts only before an auxiliary or a past tense: "when can you" and "how about" ask for
 # something, and wording not listed here withdraws.
 _QUESTION = re.compile(
-    _LEAD + r"(?:(?:why|how|what|when|where|which|who)(?:['’]s)?\s+(?:" + _AUXILIARY + r"|do(?!n)|made|\w+ed)|"
+    _LEAD + r"(?:(?:why|how|what|when|where|which|who)(?:['’]s)?\s+"
+    r"(?:" + _AUXILIARY + r"|(?:have|had)(?:n['’]?t)?|do(?!n)|made|\w+ed)|"
     + _AUXILIARY + r"|(?:do|have|should)\s+(?:we|you|i|they))\b[^,;:]*[?？]", re.I)
 _DEFAULTS = re.compile(_LEAD + r"(?:(?:use|go\s+back\s+to)\s+(?:the\s+)?(?:defaults|default\s+models?)|"
                        r"let\s+brindle\s+(?:choose|pick|decide)(?:\s+(?:the\s+)?models?)?)"

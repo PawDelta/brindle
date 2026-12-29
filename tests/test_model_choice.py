@@ -87,6 +87,7 @@ def test_standing_model_choice_attached_repos(db, repo, boss, distinct_clock):
 @pytest.mark.parametrize("text", [
     "Why didn't you\nuse Fable?",
     "What stopped you from using Fable?",
+    "Why haven't you used Fable?",
     "Should we stop using Fable?",
     "Don't stop using Fable",
     "I told you not to stop using Fable",
