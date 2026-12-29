@@ -300,6 +300,8 @@ class RepoConfig:
     agent_models: dict[str, dict[str, list[str]]] = field(default_factory=dict)
     # Derived on load: keep legacy sizing/learning until the reviewer opts into a size table.
     reviewer_models_inherited: bool = False
+    # The automatic default and a deliberately selected default have the same name.
+    reviewer_configured: bool = False
     fable_for_design_only: bool = True
     # Effective tier's origin for doctor and routing-skip diagnostics; not a setting.
     routing_sources: dict[str, str] = field(default_factory=lambda: {k: "DEFAULT_ROUTING" for k in WEIGHTS})
@@ -333,6 +335,9 @@ class RepoConfig:
     # their names (see agent_env_report, `brindle doctor`); "enforce": they're dropped.
     # Secret-looking names are dropped in either mode.
     agent_env_mode: str = "report"
+
+    def reviewer_is_explicit(self) -> bool:
+        return self.reviewer_configured or self.reviewer != "review.claude-sonnet.high"
 
     def routing_allows(self, name: str, design_heavy: bool = False) -> bool:
         """Explicit profile choices bypass this automatic-routing restriction."""
@@ -583,6 +588,7 @@ def load_repo_config(repo_root: str | Path, *, user_only: bool = False, branch: 
             if key in source:
                 setattr(cfg, key, source[key])
                 break
+    cfg.reviewer_configured = any("reviewer" in source for source in (local, shared, user))
     # Profile ids in the config may be old built-in ids: read them as their current ids.
     from brindle.profiles import current_name
 

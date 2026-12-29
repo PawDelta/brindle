@@ -6,7 +6,7 @@ import pytest
 
 from brindle import agents, autopilot, cascade, learning
 from brindle.config import RepoConfig, load_repo_config
-from brindle.db import Workspace
+from brindle.db import Agent, Workspace
 from brindle.routing_rules import validate_rule
 from test_unrunnable_skip import account, free_codex  # noqa: F401 - account fixture
 
@@ -115,10 +115,34 @@ def test_manual_saving_routes_automatic_reviews_and_preview(db, tmp_path, monkey
     settings.parent.mkdir(exist_ok=True)
     settings.write_text(json.dumps({"reviewer": claude}))
     available.update({other, "review.claude-sonnet.low"})
-    cfg.review_sizing = True
+    cfg = load_repo_config(repo)
+    preview = RoutingPreview(db, cfg, RoutingPolicy.load(repo), None)
+    preview.availability = lambda name: None if name in available else "offline"
     monkeypatch.setattr("brindle.review_scope.small_branch", lambda *_: True)
     assert agents._review_choice(db, ws, None, cfg)[0] == "review.claude-sonnet.low"
     assert preview.picks(saving=False)[0]["reviewer"].pick == claude
+
+    # Sizing a non-Claude review can introduce a Claude profile the owner never chose.
+    writer = Agent("w", ws.id, "developer", "codex", None, "assign", "done", "", None, 0)
+    monkeypatch.setattr(agents, "workspace_worker", lambda *_: writer)
+    settings.write_text(json.dumps({"reviewer": other}))
+    cfg = load_repo_config(repo)
+    assert agents._review_choice(db, ws, None, cfg)[0] == other
+    available.remove(other)
+    assert agents._review_choice(db, ws, None, cfg)[0] == "review.claude-sonnet.low"
+
+
+@pytest.mark.variant("a user-selected default reviewer has the same priority as a repository selection")
+def test_manual_saving_respects_user_reviewer(db, tmp_path, monkeypatch):
+    from brindle import config
+
+    repo = str(tmp_path)
+    ws = Workspace("ws", repo, "feat", "branch", "feat", "main", repo, None, "", 0)
+    config.set_user("reviewer", "review.claude-sonnet.high")
+    cfg = load_repo_config(repo)
+    db.set_manual_token_saving(True)
+    monkeypatch.setattr(agents, "_reviewer_can_run", lambda *args, **kwargs: None)
+    assert agents._review_choice(db, ws, None, cfg)[0] == cfg.reviewer
 
 
 @pytest.mark.variant("an offline review_profile must not pin the unchosen default Claude fallback")

@@ -7802,22 +7802,7 @@ class _ReviewerPool:
     locked: bool
     compare_writer: bool
     beyond: int | None
-    sized_reviewer: str | None = None
-
-    def deferred_claude(self, db: DB, library: str | None, cfg: RepoConfig) -> set[str]:
-        """Manual saving only moves automatic choices behind other providers."""
-        from brindle import autopilot, pipeline, routing_rules
-
-        if self.locked or not db.manual_token_saving():
-            return set()
-        rule = cfg.routing_rules.get("reviewer", {}) if cfg.routing_rules else {}
-        explicit = set(routing_rules.preferences(rule, self.pins))
-        if pipeline.reviewer_is_explicit(cfg.reviewer, library):
-            explicit.add(cfg.reviewer)
-            # Saving must not promote the full-price reviewer over its sized variant.
-            if self.sized_reviewer:
-                explicit.add(self.sized_reviewer)
-        return {n for n in self.names if n not in explicit and autopilot._on_claude(n, library)}
+    deferred: set[str]
 
 
 def _reviewer_pool(db: DB, ws: Workspace, cfg: RepoConfig, worker: Agent | None, *, profile: str | None = None,
@@ -7832,7 +7817,7 @@ def _reviewer_pool(db: DB, ws: Workspace, cfg: RepoConfig, worker: Agent | None,
     library = None if user_library else ws.repo_root
     rule = {} if legacy else cfg.routing_rules.get("reviewer", {})
     pinned = profile is not None or (legacy and bool(cfg.routing_locked.get("reviewer")))
-    sized_reviewer = None
+    cheap = None
     size_pool = None
     review_pin = existing_profiles([cfg.review_profile], library)
     pins = [cfg.review_profile] if cfg.review_profile else []
@@ -7859,8 +7844,6 @@ def _reviewer_pool(db: DB, ws: Workspace, cfg: RepoConfig, worker: Agent | None,
             cheap = _sized_review_profile(pick, worker, ws.repo_root)
             if cheap:
                 candidates.insert(0, cheap)
-                if pick == cfg.reviewer:
-                    sized_reviewer = cheap
     candidates = cascade.on_provider(candidates, library, provider)
     pool = candidates if pinned or (legacy and size_pool is not None) else [*candidates, *cascade.REVIEWERS]
     if not legacy and profile is None:
@@ -7875,8 +7858,22 @@ def _reviewer_pool(db: DB, ws: Workspace, cfg: RepoConfig, worker: Agent | None,
         existing = set(existing_profiles(names, library))
         pool = [n for n in names if n in existing or (not legacy and n in pins)]
     pool = cascade.on_provider(pool, library, provider)
+    deferred = set()
+    if not pinned and db.manual_token_saving():
+        from brindle import autopilot
+
+        deferred = {n for n in pool if autopilot._on_claude(n, library)}
+        # Keep a selected Claude reviewer's cheaper variant ahead of it. Sizing
+        # can also add Claude to a non-Claude choice, which stays automatic.
+        if cfg.reviewer_is_explicit() and cfg.reviewer in deferred:
+            deferred.remove(cfg.reviewer)
+            if cheap and pick == cfg.reviewer:
+                deferred.discard(cheap)
+        deferred.difference_update(routing_rules.preferences(rule, pins))
+        if preferred_profile and not preview:  # the preview's lead is learned, not a chosen slot
+            deferred.discard(preferred_profile)
     return _ReviewerPool(pool, pins, pinned, size_pool is not None or (not pinned and not review_pin),
-                         None if rule or size_pool is not None else len(candidates), sized_reviewer)
+                         None if rule or size_pool is not None else len(candidates), deferred)
 
 
 def _review_choice(db: DB, ws: Workspace, profile: str | None,
@@ -7954,9 +7951,7 @@ def _review_choice(db: DB, ws: Workspace, profile: str | None,
                     "because no different model in the reviewer pool can run.")
         return None
 
-    deferred = candidates.deferred_claude(db, ws.repo_root, cfg)
-    if preferred_profile:
-        deferred.discard(preferred_profile)
+    deferred = candidates.deferred
     if preferred not in deferred and why_not(preferred) is None:
         return preferred, same_model_note(preferred)
     found = cascade.run("reviewer", pool, why_not, repo_root=ws.repo_root, lead=preferred_profile or preferred,
