@@ -9,6 +9,7 @@
    doesn't yet, by the same kinds and share roles. */
 
 import type { InboxItemDTO } from "../../api/schema";
+import { isNotice } from "../../components/ProviderSwitch/ProviderSwitch";
 import { OWNERSHIP_KINDS, isShelfOnly, itemKey, prDecision, seenAt } from "./items";
 
 export type Part = "wait" | "team";
@@ -145,6 +146,11 @@ export const rowSig = (row: Row) => JSON.stringify(row.items.map((i) =>
   prDecision(i) ?? [i.item_key, i.reason, i.excerpt, i.signoff?.signed, i.detail, i.request_id,
     ...(i.kind === "review_requested" ? [i.plan_version] : []),
     ...(i.media_stories?.flatMap((story) => story.drafts.map((draft) => [draft.id, draft.revision])) ?? [])]));
+
+/* A notice the Inbox files under Done today rather than as waiting: news, not a request. Counts (sidebar, tray) and
+   the queue both use this one predicate, so they agree. */
+export const isNoticeRow = (row: Row) => ["pr_opened", "idle_stopped", "provider_update"].includes(row.kind)
+  || (row.kind === "provider_switch_back" && isNotice(row.items[0]));
 
 /* The kinds, as tabs once the queue holds more than eight items. */
 export const TABS: { key: string; label: string; kinds: string[] }[] = [
@@ -316,8 +322,12 @@ export function hiddenByTriage(row: Row, now = Date.now()): boolean {
   const later = t.later[row.key];
   // Older releases used the row key even for timed entries.
   if (later && (later.sig !== undefined ? later.sig === signoffSig(row) : now < later.until)) return true;
-  return t.cleared[row.key] !== undefined && t.cleared[row.key] === rowSig(row);
+  return t.cleared[row.key] !== undefined && t.cleared[row.key] === clearedSig(row, now);
 }
+
+/* What a cleared row is recorded as. A permission is cleared for the day only: its request is still pending
+   tomorrow and the agent still blocked, so the day in the record brings it back. */
+export const clearedSig = (row: Row, now = Date.now()) => row.kind === "permission" ? `${today(now)}|${rowSig(row)}` : rowSig(row);
 
 export function activeRows(items: InboxItemDTO[], part: Part, settled?: ReadonlyMap<string, string> | null, prefs?: ChatPrefs | null): Row[] {
   const now = Date.now();

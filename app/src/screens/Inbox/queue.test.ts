@@ -1,7 +1,8 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import type { InboxItemDTO } from "../../api/schema";
+import { permission } from "../../test/fixtures";
 import { seenAt } from "./items";
-import { chatNotifies, rowsOf } from "./queue";
+import { chatNotifies, clearRow, clearedSig, hiddenByTriage, resetTriage, rowsOf } from "./queue";
 
 const reply: InboxItemDTO = {
   kind: "chat_thread_reply", reason: "replied", inbox_group: "from_team", item_key: "chat-thread:c_general:2", read: false,
@@ -9,6 +10,22 @@ const reply: InboxItemDTO = {
   chat: { key: "chat-thread:c_general:2", org: "o_acme", conv: "c_general", conv_name: "general", seq: 4, root: 2,
     sender: { kind: "person", sub: "u_jon", handle: "jon" }, sender_kind: "person" },
 };
+
+it("brings a cleared permission back the next day while it is still pending", () => {
+  vi.useFakeTimers();
+  try {
+    vi.setSystemTime(new Date(2026, 5, 10, 12));
+    resetTriage();
+    const [row] = rowsOf([permission], "wait");
+    clearRow(row.key, clearedSig(row));
+    expect(hiddenByTriage(row)).toBe(true);
+    vi.setSystemTime(new Date(2026, 5, 11, 12));
+    expect(hiddenByTriage(row)).toBe(false);
+  } finally {
+    resetTriage();
+    vi.useRealTimers();
+  }
+});
 
 it("uses the feed timestamp, clamped to this window's clock", () => {
   const dated = { ...reply, created_at: 120 };
