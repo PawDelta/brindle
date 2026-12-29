@@ -173,6 +173,31 @@ def test_approval_uploads_once_before_due_and_local_dispatch_leaves_it_alone(pos
     assert server.uploads == [item_id]
 
 
+@pytest.mark.variant("The service publishes without rechecking, so handing it source-drafted copy would skip the rule.")
+def test_a_calendar_source_draft_is_never_left_with_the_service(posting, monkeypatch):
+    store, server, account_id, clock = posting
+    store.write_setting("hosted_posting", "1")
+    add_story(store, "release", "A release with café ☕")
+    due = clock.now() + timedelta(hours=1)
+    calendar.save(store, None, {
+        "date": due.date().isoformat(), "status": "scheduled", "text": "A release with café ☕",
+        "slots": [{"accountId": account_id, "dueAt": due.isoformat()}], "sourceItemIds": ["release"],
+        "sourceRules": {"release": None},
+    }, clock)
+    hosted.flush(store, clock)
+    # The rule tightens and the service cannot be reached to cancel anything until after the due time.
+    store.conn.execute("UPDATE media_sources SET paused = 1")
+
+    def unreachable(*_):
+        raise ConnectionResetError
+
+    monkeypatch.setattr(server, "request", unreachable)
+    adapter = LocalAdapter()
+    after_due = SimpleNamespace(now=lambda: due + timedelta(hours=1))
+    run_once(store, clock=after_due, writer=Writer(), connectors=[], adapters={account_id: adapter})
+    assert not server.uploads and not adapter.sent
+
+
 @pytest.mark.parametrize(("remote_state", "local_state"), [
     pytest.param("sent", "sent", marks=pytest.mark.variant(
         "A successful hosted receipt must persist the remote ID, permalink and send time and mark the draft sent.")),
