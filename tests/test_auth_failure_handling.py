@@ -208,30 +208,50 @@ def test_continue_cmd_reloads_fresh_window_for_failed_root_with_attach(db, repo,
     assert attached_windows == ["%new"]
 
 
-def test_stop_failure_payloads_with_enums_and_last_assistant_message(db, repo):
+@pytest.mark.parametrize("payload, why", [
+    ({"error": "oauth_org_not_allowed", "error_details": "Organization not authorized"}, "auth"),
+    pytest.param({"last_assistant_message": "Account billing error: credit balance depleted"}, "auth",
+                 marks=pytest.mark.variant("the refusal is only in the assistant's last words")),
+    pytest.param({"error": "invalid_request", "last_assistant_message": "There's an issue with the selected model (x)."},
+                 "model", marks=pytest.mark.variant("a refused model is recorded on its profile, not its provider")),
+])
+def test_worker_failure_is_the_supervisors_and_session_keeps_running(db, repo, monkeypatch, no_pane, payload, why):
+    from brindle import launch_health, provider_health, provider_homes
+    from brindle.config import RepoConfig
+
     ws = Workspace("ws-enums", str(repo), "main", "main", "main", "main", str(repo), 20000, "tmux-e", 0)
     db.add_workspace(ws)
     sup = agents.spawn(db, ws, "developer", mode="interactive", autopilot=True)
     worker = agents.spawn(db, ws, "developer", mode="assign", parent_id=sup.id)
+    told = []
+    monkeypatch.setattr(agents, "_retest_keys", lambda provider: None)
 
-    # 1. oauth_org_not_allowed error
-    agents.handle_hook(db, worker.id, "stop-failure", {"error": "oauth_org_not_allowed", "error_details": "Organization not authorized"})
-    w = db.get_agent(worker.id)
-    assert w.status == "failed" and w.failed_why == "auth"
-    ap = db.get_autopilot(sup.id)
-    assert ap.state == "blocked"
-    assert "Organization not authorized" in (ap.note or "")
+    def skipped():
+        return autopilot._unavailable("developer", RepoConfig(), str(repo))
 
-    # Reset worker and autopilot
-    db.set_status(worker.id, "processing")
-    db.update_autopilot(sup.id, state="running", note=None)
+    # An idle supervisor can assign again as soon as it's told: the route is out by then.
+    monkeypatch.setattr(agents, "send_message", lambda db_, to, body, **k: told.append((to, bool(skipped()))))
 
-    # 2. billing_error in last_assistant_message
-    agents.handle_hook(db, worker.id, "stop-failure", {"last_assistant_message": "Account billing error: credit balance depleted"})
-    w = db.get_agent(worker.id)
-    assert w.status == "failed"
-    ap = db.get_autopilot(sup.id)
-    assert ap.state == "blocked"
+    assert skipped() is None
+    # What a real launch records for its worker (no_pane skips it).
+    fp = launch_health.fingerprint(agents.load_profile("developer", str(repo)),
+                                   agents._effective_window_env(worker, ws, None))
+    db.conn.execute("INSERT OR REPLACE INTO launch_health (agent_id, token, pane, fingerprint) VALUES (?, 't', '', ?)",
+                    (worker.id, fp))
+    agents.handle_hook(db, worker.id, "stop-failure", payload)
+    failed = db.get_agent(worker.id)
+    assert (failed.status, failed.failed_why, told) == ("failed", why, [(sup.id, True)])
+    assert db.get_autopilot(sup.id).state == "running"
+    # Routing goes elsewhere, for a reviewer and a supervisor (installed=False) too.
+    assert skipped()
+    if why == "auth":
+        assert not provider_health.check("claude", installed=False).ok
+        assert provider_health.check("claude", env={"ANTHROPIC_BASE_URL": "https://gateway"}, installed=False).ok
+        provider_homes.login_env("claude")      # the person signs in again
+        assert skipped() is None
+
+    agents.handle_hook(db, sup.id, "stop-failure", payload)     # the session itself can't go on
+    assert db.get_autopilot(sup.id).state == "blocked"
 
 
 def test_paused_session_continue_clears_credential_block_and_resumes_autopilot_drive(db, repo, monkeypatch, no_pane):

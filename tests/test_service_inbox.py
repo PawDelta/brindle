@@ -294,7 +294,7 @@ def _two_asking(db, root, worker, mp):
                        "interactive", "idle", "@3", None, time.time()))
     for r in (root, "r2"):
         db.add_autopilot(r)
-        db.update_autopilot(r, state="blocked")
+        db.update_autopilot(r, state="blocked", question="Which target?", note="Which target?")
 
 
 def _login(db, root, worker, mp):
@@ -310,7 +310,7 @@ def _notice(db, root, worker, mp):
 @pytest.mark.parametrize("kind, setup, expected", [
     # Live: a Codex worker whose brief wasn't delivered read "Codex needs a sign-in", signed in or not.
     ("failed", _worker(provider="codex", status="failed", failed_why="delivery"), [("w1", None)]),
-    ("question", _two_asking, [("r1", None), ("r2", None)]),
+    ("question", _two_asking, [("r1", "Which target?"), ("r2", "Which target?")]),
     pytest.param("proposed_checks", _locked_checks, [],
                  marks=pytest.mark.variant("Check proposals locked to another identity must not appear as answerable inbox items")),
     ("login", _login, [("r1", "aws sso login")]),
@@ -331,6 +331,76 @@ def test_items_has_a_row_for_each_kind(db, repo, monkeypatch, tmp_path, kind, se
     assert all(i.action.path == "/v1/providers/claude/login" for i in got if kind == "credentials")
     assert all(i.action is None for i in got if kind == "failed")
     assert all((i.fix, i.action.path) == ("codex_hook_trust", "/v1/setup/codex-hook") for i in got if kind == "setup")
+
+
+def _session(db, repo, *workers):
+    """r1 on autopilot, with ``workers`` as (id, provider)."""
+    ws = workspaces.create(db, str(repo), "feat/paused").workspace
+    db.add_agent(Agent("r1", ws.id, "supervisor", "claude", None, "interactive", "idle", "@1", None, 1))
+    for name, provider in workers:
+        db.add_agent(Agent(name, ws.id, "developer", provider, "r1", "assign", "idle", "@2", None, 1))
+    db.add_autopilot("r1")
+
+    def cards(*kinds):
+        return [i for i in inbox.items(db, str(repo), panes={"@1": True, "@2": True}) if i.kind in kinds]
+    return cards
+
+
+def test_brindle_pause_says_why_and_stays_until_released(db, repo):
+    from brindle import autopilot
+    from brindle.service.errors import ServiceError
+
+    cards = _session(db, repo)
+    autopilot.need_user(db, "r1", "Which target?", ask=True)
+    assert [(i.kind, i.detail) for i in cards("paused", "question")] == [("question", "Which target?")]
+    # brindle stops the session while the question is still open: both wait.
+    db.update_autopilot("r1", note="The completion audit ran 3 times")
+    assert {(i.kind, i.detail) for i in cards("paused", "question")} == {
+        ("question", "Which target?"), ("paused", "The completion audit ran 3 times")}
+    autopilot.need_user(db, "r1", "Over budget: $5 of $5 spent")
+    [card] = cards("paused", "question")
+    assert (card.kind, card.detail, card.inbox_group) == ("paused", "Over budget: $5 of $5 spent", inbox_team.NEEDS_YOU)
+    with pytest.raises(ServiceError):
+        inbox.dismiss_item(db, card.to_json())
+    assert cards("paused") == [card]
+    autopilot.user_spoke(db, db.get_agent("r1"))
+    assert cards("paused", "question") == []
+    # Its own agent failing: the generic failure card doesn't stand in for the reason.
+    db.update_agent("r1", failed_why="model")
+    db.set_status("r1", "failed")
+    autopilot.need_user(db, "r1", "The model needs attention for agent r1")
+    assert {(i.kind, i.detail) for i in cards("paused", "failed")} >= {("paused", "The model needs attention for agent r1")}
+    assert len(cards("paused", "failed")) == 2
+
+
+def test_one_credentials_card_per_provider(db, repo, monkeypatch):
+    from brindle import autopilot
+
+    clock = [100.0]
+    monkeypatch.setattr("brindle.db.time", SimpleNamespace(time=lambda: clock[0]))
+    cards = _session(db, repo, ("w1", "claude"), ("w2", "claude"), ("w3", "codex"))
+
+    def fail(name):
+        clock[0] += 1
+        db.update_agent(name, failed_why="auth")
+        db.set_status(name, "failed")
+
+    def shown():
+        return sorted((i.kind, i.agent_id) for i in cards("credentials", "paused"))
+
+    for name in ("w1", "w2", "w3"):
+        fail(name)
+    assert shown() == [("credentials", "w2"), ("credentials", "w3")]
+    # The session's own failure also pauses it, and the pause has its own card.
+    fail("r1")
+    autopilot.need_user(db, "r1", "Credentials need attention for agent r1: 401")
+    assert shown() == [("credentials", "r1"), ("credentials", "w3"), ("paused", "r1")]
+    # Done settles every agent the card stood for, but not the session's pause.
+    inbox.dismiss_item(db, next(i for i in cards("credentials") if i.agent_id == "r1").to_json())
+    assert shown() == [("credentials", "w3"), ("paused", "r1")]
+    db.set_status("w1", "processing")
+    fail("w1")
+    assert shown() == [("credentials", "w1"), ("credentials", "w3"), ("paused", "r1")]
 
 
 @pytest.mark.variant("catches a dismiss that approves or answers the permission ask or plan it hides")
@@ -1214,6 +1284,36 @@ def test_merge_failure_waits_for_supervisor_and_survives_a_hidden_session(db, tm
     monkeypatch.setattr(view, "KnownGit", lambda *args, **kwargs: lambda ws: view.GitCounts(ahead=0))
     monkeypatch.setattr(agents, "is_alive", lambda *args, **kwargs: False)
     assert cards([]) == []
+
+
+def test_failed_review_start_waits_for_the_supervisor(db, repo, monkeypatch):
+    """The supervisor is told to review the branch itself; the person hears once it can't or doesn't."""
+    from brindle import agents, gates, pipeline
+
+    home = workspaces.adopt_root(db, str(repo))
+    work = workspaces.create(db, str(repo), "feat/review").workspace
+    db.add_agent(Agent("boss", home.id, "supervisor", "claude", None, "interactive", "processing", "@1", None, 1))
+    db.add_agent(Agent("worker", work.id, "developer", "claude", "boss", "assign", "idle", "", "Implemented", 1))
+    db.update_agent("worker", pipeline="reviewing", reviewing_since=5.0)
+    monkeypatch.setattr(agents, "is_alive", lambda a, *args, **kwargs: a.id == "boss")
+    monkeypatch.setattr(agents, "owns_pane", lambda *args, **kwargs: True)
+    monkeypatch.setattr(agents, "_notify_supervisor", lambda *args: None)
+    now = [time.time()]
+    monkeypatch.setattr(pipeline.time, "time", lambda: now[0])
+    pipeline.review_start_failed(db, work, 5.0, "every reviewer is signed out")
+    assert db.pending_count("boss") == 1
+
+    def state(**kw):
+        return pipeline.review_state(db, work, head_reader=lambda: gates.head(work), **kw)
+
+    waiting = state()       # what the supervisor and the merge gates read
+    assert waiting.startswith("needs you:")
+    assert state(for_person=True) == pipeline.MERGE_WITH_SUPERVISOR
+    db.set_status("boss", "paused")
+    assert state(for_person=True) == waiting
+    db.set_status("boss", "processing")
+    now[0] += pipeline.MERGE_NOTICE_GRACE
+    assert state(for_person=True) == waiting
 
 
 @pytest.mark.parametrize("mode, owns", [

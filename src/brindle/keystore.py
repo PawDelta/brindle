@@ -734,6 +734,9 @@ def set_key(name: str, value: str, repo_root: str | None = None, status: str | N
         else:
             store.save(rec)
             _publish_key_revision()
+    from brindle import provider_health
+
+    provider_health.forget_refused_credentials()     # several providers can read one key
 
 
 _reads: contextvars.ContextVar[dict[str, str | None] | None] = contextvars.ContextVar("keystore_reads", default=None)

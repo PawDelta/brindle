@@ -5634,7 +5634,8 @@ def _hand_over(db: DB, agent: Agent, message_id: int, text: str, sender_id: str 
     reconcile(db, agent)
     if db.message_delivered(message_id):
         return "delivered"  # the idle correction above already flushed it
-    return "delivered" if flush(db, agent.id) else "queued"
+    flush(db, agent.id)  # May deliver only an older message.
+    return "delivered" if db.message_delivered(message_id) else "queued"
 
 
 def reconcile(db: DB, agent: Agent, samples: int = 2, gap: float = 0.7) -> Agent:
@@ -10207,6 +10208,29 @@ def _note_health(record, provider: str | None, *args, **kwargs) -> None:
         log.exception("brindle: couldn't record provider health")
 
 
+def _keep_off_failed_route(db: DB, agent: Agent, is_auth: bool) -> None:
+    """``agent`` stopped on refused credentials or a refused model: routing
+    skips that route for a while, so its supervisor's next assignment goes
+    elsewhere. The CLI's own status can still say it is signed in. Never fails
+    the hook."""
+    from brindle import limit_report, model_access, provider_health
+
+    ws = db.get_workspace(agent.workspace_id)
+    try:
+        if is_auth:
+            profile = limit_report._agent_route_profile(agent, ws)
+            if profile is not None:
+                provider_health.record_credentials_refused(agent.provider, env=profile.env, auth=profile.auth)
+            return
+        # As a launch that failed on its model is recorded: by what it launched with.
+        launched = db.conn.execute("SELECT fingerprint FROM launch_health WHERE agent_id=?", (agent.id,)).fetchone()
+        if ws is not None and launched is not None:
+            model_access.refuse(agent.profile, model_access.LAUNCH_MODEL, repo_root=ws.repo_root,
+                                fp=launched["fingerprint"])
+    except Exception:  # noqa: BLE001 - routing only loses a hint
+        log.exception("brindle: couldn't record %s's refused route", agent.id)
+
+
 # In a "stop" payload brindle builds itself (antigravity.end_turn): the person
 # cancelled the turn, so its end is no evidence of a provider call.
 TURN_ABORTED = "brindle_turn_aborted"
@@ -10226,7 +10250,10 @@ def turn_succeeded(db: DB, agent: Agent) -> None:
         # When the turn began isn't known: it proves nothing about a limit.
         return
     try:
-        if not quota.recorded_limit(agent.provider):
+        limited = quota.recorded_limit(agent.provider)
+        # A supervisor can still run on a login that new agents are refused with.
+        refused = bool(agent.parent_id) and provider_health.credentials_refused(agent.provider)
+        if not limited and not refused:
             return
         from brindle import limit_report
 
@@ -10235,6 +10262,11 @@ def turn_succeeded(db: DB, agent: Agent) -> None:
         profile = limit_report._agent_route_profile(agent, ws)
         if profile is None:
             return  # An unreadable profile proves nothing about a recorded route.
+        if refused:
+            provider_health.credentials_worked(agent.provider, began_at=agent.status_since,
+                                               env=profile.env, auth=profile.auth)
+        if not limited:
+            return
         # status_since: when it last went into "processing", no earlier than
         # the turn began (a permission prompt in between moves it later, past
         # the model calls that resumed the turn).
@@ -10695,6 +10727,8 @@ def _handle_hook(db: DB, agent_id: str, event: str, payload: dict) -> dict | Non
         elif not is_auth and not is_model:
             _note_health(provider_health.record_error, agent.provider)
         if is_auth or is_model:
+            # Before anyone hears of the failure: whoever assigns next must see the route out.
+            _keep_off_failed_route(db, agent, is_auth)
             if is_auth:
                 from brindle import limit_report
 
@@ -10736,10 +10770,11 @@ def _handle_hook(db: DB, agent_id: str, event: str, payload: dict) -> dict | Non
                         db.enqueue(agent.parent_id, msg, "brindle")
                     except Exception:
                         pass
-            root_id = pilot.root_of(db, agent_id)
-            if db.get_autopilot(root_id):
+            # A worker's or reviewer's failure is its supervisor's to handle: only
+            # the session's own agent failing stops the session.
+            if pilot.root_of(db, agent_id) == agent_id and db.get_autopilot(agent_id):
                 what = "Credentials need" if is_auth else "The model needs"
-                pilot.need_user(db, root_id, f"{what} attention for agent {agent_id}: {err_desc}")
+                pilot.need_user(db, agent_id, f"{what} attention for agent {agent_id}: {err_desc}")
         else:
             db.set_status(agent_id, "idle")
             db.clear_permission_requests(agent_id)

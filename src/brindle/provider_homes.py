@@ -255,6 +255,9 @@ def login_env(provider: str) -> dict[str, str]:
     """The environment for the CLI's own login inside brindle: always
     brindle's home, which brindle starts using once a status check there says
     signed in. Empty for Antigravity."""
+    from brindle import provider_health
+
+    provider_health.forget_refused_credentials(provider)     # the person is signing in: let agents try it
     where = home(provider)
     if where is None:
         if provider == "antigravity":
