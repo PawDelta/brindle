@@ -264,14 +264,28 @@ def test_withdrawal_precedes_commit_of_an_older_grant(db, repo, boss, monkeypatc
 
 def test_standing_model_choice_migrates_legacy_grants(db, repo, boss):
     from brindle import model_choice
+    from brindle.db import _columns, _declared_columns
 
     with db.tx() as c:
-        c.execute("CREATE TABLE person_model_grants (root_id TEXT, profile TEXT, words TEXT, said_at REAL)")
+        # v0.6.24 uses this table even after a newer engine opens the database.
+        c.execute(
+            "CREATE TABLE IF NOT EXISTS person_model_grants ("
+            "root_id TEXT NOT NULL REFERENCES agents(id) ON DELETE CASCADE, "
+            "profile TEXT NOT NULL, words TEXT NOT NULL, said_at REAL NOT NULL, "
+            "PRIMARY KEY (root_id, profile))"
+        )
         c.execute("INSERT INTO person_model_grants VALUES ('boss', 'dev.claude-opus', 'Use Opus', 1)")
+        compatible_columns = _columns(c)
+        del compatible_columns["repo_model_grants"]
         c.execute("DROP TABLE repo_model_grants")
         c.execute("CREATE TABLE repo_model_grants (repo_root TEXT, profile TEXT, granted INTEGER, said_at REAL)")
         c.execute("INSERT INTO repo_model_grants VALUES (?, 'dev.claude-fable', 1, 1)", (str(repo),))
     db._migrate()
+    migrated_columns = _columns(db.conn)
+    assert {table: columns - migrated_columns.get(table, frozenset())
+            for table, columns in compatible_columns.items()
+            if not columns <= migrated_columns.get(table, frozenset())} == {}
+    assert _declared_columns()["person_model_grants"] == compatible_columns["person_model_grants"]
     assert not model_choice.standing(db, str(repo), "dev.claude-fable")
     assert not model_choice.standing(db, str(repo), "dev.claude-opus")
     offers.person_spoke(db, db.get_agent("boss"), "Use Fable", typed=True)
