@@ -734,6 +734,15 @@ def open_draft(db: DB, plan_id: str, *, client=None, store=None, now: float | No
         client, store = ad._session(client, store)
         doc_id = row["doc_id"]
         draft = review_policies.ask(db, p, "GET", _path(doc_id, "/draft"), document=False, client=client, store=store)
+        # Once unfrozen, the local replica overlays the approved text. Merge the
+        # edits it missed while disconnected, including when another window opened it.
+        if db.conn.execute("SELECT 1 FROM plan_drafts WHERE doc_id=?", (doc_id,)).fetchone():
+            try:
+                snapshot = base64.b64decode(draft["snapshot"], validate=True)
+                if not DraftReplica.open(db, doc_id).apply_remote(snapshot):
+                    raise RuntimeError("the Library's live draft is incomplete")
+            except (KeyError, TypeError, binascii.Error, CrdtError) as e:
+                raise RuntimeError("the Library's live draft can't be read here") from e
         frozen = draft.get("frozen")
         if type(frozen) is not int:
             return None         # open already: another window or machine started this draft

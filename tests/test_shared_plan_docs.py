@@ -2328,13 +2328,18 @@ def test_a_library_change_request_reaches_supervisor_only_on_author_send_back(db
 def test_a_building_revision_request_brings_fresh_comments_and_a_version_that_waits_for_approval(
         db, parts, backend, monkeypatch):
     from brindle import plan_revision_requests
-    from test_plan_library_versions import VersionedLibrary, asking
+    from test_plan_library_versions import VersionedLibrary
 
     pid, _, net = parts
     lib = VersionedLibrary(backend, newer=True)
     monkeypatch.setattr(ad, "_session", lambda client=None, store=None: (net["client"], net["store"]))
-    monkeypatch.setattr(sd, "relays", {DOC: Relay(lib)}, raising=False)
-    asking(db, pid, lib, net, [{"sub": "u_a", "required": True}])
+    monkeypatch.setattr(sd, "relays", {})
+    sd.share(db, pid, TEAM, reviewers=[{"sub": "u_a", "required": True}], **net)
+    lib.open_draft()
+    sd.sync(db, pid, **net)
+    lib.draft.insert("summary", 0, "Typed there. ")
+    lib.freeze()
+    sd.sync(db, pid, **net)
     signed = {"rev": lib.rev, "sub": "u_a", "at": 9.0}
     lib.sign_offs.append(signed)
     sd.sync(db, pid, **net)
@@ -2360,7 +2365,11 @@ def test_a_building_revision_request_brings_fresh_comments_and_a_version_that_wa
     assert got["draft_rev"] == plans.get(db, pid)["rev"] and plans.phase(db, pid) == plans.P_PAUSED
 
     # The builder revises the text it reads, and asks for approval of the next version itself.
-    plans.edit(db, boss, pid, [{"op": "replace", "id": "summary", "markdown": f"{SUMMARY} A relay connects them."}])
+    current = plan_docs.current(db, plans.get(db, pid))
+    summary = next(s["markdown"] for s in current["sections"] if s["id"] == "summary")
+    assert summary.startswith("Typed there. ")
+    plans.edit(db, boss, pid, [{"op": "replace", "id": "summary", "markdown": f"{summary} A relay connects them."}])
+    sd.relays[DOC] = Relay(lib)
     sd.sync(db, pid, **net)
     two = plans.ask_for_approval(db, pid, plans.get(db, pid)["rev"], approval=None, asked_by="supervisor")
 
