@@ -397,7 +397,7 @@ class RoutingPreview:
                              lead=lead, pinned=candidates.locked)
         if rule or candidates.pins:
             result.order = routing_rules.apply_rule("reviewer", rule, result.order, pins=candidates.pins)
-            result.preferred = result.first in routing_rules.preferences(rule, candidates.pins)
+            result.explicit = set(routing_rules.preferences(rule, candidates.pins))
         if lead in result.order and not result.preferred:
             # Initial reviews use the first configured candidate when it can run.
             result.order.remove(lead)

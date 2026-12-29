@@ -220,6 +220,16 @@ def test_upgrade_keeps_a_locked_lists_later_backups(db, tmp_path):
     row = preview.picks(saving=False)[0]["medium"]
     assert (row.pick, row.fallback) == (names[1], names[2])
 
+    # With only the first choice pinned, preview the same automatic backup
+    # that will take over when that choice becomes unavailable.
+    cfg.routing_rules["medium"] = {"always": names[1]}
+    preview.availability = lambda name: None
+    row = preview.picks(saving=False)[0]["medium"]
+    preview.availability = lambda name: "busy" if name == names[1] else None
+    replacement = preview.picks(saving=False)[0]["medium"].pick
+    assert replacement and not replacement.startswith("dev.claude")
+    assert (row.pick, row.fallback) == (names[1], replacement)
+
 
 @pytest.mark.variant("removed and over-ceiling pins must be skipped with a reason rather than silently dropped")
 def test_removed_and_over_ceiling_worker_pins_have_skip_reasons(brindle_home, tmp_path):

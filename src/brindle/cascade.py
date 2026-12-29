@@ -246,7 +246,11 @@ class Result:
     skipped: list[tuple[str, str]] = field(default_factory=list)   # (candidate, why it can't)
     # Candidates that could run but the assignment policy refused (they are in ``skipped`` too).
     policy_refused: list[str] = field(default_factory=list)
-    preferred: bool = False  # a runnable pin or explicit preference chose first
+    explicit: set[str] = field(default_factory=set)
+
+    @property
+    def preferred(self) -> bool:
+        return self.first in self.explicit
 
     @property
     def first(self) -> str | None:
@@ -254,9 +258,9 @@ class Result:
 
     def saving(self, defer: Callable[[str], bool] | None) -> list[str]:
         """Keep explicit choices and their backups in order. Filter only automatic picks."""
-        if defer is None or self.preferred:
+        if defer is None:
             return self.order
-        return [n for n in self.order if not defer(n)] or self.order
+        return [n for n in self.order if n in self.explicit or not defer(n)] or self.order
 
 
 def run(role: str, pool: Iterable[str], why_not: Callable[[str], str | None], *, repo_root: str | None,
@@ -439,6 +443,6 @@ def workers(cfg, repo_root: str, tier: str, *, gate=None, ceiling: str | None = 
         # found.order is the automatic ranking after eligibility and Avoid.
         # Keep the explicit choices ahead of any further automatic ordering.
         found.order = apply_rule(tier, rule, found.order, pins=pins)
-        found.preferred = found.first in preferences(rule, pins)
+        found.explicit = set(preferences(rule, pins))
     found.policy_refused = refused
     return found
