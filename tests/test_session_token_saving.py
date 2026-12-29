@@ -8,6 +8,7 @@ from brindle import (agents, autopilot, budget, cascade, keystore, learning, mod
 from brindle.daemon.routes_actions import put_session_token_saving, session_token_saving
 from brindle.db import Agent
 from brindle.service import sessions
+from brindle.service.errors import ServiceError
 
 NORMAL = "dev.claude-sonnet"
 SAVING = "dev.gpt"
@@ -203,6 +204,33 @@ def test_off_choice_lasts_until_the_limit_that_turned_saving_on_resets(db, routi
     assert db.session_token_saving("first") is back_at_five_hour_reset
     now[0] = week_reset
     assert db.session_token_saving("first") is True
+
+
+@pytest.mark.variant("manual saving is one switch for every session, apart from each session's own choice")
+def test_manual_saving_is_global_and_leaves_session_choices(db, routing):
+    _, now, reset, _ = routing
+
+    def put(root, **body):
+        return put_session_token_saving(db, {"root": root}, body)
+
+    def get(root):
+        return session_token_saving(db, {"root": root}, {})
+
+    put("first", enabled=False)
+    assert get("second")["manual"] is False
+    on = put("first", enabled=True, manual=True)
+    assert (on["manual"], on["enabled"]) == (True, False)
+    assert (get("second")["manual"], get("second")["enabled"]) == (True, True)
+    plans.close_with_session(db, "first", dismissed_at=now[0])
+    db.update_agent("first", dismissed_at=None)
+    put("second", enabled=False)
+    put("second", enabled=True)
+    assert db.manual_token_saving() is True
+    with pytest.raises(ServiceError):
+        put("second", enabled=False, manual=False)
+    assert db.manual_token_saving() is True
+    assert put("second", enabled=True, manual=False)["manual"] is False
+    assert get("first")["manual"] is False
 
 
 @pytest.mark.variant("an override set for one root must apply to its worker without spilling to another root")

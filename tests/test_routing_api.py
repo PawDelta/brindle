@@ -366,16 +366,17 @@ def test_session_switch_uses_current_quota_cycle(routing_client, db, monkeypatch
         assert any(row["state"] == "shortfall" and row["model"] and row["governing_window"] == cap for row in forecast)
     assert routing.json()["saving"] == ["claude"]
     path = "/v1/sessions/session/token-saving"
-    assert routing_client.get(path).json() == {"enabled": True, "low": True}
+    assert routing_client.get(path).json() == {"enabled": True, "low": True, "manual": False}
     reply = routing_client.put("/v1/sessions/worker/token-saving", json={"enabled": False})
     assert reply.status_code == 200, reply.text
-    assert reply.json() == {"enabled": False, "low": True}
-    assert routing_client.get(path).json() == {"enabled": False, "low": True}
+    assert reply.json() == {"enabled": False, "low": True, "manual": False}
+    assert routing_client.get(path).json() == {"enabled": False, "low": True, "manual": False}
     with monkeypatch.context() as broken:
         broken.setattr("brindle.service.routing.subscription_forecast", lambda *args, **kwargs: 1 / 0)
         reply = routing_client.put(path, json={"enabled": True})
         assert reply.status_code == 200, reply.text
-        assert reply.json() == {"enabled": True, "low": True}
-    assert routing_client.put(path, json={"enabled": False}).json() == {"enabled": False, "low": True}
+        assert reply.json() == {"enabled": True, "low": True, "manual": False}
+    assert routing_client.put(path, json={"enabled": False}).json() == {"enabled": False, "low": True,
+                                                                       "manual": False}
     now = affected.resets_at
-    assert routing_client.get(path).json() == {"enabled": True, "low": False}
+    assert routing_client.get(path).json() == {"enabled": True, "low": False, "manual": False}

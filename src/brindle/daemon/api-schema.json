@@ -32834,6 +32834,7 @@
       "type": "object"
     },
     "SessionTokenSavingDTO": {
+      "description": "``manual``: the person's own switch, the same for every session; ``enabled``\nand ``low`` are this session's.",
       "properties": {
         "enabled": {
           "title": "Enabled",
@@ -32841,6 +32842,11 @@
         },
         "low": {
           "title": "Low",
+          "type": "boolean"
+        },
+        "manual": {
+          "default": false,
+          "title": "Manual",
           "type": "boolean"
         }
       },

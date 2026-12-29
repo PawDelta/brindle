@@ -8565,7 +8565,8 @@
       "status": 200,
       "body": {
         "enabled": true,
-        "low": true
+        "low": true,
+        "manual": false
       }
     }
   }
