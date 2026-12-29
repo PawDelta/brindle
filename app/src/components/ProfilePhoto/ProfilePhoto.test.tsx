@@ -166,7 +166,7 @@ it("lets an existing local photo be shared explicitly and shows when delivery is
   expect(daemon.savedPhotos).toEqual([]);
 
   fireEvent.click(within(sheet).getByRole("button", { name: "Save" }));
-  await within(sheet).findByRole("status");
+  expect((await within(sheet).findByRole("status")).textContent).toContain("Waiting to sync your new photo with your account.");
   expect(daemon.savedPhotos).toEqual([SAVED]);
   expect(within(sheet).getByTestId("photo-crop").querySelector("img")?.src).toBe(SAVED);
 

@@ -296,6 +296,10 @@ RAW = (*PANE, "Trust and continue", "Allow always", "\n", "w1")
     ("codex", CODEX_TRUST, True),
     ("claude", CLAUDE_MENU, False),
     ("claude", CLAUDE_QUESTION, False),
+    # A question that only quotes a trust dialog stays a question: the supervisor's.
+    ("claude", CLAUDE_QUESTION.replace("for the cache?", "for one you trust?"), False),
+    pytest.param("claude", "⏺ Do you trust this folder?\n\n" + CLAUDE_QUESTION.replace("  1.", "❯ 1."), False,
+                 marks=pytest.mark.variant("quoted phrase above a menu with a cursor")),
 ])
 @pytest.mark.variant("each CLI's recorded prompt shape must route the same way")
 def test_each_clis_prompts_reach_the_person_only_as_a_sentence(db, root, screens, monkeypatch,  # noqa: F811
@@ -316,7 +320,7 @@ def test_each_clis_prompts_reach_the_person_only_as_a_sentence(db, root, screens
         assert all(w.endswith(".") and not any(raw in w for raw in RAW) for w in words)
 
     # What only a person can clear doesn't stay the supervisor's for ever (a task question is theirs to answer).
-    if screen == CLAUDE_QUESTION:
+    if screen.startswith("⏺ Which storage"):
         return
     later = time.time() + 3600
     monkeypatch.setattr(time, "time", lambda: later)

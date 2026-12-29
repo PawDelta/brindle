@@ -273,6 +273,11 @@ def _deliver(store: MediaStore, draft: EmailDraft, row: dict, audience: str, seg
         if not store.switched_on():
             raise ProviderError("blocked", "Media is off. Turn it back on and approve the email again.")
         _as_approved(store, draft, segment)
+        # So may the rule of a source that Calendar copy was drafted from.
+        evidence = drafting.draft_evidence(store, draft, clock.now())
+        if any(source.must_quote for source in evidence) and (
+                problems := drafting.check(store, draft, voice.load(store), clock.now())):
+            raise ProviderError("blocked", " ".join(problems))
         ref = _set_stage(store, draft, ref, _DISPATCH)
     try:
         delivery = provider.schedule(ref, at) if at is not None else provider.send_now(ref)

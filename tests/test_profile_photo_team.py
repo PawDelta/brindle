@@ -262,6 +262,27 @@ def test_server_without_photo_routes_reports_the_account_edit_unshared(db, team,
     assert get_photo(db, params, {}) == {"photo": IMAGE, "team_unshared": True}
 
 
+@pytest.mark.variant("A refused removal must stop masking the account photo after a version change and stay expired")
+def test_refused_removal_yields_to_a_new_account_photo(db, team):
+    api, _ = team
+    params = {"expected_org": api.org, "expected_sub": api.sub}
+    api.version = 1
+    chat_cache.set_person(db, api.org, "me", {"sub": api.sub, "photo": api.version})
+    api.failure = chat_link.ChatError(415, "unsupported_image")
+    assert delete_photo(db, params, {}) == {"photo": None, "team_unshared": True}
+    assert get_photo(db, params, {}) == {"photo": None, "team_unshared": True}
+
+    api.failure = None
+    api.version = 2
+    chat_cache.set_person(db, api.org, "me", {"sub": api.sub, "photo": api.version})
+    assert get_photo(db, params, {}) == {"photo": IMAGE}
+
+    # Returning to a previous version must not revive the refusal.
+    api.version = 1
+    chat_cache.set_person(db, api.org, "me", {"sub": api.sub, "photo": api.version})
+    assert get_photo(db, params, {}) == {"photo": IMAGE}
+
+
 @pytest.mark.parametrize("changed_account", [False, True])
 def test_unshareable_photo_stays_local_without_a_queued_send(db, team, changed_account):
     api, _ = team

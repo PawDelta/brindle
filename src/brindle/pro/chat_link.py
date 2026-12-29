@@ -1212,6 +1212,7 @@ class ChatLink:
                     return "team_unshared"
                 if not queued or queued["sub"] != me.get("sub"):
                     return None
+                photo_version = me.get("photo")
             status = None
             try:
                 got = self.api.set_photo(queued["image"])
@@ -1234,8 +1235,9 @@ class ChatLink:
                 if pending != queued:
                     return "team_pending" if pending else None
                 chat_cache.finish_photo(db, self.org, {**me, "photo": got["photo"]} if got is not None else None,
-                                        refused={"sub": me["sub"], "image": queued["image"]}
-                                        if status == "team_unshared" else None)
+                                        refused={"sub": me["sub"], "image": queued["image"],
+                                                 "photo_version": photo_version}
+                                        if status == "team_unshared" and me.get("photo") == photo_version else None)
                 self._publish(db, "state")
             return status
 

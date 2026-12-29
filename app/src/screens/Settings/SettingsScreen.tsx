@@ -291,7 +291,7 @@ function GithubRow({ client }: { client: DaemonClient }) {
           <span className="flex shrink-0 justify-end">
             {c?.connected && !c.needs_reconnect ? (
               <button type="button" className={textAction} disabled={gh.busy} onClick={disconnect}>Sign out</button>
-            ) : (
+            ) : !open && (
               <button type="button" className={solid} disabled={gh.busy || !c} onClick={() => setOpen(true)}>{c?.needs_reconnect ? "Reconnect" : "Connect"}</button>
             )}
           </span>
@@ -795,6 +795,8 @@ function until(ts: number, now = Date.now() / 1000): string {
 /* The agents that stopped on this provider's credentials (the engine's stopped_agents), by name. */
 const stoppedOn = (agents: { name: string }[]) => (agents.length ? ` Stopped ${agents.length === 1 ? "1 agent" : `${agents.length} agents`}: ${agents.map((a) => a.name).join(", ")}.` : "");
 
+const expiring = (at: number) => at - Date.now() / 1000 < 3600;
+
 /* How a key or a cloud connection is doing, in one line: verified with when,
    the cloud login's time left, or what's wrong in the fail colour, naming
    the agents it stopped. `keyLine`: the key's line on a row left to auto. */
@@ -817,7 +819,7 @@ function Health({ connection, keyInfo, keyLine = false }: { connection: Provider
   const login = connection.login;
   if (login?.valid) {
     if (login.expires_at == null) return line("done", "Cloud login valid");
-    return line(login.expires_at - Date.now() / 1000 < 3600 ? "waiting" : "done", `Cloud login expires in ${until(login.expires_at)}`);
+    return line(expiring(login.expires_at) ? "waiting" : "done", `Cloud login expires in ${until(login.expires_at)}`);
   }
   if (login?.expired) return line("failed", `Cloud login expired.${stoppedOn(stopped)}`);
   return line("idle", `Not signed in to ${CLOUD_NAME[connection.cloud ?? ""] ?? "the cloud"} yet`);
@@ -964,6 +966,7 @@ function ProviderRowView({ client, repo, connection, keys, onChanged, row, insta
   const state = rowState(row);
   const on = connected(row);
   const [signing, setSigning] = useState(false);
+  const [renewing, setRenewing] = useState(false);
   const [expanded, setExpanded] = useState(false);
   const [busy, setBusy] = useState<"removing" | "connecting" | "signing-out" | "testing" | "removing-key" | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
@@ -975,7 +978,7 @@ function ProviderRowView({ client, repo, connection, keys, onChanged, row, insta
   /* The row's connection writes (a key saved, a method chosen, a key removed): while one is in
      flight nothing else in the row can write, open, close or switch, whichever form started it. */
   const lock = useLock();
-  const locked = lock.busy;
+  const locked = lock.busy || renewing;
   const installing = install?.status === "starting" || install?.status === "running";
   // A key or a cloud, as saved; its own sign-in (sign_in); auto, a key when one is set, else
   // its sign-in; or the org's say.
@@ -983,6 +986,8 @@ function ProviderRowView({ client, repo, connection, keys, onChanged, row, insta
   const viaKey = method === "api_key";
   const viaCloud = method === "cloud" && !!connection?.cloud;
   const auto = !!connection && method === "auto";
+  // Interactive Codex prefers its ChatGPT login. Antigravity needs explicit Gemini setup.
+  const canUseAutoKey = row.provider !== "antigravity" && !(row.provider === "codex" && row.signed_in === true);
   const opencode = row.provider === "opencode";
   const [model, setModel] = useState(firstModel(keys));
   const keyInfo = keyOf(row.provider, keys, opencode ? model.key : undefined);
@@ -1022,9 +1027,13 @@ function ProviderRowView({ client, repo, connection, keys, onChanged, row, insta
     );
   const ready = connection?.ready;
   const readyWarning = on && !!ready && !ready.ok;
-  const renewWarning = viaCloud && readyWarning && ready.action === "renew";
+  const managed = method === "org" || !!connection?.managed;
+  const login = viaCloud ? connection?.login : null;
+  const healthWarning = on && ((keyed && keyInfo?.status === "rejected") ||
+    (!!login && (!login.valid || (login.expires_at != null && expiring(login.expires_at)))));
   const help = (
     <>
+      {connection?.managed && <span className="block">{plain(connection.managed)}</span>}
       {(viaKey || viaCloud) && connection ? (
         <>
           {viaCloud && Object.values(connection.settings ?? {}).filter(Boolean).length > 0 && (
@@ -1032,12 +1041,10 @@ function ProviderRowView({ client, repo, connection, keys, onChanged, row, insta
           )}
           <Health connection={connection} keyInfo={keyInfo} />
         </>
-      ) : method === "org" && connection?.managed ? (
-        <span className="block">{plain(connection.managed)}</span>
-      ) : auto ? (
+      ) : managed ? null : auto ? (
         <>
           <span className="block" data-testid="provider-auto">
-            Uses your key if set, else {f.name}'s own sign-in.
+            {canUseAutoKey ? `Uses your key if set, else ${f.name}'s own sign-in.` : SIGN_IN_HELP[state]}
             {keyInfo && <span className={mono}> · key ••••{keyInfo.last4}</span>}
           </span>
           {keyed && <Health connection={connection!} keyInfo={keyInfo} keyLine />}
@@ -1045,7 +1052,7 @@ function ProviderRowView({ client, repo, connection, keys, onChanged, row, insta
       ) : (
         <span className="block">{SIGN_IN_HELP[state]}</span>
       )}
-      {connection && readyWarning && <ReadyNote client={client} connection={connection} onSetKey={() => setReplacing(true)} onChanged={onChanged} />}
+      {connection && readyWarning && <ReadyNote client={client} connection={connection} showRenew={false} onSetKey={() => setReplacing(true)} onChanged={onChanged} />}
       <button type="button" className="mt-1 underline underline-offset-2 hover:text-ink" aria-expanded={expanded} aria-controls={`provider-details-${row.provider}`} onClick={() => setExpanded((value) => !value)}>
         Connection details
       </button>
@@ -1064,7 +1071,7 @@ function ProviderRowView({ client, repo, connection, keys, onChanged, row, insta
             <>Connect runs {f.maker}'s official installer{f.installer.label && <> ({f.installer.label})</>}, as-is.</>
           )}
           {on && !signing && (
-            <button type="button" className={`${quiet} block`} aria-label={`Remove ${f.name} from brindle`} disabled={busy !== null} onClick={() => void remove()}>
+            <button type="button" className={`${quiet} block`} aria-label={`Remove ${f.name} from brindle`} disabled={busy !== null || locked} onClick={() => void remove()}>
               {busy === "removing" ? "Removing…" : "Remove from brindle"}
             </button>
           )}
@@ -1078,10 +1085,14 @@ function ProviderRowView({ client, repo, connection, keys, onChanged, row, insta
     </>
   );
   const [open, setOpen] = useState(false);
-  const needsAttention = !!install || !!actionError || readyWarning;
-  const panel = open || signing || needsAttention || changing || replacing;
-  const good = !readyWarning && (viaKey || viaCloud || state === "signed_in");
-  const statusText = method === "org" ? "Managed by your organization" : viaKey ? `API key ${keyInfo ? `••••${keyInfo.last4}` : "not stored"}` : viaCloud ? CLOUD_NAME[connection!.cloud!] ?? connection!.cloud! : good ? "Ready" : STATE_TEXT[state];
+  const needsAttention = !!install || !!actionError || readyWarning || healthWarning;
+  const panel = open || signing || renewing || needsAttention || changing || replacing;
+  const autoKey = auto && canUseAutoKey && keyed;
+  const good = !readyWarning && !healthWarning && (viaKey || viaCloud || state === "signed_in" || ((autoKey || managed) && ready?.ok === true));
+  const statusText = managed ? "Managed by your organization"
+    : viaKey || (autoKey && keyInfo) ? `API key ${keyInfo ? `••••${keyInfo.last4}` : "not stored"}`
+    : viaCloud ? CLOUD_NAME[connection!.cloud!] ?? connection!.cloud!
+    : good ? "Ready" : STATE_TEXT[state];
   const panelId = `provider-panel-${row.provider}`;
   return (
     <section data-testid={`provider-${row.provider}`} data-provider={row.provider} data-state={state} data-method={method ?? "auto"}>
@@ -1148,13 +1159,13 @@ function ProviderRowView({ client, repo, connection, keys, onChanged, row, insta
                 <ApiKeyPaste key={keyName} client={client} provider={row.provider} expect={keyName} keys={keys} repo={repo} lock={lock} onSaved={() => (setReplacing(false), onChanged())} onCancel={() => setReplacing(false)} />
               </div>
             )}
-            {on && viaCloud && !renewWarning && <RenewLogin client={client} provider={row.provider} route={connection!.cloud!} onSignedIn={onChanged} />}
+            {on && viaCloud && !managed && !changing && <RenewLogin key={connection!.cloud} client={client} provider={row.provider} route={connection!.cloud!} onSignedIn={onChanged} onBusy={setRenewing} />}
             {on && !viaKey && !viaCloud && canSignOut && state === "signed_in" && !signing && (
               <button type="button" className={textAction} aria-label={`Sign out of ${f.name}`} disabled={busy !== null || locked} onClick={() => void act("signing-out", onSignOut, "sign out of")}>
                 {busy === "signing-out" ? "Signing out…" : "Sign out"}
               </button>
             )}
-            {on && connection && method !== "org" && !signing && (
+            {on && connection && !managed && !signing && (
               <button type="button" className={textAction} aria-expanded={changing} disabled={locked} onClick={() => setEditor(changing ? null : "change")}>
                 Change method {changing ? "▴" : "▾"}
               </button>

@@ -50,10 +50,11 @@ def get_photo(db: DB, params: dict, body: dict) -> Any:
         pending = chat_cache.person(db, org, "photo_pending") or {}
         if pending.get("sub") == sub:
             return {"photo": pending.get("image"), "team_pending": True}
-        unshared = chat_cache.person(db, org, "photo_unshared") or {}
-        if isinstance(unshared, dict) and unshared.get("sub") == sub:
-            return {"photo": unshared.get("image"), "team_unshared": True}
         me = chat_cache.person(db, org, "me") or {}
+        unshared = chat_cache.person(db, org, "photo_unshared") or {}
+        if (isinstance(unshared, dict) and unshared.get("sub") == sub
+                and "photo_version" in unshared and unshared["photo_version"] == me.get("photo")):
+            return {"photo": unshared.get("image"), "team_unshared": True}
         # The local photo belongs only to signed-out mode. Team photos are owned
         # by the account, including when an older server has no photo route.
         if "photo" not in me:

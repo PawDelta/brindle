@@ -255,10 +255,14 @@ TRUST = re.compile(r"(?i)\btrust (?:this|the files in this|the contents of this)
 
 
 def _trust(lines: list[str], provider: str) -> Prompt | None:
-    text = "\n".join(lines)
-    if not TRUST.search(text):
+    # A dialog is below anything the agent said: a quoted phrase higher up is not one.
+    said = max((i for i, ln in enumerate(lines) if ln.startswith(("⏺", "•", "●"))), default=-1)
+    lines = lines[said + 1:]
+    if not TRUST.search("\n".join(lines)):
         return None
     menu = _menu(lines)
+    if menu and not any(selected for _, _, selected in menu[1]):
+        return None     # a numbered question quoting the phrase: a dialog has its cursor on a choice
     question = next((ln.strip() for ln in lines if TRUST.search(ln)), "Trust this folder?")
     return Prompt("trust", provider, question, options=menu[1] if menu else ())
 
