@@ -5,6 +5,8 @@ drafts and queue deliveries. POST /calendar/drafts creates a composition and
 PUT /calendar/drafts/{id} revises a saved one (revision required on update).
 Both take text, date (ISO local day), optional link and opening, status
 (draft or scheduled), and slots with accountId and optional RFC 3339 dueAt.
+A POST with unposted true is refused (409) if a post, draft or email already
+uses one of its sourceItemIds.
 They return the saved CalPost with revision and its account slots. DELETE
 on the same draft URL takes the last-read revision and cancels unsent slots.
 

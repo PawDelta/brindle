@@ -61,6 +61,7 @@ export function docOf(post: CalPost | undefined, accounts: CalendarAccount[], to
     // a thread still to be written opens with its second post empty
     thread: post?.thread ?? (post?.wants === "thread" ? [""] : []),
     wants: post?.wants,
+    sourceItemIds: post?.sourceItemIds, sourceRules: post?.sourceRules,
     targets: targetsOf(post, accounts, today),
   };
 }
@@ -73,7 +74,8 @@ export function inputOf(doc: PostDoc): PostInput {
   const edits: Partial<Record<Platform, string>> = {};
   for (const [p, v] of Object.entries(doc.edits)) if (v !== undefined && v !== doc.text) edits[p as Platform] = v;
   return {
-    text: doc.text, link: doc.link, edits, media: doc.media, postTitle: doc.title, thread: doc.thread.filter((part) => part.trim()), wants: doc.wants, slots, date: first?.date,
+    text: doc.text, link: doc.link, edits, media: doc.media, postTitle: doc.title, thread: doc.thread.filter((part) => part.trim()), wants: doc.wants,
+    sourceItemIds: doc.sourceItemIds, sourceRules: doc.sourceRules, slots, date: first?.date,
     fallback: on.map((t) => textFor(doc, t.platform)).find((t) => t.trim()),
   };
 }

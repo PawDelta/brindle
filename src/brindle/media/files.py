@@ -31,6 +31,8 @@ _UPLOADS = {
 # Said to the person when a network can only fetch from a public address and nothing here can give it one.
 NEEDS_HOSTING = ("Instagram needs this picture hosted. Turn on posting from brindle's servers, "
                  "or use an address.")
+# posting from brindle's servers is no help to copy that is always sent from this computer (``queue.local_only``)
+NEEDS_ADDRESS = "Instagram can't take a file from this computer for a post drafted from a source. Use an address."
 _NAME = re.compile(rf"[0-9a-f]{{64}}\.({'|'.join(TYPES)})")
 _MP4_BRANDS = {b"isom", b"iso2", b"iso4", b"iso5", b"iso6", b"mp41", b"mp42", b"avc1", b"dash", b"M4V ", b"MSNV"}
 
@@ -63,10 +65,11 @@ def path_of(url: str) -> Path:
     return path
 
 
-def refusal(platform: Platform, media: tuple[Media, ...], *, hosted: bool | None = None) -> tuple[str, ...]:
+def refusal(platform: Platform, media: tuple[Media, ...], *, hosted: bool | None = None,
+            from_source: bool = False) -> tuple[str, ...]:
     """Explain file problems. When scheduling, pass the hosting mode to check whether Instagram can fetch the file."""
     if platform is Platform.INSTAGRAM and hosted is False and any(is_local(item.url) for item in media):
-        return (NEEDS_HOSTING,)
+        return (NEEDS_ADDRESS if from_source else NEEDS_HOSTING,)
     if platform not in _UPLOADS:
         return ()
     problems = []
