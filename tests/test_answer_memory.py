@@ -127,4 +127,3 @@ def test_an_earlier_answer_never_authorizes_an_action(db, repo, session, first, 
 
     assert mcp_server.need_user(second, approval=asks_leave).startswith("Noted")
     assert [c.detail for c in cards(db, repo, boss)] == [second]
-
