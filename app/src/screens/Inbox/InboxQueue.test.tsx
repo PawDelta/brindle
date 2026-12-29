@@ -910,6 +910,16 @@ describe("the Inbox queue", () => {
     expect(document.querySelector("[data-testid=inbox-line]")).toBeNull();
   });
 
+  it("folds only ready work when the queue is long", async () => {
+    const stopped = Array.from({ length: 10 }, (_, i) => ({ ...asked, agent_id: `agent-${i}`, request_id: `question-${i}` }));
+    const ready: InboxItemDTO[] = Array.from({ length: 2 }, (_, i) => ({ kind: "pr_ready", reason: "Ready", agent_id: `pr-${i}`, request_id: `pr-${i}` }));
+    mount([...ready, ...stopped]);
+    const waiting = await screen.findByTestId("inbox-waiting");
+    expect(within(waiting).getAllByTestId("inbox-row")).toHaveLength(10);
+    fireEvent.click(within(waiting).getByRole("button", { name: /2 more, ready when you are/ }));
+    expect(within(waiting).getAllByTestId("inbox-row")).toHaveLength(12);
+  });
+
   it("stopped sessions come before messages from people", async () => {
     const state = { on: true, org: "o_acme", me: { sub: "u_me" }, conversations: [{ conv: "c_general" }] };
     const chat = { org: state.org, conv: "c_general", waiting: true };
@@ -930,17 +940,17 @@ describe("the Inbox queue", () => {
       request_id: "k_unsent1", detail: "forbidden", excerpt: "Unsent draft", read: true,
       chat: { ...chat, key: "chat-unsent:c_gone:k_unsent1", conv: "c_gone" },
     };
-    const { store, unmount, view } = mount([
-      unsent, work, agentQuestion, supervisorQuestion, review, asked,
-    ], { chat: { state, messages: {}, threads: {}, pending: [], members: {}, people: [] } });
+    const items = [unsent, work, agentQuestion, supervisorQuestion, review, asked]
+      .map((item, index) => ({ ...item, created_at: index + 1 }));
+    const { store, unmount, view } = mount(items, { chat: { state, messages: {}, threads: {}, pending: [], members: {}, people: [] } });
     act(() => store.dispatch({ type: "chat_state", state }));
 
     const waiting = await screen.findByTestId("inbox-waiting");
     const keys = () => [...waiting.querySelectorAll<HTMLElement>('[data-testid="inbox-row"], [data-testid="chat-row"]')]
       .map((r) => r.dataset.key);
     await waitFor(() => expect(keys()).toHaveLength(6));
-    expect(keys()).toEqual([asked, agentQuestion, supervisorQuestion, work, review, unsent].map(itemKey));
-    await waitFor(() => expect(row("question").dataset.open).toBe("true"));
+    expect(keys()).toEqual([agentQuestion, supervisorQuestion, asked, work, unsent, review].map(itemKey));
+    await waitFor(() => expect(screen.getAllByTestId("chat-row").find((r) => r.dataset.key === itemKey(agentQuestion))?.dataset.open).toBe("true"));
 
     // A link to the request and a return to that open row still take precedence.
     const openedRequest = () => screen.getAllByTestId("chat-row").find((r) => r.dataset.request === "wr_1")?.dataset.open;

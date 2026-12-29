@@ -210,7 +210,15 @@ export function PermissionCard({ label, source, isNew, id, dataKey, who, what, c
   children?: ReactNode;
 }) {
   return (
-    <article id={id} tabIndex={-1} aria-label={label} data-testid="permission-card" data-source={source} data-key={dataKey} data-new={isNew || undefined} className={`${isNew ? "inbox-new " : ""}${card} relative flex scroll-mt-s3 flex-col gap-s1 rounded-md bg-here-block py-s2 pl-5 pr-4 outline-none focus:ring-2 focus:ring-ink`}>
+    <article id={id} tabIndex={-1} aria-label={label} data-testid="permission-card" data-source={source} data-key={dataKey} data-new={isNew || undefined} className={`${isNew ? "inbox-new " : ""}${card} relative flex scroll-mt-s3 flex-col gap-s1 rounded-md bg-here-block py-s2 pl-5 pr-4 outline-none focus:ring-2 focus:ring-ink`}
+      onKeyDown={(event) => {
+        if (event.defaultPrevented || event.metaKey || event.ctrlKey || event.altKey || !["1", "2"].includes(event.key)) return;
+        if ((event.target as HTMLElement).closest("input, textarea, select, [contenteditable=true], [role=menu]")) return;
+        const answer = event.currentTarget.querySelector<HTMLButtonElement>(`[data-answer-key="${event.key}"]:enabled`);
+        if (!answer) return;
+        event.preventDefault();
+        answer.click();
+      }}>
       <div className="flex items-start justify-between gap-3">
         <div className="min-w-0">
           <h3 className="text-[15px] font-semibold leading-[1.4]">
@@ -442,12 +450,12 @@ function AskCard({ client, g, groups, isNew, busy, run, onOpenRule, sessions }: 
       {modes.length > 0 && (
         <div className="flex flex-wrap items-center justify-end gap-2" role="group" aria-label="Decision">
           {modes.includes("deny") && (
-            <LoadingButton className={`${BTN} ${DENY}`} disabled={busy} onClick={() => decide("deny")}>
+            <LoadingButton className={`${BTN} ${DENY}`} data-answer-key="2" disabled={busy} onClick={() => decide("deny")}>
               Deny
             </LoadingButton>
           )}
           {modes.includes("once") && (
-            <LoadingButton className={`${BTN} ${PLAIN}`} disabled={busy} onClick={() => decide("once")}>
+            <LoadingButton className={`${BTN} ${PLAIN}`} data-answer-key="1" disabled={busy} onClick={() => decide("once")}>
               Allow once
             </LoadingButton>
           )}
@@ -569,12 +577,12 @@ export function PermissionItemCard({ item, isNew, actions, who, isRoot, onGo, se
       {!window && (
         <div className="flex flex-wrap items-center justify-end gap-2" role="group" aria-label="Decision">
           {deny && (
-            <LoadingButton className={`${BTN} ${DENY}`} busy={busy && answering === deny.choice} disabled={busy} title={deny.rule ?? undefined} onClick={() => answer(deny.choice)}>
+            <LoadingButton className={`${BTN} ${DENY}`} data-answer-key="2" busy={busy && answering === deny.choice} disabled={busy} title={deny.rule ?? undefined} onClick={() => answer(deny.choice)}>
               Deny
             </LoadingButton>
           )}
           {once && (
-            <LoadingButton className={`${BTN} ${PLAIN}`} busy={busy && answering === once.choice} disabled={busy} title={once.rule ?? undefined} onClick={() => answer(once.choice)}>
+            <LoadingButton className={`${BTN} ${PLAIN}`} data-answer-key="1" busy={busy && answering === once.choice} disabled={busy} title={once.rule ?? undefined} onClick={() => answer(once.choice)}>
               Allow once
             </LoadingButton>
           )}

@@ -416,6 +416,8 @@ export function InboxQueue({ items, synced, fresh, actions, client, refresh, ctx
   const [lines, setLines] = useState<Line[]>([]);
   const [menu, setMenu] = useState<string | null>(null);
   const [allDone, setAllDone] = useState(false);
+  const [allDocs, setAllDocs] = useState(false);
+  const [allReady, setAllReady] = useState(false);
   const [teamExpanded, setTeamExpanded] = useState(place.teamExpanded);
   const [threadsExpanded, setThreadsExpanded] = useState(place.threadsExpanded);
   const container = useRef<HTMLDivElement>(null);
@@ -465,13 +467,30 @@ export function InboxQueue({ items, synced, fresh, actions, client, refresh, ctx
   const byKind = (row: Row) => !kinds || kinds.includes(row.kind);
   const waitRows = activeRows(queueItems, "wait", settledRows, prefs).filter(byKind).map(withNames);
   const teamRows = activeRows(queueItems, "team", settledRows, prefs).filter(byKind).map(withNames);
+  // A pending answer keeps the position captured when it was sent, even if
+  // the feed temporarily drops its item and its first-seen timestamp is lost.
+  for (const { item, before, after } of actions.sending) {
+    const at = waitRows.findIndex((row) => row.items.some((source) => itemKey(source) === itemKey(item)));
+    if (at < 0) continue;
+    const [row] = waitRows.splice(at, 1);
+    const contains = (candidate: Row, key: string) => candidate.items.some((source) => itemKey(source) === key);
+    const following = after.find((key) => waitRows.some((candidate) => contains(candidate, key)));
+    const previous = before.find((key) => waitRows.some((candidate) => contains(candidate, key)));
+    const destination = following ? waitRows.findIndex((candidate) => contains(candidate, following))
+      : previous ? waitRows.findIndex((candidate) => contains(candidate, previous)) + 1 : Math.min(at, waitRows.length);
+    waitRows.splice(destination, 0, row);
+  }
   const anyChat = [...waitRows, ...teamRows].some((r) => r.items.some((i) => i.chat));
-  const waitingRows = waitRows.filter((row) => sectionOf(row) === "wait");
-  const newsRows = teamRows.filter((row) => sectionOf(row) === "team");
+  const fyi = [...waitRows, ...teamRows].filter((row) => ["pr_opened", "idle_stopped", "provider_switch_back", "provider_update"].includes(row.kind));
+  const docs = waitRows.filter((row) => row.kind === "visual" && row.items[0].reason === "visual is ready")
+    .sort((a, b) => seenAt(b.items[0]) - seenAt(a.items[0]));
+  const waitingRows = waitRows.filter((row) => sectionOf(row) === "wait" && !docs.includes(row) && !fyi.includes(row));
+  const newsRows = teamRows.filter((row) => sectionOf(row) === "team" && !fyi.includes(row));
   const threadRows = newsRows.filter((row) => row.kind === "chat_thread_reply");
   const otherNews = newsRows.filter((row) => row.kind !== "chat_thread_reply");
   const ownRows = [...waitRows, ...teamRows].filter((row) => sectionOf(row) === "own");
-  const order = [...waitingRows, ...ownRows, ...(teamExpanded ? otherNews : []), ...(threadsExpanded ? threadRows : [])];
+  const visibleOwn = allReady ? ownRows : ownRows.slice(0, Math.max(0, 9 - waitingRows.length));
+  const order = [...waitingRows, ...visibleOwn, ...(teamExpanded ? otherNews : []), ...(threadsExpanded ? threadRows : [])];
   const visibleOrder = useRef(order);
   useLayoutEffect(() => { visibleOrder.current = order; }, [order]);
   useLayoutEffect(() => {
@@ -703,9 +722,9 @@ export function InboxQueue({ items, synced, fresh, actions, client, refresh, ctx
   );
 
   /* Rows and the grey lines of rows acted on, each line where its row stood. */
-  const withLines = (rows: Row[], part: Section) => {
+  const withLines = (rows: Row[], part: Section, includeLines = true) => {
     const out: ({ row: Row } | { line: Line })[] = rows.map((row) => ({ row }));
-    for (const l of [...drawnLines].reverse().filter((x) => x.part === part)) {
+    for (const l of includeLines ? [...drawnLines].reverse().filter((x) => x.part === part) : []) {
       const at = l.after ? out.findIndex((x) => ("row" in x ? rowPlace(x.row) : x.line.place) === l.after) : -1;
       if (at < 0) out.push({ line: l });
       else out.splice(at, 0, { line: l });
@@ -742,11 +761,10 @@ export function InboxQueue({ items, synced, fresh, actions, client, refresh, ctx
       : <DoneLine key={`line:${x.line.key}`} line={x.line} onBack={() => back(x.line.key)} />));
   };
 
-  const waitCount = waitingRows.length + (extraHere ? waitingExtraCount : 0);
+  const waitCount = waitingRows.length + ownRows.length + (extraHere ? waitingExtraCount : 0);
   const newTeam = otherNews.filter(isNew);
   const unreadTeam = newsRows.filter(unread);
 
-  const ownLines = drawnLines.some((l) => l.part === "own");
   const teamLines = drawnLines.some((l) => l.part === "team");
   const hasTeamFold = otherNews.length > 0 || teamLines;
   const markAllRead = unreadTeam.length > 0 && waitCount === 0
@@ -754,7 +772,7 @@ export function InboxQueue({ items, synced, fresh, actions, client, refresh, ctx
     : null;
   const deferred = laterRows(queueItems, prefs).filter(({ row }) => byKind(row));
   const doneToday = triageState().done.filter((d) => !drawnLines.some((l) => l.key === d.key && l.entry.what === d.what));
-  const clear = synced && waitCount === 0 && teamRows.length === 0 && ownRows.length === 0 && drawnLines.length === 0;
+  const clear = synced && waitCount === 0 && docs.length === 0 && teamRows.length === 0 && ownRows.length === 0 && drawnLines.length === 0;
 
   if (!synced) {
     return (
@@ -819,15 +837,40 @@ export function InboxQueue({ items, synced, fresh, actions, client, refresh, ctx
                 <div className="iq-calm" data-testid="inbox-calm"><CheckIcon />Nothing needs you right now.{ctx.working.agents > 0 && <span>{ctx.working.agents} agent{ctx.working.agents === 1 ? " is" : "s are"} working.</span>}</div>
               )}
               {withLines(waitingRows, "wait")}
+              {withLines(visibleOwn, "own")}
+              {visibleOwn.length < ownRows.length && <button type="button" className="iq-link" onClick={() => setAllReady(true)}>
+                <span>{ownRows.length - visibleOwn.length} more, ready when you are</span>
+              </button>}
             </section>
-            {(ownRows.length > 0 || ownLines) && (
-              <section aria-label="Your work" data-testid="inbox-own">
-                <h2 className="iq-sec-h text-[13px]">Your work {ownRows.length > 0 && <span className="text-ink-3">{ownRows.length}</span>}</h2>
-                {withLines(ownRows, "own")}
-              </section>
-            )}
           </>
         )}
+        {docs.length > 0 && <section aria-label="Docs to review">
+          <h2 className="iq-sec-h">Docs to review <span className="text-ink-3">{docs.length}</span><span className="aside">newest first</span></h2>
+          <div className="iq-docs">
+            {(allDocs ? docs : docs.slice(0, 8)).map((row) => {
+              const item = row.items[0];
+              const open = ctx.goTo(item);
+              const note = actions.notes[itemKey(item)];
+              return <div key={row.key} className="iq-doc" data-testid="inbox-row" data-kind={row.kind}>
+                <button type="button" className="iq-doc-open" disabled={!open} onClick={open}>
+                  <span className="iq-doc-art" aria-hidden="true"><FileIcon /></span>
+                  <span className="iq-t">{item.detail || kindLabel(item)}</span>
+                  <span className="iq-m">Design{ctx.sessionTitle(item) && ` · ${ctx.sessionTitle(item)}`} <span>{ageOf(Date.now() - seenAt(item))}</span></span>
+                </button>
+                <div className="iq-doc-actions">
+                  <button type="button" className="btn btn-quiet text-xs" disabled={actions.busy.has(itemKey(item))} onClick={() => done(row)}>Done</button>
+                  <button type="button" className="btn btn-quiet text-xs" disabled={actions.busy.has(itemKey(item))}
+                    onClick={() => setMenu((current) => current === rowPlace(row) ? null : rowPlace(row))}>Later</button>
+                  {menu === rowPlace(row) && <LaterMenu row={row} onPick={(at, sig) => later(row, at, sig)} />}
+                </div>
+                {note && <p role={note.failed ? "alert" : "status"}>{note.text}</p>}
+              </div>;
+            })}
+          </div>
+          {docs.length > 8 && <button type="button" className="iq-link" onClick={() => setAllDocs((shown) => !shown)}>
+            <span>{allDocs ? "Show fewer" : `Show all ${docs.length}`}</span>
+          </button>}
+        </section>}
         <LaterRows entries={deferred} onBack={back} />
         {hasTeamFold && (
           <section aria-label="From the team" data-testid="inbox-team">
@@ -852,9 +895,10 @@ export function InboxQueue({ items, synced, fresh, actions, client, refresh, ctx
             {threadRows.length > 0 && <div data-testid="inbox-threads">{threadRows.map(chatRow)}</div>}
           </QuietThreads>
         )}
-        {doneToday.length > 0 && (
+        {(doneToday.length > 0 || fyi.length > 0) && (
           <details className="iq-fold" open={allDone} onToggle={(e) => setAllDone((e.target as HTMLDetailsElement).open)} data-testid="done-today">
-            <summary><ChevronRightIcon /><b>Done today</b> {doneToday.length}<span className="aside">{summaryOf(doneToday)}</span></summary>
+            <summary><ChevronRightIcon /><b>Done today</b> {doneToday.length + fyi.length}<span className="aside">{summaryOf(doneToday)}</span></summary>
+            {withLines(fyi, "wait", false)}
             {doneToday.map((d) => (
               <div key={`${d.key}:${d.what}:${d.at}`} className="iq-dl" data-testid="done-entry" data-key={d.key} data-what={d.what}>
                 <CheckIcon /><span className="what"><b>{d.what}</b> {quoted(d) ? `“${d.text}”` : `· ${d.text}`}</span><span>{d.where}</span>
@@ -1120,6 +1164,7 @@ function RowBody(props: RowProps & { title: string }) {
     || (opensVisual(item) && (isPlan(item) || PLAN_CARD_KINDS.includes(row.kind)));
   return (
     <div className="iq-body" data-testid="row-body">
+      {row.kind === "question" && itemDetail(item, titleOf(row))}
       <ItemLinks item={item} ctx={ctx} primary={primaryLink} showDocument={row.kind !== "org_notice" && row.kind !== "review_requested"} onOpenDocument={planLink} />
       {linkedSessions(row.items, ctx).filter((i) => ctx.sessionRoot(i) !== ctx.sessionRoot(item))
         .map((i) => <ItemLinks key={ctx.sessionRoot(i)} item={i} ctx={ctx} showDocument={false} />)}
@@ -1304,13 +1349,13 @@ function AnswerBox({ row, ctx, actions, settle, triage }: RowProps & { triage: R
   const menu = menuQuestion(item);
   const who = ctx.who(item) ?? "agent";
   const isRoot = !item.worker_name && !!item.agent_id && item.agent_id === ctx.sessionRoot(item);
-  return <>{itemDetail(item, titleOf(row))}<QuestionMenu key={`${itemKey(item)}:${itemDecision(item)}`} item={item} actions={actions} triage={triage}
+  return <QuestionMenu key={`${itemKey(item)}:${itemDecision(item)}`} item={item} actions={actions} triage={triage}
     draftKey={{ item: itemKey(item), revision: itemDecision(item), owner: actions.draftOwner }}
     placeholder={`Answer ${isRoot ? "brindle" : `the ${who}`}…`}
     onAnswered={(text) => {
       const where = menu ? null : ctx.sessionTitle(item);
       settle({ what: "Answered", text, where: where ?? "", back: false }, [`${who} is working again`, where].filter(Boolean).join(" · "));
-    }} /></>;
+    }} />;
 }
 
 /* A design's comment threads, read from the Library when the row opens (the inbox row carries only the newest

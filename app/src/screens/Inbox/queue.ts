@@ -9,7 +9,7 @@
    doesn't yet, by the same kinds and share roles. */
 
 import type { InboxItemDTO } from "../../api/schema";
-import { OWNERSHIP_KINDS, isShelfOnly, itemKey, prDecision } from "./items";
+import { OWNERSHIP_KINDS, isShelfOnly, itemKey, prDecision, seenAt } from "./items";
 
 export type Part = "wait" | "team";
 
@@ -25,7 +25,7 @@ export function partOf(item: InboxItemDTO): Part {
 }
 
 const STOPPED_KINDS = [
-  "question", "paused", "waiting", "handover", "provider_switch", "credentials", "login", "setup", "plan_paused", "proposed_checks",
+  "question", "paused", "waiting", "handover", "provider_switch", "credentials", "login", "setup", "plan_paused",
 ];
 
 /* A waiting chat row can also be a request for new work. Only permissions and
@@ -41,12 +41,6 @@ export const isStopped = (item: InboxItemDTO) => {
 const isPersonMessage = (item: InboxItemDTO) =>
   item.kind !== "chat_unsent" && item.chat && (item.chat.sender_kind ?? item.chat.sender?.kind ?? "person") === "person";
 const priority = (item: InboxItemDTO) => item.kind === "paused" ? 0 : isStopped(item) ? 1 : isPersonMessage(item) ? 2 : 3;
-const WAIT_ORDER = ["question", "waiting", "handover", "provider_switch", "provider_switch_back", "plan_offer", "credentials", "login", "setup",
-  "proposed_checks", "plan_paused", "plan_compare", "plan", "visual", "review_requested", "review", "merge_failed", "pr_ready", "pr_failed", "pr_opened", "github_review", "doc"];
-const rank = (item: InboxItemDTO) => {
-  const at = WAIT_ORDER.indexOf(item.kind);
-  return at < 0 ? WAIT_ORDER.length : at;
-};
 
 /* ---- Team chat rows (card c2; docs/design/team-chat/spec.md 5.9) ---- */
 
@@ -105,7 +99,7 @@ export interface Row {
   items: InboxItemDTO[];
 }
 
-export const isOwnNextStep = (row: Row) => ["pr_ready", "plan_approved", "plan_compared", "plan_ship_ready"].includes(row.kind);
+export const isOwnNextStep = (row: Row) => ["pr_ready", "pr_failed", "plan_approved", "plan_compared", "plan_ship_ready", "proposed_checks", "sync_conflict", "chat_rule_suggestion"].includes(row.kind);
 
 const personKey = (item: InboxItemDTO) => item.from_person?.sub ?? item.from_person?.name ?? "";
 
@@ -113,11 +107,9 @@ const personKey = (item: InboxItemDTO) => item.from_person?.sub ?? item.from_per
    two or more review requests from one person, or notices from the org, are one row as well. */
 export function rowsOf(items: InboxItemDTO[], part: Part, prefs?: ChatPrefs | null): Row[] {
   const mine = items.filter((i) => partOf(i) === part && chatShown(i, prefs));
-  const dated = mine.every((item) => item.created_at != null);
   const ordered = part === "wait"
-    ? mine.map((item, at) => ({ item, at })).sort((a, b) =>
-      priority(a.item) - priority(b.item) || (dated
-        ? a.item.created_at! - b.item.created_at! : rank(a.item) - rank(b.item)) || a.at - b.at).map((x) => x.item)
+    ? mine.map((item, at) => ({ item, at, since: seenAt(item) })).sort((a, b) =>
+      priority(a.item) - priority(b.item) || a.since - b.since || a.at - b.at).map((x) => x.item)
     : mine;
   const rows: Row[] = [];
   const byGroup = new Map<string, Row>();

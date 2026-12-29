@@ -536,6 +536,17 @@ body {
 .iq-sec-h { display: flex; align-items: baseline; gap: 8px; margin: 0; padding: 0 10px 6px 0; font: 600 15px/1.5 var(--sans); color: var(--ink); }
 .iq-sec-h .n { font: 500 12px/1 var(--sans); color: var(--sap); }
 .iq-sec-h .aside { margin-left: auto; font: 400 12px/1.4 var(--sans); color: var(--ink-3); }
+.iq-docs { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 18px 16px; padding: 4px 10px 0 0; }
+.iq-doc { position: relative; min-width: 0; }
+.iq-doc-open { display: block; width: 100%; text-align: left; cursor: pointer; }
+.iq-doc-open:disabled { cursor: default; opacity: 0.6; }
+.iq-doc-actions { position: absolute; right: 8px; top: 8px; display: flex; gap: 2px; background: var(--canvas); border-radius: 8px; opacity: 0; }
+.iq-doc:hover .iq-doc-actions, .iq-doc:focus-within .iq-doc-actions { opacity: 1; }
+.iq-doc-art { display: grid; place-items: center; aspect-ratio: 220 / 120; margin-bottom: 9px; border: 1px solid var(--line); border-radius: 10px; color: var(--ink-3); background: var(--surface-2); }
+.iq-doc-art svg { width: 30px; height: 30px; }
+.iq-doc .iq-t, .iq-doc .iq-m { display: block; }
+.iq-doc .iq-m { display: flex; justify-content: space-between; gap: 8px; }
+@media (max-width: 900px) { .iq-docs { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
 .iq-sec-h button.aside { color: var(--ink-2); cursor: pointer; background: none; border: 0; padding: 0; }
 .iq-sec-h button.aside:hover { color: var(--ink); }
 .iq [data-testid="inbox-team"] > .iq-sec-h { align-items: center; padding: 6px 10px 6px 0; line-height: 20px; }

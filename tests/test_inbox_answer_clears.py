@@ -131,6 +131,7 @@ def test_inbox_answer_delivers_and_clears_the_question(db, repo, monkeypatch, di
                                           question_ref=ref)
                 [published] = cards()
                 visual = visuals.get(db, published.visual_id)
+                assert published.created_at == int(visual["updated_at"])
                 if kind == "visual_dismissed":
                     inbox.dismiss_item(db, published.to_json())
                     assert cards() == []

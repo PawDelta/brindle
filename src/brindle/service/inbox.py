@@ -1386,7 +1386,7 @@ def _visual_items(db: DB, repo_root: str | None,
         if binding:
             questions[v["id"]] = (root.id, binding[0])
         # Old plan dismissals did not record a revision, so applying one here could hide a new proposal.
-        out.append(InboxItemDTO(kind="visual", reason=reason, detail=v["title"],
+        out.append(InboxItemDTO(kind="visual", reason=reason, detail=v["title"], created_at=int(v["updated_at"]),
                                 request_id=str(v["rev"]),
                                 plan_writing=True if v.get("plan_state") == plans.WRITING else None,
                                 visual_id=v["id"], visual_kind=visual_kind, visual_rev=None if v["id"] in refused else v["rev"],

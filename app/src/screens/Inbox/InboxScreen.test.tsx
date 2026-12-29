@@ -399,8 +399,7 @@ describe("inbox", () => {
     const { onOpen } = mount(daemon, daemon.client(), { openUrl });
     await waitFor(() => expect(card("pr_ready")).toBeTruthy());
     // Waits first (what's stopped leads), the notice under From the team.
-    expect(within(screen.getByTestId("inbox-waiting")).getAllByTestId("inbox-row").map((r) => r.dataset.kind)).toEqual(["question", "waiting"]);
-    expect(screen.getByTestId("inbox-own").contains(card("pr_ready"))).toBe(true);
+    expect(within(screen.getByTestId("inbox-waiting")).getAllByTestId("inbox-row").map((r) => r.dataset.kind)).toEqual(["question", "waiting", "pr_ready"]);
     expect(screen.getByTestId("inbox-team").contains(card("org_notice"))).toBe(true);
     // The PR brindle prepared (its checks passed, nothing pushed): one press of Open PR opens it, no review sheet.
     expect(card("pr_ready").textContent).toContain("PR ready");
@@ -504,6 +503,30 @@ describe("inbox", () => {
     expect(toasts).toHaveLength(2);
   });
 
+  it("expands the document grid in newest-first order", async () => {
+    const visuals: InboxItemDTO[] = Array.from({ length: 10 }, (_, i) => ({
+      kind: "visual", agent_id: "sup1", root_id: "sup1", workspace_id: "proj", visual_id: `v_${i}`,
+      reason: "visual is ready", detail: `Design ${i}`, created_at: i + 1,
+    }));
+    const daemon = new FakeDaemon({ repos: [{ repo_root: REPO, name: "proj" }], sessions: [session], workspaces: [root], inbox: visuals });
+    mount(daemon);
+    const docs = await screen.findByRole("region", { name: "Docs to review" });
+    expect(within(docs).getAllByTestId("inbox-row").map((node) => node.textContent?.match(/Design \d+/)?.[0]))
+      .toEqual(["Design 9", "Design 8", "Design 7", "Design 6", "Design 5", "Design 4", "Design 3", "Design 2"]);
+    fireEvent.click(within(docs).getByRole("button", { name: "Show all 10" }));
+    expect(within(docs).getAllByTestId("inbox-row")).toHaveLength(10);
+  });
+
+  it("keeps completed work folded under Done today", async () => {
+    const daemon = new FakeDaemon({ repos: [{ repo_root: REPO, name: "proj" }], sessions: [session], workspaces: [root], inbox: [prOpened] });
+    mount(daemon);
+    const done = await screen.findByTestId<HTMLDetailsElement>("done-today");
+    expect(done.open).toBe(false);
+    expect(within(done).getByTestId("inbox-row").dataset.kind).toBe("pr_opened");
+    fireEvent.click(within(done).getByText("Done today"));
+    expect(done.open).toBe(true);
+  });
+
   it("visual ready card opens the reader and dismisses independently on a read refresh", async () => {
     const visualItem: InboxItemDTO = { kind: "visual", agent_id: "sup1", root_id: "sup1", workspace_id: "proj", visual_id: "v_8f2c", reason: "visual is ready", detail: "Flow A" };
     const visualB = { ...visualItem, visual_id: "v_b", detail: "Flow B" };
@@ -511,12 +534,11 @@ describe("inbox", () => {
     const daemon = new FakeDaemon({ repos: [{ repo_root: REPO, name: "proj" }], sessions: [session], workspaces: [root, worker], inbox: [decision, visualItem, visualB, question] });
     const { sync, onOpen } = mount(daemon);
     await waitFor(() => expect(card("visual")).toBeTruthy());
-    const flowA = screen.getByText("Flow A").closest<HTMLElement>("[data-testid=inbox-row]")!;
-    // A visual opens its reader, never its session.
-    expect(within(flowA).queryByTestId("open-session")).toBeNull();
-    expect(within(within(flowA).getByTestId("row-summary")).queryByRole("button")).toBeNull();
-    expandRow(flowA);
-    fireEvent.click(await within(flowA).findByRole("button", { name: "Open visual" }));
+    const docs = screen.getByRole("region", { name: "Docs to review" });
+    expect(within(docs).queryByText("Pick a flow")).toBeNull();
+    const flowA = within(docs).getByRole<HTMLButtonElement>("button", { name: /Flow A/ });
+    await waitFor(() => expect(flowA.disabled).toBe(false));
+    fireEvent.click(flowA);
     expect(onOpen).toHaveBeenLastCalledWith("sup1", REPO, "sup1", { kind: "visual", id: "v_8f2c" });
     await act(async () => {
       // While the reader was open, its notice was read and the decision was answered.
@@ -818,7 +840,7 @@ describe("inbox", () => {
     fireEvent.click(await within(prompt).findByRole("button", { name: /^Open / }));
     expect(onOpen).toHaveBeenLastCalledWith("sup1", REPO, "sup1");
 
-    fireEvent.click(within(held).getByRole("button", { name: "Allow once" }));
+    fireEvent.keyDown(held, { key: "1" });
     await waitFor(() => expect(posts(daemon).find((r) => r.path === "/permissions/asks/decide")?.body).toEqual({ key: pushes.key, scope: "general", mode: "once" }));
   });
 
@@ -865,7 +887,8 @@ describe("inbox", () => {
     // The engine's sentence, its reason and sandbox context with it, not a bare "wants to run <command>".
     expect(headline.textContent).toContain(paneEscalation.permission!.wording);
     expect(headline.querySelector("code")).toBeNull();
-    fireEvent.click(within(within(card).getByRole("group", { name: "Decision" })).getByRole("button", { name: "Allow once" }));
+    card.focus();
+    fireEvent.keyDown(card, { key: "1" });
     await waitFor(() => expect(daemon.permissionAnswers).toEqual([{ agent: "w1", request: "pane-0123456789abcdef", choice: "allow_once" }]));
   });
 
