@@ -334,6 +334,9 @@ def test_a_server_no_session_has_used_survives_a_pause_and_the_sweep(db, repo, m
                        "idle", "", None, time.time() - 3600))
     agents.ended(db, "root0004")
     cull.sweep(db)
+    from brindle import cli
+    monkeypatch.setattr(cli.tmux, "has_session", lambda s: False)
+    cli._after_detach(ws)                       # the terminal chat's way out
     assert stopped == []
     assert serve.started_servers() == {host: 4242}
 
