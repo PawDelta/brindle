@@ -116,6 +116,41 @@ def test_picker_sets_up_the_runtime_before_saving_routing(db, repo, monkeypatch)
     assert any(serve.is_llama(s.host) for s in serve.local_servers(root))
 
 
+@pytest.mark.variant("the picker must recheck org policy at Popen after downloads finish")
+def test_picker_runtime_launch_rechecks_policy_after_download(repo, monkeypatch):
+    root = str(repo)
+    monkeypatch.chdir(repo)
+    monkeypatch.setattr(runtime, "supported", lambda: True)
+    monkeypatch.setattr(local_setup, "machine_memory_gb", lambda: 64)
+    monkeypatch.setattr(local_setup, "endpoint_memory_problem", lambda *args, **kwargs: None)
+    monkeypatch.setattr(runner, "llama_status", lambda *args: (False, None))
+    monkeypatch.setattr(runtime, "ensure_engine", lambda say: repo / "llama-server")
+    monkeypatch.setattr(runtime, "engine_path", lambda: repo / "llama-server")
+    monkeypatch.setattr(runtime, "model_path", lambda model: repo / "weights.gguf")
+    acc = team_policy.Access()
+    monkeypatch.setattr(team_policy, "access", lambda repo_root: acc)
+    launches = []
+    monkeypatch.setattr(serve.spawn, "start", lambda *args, **kwargs: launches.append(args))
+
+    def download(model, say):
+        nonlocal acc
+        acc = team_policy.Access(error="policy changed during download")
+        return repo / "weights.gguf"
+
+    monkeypatch.setattr(runtime, "ensure_model", download)
+    ordered = [m.id for how in worker_models.HOW for m in worker_models.offered(acc, "light", root) if m.how == how]
+    choice = str(ordered.index(runtime.PICK_ID) + 1)
+    keys = iter(("1", choice, "q"))
+    output = []
+
+    picker.workers_screen(acc, key=lambda: next(keys), is_ready=lambda model: False, echo=output.append,
+                          runtime_confirm=lambda prompt: True)
+
+    assert not launches
+    assert not user_settings().get("routing_light")
+    assert any("policy changed during download" in line for line in output)
+
+
 def test_runtime_rejects_insufficient_memory_before_download(repo, monkeypatch):
     monkeypatch.setattr(runtime, "supported", lambda: True)
     monkeypatch.setattr(local_setup, "machine_memory_gb", lambda: 8)

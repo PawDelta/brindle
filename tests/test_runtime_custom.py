@@ -83,7 +83,7 @@ def test_runtime_refuses_extra_security_flags(repo, monkeypatch):
     monkeypatch.setattr(serve.spawn, "start", lambda *args, **kwargs: pytest.fail("launched with a refused flag"))
     server = serve.Server(serve.llama_base_url().removesuffix("/v1"), models=[runtime.PREFERRED_MODEL])
     with pytest.raises(ValueError, match="unsupported"):
-        serve.start_llama(server, context_tokens=4096, parallel=1)
+        serve.start_llama(server, context_tokens=4096, parallel=1, repo_root=None)
 
 
 def test_memory_check_counts_the_adapter_and_refuses_unknown_size(repo, monkeypatch):

@@ -68,6 +68,14 @@ class Server:
         return Endpoint(self.host + "/v1", self.models[0] if self.models else "")
 
 
+class LaunchDenied(ValueError):
+    """A managed launch refused by current user settings or org policy."""
+
+    def __init__(self, code: str, message: str):
+        super().__init__(message)
+        self.code = code
+
+
 def log_path() -> Path:
     return brindle_home() / LOG_NAME
 
@@ -402,12 +410,29 @@ def llama_server_present(host: str, answered: bool) -> bool:
     return answered or bool(prior and prior[1] and procs.birth_of(prior[0], steady=True) == prior[1])
 
 
+def _launch_policy(repo_root: str | None, model: str, profiles: list[str]) -> None:
+    """Recheck the person's runtime setting and current org policy at admission."""
+    from brindle import config
+    from brindle.pro import team_policy
+
+    user = config.user_settings()
+    if user.get("local_models") is False or user.get("local_runtime") is False:
+        raise LaunchDenied("disabled", "The local runtime is disabled in settings")
+    if model != runtime.CUSTOM_MODEL and model not in runtime.MODELS:
+        raise LaunchDenied("policy", "the local runtime model is unknown")
+    access = team_policy.access(repo_root)
+    checked_profiles = profiles or [f"dev.{model}"]
+    if not any(access.allows_profile(profile, "native", model) for profile in checked_profiles):
+        raise LaunchDenied("policy", access.error or access.refusal("native")
+                           or "Your organization's policy doesn't allow this model.")
+
+
 def start_llama(server: Server, *, context_tokens: int, parallel: int,
-                expected: runtime.Selection | None = None,
-                authorize: Callable[[], object] | None = None) -> subprocess.Popen | None:
+                repo_root: str | None,
+                expected: runtime.Selection | None = None) -> subprocess.Popen | None:
     """Claim the runtime port and load the selected model, or reuse its server.
-    ``authorize`` raises if a server may no longer be launched: it is asked before
-    anything is written for the launch, and last right before the process starts."""
+    ``repo_root`` selects the current org policy. User settings, policy and the
+    complete model selection are checked immediately before process admission."""
     from brindle.local_setup import endpoint_memory_problem
     from brindle.native import runner
 
@@ -441,10 +466,13 @@ def start_llama(server: Server, *, context_tokens: int, parallel: int,
         if engine is None or weights is None:
             raise ValueError(f"the verified llama-server or model {model} is missing")
         key_path = _llama_key_path()
-        if runtime.selection(model) != choice:
-            raise ValueError("the local runtime selection changed before launch")
-        if authorize is not None:
-            authorize()
+
+        def launch_guard() -> None:
+            _launch_policy(repo_root, model, server.profiles)
+            if runtime.selection(model) != choice:
+                raise LaunchDenied("changed", "the local runtime selection changed before launch")
+
+        launch_guard()
         key_path.parent.mkdir(parents=True, exist_ok=True)
         # Rotate between groups of servers. A live peer still uses the current key.
         if not any(_live_llama_records(_record_data(strict=True))):
@@ -461,7 +489,7 @@ def start_llama(server: Server, *, context_tokens: int, parallel: int,
             env={key: value for key, value in os.environ.items() if not key.startswith("LLAMA_ARG_")},
             stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
             start_new_session=True,
-            check=authorize,     # again: the scan above and the wait for room both take time
+            check=launch_guard,  # again: admission and policy checks take time
         )
         try:
             _record_started(host, proc.pid, memory=choice.size + context * CONTEXT_BYTES_PER_TOKEN,
@@ -561,7 +589,8 @@ def ensure(repo_root: str | None, cfg: RepoConfig, *, log: Path | None = None,
                 private_file.make_dir(llama_setup_lock().parent)
                 with filelock.locked(llama_setup_lock(), shared=True):
                     proc = start_llama(server, context_tokens=context,
-                                       parallel=slots if parallel is None else parallel, expected=choice)
+                                       parallel=slots if parallel is None else parallel,
+                                       repo_root=repo_root, expected=choice)
                     if proc is None:
                         continue
                     if wait_reachable(server, WARM_TIMEOUT, proc=proc, expected=choice):

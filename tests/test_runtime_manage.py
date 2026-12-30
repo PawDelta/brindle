@@ -126,3 +126,53 @@ def test_remove_preserves_unconfigured_model_at_pinned_path(downloads):
     downloads.write_bytes(b"custom model")  # same size as the download
     assert manage.remove(lambda _: None, lambda _: pytest.fail("Only user weights are present"))
     assert downloads.read_bytes() == b"custom model"
+
+
+@pytest.mark.variant("a replaced engine archive member must not be counted or removed beside a verified member")
+def test_remove_all_skips_replaced_engine_member(downloads, monkeypatch):
+    root = runtime._root()
+    archive = root / runtime._ENGINE_ARCHIVE
+    folder = root / runtime._ENGINE_RELEASE / "bin"
+    folder.mkdir(parents=True)
+    verified = folder / "llama-server"
+    replaced = folder / "helper"
+    target = folder / "helper-target"
+    alias = folder / "helper-link"
+    alias_chain = folder / "helper-link-chain"
+    verified.write_bytes(b"server")
+    verified.chmod(0o755)
+    replaced.write_bytes(b"pinned")
+    target.write_bytes(b"target")
+    alias.symlink_to("helper-target")
+    alias_chain.symlink_to("helper-link")
+    with tarfile.open(archive, "w:gz") as bundle:
+        for name, path in (("bin/llama-server", verified), ("bin/helper", replaced),
+                           ("bin/helper-target", target)):
+            member = tarfile.TarInfo(name)
+            member.size = path.stat().st_size
+            with path.open("rb") as source:
+                bundle.addfile(member, source)
+        link = tarfile.TarInfo("bin/helper-link")
+        link.type = tarfile.SYMTYPE
+        link.linkname = "helper-target"
+        bundle.addfile(link)
+        chain_link = tarfile.TarInfo("bin/helper-link-chain")
+        chain_link.type = tarfile.SYMTYPE
+        chain_link.linkname = "helper-link"
+        bundle.addfile(chain_link)
+    monkeypatch.setattr(runtime, "_ENGINE_SHA256", hashlib.sha256(archive.read_bytes()).hexdigest())
+    replaced.write_bytes(b"custom")
+    target.write_bytes(b"custom")
+
+    plan = manage.plan_removal()
+    relative = replaced.relative_to(root)
+    assert relative not in plan.files
+    assert alias.relative_to(root) not in plan.files
+    assert alias_chain.relative_to(root) not in plan.files
+    assert target.relative_to(root) not in plan.files
+    manage.apply_removal(plan)
+    assert not verified.exists()
+    assert replaced.read_bytes() == b"custom"
+    assert target.read_bytes() == b"custom"
+    assert alias.is_symlink()
+    assert alias_chain.is_symlink()
