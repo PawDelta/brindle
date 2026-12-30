@@ -1021,10 +1021,15 @@ def local_fallback(profile: Profile, repo_root: str | None = None) -> str | None
 
     if runner.served(profile):
         return None
+    from brindle.service.routing import RoutingPolicy
+
+    gate = RoutingPolicy.load(repo_root or "")
     for other in profile.fallback:
         try:
-            load_profile(other, repo_root)
+            candidate = load_profile(other, repo_root)
         except (KeyError, ProfileError):
+            continue
+        if gate.refusal(candidate, loaded_profile=True):
             continue
         return other
     return None

@@ -420,7 +420,7 @@ def llama_server_present(host: str, answered: bool) -> bool:
     return answered or bool(prior and prior[1] and procs.birth_of(prior[0], steady=True) == prior[1])
 
 
-def _launch_policy(repo_root: str | None, model: str, profiles: list[str]) -> None:
+def _launch_policy(repo_root: str | None, model: str, profiles: list[str], choice: runtime.Selection) -> None:
     """Recheck the person's runtime setting and current org policy at admission."""
     from brindle import config
     from brindle.pro import team_policy
@@ -432,9 +432,9 @@ def _launch_policy(repo_root: str | None, model: str, profiles: list[str]) -> No
         raise LaunchDenied("policy", "the local runtime model is unknown")
     access = team_policy.access(repo_root)
     checked_profiles = profiles or [f"dev.{model}"]
-    if not any(access.allows_profile(profile, "native", model) for profile in checked_profiles):
-        raise LaunchDenied("policy", access.error or access.refusal("native")
-                           or "Your organization's policy doesn't allow this model.")
+    if not any(access.allows_native(profile, team_policy.LOCAL_RUNTIME, model, choice.file_id)
+               for profile in checked_profiles):
+        raise LaunchDenied("policy", access.native_denial(team_policy.LOCAL_RUNTIME, model, choice.file_id))
 
 
 def start_llama(server: Server, *, context_tokens: int, parallel: int,
@@ -478,7 +478,7 @@ def start_llama(server: Server, *, context_tokens: int, parallel: int,
         key_path = _llama_key_path()
 
         def launch_guard() -> None:
-            _launch_policy(repo_root, model, server.profiles)
+            _launch_policy(repo_root, model, server.profiles, choice)
             if runtime.selection(model) != choice:
                 raise LaunchDenied("changed", "the local runtime selection changed before launch")
 

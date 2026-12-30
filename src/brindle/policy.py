@@ -61,6 +61,8 @@ class AssignInfo:
     branch: str | None = None
     actor: str | None = None
     running_workers: int | None = None  # this repo's workers still at work, before this one
+    kind: str | None = None
+    file_id: str | None = None
 
 
 @dataclass(frozen=True)
@@ -122,10 +124,11 @@ def _decide(what: str, cfg: RepoConfig, repo_root: str, ask) -> Decision:
 def _profile_fields(profile: str | None, repo_root: str, *,
                     user_library: bool = False, cwd: str | None = None,
                     env: dict[str, str] | None = None,
-                    resolve_version: bool = False) -> tuple[str | None, str | None]:
+                    resolve_version: bool = False, native: dict | None = None) -> tuple[str | None, str | None]:
     """(provider, model) of ``profile``, best effort. ``user_library``: the
     person's profile of that name, never the repo's own (the company route
-    is still the repo's)."""
+    is still the repo's). When requested, fill ``native`` from the same profile
+    snapshot, including the managed endpoint and model as launched."""
     if not profile:
         return None, None
     try:
@@ -133,6 +136,16 @@ def _profile_fields(profile: str | None, repo_root: str, *,
         from brindle.profiles import load_profile
 
         p = load_profile(profile, None if user_library else repo_root)
+        if p.provider == "native" and native is not None:
+            from brindle.pro import managed_models, team_policy
+
+            try:
+                p, kind = team_policy.effective_native(p, managed_models.current(repo_root))
+                native.update(api=p.api, base_url=p.base_url, kind=kind,
+                              file_id=team_policy.native_file_id(kind, p.model))
+            except Exception:
+                return "native", None   # unknown kind fails closed
+            return p.provider, p.model
         model = p.model
         if (model and resolve_version) or p.provider == "claude":
             from brindle.agents import routing_model
@@ -195,11 +208,18 @@ def assign_decision(cfg: RepoConfig, repo_root: str, profile: str, task: str, mo
     actually starts (or is refused) is audited."""
     from brindle import airgap
 
-    provider, model = resolved or _profile_fields(profile, repo_root, cwd=cwd, env=env, resolve_version=True)
+    native = {}
+    if resolved is None or resolved[0] == "native":
+        provider, model = _profile_fields(profile, repo_root, cwd=cwd, env=env, resolve_version=True, native=native)
+        if resolved and (provider, model) != resolved:
+            return deny("The selected model changed before admission")
+    else:
+        provider, model = resolved
     info = AssignInfo(
         repo_root=repo_root, task=task, files=tuple(files or ()), weight=weight,
         profile=profile, provider=provider, model=model, mode=mode, branch=branch,
         actor=actor.id if actor else "user", running_workers=running_workers,
+        kind=native.get("kind"), file_id=native.get("file_id"),
     )
     if airgap.enabled(cfg):
         ok, why = airgap.check_profile(profile, repo_root)

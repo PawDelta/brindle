@@ -49,6 +49,11 @@ def test_key_models_come_from_the_catalog_resolver_and_never_a_subscription(repo
     ]
     # Nothing picked yet: a session leads on the key's medium model, not its priciest.
     assert leads.default_lead(rows).model == "anthropic/claude-sonnet-5-5"
+    from brindle.pro import team_policy
+
+    policy = team_policy.Access(allowed_providers=("local-server",))
+    monkeypatch.setattr(team_policy, "access", lambda root: policy)
+    assert not leads.lead_models(str(repo), catalog_data=data, local_has=lambda *a: False)
 
 
 @pytest.mark.variant("two reads of the published list in one request would mix versions when a new list arrives between them")

@@ -121,6 +121,12 @@ def _look(name: str, base_url: str) -> LocalServer:
     return LocalServer(name, base_url, problem=found.explanation, code=_PROBLEMS.get(found.code, "unknown"))
 
 
+def offered_server(server: LocalServer, access: team_policy.Access) -> LocalServer:
+    """Filter the Settings choices without changing discovery for inventory reporting."""
+    kind = team_policy.native_kind("openai", server.base_url, access.managed_endpoint)
+    return replace(server, models=tuple(m for m in server.models if access.allows_native(None, kind, m)))
+
+
 def _places(name: str) -> list[Path]:
     """Where the runtime's installer puts it on this platform, apart from PATH."""
     home, local = Path.home(), os.environ.get("LOCALAPPDATA")
@@ -157,7 +163,7 @@ def _installed(name: str) -> bool | None:
     return False if fixed else None
 
 
-def find_servers() -> list[LocalServer]:
+def find_servers(repo_root: str | None = None) -> list[LocalServer]:
     """What answers on this machine at the usual ports of Ollama, LM Studio and
     llama.cpp: all three, each with its models or why they couldn't be listed,
     and whether it is installed."""
@@ -167,15 +173,17 @@ def find_servers() -> list[LocalServer]:
         found = _look(*place)
         return replace(found, installed=True if found.problem is None else _installed(found.name))
 
+    access = team_policy.access(repo_root)
     with ThreadPoolExecutor(len(places)) as pool:
-        return list(pool.map(look, places))
+        return [offered_server(server, access) for server in pool.map(look, places)]
 
 
-def check_server(url: str, *, confirmed: bool = False) -> LocalServer:
+def check_server(url: str, *, confirmed: bool = False, repo_root: str | None = None) -> LocalServer:
     """The models of the server at ``url``. ``confirmed``: the person agreed to
     use a server that isn't this machine."""
     base, host = _server_url(url, confirmed)
-    return _look(route.LOCAL_PORTS.get(urlsplit(base).port or 0, host), base)
+    return offered_server(_look(route.LOCAL_PORTS.get(urlsplit(base).port or 0, host), base),
+                          team_policy.access(repo_root))
 
 
 @dataclass(frozen=True)
@@ -189,10 +197,14 @@ _ADD = client.ToolSpec("add_numbers", "Add two whole numbers and return the sum.
     "type": "object", "properties": {"a": {"type": "integer"}, "b": {"type": "integer"}}, "required": ["a", "b"]})
 
 
-def try_tool_call(url: str, model: str, *, confirmed: bool = False) -> ToolTest:
+def try_tool_call(url: str, model: str, *, confirmed: bool = False, repo_root: str | None = None) -> ToolTest:
     """Whether ``model`` calls a tool when asked to, through the client a worker
     uses. Without that it can't do a task."""
     base, _ = _server_url(url, confirmed)
+    access = team_policy.access(repo_root)
+    kind = team_policy.native_kind("openai", base, access.managed_endpoint)
+    if not access.allows_native(None, kind, model):
+        raise ServiceError("policy", access.native_denial(kind, model), 403)
     endpoint = client.Endpoint(base, model, max_tokens=2048, retries=0, timeout=TOOL_TEST_SECONDS)
     ask = "Call the add_numbers tool with a=2 and b=3. Don't answer in text."
     try:
@@ -304,8 +316,14 @@ def _sizes(name: str) -> tuple[str, ...]:
     return tuple(size for size in config.WEIGHTS if rules.get(size) == {"always": name}) if isinstance(rules, dict) else ()
 
 
-def saved_models() -> list[SavedModel]:
-    """The models saved here, for the list and its undo."""
+def saved_models(repo_root: str | None = None) -> list[SavedModel]:
+    access = team_policy.access(repo_root)
+    return [model for model in _saved_models() if access.allows_native(
+        model.profile, team_policy.native_kind("openai", model.base_url, access.managed_endpoint), model.model)]
+
+
+def _saved_models() -> list[SavedModel]:
+    """All saved profiles, including those hidden by policy, for cleanup."""
     _settings()     # refused whether or not there is a model to list
     names = sorted(path.stem for path in config.user_profiles_dir().glob(f"{_PREFIX}*.md"))
     return [SavedModel(name, saved[0].base_url or "", saved[0].model or "", _sizes(name), saved[0].context_tokens)
@@ -335,9 +353,9 @@ def save_model(url: str, model: str, sizes: Iterable[str], *, repo_root: str | N
     if not model or parsed is None or (parsed.name, parsed.model, parsed.base_url) != (name, model, base):
         raise ServiceError("invalid_model", "This model's name can't be written to an agent file.")
     access = team_policy.access(repo_root)
-    if not access.allows_profile(name, "native", model):
-        raise ServiceError("policy", access.error or access.refusal("native")
-                           or "Your organization's policy doesn't allow this model.", 403)
+    kind = team_policy.native_kind(parsed.api, base, access.managed_endpoint)
+    if not access.allows_native(name, kind, model):
+        raise ServiceError("policy", access.native_denial(kind, model), 403)
     if why := agents.protection(repo_root or "", name):
         raise ServiceError("profile_exists", why, 409)
     _settings()     # settings that can't be read fail here, before a file is made
@@ -485,7 +503,7 @@ def _servers() -> list[str]:
         return _server_list(config.user_settings().get(_SERVERS))
 
 
-def save_server(url: str, *, confirmed: bool = False) -> LocalServer:
+def save_server(url: str, *, confirmed: bool = False, repo_root: str | None = None) -> LocalServer:
     """Look at the server at ``url`` and keep it, if its models can be listed.
     The result says why not; then nothing was saved."""
     base, host = _server_url(url, confirmed)
@@ -499,7 +517,7 @@ def save_server(url: str, *, confirmed: bool = False) -> LocalServer:
             _update(_SERVERS, add)
             if base not in _servers():
                 raise ServiceError("not_saved", "The server couldn't be saved.", 409)
-    return found
+    return offered_server(found, team_policy.access(repo_root))
 
 
 def saved_servers() -> list[LocalServer]:
@@ -533,7 +551,7 @@ def forget_server(base_url: str) -> None:
         return [url for url in urls if url != base_url] or config.DROP_SETTING
 
     with _SAVE:
-        if names := [saved.profile for saved in saved_models() if saved.base_url == base_url]:
+        if names := [saved.profile for saved in _saved_models() if saved.base_url == base_url]:
             raise ServiceError("has_models", "Models from this server are still saved. Remove them first.",
                                409, profiles=names)
         _update(_SERVERS, drop)
@@ -639,7 +657,7 @@ def _sizes_of(model: str) -> tuple[str, ...]:
 
 
 def _allowed(repo_root: str | None, model: str | None,
-             fitting: Callable[[float], runtime.ModelSpec | None]) -> runtime.ModelSpec:
+             fitting: Callable[[float], runtime.ModelSpec | None]) -> tuple[runtime.ModelSpec, runtime.Selection]:
     """The built-in model ``fitting`` finds for this machine's memory, once the
     platform, the person's settings and the org's policy allow it."""
     if not runtime.supported():
@@ -657,22 +675,22 @@ def _allowed(repo_root: str | None, model: str | None,
         raise ServiceError("no_model", "No local model fits this machine's memory." if model is None else
                            f"This model needs {runtime.MODELS[model].min_memory_gb:g} GB of memory.", 409)
     pick, access = _pick(spec.name), team_policy.access(repo_root)
-    if not (worker_models.allowed(access, pick, repo_root) if pick
-            else access.allows_profile(f"dev.{spec.name}", "native", spec.name)):
-        raise ServiceError("policy", access.error or access.refusal("native")
-                           or "Your organization's policy doesn't allow this model.", 403)
-    return spec
+    with _told():
+        choice = runtime.selection(spec.name, user)
+    profile = pick.profile if pick else f"dev.{spec.name}"
+    if not access.allows_native(profile, team_policy.LOCAL_RUNTIME, spec.name, choice.file_id):
+        raise ServiceError("policy", access.native_denial(team_policy.LOCAL_RUNTIME, spec.name, choice.file_id), 403)
+    return spec, choice
 
 
 def _offered(repo_root: str | None, model: str | None = None) -> tuple[worker_models.Model, runtime.Selection]:
     """What would run for ``model`` (None: the one for this machine): its pick, and
     the person's files and flags for it."""
-    spec = _allowed(repo_root, model, lambda memory: runtime.setup_model(memory, model))
+    spec, choice = _allowed(repo_root, model, lambda memory: runtime.setup_model(memory, model))
     pick = _pick(spec.name)
     if pick is None:
         raise ServiceError("no_agent", "brindle has no agent for this model yet, so it can only be downloaded.", 409)
-    with _told():
-        return pick, runtime.selection(spec.name)
+    return pick, choice
 
 
 def _confirmed(repo_root: str | None, offer_id: str,
@@ -730,7 +748,7 @@ def runtime_status(repo_root: str | None = None, model: str | None = None) -> Ru
                          int(total * 2**30) if (total := local_setup.machine_memory_gb()) else None)
 
 
-def runtime_models(db=None) -> list[RuntimeModel]:
+def runtime_models(db=None, repo_root: str | None = None) -> list[RuntimeModel]:
     """Every built-in model, for the list to choose, download and delete from.
     ``db``: the session database, to count each model's agents."""
     memory_gb = local_setup.machine_memory_gb()
@@ -769,17 +787,22 @@ def runtime_models(db=None) -> list[RuntimeModel]:
     name = runtime.CUSTOM_MODEL
     chosen = user is not None and user.get("local_runtime_model_path") is not None
     # A running one is listed to be stopped; an assigned one, so its tasks can be taken back.
+    file_id = None
     if chosen or (servers and name in servers) or assigned(name):
         custom_size = None
         if chosen:
             with suppress(ValueError):
-                custom_size = runtime.selection(name, user).size
+                choice = runtime.selection(name, user)
+                custom_size, file_id = choice.size, choice.file_id
         models.append(RuntimeModel(
             name, custom_size or 0, 0, custom_size < memory_gb * 2**30 if custom_size and memory_gb else None,
             found and found.engine and bool(custom_size), custom_size,
             None if found is None or found.in_use is None else name in found.in_use,
             _sizes_of(name), assigned(name), **facts(name)))
-    return models
+    access = team_policy.access(repo_root)
+    return [m for m in models if access.allows_native(
+        pick.profile if (pick := _pick(m.name)) else f"dev.{m.name}", team_policy.LOCAL_RUNTIME,
+        m.name, file_id if m.name == runtime.CUSTOM_MODEL else None)]
 
 
 def stop_model(db, model: str) -> bool:
@@ -930,7 +953,7 @@ def start_download(repo_root: str | None, model: str, *, on_change: Callable[[Se
 
     def allow() -> runtime.ModelSpec:
         return _allowed(repo_root, model, lambda memory: (
-            runtime.MODELS[model] if runtime.MODELS[model].min_memory_gb <= memory else None))
+            runtime.MODELS[model] if runtime.MODELS[model].min_memory_gb <= memory else None))[0]
 
     spec = allow()
     return _start("download", spec.name, lambda progress: local_setup.download_model(
@@ -1044,7 +1067,7 @@ def turn_on_routing(repo_root: str | None, offer_id: str, *, model: str | None =
     try:
         # Shared, as setup and the picker hold it: removal can't start until the pick is saved.
         with filelock.locked(serve.llama_setup_lock(), shared=True, blocking=False):
-            if not worker_models.ready(pick, []):
+            if not worker_models.ready(pick, [], repo_root):
                 raise ServiceError("not_ready", "The local model isn't running. Set it up first.", 409)
             # The probe takes a while: what was confirmed and allowed must still be.
             if _confirmed(repo_root, offer_id, model) != (pick, choice):

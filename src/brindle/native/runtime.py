@@ -140,6 +140,7 @@ class Selection:
     lora: Path | None
     extra: tuple[str, ...]
     size: int | None
+    file_id: str | None = None
 
     @property
     def unverified(self) -> bool:
@@ -205,7 +206,10 @@ def selection(model: str, user: dict | None = None) -> Selection:
         identity = json.dumps([model, str(weights), _fingerprint(weights_info) if weights_info else None,
                                str(lora), _fingerprint(lora_info) if lora_info else None, args])
         alias = "brindle-" + hashlib.sha256(identity.encode()).hexdigest()
-    return Selection(alias, weights, lora, tuple(args), size)
+    file_id = model_file_id(weights) if weights else None
+    if weights and _fingerprint(weights.lstat()) != _fingerprint(weights_info):
+        raise ValueError("The selected model changed")
+    return Selection(alias, weights, lora, tuple(args), size, file_id)
 
 
 def supported() -> bool:
@@ -553,17 +557,52 @@ def engine_path() -> Path | None:
 def register_model_file(path: Path, progress: OnProgress | None = None) -> str:
     """Hash the person's own GGUF at ``path`` and record its sha256 with the file's
     fingerprint, so :func:`model_file_id` can name it; returns that id. Reads the
-    file only: no grant is needed to identify it. Stub: see
-    design/org-local-models.md, "Identifying the person's own GGUF"."""
-    raise NotImplementedError("org local-model kinds: design/org-local-models.md")
+    file only: no grant is needed to identify it."""
+    if not stat.S_ISREG(path.lstat().st_mode):
+        raise ValueError("Choose a regular model file")
+    digest = hashlib.sha256()
+    with os.fdopen(private_file.open_no_link(path, os.O_RDONLY), "rb") as source:
+        before = os.fstat(source.fileno())
+        if not stat.S_ISREG(before.st_mode):
+            raise ValueError("Choose a regular model file")
+        last = 0.0
+        while chunk := source.read(1024 * 1024):
+            digest.update(chunk)
+            now = time.monotonic()
+            if progress and now - last >= _PROGRESS_SECONDS:
+                progress(Progress("verify", path.name, source.tell(), before.st_size))
+                last = now
+        if progress:
+            progress(Progress("verify", path.name, source.tell(), before.st_size))
+    fingerprint = _fingerprint(before)
+    if _fingerprint(path.lstat()) != fingerprint:
+        raise ValueError("The model changed while it was being identified")
+    private_file.make_dir(_root())
+    _write_record(_root() / "custom-gguf.json", {"path": str(path), "fingerprint": fingerprint,
+                                                 "sha256": digest.hexdigest()})
+    file_id = "gguf-" + digest.hexdigest()
+    if model_file_id(path) != file_id:
+        raise OSError("Could not record the model's identity")
+    return file_id
 
 
 def model_file_id(path: Path) -> str | None:
     """The stable id an org admin allows the person's own GGUF by: ``gguf-`` and
     its sha256, from :func:`register_model_file`'s record while the file's
     fingerprint still matches it; None otherwise (never a hash of the whole
-    file on a policy check). Stub: see design/org-local-models.md."""
-    raise NotImplementedError("org local-model kinds: design/org-local-models.md")
+    file on a policy check)."""
+    record = _read_record(_root() / "custom-gguf.json")
+    if not isinstance(record, dict) or record.get("path") != str(path):
+        return None
+    digest = record.get("sha256")
+    try:
+        info = path.lstat()
+    except OSError:
+        return None
+    if (stat.S_ISREG(info.st_mode) and record.get("fingerprint") == _fingerprint(info)
+            and isinstance(digest, str) and re.fullmatch("[0-9a-f]{64}", digest)):
+        return "gguf-" + digest
+    return None
 
 
 def model_path(name: str) -> Path | None:

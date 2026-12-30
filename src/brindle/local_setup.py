@@ -497,6 +497,10 @@ def setup_runtime(
         return _fallback(model, changed, "changed")
     if authorize is not None:
         authorize()  # preserve early caller refusal before any downloads
+    try:
+        serve._launch_policy(None if repo_root is None else str(repo_root), model, server.profiles, choice)
+    except serve.LaunchDenied as e:
+        return _fallback(model, str(e), e.code)
     if choice.unverified:
         say("User-supplied GGUF model and adapter files are unverified.")
     answered, served = runner.llama_status(replace(server.endpoint, model=choice.alias), serve.PROBE_SECONDS)
@@ -535,7 +539,7 @@ def setup_runtime(
         return _fallback(model, "Could not download or verify the pinned llama.cpp engine", "engine", e)
     def recheck() -> None:      # the engine install and the lock take time
         try:
-            serve._launch_policy(None if repo_root is None else str(repo_root), model, server.profiles)
+            serve._launch_policy(None if repo_root is None else str(repo_root), model, server.profiles, choice)
             settings()
             current = runtime.selection(model)
         except (OSError, ValueError) as e:

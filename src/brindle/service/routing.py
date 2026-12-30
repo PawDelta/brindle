@@ -200,12 +200,9 @@ class RoutingPolicy:
         """The policy for ``repo_root``; ``user_library``: judging the
         person's own profiles (scope "user"), under the same policy."""
         acc = team_policy.access(repo_root)
-        managed = None
-        if acc.org_id is not None and acc.error is None:
-            try:
-                managed = managed_models.current(repo_root)
-            except managed_models.ManagedUnavailable as e:
-                acc = team_policy.Access(org_id=acc.org_id, error=str(e))
+        managed = acc.managed
+        if user_library:
+            acc = replace(acc, repo_root=None)
         from brindle.policy import workspace_models
 
         model_fields = workspace_models(workspace, user_library=user_library) if workspace else None
@@ -241,9 +238,11 @@ class RoutingPolicy:
             return None
         if self.access.error:
             return self.access.error
-        provider, model = ((profile.provider, None) if loaded_profile and self.access.allowed_models is None
+        provider, model = ((profile.provider, profile.model) if getattr(profile, "provider", None) == "native" else
+                           (profile.provider, None) if loaded_profile and self.access.allowed_models is None
                            else self._fields(profile.name))
-        if why := self.policy_refusal(profile, provider, model):
+        effective = managed_models.apply_profile(self.managed, profile) if provider == "native" else profile
+        if why := self.policy_refusal(effective, provider, effective.model if provider == "native" else model):
             return why
         return managed_models.refusal(self.managed, profile) if self.managed is not None else None
 
@@ -259,6 +258,12 @@ class RoutingPolicy:
             return acc.error
         if not provider:
             return f"brindle can't tell which agent profile {profile.name!r} runs"
+        if provider == "native":
+            kind = team_policy.native_kind(profile.api, profile.base_url, acc.managed_endpoint)
+            file_id = team_policy.native_file_id(kind, model)
+            if not acc.allows_native(profile.name, kind, model, file_id):
+                return acc.native_denial(kind, model, file_id)
+            return None
         if why := acc.refusal(provider):
             return why
         if acc.allowed_models is not None and not acc.allows_run(provider, model):
@@ -287,6 +292,13 @@ class RoutingPolicy:
                 models.setdefault(acc.route_model(provider, model), []).append(p.name)
                 continue
             # By check_assign's test: an entry may name the alias itself or the id it is pinned to.
+            if provider == "native":
+                effective, kind = team_policy.effective_native(p, self.managed)
+                file_id = team_policy.native_file_id(kind, effective.model)
+                for m in acc.allowed_models:
+                    if team_policy.local_model_allowed((m,), kind, effective.model, file_id):
+                        models[m].append(p.name)
+                continue
             pinned = acc.pinned(provider, model)
             for m in acc.allowed_models:
                 if team_policy.model_allowed((m,), model, pinned):

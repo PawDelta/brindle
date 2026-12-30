@@ -379,6 +379,7 @@ def team_plugin(backend, repo):
 
 def assign(provider, model="qwen", running=0):
     return AssignInfo(repo_root="/r", task="t", profile="p", provider=provider, model=model,
+                      kind=team_policy.OWN_SERVER if provider == "native" else None,
                       actor="user", running_workers=running)
 
 

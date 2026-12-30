@@ -64,6 +64,16 @@ def test_finds_servers_and_sends_no_key(asked, monkeypatch):
     assert found["LM Studio"].models == () and found["LM Studio"].problem
     assert local_models.check_server("localhost:9000/").base_url == "http://localhost:9000/v1"
     assert len(asked) == 4 and "secret" not in str(asked)
+    access = team_policy.Access(allowed_providers=("ollama",), allowed_models=("b",))
+    monkeypatch.setattr(team_policy, "access", lambda root: access)
+    assert local_models.check_server(SERVER).models == ("b",)
+    saved = local_models.save_model(SERVER, "b", [])
+    access = team_policy.Access(allowed_profiles=(saved.profile,))
+    assert not local_models.check_server(SERVER).models
+    assert local_models.saved_models() == [saved]
+    access = team_policy.Access(allowed_providers=("brindle-local",))
+    assert not local_models.saved_models()
+    assert refused(local_models.try_tool_call, SERVER, "b") == "policy"
 
 
 @pytest.mark.parametrize("url, code", [
@@ -626,18 +636,18 @@ def test_unreadable_settings_are_unknown_not_off(repo, machine):
 
 def test_routing_is_saved_only_for_what_was_confirmed(repo, machine, monkeypatch):
     offer = local_models.runtime_status(str(repo)).offer
-    monkeypatch.setattr(worker_models, "ready", lambda m, signed_in: False)
+    monkeypatch.setattr(worker_models, "_ready", lambda m, signed_in: False)
     assert refused(local_models.turn_on_routing, str(repo), offer.id) == "not_ready"
 
     def edited_meanwhile(m, signed_in):
         config.set_user("local_runtime_extra", {"threads": 3})
         return True
 
-    monkeypatch.setattr(worker_models, "ready", edited_meanwhile)
+    monkeypatch.setattr(worker_models, "_ready", edited_meanwhile)
     assert refused(local_models.turn_on_routing, str(repo), offer.id) == "changed"
     assert "routing_light" not in config.user_settings()
     offer = local_models.runtime_status(str(repo)).offer
-    monkeypatch.setattr(worker_models, "ready", lambda m, signed_in: True)
+    monkeypatch.setattr(worker_models, "_ready", lambda m, signed_in: True)
     local_models.turn_on_routing(str(repo), offer.id)
     assert config.load_repo_config(repo).routing["light"] == [runtime.DEVELOPER_PROFILE]
     # The person's own Light choice is neither replaced nor cleared.
@@ -673,7 +683,7 @@ def test_a_chosen_model_is_downloaded_set_up_and_routed(repo, machine, monkeypat
     queued.pop()()
     assert local_models.setup_job().state == "done" and started == [small]
 
-    monkeypatch.setattr(worker_models, "ready", lambda m, signed_in: True)
+    monkeypatch.setattr(worker_models, "_ready", lambda m, signed_in: True)
     config.set_user("routing_light", runtime.PICK_ID)
     assert refused(local_models.turn_on_routing, root, offer.id, model=small, size="medium") == "size_not_offered"
     # Light went to the preferred model since the person looked: neither taken over nor turned off.
