@@ -413,7 +413,7 @@ def forget_model(name: str, repo_root: str | None = None, *, repos: Iterable[str
     with nothing changed, once the person edited either or built an agent on it.
     ``repo_root``: the repo it is asked from, whose governance log records it;
     None with no project open. ``repos``: the others brindle knows. The model is
-    the person's in all of them, so an agent in any may build on it."""
+    the person's in all of them, so an agent or a setting in any may name it."""
     dropped: dict = {}      # what the last run of drop, the one that was saved, took out
 
     def drop(rules):
@@ -443,6 +443,13 @@ def forget_model(name: str, repo_root: str | None = None, *, repos: Iterable[str
                 where = "" if root == repo_root else f" in {Path(root).name}"
                 raise ServiceError("extended", f"The agent {child}{where} extends this one. "
                                                "Change or remove it first.", 409)
+            layers = _repo_layers(root)
+            if None in layers:
+                raise ServiceError("settings", f"Could not read the settings of {Path(root).name}, "
+                                               "which may name this model.", 409)
+            if name in json.dumps(layers):
+                raise ServiceError("still_routed", f"The settings of {Path(root).name} still name this model. "
+                                                   "Change that first.", 409)
         _update("routing_rules", drop)
         if _sizes(name):
             raise ServiceError("not_saved", "The routing choice couldn't be removed.", 409)

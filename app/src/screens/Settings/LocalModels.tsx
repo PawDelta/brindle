@@ -268,23 +268,31 @@ function ExternalModel({ client, server, name, all, repo, busy, act, onTest }: {
   const [context, setContext] = useState(saved?.context_tokens ? String(saved.context_tokens) : "");
   const [sizes, setSizes] = useState<string[]>(saved?.sizes ?? []);
   const base = useRef(saved);
+  // Who had each task when the draft began, or when that task was last ticked here: a later reload isn't the person's choice.
+  const others = all.filter((m) => m !== saved);
+  const seen = useRef(others);
+  const pick = (size: string, on: boolean) => {
+    const before = seen.current;
+    seen.current = others.map((m) => ({ ...m, sizes: ["light", "medium", "heavy", "advanced"].filter((s) => (s === size ? m : before.find((b) => b.profile === m.profile))?.sizes.includes(s)) }));
+    setSizes(on ? [...sizes, size] : sizes.filter((s) => s !== size));
+  };
   useEffect(() => {
     if (busy) return;
     const original = base.current;
-    if (JSON.stringify(saved ?? null) === JSON.stringify(original ?? null)) return;
     if (context === (original?.context_tokens ? String(original.context_tokens) : "") && JSON.stringify([...sizes].sort()) === JSON.stringify([...(original?.sizes ?? [])].sort())) {
+      seen.current = all.filter((m) => m !== saved);
+      if (JSON.stringify(saved ?? null) === JSON.stringify(original ?? null)) return;
       setContext(saved?.context_tokens ? String(saved.context_tokens) : "");
       setSizes(saved?.sizes ?? []);
       base.current = saved;
     }
-  }, [saved, context, sizes, busy]);
+  }, [all, saved, context, sizes, busy]);
   const save = () => act(async () => {
-    // This model as it was when the draft began, and the others as they are shown now.
-    const expected = [...all.filter((m) => m.base_url !== server.base_url || m.model !== name), ...(base.current ? [base.current] : [])];
+    const expected = [...seen.current, ...(base.current ? [base.current] : [])];
     base.current = await client.saveLocalModel({ url: server.base_url, model: name, sizes, repo, confirmed: true, expected, ...(context ? { context_tokens: Number(context) } : {}) });
   });
   return <div className="flex flex-col gap-1 border-t border-line py-s1"><div className="flex flex-wrap items-center gap-s1"><span className="flex-1 text-sm">{name}</span><button className={quiet} disabled={busy} onClick={onTest}>Test tool calling</button>{saved && <button className={quiet} disabled={busy} onClick={() => void act(() => client.forgetLocalModel(saved.profile, repo))}>Remove</button>}</div>
-    <div className="flex flex-wrap items-center gap-s1 text-xs text-ink-2"><label>Context size <input className={`${field} w-24`} type="number" min="1" value={context} onChange={(e) => setContext(e.target.value)} /></label><span>Tasks:</span>{["light", "medium", "heavy", "advanced"].map((size) => <label key={size} className="flex items-center gap-1"><input type="checkbox" checked={sizes.includes(size)} onChange={(e) => setSizes(e.target.checked ? [...sizes, size] : sizes.filter((s) => s !== size))} />{size}</label>)}<button className={button} disabled={busy || (saved?.context_tokens != null && !context)} onClick={() => void save()}>Use</button>{saved?.context_tokens != null && !context && <span>Enter a context size to save this model.</span>}</div>
+    <div className="flex flex-wrap items-center gap-s1 text-xs text-ink-2"><label>Context size <input className={`${field} w-24`} type="number" min="1" value={context} onChange={(e) => setContext(e.target.value)} /></label><span>Tasks:</span>{["light", "medium", "heavy", "advanced"].map((size) => <label key={size} className="flex items-center gap-1"><input type="checkbox" checked={sizes.includes(size)} onChange={(e) => pick(size, e.target.checked)} />{size}</label>)}<button className={button} disabled={busy || (saved?.context_tokens != null && !context)} onClick={() => void save()}>Use</button>{saved?.context_tokens != null && !context && <span>Enter a context size to save this model.</span>}</div>
   </div>;
 }
 

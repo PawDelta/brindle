@@ -250,6 +250,42 @@ it("does not overwrite another window's model assignment with an older draft", a
   expect(sizes).toEqual(["heavy"]);
 });
 
+it("does not take a task another window gave away while a draft claimed it, though Settings reloaded since", async () => {
+  const url = "http://127.0.0.1:11434/v1";
+  const store = createAppStore();
+  let models = ["one", "two"].map((model) => ({ base_url: url, model, profile: model, sizes: [] as string[], context_tokens: null }));
+  let reads = 0;
+  const holders = (list: { profile: string; sizes: string[] }[], size: string) => list.filter((m) => m.sizes.includes(size)).map((m) => m.profile).join();
+  const client = {
+    localRuntime: async () => ({ refusal: null }), localRuntimeModels: async () => ({ models: [] }), localRuntimeSettings: async () => ({}),
+    localServers: async () => ({ servers: [{ name: "Ollama", base_url: url, models: ["one", "two"] }] }), savedLocalServers: async () => ({ servers: [] }),
+    savedLocalModels: async () => { reads += 1; return { models }; }, localSetupJob: async () => ({ job: null }),
+    saveLocalModel: async (body: { model: string; sizes: string[]; expected: { profile: string; sizes: string[] }[] }) => {
+      if (body.sizes.some((size) => holders(body.expected, size) !== holders(models, size))) throw new DaemonError("changed", "Changed elsewhere", 409);
+      models = models.map((m) => ({ ...m, sizes: m.model === body.model ? body.sizes : m.sizes.filter((s) => !body.sizes.includes(s)) }));
+      return models.find((m) => m.model === body.model);
+    },
+  } as unknown as DaemonClient;
+  render(<StoreContext.Provider value={store}><LocalModels client={client} /></StoreContext.Provider>);
+  fireEvent.click(await screen.findByRole("button", { name: "Manage" }));
+  const light = () => screen.getAllByLabelText("light") as HTMLInputElement[];
+  fireEvent.click(light()[0]);
+  models = models.map((m) => ({ ...m, sizes: m.model === "two" ? ["light"] : [] }));
+  const before = reads;
+  act(() => store.dispatch({ type: "stream", message: { type: "event", id: 1, ts: 0, kind: "local_models.job", repo_root: null, root_id: null, agent_id: null, workspace_id: null, task_id: null, payload: { job: { id: "j", kind: "download", model: "example", state: "done", phase: "install" } } } }));
+  await waitFor(() => expect(reads).toBeGreaterThan(before));
+  await waitFor(() => expect(light()[1].checked).toBe(true));
+  fireEvent.click(screen.getAllByRole("button", { name: "Use" })[0]);
+  expect(await screen.findByRole("alert")).toBeTruthy();
+  expect(holders(models, "light")).toBe("two");
+  // Ticking it again, with the new owner on screen, is a choice to take it.
+  await waitFor(() => expect(screen.getAllByRole("button", { name: "Use" })[0].hasAttribute("disabled")).toBe(false));
+  fireEvent.click(light()[0]);
+  fireEvent.click(light()[0]);
+  fireEvent.click(screen.getAllByRole("button", { name: "Use" })[0]);
+  await waitFor(() => expect(holders(models, "light")).toBe("one"));
+});
+
 it("removes a saved model with no project open", async () => {
   const url = "http://127.0.0.1:11434/v1";
   let models = [{ base_url: url, model: "example", profile: "local-example", sizes: ["light"], context_tokens: null }];

@@ -360,6 +360,12 @@ def test_a_model_is_removed_with_no_project_open(repo, db, monkeypatch):
     child.write_text(f"---\nname: mine\nextends: {name}\n---\n", encoding="utf-8")
     assert remove() == (409, "extended")        # by an agent of a project that isn't open
     child.unlink()
+    config.set_repo(repo, "routing_rules", {"heavy": {"always": name}})
+    assert remove() == (409, "still_routed")    # by that project's own rule, which no agent extends
+    settings = config.scope_paths(repo)["repo"]
+    settings.write_text("{", encoding="utf-8")
+    assert remove() == (409, "settings")        # unreadable: it may name the model
+    settings.unlink()
     assert remove() == (409, "conflict")        # the plan's governance log can't be kept
     assert config.user_settings()["routing_rules"] == rules and local_models.saved_models()
     ent.features = {"audit"}
