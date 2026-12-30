@@ -151,11 +151,12 @@ it("updates untouched assignments after another model takes a task", async () =>
   await waitFor(() => expect(profiles[1].sizes).toEqual(["light"]));
 });
 
-it("downloads and starts a model through the runtime panel", async () => {
+it("downloads, starts and assigns a model through the runtime panel", async () => {
+  let assigned: string[] = [];
   let installed = false;
   let running = false;
   let lastJob: { id: string; kind: string; model: string; phase: string; state: string } | null = null;
-  const model = () => ({ name: "example", size: 1024, min_memory_gb: 1, fits: true, installed, on_disk: installed ? 1024 : 0, in_use: false, sizes: ["light"], assigned: [], running, agents: 0, memory: 0 });
+  const model = () => ({ name: "example", size: 1024, min_memory_gb: 1, fits: true, installed, on_disk: installed ? 1024 : 0, in_use: false, sizes: ["light"], assigned, running, agents: 0, memory: 0 });
   const client = {
     localRuntime: async () => ({ offer: { id: "offer", model: "example", custom: false, size: 1024 }, refusal: null, engine: installed, installed, size: 1024, running, memory: 1024, removable: installed, routing: {}, overrides: {}, job: null }),
     localRuntimeModels: async () => ({ models: [model()] }),
@@ -164,6 +165,8 @@ it("downloads and starts a model through the runtime panel", async () => {
     localSetupJob: async () => ({ job: lastJob }),
     startLocalDownload: async () => { installed = true; return lastJob = { id: "download", kind: "download", model: "example", phase: "install", state: "done" }; },
     startLocalSetup: async () => { running = true; return lastJob = { id: "setup", kind: "setup", model: "example", phase: "launch", state: "done" }; },
+    turnOnLocalRouting: async (body: { offer_id: string; model: string; size: string }) => { if (body.offer_id === "offer" && body.model === "example") assigned = [body.size]; return { saved: true }; },
+    turnOffLocalRouting: async (size: string) => { assigned = assigned.filter((s) => s !== size); return { saved: true }; },
   } as unknown as DaemonClient;
   render(<StoreContext.Provider value={createAppStore()}><LocalModels client={client} repo="/project" /></StoreContext.Provider>);
   fireEvent.click(await screen.findByRole("button", { name: "Set up" }));
@@ -174,6 +177,14 @@ it("downloads and starts a model through the runtime panel", async () => {
   fireEvent.click(item().getByRole("button", { name: "Start" }));
   await waitFor(() => expect(item().getByRole("button", { name: "Stop" })).toBeTruthy());
   expect(item().queryByRole("status")).toBeNull();
+  const light = () => item().getByLabelText("light") as HTMLInputElement;
+  await waitFor(() => expect(light().disabled).toBe(false));
+  fireEvent.click(light());
+  await waitFor(() => expect(light().checked).toBe(true));
+  expect(assigned).toEqual(["light"]);
+  await waitFor(() => expect(light().disabled).toBe(false));
+  fireEvent.click(light());
+  await waitFor(() => expect(assigned).toEqual([]));
 });
 
 it("keeps newer job progress when the initial job read returns late", async () => {
@@ -225,7 +236,10 @@ it("does not overwrite another window's model assignment with an older draft", a
     localRuntimeModels: async () => ({ models: [] }), localRuntimeSettings: async () => ({}),
     localServers: async () => ({ servers: [{ name: "Ollama", base_url: url, models: ["example"] }] }),
     savedLocalServers: async () => ({ servers: [] }), savedLocalModels: async () => ({ models: [profile()] }), localSetupJob: async () => ({ job: null }),
-    saveLocalModel: async (body: { sizes: string[] }) => { sizes = body.sizes; return profile(); },
+    saveLocalModel: async (body: { sizes: string[]; expected: { sizes: string[] }[] }) => {     // the daemon compares, under its lock
+      if (JSON.stringify(body.expected) !== JSON.stringify([profile()])) throw new DaemonError("changed", "Changed elsewhere", 409);
+      sizes = body.sizes; return profile();
+    },
   } as unknown as DaemonClient;
   render(<StoreContext.Provider value={createAppStore()}><LocalModels client={client} repo="/project" /></StoreContext.Provider>);
   fireEvent.click(await screen.findByRole("button", { name: "Manage" }));
@@ -234,6 +248,22 @@ it("does not overwrite another window's model assignment with an older draft", a
   fireEvent.click(screen.getByRole("button", { name: "Use" }));
   expect(await screen.findByRole("alert")).toBeTruthy();
   expect(sizes).toEqual(["heavy"]);
+});
+
+it("removes a saved model with no project open", async () => {
+  const url = "http://127.0.0.1:11434/v1";
+  let models = [{ base_url: url, model: "example", profile: "local-example", sizes: ["light"], context_tokens: null }];
+  const client = {
+    localRuntime: async () => ({ refusal: null }), localRuntimeModels: async () => ({ models: [] }), localRuntimeSettings: async () => ({}),
+    localServers: async () => ({ servers: [{ name: "Ollama", base_url: url, models: ["example"] }] }),
+    savedLocalServers: async () => ({ servers: [] }), savedLocalModels: async () => ({ models }), localSetupJob: async () => ({ job: null }),
+    forgetLocalModel: async (profile: string) => { models = models.filter((m) => m.profile !== profile); return { removed: true }; },
+  } as unknown as DaemonClient;
+  render(<StoreContext.Provider value={createAppStore()}><LocalModels client={client} /></StoreContext.Provider>);
+  fireEvent.click(await screen.findByRole("button", { name: "Manage" }));
+  fireEvent.click(screen.getByRole("button", { name: "Remove" }));
+  await waitFor(() => expect(screen.queryByRole("button", { name: "Remove" })).toBeNull());
+  expect(models).toEqual([]);
 });
 
 it("still lets a running model stop when settings cannot be read", async () => {

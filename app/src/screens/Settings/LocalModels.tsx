@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import { DaemonError, type DaemonClient } from "../../api/client";
 import { openExternal, pickFile } from "../../api/open";
-import type { LocalRemovalPlanDTO, LocalRuntimeModelsDTO, LocalRuntimeSettingsDTO, LocalRuntimeStatusDTO, LocalSavedModelDTO, LocalServerDTO, LocalSetupJobDTO, LocalToolTestDTO } from "../../api/schema";
+import type { LocalRemovalPlanDTO, LocalRuntimeModelDTO, LocalRuntimeModelsDTO, LocalRuntimeSettingsDTO, LocalRuntimeStatusDTO, LocalSavedModelDTO, LocalServerDTO, LocalSetupJobDTO, LocalToolTestDTO } from "../../api/schema";
 import { button, card, field, h2, quiet } from "../../components/ui";
 import Logo from "../../components/Logo";
 import { BrandMark } from "../../components/BrandMark";
@@ -28,6 +28,19 @@ function RuntimeRow({ title, detail, state, children, actions, own, mark }: { ma
     <div className="flex min-w-0 items-center gap-3"><span aria-hidden className="grid size-6 shrink-0 place-items-center">{own ? <Logo mark className="text-[9px]" /> : mark ?? <BrandMark name={title} />}</span><div className="min-w-0"><div className="flex flex-wrap items-center gap-s1 text-sm font-medium">{title} {state && <span className={`inline-flex items-center gap-1 text-xs font-normal ${state === "Running" || state === "Connected" ? "text-pass" : ["Couldn't check", "Can't use it", "Download stopped"].includes(state) ? "text-fail" : "text-ink-2"}`}><StateMark mark={state === "Running" || state === "Connected" ? "done" : "none"} />{state}</span>}</div><div className="text-xs text-ink-3">{detail}</div></div></div>
     <div className="flex flex-wrap justify-end gap-s1">{actions}</div>
     {children && <div className="col-span-full flex min-w-0 flex-col gap-s2 pt-s1">{children}</div>}
+  </div>;
+}
+
+/* The task sizes a managed model takes. One is given to it only while it runs, and taken back any time. */
+function ModelTasks({ model, routing, running, offered, busy, assign }: { model: LocalRuntimeModelDTO; routing?: LocalRuntimeStatusDTO["routing"]; running: boolean; offered: boolean; busy: boolean; assign: (size: string, on: boolean) => void }) {
+  const assigned = model.assigned;
+  if (!assigned || !model.sizes.length || (!running && !assigned.length)) return null;
+  const elsewhere = model.sizes.filter((size) => routing?.[size]?.configured && !assigned.includes(size));
+  const overridden = model.sizes.filter((size) => routing?.[size]?.overridden);
+  return <div className="text-xs text-ink-2">
+    <div className="flex flex-wrap items-center gap-s1"><span>Tasks:</span>{model.sizes.map((size) => <label key={size} className="flex items-center gap-1"><input type="checkbox" checked={assigned.includes(size)} disabled={busy || (!assigned.includes(size) && (!running || !offered || elsewhere.includes(size)))} onChange={(e) => assign(size, e.target.checked)} />{size}</label>)}</div>
+    {elsewhere.length > 0 && <p className="text-ink-3">You already chose what runs {elsewhere.join(", ")} tasks. Change that in Agents first.</p>}
+    {overridden.length > 0 && <p className="text-ink-3">This project chooses its own models for {overridden.join(", ")} tasks.</p>}
   </div>;
 }
 
@@ -129,11 +142,14 @@ export function LocalModels({ client, repo }: { client: DaemonClient; repo?: str
     void removal.start("Checking the files", () => client.planLocalRemoval(model), (result) => setPlan(result as LocalRemovalPlanDTO));
   };
   const turnOn = () => run(() => client.patchConfig({ scope: "user", values: { local_models: true, local_runtime: null } }));
-  const setFile = (key: "model_path" | "lora_path", value: string | null, expected = settings?.[key]) => run(async () => {
-    const current = await client.localRuntimeSettings();
-    if (JSON.stringify(current[key] ?? null) !== JSON.stringify(expected ?? null)) throw new Error("This file setting changed elsewhere. Look again before changing it.");
-    return client.saveLocalRuntimeSettings({ [key]: value } as unknown as Partial<LocalRuntimeSettingsDTO>);
+  const assign = (model: string, size: string, on: boolean) => run(async () => {
+    if (!on) return client.turnOffLocalRouting(size, model);
+    const offer = offers[model]?.offer;
+    if (!offer) throw new Error(offers[model]?.refusal?.reason ?? "No model is available.");
+    return client.turnOnLocalRouting({ offer_id: offer.id, model, size, repo, expected: models?.models.find((m) => m.assigned?.includes(size))?.name ?? null });
   });
+  const setFile = (key: "model_path" | "lora_path", value: string | null, expected = settings?.[key]) =>
+    run(() => client.saveLocalRuntimeSettings({ [key]: value }, { [key]: expected ?? null }));
   const chooseFile = async (key: "model_path" | "lora_path") => {
     if (!pickFile) return;
     const expected = settings?.[key];
@@ -150,7 +166,7 @@ export function LocalModels({ client, repo }: { client: DaemonClient; repo?: str
   const state = unreadable ? "Couldn't check" : !status || !models ? "Checking…" : status.refusal ? ({ disabled: "Turned off", policy: "Not allowed", unsupported: "Not available on this computer", settings: "Couldn't check" }[status.refusal.code] ?? "Unavailable") : runningModels.length ? "Running" : runningJob ? jobText(runningJob) : startingModel ? "Starting" : status.running ? "Running" : job?.state === "failed" && job.kind === "download" ? "Download stopped" : there ? "Not running" : "No models yet";
   const summary = runningJob ? `${runningJob.model} · ${jobText(runningJob)}${runningJob.total ? ` · ${gb(runningJob.received ?? 0)} of ${gb(runningJob.total)}` : ""}` : job?.state === "failed" ? job.reason ?? job.code : startingModel ? `${startingModel.name} · loading into memory` : runningModels.length ? `${modelCount(runningModels.length)} running${usedMemory != null ? ` · ${gb(usedMemory)} memory` : ""}` : countOnDisk ? `${modelCount(countOnDisk)} on disk` : "brindle's own runtime downloads and runs models on this computer.";
   return <section id="local-models" className="flex flex-col gap-s1" data-testid="local-models">
-    <header className="flex flex-wrap items-baseline gap-x-s2"><h2 className={h2}>Local models</h2><span className="text-xs text-ink-3">Runtimes on this computer. Choose which tasks use them in Agents.</span></header>
+    <header className="flex flex-wrap items-baseline gap-x-s2"><h2 className={h2}>Local models</h2><span className="text-xs text-ink-3">Runtimes on this computer, and the tasks that use them.</span></header>
     {error && <p className="text-xs text-fail" role="alert">{error} <button className={quiet} onClick={() => { setError(null); void reload(); }}>Look again</button></p>}
     <div className={`${card} flex flex-col divide-y divide-line`}>
       <RuntimeRow own title="brindle local" state={state} detail={<>{status?.refusal?.reason ?? summary}{!open && runningJob?.kind === "download" && <DownloadBar job={runningJob} />}</>} actions={<>
@@ -163,7 +179,8 @@ export function LocalModels({ client, repo }: { client: DaemonClient; repo?: str
           {settings?.problem && <p role="alert" className="text-xs text-fail">{settings.problem}</p>}
           <div><div className="flex items-center gap-s1"><span className="text-xs font-medium text-ink-2">Models</span><span className="flex-1" />{usedMemory != null && runningModels.length > 0 && <span className="text-xs tabular-nums text-ink-3">Running models hold {gb(usedMemory)}{status?.machine_memory ? ` of ${gb(status.machine_memory)}` : ""} memory</span>}{usedMemory != null && runningModels.length > 0 && !!status?.machine_memory && <span aria-hidden className="h-[3px] w-24 overflow-hidden rounded-sm bg-line"><span className="block h-full bg-ink-3" style={{ width: `${Math.min(100, (usedMemory / status.machine_memory) * 100)}%` }} /></span>}</div>
             {models?.models.filter((m) => !blocked || m.installed || m.on_disk || m.running || !!offers[m.name]?.offer || (configurable && m.name === "custom-gguf" && settings?.model_path)).map((m) => <div key={m.name} className="flex flex-wrap items-center gap-s1 py-1.5" data-model={m.name}>
-              <div className="min-w-0 flex-1"><div className="text-sm">{m.name === "custom-gguf" ? "Your model file" : m.name}</div><div className="text-xs text-ink-3">{m.starting ? "Starting: loading the model into memory." : m.running ? `Running${m.memory != null ? ` · ${gb(m.memory)} memory` : ""}${m.agents ? ` · ${m.agents} ${m.agents === 1 ? "agent" : "agents"}` : ""}` : m.name === "custom-gguf" ? "Your own file, not verified by brindle" : m.installed ? `${gb(m.on_disk ?? m.size)} on disk` : m.on_disk ? `Partly downloaded · ${gb(m.on_disk)} of ${gb(m.size)}` : m.installed === null ? "Couldn't check files" : m.fits === false ? `Needs ${m.min_memory_gb} GB memory` : `${gb(m.size)} download · needs ${m.min_memory_gb} GB memory`}{m.assigned?.length ? ` · ${m.assigned.join(", ")} tasks` : ""}{m.name === "custom-gguf" && settings?.model_path && <span className="block break-all">{String(settings.model_path)}</span>}</div>
+              <div className="min-w-0 flex-1"><div className="text-sm">{m.name === "custom-gguf" ? "Your model file" : m.name}</div><div className="text-xs text-ink-3">{m.starting ? "Starting: loading the model into memory." : m.running ? `Running${m.memory != null ? ` · ${gb(m.memory)} memory` : ""}${m.agents ? ` · ${m.agents} ${m.agents === 1 ? "agent" : "agents"}` : ""}` : m.name === "custom-gguf" ? "Your own file, not verified by brindle" : m.installed ? `${gb(m.on_disk ?? m.size)} on disk` : m.on_disk ? `Partly downloaded · ${gb(m.on_disk)} of ${gb(m.size)}` : m.installed === null ? "Couldn't check files" : m.fits === false ? `Needs ${m.min_memory_gb} GB memory` : `${gb(m.size)} download · needs ${m.min_memory_gb} GB memory`}{m.name === "custom-gguf" && settings?.model_path && <span className="block break-all">{String(settings.model_path)}</span>}</div>
+                <ModelTasks model={m} routing={status?.routing} running={!!m.running && !m.starting} offered={!!offers[m.name]?.offer} busy={!!busy} assign={(size, on) => void assign(m.name, size, on)} />
                 {offers[m.name]?.refusal && !["no_agent", "disabled", "unsupported"].includes(offers[m.name].refusal!.code) && !(offers[m.name].refusal!.code === "no_model" && m.fits === false) && !(offers[m.name].refusal!.code === status?.refusal?.code && offers[m.name].refusal!.reason === status?.refusal?.reason) && <p role="alert" className="text-xs text-fail">{offers[m.name].refusal?.reason}</p>}
                 {job?.model === m.name && job.state !== "done" && <div className={job.state === "failed" ? "text-xs text-fail" : "text-xs text-ink-2"} role={job.state === "failed" ? "alert" : "status"}>{job.state === "failed" ? job.reason : jobText(job)}{job.total ? ` · ${gb(job.received ?? 0)} of ${gb(job.total)}` : ""}{job.state === "running" && job.kind === "download" && <DownloadBar job={job} />}{job.state === "running" && job.kind === "setup" && <div className="local-start-bar mt-1.5 mb-1 h-[3px] w-full max-w-[420px] overflow-hidden rounded-sm bg-line"><div /></div>}</div>}
                 {m.starting && !(job?.model === m.name && job.state === "running" && job.kind === "setup") && <div className="local-start-bar mt-1.5 mb-1 h-[3px] w-full max-w-[420px] overflow-hidden rounded-sm bg-line"><div /></div>}
@@ -204,9 +221,7 @@ function RuntimeSettings({ settings, busy, client, run, engine }: { settings: Lo
     const original = base.current as unknown as Record<string, unknown>;
     const changes = Object.fromEntries(Object.entries(draft).filter(([key, value]) => JSON.stringify(value ?? null) !== JSON.stringify(original[key] ?? (key === "extra" ? {} : null))));
     if (!Object.keys(changes).length) return;
-    const current = await client.localRuntimeSettings() as unknown as Record<string, unknown>;
-    if (Object.keys(changes).some((key) => JSON.stringify(current[key] ?? null) !== JSON.stringify(original[key] ?? null))) throw new Error("Server settings changed elsewhere. Close settings and open them again before saving.");
-    base.current = await client.saveLocalRuntimeSettings(changes as Partial<LocalRuntimeSettingsDTO>);
+    base.current = await client.saveLocalRuntimeSettings(changes, Object.fromEntries(Object.keys(changes).map((key) => [key, original[key] ?? null])));
   });
   return <div className="flex flex-col gap-s1 text-sm">
     <div className="grid max-w-[640px] grid-cols-1 gap-x-s4 gap-y-s1 sm:grid-cols-2">
@@ -240,7 +255,7 @@ function ServerRow({ client, server, saved, repo, reload, remote = false }: { cl
     {error && <p role="alert" className="text-xs text-fail">{error}</p>}
     {open && <>
       {server.problem && <p className="text-xs text-ink-2">Start and download models in {remote ? "the server's own app" : server.name}, then look again.</p>}
-      {saved === null ? <p className="text-xs text-ink-2">Saved models couldn't be read. Look again before changing them.</p> : names.map((name) => <ExternalModel key={name} client={client} server={server} name={name} saved={saved.find((m) => m.base_url === server.base_url && m.model === name)} repo={repo} busy={busy || test.busy} act={act} onTest={() => { if (testingJob.current) return; testingJob.current = true; setTesting(name); void test.start("Testing tool calling", () => client.testLocalToolCall(server.base_url, name, remote)); }} />)}
+      {saved === null ? <p className="text-xs text-ink-2">Saved models couldn't be read. Look again before changing them.</p> : names.map((name) => <ExternalModel key={name} client={client} server={server} name={name} all={saved} repo={repo} busy={busy || test.busy} act={act} onTest={() => { if (testingJob.current) return; testingJob.current = true; setTesting(name); void test.start("Testing tool calling", () => client.testLocalToolCall(server.base_url, name, remote)); }} />)}
       {test.busy && <p className="text-xs text-ink-2" role="status">Testing {testing}…</p>}
       {test.job?.status === "failed" && <p role="alert" className="text-xs text-fail">{test.job.error}</p>}
       {test.job?.status === "done" && <p role="status" className="text-xs text-ink-2">{testing}: {(test.job.result as LocalToolTestDTO)?.ok ? "Tool calling works." : (test.job.result as LocalToolTestDTO)?.reason}</p>}
@@ -248,7 +263,8 @@ function ServerRow({ client, server, saved, repo, reload, remote = false }: { cl
   </RuntimeRow>;
 }
 
-function ExternalModel({ client, server, name, saved, repo, busy, act, onTest }: { client: DaemonClient; server: LocalServerDTO; name: string; saved?: LocalSavedModelDTO; repo?: string; busy: boolean; act: (fn: () => Promise<unknown>) => Promise<void>; onTest: () => void }) {
+function ExternalModel({ client, server, name, all, repo, busy, act, onTest }: { client: DaemonClient; server: LocalServerDTO; name: string; all: LocalSavedModelDTO[]; repo?: string; busy: boolean; act: (fn: () => Promise<unknown>) => Promise<void>; onTest: () => void }) {
+  const saved = all.find((m) => m.base_url === server.base_url && m.model === name);
   const [context, setContext] = useState(saved?.context_tokens ? String(saved.context_tokens) : "");
   const [sizes, setSizes] = useState<string[]>(saved?.sizes ?? []);
   const base = useRef(saved);
@@ -263,11 +279,11 @@ function ExternalModel({ client, server, name, saved, repo, busy, act, onTest }:
     }
   }, [saved, context, sizes, busy]);
   const save = () => act(async () => {
-    const current = (await client.savedLocalModels()).models.find((m) => m.base_url === server.base_url && m.model === name);
-    if (JSON.stringify(current ?? null) !== JSON.stringify(base.current ?? null)) throw new Error("This model changed elsewhere. Close Manage and open it again before saving.");
-    base.current = await client.saveLocalModel({ url: server.base_url, model: name, sizes, repo, confirmed: true, ...(context ? { context_tokens: Number(context) } : {}) });
+    // This model as it was when the draft began, and the others as they are shown now.
+    const expected = [...all.filter((m) => m.base_url !== server.base_url || m.model !== name), ...(base.current ? [base.current] : [])];
+    base.current = await client.saveLocalModel({ url: server.base_url, model: name, sizes, repo, confirmed: true, expected, ...(context ? { context_tokens: Number(context) } : {}) });
   });
-  return <div className="flex flex-col gap-1 border-t border-line py-s1"><div className="flex flex-wrap items-center gap-s1"><span className="flex-1 text-sm">{name}</span><button className={quiet} disabled={busy} onClick={onTest}>Test tool calling</button>{saved && repo && <button className={quiet} disabled={busy} onClick={() => void act(() => client.forgetLocalModel(saved.profile, repo))}>Remove</button>}</div>
+  return <div className="flex flex-col gap-1 border-t border-line py-s1"><div className="flex flex-wrap items-center gap-s1"><span className="flex-1 text-sm">{name}</span><button className={quiet} disabled={busy} onClick={onTest}>Test tool calling</button>{saved && <button className={quiet} disabled={busy} onClick={() => void act(() => client.forgetLocalModel(saved.profile, repo))}>Remove</button>}</div>
     <div className="flex flex-wrap items-center gap-s1 text-xs text-ink-2"><label>Context size <input className={`${field} w-24`} type="number" min="1" value={context} onChange={(e) => setContext(e.target.value)} /></label><span>Tasks:</span>{["light", "medium", "heavy", "advanced"].map((size) => <label key={size} className="flex items-center gap-1"><input type="checkbox" checked={sizes.includes(size)} onChange={(e) => setSizes(e.target.checked ? [...sizes, size] : sizes.filter((s) => s !== size))} />{size}</label>)}<button className={button} disabled={busy || (saved?.context_tokens != null && !context)} onClick={() => void save()}>Use</button>{saved?.context_tokens != null && !context && <span>Enter a context size to save this model.</span>}</div>
   </div>;
 }

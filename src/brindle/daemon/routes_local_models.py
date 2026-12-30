@@ -17,7 +17,7 @@ from typing import Any
 
 from starlette.routing import Route
 
-from brindle import bus, git
+from brindle import bus, disk, git
 from brindle.daemon.routes_actions import _endpoint, _get, start_job
 from brindle.db import DB
 from brindle.native import local_models
@@ -95,16 +95,17 @@ def save_model(db: DB, params: dict, body: dict) -> Any:
     sizes = _get(body, "sizes", list, required=True)
     if not all(isinstance(size, str) for size in sizes):
         raise ServiceError("invalid", "sizes has the wrong type")
+    expected = _get(body, "expected", list)     # entries of GET /saved, as the window had them
+    if expected is not None:
+        expected = [local_models.SavedModel(**dto.LocalSavedModelDTO.model_validate(each).model_dump())
+                    for each in expected]
     return _out(dto.LocalSavedModelDTO, local_models.save_model(
         _text(body, "url"), _text(body, "model"), sizes, repo_root=_repo(body), confirmed=_confirmed(body),
-        context_tokens=_get(body, "context_tokens", int)))
+        context_tokens=_get(body, "context_tokens", int), expected=expected))
 
 
 def forget_model(db: DB, params: dict, body: dict) -> Any:
-    repo = _repo(params)
-    if repo is None:
-        raise ServiceError("invalid", "repo is required")
-    local_models.forget_model(params["profile"], repo)
+    local_models.forget_model(params["profile"], _repo(params), repos=disk._repos(db, None))
     return {"removed": True}
 
 
@@ -127,7 +128,7 @@ def runtime_settings(db: DB, params: dict, body: dict) -> Any:
 
 def save_runtime_settings(db: DB, params: dict, body: dict) -> Any:
     changes = _get(body, "changes", dict, required=True)
-    return _out(dto.LocalRuntimeSettingsDTO, local_models.save_runtime_settings(changes))
+    return _out(dto.LocalRuntimeSettingsDTO, local_models.save_runtime_settings(changes, _get(body, "expected", dict)))
 
 
 def stop_model(db: DB, params: dict, body: dict) -> Any:
@@ -154,13 +155,14 @@ def cancel_job(db: DB, params: dict, body: dict) -> Any:
 
 
 def turn_on_routing(db: DB, params: dict, body: dict) -> Any:
+    seen = {"expected": _get(body, "expected")} if "expected" in body else {}   # null: it was nobody's
     local_models.turn_on_routing(_repo(body), _text(body, "offer_id"), model=_get(body, "model"),
-                                 size=_get(body, "size", default="light"))
+                                 size=_get(body, "size", default="light"), **seen)
     return {"saved": True}
 
 
 def turn_off_routing(db: DB, params: dict, body: dict) -> Any:
-    local_models.turn_off_routing(_get(body, "size", default="light"))
+    local_models.turn_off_routing(_get(body, "size", default="light"), model=_get(body, "model"))
     return {"saved": True}
 
 
