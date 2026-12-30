@@ -1257,7 +1257,7 @@ def _unavailable(name: str, cfg: RepoConfig, repo_root: str, gate=None,
         if health.state in (provider_health.CLOSING, provider_health.LIMITED, provider_health.RATE_LIMITED):
             return _QuotaWait(reason)
         return reason
-    if p.provider == "native" and quota.headroom(p.provider, cfg, repo_root) <= 0:
+    if p.provider == "native" and quota.native_down(repo_root, _replace_plan(p, model=model) if model else p):
         return f"local model server not answering, skipped {name}"
     return None
 

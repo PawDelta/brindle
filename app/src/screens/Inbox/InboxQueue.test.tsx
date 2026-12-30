@@ -112,6 +112,11 @@ describe("the Inbox queue", () => {
     expect(onOpen).toHaveBeenCalledWith("sup1", REPO, "sup1");
   });
 
+  it("tells two running local models apart, with no agent to name them", () => {
+    const first: InboxItemDTO = { kind: "local_model_running", reason: "Local model still running", request_id: "a:1" };
+    expect(itemKey(first)).not.toBe(itemKey({ ...first, request_id: "b:2" }));
+  });
+
   it("keeps separate waiting plan identities within one session", () => {
     const first: InboxItemDTO = {
       kind: "waiting_approval", reason: "Approval requested", root_id: "sup1",

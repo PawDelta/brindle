@@ -79,6 +79,7 @@ export const KIND_LABEL: Record<string, string> = {
   org_blocked: "Org policy",
   setup: "Setup",
   idle_stopped: "Stopped while idle",
+  local_model_running: "Local model",
   plan_offer: "Plan first?",
   provider_switch: "Provider switch",
   provider_switch_back: "Provider switch",
@@ -173,6 +174,7 @@ export const KIND_SHORT: Record<string, string> = {
   org_blocked: "org policy",
   setup: "setup",
   idle_stopped: "idle",
+  local_model_running: "local model",
   plan_offer: "plan first?",
   provider_switch: "provider",
   provider_switch_back: "provider",
@@ -338,8 +340,8 @@ export const itemKey = (item: InboxItemDTO) => {
     id = item.plan_id ?? id;
   } else if (item.kind === "org_blocked") {
     id = item.reason;
-  } else if (isSentWork(item)) {
-    id = item.request_id;
+  } else if (isSentWork(item) || item.kind === "local_model_running") {
+    id = item.request_id ?? "";
   } else if (isWaitingApproval(item)) {
     id = JSON.stringify([item.root_id, item.waiting_approval?.plan ?? item.doc]);
   } else if ((TEAM_ROW_KINDS.includes(item.kind) || item.chat || item.kind === "permission") && item.item_key) {
@@ -370,7 +372,7 @@ export const FILTERS: { key: string; label: string; kinds: string[] }[] = [
   { key: "reviews", label: "Reviews", kinds: ["review", "merge_failed", "github_review"] },
   { key: "checks", label: "Checks", kinds: ["proposed_checks"] },
   { key: "docs", label: "Docs", kinds: ["doc", ...REVIEW_KINDS] },
-  { key: "other", label: "Other", kinds: ["credentials", "login", "org_notice", "org_blocked", "setup", "idle_stopped", "provider_update"] },
+  { key: "other", label: "Other", kinds: ["credentials", "login", "org_notice", "org_blocked", "setup", "idle_stopped", "local_model_running", "provider_update"] },
 ];
 
 export const filterOf = (item: InboxItemDTO) => FILTERS.find((f) => f.kinds.includes(item.kind))?.key ?? "other";

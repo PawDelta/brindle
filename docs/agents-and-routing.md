@@ -295,3 +295,89 @@ and saved picks are re-checked at every launch. Enterprise orgs can also pin the
 route workers run on and disallow personal API keys. See `brindle account org
 policy` for the policy that applies to you, and "Managed models" in the README
 for the details.
+
+## Brindle's local runtime on Mac
+
+On Apple Silicon, open `brindle -s`, press `w`, and choose the model under
+**local (brindle llama.cpp)** for light or medium tasks. The picker offers
+**Qwen3.5 4B** for light tasks with at least 16 GiB of unified memory.
+**Qwen3.8 27B** and **Qwen4 35B** support both sizes at 32 and 48 GiB,
+respectively. Each size can use its own local or cloud model. Brindle downloads
+and verifies the engine and model, then starts one loopback server per model.
+Each launch budgets for model weights and context alongside models already
+running or loading. If setup fails, the picker shows the reason and keeps
+your current routing.
+
+To opt into local reviews after setup, set `review_profile` to the profile
+matching your installed model, `review.qwen3.8-27b`, `review.qwen3.5-4b`, or
+`review.custom-gguf`.
+The developer and reviewer profiles have hosted fallbacks.
+
+Set `local_runtime_context_tokens` (tokens per agent) and
+`local_runtime_parallel` (simultaneous agents) in repo or user config to
+size the next server launch. Each slot reserves extra context for replies.
+Workers cap their prompt budgets at the context available on the running
+server. Higher values require more memory. To turn it
+off, reset the worker pick to **built-in**, restore your previous review
+profile, and remove any explicit `local_runtime` opt-in.
+
+To use your own GGUF with Brindle's llama.cpp server, add these settings to
+`~/.brindle/config.json`. Brindle reads the three customization settings
+only from your user config.
+
+```json
+{
+  "local_runtime_model_path": "/Users/me/models/model.gguf",
+  "local_runtime_lora_path": "/Users/me/models/adapter.gguf",
+  "local_runtime_extra": {
+    "threads": 8,
+    "batch-size": 512
+  }
+}
+```
+
+Each setting is optional. Use an absolute path or a path starting with `~/`
+for an existing single-file GGUF. The LoRA adapter must be compatible with
+the selected model. User-supplied GGUF files are unverified. Brindle still
+verifies its engine and any model it downloads. The memory check counts the
+model and adapter sizes and refuses to load when it cannot determine them.
+
+The permitted extra settings are `threads`, `threads-batch`, `batch-size`,
+`ubatch-size`, and `n-gpu-layers`. Use positive integers, or zero for
+`n-gpu-layers` to disable GPU offload. Brindle rejects other settings and
+controls the server's loopback address, port, and API key.
+
+In the picker, choose **Custom GGUF (unverified)** to set up your model
+alongside the built-in choices. If you change a file or
+extra setting while the old server is running,
+Brindle refuses to use the old configuration. Close or pause the sessions
+using the server and let Brindle stop it before starting the new configuration.
+
+`brindle local setup` installs and starts it without changing routing,
+`brindle local status` shows what is downloaded and whether it is running, and
+`brindle local remove` deletes the downloads after asking.
+
+## Your own model server
+
+Brindle's runtime is optional. A `native` profile works with any OpenAI- or
+Anthropic-style server you run yourself, such as Ollama, LM Studio or
+llama.cpp. Save this as `.brindle/agents/dev.mine.md` (or under
+`~/.brindle/agents/`), then list `dev.mine` in a `routing` tier:
+
+```markdown
+---
+name: dev.mine
+role: developer
+description: Small tasks on my own model server
+provider: native
+api: openai
+base_url: http://localhost:1234/v1
+model: my-model
+context_tokens: 32k
+fallback: developer-light
+---
+You are a developer agent. Make the requested change, test it and commit it.
+```
+
+Set the context window on your server to match `context_tokens`. Brindle
+reserves ports 11535–11538 for its own runtime.

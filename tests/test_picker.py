@@ -227,7 +227,9 @@ def _workers(acc, keys, **kw):
 def test_workers_screen_offers_only_allowed_models_and_sets_one_up(monkeypatch):
     from brindle import local_setup
     from brindle.config import user_settings
+    from brindle.native import runtime
 
+    monkeypatch.setattr(runtime, "supported", lambda: False)
     acc = team_policy.Access(org_id=ORG, allowed_providers=("claude", "native"), deny_personal_keys=True)
     steps = iter([local_setup.SetupResult(ready=False, reason="needs 24 GB", fallback=True),
                   local_setup.SetupResult(ready=True)])

@@ -243,6 +243,14 @@ def test_hosts_in_use_counts_only_live_or_just_started_session_roots(db, repo, m
     assert serve.hosts_in_use(db) == set()
     root("fresh001", "idle", time.time())  # its window isn't recorded yet
     assert serve.hosts_in_use(db) == {"http://localhost:11434"}
+    db.add_agent(Agent("local001", ws.id, serve.runtime.DEVELOPER_PROFILE, "native",
+                       "fresh001", "assign", "starting", "", None, time.time()))
+    assert serve.hosts_in_use(db) == {"http://localhost:11434", serve._host(serve.llama_base_url())}
+    db.add_agent(Agent("small001", ws.id, f"dev.{serve.runtime.SMALL_MODEL}", "native",
+                       "fresh001", "assign", "starting", "", None, time.time()))
+    assert serve.hosts_in_use(db) == {
+        "http://localhost:11434", serve._host(serve.llama_base_url()),
+        serve._host(serve.llama_base_url(serve.runtime.SMALL_MODEL))}
 
 
 def test_closing_the_chat_stops_the_server_brindle_started(db, repo, fake_ollama, monkeypatch):
@@ -300,3 +308,65 @@ def test_stop_unused_forgets_a_pid_that_is_no_longer_ollama(db, monkeypatch):
     monkeypatch.setattr(serve, "hosts_in_use", lambda db: set())
     assert serve.stop_unused(db) == []
     assert serve.started_servers() == {}
+
+
+@pytest.mark.variant("Regression: a model started from Settings was shut down within a minute, before any task used it")
+def test_a_server_no_session_has_used_survives_a_pause_and_the_sweep(db, repo, monkeypatch):
+    """Started from Settings, before any task is routed to it: it has no user yet."""
+    import time
+
+    from brindle import agents, cull
+    from brindle.db import Agent
+
+    host = serve._host(serve.llama_base_url())
+    monkeypatch.setattr("brindle.procs.birth_of", lambda pid, **kw: "born")
+    monkeypatch.setattr("brindle.procs.alive", lambda pid: False)
+    monkeypatch.setattr("brindle.procs.stop", lambda *a, **k: None)
+    monkeypatch.setattr(serve, "_is_llama_server", lambda pid: True)
+    stopped = []
+    monkeypatch.setattr(serve, "_stop_group", lambda pid, birth, grace: stopped.append(pid) or True)
+    monkeypatch.setattr(agents.tmux, "kill_session", lambda s: None)
+    monkeypatch.setattr(agents.tmux, "windows", lambda s: [])
+    monkeypatch.setattr(agents.tmux, "list_panes", lambda *a, **k: agents.tmux.PaneSnapshot())
+    serve.record_started(host, 4242)
+    ws = _root_ws(db, repo)
+    db.add_agent(Agent("root0004", ws.id, "supervisor", "claude", None, "interactive",
+                       "idle", "", None, time.time() - 3600))
+    agents.ended(db, "root0004")
+    cull.sweep(db)
+    from brindle import cli
+    monkeypatch.setattr(cli.tmux, "has_session", lambda s: False)
+    cli._after_detach(ws)                       # the terminal chat's way out
+    assert stopped == []
+    assert serve.started_servers() == {host: 4242}
+
+
+def test_a_large_model_left_running_is_listed_once_old_and_unused(db, monkeypatch):
+    import time
+
+    from brindle.service import inbox
+
+    host = serve._host(serve.llama_base_url())
+    monkeypatch.setattr("brindle.procs.birth_of", lambda pid, **kw: "born")
+    used = set()
+    monkeypatch.setattr(serve, "hosts_in_use", lambda db: used)
+    serve._record_started(host, 4242, memory=6 * 1024**3, alias="a")
+    later = time.time() + serve.NOTICE_SECONDS + 1
+    assert serve.long_running(db) == []             # just started
+    used.add(host)
+    assert serve.long_running(db, later) == []      # in use
+    used.clear()
+    monkeypatch.setattr(serve.time, "time", lambda: later)
+    first, = inbox._local_model_items(db)
+    used.add(host)                                  # used again: the same row, not a new one
+    assert inbox._local_model_items(db) == [first]
+
+    serve._record_started(host, 4343, memory=6 * 1024**3, alias="a")
+
+    def stopped_meanwhile(db):
+        serve.pids_path().unlink()
+        return set()
+
+    monkeypatch.setattr(serve, "hosts_in_use", stopped_meanwhile)
+    monkeypatch.setattr(serve.time, "time", lambda: later + serve.NOTICE_SECONDS)
+    assert serve.long_running(db) == []             # gone between the read and the mark

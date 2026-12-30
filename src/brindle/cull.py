@@ -20,8 +20,8 @@ A sweep, run by the sidebar every minute, when ``brindle`` starts, and by
    whose window has been gone that long. Closing never touches its worktree
    or branch, so its supervisor can still review and merge the work.
 
-It also stops the Ollama server brindle started once no running session uses
-it (see brindle.native.serve.stop_unused), and reaps what outlived its work
+It leaves local model servers running (only a pause or the person stops one:
+see brindle.native.serve), and reaps what outlived its work
 (see brindle.reap): orphan and finished workers' tmux sessions, empty shells,
 supervisors idle for days (paused, resumable), old coordinator rows, and
 workers whose branch already landed. It also closes sidebars left behind
@@ -449,17 +449,11 @@ def sweep(db: DB, now: float | None = None) -> list[str]:
     if removed:
         done.append(f"removed {removed} ended session(s)' task file(s)")
 
-    # 5. The Ollama server brindle started, once no running session uses it
-    # (a chat whose tmux went away never paused, so nothing else stops it).
-    from brindle.native import serve
-
-    done.extend(serve.stop_unused(db))
-
-    # 6. Finished work: merged worktrees and ones whose folder is gone leave
+    # 5. Finished work: merged worktrees and ones whose folder is gone leave
     # the live view, archived (not only when someone runs `brindle prune`).
     done.extend(prune_retired(db, now, cautious=True))
 
-    # 7. What outlived its work: orphan and finished tmux sessions, empty
+    # 6. What outlived its work: orphan and finished tmux sessions, empty
     # shells, idle supervisors, old coordinator rows, superseded workers.
     from brindle import reap
 
