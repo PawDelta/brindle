@@ -87,6 +87,7 @@ def test_key_picks_are_hosted():
             assert tp.native_kind(p.api, p.base_url) == tp.HOSTED_API
 
 
+@pytest.mark.variant("a frozen hosted route must not inherit an own-server grant from its current profile name")
 def test_own_server_admission_and_frozen_route(monkeypatch):
     from brindle import policy, profiles
     from brindle.config import RepoConfig
