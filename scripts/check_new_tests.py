@@ -151,7 +151,12 @@ def collect_in(root: Path, files: list[str], src: Path | None = None) -> dict[st
 
 def tests_at(base: str, files: list[str]) -> dict[str, str | None]:
     """The test ids ``files`` had at ``base`` (files that didn't exist have none)."""
-    data = subprocess.run(["git", "archive", "--format=tar", base, "src", "tests", "scripts", "pyproject.toml"],
+    # Some parametrized tests read their rows from design at collection time.
+    # Use the base's contracts, including when it predates a file on the branch.
+    contracts = [p for p in _git("ls-tree", "-r", "--name-only", base, "--", "design").splitlines()
+                 if p.endswith(".contract.json")]
+    data = subprocess.run(["git", "archive", "--format=tar", base, "src", "tests", "scripts", "pyproject.toml",
+                           *contracts],
                           cwd=ROOT, check=True, capture_output=True).stdout
     tmp = Path(tempfile.mkdtemp(prefix="base-tests-"))
     try:
