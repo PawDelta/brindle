@@ -478,8 +478,26 @@ def test_a_policy_change_stops_a_queued_setup_or_download(repo, machine, monkeyp
         assert (local_models.setup_job().code, ran) == ("policy", [])
 
 
+def test_a_download_asks_again_once_it_may_fetch(repo, machine, monkeypatch):
+    """The wait for the download lock can be long: permission is taken away during it."""
+    offer = local_models.runtime_status(str(repo)).offer
+    fetched, queued = [], []
+
+    def revoked_while_waiting():
+        monkeypatch.setattr(team_policy, "access", lambda root: team_policy.Access(allowed_profiles=()))
+
+    monkeypatch.setattr(team_policy, "access", lambda root: team_policy.Access())
+    monkeypatch.setattr(runtime, "_require_platform", revoked_while_waiting)     # just before the lock
+    monkeypatch.setattr(runtime, "_require_free", lambda *args: None)
+    monkeypatch.setattr(runtime, "_download", lambda *args: fetched.append(True))
+    local_models.start_download(str(repo), offer.model, background=queued.append)
+    queued.pop()()
+    assert (local_models.setup_job().code, fetched) == ("policy", [])
+
+
 @pytest.mark.parametrize("during", [
     pytest.param("engine", marks=pytest.mark.variant("a policy revoked while the engine installs must stop the download")),
+    pytest.param("engine_disabled", marks=pytest.mark.variant("turned off while the engine installs: not reported as a change")),
     pytest.param("download", marks=pytest.mark.variant("the recheck must judge the confirmed model, not the default")),
     pytest.param("launch", marks=pytest.mark.variant("the recheck must come after the launch's locks and checks")),
     pytest.param("admission", marks=pytest.mark.variant("a policy revoked while process admission waits must stop the spawn")),
@@ -519,6 +537,8 @@ def test_a_policy_change_during_setup_stops_the_launch(repo, machine, monkeypatc
         nonlocal policy
         if during == "engine":
             policy = team_policy.Access(allowed_profiles=())
+        elif during == "engine_disabled":
+            config.set_user("local_runtime", False)
 
     monkeypatch.setattr(runtime, "ensure_engine", install_engine)
     monkeypatch.setattr(runtime, "ensure_model", download)
@@ -547,9 +567,9 @@ def test_a_policy_change_during_setup_stops_the_launch(repo, machine, monkeypatc
 
     local_models.start_setup(str(repo), offer.id, background=queued.append)
     queued.pop()()
-    expected_code = {"selection": "changed", "disabled": "disabled"}.get(during, "policy")
+    expected_code = {"selection": "changed", "disabled": "disabled", "engine_disabled": "disabled"}.get(during, "policy")
     assert local_models.setup_job().code == expected_code
-    assert bool(fetched) == (during != "engine")
+    assert bool(fetched) == (not during.startswith("engine"))
 
 
 def _small(monkeypatch):

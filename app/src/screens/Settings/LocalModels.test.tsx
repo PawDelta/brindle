@@ -360,6 +360,29 @@ it("removes a saved model with no project open", async () => {
   expect(models).toEqual([]);
 });
 
+it("removes on a second try when the first is refused for a change made elsewhere", async () => {
+  const url = "http://127.0.0.1:11434/v1";
+  let models = [{ base_url: url, model: "example", profile: "local-example", sizes: ["light"], context_tokens: null as number | null }];
+  const client = {
+    localRuntime: async () => ({ refusal: null }), localRuntimeModels: async () => ({ models: [] }), localRuntimeSettings: async () => ({}),
+    localServers: async () => ({ servers: [{ name: "Ollama", base_url: url, models: ["example"] }] }),
+    savedLocalServers: async () => ({ servers: [] }), savedLocalModels: async () => ({ models }), localSetupJob: async () => ({ job: null }),
+    forgetLocalModel: async (expected: { context_tokens: number | null }) => {     // the daemon compares
+      if (expected.context_tokens !== models[0].context_tokens) throw new DaemonError("changed", "Changed elsewhere", 409);
+      models = [];
+      return { removed: true };
+    },
+  } as unknown as DaemonClient;
+  render(<StoreContext.Provider value={createAppStore()}><LocalModels client={client} /></StoreContext.Provider>);
+  fireEvent.click(await screen.findByRole("button", { name: "Manage" }));
+  fireEvent.click(screen.getByRole("checkbox", { name: /light/i }));          // an unsaved edit
+  models = [{ ...models[0], context_tokens: 4096 }];                          // another window
+  fireEvent.click(screen.getByRole("button", { name: "Remove" }));
+  await screen.findByRole("alert");
+  fireEvent.click(screen.getByRole("button", { name: "Remove" }));
+  await waitFor(() => expect(models).toEqual([]));
+});
+
 it("still lets a running model stop when settings cannot be read", async () => {
   let running = true;
   const client = {
