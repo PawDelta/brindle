@@ -4749,7 +4749,7 @@ export class DaemonClient {
     const body: unknown = await response.json().catch(() => undefined);
     if (label) libraryTiming(label, started, fetched - started, performance.now() - fetched, response.status);
     if (!response.ok) {
-      const got = body as { error?: { code?: string; message?: string; lane?: string; holder?: unknown; workers?: unknown[]; take_over?: unknown; ownership?: unknown; refused_changes?: DaemonError["refusedChanges"];
+      const got = body as { error?: { code?: string; message?: string; lane?: string; holder?: unknown; workers?: unknown[]; take_over?: unknown; sign_in?: unknown; ownership?: unknown; refused_changes?: DaemonError["refusedChanges"];
         unconfirmed_changes?: DaemonError["unconfirmedChanges"] }; conflict?: SessionConflict; preflight?: PreflightDTO | PreflightItemDTO[]; reasons?: string[]; repo?: string } | undefined;
       if (got?.conflict) throw new DaemonError("conflict", got.conflict.message, response.status, got.conflict);
       const err = got?.error;
@@ -4768,6 +4768,7 @@ export class DaemonClient {
       if (holder && typeof holder.id === "string") failure.holder = { id: holder.id, name: typeof holder.name === "string" ? holder.name : null };
       if (Array.isArray(err?.workers)) failure.workers = err.workers.filter((w): w is string => typeof w === "string");
       if (typeof err?.take_over === "string") failure.takeOver = err.take_over;
+      if (err?.sign_in === true || err?.code === "signed_out") failure.signIn = true;
       if (err?.ownership && typeof err.ownership === "object") failure.ownership = err.ownership as PlanOwnershipDTO;
       const conversation = (err as { conversation?: unknown } | undefined)?.conversation;
       if (conversation && typeof conversation === "object") failure.conversation = conversation as Record<string, unknown>;

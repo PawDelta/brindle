@@ -2724,7 +2724,6 @@ def _copy_marked_shipped(db, plan_id: str, *, client=None, store=None) -> str | 
     they could undo."""
     from brindle import plans
     from brindle.daemon.routes_actions import refused_for_now
-    from brindle.pro import analysis_docs as ad
 
     doc_id = plans._row(db, plan_id)["library_doc_id"]
     if not doc_id:
@@ -2732,8 +2731,7 @@ def _copy_marked_shipped(db, plan_id: str, *, client=None, store=None) -> str | 
     try:
         block = _read_design(doc_id, client=client, store=store).get("ownership")
     except ServiceError as e:
-        if (refused_for_now(e) or e.code == "signed_out"
-                or isinstance(e.__cause__, (ad.SignedOut, ad.SignInUnconfirmed))):
+        if refused_for_now(e) or e.code == "signed_out" or e.extra.get("sign_in"):
             raise
         return None
     return doc_id if isinstance(block, dict) and _marked_shipped(block) else None

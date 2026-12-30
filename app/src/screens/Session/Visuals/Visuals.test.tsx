@@ -1808,6 +1808,11 @@ describe("visuals", () => {
     await act(async () => {});
     expect(screen.queryByTestId("plan-mark-shipped")).toBeNull();
 
+    doc.mockRejectedValue(Object.assign(new DaemonError("not_entitled", "sign in", 402), { signIn: true }));    // still not known
+    act(() => libraryChanged());
+    await act(async () => {});
+    expect(screen.queryByTestId("plan-mark-shipped")).toBeNull();
+
     doc.mockRejectedValue(new DaemonError("not_found", "deleted", 404));    // no copy left: this Mac's mark is the only one
     act(() => libraryChanged());
     await screen.findByTestId("plan-mark-shipped");

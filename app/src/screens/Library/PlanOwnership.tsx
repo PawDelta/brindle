@@ -623,7 +623,7 @@ const NO_ACTIONS = { take: false, assign: false, build: false, release: false, a
    without the routes or a plan with no ownership block. `onActive` says whether it offers its Build, so the
    author's reader offers this Build and not its own; `onShips` says whether the reader is to leave Mark and
    Undo shipped to the Library (shipsHere), as a new mark is until the document is read, and again while it is
-   read anew or when that failed for now. A copy the Library refuses for good (deleted, signed out) leaves both here.
+   read anew or when that failed for now. A copy the Library refuses for good (deleted, say) leaves both here.
    `shippedOnly`: a session's reader, which has only the Library's Mark and Undo shipped of all this. */
 export function ReaderOwnership({ client, docId, repo, readOnly = false, shippedOnly = false, onActive, onShips, localState, localPhase, localBehind, onLastRelease }: {
   client: Partial<OwnershipClient & ViewerClient> & Pick<DaemonClient, "doc">;
@@ -658,7 +658,7 @@ export function ReaderOwnership({ client, docId, repo, readOnly = false, shipped
     if (!means) return;
     let live = true;
     client.doc(docId, repo).then((d) => live && setRead({ docId, ownership: d.design?.ownership ?? null, features: d.design?.features, rev: d.design?.rev ?? null, asBuilt: isAsBuilt(d), stage: stageOfDetail(docId, d), tasks: d.tasks, shared: sharedInLibrary(d), asked }), (e) => {
-      if (live && e instanceof DaemonError && e.code !== "account_changed" && !temporaryPlanReadFailure(e)) setGone(`${docId}|${asked}`);
+      if (live && e instanceof DaemonError && e.code !== "account_changed" && !e.signIn && !temporaryPlanReadFailure(e)) setGone(`${docId}|${asked}`);
     });
     return () => { live = false; };
     // Read again when the gate opens or the Library changes, not on every new `means`.
