@@ -114,6 +114,7 @@ export interface ApiSchema {
   Forecast: Forecast;
   GcloudOptionsDTO: GcloudOptionsDTO;
   GitHubConnectionDTO: GitHubConnectionDTO;
+  GitHubDeviceDTO: GitHubDeviceDTO;
   GoalDTO: GoalDTO;
   HeldApprovalDTO: HeldApprovalDTO;
   InboxActionDTO: InboxActionDTO;
@@ -123,6 +124,9 @@ export interface ApiSchema {
   InboxRelatedTargetDTO: InboxRelatedTargetDTO;
   KeptVisualDTO: KeptVisualDTO;
   LibraryFolderDTO: LibraryFolderDTO;
+  MediaAnalyticsDTO: MediaAnalyticsDTO;
+  MediaAnalyticsPostDTO: MediaAnalyticsPostDTO;
+  MediaAnalyticsTakeawayDTO: MediaAnalyticsTakeawayDTO;
   MediaBestTimeDTO: MediaBestTimeDTO;
   MediaCustomerInsightsDTO: MediaCustomerInsightsDTO;
   MediaDraftDTO: MediaDraftDTO;
@@ -358,6 +362,7 @@ export interface AgentDTO {
   chat_queue?: QueuedChatMessageDTO[];
   cost_as_of?: string | null;
   cost_usd?: number | null;
+  deciding?: boolean | null;
   dismissed_at?: number | null;
   failed_why?: string | null;
   headless?: boolean | null;
@@ -1843,21 +1848,40 @@ export interface WindowForecast {
 /**
  * brindle's own GitHub sign-in (brindle.github_connect), as every
  * /v1/github/connection route answers. ``route``: how the person connected (a
- * copy of the GitHub CLI's sign-in, or a token they pasted). ``needs_reconnect``:
- * GitHub no longer takes it. ``gh_available``: a copy of gh's sign-in can be
- * offered. Never the token.
+ * copy of the GitHub CLI's sign-in, a token they pasted, or GitHub's device
+ * flow). ``needs_reconnect``: GitHub no longer takes it. ``gh_available``: a
+ * copy of gh's sign-in can be offered; ``device_available``: the device flow
+ * can. ``install_url``: where a device flow's repositories are chosen.
+ * ``device``: a flow still waiting on the person. Never the token.
  *
  * This interface was referenced by `ApiSchema`'s JSON-Schema
  * via the `definition` "GitHubConnectionDTO".
  */
 export interface GitHubConnectionDTO {
   connected: boolean;
+  device?: GitHubDeviceDTO | null;
+  device_available?: boolean;
   expires_at?: number | null;
   gh_available?: boolean;
+  install_url?: string | null;
   login?: string | null;
   needs_reconnect?: boolean;
-  route?: ("gh" | "token") | null;
+  route?: ("gh" | "token" | "device") | null;
   storage?: ("keychain" | "file") | null;
+}
+/**
+ * A device flow that isn't done. Starting one gives all of it; a poll only
+ * ``interval``, the seconds to wait before the next.
+ *
+ * This interface was referenced by `ApiSchema`'s JSON-Schema
+ * via the `definition` "GitHubDeviceDTO".
+ */
+export interface GitHubDeviceDTO {
+  device_code?: string | null;
+  expires_in?: number | null;
+  interval: number;
+  user_code?: string | null;
+  verification_uri?: string | null;
 }
 /**
  * This interface was referenced by `ApiSchema`'s JSON-Schema
@@ -1995,6 +2019,8 @@ export interface InboxItemDTO {
   request_id?: string | null;
   root_id?: string | null;
   section?: string | null;
+  session_repo?: string | null;
+  session_title?: string | null;
   set_aside?: boolean | null;
   set_aside_at?: string | null;
   set_aside_note?: string | null;
@@ -2251,6 +2277,57 @@ export interface LibraryFolderDTO {
   name: string;
   repo?: string | null;
   visibility?: "private" | "shared";
+}
+/**
+ * This interface was referenced by `ApiSchema`'s JSON-Schema
+ * via the `definition` "MediaAnalyticsDTO".
+ */
+export interface MediaAnalyticsDTO {
+  end: string;
+  posts: MediaAnalyticsPostDTO[];
+  priorEnd: string;
+  priorStart: string;
+  start: string;
+  takeaways: MediaAnalyticsTakeawayDTO[];
+}
+/**
+ * A live post in the range (``period`` "this") or the equal period before it ("before"). Null where a network
+ * reports no such measure, or none has been collected yet.
+ *
+ * This interface was referenced by `ApiSchema`'s JSON-Schema
+ * via the `definition` "MediaAnalyticsPostDTO".
+ */
+export interface MediaAnalyticsPostDTO {
+  clicks: number | null;
+  format: string;
+  id: string;
+  impressions: number | null;
+  likes: number | null;
+  period: string;
+  platform: string;
+  replies: number | null;
+  reposts: number | null;
+  sentAt: string;
+  title: string;
+  url: string | null;
+}
+/**
+ * How two groups of this period's posts compare on reach. ``clear`` is false when the averages differ by less
+ * than the threshold; ``sure`` and ``smallerSide`` are null then.
+ *
+ * This interface was referenced by `ApiSchema`'s JSON-Schema
+ * via the `definition` "MediaAnalyticsTakeawayDTO".
+ */
+export interface MediaAnalyticsTakeawayDTO {
+  best: string;
+  bestValue: number;
+  clear: boolean;
+  dimension: string;
+  gap: number;
+  smallerSide: number | null;
+  sure: string | null;
+  worst: string;
+  worstValue: number;
 }
 /**
  * This interface was referenced by `ApiSchema`'s JSON-Schema

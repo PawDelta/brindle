@@ -97,7 +97,7 @@ def test_a_write_claude_code_makes_while_brindle_is_writing_is_kept(config, tmp_
 
     def brindle_writes():
         try:
-            return providers.trust_folder(str(worktree)) if there else bool(providers.seed_ci_config([str(worktree)]))
+            return providers.trust_folder(str(worktree)) if there else bool(providers.record_claude_onboarding())
         except OSError:
             return False
 
@@ -111,8 +111,9 @@ def test_a_write_claude_code_makes_while_brindle_is_writing_is_kept(config, tmp_
 
     def state():
         now = json.loads(config.read_text())
-        return (now["mcpServers"], now["oauthAccount"], now["projects"].get("/repo"),
-                now["projects"].get(os.path.realpath(worktree)) == {"hasTrustDialogAccepted": True})
+        brindles = (now["projects"].get(os.path.realpath(worktree)) == {"hasTrustDialogAccepted": True} if there
+                    else now.get("hasCompletedOnboarding") is True)
+        return now["mcpServers"], now["oauthAccount"], now["projects"].get("/repo"), brindles
 
     kept = (claude.memory["mcpServers"], {"emailAddress": "signed-in@example.com"}, STATE["projects"]["/repo"])
     assert len(kept[0]) == 2 and state() == (*kept, written)

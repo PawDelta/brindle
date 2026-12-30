@@ -112,6 +112,27 @@ export const isPlan = (item: InboxItemDTO): boolean => item.kind === "plan" || (
 
 export const kindLabel = (item: InboxItemDTO) => isPlan(item) ? "plan" : (KIND_LABEL[item.kind] ?? item.kind);
 
+export function inboxLine(text: string, limit = 120): string {
+  const line = text.trim().split(/[\r\n]/, 1)[0].trim();
+  return line.length > limit ? `${line.slice(0, limit - 1).trimEnd()}…` : line;
+}
+
+function failedPrTitle(item: InboxItemDTO): string {
+  if (item.url) {
+    const detail = item.detail?.trim();
+    return detail && inboxLine(detail, 72) === detail ? detail : item.reason;
+  }
+  const command = item.reason.match(/^PR checks failed:\s*(.*)/)?.[1];
+  if (command === undefined) return item.reason;
+  // The daemon sends the shell command. Prefer the script, module, or tool it invokes.
+  const check = command.replace(/^(?:(?:cd|source|export|\.)\s+(?:"(?:\\.|[^"\\])*"|'[^']*'|\\.|[^"'\\;&])*(?:&&|;)\s*)+/, "");
+  if (/^(?:cd|source|export|\.)(?:\s|$)/.test(check)) return "Checks failed";
+  const invocation = check.replace(/^(?:uv run|uvx|npx|npm run|pnpm run)\s+/, "");
+  const target = invocation.match(/^python(?:[\d.]*)?\s+(?:-m\s+)?([^\s]+)/)?.[1] ?? invocation.split(/\s+/, 1)[0];
+  const name = target?.replace(/^["']|["']$/g, "").split(/[/\\]/).pop()?.replace(/\.(?:py|sh|exe|cmd|bat)$/i, "");
+  return name && /^[\w.:-]+$/.test(name) && !name.startsWith("-") && name !== "None" ? `Checks failed: ${name}` : "Checks failed";
+}
+
 /* A short word for the kind, as a pill. */
 export const KIND_SHORT: Record<string, string> = {
   doc: "Doc to read",
@@ -198,6 +219,7 @@ export function describeItem(item: InboxItemDTO): string {
     case "pr_ready":
       return "PR ready";
     case "pr_failed":
+      return failedPrTitle(item);
     case "pr_opened":
       return item.reason;
     case "proposed_checks": {

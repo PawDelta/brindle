@@ -2940,6 +2940,7 @@ WAITER_CLAIM = "waiter-claim:"   # agent_marks kind prefix, then the waiter's pi
 # {token, ref, until}. Until ``until`` it holds the supervisor's queue (DB.pop_pending):
 # mail waits for the fresh session instead of waking the one about to stop.
 RESTART_HOLD = "supervisor-restart"
+MERGE_NOTICE = "pipeline-merge-notified"
 CLAUDE_LAUNCH = "claude-launch"
 ARGV_PENDING = "pending:"
 ARGV_HOOK_SEEN = ARGV_PENDING + "hook:"
@@ -4779,7 +4780,7 @@ class DB:
         )
         return [_load(Agent, r) for r in rows]
 
-    def update_agent(self, agent_id: str, **fields: object) -> None:
+    def update_agent(self, agent_id: str, *, merge_notice: str | None = None, **fields: object) -> None:
         if "status" in fields:
             status = fields.pop("status")
             self.set_status(agent_id, str(status))
@@ -4798,6 +4799,8 @@ class DB:
                               "ON CONFLICT(agent_id) DO UPDATE SET agent=excluded.agent", (agent, agent_id))
             if fields:
                 c.execute(f"UPDATE agents SET {cols} WHERE id=?", (*fields.values(), agent_id))
+            if "merge_failed" in fields:
+                self.set_mark_tx(c, agent_id, MERGE_NOTICE, merge_notice)
             if fields.get("tmux_window"):
                 # The first pane of a supervisor a quota switch launched is that launch's. Should the
                 # switch fail, only that one is brindle's to stop: a resume opens another.
@@ -4979,6 +4982,8 @@ class DB:
             if agent_fields:
                 cols = ", ".join(f"{k}=?" for k in agent_fields)
                 c.execute(f"UPDATE agents SET {cols} WHERE id=?", (*agent_fields.values(), row["agent_id"]))
+                if "merge_failed" in agent_fields:
+                    self.set_mark_tx(c, row["agent_id"], MERGE_NOTICE, None)
                 if agent_fields.get("reviewing_since") is not None:
                     ids.append(f"review {agent_fields['reviewing_since']}")
                     if agent_fields.get("pipeline") == "reviewing":
@@ -5251,7 +5256,9 @@ class DB:
         return self.conn.execute("SELECT MAX(ts) FROM events WHERE root_id=? AND ts<?",
                                  (root_id, before)).fetchone()[0]
 
-    def set_status(self, agent_id: str, status: str, only_if: str | None = None) -> None:
+    def set_status(self, agent_id: str, status: str, only_if: str | None = None, *, deciding: bool = False) -> None:
+        """``deciding``: said with a 'waiting' that isn't the person's yet (permission_routing.being_decided),
+        so the app doesn't show it as theirs before it reads the row."""
         guard, args = ("", ()) if only_if is None else (" AND status=?", (only_if,))
         # A row already in ``status`` is left as is (its status_since kept),
         # so only a real change is published.
@@ -5261,7 +5268,7 @@ class DB:
                 (status, time.time(), status, agent_id, status, *args),
             ).rowcount
         if changed:
-            bus.publish_agent(self, "agent.status", agent_id, status=status)
+            bus.publish_agent(self, "agent.status", agent_id, status=status, **({"deciding": True} if deciding else {}))
 
     def record_errored_turn(self, agent: Agent, ended_at: float) -> bool:
         """Record the transcript's turn end if the worker is still on the observed turn.

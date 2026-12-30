@@ -258,16 +258,16 @@ _TEAM_SUGGESTION = ("(CASE WHEN json_valid(message) THEN json_extract(message, '
 
 
 def unread_tail(db: DB, org: str, conv: str, after: int, head: int) -> tuple[bool, int]:
-    """Whether the complete tail consists of plan notices and the account's own message activity, and how
-    many live messages by someone else the tail contains. While the cache is short of ``head`` that
-    count is a minimum. brindle's own rule-suggestion cards are quiet: the Library decides them, not chat."""
+    """Whether the complete tail has a live message or thread reply by someone else, and how many live
+    messages there are. While the cache is short of ``head`` that count is a minimum. Other events and
+    brindle's own rule-suggestion cards are quiet: the Library decides them, not chat."""
     row = conv_row(db, org, conv)
     after = max(after, int(row["floor"]) - 1) if row else after
     me = person(db, org, "me")
     sub = me.get("sub") if isinstance(me, dict) else None
     quiet, messages = db.conn.execute(
-        "SELECT COALESCE(SUM(kind='plan' OR (kind IN ('message', 'thread', 'edit', 'delete') "
-        f"AND by_kind IN ('person', 'supervisor') AND by_sub=?) OR (kind='message' AND {_TEAM_SUGGESTION})), 0), "
+        "SELECT COALESCE(SUM(kind NOT IN ('message', 'thread') OR deleted=1 OR by_sub=? "
+        f"OR (kind='message' AND {_TEAM_SUGGESTION})), 0), "
         f"COALESCE(SUM(kind='message' AND deleted=0 AND by_sub!=? AND NOT {_TEAM_SUGGESTION}), 0) "
         "FROM chat_messages WHERE org=? AND conv=? AND thread=0 AND seq>? AND seq<=?",
         (sub, sub or "", org, conv, after, head)).fetchone()
@@ -1055,6 +1055,11 @@ def _owner_changes(c: sqlite3.Connection, db: DB, org: str, me: Any) -> None:
     new = me.get("sub") if isinstance(me, dict) else None
     if old != new:
         _set(c, org, OWNER_TOKEN, uuid.uuid4().hex)
+    old_photo = before.get("photo") if isinstance(before, dict) else None
+    new_photo = me.get("photo") if isinstance(me, dict) else None
+    # A later removal can return to a null version. Do not revive an old refusal.
+    if old != new or old_photo != new_photo:
+        c.execute("DELETE FROM chat_person WHERE org=? AND name='photo_unshared'", (org,))
 
 
 def owner_token(db: DB, org: str) -> str | None:
@@ -1075,23 +1080,22 @@ def set_person(db: DB, org: str, name: str, value: Any) -> None:
             _set(c, org, "me_revision", (person(db, org, "me_revision") or 0) + 1)
 
 
-def replace_pending_photo(db: DB, photo: str | None, account: tuple[str, str] | None) -> None:
-    """A local edit supersedes any queued edit of the machine's single profile photo."""
+def replace_pending_photo(db: DB, photo: str | None, account: tuple[str, str]) -> None:
+    """A newer edit replaces the one account-scoped photo delivery in flight."""
     with db.tx() as c:
         c.execute("DELETE FROM chat_person WHERE name IN ('photo_pending', 'photo_unshared')")
-        if account is not None:
-            org, sub = account
-            _set(c, org, "photo_pending", {"sub": sub, "image": photo})
+        org, sub = account
+        _set(c, org, "photo_pending", {"sub": sub, "image": photo})
 
 
-def finish_photo(db: DB, org: str, me: dict | None = None, *, refused_sub: str | None = None) -> None:
+def finish_photo(db: DB, org: str, me: dict | None = None, *, refused: dict | None = None) -> None:
     with db.tx() as c:
         if me is not None:
             _set(c, org, "me", me)
             _set(c, org, "me_revision", (person(db, org, "me_revision") or 0) + 1)
         c.execute("DELETE FROM chat_person WHERE org=? AND name='photo_pending'", (org,))
-        if refused_sub is not None:
-            _set(c, org, "photo_unshared", refused_sub)
+        if refused is not None:
+            _set(c, org, "photo_unshared", refused)
 
 
 def advance_local_read(db: DB, org: str, conv: str, seq: int) -> int | None:

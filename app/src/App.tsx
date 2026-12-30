@@ -89,7 +89,7 @@ import { deepLinkRoute, useDeepLinks, type DeepLinkInbox } from "./lib/deeplink"
 import { PageOnTop } from "./lib/inFront";
 import { chatListed } from "./store/chatAccount";
 import { isPaused } from "./store/overview";
-import { SessionsProvider, useCloseSession, useSessions } from "./store/sessions";
+import { SessionNavigation, SessionsProvider, useCloseSession, useSessions } from "./store/sessions";
 import { OpenSessionContext, PanesReadyContext, type PanesReady, type VerifiedWorkerTarget } from "./store/panes";
 import { ProvidersProvider } from "./store/providers";
 import { UsageProvider } from "./store/usage";
@@ -450,7 +450,7 @@ function Shell({ store, client, refresh, initialRoute, openUrl = openExternal, p
   }, [go]);
   // A brindle:// link opens here, once the app is signed in: one that came first waits in the shell.
   dropWaitingLink.current = useDeepLinks(deepLinks, navigate, () => routeNow.current, () => store.getState().chat, (changed) => store.subscribe(changed));
-  const { repos, sessions, error: feedError, reload } = useSessions();
+  const { repos, sessions, repoOf, error: feedError, reload } = useSessions();
   const known = useRef({ repos, sessions });
   known.current = { repos, sessions };
   /* Go back to the page at `index` of the stack; with none there, to `fallback`. A page that is gone
@@ -542,6 +542,12 @@ function Shell({ store, client, refresh, initialRoute, openUrl = openExternal, p
   // fills it, a sheet lies over it), the Inbox too (its queue scrolls, a
   // sheet lies over it); the pages scroll.
   const shown = route ?? HOME;
+  const returnToSession = useCallback((root: string, closeReader: () => void) => {
+    // Closing a session sheet preserves its selected worker. A closed session has no route to open.
+    const repo = repoOf(root);
+    if (!repo || (shown.screen === "session" && shown.root === root)) closeReader();
+    else navigate({ screen: "session", root, repo });
+  }, [navigate, repoOf, shown]);
   const cameFrom = stack.at(-1)?.route;
   const backName = useAppState((s) => cameFrom && placeName(cameFrom, s.chat.convs));
   /* The pages covered by what was opened over them stay mounted, hidden (Settings and the Library aside).
@@ -569,6 +575,7 @@ function Shell({ store, client, refresh, initialRoute, openUrl = openExternal, p
   const workspaces = useAppState((s) => s.workspaces);
   const here = useMemo(() => shellPlace(shown, repos ?? [], workspaces, shown.screen === "session" ? sessions[shown.repo]?.find((s) => s.id === shown.root) : null), [shown, repos, workspaces, sessions]);
   return (
+    <SessionNavigation.Provider value={returnToSession}>
     <StayContext.Provider value={stay}>
     <WarnContext.Provider value={warn}>
     <NewDraftContext.Provider value={newDraft}>
@@ -666,6 +673,7 @@ function Shell({ store, client, refresh, initialRoute, openUrl = openExternal, p
     </NewDraftContext.Provider>
     </WarnContext.Provider>
     </StayContext.Provider>
+    </SessionNavigation.Provider>
   );
 }
 

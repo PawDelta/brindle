@@ -2,7 +2,6 @@
 ``deny_personal_keys`` on the client."""
 import itertools
 import json
-import sys
 import time
 
 import pytest
@@ -206,51 +205,11 @@ def test_the_pane_is_opened_without_personal_keys(db, ws, monkeypatch):
     assert "deny" not in seen["kw"]
 
 
-def dump_env(out):
-    """A pane command that writes its environment to ``out``, as ``env`` does (there is no sh on Windows)."""
-    return [sys.executable, "-c",
-            f"import os; open({str(out)!r}, 'w').write(''.join(f'{{k}}={{v}}\\n' for k, v in os.environ.items()))"]
-
-
-def test_real_panes_keep_the_federation_proxys_token_under_deny(tmp_path, monkeypatch):
-    """In federated CI the pane's ANTHROPIC_AUTH_TOKEN is the credential proxy's own
-    secret: deny_personal_keys strips a person's token but not that one."""
-    import shutil
-
-    if not shutil.which("tmux"):
-        pytest.skip("tmux isn't installed")
-    url, token = "http://127.0.0.1:41999", "proxy-secret"
-    monkeypatch.setenv("ANTHROPIC_BASE_URL", url)
-    monkeypatch.setenv("ANTHROPIC_AUTH_TOKEN", token)
-    monkeypatch.setenv("ANTHROPIC_API_KEY", "sk-personal")
-    secrets.register_proxy(url, token)
-    session = f"managed-proxy-{time.time_ns()}"
-    tmux.ensure_session(session, str(tmp_path), {})
-    out = tmp_path / "env.txt"
-    try:
-        tmux.new_window(session, "w", str(tmp_path), dump_env(out), {},
-                        keep=secrets.provider_credentials("claude"), deny=secrets.PERSONAL_KEYS)
-        for _ in range(50):
-            if out.exists() and out.stat().st_size:
-                break
-            time.sleep(0.1)
-        text = out.read_text()
-        # a personal token in the same slot, with the proxy's URL, is still stripped
-        monkeypatch.setenv("ANTHROPIC_AUTH_TOKEN", "sk-ant-oat01-mine")
-        out2 = tmp_path / "env2.txt"
-        tmux.new_window(session, "w2", str(tmp_path), dump_env(out2), {},
-                        keep=secrets.provider_credentials("claude"), deny=secrets.PERSONAL_KEYS)
-        for _ in range(50):
-            if out2.exists() and out2.stat().st_size:
-                break
-            time.sleep(0.1)
-        text2 = out2.read_text()
-    finally:
-        secrets.clear_proxy()
-        tmux.kill_session(session)
-    assert f"ANTHROPIC_AUTH_TOKEN={token}" in text and f"ANTHROPIC_BASE_URL={url}" in text
-    assert "ANTHROPIC_API_KEY" not in text and "sk-personal" not in text
-    assert "ANTHROPIC_AUTH_TOKEN" not in text2 and "sk-ant-oat01-mine" not in text2
+def test_managed_models_pin_the_haiku_default_not_the_deprecated_variable():
+    cfg = ProviderConfig("bedrock", "us-east-1", ("opus-id", "haiku-id"), None)
+    env = managed_models.provider_env(cfg, "claude")
+    assert env["ANTHROPIC_DEFAULT_HAIKU_MODEL"] == "haiku-id"
+    assert "ANTHROPIC_SMALL_FAST_MODEL" not in env
 
 
 # -- the routes of an enforced agent_setup (model-routing phase 1) ------------------------------

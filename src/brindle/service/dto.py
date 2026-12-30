@@ -162,6 +162,9 @@ class AgentDTO(_DTO):
     surface: Literal["native", "terminal"]
     accepts_files: bool = False
     status: str
+    # Set while a "waiting" agent's permission request is still brindle's or its supervisor's to
+    # decide (permission_routing.being_decided): it doesn't need the person yet.
+    deciding: bool | None = None
     mode: str
     dismissed_at: float | None = None
     # Set (instead of the rest) when another identity holds the session.
@@ -468,6 +471,46 @@ class MediaCustomerInsightsDTO(_DTO):
     notes: list[MediaFindingDTO]
 
 
+class MediaAnalyticsPostDTO(_DTO):
+    """A live post in the range (``period`` "this") or the equal period before it ("before"). Null where a network
+    reports no such measure, or none has been collected yet."""
+    id: str
+    platform: str
+    title: str
+    sentAt: str
+    format: str
+    period: str
+    impressions: int | None
+    likes: int | None
+    reposts: int | None
+    replies: int | None
+    clicks: int | None
+    url: str | None
+
+
+class MediaAnalyticsTakeawayDTO(_DTO):
+    """How two groups of this period's posts compare on reach. ``clear`` is false when the averages differ by less
+    than the threshold; ``sure`` and ``smallerSide`` are null then."""
+    dimension: str
+    best: str
+    worst: str
+    bestValue: float
+    worstValue: float
+    gap: float
+    smallerSide: int | None
+    sure: str | None
+    clear: bool
+
+
+class MediaAnalyticsDTO(_DTO):
+    start: str
+    end: str
+    priorStart: str
+    priorEnd: str
+    posts: list[MediaAnalyticsPostDTO]
+    takeaways: list[MediaAnalyticsTakeawayDTO]
+
+
 class MediaOfferExampleDTO(_DTO):
     handle: str
     text: str
@@ -560,6 +603,8 @@ class InboxItemDTO(_DTO):
     agent_id: str | None = None
     workspace_id: str | None = None
     root_id: str | None = None     # the agent's session: with agent_id, where the app links to
+    session_title: str | None = Field(default=None, exclude_if=lambda value: value is None)
+    session_repo: str | None = Field(default=None, exclude_if=lambda value: value is None)
     detail: str | None = None
     notice_id: str | None = None   # an org notice's: POST /inbox/{notice_id}/read
     request_id: str | None = None  # a doc request's id, or a recurring notification's source occurrence
@@ -1865,19 +1910,34 @@ class OrgLinkDTO(_DTO):
     offer: list[str] = []
 
 
+class GitHubDeviceDTO(_DTO):
+    """A device flow that isn't done. Starting one gives all of it; a poll only
+    ``interval``, the seconds to wait before the next."""
+    interval: int
+    user_code: str | None = None
+    verification_uri: str | None = None
+    device_code: str | None = None
+    expires_in: int | None = None
+
+
 class GitHubConnectionDTO(_DTO):
     """brindle's own GitHub sign-in (brindle.github_connect), as every
     /v1/github/connection route answers. ``route``: how the person connected (a
-    copy of the GitHub CLI's sign-in, or a token they pasted). ``needs_reconnect``:
-    GitHub no longer takes it. ``gh_available``: a copy of gh's sign-in can be
-    offered. Never the token."""
+    copy of the GitHub CLI's sign-in, a token they pasted, or GitHub's device
+    flow). ``needs_reconnect``: GitHub no longer takes it. ``gh_available``: a
+    copy of gh's sign-in can be offered; ``device_available``: the device flow
+    can. ``install_url``: where a device flow's repositories are chosen.
+    ``device``: a flow still waiting on the person. Never the token."""
     connected: bool
     login: str | None = None
-    route: Literal["gh", "token"] | None = None
+    route: Literal["gh", "token", "device"] | None = None
     storage: Literal["keychain", "file"] | None = None
     expires_at: float | None = None
     needs_reconnect: bool = False
     gh_available: bool = False
+    device_available: bool = False
+    install_url: str | None = None
+    device: GitHubDeviceDTO | None = None
 
 
 class ActionTerminalDTO(_DTO):

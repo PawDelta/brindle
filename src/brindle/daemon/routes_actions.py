@@ -722,7 +722,10 @@ def inbox_action(db: DB, params: dict, body: Body) -> Any:
     if action == "read":
         from brindle.pro import status
 
-        return {"read": status.mark_read([item])}
+        read, complete = status.mark_inbox_read(item)
+        if not complete:
+            raise ServiceError("unavailable", "Couldn't mark this notice read", 503)
+        return {"read": read}
     a = _agent(db, item)
     if action == "pr-not-now":
         # Dismissing is the person's own Inbox marker, not acting as the session's sign-in.
@@ -3651,8 +3654,41 @@ def set_doc_archived(db: DB, doc_id: str, archived: bool, *, repo: str | None = 
 
     kept = local_library.get(doc_id) or local_library.holding(doc_id)      # a team's view names the server copy
     server_id = doc_id if kept is None else kept.get("server_id")
-    doc = kept if kept is not None else docs_api("GET", _doc_path({"id": doc_id}), repo=repo)
-    [row] = routes_read._plans_behind(db, [{"doc_id": doc_id, "source": doc.get("source")}])
+
+    def local_plan(doc: dict):
+        [row] = routes_read._plans_behind(db, [{"doc_id": doc_id, "source": doc.get("source")}])
+        return row
+
+    # Both server actions check access themselves, independently of rendering the plan.
+    row = local_plan(kept or {}) if kept is not None or not archived else None
+    read = False      # whether the server has let us read the doc: a local link alone says nothing about that
+    if (not archived and row is None and kept is None
+            and db.conn.execute("SELECT 1 FROM plan_archives LIMIT 1").fetchone()):
+        # A saved copy can outlive its direct link. Resolve its source before changing either
+        # archive. The Library listing still has that source if rendering the full plan fails.
+        try:
+            doc = docs_api("GET", _doc_path({"id": doc_id}), repo=repo)
+        except ServiceError as e:
+            if e.http_status == 429 or not refused_for_now(e):    # rate limited: listings would only add to it
+                raise
+            # A team can be unavailable or deny its listing. Only a readable listing
+            # can supply the source, and the server still authorizes the restore.
+            for scope in docs_scopes(repo):
+                try:
+                    listing = docs_api("GET", "/analysis-docs", repo=repo, scope=scope_spec(scope),
+                                       query=routes_read.EVERY_DOC)
+                except ServiceError as error:
+                    if error.http_status == 429 or (error.http_status not in (403, 404) and not refused_for_now(error)):
+                        raise
+                    continue
+                doc = next((d for d in listing.get("docs") or []
+                            if isinstance(d, dict) and d.get("doc_id") == doc_id), None)
+                if doc is not None:
+                    break
+            else:
+                raise
+        row = local_plan(doc)
+        read = True
     on_server = False
     if server_id:
         try:
@@ -3660,8 +3696,14 @@ def set_doc_archived(db: DB, doc_id: str, archived: bool, *, repo: str | None = 
             on_server = True
         except ServiceError as e:
             refused = e.__cause__
-            if (row is None and kept is None) or not (isinstance(refused, Refused) and refused.keeps_no_archive):
+            if not (isinstance(refused, Refused) and refused.keeps_no_archive):
                 raise
+            if kept is None:
+                # Confirm readability before treating a missing route as an older server.
+                if not read:
+                    row = local_plan(docs_api("GET", _doc_path({"id": doc_id}), repo=repo))
+                if row is None:      # nothing here to restore or archive instead
+                    raise
     here = archived and not on_server
     if row is not None and (here or not archived):
         (plans.archive if archived else plans.unarchive)(db, row["id"])
@@ -4302,23 +4344,36 @@ def delete_key(db: DB, params: dict, body: Body) -> Any:
 
 def connect_github(db: DB, params: dict, body: Body) -> Any:
     """Give brindle its own GitHub sign-in (brindle.github_connect): ``route`` "gh"
-    copies the GitHub CLI's, "token" takes ``token``. The reply is the connection,
-    never the token, which is neither logged nor put on the bus. Agent callers are
-    refused, as for every route here."""
+    copies the GitHub CLI's, "token" takes ``token``, "device" starts GitHub's device
+    flow, or with ``device_code`` polls it once (``cancel``: ends it). The reply is the connection (and the
+    flow's ``device`` while it isn't done), never the token, which is neither logged
+    nor put on the bus. Agent callers are refused, as for every route here."""
     from brindle import github_connect
     from brindle.service.dto import GitHubConnectionDTO
 
     token = body.pop("token", None)
+    device_code = body.pop("device_code", None)
     route = _get(body, "route", required=True)
     try:
         if route == "gh":
             state = github_connect.connect_gh(local=True)
         elif route == "token":
             state = github_connect.connect_token(token, local=True)
+        elif route == "device" and device_code is None:
+            state = github_connect.device_start(local=True)
+        elif route == "device" and isinstance(device_code, str) and body.get("cancel") is True:
+            state = github_connect.device_cancel(device_code, local=True)
+        elif route == "device":
+            interval = body.get("interval")
+            if not isinstance(device_code, str) or not isinstance(interval, int):
+                raise ServiceError("invalid", "device_code and interval are what the device flow gave")
+            state = github_connect.device_poll(device_code, interval, local=True)
         else:
-            raise ServiceError("invalid", 'route must be "gh" or "token"')
+            raise ServiceError("invalid", 'route must be "gh", "token" or "device"')
     except github_connect.ConnectError as e:
-        status = {"github_token_invalid": 422, "github_gh_unavailable": 409}.get(e.code, 502)
+        status = {"github_token_invalid": 422, "github_gh_unavailable": 409, "github_device_unavailable": 409,
+                  "github_device_expired": 410, "github_device_denied": 409,
+                  "github_device_disabled": 409, "github_device_cancelled": 409}.get(e.code, 502)
         raise ServiceError(e.code, str(e), status) from None
     except ServiceError:
         raise
@@ -4350,6 +4405,39 @@ def github_credential(db: DB, params: dict, body: Body) -> Any:
 
     action, request = _get(body, "action", default=""), _get(body, "request", default="")
     return {"answer": github_connect.answer(action, request, local=True)}
+
+
+def github_request(db: DB, params: dict, body: Body) -> Any:
+    """A pull request or CI read made with brindle's GitHub sign-in for a process that
+    doesn't hold the token, or, with no method, who is connected. On the Unix socket only,
+    open to agents' processes as the git helper's route is (daemon.auth): autopilot's checks
+    run under them. So it changes nothing: that is github_write's."""
+    from brindle import github_connect
+
+    method = _get(body, "method", default="")
+    if not method:
+        return {"login": github_connect.login()}
+    if method != "GET":
+        raise ServiceError("forbidden", "a change to a pull request is the person's to make", 403)
+    return github_write(db, params, body)
+
+
+def github_write(db: DB, params: dict, body: Body) -> Any:
+    """A request made with brindle's GitHub sign-in (github_connect.api, which limits what may
+    be asked), a change to a pull request included. A person's route: daemon.auth refuses
+    agents. Answers never carry the token."""
+    from brindle import github_connect
+
+    method, path = _get(body, "method", default=""), _get(body, "path", default="")
+    try:
+        with github_connect.request_budget(end=_get(body, "deadline", (int, float))):
+            status, answer = github_connect.api(method, path, _get(body, "body", dict), local=True,
+                                                start_by=_get(body, "start_by", (int, float)))
+    except github_connect.ConnectError as e:
+        raise ServiceError(e.code, str(e), 500) from None
+    except spawn.Busy as e:
+        raise ServiceError("busy", str(e), 503) from None
+    return {"status": status, "body": answer}
 
 
 def retest_key(db: DB, params: dict, body: Body) -> Any:
@@ -4728,6 +4816,8 @@ ROUTES = [
     _post("/github/connection", connect_github),
     Route("/v1/github/connection", _endpoint(disconnect_github), methods=["DELETE"]),
     _post("/github/credential", github_credential),
+    _post("/github/request", github_request),
+    _post("/github/request/write", github_write),
     _post("/terminals/{id}/input", terminal_input),
     _post("/terminals/shell", shell_terminal),
     Route("/v1/terminals/{id}", _endpoint(close_terminal), methods=["DELETE"]),

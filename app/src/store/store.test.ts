@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from "vitest";
 import type { BusEvent, StreamMessage } from "../api/events";
 import type { AppUpdateStatus, AppUpdates } from "../api/tauri";
 import { waitingCount, watchAppUpdates } from "./appUpdates";
+import { cliStatus } from "./overview";
 import { RECENT_EVENTS, createAppStore, initialState, reduce, type AppState } from "./store";
 import { question, root, waiting, worker } from "../test/fixtures";
 
@@ -43,6 +44,15 @@ describe("reduce: stream messages", () => {
       (s) => {
         expect(agentOf(s, "w1")).toMatchObject({ status: "waiting", status_since: 200 });
         expect(s.stale).toBe(true);
+      },
+    ],
+    [
+      "agent.status of a permission still being decided doesn't ask for the person, before or after it is the person's",
+      event("agent.status", { agent_id: "w1", payload: { status: "waiting", deciding: true } }),
+      (s) => {
+        const needs = (state: AppState) => cliStatus(agentOf(state, "w1")!, worker).needs;
+        expect(needs(s)).toBe(false);
+        expect(needs(reduce(s, { type: "stream", message: event("agent.status", { id: 8, agent_id: "w1", payload: { status: "waiting" } }) }))).toBe(true);
       },
     ],
     [

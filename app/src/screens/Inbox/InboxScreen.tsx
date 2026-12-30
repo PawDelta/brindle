@@ -29,7 +29,7 @@ import type { SheetRef } from "../../routes";
 import { button, panel, quiet } from "../../components/ui";
 import { useDismiss } from "../../media/useDismiss";
 import { agentName, rootOf } from "../../store/overview";
-import { useSessions } from "../../store/sessions";
+import { useSessions, useWorkingCounts } from "../../store/sessions";
 import { useAppState } from "../../store/useStore";
 import type { Route } from "../../routes";
 import { appUpdateItem } from "../../store/appUpdates";
@@ -45,7 +45,7 @@ import { ShelfDetail, type ShelfItem } from "./ShelfDetail";
 import { PermissionAsks, PermissionItemCard, usePermissionAsks } from "./PermissionAsks";
 import { QuotaWaits } from "./QuotaWaits";
 import { StorageNudge } from "./StorageNudge";
-import { askKey, forgetGone, isSentWork, isSetAside, isShelfOnly, isWaitingApproval, itemKey, markShown, opensVisual, pruneShown, seenKey, shownKeys, unseenKeys, type SentWorkItem } from "./items";
+import { askKey, forgetGone, inboxLine, isSentWork, isSetAside, isShelfOnly, isWaitingApproval, itemKey, markShown, opensVisual, pruneShown, seenKey, shownKeys, unseenKeys, type SentWorkItem } from "./items";
 import { isChatOnly } from "./queue";
 import { useInboxActions } from "./useInboxActions";
 
@@ -193,13 +193,22 @@ export function InboxScreen({ client, refresh, onOpen, onNavigate, session = nul
     if (synced) pruneShown(inbox.map(seenKey));
     if (synced && asks.loaded) pruneShown([...inbox.map(seenKey), ...asks.groups.flatMap((g) => g.items.map(askKey))], true);
   }, [inbox, asks.groups, asks.loaded]);
-  const sessionTitle = session === null ? null : (find(session)?.name || (find(session)?.goal ?? session));
-  const sessionOptions = new Map(Object.values(sessions).flat().map((entry) => [entry.id, entry.name || entry.goal || entry.id]));
+  const readableName = (text?: string | null) => text && !/^[?@\s]+$/.test(text) ? inboxLine(text) || null : null;
+  const untitledSessionName = (root: string) => `Untitled session · ${root.slice(-8)}`;
+  const inboxSessions = new Map(inbox.filter((item) => item.root_id && item.session_title)
+    .map((item) => [item.root_id!, item.session_title]));
+  const sessionName = (root: string) => {
+    const entry = find(root);
+    return readableName(entry?.name) ?? readableName(inboxSessions.get(root)) ?? readableName(entry?.goal)
+      ?? untitledSessionName(root);
+  };
+  const sessionTitle = session === null ? null : sessionName(session);
+  const sessionOptions = new Map(Object.values(sessions).flat().map((entry) => [entry.id, sessionName(entry.id)]));
   if (session !== null && sessionTitle) sessionOptions.set(session, sessionTitle);
 
   const sessionOf = (item: InboxItemDTO) => {
     const root = rootFor(item);
-    const repo = root ? repoOf(root) : null;
+    const repo = root ? repoOf(root) ?? item.session_repo : null;
     return root && repo ? { root, repo } : null;
   };
   /* A visual decision opens its reader; other items open the agent or the requested sheet. */
@@ -213,22 +222,22 @@ export function InboxScreen({ client, refresh, onOpen, onNavigate, session = nul
 
   const repoRoot = (item: InboxItemDTO) => {
     const root = rootFor(item);
-    return (root ? repoOf(root) : null) ?? repos?.[0]?.repo_root ?? null;
+    return (root ? repoOf(root) : null) ?? item.session_repo ?? repos?.[0]?.repo_root ?? null;
   };
-  const working = agents.filter((a) => a.status === "processing");
+  const working = useWorkingCounts();
   const ctx: QueueContext = {
-    who: (item) => (item.agent_id ? item.agent_id === rootFor(item) ? "brindle" : agentName(workspaces, item.agent_id) : null),
-    branch: (item) => workspaces.find((ws) => ws.id === item.workspace_id)?.branch ?? null,
+    who: (item) => item.agent_id === rootFor(item) && item.agent_id ? "brindle"
+      : item.agent_id && agents.some((agent) => agent.id === item.agent_id) ? readableName(agentName(workspaces, item.agent_id)) : null,
+    branch: (item) => readableName(workspaces.find((ws) => ws.id === item.workspace_id)?.branch),
     sessionTitle: (item) => {
       const root = rootFor(item);
-      const s = root ? find(root) : undefined;
-      return s ? s.name || s.goal || root : null;
+      return root ? sessionName(root) : null;
     },
     repo: repoRoot,
     sessionRoot: rootFor,
     repoName: (item) => {
       const root = rootFor(item);
-      const repo = root ? repoOf(root) : null;
+      const repo = root ? repoOf(root) ?? item.session_repo : null;
       return repo ? repos?.find((r) => r.repo_root === repo)?.name ?? repo.split("/").pop() ?? repo : null;
     },
     goTo: (item) => (sessionOf(item) && onOpen ? () => goTo(item) : undefined),
@@ -245,12 +254,12 @@ export function InboxScreen({ client, refresh, onOpen, onNavigate, session = nul
       onNavigate?.(route);
     },
     openUrl,
-    working: { agents: working.length, sessions: new Set(working.map((a) => rootOf(agents, a.id, hidden) ?? a.id)).size },
+    working,
   };
 
   const permissionTargets = [
     ...availableAsks.flatMap((group) => group.blocked ? [] : group.items.map((ask) => ({
-      key: askKey(ask), card: group.key, title: find(ask.root_id)?.name || find(ask.root_id)?.goal || ask.root_id,
+      key: askKey(ask), card: group.key, title: sessionName(ask.root_id),
     }))),
     ...availablePermissions.map((item) => ({ key: seenKey(item), card: seenKey(item), title: ctx.sessionTitle(item) })),
   ].filter((target) => !isSetAside([target.key]));
@@ -279,6 +288,8 @@ export function InboxScreen({ client, refresh, onOpen, onNavigate, session = nul
         groups={askGroups}
         fresh={fresh}
         onOpenRule={onOpenRule}
+        sessionName={sessionName}
+        onOpenSession={onOpen && ((ask) => onOpen(ask.root_id, ask.repo, ask.root_id))}
         onDone={() => {
           void asks.reload();
           void refresh();
@@ -286,7 +297,8 @@ export function InboxScreen({ client, refresh, onOpen, onNavigate, session = nul
       />
       {permissions.map((item) => (
         <div className="contents" key={itemKey(item)} data-permission-key={seenKey(item)}>
-          <PermissionItemCard item={item} isNew={fresh.has(seenKey(item))} actions={actions} who={ctx.who(item) ?? "An agent"} isRoot={!!item.agent_id && item.agent_id === rootFor(item)} onGo={sessionOf(item) && onOpen ? () => goTo(item) : undefined} />
+          <PermissionItemCard item={item} isNew={fresh.has(seenKey(item))} actions={actions} who={ctx.who(item) ?? "An agent"} isRoot={!!item.agent_id && item.agent_id === rootFor(item)} onGo={ctx.goTo(item)}
+            sessionTitle={ctx.sessionTitle(item)} onOpenSession={ctx.goTo({ ...item, agent_id: rootFor(item) })} />
         </div>
       ))}
     </div>
@@ -349,7 +361,7 @@ export function InboxScreen({ client, refresh, onOpen, onNavigate, session = nul
           </section>
         )}
         {session === null && <StorageNudge client={client} onNavigate={onNavigate} />}
-        <QuotaWaits session={session} />
+        <QuotaWaits session={session} sessionName={sessionName} />
         {(synced || !error) && (
           <InboxQueue
             key={JSON.stringify([queueView.key, workRequest])}
@@ -371,6 +383,7 @@ export function InboxScreen({ client, refresh, onOpen, onNavigate, session = nul
       </div>
       <p aria-live="polite" data-testid="remind-status" className={remind.notice.stopped ? "text-xs text-sap" : "sr-only"}>{remind.notice.text}</p>
       {synced && <InboxShelf key={JSON.stringify([session, accountGeneration, chat.gen])} items={shelf} queue={queue}
+        sessionTitle={ctx.sessionTitle}
         chat={chatAccount ? { client, account: chatAccount, refresh, navigate: onNavigate } : undefined}
         unavailable={eligible.some((item) => item.kind === "team_waits_unavailable")}
         openWork={onNavigate && ((request) => onNavigate({ screen: "chat-request", request }))}

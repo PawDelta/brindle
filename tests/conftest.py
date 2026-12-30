@@ -228,9 +228,6 @@ AMBIENT_BRINDLE_ENV = (
     "BRINDLE_OPENCODE_BIN", "BRINDLE_OPENCODE_POLICY", "BRINDLE_CLAUDE_MANAGED_SETTINGS",
     "BRINDLE_AIRGAP",
     "BRINDLE_SESSION_DAYS",
-    # cloud (CI and company login)
-    "BRINDLE_CI_PREVIEW_CLOUDS", "BRINDLE_AWS_ID_TOKEN", "BRINDLE_GCP_ID_TOKEN",
-    "BRINDLE_AZURE_ID_TOKEN", "BRINDLE_ID_TOKEN", "BRINDLE_GITLAB_TOKEN",
     # credential selection and the Pro account
     "BRINDLE_PRO_TOKEN", "BRINDLE_PRO_DEV", "BRINDLE_PRO_BASE_URL",
     "BRINDLE_PRO_CREDENTIAL_STORE", "BRINDLE_CODEX_AUTH",
@@ -473,24 +470,7 @@ def private_tmux_server():
         os.environ["BRINDLE_TMUX_SOCKET"] = old
 
 
-# Every test in these files is a brindle CI test, except the refusal, fail-closed and
-# secret-hygiene ones (@pytest.mark.brindle_ci_guard); tests elsewhere carry @pytest.mark.brindle_ci.
-_BRINDLE_CI_FILES = re.compile(r"(^|/)(test_ci_[^/]*|e2e/test_ci|test_deploy_templates)\.py$")
-
-
 def pytest_collection_modifyitems(config, items):
-    """brindle CI's tests run only with BRINDLE_CI_TESTS=1; otherwise they are
-    deselected, whatever -m the run passes. The guards always run: the
-    commands stay callable, so their refusals must hold."""
-    for item in items:
-        if (_BRINDLE_CI_FILES.search(item.nodeid.split("::", 1)[0])
-                and not item.get_closest_marker("brindle_ci_guard")):
-            item.add_marker(pytest.mark.brindle_ci)
-    if os.environ.get("BRINDLE_CI_TESTS") != "1":
-        skipped = [item for item in items if item.get_closest_marker("brindle_ci")]
-        if skipped:
-            config.hook.pytest_deselected(items=skipped)
-            items[:] = [item for item in items if not item.get_closest_marker("brindle_ci")]
     if _DURATION_RUN["rerun"] is not None:
         # brindle's duration rerun: exactly the over-limit tests it named.
         keep, rest = duration_rerun.split(items, duration_rerun.load_ids(_DURATION_RUN["rerun"]))

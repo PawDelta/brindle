@@ -339,8 +339,9 @@ def publish_visual(title: str, html: str | None = None, question: str | None = N
                             choices=[g.model_dump() if isinstance(g, BaseModel) else g for g in choices] if choices is not None else None)
     except ServiceError as e:
         raise ToolError(e.message) from e
+    action = "Already published" if v.get("replayed") else "Published"
     asks = " The person's answer arrives as a message." if v["options"] or v["choices"] else ""
-    return f"Published {v['id']} r{v['rev']} (brindle://visual/{v['id']}).{asks}"
+    return f"{action} {v['id']} r{v['rev']} (brindle://visual/{v['id']}).{asks}"
 
 
 class PlanOption(VisualOption):
@@ -2670,7 +2671,8 @@ def set_goal(goal: str, milestones: list[_GoalMilestone], detail: str | None = N
     milestones of one phase together.
     A check that reads remote CI (e.g. "gh pr checks 678") can only pass after
     a push: give "after_push" (a PR number or remote/branch) and add a separate
-    local regression milestone for the merge gate. Link workers to the local
+    local regression milestone for the merge gate. When brindle's sign-in handles
+    "gh pr checks", use the PR number. Link workers to the local
     milestone. By default, merges for every local milestone arm the CI check.
     Set "follows" to a list of milestone titles to narrow that scope. A task
     linked directly to the CI milestone also arms it. CI must pass on a pushed
@@ -2888,6 +2890,47 @@ async def check_milestone(milestone: int | None = None) -> str:
 
 
 @mcp.tool()
+async def review_pr(number: int | None = None, base: str | None = None) -> dict:
+    """Review the committed diff in this supervisor's checkout with the configured PR reviewer.
+    Equivalent to brindle review pr [NUMBER] [--base REF]. Omit number for local HEAD.
+    Returns a receipt with the pinned base and head. Wait for the verdict and findings
+    by message. A receipt alone never approves a change.
+    """
+    from brindle import paths, pr_review
+    from brindle.redact import mask
+
+    def resolve():
+        db = DB()
+        caller = db.get_agent(os.environ.get("BRINDLE_AGENT_ID", ""))
+        if not caller or caller.parent_id is not None or caller.mode != "interactive":
+            raise ToolError("Only a session supervisor can run an integrated PR review.")
+        ws = db.get_workspace(caller.workspace_id)
+        if not ws or not ws.path:
+            raise ToolError("Review incomplete: the session checkout is unavailable.")
+        if number is not None and number < 1:
+            raise ToolError("PR numbers must be positive.")
+        try:
+            if not paths.same(git.toplevel(ws.path), ws.path) or not paths.same(
+                git.main_repo_root(ws.path), ws.repo_root
+            ):
+                raise ToolError("Review incomplete: the session checkout has changed.")
+            return caller.id, pr_review.resolve_target(ws.path, number, base)
+        except (OSError, RuntimeError, ValueError) as exc:
+            raise ToolError(mask(str(exc))) from None
+
+    caller_id, target = await asyncio.to_thread(resolve)
+
+    def settle(written: bool):
+        if written:
+            mcp_stdio.spawn_settlement(pr_review.launch, caller_id, target, name="brindle-pr-review")
+
+    rid = _reply_to.get()
+    if rid is None or not mcp_stdio.after_reply(rid, settle):
+        raise ToolError("Review requires an MCP connection that can confirm delivery of the receipt.")
+    return {"base": target.base_sha, "head": target.head_sha, "status": "pending"}
+
+
+@mcp.tool()
 async def pr_check(path: str) -> str:
     """Supervisors: run the pre-PR verification in the checkout at path (cut from
     origin/main): the full suite with per-test coverage, the serial pass, then
@@ -2976,13 +3019,24 @@ def need_user(question: str = "", answered: bool = False) -> str:
     found = _session(db)
     if isinstance(found, str):
         return found
+    asker = os.environ.get("BRINDLE_AGENT_ID") or found[0]
     if answered:
-        autopilot.answered(db, found[0])
+        if not autopilot.answered(db, found[0], asked_by=asker):
+            if autopilot.inbox_question(db, found[0], asked_only=True) is None:
+                return "There is no open question to acknowledge."
+            return "The current question belongs to another agent. Ask them to confirm the answer."
         return "Noted: the question is answered and autopilot drives again."
     if not question.strip():
         return "Give the question you need the user to answer, or answered=true once they have."
-    ref = autopilot.need_user(db, found[0], question, ask=True, asked_by=os.environ.get("BRINDLE_AGENT_ID"))
-    recorded = f" To present this same decision in a choice visual, pass question_ref={ref!r}." if ref else ""
+    ref = autopilot.need_user(db, found[0], question, ask=True, asked_by=asker)
+    if ref is None:
+        if active := autopilot.repeated_inbox_question(db, found[0], question):
+            ref, owner = active
+            if owner != asker and asker != found[0]:
+                return f"Agent {owner} already has this question open and will receive the Inbox answer. Coordinate with them."
+            return f"This question is already open. Use question_ref={ref!r} to present that decision in a choice visual."
+        return "No new question was posted. Check the session's current question and prior decisions before proceeding."
+    recorded = f" To present this same decision in a choice visual, pass question_ref={ref!r}."
     return ("Noted. Ask the user now, then keep working on what doesn't depend on it; "
             "call need_user(answered=true) once they answer." + recorded)
 

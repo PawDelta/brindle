@@ -5,7 +5,7 @@ import time
 
 import pytest
 
-from brindle import agents, bus, permissions, workspaces
+from brindle import agents, bus, permissions, plans, visual_offers, workspaces
 from brindle.daemon.holds import HOLDS
 from brindle.db import Agent, Workspace
 from brindle.service import inbox
@@ -61,7 +61,7 @@ def test_handling_inbox_items_notifies_connected_apps(db, tmp_path, monkeypatch,
 ])
 def test_items_lists_no_hook_request_the_answer_refuses(db, repo, claimed, registered_digest, listed):
     ws = workspaces.create(db, str(repo), "feat/hold").workspace
-    db.add_agent(Agent("w1", ws.id, "developer", "codex", None, "interactive", "idle", "@2", None, time.time()))
+    db.add_agent(Agent("w1", ws.id, "developer", "codex", None, "interactive", "waiting", "@2", None, time.time()))
     request = json.dumps(permissions.Request("codex", "bash", "Bash").to_dict())
     digest = permissions.request_digest(request, None)
     until = time.time() + 600
@@ -70,8 +70,9 @@ def test_items_lists_no_hook_request_the_answer_refuses(db, repo, claimed, regis
         assert HOLDS.register("w1", "r1", registered_digest or digest, "n", until)
         if claimed:
             assert HOLDS.claim("w1", "r1", digest, "allow_once")
-        shown = [i for i in inbox.items(db, str(repo), panes={"@2": True}) if i.kind == "permission"]
-        assert [i.permission.request_id for i in shown] == (["r1"] if listed else [])
+        shown = [i for i in inbox.items(db, str(repo), panes={"@2": True}) if i.agent_id == "w1"]
+        assert [i.kind for i in shown] == (["permission"] if listed else ["waiting"] if registered_digest else [])
+        assert [i.permission.request_id for i in shown if i.permission] == (["r1"] if listed else [])
         if listed:   # the claim is the step that refuses
             assert HOLDS.claim("w1", "r1", shown[0].permission.digest, "allow_once")
         else:
@@ -79,6 +80,45 @@ def test_items_lists_no_hook_request_the_answer_refuses(db, repo, claimed, regis
                 inbox.answer_permission(db, "w1", "r1", digest, "allow_once")
     finally:
         HOLDS.drop_agent("w1")
+
+
+@pytest.mark.variant("an explicit request opens a blank draft before the supervisor publishes a proposal")
+@pytest.mark.parametrize("offered", [True, pytest.param(False, marks=pytest.mark.variant(
+    "a cancelled blank draft without a prior offer must leave the goal eligible for planning"))])
+def test_opening_a_requested_draft_settles_the_plan_offer(db, repo, monkeypatch, offered):
+    monkeypatch.setenv("BRINDLE_VISUALS", "1")
+    ws = workspaces.create(db, str(repo), "feat/draft").workspace
+    db.add_agent(Agent("r1", ws.id, "supervisor", "claude", None, "interactive", "idle", "@1", None, time.time()))
+    db.add_autopilot("r1")
+    db.update_autopilot("r1", goal="Build the service")
+    if offered:
+        assert db.open_plan_offer("r1", "Build the service", plans.OFFER_OPEN + "offer")
+    with db.tx() as c:
+        visual_offers._grant(c, "r1", "plan")
+    before = db.conn.execute("SELECT COALESCE(MAX(id), 0) FROM events").fetchone()[0]
+    assert plans.begin(db, "r1")
+    assert not plans.open_offer_id(db.get_autopilot("r1").plan_offer)
+    assert bus.tail(db, before, kinds=("autopilot.goal",))
+    if not offered:
+        plans.cancel_draft(db, "r1")
+        assert db.open_plan_offer("r1", "Build the service", plans.OFFER_OPEN + "later-offer")
+
+
+@pytest.mark.variant("editing a goal's detail changes the offer payload without creating a new offer")
+def test_dismissed_plan_offer_stays_gone_when_goal_detail_changes(db, repo):
+    ws = workspaces.create(db, str(repo), "feat/offer").workspace
+    db.add_agent(Agent("r1", ws.id, "supervisor", "claude", None, "interactive", "idle", "@1", None, time.time()))
+    db.add_autopilot("r1")
+    db.update_autopilot("r1", goal="Build the service")
+    assert db.open_plan_offer("r1", "Build the service", plans.OFFER_OPEN + "offer")
+
+    def offers():
+        return [i for i in inbox.items(db, str(repo), panes={"@1": True}) if i.kind == "plan_offer"]
+
+    [offer] = offers()
+    inbox.dismiss_item(db, offer.to_json())
+    db.update_autopilot("r1", detail="Build the service in two stages")
+    assert offers() == []
 
 
 @pytest.mark.parametrize("parent, plan_first", [

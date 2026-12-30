@@ -13,6 +13,7 @@ export interface InboxShelfProps {
   items: readonly ShelfRow[];
   queue?: RefObject<HTMLDivElement | null>;
   renderDetail(item: ShelfItem): ReactNode;
+  sessionTitle?(item: ShelfRow): string | null;
   remind?: ShelfRemind;
   openWork?(request: string): void;
   unavailable?: boolean;
@@ -93,7 +94,7 @@ export class InboxShelf extends Component<InboxShelfProps> {
 }
 
 /** The bottom shelf owns expansion and selection. The screen supplies session-scoped rows. */
-function ShelfContent({ items: feed, renderDetail, sectionRef, remind, openWork, unavailable, chat }: InboxShelfProps & { sectionRef: Ref<HTMLElement> }) {
+function ShelfContent({ items: feed, renderDetail, sectionRef, remind, openWork, unavailable, chat, sessionTitle }: InboxShelfProps & { sectionRef: Ref<HTMLElement> }) {
   const [open, setOpen] = useState(false);
   const [shelfWidth, setShelfWidth] = useState(0);
   const [selected, setSelected] = useState<ShelfItem>();
@@ -199,6 +200,7 @@ function ShelfContent({ items: feed, renderDetail, sectionRef, remind, openWork,
   const more = items.length - previews;
   const row = (item: ShelfRow) => {
     const key = versionKey(item);
+    const session = sessionTitle?.(item);
     const work = isSentWork(item);
     const waiting = work ? item.to_person ? [item.to_person] : [] : item.waiting_approval.waiting_on;
     const asked = askedAt(item);
@@ -234,6 +236,7 @@ function ShelfContent({ items: feed, renderDetail, sectionRef, remind, openWork,
       <PersonAvatar name={person?.name ?? ""} sub={person?.sub} size={open ? "md" : "sm"} quiet />
       <span className="min-w-0">
         <span className="block truncate font-medium text-ink" data-shelf-title>{item.detail || item.reason}</span>
+        {session && <span className="block truncate text-xs text-ink-2">{session}</span>}
         <span className="block truncate text-xs text-ink-2">
           {who}{alert ? <> <span className="text-sap">set this aside{alert.date && ` until ${alert.date}`}</span></>
             : ` to ${work ? "do" : revision ? "revise" : "approve"}`}

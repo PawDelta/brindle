@@ -718,50 +718,6 @@ def test_org_policy_prints_every_role_override(team):
     assert "reviewer" in out and all(v in grant_line for v in ("bash", "write", "60", "5"))
 
 
-# -- org CI tokens ---------------------------------------------------------------------------------
-
-
-@pytest.mark.brindle_ci
-def test_ci_token_create_list_revoke(team):
-    secret = "cpc_" + "c" * 43
-    token_id = "ct_" + "a" * 32
-    seen = []
-
-    def create(form, headers):
-        seen.append(form)
-        return 200, {"token": secret, "token_id": token_id, "org_id": ORG, "name": form["name"],
-                     "created_at": 1_900_000_000}
-
-    team.routes[f"POST /orgs/{ORG}/ci-tokens"] = create
-    team.routes[f"GET /orgs/{ORG}/ci-tokens"] = lambda f, h: (200, {"org_id": ORG, "tokens": [
-        {"token_id": token_id, "name": "github actions", "created_by": "user_1",
-         "created_at": 1_900_000_000, "last_used_at": None, "status": "active"}]})
-    team.routes[f"DELETE /orgs/{ORG}/ci-tokens/{token_id}"] = lambda f, h: (
-        200, {"org_id": ORG, "token_id": token_id, "status": "revoked"})
-
-    code, out, err = run(team, "org", "ci-token", "create", "github", "actions", "--org", ORG)
-    assert code == 0, err
-    assert seen == [{"name": "github actions"}]
-    assert secret in out and "BRINDLE_PRO_TOKEN" in out and "shown once" in out
-    assert team.store.load().get("ci_token") is None and secret not in json.dumps(team.store.load())
-
-    code, out, _ = run(team, "org", "ci-token", "list", "--org", ORG)
-    assert code == 0 and token_id in out and "github actions" in out and "active" in out
-    assert secret not in out
-
-    code, out, _ = run(team, "org", "ci-token", "revoke", token_id, "--org", ORG)
-    assert code == 0 and f"Revoked CI token {token_id}" in out
-
-
-def test_ci_token_errors_and_usage(team):
-    team.routes[f"POST /orgs/{ORG}/ci-tokens"] = lambda f, h: (
-        403, {"error": "forbidden", "error_description": "requires the admin role"})
-    code, _, err = run(team, "org", "ci-token", "create", "deploy", "--org", ORG)
-    assert code == 1 and "forbidden" in err and "admin" in err
-    code, _, err = run(team, "org", "ci-token", "revoke", "not-an-id", "--org", ORG)
-    assert code == 1 and "invalid CI token id" in err
-
-
 # -- org budgets and protected paths (Team "org_budgets") ---------------------------------------------
 
 BUDGETS = {"budget": {"seat_month_usd": 50, "goal_usd": 5}, "protected_paths": ["infra/", "*.lock"]}

@@ -11,6 +11,8 @@ recall@5: the share of each question's expected (file, section) pairs found in t
 - FTS5: private-file leaks 0 of 3; questions missing an expected source: q03, q09, q32, q33, q40, q42, q43, q44, q45, q46
 - FTS5 + one-hop: private-file leaks 0 of 3; questions missing an expected source: q03, q09, q26, q32, q33, q40, q42, q43, q44, q45, q46
 
+Measured before q19 to q22 and q48 were removed with the document they asked about: the next run scores 34 single-fact and 9 multi-hop questions.
+
 Regenerate with `uv run python scripts/kb_eval.py --all` (build the code graph first with `graphify update .`; without it the one-hop walk only follows shared `kb_links`).
 
 ## Notes (task 3.7)

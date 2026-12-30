@@ -63,9 +63,3 @@ export const PauseIcon = (p: Props) => (
     <rect x="14" y="5" width="4" height="14" rx="1" />
   </Icon>
 );
-export const UserPlusIcon = (p: Props) => (
-  <Icon {...p}>
-    <circle cx="9.5" cy="8" r="3.5" />
-    <path d="M3 20c.5-3.5 3.2-5.5 6.5-5.5M17 9v6M14 12h6" />
-  </Icon>
-);

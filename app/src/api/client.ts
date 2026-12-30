@@ -16,7 +16,7 @@ import { recoverMediaStore } from "../media/serverSignIn";
 import type { MissedData } from "../media/missed/types";
 import type { PauseState, SavedSetup, TeamData } from "../media/setup/types";
 import type { MediaReviewData, ReviewDecision, ReviewDecisionResult } from "../media/review/types";
-import type { CalendarData, CalendarDraftInput, CalPost } from "../media/calendar/types";
+import type { CalendarData, CalendarDraftInput, CalPost, SourceDraft } from "../media/calendar/types";
 import type { EmailAccount, EmailAccountChanges, EmailAudiences, EmailData, EmailDecision, EmailDraft, EmailStats } from "../media/email/types";
 import type { NetworkRules } from "../media/composer/rules";
 import type { AutomationData, AutomationOffer, OutreachData, OutreachDecision } from "../media/outreach/types";
@@ -84,6 +84,7 @@ import type {
   GoalDTO,
   InboxItemDTO,
   LibraryFolderDTO,
+  MediaAnalyticsDTO,
   MediaCustomerInsightsDTO,
   MediaDraftDTO,
   MediaLaunchPostActionDTO,
@@ -2122,11 +2123,17 @@ export { fromBase64, toBase64 };
 export interface GithubConnection {
   connected: boolean;
   login: string | null;
-  route: "gh" | "token" | null;
+  route: "gh" | "token" | "device" | null;
   storage: "keychain" | "file" | null;
   expires_at: string | number | null;
   needs_reconnect: boolean;
   gh_available: boolean;
+  /* GitHub's device flow can be offered (absent from an older engine). */
+  device_available?: boolean;
+  /* Where a device flow's repositories are chosen. */
+  install_url?: string | null;
+  /* A device flow still waiting on the person: all of it when started, then only the interval. */
+  device?: { interval: number; user_code?: string | null; verification_uri?: string | null; device_code?: string | null; expires_in?: number | null } | null;
 }
 
 export interface MediaReleaseLink {
@@ -2139,7 +2146,7 @@ export interface MediaReleaseLink {
   keychainFailed: boolean;
 }
 
-export type GithubConnect = { route: "gh" } | { route: "token"; token: string };
+export type GithubConnect = { route: "gh" } | { route: "token"; token: string } | { route: "device"; device_code?: string; interval?: number; cancel?: boolean };
 
 /* `store` is the daemon's opaque name for the store Media uses now, and `enabled` that store's own switch: null when it
    can't say. An older daemon sends neither, or only the store. */
@@ -4199,6 +4206,15 @@ export class DaemonClient {
     return this.post<MediaSource>("/media/sources", { address });
   }
 
+  unpostedMediaItems() {
+    return this.get<{ items: { id: string; sourceId: string; sourceName: string; title: string; date: string; reason: string | null }[] }>("/media/composer/unposted");
+  }
+
+  /* A first version of a post from what the source holds. */
+  draftFromMediaSource(id: string, itemId?: string) {
+    return this.post<SourceDraft>(`/media/sources/${encodeURIComponent(id)}/draft`, { itemId });
+  }
+
   /* `was` is the rule the screen last saw: the engine refuses (409) when it holds a newer one. */
   setMediaSourceRule(id: string, rule: string, was?: string) {
     return this.put<{ id: string; rule: string }>(`/media/sources/${encodeURIComponent(id)}/rule`, { rule, was });
@@ -4447,6 +4463,10 @@ export class DaemonClient {
 
   mediaInsights() {
     return this.get<MediaCustomerInsightsDTO>("/media/insights");
+  }
+
+  mediaAnalytics(range: { from: string; to: string; platform?: string }) {
+    return this.get<MediaAnalyticsDTO>("/media/analytics", range);
   }
 
   mediaResults(week?: string, delivery?: string) {

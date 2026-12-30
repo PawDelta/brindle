@@ -21,8 +21,9 @@ import type { MediaSource, MediaAccount, TodayData } from "../media/types";
 import type { OfficialAccount } from "../media/connect/officialConnect";
 import { checkedAt, normalizePostUrl, releaseLaunch, type StoredLaunch, type StoredResults } from "../media/launch/model";
 import type { LaunchFields, MadeLaunch, TellReply } from "../media/launch/made";
-import type { MediaCustomerInsightsDTO } from "../api/schema";
+import type { MediaAnalyticsDTO, MediaCustomerInsightsDTO } from "../api/schema";
 import { INSIGHTS as MEDIA_INSIGHTS } from "../media/insights/fixtures";
+import { ANALYTICS as MEDIA_ANALYTICS } from "../media/insights/analyticsFixture";
 import { needsCountConsent, type ActivePingStatus } from "../api/activePing";
 import { DaemonClient, fromBase64, toBase64, type GithubConnection, type LiveDocState, type Plan, type RoutingGoalDTO, type RoutingWeights } from "../api/client";
 import { liveReviewGate } from "../api/liveReview";
@@ -1123,6 +1124,9 @@ export class FakeDaemon {
      is refused (github_token_invalid), "gh" needs github.gh_available, and the requests' routes are kept in order. */
   github: GithubConnection = { connected: false, login: null, route: null, storage: null, expires_at: null, needs_reconnect: false, gh_available: true };
   readonly githubRoutes: string[] = [];
+  /* The device flow's code was entered on GitHub; how many flows were cancelled. */
+  deviceApproved = false;
+  deviceCancels = 0;
   /* While true, POST /github/connection waits for releaseGithub(). */
   holdGithub = false;
   releaseGithub: () => void = () => undefined;
@@ -1828,7 +1832,16 @@ export class FakeDaemon {
   private githubConnection(method: string, body: Record<string, unknown>): Response {
     if (method === "POST") {
       this.githubRoutes.push(String(body.route));
-      if (body.route === "gh") {
+      /* The device flow: a code, then polls that wait until deviceApproved. */
+      if (body.route === "device") {
+        if (!body.device_code) return json({ ...this.github, device: { user_code: "WDJB-MJHT", device_code: "dev-code", interval: 0.01, expires_in: 900 } });
+        if (body.cancel) {
+          this.deviceCancels++;
+          return json(this.github);
+        }
+        if (!this.deviceApproved) return json({ ...this.github, device: { interval: 0.01 } });
+        this.github = { ...this.github, connected: true, login: "sam", route: "device", storage: "keychain", expires_at: null, needs_reconnect: false, install_url: "https://github.com/apps/x/installations/new" };
+      } else if (body.route === "gh") {
         if (!this.github.gh_available) return error("github_gh_unavailable", "The GitHub CLI isn't installed or signed in.", 409);
         this.github = { ...this.github, connected: true, login: "sam", route: "gh", storage: null, expires_at: null, needs_reconnect: false };
       } else if (body.route === "token" && typeof body.token === "string") {
@@ -3418,6 +3431,7 @@ export class FakeDaemon {
   mediaTell?: (sentence: string) => TellReply;
   mediaLaunchOfferDecisions: string[] = [];
   mediaInsights: MediaCustomerInsightsDTO = structuredClone(MEDIA_INSIGHTS);
+  mediaAnalytics: MediaAnalyticsDTO = structuredClone(MEDIA_ANALYTICS);
   mediaResults: StoredResults = {
     receipts: { dateLabel: "", today: "", sends: [], caps: [], resetAt: "" },
     digest: null,
@@ -3452,6 +3466,8 @@ export class FakeDaemon {
   /* What the post editor reads and asks for: the engine's rules (empty keeps the editor's own), and its rewrites. */
   mediaNetworks: Record<string, unknown> = {};
   mediaAsk: ((text: string, request: string) => string) | null = null;
+  mediaSourceDraft: ((id: string) => string) | null = null;
+  mediaUnposted = [{ id: "item-blog", sourceId: "blog", sourceName: "Blog", title: "A blog post", date: "2026-12-14", reason: null as string | null }];
   mediaAsks: { text: string; request: string; platform?: string }[] = [];
   /* Each save the calendar took, as the editor sent it. */
   mediaCalendarWrites: { method: string; input: CalendarDraftInput }[] = [];
@@ -3826,6 +3842,9 @@ export class FakeDaemon {
       if (slots.length !== input.slots.length || (input.status === "scheduled" && !slots.length && !input.email)) {
         return error("invalid", "Invalid account slots", 400);
       }
+      if (!existing && input.unposted && posts.some((post) => post.sourceItemIds?.some((item) => input.sourceItemIds?.includes(item)))) {
+        return error("conflict", "There is already a post, draft or email about this.", 409);
+      }
       const generated = previewText(input.text, input.openings, input.opening, input.customOpening);
       const fallback = slots.map(({ platform }) => input.edits?.[platform] ?? generated).find((text) => text.trim())
         ?? (generated || Object.values(input.edits ?? {}).find((text) => text.trim()));
@@ -3837,6 +3856,8 @@ export class FakeDaemon {
         revision: (existing?.revision ?? 0) + 1, accountSlots: input.slots,
         media: input.media?.length ? input.media : undefined, postTitle: input.postTitle || undefined,
         thread: input.thread?.length ? input.thread : undefined, wants: input.wants,
+        sourceItemIds: input.sourceItemIds ?? existing?.sourceItemIds,
+        sourceRules: existing?.sourceRules ?? input.sourceRules,
       };
       if (input.status === "scheduled" && input.email) {
         if (!post.email || post.email.id !== input.email.id || post.email.revision !== input.email.revision) {
@@ -3855,6 +3876,17 @@ export class FakeDaemon {
       this.mediaFiles.push(file);
       const kind = file.type.startsWith("video/") ? "video" : "image";
       return json({ url: `brindle-file:${this.mediaFiles.length}.${kind === "video" ? "mp4" : "png"}`, kind });
+    }
+    if (method === "GET" && path === "/media/composer/unposted") return json({ items: this.mediaUnposted.filter(
+      (item) => !this.mediaCalendar.posts.some((post) => post.sourceItemIds?.includes(item.id)),
+    ) });
+    if (method === "POST" && /^\/media\/sources\/[^/]+\/draft$/.test(path)) {
+      if (!this.mediaOn) return error("conflict", "Media is off", 409);
+      const id = decodeURIComponent(path.split("/")[3]);
+      const item = typeof body.itemId === "string" ? body.itemId : `item-${id}`;
+      return this.mediaSourceDraft
+        ? json({ text: this.mediaSourceDraft(id), sourceItemIds: [item], sourceRules: { [item]: null } })
+        : error("unavailable", "Media could not draft from that just now", 503);
     }
     if (method === "POST" && path === "/media/composer/ask") {
       if (!this.mediaOn) return error("conflict", "Media is off", 409);
@@ -3901,6 +3933,7 @@ export class FakeDaemon {
       return json({ offers: this.mediaToday.launchOffers ?? [] });
     }
     if (method === "GET" && path === "/media/insights") return json(this.mediaInsights);
+    if (method === "GET" && path === "/media/analytics") return json(this.mediaAnalytics);
     if (method === "GET" && path === "/media/results") {
       return json(this.mediaOn ? this.mediaResults : {
         receipts: { ...this.mediaResults.receipts, sends: [], caps: [] }, digest: null,

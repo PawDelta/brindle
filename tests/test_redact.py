@@ -8,14 +8,13 @@ import sys
 
 import pytest
 
-from brindle import ci_client, codemap, config, history, prompt_answer, redact, watch
+from brindle import codemap, config, history, prompt_answer, redact, watch
 from brindle.db import Agent, LearnedRule, Workspace
 from brindle.native import NativeAgent, Permissions, Toolbox, core_tools
 from brindle.native.client import Reply, ToolCall
 from brindle.pro import analysis_docs as ad
 from pro_fixtures import backend, fixed_identity, pro_env, signing_key  # noqa: F401 - fixtures
 from test_analysis_docs import remote, uploader  # noqa: F401 - fixture
-from test_ci_client import RUN_TOKEN, FakeAdapter, Server
 from test_pro_remote_learning import login_as
 
 # Built up at run time, so no scanner takes the test file for a leak.
@@ -71,22 +70,6 @@ def test_check_output_learned_rule_and_graphify_log_are_masked(tmp_path, db, mon
     assert log.read_text() == MASKED + "\nkey [redacted] end\n"
     for text in ((config.brindle_home() / "sidebar.log").read_text(), watch_line):
         assert PAT not in text and SLACK not in text and MASKED in text
-
-
-@pytest.mark.variant("security boundary: a CI reviewer reply is masked before truncation can split a token, and evidence and event uploads are masked")
-def test_ci_reply_is_masked_before_it_is_cut_and_uploads_are_masked(tmp_path):
-    reply = PAT + " " + "y" * (ci_client.REPLY_MAX - 20)    # the cut falls inside the token
-    adapter = FakeAdapter("claude", reply=reply)
-    row, _ = ci_client.ask_reviewer({"id": "r1", "provider": "claude", "instructions": "review"},
-                                    str(tmp_path), {"FAKE_KEY": "x"}, {"claude": adapter}, None)
-    server = Server(None)
-    server.client.put_evidence(RUN_TOKEN, "val_1", {"checks": [{"output_excerpt": TEXT}], "reviews": [row]})
-    server.client.events(RUN_TOKEN, "run_1", {"state": "needs_user", "question": TEXT})
-
-    sent = server.evidence_calls[0]
-    assert PAT[4:24] not in sent["reviews"][0]["reply"] and sent["reviews"][0]["reply"].endswith("y")
-    assert sent["checks"][0]["output_excerpt"] == MASKED
-    assert server.events[0]["question"] == MASKED
 
 
 class _Scripted:

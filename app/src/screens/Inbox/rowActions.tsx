@@ -24,10 +24,10 @@ import { PROVIDER_SWITCH_KINDS, ProviderSwitchCard, answerProviderSwitch, answer
 import type { Route } from "../../routes";
 import { useStore } from "../../store/useStore";
 import { useJob } from "../Branch/useJob";
-import { ReviewSheet } from "../Session/ReviewSheet";
+import { ReviewSheet, usePrWait } from "../Session/ReviewSheet";
 import { usePrReadiness, useSessionDiff } from "../Session/review";
 import { ItemActions } from "./ItemActions";
-import { FIXES, describeItem, fixable, itemKey } from "./items";
+import { FIXES, describeItem, fixable, inboxLine, itemKey } from "./items";
 import type { InboxActions } from "./useInboxActions";
 
 const ACT = "btn btn-secondary text-xs";
@@ -35,7 +35,7 @@ const MAIN = "btn btn-primary text-xs";
 const QUIET = "btn btn-quiet text-xs";
 
 /* The item's detail, as the open row shows it under its headline. */
-export function itemDetail(item: InboxItemDTO): ReactNode {
+export function itemDetail(item: InboxItemDTO, title?: string): ReactNode {
   if (item.kind === "plan_offer" && item.plan_offer) {
     const offer = item.plan_offer;
     const verified = offer.milestones.filter((m) => m.verified).length;
@@ -62,14 +62,24 @@ export function itemDetail(item: InboxItemDTO): ReactNode {
   if (item.kind === "setup") {
     // What the button does, in a line; a fix this app doesn't know: the engine's detail, if any.
     const fix = item.fix ? FIXES[item.fix] : undefined;
-    return fix ? <span>{fix.help}</span> : item.detail ? <span className="line-clamp-3">{item.detail}</span> : null;
+    if (fix) return <span>{fix.help}</span>;
   }
-  if (item.kind === "question" || item.kind === "pr_ready" || item.kind === "review_requested" || item.kind === "github_review") return null;
-  if (item.detail && item.kind !== "credentials" && item.kind !== "login" && !PROVIDER_SWITCH_KINDS.includes(item.kind)) {
-    return <span className="line-clamp-3">{item.detail}</span>;
+  if (["pr_ready", "pr_opened", "review_requested", "github_review"].includes(item.kind)) return null;
+  const detail = item.detail?.trim();
+  if (detail && item.kind !== "credentials" && item.kind !== "login" && !PROVIDER_SWITCH_KINDS.includes(item.kind)) {
+    if (detail === title) return null;
+    const preview = inboxLine(detail, 160);
+    const checkOutput = item.kind === "pr_failed" && !item.url;
+    if (checkOutput || preview !== detail || item.kind === "question") {
+      return <details>
+        <summary>{item.kind === "question" ? "Full question" : checkOutput ? "Check output" : "Full details"}</summary>
+        <pre className="whitespace-pre-wrap break-words font-mono text-xs">{detail}</pre>
+      </details>;
+    }
+    return <span>{preview}</span>;
   }
   if (item.kind === "signed_off") return null;
-  if (item.reason && item.reason !== describeItem(item)) return <span>{item.reason}</span>;
+  if (item.reason && item.reason !== describeItem(item) && item.reason !== title) return <span>{inboxLine(item.reason, 160)}</span>;
   return null;
 }
 
@@ -246,6 +256,7 @@ export function OpenPr({ item, actions, onDone, openUrl, look = MAIN, onOpened }
   const client = useDaemon();
   const job = useJob();
   const [drafting, setDrafting] = useState(false);
+  const { stalled, notice } = usePrWait(job, drafting);
   /* gh couldn't open it: the compare page, where the person finishes by hand (no PR exists yet). */
   const [compare, setCompare] = useState<string | null>(null);
   const status = job.job?.status;
@@ -283,8 +294,9 @@ export function OpenPr({ item, actions, onDone, openUrl, look = MAIN, onOpened }
   return (
     <>
       <button type="button" className={look} disabled={busy} onClick={(e) => { e.stopPropagation(); void open(); }} data-testid="open-pr">
-        {busy ? "Opening…" : "Open PR"}
+        {busy && !stalled ? "Opening…" : "Open PR"}
       </button>
+      {notice}
       {compare && openUrl && (
         <button type="button" className={ACT} onClick={(e) => { e.stopPropagation(); void openUrl(compare); }}>
           Open on GitHub

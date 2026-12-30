@@ -343,6 +343,7 @@ def test_dismiss_persists_without_answering_permission_or_plan(db, repo, monkeyp
     ws = workspaces.create(db, str(repo), "feat/dismiss").workspace
     db.add_agent(Agent("r1", ws.id, "supervisor", "claude", None, "interactive", "idle", "@1", None, time.time()))
     db.add_agent(Agent("w1", ws.id, "developer", "claude", "r1", "assign", "waiting", "@2", None, time.time()))
+    db.update_agent("r1", name="Storage rollout")
     db.update_agent("w1", plan_first=1, plan_state="proposed", plan_text="Keep the database")
     live = holds.Holds(clock=lambda: 100.0)
     monkeypatch.setattr(holds, "HOLDS", live)
@@ -356,6 +357,7 @@ def test_dismiss_persists_without_answering_permission_or_plan(db, repo, monkeyp
     live.register("w1", "ask-1", digest, "nonce", 200.0)
     cards = [i for i in inbox.items(db, str(repo)) if i.kind in ("permission", "plan")]
     assert {i.kind for i in cards} == {"permission"}
+    assert [(i.root_id, i.session_title, i.session_repo) for i in cards] == [("r1", "Storage rollout", str(repo))]
     assert svc_permissions.asks(db, str(repo))
     before = dict(db.permission_requests_of("w1")[0])
     for item in cards:
@@ -448,11 +450,13 @@ def test_dismissing_waiting_approval_hides_only_the_version_shown(db, monkeypatc
     assert cards() == [2]
 
 
-def test_a_user_prompt_clears_the_question_card_but_a_brindle_message_does_not(db, repo):
-    from brindle import agents, autopilot
+def test_a_user_prompt_clears_the_question_card_but_a_brindle_message_does_not(db, repo, monkeypatch):
+    from brindle import agents, autopilot, supervisor_state
 
+    monkeypatch.setattr(agents, "flush", lambda *args: False)
     ws = workspaces.create(db, str(repo), "feat/ask").workspace
     db.add_agent(Agent("r1", ws.id, "supervisor", "claude", None, "interactive", "idle", "@1", None, time.time()))
+    db.add_agent(Agent("w1", ws.id, "developer", "claude", "r1", "assign", "idle", "@2", None, time.time()))
     db.add_autopilot("r1")
     autopilot.need_user(db, "r1", "Commit .brindle/.gitignore?", ask=True)
 
@@ -463,9 +467,52 @@ def test_a_user_prompt_clears_the_question_card_but_a_brindle_message_does_not(d
     db.pop_pending("r1")
     agents.handle_hook(db, "r1", "prompt-submit", {"prompt": "Assigned task finished.\n"})
     assert [i.agent_id for i in cards()] == ["r1"]
-    agents.handle_hook(db, "r1", "prompt-submit", {"prompt": "yes, commit it"})
+    [original] = cards()
+    assert autopilot.need_user(db, "r1", "Commit .brindle/.gitignore?", ask=True, asked_by="w1") is None
+    assert autopilot.repeated_inbox_question(db, "r1", "Commit .brindle/.gitignore?") == (f"r1:{original.request_id}", "r1")
+    assert not autopilot.answered(db, "r1", asked_by="w1")
+    assert cards() == [original]
+    agents.handle_hook(db, "r1", "prompt-submit", {"prompt": "Which change do you mean?"})
     assert cards() == []
     assert db.get_autopilot("r1").question is None
+    assert autopilot.need_user(db, "r1", "Commit .brindle/.gitignore?", ask=True)
+    assert cards()
+    agents.handle_hook(db, "r1", "prompt-submit", {"prompt": "yes, commit it"})
+    autopilot.answered(db, "r1")
+    assert autopilot.need_user(db, "r1", "Commit .brindle/.gitignore?", ask=True)
+    assert cards()
+    assert autopilot.need_user(db, "r1", "Which branch should I use?", ask=True, asked_by="w1")
+    [card] = cards()
+    db.conn.execute("INSERT INTO inbox_dismissed (key) VALUES (?)", (inbox._dismiss_key(card),))
+    assert cards() == []
+    assert autopilot.need_user(db, "r1", "Which branch should I use?", ask=True, asked_by="w1")
+    [reasked] = cards()
+    assert reasked.request_id != card.request_id
+    card = reasked
+    inbox.dismiss_item(db, card.to_json())
+    inbox.dismiss_item(db, card.to_json())
+    notices = db.conn.execute("SELECT agent_id, body FROM inbox WHERE agent_id='w1'").fetchall()
+    assert len(notices) == 1
+    assert "without answering" in notices[0]["body"]
+    history = supervisor_state.refresh(db, "r1")
+    assert history["questions"] == []
+    assert "Which branch should I use?" not in {question["text"] for question in history["answered"]}
+    assert autopilot.need_user(db, "r1", "Which branch should I use?", ask=True, asked_by="w1")
+    assert cards()[0].request_id != card.request_id
+
+    def deliver_and_start_next_question(*args, **kwargs):
+        # A native runner can take the queued input before the delivery call returns.
+        autopilot.user_spoke(db, db.get_agent("r1"))
+        autopilot.need_user(db, "r1", "Which tag should I use?", ask=True)
+        return "queued"
+
+    monkeypatch.setattr(agents, "send_answer", deliver_and_start_next_question)
+    assert autopilot.need_user(db, "r1", "Which release should I use?", ask=True)
+    [release] = cards()
+    inbox.answer_question(db, "r1", "The next stable release", release.request_id)
+    assert [item.detail for item in cards()] == ["Which tag should I use?"]
+    assert autopilot.need_user(db, "r1", "Which release should I use?", ask=True)
+    assert cards()[0].request_id != release.request_id
 
 
 def test_choice_visual_is_the_sessions_only_prompt(db, repo, monkeypatch):
@@ -497,8 +544,26 @@ def test_choice_visual_is_the_sessions_only_prompt(db, repo, monkeypatch):
     assert sorted(i.kind for i in pending if i.root_id == root.id) == ["login", "visual", "waiting"]
     assert any(i.kind == "waiting" and i.root_id == "r2" for i in pending)
 
-    visuals.dismiss(db, visual["id"], visual["rev"])
+    [visual_card] = [i for i in pending if i.visual_id == visual["id"]]
+    marker = inbox._dismiss_key(visual_card, legacy=True)
+    db.conn.execute("INSERT INTO inbox_dismissed (key) VALUES (?)", (marker,))
     assert sorted(i.kind for i in cards() if i.root_id == root.id) == ["login", "question", "waiting"]
+    db.conn.execute("DELETE FROM inbox_dismissed WHERE key=?", (marker,))
+
+    # A dismissal persisted before the session's question was released.
+    db.conn.execute("UPDATE visuals SET dismissed_rev=rev WHERE id=?", (visual["id"],))
+    assert sorted(i.kind for i in cards() if i.root_id == root.id) == ["login", "question", "waiting"]
+    db.conn.execute("UPDATE visuals SET dismissed_rev=0 WHERE id=?", (visual["id"],))
+
+    during_delivery = []
+
+    def deliver_dismissal(*args, **kwargs):
+        during_delivery.append(sorted(i.kind for i in cards() if i.root_id == root.id))
+
+    monkeypatch.setattr(agents, "flush", deliver_dismissal)
+    visuals.dismiss(db, visual["id"], visual["rev"])
+    assert during_delivery == [["login", "waiting"]]
+    assert sorted(i.kind for i in cards() if i.root_id == root.id) == ["login", "waiting"]
 
 
 @pytest.mark.variant("the reported bug: other tests reach this card but assert nothing of what it tells the person")
@@ -1002,6 +1067,153 @@ def test_pr_opened_by_supervisor_replaces_the_ready_card(db, tmp_path, monkeypat
     prs = []
     session_review._head_cache.clear()
     assert [i.kind for i in cards()] == ["pr_ready"]     # the passed preparation can be opened again
+
+
+def test_two_sessions_discovering_one_pr_show_one_card(db, tmp_path, monkeypatch):
+    from brindle import git
+    from brindle.daemon import session_review
+    from brindle.daemon.routes_actions import inbox_action
+
+    pr = {"number": 7, "url": "https://github.com/o/r/pull/7", "title": "Ship the cache"}
+    monkeypatch.setattr(git, "head", lambda path: "head1")
+    monkeypatch.setattr(session_review, "_head_cache", {})
+    monkeypatch.setattr(session_review, "_pr_cache", {})
+    monkeypatch.setattr(session_review, "_ask_pr_state", lambda *args: None)
+    snapshot = []
+    for root in ("first", "second"):
+        repo = str(tmp_path / root)
+        db.add_workspace(Workspace(root, repo, root, "session", "feature", None, repo, None, root, 1))
+        db.add_agent(Agent(root, root, "supervisor", "claude", None, "interactive", "idle", "", None, 1))
+        session_review.note_head_pr("head1", repo, pr)
+        snapshot.append({"id": root, "branch": "feature", "agents": [{"id": root, "status": "idle"}]})
+
+    def cards(database, rows):
+        return [i for i in inbox.items(database, None, snapshot_rows=rows) if i.url == pr["url"]]
+
+    [card] = cards(db, snapshot)
+    assert card.kind == "pr_opened"
+    assert [i.root_id for i in cards(db, snapshot[::-1])] == [card.root_id]
+    inbox.dismiss_item(db, card.to_json())
+    restarted = DB(db.path)
+    try:
+        assert cards(restarted, snapshot) == []
+        remaining = [ws for ws in snapshot if ws["id"] != card.workspace_id]
+        assert cards(restarted, remaining) == []
+        live = {"state": "failed", "head_sha": "head1"}
+        session_review._pr_cache[pr["url"]] = (time.monotonic(), live)
+        [failure] = cards(restarted, snapshot[::-1])
+        assert (failure.kind, failure.root_id) == ("pr_failed", card.root_id)
+        inbox_action(restarted, {"id": failure.root_id, "action": "pr-not-now"}, {"request_id": failure.request_id})
+        assert cards(restarted, remaining) == []
+        live["state"] = "ready"
+        assert cards(restarted, remaining) == []
+        live["state"] = "failed"
+        [new_failure] = cards(restarted, remaining)
+        assert new_failure.kind == "pr_failed" and new_failure.request_id != failure.request_id
+        owner = remaining[0]["id"]
+        restarted.conn.execute("INSERT INTO session_prs (root_id, branch, url, pushed_sha, opened_at)"
+                               " VALUES (?, 'feature', ?, 'head1', 1)", (owner, pr["url"]))
+        [tracked] = cards(restarted, snapshot)
+        assert (tracked.root_id, tracked.request_id) == (owner, new_failure.request_id)
+    finally:
+        restarted.conn.close()
+
+
+def test_reviewer_failure_does_not_also_ask_to_review_the_worker(db, tmp_path):
+    from brindle import pipeline
+
+    repo = str(tmp_path)
+    ws = Workspace("work", repo, "work", "session", "feature", None, repo, None, "work", 1)
+    db.add_workspace(ws)
+    for agent, mode, parent, status in (("root", "interactive", None, "idle"),
+                                        ("worker", "assign", "root", "idle"),
+                                        ("reviewer", "review", "worker", "failed")):
+        db.add_agent(Agent(agent, ws.id, "developer", "claude", parent, mode, status, "", None, 1))
+    db.update_agent("worker", result="Implemented")
+    db.update_agent("reviewer", review_sha="head1", failed_why="review: No reviewer could start.")
+    state = pipeline.review_state(db, ws, head_reader=lambda: "head1")
+    snapshot = [{"id": ws.id, "branch": ws.branch, "review_state": state, "autopilot": True, "agents": [
+        {"id": "worker", "mode": "assign", "status": "idle", "reported": True},
+        {"id": "reviewer", "mode": "review", "status": "failed", "failed_why": "review: No reviewer could start."},
+    ]}]
+    def cards():
+        return [i for i in inbox.items(db, repo, snapshot_rows=snapshot) if i.workspace_id == ws.id]
+
+    [first] = cards()
+    assert (first.kind, first.agent_id) == ("review", "worker")
+    inbox.dismiss_item(db, first.to_json())
+    assert cards() == []
+    # Existing installations already stored this Done without an occurrence.
+    db.conn.execute("DELETE FROM inbox_dismissed WHERE key=?", (inbox._dismiss_key(first),))
+    inbox.dismiss_item(db, first.model_copy(update={"request_id": None}).to_json())
+    db.update_agent("reviewer", status="done", dismissed_at=3)
+    reviewer = snapshot[0]["agents"].pop()
+    snapshot[0]["review_state"] = pipeline.review_state(db, ws, head_reader=lambda: "head1")
+    assert cards() == []
+    db.add_agent(Agent("new-reviewer", ws.id, "developer", "claude", "worker", "review", "failed", "", None, 4))
+    db.update_agent("new-reviewer", review_sha="head1", failed_why="review: No reviewer could start.")
+    snapshot[0]["agents"].append({**reviewer, "id": "new-reviewer"})
+    [latest] = cards()
+    assert (latest.kind, latest.agent_id) == ("review", "worker")
+    assert latest.request_id != first.request_id
+    inbox.dismiss_item(db, latest.to_json())
+    db.update_agent("new-reviewer", status="done", dismissed_at=5)
+    snapshot[0]["agents"].pop()
+    snapshot[0]["review_state"] = pipeline.review_state(db, ws, head_reader=lambda: "head1")
+    assert cards() == []
+
+
+def test_merge_failure_waits_for_supervisor_and_survives_a_hidden_session(db, tmp_path, monkeypatch):
+    from brindle import agents, permission_routing, pipeline, status_cache, view
+    from brindle.db import RESTART_HOLD
+
+    repo = str(tmp_path)
+    work = Workspace("work", repo, "work", "worktree", "feature", "main", repo, None, "work", 1)
+    db.add_workspace(Workspace("home", repo, "home", "session", "main", None, repo, None, "home", 1))
+    db.add_workspace(work)
+    db.add_agent(Agent("boss", "home", "supervisor", "claude", None, "interactive", "idle", "@1", None, 1))
+    db.add_agent(Agent("worker", work.id, "developer", "claude", "boss", "assign", "idle", "", "Implemented", 1))
+    monkeypatch.setattr(agents, "is_alive", lambda *args, **kwargs: True)
+    monkeypatch.setattr(agents, "owns_pane", lambda *args, **kwargs: True)
+    monkeypatch.setattr(status_cache, "read_head", lambda path: "head1")
+    snapshot = [{"id": work.id, "branch": work.branch, "review": None, "review_state": "merge failed: conflict",
+                 "agents": [{"id": "worker", "mode": "assign", "reported": True, "status": "idle"}]}]
+
+    def cards(rows):
+        return [i.kind for i in inbox.items(db, repo, snapshot_rows=rows) if i.agent_id == "worker"]
+
+    def tell(*args, **kwargs):
+        assert cards(snapshot) == []
+        return True
+
+    monkeypatch.setattr(pipeline, "_tell", tell)
+    pipeline._conflict_needs_you(db, db.get_agent("worker"), work, ["file.py"], "Implemented", "worker stopped")
+    assert cards(snapshot) == []
+    assert cards([{**snapshot[0], "review_state": None}]) == []
+    db.set_status("boss", "waiting")
+    monkeypatch.setattr(permission_routing, "being_decided", lambda *args: True)
+    assert cards(snapshot) == []
+    monkeypatch.setattr(permission_routing, "being_decided", lambda *args: False)
+    assert cards(snapshot) == ["merge_failed"]
+    db.set_status("boss", "idle")
+    db.set_mark("boss", RESTART_HOLD, json.dumps({"until": time.time() + 60}))
+    assert cards(snapshot) == ["merge_failed"]
+    db.set_mark("boss", RESTART_HOLD, None)
+    db.set_status("boss", "failed")
+    assert cards(snapshot) == ["merge_failed"]
+    db.set_status("boss", "paused")
+    assert cards(snapshot) == ["merge_failed"]
+    assert cards([]) == ["merge_failed"]
+    db.update_agent("worker", pipeline="ready", merge_failed=None)
+    assert cards(snapshot) == []
+    db.set_status("boss", "idle")
+    monkeypatch.setattr(pipeline, "_tell", lambda *args, **kwargs: False)
+    pipeline._conflict_needs_you(db, db.get_agent("worker"), work, ["file.py"], "Implemented", "worker stopped")
+    assert cards(snapshot) == ["merge_failed"]
+    # A hand merge retires this worktree even if brindle never cleared its failure record.
+    monkeypatch.setattr(view, "KnownGit", lambda *args, **kwargs: lambda ws: view.GitCounts(ahead=0))
+    monkeypatch.setattr(agents, "is_alive", lambda *args, **kwargs: False)
+    assert cards([]) == []
 
 
 @pytest.mark.parametrize("mode, owns", [

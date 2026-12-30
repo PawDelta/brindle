@@ -33,7 +33,6 @@ K = 5
 SOURCES = (
     "README.md",
     "docs/guide.md",
-    "deploy/**/*.md",
     "src/brindle/builtin_rules/**/*.md",
     "src/brindle/builtin_agents/*.md",
     "tests/kb_eval/corpus/**/*.md",

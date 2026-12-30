@@ -543,11 +543,6 @@ def new_window(session: str, name: str, cwd: str, command: list[str], env: dict[
     The pane changes to ``cwd`` itself (in_dir)."""
     from brindle import secrets
 
-    # The federation proxy's token isn't a person's key: set explicitly, so a
-    # tmux-level value can't stand in for it.
-    exempt = secrets.proxy_exempt(env) if deny else {}
-    if exempt:
-        env = {**env, **exempt}
     deny = secrets.pane_deny(deny, env)
     names = inherited_names(session)
     if not tag or tag[0] != TERMINAL_TAG:

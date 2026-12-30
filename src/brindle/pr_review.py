@@ -4,9 +4,13 @@ from __future__ import annotations
 import json
 import os
 import re
+import sqlite3
 import sys
+import threading
+import time
 import uuid
-from dataclasses import dataclass
+from collections.abc import Callable
+from dataclasses import asdict, dataclass
 from importlib import resources
 from pathlib import Path
 
@@ -20,6 +24,7 @@ from brindle.redact import mask
 # The reviewer can still inspect them through the diff.
 PROJECT_CONFIG = (".brindle", ".venv", ".claude", ".codex", ".gemini", ".opencode", ".agents", ".mcp.json",
                   "opencode.json", "opencode.jsonc")
+STARTUP_SECONDS = 60     # how long a detached helper has to take its request
 INSTRUCTION_FILES = ("AGENTS.md", "AGENTS.override.md", "CLAUDE.md", "CLAUDE.local.md", "GEMINI.md")
 
 
@@ -70,9 +75,85 @@ def resolve_target(path: str, number: int | None = None, base: str | None = None
     return Target(root, base_sha, head, description)
 
 
-def run_reviewer(target: Target) -> Review:
-    """Use the normal reviewer in a temporary checkout with no piped worker."""
+def launch(caller_id: str, target: Target) -> None:
+    """Hand the pinned request to a helper that outlives an MCP reload."""
+    from brindle import gates, spawn
+    from brindle.providers import own_invocation
+
     db = DB()
+    token = uuid.uuid4().hex
+    key = f"pr-review:{token}"
+    # The description can exceed the command line limit and contains private PR text.
+    try:
+        db.set_mark(caller_id, key, json.dumps(asdict(target)))
+        if spawn.orphan([*own_invocation(), "_review-pr", caller_id, token]):
+            raise RuntimeError("Could not start the review helper")
+        # The shell that backgrounds it succeeds even if the helper then dies on start.
+        deadline = time.monotonic() + STARTUP_SECONDS
+        while db.mark(caller_id, key) is not None:
+            if time.monotonic() >= deadline:
+                if _claim(db, caller_id, key):    # a helper turning up later finds nothing to do
+                    raise RuntimeError("The review helper never started. Request the review again.")
+                break
+            threading.Event().wait(0.1)
+    except Exception as exc:
+        db.set_mark(caller_id, key, None)
+        gates.tell(db, caller_id, f"PR review incomplete for {target.base_sha}...{target.head_sha}: "
+                   f"{mask(str(exc))[:600]}")
+
+
+def _claim(db: DB, caller_id: str, key: str) -> str | None:
+    """Take a pending request, once."""
+    with db.tx() as c:
+        row = c.execute("DELETE FROM agent_marks WHERE agent_id=? AND kind=? RETURNING value",
+                        (caller_id, key)).fetchone()
+    return row[0] if row else None
+
+
+def deliver(db: DB, caller_id: str, token: str) -> None:
+    """Consume one launch, sharing the verdict for duplicate requests by this supervisor."""
+    from brindle import gates
+
+    request = _claim(db, caller_id, f"pr-review:{token}")
+    if not request:
+        return
+    target = Target(**json.loads(request))
+    revision = f"{target.base_sha}...{target.head_sha}"
+    acquired = False
+    try:
+        # The CLI range lock covers all callers. Only duplicates for the same
+        # recipient can safely rely on the other helper's notification.
+        key = uuid.uuid5(uuid.NAMESPACE_URL, f"{caller_id}:{revision}").hex
+        lock = repo_cache_dir(git.main_repo_root(target.repo_root)) / "locks" / f"pr-notify-{key}"
+        with filelock.locked(lock, blocking=False):
+            acquired = True
+            caller = db.get_agent(caller_id)
+            ws = db.get_workspace(caller.workspace_id) if caller else None
+            if not ws or not paths.same(ws.path, target.repo_root) or not paths.same(
+                ws.repo_root, git.main_repo_root(ws.path)
+            ):
+                raise RuntimeError("The supervisor checkout changed before review")
+            notes: list[str] = []
+            verdict = run_reviewer(target, warn=notes.append)
+            status = "approved" if verdict.approved else "changes requested"
+            summary = "\n".join([verdict.summary or "", *notes])   # stderr goes nowhere in a detached helper
+            gates.tell(db, caller_id, f"PR review {status} for {revision}\n{summary}",
+                       sender_id=verdict.reviewer_id)
+    except Exception as exc:
+        if not acquired and isinstance(exc, BlockingIOError):
+            return
+        gates.tell(db, caller_id, f"PR review incomplete for {revision}: {mask(str(exc))[:600]}")
+
+
+def run_reviewer(target: Target, warn: Callable[[str], None] | None = None) -> Review:
+    """Use the normal reviewer in a temporary checkout with no piped worker."""
+    try:
+        db = DB()
+    except sqlite3.Error as exc:
+        raise RuntimeError(
+            "Review incomplete: cannot open Brindle's database. In a sandboxed supervisor session, "
+            "use the review_pr MCP tool. Otherwise check database access and run the command again."
+        ) from exc
     base, head = target.base_sha, target.head_sha
     if not all(re.fullmatch(r"[0-9a-f]{40}(?:[0-9a-f]{24})?", sha) for sha in (base, head)):
         raise ValueError("Review requires full commit IDs")
@@ -85,7 +166,7 @@ def run_reviewer(target: Target) -> Review:
         with filelock.locked(lock, blocking=False):
             owner = lock.with_suffix(".owner")
             _check_previous(db, owner)
-            return _review(db, target, merge_base, owner)
+            return _review(db, target, merge_base, owner, warn)
     except BlockingIOError as exc:
         raise RuntimeError("Review incomplete: a review of this change is already running") from exc
     except (OSError, RuntimeError, ValueError) as exc:
@@ -127,7 +208,8 @@ def _check_previous(db: DB, owner: Path) -> None:
     owner.unlink()
 
 
-def _review(db: DB, target: Target, merge_base: str, owner: Path) -> Review:
+def _review(db: DB, target: Target, merge_base: str, owner: Path,
+            warn: Callable[[str], None] | None = None) -> Review:
     scratch = Path(private_file.make_temp_dir(prefix="brindle-pr-review-")).resolve()
     tree = scratch / "tree"
     tree.mkdir()
@@ -196,8 +278,12 @@ def _review(db: DB, target: Target, merge_base: str, owner: Path) -> Review:
                 if verdict is None:
                     raise
                 if (scratch / "tree").exists():
-                    print(f"PR review verdict recorded; checkout retained at {scratch / 'tree'}: "
-                          f"{mask(str(exc))[:240]}", file=sys.stderr)
+                    note = (f"PR review verdict recorded; checkout retained at {scratch / 'tree'}: "
+                            f"{mask(str(exc))[:240]}")
+                    if warn:
+                        warn(note)
+                    else:
+                        print(note, file=sys.stderr)
 
 
 def _other_panes(ws: Workspace, reviewer: Agent | None) -> list[tmux.PaneInfo]:

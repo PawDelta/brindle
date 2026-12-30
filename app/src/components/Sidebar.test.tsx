@@ -182,20 +182,9 @@ describe("Sidebar", () => {
     expect(navigate).toHaveBeenLastCalledWith(request);
   });
 
-  it("running agents count is the agents its rows show at work: no idle one, and none that belongs to no session", async () => {
-    const at = (status: string) => ({ ...root, agents: [{ ...root.agents![0], status }] });
-    const review = { ...worker, id: "pr-review", agents: [{ ...worker.agents![0], id: "r1", mode: "review", parent_id: null }] };
-    const { store } = mount({ workspaces: [at("processing"), worker, review] });
-    await screen.findByLabelText("2 agents running");
-
-    act(() => store.dispatch({ type: "snapshot", workspaces: [at("idle"), worker, review] }));
-    expect(screen.getByLabelText("1 agent running")).toBeTruthy();
-
-    act(() => store.dispatch({ type: "snapshot", workspaces: [{ ...root, agents: [{ ...root.agents![0], status: "paused" }] }, worker] }));
-    expect(screen.getByLabelText("1 agent running").getAttribute("title")).toBe("1 agent running");
-
-    act(() => store.dispatch({ type: "snapshot", workspaces: [{ ...root, agents: [{ ...root.agents![0], status: "paused" }] }, { ...worker, agents: [{ ...worker.agents![0], status: "done" }] }] }));
-    expect(screen.queryByLabelText(/agent[s]? running/)).toBeNull();
+  it("the Sessions count is one per supervisor in the list, whatever its workers do", async () => {
+    mount({ sessions: [live, { ...live, id: "sup2" }, paused], workspaces: [root, worker] });
+    expect((await screen.findByLabelText(/^\d+ sessions?$/)).getAttribute("aria-label")).toBe("2 sessions");
   });
   it("does not substitute another session's context when the selected session disappears", async () => {
     const { daemon } = mount({ sessions: [live, paused] }, { screen: "session", root: "sup1", repo: REPO });

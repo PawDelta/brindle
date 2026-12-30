@@ -395,6 +395,40 @@ describe("startSync", () => {
     sync.stop();
   });
 
+  it("shows a permission whose decider died without a word, and stops looking once nothing is being decided", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    onTestFinished(() => { vi.useRealTimers(); });
+    const { client, store, sync } = setup();
+    const row = (deciding: boolean) => [root, { ...worker, agents: worker.agents!.map((a) => ({ ...a, status: "waiting", deciding })) }];
+    const read = vi.spyOn(client, "snapshot").mockResolvedValue(row(true));
+    await sync.refresh();
+    expect(store.getState().workspaces[1].agents![0].deciding).toBe(true);
+    read.mockResolvedValue(row(false));
+    await vi.runOnlyPendingTimersAsync();
+    await sync.idle();
+    expect(store.getState().workspaces[1].agents![0].deciding).toBe(false);
+    const reads = read.mock.calls.length;
+    await vi.runOnlyPendingTimersAsync();
+    expect(read).toHaveBeenCalledTimes(reads);
+  });
+
+  it("refreshes an unresolved merge even without another event from its supervisor", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    onTestFinished(() => { vi.useRealTimers(); });
+    const { client, store, sync } = setup();
+    const review = (review_state: string) => [root, { ...worker, review_state }];
+    const read = vi.spyOn(client, "snapshot").mockResolvedValue(review("merge with supervisor"));
+    await sync.refresh();
+    read.mockResolvedValue(review("merge failed: checks failed"));
+    await vi.runOnlyPendingTimersAsync();
+    await sync.idle();
+    expect(store.getState().workspaces[1].review_state).toBe("merge failed: checks failed");
+    const reads = read.mock.calls.length;
+    await vi.runOnlyPendingTimersAsync();
+    expect(read).toHaveBeenCalledTimes(reads);
+    sync.stop();
+  });
+
   it("after a drop, resumes from the last event and takes a fresh snapshot", async () => {
     const { daemon, store, sync, snapshots } = setup();
     await flush();

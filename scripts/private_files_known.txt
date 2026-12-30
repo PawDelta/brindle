@@ -13,8 +13,6 @@ src/brindle/attachments.py:mkdir  # a repo's .brindle/attachments: the person's 
 src/brindle/attachments.py:open  # an uploaded attachment in the checkout: as readable as the checkout
 src/brindle/autopilot.py:chmod  # goal and session files keep their own mode on a replace: no secret
 src/brindle/baseline.py:TemporaryDirectory  # a scratch checkout of the repo's committed source and its test files: no more secret than the checkout
-src/brindle/ci_adapters.py:TemporaryDirectory  # a CI review's reply text: no secret
-src/brindle/ci_client.py:TemporaryDirectory  # a git bundle of the branch's commits, which the CI run is sent anyway: no secret
 src/brindle/cloud_credential.py:chmod  # org federation folder: made by private_file.make_dir first, chmod is the POSIX re-tighten
 src/brindle/cloud_credential.py:chmod  # its parent: as above
 src/brindle/cloud_credential.py:open_no_link  # mint lock in the private_file.make_dir folder: empty, inherits its ACL
@@ -72,7 +70,6 @@ src/brindle/pro/team_seat.py:open_no_link  # team seat lock in the Pro private f
 src/brindle/providers.py:chmod  # _replace_text: Windows makes a private one with private_file.create; the chmod keeps the mode
 src/brindle/providers.py:chmod  # agy settings (modelProvider): no secret
 src/brindle/providers.py:makedirs  # brindle's Claude config folder (settings.json theme)
-src/brindle/providers.py:makedirs  # Claude Code's config folder (CI seed); the file goes through _replace_text
 src/brindle/providers.py:makedirs  # Claude Code's config folder (API key approval); the file goes through _replace_text
 src/brindle/providers.py:makedirs  # Claude Code's config folder (onboarding); the file goes through _replace_text
 src/brindle/providers.py:makedirs  # agy settings folder: no secret

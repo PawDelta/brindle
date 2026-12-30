@@ -502,11 +502,11 @@ if (scene === "account-free") {
 }
 // Under the team org: its plan, its seats, the orgs listed with it current.
 if (scene === "account-team") {
-  daemon.data.account = { ...daemon.data.account, plan: "team", org_id: "org_acme", role: "member", seats: 12, features: ["ci", "team", "federation", "org_budgets", "cost", "learning", "services", "multi_repo", "coordinator", "settings_sync", "ci_fix"], orgs: ORGS.map((o) => ({ ...o, current: o.id === "org_acme" })) };
+  daemon.data.account = { ...daemon.data.account, plan: "team", org_id: "org_acme", role: "member", seats: 12, features: ["team", "federation", "org_budgets", "cost", "learning", "services", "multi_repo", "coordinator", "settings_sync"], orgs: ORGS.map((o) => ({ ...o, current: o.id === "org_acme" })) };
 }
 // An Enterprise admin: nothing for sale at all.
 if (scene === "account-enterprise") {
-  daemon.data.account = { ...daemon.data.account, name: "cto@sovereign.example", plan: "enterprise", org_id: "org_sov", role: "admin", seats: 400, features: ["airgap", "audit", "managed_rollout", "cost_centers", "ci", "team", "federation", "org_budgets", "cost", "learning", "services", "multi_repo", "coordinator", "settings_sync", "ci_fix"], orgs: [{ id: "org_sov", name: "Sovereign Systems", role: "admin", plan: "enterprise", personal: false, current: true }] };
+  daemon.data.account = { ...daemon.data.account, name: "cto@sovereign.example", plan: "enterprise", org_id: "org_sov", role: "admin", seats: 400, features: ["airgap", "audit", "managed_rollout", "cost_centers", "team", "federation", "org_budgets", "cost", "learning", "services", "multi_repo", "coordinator", "settings_sync"], orgs: [{ id: "org_sov", name: "Sovereign Systems", role: "admin", plan: "enterprise", personal: false, current: true }] };
 }
 // The session's goal reached: Done, with its close in the sidebar and the goal panel.
 if (scene === "session-done") daemon.completeGoal("sup-42");

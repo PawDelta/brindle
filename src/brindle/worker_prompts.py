@@ -19,8 +19,9 @@ kind is one more parser and, if it routes differently, one more branch in
   is answered in the pane, where its menu is one brindle can answer
   (``Prompt.keys``); anything else is its supervisor's (answer_permission,
   as a hook's ask), then the person's;
-- a trust dialog, menu, confirmation or question is its supervisor's, as a
-  structured message: the question and the numbered options, never the pane;
+- a menu, confirmation or question is its supervisor's, as a structured
+  message: the question and the numbered options, never the pane; a trust
+  dialog is the person's at once, and its supervisor is told;
 - the person gets only what a rule leaves to them, what the supervisor
   escalates or leaves unanswered, or what has no live supervisor: one
   sentence (``sentence``), with Allow and Deny where brindle can answer it.
@@ -51,6 +52,7 @@ CAPTURE_LINES = 60
 MAX_MOVES = 6
 MAX_WRAPPED = 3           # lines one menu option may wrap onto
 DECIDING_EXPIRES = 120.0  # a claim this old whose decision never landed is the person's
+ROUTED_WITHIN = 10.0      # a wait older than this that no sweep has routed is the person's
 KINDS = ("permission", "trust", "menu", "question", "unknown")
 CHOICES = {"allow": "allow", "allow_once": "allow", "supervisor_allow": "allow",
            "deny": "deny", "supervisor_deny": "deny"}
@@ -253,10 +255,15 @@ TRUST = re.compile(r"(?i)\btrust (?:this|the files in this|the contents of this)
 
 
 def _trust(lines: list[str], provider: str) -> Prompt | None:
-    text = "\n".join(lines)
-    if not TRUST.search(text):
+    # A dialog is below anything the agent said: a quoted phrase higher up is not one.
+    said = max((i for i, ln in enumerate(lines) if ln.startswith(("⏺", "•", "●"))), default=-1)
+    lines = lines[said + 1:]
+    if not TRUST.search("\n".join(lines)):
         return None
     menu = _menu(lines)
+    if menu and not (any(selected for _, _, selected in menu[1])
+                     and any(re.search(r"(?i)\b(exit|quit)\b", text) for _, text, _ in menu[1])):
+        return None     # a dialog has its cursor on a choice and offers a way out; a question doesn't
     question = next((ln.strip() for ln in lines if TRUST.search(ln)), "Trust this folder?")
     return Prompt("trust", provider, question, options=menu[1] if menu else ())
 
@@ -369,8 +376,8 @@ def supervisor_note(db: DB, agent: Agent, prompt: Prompt, screen: str = "") -> s
         lines.append("What its screen shows:\n" + prompt_answer.redact("\n".join(shown)))
     how = {"question": "If it is a task question, answer it with send_message; otherwise requeue its task or "
                        "remove its workspace.",
-           "trust": "brindle never trusts a folder for a running worker: requeue its task or remove its "
-                    "workspace, or ask the person with need_user if the folder is one it needs.",
+           "trust": "Only the person can answer a worker's folder trust dialog. "
+                    "Requeue its task or remove its workspace if it shouldn't wait.",
            }.get(prompt.kind, "brindle can't pick an option for it: send it guidance with send_message, requeue its "
                               "task, or ask the person with need_user if only they can decide.")
     lines.append(how)
@@ -475,8 +482,11 @@ def route(db: DB, agent: Agent, screen: str | None = None, prompt: Prompt | None
 
 
 def _route_other(db: DB, agent: Agent, prompt: Prompt, fresh: dict, screen: str = "") -> str:
-    """A trust dialog, menu, question or unreadable prompt: its supervisor's, as a structured message."""
+    """A trust dialog, menu, question or unreadable prompt: its supervisor's, as a structured message.
+    A trust dialog with choices goes to the person at once. A menu or unreadable prompt goes to them
+    when the supervisor's time is up. A task question stays the supervisor's."""
     from brindle import agents
+    from brindle.config import load_repo_config
 
     won, previous = db.claim_note(agent.id, _since(agent))
     if won:     # queued for a supervisor that isn't running now, as any message to it is
@@ -491,7 +501,14 @@ def _route_other(db: DB, agent: Agent, prompt: Prompt, fresh: dict, screen: str 
     if _supervisor(db, agent) is None:
         _set(db, agent, {**fresh, "stage": "person"})    # nobody running will answer it
         return "person"
-    _set(db, agent, {**fresh, "stage": "supervisor"})
+    seconds = load_repo_config(db.get_workspace(agent.workspace_id).repo_root).permission_supervisor_hold_seconds
+    if prompt.kind == "question":
+        _set(db, agent, {**fresh, "stage": "supervisor"})
+        return "supervisor"
+    # Only a real dialog, with its choices: a transcript quoting the phrase waits its turn.
+    if (prompt.kind == "trust" and prompt.options) or seconds <= 0:
+        return _to_person(db, agent, prompt, fresh)
+    _set(db, agent, {**fresh, "stage": "supervisor", "until": time.time() + seconds})
     return "supervisor"
 
 
@@ -585,8 +602,10 @@ def _to_person(db: DB, agent: Agent, prompt: Prompt, mark: dict) -> str:
 
 
 def _tell_person_pending(db: DB, agent: Agent, prompt: Prompt) -> None:
-    from brindle import permission_routing
+    from brindle import bus, permission_routing
 
+    # Its status stays 'waiting': this is what makes the app read again and show it.
+    bus.publish_agent(db, "permission.pending", agent.id, target=prompt.target)
     permission_routing.tell_waiting_on_person(db, agent.id, sentence(db, agent, prompt))
 
 
@@ -601,6 +620,13 @@ def _stage(db: DB, agent: Agent, mark: dict | None) -> str | None:
             prompt = current(db, agent)
             if prompt is not None and prompt.key == mark["key"]:
                 _tell_person_pending(db, agent, prompt)
+        return "person"
+    return _standing(db, agent, mark)
+
+
+def _standing(db: DB, agent: Agent, mark: dict) -> str:
+    """``_stage``, changing nothing: whose a claimed prompt is at this moment."""
+    if mark["stage"] == "supervisor" and "until" in mark and time.time() >= mark["until"]:
         return "person"
     if mark["stage"] == "supervisor" and _supervisor(db, agent) is None:
         return "person"     # its supervisor is gone: nobody else will answer it
@@ -636,6 +662,27 @@ def withheld(db: DB, agent: Agent) -> bool:
     mark = _mark(db, agent)
     return (bool(mark) and mark["since"] == _since(agent)
             and _stage(db, agent, mark) in ("deciding", "supervisor", "answered", "gone"))
+
+
+def deciding(db: DB, agent: Agent) -> bool:
+    """Whether the permission waiting worker ``agent``'s pane asks for is still the
+    rules' or its supervisor's to answer, or its wait is so new that no sweep has
+    routed it. A read only, and bounded each way (ROUTED_WITHIN, DECIDING_EXPIRES,
+    the supervisor's ``until``): one nobody decides is the person's."""
+    from brindle import agents
+
+    if (not agent.tmux_window or not agent.parent_id or agent.headless
+            or agent.mode not in agents.REPORTING_MODES):
+        return False    # route never takes it
+    mark = _mark(db, agent)
+    if not mark or mark["since"] != _since(agent):
+        # Not routed yet: only a permission prompt is brindle's to decide meanwhile. A menu or question
+        # is the person's at once, and a pane that can't be read is shown (fails toward showing).
+        if time.time() - _since(agent) >= ROUTED_WITHIN:
+            return False
+        prompt = current(db, agent)
+        return prompt is not None and prompt.kind == "permission"
+    return mark["kind"] == "permission" and _standing(db, agent, mark) in ("deciding", "supervisor")
 
 
 def described(db: DB, agent: Agent) -> str | None:

@@ -1,45 +1,23 @@
-/* The first launch (design/connect/, owner-approved, with the owner's final
-   provider model): its own full-window screens, no sidebar, from a clean
-   Mac to a first project. Starting brindle (Starting.tsx, while the app
-   asks the engine) → Sign in to brindle (one button; the browser does it:
-   POST /account/login) → Connect your providers (a section each: a CLI
-   found on this Mac is used as-is and says where it was found; each offers
-   Sign in, API key or Your cloud up front (components/ProviderConnect: a
-   key or a cloud is set up right there), and choosing one on a missing CLI
-   runs its maker's official installer, as-is, into its normal place) →
-   the installs, one calm progress card each with the installer's
-   own lines (POST /providers/{p}/install, a job; a failure is a strip on
-   its card with Retry and Skip for now) → each provider's own sign-in in
-   the browser (components/ProviderSignIn's workings; brindle never sees the
-   credentials). Both sign-ins, while the browser is waited on and after a
-   failure, offer Try again (a provider's also Skip for now; brindle's own
-   is required: App's sign-in gate shows it before anything) → You're ready → Pick a project (open a folder or clone a
-   repository: components/ProjectPicker) → the normal app, on New session
-   in that project.
-
-   App shows it until one provider is connected and signed in (providers.ts
-   `onboarded`); later launches go straight to the app. Each CLI keeps
-   itself up to date: nothing here offers an update. Every step is a
-   button: nothing to type but a URL to clone, no popup. */
-
-import { useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
 import { reportFunnelStep } from "../../api/activePing";
-import type { DaemonClient, KeyInfo, PermissionPreset, ProviderConnection, ProviderInstalled } from "../../api/client";
+import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
+import type { DaemonClient, KeyInfo, ProviderConnection, ProviderInstalled } from "../../api/client";
 import type { OpenUrl, PickFolder } from "../../api/open";
 import { plain } from "../../api/wording";
-import { machine, onMac } from "../../lib/platform";
+import { machine } from "../../lib/platform";
 import { ProgressCard } from "../../components/ProgressCard";
-import { ProjectPicker } from "../../components/ProjectPicker";
-import { ApiKeyPaste, CLOUD_NAME, CloudSetup, MethodChoice, MODEL_PROVIDERS, ModelProviderPicker, PROVIDER_KEYS, ReadyNote, type Lock, type Method } from "../../components/ProviderConnect";
-import { useProviderSignIn } from "../../components/ProviderSignIn";
-import { notice, button, card, field, mainTone, mono, quiet } from "../../components/ui";
+import { Project } from "./Project";
+import { ApiKeyPaste, CloudSetup, MODEL_PROVIDERS, ModelProviderPicker, PROVIDER_KEYS, type Lock, type Method } from "../../components/ProviderConnect";
+import { SignInDetails, useProviderSignIn } from "../../components/ProviderSignIn";
+import { notice, button, field, mainTone, quiet } from "../../components/ui";
 import type { Route } from "../../routes";
 import { useSessions } from "../../store/sessions";
 import { useJob } from "../Branch/useJob";
 import { Frame, Spinner } from "./Frame";
-import { connected, factsOf, markOnboarded, names, onboarded, signedIn, unsigned } from "../../api/providers";
+import { connected, factsOf, markOnboarded, signedIn } from "../../api/providers";
 import { useInstalls, type Install } from "../../api/providersInstall";
 import { Starting } from "./Starting";
+import { BrandMark } from "../../components/BrandMark";
+import { Permissions } from "./Permissions";
 
 export interface OnboardingProps {
   client: DaemonClient;
@@ -53,48 +31,11 @@ export interface OnboardingProps {
   onDone(route?: Route): void;
 }
 
-type Step = "loading" | "signin" | "connect" | "install" | "provider-signin" | "ready" | "permissions" | "project";
+type Step = "loading" | "signin" | "connect" | "provider-signin" | "permissions" | "project";
 
 const big = `inline-flex items-center gap-1 rounded-md border px-s2 py-s1 ${mainTone}`;
 const link = "text-ink underline underline-offset-2";
 const fine = "text-xs text-ink-3";
-
-/* The provider's mark: its initial on its own colour (tokens only). */
-const MARKS: Record<string, string> = { claude: "bg-ink-2 text-canvas", codex: "bg-ink text-canvas", opencode: "bg-ink-3 text-canvas", antigravity: "bg-ink-2 text-canvas" };
-function Mark({ provider, name, small = false }: { provider: string; name: string; small?: boolean }) {
-  return (
-    <span aria-hidden className={`inline-grid shrink-0 place-items-center rounded-md font-semibold ${small ? "size-4 text-[9px]" : "size-7 text-xs"} ${MARKS[provider] ?? "bg-ink-2 text-canvas"}`}>
-      {small ? "" : name[0]}
-    </span>
-  );
-}
-
-/* A tick in a circle: done (pass), or not yet. */
-function Tick({ on = true }: { on?: boolean }) {
-  return (
-    <span aria-hidden className={`inline-grid size-4 shrink-0 place-items-center rounded-full border text-[9px] font-bold ${on ? "border-pass bg-pass text-canvas" : "border-line-strong text-transparent"}`}>
-      ✓
-    </span>
-  );
-}
-
-/* A browser sign-in's way out, while it waits and after it fails: start it
-   afresh, or (a provider's, not brindle's own, which is required) go on and
-   sign in later (Settings › Providers). */
-function Escape({ onRetry, onSkip }: { onRetry(): void; onSkip?(): void }) {
-  return (
-    <>
-      <button type="button" className={button} data-testid="onb-signin-retry" onClick={onRetry}>
-        Try again
-      </button>
-      {onSkip && (
-        <button type="button" className={quiet} data-testid="onb-signin-skip" onClick={onSkip}>
-          Skip for now
-        </button>
-      )}
-    </>
-  );
-}
 
 /* ---- Sign in to brindle, in the browser. ---- */
 
@@ -125,8 +66,10 @@ export function BrindleSignIn({ client, openUrl, onSignedIn, kicker, problem }: 
     void start("Sign in to brindle", () => client.accountLogin(false, restart));
   };
   const failed = job?.status === "failed";
+  const tryAgain = <button type="button" className={button} onClick={() => begin(true)}>Try again</button>;
   return (
     <Frame step="signin" narrow kicker={kicker} title="Sign in to brindle">
+      <div className="mt-s2 flex flex-col gap-s2">
       <p className="text-sm text-ink-2" data-testid="signin-free">
         Free account, no payment details. Your code stays on this {machine()}.
       </p>
@@ -143,10 +86,10 @@ export function BrindleSignIn({ client, openUrl, onSignedIn, kicker, problem }: 
                 Open the tab again
               </button>
             )}
-            <Escape onRetry={() => begin(true)} />
+            {tryAgain}
           </>
         ) : failed ? (
-          <Escape onRetry={() => begin(true)} />
+          tryAgain
         ) : (
           <button type="button" className={big} onClick={() => begin()}>
             Sign in with your browser
@@ -161,152 +104,245 @@ export function BrindleSignIn({ client, openUrl, onSignedIn, kicker, problem }: 
       <p className={fine}>
         {busy ? "A tab opened in your browser. Finish there; this screen moves on by itself." : "A tab opens in your browser. Come back here when it's done; nothing to type here."}
       </p>
+      </div>
     </Frame>
   );
 }
 
-/* ---- Connect your providers. ---- */
+/* ---- Tool selection and sign-in (design/first-run-setup.html). ---- */
+const TOOL_DESCRIPTION: Record<string, string> = {
+  claude: "Claude plan, API key or your cloud",
+  codex: "ChatGPT plan or API key",
+  opencode: "Runs on the model provider you choose",
+  antigravity: "Google account or Gemini API key",
+};
 
-/* A provider, as a section: where its CLI is (or that its maker's installer
-   will run), then how it connects (components/ProviderConnect): Sign in
-   (its own browser sign-in, the step after the installs), an API key pasted
-   here, or the person's cloud signed in here. Choosing one on a missing CLI
-   picks it for its installer. One is open at a time (the first not yet
-   connected, or the one Choose opened); the others are a line with Choose. */
-function ProviderCard({ client, row, picked, installed, method, connection, open, error, keys, openUrl, lock, onOpen, onMethod, onUndo, onConnected }: {
-  /* The provider's write lock: while a key, a cloud route or a Sign in is being saved, nothing here can change. */
-  lock: Lock;
-  client: DaemonClient;
+const LOGIN_OPTIONS: Record<string, { label: string; action: string; detail: string; method?: string }[]> = {
+  claude: [
+    { label: "Claude plan", action: "Sign in to Claude", detail: "Uses your Claude plan.", method: "claudeai" },
+    { label: "API billing", action: "Sign in to Console", detail: "Billed per use to your Claude Console account.", method: "console" },
+  ],
+  codex: [
+    { label: "ChatGPT plan", action: "Sign in with ChatGPT", detail: "Uses your ChatGPT plan." },
+    { label: "With a code", action: "Get a code", detail: "Enter the code shown by Codex on the sign-in page.", method: "device" },
+  ],
+  antigravity: [
+    { label: "Google account", action: "Sign in with Google", detail: "Uses your Google account. Antigravity shares its settings with your copy in ~/.gemini." },
+  ],
+};
+
+const toolLine = "flex h-[52px] items-center gap-3";
+const rowAction = `${button} w-[72px] shrink-0 justify-center px-0`;
+/* One of a tool's ways to sign in: a segment, filled when picked. */
+const segment = (on: boolean) => `rounded px-2.5 py-1 text-xs font-medium disabled:cursor-not-allowed disabled:opacity-45 ${on ? "bg-here text-ink" : "text-ink-3 enabled:hover:text-ink"}`;
+
+function browserSignInReady(row: ProviderInstalled, connection?: ProviderConnection) {
+  // Antigravity's install probe also reports true for an exported Gemini key.
+  // The explicit sign-in connection probes for Google credentials without it.
+  return signedIn(row) && (row.provider === "antigravity"
+    ? connection?.method === "sign_in" && connection.ready?.ok === true
+    : connection?.ready?.ok !== false);
+}
+
+function ToolSignIn({ row, option, lead, prepare, check, openUrl, onActive, locked, isReady, startedBefore, changing, setChanging }: {
   row: ProviderInstalled;
-  picked: boolean;
-  installed: boolean;
-  method: Method | null;
-  /* How it connects as the engine reads it (its clouds, its readiness); null until read. */
-  connection: ProviderConnection | null;
-  open: boolean;
-  /* Saving the method failed: why. */
-  error: string | null;
-  /* GET /config's keys: a stored key's state, and the ones the shell has. */
-  keys: KeyInfo[] | null;
+  /* The open tool whose button is the screen's main one. */
+  lead: boolean;
+  option: (typeof LOGIN_OPTIONS)[string][number];
+  prepare(): Promise<boolean>;
+  check(): Promise<boolean>;
   openUrl: OpenUrl;
-  onOpen(): void;
-  onMethod(method: Method): void;
-  onUndo(): void;
-  /* Set up here, by a key or a cloud, for `method`: how, in a few words, and the connection after. */
-  onConnected(method: Method, via: string, connection: ProviderConnection | null): void;
+  onActive(active: boolean): void;
+  locked: boolean;
+  isReady: boolean;
+  startedBefore(): boolean;
+  changing: boolean;
+  setChanging(value: boolean): void;
 }) {
-  const f = factsOf(row);
-  const found = connected(row);
-  const opencode = row.provider === "opencode";
-  const [model, setModel] = useState(MODEL_PROVIDERS[0]);
-  const cloud = (connection?.clouds ?? []).length > 0;
-  const busy = lock.busy;
+  const { client, phase, link: tab, deviceCode, start, answer, cancel, pane, views, fitReader } = useProviderSignIn({ provider: row.provider, check, details: false });
+  const [code, setCode] = useState("");
+  const [details, setDetails] = useState(false);
+  const [copied, setCopied] = useState(false);
+  const [preparing, setPreparing] = useState(false);
+  // Running agy when Google credentials exist opens its chat, not an account switch.
+  // Nor can a switch finish without the pty views: only the CLI's screen says the new login worked.
+  const canReplace = row.provider !== "antigravity" && !!views;
+  const confirmed = phase.kind === "done" || (phase.kind === "idle" && !changing && isReady);
+  useEffect(() => { if (phase.kind === "done") setChanging(false); }, [phase.kind, setChanging]);
+  const failedTerminal = useRef<string | null>(null);
+  failedTerminal.current = phase.kind === "failed" ? phase.terminal : null;
+  useEffect(() => () => {
+    const terminal = failedTerminal.current;
+    if (terminal) void client.closeTerminal(terminal).catch(() => undefined);
+  }, [client]);
+  const active = preparing || (phase.kind !== "idle" && phase.kind !== "done");
+  useEffect(() => {
+    onActive(active && phase.kind !== "failed");
+    return () => onActive(false);
+  }, [active, phase.kind, onActive]);
+  const terminal = "terminal" in phase ? phase.terminal : null;
+  const begin = async (again = false) => {
+    setPreparing(true);
+    setCopied(false);
+    try {
+      if (await prepare()) await start(startedBefore() || again, option.method, canReplace && signedIn(row));
+    } finally {
+      setPreparing(false);
+    }
+  };
   return (
-    <section
-      className={`${card} flex flex-col gap-s2 p-s2 ${picked ? "border-pass bg-here" : found ? "border-pass" : ""}`}
-      aria-label={f.name}
-      data-testid={`onb-card-${row.provider}`}
-      data-picked={picked}
-      data-found={found}
-      data-open={open}
-    >
-      <div className="flex flex-wrap items-center gap-x-s1 gap-y-1">
-        <Mark provider={row.provider} name={f.name} small />
-        <span className="text-[15px] font-semibold">{f.name}</span>
-        <span className="text-sm text-ink-3">{f.maker}</span>
-        <span className="flex-1" />
-        {found ? (
-          <span className="flex min-w-0 items-center gap-s1 text-sm" data-testid={`onb-found-${row.provider}`}>
-            <Tick />
-            <span className="min-w-0">
-              {installed ? (
-                <>Installed by {f.maker}'s installer</>
-              ) : (
-                <>
-                  Found at <span className={`${mono} break-all`}>{row.path}</span>
-                </>
-              )}
-              {row.version && <span className="text-ink-3"> · {row.version}</span>}
-            </span>
-          </span>
-        ) : picked ? (
-          <span className="flex items-center gap-s1 text-sm" data-testid={`onb-chosen-${row.provider}`}>
-            <Tick />
-            <span>Runs {f.maker}'s installer</span>
-            <button type="button" className={`${quiet} ${link}`} disabled={busy} onClick={onUndo}>
-              Undo
-            </button>
-          </span>
-        ) : (
-          f.license.label && <span className={fine}>{f.license.label}</span>
-        )}
-        {!open && (
-          <button type="button" className={button} aria-label={`Choose how ${f.name} connects`} onClick={onOpen}>
-            Choose
-          </button>
-        )}
+    <div className="flex flex-col" data-testid="onb-provider-signin" data-phase={phase.kind}>
+      <form className="grid min-h-15 grid-cols-[minmax(0,1fr)_minmax(148px,176px)] items-center gap-3 text-[13px] text-ink-2" onSubmit={(e) => {
+        e.preventDefault();
+        if (phase.kind === "code" && code.trim()) void answer(phase.terminal, code.trim()).then((sent) => sent && setCode(""));
+      }}>
+        {confirmed ? <span>{views || row.provider === "antigravity" ? "Signed in." : "Signed in. To switch accounts, use the desktop app."}</span>
+          : phase.kind === "idle" ? <span>{option.detail}</span>
+          : phase.kind === "failed" ? <span className="text-fail" role="alert">{plain(phase.message)}</span>
+          : phase.kind === "code" ? <input className={field} aria-label="Code from the browser" placeholder={phase.prompt} value={code} onChange={(e) => setCode(e.target.value)} />
+          : phase.kind === "choose" ? <span>{phase.question}</span>
+          : phase.kind === "waiting" && deviceCode && option.method === "device" ? <span>Enter <strong className="select-all font-mono">{deviceCode}</strong> on the sign-in page.</span>
+          : <span className="inline-flex items-center gap-s1" role="status"><Spinner />{phase.kind === "checking" ? "Confirming your sign-in…" : option.method === "device" ? "Waiting for device sign-in…" : "Waiting for the browser…"}</span>}
+        {(!confirmed || canReplace) && <button type={phase.kind === "code" ? "submit" : "button"}
+          className={`${!lead || confirmed || (active && phase.kind !== "failed" && phase.kind !== "code") ? button : mainTone} h-8 justify-center`}
+          disabled={locked || preparing || phase.kind === "starting" || (phase.kind === "code" && !code.trim())}
+          onClick={phase.kind === "code" ? undefined : () => {
+            if (confirmed) {
+              setChanging(true);
+              cancel();
+            } else if (active && phase.kind !== "failed") cancel();
+            else void begin(active);
+          }}>
+          {phase.kind === "code" ? "Submit code" : confirmed ? "Change" : phase.kind === "failed" ? "Try again" : active ? "Cancel" : option.action}
+        </button>}
+      </form>
+      {phase.kind === "choose" && <div className="flex flex-wrap gap-s1">{phase.choices.map((choice) => (
+        <button key={choice.n} type="button" className={button} onClick={() => void answer(phase.terminal, choice.n)}>{choice.label}</button>
+      ))}</div>}
+      <div className="-ml-2 flex min-h-7 flex-wrap items-center gap-1">
+        {phase.kind === "failed" && <button type="button" className={quiet} onClick={cancel}>Cancel</button>}
+        {active && tab && <>
+          <button type="button" className={quiet} onClick={() => void openUrl(tab).catch(() => undefined)}>Open browser</button>
+          {views && <button type="button" className={quiet} onClick={() => void views.copy(tab).then(() => setCopied(true), () => setCopied(false))}>{copied ? "Link copied" : "Copy sign-in link"}</button>}
+        </>}
+        {active && terminal && pane && views && <button type="button" className={quiet} aria-expanded={details} onClick={() => setDetails((show) => !show)}>{details ? "Hide details" : option.method === "device" ? "Show code" : "Show details"}</button>}
+        {(phase.kind === "code" || phase.kind === "choose") && <button type="button" className={quiet} onClick={cancel}>Cancel</button>}
       </div>
-      {!open ? (
-        <p className={fine}>{["Sign in", "API key", ...(cloud ? ["Your cloud"] : [])].join(" · ")}</p>
-      ) : (
-        <>
-          {opencode && (
-            <ModelProviderPicker
-              value={model.id}
-              disabled={busy}
-              onChange={(id) => {
-                const next = MODEL_PROVIDERS.find((m) => m.id === id) ?? MODEL_PROVIDERS[0];
-                setModel(next);
-                if (next.cloud && cloud) onMethod("cloud");
-              }}
-            />
-          )}
-          <MethodChoice provider={row.provider} name={f.name} value={method} cloud={cloud} disabled={busy} onChange={onMethod} />
-          {error && (
-            <p className={notice} role="alert">
-              Couldn't save how {f.name} connects: {error}
-            </p>
-          )}
-          {method === "sign_in" && (
-            <p className={fine}>
-              {signedIn(row) ? `Signed in already: brindle uses ${f.name}'s own sign-in.` : `${f.maker}'s own sign-in opens in your browser ${found ? "next" : "once it's installed"}, using ${f.account}.`}
-            </p>
-          )}
-          {method === "api_key" &&
-            (opencode && !model.key ? (
-              <p className={fine}>{model.name} connects through your cloud, not a key.</p>
-            ) : (
-              <ApiKeyPaste
-                key={opencode ? model.id : row.provider}
-                client={client}
-                provider={row.provider}
-                expect={(opencode ? model.key : undefined) ?? PROVIDER_KEYS[row.provider]?.[0] ?? "ANTHROPIC_API_KEY"}
-                keys={keys}
-                openUrl={openUrl}
-                onSaved={(_, last4, c) => onConnected("api_key", `API key ending ${last4}`, c)}
-                lock={lock}
-              />
-            ))}
-          {method === "cloud" && cloud && <CloudSetup client={client} provider={row.provider} name={f.name} route={opencode ? model.cloud : undefined} openUrl={openUrl} onSignedIn={(route, c) => onConnected("cloud", `through ${CLOUD_NAME[route] ?? route}`, c)} lock={lock} />}
-        </>
-      )}
-    </section>
+      {details && active && terminal && pane && views && <div className="h-44 overflow-hidden rounded-md bg-shell-bg"><SignInDetails key={terminal} at={pane} views={views} fitReader={fitReader} /></div>}
+    </div>
   );
 }
 
-/* ---- The installs: the calm progress card, or one line each. ---- */
-
-function Line({ row, ok, note }: { row: ProviderInstalled; ok: boolean; note: ReactNode }) {
+function ToolSetup({ client, row, lead, method, connection, error, keys, openUrl, lock, choose, check, onConnection, onActive, startedBefore }: {
+  client: DaemonClient;
+  row: ProviderInstalled;
+  lead: boolean;
+  method: Method | null;
+  connection?: ProviderConnection;
+  error?: string;
+  keys: KeyInfo[] | null;
+  openUrl: OpenUrl;
+  lock: Lock;
+  choose(method: Method): Promise<boolean>;
+  check(): Promise<boolean>;
+  onConnection(connection: ProviderConnection): void;
+  startedBefore(): boolean;
+  onActive(active: boolean): void;
+}) {
   const f = factsOf(row);
+  const [login, setLogin] = useState(0);
+  const [changing, setChanging] = useState(false);
+  const [active, setActive] = useState(false);
+  const [model, setModel] = useState(MODEL_PROVIDERS[0]);
+  const opencode = row.provider === "opencode";
+  const cloud = !!connection?.clouds?.length;
+  const options = LOGIN_OPTIONS[row.provider] ?? [{ label: "Browser sign-in", action: "Sign in", detail: `Sign in through ${f.name}'s CLI.` }];
+  const [draft, setDraft] = useState<Method | null>(null);
+  const current = draft ?? method ?? "sign_in";
+  const busy = lock.busy || active;
+  const onLoginActive = useCallback((value: boolean) => {
+    setActive(value);
+    onActive(value);
+  }, [onActive]);
+  const select = async (next: Method, i = 0) => {
+    if (await choose(next)) {
+      setDraft(next === "sign_in" ? null : next);
+      if (next === "sign_in" && i !== login) setChanging(true);
+      setLogin(i);
+    }
+  };
   return (
-    <div className={`${card} flex flex-wrap items-center gap-s1 px-s2 py-s1 ${ok ? "border-pass" : ""}`} data-testid={`onb-install-${row.provider}`} data-state={ok ? "done" : "waiting"}>
-      <Tick on={ok} />
-      <Mark provider={row.provider} name={f.name} small />
-      <span className="font-semibold">{f.name}</span>
-      {row.version && <span className={`${mono} text-ink-3`}>{row.version}</span>}
-      <span className="flex-1" />
-      <span className={`${fine} text-right`}>{note}</span>
+    <div className="flex min-h-[124px] flex-col text-sm sm:pl-[36px]">
+      <div className="-ml-2.5 flex min-h-7 flex-wrap gap-0.5" role="radiogroup" aria-label={`How to sign in to ${f.name}`}>
+        {options.map((option, i) => <button key={option.label} type="button" role="radio" className={segment(current === "sign_in" && login === i)} aria-checked={current === "sign_in" && login === i} disabled={busy} onClick={() => void select("sign_in", i)}>{option.label}</button>)}
+        <button type="button" role="radio" className={segment(current === "api_key")} aria-checked={current === "api_key"} disabled={busy} onClick={() => void select("api_key")}>{row.provider === "antigravity" ? "Gemini API key" : "API key"}</button>
+        {cloud && <button type="button" role="radio" className={segment(current === "cloud")} aria-checked={current === "cloud"} disabled={busy} onClick={() => void select("cloud")}>Your cloud</button>}
+      </div>
+      {error && <p className={notice} role="alert">{error}</p>}
+      {opencode && current !== "sign_in" && <ModelProviderPicker value={model.id} disabled={busy} onChange={(id) => {
+        const next = MODEL_PROVIDERS.find((m) => m.id === id) ?? MODEL_PROVIDERS[0];
+        setModel(next);
+        if (next.cloud && cloud) void select("cloud");
+      }} />}
+      {current === "sign_in" && <ToolSignIn key={login} row={row} lead={lead} option={options[login]} isReady={browserSignInReady(row, connection)} startedBefore={startedBefore} prepare={() => choose("sign_in")} check={check}
+        openUrl={openUrl} onActive={onLoginActive} locked={lock.busy} changing={changing} setChanging={setChanging} />}
+      {current === "api_key" && (opencode && !model.key ? <p className={fine}>{model.name} connects through your cloud.</p> : (
+        <ApiKeyPaste key={opencode ? model.id : row.provider} client={client} provider={row.provider}
+          expect={(opencode ? model.key : undefined) ?? PROVIDER_KEYS[row.provider]?.[0] ?? "ANTHROPIC_API_KEY"}
+          keys={keys} openUrl={openUrl} lock={lock}
+          readiness={{ connection: connection?.method === "api_key" ? connection : null, onChanged: onConnection }}
+          onSaved={(_, _last4, c) => { if (c) onConnection(c); }} />
+      ))}
+      {current === "cloud" && cloud && <CloudSetup client={client} provider={row.provider} name={f.name} route={opencode ? model.cloud : undefined}
+        openUrl={openUrl} lock={lock} onSaved={onConnection} onSignedIn={(_route, c) => { if (c) onConnection(c); }} />}
     </div>
+  );
+}
+
+function ToolRow({ row, isReady, open, install, skipped, onOpen, onInstall, onInstallAgain, onSkip, active, onActive, ...setup }: Omit<Parameters<typeof ToolSetup>[0], "onActive"> & {
+  isReady: boolean;
+  open: boolean;
+  install?: Install;
+  skipped: boolean;
+  onOpen(): void;
+  onInstall(): void;
+  onInstallAgain(): void;
+  onSkip(): void;
+  active: boolean;
+  onActive(provider: string, active: boolean): void;
+}) {
+  const f = factsOf(row);
+  const installed = connected(row);
+  const [log, setLog] = useState(false);
+  const updateActive = useCallback((value: boolean) => onActive(row.provider, value), [onActive, row.provider]);
+  const running = install?.status === "starting" || install?.status === "running";
+  const signInStatus = setup.method === "api_key" || setup.method === "cloud" ? "Needs setup" :
+    row.signed_in === null ? "Sign-in unconfirmed" : "Not signed in";
+  const status = isReady ? "Ready" : installed ? signInStatus : skipped ? "Not installed" :
+    install?.status === "failed" ? "Install failed" : install?.status === "done" ? "Checking install…" : running ? "Installing" : "Waiting to install";
+
+  return (
+    <section className="relative" aria-label={f.name} data-testid={`onb-tool-${row.provider}`} data-ready={isReady}>
+      <div className={toolLine}>
+        <BrandMark name={row.provider} />
+        <h2 className="whitespace-nowrap font-medium" title={row.path ?? undefined}>{f.name}</h2>
+        <p className="min-w-0 flex-1 truncate text-[13px] text-ink-3">{running && `Running ${f.maker}’s installer`}</p>
+        <span className={`inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap text-xs font-medium ${isReady ? "text-pass" : "text-ink-3"}`}>{isReady && <span aria-hidden>✓</span>}{status}</span>
+        {installed ? (
+          <button type="button" className={rowAction} aria-expanded={open} disabled={setup.lock.busy || active} onClick={onOpen}>{open ? "Close" : isReady ? "Change" : "Sign in"}</button>
+        ) : skipped ? (
+          <button type="button" className={rowAction} onClick={onInstall}>Install</button>
+        ) : install ? (
+          <button type="button" className={rowAction} aria-expanded={log || install.status === "failed"} disabled={install.status === "failed"} onClick={() => setLog((show) => !show)}>{log ? "Hide log" : "Show log"}</button>
+        ) : <span className="w-[72px] shrink-0" />}
+      </div>
+      {running && !log && <div className="onb-bar absolute inset-x-0 bottom-0 h-0.5 overflow-hidden bg-line" role="progressbar" aria-label={`Installing ${f.name}`}><i /></div>}
+      {!installed && install && (log || install.status === "failed") && <InstallCard row={row} install={install} openUrl={setup.openUrl} onRetry={onInstallAgain} onSkip={() => {
+        setLog(false);
+        onSkip();
+      }} />}
+      {installed && open && <ToolSetup {...setup} row={row} onActive={updateActive} />}
+    </section>
   );
 }
 
@@ -318,7 +354,7 @@ function InstallCard({ row, install, openUrl, onRetry, onSkip }: { row: Provider
       testId={`onb-install-${row.provider}`}
       title={
         <>
-          <Mark provider={row.provider} name={f.name} />
+          <BrandMark name={row.provider} />
           <span className="font-semibold">{f.name}</span>
           <span className="text-sm text-ink-3">{f.maker}'s installer</span>
         </>
@@ -359,757 +395,257 @@ function InstallCard({ row, install, openUrl, onRetry, onSkip }: { row: Provider
   );
 }
 
-/* ---- Each provider's own sign-in, in the browser. ---- */
-
-/* Signed in, `check` has read the providers again and the flow moves on by itself. */
-function ProviderSignInStep({ row, rest, already, check, openUrl, onLater, problem }: {
-  /* The providers couldn't be read again (the check's own read): said in place of "still isn't signed in". */
-  problem?: ReactNode;
-  row: ProviderInstalled;
-  /* Who comes next, and who is signed in already. */
-  rest: string[];
-  already: string[];
-  check(): Promise<boolean>;
-  openUrl: OpenUrl;
-  onLater(): void;
-}) {
-  const f = factsOf(row);
-  const { phase, link: tab, start, answer } = useProviderSignIn({ provider: row.provider, check, details: false });
-  const [code, setCode] = useState("");
-  const waiting = phase.kind === "starting" || phase.kind === "waiting" || phase.kind === "checking" || phase.kind === "done";
-  const terminal = "terminal" in phase ? phase.terminal : null;
-  // Under way (but not just signed in), or failed: Try again or Skip for now, never a dead end.
-  const stuck = phase.kind !== "idle" && phase.kind !== "done";
-  return (
-    <Frame
-      step="provider-signin"
-      narrow
-      title={`Sign in to ${f.signin}`}
-      lede={`${f.name}${row.version ? ` ${row.version}` : ""} is ready. It signs you in itself, with ${f.maker}, in your browser, using ${f.account}.`}
-    >
-      <div className="mt-s1 flex flex-wrap items-center gap-s2" data-testid="onb-provider-signin" data-phase={phase.kind}>
-        {waiting ? (
-          <>
-            <span className="inline-flex items-center gap-s1 text-sm" role="status">
-              <Spinner />
-              Waiting for the browser…
-            </span>
-            {tab && (
-              <button type="button" className={`${quiet} ${link}`} onClick={() => void openUrl(tab).catch(() => undefined)}>
-                Open the tab again
-              </button>
-            )}
-          </>
-        ) : phase.kind === "choose" ? (
-          <div className="flex flex-col gap-s1">
-            <p className="text-sm">{phase.question}</p>
-            <div className="flex flex-wrap gap-s1" role="group" aria-label="Sign-in method">
-              {phase.choices.map((c) => (
-                <button key={c.n} type="button" className={button} onClick={() => void answer(phase.terminal, c.n)}>
-                  {c.label}
-                </button>
-              ))}
-            </div>
-          </div>
-        ) : phase.kind === "code" ? (
-          <form
-            className="flex w-full gap-s1"
-            onSubmit={(e) => {
-              e.preventDefault();
-              if (terminal && code.trim()) void answer(terminal, code.trim()).then((sent) => sent && setCode(""));
-            }}
-          >
-            <input className={`${field} w-full font-mono`} aria-label="Code from the browser" placeholder={phase.prompt} value={code} autoFocus onChange={(e) => setCode(e.target.value)} />
-            <button type="submit" className={button} disabled={!code.trim()}>
-              Continue
-            </button>
-          </form>
-        ) : phase.kind === "failed" ? null : (
-          <>
-            <button type="button" className={big} onClick={() => void start()}>
-              Sign in with your browser
-            </button>
-            <button type="button" className={quiet} onClick={onLater}>
-              Do this later
-            </button>
-          </>
-        )}
-        {stuck && (
-          <div className="flex flex-wrap items-center gap-s2">
-            <Escape
-              onRetry={() => {
-                setCode("");
-                void start(true);
-              }}
-              onSkip={onLater}
-            />
-          </div>
-        )}
-      </div>
-      {problem ||
-        (phase.kind === "failed" && (
-          <p className={notice} role="alert">
-            {plain(phase.message)}
-          </p>
-        ))}
-      <p className={fine}>
-        brindle never sees the credentials; {f.name} keeps them where it always does.
-        {stuck && " You can also sign in later, from Settings › Providers."}
-        {rest.length > 0 && ` ${names(rest)} ${rest.length > 1 ? "come" : "comes"} next.`}
-        {already.length > 0 && ` ${names(already)} ${already.length > 1 ? "are" : "is"} signed in already.`}
-      </p>
-    </Frame>
-  );
-}
-
-/* ---- You're ready. ---- */
-
-/* Each provider found, connected only when it is (installed, its method set up and the engine
-   reading it ready); one set up with a key or a cloud but not ready says why, with the fix. */
-function Ready({ client, rows, installed, via, connections, done, methodOf, onConnection, onSetup, onSignIn, onNext }: {
-  client: DaemonClient;
-  rows: ProviderInstalled[];
-  installed: string[];
-  via: Record<string, { method: Method; how: string }>;
-  connections: Record<string, ProviderConnection>;
-  done(row: ProviderInstalled): boolean;
-  /* How it connects: chosen in this flow, else as saved (a resumed first launch has only the saved). */
-  methodOf(row: ProviderInstalled): Method | null;
-  onConnection(provider: string, connection: ProviderConnection): void;
-  /* Back to its section on the cards, to set its key or cloud up again. */
-  onSetup(provider: string): void;
-  onSignIn(provider: string): void;
-  onNext(): void;
-}) {
-  const have = rows.filter(connected);
-  const others = rows.length - have.length;
-  const count = ["", "one", "two", "three"][others] ?? String(others);
-  return (
-    <Frame step="ready" narrow kicker="Ready" title="You're ready">
-      <div className={`${card} flex flex-col divide-y divide-line border-pass`} data-testid="onb-ready">
-        {have.map((r) => {
-          const f = factsOf(r);
-          const signed = signedIn(r);
-          const ok = done(r);
-          const conn = connections[r.provider];
-          const m = methodOf(r);
-          // A key or a cloud, from the saved connection; this flow's own words for it when it has them.
-          const keyed = m === "api_key" || m === "cloud";
-          const how = keyed ? (via[r.provider]?.method === m ? via[r.provider].how : m === "cloud" ? `through ${CLOUD_NAME[conn?.cloud ?? ""] ?? "your cloud"}` : "API key") : undefined;
-          return (
-            <div key={r.provider} className="flex flex-wrap items-center gap-s1 px-s2 py-s1" data-testid={`onb-ready-${r.provider}`} data-connected={ok}>
-              <Tick on={ok} />
-              <Mark provider={r.provider} name={f.name} small />
-              <span className="font-semibold">{f.name}</span>
-              {r.version && <span className={`${mono} text-ink-3`}>{r.version}</span>}
-              <span className="flex-1" />
-              <span className={fine}>
-                {how && ok ? (
-                  `connected ${how.startsWith("through") ? how : `by ${how}`} · ${installed.includes(r.provider) ? `installed by ${f.maker}'s installer` : "your own copy"}`
-                ) : keyed ? (
-                  // Not ready: the engine's fix (Renew login, Sign out of ChatGPT, Set key back on the cards), never a subscription sign-in over it.
-                  conn?.ready && !conn.ready.ok ? (
-                    <ReadyNote client={client} connection={conn} onSetKey={() => onSetup(r.provider)} onChanged={(c) => onConnection(r.provider, c)} />
-                  ) : (
-                    <button type="button" className={link} onClick={() => onSetup(r.provider)}>
-                      Finish setting it up
-                    </button>
-                  )
-                ) : signed ? (
-                  `signed in · ${installed.includes(r.provider) ? `installed by ${f.maker}'s installer` : "your own copy"}, it keeps itself updated`
-                ) : (
-                  <>
-                    {r.signed_in === null ? "sign-in not confirmed" : "not signed in yet"} ·{" "}
-                    <button type="button" className={link} onClick={() => onSignIn(r.provider)}>
-                      Sign in
-                    </button>
-                  </>
-                )}
-              </span>
-            </div>
-          );
-        })}
-      </div>
-      <div>
-        <button type="button" className={big} onClick={onNext}>
-          Continue
-        </button>
-      </div>
-      <p className={fine}>
-        From now on your providers live in Settings › Providers: where each one is and its sign-in
-        {others > 0 ? `, and the other ${count} whenever you want ${others === 1 ? "it" : "them"}` : ""}.
-      </p>
-    </Frame>
-  );
-}
-
-/* ---- Permissions: how much the agents do on their own (design/setup-presets.html). ---- */
-
-interface PresetCopy {
-  preset: PermissionPreset;
-  name: string;
-  who: string;
-  runs: string;
-  asks: string;
-  blocked: string;
-  /* Of 4: how many bars of the interruptions meter are lit. */
-  bars: number;
-  often: string;
-  note: string;
-}
-
-const PRESETS: PresetCopy[] = [
-  {
-    preset: "autonomous",
-    name: "Autonomous",
-    who: "Agents work start to finish without stopping. Best for most people: you review the result, not every step.",
-    runs: "Anything no rule covers: reading, writing and editing files, running commands, fetching, pushing to work branches",
-    asks: "Pushing into your default branch (remembered answers can last), pushing into release/* (every time)",
-    blocked: "Force pushes, deleting the root or home folder, reading credential files (~/.ssh, ~/.aws, .env)",
-    bars: 1,
-    often: "rarely",
-    note: "With Autonomous, brindle also groups similar requests (for example every push into your default branch) so one answer covers them all.",
-  },
-  {
-    preset: "permissive",
-    name: "Permissive",
-    who: "Files in the worktree and everyday tools run freely; other requests ask, and you can remember the answer.",
-    runs: "Reading tracked files, reading, writing and editing files in the worktree, everyday dev tools (npm, uv, pytest, docker, gh...), checks, read-only commands",
-    asks: "Other commands, files outside the worktree, pushes, web and connected tools; pushing into release/* every time",
-    blocked: "Force pushes, deleting the root or home folder, reading credential files",
-    bars: 2,
-    often: "sometimes",
-    note: "Permissive asks for other commands, files outside the worktree and pushes. Remembered answers stop repeat questions.",
-  },
-  {
-    preset: "standard",
-    name: "Standard",
-    who: "Agents read and run everyday tools freely but ask before writing or editing files directly. Good while you're getting to know brindle.",
-    runs: "Reading tracked files, everyday dev tools (npm, uv, pytest, docker, gh...; these can change files), checks",
-    asks: "Direct file writes and edits, other commands, pushes, web and tool access; pushing into release/* every time",
-    blocked: "Force pushes, deleting the root or home folder, reading credential files",
-    bars: 3,
-    often: "often",
-    note: "Standard pauses agents often. If they stall, switch to Autonomous in Settings → Permissions, or allow the noisiest rules there.",
-  },
-  {
-    preset: "secure",
-    name: "Secure",
-    who: "For sensitive code: almost everything asks, approvals last at most 15 minutes, and anything no rule covers is denied.",
-    runs: "Reading tracked files",
-    asks: "Every write, edit, command, fetch and push (remembered for at most 15 minutes); pushing into release/* every time",
-    blocked: "Force pushes, deleting the root or home folder, credential files, anything no rule covers",
-    bars: 4,
-    often: "constantly",
-    note: "Secure pauses agents on almost every step and denies anything no rule covers. Expect to approve requests often.",
-  },
-];
-
-function PresetCard({ copy, on, disabled, buttonRef, onPick, onKey }: { copy: PresetCopy; on: boolean; disabled: boolean; buttonRef(el: HTMLButtonElement | null): void; onPick(): void; onKey(e: KeyboardEvent<HTMLButtonElement>): void }) {
-  return (
-    <button
-      ref={buttonRef}
-      type="button"
-      role="radio"
-      aria-checked={on}
-      disabled={disabled}
-      tabIndex={on ? 0 : -1}
-      data-testid={`onb-preset-${copy.preset}`}
-      className={`${card} flex flex-col items-stretch gap-s1 p-s2 text-left aria-checked:border-pass aria-checked:bg-here`}
-      onClick={onPick}
-      onKeyDown={onKey}
-    >
-      <span className="flex items-center gap-s1">
-        <span aria-hidden className={`size-[18px] shrink-0 rounded-full border-2 ${on ? "border-pass bg-pass shadow-[inset_0_0_0_4px_var(--surface)]" : "border-line-strong"}`} />
-        <span className="text-base font-semibold">{copy.name}</span>
-        {copy.preset === "autonomous" && <span className="ml-auto rounded-sm bg-surface-2 px-1.5 py-0.5 text-[10px] font-semibold tracking-wide text-ink">RECOMMENDED</span>}
-      </span>
-      <span className="text-[13px] text-ink-2">{copy.who}</span>
-      <span className="grid gap-1 border-t border-line pt-s1 text-[13px]">
-        {(
-          [
-            ["Runs on its own", copy.runs, "text-pass"],
-            ["Asks you", copy.asks, "text-ink"],
-            ["Blocked", copy.blocked, "text-fail"],
-          ] as const
-        ).map(([k, v, tone]) => (
-          <span key={k} className="grid grid-cols-[96px_1fr] gap-s1">
-            <span className={`pt-0.5 text-[11px] font-semibold uppercase tracking-wide ${tone}`}>{k}</span>
-            <span className="text-ink-2">{v}</span>
-          </span>
-        ))}
-      </span>
-      <span className="flex items-center gap-s1 text-xs text-ink-3">
-        Interruptions
-        <span aria-hidden className="flex gap-[3px]">
-          {[1, 2, 3, 4].map((n) => (
-            <i key={n} className={`h-1.5 w-3.5 rounded-sm ${n <= copy.bars ? "bg-fail" : "bg-line-strong"}`} />
-          ))}
-        </span>
-        {copy.often}
-      </span>
-    </button>
-  );
-}
-
-/* Continue applies the choice (PUT /permissions/preset); Skip for now keeps the
-   existing policy. Read it before offering a choice so CLI settings are respected. */
-export function Permissions({ client, onNext }: { client: DaemonClient; onNext(): void }) {
-  const [choice, setChoice] = useState<PermissionPreset | null>(null);
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<string | null>(null);
-  const refs = useRef<Record<string, HTMLButtonElement | null>>({});
-  const copy = PRESETS.find((p) => p.preset === choice) ?? PRESETS[0];
-
-  useEffect(() => {
-    let live = true;
-    client.permissions().then(
-      (policy) => {
-        if (live) setChoice(PRESETS.find((p) => p.preset === policy.preset)?.preset ?? "autonomous");
-      },
-      () => {
-        if (live) onNext();
-      },
-    );
-    return () => {
-      live = false;
-    };
-    // The destination belongs to this visit; changing it must not restart the read.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [client]);
-
-  const move = (from: number, step: number) => {
-    const next = PRESETS[(from + step + PRESETS.length) % PRESETS.length];
-    setChoice(next.preset);
-    refs.current[next.preset]?.focus();
-  };
-  const apply = async () => {
-    if (choice === null) return;
-    setBusy(true);
-    setError(null);
-    try {
-      await client.setPermissionPreset(choice);
-      onNext();
-    } catch (e) {
-      setError(plain(e instanceof Error ? e.message : String(e)));
-      setBusy(false);
-    }
-  };
-
-  if (choice === null) return <Starting />;
-  return (
-    <Frame step="permissions" kicker="Permissions" title="How much should your agents do on their own?" lede="Agents stop and wait whenever they need your permission. Pick how often that happens. You can change this, and edit or remove any rule it adds, in Settings → Permissions.">
-      <div className="mt-s1 grid gap-s2 sm:grid-cols-2" role="radiogroup" aria-label="Permission preset">
-        {PRESETS.map((p, i) => (
-          <PresetCard
-            key={p.preset}
-            copy={p}
-            on={p.preset === choice}
-            disabled={busy}
-            buttonRef={(el) => void (refs.current[p.preset] = el)}
-            onPick={() => setChoice(p.preset)}
-            onKey={(e) => {
-              const d = ({ ArrowRight: 1, ArrowDown: 1, ArrowLeft: -1, ArrowUp: -1 } as Record<string, number>)[e.key];
-              if (!d) return;
-              e.preventDefault();
-              move(i, d);
-            }}
-          />
-        ))}
-      </div>
-      <p className="flex items-start gap-s1 rounded-md bg-canvas-2 px-s2 py-s1 text-[13px] text-ink-2" data-testid="onb-preset-note">
-        <span aria-hidden className="text-ink">◇</span>
-        {copy.note}
-      </p>
-      {error && (
-        <p className={notice} role="alert">
-          Couldn't apply {copy.name}: {error}
-        </p>
-      )}
-      <div className="flex flex-wrap items-center gap-s2">
-        <span className={`${fine} min-w-0 flex-1`}>Nothing is locked in. Every rule a preset adds can be edited or removed later.</span>
-        <button type="button" className={quiet} disabled={busy} onClick={onNext}>
-          Skip for now
-        </button>
-        <button type="button" className={big} disabled={busy} onClick={() => void apply()}>
-          Continue with {copy.name}
-        </button>
-      </div>
-    </Frame>
-  );
-}
-
 /* ---- The flow. ---- */
 
 export function Onboarding({ client, providers, openUrl, pickFolder, onDone }: OnboardingProps) {
   const [step, setStep] = useState<Step>("loading");
-  const [rows, setRows] = useState<ProviderInstalled[]>(providers);
-  /* The missing CLIs picked to install. */
-  const [picks, setPicks] = useState<string[]>([]);
-  /* Sign-ins put off with "Do this later" in this flow. */
-  const [later, setLater] = useState<string[]>([]);
-  /* How each provider connects, as chosen on its card. */
-  const [methods, setMethods] = useState<Record<string, Method>>({});
-  /* Each provider's connection as the engine reads it (its method, clouds and readiness), read with the rows. */
+  const [rows, setRows] = useState(providers);
+  const [picks, setPicks] = useState(() => providers.filter(connected).map((r) => r.provider));
+  const [open, setOpen] = useState<string[]>([]);
+  const [skipped, setSkipped] = useState<string[]>([]);
+  const [active, setActive] = useState<Record<string, boolean>>({});
   const [connections, setConnections] = useState<Record<string, ProviderConnection>>({});
-  /* Per provider, bumped by each write: a read that started before one doesn't overwrite what it answered. */
-  const writes = useRef<Record<string, number>>({});
-  const putConnection = (provider: string, c: ProviderConnection) => {
-    writes.current[provider] = (writes.current[provider] ?? 0) + 1;
-    setConnections((all) => ({ ...all, [provider]: c }));
-  };
-  const loadConnections = useCallback(
-    (list: ProviderInstalled[]) => {
-      for (const r of list) {
-        const at = writes.current[r.provider] ?? 0;
-        client.providerConnection(r.provider).then(
-          (c) => (writes.current[r.provider] ?? 0) === at && setConnections((all) => ({ ...all, [r.provider]: c })),
-          () => undefined,
-        );
-      }
-    },
-    [client],
-  );
-  /* Set up on its card by a key or a cloud ("API key ending k7Qa"), for the method chosen then: a different method undoes it. */
-  const [via, setVia] = useState<Record<string, { method: Method; how: string }>>({});
-  const forgetVia = (provider: string) => setVia(({ [provider]: _, ...rest }) => rest);
-  /* Saving a choice failed, per provider: why. */
+  // A browser login can finish after leaving this step. If the user explicitly
+  // starts another, replace the earlier terminal so it uses the current method.
+  const startedLogins = useRef(new Set<string>());
   const [errors, setErrors] = useState<Record<string, string>>({});
-  /* The keys as GET /config reads them, for the API key fields. */
   const [keys, setKeys] = useState<KeyInfo[] | null>(null);
-  const keyStored = (provider: string) => !!keys?.some((k) => k.set && (PROVIDER_KEYS[provider] ?? []).includes(k.name));
-  /* The method shown: the one chosen here, else the saved one. Left to auto, a found CLI
-     signs in with its own login unless a key it reads is stored: then nothing is claimed. */
-  const methodOf = (row: ProviderInstalled): Method | null => {
-    const saved = connections[row.provider]?.method;
-    if (methods[row.provider]) return methods[row.provider];
-    if (saved === "sign_in" || saved === "api_key" || saved === "cloud") return saved;
-    return connected(row) && !keyStored(row.provider) ? "sign_in" : null;
-  };
-  /* Connected for good: installed, the current method set up (its own sign-in, or a key or a
-     cloud done here or saved before), and the engine reading it ready to launch. */
-  const done = (row: ProviderInstalled): boolean => {
-    const m = methodOf(row);
-    const c = connections[row.provider];
-    if (!connected(row) || !m) return false;
-    const set = m === "sign_in" ? signedIn(row) : via[row.provider]?.method === m || (c?.method === m && !!c.ready?.ok);
-    return set && (c?.ready ? c.ready.ok : true);
-  };
-
-  /* The providers read again failed: the step stays where it is and says so, with Retry. */
+  const [level, setLevel] = useState<string>();
   const [refreshError, setRefreshError] = useState<string | null>(null);
+  const reads = useRef(0);
+  const applied = useRef<{ at: number; rows: ProviderInstalled[] | null }>({ at: 0, rows: providers });
+  const connectionReads = useRef<Record<string, number>>({});
+
+  const putConnection = (provider: string, connection: ProviderConnection) => {
+    connectionReads.current[provider] = (connectionReads.current[provider] ?? 0) + 1;
+    setConnections((all) => ({ ...all, [provider]: connection }));
+  };
   const reload = useCallback(async () => {
+    const at = ++reads.current;
     try {
       const got = await client.providersInstalled();
-      setRows(got);
-      setRefreshError(null);
-      // An install or a sign-in changes whether each is ready: their connections are read again too.
-      loadConnections(got);
-      return got;
+      if (at >= applied.current.at) {
+        applied.current = { at, rows: got };
+        setRows(got);
+        setRefreshError(null);
+        for (const { provider } of got) {
+          const read = (connectionReads.current[provider] ?? 0) + 1;
+          connectionReads.current[provider] = read;
+          void client.providerConnection(provider).then(
+            (c) => { if (connectionReads.current[provider] === read) setConnections((all) => ({ ...all, [provider]: c })); },
+            () => undefined,
+          );
+        }
+      }
+      return applied.current.rows;
     } catch (e) {
-      setRefreshError(plain(e instanceof Error ? e.message : String(e)));
+      if (at >= applied.current.at) {
+        applied.current = { at, rows: null };
+        setRefreshError(plain(e instanceof Error ? e.message : String(e)));
+      }
       throw e;
     }
-  }, [client, loadConnections]);
-  const refreshProblem = refreshError && (
-    <div className={`${notice} flex flex-wrap items-center gap-s2`} role="alert" data-testid="onb-refresh-failed">
-      <span className="min-w-0 flex-1">Couldn't read your providers again: {refreshError}</span>
-      <button type="button" className={button} onClick={() => void reload().catch(() => undefined)}>
-        Retry
-      </button>
-    </div>
-  );
+  }, [client]);
 
-  // After brindle's sign-in, the cards: a CLI already on this Mac shows there as found.
   const afterSignIn = useCallback(() => setStep("connect"), []);
-
-  // Where the person is: signed in to brindle already (App's sign-in gate saw to it), or not.
-  // A failed read goes on: the gate read the account a moment ago.
   useEffect(() => {
     let live = true;
     client.account().then(
       (a) => live && (a.signed_in ? afterSignIn() : setStep("signin")),
       () => live && afterSignIn(),
     );
-    return () => {
-      live = false;
-    };
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [client]);
+    return () => { live = false; };
+  }, [client, afterSignIn]);
 
-  // The cards read what's on this Mac afresh, and the keys stored or in the shell.
   useEffect(() => {
+    if (step === "connect" || step === "provider-signin") void reload().catch(() => undefined);
     if (step !== "connect") return;
-    void reload().catch(() => undefined);
-    client.config().then(
-      (c) => setKeys(c.keys),
-      () => setKeys([]),
-    );
+    client.config().then((c) => setKeys(c.keys), () => setKeys([]));
   }, [step, reload, client]);
 
-  /* Each provider's connection writes in flight (components/ProviderConnect Lock): a key save,
-     a cloud route, an explicit Sign in. Kept here, not in the forms, so a form leaving never frees one. */
-  const [writing, setWriting] = useState<Record<string, number>>({});
+  // A provider's route or key write owns its row until the daemon answers.
+  const writing = useRef<Record<string, number>>({});
+  const [busyRows, setBusyRows] = useState<string[]>([]);
   const lockOf = (p: string): Lock => ({
-    busy: (writing[p] ?? 0) > 0,
+    busy: (writing.current[p] ?? 0) > 0,
     run: async <T,>(work: () => Promise<T>): Promise<T> => {
-      setWriting((w) => ({ ...w, [p]: (w[p] ?? 0) + 1 }));
+      writing.current[p] = (writing.current[p] ?? 0) + 1;
+      setBusyRows(Object.keys(writing.current));
       try {
         return await work();
       } finally {
-        setWriting((w) => ({ ...w, [p]: (w[p] ?? 1) - 1 }));
+        if (--writing.current[p] === 0) delete writing.current[p];
+        setBusyRows(Object.keys(writing.current));
       }
     },
   });
-  const choose = async (row: ProviderInstalled, method: Method) => {
-    const p = row.provider;
+  const choose = async (p: string, method: Method) => {
     const lock = lockOf(p);
     if (lock.busy) return false;
-    // The section worked in stays open, whatever becomes connected.
-    setOpen(p);
     setErrors(({ [p]: _, ...rest }) => rest);
-    // An explicit Sign in is saved, even over auto: a key stored or exported would bill otherwise.
-    // It holds the provider's lock until it answers, so no other choice can land before it.
+    // An explicit browser login must take precedence over keys in auto mode.
     if (method === "sign_in" && connections[p]?.method !== "sign_in") {
-      const got = await lock.run(() => client.setProviderConnection(p, { method: "sign_in" }).then((c) => ({ c }), (e: unknown) => ({ e })));
-      if ("e" in got) {
-        setErrors((all) => ({ ...all, [p]: plain(got.e instanceof Error ? got.e.message : String(got.e)) }));
+      try {
+        putConnection(p, await lock.run(() => client.setProviderConnection(p, { method: "sign_in" })));
+      } catch (e) {
+        setErrors((all) => ({ ...all, [p]: plain(e instanceof Error ? e.message : String(e)) }));
         return false;
       }
-      putConnection(p, got.c);
     }
-    setMethods((m) => ({ ...m, [p]: method }));
-    if (via[p]?.method !== method) forgetVia(p);
-    if (!connected(row)) setPicks((all) => (all.includes(p) ? all : [...all, p]));
     return true;
   };
-  /* A provider with a write in flight: its section stays open and the flow can't move on until it answers. */
-  const writingTo = rows.find((r) => (writing[r.provider] ?? 0) > 0)?.provider ?? null;
-  /* The open section: one writing, else the one Choose opened, else the first not yet connected. */
-  const [open, setOpen] = useState<string | null>(null);
-  const opened = writingTo ?? open ?? rows.find((r) => !done(r))?.provider ?? null;
-
-  const order = rows.map((r) => r.provider);
-  const queue = order.filter((p) => picks.includes(p));
-  const { installs, start, forget } = useInstalls(client, () => void reload().catch(() => undefined));
-  const installed = Object.entries(installs)
-    .filter(([, i]) => i.status === "done")
-    .map(([p]) => p);
-
-  // The installs run one after another: the next starts once nothing runs or waits on a retry.
-  useEffect(() => {
-    if (step !== "install") return;
-    if (queue.some((p) => installs[p] && installs[p].status !== "done")) return;
-    const next = queue.find((p) => !installs[p]);
-    if (next) void start(next);
-  }, [step, queue, installs, start]);
-
-  const skip = (provider: string) => {
-    forget(provider);
-    const rest = picks.filter((p) => p !== provider);
-    setPicks(rest);
-    if (rest.length === 0 && !rows.some(connected)) setStep("connect");
+  const methodOf = (p: string): Method | null => {
+    const saved = connections[p]?.method;
+    return saved === "sign_in" || saved === "api_key" || saved === "cloud" ? saved : null;
   };
-
-  // A provider confirmed connected and signed in, or installed and ready on a key or a cloud: the first launch is done for good, whatever happens after.
-  const finished = onboarded(rows) || rows.some(done);
+  const ready = (row: ProviderInstalled) => {
+    if (!connected(row)) return false;
+    const c = connections[row.provider];
+    const method = methodOf(row.provider);
+    if (method === "api_key" || method === "cloud") return c?.method === method && c.ready?.ok === true;
+    // A usable automatic or organization-managed route counts for setup.
+    // Only the Google panel requires readiness on an explicit sign-in route.
+    if (row.provider === "antigravity" && (c?.method === "auto" || c?.method === "org")) {
+      return signedIn(row) && c.ready?.ok === true;
+    }
+    return browserSignInReady(row, c);
+  };
+  const checkSignIn = async (provider: string) => {
+    // A rejected Google connection stays pending even if the install probe sees a key.
+    const connection = provider === "antigravity" ? await client.providerConnection(provider) : undefined;
+    const current = (await reload())?.find((row) => row.provider === provider);
+    return !!current && browserSignInReady(current, connection);
+  };
+  const finished = rows.some(ready);
   useEffect(() => {
     if (finished) markOnboarded();
   }, [finished]);
 
-  // The browser sign-ins still to do: a provider set up with a key or a cloud has none.
-  const signInFirst = (r: ProviderInstalled) => {
-    const m = methodOf(r);
-    return m === "sign_in" || (m === null && !connections[r.provider]?.ready?.ok);
-  };
-  // eslint-disable-next-line react-hooks/exhaustive-deps
-  const pending = useMemo(() => rows.filter((r) => unsigned(r) && !later.includes(r.provider) && signInFirst(r)), [rows, later, methods, connections, keys]);
+  const { installs, start, forget } = useInstalls(client, () => void reload().catch(() => undefined));
+  const selected = rows.filter((row) => picks.includes(row.provider));
+  const queue = selected.filter((row) => !connected(row) && !skipped.includes(row.provider));
+  // The daemon runs the makers' installers in order, while sign-in has its own terminal.
   useEffect(() => {
-    if (step === "provider-signin" && pending.length === 0) setStep("ready");
-  }, [step, pending.length]);
+    if (step !== "provider-signin" || Object.values(installs).some((i) => i.status === "running" || i.status === "starting") ||
+        queue.some((r) => installs[r.provider]?.status === "failed")) return;
+    const next = queue.find((r) => !installs[r.provider]);
+    if (next) void start(next.provider);
+  }, [step, queue, installs, start]);
 
-  const checkSignedIn = useCallback(
-    (provider: string) => async () => {
-      const got = await reload();
-      return got.find((r) => r.provider === provider)?.signed_in === true;
-    },
-    [reload],
-  );
-
-  const label = (p: string) => factsOf(rows.find((r) => r.provider === p) ?? { provider: p, name: p }).name;
-
-  // The project picked: the app's repo list reads it before the app opens on it (no event says a repo was added).
+  const updateActive = useCallback((provider: string, value: boolean) => {
+    setActive((all) => !!all[provider] === value ? all : { ...all, [provider]: value });
+  }, []);
   const { reload: reloadRepos } = useSessions();
   const picked = async (repo: string) => {
     await reloadRepos().catch(() => undefined);
     onDone({ screen: "new", repo });
   };
+  const refreshProblem = refreshError && <div className={notice} role="alert" data-testid="onb-refresh-failed">
+    Couldn't read your tools again: {refreshError}{" "}
+    <button type="button" className={button} onClick={() => void reload().catch(() => undefined)}>Retry</button>
+  </div>;
+  const go = (label: string, action: () => void, disabled = false, primary = true) => <button type="button" className={`${primary ? mainTone : button} h-8 w-[156px] justify-center px-2 sm:w-[176px]`} onClick={action} disabled={disabled}>{label}</button>;
+  const results = [
+    selected.length > 1 ? `${selected.length} tools` : selected[0] && factsOf(selected[0]).name,
+    { text: `${selected.filter(ready).length} of ${selected.length} ready`, open: !selected.some(ready) },
+    level,
+  ];
 
   switch (step) {
     case "loading":
-      // The gate's Starting screen, a moment longer.
       return <Starting />;
     case "signin":
       return <BrindleSignIn client={client} openUrl={openUrl} onSignedIn={afterSignIn} />;
     case "connect": {
-      const found = rows.filter(connected);
+      const installLabel = queue.length === 1 ? factsOf(queue[0]).name : `${queue.length} tools`;
       return (
-        <Frame
-          step="connect"
-          title="Connect your AI providers"
-          lede="Pick how brindle reaches each model. You can use more than one, and change it later in Settings."
-        >
-          <div className="mt-s1 flex flex-col">
-            {rows.map((r) => (
-              <ProviderCard
-                key={r.provider}
-                client={client}
-                row={r}
-                picked={picks.includes(r.provider)}
-                installed={installed.includes(r.provider)}
-                method={methodOf(r)}
-                connection={connections[r.provider] ?? null}
-                open={opened === r.provider}
-                error={errors[r.provider] ?? null}
-                keys={keys}
-                openUrl={openUrl}
-                lock={lockOf(r.provider)}
-                onOpen={() => setOpen(r.provider)}
-                onMethod={(m) => void choose(r, m)}
-                onUndo={() => {
-                  setPicks((all) => all.filter((p) => p !== r.provider));
-                  setMethods(({ [r.provider]: _, ...rest }) => rest);
-                  forgetVia(r.provider);
-                }}
-                onConnected={(method, how, c) => {
-                  setVia((v) => ({ ...v, [r.provider]: { method, how } }));
-                  if (c) putConnection(r.provider, c);
-                }}
-              />
-            ))}
-          </div>
-          {refreshProblem}
-          <div className="mt-s1 flex flex-wrap items-center gap-s2">
-            <button type="button" className={big} disabled={(queue.length === 0 && found.length === 0) || !!refreshError || !!writingTo} onClick={() => setStep("install")}>
-              {queue.length ? `Connect ${names(queue.map(label))}` : found.length ? `Continue with ${names(found.map((r) => factsOf(r).name))}` : "Connect"}
-            </button>
-            <p className={`${fine} min-w-0 flex-1`}>
-              {queue.length
-                ? "Each runs its maker's official installer, unchanged. Installing accepts that maker's own terms with the maker; brindle isn't a party to them."
-                : found.length
-                  ? "brindle uses what it found where it is, and doesn't touch it. You can add the others any time in Settings › Providers."
-                  : "Pick at least one to go on. You can add the others any time in Settings › Providers."}
-            </p>
-          </div>
-        </Frame>
-      );
-    }
-    case "install": {
-      const shown = rows.filter((r) => queue.includes(r.provider) || connected(r));
-      const done = queue.every((p) => installs[p]?.status === "done");
-      const list = names(shown.map((r) => factsOf(r).name));
-      return (
-        <Frame
-          step="install"
-          title={done ? `${list} ${shown.length > 1 ? "are" : "is"} connected` : `Connecting ${list}`}
-          lede={done ? "Each sits where its installer put it, or stays yours where it is. Next, each one's own sign-in." : "This runs on its own: each maker's installer, as it is."}
-        >
-          {shown.map((r) => {
-            const f = factsOf(r);
-            const i = installs[r.provider];
-            if (i?.status === "done") return <Line key={r.provider} row={r} ok note={<>Installed by {f.maker}'s installer{r.path && <> at <span className={mono}>{r.path}</span></>}.</>} />;
-            if (!queue.includes(r.provider))
+        <Frame step="connect" title="Choose your coding tools" lede="brindle runs them for you. You can add others later in Settings."
+          footerNote={!selected.length ? "Pick at least one." : undefined}
+          footer={go(queue.length ? `Install ${installLabel}` : "Continue", () => {
+            const first = selected.find((r) => connected(r) && !ready(r));
+            if (first) setOpen((all) => all.includes(first.provider) ? all : [...all, first.provider]);
+            setStep("provider-signin");
+          }, !selected.length || !!refreshError)}>
+          <div className="@container mt-6 divide-y divide-line border-y border-line">
+            {rows.map((r) => {
+              const f = factsOf(r);
+              const on = picks.includes(r.provider);
+              const here = connected(r);
               return (
-                <Line
-                  key={r.provider}
-                  row={r}
-                  ok
-                  note={
-                    <>
-                      Found at <span className={mono}>{r.path}</span>; it updates itself, brindle doesn't touch it.
-                    </>
-                  }
-                />
+                <button key={r.provider} type="button" role="checkbox" aria-checked={on} className={`group ${toolLine} w-full text-left focus-visible:outline-2`}
+                  onClick={() => {
+                    setPicks((all) => all.includes(r.provider) ? all.filter((p) => p !== r.provider) : [...all, r.provider]);
+                    setSkipped((all) => all.filter((p) => p !== r.provider));
+                  }}>
+                  <span aria-hidden className={`grid size-4 shrink-0 place-items-center rounded-[3px] border text-[11px] font-bold ${on ? "border-ink bg-ink text-canvas" : "border-line-strong text-transparent group-hover:border-ink-3"}`}>✓</span>
+                  <BrandMark name={r.provider} />
+                  <span className={`w-[120px] shrink-0 whitespace-nowrap font-medium ${on ? "" : "text-ink-2"}`}>{f.name}</span>
+                  {/* The description shows whole or not at all. */}
+                  <span className="hidden min-w-0 flex-1 truncate text-[13px] text-ink-3 @min-[600px]:block">{TOOL_DESCRIPTION[r.provider] ?? f.blurb}</span>
+                  {/* As wide as the main button below, so its words start where the button does. */}
+                  <span className={`ml-auto grid w-[156px] shrink-0 grid-cols-[12px_auto] items-baseline justify-start gap-x-1.5 whitespace-nowrap text-xs font-medium sm:w-[176px] ${here ? "text-pass" : on ? "text-ink-2" : "text-ink-3"}`} title={r.path ?? undefined}>
+                    <span aria-hidden className="text-center">{here && "✓"}</span>
+                    <span>{here ? `On this ${machine()}` : on ? "Will install" : "Not installed"}</span>
+                  </span>
+                </button>
               );
-            if (!i) return <Line key={r.provider} row={r} ok={false} note="Waiting · installs next" />;
-            return <InstallCard key={r.provider} row={r} install={i} openUrl={openUrl} onRetry={() => void start(r.provider)} onSkip={() => skip(r.provider)} />;
-          })}
+            })}
+          </div>
+          {queue.length > 0 && <p className="mt-3 text-xs text-ink-3">brindle runs each maker’s own installer. Installing accepts the maker’s terms.{" "}
+            {queue.map(factsOf).filter((f) => f.license.url).map((f) => <button key={f.name} type="button" className="mr-s1 text-ink-2 underline decoration-line-strong underline-offset-[3px] hover:text-ink" onClick={() => void openUrl(f.license.url).catch(() => undefined)}>{f.license.label}</button>)}
+          </p>}
           {refreshProblem}
-          {/* On only with the providers as the engine reads them now: a failed read stays here, with Retry. */}
-          {done && !refreshError && (
-            <div>
-              <button
-                type="button"
-                className={big}
-                onClick={() =>
-                  void reload().then(
-                    () => setStep("provider-signin"),
-                    () => undefined,
-                  )
-                }
-              >
-                Continue
-              </button>
-            </div>
-          )}
         </Frame>
       );
     }
     case "provider-signin": {
-      const row = pending[0];
-      if (!row) return null;
-      const already = rows.filter(signedIn).map((r) => factsOf(r).name);
+      const count = selected.filter(ready).length;
+      const hasInstalled = selected.some(connected);
+      const installing = queue.length > 0 || selected.some((r) => installs[r.provider]?.status === "running" || installs[r.provider]?.status === "starting");
+      const held = busyRows.length > 0;
+      const back = !held ? () => setStep("connect") : undefined;
+      // The tool opened last has the main button; until it is ready, the footer's steps back.
+      const lead = open.filter((p) => selected.some((r) => r.provider === p && connected(r))).at(-1);
+      const leadPending = selected.some((r) => r.provider === lead && !ready(r));
+      const later = hasInstalled && !count && !installing;
       return (
-        <ProviderSignInStep
-          key={row.provider}
-          row={row}
-          rest={pending.slice(1).map((r) => factsOf(r).name)}
-          already={already}
-          check={checkSignedIn(row.provider)}
-          openUrl={openUrl}
-          onLater={() => setLater((l) => [...l, row.provider])}
-          problem={refreshProblem}
-        />
+        <Frame step="provider-signin" title="Sign in to your tools" lede="With browser sign-in, brindle never sees your password."
+          count={`${count} of ${selected.length} ready`} results={results} onBack={back}
+          footerNote={installing ? "You can sign in to installed tools while this runs." : !hasInstalled ? "Choose a tool to install." : !count ? "Agents can’t run until one tool is signed in. Setup will open again next time." : count < selected.length ? "Finish signing in later in Settings." : undefined}
+          footer={go(!hasInstalled && !installing ? "Choose tools" : later ? "Sign in later" : "Continue",
+            () => setStep(hasInstalled ? "permissions" : "connect"), installing || held || !!refreshError, !later && !leadPending)}>
+          <div className="mt-6 divide-y divide-line border-y border-line">
+            {selected.map((r) => (
+              <ToolRow key={r.provider} row={r} lead={r.provider === lead} isReady={ready(r)} open={open.includes(r.provider)} client={client}
+                install={installs[r.provider]} skipped={skipped.includes(r.provider)}
+                onOpen={() => setOpen((all) => all.includes(r.provider) ? all.filter((p) => p !== r.provider) : [...all, r.provider])}
+                onInstallAgain={() => void start(r.provider)}
+                onInstall={() => setSkipped((all) => all.filter((p) => p !== r.provider))}
+                onSkip={() => {
+                  forget(r.provider);
+                  setSkipped((all) => [...all, r.provider]);
+                }}
+                method={methodOf(r.provider)} connection={connections[r.provider]} error={errors[r.provider]} keys={keys}
+                openUrl={openUrl} lock={lockOf(r.provider)} choose={(method) => choose(r.provider, method)}
+                check={() => checkSignIn(r.provider)}
+                startedBefore={() => {
+                  const had = startedLogins.current.has(r.provider);
+                  startedLogins.current.add(r.provider);
+                  return had;
+                }}
+                onConnection={(c) => putConnection(r.provider, c)} active={!!active[r.provider]} onActive={updateActive} />
+            ))}
+          </div>
+          {refreshProblem}
+        </Frame>
       );
     }
-    case "ready":
-      return (
-        <Ready
-          client={client}
-          rows={rows}
-          installed={installed}
-          via={via}
-          connections={connections}
-          done={done}
-          methodOf={methodOf}
-          onConnection={putConnection}
-          onSetup={(p) => {
-            setOpen(p);
-            setStep("connect");
-          }}
-          onSignIn={(p) => {
-            const row = rows.find((r) => r.provider === p);
-            if (!row) return;
-            // Signing in is choosing Sign in: saved first, then its browser sign-in.
-            void choose(row, "sign_in").then((saved) => {
-              if (!saved) return;
-              setLater((l) => l.filter((x) => x !== p));
-              setStep("provider-signin");
-            });
-          }}
-          onNext={() => setStep("permissions")}
-        />
-      );
     case "permissions":
-      return <Permissions client={client} onNext={() => setStep("project")} />;
+      return <Permissions client={client} results={results} onNext={(applied) => { if (applied) setLevel(applied); setStep("project"); }} onBack={() => setStep("provider-signin")} onTools={() => setStep("connect")} />;
     case "project":
       return (
-        <Frame step="project" kicker="Ready" title="Pick a project" lede={`The folder brindle works in: one on this ${machine()}, or a repository to clone. Your first session starts there.`}>
-          <ProjectPicker client={client} pickFolder={pickFolder} offerGithub openUrl={openUrl} onPicked={(repo) => void picked(repo.repo_root)} />
-          {onMac() && <p className={fine}>
-            macOS may ask for your permission when brindle opens a project: to let its engine, which can appear as python3, into a folder in Documents, Desktop or Downloads, or to install Apple's command line tools for git. brindle can't work in the project without them.
-          </p>}
-        </Frame>
+        <Project client={client} pickFolder={pickFolder} openUrl={openUrl} ready={finished} results={results} onBack={() => setStep("permissions")}
+          onPicked={(repo) => picked(repo.repo_root)} onStarted={(root, repo) => onDone({ screen: "session", root, repo, launched: true })} />
       );
   }
 }

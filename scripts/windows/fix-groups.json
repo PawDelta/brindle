@@ -85,7 +85,6 @@
   "g22": [
    "tests/e2e/test_paid_tiers.py",
    "tests/test_api_key_approval.py",
-   "tests/test_ci_client.py",
    "tests/test_cloud_credential.py",
    "tests/test_daemon_lifecycle_lock.py",
    "tests/test_inbox_team.py",

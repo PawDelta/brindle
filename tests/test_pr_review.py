@@ -1,4 +1,5 @@
 """Review the integrated change from a terminal or supervisor checkout."""
+import sqlite3
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -61,6 +62,17 @@ def supervisor(db, session_workspace, monkeypatch):
     monkeypatch.setenv("BRINDLE_AGENT_ID", "boss")
     _change(session_workspace.path, "feature")
     return session_workspace
+
+
+def test_sandboxed_review_reports_incomplete_when_database_is_private(supervisor, monkeypatch):
+    monkeypatch.chdir(supervisor.path)
+
+    def blocked():
+        raise sqlite3.OperationalError("unable to open database file")
+
+    monkeypatch.setattr(pr_review, "DB", blocked)
+    result = CliRunner().invoke(cli.app, ["review", "pr"])
+    assert result.exit_code == 2 and not isinstance(result.exception, sqlite3.Error)
 
 
 @pytest.mark.variant("A negative verdict in a supervisor checkout must surface findings and still allow submission")

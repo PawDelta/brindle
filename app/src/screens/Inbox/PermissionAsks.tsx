@@ -16,7 +16,7 @@
 import { useCallback, useEffect, useReducer, useRef, useState, type ReactNode } from "react";
 import type { AskDecide, DaemonClient } from "../../api/client";
 import { UNITS, covered, limitsText, minutesText, scopeWithin, splitMinutes, toMinutes, type Unit } from "../../api/permissions";
-import type { AskDecisionDTO, AskGroupDTO, AskResultDTO, InboxItemDTO, OrgControlViewDTO } from "../../api/schema";
+import type { AskDTO, AskDecisionDTO, AskGroupDTO, AskResultDTO, InboxItemDTO, OrgControlViewDTO } from "../../api/schema";
 import { plain } from "../../api/wording";
 import { LoadingButton } from "../../components/LoadingButton";
 import { StateMark } from "../../components/StateMark";
@@ -123,11 +123,13 @@ export interface PermissionAsksProps {
   onDone(): void;
   /* Settings › Permissions, with that rule's editor open (none: the unmatched setting). */
   onOpenRule?(rule?: string): void;
+  sessionName?(root: string): string;
+  onOpenSession?(ask: AskDTO): void;
 }
 
 type Run = (work: () => Promise<string>) => Promise<void>;
 
-export function PermissionAsks({ client, groups, fresh, onDone, onOpenRule }: PermissionAsksProps) {
+export function PermissionAsks({ client, groups, fresh, onDone, onOpenRule, sessionName, onOpenSession }: PermissionAsksProps) {
   const [busy, setBusy] = useState(false);
   const [said, setSaid] = useState<{ text: string; failed?: boolean } | null>(null);
   const inflight = useRef(false);
@@ -156,7 +158,9 @@ export function PermissionAsks({ client, groups, fresh, onDone, onOpenRule }: Pe
         </p>
       )}
       {groups.map((g) => (
-        <AskCard key={g.key} client={client} g={g} groups={groups} isNew={!!fresh && g.items.some((a) => fresh.has(askKey(a)))} busy={busy} run={run} onOpenRule={onOpenRule} />
+        <AskCard key={g.key} client={client} g={g} groups={groups} isNew={!!fresh && g.items.some((a) => fresh.has(askKey(a)))} busy={busy} run={run} onOpenRule={onOpenRule}
+          sessions={[...new Map(g.items.map((ask) => [ask.root_id, ask])).values()].map((ask) => <PermissionSession key={ask.root_id}
+            title={sessionName?.(ask.root_id) ?? `Untitled session · ${ask.root_id.slice(-8)}`} onOpen={onOpenSession && (() => onOpenSession(ask))} />)} />
       ))}
     </section>
   );
@@ -185,7 +189,7 @@ function decided(g: AskGroupDTO, got: AskDecisionDTO, duration: string): string 
 
 /* The one permission card: who asks for what, its chip, why it reached the person, the actions it is
    given, and the details collapsed. */
-export function PermissionCard({ label, source, isNew, id, dataKey, who, what, chip, age, why, note, details, children }: {
+export function PermissionCard({ label, source, isNew, id, dataKey, who, what, chip, age, why, note, details, sessions, children }: {
   label: string;
   source: "hook" | "window";
   /* Not shown on this page before: marked "new" and briefly highlighted. */
@@ -199,6 +203,7 @@ export function PermissionCard({ label, source, isNew, id, dataKey, who, what, c
   why: ReactNode;
   note?: ReactNode;
   details: ReactNode;
+  sessions?: ReactNode;
   children?: ReactNode;
 }) {
   return (
@@ -217,6 +222,7 @@ export function PermissionCard({ label, source, isNew, id, dataKey, who, what, c
         </div>
         <span className="whitespace-nowrap pt-0.5 text-xs text-ink-3">{age}</span>
       </div>
+      {sessions && <div className="flex flex-wrap gap-2 text-xs text-ink-2">{sessions}</div>}
       <p className="flex items-center gap-2 text-[13px] text-ink-2" data-testid="permission-why">
         <StateMark mark="needs" label="Needs you" />
         <span className="text-ink">{why}</span>
@@ -299,7 +305,11 @@ function OrgWhy({ org, blocked }: { org: OrgControlViewDTO; blocked?: boolean })
 }
 
 /* A request brindle's hook holds, with the others like it. */
-function AskCard({ client, g, groups, isNew, busy, run, onOpenRule }: { client: DaemonClient; g: AskGroupDTO; groups: AskGroupDTO[]; isNew: boolean; busy: boolean; run: Run; onOpenRule?(rule?: string): void }) {
+function PermissionSession({ title, onOpen }: { title: string; onOpen?(): void }) {
+  return onOpen ? <button type="button" className={LINK} onClick={onOpen}>{title}</button> : <span>{title}</span>;
+}
+
+function AskCard({ client, g, groups, isNew, busy, run, onOpenRule, sessions }: { client: DaemonClient; g: AskGroupDTO; groups: AskGroupDTO[]; isNew: boolean; busy: boolean; run: Run; onOpenRule?(rule?: string): void; sessions: ReactNode }) {
   const fits = (value: string) => {
     const candidate = g.scopes.find((s) => s.value === value);
     return !!candidate && (candidate.modes != null ? candidate.modes.length > 0 : scopeWithin(candidate, g.limits));
@@ -358,6 +368,7 @@ function AskCard({ client, g, groups, isNew, busy, run, onOpenRule }: { client: 
       isNew={isNew}
       id={`ask-${g.key}`}
       dataKey={g.key}
+      sessions={sessions}
       who={<>{hasRoot && <span className="inline-flex items-center gap-1 align-middle"><BrindleAvatar small />brindle</span>}{hasRoot && names.length > 0 && ", "}{names.join(", ")}</>}
       what={`asks to allow ${subject}`}
       chip={slot?.label ?? null}
@@ -481,7 +492,7 @@ function AskCard({ client, g, groups, isNew, busy, run, onOpenRule }: { client: 
 
 /* A permission /inbox lists as an item of its own: a prompt only the agent's window can take (a note, and the
    way to that window), or a hold brindle's hook has no group for (the provider's own choices). */
-export function PermissionItemCard({ item, isNew, actions, who, isRoot, onGo }: { item: InboxItemDTO; isNew?: boolean; actions: ReturnType<typeof useInboxActions>; who: string; isRoot?: boolean; onGo?(): void }) {
+export function PermissionItemCard({ item, isNew, actions, who, isRoot, onGo, sessionTitle, onOpenSession }: { item: InboxItemDTO; isNew?: boolean; actions: ReturnType<typeof useInboxActions>; who: string; isRoot?: boolean; onGo?(): void; sessionTitle?: string | null; onOpenSession?(): void }) {
   const p = item.permission;
   const line = permissionLine(item);
   const choices = p?.terminal ? [] : (p?.choices ?? []);
@@ -507,6 +518,7 @@ export function PermissionItemCard({ item, isNew, actions, who, isRoot, onGo }: 
       label={`${who} permission`}
       source={window ? "window" : "hook"}
       isNew={isNew}
+      sessions={sessionTitle && <PermissionSession title={sessionTitle} onOpen={onOpenSession} />}
       who={isRoot ? <span className="inline-flex items-center gap-1 align-middle"><BrindleAvatar small />{who}</span> : who}
       what={
         p?.via === "pane" && line.lead ? (

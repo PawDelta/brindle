@@ -1602,10 +1602,6 @@ def propose(db: DB, caller: Agent | None, markdown: str, decisions: Any = None, 
                           " updated_at, owner) VALUES (?,?,?,?,?,?,?,'open',?,?,?)",
                           (vid, root.id, *args[:5], now, now, owner))
             numbered.append(doc_templates.start(c, vid, template, fmt and fmt["naming"]["reference"], now))
-            # The plan now holds the session's tasks: the offer to plan first is settled
-            # (an open one too: the person asked for a plan in their own words).
-            # A plan asked for directly, with no offer before it, settles the goal too, so growing
-            # the goal later never offers to plan what already has a plan.
             settled.append(settle_plan_offer(c, root.id))
         else:
             if revised_from is not None:
@@ -1664,8 +1660,15 @@ def propose(db: DB, caller: Agent | None, markdown: str, decisions: Any = None, 
     return {**p, "kept_inherited": kept_inherited} if kept_inherited else p
 
 
-def settle_plan_offer(c, root_id: str) -> int:
-    """The current goal has a plan, whether proposed here or brought here to build."""
+def settle_plan_offer(c, root_id: str, *, drafted: bool = False) -> int:
+    """The current goal has a plan, whether proposed here or brought here to build.
+    The plan itself replaces the offer to plan first: an open one too (the person asked
+    for a plan in their own words), and with no offer before it, so growing the goal
+    later never offers to plan what already has a plan. ``drafted``: the plan is only
+    an empty draft, which settles an open offer and nothing else."""
+    if drafted:
+        return c.execute("UPDATE goal_doc_requests SET offer=? WHERE root_id=? AND offer LIKE ?",
+                         (OFFER_PLANNED, root_id, OFFER_OPEN + "%")).rowcount
     c.execute("INSERT OR IGNORE INTO goal_doc_requests (root_id, requested) "
               "SELECT root_id, 0 FROM autopilot WHERE root_id=?", (root_id,))
     return c.execute(
@@ -1707,6 +1710,7 @@ def begin(db: DB, root_id: str, asked_at: float | None = None) -> str | None:
         c.execute("INSERT INTO plans (id, root_id, rev, markdown, decisions, split, ask, state, created_at,"
                   " updated_at) VALUES (?,?,0,'','[]','[]',NULL,?,?,?)",
                   (vid, root_id, WRITING, now if asked_at is None else asked_at, now))
+        settle_plan_offer(c, root_id, drafted=True)
         visual_offers._grant(c, root_id, "plan")    # the one revision that fills it
         queued.append(_queue_message(
             c, root_id, f"Planning draft {vid} is open. If the person explicitly asked for a planning document "

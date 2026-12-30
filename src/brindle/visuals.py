@@ -460,6 +460,7 @@ def _publish(db: DB, caller: Agent | None, title: str, html: str, question: str 
         options = [{**o, "goal": ap.goal if ap and ap.goal else None} if o.get("approves") else o
                    for o in options]
     opts = json.dumps(options) if options else None
+    groups = json.dumps(choices) if choices else None
     # The revision is allocated, its page installed and its row written under
     # one write transaction (BEGIN IMMEDIATE serializes writers across
     # processes), so two publishers never pick the same r<n>. A failure
@@ -473,16 +474,32 @@ def _publish(db: DB, caller: Agent | None, title: str, html: str, question: str 
         supervisor = caller.id == root.id
         same = row is not None and row["root_id"] == root.id and row["kind"] == kind
         is_choice = kind == "visual" and bool(options or choices)
+        if question_ref is not None and not is_choice:
+            raise ServiceError("invalid", "question_ref requires a choice visual", 400)
         binding = None
         if question_ref is not None:
-            if not is_choice:
-                raise ServiceError("invalid", "question_ref requires a choice visual", 400)
             binding = autopilot.inbox_question(db, root.id, asked_only=True)
             if (binding is None or question_ref != f"{root.id}:{binding[0]}"
                     or (binding[1] is not None and not supervisor and caller.id != binding[1])):
                 raise ServiceError("conflict", "that question is no longer available to link to this visual", 409)
         elif is_choice and same:
             binding = inbox_question_binding(db, _decode(row))
+        if is_choice and visual_id is None:
+            # Only a decision still waiting for a response can stand in for a repeated publish.
+            occurrence = binding[0] if binding else ""
+            candidates = c.execute(
+                f"{_WITH_INBOX_QUESTION} WHERE v.root_id=? AND v.kind='visual' AND v.by_agent=? AND v.title=?"
+                " AND v.answer IS NULL AND v.dismissed_rev < v.rev"
+                " AND v.question=? AND v.options IS ? AND v.choices IS ? AND COALESCE(b.occurrence, '')=?"
+                " ORDER BY v.created_at DESC, v.id", (root.id, caller.id, title, question, opts, groups, occurrence),
+            )
+            for existing in candidates:
+                try:
+                    previous_page = page_path(ws.repo_root, root.id, existing["id"], existing["rev"]).read_bytes()
+                except FileNotFoundError:
+                    continue
+                if previous_page == data:
+                    return {**_decode(existing), "replayed": True}
         consented = visual_offers.authorize(
             c, root.id, kind, supervisor=supervisor, asked=asked,
             decision=bool(choices or (question and options)), visual_id=visual_id if same else None,
@@ -508,9 +525,14 @@ def _publish(db: DB, caller: Agent | None, title: str, html: str, question: str 
                 c.execute("UPDATE visuals SET title=?, rev=?, question=?, options=?, answer=NULL,"
                           " by_agent=?, consented_by=COALESCE(consented_by, ?), updated_at=? WHERE id=?",
                           (title, rev, question, opts, caller.id, consented_by, now, vid))
+                if kind == "visual":
+                    from brindle.service.inbox import visual_legacy_cutoff_key
+
+                    # A revision published by this engine supersedes any unversioned dismissal.
+                    c.execute("INSERT OR IGNORE INTO inbox_dismissed (key) VALUES (?)", (visual_legacy_cutoff_key(vid),))
             if extra is not None:
                 extra(c, vid, rev)
-            c.execute("UPDATE visuals SET choices=? WHERE id=?", (json.dumps(choices) if choices else None, vid))
+            c.execute("UPDATE visuals SET choices=? WHERE id=?", (groups, vid))
             if is_choice:
                 _store_inbox_binding(db, vid, rev, binding)
             elif same and row["question_occurrence"] is not None:
@@ -791,14 +813,63 @@ def answered_in_chat(c, root_id: str, said_at: float, text: str) -> list:
     return folded
 
 
+def queue_dismissal_notice(db: DB, root_id: str, label: str, *agents_to_tell: str | None) -> list[str]:
+    """Queue the dismissal in the transaction that releases the wait."""
+    from brindle import identity_lock, view
+
+    _unlocked(root_id)
+    text = (f"The person dismissed {label} without answering. "
+            "Approval is still required for any action that depends on their answer.")
+    recipients = []
+    for recipient in dict.fromkeys(db.live_recipient(a) for a in (*agents_to_tell, root_id) if a):
+        agent = db.get_agent(recipient)
+        if agent is None or agent.status == "done" or view.past_worker(agent):
+            continue
+        identity_lock.ensure(agent)
+        db.enqueue(recipient, text, None)
+        recipients.append(recipient)
+    return recipients
+
+
+def flush_dismissal_notices(db: DB, recipients: list[str]) -> None:
+    from brindle import agents
+
+    for recipient in recipients:
+        try:
+            agents.flush(db, recipient)
+        except Exception:  # noqa: BLE001 - already durably queued
+            log.debug("couldn't dispatch dismissal notice to %s", recipient)
+
+
+def dismiss_choice_revision(db: DB, visual: dict) -> list[str] | None:
+    """In the caller's transaction, dismiss a choice and release its matching wait."""
+    from brindle import autopilot
+
+    binding = inbox_question_binding(db, visual)
+    root_id, vid, rev = visual["root_id"], visual["id"], visual["rev"]
+    cur = db.conn.execute("UPDATE visuals SET dismissed_rev=rev, read_rev=MAX(read_rev, rev) "
+                          "WHERE id=? AND rev=? AND answer IS NULL AND dismissed_rev < rev", (vid, rev))
+    if not cur.rowcount:
+        return None
+    asker = binding[1] if binding else None
+    recipients = queue_dismissal_notice(db, root_id, f"visual {vid} (r{rev})", asker, visual["by_agent"])
+    if binding:
+        autopilot.settle_question(db, root_id, binding[0], dismissed=True)
+    return recipients
+
+
+def finish_choice_dismissal(db: DB, visual: dict, recipients: list[str]) -> None:
+    flush_dismissal_notices(db, recipients)
+    bus.publish(db, "visual.dismissed", repo_root=visual["repo_root"], root_id=visual["root_id"], visual=visual["id"],
+                rev=visual["rev"], visual_rev=visual["rev"])
+
+
 def dismiss(db: DB, visual_id: str, rev: Any) -> dict:
     """The person doesn't want to answer the revision on their screen. It
     leaves the Inbox, stays viewable, and the agent is told so it stops
     waiting. Claimed in the row first, so a repeat, or a revision that was
     answered, changes nothing and tells the agent nothing. A newer revision
     asks again."""
-    from brindle import agents
-
     v = get(db, visual_id)
     _unlocked(v["root_id"])
     if not v["options"] and not v["choices"]:
@@ -808,30 +879,10 @@ def dismiss(db: DB, visual_id: str, rev: Any) -> dict:
     if rev != v["rev"]:
         raise ServiceError("stale", f"the visual has a newer revision (r{v['rev']}); dismiss that one", 409,
                            rev=v["rev"])
-    with db.tx() as c:
-        cur = c.execute("UPDATE visuals SET dismissed_rev=rev, read_rev=MAX(read_rev, rev) "
-                        "WHERE id=? AND rev=? AND answer IS NULL AND dismissed_rev < rev", (v["id"], rev))
-        claimed = cur.rowcount == 1
-    if not claimed:
-        return get(db, v["id"])
-    # The publisher is the one waiting; the session's supervisor hears too when it is another agent.
-    text = (f"The person dismissed visual {v['id']} (r{rev}) without answering. "
-            "Don't wait for an answer; carry on without one.")
-    try:
-        agents.send_message(db, v["by_agent"], text, person=True, fold_visuals=False)
-    except BaseException:
-        with db.tx() as c:
-            c.execute("UPDATE visuals SET dismissed_rev=0 WHERE id=? AND dismissed_rev=?", (v["id"], rev))
-        raise
-    if v["root_id"] != v["by_agent"]:
-        # The dismissal is delivered once the publisher has it; a supervisor that can't be told
-        # (paused, say) must not undo that or make a repeat tell the publisher again.
-        try:
-            agents.send_message(db, v["root_id"], text, person=True, fold_visuals=False)
-        except Exception:
-            pass
-    bus.publish(db, "visual.dismissed", repo_root=v["repo_root"], root_id=v["root_id"], visual=v["id"], rev=rev,
-                visual_rev=rev)
+    with db.tx():
+        recipients = dismiss_choice_revision(db, v)
+    if recipients is not None:
+        finish_choice_dismissal(db, v, recipients)
     return get(db, v["id"])
 
 

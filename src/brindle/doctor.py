@@ -624,7 +624,7 @@ def _steps(repo_root: str | None, db: DB | None) -> list[tuple[str, object, floa
         ("company identity", _company_identity_checks, CHECK_SECONDS),
         ("self-serve", _self_serve_checks, CHECK_SECONDS),
         ("sign-in pause", _signin_pause_checks, CHECK_SECONDS),
-        ("gh", tool("gh", False, "only needed for `brindle pr` and `brindle new --pr`"), CHECK_SECONDS),
+        ("gh", tool("gh", False, "only needed for `brindle pr` and `brindle new --pr` without `brindle github connect`"), CHECK_SECONDS),
         ("GitHub", _github_check, CHECK_SECONDS),
         ("pre-commit", tool("pre-commit", False, "only needed if the repo uses pre-commit hooks"),
          CHECK_SECONDS),

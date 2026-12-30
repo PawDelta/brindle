@@ -240,7 +240,7 @@ function KeyState({ outcome }: { outcome: KeyOutcome }) {
 /* The paste field. `expect`: the key the provider reads (OpenCode's: its
    model provider's own, nothing else); `provider` null stores a key that is
    no provider's (a profile's api_key_env) and saves no method. */
-export function ApiKeyPaste({ client, provider, expect, keys, repo, openUrl = openExternal, onSaved, onCancel, lock: shared }: {
+export function ApiKeyPaste({ client, provider, expect, keys, repo, openUrl = openExternal, onSaved, onCancel, lock: shared, readiness }: {
   client: DaemonClient;
   provider: string | null;
   expect: string;
@@ -253,6 +253,8 @@ export function ApiKeyPaste({ client, provider, expect, keys, repo, openUrl = op
   onCancel?(): void;
   /* The provider's write lock: the save (key, then method) holds it until it settles. */
   lock?: Lock;
+  /* A surrounding provider row can supply its latest connection. */
+  readiness?: { connection: ProviderConnection | null; onChanged(connection: ProviderConnection): void };
 }) {
   const [value, setValue] = useState("");
   const own = useLock();
@@ -319,6 +321,7 @@ export function ApiKeyPaste({ client, provider, expect, keys, repo, openUrl = op
   const importable = accepts.map((n) => keys?.find((k) => k.name === n && k.importable)).find(Boolean);
   const current = info?.set ? { kind: "stored" as const, name, last4: info.last4, status: info.status, checked_at: info.checked_at } : null;
   const shown = outcome ?? current;
+  const readyConnection = readiness ? readiness.connection : connection;
 
   return (
     <form
@@ -387,14 +390,14 @@ export function ApiKeyPaste({ client, provider, expect, keys, repo, openUrl = op
           The key is stored, but it can't be used for this provider: {refused}
         </p>
       )}
-      {connection && (
+      {readyConnection && (
         <ReadyNote
           client={client}
-          connection={connection}
-          onChanged={(c) => {
+          connection={readyConnection}
+          onChanged={readiness?.onChanged ?? ((c) => {
             setConnection(c);
             if (outcome?.kind === "stored") onSaved?.(outcome.name, outcome.last4, c);
-          }}
+          })}
         />
       )}
     </form>
@@ -453,7 +456,7 @@ function detected(route: string, o: CloudOptionsDTO): string {
 
 /* The cloud sign-in's job: the browser opens on the first URL it prints;
    done, its result says how it went. */
-function CloudSignIn({ client, provider, route, openUrl, save, label, locked = false, onSignedIn }: {
+function CloudSignIn({ client, provider, route, openUrl, save, label, locked = false, onSignedIn, onBusy }: {
   client: DaemonClient;
   provider: string;
   route: string;
@@ -464,8 +467,13 @@ function CloudSignIn({ client, provider, route, openUrl, save, label, locked = f
   /* A write for the provider is in flight: no sign-in starts over it. */
   locked?: boolean;
   onSignedIn?(): void;
+  onBusy?(busy: boolean): void;
 }) {
   const { job, busy, start, clear } = useJob();
+  useEffect(() => {
+    onBusy?.(busy);
+    return () => onBusy?.(false);
+  }, [busy, onBusy]);
   const live = useLive();
   const opened = useRef<string | null>(null);
   const url = job?.status === "running" ? (job.progress.find((line) => /^https?:\/\//.test(line)) ?? null) : null;
@@ -491,14 +499,15 @@ function CloudSignIn({ client, provider, route, openUrl, save, label, locked = f
   return (
     <div className="flex flex-col gap-s1" data-testid="cloud-sign-in" data-state={result ?? job?.status ?? "idle"}>
       <div className="flex flex-wrap items-center gap-s2">
-        {result === "signed in" && !busy ? (
+        {result === "signed in" && !busy && (
           <span className="text-sm" role="status">
             <span aria-hidden className="text-pass">
               ✓{" "}
             </span>
             Signed in through {CLOUD_NAME[route] ?? route}
           </span>
-        ) : (
+        )}
+        {(label || result !== "signed in" || busy) && (
           // The button stays while the sign-in runs, and shows the wait (LoadingButton); what to do sits beside it.
           <LoadingButton className={button} busy={busy} disabled={locked || busy} onClick={() => begin()}>
             {failed ? "Try again" : (label ?? cloud.signIn)}
@@ -530,7 +539,7 @@ function CloudSignIn({ client, provider, route, openUrl, save, label, locked = f
 }
 
 /* Choose the route, fill in its settings from what the machine has, then sign in. */
-export function CloudSetup({ client, provider, name, route: wanted, repo, openUrl = openExternal, onSignedIn, lock: shared }: {
+export function CloudSetup({ client, provider, name, route: wanted, repo, openUrl = openExternal, onSaved, onSignedIn, lock: shared }: {
   client: DaemonClient;
   provider: string;
   name: string;
@@ -538,6 +547,8 @@ export function CloudSetup({ client, provider, name, route: wanted, repo, openUr
   route?: string;
   repo?: string | null;
   openUrl?: OpenUrl;
+  /* The route is saved (before its sign-in runs): the connection as it now is. */
+  onSaved?(connection: ProviderConnection): void;
   /* Signed in: the route, and the connection as the engine reads it after (its readiness). */
   onSignedIn?(route: string, connection: ProviderConnection | null): void;
   /* The provider's write lock: saving the route holds it until the request settles, and
@@ -611,6 +622,8 @@ export function CloudSetup({ client, provider, name, route: wanted, repo, openUr
     const body = { method: "cloud", cloud: route, settings: Object.fromEntries(Object.entries(settings).filter(([, v]) => v.trim())), ...(repo ? { repo } : {}) };
     // Held until the PUT settles, whatever unmounts meanwhile.
     const got = await lock.run(() => client.setProviderConnection(provider, body).then((c) => ({ c }), (e: unknown) => ({ e })));
+    // Saved is saved, whether or not the sign-in that follows succeeds.
+    if ("c" in got) onSaved?.(got.c);
     if (!live.current) return false;
     if ("e" in got) {
       setSaveError(message(got.e));
@@ -719,12 +732,13 @@ function CodexSignOut({ client, onDone }: { client: DaemonClient; onDone(connect
    action that fixes it (the engine's `ready`); nothing while it's ready.
    An action the caller has no handler for shows as words only, and a
    missing CLI not at all where its install is the flow's own business. */
-export function ReadyNote({ client, connection, onInstall, onSignIn, onSetKey, onChanged }: {
+export function ReadyNote({ client, connection, onInstall, onSignIn, onSetKey, onChanged, showRenew = true }: {
   client: DaemonClient;
   connection: ProviderConnection;
   onInstall?(): void;
   onSignIn?(): void;
   onSetKey?(): void;
+  showRenew?: boolean;
   onChanged(connection: ProviderConnection): void;
 }) {
   const r = connection.ready;
@@ -741,13 +755,13 @@ export function ReadyNote({ client, connection, onInstall, onSignIn, onSetKey, o
       {r.action === "install" && act("Install", onInstall)}
       {r.action === "sign_in" && act("Sign in", onSignIn)}
       {r.action === "set_key" && act("Set key", onSetKey)}
-      {r.action === "renew" && connection.cloud && <RenewLogin client={client} provider={connection.provider} route={connection.cloud} onSignedIn={() => void client.providerConnection(connection.provider).then(onChanged, () => undefined)} />}
+      {showRenew && r.action === "renew" && connection.cloud && !connection.managed && <RenewLogin client={client} provider={connection.provider} route={connection.cloud} onSignedIn={() => void client.providerConnection(connection.provider).then(onChanged, () => undefined)} />}
       {r.action === "sign_out" && <CodexSignOut client={client} onDone={onChanged} />}
     </div>
   );
 }
 
 /* The cloud login's sign-in alone, for Renew login on a row already set up. */
-export function RenewLogin({ client, provider, route, openUrl = openExternal, onSignedIn }: { client: DaemonClient; provider: string; route: string; openUrl?: OpenUrl; onSignedIn?(): void }) {
-  return <CloudSignIn client={client} provider={provider} route={route} openUrl={openUrl} save={async () => true} label="Renew login" onSignedIn={onSignedIn} />;
+export function RenewLogin({ client, provider, route, openUrl = openExternal, onSignedIn, onBusy }: { client: DaemonClient; provider: string; route: string; openUrl?: OpenUrl; onSignedIn?(): void; onBusy?(busy: boolean): void }) {
+  return <CloudSignIn client={client} provider={provider} route={route} openUrl={openUrl} save={async () => true} label="Renew login" onSignedIn={onSignedIn} onBusy={onBusy} />;
 }

@@ -327,6 +327,8 @@ def render_agent(a: dict, ws: dict, now: float, width: int, spend: float | str |
     style = STATUS_STYLE.get(a["status"], "normal")
     if a.get("waiting_on"):
         label = a["waiting_on"]
+    elif a.get("deciding"):     # a permission still its supervisor's or the rules': not the person's yet
+        icon, label, style = "◌", "permission being decided", "busy"
     if a["status"] == "idle" and a.get("reported"):
         icon, label = "✓", "done"
     if (reason := needs_you(a, ws)):
@@ -404,11 +406,15 @@ def render(snap: list[dict], now: float, width: int = 80, pilot: dict | None = N
     # A workspace id is "<repo slug>/<name>": a session spanning several
     # repos (brindle.repos) labels each group with its repo.
     several = len({ws["id"].partition("/")[0] for ws in snap if "/" in ws["id"]}) > 1
-    agents_ = [a for ws in snap for a in ws["agents"]]
-    needing = any(needs_you(a, ws) for ws in snap for a in ws["agents"])
-    lines = [Line(fit(summary(snap), width), "alert" if needing else "bold")]
+    shown = snap
+    if state.filter:
+        shown = [dict(ws, agents=ags) for ws in snap
+                 if (ags := matching_agents(ws, state.filter)) is not None]
+    count = sum(len(ws["agents"]) for ws in shown)
+    needing = any(needs_you(a, ws) for ws in shown for a in ws["agents"])
+    lines = [Line(fit(summary(shown), width), "alert" if needing else "bold")]
     if snap:
-        lines.append(Line(fit(f"{plural(len(agents_), 'agent')} in {plural(len(snap), 'workspace')}",
+        lines.append(Line(fit(f"{plural(count, 'agent')} in {plural(len(shown), 'workspace')}",
                               width), "dim"))
     lines.append(Line(""))
     if pilot:
@@ -426,12 +432,11 @@ def render(snap: list[dict], now: float, width: int = 80, pilot: dict | None = N
         for t in _wrap("Nothing running yet. Start a supervisor with `brindle`.", width, ""):
             lines.append(Line(t, "dim"))
         return lines
-    shown = [(ws, ags) for ws in snap if (ags := matching_agents(ws, state.filter)) is not None]
     if not shown:
         lines += [Line(t, "dim") for t in _wrap(f"Nothing matches “{state.filter}”.", width, "")]
         return lines
-    for ws, ags in shown:
-        lines += render_group(ws, ags, now, width, ws["id"] in state.collapsed,
+    for ws in shown:
+        lines += render_group(ws, ws["agents"], now, width, ws["id"] in state.collapsed,
                               ws["id"].partition("/")[0] if several else None, spend)
         lines.append(Line(""))
     return lines

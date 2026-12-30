@@ -117,7 +117,8 @@ def _fold(db: DB, root_id: str, state: dict, ev: dict) -> None:
         if p.get("ask") and question and question not in [q["text"] for q in state["questions"]]:
             state["questions"].append({"text": question, "at": ev["ts"]})
     elif kind == "autopilot.answered":
-        state["answered"] = (state["answered"] + state["questions"])[-KEEP_ANSWERED:]
+        if not p.get("dismissed"):
+            state["answered"] = (state["answered"] + state["questions"])[-KEEP_ANSWERED:]
         state["questions"] = []
     elif kind == "decision.recorded":
         from brindle import knowledge

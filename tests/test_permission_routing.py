@@ -6,12 +6,24 @@ import time
 
 import pytest
 
-from brindle import agents, cull, permission_asks, permission_grants, permission_routing, permissions
+from brindle import (
+    agents,
+    bus,
+    cull,
+    permission_asks,
+    permission_grants,
+    permission_routing,
+    permissions,
+    tmux,
+    view,
+    worker_prompts,
+)
 from brindle.config import load_repo_config, set_local
 from brindle.daemon import holds, peer
 from brindle.daemon.app import build_app
 from brindle.db import Agent, Workspace
 from brindle.permissions import Rule
+from brindle.pro import session_log
 from brindle.service import inbox
 
 TOKEN = "t" * 43
@@ -191,6 +203,147 @@ def test_the_person_gets_what_the_supervisor_escalates_or_leaves(db, team, monke
     waiting(monkeypatch, handed_over, person_sees_it)
     assert ask(db, "make build") == "deny"
     assert history(db) == [("person", "deny")]
+
+
+def shown_to_person(db, team, who):
+    """Whether the dashboard's row and the Inbox show ``who`` as waiting on the person."""
+    row = view.agent_entry(db, db.get_agent(who), alive=True, read_screen=False)
+    rows = [{"id": team.ws.id, "branch": team.ws.branch, "agents": [row]}]
+    listed = inbox.items(db, team.ws.repo_root, snapshot_rows=rows)
+    return bool(inbox.needs_you(row, {})), any(i.agent_id == who for i in listed)
+
+
+@pytest.mark.variant("same branches, different state: a live supervisor hold, then its lapse, on every surface and the event")
+def test_a_request_is_hidden_while_deciding_by_its_supervisor(db, team, monkeypatch):
+    set_local(team.ws.repo_root, "permission_supervisor_hold_seconds", 30)
+
+    def with_the_boss(holder):
+        assert shown_to_person(db, team, "w1") == (False, False)
+        [said] = bus.tail(db, kinds=("agent.status",))     # what the app draws before it reads the row again
+        assert said["payload"]["status"] == "waiting" and said["payload"]["deciding"]
+        team.clock.now += 31
+
+    def with_the_person(holder):
+        assert shown_to_person(db, team, "w1") == (True, True)
+        person_answers("deny")(holder)
+    waiting(monkeypatch, with_the_boss, with_the_person)
+    assert ask(db, "make build") == "deny"
+
+
+@pytest.mark.variant("same branches, different state: an ended hold's row ahead of a held one")
+def test_an_ended_request_does_not_count_once_a_newer_one_is_held(db, team):
+    set_local(team.ws.repo_root, "permission_supervisor_hold_seconds", 30)
+    db.update_agent("w1", status="waiting", status_since=time.time())
+    request = json.dumps({"tool": "Bash", "kind": "bash", "command": "make build"})
+    db.add_permission_request("w1", "ended", request, "", None, "prompt")
+    db.add_permission_request("w1", "newer", request, "", None, "supervisor")
+    assert permission_routing.being_decided(db, db.get_agent("w1"))
+
+
+def test_the_persons_request_counts_behind_a_newer_one_its_supervisor_has(db, team):
+    request = json.dumps({"tool": "Bash", "kind": "bash", "command": "make build"})
+    db.add_permission_request("w1", "newer", request, "", None, "supervisor")
+    assert session_log.state_of(db, "boss") == "working"
+    db.add_permission_request("w1", "older", request, "", None, "hook")
+    with db.tx() as c:
+        c.execute("UPDATE permission_requests SET created_at=created_at-5 WHERE tool_use_id='older'")
+    assert session_log.state_of(db, "boss") == "waiting_owner"
+
+
+@pytest.mark.variant("same branches, different state: an old processing spell when the pane first shows the prompt")
+def test_a_pane_read_is_hidden_while_deciding_from_its_first_render(db, team, monkeypatch):
+    db.update_agent("w1", status="processing", status_since=time.time() - 300)
+    screen = " Bash command\n   make\n Do you want to proceed?\n ❯ 1. Yes\n   2. No\n\n Esc to cancel\n"
+    monkeypatch.setattr(tmux, "capture", lambda *a, **k: screen)
+    row = view.agent_entry(db, db.get_agent("w1"), alive=True, read_screen=True)
+    assert (row["status"], row.get("deciding")) == ("waiting", True)
+
+
+@pytest.mark.parametrize("hook", [
+    pytest.param("never answers", marks=pytest.mark.variant("fails toward showing: a hook killed before it says anything")),
+    "fails"])
+def test_claudes_own_dialog_is_hidden_while_deciding_in_the_hook(db, team, monkeypatch, hook):
+    """Claude Code draws its dialog as it starts the hook that decides it: a look at the
+    pane before the hook has said anything must not hand it to the person."""
+    call = {"tool_name": "Bash", "tool_input": {"command": "make build"}, "permission_mode": "default"}
+    monkeypatch.setattr(agents.tmux, "capture", lambda *a, **k: "Bash command\nmake build\nDo you want to proceed?")
+
+    def look():
+        agents.reconcile(db, db.get_agent("boss"), samples=1)
+        return shown_to_person(db, team, "boss")
+    agents.handle_hook(db, "boss", "pre-tool", call)
+    assert look() == (False, False)
+    if hook == "fails":
+        monkeypatch.setattr(permissions, "decide", lambda *a, **k: 1 / 0)
+        assert agents.handle_hook(db, "boss", "permission-request", call) is None
+    else:
+        team.clock.now += agents.HOOK_DECIDES_WITHIN
+    assert look() == (True, True)
+
+
+@pytest.mark.variant("a menu, not a permission prompt, in the same unrouted wait as the first-render pane test")
+def test_a_new_menu_is_shown_at_once_not_held_as_deciding(db, team, monkeypatch):
+    """Only a permission prompt is held while its sweep hasn't routed it; a menu or question waits on the person."""
+    screen = " Which approach should it take?\n ❯ 1. Rewrite it\n   2. Patch it\n\n Esc to cancel\n"
+    monkeypatch.setattr(tmux, "capture", lambda *a, **k: screen)
+    assert worker_prompts.current(db, db.get_agent("w1"), screen).kind != "permission"
+    db.update_agent("w1", status="waiting", status_since=time.time())
+    row = view.agent_entry(db, db.get_agent("w1"), alive=True, read_screen=False)
+    assert bool(inbox.needs_you(row, {})) and not row.get("deciding")
+
+
+@pytest.mark.variant("a subagent's unanswered request, with the main thread's mark live: same branches as other subagent denials, different state")
+def test_a_subagents_hook_leaves_the_main_threads_deciding_mark(db, team, monkeypatch):
+    call = {"tool_name": "Bash", "tool_input": {"command": "make build"}, "permission_mode": "default"}
+    agents.handle_hook(db, "boss", "pre-tool", call)
+    monkeypatch.setattr(permissions, "decide", lambda *a, **k: 1 / 0)
+    assert agents.handle_hook(db, "boss", "permission-request", dict(call, agent_id="sub1")) is None
+    assert agents.hook_deciding(db, db.get_agent("boss"))
+
+
+@pytest.mark.variant("fails toward showing: the message to the supervisor could not be sent")
+def test_a_request_the_supervisor_was_never_sent_is_not_shown_as_deciding(db, team, monkeypatch):
+    set_local(team.ws.repo_root, "permission_supervisor_hold_seconds", 30)
+    monkeypatch.setattr(permission_routing, "ask_supervisor", lambda *a, **k: False)
+
+    def with_the_person(holder):
+        said = bus.tail(db, kinds=("agent.status",))
+        assert not any(s["payload"].get("deciding") for s in said)
+    waiting(monkeypatch, with_the_person, person_answers("deny"))
+    assert ask(db, "make build") == "deny"
+
+
+@pytest.mark.parametrize("screen, hidden", [
+    (" Bash command\n   make\n Do you want to proceed?\n ❯ 1. Yes\n   2. No\n\n Esc to cancel\n", True),
+    pytest.param(" Which approach should it take?\n ❯ 1. Rewrite it\n   2. Patch it\n\n Esc to cancel\n", False,
+                 marks=pytest.mark.variant("a menu under a live mark is the person's at once")),
+])
+def test_a_waiting_worker_whose_hook_is_still_deciding_is_not_on_the_inbox(db, team, monkeypatch, screen, hidden):
+    monkeypatch.setattr(tmux, "capture", lambda *a, **k: screen)
+    db.update_agent("w1", status="waiting", status_since=time.time())
+    db.set_mark("w1", agents.HOOK_DECIDING, str(time.time()))
+    assert shown_to_person(db, team, "w1")[1] is not hidden
+
+
+@pytest.mark.variant("fails toward showing: each stage that hides a prompt, just before and just after its time limit")
+@pytest.mark.parametrize("mark, ago, shown", [
+    (None, 60, True),                                       # nothing ever routed it
+    ({"stage": "deciding", "at": 0}, 60, False),
+    ({"stage": "deciding", "at": -999}, 60, True),          # whoever claimed it died
+    ({"stage": "supervisor", "until": 60}, 60, False),
+    ({"stage": "supervisor", "until": -1}, 60, True),       # the supervisor never answered
+])
+def test_a_workers_own_prompt_is_hidden_while_deciding(db, team, monkeypatch, mark, ago, shown):
+    screen = " Bash command\n   make\n Do you want to proceed?\n ❯ 1. Yes\n   2. No\n\n Esc to cancel\n"
+    monkeypatch.setattr(tmux, "capture", lambda *a, **k: screen)
+    now = time.time()
+    db.update_agent("w1", status="waiting", status_since=now - ago)
+    if mark:
+        times = {k: now + v for k, v in mark.items() if k != "stage"}
+        db.set_mark("w1", worker_prompts.MARK, json.dumps(
+            {"key": "k", "since": now - ago, "kind": "permission", "stage": mark["stage"], **times}))
+    row = view.agent_entry(db, db.get_agent("w1"), alive=True, read_screen=False)
+    assert bool(inbox.needs_you(row, {})) == shown
 
 
 @pytest.mark.parametrize("boss, answer", [

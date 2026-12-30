@@ -6,6 +6,7 @@
 import { useCallback, useState } from "react";
 import { createRoot } from "react-dom/client";
 import { PageHeader } from "../src/components/PageHeader";
+import { ANALYTICS } from "../src/media/insights/analyticsFixture";
 import { calendarFixture } from "../src/media/calendar/fixtures";
 import { useCalendar } from "../src/media/calendar/state";
 import { composePost, previewText } from "../src/media/calendar/compose";
@@ -52,6 +53,10 @@ const demoClient = {
   /* No rules from an engine: the editor's built-in ones stand. */
   mediaNetworks: async () => ({ networks: {} }),
   mediaSources: async () => SOURCES,
+  unpostedMediaItems: async () => ({
+    items: ["Holiday gift boxes are in", "How we pick our beans", "Brewing with a French press"]
+      .map((title, i) => ({ id: String(i + 1), sourceId: "blog", sourceName: "Blog", title, date: `${8 - i * 2} Dec`, reason: null })),
+  }),
   /* A new post from a source gets a line about it; a change to a post keeps its first sentence. */
   askMediaComposer: async ({ text, request }: { text: string; request: string }) => ({
     text: request === "Write a short post about this"
@@ -59,6 +64,7 @@ const demoClient = {
       : (/^[\s\S]*?[.!?](?=\s)/.exec(text)?.[0] ?? text),
   }),
   mediaOutreach: async () => outreach,
+  mediaAnalytics: async () => ANALYTICS,
   /* Approving, skipping or sending deals with the person in every tab. */
   decideMediaOutreachTarget: async (id: string): Promise<OutreachData> => {
     const open = (item: { id: string; target?: string }) => (item.target ?? item.id) !== id;

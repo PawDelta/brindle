@@ -87,7 +87,8 @@ _polls_begun = 0                      # feed reads begun, in order (any account)
 _polls_applied: dict[str, int] = {}   # account sub -> the newest begun read whose rows were kept
 
 
-def group(kind: str, share_role: str | None = None, chat: ChatInboxDTO | None = None) -> str:
+def group(kind: str, share_role: str | None = None, chat: ChatInboxDTO | None = None,
+          *, read: bool | None = None) -> str:
     """The Inbox group a row belongs in."""
     # A chat row waits on the person while its question, work request or permission is open; once it is
     # answered it is news from the team.
@@ -95,7 +96,7 @@ def group(kind: str, share_role: str | None = None, chat: ChatInboxDTO | None = 
         return NEEDS_YOU if chat.waiting else FROM_TEAM
     # The share panel uses Comment to invite feedback. Reviewers have their
     # own waiting row from the review queue, which clears when they act.
-    if kind == SHARED and share_role == "comment":
+    if kind == SHARED and share_role == "comment" and not read:
         return NEEDS_YOU
     return FROM_TEAM if kind in TEAM_KINDS else NEEDS_YOU
 
@@ -722,7 +723,7 @@ def items(sub: str | None, db: DB | None = None) -> list[InboxItemDTO]:
             share_role = r.get("share_role")
             out.append((r["created_at"], InboxItemDTO(
                 kind=r["kind"], reason=f"Asked to {r['role']}" if access else "Shared with you",
-                inbox_group=group(r["kind"], share_role), doc=r["doc_id"], detail=r["title"],
+                inbox_group=group(r["kind"], share_role, read=r["read"]), doc=r["doc_id"], detail=r["title"],
                 from_person=r["requester"] if access else r["sender"], item_key=r["key"], read=r["read"],
                 access_role=r["role"] if access else None, share_role=share_role, created_at=r["created_at"] or None)))
             continue

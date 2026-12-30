@@ -231,6 +231,25 @@ export function placeName(route: Route, convs: Record<string, { type?: string; n
   }
 }
 
+/* The chat opened last, kept so the chat's place reopens it, after a restart too. */
+export const LAST_CHAT_KEY = "brindle.chat.last";
+
+export function readLastChat(): string | null {
+  try {
+    return localStorage.getItem(LAST_CHAT_KEY);
+  } catch {
+    return null;
+  }
+}
+
+export function writeLastChat(conv: string): void {
+  try {
+    localStorage.setItem(LAST_CHAT_KEY, conv);
+  } catch {
+    // No storage: the next launch opens on the first channel.
+  }
+}
+
 /* The session the app opened last, kept so the next launch opens on it. */
 export const LAST_SESSION_KEY = "brindle.session.last";
 

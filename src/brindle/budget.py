@@ -186,11 +186,6 @@ def typical(price: pricing.Price) -> float:
     return price.cost(TYPICAL["input_tokens"], TYPICAL["output_tokens"], 0, TYPICAL["cache_read_tokens"])
 
 
-def price_tokens(price: pricing.Price, tokens: int) -> float:
-    """What ``tokens`` cost at ``price`` in a typical mix (``TYPICAL``)."""
-    return typical(price) * tokens / sum(TYPICAL.values())
-
-
 def history_spend(db: DB, repo_root: str, agent_id: str, extra=None, fallback=None) -> float | None:
     """What ``agent_id`` has spent per its history rows, or None if nothing is priced."""
     from brindle import savings

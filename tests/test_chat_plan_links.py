@@ -49,6 +49,29 @@ def test_retained_plan_notices_do_not_leave_channel_unread(db, monkeypatch):
     assert not _conv_dto(chat_cache.conv_row(db, ORG, CONV), db=db)["unread"]
 
 
+@pytest.mark.variant("membership changes advance the channel head without adding a message")
+def test_member_event_does_not_leave_channel_unread(db, monkeypatch):
+    api = LibraryApi(convs={CONV: []})
+    signed_in(monkeypatch, api)
+    chat_cache.apply_events(db, ORG, CONV, [
+        {"t": "message", "seq": 1, "by": {"kind": "person", "sub": "u_other"}, "text": "already read"},
+    ], head=1)
+    chat_cache.set_read(db, ORG, CONV, 1, 0)
+    chat_cache.apply_events(db, ORG, CONV, [{"t": "member", "seq": 2}], head=2)
+    assert not _conv_dto(chat_cache.conv_row(db, ORG, CONV), db=db)["unread"]
+
+
+@pytest.mark.variant("a message deleted before the person reads it no longer counts as unread")
+def test_deleting_an_unread_message_does_not_leave_channel_unread(db, monkeypatch):
+    api = LibraryApi(convs={CONV: []})
+    signed_in(monkeypatch, api)
+    chat_cache.apply_events(db, ORG, CONV, [
+        {"t": "message", "seq": 1, "by": {"kind": "person", "sub": "u_other"}, "text": "new message"},
+        {"t": "delete", "seq": 2, "target": 1},
+    ], head=2)
+    assert not _conv_dto(chat_cache.conv_row(db, ORG, CONV), db=db)["unread"]
+
+
 @pytest.mark.variant("a reply keeps its root, and missing or foreign links must not stop the send")
 @pytest.mark.parametrize("url,root,attached,expected", [
     (f"brindle://doc/doc_1?org={ORG}", None, None, "doc_1"),

@@ -82,6 +82,34 @@ async function openFailedPrReview() {
   return within(await screen.findByTestId("review-sheet"));
 }
 
+it("shows stalled PR checks without resubmitting and accepts a late result", async () => {
+  const { client, daemon } = mountFailedPr();
+  vi.spyOn(client, "openSessionPr").mockResolvedValueOnce({ job: "checking", kind: "session.pr" });
+  const sheet = await openFailedPrReview();
+  await sheet.findByDisplayValue(goal);
+  const open = sheet.getByTestId("open-pr") as HTMLButtonElement;
+  vi.useFakeTimers();
+  try {
+    await act(async () => { fireEvent.click(open); });
+    await act(async () => {
+      daemon.publish("job.progress", { payload: { job: "checking", text: "check 1/2: build" } });
+    });
+    expect(sheet.getByText("check 1/2: build")).toBeTruthy();
+    await act(async () => { await vi.advanceTimersByTimeAsync(120_000); });
+    expect(document.querySelector('[data-state="quiet"]')).toBeTruthy();
+    expect(open.hasAttribute("aria-busy")).toBe(false);
+    expect(open.disabled).toBe(true);
+    const url = "https://github.com/example/project/pull/42";
+    await act(async () => {
+      daemon.publish("job.done", { payload: { job: "checking", job_kind: "session.pr", result: { url } } });
+    });
+    expect(document.querySelector('[data-state="quiet"]')).toBeNull();
+    expect(sheet.getByRole("link").getAttribute("href")).toBe(url);
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
 it("keeps the failed item's root review open when opening the PR removes its Inbox row", async () => {
   const { client, daemon, onOpen, sync } = mountFailedPr();
   const openSessionPr = client.openSessionPr.bind(client);

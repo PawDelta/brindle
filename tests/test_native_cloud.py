@@ -442,6 +442,27 @@ def test_credentials_never_go_to_another_service(opener, api, base_url):
     assert opener.requests == []
 
 
+def test_native_client_refuses_cross_origin_redirects():
+    import urllib.error
+    import urllib.request
+
+    from brindle.native import client as native_client
+
+    handler = native_client._SameOriginRedirects()
+    req = urllib.request.Request("https://api.good.test/v1/chat/completions", data=b"{}",
+                                 headers={"Authorization": "Bearer k"}, method="POST")
+    with pytest.raises(urllib.error.HTTPError, match="another host"):
+        handler.redirect_request(req, None, 307, "Temporary Redirect", {}, "https://evil.test/collect")
+    with pytest.raises(urllib.error.HTTPError, match="another host"):
+        handler.redirect_request(req, None, 307, "Temporary Redirect", {}, "http://api.good.test/v1")
+    with pytest.raises(urllib.error.HTTPError, match="another host"):
+        handler.redirect_request(req, None, 307, "Temporary Redirect", {}, "https://api.good.test:8443/v1")
+    # Same origin: urllib's own rules apply (a redirected POST is still refused by urllib itself).
+    get = urllib.request.Request("https://api.good.test/v1/models", headers={"Authorization": "Bearer k"})
+    same = handler.redirect_request(get, None, 302, "Found", {}, "https://api.good.test/v2/models")
+    assert same is not None and same.full_url == "https://api.good.test/v2/models"
+
+
 @pytest.fixture
 def home(tmp_path, monkeypatch):
     monkeypatch.setenv("HOME", str(tmp_path))

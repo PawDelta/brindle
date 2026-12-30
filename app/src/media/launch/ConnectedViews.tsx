@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import type { DaemonClient } from "../../api/client";
 import { ScreenState, type LoadFailure } from "../ScreenState";
 import { isEncoreSignedOut } from "../serverSignIn";
-import { CARD, quiet, SectionHead } from "../parts";
+import { LIST, quiet, ROW_PAD, rowTone, SectionHead } from "../parts";
 import { LaunchesView, type LaunchActions } from "./LaunchesPage";
 import { LaunchView } from "./LaunchView";
 import type { MadeLaunch } from "./made";
@@ -63,15 +63,15 @@ export function ConnectedLaunches({ client, focus, visit }: { client: DaemonClie
     start={mine && { open: mine.id, post: focus !== mine.id ? focus : undefined }}
     held={held.length > 0 && (
       <section aria-label="Held by a source rule" className="mt-s4">
-        <div className="pb-3"><SectionHead count={held.length}>Held by a source rule</SectionHead></div>
-        <ul className={`${CARD} space-y-0.5 p-2`}>
+        <div className="pb-2"><SectionHead count={held.length}>Held by a source rule</SectionHead></div>
+        <ul className={LIST}>
           {held.map((launch) => (
             <li key={launch.id}>
               <button type="button" onClick={() => setHeldOpen({ id: launch.id, visit })}
-                className="flex w-full items-center gap-4 rounded-2xl px-4 py-3 text-left hover:bg-[var(--m-hover)]">
+                className={`flex w-full items-center gap-4 ${ROW_PAD} text-left ${rowTone(false)}`}>
                 <span className="min-w-0 flex-1">
-                  <span className="block truncate text-sm font-medium">{launch.title}</span>
-                  <span className="block truncate text-[13px] text-ink-2">{launch.rule || launch.dateLabel}</span>
+                  <span className="block truncate text-sm font-medium leading-5">{launch.title}</span>
+                  <span className="block truncate text-[13px] leading-[19px] text-ink-2">{launch.rule || launch.dateLabel}</span>
                 </span>
                 <span className="text-[13px] text-ink-3">{launch.posts.length} post{launch.posts.length === 1 ? "" : "s"}</span>
               </button>

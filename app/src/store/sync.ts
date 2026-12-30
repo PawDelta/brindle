@@ -7,6 +7,7 @@ import type { DaemonClient } from "../api/client";
 import { debugRecording } from "../api/debug";
 import { EventStream, type EventStreamOptions } from "../api/events";
 import { chatAccountFresh, verifiedChatAccount, type ChatAccount } from "./chatAccount";
+import { MERGE_WITH_SUPERVISOR } from "./overview";
 import { BusyReads, inboxRelatedAccount, snapshotTicket, type AppStore } from "./store";
 
 export interface SyncOptions {
@@ -26,6 +27,11 @@ export interface Sync {
   idle(): Promise<void>;
 }
 
+/* How soon the rows are read again while a permission request is still being decided for the person. Whoever
+   decides it says when it is the person's; one that died says nothing, and this read shows it. */
+const DECIDING_RECHECK_MS = 10_000;
+const MERGE_RECHECK_MS = 60_000;
+
 export function startSync({ client, store, repo, connect, backoff }: SyncOptions): Sync {
   let running: Promise<void> | null = null;
   let again = false;
@@ -34,6 +40,8 @@ export function startSync({ client, store, repo, connect, backoff }: SyncOptions
   let lastOrg: string | null = null;
   let lastRejoins = store.getState().chat.rejoins;
   const busy = new BusyReads(() => store.getState());
+  let recheck: ReturnType<typeof setTimeout> | undefined;
+  let stopped = false;
 
   /* True when the reads were answered busy and now wait for their lane to free. */
   const fetchOnce = async (): Promise<boolean> => {
@@ -99,6 +107,12 @@ export function startSync({ client, store, repo, connect, backoff }: SyncOptions
         if (await fetchOnce()) break;
       } while (again);
       running = null;
+      clearTimeout(recheck);
+      const { workspaces } = store.getState();
+      const deciding = workspaces.some((ws) => ws.agents?.some((a) => a.deciding));
+      const mergeWithSupervisor = workspaces.some((ws) => ws.review_state === MERGE_WITH_SUPERVISOR);
+      const interval = deciding ? DECIDING_RECHECK_MS : mergeWithSupervisor ? MERGE_RECHECK_MS : null;
+      recheck = interval !== null && !stopped && !busy.holding ? setTimeout(() => void refresh(), interval) : undefined;
     })();
     return running;
   };
@@ -147,6 +161,8 @@ export function startSync({ client, store, repo, connect, backoff }: SyncOptions
 
   return {
     stop: () => {
+      stopped = true;
+      clearTimeout(recheck);
       unsubscribe();
       stream.stop();
     },

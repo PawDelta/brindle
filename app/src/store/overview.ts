@@ -20,7 +20,7 @@ export const isFailed = (s: SessionDTO) => s.status === "failed";
 export const pausedNow = (session: SessionDTO, root: Pick<AgentDTO, "status"> | null | undefined): boolean =>
   isPaused(session) || (root?.status === "paused" && session.status !== "resuming");
 
-const STOPPED = new Set(["paused", "done", "failed"]);
+const STOPPED = new Set(["paused", "done", "failed", "exited"]);
 
 /* Engine records kept for history must never become stopped worker rows. */
 export const isPastWorker = (a: AgentDTO): boolean => a.dismissed_at != null || a.status === "rewound";
@@ -112,6 +112,9 @@ const STATUS_LABEL: Record<string, [string, string, CliStyle]> = {
   done: ["✓", "done", "ok"],
 };
 
+/* A "waiting" agent whose permission request brindle or its supervisor still decides (AgentDTO.deciding). */
+const DECIDING = "permission being decided";
+
 const isWorker = (a: AgentDTO) => !!a.parent_id && a.mode !== "review";
 
 type ReviewFields = Pick<WorkspaceDTO, "review" | "review_state" | "asking" | "autopilot">;
@@ -127,22 +130,24 @@ export function awaitingReview(a: AgentDTO, ws: ReviewFields): string | null {
 
 /* Review states that move on by themselves (pipeline.review_state): checks, a reviewer, or its turn for one. */
 const MOVES_ON = /^(waiting for checks|checks (running|waiting for room)|reviewer running|pending$)/;
+export const MERGE_WITH_SUPERVISOR = "merge with supervisor";
 
 /* service/inbox.py needs_you: why a person must act on the agent's row, or null. With autopilot the supervisor
    reviews, unless the engine says it needs the person ("needs you: ..."). */
 export function needsYouReason(a: AgentDTO, ws: ReviewFields): string | null {
-  if (a.status === "waiting") return "needs you";
+  if (a.status === "waiting" && !a.deciding) return "needs you";
   if (a.status === "failed") return "credentials need attention";
   if (ws.asking === a.id) return "has a question";
   const review = awaitingReview(a, ws);
-  if (!review || MOVES_ON.test(review)) return null;
-  return !ws.autopilot || review.startsWith("needs you:") ? review : null;
+  if (!review || review === MERGE_WITH_SUPERVISOR || MOVES_ON.test(review)) return null;
+  return !ws.autopilot || review.startsWith("needs you:") || review.startsWith("merge failed:") ? review : null;
 }
 
 /* The status its row reads by: stopped on a refused sign-in, it waits on the person like one at a prompt.
-   Any other failure, or one with no reason given (an older brindle), stays stopped. */
-export const shownStatus = (a: Pick<AgentDTO, "status" | "failed_why">): string =>
-  a.status === "failed" && a.failed_why === "auth" ? "waiting" : a.status;
+   Any other failure, or one with no reason given (an older brindle), stays stopped. A permission still being
+   decided for it is part of its work. */
+export const shownStatus = (a: Pick<AgentDTO, "status" | "failed_why" | "deciding">): string =>
+  a.status === "failed" && a.failed_why === "auth" ? "waiting" : a.status === "waiting" && a.deciding ? "processing" : a.status;
 
 /* Reported, with nothing left to review: whatever its process does now, its work is over. */
 export const isFinished = (a: AgentDTO, ws: ReviewFields): boolean =>
@@ -153,6 +158,7 @@ export function cliStatus(a: AgentDTO, ws: ReviewFields, alive?: boolean): CliSt
   if (a.locked) return { glyph: "·", label: `locked by ${a.locked}`, style: "dim", needs: false };
   const status = alive === false && !STOPPED.has(a.status) ? "exited" : a.status;
   let [glyph, label, style] = STATUS_LABEL[status] ?? ["·", status, "normal" as CliStyle];
+  if (status === "waiting" && a.deciding) [glyph, label, style] = ["◌", DECIDING, "busy"];
   if (status === "idle" && a.reported) [glyph, label] = ["✓", "done"];
   // A prompt whose process is gone can't be answered.
   const reason = status === "exited" && a.status === "waiting" ? null : needsYouReason(a, ws);
@@ -205,7 +211,7 @@ export function eventPhrase(e: BusEvent): string {
   const p = e.payload;
   switch (e.kind) {
     case "agent.status":
-      return typeof p.status === "string" ? (p.status === "waiting" ? "waiting on you" : `is ${p.status}`) : "changed status";
+      return typeof p.status === "string" ? (p.status === "waiting" ? (p.deciding ? DECIDING : "waiting on you") : `is ${p.status}`) : "changed status";
     case "agent.result":
       return "reported its result";
     case "message.queued":
@@ -245,7 +251,7 @@ export function activityLine(recent: BusEvent[], members: AgentDTO[], name: (id:
   const busy = members.find((a) => a.status === "processing" || a.status === "starting") ?? members.find((a) => a.status === "waiting");
   if (busy) {
     const forHow = busy.status_since != null ? ` for ${formatAge(now - busy.status_since).replace("just now", "a moment")}` : "";
-    return `${name(busy.id)} ${busy.status === "waiting" ? "waiting on you" : busy.status}${forHow}`;
+    return `${name(busy.id)} ${busy.status === "waiting" ? (busy.deciding ? DECIDING : "waiting on you") : busy.status}${forHow}`;
   }
   return "all quiet";
 }

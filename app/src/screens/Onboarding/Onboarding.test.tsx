@@ -1,5 +1,5 @@
 import { connectDaemon, renderApp, trackedSync as startSync } from "../../test/harness";
-import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import App from "../../App";
 import { createAppStore } from "../../store/store";
@@ -36,13 +36,213 @@ const sidebar = () => screen.queryByRole("complementary", { name: "Sidebar" });
 const posts = (daemon: FakeDaemon) => daemon.requests.filter((r) => r.method === "POST").map((r) => r.path);
 
 describe("Onboarding", () => {
+  it("keeps an installed tool unready before sign-in and can sign it in during another install", async () => {
+    const daemon = new FakeDaemon({ account: SIGNED_IN, providers: freshProviders({ codex: { path: "/opt/homebrew/bin/codex", version: "0.46.0", signed_in: false } }) });
+    daemon.deferInstall = true;
+    const { openUrl } = launch(daemon);
+    await step("connect");
+    fireEvent.click(screen.getByRole("checkbox", { name: /Claude Code/ }));
+    fireEvent.click(screen.getByRole("button", { name: "Install Claude Code" }));
+    const codex = await screen.findByTestId("onb-tool-codex");
+    expect(codex.getAttribute("data-ready")).toBe("false");
+    const claude = screen.getByTestId("onb-tool-claude");
+    fireEvent.click(await within(claude).findByRole("button", { name: "Show log" }));
+    const install = within(claude).getByTestId("onb-install-claude");
+    await waitFor(() => expect(install.getAttribute("data-state")).toBe("running"));
+    fireEvent.click(within(codex).getByRole("radio", { name: "With a code" }));
+    const signIn = await within(codex).findByRole("button", { name: "Get a code" });
+    fireEvent.click(signIn);
+    await waitFor(() => expect(daemon.requests.find((r) => r.path === "/providers/codex/login")?.body).toEqual({ method: "device" }));
+    await waitFor(() => expect(within(codex).getByTestId("onb-provider-signin").getAttribute("data-phase")).toBe("waiting"));
+    expect(within(codex).getByRole("button", { name: "Cancel" })).toBe(signIn);
+    const login = daemon.actions.find((a) => a.kind === "login codex")!;
+    daemon.print(login.id, "\r\n1. Open this URL in your browser\r\n   https://auth.openai.com/codex/device\r\n2. Enter this one-time code (expires in 15 minutes)\r\n   ABCD-12345\r\n");
+    expect(await within(codex).findByText("ABCD-12345")).toBeTruthy();
+    expect(within(codex).queryByRole("textbox", { name: "Code from the browser" })).toBeNull();
+    fireEvent.click(within(codex).getByRole("button", { name: "Open browser" }));
+    expect(openUrl).toHaveBeenCalledWith("https://auth.openai.com/codex/device");
+    daemon.signInProvider("codex");
+    await waitFor(() => expect(codex.getAttribute("data-ready")).toBe("true"));
+    expect(install.getAttribute("data-state")).toBe("running");
+  });
+
+  it("keeps the saved sign-in ready after closing an unsaved API key choice", async () => {
+    const daemon = new FakeDaemon({ account: SIGNED_IN, providers: freshProviders({ codex: { path: "/opt/homebrew/bin/codex", version: "0.46.0", signed_in: false } }) });
+    launch(daemon);
+    await step("connect");
+    fireEvent.click(screen.getByRole("button", { name: "Continue" }));
+    const codex = await screen.findByTestId("onb-tool-codex");
+    fireEvent.click(within(codex).getByRole("button", { name: "Sign in with ChatGPT" }));
+    await waitFor(() => expect(within(codex).getByTestId("onb-provider-signin").getAttribute("data-phase")).toBe("waiting"));
+    daemon.signInProvider("codex");
+    await waitFor(() => expect(within(codex).getByRole("button", { name: "Close" })).toHaveProperty("disabled", false));
+    fireEvent.click(within(codex).getByRole("radio", { name: "API key" }));
+    await within(codex).findByLabelText("Paste your key");
+    fireEvent.click(within(codex).getByRole("button", { name: "Close" }));
+    expect(codex.getAttribute("data-ready")).toBe("true");
+    fireEvent.click(within(codex).getByRole("button", { name: "Change" }));
+    expect(within(codex).queryByRole("button", { name: "Sign in with ChatGPT" })).toBeNull();
+    expect(within(codex).getByRole("radio", { name: "ChatGPT plan" }).getAttribute("aria-checked")).toBe("true");
+  });
+
+  it("opens standalone permissions without navigation into tools when a CLI is already signed in", async () => {
+    const daemon = new FakeDaemon({ account: SIGNED_IN, providers: freshProviders({ claude: { path: "/home/u/.local/bin/claude", version: "2.1.47", signed_in: true } }) });
+    launch(daemon);
+    await step("permissions");
+    expect(screen.queryByRole("navigation", { name: "Setup" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Back" })).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Continue with Autonomous" }));
+    await waitFor(() => expect(sidebar()).toBeTruthy());
+  });
+
+  it("keeps a replacement device sign-in waiting while the previous credentials are still valid", async () => {
+    const daemon = new FakeDaemon({ account: SIGNED_IN, providers: freshProviders({ codex: { path: "/opt/homebrew/bin/codex", version: "0.46.0", signed_in: false } }) });
+    launch(daemon);
+    await step("connect");
+    fireEvent.click(screen.getByRole("button", { name: "Continue" }));
+    const codex = await screen.findByTestId("onb-tool-codex");
+    fireEvent.click(within(codex).getByRole("button", { name: "Sign in with ChatGPT" }));
+    const phase = () => within(codex).getByTestId("onb-provider-signin").getAttribute("data-phase");
+    await waitFor(() => expect(phase()).toBe("waiting"));
+    daemon.signInProvider("codex");
+    await waitFor(() => expect(phase()).toBe("done"));
+    fireEvent.click(within(codex).getByRole("button", { name: "Change" }));
+    const device = within(codex).getByRole("radio", { name: "With a code" });
+    await waitFor(() => expect(device).toHaveProperty("disabled", false));
+    fireEvent.click(device);
+    await waitFor(() => expect(device.getAttribute("aria-checked")).toBe("true"));
+
+    vi.useFakeTimers();
+    try {
+      await act(async () => { fireEvent.click(within(codex).getByRole("button", { name: "Get a code" })); });
+      const login = daemon.actions.at(-1)!;
+      await act(async () => {
+        daemon.print(login.id, "\r\nhttps://auth.openai.com/codex/device\r\n2. Enter this one-time code (expires in 15 minutes)\r\n   ABCD-12345\r\n");
+        await vi.advanceTimersByTimeAsync(0);
+      });
+      expect(within(codex).getByText("ABCD-12345")).toBeTruthy();
+      await act(async () => { await vi.advanceTimersByTimeAsync(3100); });
+      expect(phase()).toBe("waiting");
+      expect(within(codex).getByText("ABCD-12345")).toBeTruthy();
+      daemon.signInProvider("codex");
+      await act(async () => { await vi.advanceTimersByTimeAsync(0); });
+      expect(phase()).toBe("done");
+      await act(async () => { fireEvent.click(within(codex).getByRole("button", { name: "Change" })); });
+      await act(async () => { fireEvent.click(within(codex).getByRole("button", { name: "Get a code" })); });
+      await act(async () => {
+        daemon.exitAction(daemon.actions.at(-1)!.id, "Login failed: access denied.");
+        await vi.advanceTimersByTimeAsync(0);
+      });
+      expect(phase()).toBe("failed");
+      expect(codex.getAttribute("data-ready")).toBe("true");
+      await act(async () => { fireEvent.click(within(codex).getByRole("button", { name: "Try again" })); });
+      const failedLogin = daemon.actions.at(-1)!;
+      await act(async () => {
+        daemon.print(failedLogin.id, "\r\nLogin failed: access denied.\r\n");
+        await vi.advanceTimersByTimeAsync(0);
+      });
+      expect(phase()).toBe("failed");
+      expect(failedLogin.alive).toBe(true);
+      await act(async () => {
+        daemon.exitAction(failedLogin.id, "Login successful.");
+        await vi.advanceTimersByTimeAsync(0);
+      });
+      expect(phase()).toBe("done");
+      // Ended without saying it worked: the old credentials still verify, and must not speak for it.
+      await act(async () => { fireEvent.click(within(codex).getByRole("button", { name: "Change" })); });
+      await act(async () => { fireEvent.click(within(codex).getByRole("button", { name: "Get a code" })); });
+      await act(async () => {
+        daemon.views.at(-1)!.handlers.onExit(1);
+        await vi.advanceTimersByTimeAsync(0);
+      });
+      expect(phase()).toBe("failed");
+      await act(async () => { fireEvent.click(within(codex).getByRole("button", { name: "Try again" })); });
+      await act(async () => {
+        daemon.exitAction(daemon.actions.at(-1)!.id, "Login successful.");
+        await vi.advanceTimersByTimeAsync(0);
+      });
+      expect(phase()).toBe("done");
+      await act(async () => { fireEvent.click(within(codex).getByRole("button", { name: "Change" })); });
+      await act(async () => { fireEvent.click(within(codex).getByRole("button", { name: "Get a code" })); });
+      const abandonedLogin = daemon.actions.at(-1)!;
+      await act(async () => {
+        daemon.print(abandonedLogin.id, "\r\nLogin failed: access denied.\r\n");
+        await vi.advanceTimersByTimeAsync(0);
+      });
+      expect(phase()).toBe("failed");
+      expect(abandonedLogin.alive).toBe(true);
+      await act(async () => { fireEvent.click(within(codex).getByRole("radio", { name: "ChatGPT plan" })); });
+      expect(abandonedLogin.alive).toBe(false);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("keeps credential choices available without offering a second Google login to signed-in Antigravity", async () => {
+    const daemon = new FakeDaemon({ account: SIGNED_IN, providers: freshProviders({ antigravity: { path: "/home/u/.local/bin/agy", version: "1.0.0", signed_in: false } }) });
+    launch(daemon);
+    await step("connect");
+    fireEvent.click(screen.getByRole("button", { name: "Continue" }));
+    const agy = await screen.findByTestId("onb-tool-antigravity");
+    fireEvent.click(within(agy).getByRole("button", { name: "Sign in with Google" }));
+    await waitFor(() => expect(within(agy).getByTestId("onb-provider-signin").getAttribute("data-phase")).toBe("waiting"));
+    daemon.signInProvider("antigravity");
+    await waitFor(() => expect(within(agy).getByRole("button", { name: "Close" })).toHaveProperty("disabled", false));
+    fireEvent.click(within(agy).getByRole("button", { name: "Close" }));
+    fireEvent.click(within(agy).getByRole("button", { name: "Change" }));
+    expect(within(agy).queryByRole("button", { name: "Change" })).toBeNull();
+    expect(within(agy).queryByRole("button", { name: "Sign in with Google" })).toBeNull();
+    fireEvent.click(within(agy).getByRole("radio", { name: "Gemini API key" }));
+    expect(await within(agy).findByLabelText("Paste your key")).toBeTruthy();
+  });
+
+  it("counts Antigravity on its ready automatic route without assuming Google sign-in", async () => {
+    const daemon = new FakeDaemon({ account: SIGNED_IN, providers: freshProviders({ antigravity: { path: "/home/u/.local/bin/agy", version: "1.0.0", signed_in: false } }) });
+    launch(daemon);
+    await step("connect");
+    daemon.data.providers = freshProviders({ antigravity: { path: "/home/u/.local/bin/agy", version: "1.0.0", signed_in: true } });
+    fireEvent.click(screen.getByRole("button", { name: "Continue" }));
+    const agy = await screen.findByTestId("onb-tool-antigravity");
+    await waitFor(() => expect(agy.getAttribute("data-ready")).toBe("true"));
+    expect(localStorage.getItem(ONBOARDED_KEY)).toBe("1");
+    expect(within(agy).getByRole("button", { name: "Sign in with Google" })).toBeTruthy();
+  });
+
+  it("waits for Antigravity Google credentials when the install probe sees an exported key", async () => {
+    const daemon = new FakeDaemon({
+      account: SIGNED_IN,
+      providers: freshProviders({ antigravity: { path: "/home/u/.local/bin/agy", version: "1.0.0", signed_in: false } }),
+      connections: { antigravity: { method: "sign_in", ready: { ok: false, reason: "Antigravity isn't signed in", action: "sign_in" } } },
+    });
+    launch(daemon);
+    await step("connect");
+    daemon.data.providers = freshProviders({ antigravity: { path: "/home/u/.local/bin/agy", version: "1.0.0", signed_in: true } });
+    fireEvent.click(screen.getByRole("button", { name: "Continue" }));
+    const agy = await screen.findByTestId("onb-tool-antigravity");
+    await waitFor(() => expect(agy.textContent).toContain("Not signed in"));
+    expect(agy.getAttribute("data-ready")).toBe("false");
+    const signIn = within(agy).getByRole("button", { name: "Sign in with Google" });
+    vi.useFakeTimers();
+    try {
+      await act(async () => { fireEvent.click(signIn); });
+      await act(async () => { await vi.advanceTimersByTimeAsync(3100); });
+      const phase = () => within(agy).getByTestId("onb-provider-signin").getAttribute("data-phase");
+      expect(phase()).toBe("waiting");
+      expect(agy.getAttribute("data-ready")).toBe("false");
+
+      daemon.data.connections.antigravity.ready = { ok: true, reason: null, action: null };
+      await act(async () => { await vi.advanceTimersByTimeAsync(3000); });
+      expect(phase()).toBe("done");
+      expect(agy.getAttribute("data-ready")).toBe("true");
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("step_count: first launch through account sign-in, provider setup, permissions and project selection", async () => {
-    const totals: Array<number | undefined> = [];
-    const visit = async (name: string) => {
-      await step(name);
-      const counter = screen.queryByText(/^Step \d+ of \d+/)?.textContent;
-      const total = counter?.match(/ of (\d+)/)?.[1];
-      totals.push(total === undefined ? undefined : Number(total));
+    const visit = async (id: string, label?: string) => {
+      await step(id);
+      if (label) expect(within(screen.getByRole("navigation", { name: "Setup" })).getByText(label).getAttribute("aria-current")).toBe("step");
     };
     const daemon = new FakeDaemon({ account: SIGNED_OUT, providers: freshProviders() });
     daemon.deferInstall = true;
@@ -60,53 +260,42 @@ describe("Onboarding", () => {
     expect(openUrl).toHaveBeenCalledTimes(2);
     daemon.completeLogin();
 
-    // Connect your providers: a section each, choosing how a missing one connects picks it; the one button names the picks.
-    await visit("connect");
-    const claude = screen.getByTestId("onb-card-claude");
-    // Nothing picked: the one button below the cards is off.
-    expect(screen.getAllByRole("button", { name: "Connect" }).filter((b) => (b as HTMLButtonElement).disabled)).toHaveLength(1);
-    fireEvent.click(within(claude).getByRole("radio", { name: "Sign in" }));
-    expect((await within(claude).findByTestId("onb-chosen-claude")).textContent).toContain("Runs Anthropic's installer");
-    fireEvent.click(screen.getByRole("button", { name: "Connect Claude Code" }));
+    await visit("connect", "Tools");
+    expect(screen.getByRole("button", { name: "Continue" })).toHaveProperty("disabled", true);
+    fireEvent.click(screen.getByRole("checkbox", { name: /Claude Code/ }));
+    fireEvent.click(screen.getByRole("button", { name: "Install Claude Code" }));
+    await visit("provider-signin", "Sign in");
 
-    // The calm progress card: the installer's own lines as it prints them, no Continue until it's done.
-    await visit("install");
-    const card = await screen.findByTestId("onb-install-claude");
-    await waitFor(() => expect(within(card).getByTestId("onb-install-claude-lines").textContent).toContain("Downloading Claude Code 2.1.47"));
-    expect(card.getAttribute("data-state")).toBe("running");
-    expect(within(card).getByText("claude.ai/install.sh")).toBeTruthy();
-    expect(screen.queryByRole("button", { name: "Continue" })).toBeNull();
+    const claude = screen.getByTestId("onb-tool-claude");
+    fireEvent.click(await within(claude).findByRole("button", { name: "Show log" }));
+    const log = within(claude).getByTestId("onb-install-claude");
+    await waitFor(() => expect(within(log).getByTestId("onb-install-claude-lines").textContent).toContain("Downloading Claude Code 2.1.47"));
+    expect(log.getAttribute("data-state")).toBe("running");
+    expect(within(log).getByText("claude.ai/install.sh")).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Continue" })).toHaveProperty("disabled", true);
     daemon.completeInstall();
-    await waitFor(() => expect(screen.getByRole("heading", { level: 1 }).textContent).toBe("Claude Code is connected"));
-    expect(screen.getByTestId("onb-install-claude").textContent).toContain("Installed by Anthropic's installer at /home/u/.local/bin/claude");
-    fireEvent.click(screen.getByRole("button", { name: "Continue" }));
 
-    // Claude Code's own sign-in, in the browser; the flow moves on when it reads signed in.
-    await visit("provider-signin");
-    expect(screen.getByRole("heading", { level: 1 }).textContent).toBe("Sign in to Claude");
-    fireEvent.click(screen.getByRole("button", { name: "Sign in with your browser" }));
-    await waitFor(() => expect(posts(daemon)).toContain("/providers/claude/login"));
-    await waitFor(() => expect(screen.getByTestId("onb-provider-signin").getAttribute("data-phase")).toBe("waiting"));
+    fireEvent.click(await within(claude).findByRole("button", { name: "Sign in" }));
+    fireEvent.click(within(claude).getByRole("radio", { name: "API billing" }));
+    fireEvent.click(await within(claude).findByRole("button", { name: "Sign in to Console" }));
+    await waitFor(() => expect(daemon.requests.find((r) => r.path === "/providers/claude/login")?.body).toEqual({ method: "console" }));
+    await waitFor(() => expect(within(claude).getByTestId("onb-provider-signin").getAttribute("data-phase")).toBe("waiting"));
     daemon.signInProvider("claude");
-
-    // You're ready, then a project: the folder picked is opened, and the app appears on New session in it.
-    await visit("ready");
-    expect(screen.getByTestId("onb-ready-claude").textContent).toContain("signed in");
+    await waitFor(() => expect(claude.getAttribute("data-ready")).toBe("true"));
     expect(sidebar()).toBeNull();
+    await waitFor(() => expect(screen.getByRole("button", { name: "Continue" })).toHaveProperty("disabled", false));
     fireEvent.click(screen.getByRole("button", { name: "Continue" }));
 
     // Permissions: Autonomous is preselected and recommended; continuing applies it.
-    await visit("permissions");
+    await visit("permissions", "Permissions");
     expect(screen.getByTestId("onb-preset-autonomous").getAttribute("aria-checked")).toBe("true");
     fireEvent.click(screen.getByRole("button", { name: "Continue with Autonomous" }));
-    await visit("project");
-    if (totals.some((total) => total !== undefined)) {
-      expect(totals).toEqual(totals.map(() => totals.length));
-    }
+    await visit("project", "Project");
     expect(daemon.requests.filter((r) => r.method === "PUT" && r.path === "/permissions/preset").map((r) => r.body)).toEqual([{ preset: "autonomous" }]);
     fireEvent.click(screen.getByRole("button", { name: "Open a folder…" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Start in proj" }));
 
-    // No demo offer: the app opens on New session, in the project picked.
+    // The app opens on New session, in the project picked.
     await waitFor(() => expect(sidebar()).toBeTruthy());
     expect(daemon.demos).toEqual([]);
     expect(daemon.opened).toEqual([PROJECT]);
@@ -126,28 +315,21 @@ describe("Onboarding", () => {
     launch(daemon);
 
     await step("connect");
-    const codex = screen.getByTestId("onb-card-codex");
-    expect(within(codex).getByTestId("onb-found-codex").textContent).toContain("Found at /opt/homebrew/bin/codex · 0.46.0");
-    fireEvent.click(screen.getByRole("button", { name: "Continue with Codex" }));
-
-    await step("install");
-    expect(screen.getByTestId("onb-install-codex").textContent).toContain("Found at /opt/homebrew/bin/codex; it updates itself, brindle doesn't touch it.");
+    expect(screen.getByRole("checkbox", { name: /Codex/ }).getAttribute("aria-checked")).toBe("true");
     fireEvent.click(screen.getByRole("button", { name: "Continue" }));
-
     await step("provider-signin");
-    expect(screen.getByRole("heading", { level: 1 }).textContent).toBe("Sign in to OpenAI");
-    fireEvent.click(screen.getByRole("button", { name: "Sign in with your browser" }));
-    await waitFor(() => expect(posts(daemon)).toContain("/providers/codex/login"));
-    await waitFor(() => expect(screen.getByTestId("onb-provider-signin").getAttribute("data-phase")).toBe("waiting"));
+    const codex = screen.getByTestId("onb-tool-codex");
+    expect(within(codex).getByTitle("/opt/homebrew/bin/codex")).toBeTruthy();
+    fireEvent.click(within(codex).getByRole("button", { name: "Sign in with ChatGPT" }));
+    await waitFor(() => expect(within(codex).getByTestId("onb-provider-signin").getAttribute("data-phase")).toBe("waiting"));
     daemon.signInProvider("codex");
-
-    await step("ready");
-    expect(screen.getByTestId("onb-ready-codex").textContent).toContain("signed in · your own copy");
+    await waitFor(() => expect(codex.getAttribute("data-ready")).toBe("true"));
     expect(daemon.installs).toEqual([]);
     expect(posts(daemon).some((p) => p.endsWith("/install"))).toBe(false);
 
     // A different choice is the one applied, and the cards are locked while the request is pending.
     daemon.holdPreset = true;
+    await waitFor(() => expect(screen.getByRole("button", { name: "Continue" })).toHaveProperty("disabled", false));
     fireEvent.click(screen.getByRole("button", { name: "Continue" }));
     await step("permissions");
     fireEvent.click(screen.getByTestId("onb-preset-secure"));
@@ -162,9 +344,40 @@ describe("Onboarding", () => {
   });
 
   const puts = (daemon: FakeDaemon, path: string) => daemon.requests.filter((r) => r.method === "PUT" && r.path === path).map((r) => r.body);
-  const methodOn = (card: HTMLElement) => within(card).getByTestId("connect-method").getAttribute("data-method");
+  const checked = (row: HTMLElement, name: string) => within(row).getByRole("radio", { name }).getAttribute("aria-checked");
 
-  it("onboarding's connect method choice: a cloud signed in before its CLI is installed, an API key checked and imported, connected only once the engine reads it ready", async () => {
+  it("offers no account switch where the app can't watch the sign-in, which could never finish", async () => {
+    const daemon = new FakeDaemon({ account: SIGNED_IN, providers: freshProviders({ claude: { path: "/usr/local/bin/claude", version: "2.1.0", signed_in: false }, codex: { path: "/opt/homebrew/bin/codex", version: "0.46.0", signed_in: false } }) });
+    const { client, store, sync } = connectDaemon(daemon);
+    renderApp(<App store={store} client={client} refresh={sync.refresh} openUrl={async () => {}} pickFolder={async () => PROJECT} />, null as never);   // a browser tab: no pty views
+    await step("connect");
+    daemon.signInProvider("claude");
+    fireEvent.click(screen.getByRole("button", { name: "Continue" }));
+    const claude = await screen.findByTestId("onb-tool-claude");
+    await waitFor(() => expect(claude.getAttribute("data-ready")).toBe("true"));
+    const panel = within(claude).getByTestId("onb-provider-signin");   // the lead tool's, already open
+    expect(within(panel).queryByRole("button", { name: "Change" })).toBeNull();
+  });
+
+  it("drops a signed-in tool from ready once its saved route is a cloud that isn't signed in", async () => {
+    const daemon = new FakeDaemon({ account: SIGNED_IN, providers: freshProviders({ claude: { path: "/usr/local/bin/claude", version: "2.1.0", signed_in: false }, codex: { path: "/opt/homebrew/bin/codex", version: "0.46.0", signed_in: false } }) });
+    launch(daemon);
+    await step("connect");
+    daemon.signInProvider("claude");
+    fireEvent.click(screen.getByRole("button", { name: "Continue" }));
+    const claude = await screen.findByTestId("onb-tool-claude");
+    await waitFor(() => expect(claude.getAttribute("data-ready")).toBe("true"));
+    fireEvent.click(within(claude).getByRole("button", { name: "Change" }));
+    fireEvent.click(await within(claude).findByRole("radio", { name: "Your cloud" }));
+    const setup = await within(claude).findByTestId("cloud-setup");
+    await waitFor(() => expect(within(setup).getByLabelText("AWS profile")).toHaveProperty("value", "work-sso"));
+    fireEvent.click(within(within(setup).getByTestId("cloud-sign-in")).getByRole("button"));
+    await waitFor(() => expect(daemon.cloudSignIns).toEqual(["claude"]));
+    daemon.completeCloudSignIn("failed");
+    await waitFor(() => expect(claude.getAttribute("data-ready")).toBe("false"));
+  });
+
+  it("onboarding's connect method choice: cloud setup and API key import count only once the engine reads the tools ready", async () => {
     const daemon = new FakeDaemon({ account: SIGNED_IN, providers: freshProviders({ codex: { path: "/opt/homebrew/bin/codex", version: "0.46.0", signed_in: false } }) });
     daemon.rejectedKeys.add("OPENAI_API_KEY");
     daemon.shellKeys.add("OPENAI_API_KEY");
@@ -172,13 +385,11 @@ describe("Onboarding", () => {
     const { openUrl } = launch(daemon);
     await step("connect");
 
-    // The first not connected is open; the others are a line with Choose.
-    const claude = screen.getByTestId("onb-card-claude");
-    const codex = screen.getByTestId("onb-card-codex");
-    expect(claude.getAttribute("data-open")).toBe("true");
-    expect(codex.getAttribute("data-open")).toBe("false");
-
-    // Your cloud on a CLI still to install: Bedrock seeded from the SSO profile found; Sign in saves the route, then runs its login.
+    fireEvent.click(screen.getByRole("checkbox", { name: /Claude Code/ }));
+    fireEvent.click(screen.getByRole("button", { name: "Install Claude Code" }));
+    const claude = await screen.findByTestId("onb-tool-claude");
+    const codex = screen.getByTestId("onb-tool-codex");
+    fireEvent.click(await within(claude).findByRole("button", { name: "Sign in" }));
     fireEvent.click(await within(claude).findByRole("radio", { name: "Your cloud" }));
     const setup = await within(claude).findByTestId("cloud-setup");
     await waitFor(() => expect(within(setup).getByLabelText("AWS profile")).toHaveProperty("value", "work-sso"));
@@ -198,12 +409,8 @@ describe("Onboarding", () => {
     await waitFor(() => expect(openUrl).toHaveBeenCalledWith("https://device.sso.us-east-1.amazonaws.com/?user_code=ABCD-EFGH"));
     daemon.completeCloudSignIn();
     await waitFor(() => expect(within(setup).getByTestId("cloud-sign-in").getAttribute("data-state")).toBe("signed in"));
-    // Claude Code isn't installed yet: the first launch isn't done.
-    expect(localStorage.getItem(ONBOARDED_KEY)).toBeNull();
+    await waitFor(() => expect(claude.getAttribute("data-ready")).toBe("true"));
 
-    // Codex has no cloud route: Your cloud isn't offered.
-    fireEvent.click(within(codex).getByRole("button", { name: "Choose how Codex connects" }));
-    await waitFor(() => expect(codex.getAttribute("data-open")).toBe("true"));
     expect(within(codex).queryByRole("radio", { name: "Your cloud" })).toBeNull();
     // API key: another maker's key can't be saved here; OpenAI refuses this one, and nothing is stored.
     fireEvent.click(within(codex).getByRole("radio", { name: "API key" }));
@@ -221,91 +428,72 @@ describe("Onboarding", () => {
     expect(puts(daemon, "/providers/codex/connection")).toEqual([{ method: "api_key" }]);
     const blocked = await within(codex).findByTestId("provider-ready");
     expect(blocked.getAttribute("data-action")).toBe("sign_out");
-    expect(localStorage.getItem(ONBOARDED_KEY)).toBeNull();
+    expect(codex.getAttribute("data-ready")).toBe("false");
     // Its fix, signing ChatGPT out: now Codex is ready, and the first launch done.
     fireEvent.click(within(blocked).getByRole("button"));
     await waitFor(() => expect(within(codex).queryByTestId("provider-ready")).toBeNull());
     expect(daemon.codexSignOuts).toBe(1);
     await waitFor(() => expect(localStorage.getItem(ONBOARDED_KEY)).toBe("1"));
 
-    // Neither waits for a browser sign-in: Claude Code installs, then You're ready with both connected.
-    fireEvent.click(screen.getByRole("button", { name: "Connect Claude Code" }));
-    fireEvent.click(await screen.findByRole("button", { name: "Continue" }));
-    await step("ready");
-    await waitFor(() => expect(screen.getByTestId("onb-ready-claude").getAttribute("data-connected")).toBe("true"));
-    expect(screen.getByTestId("onb-ready-codex").getAttribute("data-connected")).toBe("true");
+    expect(claude.getAttribute("data-ready")).toBe("true");
+    expect(codex.getAttribute("data-ready")).toBe("true");
     expect(posts(daemon).some((p) => p.endsWith("/login"))).toBe(false);
   });
 
-  it("onboarding saves an explicit Sign in even over auto with a key stored, shows a refused one, and a key saved before an install stops counting once the method changes", async () => {
+  it("onboarding saves an explicit Sign in even over auto with a key stored, shows a refused one, and stops counting an API key once the method changes", async () => {
     const daemon = new FakeDaemon({
       account: SIGNED_IN,
-      providers: freshProviders({ claude: { path: "/home/u/.local/bin/claude", version: "2.1.47", signed_in: false } }),
+      providers: freshProviders({
+        claude: { path: "/home/u/.local/bin/claude", version: "2.1.47", signed_in: false },
+        codex: { path: "/opt/homebrew/bin/codex", version: "0.46.0", signed_in: false },
+        antigravity: { path: "/home/u/.local/bin/agy", version: "1.0.0", signed_in: false },
+      }),
       config: { user: {}, repo: {}, local: {}, keys: [{ name: "ANTHROPIC_API_KEY", set: true, last4: "WXYZ", status: "verified" }] },
       connections: { codex: { managed: "org acme decides how Codex connects" } },
     });
     launch(daemon);
     await step("connect");
 
-    // Claude Code is on auto with a key stored: that key would bill, so no method is claimed until one is picked; Sign in is saved.
-    const claude = screen.getByTestId("onb-card-claude");
-    await waitFor(() => expect(methodOn(claude)).toBe(""));
+    fireEvent.click(screen.getByRole("button", { name: "Continue" }));
+    await step("provider-signin");
+    const claude = screen.getByTestId("onb-tool-claude");
     // While that Sign in is being saved, no other choice can land before it and be undone by its answer.
     daemon.holdConnections = true;
-    fireEvent.click(within(claude).getByRole("radio", { name: "Sign in" }));
+    fireEvent.click(within(claude).getByRole("radio", { name: "Claude plan" }));
     await waitFor(() => expect(within(claude).getByRole("radio", { name: "API key" })).toHaveProperty("disabled", true));
     fireEvent.click(within(claude).getByRole("radio", { name: "API key" }));
     expect(within(claude).queryByLabelText("Paste your key")).toBeNull();
     daemon.holdConnections = false;
     daemon.releaseKeys();
-    await waitFor(() => expect(methodOn(claude)).toBe("sign_in"));
+    await waitFor(() => expect(checked(claude, "Claude plan")).toBe("true"));
     expect(puts(daemon, "/providers/claude/connection")).toEqual([{ method: "sign_in" }]);
 
     // A key save still waiting on its check holds the choices: a Sign in can't race it and be overwritten after.
-    const agy = screen.getByTestId("onb-card-antigravity");
-    fireEvent.click(within(agy).getByRole("button", { name: "Choose how Antigravity connects" }));
-    fireEvent.click(await within(agy).findByRole("radio", { name: "API key" }));
+    const agy = screen.getByTestId("onb-tool-antigravity");
+    fireEvent.click(within(agy).getByRole("button", { name: "Sign in" }));
+    fireEvent.click(await within(agy).findByRole("radio", { name: "Gemini API key" }));
     daemon.holdKeys = true;
     fireEvent.change(await within(agy).findByLabelText("Paste your key"), { target: { value: "AIzaSyHeld0001" } });
     fireEvent.click(within(agy).getByRole("button", { name: "Save" }));
-    await waitFor(() => expect(within(agy).getByRole("radio", { name: "Sign in" })).toHaveProperty("disabled", true));
-    fireEvent.click(within(agy).getByRole("radio", { name: "Sign in" }));
-    expect(within(agy).getByRole("button", { name: "Undo" })).toHaveProperty("disabled", true);
+    await waitFor(() => expect(within(agy).getByRole("radio", { name: "Google account" })).toHaveProperty("disabled", true));
+    fireEvent.click(within(agy).getByRole("radio", { name: "Google account" }));
+    expect(within(agy).getByRole("button", { name: "Close" })).toHaveProperty("disabled", true);
     daemon.holdKeys = false;
     daemon.releaseKeys();
     await waitFor(() => expect(puts(daemon, "/providers/antigravity/connection")).toEqual([{ method: "api_key" }]));
     // Picked once the save answered, Sign in is saved last and is the method that stands.
-    await waitFor(() => expect(within(agy).getByRole("radio", { name: "Sign in" })).toHaveProperty("disabled", false));
-    fireEvent.click(within(agy).getByRole("radio", { name: "Sign in" }));
-    await waitFor(() => expect(methodOn(agy)).toBe("sign_in"));
+    await waitFor(() => expect(within(agy).getByRole("radio", { name: "Google account" })).toHaveProperty("disabled", false));
+    fireEvent.click(within(agy).getByRole("radio", { name: "Google account" }));
+    await waitFor(() => expect(checked(agy, "Google account")).toBe("true"));
     expect(puts(daemon, "/providers/antigravity/connection")).toEqual([{ method: "api_key" }, { method: "sign_in" }]);
-    fireEvent.click(within(agy).getByRole("button", { name: "Undo" }));
+    expect(agy.getAttribute("data-ready")).toBe("false");
 
     // The org decides Codex's: Sign in is refused, said in the section, and nothing is picked.
-    const codex = screen.getByTestId("onb-card-codex");
-    fireEvent.click(within(codex).getByRole("button", { name: "Choose how Codex connects" }));
-    fireEvent.click(await within(codex).findByRole("radio", { name: "Sign in" }));
+    const codex = screen.getByTestId("onb-tool-codex");
+    fireEvent.click(within(codex).getByRole("button", { name: "Sign in" }));
+    fireEvent.click(await within(codex).findByRole("radio", { name: "ChatGPT plan" }));
     expect((await within(codex).findByRole("alert")).textContent).toContain("org acme decides how Codex connects");
-    expect(codex.getAttribute("data-picked")).toBe("false");
-
-    // OpenCode, not installed: a key saved before the install doesn't finish the first launch...
-    const opencode = screen.getByTestId("onb-card-opencode");
-    fireEvent.click(within(opencode).getByRole("button", { name: "Choose how OpenCode connects" }));
-    fireEvent.click(await within(opencode).findByRole("radio", { name: "API key" }));
-    fireEvent.change(await within(opencode).findByLabelText("Paste your key"), { target: { value: "sk-or-v1-abcd" } });
-    fireEvent.click(within(opencode).getByRole("button", { name: "Save" }));
-    await waitFor(() => expect(within(opencode).getByTestId("key-state").getAttribute("data-status")).toBe("verified"));
-    expect(daemon.keysStored).toEqual(["GEMINI_API_KEY", "OPENROUTER_API_KEY"]);
-    expect(localStorage.getItem(ONBOARDED_KEY)).toBeNull();
-    // ...and switching it to Sign in (saved, once the key's own write is done) drops what the key set up: installed, it still waits for its sign-in.
-    await waitFor(() => expect(within(opencode).getByRole("radio", { name: "Sign in" })).toHaveProperty("disabled", false));
-    fireEvent.click(within(opencode).getByRole("radio", { name: "Sign in" }));
-    await waitFor(() => expect(methodOn(opencode)).toBe("sign_in"));
-    expect(puts(daemon, "/providers/opencode/connection")).toEqual([{ method: "api_key" }, { method: "sign_in" }]);
-    fireEvent.click(screen.getByRole("button", { name: "Connect OpenCode" }));
-    fireEvent.click(await screen.findByRole("button", { name: "Continue" }));
-    await step("provider-signin");
-    expect(localStorage.getItem(ONBOARDED_KEY)).toBeNull();
+    expect(posts(daemon)).not.toContain("/providers/codex/login");
   });
 
   it("onboarding: an install that fails says what the installer said on its card, and Retry runs it again inline", async () => {
@@ -314,19 +502,19 @@ describe("Onboarding", () => {
     launch(daemon);
 
     await step("connect");
-    fireEvent.click(within(screen.getByTestId("onb-card-claude")).getByRole("radio", { name: "Sign in" }));
-    fireEvent.click(await screen.findByRole("button", { name: "Connect Claude Code" }));
+    fireEvent.click(screen.getByRole("checkbox", { name: /Claude Code/ }));
+    fireEvent.click(await screen.findByRole("button", { name: "Install Claude Code" }));
 
     const failed = await screen.findByTestId("onb-install-claude-failed");
     expect(failed.textContent).toContain("Install failed.");
     expect(failed.textContent).toContain("Recv failure: Connection reset by peer");
     expect(screen.getByTestId("onb-install-claude").getAttribute("data-state")).toBe("failed");
     expect(screen.getByTestId("onb-install-claude-lines").textContent).toContain("curl: (56)");
-    expect(screen.queryByRole("button", { name: "Continue" })).toBeNull();
+    expect(screen.getByRole("button", { name: "Continue" })).toHaveProperty("disabled", true);
     expect(screen.queryByRole("dialog")).toBeNull();
 
     fireEvent.click(within(failed).getByRole("button", { name: "Retry" }));
-    await waitFor(() => expect(screen.getByRole("heading", { level: 1 }).textContent).toBe("Claude Code is connected"));
+    await within(screen.getByTestId("onb-tool-claude")).findByRole("button", { name: "Sign in" });
     expect(screen.queryByTestId("onb-install-claude-failed")).toBeNull();
     expect(daemon.installs).toEqual(["claude", "claude"]);
   });
@@ -368,15 +556,13 @@ describe("Onboarding", () => {
     const daemon = new FakeDaemon({ account: SIGNED_IN, providers: freshProviders({ claude: { path: "/home/u/.local/bin/claude", version: "2.1.47", signed_in: false } }) });
     launch(daemon);
     await step("connect");
-    fireEvent.click(screen.getByRole("button", { name: "Continue with Claude Code" }));
-    fireEvent.click(await screen.findByRole("button", { name: "Continue" }));
+    fireEvent.click(screen.getByRole("button", { name: "Continue" }));
     await step("provider-signin");
     expect(localStorage.getItem(ONBOARDED_KEY)).toBeNull();
-    fireEvent.click(screen.getByRole("button", { name: "Sign in with your browser" }));
+    fireEvent.click(screen.getByRole("button", { name: "Sign in to Claude" }));
     await waitFor(() => expect(screen.getByTestId("onb-provider-signin").getAttribute("data-phase")).toBe("waiting"));
     daemon.signInProvider("claude");
-    await step("ready");
-    expect(localStorage.getItem(ONBOARDED_KEY)).toBe("1");
+    await waitFor(() => expect(localStorage.getItem(ONBOARDED_KEY)).toBe("1"));
     cleanup();
 
     // Claude Code signs out (its token lapsed) before the next launch: still the app, not the first launch.
@@ -390,9 +576,6 @@ describe("Onboarding", () => {
     // The feed's own ask comes from an effect, which may run after the sidebar has painted.
     await waitFor(() => expect(daemon.requests.filter((r) => r.path === "/providers/installed").length).toBe(asked + 1));
   });
-
-  /* The way out of a sign-in step: Try again, and on a provider's, Skip for now. */
-  const escape = (scope: HTMLElement) => ({ retry: within(scope).getByTestId("onb-signin-retry"), skip: within(scope).getByTestId("onb-signin-skip") });
 
   it("onboarding's brindle sign-in never hangs and can't be skipped: a failed or abandoned browser login offers Try again, never Skip for now", async () => {
     const daemon = new FakeDaemon({ account: SIGNED_OUT, providers: freshProviders() });
@@ -410,7 +593,6 @@ describe("Onboarding", () => {
     const logins = () => posts(daemon).filter((p) => p === "/account/login").length;
     // An account is required: no way past the step but signing in, and the screen says it's free.
     const noSkip = () => {
-      expect(screen.queryByTestId("onb-signin-skip")).toBeNull();
       expect(screen.queryByRole("button", { name: "Skip for now" })).toBeNull();
       expect(screen.queryByText(/sign in later/)).toBeNull();
     };
@@ -422,11 +604,11 @@ describe("Onboarding", () => {
     await screen.findByRole("alert");
     noSkip();
     refuse = false;
-    fireEvent.click(screen.getByTestId("onb-signin-retry"));
+    fireEvent.click(screen.getByRole("button", { name: "Try again" }));
     await waitFor(() => expect(logins()).toBe(1));
 
     // The browser never comes back: Try again ends that sign-in and starts a fresh one (the old one's end isn't a failure here).
-    fireEvent.click(screen.getByTestId("onb-signin-retry"));
+    fireEvent.click(screen.getByRole("button", { name: "Try again" }));
     await waitFor(() => expect(logins()).toBe(2));
     expect(daemon.requests.filter((r) => r.method === "POST" && r.path === "/account/login").at(-1)?.body).toEqual({ device: false, restart: true });
     await flush();
@@ -439,7 +621,7 @@ describe("Onboarding", () => {
     await step("connect");
   });
 
-  it("onboarding's provider sign-in never hangs: a waiting or failed browser login offers Try again and Skip for now", async () => {
+  it("onboarding's provider sign-in can be cancelled or restarted after a failed browser login", async () => {
     const daemon = new FakeDaemon({ account: SIGNED_IN, providers: freshProviders({ claude: { path: "/home/u/.local/bin/claude", version: "2.1.47", signed_in: false } }) });
     // Requests `holding` matches wait until release(): the daemon answers them only then.
     let holding: (path: string) => boolean = () => false;
@@ -454,13 +636,12 @@ describe("Onboarding", () => {
     const sync = startSync({ client, store, connect: daemon.connect });
     renderApp(<App store={store} client={client} refresh={sync.refresh} openUrl={vi.fn(() => Promise.resolve())} />, daemon.ptyViews());
     await step("connect");
-    fireEvent.click(screen.getByRole("button", { name: "Continue with Claude Code" }));
-    fireEvent.click(await screen.findByRole("button", { name: "Continue" }));
+    fireEvent.click(screen.getByRole("button", { name: "Continue" }));
     await step("provider-signin");
     const phase = () => screen.getByTestId("onb-provider-signin").getAttribute("data-phase");
     const logins = () => posts(daemon).filter((p) => p === "/providers/claude/login").length;
     const runs = () => daemon.actions.filter((a) => a.kind === "login claude");
-    const retry = () => fireEvent.click(escape(screen.getByTestId("onboarding")).retry);
+    const restart = () => fireEvent.click(screen.getByRole("button", { name: "Try again" }));
 
     // A fresh login: one more CLI than before, the only one running, and the step following it.
     const fresh = async (count: number) => {
@@ -470,30 +651,40 @@ describe("Onboarding", () => {
       expect(phase()).toBe("waiting");
     };
 
-    // Waiting on the browser, the login still running: Try again ends it and starts a fresh one.
-    fireEvent.click(screen.getByRole("button", { name: "Sign in with your browser" }));
-    await waitFor(() => expect(phase()).toBe("waiting"));
-    expect(runs()[0].alive).toBe(true);
-    retry();
+    // Cancel closes the live CLI. A second sign-in starts a fresh one.
+    fireEvent.click(screen.getByRole("button", { name: "Sign in to Claude" }));
+    await fresh(1);
+    fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+    await waitFor(() => expect(runs()[0].alive).toBe(false));
+    fireEvent.click(screen.getByRole("button", { name: "Sign in to Claude" }));
     await fresh(2);
     expect(logins()).toBe(2);
 
-    // The CLI exits unsigned and its check is slow: Try again starts a new login, and the old check's answer changes nothing.
+    // While the exit check is running the user can cancel and start again.
     holding = (path) => path.includes("/v1/providers/installed");
     daemon.exitAction(runs()[1].id, "Login cancelled.");
     await waitFor(() => expect(phase()).toBe("checking"));
-    retry();
+    fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+    fireEvent.click(screen.getByRole("button", { name: "Sign in to Claude" }));
     await fresh(3);
     holding = () => false;
     release();
     await flush();
     expect(phase()).toBe("waiting");
 
-    // That one gives up too: Try again and Skip for now, and Skip goes on.
     daemon.exitAction(runs()[2].id, "Login cancelled.");
     await waitFor(() => expect(phase()).toBe("failed"));
-    fireEvent.click(escape(screen.getByTestId("onboarding")).skip);
-    await step("ready");
+    expect(screen.getByRole("button", { name: "Sign in later" })).toHaveProperty("disabled", false);
+    restart();
+    await fresh(4);
+    fireEvent.click(screen.getByRole("button", { name: "Sign in later" }));
+    await step("permissions");
+    // Passed with nothing signed in: the rail doesn't tick Sign in.
+    expect(screen.getByRole("button", { name: "Sign in" }).querySelector("[data-done]")?.getAttribute("data-done")).toBe("false");
+    daemon.signInProvider("claude");
+    fireEvent.click(screen.getByRole("button", { name: "Back" }));
+    await step("provider-signin");
+    await waitFor(() => expect(screen.getByTestId("onb-tool-claude").getAttribute("data-ready")).toBe("true"));
   });
 
   it("consent: the demo's consent is a checkbox you tick; a failed recording leaves it open to tick again, then the demo starts", async () => {

@@ -866,6 +866,7 @@ def test_stores_resolved_at_run_time(tmp_path, monkeypatch):
     assert answer("brindle _github-credential get") == "deny"
     assert answer("python3 -P -m brindle _github-credential get") == "deny"
     assert answer("curl --unix-socket d.sock -d '{}' http://localhost/v1/github/credential") == "deny"
+    assert answer("curl --unix-socket d.sock -d '{}' http://localhost/v1/github/request") == "deny"
     assert answer("cat ../other/.env") == "deny"
     assert answer("cat ~/notes.txt") == "allow"
 

@@ -1,7 +1,6 @@
 """Agents start without brindle's secrets. A local worker's pane would
 otherwise inherit the tmux server's whole environment (the Pro token, GitHub's
-tokens); brindle CI scrubs the same names from the job before any agent
-starts. Each provider's own sign-in still reaches it."""
+tokens). Each provider's own sign-in still reaches it."""
 
 import sys
 import time
@@ -22,63 +21,13 @@ def test_a_profiles_api_key_env_naming_a_job_secret_is_not_a_credential():
     assert secrets.provider_credentials("native", "MY_MODEL_KEY") == {"MY_MODEL_KEY"}
 
 
-# -- the federation proxy's token under deny_personal_keys --------------------------------------
-
-PROXY = ("http://127.0.0.1:41999", "proxy-secret")
-
-
-@pytest.fixture
-def proxy(monkeypatch):
-    monkeypatch.delenv("ANTHROPIC_BASE_URL", raising=False)
-    monkeypatch.delenv("ANTHROPIC_AUTH_TOKEN", raising=False)
-    secrets.register_proxy(*PROXY)
-    yield
-    secrets.clear_proxy()
-
-
-def _proxy_env(**over):
-    return {"ANTHROPIC_BASE_URL": PROXY[0], "ANTHROPIC_AUTH_TOKEN": PROXY[1], **over}
-
-
-def test_a_personal_token_is_still_denied_unless_it_is_the_proxys(proxy):
-    # no proxy running
-    secrets.clear_proxy()
-    assert "ANTHROPIC_AUTH_TOKEN" in secrets.pane_deny(secrets.PERSONAL_KEYS, _proxy_env())
-    secrets.register_proxy(*PROXY)
-    # loopback alone is not enough: another port, or a profile pointing elsewhere
-    assert "ANTHROPIC_AUTH_TOKEN" in secrets.pane_deny(
-        secrets.PERSONAL_KEYS, _proxy_env(ANTHROPIC_BASE_URL="http://127.0.0.1:9"))
-    assert "ANTHROPIC_AUTH_TOKEN" in secrets.pane_deny(
-        secrets.PERSONAL_KEYS, _proxy_env(ANTHROPIC_BASE_URL="https://evil.example"))
-    # a different token (the person's own) next to the proxy's URL
-    assert "ANTHROPIC_AUTH_TOKEN" in secrets.pane_deny(
-        secrets.PERSONAL_KEYS, _proxy_env(ANTHROPIC_AUTH_TOKEN="sk-ant-oat01-mine"))
-    # nothing set at all
-    assert "ANTHROPIC_AUTH_TOKEN" in secrets.pane_deny(secrets.PERSONAL_KEYS, {})
-
-
-@pytest.mark.brindle_ci
-def test_federation_apply_registers_the_proxy_and_stop_clears_it():
-    from brindle import ci_federation
-
-    class P:
-        base_url, secret = PROXY
-
-        def stop(self):
-            pass
-
-    class R:
-        def stop(self):
-            pass
-
-    fed = ci_federation.Federation(R(), P())
-    env = {}
-    fed.apply(env)
-    try:
-        assert secrets.proxy_exempt(env) == {"ANTHROPIC_BASE_URL": PROXY[0], "ANTHROPIC_AUTH_TOKEN": PROXY[1]}
-    finally:
-        fed.stop()
-    assert secrets.proxy_exempt(env) == {}
+@pytest.mark.parametrize("name", [
+    pytest.param("ACTIONS_ID_TOKEN_REQUEST_URL", marks=pytest.mark.variant("an OIDC endpoint cannot be kept as a provider credential")),
+    pytest.param("ACTIONS_ID_TOKEN_REQUEST_TOKEN", marks=pytest.mark.variant("an OIDC bearer token cannot be kept as a provider credential")),
+])
+def test_the_actions_endpoint_stays_out_of_panes_whatever_is_kept(name):
+    keep = secrets.provider_credentials("claude", name)
+    assert name in secrets.pane_unset([name], keep=keep)
 
 
 # -- each provider's credentials get through --------------------------------------------------
@@ -205,9 +154,10 @@ def session(tmp_path):
 WRITE_ENV = "import os, sys; open(sys.argv[1], 'w').write(''.join(f'{k}={v}\\n' for k, v in os.environ.items()))"
 
 
-def _pane_env(session, tmp_path, env, keep=(), name="w"):
+def _pane_env(session, tmp_path, env, keep=(), name="w", deny=()):
     out = tmp_path / f"{name}.env"
-    tmux.new_window(session, name, str(tmp_path), [sys.executable, "-c", WRITE_ENV, str(out)], env, keep=keep)
+    tmux.new_window(session, name, str(tmp_path), [sys.executable, "-c", WRITE_ENV, str(out)], env,
+                    keep=keep, deny=deny)
     deadline = time.time() + 10
     while time.time() < deadline and not out.exists():
         time.sleep(0.05)
@@ -235,6 +185,10 @@ def test_a_pane_starts_without_the_servers_secrets_but_with_its_credentials(sess
         got = _pane_env(session, tmp_path, {"GH_TOKEN": "from-profile"}, keep=["BRINDLE_PRO_TOKEN"], name="p")
         assert "GH_TOKEN" not in got and "BRINDLE_PRO_TOKEN" not in got
         assert "GH_ENTERPRISE_TOKEN" not in got
+        # An org's deny_personal_keys takes a person's own key even though the provider's credentials are kept.
+        got = _pane_env(session, tmp_path, {}, keep=secrets.provider_credentials("claude"), name="d",
+                        deny=secrets.PERSONAL_KEYS)
+        assert "ANTHROPIC_API_KEY" not in got and got["AWS_SESSION_TOKEN"] == "aws-ok"
     finally:
         for name in ("GH_TOKEN", "BRINDLE_PRO_TOKEN", "ANTHROPIC_API_KEY", "OPENAI_API_KEY", "AWS_SESSION_TOKEN"):
             tmux._tmux("set-environment", "-g", "-r", name, check=False)

@@ -1,4 +1,4 @@
-"""An agent's environment (a profile's API key, the federation proxy's token)
+"""An agent's environment (a profile's API key)
 must never be a tmux ``-e NAME=VALUE`` argument: any user can read those in
 ``ps``. It reaches the pane through a private launch script instead."""
 import time

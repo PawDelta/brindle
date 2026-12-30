@@ -23,7 +23,6 @@
     "sleep:tests/test_local_models.py::_group_gone::time.sleep(0.1)": 1,
     "sleep:tests/test_local_models.py::fake_serve.launch::time.sleep(0.05)": 1,
     "sleep:tests/test_overhead_fixes.py::test_messages_go_through_the_inbox_without_waiting_for_idle::time.sleep(0.3)": 1,
-    "sleep:tests/test_pro_managed_models.py::test_real_panes_keep_the_federation_proxys_token_under_deny::time.sleep(0.1)": 2,
     "sleep:tests/test_remnants.py::test_orphan_brindle_sessions_are_killed::time.sleep(0.3)": 1,
     "sleep:tests/test_secrets_env.py::_pane_env::time.sleep(0.05)": 1,
     "sleep:tests/test_secrets_env.py::_pane_env::time.sleep(0.2)": 1,

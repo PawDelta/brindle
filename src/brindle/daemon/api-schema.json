@@ -410,6 +410,18 @@
           "default": null,
           "title": "Cost Usd"
         },
+        "deciding": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Deciding"
+        },
         "dismissed_at": {
           "anyOf": [
             {
@@ -10719,10 +10731,90 @@
       "type": "object"
     },
     "GitHubConnectionDTO": {
-      "description": "brindle's own GitHub sign-in (brindle.github_connect), as every\n/v1/github/connection route answers. ``route``: how the person connected (a\ncopy of the GitHub CLI's sign-in, or a token they pasted). ``needs_reconnect``:\nGitHub no longer takes it. ``gh_available``: a copy of gh's sign-in can be\noffered. Never the token.",
+      "$defs": {
+        "GitHubDeviceDTO": {
+          "description": "A device flow that isn't done. Starting one gives all of it; a poll only\n``interval``, the seconds to wait before the next.",
+          "properties": {
+            "device_code": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "title": "Device Code"
+            },
+            "expires_in": {
+              "anyOf": [
+                {
+                  "type": "integer"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "title": "Expires In"
+            },
+            "interval": {
+              "title": "Interval",
+              "type": "integer"
+            },
+            "user_code": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "title": "User Code"
+            },
+            "verification_uri": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "title": "Verification Uri"
+            }
+          },
+          "required": [
+            "interval"
+          ],
+          "title": "GitHubDeviceDTO",
+          "type": "object"
+        }
+      },
+      "description": "brindle's own GitHub sign-in (brindle.github_connect), as every\n/v1/github/connection route answers. ``route``: how the person connected (a\ncopy of the GitHub CLI's sign-in, a token they pasted, or GitHub's device\nflow). ``needs_reconnect``: GitHub no longer takes it. ``gh_available``: a\ncopy of gh's sign-in can be offered; ``device_available``: the device flow\ncan. ``install_url``: where a device flow's repositories are chosen.\n``device``: a flow still waiting on the person. Never the token.",
       "properties": {
         "connected": {
           "title": "Connected",
+          "type": "boolean"
+        },
+        "device": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/GitHubDeviceDTO"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "device_available": {
+          "default": false,
+          "title": "Device Available",
           "type": "boolean"
         },
         "expires_at": {
@@ -10741,6 +10833,18 @@
           "default": false,
           "title": "Gh Available",
           "type": "boolean"
+        },
+        "install_url": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Install Url"
         },
         "login": {
           "anyOf": [
@@ -10764,7 +10868,8 @@
             {
               "enum": [
                 "gh",
-                "token"
+                "token",
+                "device"
               ],
               "type": "string"
             },
@@ -10796,6 +10901,68 @@
         "connected"
       ],
       "title": "GitHubConnectionDTO",
+      "type": "object"
+    },
+    "GitHubDeviceDTO": {
+      "description": "A device flow that isn't done. Starting one gives all of it; a poll only\n``interval``, the seconds to wait before the next.",
+      "properties": {
+        "device_code": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Device Code"
+        },
+        "expires_in": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Expires In"
+        },
+        "interval": {
+          "title": "Interval",
+          "type": "integer"
+        },
+        "user_code": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "User Code"
+        },
+        "verification_uri": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Verification Uri"
+        }
+      },
+      "required": [
+        "interval"
+      ],
+      "title": "GitHubDeviceDTO",
       "type": "object"
     },
     "GoalDTO": {
@@ -12760,6 +12927,30 @@
           "default": null,
           "title": "Section"
         },
+        "session_repo": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Session Repo"
+        },
+        "session_title": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Session Title"
+        },
         "set_aside": {
           "anyOf": [
             {
@@ -13294,6 +13485,410 @@
         "name"
       ],
       "title": "LibraryFolderDTO",
+      "type": "object"
+    },
+    "MediaAnalyticsDTO": {
+      "$defs": {
+        "MediaAnalyticsPostDTO": {
+          "description": "A live post in the range (``period`` \"this\") or the equal period before it (\"before\"). Null where a network\nreports no such measure, or none has been collected yet.",
+          "properties": {
+            "clicks": {
+              "anyOf": [
+                {
+                  "type": "integer"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Clicks"
+            },
+            "format": {
+              "title": "Format",
+              "type": "string"
+            },
+            "id": {
+              "title": "Id",
+              "type": "string"
+            },
+            "impressions": {
+              "anyOf": [
+                {
+                  "type": "integer"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Impressions"
+            },
+            "likes": {
+              "anyOf": [
+                {
+                  "type": "integer"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Likes"
+            },
+            "period": {
+              "title": "Period",
+              "type": "string"
+            },
+            "platform": {
+              "title": "Platform",
+              "type": "string"
+            },
+            "replies": {
+              "anyOf": [
+                {
+                  "type": "integer"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Replies"
+            },
+            "reposts": {
+              "anyOf": [
+                {
+                  "type": "integer"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Reposts"
+            },
+            "sentAt": {
+              "title": "Sentat",
+              "type": "string"
+            },
+            "title": {
+              "title": "Title",
+              "type": "string"
+            },
+            "url": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Url"
+            }
+          },
+          "required": [
+            "id",
+            "platform",
+            "title",
+            "sentAt",
+            "format",
+            "period",
+            "impressions",
+            "likes",
+            "reposts",
+            "replies",
+            "clicks",
+            "url"
+          ],
+          "title": "MediaAnalyticsPostDTO",
+          "type": "object"
+        },
+        "MediaAnalyticsTakeawayDTO": {
+          "description": "How two groups of this period's posts compare on reach. ``clear`` is false when the averages differ by less\nthan the threshold; ``sure`` and ``smallerSide`` are null then.",
+          "properties": {
+            "best": {
+              "title": "Best",
+              "type": "string"
+            },
+            "bestValue": {
+              "title": "Bestvalue",
+              "type": "number"
+            },
+            "clear": {
+              "title": "Clear",
+              "type": "boolean"
+            },
+            "dimension": {
+              "title": "Dimension",
+              "type": "string"
+            },
+            "gap": {
+              "title": "Gap",
+              "type": "number"
+            },
+            "smallerSide": {
+              "anyOf": [
+                {
+                  "type": "integer"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Smallerside"
+            },
+            "sure": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Sure"
+            },
+            "worst": {
+              "title": "Worst",
+              "type": "string"
+            },
+            "worstValue": {
+              "title": "Worstvalue",
+              "type": "number"
+            }
+          },
+          "required": [
+            "dimension",
+            "best",
+            "worst",
+            "bestValue",
+            "worstValue",
+            "gap",
+            "smallerSide",
+            "sure",
+            "clear"
+          ],
+          "title": "MediaAnalyticsTakeawayDTO",
+          "type": "object"
+        }
+      },
+      "properties": {
+        "end": {
+          "title": "End",
+          "type": "string"
+        },
+        "posts": {
+          "items": {
+            "$ref": "#/$defs/MediaAnalyticsPostDTO"
+          },
+          "title": "Posts",
+          "type": "array"
+        },
+        "priorEnd": {
+          "title": "Priorend",
+          "type": "string"
+        },
+        "priorStart": {
+          "title": "Priorstart",
+          "type": "string"
+        },
+        "start": {
+          "title": "Start",
+          "type": "string"
+        },
+        "takeaways": {
+          "items": {
+            "$ref": "#/$defs/MediaAnalyticsTakeawayDTO"
+          },
+          "title": "Takeaways",
+          "type": "array"
+        }
+      },
+      "required": [
+        "start",
+        "end",
+        "priorStart",
+        "priorEnd",
+        "posts",
+        "takeaways"
+      ],
+      "title": "MediaAnalyticsDTO",
+      "type": "object"
+    },
+    "MediaAnalyticsPostDTO": {
+      "description": "A live post in the range (``period`` \"this\") or the equal period before it (\"before\"). Null where a network\nreports no such measure, or none has been collected yet.",
+      "properties": {
+        "clicks": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Clicks"
+        },
+        "format": {
+          "title": "Format",
+          "type": "string"
+        },
+        "id": {
+          "title": "Id",
+          "type": "string"
+        },
+        "impressions": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Impressions"
+        },
+        "likes": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Likes"
+        },
+        "period": {
+          "title": "Period",
+          "type": "string"
+        },
+        "platform": {
+          "title": "Platform",
+          "type": "string"
+        },
+        "replies": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Replies"
+        },
+        "reposts": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Reposts"
+        },
+        "sentAt": {
+          "title": "Sentat",
+          "type": "string"
+        },
+        "title": {
+          "title": "Title",
+          "type": "string"
+        },
+        "url": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Url"
+        }
+      },
+      "required": [
+        "id",
+        "platform",
+        "title",
+        "sentAt",
+        "format",
+        "period",
+        "impressions",
+        "likes",
+        "reposts",
+        "replies",
+        "clicks",
+        "url"
+      ],
+      "title": "MediaAnalyticsPostDTO",
+      "type": "object"
+    },
+    "MediaAnalyticsTakeawayDTO": {
+      "description": "How two groups of this period's posts compare on reach. ``clear`` is false when the averages differ by less\nthan the threshold; ``sure`` and ``smallerSide`` are null then.",
+      "properties": {
+        "best": {
+          "title": "Best",
+          "type": "string"
+        },
+        "bestValue": {
+          "title": "Bestvalue",
+          "type": "number"
+        },
+        "clear": {
+          "title": "Clear",
+          "type": "boolean"
+        },
+        "dimension": {
+          "title": "Dimension",
+          "type": "string"
+        },
+        "gap": {
+          "title": "Gap",
+          "type": "number"
+        },
+        "smallerSide": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Smallerside"
+        },
+        "sure": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Sure"
+        },
+        "worst": {
+          "title": "Worst",
+          "type": "string"
+        },
+        "worstValue": {
+          "title": "Worstvalue",
+          "type": "number"
+        }
+      },
+      "required": [
+        "dimension",
+        "best",
+        "worst",
+        "bestValue",
+        "worstValue",
+        "gap",
+        "smallerSide",
+        "sure",
+        "clear"
+      ],
+      "title": "MediaAnalyticsTakeawayDTO",
       "type": "object"
     },
     "MediaBestTimeDTO": {
@@ -35942,6 +36537,18 @@
               "default": null,
               "title": "Cost Usd"
             },
+            "deciding": {
+              "anyOf": [
+                {
+                  "type": "boolean"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "title": "Deciding"
+            },
             "dismissed_at": {
               "anyOf": [
                 {
@@ -36992,6 +37599,14 @@
       "path": "/v1/github/credential"
     },
     {
+      "method": "POST",
+      "path": "/v1/github/request"
+    },
+    {
+      "method": "POST",
+      "path": "/v1/github/request/write"
+    },
+    {
       "method": "GET",
       "path": "/v1/goal"
     },
@@ -37313,6 +37928,10 @@
     },
     {
       "method": "GET",
+      "path": "/v1/media/analytics"
+    },
+    {
+      "method": "GET",
       "path": "/v1/media/automation"
     },
     {
@@ -37342,6 +37961,10 @@
     {
       "method": "POST",
       "path": "/v1/media/composer/ask"
+    },
+    {
+      "method": "GET",
+      "path": "/v1/media/composer/unposted"
     },
     {
       "method": "GET",
@@ -37586,6 +38209,10 @@
     {
       "method": "POST",
       "path": "/v1/media/sources"
+    },
+    {
+      "method": "POST",
+      "path": "/v1/media/sources/{id}/draft"
     },
     {
       "method": "PUT",
