@@ -907,11 +907,14 @@ def _has_checkout(db: DB, a: Agent) -> bool:
     return home is not None and os.path.isdir(home.path)
 
 
-def _pause_replaced(db: DB, chats: list[Agent]) -> None:
+def _pause_replaced(db: DB, chats: list[Agent]) -> list[str]:
     """Record as paused each of ``chats`` still marked at work on a pane id that is now a
     newer agent's (tmux reuses ids after a restart), so it is resumed like any paused one.
     Members still running are left as they are. Nothing is closed or stopped: the person
-    may have a shell in its tmux session."""
+    may have a shell in its tmux session. Returns the ids left alone because a resume of
+    theirs is under way."""
+    busy: list[str] = []
+
     def in_a_pane(a: Agent) -> bool:
         return any(p.agent == a.id and p.alive for p in tmux.agent_panes())
 
@@ -927,12 +930,18 @@ def _pause_replaced(db: DB, chats: list[Agent]) -> None:
             try:    # a resume under way may be relaunching it: that one is its business, not this one's
                 lock.enter_context(agents.resume_lock(chat.id, wait=False))
             except BlockingIOError:
+                busy.append(chat.id)
                 continue
             if not replaced(db.get_agent(chat.id)):
                 continue
             # A member with no process of its own (a subagent) ended with the chat.
             view.record_stopped(db, [m for m in agents.tree(db, chat.id) if m.id == chat.id or not (
                 in_a_pane(m) or (agents.runs_process(m) and agents.alive_or_starting(m) and agents.owns_pane(db, m)))])
+    return busy
+
+
+def _being_resumed(ids: list[str]) -> str:
+    return f"Session {', '.join(ids)} is still being resumed elsewhere; try again once that finishes."
 
 
 def _check_can_relaunch(db: DB, root_id: str, recovery_env: dict[str, str]) -> None:
@@ -964,8 +973,10 @@ def continue_(db: DB, ws: Workspace, session_id: str | None = None, *,
         if match:
             session_switch.check_ready_to_resume(db, match.id)
 
-    _pause_replaced(db, [a for home in db.find_workspaces(ws.repo_root) for a in db.list_agents(home.id)
+    busy = _pause_replaced(db, [a for home in db.find_workspaces(ws.repo_root) for a in db.list_agents(home.id)
                          if a.parent_id is None and a.mode == "interactive" and a.id.startswith(session_id or "")])
+    if session_id and busy:     # not "no such session": it is the one asked for, mid-resume
+        raise ServiceError("conflict", _being_resumed(busy), 409)
     if match:
         match = db.get_agent(match.id)
 
@@ -1006,11 +1017,13 @@ def continue_(db: DB, ws: Workspace, session_id: str | None = None, *,
         notes = []
         if home and live.status == "failed":
             notes += pull_main(db, home)
+        tried = {a.id for a in agents.resume_candidates(db, live.id)}
         resumed = agents.resume(db, live.id, recovery_env=recovery_env)
         clear_credentials_block(db, live.id)
         # A worker that fails to launch is only marked failed, so it isn't in ``resumed``.
         # One whose checkout is gone can't be relaunched, so it isn't named.
-        failed = [a.id for a in agents.tree(db, live.id) if a.status == "failed" and _has_checkout(db, a)]
+        failed = [a.id for a in agents.tree(db, live.id)
+                  if a.id in tried and a.status == "failed" and _has_checkout(db, a)]
         if failed:
             notes.append(Note(f"! Couldn't restart {', '.join(failed)}; "
                               f"run `brindle continue {live.id}` to try again.", "warn"))
@@ -1021,6 +1034,8 @@ def continue_(db: DB, ws: Workspace, session_id: str | None = None, *,
     if not available:
         if live:
             return Continued("running", live, ws)
+        if busy:
+            raise ServiceError("conflict", _being_resumed(busy), 409)
         raise ServiceError("not_found", NO_PAUSED, 404)
     if session_id:
         matches = [s for s in available if s.root.id.startswith(session_id)]
@@ -1035,7 +1050,8 @@ def continue_(db: DB, ws: Workspace, session_id: str | None = None, *,
     session_switch.check_ready_to_resume(db, chosen.root.id)
     _check_can_relaunch(db, chosen.root.id, recovery_env)
     others = [s for s in available if s.root.id != chosen.root.id]
-    notes = pause_transferred(db, ws)
+    notes = [Note(_being_resumed(busy), "warn")] if busy else []
+    notes += pause_transferred(db, ws)
     notes += pull_main(db, chosen.workspace)
     resumed = agents.resume(db, chosen.root.id, recovery_env=recovery_env)
     clear_credentials_block(db, chosen.root.id)

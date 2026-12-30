@@ -10,7 +10,7 @@ import pytest
 from typer.testing import CliRunner
 
 from brindle import agents, cli, codemap, doctor, identity_lock, workspaces
-from brindle import sessions
+from brindle import session_switch, sessions
 from brindle.db import Agent
 from brindle.service import sessions as svc
 
@@ -358,16 +358,38 @@ def test_replaced_chat_being_resumed_elsewhere_is_skipped(db, repo, monkeypatch)
     monkeypatch.setattr(agents, "pane_owners", lambda db_, panes=None, **kw: {"%old": "newer"})
     monkeypatch.setattr(svc.tmux, "agent_panes", lambda: [])
     monkeypatch.setattr(agents, "resume", lambda db_, rid, **kw: [])
-    assert svc.continue_(db, ws).root.id == "waiting"
+    got = svc.continue_(db, ws)
+    assert got.root.id == "waiting" and [n.tone for n in got.notes] == ["warn"]
+    with pytest.raises(svc.ServiceError) as refused:
+        svc.continue_(db, ws, "old")
+    assert refused.value.code == "conflict"
     assert db.get_agent("old").status == "idle"
 
 
-def test_an_old_paused_session_with_a_working_worker_is_kept(db, repo, monkeypatch):
+@pytest.mark.parametrize("status", [
+    pytest.param("processing", marks=pytest.mark.variant("Left running under a chat that lost its pane")),
+    pytest.param("failed", marks=pytest.mark.variant("failed also marks a live agent, after an auth error on one turn")),
+])
+def test_an_old_paused_session_with_a_working_worker_is_kept(db, repo, monkeypatch, status):
     ws = workspaces.adopt_root(db, str(repo))
     add(db, ws, "old", status="paused", since=1)
     db.add_agent(Agent("busy", ws.id, "developer", "claude", "old", "assign",
-                       "processing", "%busy", None, 1.0, 1.0))
+                       status, "%busy", None, 1.0, 1.0))
     monkeypatch.setattr(agents, "pane_owners", lambda db_, panes=None, **kw: {"%busy": "busy"})
     monkeypatch.setattr(agents, "is_alive", lambda a, panes=None: a.id == "busy")
     assert sessions.drop_expired(db, db.get_agent("old"), ws, time.time()) is False
     assert db.get_agent("busy")
+
+
+def test_continue_does_not_report_an_agent_it_never_tried_to_restart(db, repo, monkeypatch):
+    ws = workspaces.adopt_root(db, str(repo))
+    add(db, ws, "live")
+    db.add_agent(Agent("closed", ws.id, "developer", "claude", "live", "assign",
+                       "failed", "", None, time.time(), time.time()))
+    db.update_agent("closed", dismissed_at=time.time())
+    db.set_mark("live", session_switch.RESUME_MEMBERS, "1")    # a switch's resume skips closed agents
+    monkeypatch.setattr(agents, "is_alive", lambda a, panes=None: a.id == "live")
+    monkeypatch.setattr(agents, "pane_owners", lambda db_, panes=None, **kw: {"%live": "live"})
+    monkeypatch.setattr(agents, "resume", lambda *a, **kw: [])
+    monkeypatch.setattr(session_switch, "check_ready_to_resume", lambda *a: None)
+    assert svc.continue_(db, ws, "live").notes == []

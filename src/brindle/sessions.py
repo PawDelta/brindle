@@ -1114,7 +1114,8 @@ def drop_expired(db: DB, root: Agent, ws: Workspace, now: float) -> bool | None:
         if (closed or current.status == "failed") and _session_running(db, tree if closed else (current,)):
             return False
         # A worker can be left at work under a paused chat (service.sessions._pause_replaced).
-        working = [a for a in tree[1:] if a.status not in ("paused", "done", "failed")]
+        # "failed" also marks a live agent (an auth error on one turn), so its pane is asked too.
+        working = [a for a in tree[1:] if a.status not in ("paused", "done")]
         if not closed and working and _session_running(db, working):
             return False
         session = Session(current, ws, tree, [])
