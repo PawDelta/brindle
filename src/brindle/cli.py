@@ -746,13 +746,15 @@ def continue_cmd(
         got = _run(svc.continue_, db, ws, chosen.root.id)
     if got.state == "running":
         typer.echo(f"Session {got.root.id} is already running.")
+        _say(got.notes)
         if attach:
-            _attach(ws, got.root.tmux_window)
+            _attach(got.workspace, got.root.tmux_window)
         return
     if got.state == "recovered":
-        typer.secho(f"↺ recovered live session {got.root.id} ({got.restarted} failed agent(s) restarted)", fg="green")
+        typer.secho(f"↺ recovered live session {got.root.id} ({got.restarted} agent(s) restarted)", fg="green")
+        _say(got.notes)
         if attach:
-            _attach(ws, got.root.tmux_window)
+            _attach(got.workspace, got.root.tmux_window)
         return
     _say(got.notes)
     typer.secho(f"↺ continuing {svc.describe(got.session)} ({got.restarted} agent(s) restarted)", fg="green")

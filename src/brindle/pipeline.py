@@ -60,6 +60,7 @@ import re
 import threading
 import time
 from contextlib import contextmanager, nullcontext
+from dataclasses import replace
 from pathlib import PurePosixPath
 
 from brindle import (
@@ -766,6 +767,14 @@ def review_state(db: DB, ws: Workspace, *, head_reader=None, for_person: bool = 
     return f"{'approved' if review.approved else 'changes requested'} at {review.sha[:8]}"
 
 
+def _first_review_profile(db: DB, cfg: RepoConfig, worker: Agent, ws: Workspace, parent_id: str | None) -> str:
+    """The primary slot's reviewer at dispatch."""
+    preferred = None
+    if not db.manual_token_saving() or cfg.reviewer_is_explicit():
+        preferred = agents.default_review_profile(cfg, worker, db, ws.repo_root, worker.task, parent_id=parent_id)
+    return agents._review_slot_profile(db, ws, cfg, preferred, parent_id=parent_id)
+
+
 def _start_review(db: DB, cfg: RepoConfig, parent: Agent, worker: Agent, ws: Workspace,
                   result: str, report: float) -> None:
     """Start the review(s) of ``worker``'s reported branch; when no reviewer
@@ -794,10 +803,13 @@ def _start_report_review(db: DB, cfg: RepoConfig, parent: Agent, worker: Agent, 
         approved_slots = set()
         if second:
             approved_slots = _approved_review_slots(db, ws, gates.head(ws))
-            preferred = agents.default_review_profile(cfg, worker, db, ws.repo_root, worker.task, parent_id=parent_id)
-            first = agents._review_slot_profile(db, ws, cfg, preferred, parent_id=parent_id)
+            # Pair with the live primary when available, otherwise use the current choice.
+            held = agents._slot_reviewer(db, ws, gates.head(ws), "") or agents.ReviewIdentity(
+                _first_review_profile(db, cfg, worker, ws, parent_id))
+            first = held.profile
+            # The queued choice; whichever launches second decides again (agents._pipeline_reviewer).
             second_reviewer = agents._review_slot_profile(db, ws, cfg, second, parent_id=parent_id,
-                                                         different_from=first)
+                                                         different_from=held)
         focus = FAST_PATH_REVIEW if fast_path(db, cfg, worker) else None
         started = None
         if "" not in approved_slots:
@@ -887,17 +899,19 @@ def restart_review(db: DB, worker: Agent, ws: Workspace, since: float) -> bool |
         # A short configured delay can expire before the detached helper's
         # launch grace. Reusing that claim must not consume its one recovery.
         try:
-            second = second_profile(db, cfg, current, ws)
-            parent_id = parent.id if parent else None
-            preferred = agents.default_review_profile(cfg, current, db, ws.repo_root, current.task,
-                                                      parent_id=parent_id) if second else None
-            first = agents._review_slot_profile(db, ws, cfg, preferred, parent_id=parent_id) if second else None
-            request_key = first or ""
-            if first is None and not agents._automatic_review_pool(cfg, first):
-                request_key = agents._review_choice(db, ws, None, cfg, parent_id=parent_id)[0]
-            live = agents._live_reviewer(db, ws, sha, slot="")
-            if live or (cfg.checks and agents._review_pending(ws.id, request_key, sha, current.reviewing_since)):
+            if agents._live_reviewer(db, ws, sha, slot=""):
                 return None
+            if cfg.checks:
+                if agents._review_pending(ws.id, "", sha, current.reviewing_since):
+                    return None
+                # Only a named request the primary would join can stand in for it.
+                if not agents._automatic_review_pool(cfg, None):
+                    if second_profile(db, cfg, current, ws):
+                        name = _first_review_profile(db, cfg, current, ws, parent.id)
+                    else:
+                        name, _ = agents._review_choice(db, ws, None, cfg, parent_id=parent.id)
+                    if agents._review_pending(ws.id, name, sha, current.reviewing_since, profile=name):
+                        return None
         except agents.AgentError:
             pass   # _start_review reports an unavailable reviewer through the usual escalation
         if current.review_restarted == since:
@@ -1042,24 +1056,6 @@ def _partial_findings(reviewer: Agent) -> str | None:
     return rewind._last_assistant_text(path)
 
 
-def _repo_pins_reviewer(repo_root: str | None) -> bool:
-    """Whether ``repo_root``'s own ``.brindle/config.json`` or
-    ``config.local.json`` explicitly sets ``reviewer`` or ``review_profile``."""
-    if not repo_root:
-        return False
-    from brindle.config import CONFIG_DIR, CONFIG_FILE, LOCAL_CONFIG_FILE, _read_json, config_root
-
-    base = config_root(repo_root) / CONFIG_DIR
-    for name in (LOCAL_CONFIG_FILE, CONFIG_FILE):
-        try:
-            raw = _read_json(base / name)
-        except ValueError:
-            continue
-        if "review_profile" in raw or "reviewer" in raw:
-            return True
-    return False
-
-
 def _fallback_reviewer(cfg: RepoConfig, reviewer: Agent,
                        repo_root: str | None = None, *, db: DB | None = None,
                        ws: Workspace | None = None, worker: Agent | None = None) -> tuple[str, str]:
@@ -1080,10 +1076,11 @@ def _fallback_reviewer(cfg: RepoConfig, reviewer: Agent,
         return cfg.review_profile, f"using {cfg.review_profile} (pinned by review_profile)"
     default = next(iter(existing_profiles([cfg.reviewer, *cfg.reviewer_fallbacks], repo_root)),
                    "review.claude-sonnet.high")
-    if default != "review.claude-sonnet.high" or _repo_pins_reviewer(repo_root):
+    if cfg.reviewer_is_explicit() or default != cfg.reviewer:
         return default, f"using {default} (pinned by reviewer config)"
     from brindle import autopilot, pricing, profiles, review_scope
 
+    manual = db is not None and db.manual_token_saving() and not cfg.routing_locked.get("reviewer")
     allow_local = "review.qwen3-coder" in (
         *(canonical(n) for n in cfg.learning_candidates),
         *(canonical(n) for n in cfg.second_review.values()),
@@ -1116,12 +1113,20 @@ def _fallback_reviewer(cfg: RepoConfig, reviewer: Agent,
         order, same_model = review_scope.writer_model_last([item[1] for item in scored], worker, repo_root or "",
                                                            db=db, workspace=ws,
                                                            parent_id=worker.parent_id if worker else None)
+        cheapest = order[0]
+        if manual:
+            order.sort(key=lambda n: (n in same_model, autopilot._on_claude(n, repo_root)))
         best = order[0]
         _, _, tier = next(item for item in scored if item[1] == best)
         info = autopilot.model_cost_info(best, cfg, repo_root)
         if best in same_model:
             return best, f"using {info} (the writer's model; no different reviewer model can run)"
+        if best != cheapest:
+            return best, f"using {info} to save Claude tokens"
         return best, f"using {info} (cheapest available {tier} reviewer tier)"
+    if manual and db is not None and ws is not None:
+        name, why = agents._review_choice(db, ws, None, cfg, parent_id=worker.parent_id if worker else None)
+        return name, why or f"using {name} from the reviewer pool"
     tier = autopilot.profile_weight(default, cfg, repo_root)
     return default, f"using {default} ({tier} reviewer tier; no other reviewer available)"
 
@@ -1234,6 +1239,9 @@ def on_reviewer_dead(db: DB, reviewer: Agent, ws: Workspace) -> bool:
                         check_summary=_cached_check_summary(db, ws, cfg, reviewer),
                         second=bool(slot), slot=slot,
                         expected_sha=sha,
+                        # A restart on the same profile gives way like a first launch. After a
+                        # provider failure the list above already ordered the choices.
+                        report=report if cause is None else None,
                     )
                     if replacement is not None:
                         db.set_result(reviewer.id, f"Replaced by reviewer {replacement.id} after process exit.")
@@ -1292,6 +1300,16 @@ def _other_provider_reviewers(db: DB, cfg: RepoConfig, reviewer: Agent, ws: Work
 
     pool, dead_model = review_scope.writer_model_last(pool, reviewer, ws.repo_root, db=db, workspace=ws,
                                                       parent_id=worker.parent_id if worker else None)
+    slot = _review_slot(db, reviewer)
+    held = (agents._other_slot_reviewer(db, ws, cfg, sha, second=bool(slot))
+            if slot is not None and review_claim(db, ws) is not None else None)
+    other_model: set[str] = set()
+    if held:
+        holder = replace(reviewer, id="", agent="reviewer", profile=held.profile,
+                         provider=held.provider or reviewer.provider)
+        other_model = review_scope.writer_model_last(pool, holder, ws.repo_root, db=db, workspace=ws,
+                                                     parent_id=reviewer.parent_id, model=held.model)[1]
+        other_model.add(held.profile)
 
     def why_not(name: str) -> str | None:
         try:
@@ -1301,10 +1319,11 @@ def _other_provider_reviewers(db: DB, cfg: RepoConfig, reviewer: Agent, ws: Work
         return None
 
     found = cascade.run("reviewer", pool, why_not, repo_root=ws.repo_root, pinned=candidates.locked)
-    order = sorted(found.order, key=lambda n: (n in same_model, n in taken))
+    rule = cfg.routing_rules.get("reviewer", {}) if cfg.routing_rules else {}
+    order = sorted(found.order, key=lambda n: (n in other_model, n in same_model, n in taken, n in candidates.deferred))
     if cfg.routing_rules is not False:
-        order = routing_rules.apply_rule("reviewer", cfg.routing_rules.get("reviewer", {}), order, pins=candidates.pins)
-    order.sort(key=dead_model.__contains__)
+        order = routing_rules.apply_rule("reviewer", rule, order, pins=candidates.pins)
+    order.sort(key=lambda n: (n in dead_model, n in other_model))
     reasons = [why for _, why in found.skipped]
     if order and all(n in same_model for n in order):
         reasons.append("using the writer's model because no different reviewer model can run")

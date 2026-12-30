@@ -1,6 +1,7 @@
 """Review an integrated diff through Brindle's configured branch reviewer."""
 from __future__ import annotations
 
+import errno
 import json
 import os
 import re
@@ -14,7 +15,7 @@ from dataclasses import asdict, dataclass
 from importlib import resources
 from pathlib import Path
 
-from brindle import agents, airgap, disk, filelock, git, paths, private_file, tmux, workspaces
+from brindle import agents, airgap, disk, filelock, git, paths, private_file, repos, tmux, workspaces
 from brindle.build_caches import repo_cache_dir
 from brindle.config import load_repo_config
 from brindle.db import Agent, DB, Review, Workspace
@@ -34,6 +35,29 @@ class Target:
     base_sha: str
     head_sha: str
     description: str = ""
+    repo_alias: str | None = None
+    workspace_id: str | None = None
+    session_workspace_id: str | None = None
+
+
+def check_checkout(db: DB, caller: Agent, here: Workspace, ws: Workspace, repo: str | None) -> str | None:
+    """Validate the live checkout and return its attachment alias, if any."""
+    attached = None
+    if ws.id != here.id:
+        attached = repos.resolve_attached(db, caller.id, repo.strip()) if repo else None
+        if not attached or not paths.same(attached.repo_root, ws.repo_root):
+            raise RuntimeError("The review repository is no longer attached")
+        repos.require_entitled()
+        if attached.branch:
+            if ws.branch != attached.branch or git.current_branch(ws.path) != attached.branch:
+                raise RuntimeError("The attached session branch changed before review")
+        elif not paths.same(ws.path, ws.repo_root):
+            raise RuntimeError("The attached checkout changed before review")
+    if not paths.same(git.toplevel(ws.path), ws.path) or not paths.same(
+        git.main_repo_root(ws.path), ws.repo_root
+    ):
+        raise RuntimeError("The session checkout has changed")
+    return attached.alias if attached else None
 
 
 def _commit(root: str, ref: str) -> str:
@@ -120,6 +144,7 @@ def deliver(db: DB, caller_id: str, token: str) -> None:
     target = Target(**json.loads(request))
     revision = f"{target.base_sha}...{target.head_sha}"
     acquired = False
+    notes: list[str] = []
     try:
         # The CLI range lock covers all callers. Only duplicates for the same
         # recipient can safely rely on the other helper's notification.
@@ -128,12 +153,15 @@ def deliver(db: DB, caller_id: str, token: str) -> None:
         with filelock.locked(lock, blocking=False):
             acquired = True
             caller = db.get_agent(caller_id)
-            ws = db.get_workspace(caller.workspace_id) if caller else None
-            if not ws or not paths.same(ws.path, target.repo_root) or not paths.same(
-                ws.repo_root, git.main_repo_root(ws.path)
-            ):
+            if not caller or caller.parent_id is not None or caller.mode != "interactive":
+                raise RuntimeError("The review supervisor is unavailable")
+            here = db.get_workspace(caller.workspace_id)
+            ws = db.get_workspace(target.workspace_id) if target.workspace_id else here
+            if (not here or not ws or not paths.same(ws.path, target.repo_root)
+                    or (target.session_workspace_id and here.id != target.session_workspace_id)):
                 raise RuntimeError("The supervisor checkout changed before review")
-            notes: list[str] = []
+            if check_checkout(db, caller, here, ws, target.repo_alias) != target.repo_alias:
+                raise RuntimeError("The review attachment changed before review")
             verdict = run_reviewer(target, warn=notes.append)
             status = "approved" if verdict.approved else "changes requested"
             summary = "\n".join([verdict.summary or "", *notes])   # stderr goes nowhere in a detached helper
@@ -142,7 +170,8 @@ def deliver(db: DB, caller_id: str, token: str) -> None:
     except Exception as exc:
         if not acquired and isinstance(exc, BlockingIOError):
             return
-        gates.tell(db, caller_id, f"PR review incomplete for {revision}: {mask(str(exc))[:600]}")
+        summary = "\n".join([mask(str(exc))[:600], *notes])
+        gates.tell(db, caller_id, f"PR review incomplete for {revision}: {summary}")
 
 
 def run_reviewer(target: Target, warn: Callable[[str], None] | None = None) -> Review:
@@ -212,6 +241,7 @@ def _review(db: DB, target: Target, merge_base: str, owner: Path,
             warn: Callable[[str], None] | None = None) -> Review:
     scratch = Path(private_file.make_temp_dir(prefix="brindle-pr-review-")).resolve()
     tree = scratch / "tree"
+    probes = scratch / "probes"
     tree.mkdir()
     folders = (scratch.stat(), tree.stat())
     ws = None
@@ -224,10 +254,25 @@ def _review(db: DB, target: Target, merge_base: str, owner: Path,
     ignored_after_review: set[str] = set()
     listing_error = None
     try:
+        probes.mkdir()
         ws = _workspace(db, target, scratch, excluded)
         ignored_before = _ignored_files(tree)
         rubric = resources.files("brindle").joinpath("pr_review.md").read_text(encoding="utf-8")
-        focus = (f"{rubric}\nReview all commits with `git diff {target.base_sha}...{target.head_sha}` "
+        if target.description:
+            verification = ("Inspect this numbered PR statically. Read source and tests as text. "
+                            "Do not execute code from its head or any copy of it, including tests, "
+                            "fixtures, build scripts and package installs. Report what you could not verify.")
+        else:
+            verification = (f"Use `{probes}` for any permitted probe files, outputs and caches. "
+                            "When permitted, make a disposable copy of the materialized checkout in the probe "
+                            "directory without its `.git` link and run tests from the copy. Put new pytest probes "
+                            "beside the copied tests so pytest discovers their `conftest.py` files. A copy keeps "
+                            "the pinned checkout clean. Run only code allowed by your sandbox. When permitted, "
+                            "remove the disposable copy you created once tests have finished. If a probe could "
+                            "dirty the pinned checkout, requires unavailable tools or permissions, or is denied, "
+                            "skip it and report the gap. Do not bypass restrictions.")
+        focus = (f"{rubric}\nUse the pinned checkout for read-only inspection. {verification}\n\n"
+                 f"Review all commits with `git diff {target.base_sha}...{target.head_sha}` "
                  f"(merge base {merge_base}). Read applicable repository instructions from the "
                  f"base using git show {target.base_sha}:AGENTS.md where present.")
         if target.description:
@@ -270,16 +315,27 @@ def _review(db: DB, target: Target, merge_base: str, owner: Path,
         return verdict
     finally:
         if not unconfirmed:
+            note = None
             try:
                 if listing_error is not None:
                     raise listing_error
-                _cleanup(db, ws, target, scratch, reviewer, folders, owner, shell, excluded, ignored_after_review)
+                retained = _cleanup(db, ws, target, scratch, reviewer, folders, owner, shell, excluded,
+                                    ignored_after_review)
+                if retained:
+                    note = f"PR review probe files retained at {retained}"
             except Exception as exc:
-                if verdict is None:
+                tree_retained = tree.exists()
+                if not tree_retained and scratch.exists():
+                    note = f"PR review scratch retained at {scratch}: {mask(str(exc))[:240]}"
+                elif tree_retained:
+                    prefix = "PR review verdict recorded; checkout" if verdict is not None else "PR review checkout"
+                    note = f"{prefix} retained at {tree}: {mask(str(exc))[:240]}"
+                    if probes.exists():
+                        note += f"\nPR review probe directory retained at {probes}"
+                if verdict is None and (tree_retained or note is None):
                     raise
-                if (scratch / "tree").exists():
-                    note = (f"PR review verdict recorded; checkout retained at {scratch / 'tree'}: "
-                            f"{mask(str(exc))[:240]}")
+            finally:
+                if note:
                     if warn:
                         warn(note)
                     else:
@@ -297,7 +353,7 @@ def _other_panes(ws: Workspace, reviewer: Agent | None) -> list[tmux.PaneInfo]:
 
 def _cleanup(db: DB, ws: Workspace | None, target: Target, scratch: Path,
              reviewer: Agent | None, folders: tuple[os.stat_result, os.stat_result], owner: Path,
-             shell: tuple[str, int] | None, excluded: list[Path], ignored_review: set[str] | None = None) -> None:
+             shell: tuple[str, int] | None, excluded: list[Path], ignored_review: set[str] | None = None) -> Path | None:
     """If teardown fails, keep the checkout for the agent that may still own it."""
     tree = scratch / "tree"
     ignored_review = ignored_review or set()
@@ -404,11 +460,23 @@ def _cleanup(db: DB, ws: Workspace | None, target: Target, scratch: Path,
     elif ws is None:
         tree.rmdir()
     # Never recursively erase files that appeared after the last check.
+    check_path(removed=True)
     hooks = scratch / "no-hooks"
     if hooks.exists():
         hooks.rmdir()
+    probes = scratch / "probes"
+    try:
+        probes.rmdir()
+    except FileNotFoundError:
+        pass
+    except OSError as exc:
+        if exc.errno not in (errno.ENOTEMPTY, errno.EEXIST):
+            raise
+        owner.unlink(missing_ok=True)
+        return probes
     scratch.rmdir()
     owner.unlink(missing_ok=True)
+    return None
 
 
 def _ignored_files(tree: Path) -> set[str]:
