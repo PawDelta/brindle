@@ -1,9 +1,12 @@
 """The Library server keeps shipping plans by itself for an app that has no Mark shipped, and tells the
 two apart by this header."""
 
+import pytest
+
 from brindle.pro import auth
 
 
+@pytest.mark.variant("the server ships plans by itself for an app that stops sending this header")
 def test_requests_say_this_app_marks_plans_shipped_by_hand(monkeypatch):
     sent = []
 
