@@ -132,13 +132,14 @@ def library_plan(monkeypatch):
     return SimpleNamespace(view=view, reads=reads, answers=answers)
 
 
-def approved_at_six(db, boss) -> str:
-    """The author's own copy, which holds Versions 5 and 6 only."""
+def approved_at_six(db, boss, held=((5, 6), (6, 7))) -> str:
+    """The author's own copy, which holds Versions 5 and 6 only (``held``: each version and its Library revision)."""
     pid = approved_shared_plan(db, boss)
     with db.tx() as c:
         c.execute("DELETE FROM plan_versions WHERE plan_id=?", (pid,))
         c.executemany("INSERT INTO plan_versions (plan_id, version, rev, state, asked_by, asked_at, library_rev)"
-                      " VALUES (?, ?, 1, ?, 'person', 1, ?)", [(pid, 5, "archived", 6), (pid, 6, "approved", 7)])
+                      " VALUES (?, ?, 1, ?, 'person', 1, ?)",
+                      [(pid, n, "approved" if n == held[-1][0] else "archived", rev) for n, rev in held])
     return pid
 
 
@@ -189,10 +190,40 @@ def test_a_version_approved_on_another_computer_is_listed_and_opens(db, session,
         c.execute("UPDATE plan_shares SET review=json_set(review, '$.versions', json(?)) WHERE plan_id=?",
                   (json.dumps(library_plan.view["versions"]), pid))
     assert local_numbers(db) == []
-    with db.tx() as c:      # a version asked for before the plan was shared, which only this computer has
-        c.execute("INSERT INTO plan_versions (plan_id, version, rev, state, asked_by, asked_at)"
-                  " VALUES (?, 4, 1, 'archived', 'person', 1)", (pid,))
-    assert local_numbers(db) == [6, 5, 4]
+
+
+@pytest.mark.parametrize("held, asked_again, only_here, shown, following", [
+    pytest.param(((4, None), (5, 6), (6, 7)), [], 4, [8, 7, 6, 5, 4], 10, id="asked for before the plan was shared",
+                 marks=pytest.mark.variant("the reported history: the local 4 must not hide 7 and 8, nor free 7")),
+    pytest.param(((5, 6), (6, 7), (7, None)), [], 7, [8, 7, 6, 5], 10, id="its number is another version's in the Library",
+                 marks=pytest.mark.variant("one row for 7, and it opens the text only this computer has")),
+    pytest.param(((4, None), (10, 9)), [], 4, [8, 7, 6, 5, 4], 11, id="the Library numbers a version held here differently",
+                 marks=pytest.mark.variant("the Library's 8 must not be listed twice, as 10 too and above itself")),
+    pytest.param(((4, None), (6, 7), (9, 10)), [], 4, [8, 7, 6, 5, 4], 10, id="a version held here was withdrawn there",
+                 marks=pytest.mark.variant("the local 4 must not bring the withdrawn 9 back as the newest version")),
+    pytest.param(((4, None), (6, 7), (9, 10)), [{"version": 10, "rev": 10, "state": "asking"}], 4,
+                 [10, 8, 7, 6, 5, 4], 11, id="the withdrawn text was asked for again",
+                 marks=pytest.mark.variant("listed once, by its new number, though its old one was withdrawn")),
+])
+def test_mixed_history_lists_opens_and_counts_both_computers_versions(db, session, library_plan, held, asked_again,
+                                                                      only_here, shown, following):
+    """Issue #858: one version only this computer has hid the 7 and 8 approved on another, and 7 was handed out again."""
+    pid = approved_at_six(db, session[0], held)
+    library_plan.view["versions"] += asked_again
+    with db.tx() as c:
+        c.execute("UPDATE plan_shares SET review=json_set(review, '$.versions', json(?)) WHERE plan_id=?",
+                  (json.dumps(library_plan.view["versions"]), pid))
+    assert local_numbers(db) == shown
+    assert plans._next_version(db.conn, pid) == following
+    with TestClient(build_app(TOKEN), headers=AUTH) as app:
+        detail = app.get("/v1/analysis-docs/doc").json()
+        assert [v["version"] for v in detail["local_versions"]] == shown
+        library_plan.reads.clear()
+        opened = app.get(f"/v1/plans/{pid}/versions/{only_here}").json()
+        assert opened["version"] == only_here and "The teammate's seventh." not in opened["markdown"]
+        assert library_plan.reads == []
+        if only_here != 7:
+            assert "The teammate's seventh." in app.get(f"/v1/plans/{pid}/versions/7").json()["markdown"]
 
 
 @pytest.mark.variant("After ownership returns, adopting version 8 must not let local versions 8 and 6 hide Library version 7")
@@ -290,9 +321,9 @@ LIBRARY_VERSIONS = [*({"version": n, "rev": n + 1, "state": "archived"} for n in
                  marks=pytest.mark.variant("the ask and the candidate must pass the revision to get its number")),
     pytest.param(False, {}, 11, 10, id="a plan that never left, with 7 and 8 approved on another computer",
                  marks=pytest.mark.variant("the author's own 7 from the other computer must not be handed out again")),
-    pytest.param(False, {"versions": LIBRARY_VERSIONS[1:]}, 9, 7,
-                 id="a plan that never left counts its own while the Library lacks one of its versions",
-                 marks=pytest.mark.variant("the Library's list must not renumber a plan it hasn't all of")),
+    pytest.param(False, {"versions": LIBRARY_VERSIONS[1:]}, 11, 10,
+                 id="mixed_history: a plan that never left, one of whose versions the Library lacks",
+                 marks=pytest.mark.variant("a version only this computer has must not free the other computer's 7")),
 ])
 def test_an_ask_and_its_candidate_take_one_number(db, returned_plan, monkeypatch, returned, review, remote_rev,
                                                   number):

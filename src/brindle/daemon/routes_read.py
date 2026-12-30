@@ -1629,9 +1629,11 @@ def _with_plan_repos(db: DB, docs: list[dict], repo: str | None, *, versions: An
                 # An older Library names no versions: then the author's own are all there is.
                 named = (d.get("latest_version") or row["library_latest"] or row["origin"] is not None
                          or row["state"] == plan_ownership.TAKEN)
-                if row["local_versions"] != "[]" and not (
-                        named and plan_ownership.library_numbered(db.conn, row["id"], versions)):
-                    d["local_versions"] = sorted(json.loads(row["local_versions"]), key=lambda v: v["version"], reverse=True)
+                own = json.loads(row["local_versions"])
+                if own and named:
+                    own = plan_ownership.shown_versions(db.conn, row["id"], own, versions)
+                if own:
+                    d["local_versions"] = sorted(own, key=lambda v: v["version"], reverse=True)
             if row["shared_id"] is None and row["phase"] in (plans.V_BUILDING, plans.V_SHIPPED):
                 d["plan_phase"] = row["phase"]
             if (row["state"] == "approved" and row["retained"] and not row["sharing"] and not _listed_plan_shared(d)
