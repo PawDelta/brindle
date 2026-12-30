@@ -800,11 +800,11 @@ def _start_report_review(db: DB, cfg: RepoConfig, parent: Agent, worker: Agent, 
         if second:
             sha = gates.head(ws)
             approved_slots = _approved_review_slots(db, ws, sha)
-            # An approval already given names its reviewer; a fresh pick can differ.
-            first = (agents._approved_reviewer(db, ws, sha, "")
-                     or _first_review_profile(db, cfg, worker, ws, parent_id))
+            # A primary that approved or is at work counts; a fresh pick can differ.
+            held = agents._slot_reviewer(db, ws, sha, "")
+            first, model = held or (_first_review_profile(db, cfg, worker, ws, parent_id), None)
             second_reviewer = agents._review_slot_profile(db, ws, cfg, second, parent_id=parent_id,
-                                                         different_from=first)
+                                                         different_from=first, different_model=model)
         focus = FAST_PATH_REVIEW if fast_path(db, cfg, worker) else None
         started = None
         if "" not in approved_slots:
@@ -895,7 +895,7 @@ def restart_review(db: DB, worker: Agent, ws: Workspace, since: float) -> bool |
             if agents._live_reviewer(db, ws, sha, slot=""):
                 return None
             if cfg.checks:
-                if agents._review_pending(ws.id, "", sha, current.reviewing_since):
+                if agents._primary_pending(ws, sha, current.reviewing_since):
                     return None
                 # Only a named request the primary would join can stand in for it.
                 if not agents._automatic_review_pool(cfg, None):

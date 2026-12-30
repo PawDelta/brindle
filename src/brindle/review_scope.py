@@ -52,7 +52,8 @@ def review_size(worker: Agent | None, db: DB | None, repo_root: str,
 def writer_model_last(names: list[str], worker: Agent | None, repo_root: str, *,
                       db: DB | None = None, workspace: Workspace | None = None,
                       parent_id: str | None = None,
-                      launches: dict[str, ReviewLaunch] | None = None) -> tuple[list[str], set[str]]:
+                      launches: dict[str, ReviewLaunch] | None = None,
+                      model: str | None = None) -> tuple[list[str], set[str]]:
     """Demote the writer's effective model, including aliases and effort variants.
 
     Other models on the same provider remain independent review candidates.
@@ -65,7 +66,8 @@ def writer_model_last(names: list[str], worker: Agent | None, repo_root: str, *,
     names = list(dict.fromkeys(names))
     if worker is None:
         return names, set()
-    model = db.agent_launch_model(worker.id) if db is not None else None
+    if not model:
+        model = db.agent_launch_model(worker.id) if db is not None else None
     if not model:
         try:
             writer = (compose(worker.agent, worker.profile, repo_root) if worker.agent

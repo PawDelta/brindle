@@ -105,9 +105,8 @@ def test_second_review_fills_its_slot_with_an_available_model(db, repo, branch, 
     assert len(started) == (3 if checks else 2)
     first, second = sorted((a for a in started if a.id not in dead), key=lambda a: db.review_slot(a.id))
     assert all(a.provider == "claude" for a in started)
-    assert (load_profile(first.profile).model == load_profile(second.profile).model) is checks
-    if checks:
-        assert first.profile == second.profile
+    # Whichever launches second gives way, even a primary queued on the same profile.
+    assert load_profile(first.profile).model != load_profile(second.profile).model
     sha = gates.head(ws)
     db.add_review(ws.id, sha, first.id, True, "approved")
     assert pipeline.second_review_pending(db, cfg, worker, ws)
@@ -214,6 +213,91 @@ def test_replaced_second_review_differs_from_a_deleted_primary(db, repo, branch,
         run(helper)
     replacement = started[-1]
     assert replacement.id not in (primary.id, other.id)
+    assert db.review_slot(replacement.id) == second
+    assert load_profile(replacement.profile).model != load_profile(primary.profile).model
+
+
+def queue_helpers(db, monkeypatch):
+    queued = []
+    monkeypatch.setattr(agents, "_detach", queued.append)
+    monkeypatch.setattr(gates, "check_summary", lambda *a, **kw: "PASS")
+    monkeypatch.setattr(cli, "_helper_db", lambda: db)
+    monkeypatch.setattr(cli, "_run_by_an_agent", lambda: None)
+
+    def run(helper):
+        result = CliRunner().invoke(cli.app, helper[helper.index("_review-after-checks"):])
+        assert result.exit_code == 0, result.output
+
+    return queued, run
+
+
+@pytest.mark.variant("a primary claim queued before an upgrade is keyed by its profile")
+def test_recovery_recognises_a_profile_keyed_primary_claim(db, repo, branch, monkeypatch):
+    ws, started, available, _ = branch
+    config(repo, review_sizing=False, checks=["checks"])
+    cfg = workspaces.config_for(db, ws)
+    queued, run = queue_helpers(db, monkeypatch)
+    boss, worker = db.get_agent("boss"), db.get_agent("writer")
+    pipeline._start_review(db, cfg, boss, worker, ws, worker.result, worker.reviewing_since)
+    [helper] = queued
+    claim = agents._review_request_file(ws.id, "")
+    _, sha, queued_at, report, _ = claim.read_text().splitlines()
+    # What the older brindle wrote: keyed by a profile this one would not pick now.
+    old = "review.claude-sonnet.high"   # not what this one picks for heavy work by an Opus or Sonnet writer
+    agents._review_request_file(ws.id, old).write_text(f"base-claim\n{sha}\n{queued_at}\n{report}\n{old}")
+    claim.unlink()
+    helper[helper.index("--profile") + 1] = old
+    helper[helper.index("--request-id") + 1] = "base-claim"
+
+    assert pipeline.restart_review(db, worker, ws, worker.reviewing_since) is None
+    pipeline._start_review(db, cfg, boss, worker, ws, worker.result, worker.reviewing_since)
+    assert len(queued) == 1
+    assert db.get_agent("writer").review_restarted is None
+    run(helper)
+    [reviewer] = started
+    assert (reviewer.profile, db.review_slot(reviewer.id)) == (old, "")
+
+
+@pytest.mark.variant("the second launched on the queued primary's model when nothing else could run")
+def test_late_primary_avoids_the_launched_second(db, repo, branch, monkeypatch):
+    ws, started, available, _ = branch
+    second = "review.gemini"
+    config(repo, second_review={"heavy": second}, review_sizing=False, checks=["checks"])
+    cfg = workspaces.config_for(db, ws)
+    queued, run = queue_helpers(db, monkeypatch)
+    worker = db.get_agent("writer")
+    pipeline._start_review(db, cfg, db.get_agent("boss"), worker, ws, worker.result, worker.reviewing_since)
+    primary, secondary = queued
+    chosen = primary[primary.index("--profile") + 1]
+    can_run = agents._reviewer_can_run
+
+    def only_the_primarys(name, *args, **kw):
+        if name != chosen:
+            raise agents.AgentError(f"{name} can't run")
+        return can_run(name, *args, **kw)
+
+    with monkeypatch.context() as limited:
+        limited.setattr(agents, "_reviewer_can_run", only_the_primarys)
+        run(secondary)
+    assert [a.profile for a in started] == [chosen]
+    run(primary)
+    other, first = started
+    assert db.review_slot(first.id) == ""
+    assert load_profile(first.profile).model != load_profile(other.profile).model
+
+
+@pytest.mark.variant("an immediate redispatch must pair with the live primary, not a fresh pick")
+def test_redispatched_second_avoids_the_live_primary(db, repo, branch):
+    ws, started, available, _ = branch
+    second = "dev.claude-opus"
+    config(repo, second_review={"heavy": second}, review_sizing=False)
+    cfg = workspaces.config_for(db, ws)
+    db.set_manual_token_saving(True)
+    boss, worker = db.get_agent("boss"), db.get_agent("writer")
+    primary = agents.request_review(db, boss, ws, second, slot="")
+    available.add("codex")
+    pipeline._start_review(db, cfg, boss, worker, ws, worker.result, worker.reviewing_since)
+    [replacement] = [a for a in started if a.id != primary.id]
     assert db.review_slot(replacement.id) == second
     assert load_profile(replacement.profile).model != load_profile(primary.profile).model
 
