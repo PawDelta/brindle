@@ -555,6 +555,35 @@ def test_an_ask_withdrawn_before_the_next_save_is_withdrawn_in_the_library(db, s
     assert library.text(saved) == ("Second" if reask else "First")
 
 
+@pytest.mark.parametrize("path", [
+    pytest.param("pass", marks=pytest.mark.variant("the post on the old head is refused; the next pass must not retry")),
+    pytest.param("unknown head", marks=pytest.mark.variant("no head is recorded, so it is read before any post")),
+    pytest.param("share", marks=pytest.mark.variant("a share re-offers the number through the same post")),
+])
+def test_backfilling_an_approval_number_leaves_a_newer_library_head(db, session, library, path):
+    library.legacy = True
+    pid = new_plan(db, "v_00000000000a", "Old approved text")
+    plans.ask_for_approval(db, pid, 1, approval=PERSON_IN_APP, now=NOW)
+    saved = shared_docs.save_private(db, pid, now=NOW)
+    library.legacy = False
+    with db.tx() as c:          # as an upgrade leaves a save made before numbers were recorded
+        c.execute("UPDATE plan_library_saves SET local_version=NULL, accepted_version=NULL,"
+                  " remote_rev=CASE WHEN ? THEN NULL ELSE remote_rev END", (path == "unknown head",))
+    doc = library.docs[saved]
+    another_computer_asks(doc, None, "Newer text")
+
+    if path == "share":
+        with pytest.raises(ServiceError) as refused:
+            shared_docs.share(db, pid, {"kind": "group", "id": "t_1"}, now=NOW + 1)
+        assert refused.value.code == "library_changed"
+        assert not doc["scopes"]
+    for n in (1, 2):
+        assert shared_docs.save_owed(db, now=NOW + n * (shared_docs.REFUSED_WAIT + 1)) == 0
+
+    assert library.text(saved) == "Newer text" and len(doc["heads"]) == 2
+    assert plan_ownership.saved_rev(db, pid) is None
+
+
 @pytest.mark.variant("When V2 was never uploaded, withdrawing V3 restores V2 text while the Library holds V1.")
 def test_withdrawal_across_an_unsaved_local_approval_number(db, session, library):
     pid = new_plan(db, "v_00000000000a", "First")

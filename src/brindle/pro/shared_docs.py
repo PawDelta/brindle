@@ -1377,9 +1377,26 @@ def _post_saved(db: DB, plan_id: str, doc_id: str, claim: dict, cur: dict, versi
                 client, store, *, sharing: bool = False) -> str | None:
     """Post revision ``cur`` to the plan's private document as its new head, unless a save whose
     answer never came put it there. An ask withdrawn here since the last save is withdrawn there in
-    the same request, whether an earlier version's text returns or a newer ask replaces it."""
+    the same request, whether an earlier version's text returns or a newer ask replaces it.
+
+    Text already saved from here, posted again only for its number, never goes over a head that
+    holds other text than the one this machine wrote (``claim["remote_rev"]``)."""
     # A claim taken over is a save that died: it may have moved the head.
     base, head, held, previous = None if claim["resumed"] else claim["remote_rev"], None, None, None
+    number_only = claim["local_rev"] == cur["rev"] and (sharing or claim.get("local_version") != version)
+
+    def newer(view: dict) -> bool:
+        return number_only and view.get("rev") != claim["remote_rev"] and not _holds_text(view, cur)
+
+    def leave() -> None:
+        # The row keeps the revision written from here, so it never names the newer head as this version.
+        _settle_save(db, plan_id, claim, refused_at=at, previous=previous)
+        if sharing:
+            raise ServiceError("library_changed", "The Library's copy of this plan has changed since this computer "
+                               "saved it, so it was left as it is. Contact support@pawdelta.com before sharing "
+                               "this plan.", 409)
+
+    left = False
     try:
         if base is None:
             head = ad.api("GET", _path(doc_id), client=client, store=store)
@@ -1411,12 +1428,15 @@ def _post_saved(db: DB, plan_id: str, doc_id: str, claim: dict, cur: dict, versi
                 number = None
             asked = {"withdraw_plan_version": withdraw, "plan_version": number}
             held = _held_save(db, plan_id, cur, version, {k: n for k, n in asked.items() if n is not None}, head)
-        if held is None:
+        left = head is not None and held is None and newer(head)
+        if held is None and not left:
             status, resp, sent = _write_design(write, _content(cur), client, number, withdraw=withdraw)
     except Exception:  # noqa: BLE001 - offline, or no answer: it may have landed, so the next pass reads the head
         log.info("brindle: couldn't save plan %s to the Library", plan_id, exc_info=True)
         _settle_save(db, plan_id, claim, remote_rev=None, previous=previous)
         return None
+    if left:
+        return leave()
     if held is not None:
         _settle_save(db, plan_id, claim, local_rev=cur["rev"], local_version=version, previous=previous, **held)
         return doc_id
@@ -1446,6 +1466,8 @@ def _post_saved(db: DB, plan_id: str, doc_id: str, claim: dict, cur: dict, versi
                                    "on this computer. Contact support@pawdelta.com to resolve the Library "
                                    "draft before sharing this plan.", 409)
             return None
+        if newer(view):
+            return leave()
         rows, frozen = view.get("versions"), _frozen_there(db, plan_id, version, view)
         taken = max((v["version"] for v in (rows if isinstance(rows, list) else [])
                      if isinstance(v, dict) and type(v.get("version")) is int), default=0)
