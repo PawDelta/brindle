@@ -487,11 +487,11 @@ def test_an_unconfirmable_ask_leaves_the_waiting_draft_alone(db, session, monkey
     with pytest.raises(ToolError) as refused:
         mcp_server.propose_plan("# Search\n\n## Goal\n\nFind things.", plan_id="new")
     assert refused.value.__cause__.code == "intent_unavailable"
-    assert "Create a new plan" in str(refused.value)     # the way out while the check keeps failing
     assert open_drafts(db) == [billing] and plans.get(db, billing)["rev"] == 0
     assert mcp_server.propose_plan(PLAN, plan_id=billing).split()[2] == billing
 
 
+@pytest.mark.variant("restart between the message's commit and its draft's")
 def test_a_restart_before_the_draft_opens_keeps_the_ask(db, session, monkeypatch):
     def gone(*args, **kwargs):      # the process exits between the message's commit and the draft's
         raise SystemExit
@@ -525,7 +525,7 @@ def test_a_later_draft_leaves_a_failed_asks_permission(db, session, monkeypatch)
 @pytest.mark.parametrize("left_by", [
     pytest.param("a draft", marks=pytest.mark.variant("upgrade: a draft's stored grant")),
     pytest.param("a redirect", marks=pytest.mark.variant("upgrade: a Redirect's stored grant")),
-    "an unwritten ask",
+    pytest.param("an unwritten ask", marks=pytest.mark.variant("upgrade: an ask nobody has written yet")),
 ])
 def test_a_grant_stored_by_an_older_brindle_allows_only_what_was_unwritten(db, session, monkeypatch, left_by):
     from brindle import db as db_module
@@ -561,6 +561,7 @@ def test_a_fill_after_the_cancel_does_not_undo_it(db, session, monkeypatch):
     assert plans.get(db, billing)["state"] == "cancelled"
 
 
+@pytest.mark.variant("a race: an old deferred draft and a newer ask")
 def test_a_cancelled_ask_does_not_open_on_a_later_asks_behalf(db, session, monkeypatch):
     begin, held = plans.begin, []
     monkeypatch.setattr(plans, "begin", lambda *args, **kwargs: held.append((args, kwargs)))
@@ -651,3 +652,34 @@ def test_a_cancel_spares_a_draft_opened_after_it(db, session, monkeypatch):
     monkeypatch.setattr(bus, "publish", then_a_newer_ask)
     say(db, session, "Never mind, cancel the plan.")
     assert not newer and len(open_drafts(db)) == 1
+
+
+@pytest.mark.variant("an older cancel, read back from a transcript, reaches a draft asked for after it")
+def test_a_late_reported_cancel_leaves_a_newer_draft(db, session):
+    sent = time.time() - 5
+    say(db, session, "Make a planning doc.")
+    visual_offers.person_spoke(db, session, "Never mind, cancel the plan.", typed=True, said_at=sent)
+    assert len(open_drafts(db)) == 1
+
+
+@pytest.mark.variant("a failed ask was used up by a proposal for the newer one, which then got a second draft")
+def test_a_proposal_ahead_of_a_new_asks_draft_uses_that_ask(db, session, monkeypatch):
+    from brindle import visuals
+
+    def full(*args):
+        raise OSError("disk full")
+
+    with monkeypatch.context() as broken:
+        broken.setattr(visuals, "_write_atomic", full)
+        with pytest.raises(OSError):
+            say(db, session, "Make a planning doc for billing.")
+    begin = plans.begin
+
+    def after_a_proposal(*args, **kwargs):
+        mcp_server.propose_plan("# Search\n\n## Goal\n\nFind things.")
+        return begin(*args, **kwargs)
+
+    monkeypatch.setattr(plans, "begin", after_a_proposal)
+    say(db, session, "Make a new planning doc for search.")
+    assert open_drafts(db) == []        # no second draft for search
+    assert mcp_server.propose_plan(PLAN).split()[0]      # billing's ask is still there

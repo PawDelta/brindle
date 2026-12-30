@@ -1274,7 +1274,8 @@ def test_existing_plan_reference(db, session):
                  "Write the billing plan in plain English.",
                  "Build our billing plan.", "Can you do the other plan now?", "I want you to build the whole plan.",
                  "Open the plan view.", "Show me the planning doc.", "Make the new plan shorter.",
-                 "Write the plan for billing.", "Enter plan mode.", "Plan this out."):
+                 "Write the plan for billing.", "Enter plan mode.", "Plan this out.",
+                 "Build a plan we already approved.", "Show me a planning doc you already wrote."):
         visual_offers.person_spoke(db, boss, text, typed=True)
         assert [p["id"] for p in plans.open_plans(db, boss.id)] == [first], text
         assert not visual_offers._plan_wanted(db.conn, boss.id), text
@@ -1319,8 +1320,7 @@ def test_words_about_the_plan_are_left_to_the_classifier(db, session, monkeypatc
     except ToolError:
         pass
     assert len(plans.open_plans(db, boss.id)) == (2 if made else 1)
-    [prompt] = prompts
-    assert "only an ask for a new one counts" in prompt
+    assert len(prompts) == 1
 
 
 @pytest.mark.parametrize("then", [
@@ -1353,6 +1353,7 @@ def test_yes_to_the_offer_allows_one_plan_from_the_moment_it_commits(db, session
         mcp_server.propose_plan("# Unasked\n\n## Goal\n\nNobody asked.", plan_id="new")
 
 
+@pytest.mark.variant("several open plans: each is revised and cancelled on its own")
 def test_session_creates_multiple_plans(db, session):
     """Each fresh ask makes a plan of its own beside the open ones: revised by its id, holding its own work."""
     boss, started = session

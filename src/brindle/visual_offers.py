@@ -196,9 +196,10 @@ def _add_ask(c, root: str, asked_at: float) -> bool:
 
 
 def _claim_ask(c, root: str, asked_at: float | None = None) -> bool:
-    """Use the session's oldest unused ask (or the one made at ``asked_at``), if there is one."""
+    """Use the session's newest unused ask (or the one made at ``asked_at``), if there is one. A
+    proposal that gets here before a new ask's draft is taken to answer that ask."""
     return c.execute("UPDATE visual_plan_asks SET used=1 WHERE rowid=(SELECT rowid FROM visual_plan_asks "
-                     "WHERE root_id=? AND used=0 AND asked_at=COALESCE(?,asked_at) ORDER BY asked_at LIMIT 1)",
+                     "WHERE root_id=? AND used=0 AND asked_at=COALESCE(?,asked_at) ORDER BY asked_at DESC LIMIT 1)",
                      (root, asked_at)).rowcount == 1
 
 
@@ -266,10 +267,11 @@ _PLAN_REQUEST = re.compile(
     r"|plan\s+(?:it|this|that)(?:\s+please)?\W*$"
     r"|(?:(?:go|switch|move|get)\s+(?:in)?to|enter|start|use|open|turn on)\s+(?:the\s+)?plan(?:ning)?\s+(?:mode|view)\b"
     r"|plan(?:ning)?\s+(?:mode|view)(?:\s+(?:please|now|first))?\W*$))", re.I)
-# In a session that has plans, the only plan ask that opens one by itself says it is another ("a plan",
-# "a new billing plan", "another plan"). Anything else may be about a plan it has: brindle.intent decides
-# when the supervisor publishes.
+# In a session that has plans, a plan ask opens one by itself only when it is plainly for a new one:
+# "a"/"another" plan, then nothing or what it is for. Anything else may be about a plan it has
+# ("build a plan we approved"): brindle.intent reads the whole message when the supervisor publishes.
 _ANOTHER_PLAN = re.compile(r"\b(?:a|an|another)\s+(?:\w+\s+){0,2}?plan(?:ning)?(?:\s+doc(?:ument)?)?$", re.I)
+_ASK_ENDS = re.compile(r"\s*(?:$|[.,;:!?…]|(?:for|about|on|to|of|covering)\b)", re.I)
 
 
 _CANCEL_LEAD = r"(?:(?:ok|okay|alright|so|then|fine|just|now|hey|oh|ah|hmm|well|actually|sorry|no|nope|wait|please)\W+)*"
@@ -332,8 +334,8 @@ def request_intent(text: str, *, existing_plan: bool = False) -> str | None:
     A recognized request authorizes one, whatever surrounds it: there is no
     second confirmation. Whether they really meant it now is the agent's to
     judge; an explicit cancel (``_cancels``) still takes it back.
-    ``existing_plan``: the session has plans, so only an ask for another one
-    (``_ANOTHER_PLAN``) counts as a plan ask.
+    ``existing_plan``: the session has plans, so only an ask that is plainly for
+    another one (``_ANOTHER_PLAN``) counts as a plan ask.
     """
     scope = None
     for sentence in re.split(r"(?<=[.!?…])\s+|\n+", text.strip()):
@@ -343,7 +345,7 @@ def request_intent(text: str, *, existing_plan: bool = False) -> str | None:
             if match and not (match["artifact"] or "").lower().startswith(("planning", "plan ")):
                 scope = "visual"
             elif plan := match or _PLAN_REQUEST.match(part):
-                if not existing_plan or _ANOTHER_PLAN.search(plan[0]):
+                if not existing_plan or (_ANOTHER_PLAN.search(plan[0]) and _ASK_ENDS.match(part, plan.end())):
                     scope = "plan"
             elif _SHOW_VISUALLY.fullmatch(part):
                 scope = "visual"
@@ -502,17 +504,18 @@ def person_spoke(db: DB, agent: Agent, text: str, *, expires_at: float | None = 
         if not visual_input_enabled:
             return
         if cancelled:
+            # What it can call off: asks made before it was sent, however late it is reported.
+            cutoff = time.time() if said_at is None else min(said_at, time.time())
+            until = max(cutoff, message_at) if said_at is None else cutoff
             adopt_visual_grants(c, root.id)
             names_plan = bool(re.search(r"\bplan|think\b", text, re.I))
             names_visual = bool(_NOT_THE_PLAN.search(text))
             spare = "visual" if names_plan and not names_visual else "plan" if names_visual and not names_plan else ""
             if names_plan or (not spare and _plan_wanted(c, root.id)):
-                called_off = plans.draft_to_cancel(db, root.id)     # picked under the same write lock
+                called_off = plans.draft_to_cancel(db, root.id, until)      # picked under the same write lock
             c.execute("DELETE FROM visual_scoped_grants WHERE root_id=? AND scope!=?", (root.id, spare))
-            cutoff = time.time() if said_at is None else min(said_at, time.time())
             if spare != "plan":     # plans.begin opens nothing for an ask called off here
-                c.execute("UPDATE visual_plan_asks SET used=1 WHERE root_id=? AND asked_at<=?",
-                          (root.id, max(cutoff, message_at) if said_at is None else cutoff))
+                c.execute("UPDATE visual_plan_asks SET used=1 WHERE root_id=? AND asked_at<=?", (root.id, until))
             c.execute("DELETE FROM visual_person_words WHERE root_id=? AND created_at<=? "
                       "AND (source IS NULL OR source!=?)", (root.id, cutoff, f"grant:{spare}"))
         # Tie the words to what this message raises, so one spends the other.
