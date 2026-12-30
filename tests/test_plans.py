@@ -1284,9 +1284,12 @@ def test_existing_plan_reference(db, session):
     visual_offers.person_spoke(db, boss, "Build the plan.", typed=True)
     assert not visual_offers._plan_wanted(db.conn, boss.id)
 
-    for count, text in enumerate(("Write the plan for billing.",
-                                  "Create the planning doc for billing.", "Enter plan mode.",
-                                  "Write the migration plan.", "Plan this out.",
+    # "the X plan" may be one there is: every writing verb leaves it to the supervisor, as "make" does.
+    for text in ("Write the plan for billing.", "Create the planning doc for billing.", "Write the migration plan."):
+        assert visual_offers.request_intent(text, existing_plan=True) == visual_offers.UNDECIDED, text
+    for count, text in enumerate(("Write a plan for billing.",
+                                  "Create a planning doc for billing.", "Enter plan mode.",
+                                  "Write a migration plan.", "Plan this out.",
                                   "Make another plan.", "Make a new planning doc.", "I need another plan."), start=1):
         visual_offers.person_spoke(db, boss, text, typed=True)
         assert len(plans.open_plans(db, boss.id)) == count, text

@@ -269,13 +269,11 @@ def _plan_scope(ask: re.Match[str]) -> str | None:
             or topic in {"existing", "current", "previous", "approved"}):
         return None
     action = ask[0][:named.start()]
-    if re.search(r"\b(?:write|draft|create|put together|draw up|generate)\b", action, re.I):
-        return "plan"
     # "Make the plan for the search feature" and "make the plan for billing shorter" differ only in
     # what their last words mean, which no pattern here can tell: the supervisor reads them in context.
     # With no such clause, words after the name ("make the billing plan shorter") change that plan.
     ends = re.match(r"(?:\s+(?:please|now|first))?\s*(?:[^\w\s]|$)", rest, re.I)
-    return UNDECIDED if (clause or ends) and re.search(r"\b(?:make|prepare)\b", action, re.I) else None
+    return UNDECIDED if (clause or ends) and re.search(rf"\b(?:{intent.PLAN_VERBS})\b", action, re.I) else None
 
 
 _CANCEL_LEAD = r"(?:(?:ok|okay|alright|so|then|fine|just|now|hey|oh|ah|hmm|well|actually|sorry|no|nope|wait|please)\W+)*"
@@ -544,6 +542,10 @@ def person_spoke(db: DB, agent: Agent, text: str, *, expires_at: float | None = 
                 _link(c, root.id, text, UNDECIDED)
             else:
                 _grant(c, root.id, scope)
+                if scope == "plan":
+                    # A claim no proposal can spend: plans.begin spends it as it opens the draft.
+                    c.execute("UPDATE visual_scoped_grants SET remaining=0 WHERE root_id=? AND scope='plan'",
+                              (root.id,))
                 _link(c, root.id, text, f"grant:{scope}")
         if not fold_only and not cancelled and own_words and not repeated and scope in (None, UNDECIDED):
             prefetch = intent.prefetch_kinds(text)

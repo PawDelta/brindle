@@ -1461,7 +1461,17 @@ def propose(db: DB, caller: Agent | None, markdown: str, decisions: Any = None, 
         raise ServiceError("ambiguous_draft", f"planning drafts {', '.join(d['id'] for d in drafts)} are open "
                            "(oldest first), one per request: pass plan_id for the one this text is for, as the "
                            "message that opened it names it", 409)
-    draft_row = drafts[0] if drafts else None
+    separate = None
+    if drafts and plan_id is None:
+        # A message since the draft opened may have asked for another plan: then this may be that one.
+        from brindle import intent
+
+        try:
+            separate = intent.grant_from_recent(db, root.id, "plan", title=str(title or _title(markdown) or ""))
+        except ServiceError as e:
+            raise ServiceError(e.code, f"{e.message}; if this fills the waiting draft, pass "
+                               f"plan_id={drafts[0]['id']!r}", e.status) from e
+    draft_row = drafts[0] if drafts and separate is None else None
     fill = draft_row is not None
     if fill:
         plan_id = None
@@ -1641,7 +1651,7 @@ def propose(db: DB, caller: Agent | None, markdown: str, decisions: Any = None, 
         with plan_docs.revision_guard(db, plan_id) if plan_id else nullcontext():
             v = visuals.publish(db, caller, title, _page(title, markdown),
                                 visual_id=draft_row["id"] if fill else plan_id, kind="plan",
-                                extra=write if replica is None else write_draft)
+                                extra=write if replica is None else write_draft, grant=separate)
     except ServiceError as e:
         if e.code == "visual_request_required":
             if still_open := open_plans(db, root.id):
@@ -1708,8 +1718,8 @@ def begin(db: DB, root_id: str, asked_at: float | None = None) -> str | None:
     queued: list[int] = []
 
     def regrant(c) -> None:
-        # Another draft filled or withdrawn since the ask zeroed its permission: this draft still
-        # takes it, in one transaction. A cancel in chat deletes the row, and stays cancelled.
+        # The ask is only claimed until here (or was zeroed by another draft filled or withdrawn
+        # since): this draft takes it in one transaction. A cancel in chat deletes the row.
         c.execute("UPDATE visual_scoped_grants SET remaining=1 WHERE root_id=? AND scope='plan'", (root_id,))
 
     def write(c, vid: str, visual_rev: int) -> None:

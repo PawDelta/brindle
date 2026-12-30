@@ -427,3 +427,48 @@ def test_a_failed_publication_leaves_no_permission_behind(db, session, monkeypat
             mcp_server.propose_plan(PLAN)
     assert not db.conn.execute("SELECT 1 FROM visual_scoped_grants WHERE remaining>0").fetchone()
     assert proposed()       # the person's message is still theirs to spend
+
+
+@pytest.mark.parametrize("separate", [
+    "Make the plan for search.",                            # fits a new plan and a change: no draft of its own
+    "ok so lets test the search plan, please make another one",   # the regexes miss it
+])
+def test_a_separate_confirmed_ask_does_not_fill_the_waiting_draft(db, session, monkeypatch, separate):
+    monkeypatch.setattr(intent, "_ask", model("1"))
+    say(db, session, "Make a planning doc for billing.")
+    [billing] = open_drafts(db)
+    say(db, session, separate)
+    assert open_drafts(db) == [billing]
+    other = mcp_server.propose_plan("# Search\n\n## Goal\n\nFind things.").split()[2]
+    assert other != billing and open_drafts(db) == [billing]
+
+
+def test_a_later_remark_that_asks_for_nothing_still_fills_the_draft(db, session, monkeypatch):
+    monkeypatch.setattr(intent, "_ask", model("0"))
+    say(db, session, "Make a planning doc for billing.")
+    [billing] = open_drafts(db)
+    say(db, session, "the plan should cover refunds")
+    assert mcp_server.propose_plan(PLAN).split()[2] == billing
+
+
+def test_a_proposal_cannot_take_an_ask_before_its_draft_opens(db, session, monkeypatch):
+    begin = plans.begin
+    early = []
+
+    def after_a_proposal(*args, **kwargs):     # the supervisor proposes while the ask's draft is being opened
+        early.append(proposed())
+        return begin(*args, **kwargs)
+
+    monkeypatch.setattr(plans, "begin", after_a_proposal)
+    say(db, session, "Make a planning doc.")
+    assert early == [False]
+    [draft] = open_drafts(db)
+    assert [p["id"] for p in plans.open_plans(db, "boss")] == [draft]
+
+
+@pytest.mark.parametrize("said", ["Write the billing plan in plain English.", "Draft the billing plan shorter."])
+def test_rewording_a_plan_opens_no_second_one(db, session, said):
+    say(db, session, "Make a planning doc for billing.")
+    billing = mcp_server.propose_plan("# Billing\n\n## Goal\n\nInvoices.").split()[2]
+    say(db, session, said)
+    assert [p["id"] for p in plans.open_plans(db, "boss")] == [billing]

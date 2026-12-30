@@ -66,8 +66,10 @@ For a planning doc, only an ask for a new one counts. "Make the plan for the sea
 only names what the plan is for. A message that goes on to say what the plan should be like, contain or do \
 ("make the plan for billing shorter", "make the plan for signup cover errors", "make the plan on the board \
 public") changes a plan that already exists, and does not count. Nor does an ask to share or build one."""
-# Where an undecided message (visual_offers.UNDECIDED) names its plan.
-_UNDECIDED_PLAN = re.compile(r"\b(?:make|prepare)\s+(?:(?:me|us)\s+)?(?:up\s+)?the\s+(?P<topic>(?:\w+\s+){0,2}?)"
+# The verbs that ask for a plan to be written, and where an undecided message (visual_offers.UNDECIDED)
+# names its plan.
+PLAN_VERBS = r"make|prepare|write|draft|create|put together|draw up|generate"
+_UNDECIDED_PLAN = re.compile(r"\b(?:" + PLAN_VERBS + r")\s+(?:(?:me|us)\s+)?(?:up\s+)?the\s+(?P<topic>(?:\w+\s+){0,2}?)"
                              r"plan(?:ning)?(?:\s+doc(?:ument)?)?\b(?:\s+(?:for|about|on)\s+(?P<clause>[^.!?]*))?", re.I)
 # Words that say nothing about which plan is meant.
 _NO_SUBJECT = frozenset("a an and the this that it its my our your for about on of to in at by with from as is are be or "
