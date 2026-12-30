@@ -151,13 +151,17 @@ def record_started(host: str, pid: int) -> None:
         _record_started(host, pid)
 
 
-def _record_started(host: str, pid: int, *, memory: int | None = None, alias: str | None = None) -> None:
+def _record_started(host: str, pid: int, *, memory: int | None = None, alias: str | None = None,
+                    identified: bool = False) -> None:
+    """``identified``: raise OSError, recording nothing, when the process can't be told."""
     from brindle import procs
 
     try:
         birth = procs.birth_of(pid, steady=True)
     except (OSError, subprocess.SubprocessError, spawn.Busy):
         birth = None     # it runs on, and brindle will never stop it
+    if identified and not birth:
+        raise OSError("could not identify the llama-server just started")
     records = _records()
     records[host] = (pid, birth)
     _save_started(records, launch=(host, {"memory": memory, "alias": alias, "at": time.time()}))
@@ -499,7 +503,7 @@ def start_llama(server: Server, *, context_tokens: int, parallel: int,
         )
         try:
             _record_started(host, proc.pid, memory=choice.size + context * CONTEXT_BYTES_PER_TOKEN,
-                            alias=choice.alias)
+                            alias=choice.alias, identified=True)
         except OSError:
             proc.terminate()
             raise

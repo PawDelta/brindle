@@ -209,7 +209,7 @@ def test_small_mac(runtime_home, repo, monkeypatch):
     monkeypatch.setattr(runner, "llama_status", lambda *args: (False, None))
     monkeypatch.setattr(runtime, "ensure_engine", lambda say: repo / "llama-server")
     installed = []
-    monkeypatch.setattr(runtime, "ensure_model", lambda model, say: installed.append(model))
+    monkeypatch.setattr(runtime, "ensure_model", lambda model, say, **kw: installed.append(model))
     monkeypatch.setattr(serve, "start_llama", lambda server, **kw: None)
     monkeypatch.setattr(serve, "wait_reachable", lambda *args, **kw: True)
     monkeypatch.setattr(serve, "reachable", lambda server, **kw: server.models == installed)

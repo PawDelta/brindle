@@ -407,12 +407,14 @@ def save_model(url: str, model: str, sizes: Iterable[str], *, repo_root: str | N
     return SavedModel(name, base, model, _sizes(name), kept[0].context_tokens if kept else None)
 
 
-def forget_model(name: str, repo_root: str | None = None, *, repos: Iterable[str] = ()) -> None:
+def forget_model(name: str, repo_root: str | None = None, *, repos: Iterable[str] = (),
+                 expected: SavedModel | None = None) -> None:
     """Undo :func:`save_model`: its routing preferences, then its profile. Refused,
     with nothing changed, once the person edited either or built an agent on it.
     ``repo_root``: the repo it is asked from, whose governance log records it;
     None with no project open. ``repos``: the others brindle knows. The model is
-    the person's in all of them, so an agent or a setting in any may name it."""
+    the person's in all of them, so an agent or a setting in any may name it.
+    ``expected``: the model as the person was looking at it; refused if it differs."""
     dropped: dict = {}      # what the last run of drop, the one that was saved, took out
 
     def drop(rules):
@@ -434,6 +436,10 @@ def forget_model(name: str, repo_root: str | None = None, *, repos: Iterable[str
         if saved is None:
             raise ServiceError("not_saved_here", "brindle didn't save this model, or its agent file was edited since. "
                                                  "Remove it in Agents.", 409)
+        if expected is not None:
+            now = SavedModel(name, saved[0].base_url or "", saved[0].model or "", _sizes(name), saved[0].context_tokens)
+            if replace(expected, sizes=tuple(sorted(expected.sizes))) != replace(now, sizes=tuple(sorted(now.sizes))):
+                raise ServiceError("changed", "This model changed elsewhere, so it wasn't removed. Look again.", 409)
         for root in dict.fromkeys((repo_root, *repos)):
             with _told():
                 child = agents._extended_by(root, name)

@@ -105,7 +105,10 @@ def save_model(db: DB, params: dict, body: dict) -> Any:
 
 
 def forget_model(db: DB, params: dict, body: dict) -> Any:
-    local_models.forget_model(params["profile"], _repo(params), repos=disk._repos(db, None))
+    expected = _get(body, "expected", dict)     # its entry of GET /saved, as the window had it
+    if expected is not None:
+        expected = local_models.SavedModel(**dto.LocalSavedModelDTO.model_validate(expected).model_dump())
+    local_models.forget_model(params["profile"], _repo(params), repos=disk._repos(db, None), expected=expected)
     return {"removed": True}
 
 

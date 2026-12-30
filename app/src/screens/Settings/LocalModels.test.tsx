@@ -351,7 +351,7 @@ it("removes a saved model with no project open", async () => {
     localRuntime: async () => ({ refusal: null }), localRuntimeModels: async () => ({ models: [] }), localRuntimeSettings: async () => ({}),
     localServers: async () => ({ servers: [{ name: "Ollama", base_url: url, models: ["example"] }] }),
     savedLocalServers: async () => ({ servers: [] }), savedLocalModels: async () => ({ models }), localSetupJob: async () => ({ job: null }),
-    forgetLocalModel: async (profile: string) => { models = models.filter((m) => m.profile !== profile); return { removed: true }; },
+    forgetLocalModel: async ({ profile }: { profile: string }) => { models = models.filter((m) => m.profile !== profile); return { removed: true }; },
   } as unknown as DaemonClient;
   render(<StoreContext.Provider value={createAppStore()}><LocalModels client={client} /></StoreContext.Provider>);
   fireEvent.click(await screen.findByRole("button", { name: "Manage" }));

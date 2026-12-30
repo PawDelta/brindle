@@ -409,16 +409,30 @@ def setup_model(
     return _ready(model)
 
 
+class _Withdrawn(ValueError):
+    """What was confirmed no longer holds."""
+
+    def __init__(self, message: str, code: str = "changed"):
+        super().__init__(message)
+        self.code = code
+
+
 def download_model(
     model: str,
     *,
     say: Callable[[str], None] = print,
     progress: runtime.OnProgress | None = None,
+    check: Callable[[], object] | None = None,
 ) -> SetupResult:
-    """Download and verify one of the managed runtime's models, without starting it."""
+    """Download and verify one of the managed runtime's models, without starting it.
+    ``check``: raises when it may no longer be fetched."""
     report = {} if progress is None else {"progress": progress}
+    if check is not None:
+        report["check"] = check
     try:
         runtime.ensure_model(model, say, **report)
+    except _Withdrawn as e:
+        return _fallback(model, str(e), e.code)
     except RuntimeError as e:
         return _fallback(model, str(e), "model", e)
     except OSError as e:
@@ -519,7 +533,20 @@ def setup_runtime(
                          "engine", e)
     except (ValueError, http.client.HTTPException, tarfile.TarError) as e:
         return _fallback(model, "Could not download or verify the pinned llama.cpp engine", "engine", e)
-    if choice.weights is None and not (downloaded := download_model(model, say=say, progress=progress)):
+    def recheck() -> None:      # the engine install and the lock take time
+        try:
+            settings()
+            serve._launch_policy(None if repo_root is None else str(repo_root), model, server.profiles)
+            current = runtime.selection(model)
+        except (OSError, ValueError) as e:
+            raise _Withdrawn(str(e), getattr(e, "code", "changed")) from None
+        if current != choice:
+            raise _Withdrawn(changed)
+        if authorize is not None:
+            authorize()
+
+    if choice.weights is None and not (
+            downloaded := download_model(model, say=say, progress=progress, check=recheck)):
         return downloaded
 
     if progress is not None:

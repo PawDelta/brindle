@@ -66,6 +66,13 @@ def test_llama_server_lifecycle(tmp_path, monkeypatch, db):
     monkeypatch.setattr(serve.spawn, "start", start)
     monkeypatch.setattr(client, "_opener", lambda **kw: SimpleNamespace(open=open_url))
     assert serve.needed(None, RepoConfig())
+    with monkeypatch.context() as unknown:      # a server brindle couldn't identify couldn't be stopped
+        ended = []
+        unknown.setattr("brindle.procs.birth_of", lambda pid, **kw: None)
+        unknown.setattr(serve.spawn, "start", lambda argv, **kw: SimpleNamespace(
+            pid=4242, poll=lambda: None, terminate=lambda: ended.append(True)))
+        serve.ensure(None, RepoConfig())
+        assert ended == [True] and serve.started_servers() == {}
     cfg = RepoConfig(local_runtime_context_tokens=4096, local_runtime_parallel=2)
     serve.ensure(None, cfg)
     serve.ensure(None, cfg)

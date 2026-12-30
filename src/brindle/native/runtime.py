@@ -602,7 +602,8 @@ def _missing(path: Path, item: ModelFile) -> int:
     return max(0, item.size - _held(path.with_name(f"{path.name}.{item.sha256}.part")))
 
 
-def ensure_model(name: str, say: Callable[[str], None] = print, progress: OnProgress = _unreported) -> Path:
+def ensure_model(name: str, say: Callable[[str], None] = print, progress: OnProgress = _unreported,
+                 *, check: Callable[[], object] | None = None) -> Path:
     """Download (resuming) and verify model ``name`` if needed. Raises on failure,
     before fetching anything when the disk has no room for the rest of it."""
     _require_platform()
@@ -610,6 +611,8 @@ def ensure_model(name: str, say: Callable[[str], None] = print, progress: OnProg
     folder = _model_dir(spec)
     private_file.make_dir(folder)
     with filelock.locked(folder / ".install.lock"):
+        if check is not None:
+            check()     # the wait for the lock may have been long
         for item in spec.files:
             if (folder / item.name).exists():
                 progress(Progress("verify", item.name))     # hashing it can take a while

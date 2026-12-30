@@ -48,7 +48,7 @@ def test_picker_sets_up_the_runtime_before_saving_routing(db, repo, monkeypatch)
             raise OSError("download failed")
         return repo / "llama-server"
 
-    def download_weights(model, say):
+    def download_weights(model, say, **kw):
         weights.append(model)
         set_repo(repo, "local_runtime_context_tokens", 4096)
         update_user("routing_light", lambda _: "claude-haiku")
@@ -132,7 +132,7 @@ def test_picker_runtime_launch_rechecks_policy_after_download(repo, monkeypatch)
     launches = []
     monkeypatch.setattr(serve.spawn, "start", lambda *args, **kwargs: launches.append(args))
 
-    def download(model, say):
+    def download(model, say, **kw):
         nonlocal acc
         acc = team_policy.Access(error="policy changed during download")
         return repo / "weights.gguf"
@@ -178,7 +178,7 @@ def test_direct_setup_protects_the_recorded_server_while_it_loads(db, repo, monk
     monkeypatch.setattr(local_setup, "machine_memory_gb", lambda: 64)
     monkeypatch.setattr(local_setup, "endpoint_memory_problem", lambda *args, **kwargs: None)
     monkeypatch.setattr(runtime, "ensure_engine", lambda say: repo / "llama-server")
-    monkeypatch.setattr(runtime, "ensure_model", lambda model, say: repo / "weights.gguf")
+    monkeypatch.setattr(runtime, "ensure_model", lambda model, say, **kw: repo / "weights.gguf")
     monkeypatch.setattr(runner, "llama_status", lambda *args: (False, None))
     monkeypatch.setattr("brindle.procs.birth_of", lambda pid, **kw: "born")
     monkeypatch.setattr(serve, "_is_llama_server", lambda pid: True)
@@ -211,7 +211,7 @@ def test_setup_reuses_a_loading_server_without_budgeting_for_a_second_copy(repo,
     monkeypatch.setenv("BRINDLE_LOCAL_MEMORY_MARGIN_GB", "4")
     monkeypatch.setattr("brindle.procs.birth_of", lambda pid, **kwargs: "born")
     monkeypatch.setattr(runtime, "ensure_engine", lambda say: repo / "llama-server")
-    monkeypatch.setattr(runtime, "ensure_model", lambda name, say: repo / "weights.gguf")
+    monkeypatch.setattr(runtime, "ensure_model", lambda name, say, **kw: repo / "weights.gguf")
     with serve.filelock.locked(serve._server_lock()):
         serve._record_started(host, 4242, memory=23 * 2**30, alias=model)
 

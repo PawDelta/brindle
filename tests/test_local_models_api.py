@@ -197,7 +197,13 @@ def test_another_server_is_kept_until_it_and_its_models_are_removed(asked, repo,
     assert len(asked) == 1
     name = local_models.save_model(kept.base_url, "a", []).profile
     assert refused(local_models.forget_server, kept.base_url) == "has_models"
-    local_models.forget_model(name, str(repo))
+    seen, = local_models.saved_models()
+    local_models.save_model(kept.base_url, "a", [], context_tokens=4096)     # another window
+    with pytest.raises(ServiceError) as stale:
+        local_models.forget_model(name, str(repo), expected=seen)
+    assert stale.value.code == "changed"
+    seen, = local_models.saved_models()
+    local_models.forget_model(name, str(repo), expected=seen)
     local_models.forget_server(kept.base_url)
     local_models.forget_server("https://models.example.com/v1")
     assert local_models.saved_servers() == []
@@ -473,6 +479,7 @@ def test_a_policy_change_stops_a_queued_setup_or_download(repo, machine, monkeyp
 
 
 @pytest.mark.parametrize("during", [
+    pytest.param("engine", marks=pytest.mark.variant("a policy revoked while the engine installs must stop the download")),
     pytest.param("download", marks=pytest.mark.variant("the recheck must judge the confirmed model, not the default")),
     pytest.param("launch", marks=pytest.mark.variant("the recheck must come after the launch's locks and checks")),
     pytest.param("admission", marks=pytest.mark.variant("a policy revoked while process admission waits must stop the spawn")),
@@ -492,8 +499,12 @@ def test_a_policy_change_during_setup_stops_the_launch(repo, machine, monkeypatc
     monkeypatch.setattr(runner, "llama_status", lambda *args: (False, None))
     monkeypatch.setattr(local_setup, "endpoint_memory_problem", lambda *args, **kwargs: None)
 
+    fetched = []
+
     def download(*args, **kwargs):
         nonlocal policy
+        kwargs["check"]()           # as ensure_model does, before it fetches anything
+        fetched.append(True)
         if during == "download":
             config.set_user("local_runtime_model_path", str(weights))
             policy = team_policy.Access(allowed_profiles=())
@@ -504,7 +515,12 @@ def test_a_policy_change_during_setup_stops_the_launch(repo, machine, monkeypatc
             policy = team_policy.Access(allowed_profiles=())
         return repo / "llama-server"
 
-    monkeypatch.setattr(runtime, "ensure_engine", lambda *args, **kwargs: None)
+    def install_engine(*args, **kwargs):
+        nonlocal policy
+        if during == "engine":
+            policy = team_policy.Access(allowed_profiles=())
+
+    monkeypatch.setattr(runtime, "ensure_engine", install_engine)
     monkeypatch.setattr(runtime, "ensure_model", download)
     monkeypatch.setattr(runtime, "engine_path", engine_path)
     monkeypatch.setattr(runtime, "model_path", lambda name: repo / "model.gguf")
@@ -533,6 +549,7 @@ def test_a_policy_change_during_setup_stops_the_launch(repo, machine, monkeypatc
     queued.pop()()
     expected_code = {"selection": "changed", "disabled": "disabled"}.get(during, "policy")
     assert local_models.setup_job().code == expected_code
+    assert bool(fetched) == (during != "engine")
 
 
 def _small(monkeypatch):
@@ -612,7 +629,7 @@ def test_routing_is_saved_only_for_what_was_confirmed(repo, machine, monkeypatch
 def test_a_chosen_model_is_downloaded_set_up_and_routed(repo, machine, monkeypatch):
     root, small, queued, started = str(repo), runtime.SMALL_MODEL, [], []
     fetched = []
-    monkeypatch.setattr(runtime, "ensure_model", lambda model, say, progress: fetched.append(model))
+    monkeypatch.setattr(runtime, "ensure_model", lambda model, say, progress, **kw: fetched.append(model))
 
     def download(model=small):
         return local_models.start_download(root, model, background=queued.append)

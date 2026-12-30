@@ -4582,8 +4582,8 @@ export class DaemonClient {
     return this.post<LocalSavedModelDTO>("/local-models/saved", body);
   }
 
-  forgetLocalModel(profile: string, repo?: string) {
-    return this.delete<{ removed: boolean }>(`/local-models/saved/${encodeURIComponent(profile)}`, {}, { repo });
+  forgetLocalModel(expected: LocalSavedModelDTO, repo?: string) {
+    return this.delete<{ removed: boolean }>(`/local-models/saved/${encodeURIComponent(expected.profile)}`, { expected }, { repo });
   }
 
   localRuntime(repo?: string, model?: string) {
