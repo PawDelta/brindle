@@ -1051,8 +1051,9 @@ def list_panes(server: object = _THIS_SERVER) -> PaneSnapshot:
     they are unique. Within one session, use ``tagged_panes``, and give
     ``pane_session`` and the like a session-qualified target."""
     result = PaneSnapshot(current_server() if server is _THIS_SERVER else server)  # type: ignore[arg-type]
-    fmt = "\t".join(["#{window_id}", "#{pane_id}", "#{pane_dead}", "#{pane_dead_status}",
-                     "#{pane_dead_signal}", *(f"#{{{k}}}" for k in PANE_TAGS), "#{window_activity}"])
+    columns = ["#{window_id}", "#{pane_id}", "#{pane_dead}", "#{pane_dead_status}",
+               "#{pane_dead_signal}", *(f"#{{{k}}}" for k in PANE_TAGS), "#{window_activity}"]
+    fmt = "\t".join(columns)
     result.read_at = time.monotonic()
     try:
         proc = _tmux("list-panes", "-a", "-F", fmt, check=False, server=server)
@@ -1070,7 +1071,13 @@ def list_panes(server: object = _THIS_SERVER) -> PaneSnapshot:
         raise PanesUnknown(f"tmux list-panes failed, so no pane is known dead or alive: {result.outcome}",
                            result.outcome)
     for line in proc.stdout.splitlines():
-        window_id, pane_id, dead, status, sig, *values = line.split("\t")
+        fields = line.split("\t")
+        if (len(fields) != len(columns) or fields[2].strip() not in ("0", "1")
+                or not re.fullmatch(r"@[0-9]+", fields[0]) or not re.fullmatch(r"%[0-9]+", fields[1])):
+            # A partial owner tag would override the database's full pane claim, and a
+            # pane listed under no id, or a wrong one, would read as gone.
+            raise PanesUnknown(f"incomplete tmux pane listing: {result.outcome}", result.outcome)
+        window_id, pane_id, dead, status, sig, *values = fields
         alive = dead.strip() == "0"
         result[pane_id] = alive
         result[window_id] = result.get(window_id, False) or alive
@@ -1080,9 +1087,9 @@ def list_panes(server: object = _THIS_SERVER) -> PaneSnapshot:
         tags = {k: v for k, v in zip(PANE_TAGS, values) if v}
         if tags:
             result.tags[pane_id] = tags
-        if (len(values) > len(PANE_TAGS) and values[len(PANE_TAGS)].strip().isdigit()
+        if (values[-1].strip().isdigit()
                 and not isinstance(DIALECT, Psmux)):    # its window_activity never moves: unknown here (window_activity)
-            result.activity[pane_id] = float(values[len(PANE_TAGS)])
+            result.activity[pane_id] = float(values[-1])
     return result
 
 

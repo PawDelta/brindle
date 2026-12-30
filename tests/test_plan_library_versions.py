@@ -10,7 +10,9 @@ import pytest
 
 from brindle import plan_docs, plan_outbox, plans
 from brindle.approval_sources import PERSON_IN_APP
+from brindle.plan_drafts import DraftReplica
 from brindle.pro import analysis_docs as ad
+from brindle.pro import live_docs
 from brindle.pro import shared_docs as sd
 from brindle.pro import shared_reader
 from brindle.service.errors import ServiceError
@@ -131,6 +133,9 @@ def test_a_new_draft_on_a_version_out_for_sign_off_keeps_the_version_and_its_sig
     assert sent(backend, f"POST {DESIGN}/draft") == [{"rev": 2}] and not sent(backend, f"POST {DESIGN}/reopen")
     assert lib.frozen is None and plans.phase(db, pid) == "draft"
     sd.sync(db, pid, **net)
+    version = DraftReplica.open(db, DOC).sections()
+    plan_docs.edit(db, pid, plans.get(db, pid)["rev"], "summary", 0, "", "Abandoned. ")    # no relay: unsent
+    assert live_docs.unsent(db, DOC)
 
     # The draft is discarded at the Library first, while it is still the draft here: its live draft
     # is back at version 1, sign-offs and all.
@@ -142,6 +147,11 @@ def test_a_new_draft_on_a_version_out_for_sign_off_keeps_the_version_and_its_sig
     sd.sync(db, pid, **net)
     assert [(v["version"], v["state"], v["library_rev"]) for v in db.plan_versions(pid)] == [(1, "asking", 2)]
     assert plans.gate(db, plans.get(db, pid))["state"] == "ready"
+    # A draft started again is the version's text, once, with nothing of the discarded one to send.
+    assert plans.start_draft(db, pid, author=plan_docs.PERSON)["started"]
+    sd.sync(db, pid, **net)
+    assert DraftReplica.open(db, DOC).sections() == version
+    assert not live_docs.unsent(db, DOC)
 
 
 @pytest.mark.variant("regression 2026-12-06: a version frozen after text was typed in the Library's draft was "
@@ -185,6 +195,23 @@ def test_a_version_frozen_after_text_was_typed_in_the_library_draft_is_that_text
     plans.approve_version(db, pid, 2, approval=PERSON_IN_APP)
     plans.build(db, pid, 2, approval=PERSON_IN_APP)
     assert [(v["version"], v["state"]) for v in db.plan_versions(pid)] == [(1, "archived"), (2, "building")]
+
+
+@pytest.mark.variant("a cached missing draft route must still refuse to reopen and withdraw sign-offs on the next call")
+def test_older_library_preserves_signoffs_when_required(db, library, backend):  # noqa: F811
+    pid, lib, net = library(newer=False)
+    asking(db, pid, lib, net, [{"sub": "u_a"}])
+    signed = {"rev": 2, "sub": "u_a", "at": 9.0}
+    lib.sign_offs.append(signed)
+    sd.sync(db, pid, **net)
+
+    for _ in range(2):  # First discover the missing route, then use the cached result.
+        with pytest.raises(ServiceError) as exc:
+            sd.open_draft(db, pid, preserve_signoffs=True, **net)
+        assert exc.value.code == "draft_unsupported"
+    assert sent(backend, f"POST {DESIGN}/draft") == [{"rev": 2}]
+    assert lib.sign_offs == [signed]
+    assert lib.frozen == 2 and not sent(backend, f"POST {DESIGN}/reopen")
 
 
 def test_an_older_library_without_the_draft_route_reopens_the_version_as_before(db, library, backend):  # noqa: F811

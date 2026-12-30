@@ -67,6 +67,11 @@ def merge_versions(a: bytes | None, b: bytes | None) -> bytes:
     return vv.encode()
 
 
+def covers(version: bytes, other: bytes) -> bool:
+    """Whether ``version`` holds every change ``other`` holds."""
+    return _vv(version).includes_vv(_vv(other))
+
+
 def update_version(data: bytes) -> bytes:
     """The version a replica reaches once it holds everything in ``data``
     (updates or a snapshot), read from the bytes' header alone."""
@@ -267,8 +272,22 @@ class SharedDoc:
         every replica, so the letters of two versions can be matched."""
         if version is None:
             return self._ids(self._doc)
-        vv = _vv(version).intersection(self._doc.oplog_vv)
-        return self._ids(self._doc.fork_at(self._doc.vv_to_frontiers(vv)))
+        return self._ids(self._as_of(version))
+
+    def _as_of(self, version: bytes) -> loro.LoroDoc:
+        """A copy as it stood once the changes in ``version`` (those of them
+        this replica holds) were made."""
+        at = self._doc.vv_to_frontiers(_vv(version).intersection(self._doc.oplog_vv))
+        if not self._doc.is_shallow():
+            return self._doc.fork_at(at)
+        then = self._doc.fork()     # Loro can't fork a compacted document at a version, only check one out
+        try:
+            then.checkout(at)
+        except BaseException as e:
+            if _refused(e):
+                raise CrdtError(f"that version is compacted away here: {e}") from None
+            raise
+        return then
 
     def deleters_since(self, version: bytes) -> dict[str, list[int | None]]:
         """For each character of each section as it stood at ``version``
@@ -300,9 +319,7 @@ class SharedDoc:
     def sections_at(self, version: bytes) -> dict[str, str]:
         """Every section's text as it stood once the changes in ``version``
         (those of them this replica holds) were made."""
-        vv = _vv(version).intersection(self._doc.oplog_vv)
-        then = self._doc.fork_at(self._doc.vv_to_frontiers(vv))
-        return {k: v for k, v in then.get_deep_value().items() if isinstance(v, str)}
+        return {k: v for k, v in self._as_of(version).get_deep_value().items() if isinstance(v, str)}
 
     def import_updates(self, data: bytes) -> bool:
         """Merge a snapshot or updates from another replica. False when some

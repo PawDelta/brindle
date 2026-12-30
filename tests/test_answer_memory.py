@@ -432,7 +432,8 @@ def test_an_owned_answer_needs_its_identity_verified(db, repo, monkeypatch, sess
 
 
 @pytest.mark.parametrize("how", [
-    pytest.param("claude", id="hook"),
+    pytest.param("claude", marks=pytest.mark.variant("an answer given between the reply and its confirmation is the newer one"),
+                 id="hook"),
     pytest.param("native", marks=pytest.mark.variant("a native reply waits in a queue before its runner takes it"),
                  id="queued"),
 ])
