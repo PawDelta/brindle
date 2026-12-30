@@ -209,8 +209,8 @@ def test_the_learner_chooses_among_every_replacement(db, repo, boss, monkeypatch
 
     if tier_out:
         unavailable = autopilot._unavailable
-        monkeypatch.setattr(autopilot, "_unavailable", lambda name, *args: "unavailable"
-                            if name == "dev.claude-sonnet" else unavailable(name, *args))
+        monkeypatch.setattr(autopilot, "_unavailable", lambda name, *args, **kw: "unavailable"
+                            if name == "dev.claude-sonnet" else unavailable(name, *args, **kw))
     config(repo, learning="cloud", routing={"medium": ["developer-sonnet"]})   # an old id in config still routes
     monkeypatch.setattr(routing_goal, "priors", lambda: {**_table(50), "profiles": {}})   # nothing measured
     picker = Picker(prefer="dev.gpt")

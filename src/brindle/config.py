@@ -334,9 +334,9 @@ class RepoConfig:
     # Secret-looking names are dropped in either mode.
     agent_env_mode: str = "report"
 
-    def routing_allows(self, name: str, design_heavy: bool = False) -> bool:
+    def routing_allows(self, name: str, design_heavy: bool = False, *, standing_fable: bool = False) -> bool:
         """Explicit profile choices bypass this automatic-routing restriction."""
-        return not self.fable_for_design_only or canonical(name) != "dev.claude-fable" or design_heavy
+        return not self.fable_for_design_only or canonical(name) != "dev.claude-fable" or design_heavy or standing_fable
 
 
 def _merge_commands(shared: list[str], local: object) -> list[str]:
@@ -430,7 +430,40 @@ def workspace_config(ws, *, session: bool = False) -> RepoConfig:
     """``load_repo_config`` for workspace ``ws``, reading the shared file
     from its base branch (see ``_read_shared``). A session's own workspace
     (``session``) reads its own branch; its workers' base is that branch."""
-    return load_repo_config(ws.repo_root, branch=ws.branch if session and ws.kind == "worktree" else ws.base_branch)
+    return load_repo_config(ws.repo_root, branch=_workspace_branch(ws, session))
+
+
+def _workspace_branch(ws, session: bool) -> str | None:
+    return ws.branch if session and ws.kind == "worktree" else ws.base_branch
+
+
+def confirmed_airgap(ws, *, session: bool = False) -> bool:
+    """Whether the config ``workspace_config`` reads, or the checkout's, turns air-gap
+    mode on. For a check that must not take "couldn't tell" for off: it raises when a
+    file or the branch's commit can't be read, where the others fall back."""
+    if load_repo_config(ws.repo_root).airgap:
+        return True
+    branch = _workspace_branch(ws, session)
+    if not branch:
+        return False
+    root = config_root(ws.repo_root)
+
+    def read(*args: str) -> str:
+        proc = spawn.read(["git", *args], cwd=root)
+        if proc.returncode != 0:
+            raise OSError(f"git {args[0]} failed")
+        return proc.stdout
+
+    path = f"{CONFIG_DIR}/{CONFIG_FILE}"
+    sha = read("rev-parse", "--verify", f"{branch}^{{commit}}").strip()
+    if not read("ls-tree", sha, "--", path).strip():    # none committed there
+        return False
+    on = bool(_read_json(Path(path), read("show", f"{sha}:{path}")).get("airgap"))
+    if on:    # as load_repo_config does: it holds for the rest of the process
+        from brindle import airgap
+
+        airgap.arm()
+    return on
 
 
 def config_root(path: str | Path) -> Path:

@@ -227,8 +227,9 @@ export function SessionScreen({ client, root, repo, launched, refresh, store, ag
   });
 
   const closeSheet = () => select(selected, null);
-  // A lapsed sign-in of the shown agent: its card says so; the sign-in itself is the Inbox's.
-  const credentials = node ? (waiting.find((i) => i.agent_id === node.agent.id && i.kind === "credentials") ?? null) : null;
+  // A lapsed sign-in or key of the shown agent: its card says so; the repair itself is the Inbox's.
+  // Only the agent's own item: another's, on the same provider, can be about another key.
+  const credentials = node ? inbox.find((i) => i.kind === "credentials" && i.agent_id === node.agent.id) ?? null : null;
   const reload = useMemo(
     () => async () => {
       await Promise.all([feed?.reload(), refresh()]).catch(() => undefined);

@@ -1474,7 +1474,7 @@ async def handoff(
     qa; see list_agent_profiles), which with `weight` runs on the model
     routing picks for that size, or a custom pinned profile. Leave it out
     and pass weight to let brindle pick. Only name a built-in model if the
-    person requested it in this session's Brindle app chat, with their exact words in asked.
+    person has a standing choice for it in this repo.
     When empty, the current unverified milestone's worker is used,
     else `weight` routes to an available worker, else the repo's default agent.
 
@@ -1670,7 +1670,7 @@ async def assign(
     qa; see list_agent_profiles), which with `weight` runs on the model
     routing picks for that size, or a custom pinned profile. Leave it out
     and pass weight to let brindle pick. Only name a built-in model if the
-    person requested it in this session's Brindle app chat, with their exact words in asked.
+    person has a standing choice for it in this repo.
     When empty, the current unverified milestone's worker is used,
     else `weight` routes to an available worker, else the repo's default agent.
 
@@ -2320,7 +2320,7 @@ def list_agent_profiles() -> str:
     """Agents routed by weight and custom pinned profiles. Built-in model
     IDs are listed for when the person explicitly requests one."""
     db = DB()
-    _, here = _caller(db)
+    caller, here = _caller(db)
     from brindle import model_access
     from brindle.providers import unusable
 
@@ -2339,12 +2339,15 @@ def list_agent_profiles() -> str:
             if cfg.skip_unrunnable and (reason := model_access.profile_unrunnable(p, here.repo_root)):
                 skipped.append(f"{p.name} ({p.provider}): {reason}")
                 continue
-            lines = model_lines if model_choice.named_model(p.name, here.repo_root) else pinned_lines
-            lines.append(f"{p.name} ({p.provider}): {p.description}")
+            model = model_choice.named_model(p.name, here.repo_root)
+            lines = model_lines if model else pinned_lines
+            standing = (" [standing choice]" if model and p.provider not in cfg.exclude_providers
+                        and model_choice.standing(db, here.repo_root, model, _choice_caller(caller)) else "")
+            lines.append(f"{p.name} ({p.provider}){standing}: {p.description}")
     return "\n".join([
         "Agents (pass as agent_profile with a weight; it runs on the model routing picks for that size):",
         *agent_lines, "", "Other profiles:", *pinned_lines, "",
-        "Built-in models (only with the person's request in asked):", *model_lines,
+        "Built-in models (explicit selection requires a standing choice for this repo):", *model_lines,
         *(["", "Skipped models:", *skipped] if skipped else [])])
 
 
@@ -2420,7 +2423,7 @@ async def request_review(workspace: str, focus: str | None = None, profile: str 
     this MCP server exits first). focus: anything the reviewer should look
     at especially.
     Omit profile to use the repo's reviewer routing. A built-in model in
-    profile requires the person's exact request in asked.
+    profile requires a standing choice from the person for this repo.
     repo: look the workspace up in that attached repo (alias or
     path); the reviewer and checks are that repo's own.
     """
@@ -2592,7 +2595,7 @@ async def rewind_agent(agent_id: str, to: int, agent_profile: str = "", note: st
     turns 1..`to`, and your `note` (what to do differently). Works for every
     provider, Codex included. agent_profile: run the fresh worker with a
     different profile (default: the same one). A built-in model requires
-    the person's exact request in asked. The new worker reports to you
+    a standing choice from the person for this repo. The new worker reports to you
     like an assign: its result arrives as a message. Use it when a worker
     went down a wrong path: cheaper than starting over, and the good turns
     are kept."""
@@ -2666,8 +2669,8 @@ def set_goal(goal: str, milestones: list[_GoalMilestone], detail: str | None = N
     {"title": ..., "check": ..., "detail": ..., "profile": ..., "repo": ...}. Include
     summary: a few words (at most 30 characters) naming the goal for the sidebar's single-line session label. The optional
     profile names the default worker profile for `assign` while that milestone
-    is the current one. A built-in model requires the person's exact request
-    in asked. Use weight when assigning to route by job size. Each check is a shell command
+    is the current one. A built-in model requires the person's standing choice
+    for this repo. Use weight when assigning to route by job size. Each check is a shell command
     brindle runs from the root of your checkout; it must exit 0 only when that
     milestone is done (e.g. "uv run pytest tests/test_settings.py -q"). A check
     for a repo attached to the session runs in that repo's checkout: give its
@@ -3014,26 +3017,72 @@ def wait_on(pid: int | None = None, until: float | None = None, note: str = "",
 
 
 @mcp.tool()
-def need_user(question: str = "", answered: bool = False) -> str:
+def need_user(question: str = "", answered: bool = False, answer: str = "", choice: bool = False,
+              why_ask_again: str = "") -> str:
     """Autopilot: a step is blocked on something only the user can resolve (a
     decision, a denied action, an external job stuck on them). Ask them the
     question right after calling this, then keep working on whatever doesn't
     depend on it; brindle reminds you of the open question instead of pushing
-    you on. Call again with answered=true once they've answered."""
+    you on.
+
+    question must be readable by someone who hasn't seen this chat: the
+    question itself on its first line, then its context (what you are doing,
+    what you found, why it matters) and every option, each with what choosing
+    it means, and your pick. Name things in full: no "option 2", "as above" or
+    bare ids.
+
+    choice=true: you only want a preference or a fact (which library, which
+    name, how something should look). The question, and any other in the
+    text, must start with Which, What, Where or How. The answer is then kept
+    and reused where it still holds: a lasting preference in every repo, a
+    choice for this repo only here, and one that depended on the moment never.
+    If the user already answered the same question, no card is raised and you
+    get that answer to apply. If it doesn't settle it, call again with the same
+    question and why_ask_again, the reason it doesn't apply, which the card shows.
+
+    Leave choice out whenever an answer could let you do something destructive
+    (delete, format, overwrite), outward-facing (push, publish, send, deploy,
+    spend) or security-related (credentials, permissions, access), and
+    whenever you're unsure. That is always asked, and so is any yes-or-no
+    question ("Should I ...?"): an earlier answer never authorizes it.
+
+    Call again with answered=true once they've answered. answer: what they
+    chose and why, in their words, for when they didn't type it into this chat
+    or the Inbox (a menu in your own CLI). brindle didn't see who gave that
+    one, so it is never reused, and earlier answers like it aren't either."""
     db = DB()
     found = _session(db)
     if isinstance(found, str):
         return found
     asker = os.environ.get("BRINDLE_AGENT_ID") or found[0]
     if answered:
-        if not autopilot.answered(db, found[0], asked_by=asker):
+        if not autopilot.answered(db, found[0], asked_by=asker, answer=answer):
             if autopilot.inbox_question(db, found[0], asked_only=True) is None:
                 return "There is no open question to acknowledge."
             return "The current question belongs to another agent. Ask them to confirm the answer."
         return "Noted: the question is answered and autopilot drives again."
     if not question.strip():
         return "Give the question you need the user to answer, or answered=true once they have."
-    ref = autopilot.need_user(db, found[0], question, ask=True, asked_by=asker)
+    # The asker's own repo, which for a worker in an attached one isn't the session's.
+    caller, here = _caller(db)
+    repo = knowledge.known_repo_key(here.repo_root)
+    from brindle import answer_reuse
+
+    session = caller is None or caller.parent_id is None
+    # In a repo that can't be told, an answer is neither reused nor kept for reuse.
+    memory = {"asked_in": repo, "choice": choice and repo is not None and knowledge.is_choice(question),
+              "workspace": here.id, "session": session, "airgap": answer_reuse.air_gapped(here, session=session),
+              "signin": knowledge.signin_now()}
+    if memory["choice"] and autopilot.repeated_inbox_question(db, found[0], question) is None:
+        if not memory["airgap"] and (past := answer_reuse.settled(db, repo, question)):
+            earlier, why = knowledge.answer_line(past), knowledge._one_line(why_ask_again, 500)
+            if not why:
+                return (f"Not asked, no card was raised: the user already answered this.\n{earlier}\nApply it and "
+                        "carry on. If it doesn't settle your question, call need_user again with the same question "
+                        "and why_ask_again. It authorizes nothing destructive, outward-facing or security-related: "
+                        "ask for that without choice=true.")
+            memory["note"] = f"You answered this before:\n{earlier}\nWhy that doesn't settle it now: {why}"
+    ref = autopilot.need_user(db, found[0], question, ask=True, asked_by=asker, memory=memory)
     if ref is None:
         if active := autopilot.repeated_inbox_question(db, found[0], question):
             ref, owner = active
