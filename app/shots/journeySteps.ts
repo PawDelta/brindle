@@ -259,6 +259,7 @@ export const JOURNEYS: Journey[] = [
       await page.attr(id("quota"), "data-state", "saving");
       await page.press("← Sessions");
       await page.attr(SWITCH, "data-state", "on");
+      await page.click(id("session-usage"));   // the switches live in the usage meter's menu
       await page.click(SWITCH);
       await page.attr(SWITCH, "data-state", "off");
 

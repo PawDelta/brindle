@@ -1,5 +1,5 @@
 import { connectDaemon, inTestContext } from "../../test/harness";
-import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, describe, expect, it } from "vitest";
 import type { SessionDTO } from "../../api/schema";
 import { SessionScreen } from "../../screens/Session/SessionScreen";
@@ -110,7 +110,9 @@ describe("session token saving switch", () => {
   it("comes back on with the next usage reading once the reset has passed", async () => {
     const { daemon, sync, open } = mount(true);
     open("sup1");
-    const auto = await screen.findByTestId("token-saving");
+    await openMenu();
+    // Reached as the person does: in the open menu.
+    const auto = within(screen.getByRole("dialog", { name: "Usage and saving" })).getByRole("switch", { name: "Save when low" });
     fireEvent.click(auto);
     await waitFor(() => expect(auto.dataset.state).toBe("off"));
     daemon.tokenSaving.set("sup1", { enabled: true, low: true });   // the engine's off choice expired at the reset
