@@ -2718,7 +2718,11 @@ def _mark_lock(db, key: str) -> Iterator[None]:
 
 def saved_rev(db, plan_id: str) -> int | None:
     """The Library's revision of never-shared plan ``plan_id``'s latest version, as saved from here; None
-    when its saved copy isn't known to hold that version (older, or not saved from here)."""
+    when its saved copy isn't known to hold that version (older, or not saved from here), or stands for
+    another copy of the plan here (``_local``), which the Library's mark would go on."""
+    doc_id = db.conn.execute("SELECT library_doc_id FROM plans WHERE id=?", (plan_id,)).fetchone()["library_doc_id"]
+    if doc_id is None or _local(db, doc_id) != plan_id:
+        return None
     latest = db.latest_plan_version(plan_id)
     saved = db.conn.execute("SELECT local_rev, remote_rev FROM plan_library_saves WHERE plan_id=?",
                             (plan_id,)).fetchone()
@@ -2847,8 +2851,10 @@ def ship(db, ref: str, to: str, *, version: int | None = None, client=None, stor
     if doc_id:
         latest = _refuse_newer_version(db, pid, version)
         # The Library refuses it when it has a version newer than this one, synced here or not.
-        rev = latest["library_rev"] if version is not None else None
-        if version is not None and rev is None:     # without it the Library would ship whichever version it has
+        named = version is not None or (to == COLUMN_SHIPPED and latest is not None
+                                        and plans._row(db, pid)["state"] != TAKEN)     # that copy isn't the plan now
+        rev = latest["library_rev"] if named else None
+        if named and rev is None:       # without it the Library would ship whichever version it has
             raise ServiceError(CONFLICT, _NOT_SYNCED, 409)
         checked = {pid: latest["version"]} if latest else None
         block = move(db, doc_id, to, rev=rev, checked=checked, client=client, store=store)["ownership"]

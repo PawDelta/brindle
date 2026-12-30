@@ -157,11 +157,12 @@ def test_a_plan_shared_while_it_is_marked_shipped_is_not_marked_here_alone(db, b
 
 
 @pytest.mark.variant("The Library has only an older version: asked without a revision, it would ship that one.")
-def test_a_version_the_library_does_not_have_is_not_shipped_from_a_reminder(db, building, monkeypatch):
+@pytest.mark.parametrize("version", [1, None], ids=["reminder", "command line, which names no version"])
+def test_a_version_the_library_does_not_have_is_not_shipped(db, building, monkeypatch, version):
     _shared(db, building, {})
     monkeypatch.setattr(po, "_server", lambda *a, **kw: moved("shipped", 100))
     with pytest.raises(ServiceError) as refused:
-        po.ship(db, building, "shipped", version=1)
+        po.ship(db, building, "shipped", version=version)
     assert refused.value.code == po.CONFLICT
     assert plans.phase(db, building) == "building"
 

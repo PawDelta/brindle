@@ -631,6 +631,12 @@ def test_a_saved_copys_row_names_the_plan_whose_version_it_shows(db, session, mo
         docs = app.get("/v1/analysis-docs", params={"drafts": "true", "scope": "user"}).json()["docs"]
     row = next(d for d in docs if d["doc_id"] == "doc_private")
     assert row["plan_version"] == db.latest_plan_version(row["shown_plan_id"])["version"]
+    # The Library's button acts on one of them, the newest: it isn't offered on a row that shows the other.
+    db.conn.execute("UPDATE plans SET state='cancelled' WHERE id=?", (newer,))
+    with TestClient(build_app(TOKEN), headers=AUTH) as app:
+        docs = app.get("/v1/analysis-docs", params={"drafts": "true", "scope": "user"}).json()["docs"]
+    row = next(d for d in docs if d["doc_id"] == "doc_private")
+    assert row["shown_plan_id"] == older and "copy_rev" not in row
 
 
 @pytest.mark.variant("undoing the copy's mark never reached the checks a mark made here has")
