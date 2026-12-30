@@ -257,7 +257,7 @@ AGENT_ENV_MODES = ("report", "enforce")
 # provider, ``keep`` or ``env_allow`` say. Cloud sign-ins (AWS, Google, Azure)
 # stay: those are how the managed provider is reached.
 PERSONAL_KEYS = ("ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "CLAUDE_CODE_OAUTH_TOKEN",
-                 "OPENAI_API_KEY", "CODEX_API_KEY", "GEMINI_API_KEY")
+                 "OPENAI_API_KEY", "CODEX_API_KEY", "GEMINI_API_KEY", "COPILOT_GITHUB_TOKEN")
 
 # The org-owned key (Enterprise managed models: ``key_env`` / ``key_helper``)
 # mapped into a pane being started, as (variable, value) pairs. In memory only,

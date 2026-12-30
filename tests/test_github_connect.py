@@ -627,3 +627,16 @@ def test_reading_the_connection_sees_a_gh_sign_in_made_a_moment_ago(monkeypatch)
     assert git.gh_credential_helper() is None      # signed out, and remembered
     user[0] = "octocat\n"
     assert b'"gh_available":true' in routes_read.github_connection(None).body
+
+
+@pytest.fixture(scope="module")
+def pane_sign_in():
+    """A module fixture is set up before the per-test isolation, as a pane's environment is."""
+    with pytest.MonkeyPatch.context() as mp:
+        mp.setenv("GIT_CONFIG_PARAMETERS", "'credential.helper=!brindle _github-credential'")
+        yield
+
+
+def test_the_suite_ignores_the_panes_github_sign_in(pane_sign_in):
+    """A test run from a brindle pane must not reach the person's own GitHub connection."""
+    assert "_github-credential" not in os.environ.get("GIT_CONFIG_PARAMETERS", "")
