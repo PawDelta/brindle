@@ -584,6 +584,50 @@ def test_backfilling_an_approval_number_leaves_a_newer_library_head(db, session,
     assert plan_ownership.saved_rev(db, pid) is None
 
 
+@pytest.mark.parametrize("swept", [
+    pytest.param(False, marks=pytest.mark.variant("the share's own save would pick the unvalidated version")),
+    pytest.param(True, marks=pytest.mark.variant("the background pass uploads it before the share's claim")),
+])
+def test_a_share_grants_nothing_on_a_version_approved_after_validation(db, session, library, monkeypatch, swept):
+    pid = new_plan(db, "v_00000000000a", "Validated")
+    plans.ask_for_approval(db, pid, 1, approval=PERSON_IN_APP, now=NOW)
+    saved = shared_docs.save_private(db, pid, now=NOW)
+    real = shared_docs.save_private
+
+    def approved_meanwhile(*args, **kwargs):
+        revise(db, pid, 2, "Never validated")
+        plans.ask_for_approval(db, pid, 2, approval=PERSON_IN_APP, now=NOW + 1)
+        if swept:
+            real(db, pid, now=NOW + 1)
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(shared_docs, "save_private", approved_meanwhile)
+    with pytest.raises(shared_docs.CreateInFlight):
+        shared_docs.share(db, pid, {"kind": "group", "id": "t_1"}, now=NOW + 2)
+
+    assert not library.docs[saved]["scopes"] and shared_docs.link(db, pid) is None
+    assert library.text(saved) == ("Never validated" if swept else "Validated")
+
+
+@pytest.mark.parametrize("saved_first", [
+    pytest.param(False, marks=pytest.mark.variant("the create itself drops the number")),
+    pytest.param(True, marks=pytest.mark.variant("earlier private saves hold the text of each version")),
+])
+def test_own_versions_open_offline_right_after_sharing_to_an_older_library(db, session, library, saved_first):
+    library.legacy = True
+    pid = new_plan(db, "v_00000000000a", "First")
+    plans.ask_for_approval(db, pid, 1, approval=PERSON_IN_APP, now=NOW)
+    if saved_first:
+        shared_docs.save_private(db, pid, now=NOW)
+        revise(db, pid, 2, "Second")
+        plans.ask_for_approval(db, pid, 2, approval=PERSON_IN_APP, now=NOW + 1)
+        shared_docs.save_private(db, pid, now=NOW + 1)
+    shared_docs.share(db, pid, {"kind": "group", "id": "t_1"}, now=NOW + 2)
+    library.down = auth.TransportError("offline before the first sync")
+
+    assert plan_docs.version_dto(db, pid, 1)["sections"][0]["markdown"] == "First"
+
+
 @pytest.mark.variant("When V2 was never uploaded, withdrawing V3 restores V2 text while the Library holds V1.")
 def test_withdrawal_across_an_unsaved_local_approval_number(db, session, library):
     pid = new_plan(db, "v_00000000000a", "First")

@@ -873,13 +873,16 @@ def _grant(db: DB, p: dict, doc_id: str, reviewers: list[dict], permissions: dic
 # -- sharing -----------------------------------------------------------------------------
 
 
-def _claim_new(db: DB, plan_id: str, owner: str, org_id: str, now: float) -> tuple[dict, bool | None]:
+def _claim_new(db: DB, plan_id: str, owner: str, org_id: str, now: float,
+               checked: tuple | None = None) -> tuple[dict, bool | None]:
     """The plan's link, claimed if the Library has no document for it yet,
     so one plan never becomes two documents. A claim older than CLAIM_FOR is
     taken over, and the second value is True: that create may have reached
     the Library. A newer claim is still someone's create, or one whose answer
     never came (a timeout), which may yet commit: the second value is None,
-    and a share may only look for the document it made, never make one."""
+    and a share may only look for the document it made, never make one.
+    ``checked``: the :func:`_save_target` the share's checks passed; a private save of anything else
+    is not shared."""
     with db.tx() as c:
         resumed = c.execute("UPDATE plan_shares SET claimed_at=? WHERE plan_id=? AND doc_id IS NULL AND claimed_at<?",
                             (now, plan_id, now - CLAIM_FOR)).rowcount == 1
@@ -892,7 +895,8 @@ def _claim_new(db: DB, plan_id: str, owner: str, org_id: str, now: float) -> tup
             if saved is not None and saved["owner"] == owner:
                 target = _save_target(db, plan_id)
                 if ((saved["claimed_at"] is not None and saved["claimed_at"] >= now - CLAIM_FOR)
-                        or (saved["library_doc_id"] and target[0] is not None and not _holds_target(saved, target))):
+                        or (saved["library_doc_id"] and target[0] is not None
+                            and (checked not in (None, target) or not _holds_target(saved, target)))):
                     raise CreateInFlight("the latest plan has not reached your Library yet")
     return share, (resumed if share["doc_id"] is not None or won or resumed else None)
 
@@ -1207,7 +1211,7 @@ def _release_interrupted_share(db: DB, plan_id: str, owner: str, doc_id: str, at
 
 
 def save_private(db: DB, plan_id: str, *, client=None, store=None, now: float | None = None,
-                 account=None, sharing: bool = False) -> str | None:
+                 account=None, sharing: bool = False, checked: tuple | None = None) -> str | None:
     """Save the plan's latest version (its draft before the first) to its one Library document
     (plans.library_doc_id), private (scope user): the document a share then opens to teammates
     (_create). A shared plan's document is kept by its sync, so it is only named here. The
@@ -1217,7 +1221,8 @@ def save_private(db: DB, plan_id: str, *, client=None, store=None, now: float | 
     Library on this Mac (or its location unread) nothing is uploaded. ``account``: the
     uploading account save_owed has read already. ``sharing``: a share waits on this save, so a
     version number the Library uses for something else is refused (``version_conflict``) instead of
-    owed. Nothing here asks the person anything, so the background pass can call it."""
+    owed. Nothing here asks the person anything, so the background pass can call it.
+    ``checked``: the :func:`_save_target` the share's checks passed; nothing else is uploaded."""
     at = time.time() if now is None else now
     doc_id = db.conn.execute("SELECT library_doc_id FROM plans WHERE id=?", (plan_id,)).fetchone()
     if doc_id is None:
@@ -1242,6 +1247,8 @@ def save_private(db: DB, plan_id: str, *, client=None, store=None, now: float | 
     want, version = _save_target(db, plan_id)
     if want is None:
         return doc_id
+    if checked not in (None, (want, version)):
+        return None                 # approved meanwhile: the share checks the newer one before it goes up
     saved = _saved(db, plan_id) if doc_id is not None else None
     if _holds_target(saved, (want, version)):
         # Background saves accept a legacy text-only copy. Before sharing, offer its number
@@ -1552,7 +1559,8 @@ def ensure_doc(db: DB, p: dict, team: str | None, folder: Any, *, client, store,
     # A newer draft stays local until sync. Start the share with the same
     # numbered revision that a private save would have uploaded.
     pending = link(db, p["id"])
-    target = None if (pending or {}).get("doc_id") else _save_target(db, p["id"])[0]
+    checked = None if (pending or {}).get("doc_id") else _save_target(db, p["id"])
+    target = None if checked is None else checked[0]
     cur = plan_docs.revision(db, p["id"], target)
     if target is not None and target != p["rev"]:
         doc_templates.require(db, p["id"], doc_templates.SHARE, cur["sections"], team,
@@ -1565,7 +1573,8 @@ def ensure_doc(db: DB, p: dict, team: str | None, folder: Any, *, client, store,
             and (kept["library_doc_id"] or (pending is None and kept["claimed_at"] is not None))):
         if db.conn.execute("SELECT 1 FROM plan_unshares WHERE doc_id=?", (kept["library_doc_id"],)).fetchone():
             raise CreateInFlight("this plan is still being unshared")
-        if (save_private(db, p["id"], client=client, store=store, now=now, account=ent, sharing=True) is None
+        if (save_private(db, p["id"], client=client, store=store, now=now, account=ent, sharing=True,
+                         checked=checked) is None
                 and _save_target(db, p["id"])[0] is not None):   # nothing to save: a cancelled plan's create
             if link(db, p["id"]) is not None:       # another share holds the plan, so no save was tried
                 raise CreateInFlight("this plan is already being shared")
@@ -1574,7 +1583,7 @@ def ensure_doc(db: DB, p: dict, team: str | None, folder: Any, *, client, store,
         # First: a share refused because this process's create is still out must not touch its claim.
         if p["id"] in _creating:
             raise CreateInFlight("this plan is already being shared")
-        row, resumed = _claim_new(db, p["id"], ent.sub, ent.org_id, time.time() if now is None else now)
+        row, resumed = _claim_new(db, p["id"], ent.sub, ent.org_id, time.time() if now is None else now, checked)
         _own(row, ent)
         if row["doc_id"]:
             return row["doc_id"]

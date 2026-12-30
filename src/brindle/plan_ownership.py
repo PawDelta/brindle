@@ -941,7 +941,15 @@ def library_version(db, p: dict, version: int, held: dict | None) -> dict | None
         # Saved there from here, under this very number, which the Library never gives another text.
         saved = db.conn.execute("SELECT 1 FROM plan_share_revs WHERE plan_id=? AND doc_id=? AND local_rev=?"
                                 " AND version=?", (p["id"], share["doc_id"], held["rev"], version)).fetchone()
-        if known == {held_rev} or not known and (passed or saved):
+        # A share to an older Library keeps no number there: its text went from here, and no list has been
+        # read since that could give this number to another one.
+        unnumbered = (not any(k in kept for k in shared_docs.VERSION_KEYS) and not library_numbered(db.conn, p["id"])
+                      and db.conn.execute(
+                          "SELECT 1 FROM plan_share_revs m JOIN plan_library_saves s ON s.plan_id=m.plan_id"
+                          " WHERE m.plan_id=? AND m.doc_id=? AND m.local_rev=? AND s.local_version IS NOT NULL"
+                          " AND s.accepted_version IS NULL AND s.remote_rev IS NOT NULL",
+                          (p["id"], share["doc_id"], held["rev"])).fetchone())
+        if known == {held_rev} or not known and (passed or saved or unnumbered):
             return None
     unreadable = ServiceError("unreadable", f"the Library's version {version} can't be read here", 422)
     client, store, ent = _sharer(p["visual"]["repo_root"])
