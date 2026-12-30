@@ -152,14 +152,14 @@ def test_remove_all_skips_replaced_engine_member(downloads, monkeypatch):
             member.size = path.stat().st_size
             with path.open("rb") as source:
                 bundle.addfile(member, source)
+        chain_link = tarfile.TarInfo("bin/helper-link-chain")     # before its target: order must not matter
+        chain_link.type = tarfile.SYMTYPE
+        chain_link.linkname = "helper-link"
+        bundle.addfile(chain_link)
         link = tarfile.TarInfo("bin/helper-link")
         link.type = tarfile.SYMTYPE
         link.linkname = "helper-target"
         bundle.addfile(link)
-        chain_link = tarfile.TarInfo("bin/helper-link-chain")
-        chain_link.type = tarfile.SYMTYPE
-        chain_link.linkname = "helper-link"
-        bundle.addfile(chain_link)
     monkeypatch.setattr(runtime, "_ENGINE_SHA256", hashlib.sha256(archive.read_bytes()).hexdigest())
     replaced.write_bytes(b"custom")
     target.write_bytes(b"custom")
