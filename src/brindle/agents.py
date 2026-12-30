@@ -8327,15 +8327,17 @@ def start_review(db: DB, caller: Agent | None, ws: Workspace, profile: str | Non
     with review_dispatch_lock(ws.id):
         if not _report_current(db, ws, report):
             return None   # the checks of an earlier start for this report failed already
-        if not automatic:
-            profile = _review_profile(db, ws, profile, cfg, parent_id=parent_id)
-        request_key = _review_request_key(profile, slot, automatic, second)
         sha = gates.head(ws)
         _require_open_review(db, cfg, ws, sha)
-        existing = (_live_reviewer(db, ws, sha, slot=slot) if automatic or second or slot == ""
-                    else _live_reviewer(db, ws, sha, profile))
-        if existing:
+        # A slot already at work need not be eligible for another launch.
+        by_slot = automatic or second or slot == ""
+        if by_slot and (existing := _live_reviewer(db, ws, sha, slot=slot)):
             return existing
+        if not automatic:
+            profile = _review_profile(db, ws, profile, cfg, parent_id=parent_id)
+        if not by_slot and (existing := _live_reviewer(db, ws, sha, profile)):
+            return existing
+        request_key = _review_request_key(profile, slot, automatic, second)
         # The helper is bound to the report that queued it, so a late one
         # can't review a report the branch has since left.
         if report is None:

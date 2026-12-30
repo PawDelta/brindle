@@ -259,17 +259,26 @@ def test_late_primary_avoids_the_launched_second(db, repo, branch, monkeypatch):
     assert load_profile(first.profile).model != load_profile(other.profile).model
 
 
-@pytest.mark.variant("an immediate redispatch must pair with the live primary, not a fresh pick")
-def test_redispatched_second_avoids_the_live_primary(db, repo, branch):
+@pytest.mark.parametrize("checks", [
+    pytest.param(False, marks=pytest.mark.variant("an immediate redispatch must pair with the live primary, not a fresh pick")),
+    pytest.param(True, marks=pytest.mark.variant("a live primary that cannot start again must not block the second check")),
+])
+def test_redispatched_second_avoids_the_live_primary(db, repo, branch, checks, monkeypatch):
     ws, started, available, _ = branch
     second = "dev.claude-opus"
-    config(repo, second_review={"heavy": second}, review_sizing=False)
+    config(repo, second_review={"heavy": second}, review_sizing=False, checks=["checks"] if checks else [])
     cfg = workspaces.config_for(db, ws)
     db.set_manual_token_saving(True)
     boss, worker = db.get_agent("boss"), db.get_agent("writer")
     primary = agents.request_review(db, boss, ws, second, slot="")
     available.add("codex")
+    if checks:
+        available.remove("claude")
+        queued, run = queue_helpers(db, monkeypatch)
     pipeline._start_review(db, cfg, boss, worker, ws, worker.result, worker.reviewing_since)
+    if checks:
+        [helper] = queued
+        run(helper)
     [replacement] = [a for a in started if a.id != primary.id]
     assert db.review_slot(replacement.id) == second
     assert load_profile(replacement.profile).model != load_profile(primary.profile).model
