@@ -192,21 +192,19 @@ def test_a_version_approved_on_another_computer_is_listed_and_opens(db, session,
     assert local_numbers(db) == []
 
 
-@pytest.mark.parametrize("held, asked_again, only_here, shown, following", [
-    pytest.param(((4, None), (5, 6), (6, 7)), [], 4, [8, 7, 6, 5, 4], 10, id="asked for before the plan was shared",
+@pytest.mark.parametrize("held, asked_again, shown, following", [
+    pytest.param(((4, None), (5, 6), (6, 7)), [], [8, 7, 6, 5, 4], 10, id="asked for before the plan was shared",
                  marks=pytest.mark.variant("the reported history: the local 4 must not hide 7 and 8, nor free 7")),
-    pytest.param(((5, 6), (6, 7), (7, None)), [], 7, [8, 7, 6, 5], 10, id="its number is another version's in the Library",
-                 marks=pytest.mark.variant("one row for 7, and it opens the text only this computer has")),
-    pytest.param(((4, None), (10, 9)), [], 4, [8, 7, 6, 5, 4], 11, id="the Library numbers a version held here differently",
+    pytest.param(((4, None), (10, 9)), [], [8, 7, 6, 5, 4], 11, id="the Library numbers a version held here differently",
                  marks=pytest.mark.variant("the Library's 8 must not be listed twice, as 10 too and above itself")),
-    pytest.param(((4, None), (6, 7), (9, 10)), [], 4, [8, 7, 6, 5, 4], 10, id="a version held here was withdrawn there",
+    pytest.param(((4, None), (6, 7), (9, 10)), [], [8, 7, 6, 5, 4], 10, id="a version held here was withdrawn there",
                  marks=pytest.mark.variant("the local 4 must not bring the withdrawn 9 back as the newest version")),
-    pytest.param(((4, None), (6, 7), (9, 10)), [{"version": 10, "rev": 10, "state": "asking"}], 4,
+    pytest.param(((4, None), (6, 7), (9, 10)), [{"version": 10, "rev": 10, "state": "asking"}],
                  [10, 8, 7, 6, 5, 4], 11, id="the withdrawn text was asked for again",
                  marks=pytest.mark.variant("listed once, by its new number, though its old one was withdrawn")),
 ])
 def test_mixed_history_lists_opens_and_counts_both_computers_versions(db, session, library_plan, held, asked_again,
-                                                                      only_here, shown, following):
+                                                                      shown, following):
     """Issue #858: one version only this computer has hid the 7 and 8 approved on another, and 7 was handed out again."""
     pid = approved_at_six(db, session[0], held)
     library_plan.view["versions"] += asked_again
@@ -219,11 +217,45 @@ def test_mixed_history_lists_opens_and_counts_both_computers_versions(db, sessio
         detail = app.get("/v1/analysis-docs/doc").json()
         assert [v["version"] for v in detail["local_versions"]] == shown
         library_plan.reads.clear()
-        opened = app.get(f"/v1/plans/{pid}/versions/{only_here}").json()
-        assert opened["version"] == only_here and "The teammate's seventh." not in opened["markdown"]
+        opened = app.get(f"/v1/plans/{pid}/versions/4").json()      # only this computer has it
+        assert opened["version"] == 4 and"The teammate's seventh." not in opened["markdown"]
         assert library_plan.reads == []
-        if only_here != 7:
-            assert "The teammate's seventh." in app.get(f"/v1/plans/{pid}/versions/7").json()["markdown"]
+        assert "The teammate's seventh." in app.get(f"/v1/plans/{pid}/versions/7").json()["markdown"]
+
+
+@pytest.mark.parametrize("held, listed, synced", [
+    pytest.param(((5, 6), (6, 7), (7, None), (10, None)), None, 5, id="synced",
+                 marks=pytest.mark.variant("both lists are known, and the local 7 still won")),
+    pytest.param(((5, 6), (6, 7), (7, None), (10, None)), None, 0, id="never synced",
+                 marks=pytest.mark.variant("nothing kept names another 7, so the local one can't be trusted")),
+    pytest.param(((5, 6), (6, 7), (7, 12), (10, None)), None, 2, id="approved there since the last sync",
+                 marks=pytest.mark.variant("the local 7 was frozen in the Library, but its number was counted here")),
+    pytest.param(((5, 8), (7, None), (10, None)), [{"version": 7, "rev": 8, "state": "approved"}], 1,
+                 id="its text is held here under another number",
+                 marks=pytest.mark.variant("this copy lacks no revision the Library lists, yet its 7 is another text")),
+])
+def test_version_collision_shows_the_library_text(db, session, library_plan, held, listed, synced):
+    """Issue #858: this computer's own 7 was listed and opened in place of the 7 the Library has.
+    ``synced``: how many of the Library's versions the last sync kept."""
+    pid = approved_at_six(db, session[0], held)
+    if listed:
+        library_plan.view["versions"] = listed
+    if synced:
+        with db.tx() as c:
+            c.execute("UPDATE plan_shares SET review=json_set(review, '$.versions', json(?)) WHERE plan_id=?",
+                      (json.dumps(library_plan.view["versions"][:synced]), pid))
+    with TestClient(build_app(TOKEN), headers=AUTH) as app:
+        rows = app.get("/v1/analysis-docs/doc").json()["local_versions"]
+        seventh = app.get(f"/v1/plans/{pid}/versions/7").json()
+        assert ([v["rev"] for v in rows if v["version"] == 7], seventh["rev"]) == ([8], 8)
+        assert "The teammate's seventh." in seventh["markdown"]
+        # Only this computer has a 10: still listed, and it opens.
+        assert rows[0]["version"] == 10
+        assert "The teammate's seventh." not in app.get(f"/v1/plans/{pid}/versions/10").json()["markdown"]
+        # The Library can't be read: refused, never this computer's 7 in its place.
+        del library_plan.answers["/analysis-docs/doc/design"]
+        unread = app.get(f"/v1/plans/{pid}/versions/7")
+        assert unread.status_code >= 400 and "markdown" not in unread.json()
 
 
 @pytest.mark.variant("After ownership returns, adopting version 8 must not let local versions 8 and 6 hide Library version 7")
