@@ -505,6 +505,12 @@ def test_a_version_approved_while_the_library_answers_is_not_the_one_marked(db, 
         refused(code, lambda: po.move(db, doc_id, "shipped", rev=7))
         assert library[-1] == "approved"
     assert db.latest_plan_version(pid)["version"] == 2 and not po.is_shipped(db, pid)
+    if code == "newer-copy":        # version 2 is this copy's: the other one, at version 1, says nothing about it
+        db.conn.execute("UPDATE plan_versions SET library_rev=2 WHERE plan_id=? AND version=2", (pid,))
+        again = {"stage": "shipped", "by": {"id": "u_maya", "name": "Maya"}, "at": 200}
+        monkeypatch.setattr(po, "_server", lambda *a, **kw: {"moved": again, "last_move": again})
+        po.ship(db, pid, "shipped", version=2)
+        assert po.is_shipped(db, pid)
 
 
 @pytest.mark.variant("undoing the copy's mark never reached the checks a mark made here has")

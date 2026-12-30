@@ -2738,30 +2738,28 @@ def _copy_marked_shipped(db, plan_id: str, *, client=None, store=None) -> str | 
 
 
 def move(db, doc_id: str, to: str, expected: str | None = None, *, rev: int | None = None,
-         version: int | None = None, client=None, store=None) -> dict:
+         checked: dict[str, int] | None = None, client=None, store=None) -> dict:
     """Mark the shared plan of ``doc_id`` shipped, or move it back (``to``), on the Library first
     and then on the local copy. ``expected``: the column the person saw; ``rev``: the Library's
     revision of the version they were asked about. The mark goes on the version that is the plan's latest
-    here when this is asked (``version``, when the caller checked one), never on one approved while the
-    Library answers. Answers ``PlanOwnershipReplyDTO``'s fields."""
+    here when this is asked (``checked``: the version of a plan its caller checked), never on one approved
+    while the Library answers. Answers ``PlanOwnershipReplyDTO``'s fields."""
     from brindle import bus, plans
 
     pid = _local(db, doc_id)
     private = pid is not None and _never_shared(db, pid)
     if private:
         _require_open_here(db, pid)
-    latest = _refuse_newer_version(db, pid, version)
     if private and to == COLUMN_SHIPPED:
         # A saved copy, whose Library can't see that the plan is being updated here or has a newer version.
-        latest = _require_approved(db, plans._row(db, pid))
+        checked = {pid: _require_approved(db, plans._row(db, pid))["version"], **(checked or {})}
         if copy_behind(db, pid):
             raise ServiceError(NOT_SYNCED, _NOT_SYNCED, 409)
     # Every copy here of the document: the block goes on the newest, which may not be the one asked about.
     asked = {r["id"]: r["version"] for r in db.conn.execute(
         "SELECT p.id, MAX(v.version) AS version FROM plans p JOIN plan_versions v ON v.plan_id=p.id"
         " WHERE p.library_doc_id=? GROUP BY p.id", (doc_id,))}
-    if latest is not None:
-        asked[pid] = latest["version"]
+    asked.update(checked or {})
     block = _server(MOVE, doc_id, {"to": to, "expected": expected, "rev": rev}, client=client, store=store)
     _apply(db, doc_id, block, asked=asked, client=client, store=store)
     pid = _local(db, doc_id)
@@ -2805,7 +2803,8 @@ def ship(db, ref: str, to: str, *, version: int | None = None, client=None, stor
         rev = latest["library_rev"] if version is not None else None
         if version is not None and rev is None:     # without it the Library would ship whichever version it has
             raise ServiceError(CONFLICT, _NOT_SYNCED, 409)
-        block = move(db, doc_id, to, rev=rev, version=version, client=client, store=store)["ownership"]
+        checked = {pid: latest["version"]} if latest else None
+        block = move(db, doc_id, to, rev=rev, checked=checked, client=client, store=store)["ownership"]
         phase = "shipped" if _marked_shipped(block) else "building" if block.get("build") else "approved"
         return {"plan_id": pid, "phase": phase, "ownership": block}
     _require_open_here(db, pid)
