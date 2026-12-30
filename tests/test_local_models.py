@@ -310,6 +310,7 @@ def test_stop_unused_forgets_a_pid_that_is_no_longer_ollama(db, monkeypatch):
     assert serve.started_servers() == {}
 
 
+@pytest.mark.variant("Regression: a model started from Settings was shut down within a minute, before any task used it")
 def test_a_server_no_session_has_used_survives_a_pause_and_the_sweep(db, repo, monkeypatch):
     """Started from Settings, before any task is routed to it: it has no user yet."""
     import time
