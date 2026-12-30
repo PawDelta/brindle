@@ -142,7 +142,7 @@ export function PlanDetail({ client, plan, record, source, mine, me, question, w
       {statusLine && <p className="text-xs text-ink-3">{statusLine}</p>}
       {approved && !held && (canOffer || (means && ownership)) && <div className="mt-3 flex flex-wrap items-start gap-1.5">
         {means && ownership ? <OwnershipActions docId={id} ownership={ownership} parts={parts} means={means}
-          rev={record.design?.rev} asBuilt={isAsBuilt(record)} tasks={mine ? record.tasks : undefined} approved panelAsk={askAction} /> : askAction}
+          rev={record.design?.rev} asBuilt={isAsBuilt(record)} tasks={mine ? record.tasks : undefined} approved panelAsk={askAction} stale={record.stale} /> : askAction}
       </div>}
       {held && !question && <div className={`-mx-2 mt-4 space-y-2 rounded-md p-2 ${planTint}`}>
         <div className="flex items-center gap-2">
@@ -154,7 +154,7 @@ export function PlanDetail({ client, plan, record, source, mine, me, question, w
           {held.who && held.who !== me && <MessagePerson key={held.who} client={client} sub={held.who}
             label={`Message ${named(held.who, held.name).split(/\s+/)[0]}`} onOpen={onMessage} />}
           {means && ownership && <OwnershipActions docId={id} ownership={ownership} parts={parts} means={means}
-            rev={record.design?.rev} asBuilt={isAsBuilt(record)} tasks={mine ? record.tasks : undefined} approved={false} />}
+            rev={record.design?.rev} asBuilt={isAsBuilt(record)} tasks={mine ? record.tasks : undefined} approved={false} stale={record.stale} />}
         </div>
       </div>}
       {prompt && <div className="-mx-2 mt-4">{prompt}</div>}

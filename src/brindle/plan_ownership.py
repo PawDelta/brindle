@@ -18,7 +18,8 @@ stub table names the task that wrote each one.
 
 from __future__ import annotations
 
-from collections.abc import Collection
+from collections.abc import Collection, Iterator
+from contextlib import contextmanager
 from typing import Any, TypedDict
 
 from brindle.service.errors import ServiceError
@@ -93,6 +94,7 @@ RELEASE_RUNNING = "release_running"           # local only, 409: release or assi
                                               # release or assign of it is still under way (plan_releases)
 BUILT_ELSEWHERE = "built_elsewhere"           # local only, 409: release or assign of a build from a copy of
                                               # the plan that builds an older version than the claim's
+NOT_SYNCED = "not_synced"                     # local only, 409: ship of a version the Library doesn't have yet
 PART_TAKEN = "part_taken"                     # 409: someone else holds a named part; extra part, holder, since
 PART_MERGED = "part_merged"                   # 409: a named part is merged; extra part
 PART_UNPUSHED = "part_unpushed"               # 409: a merged part's code isn't on the remote; extra parts
@@ -970,8 +972,10 @@ def library_version(db, p: dict, version: int, held: dict | None) -> dict | None
             "title": shared_docs.mask(title) if isinstance(title, str) else None}
 
 
-def _apply(db, doc_id: str, block: dict, *, client=None, store=None) -> None:
-    """The block, on the local copy of the plan that links ``doc_id``, if there is one; and an
+def _apply(db, doc_id: str, block: dict, *, asked: dict[str, int] | None = None, client=None, store=None) -> None:
+    """The block, on the local copy of the plan that links ``doc_id``, if there is one (``asked``: of a
+    move, the version of each copy here that a new Shipped mark is for, none for a copy it doesn't name,
+    one linked since it was asked; None for an ownership read, whose mark is for the latest); and an
     import of a build this account holds resumed if its supervisor was made (``resume_import``,
     which never starts one)."""
     row = db.conn.execute("SELECT id FROM plans WHERE library_doc_id=? ORDER BY created_at DESC LIMIT 1",
@@ -979,7 +983,7 @@ def _apply(db, doc_id: str, block: dict, *, client=None, store=None) -> None:
     if row is not None:
         from brindle import plan_parts
 
-        apply_ownership(db, row["id"], block)
+        apply_ownership(db, row["id"], block, version=None if asked is None else asked.get(row["id"], 0))
         plan_parts.settle_now(db, row["id"], client=client, store=store)
     resume_import(db, doc_id, block, client=client, store=store)
 
@@ -2324,7 +2328,7 @@ def _superseded(c, plan_id: str, share, held: dict, block: dict) -> bool:
         (plan_id, share["doc_id"], share["owner"])).fetchone() is not None
 
 
-def apply_ownership(db, plan_id: str, block: dict) -> None:
+def apply_ownership(db, plan_id: str, block: dict, *, version: int | None = None) -> None:
     """The ownership block the Library answered with, on local plan ``plan_id``: its fields kept
     in ``plan_shares.review`` (``OWNERSHIP_KEYS``); a live copy whose share's account no longer
     owns the plan (someone else owns it, or it was released) becomes ``taken``: closed, not
@@ -2335,7 +2339,7 @@ def apply_ownership(db, plan_id: str, block: dict) -> None:
     changes nothing. A copy with no share is left as it is. A retained copy
     updates its state and history without queuing an inbox message. A copy that builds parts its account
     holds stays live, or comes back, whoever owns the plan; parts that left or came are noted for
-    ``plan_parts.settle``."""
+    ``plan_parts.settle``. ``version``: the one a new Shipped mark in the block is for (follow_mark)."""
     from brindle import agents, bus, plan_docs, plan_parts, plan_progress, plans
 
     if not isinstance(block, dict):
@@ -2359,7 +2363,7 @@ def apply_ownership(db, plan_id: str, block: dict) -> None:
                 review.pop("parts", None)
         plan_parts.note(held, review, share["owner"])
         c.execute("UPDATE plan_shares SET review=? WHERE plan_id=?", (json.dumps(review, sort_keys=True), plan_id))
-        follow_mark(db, c, plan_id, held, review, at)
+        follow_mark(db, c, plan_id, held, review, at, version=version)
         p = c.execute("SELECT p.state, p.root_id, p.rev, a.id AS supervisor"
                       " FROM plans p LEFT JOIN agents a ON a.id=p.root_id WHERE p.id=?", (plan_id,)).fetchone()
         if "owner" not in block or p is None:
@@ -2800,11 +2804,12 @@ def _unshipped(db, plan_id: str, v: dict) -> str:
     return plans.V_PAUSED if plans._draft_open(plans._row(db, plan_id), v) else plans.V_BUILDING
 
 
-def follow_mark(db, c, plan_id: str, held: dict, review: dict, at: float) -> None:
+def follow_mark(db, c, plan_id: str, held: dict, review: dict, at: float, *, version: int | None = None) -> None:
     """The Library's shipped mark, on the latest version, in the transaction that stores its
     ownership fields (``review``, over ``held``). The Library keeps its mark until a Build or a move
     back, so one already held isn't put on a version approved since. A mark made here before the plan
-    was shared stays until the Library moves the plan."""
+    was shared stays until the Library moves the plan. ``version``: the one it was asked for, when that
+    was here: one approved while the Library answered isn't marked."""
     from brindle import plans
 
     v = db.latest_plan_version(plan_id)
@@ -2813,7 +2818,8 @@ def follow_mark(db, c, plan_id: str, held: dict, review: dict, at: float) -> Non
     if _marked_shipped(review):
         then, now = ((r.get("moved") or {}).get("at") for r in (held, review))   # not `by`: a person's name changes
         new = not _marked_shipped(held) or then != now
-        if new and v["state"] in (plans.V_APPROVED, plans.V_BUILDING, plans.V_PAUSED):
+        if (new and version in (None, v["version"])
+                and v["state"] in (plans.V_APPROVED, plans.V_BUILDING, plans.V_PAUSED)):
             _mark_version(c, plan_id, v["version"], plans.V_SHIPPED, at)
     elif v["state"] == plans.V_SHIPPED and (_marked_shipped(held) or _moved_back(review)):
         _mark_version(c, plan_id, v["version"], _unshipped(db, plan_id, v), at)
@@ -2834,16 +2840,153 @@ def _drop_own_mark(db, plan_id: str) -> None:
             _mark_version(c, plan_id, v["version"], _unshipped(db, plan_id, v), time.time())
 
 
+def _never_shared(db, plan_id: str) -> bool:
+    return db.conn.execute("SELECT 1 FROM plan_shares WHERE plan_id=?", (plan_id,)).fetchone() is None
+
+
+def _require_open_here(db, plan_id: str) -> None:
+    """What any change to a never-shared plan's mark needs, here or on its saved copy: plans are on, and
+    its session isn't another account's."""
+    from brindle import plans, visuals
+
+    visuals.require_enabled()
+    visuals._unlocked(plans._row(db, plan_id)["root_id"])
+
+
+_NOT_SYNCED = ("The Library doesn't have this version of the plan yet, so it wasn't marked shipped. Try again once"
+               " it has synced.")
+_STILL_MARKED = ("This plan changed while it was being marked, so it isn't marked shipped here, but the Library still"
+                 " shows it as shipped. Use Undo shipped there.")
+_UNDONE_THERE = ("This plan changed while its mark was being undone. The Library no longer shows it as shipped;"
+                 " check it here and try again.")
+
+
+@contextmanager
+def _mark_lock(db, key: str) -> Iterator[None]:
+    """One Mark or Undo shipped at a time for a never-shared plan and its saved copy (``key``: the copy's
+    document, else the plan), across threads and processes, from before the Library is asked until the plan
+    here is written: so the answers to two presses are never written out of order."""
+    import hashlib
+    from pathlib import Path
+
+    from brindle import filelock
+
+    path = Path(db.path).resolve()
+    lock = path.with_name(f".{path.name}.plan-marks") / hashlib.sha256(key.encode()).hexdigest()[:32]
+    try:
+        with filelock.locked(lock, blocking=False):
+            yield
+    except BlockingIOError as e:
+        raise ServiceError("plan_busy", "This plan is already being marked. Try again in a moment.", 409) from e
+
+
+def saved_rev(db, plan_id: str) -> int | None:
+    """The Library's revision of never-shared plan ``plan_id``'s latest version, as saved from here; None
+    when its saved copy isn't known to hold that version (older, or not saved from here), or stands for
+    another copy of the plan here (``_local``), which the Library's mark would go on."""
+    doc_id = db.conn.execute("SELECT library_doc_id FROM plans WHERE id=?", (plan_id,)).fetchone()["library_doc_id"]
+    if doc_id is None or _local(db, doc_id) != plan_id:
+        return None
+    latest = db.latest_plan_version(plan_id)
+    saved = db.conn.execute("SELECT local_rev, remote_rev FROM plan_library_saves WHERE plan_id=?",
+                            (plan_id,)).fetchone()
+    if latest is None or saved is None or saved["local_rev"] != latest["rev"]:
+        return None
+    return saved["remote_rev"]
+
+
+def _mark_state(db, plan_id: str) -> tuple:
+    """What a mark on never-shared plan ``plan_id`` was checked against: all the same when it is written."""
+    from brindle import plans
+
+    p, v = plans._row(db, plan_id), db.latest_plan_version(plan_id)
+    return (p["state"], p["rev"], p["root_id"],
+            v and (v["version"], v["state"]))
+
+
+def _move_private(db, plan_id: str, doc_id: str, to: str, expected: str | None = None, rev: int | None = None,
+                  *, client=None, store=None) -> dict:
+    """``move`` for never-shared plan ``plan_id``, whose ``_mark_lock`` the caller holds: the plan checked
+    before the Library is asked is the one written after, and only if it is still as it was. The Library
+    can't see that it is being updated here or has a newer version, so a mark is checked here."""
+    from brindle import bus, plan_docs, plans
+
+    with db.snapshot():     # what is checked, the revision sent and what is compared after are of one moment
+        _require_open_here(db, plan_id)
+        if to == COLUMN_SHIPPED:
+            _require_approved(db, plans._row(db, plan_id))
+            # The revision saved from here, never one the Library got some other way.
+            saved = saved_rev(db, plan_id)
+            if saved is None or rev not in (None, saved):
+                raise ServiceError(NOT_SYNCED, _NOT_SYNCED, 409)
+            rev = saved
+        was = _mark_state(db, plan_id)
+    block = _server(MOVE, doc_id, {"to": to, "expected": expected, "rev": rev}, client=client, store=store)
+    try:
+        with plan_docs.revision_guard(db, plan_id), db.tx() as c:
+            _require_open_here(db, plan_id)
+            shared = not _never_shared(db, plan_id)
+            if not shared:
+                if _mark_state(db, plan_id) != was:
+                    raise ServiceError(CONFLICT, "This plan changed meanwhile.", 409)
+                v = db.latest_plan_version(plan_id)
+                if to == COLUMN_SHIPPED:
+                    follow_mark(db, c, plan_id, {}, block, time.time())
+                elif v is not None and v["state"] == plans.V_SHIPPED:
+                    _mark_version(c, plan_id, v["version"], _unshipped(db, plan_id, v), time.time())
+    except ServiceError as e:
+        # Never put back from here: the mark there may by now be a newer one, set elsewhere.
+        raise ServiceError(NOT_SYNCED, _STILL_MARKED if to == COLUMN_SHIPPED else _UNDONE_THERE, 409) from e
+    if shared:      # shared while the Library answered: its ownership block is followed as any shared plan's
+        _apply(db, doc_id, block, asked={plan_id: was[3][0]} if was[3] else {}, client=client, store=store)
+        if to == COLUMN_APPROVED:
+            _drop_own_mark(db, plan_id)
+    p = plans._row(db, plan_id)
+    bus.publish_agent(db, "visual.plan_changed", p["root_id"], visual=plan_id, rev=p["rev"])
+    return _reply(block)
+
+
+def _copy_marked_shipped(db, plan_id: str, *, client=None, store=None) -> str | None:
+    """The saved copy of never-shared plan ``plan_id``, when the Library has it marked shipped. A Library
+    that can't answer just now, or not until the person signs in, is an error, as its mark would bring the
+    plan back as shipped; one that refuses this person (no copy there, no Library on their plan) has no mark
+    they could undo."""
+    from brindle import plans
+    from brindle.daemon.routes_actions import refused_for_now
+
+    doc_id = plans._row(db, plan_id)["library_doc_id"]
+    if not doc_id:
+        return None
+    try:
+        block = _read_design(doc_id, client=client, store=store).get("ownership")
+    except ServiceError as e:
+        if refused_for_now(e) or e.code == "signed_out" or e.extra.get("sign_in"):
+            raise
+        return None
+    return doc_id if isinstance(block, dict) and _marked_shipped(block) else None
+
+
 def move(db, doc_id: str, to: str, expected: str | None = None, *, rev: int | None = None,
-         client=None, store=None) -> dict:
+         checked: dict[str, int] | None = None, client=None, store=None) -> dict:
     """Mark the shared plan of ``doc_id`` shipped, or move it back (``to``), on the Library first
     and then on the local copy. ``expected``: the column the person saw; ``rev``: the Library's
-    revision of the version they were asked about. Answers ``PlanOwnershipReplyDTO``'s fields."""
+    revision of the version they were asked about. The mark goes on the version that is the plan's latest
+    here when this is asked (``checked``: the version of a plan its caller checked), never on one approved
+    while the Library answers. Answers ``PlanOwnershipReplyDTO``'s fields."""
     from brindle import bus, plans
 
-    block = _server(MOVE, doc_id, {"to": to, "expected": expected, "rev": rev}, client=client, store=store)
-    _apply(db, doc_id, block, client=client, store=store)
     pid = _local(db, doc_id)
+    if pid is not None and _never_shared(db, pid):
+        with _mark_lock(db, doc_id):
+            return _move_private(db, pid, doc_id, to, expected, rev, client=client, store=store)
+    # Every copy here of the document: the block goes on the newest, which may not be the one asked about.
+    asked = {r["id"]: r["version"] for r in db.conn.execute(
+        "SELECT p.id, MAX(v.version) AS version FROM plans p JOIN plan_versions v ON v.plan_id=p.id"
+        " WHERE p.library_doc_id=? GROUP BY p.id", (doc_id,))}
+    asked.update(checked or {})
+    block = _server(MOVE, doc_id, {"to": to, "expected": expected, "rev": rev}, client=client, store=store)
+    _apply(db, doc_id, block, asked=asked, client=client, store=store)
+    pid = pid or _local(db, doc_id)     # the copy that was here when asked, else one just imported
     if pid is not None:
         if to == COLUMN_APPROVED:
             _drop_own_mark(db, pid)
@@ -2860,9 +3003,21 @@ def _refuse_newer_version(db, plan_id: str | None, version: int | None) -> dict 
     return latest
 
 
+def _library_rev(db, plan_id: str, v: dict) -> int | None:
+    """The Library's revision holding version ``v`` of shared plan ``plan_id``: the one it was approved at, or,
+    approved before it was shared or synced, the one its text was synced as. None when it has neither."""
+    from brindle.pro import shared_docs
+
+    if v["library_rev"] is not None:
+        return v["library_rev"]
+    share = db.conn.execute("SELECT * FROM plan_shares WHERE plan_id=?", (plan_id,)).fetchone()
+    return shared_docs.library_rev(db, share, v["rev"]) if share is not None else None
+
+
 def ship(db, ref: str, to: str, *, version: int | None = None, client=None, store=None) -> dict:
     """``PlanShipReplyDTO``'s fields: ``ref``'s plan marked shipped or moved back. A shared plan
-    goes through the Library (``move``); a never-shared one is this machine's person's alone.
+    goes through the Library (``move``); a never-shared one is this machine's person's alone, but
+    moving it back also takes off the mark the Library has on its saved copy.
     ``version``: the one the person was asked about; refused when the plan has a newer one."""
     from brindle import plans
 
@@ -2872,14 +3027,25 @@ def ship(db, ref: str, to: str, *, version: int | None = None, client=None, stor
     if doc_id:
         latest = _refuse_newer_version(db, pid, version)
         # The Library refuses it when it has a version newer than this one, synced here or not.
-        rev = latest["library_rev"] if version is not None else None
-        if version is not None and rev is None:     # without it the Library would ship whichever version it has
-            raise ServiceError(CONFLICT, "The Library doesn't have this version of the plan yet, so it wasn't marked"
-                               " shipped. Try again once it has synced.", 409)
-        block = move(db, doc_id, to, rev=rev, client=client, store=store)["ownership"]
+        named = version is not None or (to == COLUMN_SHIPPED and latest is not None
+                                        and plans._row(db, pid)["state"] != TAKEN)     # that copy isn't the plan now
+        rev = _library_rev(db, pid, latest) if named else None
+        if named and rev is None:       # without it the Library would ship whichever version it has
+            raise ServiceError(CONFLICT, _NOT_SYNCED, 409)
+        checked = {pid: latest["version"]} if latest else None
+        block = move(db, doc_id, to, rev=rev, checked=checked, client=client, store=store)["ownership"]
         phase = "shipped" if _marked_shipped(block) else "building" if block.get("build") else "approved"
         return {"plan_id": pid, "phase": phase, "ownership": block}
-    _ship_here(db, pid, to, version)
+    _require_open_here(db, pid)
+    with _mark_lock(db, plans._row(db, pid)["library_doc_id"] or pid):
+        if to == COLUMN_APPROVED:
+            _refuse_newer_version(db, pid, version)
+            if copy := _copy_marked_shipped(db, pid, client=client, store=store):
+                # And the mark here with it, under an open draft too.
+                _move_private(db, pid, copy, to, client=client, store=store)
+                if not is_shipped(db, pid):
+                    return {"plan_id": pid, "phase": plans.phase(db, pid), "ownership": None}
+        _ship_here(db, pid, to, version)
     return {"plan_id": pid, "phase": plans.phase(db, pid), "ownership": None}
 
 
@@ -2899,10 +3065,9 @@ def _ship_here(db, plan_id: str, to: str, version: int | None = None) -> None:
     """Ship or unship never-shared plan ``plan_id``, in one transaction: its latest version's
     mark alone, so an approved plan not yet built keeps its queued work waiting. Already so:
     nothing is written."""
-    from brindle import bus, plan_docs, plans, visuals
+    from brindle import bus, plan_docs, plans
 
-    visuals.require_enabled()
-    visuals._unlocked(plans._row(db, plan_id)["root_id"])
+    _require_open_here(db, plan_id)
     with plan_docs.revision_guard(db, plan_id), db.tx() as c:
         p = plans._row(db, plan_id)
         if c.execute("SELECT 1 FROM plan_shares WHERE plan_id=? AND doc_id IS NOT NULL", (plan_id,)).fetchone():

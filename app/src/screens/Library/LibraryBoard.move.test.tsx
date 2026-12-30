@@ -6,6 +6,8 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { DaemonError, type AnalysisDoc, type DaemonClient } from "../../api/client";
 import type { PlanOwnershipDTO, PlanOwnershipReplyDTO } from "../../api/schema";
 import { libraryChanged } from "../../store/libraryReader";
+import { createAppStore } from "../../store/store";
+import { StoreContext } from "../../store/useStore";
 import { DocsView, type DocsClient } from "../Knowledge/DocsView";
 import { docQueue } from "./libraryStages";
 import buildReply from "../../../../tests/fixtures/plan_ownership/local/build.reply.json";
@@ -145,4 +147,139 @@ it("offers no move, and no empty footer, when the viewer may not move the card",
   await board(daemon(block({ ...SHIPPED, can: { ...NOTHING, move: [] } })));
   expect(column()).toBe("shipped");
   expect(card().querySelector("[data-field=ownership-actions]")).toBeNull();
+});
+
+it.each([
+  ["its own row", (phase: "building" | "shipped") => ({ latest_version: 2, draft: { repo: "/r", session: "s", phase } })],
+  ["its saved copy's row", (phase: "building" | "shipped") => ({ latest_version: 5, plan_version: 2, plan_phase: phase, copy_rev: 3 })],
+])("marks a never-shared plan shipped, and moves it back, from %s", async (_row, row) => {
+  let phase: "building" | "shipped" = "building";
+  const d = daemon(block({ moved: null, can: { ...NOTHING, move: [] } }));
+  d.client.docs.mockImplementation(async () => ({ docs: [{ ...docs[0], local_plan_id: "v_1", ...row(phase) }] }));
+  const shipPlan = vi.fn(async (id: string, to: "approved" | "shipped", shown?: number) => {
+    if (id !== "v_1" || (to === "shipped" && shown !== 2)) throw new Error("not the plan shown");
+    phase = to === "shipped" ? "shipped" : "building";
+  });
+  render(<DocsView client={{ ...d.client, shipPlan } as unknown as DocsClient & DaemonClient} queue={docQueue([])} />);
+  await waitFor(() => expect(column()).toBe("building"));
+
+  press("ship-shipped");
+  await waitFor(() => expect(column()).toBe("shipped"));
+  press("ship-approved");
+  await waitFor(() => expect(column()).toBe("building"));
+});
+
+it.each([
+  ["has it marked shipped: its undo is the one that works", SHIPPED, { plan_phase: "building", plan_version: 2 }, "move-approved"],
+  ["offers the mark", BUILDING, { plan_phase: "building", plan_version: 2 }, "move-shipped"],
+  ["shares the copy with teammates, who would never see a mark made here", block({ build: BUILD, moved: null, can: { ...NOTHING, move: [] } }),
+    { plan_phase: "building", plan_version: 2, scope: { kind: "user", id: "u_priya" }, scopes: [{ kind: "user", id: "u_priya" }, { kind: "group", id: "g1" }] }, null],
+  ["offers a mark it would refuse on a copy teammates read, so neither is offered", BUILDING,
+    { plan_phase: "building", plan_version: 2, copy_rev: 2, scopes: [{ kind: "group", id: "g1" }] }, null],
+  ["offers the mark on a plan already marked here: only the undo here", BUILDING, { plan_phase: "shipped", plan_version: 2 }, "ship-approved"],
+  ["offers a mark it would refuse, as the copy doesn't hold this version", BUILDING, { plan_phase: "building", plan_version: 2, copy_rev: undefined }, "ship-shipped"],
+  ["offers a mark it would refuse, as the copy has a revision not saved from here", BUILDING, { plan_phase: "building", plan_version: 2, copy_rev: 2 }, "ship-shipped"],
+])("offers one way to mark a saved copy when the Library %s", async (_when, ownership, row, action) => {
+  const d = daemon(ownership);
+  d.client.docs.mockImplementation(async () => ({ docs: [{ ...docs[0], local_plan_id: "v_1", copy_rev: 3, ...row } as AnalysisDoc] }));
+  await board({ ...d, docsClient: { ...d.client, shipPlan: vi.fn() } as unknown as DocsClient & DaemonClient });
+
+  const offered = [...card().querySelectorAll("[data-action^=move-], [data-action^=ship-]")].map((b) => b.getAttribute("data-action"));
+  expect(offered).toEqual(action ? [action] : []);
+});
+
+it("offers no new mark on a saved copy the Library couldn't be asked about", async () => {
+  const d = daemon(APPROVED);
+  d.client.docs.mockImplementation(async () => ({ docs: [{ ...docs[0], local_plan_id: "v_1", plan_phase: "building", plan_version: 2 } as AnalysisDoc] }));
+  d.client.doc.mockRejectedValue(new DaemonError("unavailable", "offline", 503));
+  render(<DocsView client={{ ...d.client, shipPlan: vi.fn() } as unknown as DocsClient & DaemonClient} queue={docQueue([])} />);
+  await waitFor(() => expect(d.client.doc).toHaveBeenCalled());
+  await act(async () => {});
+
+  expect(card()).toBeTruthy();
+  expect(card().querySelector("[data-action=ship-shipped]")).toBeNull();
+});
+
+it.each(["listing", "saved copy"])("keeps the Library's Mark shipped off what it last read while the %s can't be read again", async (failing) => {
+  const d = daemon(BUILDING);
+  d.client.docs.mockImplementation(async () => ({ docs: [{ ...docs[0], local_plan_id: "v_1", plan_phase: "building", plan_version: 2, copy_rev: 3 } as AnalysisDoc] }));
+  const store = createAppStore();
+  render(<StoreContext.Provider value={store}>
+    <DocsView client={{ ...d.client, shipPlan: vi.fn() } as unknown as DocsClient & DaemonClient} queue={docQueue([])} designReader={() => null} />
+  </StoreContext.Provider>);
+  const offered = () => !!card()?.querySelector("[data-action=move-shipped]:not(:disabled)");
+  await waitFor(() => expect(offered()).toBe(true));
+
+  let fail = (_: Error) => {};
+  const pending = new Promise<never>((_, reject) => { fail = reject; });
+  if (failing === "listing") d.client.docs.mockReturnValue(pending);
+  else d.client.doc.mockReturnValue(pending);
+  act(() => libraryChanged());
+  expect(offered()).toBe(false);
+  await act(async () => fail(new DaemonError("unavailable", "offline", 503)));
+  await act(async () => {});
+  expect(card()).toBeTruthy();
+  expect(offered()).toBe(false);
+});
+
+it.each(["listing", "saved copy"])("offers no new mark from what it last read once the %s can't be read again", async (failing) => {
+  const d = daemon(block({ build: BUILD, moved: null, can: { ...NOTHING, move: [] } }));
+  d.client.docs.mockImplementation(async () => ({ docs: [{ ...docs[0], local_plan_id: "v_1", plan_phase: "building", plan_version: 2 } as AnalysisDoc] }));
+  const store = createAppStore();
+  render(<StoreContext.Provider value={store}>
+    <DocsView client={{ ...d.client, shipPlan: vi.fn() } as unknown as DocsClient & DaemonClient} queue={docQueue([])} designReader={() => null} />
+  </StoreContext.Provider>);
+  const offered = () => !!card()?.querySelector("[data-action=ship-shipped]:not(:disabled)");
+  await waitFor(() => expect(offered()).toBe(true));
+
+  // Asked again and not answered yet: it may have been shared, or marked in the Library, since.
+  let fail = (_: Error) => {};
+  const pending = new Promise<never>((_, reject) => { fail = reject; });
+  if (failing === "listing") d.client.docs.mockReturnValue(pending);
+  else d.client.doc.mockReturnValue(pending);
+  act(() => libraryChanged());
+  expect(card()).toBeTruthy();
+  expect(offered()).toBe(false);
+  await act(async () => fail(new DaemonError("unavailable", "offline", 503)));
+  await act(async () => {});
+  expect(card()).toBeTruthy();
+  expect(offered()).toBe(false);
+});
+
+it("offers no new mark on a saved copy the listing shows as private once reading it says it is shared", async () => {
+  const d = daemon(block({ build: BUILD, moved: null, can: { ...NOTHING, move: [] } }));
+  d.client.docs.mockImplementation(async () => ({ docs: [{ ...docs[0], local_plan_id: "v_1", plan_phase: "building", plan_version: 2 } as AnalysisDoc] }));
+  const detail = d.client.doc.getMockImplementation()!;
+  d.client.doc.mockImplementation(async (...args) => ({ ...(await detail(...args)), shared_with: [{ kind: "group", id: "g1" }] as never[] }));
+  render(<DocsView client={{ ...d.client, shipPlan: vi.fn() } as unknown as DocsClient & DaemonClient} queue={docQueue([])} />);
+  await waitFor(() => expect(column()).toBe("building"));
+  await act(async () => {});
+
+  expect(card().querySelector("[data-action=ship-shipped]")).toBeNull();
+});
+
+it("marks the plan whose version a saved copy's row shows, not another copy of it here", async () => {
+  const d = daemon(block({ moved: null, can: { ...NOTHING, move: [] } }));
+  const here: Record<string, "building" | "shipped"> = { v_1: "building", v_2: "building" };
+  d.client.docs.mockImplementation(async () => ({ docs: [{ ...docs[0], local_plan_id: "v_1", shown_plan_id: "v_2", plan_phase: here.v_2, plan_version: 2, copy_rev: 3 } as AnalysisDoc] }));
+  const shipPlan = vi.fn(async (id: string) => { here[id] = "shipped"; });
+  render(<DocsView client={{ ...d.client, shipPlan } as unknown as DocsClient & DaemonClient} queue={docQueue([])} />);
+  await waitFor(() => expect(card()?.querySelector("[data-action=ship-shipped]:not(:disabled)")).toBeTruthy());
+
+  press("ship-shipped");
+  await waitFor(() => expect(column()).toBe("shipped"));
+  expect(here).toEqual({ v_1: "building", v_2: "shipped" });
+});
+
+it("offers no new mark on a draft's row whose saved copy may be shared", async () => {
+  const d = daemon(APPROVED);
+  let unchecked = false;
+  d.client.docs.mockImplementation(async () => ({ docs: [{ ...docs[0], local_plan_id: "v_1", latest_version: 2,
+    draft: { repo: "/r", session: "s", phase: "approved" }, copy_unchecked: unchecked } as AnalysisDoc] }));
+  render(<DocsView client={{ ...d.client, shipPlan: vi.fn() } as unknown as DocsClient & DaemonClient} queue={docQueue([])} />);
+  await waitFor(() => expect(card()?.querySelector("[data-action=ship-shipped]:not(:disabled)")).toBeTruthy());
+
+  unchecked = true;
+  act(() => libraryChanged());
+  await waitFor(() => expect(card().querySelector("[data-action=ship-shipped]")).toBeNull());
 });
