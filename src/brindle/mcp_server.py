@@ -671,6 +671,27 @@ def withdraw_plan_ask(plan_id: str) -> str:
     return f"Withdrew the approval request for plan {plan_id}, Version {got['version']}."
 
 
+@mcp.tool()
+def request_plan_revision(plan_id: str, version: int, rev: int, reason: str) -> str:
+    """Supervisors: while you build your plan's version, ask the person to let you revise it.
+    `version` and `rev` are the ones read_plan_state gives; `reason` says what the build showed
+    and what you would change. Nothing changes until they answer in the app, so keep building.
+    If they accept, the build pauses and their feedback arrives as a message: revise with
+    propose_plan, then ask_plan_approval. You can't accept it yourself."""
+    from brindle import plan_revision_requests
+    from brindle.service.errors import ServiceError
+
+    db = DB()
+    try:
+        caller, _ = _caller(db)
+        got = plan_revision_requests.request(db, caller, plan_id, version, rev, reason)
+    except ServiceError as e:
+        raise ToolError(e.message) from e
+    return (f"Asked the person to let you revise plan {plan_id}, Version {got['version']} (request {got['id']}). "
+            "Keep building. An answer arrives as a message unless the plan moves on and the request expires. "
+            "Check read_plan_state before revising.")
+
+
 class PlanDifference(BaseModel):
     id: str = Field(description="your stable id, 1-32 letters, digits, _ or -; use the same one in every report")
     kind: Literal["missing", "different", "extra"] = Field(
@@ -1146,7 +1167,7 @@ class _Request:
             return tasks.build_gate_refusal(db, caller.id)
         reason = " ".join((outside_plan or "").split())[:MAX_OUTSIDE_PLAN]
         if not reason:
-            return (f"Not started: plan {plan['id']} is open, so say how this task relates to it. Its own work "
+            return (f"Not started: plan {plan['id']} is holding its work, so say how this task relates to it. Its own work "
                     f"takes plan_worker=\"{plan['id']}:<split-id>\" (or the goal milestone it serves) and waits "
                     "for the person's approval. Separate work takes outside_plan=\"<why it can't wait>\": it "
                     "starts now and the plan's reader lists it, with that reason, as running alongside.")

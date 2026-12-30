@@ -207,6 +207,7 @@ def test_unchanged_checkout_skips_status_and_head(db, tmp_path, monkeypatch):
 
 
 def test_working_tree_edits_are_recounted_sooner_with_a_live_agent(db, tmp_path):
+    from brindle import tmux
     from brindle.daemon.events import GIT_IDLE_SECONDS, GIT_SECONDS
 
     calls = []
@@ -239,6 +240,16 @@ def test_working_tree_edits_are_recounted_sooner_with_a_live_agent(db, tmp_path)
     messages = feed.tick(GIT_IDLE_SECONDS)
     assert [(msg["workspace_id"], msg["status"]["dirty_files"])
             for msg in messages if msg["type"] == "git"] == [("idle", ["edited.py"])]
+
+    # A new listener shares the settled git snapshot but has no pane history.
+    def unknown():
+        raise tmux.PanesUnknown("incomplete listing", {})
+
+    (tmp_path / "live" / "edited.py").write_text("")
+    other = Feed(db, panes=unknown, git_status=status)
+    messages = other.tick(GIT_IDLE_SECONDS + GIT_SECONDS)
+    assert [(msg["workspace_id"], msg["status"]["dirty_files"])
+            for msg in messages if msg["type"] == "git" and msg["workspace_id"] == "live"] == [("live", [])]
 
 
 @pytest.mark.variant("a newly discovered upstream moving during status must get recounted even with an unchanged stat")
