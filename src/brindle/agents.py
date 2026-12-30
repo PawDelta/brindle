@@ -6595,9 +6595,11 @@ def _resume_pane_delivery(db: DB, agent: Agent, saved: str) -> bool:
         provider = get_provider(agent.provider)
         stage = "body" if wrote and _partial_composer(agent, state, "body") else "lead"
         led = wrote and state["stage"] in ("lead", None) and state["lead"]
-        if (stage == "body" and agent.mode == "interactive" and provider.confirms_enter
-                and not _untouched(agent, state) and _recorded_input(db, agent, state) is not False):
-            return False  # the person may have sent and recalled this draft
+        if stage == "body" and agent.mode == "interactive" and provider.confirms_enter and not _untouched(agent, state):
+            received = _recorded_input(db, agent, state)
+            if received or (received is None and (
+                    state.get("entered") or state.get("input") is not None or _pane_input(agent) is not None)):
+                return False  # the person may have sent and recalled this draft
         if stage == "lead" and not (led and _partial_composer(agent, state, "lead")):
             if wrote and provider.confirms_enter and _taken_in(
                     db, agent, state, lambda: state.get("entered") and _untouched(agent, state)):
