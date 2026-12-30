@@ -1092,6 +1092,12 @@ class Provider:
     # Whether input typed into its pane mid-turn waits in the CLI until the
     # current step finishes, so a queued message can go in while it's busy.
     types_midturn = False
+    # Whether it wraps a draft itself, at words and with an indent, so that
+    # composer_text's rows differ from what was typed in whitespace.
+    wraps_draft = False
+    # The key that erases the composer's line up to the cursor, for a CLI whose
+    # retired delivery brindle takes back out (agents._erase_retired).
+    erase_line_key: str | None = None
     # False for providers whose work happens outside brindle (see Subagent):
     # no process, no tmux window; the caller records the result itself.
     launches_process = True
@@ -3501,6 +3507,8 @@ class Codex(Provider):
     announces_turns = False
     announces_start = False
     types_midturn = True
+    wraps_draft = True
+    erase_line_key = "C-u"   # does nothing in an empty composer, unlike Ctrl-C
     # The MCP connection alone can take 120s under load. The launch observer
     # must not abandon readiness before that connection has had its budget.
     STARTUP_SECONDS = 150
@@ -3560,19 +3568,23 @@ class Codex(Provider):
                 end = footer_start
         return start, end
 
+    def _dialog_rows(self, screen: str) -> list[str]:
+        """The plain rows of ``screen`` a live dialog can be in. A returned
+        chat composer and its footer supersede old approval dialogs in the
+        transcript above them. A selected numbered menu choice is still an
+        approval, even if a shortcuts footer is visible below it."""
+        rows = self.ANSI_SGR.sub("", screen).splitlines()
+        start, end = self._composer_bounds(rows, screen.splitlines())
+        composer = start >= 0 and end < len(rows) and not re.match(r"^[ \t]*›[ \t]*\d+[.)][ \t]", rows[start])
+        return rows[start:] if composer else rows
+
     def paste_blocked(self, screen: str, interactive: bool) -> str | None:
         # Approval choices also use ›. Never paste into those menus, even
         # for a worker whose ordinary input is not hand-typed.
         plain = self.ANSI_SGR.sub("", screen)
         lines = screen.splitlines()
-        plain_lines = plain.splitlines()
-        start, end = self._composer_bounds(plain_lines, lines)
-        # A returned chat composer and its footer supersede old approval
-        # dialogs in the transcript. A selected numbered menu choice is
-        # still an approval, even if a shortcuts footer is visible below it.
-        choice = start >= 0 and re.match(r"^[ \t]*›[ \t]*\d+[.)][ \t]", plain_lines[start])
-        dialog_start = start if start >= 0 and end < len(lines) and not choice else 0
-        dialog = " ".join("\n".join(plain_lines[dialog_start:]).split())
+        start, end = self._composer_bounds(plain.splitlines(), lines)
+        dialog = " ".join("\n".join(self._dialog_rows(screen)).split())
         if self.APPROVAL.search(dialog) or self.TRUST_DIALOG.search(dialog):
             return "approval"
         if not interactive:
@@ -3690,7 +3702,8 @@ class Codex(Provider):
     TRUST_SELECTED = re.compile(r"›\s*1\.\s*Trust and continue")
 
     def tool_permission(self, screen: str) -> bool:
-        return super().tool_permission(screen) or bool(self.APPROVAL.search(self.ANSI_SGR.sub("", screen)))
+        live = "\n".join(self._dialog_rows(screen))
+        return super().tool_permission(live) or bool(self.APPROVAL.search(live))
 
     styled_input_ready = True  # a wrapped status line is proven by its colour
 
@@ -3744,9 +3757,9 @@ class Codex(Provider):
     def screen_state(self, screen: str) -> str | None:
         # Idle comes from `notify` (turn complete); the screen adds the
         # approval prompt Codex has no event for, and that a turn resumed.
-        tail = "\n".join(screen.rstrip().splitlines()[-25:])
-        if self.APPROVAL.search(tail):
+        if self.APPROVAL.search("\n".join("\n".join(self._dialog_rows(screen)).rstrip().splitlines()[-25:])):
             return "waiting"
+        tail = "\n".join(screen.rstrip().splitlines()[-25:])
         if "Esc to interrupt" in tail or "esc to interrupt" in tail:
             return "busy"
         return None
