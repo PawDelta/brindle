@@ -54,6 +54,38 @@ def coordination(db, monkeypatch):
     return SimpleNamespace(a=a, b=b, w=w, held=held, changed=changed, workspace=workspace)
 
 
+@pytest.mark.parametrize("warning", [
+    pytest.param(None, id="routine"),
+    pytest.param("Needs attention", id="with-warning", marks=pytest.mark.variant(
+        "A launch warning must still reach the supervisor")),
+])
+def test_codex_queued_worker_start_only_wakes_for_launch_warning(db, coordination, monkeypatch, warning):
+    c = coordination
+    db.update_agent("a", provider="codex")
+    queued = replace(c.held, id="queued", caller_id="a", caller_ws_id=c.a.id,
+                     agent_id=None, files=None, state="pending")
+    db.add_task(queued)
+    launches, sent = [], []
+
+    def delegate(db, caller, ws, *args, **kwargs):
+        worker = replace(db.get_agent("worker"), id="launched", parent_id=caller.id)
+        db.add_agent(worker)
+        return worker, c.w
+
+    def publish(db, kind, agent_id, **fields):
+        if kind == "task.started":
+            launches.append(fields["task_id"])
+
+    monkeypatch.setattr(tasks.agents, "delegate", delegate)
+    monkeypatch.setattr(tasks.agents, "send_message", lambda db, to, body, **kwargs: sent.append(body))
+    monkeypatch.setattr(tasks.bus, "publish_agent", publish)
+    monkeypatch.setattr(tasks, "_launch_warnings", lambda *args: [warning] if warning else [])
+
+    assert tasks._start_if_ready(db, queued, "its dependencies", check_room=False)
+    assert db.get_task(queued.id).state == "started" and launches == [queued.id]
+    assert bool(sent) == bool(warning)
+
+
 @pytest.mark.parametrize("launch", [
     pytest.param("ordinary", marks=pytest.mark.variant("A per-task lock must protect an ordinary launch during removal")),
     "forced", "legacy",
