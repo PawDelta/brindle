@@ -5,6 +5,7 @@ import { DaemonClient, DaemonError } from "../../api/client";
 import { scopesFor } from "../../api/permissions";
 import type { AskGroupDTO, InboxItemDTO, SessionDTO, SharedDesignDTO } from "../../api/schema";
 import { Sidebar } from "../../components/Sidebar";
+import { sidebarWaitingCount } from "../../store/appUpdates";
 import { createAppStore, type AppStore } from "../../store/store";
 import { StoreContext } from "../../store/useStore";
 import { UsageProvider } from "../../store/usage";
@@ -822,11 +823,16 @@ describe("the Inbox queue", () => {
       items: [{ agent_id: "w1", root_id: "sup1", request_id: "req-9", digest: "d-9", repo: REPO, kind: "push", tool: "Bash", exact: "fix/login → main @ origin", summary: "git push",
         waiting_since: Date.now() / 1000 - 60, worker: "developer", rule: "d-push-default", blocked: false, limits }],
     };
-    mount([permission, asked], { asks: [pushes] });
+    const listed: InboxItemDTO = { ...permission, agent_id: "w1", root_id: "sup1", permission: { via: "hook", request_id: "req-9" } };
+    const { store } = mount([listed, asked], { asks: [pushes] });
     const held = await screen.findByRole("article", { name: "Allow pushes into main?" });
     expect(screen.getByTestId("inbox-waiting").contains(held)).toBe(true);
     await waitFor(() => expect(row("question")).toBeTruthy());
     expect(held.compareDocumentPosition(row("question")) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    // Done on the held card clears the feed's item for the same request, so the sidebar stops counting it.
+    const before = sidebarWaitingCount(store.getState());
+    fireEvent.click(within(await opened("permission")).getByTestId("row-done"));
+    expect(sidebarWaitingCount(store.getState())).toBe(before - 1);
   });
 
   it("Enter on a focused control is that control's, never the open row's action (no PR opened from Later)", async () => {

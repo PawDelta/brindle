@@ -274,16 +274,22 @@ export function recordDone(entry: DoneEntry) {
 /* What Later is kept under. A held request by its own identity: the Inbox feed lists it as an item and the
    page as a member of its group, and both must find the same entry. */
 export const heldKey = (agent: string | null | undefined, request: string) => `permission:${agent}:${request}`;
-const triageKey = (item: InboxItemDTO) =>
-  item.kind === "permission" && !item.chat && item.permission?.request_id ? heldKey(item.agent_id, item.permission.request_id) : itemKey(item);
+const requestKey = (item: InboxItemDTO) =>
+  item.kind === "permission" && !item.chat && item.permission?.request_id ? heldKey(item.agent_id, item.permission.request_id) : null;
+const triageKey = (item: InboxItemDTO) => requestKey(item) ?? itemKey(item);
+/* Done on a request is recorded per request, so the feed's item and the page's held one agree; it lasts the day. */
+const doneToday = (sig: string | undefined, now: number) => !!sig?.startsWith(`${today(now)}|`);
 
 /* A group is set aside whole or not at all, as one answer covers all of it: one with a member not set aside
    comes back entire. `groups`: each held group's heldKeys. */
 export function reopenGroups(groups: string[][], now = Date.now()) {
   const t = triageState();
-  const deferred = (key: string) => (t.later[key]?.until ?? 0) > now;
-  const gone = new Set(groups.filter((keys) => keys.some(deferred) && !keys.every(deferred)).flat());
-  if (gone.size) save({ ...t, later: Object.fromEntries(Object.entries(t.later).filter(([key]) => !gone.has(key))) });
+  const deferred = (key: string) => (t.later[key]?.until ?? 0) > now || doneToday(t.cleared[key], now);
+  const gone = new Set(groups.filter((keys) => keys.some(deferred) && !keys.every(deferred)).flat()
+    .filter((key) => key in t.later || key in t.cleared));
+  if (!gone.size) return;
+  const kept = <T,>(entries: Record<string, T>) => Object.fromEntries(Object.entries(entries).filter(([key]) => !gone.has(key)));
+  save({ ...t, later: kept(t.later), cleared: kept(t.cleared) });
 }
 
 export function setAside(row: Row, until: number, sig?: string) {
@@ -300,24 +306,30 @@ export function setAside(row: Row, until: number, sig?: string) {
    request id) starts neither set aside nor done. `inbox`: what the feed lists now. */
 export function forgetAnswered(inbox: InboxItemDTO[]) {
   const t = triageState();
-  // Later is kept under triageKey, Done under the row's itemKey: a listed request keeps both.
-  const keep = new Set(inbox.flatMap((item) => [triageKey(item), itemKey(item)]));
+  const keep = new Set(inbox.map(triageKey));
   const gone = (key: string) => key.startsWith("permission:") && !keep.has(key);
   if (![...Object.keys(t.later), ...Object.keys(t.cleared)].some(gone)) return;
   const kept = <T,>(entries: Record<string, T>) => Object.fromEntries(Object.entries(entries).filter(([key]) => !gone(key)));
   save({ ...t, later: kept(t.later), cleared: kept(t.cleared) });
 }
 
-export function clearRow(key: string, sig: string) {
+export function clearRow(row: Row) {
   const t = triageState();
-  save({ ...t, cleared: { ...t.cleared, [key]: sig } });
+  const cleared = { ...t.cleared };
+  for (const item of row.items) {
+    const request = requestKey(item);
+    // The row's key after the day is what Put back looks for.
+    if (request) cleared[request] = `${today()}|${row.key}`;
+    else cleared[row.key] = clearedSig(row);
+  }
+  save({ ...t, cleared });
 }
 
 /* Put back: the row set aside or cleared comes back, and leaves Done today. */
 export function putBack(key: string) {
   const t = triageState();
   const later = Object.fromEntries(Object.entries(t.later).filter(([item, entry]) => (entry.rowKey ?? item) !== key));
-  const { [key]: _c, ...cleared } = t.cleared;
+  const cleared = Object.fromEntries(Object.entries(t.cleared).filter(([item, sig]) => item !== key && sig.slice(sig.indexOf("|") + 1) !== key));
   save({ ...t, later, cleared, done: t.done.filter((d) => !(d.key === key && d.back)) });
 }
 
@@ -336,8 +348,10 @@ export const clearedSig = (row: Row, now = Date.now()) => row.kind === "permissi
 
 export function activeRows(items: InboxItemDTO[], part: Part, settled?: ReadonlyMap<string, string> | null, prefs?: ChatPrefs | null): Row[] {
   const now = Date.now();
-  const { later } = triageState();
+  const { later, cleared } = triageState();
   const ready = items.filter((item) => {
+    const request = requestKey(item);
+    if (request && doneToday(cleared[request], now)) return false;
     const entry = later[triageKey(item)];
     return !entry || entry.sig !== undefined || now >= entry.until;
   });

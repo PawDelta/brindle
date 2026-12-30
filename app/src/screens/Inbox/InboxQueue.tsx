@@ -732,7 +732,7 @@ export function InboxQueue({ items, synced, fresh, actions, client, refresh, ctx
     const title = titleOf(row);
     if (row.kind === "permission") {
       // Hidden here only: the request is neither answered nor dismissed, so Put back still finds it.
-      clearRow(row.key, clearedSig(row));
+      clearRow(row);
       settle(row, { what: "Done", text: title, where: ctx.sessionTitle(row.items[0]) ?? "", back: true });
       return;
     }
@@ -746,7 +746,7 @@ export function InboxQueue({ items, synced, fresh, actions, client, refresh, ctx
         if (pending.current.get(row.key) !== token) return;
         supersede(row.key);
         if (!ok) return;
-        clearRow(row.key, rowSig(row));
+        clearRow(row);
         settle(row, { what: "Done", text: title, where: "", back: true });
       });
       return;
