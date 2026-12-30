@@ -46,7 +46,7 @@ export interface SharePeopleTarget {
 type Answer = Plan & { invite?: ShareQueued };
 
 const LEVELS: { id: ShareAccessLevel; name: string; hint: string }[] = [
-  { id: "view", name: "View", hint: "read it" },
+  { id: "view", name: "View", hint: "read only: no comments or approval" },
   { id: "comment", name: "Comment", hint: "comment on it" },
   { id: "edit", name: "Edit", hint: "write in the draft" },
 ];
@@ -55,6 +55,12 @@ const CAN: Record<ShareAccessLevel, string> = { view: "Can view", comment: "Can 
 function AccessOptions({ level, onSelect }: { level: ShareAccessLevel; onSelect(level: ShareAccessLevel): void }) {
   return LEVELS.map((l) => <button key={l.id} className="mi" role="menuitemradio" aria-checked={level === l.id}
     onClick={() => onSelect(l.id)}>{l.name}<span className="mx">{l.hint}{level === l.id && <ShareCheck />}</span></button>);
+}
+
+/* View access, said where it is shown or chosen: it silently rules out comments and sign-off. */
+function ViewOnly({ who, onAllow }: { who: string; onAllow?: () => void }) {
+  return <div className="msg view-only" role="note"><span className="grow">View only: {who} can't comment or approve.</span>
+    {onAllow && <button className="sp-btn s" aria-label={`Let ${who} comment`} onClick={onAllow}>Allow comments</button>}</div>;
 }
 
 export function ShareChevron() {
@@ -435,6 +441,7 @@ export function SharePanel({ plan, target, nameOf, writes, onBusy, visible, onCl
         {pending ? !busy[key] && level && <span className="st">{CAN[level]}</span> : target && (level || r) ? <button className="sel" aria-haspopup="menu" aria-expanded={menu === key} aria-label={`What ${p.name} can do`} disabled={busy[key]?.state === "saving"} onClick={() => setMenu(menu === key ? null : key)}>{level ? CAN[level] : "Reviewer"}<ShareChevron /></button>
           : level && <span className="st">{CAN[level]}</span>}
       </div>
+      {level === "view" && <ViewOnly who={firstWord(p.name)} onAllow={target && !pending && !busy[key] ? () => run(personWork(p.sub, "Couldn't change", (t) => t.change(p.sub, "comment"))) : undefined} />}
       {/* A reviewer the Library's access list doesn't carry (or couldn't be read for) can still be
           removed, or no longer asked to approve: what they can do is the only thing left unknown. */}
       {menu === key && target && (level || r) && !pending && <div className="menu" role="menu" data-testid={`share-menu-${p.sub}`}>
@@ -459,6 +466,7 @@ export function SharePanel({ plan, target, nameOf, writes, onBusy, visible, onCl
         {target ? <button className="sel" aria-haspopup="menu" aria-expanded={menu === key} aria-label={`What ${name} can do`} disabled={busy[key]?.state === "saving"} onClick={() => setMenu(menu === key ? null : key)}>{CAN[level]}<ShareChevron /></button>
           : <span className="st">{CAN[level]}</span>}
       </div>
+      {level === "view" && <ViewOnly who={name} onAllow={target?.shareScope && !busy[key] ? () => shareScope(s, "comment", true) : undefined} />}
       {menu === key && <div className="menu" role="menu" data-testid={`share-menu-${s.kind}-${s.id}`}>
         {target?.shareScope && <><div className="ml">{name} can</div>
           <AccessOptions level={level} onSelect={(next) => level !== next && shareScope(s, next, true)} /></>}
@@ -483,6 +491,7 @@ export function SharePanel({ plan, target, nameOf, writes, onBusy, visible, onCl
           }}>Share</button>
         </>)}
       </div>
+      {level === "view" && !busy[key] && target?.shareScope && <ViewOnly who={name} onAllow={() => setScopeChoices((old) => ({ ...old, [key]: "comment" }))} />}
       {menu === key && target?.shareScope && <div className="menu" role="menu" data-testid={`share-menu-${t.kind}-${t.id}`}>
         <div className="ml">{name} can</div>
         <AccessOptions level={level} onSelect={(next) => { setScopeChoices((old) => ({ ...old, [key]: next })); setMenu(null); }} />
@@ -508,6 +517,7 @@ export function SharePanel({ plan, target, nameOf, writes, onBusy, visible, onCl
         <div className="menu add" role="group" aria-label={`What ${firstWord(adding.name)} can do`}>
           <div className="ml">{firstWord(adding.name)} can</div>
           <AccessOptions level={adding.access} onSelect={(next) => setAdding({ ...adding, access: next })} />
+          {adding.access === "view" && <ViewOnly who={firstWord(adding.name)} onAllow={() => setAdding({ ...adding, access: "comment" })} />}
           <button className="mi box sep" role="menuitemcheckbox" aria-checked={adding.signOff} onClick={() => setAdding({ ...adding, signOff: !adding.signOff })}>
             <i className={`bx ${adding.signOff ? "on" : ""}`} aria-hidden>{adding.signOff && <ShareCheck />}</i><span className="grow">Must approve<span className="mx"> · the build waits for {firstWord(adding.name)}</span></span></button>
           {!listed && <p className="hint up">{access?.kept_here === false ? "Adding them shares this plan: it is saved to your Library on brindle servers." : `Adding them shares this plan: it is uploaded from this ${machine()} to brindle servers. Your other plans stay here.`}</p>}
