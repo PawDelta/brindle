@@ -2738,8 +2738,13 @@ def _sync(db: DB, plan_id: str, *, client, store, now: float | None, include_acc
         "SELECT id, status FROM plan_threads WHERE plan_id=?", (p["id"],))}
     replica, typed = _draft(db, p, share_, view, client, store)
     live, acked = relays.get(share_["doc_id"]), None
-    if replica is not None and live is not None:
-        typed, acked = _trade(replica, live) or typed, held
+    if replica is not None:
+        from brindle.pro import live_docs
+
+        if live is not None:
+            typed, acked = _trade(replica, live) or typed, held
+        elif not live_docs.unsent(db, doc_id):      # no link here, and the Library holds all of this text
+            acked = held
     if not imported:
         imported = _carry_over(db, p, share_, view, replica)
         if imported:

@@ -2353,6 +2353,12 @@ def test_an_edit_in_a_draft_only_the_library_answered_for_waits_to_be_sent_and_o
         sd.sync(db, pid, **net)
         plan_drafts.drop(db, DOC)
         plans.start_draft(db, pid, author=plan_docs.PERSON)
+        sd.sync(db, pid, **net)
+    # With no relay link and nothing unsent, a comment on the draft's text still reaches the Library.
+    plan_docs.comment(db, pid, plans.get(db, pid)["rev"], {"kind": "text", "section": "summary",
+                      "start": SUMMARY.index("customer"), "quote": "customer"}, "Which customer?")
+    sd.sync(db, pid, **net)
+    assert [(t["text"], "cursor" in t["anchor"]) for t in lib.threads] == [("Which customer?", True)]
     plans.decide(db, pid, plans.get(db, pid)["rev"], False, note="Add the relay.", approval=PERSON_IN_APP)
     plans.edit(db, db.get_agent("boss"), pid,
                [{"op": "replace", "id": "summary", "markdown": f"{SUMMARY} A relay connects them."}])
