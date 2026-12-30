@@ -94,12 +94,22 @@ def review(db, repo, tmp_path, monkeypatch):
     return run
 
 
-def test_supervisor_reviews_its_own_committed_range_through_mcp(db, repo, review, monkeypatch):
-    from brindle import cli, mcp_server, mcp_stdio, spawn
+@pytest.mark.parametrize("attached", [False, True], ids=["own", "attached_repo"])
+def test_supervisor_reviews_committed_range_through_mcp(db, repo, review, monkeypatch, tmp_path, attached):
+    from brindle import cli, mcp_server, mcp_stdio, repos, spawn
     from test_merge_order import add
 
-    ws = workspaces.adopt_root(db, str(repo))
+    home = shutil.copytree(repo, tmp_path / "home") if attached else repo
+    ws = workspaces.adopt_root(db, str(home))
     add(db, ws, "boss", "interactive", "supervisor")
+    params = {"base": review.pin.base_sha}
+    if attached:
+        monkeypatch.setattr(repos, "entitled", lambda: True)
+        repos.attach(db, "boss", str(repo), "lib")
+        checkout = repos.target_workspace(db, "boss", str(repo))
+        git.run(["merge", "--ff-only", review.pin.head_sha], checkout.path)
+        params["repo"] = "lib"
+        review.pin = replace(review.pin, head_sha=_change(checkout.path, "unpublished"))
     monkeypatch.setenv("BRINDLE_AGENT_ID", "boss")
     review.seen["mode"] = "approve"
     db.update_agent("boss", headless=1)
@@ -128,7 +138,7 @@ def test_supervisor_reviews_its_own_committed_range_through_mcp(db, repo, review
 
     def call(rid):
         ctx = SimpleNamespace(request_context=SimpleNamespace(request_id=rid))
-        result = asyncio.run(mcp_server.mcp.call_tool("review_pr", {"base": review.pin.base_sha}, ctx))
+        result = asyncio.run(mcp_server.mcp.call_tool("review_pr", params, ctx))
         return json.loads(result.content[0].text)
 
     receipt = call(701)
@@ -140,7 +150,7 @@ def test_supervisor_reviews_its_own_committed_range_through_mcp(db, repo, review
         # A reload can now serve the next request even with a reviewer in flight.
         mcp_stdio.drain_settlements(limit_seconds=1)
         assert not mcp_stdio.has_pending_settlements()
-        assert helpers and started.wait(10)
+        assert helpers and started.wait(10), db.pop_pending("boss")
         assert call(702) == receipt
         mcp_stdio._settle(702, True)
         mcp_stdio.drain_settlements()
@@ -156,6 +166,28 @@ def test_supervisor_reviews_its_own_committed_range_through_mcp(db, repo, review
     assert "on-pr" in message.body and review.pin.head_sha in message.body
     assert db.pop_pending("boss") is None
     assert _left_behind(db, repo, review.seen) == (None, False, False)
+
+    if attached:
+        assert "unpublished" in review.seen["files"]
+
+        def expect_refusal(rid):
+            review.seen.pop("ws", None)
+            mcp_stdio._settle(rid, True)
+            mcp_stdio.drain_settlements()
+            helpers[-1].join()
+            assert "ws" not in review.seen
+            assert review.pin.head_sha in db.pop_pending("boss").body
+
+        assert call(703) == receipt
+        git.run(["switch", "--detach"], checkout.path)
+        expect_refusal(703)
+        git.run(["switch", checkout.branch], checkout.path)
+        assert call(704) == receipt
+        repos.detach(db, "boss", "lib")
+        expect_refusal(704)
+        params["repo"] = str(repo)
+        with pytest.raises(mcp_server.ToolError):
+            call(705)
 
     add(db, ws, "child", "assign", parent="boss")
     monkeypatch.setenv("BRINDLE_AGENT_ID", "child")
