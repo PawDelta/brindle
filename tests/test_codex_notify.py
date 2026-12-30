@@ -246,7 +246,9 @@ def test_codex_turn_complete_reminds_supervisor_of_unread_mail(db, ws, monkeypat
     db.add_autopilot("c1")
     db.update_autopilot("c1", goal="Ship it")
     held = db.enqueue_held("c1", "Peer update", "peer")
-    assert db.claim_notice("c1")  # The arrival notice has already gone out.
+    claimed = db.claim_notice("c1")
+    assert claimed
+    db.mark_delivered(db.enqueue("c1", agents.unread_notice(db, claimed), None, notice=True))
     monkeypatch.setattr(agents, "pulls_messages", REAL_PULLS)
     monkeypatch.setattr(agents, "is_alive", lambda a, *_: True)
     monkeypatch.setattr(quota, "refresh_codex", lambda: False)
@@ -263,6 +265,9 @@ def test_codex_turn_complete_reminds_supervisor_of_unread_mail(db, ws, monkeypat
     assert db.pending_count("c1") == 0
     pasted.clear()
 
+    agents.handle_hook(db, "c1", "codex-notify", event)
+    assert not pasted
+    now += db.NOTICE_TTL + 1
     agents.handle_hook(db, "c1", "codex-notify", event)
     assert len(pasted) == 1
     assert "read_messages" in pasted[0]
