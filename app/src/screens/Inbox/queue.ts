@@ -9,7 +9,8 @@
    doesn't yet, by the same kinds and share roles. */
 
 import type { InboxItemDTO } from "../../api/schema";
-import { OWNERSHIP_KINDS, isShelfOnly, itemKey, prDecision } from "./items";
+import { isNotice } from "../../components/ProviderSwitch/ProviderSwitch";
+import { OWNERSHIP_KINDS, isShelfOnly, itemKey, prDecision, seenAt } from "./items";
 
 export type Part = "wait" | "team";
 
@@ -25,14 +26,14 @@ export function partOf(item: InboxItemDTO): Part {
 }
 
 const STOPPED_KINDS = [
-  "question", "waiting", "handover", "provider_switch", "credentials", "login", "setup", "plan_paused", "proposed_checks",
+  "permission", "question", "paused", "waiting", "handover", "provider_switch", "credentials", "login", "setup", "plan_paused", "failed", "merge_failed",
 ];
 
 /* A waiting chat row can also be a request for new work. Only permissions and
    questions from an agent hold up a session. */
 export const isStopped = (item: InboxItemDTO) => {
   const chat = item.chat;
-  if (!chat) return STOPPED_KINDS.includes(item.kind);
+  if (!chat) return STOPPED_KINDS.includes(item.kind) || (item.kind === "visual" && ((item.held_tasks ?? 0) > 0 || (item.visual_has_choice ?? item.reason === "asks you to choose")));
   const senderKind = chat.sender_kind ?? chat.sender?.kind;
   return !!chat.waiting && (item.kind === "permission" ||
     (item.kind === "chat_question" && ["agent", "own_supervisor", "supervisor"].includes(senderKind ?? "")));
@@ -40,17 +41,7 @@ export const isStopped = (item: InboxItemDTO) => {
 
 const isPersonMessage = (item: InboxItemDTO) =>
   item.kind !== "chat_unsent" && item.chat && (item.chat.sender_kind ?? item.chat.sender?.kind ?? "person") === "person";
-const priority = (item: InboxItemDTO) => isStopped(item) ? 0 : isPersonMessage(item) ? 1 : 2;
-
-/* Preserve the existing order inside each priority group. Kinds not named keep the engine's order, last. */
-const WAIT_ORDER = [
-  "question", "waiting", "handover", "provider_switch", "provider_switch_back", "plan_offer", "credentials", "login", "setup",
-  "proposed_checks", "plan_paused", "plan_compare", "plan", "visual", "review_requested", "review", "merge_failed", "pr_ready", "pr_failed", "pr_opened", "github_review", "doc",
-];
-const rank = (item: InboxItemDTO) => {
-  const at = WAIT_ORDER.indexOf(item.kind);
-  return at < 0 ? WAIT_ORDER.length : at;
-};
+const priority = (item: InboxItemDTO) => item.kind === "paused" ? 0 : isStopped(item) && (item.held_tasks ?? 0) > 1 ? 1 : isStopped(item) ? 2 : isPersonMessage(item) ? 3 : 4;
 
 /* ---- Team chat rows (card c2; docs/design/team-chat/spec.md 5.9) ---- */
 
@@ -109,7 +100,10 @@ export interface Row {
   items: InboxItemDTO[];
 }
 
-export const isOwnNextStep = (row: Row) => ["pr_ready", "plan_approved", "plan_compared", "plan_ship_ready"].includes(row.kind);
+export const isOwnNextStep = (row: Row) => ["pr_ready", "pr_failed", "plan_approved", "plan_compared", "plan_ship_ready", "proposed_checks", "sync_conflict", "chat_rule_suggestion"].includes(row.kind);
+
+/* A visual that asks nothing: listed under Docs to review, outside Needs you and the counts of what waits. */
+export const isDocToReview = (row: Row) => row.kind === "visual" && row.items[0].reason === "visual is ready" && !row.items[0].visual_has_choice;
 
 const personKey = (item: InboxItemDTO) => item.from_person?.sub ?? item.from_person?.name ?? "";
 
@@ -118,25 +112,28 @@ const personKey = (item: InboxItemDTO) => item.from_person?.sub ?? item.from_per
 export function rowsOf(items: InboxItemDTO[], part: Part, prefs?: ChatPrefs | null): Row[] {
   const mine = items.filter((i) => partOf(i) === part && chatShown(i, prefs));
   const ordered = part === "wait"
-    ? mine.map((item, at) => ({ item, at })).sort((a, b) =>
-      priority(a.item) - priority(b.item) || rank(a.item) - rank(b.item) || a.at - b.at).map((x) => x.item)
+    ? mine.map((item, at) => ({ item, at, since: seenAt(item) })).sort((a, b) =>
+      priority(a.item) - priority(b.item) || (priority(a.item) === 1 ? (b.item.held_tasks ?? 0) - (a.item.held_tasks ?? 0) : 0)
+      || a.since - b.since || a.at - b.at).map((x) => x.item)
     : mine;
   const rows: Row[] = [];
   const byGroup = new Map<string, Row>();
   for (const item of ordered) {
     const group = item.kind === "shared_doc_comment" ? `thread:${item.doc ?? ""}`
       : item.kind === "review_requested" && personKey(item) ? `asks:${personKey(item)}`
-      : item.kind === "org_notice" ? "notices" : null;
+      : item.kind === "org_notice" ? "notices"
+      // A held request's item_key names its group first (InboxScreen.tsx).
+      : item.kind === "permission" && !item.chat && item.item_key ? item.item_key.split("\n")[0] : null;
     const found = group ? byGroup.get(group) : undefined;
     if (found) {
       found.items.push(item);
       continue;
     }
-    const row: Row = { key: itemKey(item), part, kind: item.kind, items: [item] };
+    const row: Row = { key: item.kind === "permission" && group ? group : itemKey(item), part, kind: item.kind, items: [item] };
     rows.push(row);
     if (group) byGroup.set(group, row);
   }
-  for (const row of rows) if (row.items.length > 1 && row.kind !== "shared_doc_comment") row.key = `group:${row.kind}:${personKey(row.items[0])}`;
+  for (const row of rows) if (row.items.length > 1 && row.kind !== "shared_doc_comment" && row.kind !== "permission") row.key = `group:${row.kind}:${personKey(row.items[0])}`;
   return rows;
 }
 
@@ -150,9 +147,14 @@ export const rowSig = (row: Row) => JSON.stringify(row.items.map((i) =>
     ...(i.kind === "review_requested" ? [i.plan_version] : []),
     ...(i.media_stories?.flatMap((story) => story.drafts.map((draft) => [draft.id, draft.revision])) ?? [])]));
 
+/* A notice the Inbox files under Done today rather than as waiting: news, not a request. Counts (sidebar, tray) and
+   the queue both use this one predicate, so they agree. */
+export const isNoticeRow = (row: Row) => ["pr_opened", "idle_stopped", "provider_update"].includes(row.kind)
+  || (row.kind === "provider_switch_back" && isNotice(row.items[0]));
+
 /* The kinds, as tabs once the queue holds more than eight items. */
 export const TABS: { key: string; label: string; kinds: string[] }[] = [
-  { key: "questions", label: "Questions", kinds: ["question", "waiting"] },
+  { key: "questions", label: "Questions", kinds: ["question", "paused", "waiting"] },
   { key: "permissions", label: "Permissions", kinds: ["permission"] },
   { key: "reviews", label: "Reviews", kinds: ["review_requested", "review", "merge_failed", "changes_requested"] },
   { key: "prs", label: "PRs", kinds: ["pr_ready", "pr_failed", "pr_opened", "github_review"] },
@@ -167,10 +169,9 @@ export const TABS_FROM = 8;
 export function ageOf(ms: number): string {
   const s = Math.max(0, ms / 1000);
   if (s < 60) return "just now";
-  if (s < 3600) return `${Math.floor(s / 60)} min`;
-  if (s < 86400) return `${Math.floor(s / 3600)} h`;
-  if (s < 2 * 86400) return "yesterday";
-  return `${Math.floor(s / 86400)} d`;
+  if (s < 3600) return `${Math.floor(s / 60)}m`;
+  if (s < 86400) return `${Math.floor(s / 3600)}h`;
+  return `${Math.floor(s / 86400)}d`;
 }
 
 /* An agent's wait past thirty minutes: its age turns orange. */
@@ -210,9 +211,13 @@ function scheduleTriage() {
   clearTimeout(dueTimer);
   if (listeners.size === 0) return;
   const now = Date.now();
-  const due = Math.min(...Object.values(triageState().later)
+  const t = triageState();
+  const midnight = new Date(now).setHours(24, 0, 0, 0);
+  // A cleared permission lapses at midnight: wake then, so the row comes back without another change.
+  const lapses = Object.keys(t.cleared).length ? [midnight] : [];
+  const due = Math.min(...Object.values(t.later)
     .filter((entry) => entry.sig === undefined && entry.until > now)
-    .map((entry) => entry.until));
+    .map((entry) => entry.until), ...lapses);
   if (Number.isFinite(due)) {
     const delay = Math.min(due - now, 2 ** 31 - 1);
     dueTimer = setTimeout(triageChanged, delay);
@@ -266,26 +271,65 @@ export function recordDone(entry: DoneEntry) {
   save({ ...t, done: [entry, ...t.done.filter((d) => d.key !== entry.key || d.what !== entry.what)] });
 }
 
+/* What Later is kept under. A held request by its own identity: the Inbox feed lists it as an item and the
+   page as a member of its group, and both must find the same entry. */
+export const heldKey = (agent: string | null | undefined, request: string) => `permission:${agent}:${request}`;
+const requestKey = (item: InboxItemDTO) =>
+  item.kind === "permission" && !item.chat && item.permission?.request_id ? heldKey(item.agent_id, item.permission.request_id) : null;
+const triageKey = (item: InboxItemDTO) => requestKey(item) ?? itemKey(item);
+/* Done on a request is recorded per request, so the feed's item and the page's held one agree; it lasts the day. */
+const doneToday = (sig: string | undefined, now: number) => !!sig?.startsWith(`${today(now)}|`);
+
+/* A group is set aside whole or not at all, as one answer covers all of it: one with a member not set aside
+   comes back entire. `groups`: each held group's heldKeys. */
+export function reopenGroups(groups: string[][], now = Date.now()) {
+  const t = triageState();
+  const deferred = (key: string) => (t.later[key]?.until ?? 0) > now || doneToday(t.cleared[key], now);
+  const gone = new Set(groups.filter((keys) => keys.some(deferred) && !keys.every(deferred)).flat()
+    .filter((key) => key in t.later || key in t.cleared));
+  if (!gone.size) return;
+  const kept = <T,>(entries: Record<string, T>) => Object.fromEntries(Object.entries(entries).filter(([key]) => !gone.has(key)));
+  save({ ...t, later: kept(t.later), cleared: kept(t.cleared) });
+}
+
 export function setAside(row: Row, until: number, sig?: string) {
   const t = triageState();
   const later = { ...t.later };
   if (sig !== undefined) later[row.key] = { until, sig };
   else {
-    for (const item of row.items) later[itemKey(item)] = { until, rowKey: row.key };
+    for (const item of row.items) later[triageKey(item)] = { until, rowKey: row.key };
   }
   save({ ...t, later });
 }
 
-export function clearRow(key: string, sig: string) {
+/* A permission prompt that left the inbox was answered: the next one under its key (a window prompt has no
+   request id) starts neither set aside nor done. `inbox`: what the feed lists now. */
+export function forgetAnswered(inbox: InboxItemDTO[]) {
   const t = triageState();
-  save({ ...t, cleared: { ...t.cleared, [key]: sig } });
+  const keep = new Set(inbox.map(triageKey));
+  const gone = (key: string) => key.startsWith("permission:") && !keep.has(key);
+  if (![...Object.keys(t.later), ...Object.keys(t.cleared)].some(gone)) return;
+  const kept = <T,>(entries: Record<string, T>) => Object.fromEntries(Object.entries(entries).filter(([key]) => !gone(key)));
+  save({ ...t, later: kept(t.later), cleared: kept(t.cleared) });
+}
+
+export function clearRow(row: Row) {
+  const t = triageState();
+  const cleared = { ...t.cleared };
+  for (const item of row.items) {
+    const request = requestKey(item);
+    // The row's key after the day is what Put back looks for.
+    if (request) cleared[request] = `${today()}|${row.key}`;
+    else cleared[row.key] = clearedSig(row);
+  }
+  save({ ...t, cleared });
 }
 
 /* Put back: the row set aside or cleared comes back, and leaves Done today. */
 export function putBack(key: string) {
   const t = triageState();
   const later = Object.fromEntries(Object.entries(t.later).filter(([item, entry]) => (entry.rowKey ?? item) !== key));
-  const { [key]: _c, ...cleared } = t.cleared;
+  const cleared = Object.fromEntries(Object.entries(t.cleared).filter(([item, sig]) => item !== key && sig.slice(sig.indexOf("|") + 1) !== key));
   save({ ...t, later, cleared, done: t.done.filter((d) => !(d.key === key && d.back)) });
 }
 
@@ -295,19 +339,25 @@ export function hiddenByTriage(row: Row, now = Date.now()): boolean {
   const later = t.later[row.key];
   // Older releases used the row key even for timed entries.
   if (later && (later.sig !== undefined ? later.sig === signoffSig(row) : now < later.until)) return true;
-  return t.cleared[row.key] !== undefined && t.cleared[row.key] === rowSig(row);
+  return t.cleared[row.key] !== undefined && t.cleared[row.key] === clearedSig(row, now);
 }
+
+/* What a cleared row is recorded as. A permission is cleared for the day only: its request is still pending
+   tomorrow and the agent still blocked, so the day in the record brings it back. */
+export const clearedSig = (row: Row, now = Date.now()) => row.kind === "permission" ? `${today(now)}|${rowSig(row)}` : rowSig(row);
 
 export function activeRows(items: InboxItemDTO[], part: Part, settled?: ReadonlyMap<string, string> | null, prefs?: ChatPrefs | null): Row[] {
   const now = Date.now();
-  const { later } = triageState();
+  const { later, cleared } = triageState();
   const ready = items.filter((item) => {
-    const entry = later[itemKey(item)];
+    const request = requestKey(item);
+    if (request && doneToday(cleared[request], now)) return false;
+    const entry = later[triageKey(item)];
     return !entry || entry.sig !== undefined || now >= entry.until;
   });
   return rowsOf(ready, part, prefs).filter((row) => {
     const sig = settled?.get(row.key);
-    return !hiddenByTriage(row, now) && (sig === undefined || sig !== rowSig(row));
+    return !hiddenByTriage(row, now) && (sig === undefined || sig !== clearedSig(row, now));
   });
 }
 
@@ -320,7 +370,7 @@ export function laterRows(items: InboxItemDTO[], prefs?: ChatPrefs | null): { ro
     if (entry?.sig !== undefined && entry.sig === signoffSig(row)) return [{ row, key: row.key }];
     const groups = new Map<string, { row: Row; key: string; until: number }>();
     for (const item of row.items) {
-      const key = itemKey(item);
+      const key = triageKey(item);
       const scheduled = later[key] ?? entry;
       if (!scheduled || scheduled.sig !== undefined || scheduled.until <= now) continue;
       const groupKey = scheduled.rowKey ?? (later[key] ? key : row.key);

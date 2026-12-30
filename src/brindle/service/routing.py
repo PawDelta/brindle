@@ -431,7 +431,11 @@ class RoutingPreview:
             if not cfg.reviewer_models_inherited:
                 pins.extend(name for names in cfg.agent_models.get("reviewer", {}).values() for name in names)
         else:
-            pool = cascade.workers(cfg, self.library, size, availability=eligible).order
+            from brindle import model_choice
+
+            pool = cascade.workers(
+                cfg, self.library, size, availability=eligible,
+                standing_fable=model_choice.standing_fable(self.db, self.repo, size)).order
             pins = [name for agent in cfg.agent_models if agent != "reviewer"
                     for name in cascade.agent_pool(cfg, self.library, agent, size) or []]
         routing_rules.validate_rule(size, rule, None if undo else pool, pins=[name for name in pins if eligible(name) is None])

@@ -153,9 +153,12 @@ to be asked each step.
 - Keep going until every milestone passes. If you stop early, brindle will ask
   you to continue. A denied action, a stalled external job (a CI run no runner
   picks up) or a question only the user can answer blocks only the steps that
-  depend on it: call `need_user` with the question, ask it, keep working the
-  rest, and report the blocked item with it. Stop only when nothing else is
-  left; once the user answers, call `need_user(answered=true)`.
+  depend on it: call `need_user` with the question, its context and the
+  options, and `choice=true` when it only asks for a preference or a fact. If
+  it returns the user's earlier answer, apply that instead of asking.
+  Otherwise ask it, keep working the rest, and report the blocked item with
+  it. Stop only when nothing else is left; once the user answers, call
+  `need_user(answered=true)`, which keeps the answer for next time.
 - If the next step waits on an outside job, call `wait_on(pid=..., note=...)`
   or `wait_on(until=..., note=...)` (Unix timestamp in seconds); `path=...`
   can watch for a completion file. Autopilot holds reminders and stall counting,
@@ -1199,7 +1202,7 @@ class _QuotaWait(str):
 def _unavailable(name: str, cfg: RepoConfig, repo_root: str, gate=None,
                  weight: str | None = None, *, workspace: Workspace | None = None,
                  resolved: tuple[str, str | None] | None = None, user_library: bool = False,
-                 profile=None, agent=None) -> str | None:
+                 profile=None, agent=None, caller: str | None = None, role: str | None = None) -> str | None:
     """Why routing skips profile ``name`` (its provider is in
     ``exclude_providers``, its CLI isn't installed or
     signed in, its provider has a quota or health block, it would break a budget
@@ -1236,8 +1239,13 @@ def _unavailable(name: str, cfg: RepoConfig, repo_root: str, gate=None,
     cli = CLI_FOR_PROVIDER.get(p.provider)
     # Use the same provider availability check as reviewer routing.
     model = resolved[1] if resolved else effective_profile_model(p, library) or None
+    same = agent if agent is not None and agent.provider == p.provider else None
+    home = same.config_home if same else None
     health = provider_health.check(p.provider, model=model,
-                                   profile=name, repo_root=repo_root, env=p.env, auth=p.auth, installed=bool(cli))
+                                   profile=name, repo_root=repo_root, env=p.env, auth=p.auth, installed=bool(cli),
+                                   config_home=home,
+                                   credential=lambda: agents.launch_credential(name, p.provider, ws, agent=same,
+                                                                              parent_id=caller, role=role))
     if health.state == provider_health.SIGNED_OUT:
         return f"{cli} isn't signed in, skipped {name}"
     if health.state == provider_health.NOT_INSTALLED:
@@ -1268,7 +1276,7 @@ def tier_order(cfg: RepoConfig, weight: str) -> list[str]:
 
 
 def eligible(cfg: RepoConfig, repo_root: str, weight: str, gate=None, *, ceiling: str | None = None,
-             design_heavy: bool = False) -> tuple[list[str], list[str], list[str], dict[str, str]]:
+             design_heavy: bool = False, standing_fable: bool = False) -> tuple[list[str], list[str], list[str], dict[str, str]]:
     """(order, remaining, skipped, over) for a ``weight`` task: the tier's
     candidates in routing's order under the ceiling (``ceiling``, else the
     repo's ``max_weight``), those it can run now, why each other was
@@ -1285,7 +1293,7 @@ def eligible(cfg: RepoConfig, repo_root: str, weight: str, gate=None, *, ceiling
     if effective_ceiling:
         order = [n for n in order if weight_order[profile_weight(n, cfg, repo_root)] <= weight_order[effective_ceiling]]
     for name in order:
-        if not cfg.routing_allows(name, design_heavy):
+        if not cfg.routing_allows(name, design_heavy, standing_fable=standing_fable):
             skipped.append(f"Fable is reserved for design-heavy tasks, skipped {name}")
             continue
         why = _unavailable(name, cfg, repo_root, gate, weight)
@@ -1360,7 +1368,7 @@ def _route_by_weight(db: DB, cfg: RepoConfig, repo_root: str, weight: str, task:
     ``agent``: who does the task (an agent profile, joined to the pick at
     launch); its runnable ``agent_models`` pins take priority over a size
     preference. The learner weighs the remaining automatic choices."""
-    from brindle import cascade, learning, policy as pol, routing_goal
+    from brindle import cascade, learning, model_choice, policy as pol, routing_goal
 
     own_order = (cfg.agent_models.get(agent, {}).get(weight) or None) if agent else None
     locked = cfg.routing_rules is False and (bool(cfg.routing_locked.get(weight)) or own_order is not None)
@@ -1386,6 +1394,7 @@ def _route_by_weight(db: DB, cfg: RepoConfig, repo_root: str, weight: str, task:
     def availability(name: str) -> str | None:
         return _unavailable(name, cfg, repo_root, gate, weight, workspace=workspace,
                             resolved=model_fields(name) if model_fields else None,
+                            caller=getattr(ctx.get("actor"), "id", None), role=agent,
                             **({"user_library": True} if user_library else {}))
 
     try:
@@ -1394,10 +1403,12 @@ def _route_by_weight(db: DB, cfg: RepoConfig, repo_root: str, weight: str, task:
     except Exception:  # noqa: BLE001 - no learner: the table's order stands
         learner = False
     found = cascade.workers(cfg, library, weight, gate=gate, ceiling=ceiling, design_heavy=design_heavy,
+                            standing_fable=model_choice.standing_fable(
+                                db, repo_root, weight, getattr(ctx.get("actor"), "id", None)),
                             **({"provider": pin} if pin else {}),
                             after=after or (), weights=goal, policy=refusal, full=learner, agent=agent,
                             **({"availability": ctx.get("availability") or availability}
-                               if workspace or preview else {}))
+                               if workspace or preview or ctx.get("actor") else {}))
     if preview and decision is not None:
         decision["cascade"] = found
     order, remaining = found.pool, found.order
@@ -1440,6 +1451,8 @@ def _route_by_weight(db: DB, cfg: RepoConfig, repo_root: str, weight: str, task:
             options["goal"] = goal
         if agent is not None:
             options["agent"] = agent
+        if actor_id := getattr(ctx.get("actor"), "id", None):
+            options["agent_id"] = actor_id
         pick, reason = learning.choose_why(db, cfg, repo_root, task, files, candidates=remaining,
                                            weight=weight, default=remaining[0], **options)
     name = pick or remaining[0]
@@ -1707,7 +1720,8 @@ def choose_profile(db: DB, caller_id: str, repo_root: str, requested: str | None
     def unavailable(name):
         if require_available:
             return _unavailable(name, cfg, repo_root, workspace=ctx.get("workspace"),
-                                resolved=model_fields(name) if model_fields else None)
+                                resolved=model_fields(name) if model_fields else None,
+                                caller=caller_id or None, role=who)
         return None
 
     def session_profiles(names):
@@ -1831,6 +1845,8 @@ def choose_profile(db: DB, caller_id: str, repo_root: str, requested: str | None
             learner_options = dict(options)
             if pin:
                 learner_options["candidates"] = candidates_for_session(cfg.learning_candidates or cfg.routing.get("medium", []))
+            if caller_id:
+                learner_options["agent_id"] = caller_id
             name = learning.choose(db, cfg, repo_root, task, files, weight=weight,
                                    default=default, **learner_options) or ""
             learned = bool(name)
@@ -1904,10 +1920,12 @@ def choose_profile(db: DB, caller_id: str, repo_root: str, requested: str | None
         def available(candidate: str) -> bool:
             workspace = ctx.get("workspace")
             context = {"workspace": workspace, "resolved": model_fields(candidate)} if workspace else {}
-            return not _unavailable(candidate, cfg, repo_root, weight=tier, **context)
+            return not _unavailable(candidate, cfg, repo_root, weight=tier, caller=caller_id or None, role=who,
+                                    **context)
 
+        standing_fable = model_choice.standing_fable(db, repo_root, weight, caller_id or None)
         replacement = next((n for n in cascade.on_provider(alternatives, repo_root, pin) if n != name and
-                            cfg.routing_allows(n, design_heavy) and
+                            cfg.routing_allows(n, design_heavy, standing_fable=standing_fable) and
                             (not ceiling or weight_order[profile_weight(n, cfg, repo_root)] <= weight_order[ceiling]) and
                             available(n)), None)
         if replacement is None:
@@ -1957,7 +1975,14 @@ def resolve_profile(db: DB, caller_id: str, repo_root: str, requested: str | Non
     return choose_profile(db, caller_id, repo_root, requested, task, files)[0]
 
 
+# agent_marks: [occurrence, scope, memory] of the open question; ``memory`` (need_user's) is
+# {"asked_in": the repo_key of the asker's repo, which its answer is kept for (None: it couldn't be
+# told), "choice": whether that may be reused, "note": why it is asked again}.
 _ACTIVE_QUESTION = "inbox-active-question"
+# agent_marks: the question a chat message released, with the person's words since ("complete":
+# whether they include the whole answer) and whose session it was ("owner").
+# Cleared when the agent confirms the answer (need_user(answered=true)) or asks another question.
+_REPLIED_QUESTION = "inbox-replied-question"
 
 
 def _question_scope(db: DB, root_id: str, question: str) -> str:
@@ -1974,6 +1999,43 @@ def _active_question(db: DB, root_id: str) -> tuple[str, str] | None:
         occurrence, scope, *_ = json.loads(value)
         return occurrence, scope
     return None
+
+
+def _question_memory(db: DB, root_id: str, occurrence: str) -> dict:
+    """What need_user kept with the open question ``occurrence``, {} when nothing."""
+    value = db.mark(root_id, _ACTIVE_QUESTION)
+    parts = json.loads(value) if value and value.startswith("[") else []
+    return parts[2] if len(parts) > 2 and parts[0] == occurrence else {}
+
+
+def _replied_question(db: DB, root_id: str) -> dict | None:
+    value = db.mark(root_id, _REPLIED_QUESTION)
+    return json.loads(value) if value else None
+
+
+def asked_again(db: DB, root_id: str, occurrence: str) -> str | None:
+    """For the question's card: the person's related earlier answer and why it didn't settle this."""
+    return _question_memory(db, root_id, occurrence).get("note")
+
+
+def _answer_airgap(db: DB, memory: dict) -> bool:
+    """Keep the asker's air gap if it held at the question or any part of the reply."""
+    from brindle import answer_reuse
+
+    if memory.get("airgap") is not False or not memory.get("workspace"):
+        return True
+    ws = db.get_workspace(memory["workspace"])
+    return ws is None or answer_reuse.air_gapped(ws, session=memory["session"])
+
+
+def _remember_answer(db: DB, root_id: str, question: str | None, answer: str | None, memory: dict,
+                     *, complete: bool = False, replied_as: str | None = ..., said_at: float | None = None) -> None:
+    """Keep ``answer`` (None: there was none; empty: what it was isn't known,
+    which still replaces an older one) for the repo the question was asked in."""
+    if question and answer is not None:
+        knowledge.remember_answer(db, memory.get("asked_in"), question, answer, session=root_id,
+                                  choice=bool(memory.get("choice")), whole=complete,
+                                  airgap=_answer_airgap(db, memory), replied_as=replied_as, said_at=said_at)
 
 
 def _question_asker_live(db: DB, root_id: str, asked_by: str | None) -> bool:
@@ -1994,26 +2056,34 @@ def repeated_inbox_question(db: DB, root_id: str, question: str) -> tuple[str, s
     return None
 
 
-def need_user(db: DB, root_id: str, question: str, ask: bool = False, *, asked_by: str | None = None) -> str | None:
+def need_user(db: DB, root_id: str, question: str, ask: bool = False, *, asked_by: str | None = None,
+              memory: dict | None = None) -> str | None:
     """Block autopilot on ``question``. brindle's own blocks (credentials,
     budget) stop the whole session until the user replies; a supervisor's
     question (``ask``) holds only the work that depends on it, until the
-    supervisor says it's answered."""
-    note = question.strip()[:500]
+    supervisor says it's answered. ``memory``: kept with it (_ACTIVE_QUESTION)."""
+    note = question.strip() if ask else question.strip()[:500]
     with (nullcontext(db.conn) if db.conn.in_transaction else db.tx()) as c:
         if ask:
             scope = _question_scope(db, root_id, question)
             previous = inbox_question(db, root_id, questions=[question], asked_only=True)
             active = _active_question(db, root_id)
-            if previous and _question_asker_live(db, root_id, previous[1]):
+            # A prefix match can bind a legacy card, but a renewed ask stores the full text.
+            if (previous and same_question(db.get_autopilot(root_id).question, question)
+                    and _question_asker_live(db, root_id, previous[1])):
                 from brindle.service.inbox import question_was_dismissed
 
                 agent = db.get_agent(root_id)
                 if agent and not question_was_dismissed(db, agent, previous[0]):
                     if active == (previous[0], scope):
+                        kept = _question_memory(db, root_id, previous[0])
+                        if kept.get("choice") and not (memory or {}).get("choice"):
+                            # Asked again as possible leave for an action: its answer is no longer reusable.
+                            DB.set_mark_tx(c, root_id, _ACTIVE_QUESTION,
+                                           json.dumps([previous[0], scope, {**kept, "choice": False}]))
                         return None
-                    if active is None and len(question.strip()) < 500:
-                        DB.set_mark_tx(c, root_id, _ACTIVE_QUESTION, json.dumps([previous[0], scope]))
+                    if active is None:
+                        DB.set_mark_tx(c, root_id, _ACTIVE_QUESTION, json.dumps([previous[0], scope, memory or {}]))
                         return None
         db.update_autopilot(root_id, state="blocked", note=note, nudges=0,
                             question=note if ask else None, nudged_time=time.time(),
@@ -2025,7 +2095,8 @@ def need_user(db: DB, root_id: str, question: str, ask: bool = False, *, asked_b
                 c.execute("INSERT INTO inbox_occurrences (source, generation) VALUES (?, 1) "
                           "ON CONFLICT(source) DO UPDATE SET generation=generation+1", (f"question:{root_id}",))
                 occurrence = inbox_question(db, root_id)
-            DB.set_mark_tx(c, root_id, _ACTIVE_QUESTION, json.dumps([occurrence[0], scope]))
+            DB.set_mark_tx(c, root_id, _ACTIVE_QUESTION, json.dumps([occurrence[0], scope, memory or {}]))
+            DB.set_mark_tx(c, root_id, _REPLIED_QUESTION, None)
             db.remember_inbox_question_time(root_id)
         bus.publish_agent(db, "autopilot.need_user", root_id, question=note, ask=ask)
     return f"{root_id}:{occurrence[0]}" if occurrence else None
@@ -2165,14 +2236,38 @@ def _release_answered_question(db: DB, root_id: str, *, dismissed: bool = False)
     bus.publish_agent(db, "autopilot.answered", root_id, dismissed=dismissed)
 
 
-def answered(db: DB, root_id: str, *, asked_by: str | None = None) -> bool:
+def answered(db: DB, root_id: str, *, asked_by: str | None = None, answer: str = "") -> bool:
+    """The agent says its question is answered. The answer kept is the person's
+    own words when they replied in chat, else ``answer``, the agent's report of it."""
+    from brindle import signin_pause
+
     with (nullcontext() if db.conn.in_transaction else db.tx()):
         question = inbox_question(db, root_id, asked_only=True)
-        owner = (question[1] or root_id) if question else None
+        replied = None if question else _replied_question(db, root_id)
+        owner = (question[1] or root_id) if question else replied["asked_by"] if replied else None
         if asked_by not in (None, root_id, owner):
             return False
-        _release_answered_question(db, root_id)
+        if question:
+            # Only the agent's report: brindle saw nobody give it, and the question this call
+            # finds open need not be the one they answered. Whose it is can't be told.
+            _remember_answer(db, root_id, db.get_autopilot(root_id).question, answer,
+                             _question_memory(db, root_id, question[0]), complete=bool(answer),
+                             replied_as=None)
+        elif replied:
+            words, memory = replied["words"], replied["memory"]
+            complete = (replied.get("complete") is True
+                        and replied.get("owner") == signin_pause.recorded_identity(root_id))
+            _remember_answer(db, root_id, replied["question"], words, memory, complete=complete,
+                             replied_as=replied.get("account"), said_at=replied.get("at"))
+            DB.set_mark_tx(db.conn, root_id, _REPLIED_QUESTION, None)
+        if question or asked_by in (None, root_id):
+            _release_answered_question(db, root_id)
     return True
+
+
+def same_question(left: str, right: str) -> bool:
+    """A CLI may wrap the same words differently from the original question."""
+    return left.split() == right.split()
 
 
 def inbox_question(db: DB, root_id: str, *, questions: list[str] | None = None,
@@ -2193,8 +2288,24 @@ def inbox_question(db: DB, root_id: str, *, questions: list[str] | None = None,
         return None
     if asked_only and not row["question"]:
         return None
-    if questions is not None and row["question"] not in {q.strip()[:500] for q in questions}:
-        return None
+    if questions is not None:
+        stored = row["question"]
+        if not stored:
+            return None
+        if not any(same_question(stored, q) for q in questions):
+            if len(stored) != 500:
+                return None
+            candidates = [q for q in questions if q.strip()[:500] == stored]
+            if not candidates:
+                return None
+            value = db.mark(root_id, _ACTIVE_QUESTION)
+            # Released prefix rows have no marker. Early development builds also
+            # wrote a two-entry marker with the occurrence and original scope.
+            if value is not None:
+                parts = json.loads(value) if value.startswith("[") else []
+                if (len(parts) != 2 or parts[0] != str(row["generation"])
+                        or not any(_question_scope(db, root_id, q) == parts[1] for q in candidates)):
+                    return None
     if asked_before is not None:
         asked_at = row["asked_at"] if row["asked_at"] is not None else row["nudged_time"]
         if asked_at is not None and asked_at < 0:
@@ -2214,23 +2325,39 @@ def inbox_question(db: DB, root_id: str, *, questions: list[str] | None = None,
     return str(row["generation"]), row["asked_by"]
 
 
-def settle_question(db: DB, root_id: str, occurrence: str, *, dismissed: bool = False) -> None:
-    """Release only the block the person answered or dismissed."""
+def settle_question(db: DB, root_id: str, occurrence: str, *, dismissed: bool = False,
+                    asked_by: str | None = None, answer: str | None = None, complete: bool = False) -> None:
+    """Release only the block the person answered or dismissed, keeping their ``answer``."""
     with (nullcontext() if db.conn.in_transaction else db.tx()):
         question = inbox_question(db, root_id)
-        if question and question[0] == occurrence:
+        if question == (occurrence, asked_by):
+            _remember_answer(db, root_id, db.get_autopilot(root_id).question, answer,
+                             _question_memory(db, root_id, occurrence), complete=complete)
             _release_answered_question(db, root_id, dismissed=dismissed)
+        elif (question is None and answer is not None and (replied := _replied_question(db, root_id))
+              and (replied["occurrence"], replied["asked_by"]) == (occurrence, asked_by or root_id)):
+            # A native supervisor's runner took the delivered answer in, as chat, before this.
+            from brindle import signin_pause
+
+            _remember_answer(db, root_id, replied["question"], answer, replied["memory"],
+                             complete=complete and replied.get("owner") == signin_pause.recorded_identity(root_id),
+                             replied_as=replied.get("account"), said_at=replied.get("at"))
+            DB.set_mark_tx(db.conn, root_id, _REPLIED_QUESTION, None)
 
 
-def user_spoke(db: DB, agent: Agent) -> None:
+def user_spoke(db: DB, agent: Agent, words: str | None = None, *, complete: bool = False,
+               said_at: float | None = None) -> None:
     """The user typed into the supervisor's chat: whatever blocked autopilot
     is theirs to have answered, so it may drive again. That includes the
     supervisor's open question: the user has replied and the conversation has
     moved on, and a supervisor that never calls ``answered`` would otherwise
     show "has a question" indefinitely. Nothing here re-arms a reminder
     (#209): brindle can't always tell the user from whatever else woke the
-    chat."""
-    from brindle import session_sync
+    chat. ``words``: what they typed, when brindle has exactly that. Whether it
+    answered the question is the agent's to say, so it waits for ``answered``,
+    secrets redacted. Complete means the delivery represents the whole input.
+    ``said_at``: when they sent it, where it waited in a queue."""
+    from brindle import attachments, session_sync, signin_pause
 
     if agent.parent_id is None:
         session_sync.on_session_use(db, agent.id)
@@ -2238,12 +2365,31 @@ def user_spoke(db: DB, agent: Agent) -> None:
         ap = db.get_autopilot(agent.id)
         if ap and ap.state in ("blocked", "stalled"):
             if held(ap):
+                if question := inbox_question(db, agent.id, asked_only=True):
+                    memory = _question_memory(db, agent.id, question[0])
+                    asked, whole = knowledge.kept_text(ap.question or "")
+                    DB.set_mark_tx(db.conn, agent.id, _REPLIED_QUESTION, json.dumps(
+                        {"occurrence": question[0], "question": asked, "asked_by": question[1] or agent.id,
+                         "words": "", "complete": True, "owner": signin_pause.recorded_identity(agent.id),
+                         "account": knowledge.account_since(memory.get("signin")),
+                         "memory": memory if whole else {**memory, "choice": False}}))
                 _release_answered_question(db, agent.id)
             else:
                 db.update_autopilot(agent.id, state="running", note=None, question=None, nudges=0,
                                     nudged_at=None, nudged_time=None)
         elif ap:
             db.update_autopilot(agent.id, nudges=0)
+        if replied := _replied_question(db, agent.id):
+            replied["memory"]["airgap"] = _answer_airgap(db, replied["memory"])
+            text = words or ""
+            safe, whole = knowledge.kept_text(text) if complete and not attachments.has_reference(text) else ("", False)
+            if replied.get("account") != knowledge.account_principal():
+                replied["account"] = None    # replies from two accounts: whose answer it is can't be told
+            said = f"{replied['words']}\n{safe}".strip()
+            replied["complete"] = replied.get("complete") is True and whole and len(said) <= knowledge.ANSWER_CHARS
+            replied["words"] = said if replied["complete"] else ""
+            replied["at"] = said_at if said_at is not None else time.time()
+            DB.set_mark_tx(db.conn, agent.id, _REPLIED_QUESTION, json.dumps(replied))
 
 
 # -- checks ------------------------------------------------------------------

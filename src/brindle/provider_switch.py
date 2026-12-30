@@ -1591,7 +1591,7 @@ def inbox_items(db: DB, repo_root: str | None, *, now: float | None = None) -> l
                 reason += " (reset unknown)"
         items.append(InboxItemDTO(kind=kind, reason=reason, detail=detail, choices=choices,
                                   agent_id=root.id, workspace_id=ws.id, root_id=root.id,
-                                  request_id=offer.id,
+                                  request_id=offer.id, limited_until=offer.limited_until or None,
                                   action=InboxActionDTO(method="POST",
                                       path=f"/v1/sessions/{root.id}/provider-switch")))
     return items

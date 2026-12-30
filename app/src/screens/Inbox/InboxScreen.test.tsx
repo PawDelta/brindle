@@ -16,8 +16,12 @@ import { forgetReclaimable } from "../../store/storage";
 import { InboxScreen, type InboxScreenProps } from "./InboxScreen";
 import { tauriSink, watchInbox } from "./notify";
 import { usePermissionAsks } from "./PermissionAsks";
+import { forgetAnswered, resetTriage } from "./queue";
 
-afterEach(cleanup);
+afterEach(() => {
+  cleanup();
+  resetTriage();
+});
 
 const notice: InboxItemDTO = { kind: "org_notice", reason: "Reviewer profiles now default to reviewer-codex.", detail: "admin", notice_id: "n-18" };
 const prOpened: InboxItemDTO = { kind: "pr_opened", reason: "PR opened", agent_id: "sup1", workspace_id: "proj", root_id: "sup1", detail: "#408 Ship ls --json", url: "https://github.com/o/r/pull/408" };
@@ -66,6 +70,14 @@ const opened = async (kind: string) => {
   return openRow(kind);
 };
 const done = (kind: string) => fireEvent.click(within(openRow(kind)).getByTestId("row-done"));
+/* Permission requests are rows of the queue too: the `at`th one, or the one asking `title`, opened. */
+const permissionRows = () => [...document.querySelectorAll<HTMLElement>('[data-testid="inbox-row"][data-kind="permission"]')];
+const permissionCard = async (which: number | string = 0) => {
+  const find = () => (typeof which === "number" ? permissionRows()[which] : permissionRows().find((r) => r.getAttribute("aria-label") === which));
+  await waitFor(() => expect(find()).toBeTruthy());
+  expandRow(find()!);
+  return within(find()!).findByTestId("permission-card");
+};
 
 describe("inbox", () => {
   it("labels and links each session even before its snapshot loads", async () => {
@@ -77,11 +89,12 @@ describe("inbox", () => {
     ] });
     const { sync, onOpen } = mount(daemon);
     try {
-      const cards = await screen.findAllByTestId("permission-card");
-      expect(cards).toHaveLength(2);
-      fireEvent.click(within(cards[0]).getByRole("button", { name: "Documentation refresh" }));
+      await waitFor(() => expect(permissionRows()).toHaveLength(2));
+      // The engine's plain reason isn't said a second time under the command.
+      expect(within(await permissionCard(0)).queryByTestId("permission-why")).toBeNull();
+      fireEvent.click(within(await permissionCard(0)).getByRole("button", { name: "Open the session" }));
       expect(onOpen).toHaveBeenLastCalledWith("docs-root", "/repos/docs", "docs-root");
-      fireEvent.click(within(cards[1]).getByRole("button", { name: "Untitled session · web-root" }));
+      fireEvent.click(within(await permissionCard(1)).getByRole("button", { name: "Open the session" }));
       expect(onOpen).toHaveBeenLastCalledWith("web-root", "/repos/web", "web-root");
       for (const [kind, label, id, repo] of [
         ["pr_opened", "Documentation refresh", "docs-root", "/repos/docs"],
@@ -89,7 +102,7 @@ describe("inbox", () => {
       ]) {
         const item = await opened(kind);
         expect(within(item).getByTestId("row-summary").textContent).toContain(label);
-        fireEvent.click(within(item).getByRole("button", { name: label }));
+        fireEvent.click(within(item).getByRole("button", { name: "Open the session" }));
         expect(onOpen).toHaveBeenLastCalledWith(id, repo, id);
       }
     } finally {
@@ -102,11 +115,16 @@ describe("inbox", () => {
       { ...pushes.items[0], root_id: "docs-root", repo: "/repos/docs" },
       { ...pushes.items[1], root_id: "web-root", repo: "/repos/web" },
     ] };
-    const daemon = new FakeDaemon({ sessions: [], workspaces: [], asks: [group] });
+    const inbox = group.items.map((ask) => ({ ...permission, agent_id: ask.agent_id, root_id: ask.root_id,
+      permission: { ...permission.permission!, request_id: ask.request_id }, worker_task: `Publish ${ask.kind} for ${ask.agent_id}` }));
+    const daemon = new FakeDaemon({ sessions: [], workspaces: [], asks: [group], inbox });
     const { sync, onOpen } = mount(daemon);
     try {
-      const held = await screen.findByRole("article", { name: group.title });
+      const held = await permissionCard(group.title);
+      expect(permissionRows()).toHaveLength(1);
       for (const ask of group.items) {
+        expect(held.textContent).toContain(ask.repo.split("/").pop());
+        expect(held.textContent).toContain(`Publish ${ask.kind} for ${ask.agent_id}`);
         fireEvent.click(within(held).getByRole("button", { name: `Untitled session · ${ask.root_id.slice(-8)}` }));
         expect(onOpen).toHaveBeenLastCalledWith(ask.root_id, ask.repo, ask.root_id);
       }
@@ -130,15 +148,13 @@ describe("inbox", () => {
     if (kind === "storage") vi.spyOn(client, "storage").mockResolvedValue({ worktrees: [], categories: [], reclaimable: 10 * 1024 ** 3, free_bytes: null, low_disk: null, dead_branches: [] });
     const { store, sync } = mount(daemon, client, { appUpdates: {} as AppUpdates });
     if (kind.startsWith("update-")) act(() => store.dispatch({ type: "app_update", status: { version: "0.6.2", automatic: true, available: null, pending: kind === "update-pending" ? "0.6.3" : null, updated: kind === "update-updated" ? "0.6.2" : null, later: false, checking: false, last_checked: null } }));
+    if (kind.startsWith("permission")) await permissionCard(kind === "permission-group" ? pushes.title : 0);
     const target = kind === "storage" ? await screen.findByTestId("storage-nudge")
       : kind.startsWith("update-") ? await screen.findByTestId("app-update-card")
-      : kind === "permission-group" ? await screen.findByRole("article", { name: pushes.title })
-      : kind.startsWith("permission") ? await screen.findByTestId("permission-card")
-      : await opened(kind);
-    // A queue row: Done (an org notice: Mark read, its one action); a card of its own: Dismiss, or for a
-    // permission request Later (it stays until it is answered).
+      : await opened(kind.startsWith("permission") ? "permission" : kind);
+    // A queue row: Done (an org notice: Mark read, its one action); a card of its own: Dismiss.
     if (target.dataset.testid === "inbox-row") expect(within(target).getByTestId(kind === "org_notice" ? "row-go" : "row-done")).toBeTruthy();
-    else expect(within(target).getByRole("button", { name: kind.startsWith("permission") ? "Later" : "Dismiss" })).toBeTruthy();
+    else expect(within(target).getByRole("button", { name: "Dismiss" })).toBeTruthy();
     sync.stop();
   });
 
@@ -146,16 +162,39 @@ describe("inbox", () => {
     const group = kind === "permission-group";
     const daemon = new FakeDaemon({ sessions: [session], workspaces: [root, worker], inbox: [permission], asks: group ? [pushes] : [] });
     const { sync, unmount, view } = mount(daemon);
-    // The group's card by name: until the groups load, its hold stands as a card of its own.
-    const held = () => (group ? screen.findByRole("article", { name: pushes.title }) : screen.findByTestId("permission-card"));
-    fireEvent.click(within(await held()).getByRole("button", { name: "Later" }));
-    expect(within(await held()).queryByRole("button", { name: "Allow once" })).toBeNull();
-    // Away and back: still there, still set aside, nothing sent to the daemon.
+    // The group's row by name: until the groups load, its hold stands as a row of its own.
+    const held = () => permissionCard(group ? pushes.title : 0);
+    await held();
+    fireEvent.click(within(permissionRows()[0]).getByTestId("row-later"));
+    fireEvent.click(within(screen.getByTestId("later-menu")).getAllByRole("menuitem")[0]);
+    // Away and back: still set aside, still listed under Later, nothing sent to the daemon.
     unmount();
     view();
-    fireEvent.click(within(await held()).getByRole("button", { name: "Answer now" }));
+    const later = await screen.findByTestId("inbox-later");
+    expect(permissionRows()).toEqual([]);
+    fireEvent.click(within(later).getByRole("button", { name: "Bring back" }));
     expect(within(await held()).getByRole("button", { name: "Allow once" })).toBeTruthy();
     expect(posts(daemon)).toEqual([]);
+    sync.stop();
+  });
+
+  it("keeps a whole group in Later through a feed update, and brings it back whole when a request joins it", async () => {
+    const held = (request: number) => ({ ...permission, agent_id: pushes.items[request].agent_id,
+      permission: { ...permission.permission!, request_id: pushes.items[request].request_id } });
+    const daemon = new FakeDaemon({ sessions: [session], workspaces: [root, worker], inbox: [held(0), held(1)], asks: [pushes] });
+    const { sync } = mount(daemon);
+    await permissionCard(pushes.title);
+    fireEvent.click(within(permissionRows()[0]).getByTestId("row-later"));
+    fireEvent.click(within(screen.getByTestId("later-menu")).getAllByRole("menuitem")[0]);
+    // The sidebar's reconciliation, on what the feed lists.
+    act(() => forgetAnswered(daemon.data.inbox));
+    expect(permissionRows()).toEqual([]);
+    daemon.data.asks = [{ ...pushes, items: [...pushes.items, ask("w1", "req-3", "push", "release → main @ origin", 1, "d-push-default")] }];
+    daemon.data.inbox = [...daemon.data.inbox, { ...held(0), permission: { ...permission.permission!, request_id: "req-3" } }];
+    await act(async () => sync.refresh());
+    const shown = await permissionCard(pushes.title);
+    for (const exact of ["fix/login", "chore/ci", "release"]) expect(shown.textContent).toContain(exact);
+    expect(screen.queryByTestId("inbox-later")).toBeNull();
     sync.stop();
   });
 
@@ -186,6 +225,22 @@ describe("inbox", () => {
     vi.restoreAllMocks();
   });
 
+  it.each([
+    ["provider_switch", "claude → opencode · billed per token: opencode", "has no known reset"],
+    ["provider_switch", "claude → codex", "resets at 9:00am", new Date(2026, 10, 16, 9).getTime() / 1000],
+    ["provider_switch_back", "opencode → claude", "has quota again"],
+  ])("a %s offer's row (%s) says what it costs and why it is offered", async (kind, detail, why, limited_until?: number) => {
+    const offer: InboxItemDTO = { kind, reason: "Switch provider or choose Not now", detail, limited_until,
+agent_id: "sup1", workspace_id: "proj", root_id: "sup1", request_id: "sw1" };
+    const { sync } = mount(new FakeDaemon({ sessions: [session], workspaces: [root, worker], inbox: [offer] }));
+    await waitFor(() => expect(card(kind)).toBeTruthy());
+    const summary = within(card(kind)).getByTestId("row-summary").textContent;
+    expect(summary).toContain(why);
+    expect(summary?.includes("billed per token")).toBe(detail.includes("billed per token"));
+    expect(screen.getByTestId("inbox-waiting").contains(card(kind))).toBe(true);   // a live offer isn't filed as done
+    sync.stop();
+  });
+
   it("shows one limit's card with every session and waiting worker it answers, and sends the workers' answer to all", async () => {
     const route = { method: "POST", path: "/v1/sessions/sup1/provider-switch" };
     const alert: InboxItemDTO = { kind: "provider_switch", reason: "Switch provider or choose Not now for 3 sessions",
@@ -204,7 +259,6 @@ describe("inbox", () => {
     const members = within(row).getByTestId("provider-switch-members");
     for (const id of ["sup1", "sup2", "sup3", "w1", "w2"]) expect(members.textContent).toContain(id);
     /* Each session with its own destination; each worker with what continuing costs, before Continue. */
-    expect(row.textContent).toContain(`switch 3 sessions to ${providerLabel("codex")} and ${providerLabel("antigravity")}, each to its own`);
     const sessions = within(row).getByTestId("provider-switch-sessions").textContent;
     expect(sessions).toContain(`sup2 → ${providerLabel("codex")}`);
     expect(sessions).toContain(`sup3 → ${providerLabel("antigravity")}`);
@@ -394,8 +448,7 @@ describe("inbox", () => {
     const { onOpen } = mount(daemon, daemon.client(), { openUrl });
     await waitFor(() => expect(card("pr_ready")).toBeTruthy());
     // Waits first (what's stopped leads), the notice under From the team.
-    expect(within(screen.getByTestId("inbox-waiting")).getAllByTestId("inbox-row").map((r) => r.dataset.kind)).toEqual(["question", "waiting"]);
-    expect(screen.getByTestId("inbox-own").contains(card("pr_ready"))).toBe(true);
+    expect(within(screen.getByTestId("inbox-waiting")).getAllByTestId("inbox-row").map((r) => r.dataset.kind)).toEqual(["question", "waiting", "pr_ready"]);
     expect(screen.getByTestId("inbox-team").contains(card("org_notice"))).toBe(true);
     // The PR brindle prepared (its checks passed, nothing pushed): one press of Open PR opens it, no review sheet.
     expect(card("pr_ready").textContent).toContain("PR ready");
@@ -417,14 +470,16 @@ describe("inbox", () => {
     expect(openUrl).toHaveBeenCalledWith("https://github.com/example/proj/pull/1");
     expect(onOpen).not.toHaveBeenCalled();
 
-    // A row: what is asked, who (the worker by its branch; the supervisor as such), the session, and the way to
-    // the agent in its session; nothing is answered on a row that only links (no answer box).
+    // A row: what is asked, the session, and the way to the agent in its session, by its link or Enter; nothing
+    // is answered on a row that only links (no answer box).
     const w = openRow("waiting");
-    expect(w.textContent).toContain("Waiting on your input in its terminal");
-    expect(w.textContent).toContain("feat/ls");
+    expect(w.getAttribute("aria-label")).toMatch(/^Answer the /);
     expect(w.textContent).toContain("Ship ls --json");
     expect(within(w).queryByTestId("answer-box")).toBeNull();
-    fireEvent.click(within(w).getByTestId("row-go"));
+    fireEvent.click(within(w).getByTestId("open-session"));
+    expect(onOpen).toHaveBeenLastCalledWith("sup1", REPO, "w1");
+    onOpen.mockClear();
+    fireEvent.keyDown(window, { key: "Enter" });
     expect(onOpen).toHaveBeenLastCalledWith("sup1", REPO, "w1");
     const q = openRow("question");
     expect(within(q).getByTestId("row-summary").querySelector('[data-avatar="brindle"]')).toBeTruthy();
@@ -441,7 +496,7 @@ describe("inbox", () => {
     await waitFor(() => expect(card("org_notice")).toBeNull());
   });
 
-  it("Open PR when gh can't open the PR: no PR exists, so the card stays and offers the compare page; a PR opened elsewhere notifies with its number, title and link", async () => {
+  it("keeps the compare page available when gh fails and links GitHub review notifications to the PR", async () => {
     const daemon = new FakeDaemon({ repos: [{ repo_root: REPO, name: "proj" }], sessions: [session], workspaces: [root], inbox: [prReady] });
     daemon.readyForPr("sup1");
     const client = daemon.client(), openUrl = vi.fn(async () => {});
@@ -457,12 +512,13 @@ describe("inbox", () => {
     fireEvent.click(within(card("pr_ready")).getByRole("button", { name: "Open on GitHub" }));
     expect(openUrl).toHaveBeenCalledWith(compare);
 
-    // The OS notification for an opened PR carries which one, its link and its session.
-    const notes: string[] = [];
-    const stop = watchInbox(store, { notify: (title, body, link, session) => notes.push(`${title}|${body}|${link}|${session}`), count: () => undefined });
+    const notes: unknown[] = [];
+    const stop = watchInbox(store, { notify: (_, _body, link, session) => notes.push({ link, session }), count: () => undefined });
     act(() => store.dispatch({ type: "snapshot", workspaces: [], inbox: [prReady] }));
     act(() => store.dispatch({ type: "snapshot", workspaces: [], inbox: [prReady, prOpened] }));
-    expect(notes).toEqual(["Pull request|sup1: PR opened: #408 Ship ls --json · https://github.com/o/r/pull/408|https://github.com/o/r/pull/408|sup1"]);
+    expect(notes).toHaveLength(0);
+    act(() => store.dispatch({ type: "snapshot", workspaces: [], inbox: [{ ...prOpened, kind: "github_review" }] }));
+    expect(notes).toEqual([{ link: prOpened.url, session: prOpened.root_id }]);
     stop();
 
     // The real sink: the link rides in the notification, and the Open on GitHub action opens it in the browser.
@@ -498,6 +554,38 @@ describe("inbox", () => {
     expect(toasts).toHaveLength(2);
   });
 
+  it("expands the document grid in newest-first order", async () => {
+    const visuals: InboxItemDTO[] = Array.from({ length: 10 }, (_, i) => ({
+      kind: "visual", agent_id: "sup1", root_id: "sup1", workspace_id: "proj", visual_id: `v_${i}`,
+      reason: "visual is ready", detail: `Design ${i}`, created_at: i + 1,
+    }));
+    const daemon = new FakeDaemon({ repos: [{ repo_root: REPO, name: "proj" }], sessions: [session], workspaces: [root], inbox: visuals });
+    mount(daemon);
+    const docs = await screen.findByRole("region", { name: "Docs to review" });
+    expect(within(docs).getAllByTestId("inbox-row").map((node) => node.textContent?.match(/Design \d+/)?.[0]))
+      .toEqual(["Design 9", "Design 8", "Design 7", "Design 6", "Design 5", "Design 4", "Design 3", "Design 2"]);
+    fireEvent.click(within(docs).getByRole("button", { name: "Show all 10" }));
+    expect(within(docs).getAllByTestId("inbox-row")).toHaveLength(10);
+  });
+
+  it("keeps completed work folded under Done today", async () => {
+    const daemon = new FakeDaemon({ repos: [{ repo_root: REPO, name: "proj" }], sessions: [session], workspaces: [root], inbox: [prOpened] });
+    mount(daemon);
+    const done = await screen.findByTestId<HTMLDetailsElement>("done-today");
+    expect(done.open).toBe(false);
+    expect(within(done).getByTestId("inbox-row").dataset.kind).toBe("pr_opened");
+    fireEvent.click(within(done).getByText("Done today"));
+    expect(done.open).toBe(true);
+  });
+
+  it("places a paused session ahead of a grouped permission", async () => {
+    const paused = { ...question, kind: "paused", reason: "paused", detail: "Session paused" };
+    const daemon = new FakeDaemon({ sessions: [session], workspaces: [root, worker], inbox: [paused, permission], asks: [pushes] });
+    mount(daemon);
+    await waitFor(() => expect(permissionRows()).toHaveLength(1));
+    expect(card("paused").compareDocumentPosition(permissionRows()[0]) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  });
+
   it("visual ready card opens the reader and dismisses independently on a read refresh", async () => {
     const visualItem: InboxItemDTO = { kind: "visual", agent_id: "sup1", root_id: "sup1", workspace_id: "proj", visual_id: "v_8f2c", reason: "visual is ready", detail: "Flow A" };
     const visualB = { ...visualItem, visual_id: "v_b", detail: "Flow B" };
@@ -505,12 +593,11 @@ describe("inbox", () => {
     const daemon = new FakeDaemon({ repos: [{ repo_root: REPO, name: "proj" }], sessions: [session], workspaces: [root, worker], inbox: [decision, visualItem, visualB, question] });
     const { sync, onOpen } = mount(daemon);
     await waitFor(() => expect(card("visual")).toBeTruthy());
-    const flowA = screen.getByText("Flow A").closest<HTMLElement>("[data-testid=inbox-row]")!;
-    // A visual opens its reader, never its session.
-    expect(within(flowA).queryByTestId("open-session")).toBeNull();
-    expect(within(within(flowA).getByTestId("row-summary")).queryByRole("button")).toBeNull();
-    expandRow(flowA);
-    fireEvent.click(await within(flowA).findByRole("button", { name: "Open visual" }));
+    const docs = screen.getByRole("region", { name: "Docs to review" });
+    expect(within(docs).queryByText("Pick a flow")).toBeNull();
+    const flowA = within(docs).getByRole<HTMLButtonElement>("button", { name: /Flow A/ });
+    await waitFor(() => expect(flowA.disabled).toBe(false));
+    fireEvent.click(flowA);
     expect(onOpen).toHaveBeenLastCalledWith("sup1", REPO, "sup1", { kind: "visual", id: "v_8f2c" });
     await act(async () => {
       // While the reader was open, its notice was read and the decision was answered.
@@ -655,7 +742,7 @@ describe("inbox", () => {
       } })
       : client;
     const { onOpen } = mount(daemon, actionClient);
-    await screen.findByText("This looks big: plan it first?");
+    await opened("plan_offer");
     const body = within(openRow("plan_offer")).getByTestId("card-detail");
     for (const value of [context.session_name, context.goal, context.detail, ...context.milestones.map((m) => m.title), ...context.reasons]) {
       expect(body.textContent).toContain(value);
@@ -722,7 +809,7 @@ describe("inbox", () => {
     // A lapsed sign-in: Sign in starts that provider CLI's own login on the engine (Codex, as the engine's route
     // and the worker's record say).
     const signIn = await opened("credentials");
-    expect(signIn.textContent).toContain("Codex needs a sign-in");
+    expect(signIn.getAttribute("aria-label")).toContain("Codex");
     expect(within(signIn).queryByRole("button", { name: "Sign in to Claude" })).toBeNull();
     fireEvent.click(within(signIn).getByRole("button", { name: "Sign in to Codex" }));
     await waitFor(() => expect(daemon.actions.map((a) => a.kind)).toEqual(["login codex"]));
@@ -733,6 +820,39 @@ describe("inbox", () => {
     fireEvent.click(within(cloud).getByRole("button", { name: "Sign in to brindle" }));
     await waitFor(() => expect(posts(daemon).map((r) => r.path)).toContain("/account/login"));
     await waitFor(() => expect(within(cloud).getByTestId("cloud-login").textContent).toContain("Signed in again"));
+  });
+
+  it("offers a key's replacement, not a sign-in, and checks a sign-in for its own agent", async () => {
+    const key = (action: NonNullable<InboxItemDTO["preflight"]>["action"], id: string): InboxItemDTO => ({
+      kind: "credentials", reason: "credentials need attention", agent_id: id, workspace_id: "proj/feat-ls", root_id: "sup1", action: null,
+      preflight: { kind: "key", id: "key.ANTHROPIC_API_KEY", provider: "claude", title: `Replace ANTHROPIC_API_KEY for ${id}`, detail: `Set in ${id}.`, action },
+    });
+    const daemon = new FakeDaemon({ repos: [{ repo_root: REPO, name: "proj" }], sessions: [session], workspaces: [root, worker], inbox: [key(null, "w1")] });
+    const { unmount } = mount(daemon);
+    const own = await opened("credentials");
+    expect(own.textContent).toContain("Set in w1.");
+    expect(within(own).queryByRole("button", { name: /Sign in/ })).toBeNull();
+    // The profile's own key wins over a stored one: no field that would save one in vain.
+    expect(within(own).queryByLabelText("ANTHROPIC_API_KEY value")).toBeNull();
+    unmount();
+
+    daemon.data.inbox = [key({ name: "set_key", method: "PUT", path: "/v1/keys/ANTHROPIC_API_KEY", body: {} }, "w1")];
+    const stored = mount(daemon);
+    await waitFor(() => expect(within(openRow("credentials")).getByLabelText("ANTHROPIC_API_KEY value")).toBeTruthy());
+    stored.unmount();
+
+    const body = { repo: REPO, profile: "developer", agent: "w1" };
+    daemon.data.inbox = [{ ...key(null, "w1"), action: { method: "POST", path: "/v1/providers/claude/login" },
+      preflight: { kind: "signin", id: "claude.signin", provider: "claude", title: "Sign in again", detail: "", action: { name: "login", method: "POST", path: "/v1/providers/claude/login", body } } }];
+    mount(daemon);
+    const row = await opened("credentials");
+    const signIn = within(row).getByRole("button", { name: "Sign in to Claude" });
+    vi.useFakeTimers();
+    onTestFinished(() => { vi.useRealTimers(); });
+    await act(async () => { fireEvent.click(signIn); await vi.advanceTimersByTimeAsync(3000); });
+    await act(async () => { await vi.advanceTimersByTimeAsync(3000); });
+    expect(posts(daemon).find((r) => r.path === "/providers/claude/preflight")?.body).toEqual(body);
+    expect(posts(daemon).find((r) => r.path === "/providers/claude/login")?.body).toEqual(body);
   });
 
   it("accepts or declines proposed checks, on the card, at once; a refusal comes back as one line on the card", async () => {
@@ -750,7 +870,7 @@ describe("inbox", () => {
     await waitFor(() => expect(within(card("proposed_checks")).getByRole("alert").textContent).toContain("no agent sup1"));
     // A branch to review only goes to the session.
     expect(within(card("review")).queryByRole("button", { name: /Request review|Merge/ })).toBeNull();
-    fireEvent.click(within(openRow("review")).getByTestId("row-go"));
+    fireEvent.click(within(openRow("review")).getByTestId("open-session"));
     expect(onOpen).toHaveBeenLastCalledWith("sup1", REPO, "w1");
   });
 
@@ -762,7 +882,6 @@ describe("inbox", () => {
     daemon.fixFails = true;
     mount(daemon);
     const setup = await opened("setup");
-    expect(setup.textContent).toContain("brindle on this computer");
     expect(setup.textContent).toContain("Codex's trust of brindle's permission hook was removed");
     expect(setup.textContent).toContain("Fix makes Codex trust brindle's permission hook again");
     // Inline repair and dismissal; setup has no session to open.
@@ -791,28 +910,27 @@ describe("inbox", () => {
     expect(posts(daemon).map((r) => r.path)).toEqual(["/setup/codex-hook", "/setup/codex-hook"]);
   });
 
-  it("one permission card per source: a held request (Deny, Allow once, Allow ▾, details collapsed) and an agent-window prompt (a way to the window), under a one-line stall banner", async () => {
+  it("one permission row per source: a held request (Allow once, Deny, Allow ▾, details collapsed, answered by key) and an agent-window prompt (a way to the window)", async () => {
     const daemon = new FakeDaemon({ repos: [{ repo_root: REPO, name: "proj" }], sessions: [session], workspaces: [root, worker], inbox: [permission, permissionInTerminal], asks: [pushes] });
     const { onOpen } = mount(daemon);
-    const held = await screen.findByRole("article", { name: "Allow pushes into main?" });
-    const cards = screen.getAllByTestId("permission-card");
-    expect(cards.map((c) => c.dataset.source)).toEqual(["hook", "window"]);
-
-    // The banner is one line with no actions of its own but the way to the first card.
-    const stall = screen.getByTestId("stall-notice");
-    expect(within(stall).getAllByRole("button").map((b) => b.textContent)).toEqual(["Review all"]);
-    // The held card: why it reached the person, the three actions, and the requests under collapsed details.
-    expect(within(held).getAllByRole("button").filter((b) => ["Deny", "Allow once", "Allow"].includes(b.textContent ?? "")).map((b) => b.textContent)).toEqual(["Deny", "Allow once", "Allow"]);
-    expect(held.querySelector("details")!.open).toBe(false);
-
     // The prompt only the agent's window can take: no decision, the way to that window instead.
-    const prompt = cards[1];
+    await permissionCard(pushes.title);
+    expect(permissionRows()).toHaveLength(2);
+    const other = permissionRows().findIndex((r) => r.getAttribute("aria-label") !== pushes.title);
+    const prompt = await permissionCard(other);
+    expect(prompt.dataset.source).toBe("window");
     expect(within(prompt).queryByRole("group", { name: "Decision" })).toBeNull();
     // The way to the window comes with the agent's session, which the store syncs on its own.
     fireEvent.click(await within(prompt).findByRole("button", { name: /^Open / }));
     expect(onOpen).toHaveBeenLastCalledWith("sup1", REPO, "sup1");
 
-    fireEvent.click(within(held).getByRole("button", { name: "Allow once" }));
+    // The held row: the three actions, and the requests under collapsed details.
+    const held = await permissionCard(pushes.title);
+    expect(held.dataset.source).toBe("hook");
+    expect([...held.querySelectorAll<HTMLElement>("[data-answer-key]")].map((b) => b.dataset.answerKey)).toEqual(["1", "2", "3"]);
+    expect(held.querySelector("details")!.open).toBe(false);
+
+    fireEvent.keyDown(held, { key: "1" });
     await waitFor(() => expect(posts(daemon).find((r) => r.path === "/permissions/asks/decide")?.body).toEqual({ key: pushes.key, scope: "general", mode: "once" }));
   });
 
@@ -827,8 +945,8 @@ describe("inbox", () => {
     const client = daemon.client();
     vi.spyOn(client, "decidePermissionAsks").mockRejectedValue(new Error("nothing in this scope can be approved: pushes outside this scope"));
     mount(daemon, client);
-    const held = await screen.findByRole("article", { name: bare.title });
-    expect(within(within(held).getByRole("group", { name: "Decision" })).getAllByRole("button").map((b) => b.textContent)).toEqual(["Deny", "Allow once"]);
+    const held = await permissionCard(bare.title);
+    expect(within(within(held).getByRole("group", { name: "Decision" })).getAllByRole("button").map((b) => b.dataset.answerKey)).toEqual(["1", "2"]);
     expect(within(held).getByText(reason)).toBeTruthy();
     fireEvent.click(within(held).getByRole("button", { name: "Allow once" }));
     const refusal = await screen.findByRole("alert");
@@ -844,8 +962,8 @@ describe("inbox", () => {
     const unchecked: AskGroupDTO = { ...pushes, key: "k-unchecked", title: "Allow this unchecked command?", modes: ["once", "deny"], rule, items: pushes.items.map((a) => ({ ...a, rule, reason })) };
     const daemon = new FakeDaemon({ repos: [{ repo_root: REPO, name: "proj" }], sessions: [session], workspaces: [root, worker], inbox: [permission], asks: [unchecked] });
     const { onOpenRule } = mount(daemon);
-    const held = await screen.findByRole("article", { name: "Allow this unchecked command?" });
-    expect(within(held).getAllByRole("button").filter((b) => ["Deny", "Allow once", "Allow"].includes(b.textContent ?? "")).map((b) => b.textContent)).toEqual(["Deny", "Allow once"]);
+    const held = await permissionCard("Allow this unchecked command?");
+    expect([...held.querySelectorAll<HTMLElement>("[data-answer-key]")].map((b) => b.dataset.answerKey)).toEqual(["1", "2"]);
     fireEvent.click(within(held).getByRole("button", { name: "Stop asking for these…" }));
     expect(within(held).queryByRole("button", { name: /rule/ })).toBeNull();
     expect(onOpenRule).toHaveBeenCalledWith("unchecked-commands");
@@ -854,31 +972,30 @@ describe("inbox", () => {
   it("a worker's own prompt the engine read: its sentence is the headline, why included, and Allow answers exactly that request", async () => {
     const daemon = new FakeDaemon({ repos: [{ repo_root: REPO, name: "proj" }], sessions: [session], workspaces: [root, worker], inbox: [paneEscalation] });
     mount(daemon);
-    const card = await screen.findByTestId("permission-card");
-    const headline = card.querySelector("h3")!;
+    const card = await permissionCard();
     // The engine's sentence, its reason and sandbox context with it, not a bare "wants to run <command>".
-    expect(headline.textContent).toContain(paneEscalation.permission!.wording);
-    expect(headline.querySelector("code")).toBeNull();
-    fireEvent.click(within(within(card).getByRole("group", { name: "Decision" })).getByRole("button", { name: "Allow once" }));
+    expect(permissionRows()[0].getAttribute("aria-label")).toContain(paneEscalation.permission!.wording);
+    card.focus();
+    fireEvent.keyDown(card, { key: "1" });
     await waitFor(() => expect(daemon.permissionAnswers).toEqual([{ agent: "w1", request: "pane-0123456789abcdef", choice: "allow_once" }]));
   });
 
   it("a hold with no group: the request is in the headline, Allow never saves a grant by itself, and a refusal shows on the card", async () => {
     const daemon = new FakeDaemon({ repos: [{ repo_root: REPO, name: "proj" }], sessions: [session], workspaces: [root, worker], inbox: [permission, permissionInTerminal] });
     mount(daemon);
-    const cards = await screen.findAllByTestId("permission-card");
-    expect(cards.map((c) => c.dataset.source)).toEqual(["hook", "window"]);
-    // Both requests are named with Details closed.
-    expect(cards[0].querySelector("h3")!.textContent).toContain("npx playwright install chromium");
-    expect(cards[1].querySelector("h3")!.textContent).toContain("uv run alembic upgrade head");
+    await waitFor(() => expect(permissionRows()).toHaveLength(2));
+    // Both requests are named with their rows closed.
+    for (const command of ["npx playwright install chromium", "uv run alembic upgrade head"])
+      expect(permissionRows().some((r) => r.textContent?.includes(command))).toBe(true);
+    const held = await permissionCard(permissionRows().findIndex((r) => r.textContent?.includes("playwright")));
     // Allow only opens the menu: no choice is sent, least of all Allow always.
-    fireEvent.click(within(cards[0]).getByRole("button", { name: "Allow" }));
-    expect(within(cards[0]).getByRole("menuitem", { name: /Allow always/ })).toBeTruthy();
+    fireEvent.click(within(held).getByRole("button", { name: "Allow" }));
+    expect(within(held).getByRole("menuitem", { name: /Allow always/ })).toBeTruthy();
     expect(posts(daemon)).toEqual([]);
     // The engine refuses (the request is gone): its reason is on the card.
     daemon.data.inbox = [];
-    fireEvent.click(within(cards[0]).getByRole("button", { name: "Deny" }));
-    await waitFor(() => expect(within(cards[0]).getByRole("alert")).toBeTruthy());
+    fireEvent.click(within(held).getByRole("button", { name: "Deny" }));
+    await waitFor(() => expect(within(held).getByRole("alert")).toBeTruthy());
   });
 
   it("a decision out blocks a second one from the menu's duration button", async () => {
@@ -887,7 +1004,7 @@ describe("inbox", () => {
     let settle!: (got: AskDecisionDTO) => void;
     const decide = vi.spyOn(client, "decidePermissionAsks").mockImplementation(() => new Promise<AskDecisionDTO>((resolve) => (settle = resolve)));
     mount(daemon, client);
-    const item = await screen.findByRole("article", { name: "Allow pushes into main?" });
+    const item = await permissionCard(pushes.title);
     fireEvent.click(within(item).getByRole("button", { name: "More ways to allow" }));
     fireEvent.click(within(item).getByRole("menuitem", { name: /^For 30 minutes/ }));
     const submit = within(item).getByRole("button", { name: /^Allow for 30 minutes/ });
@@ -912,7 +1029,7 @@ describe("inbox", () => {
     };
     const daemon = new FakeDaemon({ repos: [{ repo_root: REPO, name: "proj" }], sessions: [session], workspaces: [root, worker], inbox: [permission], asks: [install] });
     mount(daemon);
-    const item = await screen.findByRole("article", { name: "Allow npm install?" });
+    const item = await permissionCard("Allow npm install?");
     expect(within(item).getByTestId("permission-chip")).toBeTruthy();
     fireEvent.click(within(item).getByRole("button", { name: "More ways to allow" }));
     fireEvent.click(within(item).getByRole("menuitem", { name: /^Always for / }));
@@ -934,7 +1051,7 @@ describe("inbox", () => {
     const daemon = new FakeDaemon({ repos: [{ repo_root: REPO, name: "proj" }], sessions: [session], workspaces: [root, worker], inbox: [permission, blocked], asks: [commits] });
     daemon.data.policy.org_controls = [org, { name: "Acme", what: "package installs", decision: "deny", reason: "installs go through platform review" }];
     const { sync } = mount(daemon);
-    const item = await screen.findByRole("article", { name: "Allow local git changes?" });
+    const item = await permissionCard("Allow local git changes?");
     const why = within(item).getByTestId("org-why");
     expect([why.dataset.org, why.dataset.reason, why.dataset.setting]).toEqual(["Acme", "commits are audited", "ask"]);
     // Offered: what the org allows (no lasting save), and no way into the member's own rules.
@@ -960,7 +1077,7 @@ describe("inbox", () => {
     const standalone = { ...worker.agents![0], id: "review", parent_id: null };
     mount(new FakeDaemon({ repos: [{ repo_root: REPO, name: "proj" }], sessions: [session],
       workspaces: [{ ...root, agents: [starting, standalone] }, worker] }));
-    await waitFor(() => expect(screen.getByTestId("all-clear").textContent?.match(/\d+/g)).toEqual(["2", "1"]));
+    await waitFor(() => expect(screen.getByTestId("all-clear").textContent?.match(/\d+/g)).toEqual(["1"]));
   });
 
   it("shows a failed load with a retry that fetches again, and all clear when nothing waits", async () => {

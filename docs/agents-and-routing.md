@@ -78,9 +78,27 @@ This flag is independent of task size: it makes `dev.claude-fable` eligible
 within the task's routing tier without changing its weight. For example,
 `assign(weight="advanced", design_heavy=true, task="Design the shared interfaces")`
 can use Fable; an unmarked advanced task skips it and tries `dev.claude-opus`
-next in the default list. Hosted learning cannot choose Fable for unmarked
-tasks, including tasks without a weight. Explicit agent and milestone profile
-choices still win. Queued assignments retain the profile selected at assignment.
+next in the default list when there is no standing choice for Fable.
+
+Type “Use Fable” in Brindle app chat to authorize Fable for that session,
+under the current company identity. It can be one clause of a sentence (“fix
+the login bug, use Fable”). To keep it for the repo's later sessions too, ask
+outright: “Always use Fable”, “Use Fable from now on” or “Use Fable in every
+session”, which also covers repos already attached to the session. Anything
+that limits it (“for this task”, “just this once”) keeps it to the session.
+In a signed-out local setup, choices apply only while signed out. The
+supervisor can see standing choices in `list_agent_profiles` and select the
+model directly.
+A directive with a condition (“use Fable if the tests fail”) or one about
+the model (“Review this patch with Fable”) grants nothing. A sentence that
+names a model and has a negation or withdrawal word withdraws it, even as a
+question (“why didn't you use Fable?”), apart from a double negation (“don't
+stop using Fable”).
+Weight routing and hosted learning can also consider Fable for heavy and
+advanced jobs under the repo's routing and policy rules. Type “Stop using
+Fable” to withdraw the choice for this session and the repo, or “Use the
+defaults” to clear them all. Queued assignments retain the profile selected
+at assignment.
 
 ## Profiles (custom agents)
 
@@ -205,6 +223,12 @@ With a plan that includes hosted learning (brindle Pro and Team), brindle can
 choose among the candidates in a kind's `routing` list instead of always taking
 the first. That means **the profile used for a kind of work can differ from the
 default**; the reply to the supervisor says `learning picked it` when it did.
+
+When the hosted learner advertises support for model signals, brindle can send
+the provider and public model ID for the agent that ran and for each routing
+candidate with a configured model. Model IDs that brindle cannot map to a
+public catalog ID in the learner's accepted format are reported as `other`.
+Task text, paths and branch names stay on your machine.
 
 Your choices are never overridden. To keep a choice fixed:
 

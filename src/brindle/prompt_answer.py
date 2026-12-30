@@ -287,6 +287,20 @@ class QuestionMenu:
         return hashlib.sha256(data.encode()).hexdigest()[:16]
 
 
+def menu_question_text(lines: list[str]) -> str:
+    """The contiguous question above a menu, including lines wrapped by the CLI."""
+    question: list[str] = []
+    for line in reversed(lines):
+        if not line.strip():
+            if question:
+                break
+            continue
+        if MENU_HEADER.match(line):
+            break
+        question.insert(0, line.strip())
+    return " ".join(question)
+
+
 def question_menu(screen: str) -> QuestionMenu | None:
     """Claude's AskUserQuestion menu at the bottom of ``screen``: its question
     and its choices as (number, label), without Claude's "Type something." and
@@ -313,20 +327,12 @@ def question_menu(screen: str) -> QuestionMenu | None:
         return None
     if any(MENU_CHECKBOX.match(label) for _, label in options):
         return None
-    question: list[str] = []
-    for line in reversed(lines[:i]):
-        if not line.strip():
-            if question:
-                break
-            continue
-        if MENU_HEADER.match(line):
-            break
-        question.insert(0, line.strip())
+    question = menu_question_text(lines[:i])
     choices = [(n, label) for n, label in options if not MENU_EXTRA.match(label)]
     if not question or not choices:
         return None
     other = next((n for n, label in options if MENU_OTHER.match(label)), None)
-    return QuestionMenu(" ".join(question), choices, other)
+    return QuestionMenu(question, choices, other)
 
 
 def _past_brief(screen: str, brief: str) -> str:

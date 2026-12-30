@@ -34,7 +34,7 @@ export function inboxPlace(client: DaemonClient, account: string | null, session
   const key = JSON.stringify([account, session]);
   let place = scopes.get(key);
   if (!place) {
-    place = { id: ++placeId, tab: "all", after: [], scroll: 0, teamExpanded: false, threadsExpanded: false };
+    place = { id: ++placeId, tab: "all", after: [], scroll: 0, teamExpanded: true, threadsExpanded: false };
     scopes.set(key, place);
   }
   return place;

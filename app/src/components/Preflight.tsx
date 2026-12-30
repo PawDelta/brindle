@@ -201,7 +201,8 @@ export function Preflight({ preflight, onRefresh, onLaunch, launchLabel = "Start
                     onDone={() => void client.preflight(provider, repo, item.action?.body).then(onRefresh).catch(() => undefined)}
                   />
                 )}
-                {item.kind === "key" && <KeyField item={item} provider={provider} onDone={refresh} />}
+                {/* A key set in a profile or the environment is changed there: its detail says where. */}
+                {item.kind === "key" && item.key_name && <KeyField item={item} provider={provider} onDone={refresh} />}
                 {item.kind === "trust" && <Settle item={item} provider={provider} onDone={onRefresh} label="Trust this folder" repo={repo} />}
                 {/* Settled outside the card (installed, turned back on): asked again, it reads done. */}
                 {(item.kind === "setup" || item.kind === "off") && (

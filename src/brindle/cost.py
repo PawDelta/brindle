@@ -19,10 +19,11 @@ import json
 import os
 import time
 from dataclasses import dataclass, field
+from statistics import median
 
 from brindle import paths, pricing
 from brindle.db import DB, HistoryEntry
-from brindle.history import tokens_total
+from brindle.history import _duration, tokens_total
 from brindle.pricing import Price
 from brindle.usage import format_tokens
 
@@ -255,6 +256,8 @@ class ProfileStats:
     rounds: int = 0                                            # review rounds over the finished tasks
     merged_spend: Bucket = field(default_factory=Bucket)       # the merged workers' own rows
     merged_counted: int = 0                                    # merged branches with spend rows
+    report_seconds: list[float] = field(default_factory=list)  # assigned to first report
+    merge_seconds: list[float] = field(default_factory=list)   # assigned to merged
 
     @property
     def merge_rate(self) -> float | None:
@@ -292,11 +295,29 @@ def profile_stats(db: DB, repo_root: str | None, since: float) -> dict[tuple[str
             key = (paths.key(p.row.repo_root), p.row.agent_id)
             if key in agents:
                 spend.setdefault(key, Bucket()).add(p.dollars, p.tokens, p.free)
+    reported: dict[tuple[str, str | None], float] = {}   # first worker_result, by worker
+    branches: dict[tuple[str, str | None], str] = {}     # each worker's branch
+    for r in reversed(db.list_history(repo_root, "worker_result", ALL_ROWS)):   # oldest first
+        key = (paths.key(r.repo_root), r.agent_id)
+        reported.setdefault(key, r.ts)
+        if r.branch:
+            branches.setdefault(key, r.branch)
+    # A merge's row records who merged (usually the supervisor), so it is found by the branch.
+    landed: dict[tuple[str, str | None], list[float]] = {}
+    for r in reversed(db.list_history(repo_root, "merge", ALL_ROWS)):
+        landed.setdefault((paths.key(r.repo_root), r.branch), []).append(r.ts)
     out: dict[tuple[str, str], ProfileStats] = {}
     for d in decisions:
         s = out.setdefault((d.profile, d.weight or "-"), ProfileStats())
         s.finished += 1
         s.rounds += d.review_rounds
+        key = (paths.key(d.repo_root), d.agent_id)
+        if d.agent_id and key in reported:
+            s.report_seconds.append(max(0.0, reported[key] - d.ts))
+        if d.outcome == "merged" and key in branches:   # a branch name can be reused: the first merge since
+            merged_at = next((t for t in landed.get((key[0], branches[key]), []) if t >= d.ts), None)
+            if merged_at is not None:
+                s.merge_seconds.append(merged_at - d.ts)
         if d.outcome == "merged":
             s.merged += 1
             b = spend.get((paths.key(d.repo_root), d.agent_id))
@@ -523,7 +544,11 @@ def describe_stats(stats: dict[tuple[str, str], ProfileStats]) -> list[str]:
             cost_text += " per merged branch"
         lines.append(f"  {profile + ' / ' + weight:<28} {s.finished} finished, "
                      + (f"{round(100 * rate)}% merged" if rate is not None else "no merge rate")
-                     + f", {rounds:.1f} review rounds avg, {cost_text}")
+                     + f", {rounds:.1f} review rounds avg, {cost_text}"
+                     + "".join(f", {_duration(median(seconds))} {label} (median)"
+                               for seconds, label in ((s.report_seconds, "to first report"),
+                                                      (s.merge_seconds, "to merge"))
+                               if seconds))
     return lines
 
 
