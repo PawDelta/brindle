@@ -39,6 +39,9 @@
 .share-panel .hint{font-size:12px;line-height:1.5;color:var(--ink-3);margin:6px 0 0;max-width:none}
 .share-panel .msg{display:flex;align-items:center;gap:8px;min-height:32px;font-size:12px;color:var(--ink-3);margin-top:6px}
 .share-panel .msg.bad>span{color:var(--fail)}
+/* View only, under its row, lined up with the name. */
+.share-panel .msg.view-only{margin:0;padding:0 14px 4px 46px;color:var(--ink)}
+.share-panel .menu .msg.view-only{padding:0 8px 4px}
 .share-panel .menu{background:var(--canvas-2);border:1px solid var(--line-strong);border-radius:8px;box-shadow:0 16px 36px -16px var(--share-shade);padding:4px;width:196px;margin:6px 0 2px auto}
 .share-panel .mi{display:flex;align-items:center;justify-content:space-between;width:100%;height:28px;padding:0 8px;border-radius:4px;color:var(--ink);text-align:left}
 .share-panel .mi:hover,.share-panel .mi[aria-checked=true]{background:var(--surface-2)}

@@ -6,6 +6,7 @@ import { GitLocationsRow } from "./GitLocationsRow";
 import { OutsideAgents } from "./OutsideAgents";
 import { PROVIDER_UPDATE_CHOICES } from "./ProviderUpdatesSetting";
 import { DiskPolicyRow, type DiskUpdate } from "./DiskPolicyRow";
+import { OrgInvite } from "./OrgInvite";
 
 const ROWS: { id: OrgSettingName; name: string; help: string }[] = [
   { id: "share", name: "Sharing", help: "Whether plans can be shared with people, teams and everyone here. People choose who, plan by plan." },
@@ -86,7 +87,7 @@ function display(state: OrgSettings, id: OrgSettingName) {
   return fixed(state, id) ? value : `Starts ${value.toLowerCase()}`;
 }
 
-export function Organization({ client, adminOrgId }: { client: Pick<DaemonClient, "orgSettings" | "setOrgSetting"> & Partial<Pick<DaemonClient, "chatPeople">>; adminOrgId?: string }) {
+export function Organization({ client, adminOrgId }: { client: Pick<DaemonClient, "orgSettings" | "setOrgSetting"> & Partial<Pick<DaemonClient, "chatPeople" | "inviteOrgMember">>; adminOrgId?: string }) {
   const [state, setState] = useState<OrgSettings | null>(null);
   const [editing, setEditing] = useState<OrgSettingName | typeof DISK_POLICY | typeof GIT_LOCATIONS | null>(null);
   const [selected, setSelected] = useState("off");
@@ -201,6 +202,8 @@ export function Organization({ client, adminOrgId }: { client: Pick<DaemonClient
   };
 
   return <section className="flex flex-col gap-s2" aria-label="Organization settings">
+    {state && adminOrgId === state.org_id && client.inviteOrgMember && <OrgInvite
+      key={JSON.stringify([state.org_id, state.actor_sub])} client={client} org={state} />}
     <header className="flex flex-wrap items-baseline gap-x-s2 gap-y-0.5"><h2 className={h2}>Organization policy</h2><span className="text-xs text-ink-3">What everyone gets, as members read it. Change one setting at a time.</span></header>
     {state && Object.keys(state.policy.groups).length > 0 && <label className="flex items-baseline gap-s2 text-sm">Settings for<select className={field} aria-label="Settings for" value={scope} disabled={busy} onChange={e => { setScope(e.target.value); setEditing(null); setError(null); }}><option value="">Organization</option>{Object.keys(state.policy.groups).map(group => <option key={group} value={group}>{group}</option>)}</select></label>}
     {state && !state.can_edit_org && !scope && <p className="px-s2 text-xs text-ink-3">Organization-wide settings require Enterprise. On Team, admins can change their groups' settings.</p>}
