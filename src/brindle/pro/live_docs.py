@@ -228,7 +228,12 @@ def _frozen_version(db: DB, doc_id: str, frozen: Any, review: dict | None = None
                     writers.append(who)
     sign_offs = [s for s in review.get("sign_offs") or []
                  if isinstance(s, dict) and isinstance(s.get("sub"), str) and s.get("rev") == rev]
-    return {"id": rev, "approvalNumber": number, "writers": writers, "signOffs": [s["sub"] for s in sign_offs],
+    # The version this copy holds at that revision, by its own number: what a press here would act on.
+    held = None if plan_id is None else db.conn.execute(
+        "SELECT MAX(v.version) FROM plan_versions v LEFT JOIN plan_shares s ON s.plan_id=v.plan_id"
+        " LEFT JOIN plan_share_revs m ON m.plan_id=v.plan_id AND m.doc_id=s.doc_id AND m.local_rev=v.rev"
+        " WHERE v.plan_id=? AND (v.library_rev=? OR m.remote_rev=?)", (plan_id, rev, rev)).fetchone()[0]
+    return {"id": rev, "approvalNumber": number, "localVersion": held, "writers": writers, "signOffs": [s["sub"] for s in sign_offs],
             "optionalSignOffs": [s["sub"] for s in sign_offs if s.get("optional") is True],
             "snapshot": _b64(SharedDoc.new(sections).export_snapshot())}
 

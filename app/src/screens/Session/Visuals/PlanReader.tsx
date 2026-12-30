@@ -1777,9 +1777,10 @@ function DesignDocBody({ source, author, teammate: receivedTeammate, plan: recei
   const unsentBlocks = unsent && !!step && step !== "ask";
   const approving = step === "approve" || step === "approve-build";
   const gateShut = !!gate && gate.state !== "ready" && gate.state !== "closed";
-  // The text and number on screen are the live freeze's, the press is for the version read here: one or
-  // the other is behind until both name the same version.
-  const behind = !draftOnScreen && !!frozen && frozen.approvalNumber !== latestVersion;
+  // The text on screen is the live freeze's, the press is for the version read here: one or the other is
+  // behind until the freeze is the revision that version holds. The Library may number it differently.
+  const behind = !draftOnScreen && !!frozen
+    && (frozen.localVersion !== undefined ? frozen.localVersion : frozen.approvalNumber) !== latestVersion;
   const stepSentence = unsentBlocks ? `Send what you wrote back, or resolve it, before ${step === "approve" ? "approving" : "building"}.`
     : step === "ask" ? "Ask for approval when the draft is ready."
     : step && gateShut ? gateWhy || summary

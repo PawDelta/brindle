@@ -109,11 +109,11 @@ it.each([true, false])("shows the frozen approval number with a local version li
   expect(screen.getByTestId("signoff-Maya")).toBeTruthy();
   // The press would approve the Version 6 read here, not the Version 4 on screen.
   expect((screen.getByTestId("plan-approve-build") as HTMLButtonElement).disabled).toBe(true);
-  await act(async () => daemon.setLiveState(plan.id, { version: { ...version, approvalNumber: 6 } }));
+  await act(async () => daemon.setLiveState(plan.id, { version: { ...version, localVersion: 6 } }));
   await settle();
   expect((screen.getByTestId("plan-approve-build") as HTMLButtonElement).disabled).toBe(false);
   // A newer freeze may arrive before the local plan refresh.
-  await act(async () => daemon.setLiveState(plan.id, { version: { ...version, id: 8, approvalNumber: 7 } }));
+  await act(async () => daemon.setLiveState(plan.id, { version: { ...version, id: 8, approvalNumber: 7, localVersion: null } }));
   await settle();
   expect(screen.getByTestId("doc-version").dataset.version).toBe("7");
   expect(within(screen.getByTestId("plan-signoffs")).getByRole("heading").firstElementChild?.textContent).toMatch(/\b7\b/);

@@ -221,6 +221,9 @@ it("a read detail's local numbers replace the list row's, its having none includ
   const design = { latest_version: 8, versions: [7, 8].map((version) => ({ version, rev: version + 1, state: "archived" as const })) };
   const records = await loadRecords({ doc: async () => ({ design }) as never }, [doc]);
   expect(versionLine(doc, records.get(doc.id))).toMatchObject({ latest: 8, archived: [{ version: 7 }] });
+  // Copies of one plan are ranked by Library numbers, not by the local ones a detail carries.
+  const copies = [doc, { ...ofPlan("older", "v_p", 2), latest_version: 7 }];
+  expect(latestRows(copies, new Map([[doc.id, { design, local_versions: doc.local_versions }]])).map((d) => d.id)).toEqual(["p"]);
 });
 
 it("the sidebar groups folders by the repo each was made for, newest first, and folders of an unknown repo by their scope", () => {

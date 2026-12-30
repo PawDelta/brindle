@@ -479,6 +479,7 @@ def test_an_ask_another_computer_made_is_not_withdrawn(db, session, library, rea
     assert not any("withdraw_plan_version" in head for head in doc["heads"])
 
 
+@pytest.mark.variant("no private save ran first, so only the create itself can number the revision link")
 def test_a_version_shared_as_its_document_is_made_opens_offline(db, session, library):
     pid = new_plan(db, "v_00000000000a", "First")
     plans.ask_for_approval(db, pid, 1, approval=PERSON_IN_APP, now=NOW)

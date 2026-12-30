@@ -138,8 +138,10 @@ export function versionLine(doc: AnalysisDoc, record?: DesignRecord | null): Ver
    document that is not a plan stays as it is. Order is kept. */
 export function latestRows(docs: AnalysisDoc[], records: ReadonlyMap<string, DesignRecord> = new Map()): AnalysisDoc[] {
   // Compare Library copies by their Library numbers. A local number labels the winning row.
-  const version = ({ local_versions, ...doc }: AnalysisDoc) =>
-    versionLine(doc, records.get(doc.id)).latest ?? local_versions?.[0]?.version ?? 0;
+  const version = ({ local_versions, ...doc }: AnalysisDoc) => {
+    const record = records.get(doc.id);
+    return versionLine(doc, record && { ...record, local_versions: null }).latest ?? local_versions?.[0]?.version ?? 0;
+  };
   const changed = (d: AnalysisDoc) => d.updated_at ?? d.created_at ?? 0;
   const best = new Map<string, AnalysisDoc>();
   for (const d of docs) {
