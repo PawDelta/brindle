@@ -40,20 +40,30 @@ class Library:
                 return 422, {"error": "invalid_request", "fields": ["design"]}
             doc_id = f"doc{len(self.docs) + 1}"
             self.docs[doc_id] = {"scope": body["scope"], "source": body["source"], "heads": [body["design"]],
-                                 "scopes": [], "versions": [body["design"].get("plan_version", 1)]}
+                                 "scopes": [], "versions": [body["design"].get("plan_version")],
+                                 "active": [body["design"]["plan_version"]] if "plan_version" in body["design"] else []}
             return 200, {"id": doc_id, "version": 1}
         if method == "GET" and path.startswith("/analysis-docs?"):
             listed = [{"doc_id": d, "source": doc["source"], "created_at": n} for n, (d, doc) in enumerate(self.docs.items())]
             return self.lookup_status, {"docs": listed} if self.lookup_status == 200 else {"error": "unavailable"}
         doc = self.docs[path.split("/")[2]]
         if method == "POST" and path.endswith("/design/revisions"):
-            if self.conflict:
+            number = body.get("plan_version")
+            if self.conflict or (number is not None and number <= max(filter(None, doc.get("versions", [])), default=0)):
                 return 409, {"error": "stale_plan_version"}
             if self.legacy and "plan_version" in body:
                 return 422, {"error": "invalid_request", "fields": ["<unknown>"]}
+            if "withdraw_plan_version" in body:
+                if not doc["active"] or doc["active"][-1] != body["withdraw_plan_version"]:
+                    return 409, {"error": "stale_plan_version"}
+                if self.legacy:
+                    return 422, {"error": "invalid_request", "fields": ["withdraw_plan_version"]}
+                doc["active"].pop()
+            if number is not None:
+                doc.setdefault("active", []).append(number)
             doc["heads"].append({k: v for k, v in body.items() if k != "rev"})
-            doc.setdefault("versions", []).append(body.get("plan_version", len(doc["heads"])))
-            return 200, {"rev": len(doc["heads"])}
+            doc.setdefault("versions", []).append(number)
+            return 200, {"rev": len(doc["heads"]), "latest_version": doc["active"][-1] if doc.get("active") else None}
         if method == "GET" and path.endswith("/design"):
             return 200, {"rev": len(doc["heads"])}
         if method == "POST" and path.endswith("/share"):
@@ -154,6 +164,8 @@ def test_older_library_still_saves_without_local_approval_number(db, session, li
     assert [head["sections"][0]["markdown"] for head in doc["heads"]] == ["Proposal 2", "Proposal 3"]
     assert all(head["decisions"][0]["section"] == "goal" for head in doc["heads"])
     assert shared_docs.save_owed(db, now=NOW + 4) == 0
+    plans.withdraw_ask(db, pid, 2, by="person")
+    assert shared_docs.save_owed(db, now=NOW + 5) == 1
 
 
 @pytest.mark.variant("Freezing an already saved draft changes only its approval number, so a revision-only check skips it.")
@@ -165,6 +177,9 @@ def test_draft_then_local_approval_number_on_the_same_revision(db, session, libr
     assert shared_docs.save_owed(db, now=NOW + 2) == 1
     assert doc["heads"][-1]["plan_version"] == 1
     assert shared_docs.save_owed(db, now=NOW + 3) == 0
+    plans.withdraw_ask(db, pid, 1, by="person")
+    assert shared_docs.save_owed(db, now=NOW + 4) == 1
+    assert not doc["active"]
 
 
 def test_share_waits_for_pending_local_approval_number(db, session, library, monkeypatch):
@@ -194,10 +209,52 @@ def test_share_waits_for_pending_local_approval_number(db, session, library, mon
             shared_docs.share(db, pid, scope, now=NOW + 5)
     assert not library.docs[saved]["scopes"]
     assert shared_docs.link(db, pid) is None
+    monkeypatch.setattr(shared_docs, "library_location", lambda client=None, store=None: local_library.LOCAL)
+    assert shared_docs.save_owed(db, now=NOW + 6) == 0
     shared_docs.share(db, pid, scope, now=NOW + 6)
     assert library.docs[saved]["scopes"] == [scope]
     assert [head.get("plan_version") for head in library.docs[saved]["heads"]] == [None, 2, 3]
     assert library.text(saved) == "Proposal 4"
+
+
+@pytest.mark.variant("A Library may accept approval numbers but reject withdrawals. Only then restore text alone.")
+@pytest.mark.parametrize("legacy", [False, True])
+def test_withdrawn_local_approval_number_restores_earlier_text(db, session, library, legacy):
+    pid = new_plan(db, "v_00000000000a", "First")
+    plans.ask_for_approval(db, pid, 1, approval=PERSON_IN_APP, now=NOW)
+    saved = shared_docs.save_private(db, pid, now=NOW)
+    revise(db, pid, 2, "Second")
+    plans.ask_for_approval(db, pid, 2, approval=PERSON_IN_APP, now=NOW + 1)
+    assert shared_docs.save_private(db, pid, now=NOW + 1) == saved
+    library.legacy = legacy
+    plans.withdraw_ask(db, pid, 2, by="person")
+    assert shared_docs.save_owed(db, now=NOW + 2) == 1
+    assert library.text(saved) == "First"
+    assert library.docs[saved]["versions"] == [1, 2, None]
+    assert library.docs[saved]["active"] == ([1, 2] if legacy else [1])
+    assert shared_docs.save_owed(db, now=NOW + 3) == 0
+    shared_docs.share(db, pid, {"kind": "group", "id": "t_1"}, now=NOW + 4)
+    assert shared_docs.link(db, pid)["doc_id"] == saved
+
+
+def test_interrupted_share_keeps_the_next_local_approval_number(db, session, library, monkeypatch):
+    pid = new_plan(db, "v_00000000000a", "Draft")
+    saved = shared_docs.save_private(db, pid, now=NOW)
+    scope = {"kind": "group", "id": "t_1"}
+
+    def unavailable(*args):
+        raise OSError()
+
+    with monkeypatch.context() as patch:
+        patch.setattr(shared_docs, "_file_in_repo", unavailable)
+        with pytest.raises(OSError):
+            shared_docs.share(db, pid, scope, now=NOW + 1)
+    revise(db, pid, 2, "Updated")
+    plans.ask_for_approval(db, pid, 2, approval=PERSON_IN_APP, now=NOW + 2)
+    shared_docs.share(db, pid, scope, now=NOW + 3)
+    assert library.text(saved) == "Updated"
+    assert library.docs[saved]["versions"] == [None, 1]
+    assert shared_docs.link(db, pid)["local_rev"] == 2
 
 
 def test_the_pass_saves_every_plan_private_at_its_latest_version(db, session, library):

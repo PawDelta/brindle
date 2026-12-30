@@ -151,6 +151,7 @@ def test_migration_gives_existing_plans_their_versions(tmp_path):
         c.execute("ALTER TABLE plan_revisions DROP COLUMN discarded_at")
         c.execute("ALTER TABLE plan_shares DROP COLUMN reviewers_wanted")
         c.execute("ALTER TABLE plan_library_saves DROP COLUMN local_version")
+        c.execute("ALTER TABLE plan_library_saves DROP COLUMN accepted_version")
         add = ("INSERT INTO plans (id, root_id, rev, markdown, decisions, split, state, decision, created_at,"
                " updated_at) VALUES (?, 'boss', ?, '', '[]', '[]', ?, ?, 1, 9)")
         c.execute(add, ("built", 3, "approved", json.dumps({"rev": 3, "at": 5})))

@@ -857,7 +857,8 @@ def _claim_new(db: DB, plan_id: str, owner: str, org_id: str, now: float) -> tup
                             (now, plan_id, now - CLAIM_FOR)).rowcount == 1
         won = c.execute("INSERT OR IGNORE INTO plan_shares (plan_id, owner, org_id, claimed_at) VALUES (?,?,?,?)",
                         (plan_id, owner, org_id, now)).rowcount == 1
-        if won:
+        share = link(db, plan_id)
+        if share["doc_id"] is None:
             # A new approval may have arrived while the private upload was in flight.
             saved = _saved(db, plan_id)
             if saved is not None and saved["owner"] == owner:
@@ -866,7 +867,6 @@ def _claim_new(db: DB, plan_id: str, owner: str, org_id: str, now: float) -> tup
                         or (saved["library_doc_id"] and target[0] is not None
                             and (saved["local_rev"], saved["local_version"]) != target)):
                     raise CreateInFlight("the latest plan has not reached your Library yet")
-    share = link(db, plan_id)
     return share, (resumed if share["doc_id"] is not None or won or resumed else None)
 
 
@@ -916,14 +916,19 @@ def _create(db: DB, p: dict, claim: dict, cur: dict, content: dict, resumed: boo
     owner = claim["owner"]
     kept = _saved(db, p["id"])
     doc_id = db.conn.execute("SELECT library_doc_id FROM plans WHERE id=?", (p["id"],)).fetchone()[0]
-    if kept is not None and kept["owner"] == owner:
-        if doc_id is not None:
+    if kept is not None and kept["owner"] == owner and doc_id is not None:
+        try:
             _file_in_repo(doc_id, folder, client, store)
             held = kept["local_rev"] is not None and kept["remote_rev"] is not None
             return _linked(db, claim, doc_id, kept["remote_rev"] if held else FIRST_REVISION,
                            kept["local_rev"] if held else claim["local_rev"])
-        if kept["claimed_at"] is not None and kept["claimed_at"] >= time.time() - CLAIM_FOR:
-            raise CreateInFlight("this plan is being saved to your Library: its upload hasn't reached it yet")
+        except Exception:
+            # No create was attempted. Let private saves resume if we still own this claim.
+            if resumed is not None:
+                with db.tx() as c:
+                    c.execute("DELETE FROM plan_shares WHERE plan_id=? AND owner=? AND claimed_at=? AND doc_id IS NULL",
+                              (p["id"], owner, claim["claimed_at"]))
+            raise
     found = _find(owner, p, client, store) if resumed is not False else None
     if found is not None:
         _file_in_repo(found, folder, client, store)
@@ -1028,15 +1033,18 @@ def _claim_save(db: DB, plan_id: str, owner: str, now: float) -> dict | None:
 
 
 def _settle_save(db: DB, plan_id: str, claim: dict, *, doc_id: str | None = None, local_rev: Any = ...,
-                 local_version: int | None = None, remote_rev: Any = ..., refused_at: float | None = None) -> None:
+                 local_version: int | None = None, accepted_version: int | None = None,
+                 remote_rev: Any = ..., refused_at: float | None = None) -> None:
     """End the save ``claim`` holds, keeping what it learned. A claim taken over since keeps the row."""
     with db.tx() as c:
         mine = c.execute("UPDATE plan_library_saves SET claimed_at=NULL, refused_at=?,"
                          " local_rev=CASE WHEN ? THEN ? ELSE local_rev END,"
                          " local_version=CASE WHEN ? THEN ? ELSE local_version END,"
+                         " accepted_version=CASE WHEN ? THEN ? ELSE accepted_version END,"
                          " remote_rev=CASE WHEN ? THEN ? ELSE remote_rev END WHERE plan_id=? AND claimed_at=?",
                          (refused_at, local_rev is not ..., None if local_rev is ... else local_rev,
                           local_rev is not ..., local_version,
+                          local_rev is not ..., accepted_version,
                           remote_rev is not ..., None if remote_rev is ... else remote_rev,
                           plan_id, claim["claimed_at"])).rowcount
         if mine and doc_id is not None:
@@ -1147,13 +1155,13 @@ def _make(db: DB, p: dict, claim: dict, cur: dict, content: dict, version: int |
     error) it may have landed, so the claim stays: once it is presumed dead, the next save
     looks for the document before making another."""
     try:
-        status, made, _ = _post_new(p, claim["owner"], cur, content, client, store, version)
+        status, made, body = _post_new(p, claim["owner"], cur, content, client, store, version)
     except Exception:  # noqa: BLE001 - no answer: unknown
         log.info("brindle: plan %s's save to the Library got no answer", p["id"], exc_info=True)
         return None
     if status == 200 and isinstance(made.get("id"), str):
         _settle_save(db, p["id"], claim, doc_id=made["id"], local_rev=cur["rev"], local_version=version,
-                     remote_rev=made.get("version"))
+                     accepted_version=body["design"].get("plan_version"), remote_rev=made.get("version"))
         return made["id"]
     if status < 500:
         log.info("brindle: the Library refused plan %s's save (HTTP %s)", p["id"], status)
@@ -1172,13 +1180,22 @@ def _post_saved(db: DB, plan_id: str, doc_id: str, claim: dict, cur: dict, versi
         def write(body: dict) -> tuple[int, dict]:
             return ad._call("POST", _path(doc_id, "/revisions"), {"rev": base, **body}, client=client, store=store)
 
-        status, resp, _ = _write_design(write, _content(cur), client, version)
+        # Withdrawing the latest ask can restore an earlier version's text.
+        # The Library only accepts increasing numbers for new versions.
+        restoring = (version or 0) < (claim.get("local_version") or 0)
+        withdraw = claim.get("accepted_version") if restoring else None
+        status, resp, sent = _write_design(write, _content(cur), client, None if restoring else version,
+                                           withdraw=withdraw)
     except Exception:  # noqa: BLE001 - offline: owed, and the next pass sends it
         log.info("brindle: couldn't save plan %s to the Library", plan_id, exc_info=True)
         _settle_save(db, plan_id, claim)
         return None
     if status == 200:
-        _settle_save(db, plan_id, claim, local_rev=cur["rev"], local_version=version, remote_rev=resp.get("rev"))
+        accepted = sent.get("plan_version")
+        if "withdraw_plan_version" in sent and resp.get("latest_version") == version:
+            accepted = version
+        _settle_save(db, plan_id, claim, local_rev=cur["rev"], local_version=version,
+                     accepted_version=accepted, remote_rev=resp.get("rev"))
         return doc_id
     log.info("brindle: the Library refused plan %s's save (HTTP %s)", plan_id, status)
     # A stale head is read again by the next save. A conflicting approval number
@@ -1256,7 +1273,9 @@ def ensure_doc(db: DB, p: dict, team: str | None, folder: Any, *, client, store,
     content = _content(cur)          # a plan the API would refuse takes no claim
     kept = _saved(db, p["id"])
     if kept and kept["owner"] == ent.sub and kept["library_doc_id"] and not link(db, p["id"]):
-        if save_private(db, p["id"], client=client, store=store, now=now) is None:
+        if db.conn.execute("SELECT 1 FROM plan_unshares WHERE doc_id=?", (kept["library_doc_id"],)).fetchone():
+            raise CreateInFlight("this plan is still being unshared")
+        if save_private(db, p["id"], client=client, store=store, now=now, account=ent) is None:
             raise CreateInFlight("the latest plan has not reached your Library yet")
     with plan_docs.revision_guard(db, p["id"]), _creating_lock:
         # First: a share refused because this process's create is still out must not touch its claim.
@@ -2203,25 +2222,27 @@ def as_built_write(write, body: dict, **marks) -> tuple[int, dict]:
     return status, resp
 
 
-def _refused_plan_version(resp: dict, creating: bool) -> bool:
+def _refused_plan_version(resp: dict, creating: bool, field: str) -> bool:
     """Old Libraries expose only the top-level field, masking unknown names."""
     detail = resp.get("detail")
     if isinstance(detail, list) and detail:
         return any(isinstance(e, dict) and e.get("type") == "extra_forbidden"
-                   and isinstance(e.get("loc"), list) and e["loc"][-1:] == ["plan_version"] for e in detail)
-    fields = (["design"], ["design.plan_version"], ["plan_version"]) if creating else (["<unknown>"], ["plan_version"])
+                   and isinstance(e.get("loc"), list) and e["loc"][-1:] == [field] for e in detail)
+    fields = (["design"], ["design.plan_version"], [field]) if creating else (["<unknown>"], [field])
     return resp.get("error") == "invalid_request" and resp.get("fields") in fields
 
 
-def _write_design(write, content: dict, client, version: int | None, *, creating: bool = False) -> tuple[int, dict, dict]:
+def _write_design(write, content: dict, client, version: int | None, *, creating: bool = False,
+                  withdraw: int | None = None) -> tuple[int, dict, dict]:
     sent = _payload(content, client)
-    if type(version) is int and version > 0:
-        sent = {**sent, "plan_version": version}
+    field, number = ("withdraw_plan_version", withdraw) if withdraw is not None else ("plan_version", version)
+    if type(number) is int and number > 0:
+        sent = {**sent, field: number}
     dropped_section = False
     while True:  # Each refusal can remove one optional field, in either order.
         status, resp = write(sent)
-        if status == 422 and "plan_version" in sent and _refused_plan_version(resp, creating):
-            sent = {k: v for k, v in sent.items() if k != "plan_version"}
+        if status == 422 and field in sent and _refused_plan_version(resp, creating, field):
+            sent = {k: v for k, v in sent.items() if k != field}
         elif _refused_section(status, resp, sent):
             sent = _without_section(sent)
             dropped_section = True
