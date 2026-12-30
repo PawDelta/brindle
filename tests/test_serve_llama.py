@@ -414,3 +414,34 @@ def test_llama_retries_when_owned_server_is_down(tmp_path, monkeypatch):
     endpoint = client.Endpoint(serve.llama_base_url(), "tiny", retries=1)
     assert Client(endpoint)._post({}) == {}
     assert calls == ["GET", "GET", "POST"]
+
+
+def test_an_app_chat_brings_back_the_managed_server(tmp_path, monkeypatch):
+    import threading
+
+    from brindle.service import sessions
+
+    model = runtime.PREFERRED_MODEL
+    monkeypatch.setenv("BRINDLE_HOME", str(tmp_path))
+    monkeypatch.setattr(serve, "local_servers", lambda root: [
+        serve.Server(serve.llama_base_url(model).removesuffix("/v1"), models=[model], profiles=[f"dev.{model}"])])
+    monkeypatch.setattr(serve.runtime, "selection", lambda *args, **kwargs: None)
+    started = threading.Event()
+    monkeypatch.setattr(serve, "start_llama", lambda *args, **kwargs: started.set())
+    monkeypatch.setattr(sessions.agents, "spawn", lambda *args, **kwargs: None)
+
+    sessions.launch(None, SimpleNamespace(repo_root=str(tmp_path)))
+    assert started.wait(5)
+
+
+def test_another_servers_port_is_never_handed_to_ollama(monkeypatch):
+    from brindle.config import RepoConfig
+
+    monkeypatch.setattr(serve, "local_servers", lambda root: [
+        serve.Server(f"http://127.0.0.1:{port}", models=["m"]) for port in (1234, 8080)])
+    monkeypatch.setattr(serve, "ollama_available", lambda: True)
+    monkeypatch.setattr(serve, "reachable", lambda *args, **kwargs: False)
+    monkeypatch.setattr(serve, "start_ollama", lambda *args, **kwargs: pytest.fail("took another server's port"))
+
+    assert serve.needed(None, RepoConfig()) == []
+    assert serve.ensure(None, RepoConfig()) == []

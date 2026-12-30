@@ -28,6 +28,7 @@ import re
 import secrets
 import shutil
 import subprocess
+import threading
 import time
 import urllib.error
 import urllib.request
@@ -38,7 +39,7 @@ from typing import Callable
 from urllib.parse import urlparse
 
 from brindle import filelock, pidctl, private_file, spawn
-from brindle.config import RepoConfig, brindle_home
+from brindle.config import RepoConfig, brindle_home, load_repo_config
 from brindle.native import runtime
 from brindle.native.client import Endpoint
 from brindle.profiles import list_profiles
@@ -549,6 +550,13 @@ def warm(server: Server, model: str, timeout: float = WARM_TIMEOUT) -> bool:
         return False
 
 
+_OTHERS_PORTS = (1234, 8080)     # LM Studio's and llama.cpp's own: never Ollama's to take
+
+
+def _ollamas(server: Server) -> bool:
+    return urlparse(server.host).port not in _OTHERS_PORTS
+
+
 def needed(repo_root: str | None, cfg: RepoConfig) -> list[Server]:
     """The local servers that aren't answering and that brindle can start."""
     if not cfg.local_models:
@@ -563,13 +571,13 @@ def needed(repo_root: str | None, cfg: RepoConfig) -> list[Server]:
             if (not answered or served is False or len(server.models) != 1
                     or not llama_owned(server.host)):
                 pending.append(server)
-        elif ollama and not reachable(server):
+        elif ollama and _ollamas(server) and not reachable(server):
             pending.append(server)
     return pending
 
 
 def ensure(repo_root: str | None, cfg: RepoConfig, *, log: Path | None = None,
-           parallel: int | None = None) -> list[str]:
+           parallel: int | None = None, managed_only: bool = False) -> list[str]:
     """Start what's needed and warm every model. Returns one line per thing
     done, for the log; nothing is printed. Meant to run detached (``brindle
     _local-models``), since loading a model takes a while."""
@@ -609,7 +617,7 @@ def ensure(repo_root: str | None, cfg: RepoConfig, *, log: Path | None = None,
             except (OSError, subprocess.SubprocessError):
                 lines.append(f"{server.host}: could not start llama-server")
             continue
-        if not ollama:
+        if managed_only or not ollama or not _ollamas(server):
             continue
         if not reachable(server):
             start_ollama(server, log)
@@ -624,6 +632,25 @@ def ensure(repo_root: str | None, cfg: RepoConfig, *, log: Path | None = None,
             else:
                 lines.append(f"{server.host}: couldn't load {model}; is it pulled? `ollama pull {model}`")
     return lines
+
+
+def start_managed_in_background(repo_root: str | None) -> threading.Thread:
+    """Start the servers of brindle's own runtime that this repo's profiles use,
+    for a chat the app starts or continues (``brindle`` does it for the terminal).
+    On a thread: loading a model takes a while."""
+    def run() -> None:
+        try:
+            cfg = load_repo_config(repo_root) if repo_root else RepoConfig()
+            lines = ensure(repo_root, cfg, managed_only=True)
+            if lines:
+                with open(log_path(), "a", encoding="utf-8") as f:
+                    f.writelines(f"== brindle: {line}\n" for line in lines)
+        except Exception:  # noqa: BLE001 -- a convenience; nobody to report to
+            pass
+
+    thread = threading.Thread(target=run, name="brindle-local-models", daemon=True)
+    thread.start()
+    return thread
 
 
 def llama_settings(cfg: RepoConfig, default_context: int) -> tuple[int, int]:
