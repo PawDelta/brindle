@@ -267,11 +267,10 @@ _PLAN_REQUEST = re.compile(
     r"|plan\s+(?:it|this|that)(?:\s+please)?\W*$"
     r"|(?:(?:go|switch|move|get)\s+(?:in)?to|enter|start|use|open|turn on)\s+(?:the\s+)?plan(?:ning)?\s+(?:mode|view)\b"
     r"|plan(?:ning)?\s+(?:mode|view)(?:\s+(?:please|now|first))?\W*$))", re.I)
-# In a session that has plans, a plan ask opens one by itself only when it is plainly for a new one:
-# "a"/"another" plan, then nothing or what it is for. Anything else may be about a plan it has
-# ("build a plan we approved"): brindle.intent reads the whole message when the supervisor publishes.
+# In a session that has plans, a plan ask opens one by itself only when it is a bare ask for a new one:
+# "a"/"another" plan and nothing after it. Anything more may be about a plan it has ("a plan for billing
+# that we approved"): brindle.intent reads the whole message when the supervisor publishes.
 _ANOTHER_PLAN = re.compile(r"\b(?:a|an|another)\s+(?:\w+\s+){0,2}?plan(?:ning)?(?:\s+doc(?:ument)?)?$", re.I)
-_ASK_ENDS = re.compile(r"\s*(?:$|[.,;:!?…]|(?:for|about|on|to|of|covering)\b)", re.I)
 
 
 _CANCEL_LEAD = r"(?:(?:ok|okay|alright|so|then|fine|just|now|hey|oh|ah|hmm|well|actually|sorry|no|nope|wait|please)\W+)*"
@@ -334,7 +333,7 @@ def request_intent(text: str, *, existing_plan: bool = False) -> str | None:
     A recognized request authorizes one, whatever surrounds it: there is no
     second confirmation. Whether they really meant it now is the agent's to
     judge; an explicit cancel (``_cancels``) still takes it back.
-    ``existing_plan``: the session has plans, so only an ask that is plainly for
+    ``existing_plan``: the session has plans, so only a bare ask for
     another one (``_ANOTHER_PLAN``) counts as a plan ask.
     """
     scope = None
@@ -345,7 +344,7 @@ def request_intent(text: str, *, existing_plan: bool = False) -> str | None:
             if match and not (match["artifact"] or "").lower().startswith(("planning", "plan ")):
                 scope = "visual"
             elif plan := match or _PLAN_REQUEST.match(part):
-                if not existing_plan or (_ANOTHER_PLAN.search(plan[0]) and _ASK_ENDS.match(part, plan.end())):
+                if not existing_plan or (_ANOTHER_PLAN.search(plan[0]) and re.fullmatch(r"\W*", part[plan.end():])):
                     scope = "plan"
             elif _SHOW_VISUALLY.fullmatch(part):
                 scope = "visual"

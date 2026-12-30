@@ -1510,9 +1510,13 @@ def require_kept_visual_owner(db: DB, visual_id: str) -> None:
 
 def _session_owner(db: DB, root_id: str | None) -> str | None:
     """The account session ``root_id`` is recorded under; None when that isn't known.
-    Removing a session drops its record, and then only the plans it left name its account."""
+    A removed session's is kept (removed_session_accounts); one removed before that was kept is named
+    only by the plans it left."""
     row = db.conn.execute("SELECT s.owner FROM agents a LEFT JOIN supervisor_accounts s ON s.agent_id=a.id"
                           " WHERE a.id=?", (root_id,)).fetchone()
+    if row is not None:
+        return row["owner"]
+    row = db.conn.execute("SELECT owner FROM removed_session_accounts WHERE agent_id=?", (root_id,)).fetchone()
     if row is not None:
         return row["owner"]
     owners = db.conn.execute("SELECT DISTINCT owner FROM plans WHERE root_id=? AND rev>0", (root_id,)).fetchall()

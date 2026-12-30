@@ -1275,7 +1275,8 @@ def test_existing_plan_reference(db, session):
                  "Build our billing plan.", "Can you do the other plan now?", "I want you to build the whole plan.",
                  "Open the plan view.", "Show me the planning doc.", "Make the new plan shorter.",
                  "Write the plan for billing.", "Enter plan mode.", "Plan this out.",
-                 "Build a plan we already approved.", "Show me a planning doc you already wrote."):
+                 "Build a plan we already approved.", "Show me a planning doc you already wrote.",
+                 "Build a plan for billing that we already approved."):
         visual_offers.person_spoke(db, boss, text, typed=True)
         assert [p["id"] for p in plans.open_plans(db, boss.id)] == [first], text
         assert not visual_offers._plan_wanted(db.conn, boss.id), text
@@ -1291,7 +1292,7 @@ def test_existing_plan_reference(db, session):
         assert not plans.open_plans(db, boss.id), text
         assert not visual_offers._plan_wanted(db.conn, boss.id), text
 
-    for count, text in enumerate(("Write a plan for billing.", "Create a planning doc for billing.",
+    for count, text in enumerate(("Write another plan.", "Create another planning doc.",
                                   "Write a migration plan.", "Make another plan.", "Make a new planning doc.",
                                   "I need a new plan."), start=1):
         visual_offers.person_spoke(db, boss, text, typed=True)
@@ -1369,10 +1370,10 @@ def test_session_creates_multiple_plans(db, session):
         mcp_server.propose_plan("# Unasked\n\n## Goal\n\nNobody asked.")
     # Two more asks reach brindle together, both sent before either has its plan.
     sent = asked + 1
-    visual_offers.person_spoke(db, boss, "Make a planning doc for search.", said_at=sent)
+    visual_offers.person_spoke(db, boss, "Make another planning doc.", said_at=sent)
     visual_offers.person_spoke(db, boss, "Cancel the plan for org presets.")
     assert len(ids()) == 2  # The only empty draft belongs to search.
-    visual_offers.person_spoke(db, boss, "Write a plan for billing.", said_at=sent + 1)
+    visual_offers.person_spoke(db, boss, "Write another plan.", said_at=sent + 1)
     second, third = ids()[1:]
     visual_offers.person_spoke(db, boss, "Cancel the plan for search.")
     assert ids() == [first, second, third]  # no way to identify a named draft among several being written
@@ -1384,7 +1385,7 @@ def test_session_creates_multiple_plans(db, session):
     assert [state(pid) for pid in (first, second, third)] == [("open", 2), ("open", 1), ("open", 1)]
 
     # The same messages reported again open nothing and leave no request to spend.
-    for text, at in (("Make a planning doc.", asked), ("Make a planning doc.", sent), ("Write a plan for billing.", sent + 1)):
+    for text, at in (("Make a planning doc.", asked), ("Make a planning doc.", sent), ("Write another plan.", sent + 1)):
         visual_offers.person_spoke(db, boss, text, said_at=at)
     assert ids() == [first, second, third]
     with pytest.raises(ToolError, match=first):
@@ -1439,7 +1440,7 @@ def test_stopped_delivery_keeps_the_appended_plan_ask(db, session):
     mail, = db.conn.execute("SELECT id, body FROM inbox WHERE sender_id=?", (PERSON_SENDER,))
     db.record_pane_delivery(mail["id"], boss.id, json.dumps({
         "message_id": mail["id"], "stage": "body", "stopped": True, "body": mail["body"], "lead": agents.PERSON_LEAD}))
-    prompt = agents.text_delivery(mail["body"], PERSON_SENDER) + "\nWrite a plan for search."
+    prompt = agents.text_delivery(mail["body"], PERSON_SENDER) + "\nWrite another plan."
     agents.handle_hook(db, boss.id, "prompt-submit", {"prompt": prompt})
     assert len(plans.open_plans(db, boss.id)) == 2
 
@@ -1501,7 +1502,7 @@ def test_the_launch_prompts_second_report_opens_no_second_plan(db, repo, monkeyp
 def test_a_continued_session_gets_all_its_open_plans_back(db, session):
     boss, _ = session
     made = []
-    for text in ("Make a planning doc.", "Write a plan for billing.", "Write a plan for search."):
+    for text in ("Make a planning doc.", "Write another plan.", "Write another plan."):
         visual_offers.person_spoke(db, boss, text)
         made.append(mcp_server.propose_plan(PLAN, plan_id=waiting_draft(db)).split()[2])
     plans.decide(db, made[2], 1, True, approval=PERSON_IN_APP, then_build=True)

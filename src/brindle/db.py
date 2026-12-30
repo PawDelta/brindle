@@ -1781,6 +1781,14 @@ CREATE TABLE IF NOT EXISTS supervisor_accounts (
     agent_id TEXT PRIMARY KEY REFERENCES agents(id) ON DELETE CASCADE,
     owner TEXT NOT NULL
 );
+-- The account a removed session was recorded under, so links to what it published still open.
+CREATE TABLE IF NOT EXISTS removed_session_accounts (
+    agent_id TEXT PRIMARY KEY,
+    owner TEXT NOT NULL
+);
+CREATE TRIGGER IF NOT EXISTS keep_removed_session_account AFTER DELETE ON supervisor_accounts BEGIN
+    INSERT OR REPLACE INTO removed_session_accounts (agent_id, owner) VALUES (OLD.agent_id, OLD.owner);
+END;
 CREATE TABLE IF NOT EXISTS doc_questions (
     doc_id TEXT NOT NULL,
     thread_id INTEGER NOT NULL,

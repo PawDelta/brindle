@@ -383,7 +383,7 @@ def open_drafts(db) -> list[str]:
 
 @pytest.mark.variant("a second request's text was written into the first one's draft")
 def test_a_proposal_that_names_no_draft_is_refused_while_one_waits(db, session):
-    say(db, session, "Make a planning doc for billing.", "Make a planning doc for search.")
+    say(db, session, "Make a planning doc for billing.", "Make another planning doc.")
     drafts = open_drafts(db)
     with pytest.raises(ToolError) as refused:
         mcp_server.propose_plan("# Search\n\n## Goal\n\nFind things.")
@@ -429,7 +429,7 @@ def test_a_new_ask_gets_its_draft_when_another_closes_first(db, session, monkeyp
         return begin(*args, **kwargs)
 
     monkeypatch.setattr(plans, "begin", after_another)
-    say(db, session, "Make a planning doc for search.")
+    say(db, session, "Make another planning doc.")
     [search] = open_drafts(db)
     assert search != billing
 
@@ -472,7 +472,7 @@ def test_a_chat_cancel_reaches_the_new_draft_after_an_approved_plan(db, session)
     say(db, session, "Make a planning doc.")
     built = mcp_server.propose_plan(PLAN, plan_id=waiting_draft(db)).split()[2]
     plans.decide(db, built, 1, True, approval=PERSON_IN_APP, then_build=True)
-    say(db, session, "Make a planning doc for search.")
+    say(db, session, "Make another planning doc.")
     assert len(open_drafts(db)) == 1
     say(db, session, "Never mind, cancel the plan.")
     assert open_drafts(db) == [] and plans.get(db, built)["state"] == "approved"
@@ -516,7 +516,7 @@ def test_a_later_draft_leaves_a_failed_asks_permission(db, session, monkeypatch)
         broken.setattr(visuals, "_write_atomic", full)
         with pytest.raises(OSError):
             say(db, session, "Make a planning doc for billing.")
-    say(db, session, "Make a planning doc for search.")
+    say(db, session, "Make another planning doc.")
     [search] = open_drafts(db)
     assert mcp_server.propose_plan(PLAN, plan_id="new").split()[2] != search
     assert open_drafts(db) == [search]
@@ -566,7 +566,7 @@ def test_a_cancelled_ask_does_not_open_on_a_later_asks_behalf(db, session, monke
     begin, held = plans.begin, []
     monkeypatch.setattr(plans, "begin", lambda *args, **kwargs: held.append((args, kwargs)))
     say(db, session, "Make a planning doc for billing.", "Never mind, cancel the plan.",
-        "Make a planning doc for search.")
+        "Make another planning doc.")
     cancelled, wanted = held
     assert begin(*cancelled[0], **cancelled[1]) is None
     assert begin(*wanted[0], **wanted[1])
@@ -624,7 +624,7 @@ def test_a_failed_asks_permission_is_for_a_separate_plan(db, session, monkeypatc
     with monkeypatch.context() as broken:
         broken.setattr(visuals, "_write_atomic", full)
         with pytest.raises(OSError):
-            say(db, session, "Make a planning doc for search.")
+            say(db, session, "Make another planning doc.")
     search = "# Search\n\n## Goal\n\nFind things."
     if billing_then == "filled":
         mcp_server.propose_plan(PLAN, plan_id=billing)
@@ -642,7 +642,7 @@ def test_a_failed_asks_permission_is_for_a_separate_plan(db, session, monkeypatc
 
 @pytest.mark.variant("a race: a newer ask lands while a cancel is applied")
 def test_a_cancel_spares_a_draft_opened_after_it(db, session, monkeypatch):
-    publish, newer = bus.publish, ["Make a planning doc for search."]
+    publish, newer = bus.publish, ["Make another planning doc."]
 
     def then_a_newer_ask(*args, **kwargs):     # between the cancel's commit and what it calls off
         publish(*args, **kwargs)
@@ -680,6 +680,6 @@ def test_a_proposal_ahead_of_a_new_asks_draft_uses_that_ask(db, session, monkeyp
         return begin(*args, **kwargs)
 
     monkeypatch.setattr(plans, "begin", after_a_proposal)
-    say(db, session, "Make a new planning doc for search.")
+    say(db, session, "Make a new planning doc.")
     assert open_drafts(db) == []        # no second draft for search
     assert mcp_server.propose_plan(PLAN).split()[0]      # billing's ask is still there

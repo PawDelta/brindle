@@ -745,13 +745,15 @@ def linked_from(db, session, tmp_path, monkeypatch):
 @pytest.mark.parametrize("ended", [
     pytest.param(False, marks=pytest.mark.variant("the feature: a link to a kept visual in another live session opens")),
     pytest.param(True, marks=pytest.mark.variant("removing a session drops its account record; its plan still names it")),
+    pytest.param("linker", marks=pytest.mark.variant("removed session wrote no plan: only the reader's plan keeps it")),
 ])
 def test_linked_visual_opens_from_another_of_the_persons_sessions(db, session, client, linked_from, ended):
     ws, boss, _ = session
     v = visuals.publish(db, boss, "Sketch", "<p>sketch</p>", "Which?", OPTIONS)
     visuals.keep(db, v["id"])
     if ended:       # the plan its session leaves behind keeps the visual, and says whose it is
-        plans.propose(db, boss, f"# Plan\n\n[Sketch](brindle://visual/{v['id']})")
+        author = linked_from if ended == "linker" else boss
+        plans.propose(db, author, f"# Plan\n\n[Sketch](brindle://visual/{v['id']})")
         db.delete_workspace(ws.id)
 
     got = client.get(f"/v1/visuals/{v['id']}/linked", params={"session": linked_from.id})
