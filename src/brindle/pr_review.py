@@ -1,6 +1,7 @@
 """Review an integrated diff through Brindle's configured branch reviewer."""
 from __future__ import annotations
 
+import errno
 import json
 import os
 import re
@@ -212,6 +213,7 @@ def _review(db: DB, target: Target, merge_base: str, owner: Path,
             warn: Callable[[str], None] | None = None) -> Review:
     scratch = Path(private_file.make_temp_dir(prefix="brindle-pr-review-")).resolve()
     tree = scratch / "tree"
+    probes = scratch / "probes"
     tree.mkdir()
     folders = (scratch.stat(), tree.stat())
     ws = None
@@ -224,10 +226,14 @@ def _review(db: DB, target: Target, merge_base: str, owner: Path,
     ignored_after_review: set[str] = set()
     listing_error = None
     try:
+        probes.mkdir()
         ws = _workspace(db, target, scratch, excluded)
         ignored_before = _ignored_files(tree)
         rubric = resources.files("brindle").joinpath("pr_review.md").read_text(encoding="utf-8")
-        focus = (f"{rubric}\nReview all commits with `git diff {target.base_sha}...{target.head_sha}` "
+        focus = (f"{rubric}\nUse `{probes}` for temporary probe scripts, test files, and outputs. "
+                 "Run probes that read from the pinned checkout and direct all generated files, including "
+                 "caches, to this directory. Remove your temporary files when finished.\n\n"
+                 f"Review all commits with `git diff {target.base_sha}...{target.head_sha}` "
                  f"(merge base {merge_base}). Read applicable repository instructions from the "
                  f"base using git show {target.base_sha}:AGENTS.md where present.")
         if target.description:
@@ -270,20 +276,25 @@ def _review(db: DB, target: Target, merge_base: str, owner: Path,
         return verdict
     finally:
         if not unconfirmed:
+            note = None
             try:
                 if listing_error is not None:
                     raise listing_error
-                _cleanup(db, ws, target, scratch, reviewer, folders, owner, shell, excluded, ignored_after_review)
+                retained = _cleanup(db, ws, target, scratch, reviewer, folders, owner, shell, excluded,
+                                    ignored_after_review)
+                if retained:
+                    note = f"PR review probe files retained at {retained}"
             except Exception as exc:
                 if verdict is None:
                     raise
-                if (scratch / "tree").exists():
-                    note = (f"PR review verdict recorded; checkout retained at {scratch / 'tree'}: "
+                if tree.exists():
+                    note = (f"PR review verdict recorded; checkout retained at {tree}: "
                             f"{mask(str(exc))[:240]}")
-                    if warn:
-                        warn(note)
-                    else:
-                        print(note, file=sys.stderr)
+            if note:
+                if warn:
+                    warn(note)
+                else:
+                    print(note, file=sys.stderr)
 
 
 def _other_panes(ws: Workspace, reviewer: Agent | None) -> list[tmux.PaneInfo]:
@@ -297,7 +308,7 @@ def _other_panes(ws: Workspace, reviewer: Agent | None) -> list[tmux.PaneInfo]:
 
 def _cleanup(db: DB, ws: Workspace | None, target: Target, scratch: Path,
              reviewer: Agent | None, folders: tuple[os.stat_result, os.stat_result], owner: Path,
-             shell: tuple[str, int] | None, excluded: list[Path], ignored_review: set[str] | None = None) -> None:
+             shell: tuple[str, int] | None, excluded: list[Path], ignored_review: set[str] | None = None) -> Path | None:
     """If teardown fails, keep the checkout for the agent that may still own it."""
     tree = scratch / "tree"
     ignored_review = ignored_review or set()
@@ -404,11 +415,23 @@ def _cleanup(db: DB, ws: Workspace | None, target: Target, scratch: Path,
     elif ws is None:
         tree.rmdir()
     # Never recursively erase files that appeared after the last check.
+    check_path(removed=True)
     hooks = scratch / "no-hooks"
     if hooks.exists():
         hooks.rmdir()
+    probes = scratch / "probes"
+    try:
+        probes.rmdir()
+    except FileNotFoundError:
+        pass
+    except OSError as exc:
+        if exc.errno not in (errno.ENOTEMPTY, errno.EEXIST):
+            raise
+        owner.unlink(missing_ok=True)
+        return probes
     scratch.rmdir()
     owner.unlink(missing_ok=True)
+    return None
 
 
 def _ignored_files(tree: Path) -> set[str]:

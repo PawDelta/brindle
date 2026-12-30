@@ -3,6 +3,7 @@ review dispatch, with a fake reviewer in place of the provider CLI."""
 import asyncio
 import json
 import os
+import runpy
 import shlex
 import shutil
 import threading
@@ -338,6 +339,45 @@ def test_large_pr_test_inventory_fits_the_codex_launch(repo, review, tmp_path, m
 
     monkeypatch.setattr(agents, "spawn", build_launch)
     assert review("approve", head=head).approved
+
+
+@pytest.mark.parametrize("keep_probe", [False, pytest.param(True, marks=pytest.mark.variant(
+    "A leftover probe is preserved without keeping the checkout or blocking another review"))])
+def test_review_scratch_probe_leaves_pinned_checkout_pristine(db, repo, review, monkeypatch, keep_probe):
+    fake_spawn = agents.spawn
+    probes = []
+
+    def run_probe(db, ws, profile, *, prompt, **kw):
+        tree = Path(ws.path)
+        directory = next((Path(part) for part in prompt.split("`")
+                          if part.startswith(str(tree.parent) + os.sep)), None)
+        assert directory is not None and not directory.is_relative_to(tree)
+        probe = directory / "probe.py"
+        probe.write_text("assert source.read_text() == 'on-pr'\n", encoding="utf-8")
+        probes.append(probe)
+        runpy.run_path(str(probe), init_globals={"source": tree / "on-pr"})
+        assert git.head(tree) == review.pin.head_sha
+        assert not git.dirty_files(tree)
+        assert not pr_review._ignored_files(tree)
+        if not keep_probe:
+            probe.unlink()
+        return fake_spawn(db, ws, profile, prompt=prompt, **kw)
+
+    monkeypatch.setattr(agents, "spawn", run_probe)
+    assert review("approve").approved
+    assert _left_behind(db, repo, review.seen) == (None, False, False)
+    probe, = probes
+    if keep_probe:
+        assert probe.is_file()
+        assert review("approve").approved
+        assert _left_behind(db, repo, review.seen) == (None, False, False)
+        assert probes[1].parent != probe.parent
+        for saved in probes:
+            saved.unlink()
+            saved.parent.rmdir()
+            saved.parent.parent.rmdir()
+    else:
+        assert not probe.parent.parent.exists()
 
 
 @pytest.mark.parametrize("mode", ["silent", "edits", pytest.param("crash", marks=pytest.mark.variant(
