@@ -73,12 +73,23 @@ def wait_reason(health: provider_health.Health) -> str:
 
 
 def model_of(agent: Agent, ws: Workspace | None) -> str:
-    """The model ``agent``'s profile runs, or "" when it's the CLI's default."""
+    """The model ``agent``'s profile runs; with none named there, the model its launch
+    recorded (an unpinned supervisor's fallback); "" when neither says."""
     from brindle.autopilot import effective_profile_model
+    from brindle.db import DB
 
     try:
-        return effective_profile_model(agent.profile, ws.repo_root if ws else None) or ""
+        if model := effective_profile_model(agent.profile, ws.repo_root if ws else None):
+            return model
     except Exception:  # noqa: BLE001 - a report is never lost over a profile
+        pass
+    try:
+        db = DB()
+        try:
+            return db.agent_launch_model(agent.id) or ""
+        finally:
+            db.conn.close()
+    except Exception:  # noqa: BLE001 - nor over the record
         return ""
 
 

@@ -125,3 +125,11 @@ def test_repeated_overloads_report_the_worker_in_full(db, session):
         agents.handle_hook(db, "w1", "stop-failure", {"error": "overloaded_error (529)"})
     assert stopped == [] and db.get_autopilot("boss").state == "running"
     assert any("notes.txt" in body and ws.branch in body for body in inbox(db, "boss"))
+
+
+def test_an_unpinned_supervisors_limit_names_the_model_its_launch_ran(db, session):
+    from brindle import limit_report
+
+    # The built-in supervisor names no model: its launch's fallback is what hit the limit.
+    db.record_agent_launch_model("boss", "claude-opus-5-6")
+    assert limit_report.model_of(db.get_agent("boss"), session[0]) == "claude-opus-5-6"
