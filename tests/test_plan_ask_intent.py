@@ -472,3 +472,22 @@ def test_rewording_a_plan_opens_no_second_one(db, session, said):
     billing = mcp_server.propose_plan("# Billing\n\n## Goal\n\nInvoices.").split()[2]
     say(db, session, said)
     assert [p["id"] for p in plans.open_plans(db, "boss")] == [billing]
+
+
+def test_a_proposal_cannot_take_the_offers_yes_before_its_draft_opens(db, session, monkeypatch):
+    begin = plans.begin
+    early = []
+
+    def after_a_proposal(*args, **kwargs):
+        early.append(proposed())
+        return begin(*args, **kwargs)
+
+    monkeypatch.setattr(plans, "begin", after_a_proposal)
+    db.add_autopilot("boss")
+    with db.tx() as c:
+        c.execute("INSERT INTO goal_doc_requests (root_id, requested, offer) VALUES ('boss', 0, ?)",
+                  (plans.OFFER_OPEN + "o1",))
+    plans.answer_offer(db, "boss", "o1", True)
+    assert early == [False]
+    [draft] = open_drafts(db)
+    assert [p["id"] for p in plans.open_plans(db, "boss")] == [draft]

@@ -182,6 +182,13 @@ def _grant(c, root: str, scope: str = "visual") -> None:
               "ON CONFLICT(root_id, scope) DO UPDATE SET remaining=1", (root, scope))
 
 
+def _claim_plan(c, root: str) -> None:
+    """A plan ask no proposal can spend: plans.begin spends it as it opens the draft, in that
+    transaction. Cancelling in chat deletes it."""
+    _grant(c, root, "plan")
+    c.execute("UPDATE visual_scoped_grants SET remaining=0 WHERE root_id=? AND scope='plan'", (root,))
+
+
 def move_consent(c, old_root: str, new_root: str) -> None:
     """In the transaction that moves the session's unread mail in a provider
     switch: what the person agreed to be shown, and the words that can still
@@ -541,11 +548,10 @@ def person_spoke(db: DB, agent: Agent, text: str, *, expires_at: float | None = 
                     own_words = _keep_words(c, root.id, text, created_at=message_at) is None
                 _link(c, root.id, text, UNDECIDED)
             else:
-                _grant(c, root.id, scope)
                 if scope == "plan":
-                    # A claim no proposal can spend: plans.begin spends it as it opens the draft.
-                    c.execute("UPDATE visual_scoped_grants SET remaining=0 WHERE root_id=? AND scope='plan'",
-                              (root.id,))
+                    _claim_plan(c, root.id)
+                else:
+                    _grant(c, root.id, scope)
                 _link(c, root.id, text, f"grant:{scope}")
         if not fold_only and not cancelled and own_words and not repeated and scope in (None, UNDECIDED):
             prefetch = intent.prefetch_kinds(text)
