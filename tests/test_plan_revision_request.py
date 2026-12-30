@@ -87,7 +87,8 @@ def test_another_account_neither_reads_nor_answers_a_request(db, plan, clock, mo
 
 
 @pytest.mark.parametrize("opening", [
-    pytest.param(True, id="while-the-library-draft-opens"),
+    pytest.param(True, id="while-the-library-draft-opens", marks=pytest.mark.variant(
+        "a decline during the Library call must not override the accepted request or send a second answer")),
     pytest.param(False, id="just-before", marks=pytest.mark.variant(
         "declined after the accept read the request as open: only a second look under the guard sees it")),
 ])

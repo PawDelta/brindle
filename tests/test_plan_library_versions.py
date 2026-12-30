@@ -187,6 +187,7 @@ def test_a_version_frozen_after_text_was_typed_in_the_library_draft_is_that_text
     assert [(v["version"], v["state"]) for v in db.plan_versions(pid)] == [(1, "archived"), (2, "building")]
 
 
+@pytest.mark.variant("a cached missing draft route must still refuse to reopen and withdraw sign-offs on the next call")
 def test_older_library_preserves_signoffs_when_required(db, library, backend):  # noqa: F811
     pid, lib, net = library(newer=False)
     asking(db, pid, lib, net, [{"sub": "u_a"}])
