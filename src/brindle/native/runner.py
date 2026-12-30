@@ -561,10 +561,14 @@ def _run_native(db: DB, agent_id: str, resume: str | None, poll: float,
 
     try:
         profile = agents._profile_for(db, agent, ws)
+        # Refuse before resolving credentials. If resolution changes the route
+        # (for example, a reserved port), authorize what the client will use.
+        file_id = agents._check_launch_model(ws.repo_root, agent.provider, profile.model, profile)
         endpoint = endpoint_for(profile)
-        endpoint.file_id = agents._check_launch_model(
-            ws.repo_root, agent.provider, endpoint.model,
-            dataclasses.replace(profile, api=endpoint.api, base_url=endpoint.base_url))
+        if (endpoint.api, endpoint.base_url, endpoint.model) != (profile.api, profile.base_url, profile.model):
+            effective = dataclasses.replace(profile, api=endpoint.api, base_url=endpoint.base_url, model=endpoint.model)
+            file_id = agents._check_launch_model(ws.repo_root, agent.provider, endpoint.model, effective)
+        endpoint.file_id = file_id
         context_tokens = profile.context_tokens or DEFAULT_CONTEXT_TOKENS
         llama = serve.is_llama(endpoint.base_url)
         if llama:
