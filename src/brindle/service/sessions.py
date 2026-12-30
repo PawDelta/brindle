@@ -924,6 +924,11 @@ def _gone(db: DB, a: Agent | None) -> bool:
     return not _in_a_pane(a)        # else it runs in another pane than the one recorded
 
 
+def _working(db: DB, a: Agent) -> bool:
+    """Whether ``a`` still has a pane or a process of its own at work, whatever its status says."""
+    return _in_a_pane(a) or (agents.runs_process(a) and agents.alive_or_starting(a) and agents.owns_pane(db, a))
+
+
 class _LeftAlone(Exception):
     """A gone chat that can't be settled just now; the message says why."""
 
@@ -949,10 +954,10 @@ def _relaunch(db: DB, root_id: str, recovery_env: dict[str, str],
     what failed to, and the notes.
 
     A chat that is gone is first recorded as paused, as cull would, but members still running
-    are left as they are. No window or tmux session is closed (the person may have a shell in
+    are left as they are, and not relaunched. No window or tmux session is closed (the person may have a shell in
     it); what is left of the members recorded is stopped, so nothing keeps acting beside their
     relaunch. _LeftAlone if that can't be done."""
-    from brindle import procs
+    from brindle import procs, session_switch
 
     with ExitStack() as lock:
         try:    # don't wait to settle a gone chat: a resume under way is relaunching it
@@ -960,13 +965,20 @@ def _relaunch(db: DB, root_id: str, recovery_env: dict[str, str],
         except BlockingIOError:
             raise _LeftAlone(f"Session {root_id} is still being resumed elsewhere; "
                              "try again once that finishes.") from None
+        # Read again, before anything is touched: the wait may have outlasted the session.
         root = db.get_agent(root_id)
+        if root is None:
+            raise ServiceError("not_found", f"Session {root_id} was removed while waiting to resume it.", 404)
+        session_switch.check_ready_to_resume(db, root_id)     # moved, or switching
+        gone = _gone(db, root)
+        # A worker still at work under a chat that isn't: a resume would close a failed one's pane.
+        spared = {m.id for m in agents.tree(db, root_id)[1:]
+                  if m.status != "paused" and _working(db, m)} if gone or root.status == "paused" else set()
         ended = []
         # One that never started is marked failed, with why, rather than paused.
-        if _gone(db, root) and not agents.ended_at_launch(db, root):
+        if gone and not agents.ended_at_launch(db, root):
             # A member with no process of its own (a subagent) ended with the chat.
-            ended = [m for m in agents.tree(db, root_id) if m.id == root_id or not (
-                _in_a_pane(m) or (agents.runs_process(m) and agents.alive_or_starting(m) and agents.owns_pane(db, m)))]
+            ended = [m for m in agents.tree(db, root_id) if m.id == root_id or not _working(db, m)]
         _check_can_relaunch(db, root_id, recovery_env, ended)
         if ended:
             try:
@@ -983,8 +995,9 @@ def _relaunch(db: DB, root_id: str, recovery_env: dict[str, str],
         if home and (root.status == "failed"
                      or (root.status == "paused" and not _in_a_pane(root, launched=True))):
             notes += pull_main(db, home)
-        tried = {a.id for a in agents.resume_candidates(db, root_id)}
-        resumed = agents.resume(db, root_id, recovery_env=recovery_env)
+        tried = {a.id for a in agents.resume_candidates(db, root_id)} - spared
+        only = {a.id for a in agents.tree(db, root_id)} - spared if spared else None
+        resumed = agents.resume(db, root_id, only=only, recovery_env=recovery_env)
         clear_credentials_block(db, root_id)
         # A worker that fails to launch is only marked failed, so it isn't in ``resumed``.
         # One whose checkout is gone can't be relaunched, so it isn't named.
@@ -1043,7 +1056,6 @@ def continue_(db: DB, ws: Workspace, session_id: str | None = None, *,
     recovery_env = {k: os.environ[k] for k in keystore.known_names() if k in os.environ and os.environ[k] and not secrets.is_job_secret(k)}
 
     if live and (live.id.startswith(session_id) if session_id else live_needs_recovery):
-        session_switch.check_ready_to_resume(db, live.id)
         resumed, failed, notes = _relaunch(db, live.id, recovery_env)
         state = "running" if not live_needs_recovery and not resumed and not failed else "recovered"
         return Continued(state, db.get_agent(live.id) or live, db.get_workspace(live.workspace_id) or ws,
@@ -1064,7 +1076,6 @@ def continue_(db: DB, ws: Workspace, session_id: str | None = None, *,
         return Conflict("paused", "Paused sessions:", PAUSED_CHOICES, available)
     left: dict[str, str] = {}     # gone chats that couldn't be settled: why
     for chosen in order:
-        session_switch.check_ready_to_resume(db, chosen.root.id)
         try:
             resumed, _, notes = _relaunch(db, chosen.root.id, recovery_env,
                                           before_merge=lambda: pause_transferred(db, ws))

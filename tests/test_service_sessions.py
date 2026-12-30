@@ -135,7 +135,7 @@ def test_continue_lists_the_paused_sessions_then_resumes_the_one_picked(db, repo
     pytest.param("idle", "faraway", "running", marks=pytest.mark.variant(
         "With nothing to restart, a live session elsewhere stays running instead of reporting recovery")),
     pytest.param("failed", "faraway", "recovered", marks=pytest.mark.variant("A failed one is restarted")),
-    pytest.param("paused", "newer", "resumed", marks=pytest.mark.variant("Its pane id was reused after a reboot")),
+    pytest.param("idle", "newer", "resumed", marks=pytest.mark.variant("Its pane id was reused after a reboot")),
 ])
 def test_continue_by_id_finds_a_session_in_another_workspace(db, repo, monkeypatch, status, pane_owner, state):
     ws = workspaces.adopt_root(db, str(repo))
@@ -144,6 +144,7 @@ def test_continue_by_id_finds_a_session_in_another_workspace(db, repo, monkeypat
     pulled = []
     monkeypatch.setattr(agents, "is_alive", lambda a, panes=None: True)
     monkeypatch.setattr(agents, "pane_owners", lambda db_, panes=None, **kw: {"%faraway": pane_owner})
+    monkeypatch.setattr(svc.tmux, "agent_panes", lambda: [])
     monkeypatch.setattr(agents, "resume", lambda *a, **kw: [])
     monkeypatch.setattr(svc, "pull_main", lambda db_, home: pulled.append(home.id) or [svc.Note("conflict", "warn")])
     got = svc.continue_(db, ws, "far")
@@ -392,12 +393,15 @@ def test_continue_does_not_report_an_agent_it_never_tried_to_restart(db, repo, m
     db.add_agent(Agent("closed", ws.id, "developer", "claude", "live", "assign",
                        "failed", "", None, time.time(), time.time()))
     db.update_agent("closed", dismissed_at=time.time())
+    db.add_agent(Agent("tried", ws.id, "developer", "claude", "live", "assign",
+                       "failed", "", None, time.time(), time.time()))
     db.set_mark("live", session_switch.RESUME_MEMBERS, "1")    # a switch's resume skips closed agents
     monkeypatch.setattr(agents, "is_alive", lambda a, panes=None: a.id == "live")
     monkeypatch.setattr(agents, "pane_owners", lambda db_, panes=None, **kw: {"%live": "live"})
     monkeypatch.setattr(agents, "resume", lambda *a, **kw: [])
     monkeypatch.setattr(session_switch, "check_ready_to_resume", lambda *a: None)
-    assert svc.continue_(db, ws, "live").notes == []
+    [note] = svc.continue_(db, ws, "live").notes
+    assert "tried" in note.text and "closed" not in note.text
 
 
 @pytest.mark.variant("After a reboot, before any sweep, no newer agent has taken the dead chat's pane id")
@@ -412,18 +416,19 @@ def test_continue_resumes_a_chat_whose_pane_is_simply_gone(db, repo, monkeypatch
     assert svc.continue_(db, ws, "old").state == "resumed"
 
 
-@pytest.mark.variant("A shell on the reused pane id hid that the paused chat would be relaunched unmerged")
-def test_continue_merges_for_a_paused_chat_whose_pane_id_is_now_a_shell(db, repo, monkeypatch):
+@pytest.mark.variant("A chat recorded paused with its CLI still up is kept, not relaunched: nothing to merge under it")
+def test_continue_merges_nothing_under_a_paused_chat_still_in_its_pane(db, repo, monkeypatch):
     ws = workspaces.adopt_root(db, str(repo))
     add(db, ws, "old", status="paused")
     pulled = []
     monkeypatch.setattr(agents, "is_alive", lambda a, panes=None: True)
     monkeypatch.setattr(agents, "pane_owners", lambda db_, panes=None, **kw: {"%old": "old"})
-    monkeypatch.setattr(svc.tmux, "agent_panes", lambda: [])
+    monkeypatch.setattr(svc.tmux, "agent_panes",
+                        lambda: [svc.tmux.AgentPane("%old", "old", launched=True, alive=True)])
     monkeypatch.setattr(agents, "resume", lambda *a, **kw: [])
     monkeypatch.setattr(svc, "pull_main", lambda db_, home: pulled.append(home.id) or [])
     svc.continue_(db, ws, "old")
-    assert pulled == [ws.id]
+    assert pulled == []
 
 
 @pytest.mark.parametrize("error", [
@@ -536,3 +541,56 @@ def test_continue_stops_nothing_for_a_gone_chat_whose_relaunch_is_refused(db, re
     with pytest.raises(agents.AgentError):
         svc.continue_(db, ws, "old")
     assert stopped == [] and db.get_agent("old").status == "idle"
+
+
+@pytest.mark.parametrize("meanwhile", [
+    pytest.param("removed", marks=pytest.mark.variant("Retention dropped it while the lock was waited for")),
+    pytest.param("moved", marks=pytest.mark.variant("A handover moved its work while the lock was waited for")),
+])
+def test_continue_touches_nothing_of_a_chat_that_changed_before_the_lock(db, repo, monkeypatch, meanwhile):
+    ws = workspaces.adopt_root(db, str(repo))
+    add(db, ws, "old")
+    pulled, stopped, resumed = [], [], []
+
+    @contextlib.contextmanager
+    def resume_lock(root_id, **kw):
+        if meanwhile == "removed":
+            db.delete_agent(root_id)
+        else:
+            db.set_mark(root_id, sessions.TRANSFERRED_TO, "successor")
+        yield
+
+    monkeypatch.setattr(agents, "resume_lock", resume_lock)
+    monkeypatch.setattr(agents, "is_alive", lambda a, panes=None: False)
+    monkeypatch.setattr(agents, "pane_owners", lambda db_, panes=None, **kw: {"%old": "newer"})
+    monkeypatch.setattr(svc.tmux, "agent_panes", lambda: [])
+    monkeypatch.setattr(procs, "stop", lambda ids, **kw: stopped.extend(ids))
+    monkeypatch.setattr(agents, "resume", lambda db_, rid, **kw: resumed.append(rid) or [])
+    monkeypatch.setattr(svc, "pull_main", lambda db_, home: pulled.append(home.id) or [])
+    with pytest.raises((svc.ServiceError, agents.AgentError)):
+        svc.continue_(db, ws, "old")
+    assert (stopped, pulled, resumed) == ([], [], [])
+
+
+@pytest.mark.parametrize("chat_status", [
+    pytest.param("idle", marks=pytest.mark.variant("A gone chat: its failed worker is spared, then was relaunched")),
+    pytest.param("paused", marks=pytest.mark.variant("A later try, after the chat was already recorded paused")),
+])
+def test_continue_does_not_relaunch_a_failed_worker_still_in_its_pane(db, repo, monkeypatch, chat_status):
+    ws = workspaces.adopt_root(db, str(repo))
+    add(db, ws, "old", status=chat_status, since=1)
+    db.update_agent("old", created_at=1)
+    db.add_agent(Agent("busy", ws.id, "developer", "claude", "old", "assign",
+                       "failed", "%busy", None, 1.0, 1.0))
+    launched, stopped, closed = [], [], []
+    monkeypatch.setattr(agents, "is_alive", lambda a, panes=None: a.id == "busy")
+    monkeypatch.setattr(agents, "pane_owners", lambda db_, panes=None, **kw: {"%busy": "busy"})
+    monkeypatch.setattr(svc.tmux, "agent_panes", lambda: [])
+    monkeypatch.setattr(agents.tmux, "kill_window", lambda target, **kw: closed.append(target))
+    monkeypatch.setattr(agents, "settle_panes", lambda db_, group, **kw: set())
+    monkeypatch.setattr(agents, "_launch", lambda db_, a, ws_, **kw: launched.append(a.id))
+    monkeypatch.setattr(procs, "stop", lambda ids, **kw: stopped.extend(ids))
+    monkeypatch.setattr(svc, "pull_main", lambda db_, home: [])
+    got = svc.continue_(db, ws, "old")
+    assert launched == ["old"] and "busy" not in stopped and closed == []
+    assert got.notes == []
