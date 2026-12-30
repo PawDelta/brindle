@@ -848,10 +848,10 @@ def _history(c, plan_id: str, versions: Any = None) -> tuple[bool, dict[int, int
     listed = {v["version"]: v["rev"] for v in rows if v.get("state") != shared_docs.WITHDRAWN}
     if p["theirs"]:
         return True, listed, set()
-    known = {v["rev"] for v in rows}
+    texts, numbers = {v["rev"] for v in rows}, {v["version"] for v in rows}      # withdrawn ones too
     return bool(rows), listed, {
         version for version, rev in _held_versions(c, plan_id).items()
-        if rev not in known and version not in listed and (not listed or version < max(listed))}
+        if rev not in texts and version not in numbers and (not listed or version < max(listed))}
 
 
 def shown_versions(c, plan_id: str, local: list[dict], versions: Any = None) -> list[dict] | None:
@@ -888,8 +888,8 @@ def _sharer(repo: str):
 def library_version(db, p: dict, version: int, held: dict | None) -> dict | None:
     """Version ``version`` of plan ``p`` as the Library has it, unless this copy's own row ``held`` is that
     version: ``{rev, state, title}`` and its text (``_content``). None when ``held`` answers for it. One
-    this copy doesn't hold, or numbered above all the last sync knew of, is asked for: that number may
-    have been approved on another computer since.
+    this copy doesn't hold, or numbered above all the last sync knew of (all of them, if it kept no list),
+    is asked for: that number may have been approved on another computer since.
 
     A number the Library lists is only ever that version's own text: anything else is refused, never
     replaced by a local version of the same number. One withdrawn there isn't opened. It is asked for
@@ -913,21 +913,22 @@ def library_version(db, p: dict, version: int, held: dict | None) -> dict | None
                 if v["version"] == version and v.get("state") != shared_docs.WITHDRAWN}
 
     def withdrawn(view: dict) -> bool:
-        """Whether the text held here as this version was withdrawn, and not asked for again since."""
+        """Whether this number, which ``view`` doesn't list, was withdrawn from another text, or the
+        text held here as it was, and not asked for again since."""
         row = shared_docs.library_version(numbers(view), held_rev)
-        return row is not None and row.get("state") == shared_docs.WITHDRAWN
+        return (row is not None and row.get("state") == shared_docs.WITHDRAWN
+                or any(v["version"] == version and v["rev"] != held_rev for v in numbers(view)))
 
     missing = ServiceError("not_found", f"this plan has no version {version}", 404)
     kept = _loads(share["review"])
     known, held_rev = set(listed(kept)), _held_versions(db.conn, p["id"]).get(version)
     if held is not None:
         # The Library counts on from its highest number, withdrawn ones too, so it never gives out one it
-        # passed by. With no list from it, a version frozen there is taken to have its number.
-        highest = max((v["version"] for v in numbers(kept)), default=None)
-        free = held["library_rev"] is not None if highest is None else version <= highest
+        # passed by. With no list kept, it is asked: text frozen there may have another number.
+        passed = version <= max((v["version"] for v in numbers(kept)), default=0)
         if not known and withdrawn(kept):
             raise missing
-        if known == {held_rev} or not known and free:
+        if known == {held_rev} or not known and passed:
             return None
     unreadable = ServiceError("unreadable", f"the Library's version {version} can't be read here", 422)
     client, store, ent = _sharer(p["visual"]["repo_root"])

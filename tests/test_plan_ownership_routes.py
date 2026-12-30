@@ -182,14 +182,16 @@ def test_a_version_approved_on_another_computer_is_listed_and_opens(db, session,
         assert "local_versions" not in app.get("/v1/analysis-docs/doc").json()
         assert "The teammate's seventh." in app.get(f"/v1/plans/{pid}/versions/7").json()["markdown"]
         assert app.get(f"/v1/plans/{pid}/versions/12").status_code == 404
+        assert app.get(f"/v1/plans/{pid}/versions/6").json()["version"] == 6
+        assert local_numbers(db) == [6, 5]
+        with db.tx() as c:
+            c.execute("UPDATE plan_shares SET review=json_set(review, '$.versions', json(?)) WHERE plan_id=?",
+                      (json.dumps(library_plan.view["versions"]), pid))
+        assert local_numbers(db) == []
+        # The kept list names this copy's 6 as the Library's: it opens without asking, so offline too.
         library_plan.reads.clear()
         assert app.get(f"/v1/plans/{pid}/versions/6").json()["version"] == 6
         assert library_plan.reads == []
-    assert local_numbers(db) == [6, 5]
-    with db.tx() as c:
-        c.execute("UPDATE plan_shares SET review=json_set(review, '$.versions', json(?)) WHERE plan_id=?",
-                  (json.dumps(library_plan.view["versions"]), pid))
-    assert local_numbers(db) == []
 
 
 @pytest.mark.parametrize("held, asked_again, shown, following", [
@@ -246,8 +248,8 @@ def test_a_local_number_never_outranks_the_library_latest(db, session, library_p
 @pytest.mark.parametrize("held, listed, synced", [
     pytest.param(((4, None), (6, 7), (7, None), (10, None)), None, 5, id="synced",
                  marks=pytest.mark.variant("both lists are known, and the local 7 still won")),
-    pytest.param(((4, None), (6, 7), (7, None), (10, None)), None, 0, id="never synced",
-                 marks=pytest.mark.variant("nothing kept names another 7, so the local one can't be trusted")),
+    pytest.param(((4, None), (6, 7), (7, 12), (10, None)), None, 0, id="never synced",
+                 marks=pytest.mark.variant("with no list kept, a 7 frozen in the Library was taken to be its 7")),
     pytest.param(((4, None), (6, 7), (7, 12), (10, None)), None, 2,id="approved there since the last sync",
                  marks=pytest.mark.variant("the local 7 was frozen in the Library, but its number was counted here")),
     pytest.param(((4, None), (5, 8), (7, None), (10, None)), [{"version": 7, "rev": 8, "state": "approved"}], 1,
@@ -277,6 +279,24 @@ def test_version_collision_shows_the_library_text(db, session, library_plan, hel
         assert unread.status_code >= 400 and "markdown" not in unread.json()
 
 
+@pytest.mark.parametrize("synced", [
+    pytest.param(True, marks=pytest.mark.variant("the kept list names 7 as withdrawn, of another text than the local 7")),
+    pytest.param(False, marks=pytest.mark.variant("only the list just read says so")),
+])
+def test_a_number_the_library_withdrew_never_shows_the_local_text(db, session, library_plan, synced):
+    """Issue #858: this computer's own 7 took the place of the other 7, which the Library withdrew."""
+    pid = approved_at_six(db, session[0], ((4, None), (7, 12)))
+    library_plan.view["versions"][2]["state"] = "withdrawn"
+    if synced:
+        with db.tx() as c:
+            c.execute("UPDATE plan_shares SET review=json_set(review, '$.versions', json(?)) WHERE plan_id=?",
+                      (json.dumps(library_plan.view["versions"]), pid))
+    with TestClient(build_app(TOKEN), headers=AUTH) as app:
+        rows = app.get("/v1/analysis-docs/doc").json()["local_versions"]
+        opened = app.get(f"/v1/plans/{pid}/versions/7")
+    assert ([v["version"] for v in rows], opened.status_code) == ([8, 6, 5, 4], 404)
+
+
 @pytest.mark.variant("After ownership returns, adopting version 8 must not let local versions 8 and 6 hide Library version 7")
 def test_a_returned_plan_lists_the_versions_approved_while_it_was_away(db, returned_plan):
     """Issue #858: the local 6 masked 8, and once the plan's build adopted 8 the local 8, 6 still hid 7."""
@@ -295,7 +315,8 @@ def test_a_version_only_the_library_has_opens_read_only(db, returned_plan):
     pid, reads = returned_plan.id, returned_plan.reads
     with TestClient(build_app(TOKEN), headers=AUTH) as app:
         assert app.get(f"/v1/plans/{pid}/versions/6").json()["version"] == 6
-        assert reads == []      # held here, so the Library isn't asked
+        # Held here: only the Library's list is read, to check the number, and never its text.
+        assert reads == ["/analysis-docs/doc/design"]
         got = app.get(f"/v1/plans/{pid}/versions/7")
         assert got.status_code == 200
         seventh = got.json()
