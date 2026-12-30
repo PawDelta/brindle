@@ -210,7 +210,10 @@ def test_llama_admission_checks_model_size_and_available_memory(monkeypatch, kno
     assert problem is not None
 
 
-def test_llama_http_error_redacts_the_key(monkeypatch):
+def test_llama_http_error_redacts_the_key(tmp_path, monkeypatch):
+    monkeypatch.setenv("BRINDLE_HOME", str(tmp_path))
+    monkeypatch.setattr("brindle.procs.birth_of", lambda pid, **kw: "born")
+    serve.record_started(serve.llama_base_url().removesuffix("/v1"), 4242)
     key = "a" * 64
     monkeypatch.setattr(serve, "llama_key", lambda: key)
 
@@ -248,6 +251,8 @@ def test_resident_llama_model_counts_only_for_the_recorded_process(tmp_path, mon
 
 def test_llama_rejects_a_different_served_alias_without_replacing_the_server(tmp_path, monkeypatch):
     monkeypatch.setenv("BRINDLE_HOME", str(tmp_path))
+    monkeypatch.setattr("brindle.procs.birth_of", lambda pid, **kw: "born")
+    serve.record_started(serve.llama_base_url().removesuffix("/v1"), 4242)
     loading = True
     sent = []
 
@@ -274,6 +279,8 @@ def test_llama_rejects_a_different_served_alias_without_replacing_the_server(tmp
 
 def test_llama_sends_the_request_after_the_model_finishes_loading(tmp_path, monkeypatch):
     monkeypatch.setenv("BRINDLE_HOME", str(tmp_path))
+    monkeypatch.setattr("brindle.procs.birth_of", lambda pid, **kw: "born")
+    serve.record_started(serve.llama_base_url().removesuffix("/v1"), 4242)
     calls = []
     backoffs = []
 
@@ -291,3 +298,46 @@ def test_llama_sends_the_request_after_the_model_finishes_loading(tmp_path, monk
     assert reply.text == "ready"
     assert calls == ["GET", "GET", "POST"]
     assert backoffs
+
+
+@pytest.mark.variant("A reserved listener without a matching recorded PID must not receive credentials or prompts")
+def test_unowned_llama_listener_never_receives_credentials_or_prompt(tmp_path, monkeypatch):
+    monkeypatch.setenv("BRINDLE_HOME", str(tmp_path))
+    monkeypatch.setattr("brindle.procs.birth_of", lambda pid, **kw: "not-recorded")
+    calls = []
+    monkeypatch.setattr(serve, "llama_key", lambda: "a" * 64)
+    def answer(request, **opts):
+        calls.append(request)
+        if request.get_method() == "GET":
+            return io.BytesIO(b'{"data": [{"id": "tiny"}]}')
+        return io.BytesIO(b'{"choices": []}')
+
+    monkeypatch.setattr(client, "_opener", lambda **kw: SimpleNamespace(open=answer))
+    endpoint = client.Endpoint(serve.llama_base_url(), "tiny")
+
+    with pytest.raises(client.ClientError, match="unowned"):
+        Client(endpoint)._post({"prompt": "private prompt"})
+    assert len(calls) == 1
+    assert calls[0].get_method() == "GET"
+    assert calls[0].get_header("Authorization") is None and calls[0].data is None
+
+
+@pytest.mark.variant("An owned server that is briefly unavailable must allow a later request attempt")
+def test_llama_retries_when_owned_server_is_down(tmp_path, monkeypatch):
+    monkeypatch.setenv("BRINDLE_HOME", str(tmp_path))
+    monkeypatch.setattr("brindle.procs.birth_of", lambda pid, **kw: "born")
+    serve.record_started(serve.llama_base_url().removesuffix("/v1"), 4242)
+    calls = []
+
+    def open_url(request, **kwargs):
+        calls.append(request.get_method())
+        if len(calls) == 1:
+            raise urllib.error.URLError("connection refused")
+        if request.get_method() == "GET":
+            return io.BytesIO(b'{"data": [{"id": "tiny"}]}')
+        return io.BytesIO(b"{}")
+
+    monkeypatch.setattr(client, "_opener", lambda **kwargs: SimpleNamespace(open=open_url))
+    endpoint = client.Endpoint(serve.llama_base_url(), "tiny", retries=1)
+    assert Client(endpoint)._post({}) == {}
+    assert calls == ["GET", "GET", "POST"]
