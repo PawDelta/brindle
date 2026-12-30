@@ -280,26 +280,30 @@ def note_person_words(c, root_id: str, words: PersonWords | None) -> None:
     if words is None:
         return
     owner, at = words.owner, words.at
-    # A withdrawal ends this session's grant, and the repo's under every owner, verified or not.
+    # A withdrawal ends the grant of this session and of those it took over from, which are read with it,
+    # and the repo's under every owner, verified or not.
     withdrawn = [profile for profile, granted in words.choices.items() if not granted]
-    c.executemany("UPDATE repo_model_grants SET granted=0, said_at=? WHERE profile=? AND (root_id=? OR "
+    lineage = _lineage(c, root_id)
+    c.executemany("UPDATE repo_model_grants SET granted=0, said_at=? WHERE profile=? AND "
+                  f"(root_id IN ({','.join('?' * len(lineage))}) OR "
                   "(root_id='' AND path_key(repo_root) IN (SELECT path_key(w.repo_root) FROM agents a "
                   "JOIN workspaces w ON w.id=a.workspace_id WHERE a.id=? "
                   "UNION ALL SELECT path_key(repo_root) FROM session_repos WHERE root_id=? AND added_at<=?))) "
                   "AND said_at<=?",
-                  [(at, profile, root_id, root_id, root_id, at, at) for profile in withdrawn])
-    # Each entry ends with whether it is for every session. Withdrawals keep their ordering in both
-    # places, even when no owner has a row yet.
-    entries = [(profile, _WITHDRAWAL_OWNER, False, every) for profile in withdrawn for every in (False, True)]
+                  [(at, profile, *lineage, root_id, root_id, at, at) for profile in withdrawn])
+    # Each entry ends with the session it is for, or None for every session. Withdrawals keep their
+    # ordering in all of those, even when no owner has a row yet.
+    entries = [(profile, _WITHDRAWAL_OWNER, False, session) for profile in withdrawn for session in (*lineage, None)]
     if owner is not None and _owner_still_current(root_id, owner):
-        entries.extend((profile, owner.key, True, every) for profile, granted in words.choices.items()
-                       if granted for every in ((False, True) if granted == "always" else (False,)))
-    for profile, key, granted, every in entries:
+        entries.extend((profile, owner.key, True, session) for profile, granted in words.choices.items()
+                       if granted for session in ((root_id, None) if granted == "always" else (root_id,)))
+    for profile, key, granted, session in entries:
+        every = session is None
         repos_sql = ("SELECT path_key(w.repo_root) AS repo, '' AS root FROM agents a "
                      "JOIN workspaces w ON w.id=a.workspace_id WHERE a.id=? UNION ALL "
                      "SELECT path_key(repo_root), '' FROM session_repos WHERE root_id=? AND added_at<=?"
                      if every else "SELECT '' AS repo, ? AS root")
-        where = (root_id, root_id, at) if every else (root_id,)
+        where = (root_id, root_id, at) if every else (session,)
         c.execute("INSERT INTO repo_model_grants (repo_root, root_id, profile, owner, granted, said_at) "
                   f"SELECT target.repo, target.root, ?, ?, ?, ? FROM ({repos_sql}) AS target "
                   "WHERE NOT EXISTS (SELECT 1 FROM repo_model_grants AS withdrawal "
@@ -320,13 +324,11 @@ def named_model(profile: str | None, repo_root: str | None) -> str | None:
     return None
 
 
-def _session_ids(db: DB, agent_id: str) -> list[str]:
-    """The session ``agent_id`` works for, and the supervisors it took over from."""
-    from brindle import autopilot
-
-    ids = [autopilot.root_of(db, agent_id)]
+def _lineage(conn, root_id: str) -> list[str]:
+    """``root_id`` and the supervisors it took over from."""
+    ids = [root_id]
     for root in ids:
-        ids.extend(r["agent_id"] for r in db.conn.execute(
+        ids.extend(r["agent_id"] for r in conn.execute(
             "SELECT agent_id FROM agent_marks WHERE kind='session-transferred-to' AND value=?", (root,))
             if r["agent_id"] not in ids)
     return ids
@@ -336,7 +338,9 @@ def standing(db: DB | None, repo_root: str | None, profile: str, agent_id: str |
     """Read the current typed authorization: the repo's, and that of ``agent_id``'s session."""
     if db is None or repo_root is None:
         return False
-    sessions = _session_ids(db, agent_id) if agent_id else []
+    from brindle import autopilot
+
+    sessions = _lineage(db.conn, autopilot.root_of(db, agent_id)) if agent_id else []
     where = (f"profile=? AND ((root_id='' AND {paths.sql_same('repo_root')}) "
              f"OR root_id IN ({','.join('?' * len(sessions)) or 'NULL'}))")
     args = (profile, paths.sql_arg(repo_root), *sessions)

@@ -259,6 +259,18 @@ def test_a_model_choice_is_for_its_session_unless_asked_for_all(db, repo, boss, 
     assert model_choice.standing(db, str(repo), "dev.claude-fable") is every
 
 
+@pytest.mark.variant("a choice follows a session that is handed over, and so does its withdrawal")
+def test_a_successor_session_can_withdraw_a_choice(db, repo, boss, distinct_clock):
+    from brindle import model_choice
+
+    db.add_agent(dataclasses.replace(db.get_agent("boss"), id="successor"))
+    offers.person_spoke(db, db.get_agent("boss"), "Use Fable", typed=True)
+    db.set_mark("boss", "session-transferred-to", "successor")
+    assert model_choice.standing(db, str(repo), "dev.claude-fable", "successor")
+    offers.person_spoke(db, db.get_agent("successor"), "Stop using Fable", typed=True)
+    assert not model_choice.standing(db, str(repo), "dev.claude-fable", "successor")
+
+
 def test_withdrawal_precedes_commit_of_an_older_grant(db, repo, boss, monkeypatch):
     from brindle import model_choice
     from brindle.pro import auth

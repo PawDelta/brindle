@@ -28,7 +28,7 @@ def test_a_repos_air_gap_applies_before_the_first_answer_is_judged(db, repo, mon
         shared.write_text('{"airgap": true}', encoding="utf-8")
         sh("git add -f .brindle/config.json && git commit -qm airgap", repo)
     boss = session("boss")
-    knowledge.remember_answer(db, knowledge.repo_key(repo), QUESTION, "SQLite", choice=True, whole=True)
+    knowledge.remember_answer(db, knowledge.repo_key(repo), QUESTION, "SQLite", choice=True, whole=True, airgap=False)
     if config is None:
         shared.unlink()
         read = spawn.read
@@ -83,7 +83,9 @@ def test_private_answers_replace_older_answers_without_leaving_the_repo(db, repo
     assert answer_reuse.settled(db, "other", RELATED) is None
     assert judge.read == []
     key = knowledge.repo_key(repo)
-    assert knowledge.related_answers(db, key, RELATED)[0]["answer"] == "Private database"
+    # Nor in its own repo, with the air gap since lifted: not the private answer, nor the one it replaced.
+    assert answer_reuse.settled(db, key, RELATED) is None
+    assert judge.read == []
     knowledge.remember_answer(db, key, RELATED, "Redis", choice=True, whole=True, airgap=False)
     assert answer_reuse.settled(db, "other", RELATED) is None   # the hidden answer could show variation
     knowledge.remember_answer(db, "other", RELATED, "DuckDB", choice=True, whole=True, airgap=False)
@@ -99,7 +101,7 @@ def test_a_committed_only_air_gap_holds_for_later_asks_in_the_process(db, repo, 
     sh("git add -f .brindle/config.json && git commit -qm airgap", repo)
     session("boss")   # its branch keeps the setting, which the checkout then drops
     sh("git rm -q .brindle/config.json && git commit -qm off", repo)
-    knowledge.remember_answer(db, knowledge.repo_key(repo), QUESTION, "SQLite", choice=True, whole=True)
+    knowledge.remember_answer(db, knowledge.repo_key(repo), QUESTION, "SQLite", choice=True, whole=True, airgap=False)
     monkeypatch.setattr(airgap, "_armed", False)   # not by the setup above
 
     assert mcp_server.need_user(RELATED, choice=True).startswith("Noted")
@@ -112,7 +114,7 @@ def test_a_question_with_a_part_left_out_is_not_judged(db, repo, session, judge)
     """The hidden part isn't sent to the judge, and it could be what limits the question."""
     session("boss")
     key = knowledge.repo_key(repo)
-    knowledge.remember_answer(db, key, QUESTION, "SQLite", choice=True, whole=True)
+    knowledge.remember_answer(db, key, QUESTION, "SQLite", choice=True, whole=True, airgap=False)
     assert answer_reuse.settled(db, key, QUESTION)["answer"] == "SQLite"
     judge.read.clear()
 
@@ -194,7 +196,7 @@ def test_an_answer_stays_with_the_brindle_account_that_gave_it(db, repo, session
 def test_a_masked_answer_replaces_the_earlier_one_and_is_never_reused(db, repo, session, how):
     boss = session("boss", "native" if how == "native" else "claude")
     key = knowledge.repo_key(repo)
-    knowledge.remember_answer(db, key, QUESTION, "Redis", choice=True, whole=True)
+    knowledge.remember_answer(db, key, QUESTION, "Redis", choice=True, whole=True, airgap=False)
     mcp_server.need_user(QUESTION, choice=True, why_ask_again="New constraints")
     if how == "native":
         supervisor.queue_person_message(db, boss.id, f"SQLite {SECRET}", answer_complete=True)

@@ -106,7 +106,8 @@ export function switchLine(offer: ProviderSwitchOffer, variant: "offer" | "notic
 }
 
 export function resetLine(offer: ProviderSwitchOffer): string {
-  const at = offer.resetAt ?? (offer.limitedUntil === null ? "" : resetTime(new Date(offer.limitedUntil * 1000)));
+  // A notice also carries its reset as a bare clock time, which can't say the day: the timestamp wins.
+  const at = offer.limitedUntil === null ? offer.resetAt ?? "" : resetTime(new Date(offer.limitedUntil * 1000));
   return `${providerLabel(offer.fromProvider)}’s limit ${at && at !== "reset unknown" ? `resets at ${at}` : "has no known reset"}`;
 }
 /* A weekly window resets days out, so a reset that isn't today names its day. */

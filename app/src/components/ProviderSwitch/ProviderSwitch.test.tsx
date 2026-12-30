@@ -82,7 +82,7 @@ describe("ProviderSwitchCard", () => {
   it("names the day of a reset that isn't today", () => {
     const nextWeek = new Date();
     nextWeek.setDate(nextWeek.getDate() + 6);
-    const offer = { ...offerOf(item("provider_switch", "claude → codex")), limitedUntil: nextWeek.setHours(9, 0, 0, 0) / 1000 };
+    const offer = { ...offerOf(item("provider_switch", "claude → codex")), resetAt: "09:00", limitedUntil: nextWeek.setHours(9, 0, 0, 0) / 1000 };
     expect(resetLine(offer)).toContain(nextWeek.toLocaleDateString("en-US", { weekday: "short" }));
   });
 

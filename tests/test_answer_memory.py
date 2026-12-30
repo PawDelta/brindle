@@ -177,7 +177,7 @@ def test_visual_answer_with_attachment_supersedes_earlier_answer(db, repo, monke
 def test_chat_answer_with_attachment_only_supersedes(db, repo, monkeypatch, session, judge, provider, terminal_text):
     boss = session("boss", provider)
     key = knowledge.repo_key(repo)
-    knowledge.remember_answer(db, key, QUESTION, "Redis", choice=True, whole=True)
+    knowledge.remember_answer(db, key, QUESTION, "Redis", choice=True, whole=True, airgap=False)
     assert mcp_server.need_user(QUESTION, choice=True, why_ask_again="New constraints").startswith("Noted")
     if terminal_text:
         agents.handle_hook(db, boss.id, "prompt-submit", {"prompt": terminal_text})
@@ -201,7 +201,7 @@ def test_chat_answer_with_attachment_only_supersedes(db, repo, monkeypatch, sess
 def test_native_answer_without_completeness_only_supersedes(db, repo, session):
     boss = session("boss", "native")
     key = knowledge.repo_key(repo)
-    knowledge.remember_answer(db, key, QUESTION, "Redis", choice=True, whole=True)
+    knowledge.remember_answer(db, key, QUESTION, "Redis", choice=True, whole=True, airgap=False)
     mcp_server.need_user(QUESTION, choice=True, why_ask_again="New constraints")
     supervisor.queue_person_message(db, boss.id, "SQLite")
     assert supervisor.take_turn_input(db, boss.id).person
@@ -510,7 +510,7 @@ DEMO = "Only for the demo"
         "hidden-chat", "hidden-only-chat"])
 def test_an_answer_is_reused_whole_or_not_at_all(db, repo, session, asked, how, said, reused):
     boss = session("boss")
-    knowledge.remember_answer(db, knowledge.repo_key(repo), asked, "Redis", choice=True, whole=True)
+    knowledge.remember_answer(db, knowledge.repo_key(repo), asked, "Redis", choice=True, whole=True, airgap=False)
     assert mcp_server.need_user(asked, choice=True, why_ask_again="Redis is gone").startswith("Noted")
     if how == "inbox":
         inbox.answer_question(db, boss.id, said[0])
@@ -534,11 +534,11 @@ def test_an_answer_is_reused_whole_or_not_at_all(db, repo, session, asked, how, 
                  marks=pytest.mark.variant("a saved attachment reference must also stay out of the judge prompt")),
 ], ids=["not-known-whole", "unresolved-checkout", "attachment-reference"])
 def test_an_answer_an_earlier_build_kept_only_replaces_an_older_one(db, judge, as_written):
-    knowledge.remember_answer(db, "a", QUESTION, "Redis", choice=True, whole=True)
-    knowledge.remember_answer(db, "a", QUESTION, "SQLite", choice=True, whole=True)
+    knowledge.remember_answer(db, "a", QUESTION, "Redis", choice=True, whole=True, airgap=False)
+    knowledge.remember_answer(db, "a", QUESTION, "SQLite", choice=True, whole=True, airgap=False)
     assert answer_reuse.settled(db, "a", RELATED)["answer"] == "SQLite"
     db.conn.execute(f"UPDATE kb_events SET {as_written} WHERE json_extract(payload, '$.answer') = 'SQLite'")
     assert answer_reuse.settled(db, "a", RELATED) is None
-    knowledge.remember_answer(db, "a", RELATED, "DuckDB", choice=True, whole=True)
+    knowledge.remember_answer(db, "a", RELATED, "DuckDB", choice=True, whole=True, airgap=False)
     assert answer_reuse.settled(db, "a", RELATED)["answer"] == "DuckDB"
     assert "limits.txt" not in str(judge.read[-1])

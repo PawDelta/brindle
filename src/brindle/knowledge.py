@@ -764,8 +764,8 @@ def remember_answer(db: DB, repo_key: str | None, question: str, answer: str, *,
     redacted. None: the repo couldn't be told when it was asked, and what git
     says of that checkout later is no evidence of it, so the answer is never
     reused and counts as newer than any repo's older one.
-    ``airgap`` defaults to True, keeping the answer out of other repos' judging
-    unless the asker's air gap was known to be off throughout.
+    ``airgap`` defaults to True, keeping the answer out of all judging unless the
+    asker's air gap was known to be off throughout.
     ``choice``: the asker declared it only a preference or a fact;
     any other answer, or one that says yes, may be leave for one action, so it
     is never reused. Nor is one not kept whole (kept_text), which still
@@ -809,9 +809,9 @@ def related_answers(db: DB, repo_key: str, question: str) -> list[dict]:
     Only the answers of the brindle account signed in now (or, signed out,
     those given signed out) are returned; none when that account can't be told.
     One whose account or repo isn't known could be this person's newer answer, so it is
-    left out and leaves every older one not ``usable``. The same goes for another
-    repo's answer unless its air gap was known to be off. Hiding that history
-    also prevents establishing a consistent preference across repos."""
+    left out and leaves every older one not ``usable``. So is one unless its air
+    gap was known to be off. Hiding that history also prevents establishing a
+    consistent preference across repos."""
     from brindle import attachments, company_identity, identity_lock, inbox_related, signin_pause
 
     def terms(text: str) -> tuple[set[str], set[str]]:
@@ -847,7 +847,8 @@ def related_answers(db: DB, repo_key: str, question: str) -> list[dict]:
             continue
         # "": it couldn't be told. An earlier build kept such a row under its checkout's path, marked.
         repo = "" if past.get("unresolved") else row["repo_key"]
-        if not repo or (repo != repo_key and past.get("airgap") is not False):
+        # In its own repo too: an air gap that has since been lifted doesn't publish what was said under it.
+        if not repo or past.get("airgap") is not False:
             hidden = superseded = True
             continue
         has_reference = attachments.has_reference(past["answer"])
