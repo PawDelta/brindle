@@ -100,7 +100,7 @@ it("keeps the focused draft through an arrival outside the session filter and re
   fireEvent.click(notice);
   const card = screen.getByTestId("permission-card");
   expect(document.activeElement).toBe(card);
-  fireEvent.click(within(card).getByRole("button", { name: "Allow once" }));
+  fireEvent.click(within(card).getByRole("button", { name: "Allow" }));
   expect(screen.getByTestId("permission-card")).toBe(card);
   daemon.data.inbox = [asked];
   await act(async () => confirm());

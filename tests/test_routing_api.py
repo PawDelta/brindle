@@ -332,7 +332,7 @@ def test_routing_read_names_the_providers_token_saving_moves_work_off(routing_cl
     pytest.param(None, "subscription", marks=pytest.mark.variant(
         "beside a personal API key, only subscription profiles read the plan, which is shown once")),
 ])
-def test_session_switch_uses_current_quota_cycle(routing_client, db, monkeypatch, tmp_path, cap, auth):
+def test_session_switch_uses_current_quota_cycle(routing_client, db, monkeypatch, tmp_path, cap, auth, caplog):
     now = 1800000000
     monkeypatch.setattr(quota.time, "time", lambda: now)
     affected = quota.Window(97 if cap is None else 84, now + 175392, 10080, cap)
@@ -366,16 +366,37 @@ def test_session_switch_uses_current_quota_cycle(routing_client, db, monkeypatch
         assert any(row["state"] == "shortfall" and row["model"] and row["governing_window"] == cap for row in forecast)
     assert routing.json()["saving"] == ["claude"]
     path = "/v1/sessions/session/token-saving"
-    assert routing_client.get(path).json() == {"enabled": True, "low": True}
+    assert routing_client.get(path).json() == {"enabled": True, "low": True, "manual": False}
+    with monkeypatch.context() as restricted:
+        restricted.setenv("BRINDLE_AGENT_ID", "worker")
+        assert routing_client.put(path, json={"manual": True}).status_code == 403
     reply = routing_client.put("/v1/sessions/worker/token-saving", json={"enabled": False})
     assert reply.status_code == 200, reply.text
-    assert reply.json() == {"enabled": False, "low": True}
-    assert routing_client.get(path).json() == {"enabled": False, "low": True}
+    assert reply.json() == {"enabled": False, "low": True, "manual": False}
+    assert routing_client.get(path).json() == {"enabled": False, "low": True, "manual": False}
     with monkeypatch.context() as broken:
-        broken.setattr("brindle.service.routing.subscription_forecast", lambda *args, **kwargs: 1 / 0)
+        def unavailable(*args, **kwargs):
+            raise ValueError("private-provider-detail")
+
+        broken.setattr("brindle.service.routing.subscription_forecast", unavailable)
         reply = routing_client.put(path, json={"enabled": True})
         assert reply.status_code == 200, reply.text
-        assert reply.json() == {"enabled": True, "low": True}
-    assert routing_client.put(path, json={"enabled": False}).json() == {"enabled": False, "low": True}
+        assert reply.json() == {"enabled": True, "low": True, "manual": False}
+        # Global saving is usable without a forecast. An outage is not a low-quota reading.
+        assert routing_client.get(path).json() == {"enabled": True, "low": False, "manual": False}
+        assert routing_client.put(path, json={"manual": True}).json() == {
+            "enabled": True, "low": False, "manual": True,
+        }
+        assert routing_client.put(path, json={"manual": False}).json()["manual"] is False
+        assert "private-provider-detail" not in caplog.text
+        # An unreadable settings file must not turn a committed session change into a failed PUT.
+        def unreadable(self):
+            raise ValueError("invalid JSON")
+
+        broken.setattr(type(db), "manual_token_saving", unreadable)
+        reply = routing_client.put(path, json={"enabled": True})
+        assert reply.status_code == 200 and reply.json() == {"enabled": True, "low": True}
+    assert routing_client.put(path, json={"enabled": False}).json() == {"enabled": False, "low": True,
+                                                                       "manual": False}
     now = affected.resets_at
-    assert routing_client.get(path).json() == {"enabled": True, "low": False}
+    assert routing_client.get(path).json() == {"enabled": True, "low": False, "manual": False}

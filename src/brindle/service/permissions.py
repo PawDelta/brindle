@@ -89,6 +89,10 @@ def ask_dto(a: grants.PendingAsk) -> AskDTO:
 def _title(g: grants.Group) -> str:
     general = g.rep.ask.general
     if g.kind == "push":
+        pushes = [permissions.push_pattern(p) or ("*", "*", "*") for p in general["pattern"].split(grants.PUSH_LIST)]
+        if any(permissions.UNKNOWN_REF in (dst, remote) for _, dst, remote in pushes):
+            remotes = dict.fromkeys(remote for _, _, remote in pushes if remote != permissions.UNKNOWN_REF)
+            return f"Allow a git push{' to ' + ', '.join(remotes) if remotes else ''}?"
         dest = general["pattern"].split(permissions.PUSH_ARROW, 1)[-1]
         return f"Allow pushes into {dest}?"
     if g.kind in permissions.PATH_KINDS:

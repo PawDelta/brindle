@@ -762,6 +762,10 @@ def test_peer_agent_callers_are_refused_on_the_unix_socket(seeded, monkeypatch, 
     if refused_as:
         assert code == 403 and body["error"]["code"] == "agent_caller"
         assert refused_as in body["error"]["message"]
+        if caller == 420:
+            code, body = asyncio.run(_read_request(build_app(TOKEN), "/v1/sessions/r1/token-saving", AUTH,
+                                                   peer_pid=caller, method="PUT", payload={"manual": True}))
+            assert code == 403 and body["error"]["code"] == "agent_caller"
     else:
         assert code == 200
 

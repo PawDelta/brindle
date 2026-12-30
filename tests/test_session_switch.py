@@ -658,7 +658,7 @@ def test_pin_routes_both_review_slots_in_worker_workspace(db, setup):
     cfg = RepoConfig(review_profile="review.claude-sonnet.high", reviewer_fallbacks=["review.gpt"])
     primary = agents._review_slot_profile(db, ws, cfg, None, parent_id=None)
     second = agents._review_slot_profile(db, ws, cfg, "review.claude-sonnet.high",
-                                         parent_id="w1", different_from=primary)
+                                         parent_id="w1", different_from=agents.ReviewIdentity(primary))
     assert [load_profile(name, ws.repo_root).provider for name in (primary, second)] == ["codex", "codex"]
 
 

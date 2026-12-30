@@ -5,9 +5,12 @@ import pytest
 
 from brindle import (agents, autopilot, budget, cascade, keystore, learning, model_catalog, plans, provider_health,
                      quota, subscription_usage, workspaces)
+from brindle.config import load_repo_config
 from brindle.daemon.routes_actions import put_session_token_saving, session_token_saving
 from brindle.db import Agent
 from brindle.service import sessions
+from brindle.service.errors import ServiceError
+from brindle.service.routing import RoutingPolicy, RoutingPreview
 
 NORMAL = "dev.claude-sonnet"
 SAVING = "dev.gpt"
@@ -71,6 +74,102 @@ def test_a_forecast_alone_keeps_new_work_on_its_provider(routing, weight):
     assert pick(weight=weight) == NORMAL
     pick.used["claude"] = 97
     assert pick(weight=weight) == SAVING
+
+
+@pytest.mark.parametrize("weight", [pytest.param("heavy", marks=pytest.mark.variant(
+    "manual saving moves a sized task with no shortfall")), pytest.param(None, marks=pytest.mark.variant(
+    "manual saving moves an unsized task's default with no shortfall"))])
+def test_manual_dispatch(db, repo, routing, weight):
+    pick, _, _, shortfall = routing
+    shortfall[0] = False
+    pick.used["claude"] = 40
+
+    def manual(on):
+        put_session_token_saving(db, {"root": "first"}, {"manual": on})
+
+    def preview():
+        cfg = load_repo_config(str(repo))
+        row = RoutingPreview(db, cfg, RoutingPolicy.load(str(repo)), None).picks(saving=cfg.make_it_last)[0]["heavy"]
+        return row.pick, row.source
+
+    assert pick("second", weight) == NORMAL
+    manual(True)
+    assert pick("second", weight) == SAVING
+    assert preview() == (SAVING, "saving")
+
+    config = repo / ".brindle" / "config.json"
+    settings = json.loads(config.read_text())
+    for kept in ({"routing_rules": {"heavy": {"always": NORMAL}, "medium": {"always": NORMAL}}},
+                 {"exclude_providers": ["codex", "antigravity", "opencode", "native"]}):
+        config.write_text(json.dumps({**settings, **kept}))
+        assert pick("second", weight) == NORMAL, kept
+
+    config.write_text(json.dumps(settings))
+    manual(False)
+    assert pick("second", weight) == NORMAL
+
+
+@pytest.mark.parametrize("manual", [True, False])
+@pytest.mark.variant("both manual and automatic saving must keep the unsized default agent's instructions")
+def test_saving_keeps_the_default_agent(db, repo, routing, manual):
+    pick, _, _, shortfall = routing
+    if manual:
+        shortfall[0], pick.used["claude"] = False, 40
+    config = repo / ".brindle" / "config.json"
+    config.write_text(json.dumps({**json.loads(config.read_text()), "default_agent": "developer"}))
+    put_session_token_saving(db, {"root": "first"}, {"manual": manual})
+    decision: dict = {}
+    name, _ = autopilot.choose_profile(db, "first", str(repo), task="Implement a feature", decision=decision)
+    assert (name, decision["agent"]) == (SAVING, "developer")
+
+
+@pytest.mark.variant("a learned profile with its own model cannot transfer its instructions to another model")
+def test_saving_keeps_a_learned_pinned_profile(db, repo, routing, monkeypatch):
+    library = repo / ".brindle" / "agents"
+    library.mkdir()
+    (library / "house.md").write_text("---\nname: house\nextends: developer\nmodel: sonnet\n---\nHouse rules.")
+    monkeypatch.setattr(learning, "choose", lambda *a, **kw: "house")
+    db.set_manual_token_saving(True)
+    name, _ = autopilot.choose_profile(db, "first", str(repo), task="Implement a feature")
+    assert name == "house"
+
+
+@pytest.mark.parametrize("default,requested,milestone,expected", [
+    pytest.param(NORMAL, "qa", None, (SAVING, "qa"), id="named-role", marks=pytest.mark.variant(
+        "a role named without a size chose no model, so it saves and keeps its instructions")),
+    pytest.param(NORMAL, None, "qa", (SAVING, "qa"), id="milestone-role", marks=pytest.mark.variant(
+        "a milestone's role chose no model either")),
+    pytest.param("house-dev", None, None, ("house-dev", None), id="pinned-default", marks=pytest.mark.variant(
+        "a custom default with its own model would lose its prompt on another model")),
+    pytest.param("developer", NORMAL, None, (NORMAL, None), id="named-model", marks=pytest.mark.variant(
+        "a model named without a size is an explicit choice")),
+])
+def test_manual_saving_moves_unsized_roles_but_not_chosen_models(db, repo, routing, default, requested, milestone, expected):
+    pick, _, _, shortfall = routing
+    config = repo / ".brindle" / "config.json"
+    config.write_text(json.dumps({**json.loads(config.read_text()), "default_agent": default}))
+    (config.parent / "agents").mkdir()
+    (config.parent / "agents" / "house-dev.md").write_text(
+        "---\nname: house-dev\nextends: developer\nmodel: sonnet\n---\nFollow the house rules.\n")
+    if milestone:
+        autopilot.set_goal(db, "first", "Goal", [("A", "true", None, milestone)])
+
+    shortfall[0] = False
+    pick.used["claude"] = 40
+
+    def chosen():
+        decision: dict = {}
+        name, _ = autopilot.choose_profile(db, "first", str(repo), requested, task="Implement a feature",
+                                           decision=decision)
+        return name, decision["agent"]
+
+    if default == "house-dev":
+        shortfall[0], pick.used["claude"] = True, 97
+        assert chosen() == expected
+        shortfall[0], pick.used["claude"] = False, 40
+    assert chosen() == (requested or milestone or default, None)
+    db.set_manual_token_saving(True)
+    assert chosen() == expected
 
 
 @pytest.mark.variant("turning saving off then on must change new picks without rewriting existing agents")
@@ -203,6 +302,33 @@ def test_off_choice_lasts_until_the_limit_that_turned_saving_on_resets(db, routi
     assert db.session_token_saving("first") is back_at_five_hour_reset
     now[0] = week_reset
     assert db.session_token_saving("first") is True
+
+
+@pytest.mark.variant("manual saving is one switch for every session, apart from each session's own choice")
+def test_manual_saving_is_global_and_leaves_session_choices(db, routing):
+    _, now, reset, _ = routing
+
+    def put(root, **body):
+        return put_session_token_saving(db, {"root": root}, body)
+
+    def get(root):
+        return session_token_saving(db, {"root": root}, {})
+
+    put("first", enabled=False)
+    assert get("second")["manual"] is False
+    on = put("first", manual=True)
+    assert (on["manual"], on["enabled"]) == (True, False)
+    assert (get("second")["manual"], get("second")["enabled"]) == (True, True)
+    plans.close_with_session(db, "first", dismissed_at=now[0])
+    db.update_agent("first", dismissed_at=None)
+    put("second", enabled=False)
+    put("second", enabled=True)
+    assert db.manual_token_saving() is True
+    with pytest.raises(ServiceError):
+        put("second", enabled=False, manual=False)
+    assert db.manual_token_saving() is True
+    assert put("second", manual=False)["manual"] is False
+    assert get("first")["manual"] is False
 
 
 @pytest.mark.variant("an override set for one root must apply to its worker without spilling to another root")
