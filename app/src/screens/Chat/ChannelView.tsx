@@ -8,7 +8,8 @@ import type { AnalysisDoc, DaemonClient } from "../../api/client";
 import type { Route } from "../../routes";
 import { inFront } from "../../lib/inFront";
 import { chatDraftKey, chatWindow, type ChatConvDTO, type ChatHitDTO, type ChatNotice, type ChatPostDTO } from "../../store/chat";
-import { chatAccountFresh } from "../../store/chatAccount";
+import { chatAccountFresh, chatOffForOrg } from "../../store/chatAccount";
+import { ChatSetupPrompt } from "./ChatSetupPrompt";
 import { plansPanelOpen, saveLastConv, savePlansPanelOpen } from "../../store/storage";
 import { useAppState, useStore } from "../../store/useStore";
 import { Composer, useDraftLink, useDraftText } from "../Session/Chat/Composer";
@@ -49,6 +50,7 @@ function Channel({ client, conv, thread, at, visit, navigate, refresh }: Channel
   const row = useAppState((s) => s.chat.convs[conv]);
   const chat = useAppState((s) => s.chat.on);
   const whyOff = useAppState((s) => s.chat.whyOff);
+  const offForOrg = useAppState((s) => chatOffForOrg(s.chat));
   // Another person or organization signing in directly gets a fresh view: its windows were dropped by the store.
   const account = useAppState((s) => `${s.chat.gen}:${chatDraftKey(s.chat, conv)}:${s.chat.rejoins.get(conv)}`);
   const { folded } = useRailWidth(1160, "window");
@@ -56,6 +58,7 @@ function Channel({ client, conv, thread, at, visit, navigate, refresh }: Channel
 
   const unavailable = useAppState((s) => s.chat.link === "unavailable");
 
+  if (offForOrg) return <div className="p-6" data-testid="channel-view" data-state="off"><ChatSetupPrompt navigate={navigate} /></div>;
   if (!row) {
     const state = unavailable ? "unavailable" : chat ? "missing" : whyOff ? "off" : "loading";
     return (
