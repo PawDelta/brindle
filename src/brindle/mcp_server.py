@@ -2299,7 +2299,7 @@ def list_agent_profiles() -> str:
     """Agents routed by weight and custom pinned profiles. Built-in model
     IDs are listed for when the person explicitly requests one."""
     db = DB()
-    _, here = _caller(db)
+    caller, here = _caller(db)
     from brindle import model_access
     from brindle.providers import unusable
 
@@ -2321,7 +2321,7 @@ def list_agent_profiles() -> str:
             model = model_choice.named_model(p.name, here.repo_root)
             lines = model_lines if model else pinned_lines
             standing = (" [standing choice]" if model and p.provider not in cfg.exclude_providers
-                        and model_choice.standing(db, here.repo_root, model) else "")
+                        and model_choice.standing(db, here.repo_root, model, _choice_caller(caller)) else "")
             lines.append(f"{p.name} ({p.provider}){standing}: {p.description}")
     return "\n".join([
         "Agents (pass as agent_profile with a weight; it runs on the model routing picks for that size):",

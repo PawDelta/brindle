@@ -50,7 +50,13 @@ def test_standing_model_choice(db, repo, boss, monkeypatch, distinct_clock):
     db.add_agent(second)
     profile = "dev.claude-fable"
 
-    offers.person_spoke(db, first, "Use Fable", typed=True)
+    # Unless every session is asked for, a named model is for the one it was said in.
+    offers.person_spoke(db, first, "Fix the login bug, use Fable", typed=True)
+    assert model_choice.check(db, first.id, str(repo), profile, None)
+    assert model_choice.standing_fable(db, str(repo), "heavy", first.id)
+    with pytest.raises(model_choice.ModelChoiceError):
+        model_choice.check(db, second.id, str(repo), profile, None)
+    offers.person_spoke(db, first, "Always use Fable", typed=True)
     monkeypatch.setenv("BRINDLE_AGENT_ID", second.id)
     monkeypatch.setattr(providers, "unusable", lambda *args: None)
     assert asyncio.run(mcp_server.assign(profile, "do A", dry_run=True)).startswith("Dry run")
@@ -75,7 +81,7 @@ def test_standing_model_choice_attached_repos(db, repo, boss, distinct_clock):
     later = str(repo / "later")
     profile = "dev.claude-fable"
     db.add_session_repo(root.id, "attached", attached)
-    offers.person_spoke(db, root, "Use Fable", typed=True)
+    offers.person_spoke(db, root, "Always use Fable", typed=True)
     db.add_session_repo(root.id, "later", later)
     assert model_choice.check(db, root.id, attached, profile)
     assert not model_choice.standing(db, later, profile)
@@ -95,7 +101,7 @@ def test_standing_model_choice_requires_withdrawal(db, repo, boss, text, distinc
     from brindle import model_choice
 
     root = db.get_agent("boss")
-    offers.person_spoke(db, root, "Use Fable", typed=True)
+    offers.person_spoke(db, root, "Always use Fable", typed=True)
     offers.person_spoke(db, root, text, typed=True)
     assert model_choice.standing(db, str(repo), "dev.claude-fable")
 
@@ -109,7 +115,7 @@ def test_standing_model_choice_after_identity_change(db, repo, boss, monkeypatch
     profile = "dev.claude-fable"
     fallback = "dev.gpt-sol"
     repo_config(repo, routing={tier: [profile, fallback] for tier in ("heavy", "advanced")})
-    offers.person_spoke(db, db.get_agent("boss"), "Use Fable", typed=True)
+    offers.person_spoke(db, db.get_agent("boss"), "Always use Fable", typed=True)
     assert model_choice.check(db, "boss", str(repo), profile)
     assert choose(db, repo, weight="heavy")[0] == profile
     current = signin_pause.Check("ok", ident="claude org second")
@@ -133,7 +139,7 @@ def test_standing_model_choice_signed_out(db, repo, boss, monkeypatch, distinct_
     current = signin_pause.Check("signed_out")
     monkeypatch.setattr(company_login, "which", lambda name: name)
     monkeypatch.setattr(signin_pause, "check", lambda provider, cache=False: (current, False))
-    offers.person_spoke(db, db.get_agent("boss"), "Use Fable", typed=True)
+    offers.person_spoke(db, db.get_agent("boss"), "Always use Fable", typed=True)
     assert model_choice.standing_fable(db, str(repo), "heavy")
     current = signin_pause.Check("undetermined")
     assert not model_choice.standing_fable(db, str(repo), "heavy")
@@ -150,7 +156,7 @@ def test_standing_model_choice_probes_before_write(db, repo, boss, monkeypatch):
         return signin_pause.Check("ok", ident="claude org company"), False
 
     monkeypatch.setattr(signin_pause, "check", check)
-    offers.person_spoke(db, db.get_agent("boss"), "Use Fable", typed=True)
+    offers.person_spoke(db, db.get_agent("boss"), "Always use Fable", typed=True)
     assert model_choice.standing_fable(db, str(repo), "heavy")
 
 
@@ -171,7 +177,7 @@ def test_standing_model_choice_terminal_input_deadline(db, repo, boss, monkeypat
 
     monkeypatch.setattr(offers, "time", SimpleNamespace(time=clock, monotonic=clock))
     monkeypatch.setattr(signin_pause, "check", check)
-    offers.person_spoke(db, db.get_agent("boss"), "Use Sol", typed=True, expires_at=expires_at)
+    offers.person_spoke(db, db.get_agent("boss"), "Always use Sol", typed=True, expires_at=expires_at)
     assert model_choice.check(db, "boss", str(repo), "dev.gpt-sol")
 
 
@@ -190,7 +196,7 @@ def test_standing_model_choice_rechecks_signin_at_write(db, repo, boss, monkeypa
 
     monkeypatch.setattr(auth, "signin_generation_or_none", lambda: generation)
     monkeypatch.setattr(type(db), "live_recipient_tx", classmethod(switch))
-    offers.person_spoke(db, db.get_agent("boss"), "Use Fable", typed=True)
+    offers.person_spoke(db, db.get_agent("boss"), "Always use Fable", typed=True)
     assert not model_choice.standing_fable(db, str(repo), "heavy")
 
 
@@ -200,7 +206,7 @@ def test_standing_model_choice_without_claude(db, repo, boss, monkeypatch):
 
     monkeypatch.setattr(company_login, "which", lambda name: None)
     monkeypatch.setattr(signin_pause, "check", lambda provider, cache=False: (signin_pause.Check("undetermined"), False))
-    offers.person_spoke(db, db.get_agent("boss"), "Use Sol", typed=True)
+    offers.person_spoke(db, db.get_agent("boss"), "Always use Sol", typed=True)
     assert model_choice.check(db, "boss", str(repo), "dev.gpt-sol")
     monkeypatch.setattr(company_identity, "_setup", lambda: ("company", object()))
     assert not model_choice.standing(db, str(repo), "dev.gpt-sol")
@@ -214,7 +220,7 @@ def test_standing_model_choice_codex_account(db, repo, boss, monkeypatch, distin
     monkeypatch.setattr(signin_pause, "check", lambda provider, cache=False: (signin_pause.Check("undetermined"), False))
     monkeypatch.setattr(signin_pause, "_brindle_signed_in", lambda: True)
     monkeypatch.setattr(model_choice, "_brindle_account", lambda: "user-a")
-    offers.person_spoke(db, db.get_agent("boss"), "Use Sol", typed=True)
+    offers.person_spoke(db, db.get_agent("boss"), "Always use Sol", typed=True)
     assert model_choice.standing(db, str(repo), "dev.gpt-sol")
     monkeypatch.setattr(model_choice, "_brindle_account", lambda: "user-b")
     assert not model_choice.standing(db, str(repo), "dev.gpt-sol")
@@ -227,7 +233,7 @@ def test_withdrawal_without_a_verified_owner(db, repo, boss, monkeypatch, distin
 
     current = signin_pause.Check("ok", ident="claude org company")
     monkeypatch.setattr(signin_pause, "check", lambda provider, cache=False: (current, False))
-    offers.person_spoke(db, db.get_agent("boss"), "Use Fable", typed=True)
+    offers.person_spoke(db, db.get_agent("boss"), "Always use Fable", typed=True)
     assert model_choice.standing_fable(db, str(repo), "heavy")
     if unverified == "undetermined":
         current = signin_pause.Check("undetermined")
@@ -238,6 +244,21 @@ def test_withdrawal_without_a_verified_owner(db, repo, boss, monkeypatch, distin
     assert not model_choice.standing_fable(db, str(repo), "heavy")
 
 
+@pytest.mark.parametrize(("words", "every"), [
+    ("Use Fable from now on", True),
+    ("Use Fable", False),
+    ("Always use Fable for this task", False),
+    ("Always use Fable. Just for this task.", False),
+])
+@pytest.mark.variant("a choice lasts past its session only when asked outright, with nothing limiting it")
+def test_a_model_choice_is_for_its_session_unless_asked_for_all(db, repo, boss, words, every, distinct_clock):
+    from brindle import model_choice
+
+    offers.person_spoke(db, db.get_agent("boss"), words, typed=True)
+    assert model_choice.standing(db, str(repo), "dev.claude-fable", "boss")
+    assert model_choice.standing(db, str(repo), "dev.claude-fable") is every
+
+
 def test_withdrawal_precedes_commit_of_an_older_grant(db, repo, boss, monkeypatch):
     from brindle import model_choice
     from brindle.pro import auth
@@ -246,7 +267,7 @@ def test_withdrawal_precedes_commit_of_an_older_grant(db, repo, boss, monkeypatc
     current = owner
     monkeypatch.setattr(model_choice, "_current_owner", lambda **kwargs: current)
     monkeypatch.setattr(auth, "signin_generation_or_none", lambda: owner.generation)
-    older = model_choice.prepare_person_words("Use Fable", 1)
+    older = model_choice.prepare_person_words("Always use Fable", 1)
     current = None
     withdrawal = model_choice.prepare_person_words("Stop using Fable", 2)
     with db.tx() as c:
@@ -256,7 +277,7 @@ def test_withdrawal_precedes_commit_of_an_older_grant(db, repo, boss, monkeypatc
         model_choice.note_person_words(c, "boss", older)
     assert not model_choice.standing_fable(db, str(repo), "heavy")
 
-    newer = model_choice.prepare_person_words("Use Fable", 3)
+    newer = model_choice.prepare_person_words("Always use Fable", 3)
     with db.tx() as c:
         model_choice.note_person_words(c, "boss", newer)
     assert model_choice.standing_fable(db, str(repo), "heavy")
@@ -288,7 +309,7 @@ def test_standing_model_choice_migrates_legacy_grants(db, repo, boss):
     assert _declared_columns()["person_model_grants"] == compatible_columns["person_model_grants"]
     assert not model_choice.standing(db, str(repo), "dev.claude-fable")
     assert not model_choice.standing(db, str(repo), "dev.claude-opus")
-    offers.person_spoke(db, db.get_agent("boss"), "Use Fable", typed=True)
+    offers.person_spoke(db, db.get_agent("boss"), "Always use Fable", typed=True)
     db._migrate()
     assert model_choice.standing(db, str(repo), "dev.claude-fable")
 
@@ -298,7 +319,7 @@ def test_standing_model_choice_windows_repo_spelling(db, boss, monkeypatch):
     from brindle import model_choice, paths
 
     monkeypatch.setattr(paths, "windows", lambda: True)
-    grant = model_choice.prepare_person_words("Use Fable", 1)
+    grant = model_choice.prepare_person_words("Always use Fable", 1)
     withdrawal = model_choice.prepare_person_words("Stop using Fable", 2)
     with db.tx() as c:
         c.execute("UPDATE workspaces SET repo_root=? WHERE id=?", ("C:/Projects/Repo", boss.id))

@@ -326,7 +326,7 @@ def replacement(db: DB, agent: Agent, ws: Workspace, after: list[str], *, provid
     from brindle import model_choice
 
     return cascade.workers(cfg, ws.repo_root, tier, gate=gate, after=after, policy=refusal, agent=agent.agent,
-                           standing_fable=model_choice.standing_fable(db, ws.repo_root, tier),
+                           standing_fable=model_choice.standing_fable(db, ws.repo_root, tier, agent.id),
                            availability=role_availability if agent.agent else None,
                            **({"provider": pin} if pin else {})).first
 

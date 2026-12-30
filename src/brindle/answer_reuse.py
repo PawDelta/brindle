@@ -15,7 +15,7 @@ import os
 import re
 import time
 
-from brindle import airgap, kb, knowledge, model_access, provider_homes, providers
+from brindle import airgap, knowledge, model_access, provider_homes, providers
 from brindle.config import brindle_home, confirmed_airgap
 from brindle.db import DB, Workspace
 
@@ -142,7 +142,11 @@ def settled(db: DB, repo_key: str, question: str) -> dict | None:
     ``question`` in ``repo_key``, or None to ask them. ``question`` has passed
     knowledge.is_choice."""
     answers = knowledge.related_answers(db, repo_key, question)
-    if not any(a["usable"] for a in answers) or not (safe := kb._safe_text(question)):
+    if not any(a["usable"] for a in answers):
+        return None
+    # A part that isn't sent could be what limits the rest, so only a whole question is judged.
+    safe, whole = knowledge.kept_text(question)
+    if not whole:
         return None
     prompt = _prompt(safe, answers)
     if len(prompt) > PROMPT_CHARS:

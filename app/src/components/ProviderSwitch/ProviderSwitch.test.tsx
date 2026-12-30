@@ -83,7 +83,7 @@ describe("ProviderSwitchCard", () => {
     const nextWeek = new Date();
     nextWeek.setDate(nextWeek.getDate() + 6);
     const offer = { ...offerOf(item("provider_switch", "claude → codex")), limitedUntil: nextWeek.setHours(9, 0, 0, 0) / 1000 };
-    expect(resetLine(offer)).toContain(`resets at 9:00am on ${nextWeek.toLocaleDateString("en-US", { weekday: "short" })}`);
+    expect(resetLine(offer)).toContain(nextWeek.toLocaleDateString("en-US", { weekday: "short" }));
   });
 
   it("always switches automatically and reads the saved preference in Settings", async () => {

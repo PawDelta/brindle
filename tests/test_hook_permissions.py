@@ -78,7 +78,7 @@ def test_model_choice_needs_person_helper_allowed_when_person_asked(db, ws, dist
     db.add_agent(replace(boss, id="second"))
     db.update_agent(a.id, parent_id="second")
     payload = {"tool_name": "Agent", "tool_input": {"model": "opus"}}
-    visual_offers.person_spoke(db, boss, "Use Opus", typed=True)
+    visual_offers.person_spoke(db, boss, "Always use Opus", typed=True)
     assert agents.handle_hook(db, a.id, "pre-tool", payload) is None
     with monkeypatch.context() as patch:
         patch.setattr(config, "load_repo_config", lambda *args, **kwargs: config.RepoConfig(exclude_providers=["claude"]))

@@ -7821,7 +7821,7 @@ def default_review_profile(cfg: RepoConfig, worker: Agent | None, db: DB | None 
         weight = worker.weight
     pick, _ = learning.choose_why(db, cfg, repo_root, task, candidates=candidates,
                                   default=candidates[0], files=list(files) or None,
-                                  weight=weight)
+                                  weight=weight, **({"agent_id": worker.id} if worker else {}))
     return pick or candidates[0]
 
 

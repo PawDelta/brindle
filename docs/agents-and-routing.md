@@ -80,25 +80,25 @@ within the task's routing tier without changing its weight. For example,
 can use Fable; an unmarked advanced task skips it and tries `dev.claude-opus`
 next in the default list when there is no standing choice for Fable.
 
-Type “Use Fable” in Brindle app chat to authorize Fable across sessions in
-that repo under the current company identity. In a signed-out local setup,
-choices apply only while signed out. The supervisor can see standing choices
-in `list_agent_profiles` and select the model directly. The instruction also
-applies to repos already attached to the session. Repos attached later keep
-their own standing choices.
-Only an unscoped instruction such as “Use Fable” or “Use Fable, don't ask me
-again” grants a choice. One scoped to a piece of work (“Use Fable for this
-task”, “Review this patch with Fable”) grants nothing, so brindle asks you to
-type the unscoped one. A sentence that names a model and has a negation or
-withdrawal word withdraws it, even as a question (“why didn't you use
-Fable?”), apart from a double negation (“don't stop using Fable”).
-After upgrading from a version that did not record grant owners, type the
-instruction again to restore a standing choice.
-Weight routing and hosted learning can also
-consider Fable for heavy and advanced jobs under the repo's routing and policy
-rules. Type “Stop using Fable” to withdraw that choice or “Use the defaults”
-to clear all standing model choices in the repo. Queued assignments retain
-the profile selected at assignment.
+Type “Use Fable” in Brindle app chat to authorize Fable for that session,
+under the current company identity. It can be one clause of a sentence (“fix
+the login bug, use Fable”). To keep it for the repo's later sessions too, ask
+outright: “Always use Fable”, “Use Fable from now on” or “Use Fable in every
+session”, which also covers repos already attached to the session. Anything
+that limits it (“for this task”, “just this once”) keeps it to the session.
+In a signed-out local setup, choices apply only while signed out. The
+supervisor can see standing choices in `list_agent_profiles` and select the
+model directly.
+A directive with a condition (“use Fable if the tests fail”) or one about
+the model (“Review this patch with Fable”) grants nothing. A sentence that
+names a model and has a negation or withdrawal word withdraws it, even as a
+question (“why didn't you use Fable?”), apart from a double negation (“don't
+stop using Fable”).
+Weight routing and hosted learning can also consider Fable for heavy and
+advanced jobs under the repo's routing and policy rules. Type “Stop using
+Fable” to withdraw the choice for this session and the repo, or “Use the
+defaults” to clear them all. Queued assignments retain the profile selected
+at assignment.
 
 ## Profiles (custom agents)
 

@@ -108,6 +108,20 @@ def test_a_committed_only_air_gap_holds_for_later_asks_in_the_process(db, repo, 
     assert judge.read == []
 
 
+def test_a_question_with_a_part_left_out_is_not_judged(db, repo, session, judge):
+    """The hidden part isn't sent to the judge, and it could be what limits the question."""
+    session("boss")
+    key = knowledge.repo_key(repo)
+    knowledge.remember_answer(db, key, QUESTION, "SQLite", choice=True, whole=True)
+    assert answer_reuse.settled(db, key, QUESTION)["answer"] == "SQLite"
+    judge.read.clear()
+
+    # Long enough to be read in parts, so that only the one with hidden text is left out.
+    asked = f"{QUESTION}\n\n## Context\n{'The cache is rebuilt nightly. ' * 150}\n\n## Limit\nOnly for the demo\u200b."
+    assert answer_reuse.settled(db, key, asked) is None
+    assert judge.read == []
+
+
 def signin_record(signing_key, who: str) -> dict:
     return {"refresh_token": "r", "base_url": pro_fixtures.BASE,
             "entitlement": pro_fixtures.sign(signing_key, pro_fixtures.claims(sub=who))}

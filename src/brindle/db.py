@@ -65,7 +65,9 @@ CREATE TABLE IF NOT EXISTS repo_model_grants (
     owner TEXT NOT NULL,
     granted INTEGER NOT NULL,
     said_at REAL NOT NULL,
-    PRIMARY KEY (repo_root, profile, owner)
+    -- '' for every session of repo_root; else the one session it was said in, with repo_root ''.
+    root_id TEXT NOT NULL DEFAULT '',
+    PRIMARY KEY (repo_root, root_id, profile, owner)
 );
 """
 
@@ -3582,10 +3584,10 @@ class DB:
 
     def _migrate(self) -> None:
         """Bring databases created by older versions up to the current schema."""
-        if "owner" not in {r["name"] for r in self.conn.execute("PRAGMA table_info(repo_model_grants)")}:
+        if "root_id" not in {r["name"] for r in self.conn.execute("PRAGMA table_info(repo_model_grants)")}:
             with self.tx() as c:
-                # Owner-less grants cannot be attributed to a verified owner.
-                if "owner" not in {r["name"] for r in c.execute("PRAGMA table_info(repo_model_grants)")}:
+                # An older grant doesn't say whether it was for every session, so it is asked for again.
+                if "root_id" not in {r["name"] for r in c.execute("PRAGMA table_info(repo_model_grants)")}:
                     c.execute("DROP TABLE IF EXISTS repo_model_grants")
                     c.execute(_REPO_MODEL_GRANTS_SCHEMA)
         self._migrate_agent_waits()

@@ -444,7 +444,8 @@ def choose_why(db: DB, cfg: RepoConfig, repo_root: str, task: str | None = None,
                files: list[str] | None = None, candidates: list[str] | None = None,
                weight: str | None = None,
                default: str | None = None, *, design_heavy: bool = False,
-               goal: dict | None = None, agent: str | None = None) -> tuple[str | None, str | None]:
+               goal: dict | None = None, agent: str | None = None,
+               agent_id: str | None = None) -> tuple[str | None, str | None]:
     """(override, reason): the learner's pick among ``candidates`` (default:
     the repo's ``learning_candidates``, else the medium tier's routing list)
     when it overrides ``default`` (what brindle would use: the first
@@ -458,7 +459,7 @@ def choose_why(db: DB, cfg: RepoConfig, repo_root: str, task: str | None = None,
     _forget_note(cfg, repo_root)
     if candidates is None:
         candidates = cfg.learning_candidates or cfg.routing.get("medium") or []
-    standing_fable = model_choice.standing_fable(db, repo_root, weight)
+    standing_fable = model_choice.standing_fable(db, repo_root, weight, agent_id)
     names = existing_profiles(
         (c for c in candidates if isinstance(c, str)
          and cfg.routing_allows(c, design_heavy, standing_fable=standing_fable)), repo_root)
@@ -499,7 +500,8 @@ def choose_why(db: DB, cfg: RepoConfig, repo_root: str, task: str | None = None,
 def choose(db: DB, cfg: RepoConfig, repo_root: str, task: str | None = None,
            files: list[str] | None = None, candidates: list[str] | None = None,
            weight: str | None = None, default: str | None = None, *,
-           design_heavy: bool = False, goal: dict | None = None, agent: str | None = None) -> str | None:
+           design_heavy: bool = False, goal: dict | None = None, agent: str | None = None,
+           agent_id: str | None = None) -> str | None:
     """The learner's override of ``default`` among ``candidates``, or None
     (no learner, nothing to choose between, or it kept the default)."""
     options: dict = {"design_heavy": True} if design_heavy else {}
@@ -507,6 +509,8 @@ def choose(db: DB, cfg: RepoConfig, repo_root: str, task: str | None = None,
         options["goal"] = goal
     if agent is not None:
         options["agent"] = agent
+    if agent_id is not None:
+        options["agent_id"] = agent_id
     return choose_why(db, cfg, repo_root, task, files, candidates, weight, default, **options)[0]
 
 

@@ -1,8 +1,9 @@
 """Person authorization for explicit built-in model choices at agent entry points.
 
-Each sentence is one instruction, and both rules fail safe. A grant is stored
-for the repo, so the whole sentence must be an unscoped directive such as "Use
-Opus": anything else in it ("for this task", "with Opus") grants nothing. Any
+A named model is for the session it was said in. It is kept for the repo's later
+sessions too only when asked for outright ("always use Opus", "from now on")
+with nothing limiting it. The directive may be one clause of a sentence ("fix
+the bug, use Opus") unless the sentence has a condition or a negation. Any
 other sentence that names a model and has a negation or withdrawal word
 withdraws every model it names (after "rather than" and the like, only the
 models that follow). The one exception is a double negation ("don't stop using
@@ -32,18 +33,29 @@ _CONTRAST = re.compile(r"\b(?:instead\s+of|rather\s+than|other\s+than|anything\s
 _DOUBLE_NEGATION = re.compile(r"(?:n['’]t|\b(?:not|never|dont))\s+(?:(?:ever|to)\s+)*"
                               r"(?:stop|quit|avoid|drop|ditch|cancel|remov)\w*(?=\s+[\w`\"'“])", re.I)
 _LEAD = r"(?:(?:please|ok|okay|yes|now|actually|just|and|also|then|let['’]s)[\s,]+)*"
-# A grant is matched against the whole sentence around the model, so anything that could scope it
-# ("this one", "just once", "Review this with") is left over and grants nothing.
+# Words that ask for every later session, and words that limit a choice to the work at hand.
+_EVERY = r"(?:from\s+now\s+on|going\s+forward|permanently|by\s+default|(?:(?:for|in)\s+)?(?:every|all|each)\s+sessions?)"
+_PERMANENT = re.compile(r"\b(?:always|" + _EVERY + r"|(?:for|in)\s+(?:this|the)\s+repo)\b", re.I)
+_TEMPORAL = (r"(?:(?:just\s+)?(?:this\s+)?once|for\s+now|today|tonight|"
+             r"(?:(?:for|on|in)\s+)?(?:this|that)\s+(?:one|task|job|session|change|pr|review|feature|fix|time))")
+_LIMITED = re.compile(r"\b" + _TEMPORAL + r"\b", re.I)
+_LIMIT_ALONE = re.compile(r"\W*(?:(?:but|and|only|just)\s+)*" + _TEMPORAL + r"(?:\s+only)?\W*", re.I)
+# A grant is matched against a whole sentence or clause around the model, so anything else that could
+# qualify it ("Review this with", "with Opus") is left over and grants nothing.
 _GRANT_LEAD = re.compile(
-    _LEAD + r"(?P<polite>(?:can|could|would|will)\s+you[\s,]+" + _LEAD + r")?"
+    r"(?:(?:only|always|" + _EVERY + r")[\s,]+)*" + _LEAD + r"(?:(?:only|always)\s+)?(?P<polite>(?:can|could|would|will)\s+you[\s,]+" + _LEAD + r")?"
     r"(?:(?:(?:i|we)\s+want|i['’]d\s+like)\s+(?:(?:you\s+)?to\s+(?:use|pick|choose|switch\s+to|go\s+with)\s+)?|"
     r"(?:use|pick|choose|switch\s+to|go\s+with)\s+)"
     r"(?:(?:the|claude|gpt)\s+)*", re.I)
 _GRANT_TAIL = re.compile(
-    r"(?:[\s,]+(?:please|again|instead|always|from\s+now\s+on|going\s+forward|(?:for|in)\s+(?:this|the)\s+repo))*"
+    r"(?:[\s,]+(?:please|again|instead|always|only|here|" + _EVERY + "|" + _TEMPORAL
+    + r"|(?:for|in)\s+(?:this|the)\s+repo))*"
     r"(?:\s*[,;:—-]?\s*(?:and\s+)?(?:please\s+)?(?:don['’]?t|do\s+not)\s+ask(?:\s+me)?(?:\s+again)?)?"
     r"\s*(?P<end>[.!?？]*)", re.I)
 _MODEL_QUALIFIERS = re.compile(r"\A(?:\s+(?:model|\d+(?:\.\d+)*)(?![\w-]|\.\w))+", re.I)
+_CLAUSE = re.compile(r"[,;:—]\s*|\s+-\s+|\s+(?:and|but)\s+", re.I)
+_UNSURE = re.compile(r"\b(?:if|unless|maybe|perhaps|wonder|whether|why|which|when|should|said|told|suggested|"
+                     r"quoted|heard)\b", re.I)
 # A question that only asks. A request worded as one ("can you stop", "why not drop") is not, and neither
 # is one with a second clause.
 _DEFAULTS = re.compile(_LEAD + r"(?:(?:use|go\s+back\s+to)\s+(?:the\s+)?(?:defaults|default\s+models?)|"
@@ -143,17 +155,30 @@ def _withdrawals(sentence: str) -> set[str]:
     return {profile for mention in _model_mention().finditer(sentence, start) for profile in _mentioned(mention)}
 
 
-def _instructions(text: str) -> dict[str, bool]:
-    """Map profiles to the last grant or withdrawal in verified input."""
-    choices: dict[str, bool] = {}
-    for part in _SENTENCE.split(visual_offers._QUOTED.sub(_mask_quote, text)):
+def _clause_grant(sentence: str) -> set[str]:
+    """A directive that is one clause of a plain statement about one model."""
+    if ("\0" in sentence or sentence.rstrip().endswith(("?", "？")) or _WITHDRAW.search(sentence)
+            or _UNSURE.search(sentence) or len(list(_model_mention().finditer(sentence))) != 1):
+        return set()
+    return next((found for clause in _CLAUSE.split(sentence) if (found := _grants(clause.strip()))), set())
+
+
+def _instructions(text: str) -> dict[str, str | bool]:
+    """Map profiles to the last instruction in verified input: a grant for
+    this "session" or "always", or False for a withdrawal."""
+    choices: dict[str, str | bool] = {}
+    parts = _SENTENCE.split(visual_offers._QUOTED.sub(_mask_quote, text))
+    limited = any(_LIMIT_ALONE.fullmatch(part) for part in parts)     # "Use Opus. Just for this task."
+    for part in parts:
         # The grant keeps the mask (\0) of a quote: whatever was quoted may have scoped it.
         sentence = part.strip(" \t\r\0")
         # A defaults command counts on its own line, whatever the lines around it say.
         if any(_DEFAULTS.fullmatch(line.strip(" \t\r")) for line in part.split("\n")):
             choices = {profile: False for models in _model_labels().values() for profile in models}
-        if granted := _grants(part.strip(" \t\r")):
-            choices.update(dict.fromkeys(granted, True))
+        directive = part.strip(" \t\r")
+        if granted := _grants(directive) or _clause_grant(directive):
+            every = _PERMANENT.search(directive) and not (limited or _LIMITED.search(directive))
+            choices.update(dict.fromkeys(granted, "always" if every else "session"))
         elif _model_mention().search(sentence):
             choices.update(dict.fromkeys(_withdrawals(sentence), False))
     return choices
@@ -216,7 +241,7 @@ def _brindle_account() -> str | None:
 
 @dataclass(frozen=True)
 class PersonWords:
-    choices: dict[str, bool]
+    choices: dict[str, str | bool]
     owner: _GrantOwner | None
     at: float
 
@@ -255,32 +280,35 @@ def note_person_words(c, root_id: str, words: PersonWords | None) -> None:
     if words is None:
         return
     owner, at = words.owner, words.at
-    # A withdrawal ends the grant under every owner, whether or not the owner could be verified.
-    c.executemany("UPDATE repo_model_grants SET granted=0, said_at=? WHERE profile=? AND "
-                  "path_key(repo_root) IN (SELECT path_key(w.repo_root) FROM agents a "
+    # A withdrawal ends this session's grant, and the repo's under every owner, verified or not.
+    withdrawn = [profile for profile, granted in words.choices.items() if not granted]
+    c.executemany("UPDATE repo_model_grants SET granted=0, said_at=? WHERE profile=? AND (root_id=? OR "
+                  "(root_id='' AND path_key(repo_root) IN (SELECT path_key(w.repo_root) FROM agents a "
                   "JOIN workspaces w ON w.id=a.workspace_id WHERE a.id=? "
-                  "UNION ALL SELECT path_key(repo_root) FROM session_repos WHERE root_id=? AND added_at<=?) "
+                  "UNION ALL SELECT path_key(repo_root) FROM session_repos WHERE root_id=? AND added_at<=?))) "
                   "AND said_at<=?",
-                  [(at, profile, root_id, root_id, at, at)
-                   for profile, granted in words.choices.items() if not granted])
-    # Keep the repo-wide ordering even when no owner has a row yet.
-    entries = [(profile, _WITHDRAWAL_OWNER, False)
-               for profile, granted in words.choices.items() if not granted]
+                  [(at, profile, root_id, root_id, root_id, at, at) for profile in withdrawn])
+    # Each entry ends with whether it is for every session. Withdrawals keep their ordering in both
+    # places, even when no owner has a row yet.
+    entries = [(profile, _WITHDRAWAL_OWNER, False, every) for profile in withdrawn for every in (False, True)]
     if owner is not None and _owner_still_current(root_id, owner):
-        entries.extend((profile, owner.key, True)
-                       for profile, granted in words.choices.items() if granted)
-    c.executemany("INSERT INTO repo_model_grants (repo_root, profile, owner, granted, said_at) "
-                  "SELECT path_key(repos.repo_root), ?, ?, ?, ? FROM ("
-                  "SELECT w.repo_root FROM agents a JOIN workspaces w ON w.id=a.workspace_id WHERE a.id=? "
-                  "UNION ALL SELECT repo_root FROM session_repos WHERE root_id=? AND added_at<=?"
-                  ") AS repos WHERE NOT EXISTS (SELECT 1 FROM repo_model_grants AS withdrawal "
-                  "WHERE withdrawal.repo_root=path_key(repos.repo_root) AND withdrawal.profile=? "
-                  "AND withdrawal.owner=? AND withdrawal.said_at>=? AND ?) "
-                  "ON CONFLICT(repo_root, profile, owner) DO UPDATE SET "
+        entries.extend((profile, owner.key, True, every) for profile, granted in words.choices.items()
+                       if granted for every in ((False, True) if granted == "always" else (False,)))
+    for profile, key, granted, every in entries:
+        repos_sql = ("SELECT path_key(w.repo_root) AS repo, '' AS root FROM agents a "
+                     "JOIN workspaces w ON w.id=a.workspace_id WHERE a.id=? UNION ALL "
+                     "SELECT path_key(repo_root), '' FROM session_repos WHERE root_id=? AND added_at<=?"
+                     if every else "SELECT '' AS repo, ? AS root")
+        where = (root_id, root_id, at) if every else (root_id,)
+        c.execute("INSERT INTO repo_model_grants (repo_root, root_id, profile, owner, granted, said_at) "
+                  f"SELECT target.repo, target.root, ?, ?, ?, ? FROM ({repos_sql}) AS target "
+                  "WHERE NOT EXISTS (SELECT 1 FROM repo_model_grants AS withdrawal "
+                  "WHERE withdrawal.repo_root=target.repo AND withdrawal.root_id=target.root "
+                  "AND withdrawal.profile=? AND withdrawal.owner=? AND withdrawal.said_at>=? AND ?) "
+                  "ON CONFLICT(repo_root, root_id, profile, owner) DO UPDATE SET "
                   "granted=excluded.granted, said_at=excluded.said_at "
                   "WHERE excluded.said_at>said_at OR (excluded.said_at=said_at AND excluded.granted=0)",
-                  [(profile, key, granted, at, root_id, root_id, at, profile, _WITHDRAWAL_OWNER, at, granted)
-                   for profile, key, granted in entries])
+                  (profile, key, granted, at, *where, profile, _WITHDRAWAL_OWNER, at, granted))
 
 
 def named_model(profile: str | None, repo_root: str | None) -> str | None:
@@ -292,12 +320,26 @@ def named_model(profile: str | None, repo_root: str | None) -> str | None:
     return None
 
 
-def standing(db: DB | None, repo_root: str | None, profile: str) -> bool:
-    """Read the repo's current typed authorization, including on an existing session."""
+def _session_ids(db: DB, agent_id: str) -> list[str]:
+    """The session ``agent_id`` works for, and the supervisors it took over from."""
+    from brindle import autopilot
+
+    ids = [autopilot.root_of(db, agent_id)]
+    for root in ids:
+        ids.extend(r["agent_id"] for r in db.conn.execute(
+            "SELECT agent_id FROM agent_marks WHERE kind='session-transferred-to' AND value=?", (root,))
+            if r["agent_id"] not in ids)
+    return ids
+
+
+def standing(db: DB | None, repo_root: str | None, profile: str, agent_id: str | None = None) -> bool:
+    """Read the current typed authorization: the repo's, and that of ``agent_id``'s session."""
     if db is None or repo_root is None:
         return False
-    where = f"{paths.sql_same('repo_root')} AND profile=?"
-    args = (paths.sql_arg(repo_root), profile)
+    sessions = _session_ids(db, agent_id) if agent_id else []
+    where = (f"profile=? AND ((root_id='' AND {paths.sql_same('repo_root')}) "
+             f"OR root_id IN ({','.join('?' * len(sessions)) or 'NULL'}))")
+    args = (profile, paths.sql_arg(repo_root), *sessions)
     if not db.conn.execute(f"SELECT 1 FROM repo_model_grants WHERE {where} LIMIT 1", args).fetchone():
         return False
     owner = _current_owner(reuse_verified=True)
@@ -309,8 +351,8 @@ def standing(db: DB | None, repo_root: str | None, profile: str) -> bool:
     return bool(row and row["granted"])
 
 
-def standing_fable(db: DB | None, repo_root: str | None, tier: str | None) -> bool:
-    return tier in ("heavy", "advanced") and standing(db, repo_root, "dev.claude-fable")
+def standing_fable(db: DB | None, repo_root: str | None, tier: str | None, agent_id: str | None = None) -> bool:
+    return tier in ("heavy", "advanced") and standing(db, repo_root, "dev.claude-fable", agent_id)
 
 
 def _excluded(cfg: config.RepoConfig, repo_root: str, profile: str) -> bool:
@@ -362,7 +404,7 @@ def claude_helper_denial(db: DB, caller_id: str, payload: dict) -> str | None:
     family = match[1] if match else None
     repo_root = repos.own_root(db, caller_id)
     profile = f"dev.claude-{family}"
-    if family and repo_root and standing(db, repo_root, profile):
+    if family and repo_root and standing(db, repo_root, profile, caller_id):
         cfg = config.load_repo_config(repo_root)
         if "claude" in cfg.exclude_providers:
             return "Claude is excluded in this repo."
@@ -376,7 +418,7 @@ def claude_helper_denial(db: DB, caller_id: str, payload: dict) -> str | None:
             actor=db.get_agent(caller_id), running_workers=policy.running_workers(db, repo_root),
             resolved=("claude", actual))
         return None if decision.allowed else decision.reason or "The repo's policy refused the helper."
-    how = f" The person can type “Use {family.title()}” in the Brindle app chat for this repo." if family else ""
+    how = f" The person can type “Use {family.title()}” in the Brindle app chat for this session." if family else ""
     return f"Only the person may choose a helper model. Please leave model out.{how}"
 
 
@@ -387,12 +429,12 @@ def check(db: DB, caller_id: str | None, repo_root: str | None, profile: str | N
     model = named_model(profile, repo_root) if caller_id or from_agent else None
     if model is None:
         return False
-    if repo_root and standing(db, repo_root, model):
+    if repo_root and standing(db, repo_root, model, caller_id):
         if _excluded(config.load_repo_config(repo_root), repo_root, model):
             raise ModelChoiceError(f"{model} is excluded in this repo.")
         return True
     family = model.split(".")[1].removeprefix("claude-").removeprefix("gpt-").replace("-", " ").title()
-    how = f"The person can type “Use {family}” in the Brindle app chat for this repo."
+    how = f"The person can type “Use {family}” in the Brindle app chat for this session."
     raise ModelChoiceError(f"Only the person may choose a built-in model. Please {guidance}. {how}")
 
 
@@ -430,7 +472,8 @@ def milestone_profile(db: DB, root_id: str, milestone: Milestone, repo_root: str
     if model and db.conn.execute(
             "SELECT 1 FROM agent_milestone_profiles WHERE root_id=? AND title=? AND profile=?",
             (root_id, milestone.title, milestone.profile)).fetchone():
-        if standing(db, repo_root, model) and not _excluded(config.load_repo_config(repo_root), repo_root, model):
+        cfg = config.load_repo_config(repo_root)
+        if standing(db, repo_root, model, root_id) and not _excluded(cfg, repo_root, model):
             return profile, True
         return None, False
     return profile or None, False

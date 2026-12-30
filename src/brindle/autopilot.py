@@ -1403,7 +1403,8 @@ def _route_by_weight(db: DB, cfg: RepoConfig, repo_root: str, weight: str, task:
     except Exception:  # noqa: BLE001 - no learner: the table's order stands
         learner = False
     found = cascade.workers(cfg, library, weight, gate=gate, ceiling=ceiling, design_heavy=design_heavy,
-                            standing_fable=model_choice.standing_fable(db, repo_root, weight),
+                            standing_fable=model_choice.standing_fable(
+                                db, repo_root, weight, getattr(ctx.get("actor"), "id", None)),
                             **({"provider": pin} if pin else {}),
                             after=after or (), weights=goal, policy=refusal, full=learner, agent=agent,
                             **({"availability": ctx.get("availability") or availability}
@@ -1450,6 +1451,8 @@ def _route_by_weight(db: DB, cfg: RepoConfig, repo_root: str, weight: str, task:
             options["goal"] = goal
         if agent is not None:
             options["agent"] = agent
+        if actor_id := getattr(ctx.get("actor"), "id", None):
+            options["agent_id"] = actor_id
         pick, reason = learning.choose_why(db, cfg, repo_root, task, files, candidates=remaining,
                                            weight=weight, default=remaining[0], **options)
     name = pick or remaining[0]
@@ -1842,6 +1845,8 @@ def choose_profile(db: DB, caller_id: str, repo_root: str, requested: str | None
             learner_options = dict(options)
             if pin:
                 learner_options["candidates"] = candidates_for_session(cfg.learning_candidates or cfg.routing.get("medium", []))
+            if caller_id:
+                learner_options["agent_id"] = caller_id
             name = learning.choose(db, cfg, repo_root, task, files, weight=weight,
                                    default=default, **learner_options) or ""
             learned = bool(name)
@@ -1918,7 +1923,7 @@ def choose_profile(db: DB, caller_id: str, repo_root: str, requested: str | None
             return not _unavailable(candidate, cfg, repo_root, weight=tier, caller=caller_id or None, role=who,
                                     **context)
 
-        standing_fable = model_choice.standing_fable(db, repo_root, weight)
+        standing_fable = model_choice.standing_fable(db, repo_root, weight, caller_id or None)
         replacement = next((n for n in cascade.on_provider(alternatives, repo_root, pin) if n != name and
                             cfg.routing_allows(n, design_heavy, standing_fable=standing_fable) and
                             (not ceiling or weight_order[profile_weight(n, cfg, repo_root)] <= weight_order[ceiling]) and
