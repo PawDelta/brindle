@@ -189,11 +189,23 @@ def _allow_plan(c, root: str) -> None:
               "ON CONFLICT(root_id, scope) DO UPDATE SET remaining=1", (root,))
 
 
+def _add_ask(c, root: str, asked_at: float) -> bool:
+    """The person asked for a plan at ``asked_at``. False: that ask is already recorded."""
+    return c.execute("INSERT OR IGNORE INTO visual_plan_asks (root_id, asked_at) VALUES (?,?)",
+                     (root, asked_at)).rowcount == 1
+
+
+def _claim_ask(c, root: str, asked_at: float | None = None) -> bool:
+    """Use the session's oldest unused ask (or the one made at ``asked_at``), if there is one."""
+    return c.execute("UPDATE visual_plan_asks SET used=1 WHERE rowid=(SELECT rowid FROM visual_plan_asks "
+                     "WHERE root_id=? AND used=0 AND asked_at=COALESCE(?,asked_at) ORDER BY asked_at LIMIT 1)",
+                     (root, asked_at)).rowcount == 1
+
+
 def move_consent(c, old_root: str, new_root: str) -> None:
     """In the transaction that moves the session's unread mail in a provider
     switch: what the person agreed to be shown, and the words that can still
-    ask for it, go to the supervisor that will read the request. A plan's
-    grant goes with its plan (sessions._move_plans)."""
+    ask for it, go to the supervisor that will read the request."""
     adopt_visual_grants(c, old_root)
     if c.execute("SELECT 1 FROM visual_scoped_grants WHERE root_id=? AND scope='visual' AND remaining>0",
                  (old_root,)).fetchone():
@@ -201,8 +213,8 @@ def move_consent(c, old_root: str, new_root: str) -> None:
         _unlink(c, new_root, "grant:visual")
         c.execute("UPDATE OR REPLACE visual_scoped_grants SET root_id=? WHERE root_id=? AND scope='visual'",
                   (new_root, old_root))
-    c.execute("UPDATE visual_person_words SET root_id=? WHERE root_id=? AND source IS NOT 'grant:plan'",
-              (new_root, old_root))
+    c.execute("UPDATE visual_person_words SET root_id=? WHERE root_id=?", (new_root, old_root))
+    c.execute("UPDATE OR IGNORE visual_plan_asks SET root_id=? WHERE root_id=?", (new_root, old_root))
 
 
 # Conversational lead-ins before an ask: "ok then", "alright so", "hey, just".
@@ -258,8 +270,6 @@ _PLAN_REQUEST = re.compile(
 # "a new billing plan", "another plan"). Anything else may be about a plan it has: brindle.intent decides
 # when the supervisor publishes.
 _ANOTHER_PLAN = re.compile(r"\b(?:a|an|another)\s+(?:\w+\s+){0,2}?plan(?:ning)?(?:\s+doc(?:ument)?)?$", re.I)
-# The agent_marks kind holding when the person last called a plan off in chat.
-PLAN_CANCEL_MARK = "plan_cancelled_at"
 
 
 _CANCEL_LEAD = r"(?:(?:ok|okay|alright|so|then|fine|just|now|hey|oh|ah|hmm|well|actually|sorry|no|nope|wait|please)\W+)*"
@@ -415,7 +425,7 @@ def person_spoke(db: DB, agent: Agent, text: str, *, expires_at: float | None = 
     still staged, atomically, so concurrent hooks cannot renew its grant.
     ``launch``: the prompt the session starts with, which its CLI's prompt hook
     reports again. Each fresh ask for a plan opens a plan of its own; another
-    report of a message that has one (plans.already_asked) grants nothing."""
+    report of a message already recorded (``_add_ask``) asks nothing."""
     from brindle import model_choice, plans
 
     visual_input_enabled = visuals.enabled()
@@ -499,27 +509,30 @@ def person_spoke(db: DB, agent: Agent, text: str, *, expires_at: float | None = 
             if names_plan or (not spare and _plan_wanted(c, root.id)):
                 called_off = plans.draft_to_cancel(db, root.id)     # picked under the same write lock
             c.execute("DELETE FROM visual_scoped_grants WHERE root_id=? AND scope!=?", (root.id, spare))
-            if spare != "plan":     # plans.begin opens nothing for an ask sent before this
-                db.set_mark_tx(c, root.id, PLAN_CANCEL_MARK, repr(message_at))
             cutoff = time.time() if said_at is None else min(said_at, time.time())
+            if spare != "plan":     # plans.begin opens nothing for an ask called off here
+                c.execute("UPDATE visual_plan_asks SET used=1 WHERE root_id=? AND asked_at<=?",
+                          (root.id, max(cutoff, message_at) if said_at is None else cutoff))
             c.execute("DELETE FROM visual_person_words WHERE root_id=? AND created_at<=? "
                       "AND (source IS NULL OR source!=?)", (root.id, cutoff, f"grant:{spare}"))
         # Tie the words to what this message raises, so one spends the other.
         # A cancel in the same message wins over the request it calls off.
         if not fold_only and scope and not cancelled:
-            repeated = scope == "plan" and (relaunched or plans.already_asked(c, root.id, message_at))
+            repeated = scope == "plan" and relaunched
             if scope == "plan" and not repeated and c.execute(
                     "SELECT 1 FROM plans WHERE root_id=? LIMIT 1", (root.id,)).fetchone():
                 scope = request_intent(text, existing_plan=True)
             if launch and scope == "plan":
                 db.set_mark(root.id, LAUNCH_ASK_MARK, _words(text))
+            if scope == "plan" and not repeated:    # recorded with the message: a restart keeps the ask
+                repeated = not _add_ask(c, root.id, message_at)
             if scope is None:       # about a plan the session has: the words stay for intent to read
                 pass
             elif repeated:
                 c.execute("DELETE FROM visual_person_words WHERE root_id=? AND words=? AND staged=0 AND source IS NULL",
                           (root.id, _words(text)))
             else:
-                if scope != "plan":     # a plan ask grants nothing yet: plans.begin does
+                if scope != "plan":     # a plan ask is in visual_plan_asks
                     _grant(c, root.id, scope)
                 _link(c, root.id, text, f"grant:{scope}")
         if not fold_only and not cancelled and own_words and not repeated and scope is None:
@@ -780,16 +793,17 @@ def authorize(c, root: str, kind: str, *, supervisor: bool, asked: str | None = 
 
 
 def _plan_wanted(c, root: str) -> bool:
-    """Whether the person asked for a plan nobody has written yet: a grant, or the draft an ask opened."""
+    """Whether the person asked for a plan nobody has written yet: an unused ask or grant, or a draft."""
     return c.execute("SELECT 1 FROM visual_scoped_grants WHERE root_id=:root AND remaining>0 AND scope='plan' UNION ALL "
-                     "SELECT 1 FROM plans WHERE root_id=:root AND state='writing'", {"root": root}).fetchone() is not None
+                     "SELECT 1 FROM plans WHERE root_id=:root AND state='writing' UNION ALL "
+                     "SELECT 1 FROM visual_plan_asks WHERE root_id=:root AND used=0", {"root": root}).fetchone() is not None
 
 
 def consume(c, root: str, kind: str = "visual") -> None:
     adopt_visual_grants(c, root)
     changed = c.execute("UPDATE visual_scoped_grants SET remaining=remaining-1 WHERE root_id=? AND remaining>0 "
                         "AND scope=?", (root, kind)).rowcount
-    if not changed:
+    if not changed and not (kind == "plan" and _claim_ask(c, root)):
         if kind == "visual" and _plan_wanted(c, root):
             raise ServiceError("plan_requested", "the person asked for a plan, not a visual: call propose_plan "
                                "(their request is still unspent)", 409)

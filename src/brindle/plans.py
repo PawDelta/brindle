@@ -1695,54 +1695,29 @@ def settle_plan_offer(c, root_id: str, *, drafted: bool = False) -> int:
         (OFFER_PLANNED, root_id, OFFER_OPEN + "%", OFFER_ACCEPTED)).rowcount
 
 
-def already_asked(c, root_id: str, asked_at: float) -> bool:
-    """Whether the person's message sent at ``asked_at`` already opened a plan in session ``root_id``,
-    whatever became of that plan: a plan an ask opened is dated by it (:func:`begin`)."""
-    return c.execute("SELECT 1 FROM plans WHERE root_id=? AND created_at=?", (root_id, asked_at)).fetchone() is not None
-
-
-def begin(db: DB, root_id: str, asked_at: float | None = None, answered_at: float | None = None) -> str | None:
+def begin(db: DB, root_id: str, asked_at: float | None = None) -> str | None:
     """The person asked for a plan (a message, or Yes to the offer to plan the goal): open the
     plan now, as an empty draft the supervisor is writing, and return its id. The supervisor's
     first propose_plan fills it. Each ask opens its own, beside any the session has open, dated
-    ``asked_at``, when the person sent the message; a repeated report of that message
-    (:func:`already_asked`) opens nothing. With no ``asked_at`` (Yes to the offer, given at
-    ``answered_at``), a draft nobody has filled yet is that plan.
+    ``asked_at``, when the person made it.
 
-    A message's permission is made and spent in the draft's own transaction, so no proposal can
-    take it first. Yes already granted one, in the transaction that accepted the offer. If the draft
-    can't be opened, the permission is left for one proposal. A cancel the person typed after asking
-    opens nothing."""
+    The ask was recorded in the transaction that took the message (visual_offers._add_ask), so a
+    restart or a failure here leaves it for a proposal to use. The draft uses it in its own
+    transaction: one already used, or called off, opens nothing."""
     if not visuals.enabled():
         return None
     root = db.get_agent(root_id)
     if root is None:
         return None
 
-    unfilled = "SELECT id FROM plans WHERE root_id=? AND state=? ORDER BY created_at DESC, rowid DESC LIMIT 1"
-    if asked_at is None and (draft := db.conn.execute(unfilled, (root_id, WRITING)).fetchone()):
-        bus.publish_agent(db, "plan.requested", root_id, visual=draft["id"])
-        return draft["id"]
-
     queued: list[int] = []
 
-    since = next((at for at in (asked_at, answered_at) if at is not None), None) or time.time()
-
-    def called_off(c) -> bool:
-        row = c.execute("SELECT value FROM agent_marks WHERE agent_id=? AND kind=?",
-                        (root_id, visual_offers.PLAN_CANCEL_MARK)).fetchone()
-        return row is not None and float(row["value"]) >= since
-
-    def allow(c) -> None:
-        if called_off(c):
-            raise ServiceError("cancelled", "the person called this ask off", 409)
-        if asked_at is not None:
-            visual_offers._allow_plan(c, root_id)
+    def claim(c) -> None:
+        if asked_at is not None and not visual_offers._claim_ask(c, root_id, asked_at):
+            raise ServiceError("exists", "that ask was already used or called off", 409)
+        visual_offers._allow_plan(c, root_id)
 
     def write(c, vid: str, visual_rev: int) -> None:
-        if (c.execute(unfilled, (root_id, WRITING)).fetchone() if asked_at is None
-                else already_asked(c, root_id, asked_at)):
-            raise ServiceError("exists", "that ask already has its plan", 409)
         now = time.time()
         c.execute("INSERT INTO plans (id, root_id, rev, markdown, decisions, split, ask, state, created_at,"
                   " updated_at) VALUES (?,?,0,'','[]','[]',NULL,?,?,?)",
@@ -1755,19 +1730,15 @@ def begin(db: DB, root_id: str, asked_at: float | None = None, answered_at: floa
 
     try:
         v = visuals.publish(db, root, "Plan", _page("Plan", "The supervisor is writing this plan."),
-                            kind="plan", extra=write, infer_intent=False, grant=allow)
-    except Exception as e:
-        if isinstance(e, ServiceError) and (e.code in ("exists", "cancelled")
-                                            or asked_at is None and e.code == "visual_request_required"):
-            return None     # the last: a proposal has already used the Yes
-        with db.tx() as c:
-            if not called_off(c):
-                visual_offers._grant(c, root_id, "plan")
-        log.warning("brindle: couldn't open a planning draft for %s: %s", root_id, e)
+                            kind="plan", extra=write, infer_intent=False, grant=claim)
+    except ServiceError as e:
+        if e.code == "exists":
+            return None
+        log.warning("brindle: couldn't open a planning draft for %s (%s): %s", root_id, e.code, e.message)
         raise
     bus.publish_agent(db, "message.queued", root_id, message_id=queued[0], sender_id=None)
     bus.publish_agent(db, "autopilot.goal", root_id)
-    bus.publish_agent(db, "plan.requested", root_id, visual=v["id"])   # listed already (visual.published); the person opens it
+    bus.publish_agent(db, "plan.requested", root_id, visual=v["id"])
     return v["id"]
 
 
@@ -1782,13 +1753,19 @@ def draft_to_cancel(db: DB, root_id: str) -> dict | None:
 
 
 def cancel_draft(db: DB, root_id: str, draft: dict | None = None) -> None:
-    """Cancel ``draft`` (:func:`draft_to_cancel`), as picked when the person's message was taken."""
+    """Cancel ``draft`` (:func:`draft_to_cancel`), as picked when the person's message was taken.
+    A proposal that fills it before this gets there doesn't undo their cancel."""
     if draft := draft or draft_to_cancel(db, root_id):
-        try:
-            cancel(db, draft["id"], draft["rev"], person=True)
-        except ServiceError as e:
-            if e.code not in ("stale", "decided"):  # the draft was filled or closed meanwhile
-                raise
+        for _ in range(3):
+            current = get(db, draft["id"])
+            if current["state"] not in HOLDING:
+                return
+            try:
+                cancel(db, current["id"], current["rev"], person=True)
+                return
+            except ServiceError as e:
+                if e.code not in ("stale", "decided"):  # filled or closed while we read it: look again
+                    raise
 
 
 def read_draft(db: DB, caller: Agent | None, plan_id: str, *, hand_over: bool = True) -> dict:
@@ -2773,20 +2750,19 @@ def answer_offer(db: DB, root_id: str, offer_id: Any, accept: bool) -> None:
     if not isinstance(offer_id, str) or not offer_id:
         raise ServiceError("invalid", "offer (the offer on screen) is required", 400)
     told = OFFER_YES + doc_templates.planning_brief() if accept else OFFER_NO   # read before the transaction
-    answered_at = time.time()
+    answered_at = visual_offers.wall_clock()
     with db.tx() as c:
         claimed = c.execute("UPDATE goal_doc_requests SET offer=? WHERE root_id=? AND offer=?",
                             (OFFER_ACCEPTED if accept else OFFER_DISMISSED, root_id,
                              OFFER_OPEN + offer_id)).rowcount == 1
         if claimed:
-            # The permission commits with the answer: a restart before the draft opens strands nothing.
-            if accept and not c.execute("SELECT 1 FROM plans WHERE root_id=? AND state=?", (root_id, WRITING)).fetchone():
-                visual_offers._grant(c, root_id, "plan")
+            if accept:      # commits with the answer: a restart before the draft opens strands nothing
+                visual_offers._add_ask(c, root_id, answered_at)
             queued = _queue_message(c, root_id, told, plan_id=None, sender_id=PERSON_SENDER)
     if not claimed:
         raise ServiceError("stale", "this offer is no longer open", 409)
     if accept:
-        begin(db, root_id, answered_at=answered_at)      # the plan is ready for the person's screen now
+        begin(db, root_id, asked_at=answered_at)     # the plan is ready for the person's screen now
     bus.publish_agent(db, "autopilot.goal", root_id)
     bus.publish_agent(db, "message.queued", root_id, message_id=queued, sender_id=PERSON_SENDER)
     try:

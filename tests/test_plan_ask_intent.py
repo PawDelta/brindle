@@ -453,7 +453,7 @@ def test_a_failed_publication_leaves_no_permission_behind(db, session, monkeypat
 
 
 @pytest.mark.variant("a race: a proposal between the ask and its draft")
-def test_a_proposal_cannot_take_an_ask_before_its_draft_opens(db, session, monkeypatch):
+def test_a_proposal_before_the_draft_opens_uses_that_ask(db, session, monkeypatch):
     begin = plans.begin
     early = []
 
@@ -463,9 +463,8 @@ def test_a_proposal_cannot_take_an_ask_before_its_draft_opens(db, session, monke
 
     monkeypatch.setattr(plans, "begin", after_a_proposal)
     say(db, session, "Make a planning doc.")
-    assert early == [False]
-    [draft] = open_drafts(db)
-    assert [p["id"] for p in plans.open_plans(db, "boss")] == [draft]
+    assert early == [True] and open_drafts(db) == []      # one ask, one plan
+    assert len(plans.open_plans(db, "boss")) == 1
 
 
 @pytest.mark.variant("an approved plan in the session stopped a chat cancel reaching the new draft")
@@ -493,7 +492,21 @@ def test_an_unconfirmable_ask_leaves_the_waiting_draft_alone(db, session, monkey
     assert mcp_server.propose_plan(PLAN, plan_id=billing).split()[2] == billing
 
 
-def test_a_draft_that_fails_to_open_leaves_the_ask_for_the_proposal(db, session, monkeypatch):
+def test_a_restart_before_the_draft_opens_keeps_the_ask(db, session, monkeypatch):
+    def gone(*args, **kwargs):      # the process exits between the message's commit and the draft's
+        raise SystemExit
+
+    with monkeypatch.context() as exiting:
+        exiting.setattr(plans, "begin", gone)
+        with pytest.raises(SystemExit):
+            say(db, session, "Make a planning doc.")
+    assert open_drafts(db) == [] and proposed()
+    with pytest.raises(ToolError):      # once only
+        mcp_server.propose_plan("# Unasked\n\n## Goal\n\nNobody asked.")
+
+
+@pytest.mark.variant("a later ask's draft used up the permission a failed one had left")
+def test_a_later_draft_leaves_a_failed_asks_permission(db, session, monkeypatch):
     from brindle import visuals
 
     def full(*args):
@@ -502,8 +515,50 @@ def test_a_draft_that_fails_to_open_leaves_the_ask_for_the_proposal(db, session,
     with monkeypatch.context() as broken:
         broken.setattr(visuals, "_write_atomic", full)
         with pytest.raises(OSError):
-            say(db, session, "Make a planning doc.")
-    assert open_drafts(db) == [] and proposed()
+            say(db, session, "Make a planning doc for billing.")
+    say(db, session, "Make a planning doc for search.")
+    [search] = open_drafts(db)
+    assert mcp_server.propose_plan(PLAN, plan_id="new").split()[2] != search
+    assert open_drafts(db) == [search]
+
+
+@pytest.mark.parametrize("left_by", [
+    pytest.param("a draft", marks=pytest.mark.variant("upgrade: a draft's stored grant")),
+    pytest.param("a redirect", marks=pytest.mark.variant("upgrade: a Redirect's stored grant")),
+    "an unwritten ask",
+])
+def test_a_grant_stored_by_an_older_brindle_allows_only_what_was_unwritten(db, session, monkeypatch, left_by):
+    from brindle import db as db_module
+
+    if left_by != "an unwritten ask":
+        say(db, session, "Make a planning doc.")
+    if left_by == "a redirect":
+        pid = mcp_server.propose_plan(PLAN, plan_id=waiting_draft(db)).split()[2]
+        plans.decide(db, pid, 1, False, approval=PERSON_IN_APP)
+    db.conn.execute("INSERT OR REPLACE INTO visual_scoped_grants VALUES ('boss',1,0,'plan')")
+    db_module._set_up.pop(db.path)      # as the upgraded brindle's first open
+    DB(db.path).conn.close()
+    allowed = True
+    try:
+        mcp_server.propose_plan("# Other\n\n## Goal\n\nSomething else.", plan_id="new")
+    except ToolError:
+        allowed = False
+    assert allowed is (left_by == "an unwritten ask")
+
+
+@pytest.mark.variant("a race: a proposal fills the draft after the person's cancel committed")
+def test_a_fill_after_the_cancel_does_not_undo_it(db, session, monkeypatch):
+    say(db, session, "Make a planning doc.")
+    [billing] = open_drafts(db)
+    cancel = plans.cancel_draft
+
+    def after_a_fill(*args):
+        mcp_server.propose_plan(PLAN, plan_id=billing)
+        cancel(*args)
+
+    monkeypatch.setattr(plans, "cancel_draft", after_a_fill)
+    say(db, session, "Never mind, cancel the plan.")
+    assert plans.get(db, billing)["state"] == "cancelled"
 
 
 def test_a_cancelled_ask_does_not_open_on_a_later_asks_behalf(db, session, monkeypatch):
@@ -523,8 +578,8 @@ def test_a_draft_opening_while_a_proposal_is_written_is_not_passed_by(db, sessio
     resolve = doc_templates.resolve
 
     def another_ask(**kwargs):      # after the proposal saw no draft, before it writes
-        plans.begin(db, "boss", asked_at=time.time())
-        visual_offers._grant(db.conn, "boss", "plan")
+        plans.begin(db, "boss")
+        visual_offers._add_ask(db.conn, "boss", time.time())     # and leaves the proposal a permission
         return resolve(**kwargs)
 
     monkeypatch.setattr(doc_templates, "resolve", another_ask)

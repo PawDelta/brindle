@@ -29,7 +29,6 @@ from test_identity_isolation import ACME, OTHER, who  # noqa: F401 - who is a fi
 from test_plans import AUTH, DECISIONS, PLAN, TOKEN, _shared, session  # noqa: F401 - session is a fixture
 from test_services import fake_docker  # noqa: F401 - a fixture
 from plan_drafts import waiting_draft
-from plan_drafts import waiting_draft
 
 FIXTURES = Path(__file__).parent / "fixtures" / "plan_ownership"
 SCHEMA = [{"id": "schema", "title": "Schema"}]
@@ -274,10 +273,10 @@ def test_library_hides_closed_drafts(db, session, monkeypatch):
     with db.tx() as c:
         c.execute("UPDATE plans SET state='closed' WHERE id=?", (written,))
     visual_offers.person_spoke(db, boss, "Make a planning doc.")
-    empty = plans.begin(db, boss.id)
+    empty = waiting_draft(db)
     with db.tx() as c:
         c.execute("UPDATE plans SET state='closed' WHERE id=?", (empty,))
-    opened = plans.begin(db, boss.id, asked_at=time.time())
+    opened = plans.begin(db, boss.id)
     saved = {"doc_id": "saved-empty", "source": {"kind": "goal", "ref": empty, "session": boss.id}}
     monkeypatch.setattr(routes_read, "_all_docs", lambda *a, **kw: [saved])
 

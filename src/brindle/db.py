@@ -1518,6 +1518,15 @@ CREATE TABLE IF NOT EXISTS agent_milestone_profiles (
     profile TEXT NOT NULL,
     PRIMARY KEY (root_id, title, profile)
 );
+-- Each ask of the person's for a plan (a message, or Yes to the offer), by when they made it.
+-- One proposal or draft uses it (used); a cancel in chat does too. Kept, so a repeated report
+-- of the same message asks nothing again.
+CREATE TABLE IF NOT EXISTS visual_plan_asks (
+    root_id TEXT NOT NULL REFERENCES agents(id) ON DELETE CASCADE,
+    asked_at REAL NOT NULL,
+    used INTEGER NOT NULL DEFAULT 0,
+    PRIMARY KEY (root_id, asked_at)
+);
 -- What the person typed lately, for publish_visual's `asked` to be checked
 -- against. A row is spent by the one publication it allows; the rest go after
 -- visual_offers.FOLD. source: 'grant' when this same message raised the
@@ -3679,6 +3688,7 @@ class DB:
         if "invalidated_at" not in input_cols:
             self.conn.execute("ALTER TABLE visual_input_state ADD COLUMN invalidated_at REAL NOT NULL DEFAULT 0")
         self._migrate_visual_grants()
+        self._migrate_plan_grants()
         visual_cols = {r["name"] for r in self.conn.execute("PRAGMA table_info(visuals)")}
         if "choices" not in visual_cols:
             self.conn.execute("ALTER TABLE visuals ADD COLUMN choices TEXT")
@@ -4020,6 +4030,19 @@ class DB:
                 c.execute("ALTER TABLE visual_grants ADD COLUMN scope TEXT NOT NULL DEFAULT 'visual'")
                 c.execute("DELETE FROM visual_grants")
             adopt_visual_grants(c)
+
+    def _migrate_plan_grants(self) -> None:
+        """A stored plan grant is from an older brindle: this one makes and spends them in one
+        transaction. One beside an unapproved plan was that plan's (its draft, or a Redirect) and
+        would now allow an unrelated plan; one with no such plan is an ask nobody has written yet."""
+        stored = "SELECT root_id FROM visual_scoped_grants WHERE scope='plan'"
+        if self.conn.execute(stored + " LIMIT 1").fetchone() is None:
+            return
+        with self.tx() as c:
+            c.execute("INSERT OR IGNORE INTO visual_plan_asks (root_id, asked_at) SELECT root_id, ? "
+                      "FROM visual_scoped_grants WHERE scope='plan' AND remaining>0 AND root_id NOT IN "
+                      "(SELECT root_id FROM plans WHERE state IN ('writing','open','redirected'))", (time.time(),))
+            c.execute("DELETE FROM visual_scoped_grants WHERE scope='plan'")
 
     def _migrate_plan_owners(self) -> None:
         def has_owner(c: sqlite3.Connection) -> bool:

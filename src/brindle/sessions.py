@@ -353,8 +353,7 @@ def _move_plans(c, old_root_id: str, new_root_id: str, *, plan_id: str | None = 
                 repo_root: str | None = None) -> list[tuple[str, str]]:
     """Move session ``old_root_id``'s live plans to ``new_root_id``, in the
     caller's transaction: the plan rows and their visuals (what revising and
-    withdrawing check), the grant a draft left for its first
-    revision, and brindle's undelivered notices about them. Everything else
+    withdrawing check) and brindle's undelivered notices about them. Everything else
     a plan has (revisions, versions, threads, shares, holds, history) is keyed
     by the plan's id and goes with it. If the goal was planned there, the
     new session's offer to plan it first is settled too, as a proposal
@@ -395,12 +394,6 @@ def _move_plans(c, old_root_id: str, new_root_id: str, *, plan_id: str | None = 
                   "OR offer=?)", (old_offer["offer"], new_root_id, plans.OFFER_OPEN + "%", plans.OFFER_ACCEPTED))
     for moved_id, _repo in moved:
         _move_plan(c, moved_id, old_root_id, new_root_id, repo_root=repo_root)
-    # An unspent ask for a plan: the new supervisor writes it.
-    if (plan_id is None or moves_draft) and c.execute(
-            "UPDATE OR IGNORE visual_scoped_grants SET root_id=? WHERE root_id=? AND scope='plan'",
-            (new_root_id, old_root_id)).rowcount:
-        c.execute("UPDATE visual_person_words SET root_id=? WHERE root_id=? AND source='grant:plan'",
-                  (new_root_id, old_root_id))
     return moved
 
 
