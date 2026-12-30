@@ -2013,6 +2013,16 @@ def asked_again(db: DB, root_id: str, occurrence: str) -> str | None:
     return _question_memory(db, root_id, occurrence).get("note")
 
 
+def _answer_airgap(db: DB, memory: dict) -> bool:
+    """Keep the asker's air gap if it held at the question or any part of the reply."""
+    from brindle import answer_reuse
+
+    if memory.get("airgap") is not False or not memory.get("workspace"):
+        return True
+    ws = db.get_workspace(memory["workspace"])
+    return ws is None or answer_reuse.air_gapped(ws, session=memory["session"])
+
+
 def _remember_answer(db: DB, root_id: str, question: str | None, answer: str | None, memory: dict,
                      *, complete: bool = False, replied_as: str | None = ...) -> None:
     """Keep ``answer`` (None: there was none; empty: what it was isn't known,
@@ -2020,7 +2030,7 @@ def _remember_answer(db: DB, root_id: str, question: str | None, answer: str | N
     if question and answer is not None:
         knowledge.remember_answer(db, memory.get("asked_in"), question, answer, session=root_id,
                                   choice=bool(memory.get("choice")), whole=complete,
-                                  replied_as=replied_as)
+                                  airgap=_answer_airgap(db, memory), replied_as=replied_as)
 
 
 def _question_asker_live(db: DB, root_id: str, asked_by: str | None) -> bool:
@@ -2363,6 +2373,7 @@ def user_spoke(db: DB, agent: Agent, words: str | None = None, *, complete: bool
         elif ap:
             db.update_autopilot(agent.id, nudges=0)
         if replied := _replied_question(db, agent.id):
+            replied["memory"]["airgap"] = _answer_airgap(db, replied["memory"])
             text = words or ""
             safe, whole = knowledge.kept_text(text) if complete and not attachments.has_reference(text) else ("", False)
             if replied.get("account") != knowledge.account_principal():

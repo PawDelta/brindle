@@ -758,12 +758,14 @@ def account_since(then: list | None) -> str | None:
 
 
 def remember_answer(db: DB, repo_key: str | None, question: str, answer: str, *, session: str | None = None,
-                    choice: bool = False, whole: bool = False,
+                    choice: bool = False, whole: bool = False, airgap: bool = True,
                     replied_as: str | None = ...) -> None:
     """Keep the person's ``answer`` to ``question`` for ``repo_key``, secrets
     redacted. None: the repo couldn't be told when it was asked, and what git
     says of that checkout later is no evidence of it, so the answer is never
     reused and counts as newer than any repo's older one.
+    ``airgap`` defaults to True, keeping the answer out of other repos' judging
+    unless the asker's air gap was known to be off throughout.
     ``choice``: the asker declared it only a preference or a fact;
     any other answer, or one that says yes, may be leave for one action, so it
     is never reused. Nor is one not kept whole (kept_text), which still
@@ -790,7 +792,7 @@ def remember_answer(db: DB, repo_key: str | None, question: str, answer: str, *,
         with (nullcontext(db.conn) if db.conn.in_transaction else db.tx()) as c:
             _write(c, repo_key or "", ANSWER, {"question": asked, "answer": said, "whole": whole and all_asked and all_said,
                                                "choice": choice, "owner": owner,
-                                               "account": account},
+                                               "account": account, "airgap": airgap},
                    session=session)
 
 
@@ -801,14 +803,15 @@ def related_answers(db: DB, repo_key: str, question: str) -> list[dict]:
     same question in one repo counts; ``earlier`` has the different ones it
     replaced there. One that may be leave for an action, isn't known to be
     whole, or whose session is on record as someone else's by now isn't
-    ``usable``: it can only replace an older answer. Nor is one whose repo
-    couldn't be told, which is ``here`` in every repo. Those given under an identity are left
+    ``usable``: it can only replace an older answer. Those given under an identity are left
     out unless that identity is verified to be the one signed in now.
 
     Only the answers of the brindle account signed in now (or, signed out,
     those given signed out) are returned; none when that account can't be told.
-    One whose account isn't known could be this person's newer answer, so it is
-    left out and leaves every older one not ``usable``."""
+    One whose account or repo isn't known could be this person's newer answer, so it is
+    left out and leaves every older one not ``usable``. The same goes for another
+    repo's answer unless its air gap was known to be off. Hiding that history
+    also prevents establishing a consistent preference across repos."""
     from brindle import attachments, company_identity, identity_lock, inbox_related, signin_pause
 
     def terms(text: str) -> tuple[set[str], set[str]]:
@@ -822,6 +825,7 @@ def related_answers(db: DB, repo_key: str, question: str) -> list[dict]:
     if (account := account_principal()) is None:
         return []
     superseded = False
+    hidden = False
     asked, words = terms(question), question.split()
     locked = cache(partial(identity_lock.locked_owner, fresh=True))
     records_readable = signin_pause._read_state() is not None
@@ -843,6 +847,9 @@ def related_answers(db: DB, repo_key: str, question: str) -> list[dict]:
             continue
         # "": it couldn't be told. An earlier build kept such a row under its checkout's path, marked.
         repo = "" if past.get("unresolved") else row["repo_key"]
+        if not repo or (repo != repo_key and past.get("airgap") is not False):
+            hidden = superseded = True
+            continue
         has_reference = attachments.has_reference(past["answer"])
         said = "" if has_reference else past["answer"]
         if newer := found.get((repo, *same)):
@@ -851,13 +858,18 @@ def related_answers(db: DB, repo_key: str, question: str) -> list[dict]:
             continue
         found[(repo, *same)] = {
             "question": past["question"], "answer": said, "ts": row["ts"],
-            "here": repo in ("", repo_key), "repo": repo, "earlier": [],
+            "here": repo == repo_key, "repo": repo, "earlier": [],
             # Rows from before "whole" was noted may have been cut. A masked secret is part of the answer
             # that is gone, whether masked here or before it got here (DB.enqueue).
-            "usable": (repo != "" and not superseded and past["choice"] and past.get("whole") is True and not has_reference
+            "usable": (not superseded and past["choice"] and past.get("whole") is True and not has_reference
                        and REDACTED not in past["answer"]
                        and is_choice(past["question"]) and records_readable
                        and (not recorded or company_identity.matches(owner, recorded)))}
+    if hidden:
+        # Even a newer answer may have varied. It can only hold where it was given.
+        for answer in found.values():
+            if not answer["here"]:
+                answer["usable"] = False
     return list(found.values())
 
 
