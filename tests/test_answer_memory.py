@@ -465,6 +465,7 @@ def test_a_reply_in_a_session_adopted_since_is_not_the_adopters(db, repo, sessio
     assert (kept["answer"], kept["usable"]) == ("", False)   # only that there was one, so no older one stands in
 
 
+@pytest.mark.variant("an answer is filed under the asking worker's repo, not its session's: same lines, other key")
 def test_a_workers_answers_belong_to_the_repo_it_works_in(db, repo, tmp_path, monkeypatch, session):
     boss = session("boss")
     web, clone = tmp_path / "web", tmp_path / "clone"   # a second repo of boss's session, and another clone of it

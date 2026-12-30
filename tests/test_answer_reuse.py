@@ -15,7 +15,8 @@ from test_answer_memory import QUESTION, RELATED, SECRET, judge, session  # noqa
 
 
 @pytest.mark.parametrize("config", [
-    pytest.param('{"airgap": true}', id="air-gapped"),
+    pytest.param('{"airgap": true}', id="air-gapped",
+                 marks=pytest.mark.variant("a declared air gap itself, which the unreadable rows only stand in for")),
     pytest.param("{", id="unreadable", marks=pytest.mark.variant("a config that can't be read may say air gap")),
     pytest.param(None, id="committed-unreadable",
                  marks=pytest.mark.variant("git can't read the branch's config, and the checkout's says nothing")),

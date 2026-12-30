@@ -506,7 +506,8 @@ def test_opencode_login_repairs_a_pane_with_unrelated_cloud_settings(db, repo, m
 
 
 @pytest.mark.parametrize("provider, env, used, own_login", [
-    pytest.param("gemini", {"GEMINI_API_KEY": "k1"}, {"GEMINI_API_KEY"}, False, id="key"),
+    pytest.param("gemini", {"GEMINI_API_KEY": "k1"}, {"GEMINI_API_KEY"}, False, id="key",
+                 marks=pytest.mark.variant("a tool's own key variable, which the cloud names don't include")),
     pytest.param("gemini", {"GOOGLE_CLOUD_PROJECT": "p"}, {"GOOGLE_CLOUD_PROJECT"}, False,
                  marks=pytest.mark.variant("a cloud tool's account is named by variables that aren't keys"), id="cloud"),
     pytest.param("kiro", {}, set(), True, marks=pytest.mark.variant("a tool that signs in itself"), id="login"),
