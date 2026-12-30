@@ -305,7 +305,7 @@ def test_continue_reports_an_ambiguous_prefix_when_one_chat_lost_its_pane(db, re
 
 
 @pytest.mark.variant("Pausing the whole tree marked running workers paused, so resume relaunched them")
-def test_replaced_chat_leaves_its_running_workers_alone(db, repo, monkeypatch):
+def test_gone_chat_leaves_its_running_workers_alone(db, repo, monkeypatch):
     ws = workspaces.adopt_root(db, str(repo))
     add(db, ws, "old")
     for worker in ("busy", "gone"):
@@ -322,7 +322,7 @@ def test_replaced_chat_leaves_its_running_workers_alone(db, repo, monkeypatch):
         "paused", "processing", "paused", "paused"]
 
 
-def test_replaced_chat_is_read_again_once_a_resume_under_way_ends(db, repo, monkeypatch):
+def test_gone_chat_is_read_again_once_a_resume_under_way_ends(db, repo, monkeypatch):
     ws = workspaces.adopt_root(db, str(repo))
     add(db, ws, "old")
 
@@ -341,7 +341,7 @@ def test_replaced_chat_is_read_again_once_a_resume_under_way_ends(db, repo, monk
 
 
 @pytest.mark.variant("Another chat mid-resume must not stall or fail this continue")
-def test_replaced_chat_being_resumed_elsewhere_is_skipped(db, repo, monkeypatch):
+def test_gone_chat_being_resumed_elsewhere_is_skipped(db, repo, monkeypatch):
     ws = workspaces.adopt_root(db, str(repo))
     add(db, ws, "old")
     add(db, ws, "waiting", status="paused")
@@ -393,3 +393,42 @@ def test_continue_does_not_report_an_agent_it_never_tried_to_restart(db, repo, m
     monkeypatch.setattr(agents, "resume", lambda *a, **kw: [])
     monkeypatch.setattr(session_switch, "check_ready_to_resume", lambda *a: None)
     assert svc.continue_(db, ws, "live").notes == []
+
+
+@pytest.mark.variant("After a reboot, before any sweep, no newer agent has taken the dead chat's pane id")
+def test_continue_resumes_a_chat_whose_pane_is_simply_gone(db, repo, monkeypatch):
+    ws = workspaces.adopt_root(db, str(repo))
+    add(db, ws, "old", status="idle", since=1)
+    db.update_agent("old", created_at=1)
+    monkeypatch.setattr(agents, "is_alive", lambda a, panes=None: False)
+    monkeypatch.setattr(agents, "pane_owners", lambda db_, panes=None, **kw: {})
+    monkeypatch.setattr(svc.tmux, "agent_panes", lambda: [])
+    monkeypatch.setattr(agents, "resume", lambda db_, rid, **kw: [])
+    assert svc.continue_(db, ws, "old").state == "resumed"
+
+
+@pytest.mark.variant("A bare continue reported running and left the healthy chat's paused worker stopped")
+def test_bare_continue_resumes_a_paused_worker_when_nothing_else_is_paused(db, repo, monkeypatch):
+    ws = workspaces.adopt_root(db, str(repo))
+    add(db, ws, "live")
+    db.add_agent(Agent("worker", ws.id, "developer", "claude", "live", "assign",
+                       "paused", "", None, time.time(), time.time()))
+    monkeypatch.setattr(agents, "is_alive", lambda a, panes=None: a.id == "live")
+    monkeypatch.setattr(agents, "pane_owners", lambda db_, panes=None, **kw: {"%live": "live"})
+    monkeypatch.setattr(agents, "resume", lambda db_, rid, **kw: [db_.get_agent("worker")])
+    got = svc.continue_(db, ws)
+    assert got.state == "recovered" and got.restarted == 1
+
+
+@pytest.mark.variant("A shell on the reused pane id hid that the paused chat would be relaunched unmerged")
+def test_continue_merges_for_a_paused_chat_whose_pane_id_is_now_a_shell(db, repo, monkeypatch):
+    ws = workspaces.adopt_root(db, str(repo))
+    add(db, ws, "old", status="paused")
+    pulled = []
+    monkeypatch.setattr(agents, "is_alive", lambda a, panes=None: True)
+    monkeypatch.setattr(agents, "pane_owners", lambda db_, panes=None, **kw: {"%old": "old"})
+    monkeypatch.setattr(svc.tmux, "agent_panes", lambda: [])
+    monkeypatch.setattr(agents, "resume", lambda *a, **kw: [])
+    monkeypatch.setattr(svc, "pull_main", lambda db_, home: pulled.append(home.id) or [])
+    svc.continue_(db, ws, "old")
+    assert pulled == [ws.id]

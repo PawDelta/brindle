@@ -743,6 +743,7 @@ def continue_cmd(
         got = _run(svc.continue_, db, ws, chosen.root.id)
     if got.state == "running":
         typer.echo(f"Session {got.root.id} is already running.")
+        _say(got.notes)
         if attach:
             _attach(got.workspace, got.root.tmux_window)
         return
