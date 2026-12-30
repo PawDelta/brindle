@@ -9,7 +9,7 @@ vi.mock("../../api/open", () => ({ pickFile: async () => "/models/own.gguf", ope
 
 afterEach(cleanup);
 
-it("does not label a failed setup as a download failure", async () => {
+it("shows a failed setup as a setup failure, with its error", async () => {
   const client = {
     localRuntime: async () => ({ refusal: null, engine: true, installed: true, running: false }),
     localRuntimeModels: async () => ({ models: [{ name: "example", installed: true, on_disk: 1, running: false, sizes: ["light"] }] }),
@@ -17,8 +17,10 @@ it("does not label a failed setup as a download failure", async () => {
     localSetupJob: async () => ({ job: { id: "setup", kind: "setup", model: "example", state: "failed", phase: "launch", reason: "Could not start" } }),
   } as unknown as DaemonClient;
   render(<StoreContext.Provider value={createAppStore()}><LocalModels client={client} /></StoreContext.Provider>);
-  await screen.findByRole("button", { name: "Manage" });
-  expect(screen.queryByText("Download stopped")).toBeNull();
+  fireEvent.click(await screen.findByRole("button", { name: "Manage" }));
+  const item = within(document.querySelector('[data-model="example"]') as HTMLElement);
+  expect(item.getByRole("alert").textContent).toContain("Could not start");
+  expect(document.querySelector("[data-state]")?.getAttribute("data-state")).toBe("idle");     // a stopped download reads "fail"
 });
 
 it("does not show a refusal alert for a model that does not fit", async () => {
@@ -290,6 +292,39 @@ it.each([
   fireEvent.click(light()[0]);
   fireEvent.click(screen.getAllByRole("button", { name: "Use" })[0]);
   await waitFor(() => expect(holders(models, "light")).toBe("one"));
+});
+
+it("does not overwrite another window's runtime setting on the next save", async () => {
+  let stored: Record<string, unknown> = { context_tokens: 4096, parallel: 1 };
+  let held!: () => void;
+  const client = {
+    localRuntime: async () => ({ refusal: null }), localRuntimeModels: async () => ({ models: [{ name: "example", installed: true, on_disk: 1, running: false, sizes: ["light"] }] }),
+    localRuntimeSettings: async () => stored,
+    localServers: async () => ({ servers: [] }), savedLocalServers: async () => ({ servers: [] }), savedLocalModels: async () => ({ models: [] }), localSetupJob: async () => ({ job: null }),
+    saveLocalRuntimeSettings: async (changes: Record<string, unknown>, expected: Record<string, unknown>) => {
+      if (Object.keys(expected).some((key) => expected[key] !== (stored[key] ?? null)))throw new DaemonError("changed", "Changed elsewhere", 409);
+      stored = { ...stored, ...changes };
+      const saved = { ...stored };
+      await new Promise<void>((resolve) => { held = resolve; });
+      return saved;
+    },
+  } as unknown as DaemonClient;
+  render(<StoreContext.Provider value={createAppStore()}><LocalModels client={client} /></StoreContext.Provider>);
+  fireEvent.click(await screen.findByRole("button", { name: "Manage" }));
+  fireEvent.click(screen.getByRole("button", { name: /settings/i }));
+  const context = () => screen.getByLabelText("Context size") as HTMLInputElement;
+  const parallel = () => screen.getByLabelText("Agents at once") as HTMLInputElement;
+  const save = () => screen.getByRole("button", { name: "Save settings" });
+  stored = { ...stored, parallel: 3 };                                    // another window
+  fireEvent.change(context(), { target: { value: "8192" } });
+  fireEvent.click(save());
+  fireEvent.change(screen.getByLabelText("Threads"), { target: { value: "6" } });     // typed while saving
+  await act(async () => { held(); });
+  expect([context().value, parallel().value, (screen.getByLabelText("Threads") as HTMLInputElement).value]).toEqual(["8192", "3", "6"]);
+  await waitFor(() => expect(save().hasAttribute("disabled")).toBe(false));
+  fireEvent.click(save());
+  await act(async () => { held(); });
+  expect(stored).toEqual({ context_tokens: 8192, parallel: 3, extra: { threads: 6 } });
 });
 
 it("removes a saved model with no project open", async () => {

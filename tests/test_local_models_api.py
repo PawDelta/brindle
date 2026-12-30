@@ -443,6 +443,37 @@ def test_setup_runs_once_in_the_background_and_reports_bytes(repo, machine, monk
     assert local_models.setup_job().state == "done" and "routing_light" not in config.user_settings()
 
 
+def test_a_policy_change_stops_a_queued_setup_or_download(repo, machine, monkeypatch):
+    offer = local_models.runtime_status(str(repo)).offer
+    ran, queued = [], []
+
+    def refuse():
+        monkeypatch.setattr(team_policy, "access", lambda root: team_policy.Access(error="can't read the policy"))
+
+    def work(*args, progress, **kwargs):
+        ran.append("side effects")
+        refuse()                                        # while it downloads
+        progress(runtime.Progress("launch"))
+        ran.append("launched")
+        return local_setup._ready("m")
+
+    monkeypatch.setattr(local_setup, "setup_runtime", work)
+    monkeypatch.setattr(local_setup, "download_model", work)
+
+    def run(start, *args):
+        monkeypatch.setattr(team_policy, "access", lambda root: team_policy.Access())
+        start(str(repo), *args, background=queued.append)
+        return queued.pop()
+
+    for start, arg in ((local_models.start_setup, offer.id), (local_models.start_download, offer.model)):
+        job = run(start, arg)
+        refuse()                                        # while it is queued
+        job()
+        assert (local_models.setup_job().code, ran) == ("policy", [])
+    run(local_models.start_setup, offer.id)()
+    assert (local_models.setup_job().code, ran) == ("policy", ["side effects"])
+
+
 def _small(monkeypatch):
     monkeypatch.setattr(local_setup, "machine_memory_gb", lambda: 4)
 
@@ -616,10 +647,14 @@ def test_a_running_model_is_reported_and_stopped_only_once_unused(repo, db, mach
     monkeypatch.setattr("brindle.tmux.list_panes", lambda: {})
     db.add_workspace(Workspace("ws000001", str(repo), "proj", "root", "main", None, str(repo), None,
                                "brindle-test-proj", time.time()))
-    db.add_agent(Agent("local001", "ws000001", f"dev.{used}", "native", None, "assign", "working", "", None,
+    # A profile of the person's own on the built-in one holds that model too.
+    config.user_profiles_dir().mkdir(parents=True, exist_ok=True)
+    (config.user_profiles_dir() / "mine.md").write_text(f"---\nname: mine\nextends: dev.{used}\n---\n",
+                                                        encoding="utf-8")
+    db.add_agent(Agent("local001", "ws000001", "mine", "native", None, "assign", "working", "", None,
                        time.time()))
 
-    facts = {m.name: (m.running, m.starting, m.memory, m.agents) for m in local_models.runtime_models(db)}
+    facts ={m.name: (m.running, m.starting, m.memory, m.agents) for m in local_models.runtime_models(db)}
     assert facts == {used: (True, False, 5000, 1), loading: (True, True, None, 0),
                      runtime.LARGE_MODEL: (False, False, 0, 0)}
 
@@ -630,6 +665,17 @@ def test_a_running_model_is_reported_and_stopped_only_once_unused(repo, db, mach
     with pytest.raises(ServiceError) as caught:
         local_models.stop_model(db, used)
     assert (caught.value.code, stopped) == ("in_use", [])
+    swept = []
+    with monkeypatch.context() as sweep:     # the automatic sweep spares it too
+        sweep.setattr(serve, "_stop_group", lambda pid, birth, grace: swept.append(pid) and False)
+        serve.stop_unused(db)
+        assert swept == [pids[loading]]
+        # A running agent whose profile can't be read: which server it uses is unknown.
+        db.add_agent(Agent("gone0001", "ws000001", "no-such", "native", None, "assign", "working", "", None,
+                           time.time()))
+        assert refused(local_models.stop_model, db, used) == "unreadable" and serve.stop_unused(db) == []
+        assert swept == [pids[loading]]
+    db.set_status("gone0001", "done")
     db.set_status("local001", "done")
     assert local_models.stop_model(db, used) and stopped == [pids[used]]
     assert not local_models.stop_model(db, used)

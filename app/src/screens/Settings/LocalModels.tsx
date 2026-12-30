@@ -24,8 +24,9 @@ function DownloadBar({ job }: { job: LocalSetupJobDTO }) {
 }
 
 function RuntimeRow({ title, detail, state, children, actions, own, mark }: { mark?: ReactNode; title: string; detail: ReactNode; state?: string; children?: ReactNode; actions?: ReactNode; own?: boolean }) {
+  const tone = state === "Running" || state === "Connected" ? "pass" : ["Couldn't check", "Can't use it", "Download stopped"].includes(state ?? "") ? "fail" : "idle";
   return <div className={`${row} ${own ? "bg-[color-mix(in_srgb,var(--fawn)_4%,transparent)]" : ""}`}>
-    <div className="flex min-w-0 items-center gap-3"><span aria-hidden className="grid size-6 shrink-0 place-items-center">{own ? <Logo mark className="text-[9px]" /> : mark ?? <BrandMark name={title} />}</span><div className="min-w-0"><div className="flex flex-wrap items-center gap-s1 text-sm font-medium">{title} {state && <span className={`inline-flex items-center gap-1 text-xs font-normal ${state === "Running" || state === "Connected" ? "text-pass" : ["Couldn't check", "Can't use it", "Download stopped"].includes(state) ? "text-fail" : "text-ink-2"}`}><StateMark mark={state === "Running" || state === "Connected" ? "done" : "none"} />{state}</span>}</div><div className="text-xs text-ink-3">{detail}</div></div></div>
+    <div className="flex min-w-0 items-center gap-3"><span aria-hidden className="grid size-6 shrink-0 place-items-center">{own ? <Logo mark className="text-[9px]" /> : mark ?? <BrandMark name={title} />}</span><div className="min-w-0"><div className="flex flex-wrap items-center gap-s1 text-sm font-medium">{title} {state && <span data-state={tone} className={`inline-flex items-center gap-1 text-xs font-normal ${tone === "pass" ? "text-pass" : tone === "fail" ? "text-fail" : "text-ink-2"}`}><StateMark mark={tone === "pass" ? "done" : "none"} />{state}</span>}</div><div className="text-xs text-ink-3">{detail}</div></div></div>
     <div className="flex flex-wrap justify-end gap-s1">{actions}</div>
     {children && <div className="col-span-full flex min-w-0 flex-col gap-s2 pt-s1">{children}</div>}
   </div>;
@@ -212,16 +213,27 @@ export function LocalModels({ client, repo }: { client: DaemonClient; repo?: str
 }
 
 function RuntimeSettings({ settings, busy, client, run, engine }: { settings: LocalRuntimeSettingsDTO; busy: boolean; client: DaemonClient; run: (action: () => Promise<unknown>) => Promise<void>; engine?: boolean | null }) {
-  const [context, setContext] = useState(String(settings.context_tokens ?? ""));
-  const [parallel, setParallel] = useState(String(settings.parallel ?? ""));
-  const [extra, setExtra] = useState<Record<string, string>>(() => Object.fromEntries(Object.entries(settings.extra ?? {}).map(([key, value]) => [key, String(value)])));
+  const text = (value: unknown) => String(value ?? "");
+  const texts = (values: LocalRuntimeSettingsDTO["extra"]): Record<string, string> => Object.fromEntries(Object.entries(values ?? {}).map(([key, value]) => [key, text(value)]));
+  const [context, setContext] = useState(() => text(settings.context_tokens));
+  const [parallel, setParallel] = useState(() => text(settings.parallel));
+  const [extra, setExtra] = useState(() => texts(settings.extra));
   const base = useRef(settings);
   const save = () => run(async () => {
     const draft = { context_tokens: context ? Number(context) : null, parallel: parallel ? Number(parallel) : null, extra: Object.fromEntries(Object.entries(extra).filter(([, value]) => value !== "").map(([key, value]) => [key, Number(value)])) };
     const original = base.current as unknown as Record<string, unknown>;
     const changes = Object.fromEntries(Object.entries(draft).filter(([key, value]) => JSON.stringify(value ?? null) !== JSON.stringify(original[key] ?? (key === "extra" ? {} : null))));
     if (!Object.keys(changes).length) return;
-    base.current = await client.saveLocalRuntimeSettings(changes, Object.fromEntries(Object.keys(changes).map((key) => [key, original[key] ?? null])));
+    const saved = await client.saveLocalRuntimeSettings(changes, Object.fromEntries(Object.keys(changes).map((key) => [key, original[key] ?? null])));
+    base.current = saved;
+    // The inputs follow the new baseline, or the next save would undo another window's change. One typed in meanwhile stays.
+    const follow = (now: string, sent: string, next: string) => now === sent ? next : now;
+    setContext((now) => follow(now, context, text(saved.context_tokens)));
+    setParallel((now) => follow(now, parallel, text(saved.parallel)));
+    setExtra((now) => {
+      const next = texts(saved.extra);
+      return Object.fromEntries(Object.keys({ ...now, ...next }).map((key) => [key, follow(now[key] ?? "", extra[key] ?? "", next[key] ?? "")]));
+    });
   });
   return <div className="flex flex-col gap-s1 text-sm">
     <div className="grid max-w-[640px] grid-cols-1 gap-x-s4 gap-y-s1 sm:grid-cols-2">

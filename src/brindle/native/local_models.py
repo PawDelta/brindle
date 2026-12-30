@@ -903,7 +903,8 @@ def start_setup(repo_root: str | None, offer_id: str, *, model: str | None = Non
     pick, choice = _confirmed(repo_root, offer_id, model)
     # None: only the person's own settings, never a repo's.
     return _start("setup", pick.model or "", lambda progress: local_setup.setup_runtime(
-        None, model=model, say=lambda line: None, expected=choice, progress=progress), on_change, background)
+        None, model=model, say=lambda line: None, expected=choice, progress=progress),
+        lambda: _offered(repo_root, model), on_change, background)
 
 
 def start_download(repo_root: str | None, model: str, *, on_change: Callable[[SetupJob], None] | None = None,
@@ -914,14 +915,18 @@ def start_download(repo_root: str | None, model: str, *, on_change: Callable[[Se
         return job
     if model not in runtime.MODELS:
         raise ServiceError("unknown_model", "brindle has no built-in model of this name.", 404)
-    spec = _allowed(repo_root, model, lambda memory: (
-        runtime.MODELS[model] if runtime.MODELS[model].min_memory_gb <= memory else None))
+
+    def allow() -> runtime.ModelSpec:
+        return _allowed(repo_root, model, lambda memory: (
+            runtime.MODELS[model] if runtime.MODELS[model].min_memory_gb <= memory else None))
+
+    spec = allow()
     return _start("download", spec.name, lambda progress: local_setup.download_model(
-        spec.name, say=lambda line: None, progress=progress), on_change, background)
+        spec.name, say=lambda line: None, progress=progress), allow, on_change, background)
 
 
 def _start(kind: str, model: str, run: Callable[[runtime.OnProgress], local_setup.SetupResult],
-           on_change: Callable[[SetupJob], None] | None,
+           allow: Callable[[], object], on_change: Callable[[SetupJob], None] | None,
            background: Callable[[Callable[[], None]], None]) -> SetupJob:
     global _job
     with _LOCK:
@@ -956,11 +961,20 @@ def _start(kind: str, model: str, run: Callable[[runtime.OnProgress], local_setu
             keep(state=state, **outcome)
         tell()
 
+    def guarded(p: runtime.Progress) -> None:
+        if p.phase == "launch":
+            allow()
+        report(p)
+
     def work() -> None:
         try:
-            result = run(report)
+            allow()     # the job was queued: what was allowed then must still be
+            result = run(guarded)
         except _Cancelled:
             finish("failed")
+            return
+        except ServiceError as e:
+            finish("failed", code=e.code, reason=e.message)
             return
         except Exception:  # noqa: BLE001 - every failure is the job's result
             log.exception("local runtime setup failed")

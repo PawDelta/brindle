@@ -716,23 +716,33 @@ def _running(agent, panes, now: float) -> bool:
         agents.is_alive(agent, panes) or now - agent.created_at < START_GRACE)
 
 
-def _on_managed_model(agent) -> str | None:
-    """The managed model a native agent's own profile runs it on."""
-    if agent.provider == "native" and agent.profile in runtime.PROFILES:
-        return agent.profile.split(".", 1)[1]
-    return None
-
-
 class HostsUnknown(ValueError):
     """Which hosts the running sessions use can't be told."""
 
 
+def _agent_host(db, agent) -> str | None:
+    """The local host a native agent's launch profile (or recorded route) sends
+    its requests to, resolved as the runner does. Raises HostsUnknown."""
+    from brindle import agents
+    from brindle.native import supervisor
+
+    try:
+        profile = agents._base_launch_profile(agent, db.get_workspace(agent.workspace_id))
+        profile = supervisor.recorded_route(db, agent, profile) or profile
+        base = profile.base_url or ""
+        if is_llama(base):     # the port goes by the model, whatever the URL says
+            return _host(llama_base_url(profile.model))
+        return _host(base) if is_local(base) else None
+    except Exception:  # noqa: BLE001 - whatever stops the lookup, the use is unknown
+        raise HostsUnknown(f"could not read the profile of agent {agent.id}") from None
+
+
 def _host_users(db) -> dict[str, set[str]]:
     """Each local host some running brindle session uses, with the agents that
-    hold it: a native agent on a managed model, and each session root (a chat)
-    for the hosts its repo's native profiles point at. Running: not paused or
-    done, and its window alive or too new to have one. Raises HostsUnknown, or
-    TmuxError, when that can't be told."""
+    hold it: a native agent for the host its launch profile points at, and each
+    session root (a chat) for the hosts its repo's native profiles point at.
+    Running: not paused or done, and its window alive or too new to have one.
+    Raises HostsUnknown, or TmuxError, when that can't be told."""
     from brindle import tmux
 
     panes = tmux.list_panes()
@@ -740,8 +750,8 @@ def _host_users(db) -> dict[str, set[str]]:
     users: dict[str, set[str]] = {}
     chats: dict[str, set[str]] = {}     # repo -> the session roots in it
     for a in db.list_agents():
-        if (model := _on_managed_model(a)) and _running(a, panes, now):
-            users.setdefault(_host(llama_base_url(model)), set()).add(a.id)
+        if a.provider == "native" and _running(a, panes, now) and (host := _agent_host(db, a)):
+            users.setdefault(host, set()).add(a.id)
         if a.mode == "interactive" and not a.parent_id and _running(a, panes, now):
             ws = db.get_workspace(a.workspace_id)
             if ws:
