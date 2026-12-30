@@ -673,7 +673,7 @@ function DesignDocBody({ source, author, teammate: receivedTeammate, plan: recei
   // A new draft read here replaces the last freeze, which the relay may not have dropped yet.
   const draftOnScreen = versions?.shown.state === "draft"
     && (!!versions.current.versions?.length || receivedPlan.phase === "draft" || receivedPlan.phase === "paused");
-  const shownTexts = draftOnScreen ? null : frozenTexts ?? (liveText && !locked ? liveTexts : null);
+  const shownTexts = (draftOnScreen ? null : frozenTexts) ?? (liveText && !locked ? liveTexts : null);
   // Counts this person's changes to the review while a version is frozen: each asks the live
   // channel for the version again, so its sign-offs are the Library's now.
   const [refreshes, setRefreshes] = useState(0);

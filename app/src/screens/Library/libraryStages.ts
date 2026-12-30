@@ -20,6 +20,7 @@ export type DesignReview = NonNullable<AnalysisDocDetail["design"]>;
 /* What the Library reads from a design's detail. */
 export type DesignRecord = Pick<AnalysisDocDetail, "design" | "tasks" | "threads" | "decisions" | "verdict" | "work_item" | "can_edit" | "can_comment">
   & Partial<Pick<AnalysisDocDetail, "shared_with" | "plan_phase" | "as_built">>
+  & { local_versions?: AnalysisDoc["local_versions"] | null }
   /* A never-shared plan being built or marked shipped, from its listed draft (it has no detail) or saved copy. */
   & { local?: "building" | "shipped" };
 /* The five stages a design reaches, in order: the board's columns. */
@@ -109,24 +110,23 @@ export function versionLine(doc: AnalysisDoc, record?: DesignRecord | null): Ver
   const builder = ownership?.build?.by?.id;
   const handedOff = author && owner && owner !== author;
   const builtByOther = author && builder && builder !== author;
-  const own = doc.local_versions?.filter(v => !withdrawn.has(v.version)) ?? [];
-  // A detail past the number this row was listed with is past the row's local numbers too.
-  const outdated = shown !== undefined && listNumber !== undefined && shown > listNumber && shown > (own[0]?.version ?? 0);
-  if (own.length && !outdated && (latest === null || (!handedOff && !builtByOther))) {
-    const [current, ...earlier] = own;
+  // A read detail has the newer word on local numbers, "none" (null) too: the list's can be from a cache.
+  const local = record?.local_versions === undefined ? doc.local_versions : record.local_versions;
+  if (local?.length && (latest === null || (!handedOff && !builtByOther))) {
+    const [current, ...earlier] = local;
     return { latest: current.version, newerPending: false, archived: earlier.map(v => ({ ...v, state: "archived" })) };
   }
   const archived = versions.filter(v => latest !== null && v.version < latest && v.state !== "withdrawn");
   // A build claim alone leaves the author's local-only archives readable. The daemon's
   // merged list can predate this detail, so require the same Library numbers and revisions.
-  if (builtByOther && !handedOff && latest !== null && !newerPending && doc.local_versions?.[0]?.version === latest) {
-    const merged = new Map(doc.local_versions.map(v => [v.version, v.rev]));
+  if (builtByOther && !handedOff && latest !== null && !newerPending && local?.[0]?.version === latest) {
+    const merged = new Map(local!.map(v => [v.version, v.rev]));
     const matches = versions.every(v => v.state === "withdrawn"
       ? !merged.has(v.version) : merged.get(v.version) === v.rev);
     if (matches && versions.some(v => v.version === latest)) {
       // Local-only rows use this machine's revisions, which can coincide with Library revisions.
       const numbers = new Set(versions.map(v => v.version));
-      for (const v of doc.local_versions) {
+      for (const v of local!) {
         if (v.version < latest && !numbers.has(v.version)) archived.push({ ...v, state: "archived" });
       }
     }
@@ -223,7 +223,7 @@ export async function loadRecords(client: Pick<DaemonClient, "doc"> & Partial<Pi
     return rest;
   };
   const [got, work] = await Promise.all([
-    Promise.all(saved.map((d) => readDoc(d.id).then(async (x): Promise<DesignRecord> => ({ design: await design(x), tasks: x.tasks, plan_phase: x.plan_phase, as_built: x.as_built, threads: x.threads, decisions: x.decisions, verdict: x.verdict, work_item: x.work_item, can_edit: x.can_edit, can_comment: x.can_comment, shared_with: x.shared_with }), (error) => {
+    Promise.all(saved.map((d) => readDoc(d.id).then(async (x): Promise<DesignRecord> => ({ design: await design(x), tasks: x.tasks, plan_phase: x.plan_phase, as_built: x.as_built, threads: x.threads, decisions: x.decisions, verdict: x.verdict, work_item: x.work_item, can_edit: x.can_edit, can_comment: x.can_comment, shared_with: x.shared_with, local_versions: x.local_versions ?? null }), (error) => {
       if (temporaryPlanReadFailure(error)) unavailable?.(d.id);
       return null;
     }))),

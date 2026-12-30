@@ -911,6 +911,10 @@ def _linked(db: DB, claim: dict, doc_id: str, remote_rev: int, local_rev: int, *
                           (plan_id, claim["owner"], saved["local_rev"], saved["local_version"],
                            saved["accepted_version"], saved["remote_rev"]))
                 _record_sent(c, plan_id, saved.get("sent_version"))
+                if saved.get("sent_version") is not None:
+                    # The link the share's trigger made has no number: this create gave the revision one.
+                    c.execute("UPDATE plan_share_revs SET version=? WHERE plan_id=? AND doc_id=? AND local_rev=?",
+                              (saved["sent_version"], plan_id, doc_id, saved["local_rev"]))
             # Written before there was anyone to read it: linked to no Library thread, so it is never sent.
             c.execute("INSERT OR IGNORE INTO plan_share_threads (plan_id, remote_id, local_id, status)"
                       " SELECT plan_id, -id, id, status FROM plan_threads WHERE plan_id=?", (plan_id,))
@@ -3218,12 +3222,18 @@ def _note_unconfirmed(db: DB, plan_id: str, e: Exception, store, ent=None) -> No
 
 def account(store=None) -> str | None:
     """Who is signed in here, by the verified entitlement held; None if that can't be said."""
+    ent = signed_in(store)
+    return ent.sub if ent is not None else None
+
+
+def signed_in(store=None):
+    """The verified entitlement held here (its account and org); None if there is none to read."""
     from brindle.pro import auth, credentials, license
 
     try:
         if store is None and (current := credentials.request_store()) is not None:
             store = auth.warm_view(current)
-        return license.current(refresh=False, store=store).sub
+        return license.current(refresh=False, store=store)
     except Exception:  # noqa: BLE001 - nobody can be named
         return None
 

@@ -308,6 +308,19 @@ def test_a_history_of_only_withdrawn_versions_lists_none_of_them(db, session, li
     assert local_numbers(db, None) == []
 
 
+@pytest.mark.variant("the same account switched to another org reads that org's Library, not this share's")
+def test_another_org_of_the_account_is_shown_no_local_numbers(db, session, library_plan, monkeypatch):
+    from brindle.pro import license
+
+    pid = approved_at_six(db, session[0])
+    with db.tx() as c:
+        c.execute("UPDATE plan_shares SET org_id='org_1' WHERE plan_id=?", (pid,))
+    monkeypatch.setattr(license, "current", lambda **kw: SimpleNamespace(sub="me", org_id="org_2"))
+    assert local_numbers(db) == []
+    with TestClient(build_app(TOKEN), headers=AUTH) as app:
+        assert "local_versions" not in app.get("/v1/analysis-docs/doc").json()
+
+
 @pytest.mark.variant("After ownership returns, adopting version 8 must not let local versions 8 and 6 hide Library version 7")
 def test_a_returned_plan_lists_the_versions_approved_while_it_was_away(db, returned_plan):
     """Issue #858: the local 6 masked 8, and once the plan's build adopted 8 the local 8, 6 still hid 7."""

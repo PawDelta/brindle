@@ -216,13 +216,11 @@ it("a teammate building the author's plan keeps local-only archives alongside Li
   ]);
 });
 
-it("a detail newer than the list's row replaces that row's stale or withdrawn version numbers", () => {
-  const doc = { ...ofPlan("p", "v_p", 1), latest_version: 6, local_versions: [{ version: 6, rev: 7 }, { version: 5, rev: 6 }] };
-  const five = { version: 5, rev: 6, state: "archived" as const };
-  expect(versionLine(doc, { design: { latest_version: 7, versions: [five, { version: 6, rev: 7, state: "archived" },
-    { version: 7, rev: 8, state: "asking" }] } })).toMatchObject({ latest: 7, archived: [{ version: 6 }, { version: 5 }] });
-  expect(versionLine(doc, { design: { versions: [five, { version: 6, rev: 7, state: "withdrawn" }] } }))
-    .toMatchObject({ latest: 5, archived: [] });
+it("a read detail's local numbers replace the list row's, its having none included", async () => {
+  const doc = { ...ofPlan("p", "v_p", 1), latest_version: 8, local_versions: [{ version: 6, rev: 7 }, { version: 5, rev: 6 }] };
+  const design = { latest_version: 8, versions: [7, 8].map((version) => ({ version, rev: version + 1, state: "archived" as const })) };
+  const records = await loadRecords({ doc: async () => ({ design }) as never }, [doc]);
+  expect(versionLine(doc, records.get(doc.id))).toMatchObject({ latest: 8, archived: [{ version: 7 }] });
 });
 
 it("the sidebar groups folders by the repo each was made for, newest first, and folders of an unknown repo by their scope", () => {

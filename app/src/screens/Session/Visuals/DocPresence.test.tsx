@@ -128,7 +128,15 @@ it.each([true, false])("shows the frozen approval number with a local version li
   expect(screen.queryByTestId("signoff-Maya")).toBeNull();
   expect(screen.getByTestId("signoff-Lee").dataset.state).toBe("waiting");
   // The new draft's text, not the last freeze's.
-  expect(document.getElementById("plan-lede")?.textContent ?? document.body.textContent).toContain("Redrafted");
+  expect(view.container.textContent).toContain("Redrafted");
+  // Unlocked, the draft reads as others type it, without another read of the plan.
+  await act(async () => daemon.setLiveState(plan.id, { lock: null, version: null }));
+  render(<DocEditor client={live} visual={plan.id} section="lede" name="Bo" label="Bo's text" />);
+  await settle();
+  const bo = editor("Bo's text");
+  await act(async () => bo.dispatch({ changes: { from: bo.state.doc.length, insert: " together" } }));
+  await settle();
+  expect(view.container.textContent).toContain("Text together");
 });
 
 it("keeps two readers present without section editors and removes a departing reader", async () => {

@@ -479,6 +479,15 @@ def test_an_ask_another_computer_made_is_not_withdrawn(db, session, library, rea
     assert not any("withdraw_plan_version" in head for head in doc["heads"])
 
 
+def test_a_version_shared_as_its_document_is_made_opens_offline(db, session, library):
+    pid = new_plan(db, "v_00000000000a", "First")
+    plans.ask_for_approval(db, pid, 1, approval=PERSON_IN_APP, now=NOW)
+    shared_docs.share(db, pid, {"kind": "group", "id": "t_1"}, now=NOW)
+    library.down = auth.TransportError("no route to the Library")
+
+    assert plan_docs.version_dto(db, pid, 1)["sections"][0]["markdown"] == "First"
+
+
 @pytest.mark.parametrize("last_save,reask", [
     pytest.param("answered", True, marks=pytest.mark.variant("the new number is higher, so nothing looked withdrawn")),
     pytest.param("lost", True, marks=pytest.mark.variant("the Library's number was never recorded here")),
@@ -720,6 +729,7 @@ def test_a_share_opens_the_same_document_the_plan_was_saved_to(db, session, libr
     # Older Libraries return no version history. The author's approval request
     # and version picker still have the local versions after repeated revisions.
     monkeypatch.setattr(routes_read, "own_scope", lambda repo: {"id": library.account.sub})
+    monkeypatch.setattr(shared_docs, "signed_in", lambda store=None: library.account)
     for rev in range(2, 8):
         revise(db, pid, rev, f"Proposal {rev}")
         plans.ask_for_approval(db, pid, rev, approval=PERSON_IN_APP, now=NOW + rev)

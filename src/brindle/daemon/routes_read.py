@@ -1559,6 +1559,17 @@ def _local_plan_drafts(db: DB, session: str | None, listed: set | None, shared_c
             for r in rows if r["id"] not in hidden and not identity_lock.locked_by(r["root_id"])]
 
 
+def _in_sharing_org(org_id: str | None) -> bool:
+    """Whether the account is signed in to the org the plan was shared from (shared_docs._not_its_sharer):
+    in another, its Library is another one. A share older than its org column is matched by account alone."""
+    from brindle.pro import shared_docs
+
+    if org_id is None:
+        return True
+    ent = shared_docs.signed_in()
+    return ent is not None and ent.org_id == org_id
+
+
 def _with_plan_repos(db: DB, docs: list[dict], repo: str | None, *, versions: Any = None) -> list[dict]:
     """Place saved plans in the Library with their repo, linked local approval and archive numbers,
     a never-shared one's build phase and any delete action, omitting empty closed drafts.
@@ -1572,7 +1583,7 @@ def _with_plan_repos(db: DB, docs: list[dict], repo: str | None, *, versions: An
                if isinstance(s := d.get("source"), dict) and s.get("kind") == "goal"
                and isinstance(s.get("ref"), str) and isinstance(s.get("session"), str)}
     rows = db.conn.execute(
-        "SELECT p.id, p.root_id, p.state, p.rev, p.origin, v.repo_root, s.doc_id AS shared_id, s.owner, s.access_refused,"
+        "SELECT p.id, p.root_id, p.state, p.rev, p.origin, v.repo_root, s.doc_id AS shared_id, s.owner, s.access_refused, s.org_id,"
         " p.library_doc_id, p.rev>0 AND a.id IS NULL AS retained,"
         " (SELECT json_group_array(json_object('version', version, 'rev', rev))"
         " FROM plan_versions WHERE plan_id=p.id) AS local_versions,"
@@ -1635,7 +1646,7 @@ def _with_plan_repos(db: DB, docs: list[dict], repo: str | None, *, versions: An
                 own = json.loads(row["local_versions"])
                 if own and named:
                     own = plan_ownership.shown_versions(db.conn, row["id"], own, versions)
-                if own:
+                if own and _in_sharing_org(row["org_id"]):
                     d["local_versions"] = sorted(own, key=lambda v: v["version"], reverse=True)
             if row["shared_id"] is None and row["phase"] in (plans.V_BUILDING, plans.V_SHIPPED):
                 d["plan_phase"] = row["phase"]
