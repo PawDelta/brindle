@@ -536,6 +536,8 @@ def person_spoke(db: DB, agent: Agent, text: str, *, expires_at: float | None = 
             if scope is None:       # about a plan the session has: the words stay for intent to read
                 if carries_delivery:    # their reply alone, cut from a stopped delivery: not kept above
                     _keep_words(c, root.id, text, created_at=message_at)
+                # Until it is spent, cancelled or expires: a plan or visual published meanwhile doesn't end it.
+                _link(c, root.id, text, "deferred:plan")
             elif repeated:
                 c.execute("DELETE FROM visual_person_words WHERE root_id=? AND words=? AND staged=0 AND source IS NULL",
                           (root.id, _words(text)))

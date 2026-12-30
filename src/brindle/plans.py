@@ -456,6 +456,10 @@ def open_offer_id(offer: str | None) -> str | None:
     return offer[len(OFFER_OPEN):] if offer and offer.startswith(OFFER_OPEN) else None
 
 
+# The agent_marks kind listing the plans the session's last close closed: what Continue reopens.
+CLOSED_MARK = "plans_closed_with_session"
+
+
 def close_with_session(db: DB, root_id: str, dismissed_at: float | None = None) -> None:
     """Close session ``root_id``'s unfinished plans without approving work or
     withdrawing shared copies. The queued tasks its open plans held stay
@@ -479,6 +483,10 @@ def close_with_session(db: DB, root_id: str, dismissed_at: float | None = None) 
             c.execute("UPDATE plans SET state=?, updated_at=? WHERE id=?", (CLOSED, at, plan["id"]))
             if held:
                 queued.append(_queue_message(c, root_id, _cancelled_message(plan, held, None), plan_id=plan["id"]))
+        # A second close of a dismissed session finds nothing and keeps the first one's list.
+        if closing or not c.execute("SELECT 1 FROM agents WHERE id=? AND dismissed_at IS NOT NULL",
+                                    (root_id,)).fetchone():
+            db.set_mark_tx(c, root_id, CLOSED_MARK, json.dumps([p["id"] for p in closing]))
         if dismissed_at is not None:
             c.execute("UPDATE agents SET dismissed_at=? WHERE id=?", (dismissed_at, root_id))
             db.cancel_unstarted_tasks(root_id, keep_plan_holds=True)
@@ -489,11 +497,14 @@ def close_with_session(db: DB, root_id: str, dismissed_at: float | None = None) 
 
 
 def closed_with_session(c, root_id: str) -> list[Row]:
-    """The plans continuing session ``root_id`` reopens: those closed since its newest plan was
-    made. One closed before that was left behind while the session went on."""
-    return c.execute("SELECT id, rev, decision FROM plans WHERE root_id=:root AND state=:closed AND updated_at>="
-                     "(SELECT MAX(created_at) FROM plans WHERE root_id=:root) ORDER BY created_at, rowid",
-                     {"root": root_id, "closed": CLOSED}).fetchall()
+    """The plans continuing session ``root_id`` reopens: those its last close closed. A session
+    closed by an older brindle recorded none: its newest plan, if closed."""
+    mark = c.execute("SELECT value FROM agent_marks WHERE agent_id=? AND kind=?", (root_id, CLOSED_MARK)).fetchone()
+    wanted = ("id IN (SELECT value FROM json_each(:ids))" if mark else
+              "id=(SELECT id FROM plans WHERE root_id=:root ORDER BY created_at DESC LIMIT 1)")
+    return c.execute(f"SELECT id, rev, decision FROM plans WHERE root_id=:root AND state=:closed AND {wanted} "
+                     "ORDER BY created_at, rowid",
+                     {"root": root_id, "closed": CLOSED, "ids": mark["value"] if mark else None}).fetchall()
 
 
 def reopen_with_session(db: DB, root_id: str) -> list[tuple[str, str, int, float]] | None:

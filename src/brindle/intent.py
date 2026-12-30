@@ -301,8 +301,8 @@ def recent_words(c, root: str):
 
     since = c.execute("SELECT MAX(created_at) FROM visuals WHERE root_id=?", (root,)).fetchone()[0] or 0
     return c.execute(
-        "SELECT id, words FROM visual_person_words WHERE root_id=? AND staged=0 AND words!='' AND source IS NULL "
-        "AND created_at>? AND created_at>? ORDER BY id DESC LIMIT ?",
+        "SELECT id, words FROM visual_person_words WHERE root_id=? AND staged=0 AND words!='' "
+        "AND (source IS NULL AND created_at>? OR source='deferred:plan') AND created_at>? ORDER BY id DESC LIMIT ?",
         (root, since, time.time() - visual_offers.FOLD, RECENT)).fetchall()[::-1]
 
 

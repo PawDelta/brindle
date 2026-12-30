@@ -1498,6 +1498,22 @@ def test_the_launch_prompts_second_report_opens_no_second_plan(db, repo, monkeyp
     assert count() == 2
 
 
+@pytest.mark.variant("an ask reported late dated its draft before an older close: Continue reopened both")
+def test_continue_reopens_only_what_the_last_close_closed(db, session):
+    boss, _ = session
+    sent = time.time()
+    visual_offers.person_spoke(db, boss, "Make a planning doc.", said_at=sent - 1)
+    [old] = plans.open_plans(db, boss.id)
+    plans.close_with_session(db, "boss")        # left behind: the session goes on
+    visual_offers.person_spoke(db, boss, "Make another plan.", said_at=sent)
+    [new] = plans.open_plans(db, boss.id)
+    plans.close_with_session(db, "boss")
+
+    plans.reopen_with_session(db, "boss")
+
+    assert [p["id"] for p in plans.open_plans(db, boss.id)] == [new["id"]] != [old["id"]]
+
+
 @pytest.mark.variant("continuing a session reopened only its newest plan and lost the others")
 def test_a_continued_session_gets_all_its_open_plans_back(db, session):
     boss, _ = session

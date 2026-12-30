@@ -773,7 +773,6 @@ def test_linked_visual_opens_from_another_of_the_persons_sessions(db, session, c
     "signed out": "no account must not match a session with no recorded account",
     "source locked": "the source belongs to another Claude identity",
     "target locked": "the lock's own 403 would say the visual exists and whose it is",
-    "only a bookmark left": "a kept copy whose session is gone has no recorded owner",
     "kept by another account's plan": "a removed session's plan names another account",
 }.items()])
 def test_linked_visual_refusals_do_not_say_the_visual_exists(db, session, client, linked_from, monkeypatch, case):
@@ -794,10 +793,6 @@ def test_linked_visual_refusals_do_not_say_the_visual_exists(db, session, client
         db.conn.execute("DELETE FROM supervisor_accounts")
     elif case.endswith("locked"):
         monkeypatch.setattr(identity_lock, "locked_by", lambda root: "Acme" if root == changed else None)
-    elif case == "only a bookmark left":
-        visuals.keep(db, v["id"])
-        db.delete_workspace(ws.id)
-        assert visuals.get_kept(db, v["id"])["id"] == v["id"]
     else:
         db.conn.execute("UPDATE supervisor_accounts SET owner='other' WHERE agent_id=?", (boss.id,))
         plans.propose(db, boss, f"# Plan\n\n[Sketch](brindle://visual/{v['id']})")

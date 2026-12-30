@@ -491,18 +491,21 @@ def test_an_unconfirmable_ask_leaves_the_waiting_draft_alone(db, session, monkey
     assert mcp_server.propose_plan(PLAN, plan_id=billing).split()[2] == billing
 
 
-@pytest.mark.variant("restart between the message's commit and its draft's")
-def test_a_restart_before_the_draft_opens_keeps_the_ask(db, session, monkeypatch):
+@pytest.mark.variant("restarts between a message's commit and its draft's: each ask survives on its own")
+def test_a_restart_before_the_draft_opens_keeps_each_ask(db, session, monkeypatch):
     def gone(*args, **kwargs):      # the process exits between the message's commit and the draft's
         raise SystemExit
 
     with monkeypatch.context() as exiting:
         exiting.setattr(plans, "begin", gone)
-        with pytest.raises(SystemExit):
-            say(db, session, "Make a planning doc.")
-    assert open_drafts(db) == [] and proposed()
-    with pytest.raises(ToolError):      # once only
-        mcp_server.propose_plan("# Unasked\n\n## Goal\n\nNobody asked.")
+        for text in ("Make a planning doc.", "Make another planning doc."):
+            with pytest.raises(SystemExit):
+                say(db, session, text)
+    assert open_drafts(db) == []
+    assert proposed()
+    mcp_server.propose_plan("# Search\n\n## Goal\n\nFind things.", plan_id="new")
+    with pytest.raises(ToolError):      # once each
+        mcp_server.propose_plan("# Unasked\n\n## Goal\n\nNobody asked.", plan_id="new")
 
 
 @pytest.mark.variant("a later ask's draft used up the permission a failed one had left")
@@ -683,3 +686,15 @@ def test_a_proposal_ahead_of_a_new_asks_draft_uses_that_ask(db, session, monkeyp
     say(db, session, "Make a new planning doc.")
     assert open_drafts(db) == []        # no second draft for search
     assert mcp_server.propose_plan(PLAN).split()[0]      # billing's ask is still there
+
+
+@pytest.mark.variant("another plan published first ended a waiting ask the classifier still had to read")
+def test_a_qualified_ask_outlives_another_plans_draft(db, session, monkeypatch):
+    monkeypatch.setattr(intent, "prefetch", lambda *args: [])
+    monkeypatch.setattr(intent, "_ask", lambda prompt, budget: "1")
+    say(db, session, "Make a planning doc.", "Make a plan for search.", "Make another plan.")
+    assert len(open_drafts(db)) == 2
+    for draft in open_drafts(db):
+        mcp_server.propose_plan(PLAN, plan_id=draft)
+    mcp_server.propose_plan("# Search\n\n## Goal\n\nFind things.", plan_id="new")
+    assert len(plans.open_plans(db, "boss")) == 3
