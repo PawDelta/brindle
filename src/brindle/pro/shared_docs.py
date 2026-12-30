@@ -3204,6 +3204,18 @@ def may_stop(row, who: str | None) -> bool:
             and not plans.demands_review(review))
 
 
+def _delivered_number(c, row) -> int:
+    """The highest approval number a freeze delivered for this plan: one the Library lists (the share's
+    kept ``versions``) that is not withdrawn, at the revision this plan stamped with it (``library_rev``).
+    0 when none."""
+    listed = json.loads(row["review"] or "{}").get("versions")
+    made = {(r["version"], r["library_rev"]) for r in c.execute(
+        "SELECT version, library_rev FROM plan_versions WHERE plan_id=? AND library_rev IS NOT NULL", (row["plan_id"],))}
+    return max((v["version"] for v in (listed if isinstance(listed, list) else [])
+                if isinstance(v, dict) and type(v.get("version")) is int and v.get("state") != WITHDRAWN
+                and (v["version"], v.get("rev")) in made), default=0)
+
+
 def drop_share(c, row) -> None:
     """Take a plan's share out in ``c``'s transaction (the caller's): its Library doc
     is queued to be unshared (:func:`_send_unshares`, at the next pass that reaches
@@ -3218,9 +3230,8 @@ def drop_share(c, row) -> None:
                   " remote_rev=(SELECT remote_rev FROM plan_shares WHERE plan_id=?1),"
                   " local_version=COALESCE((SELECT MAX(v.version) FROM plan_versions v WHERE v.plan_id=?1 AND v.rev="
                   " (SELECT local_rev FROM plan_shares WHERE plan_id=?1)), local_version),"
-                  " accepted_version=NULLIF(MAX(COALESCE(accepted_version, 0), COALESCE((SELECT MAX(r.version)"
-                  " FROM plan_share_revs r WHERE r.plan_id=?1 AND r.doc_id=?2), 0)), 0)"
-                  " WHERE plan_id=?1", (row["plan_id"], row["doc_id"]))
+                  " accepted_version=NULLIF(MAX(COALESCE(accepted_version, 0), ?2), 0)"
+                  " WHERE plan_id=?1", (row["plan_id"], _delivered_number(c, row)))
     c.execute("DELETE FROM plan_share_threads WHERE plan_id=?", (row["plan_id"],))
     c.execute("DELETE FROM plan_shares WHERE plan_id=?", (row["plan_id"],))
 

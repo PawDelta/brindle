@@ -544,9 +544,11 @@ def test_a_version_shared_directly_is_not_resent_after_its_share_is_dropped(db, 
         doc["heads"].append({**doc["heads"][-1], "sections": section("Second")})
         doc["versions"].append(2)
         doc["active"].append(2)
-        with db.tx() as c:   # the sync delivered it: its revision and the number the Library gave it
-            c.execute("INSERT OR REPLACE INTO plan_share_revs (plan_id, doc_id, local_rev, remote_rev, version)"
-                      " VALUES (?,?,2,2,2)", (pid, doc_id))
+        with db.tx() as c:   # the freeze stamped the version, and the Library's answer lists it as not withdrawn
+            c.execute("UPDATE plan_versions SET library_rev=2 WHERE plan_id=? AND version=2", (pid,))
+            review = json.loads(c.execute("SELECT review FROM plan_shares WHERE plan_id=?", (pid,)).fetchone()["review"])
+            review["versions"] = [*review.get("versions", []), {"version": 2, "rev": 2, "state": "approved"}]
+            c.execute("UPDATE plan_shares SET review=? WHERE plan_id=?", (json.dumps(review, sort_keys=True), pid))
         text, draft_rev = "Second", 3
     revise(db, pid, draft_rev, "Later draft")
     doc["heads"].append({**doc["heads"][-1], "sections": section("Later draft")})
