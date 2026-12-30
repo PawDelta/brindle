@@ -565,6 +565,7 @@ def test_issue186_a_reported_branch_nobody_is_checking_is_reviewed_again(db, rep
     assert db.get_agent("w1").pipeline == "reviewing"
 
 
+@pytest.mark.variant("changing saving during checks must neither queue another primary nor replace the pending reviewer")
 def test_manual_saving_keeps_the_pending_primary_check(db, repo, monkeypatch):
     """Switching token saving on while the checks are pending changes which
     reviewer would be chosen, not which review is pending."""
