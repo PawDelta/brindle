@@ -375,7 +375,8 @@ def test_a_version_frozen_under_a_later_shared_draft_is_shared_again(db, session
     assert (doc["versions"], doc["active"]) == ([1, 2, None, None], [1, 2])
 
 
-@pytest.mark.parametrize("refusal", ["live_draft", pytest.param(
+@pytest.mark.parametrize("refusal", [pytest.param(
+    "live_draft", marks=pytest.mark.variant("A live draft must surface its own conflict on reshare.")), pytest.param(
     "frozen", marks=pytest.mark.variant("A frozen draft has its own actionable conflict."))])
 def test_reshare_preserves_edits_when_library_refuses_a_live_draft(db, session, library, refusal):
     pid = new_plan(db, "v_00000000000a", "First")
