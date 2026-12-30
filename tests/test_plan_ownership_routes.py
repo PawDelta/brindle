@@ -192,17 +192,24 @@ def test_a_version_approved_on_another_computer_is_listed_and_opens(db, session,
     assert local_numbers(db) == []
 
 
-@pytest.mark.parametrize("held, only_here, shown, following", [
-    pytest.param(((4, None), (5, 6), (6, 7)), 4, [8, 7, 6, 5, 4], 10, id="asked for before the plan was shared"),
-    pytest.param(((5, 6), (6, 7), (7, None)), 7, [8, 7, 6, 5], 10, id="its number is another version's in the Library",
+@pytest.mark.parametrize("held, asked_again, only_here, shown, following", [
+    pytest.param(((4, None), (5, 6), (6, 7)), [], 4, [8, 7, 6, 5, 4], 10, id="asked for before the plan was shared",
+                 marks=pytest.mark.variant("the reported history: the local 4 must not hide 7 and 8, nor free 7")),
+    pytest.param(((5, 6), (6, 7), (7, None)), [], 7, [8, 7, 6, 5], 10, id="its number is another version's in the Library",
                  marks=pytest.mark.variant("one row for 7, and it opens the text only this computer has")),
-    pytest.param(((4, None), (10, 9)), 4, [8, 7, 6, 5, 4], 11, id="the Library numbers a version held here differently",
+    pytest.param(((4, None), (10, 9)), [], 4, [8, 7, 6, 5, 4], 11, id="the Library numbers a version held here differently",
                  marks=pytest.mark.variant("the Library's 8 must not be listed twice, as 10 too and above itself")),
+    pytest.param(((4, None), (6, 7), (9, 10)), [], 4, [8, 7, 6, 5, 4], 10, id="a version held here was withdrawn there",
+                 marks=pytest.mark.variant("the local 4 must not bring the withdrawn 9 back as the newest version")),
+    pytest.param(((4, None), (6, 7), (9, 10)), [{"version": 10, "rev": 10, "state": "asking"}], 4,
+                 [10, 8, 7, 6, 5, 4], 11, id="the withdrawn text was asked for again",
+                 marks=pytest.mark.variant("listed once, by its new number, though its old one was withdrawn")),
 ])
-def test_mixed_history_lists_opens_and_counts_both_computers_versions(db, session, library_plan, held, only_here,
-                                                                      shown, following):
+def test_mixed_history_lists_opens_and_counts_both_computers_versions(db, session, library_plan, held, asked_again,
+                                                                      only_here, shown, following):
     """Issue #858: one version only this computer has hid the 7 and 8 approved on another, and 7 was handed out again."""
     pid = approved_at_six(db, session[0], held)
+    library_plan.view["versions"] += asked_again
     with db.tx() as c:
         c.execute("UPDATE plan_shares SET review=json_set(review, '$.versions', json(?)) WHERE plan_id=?",
                   (json.dumps(library_plan.view["versions"]), pid))

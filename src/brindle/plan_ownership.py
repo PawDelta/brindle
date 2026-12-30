@@ -866,11 +866,12 @@ def shown_versions(c, plan_id: str, local: list[dict], versions: Any = None) -> 
     if not own:
         return None
     theirs = {version: rev for version, rev in listed.items() if version not in own}
-    held = _held_versions(c, plan_id)
+    # Revisions the Library lists only under a number this copy's own version has: shown by their number
+    # here. One listed under a free number is shown by that, and one withdrawn there isn't shown.
+    unshown, held = set(listed.values()) - set(theirs.values()), _held_versions(c, plan_id)
     return [{"version": version, "rev": rev} for version, rev in theirs.items()] + [
         v for v in local if v["version"] in own
-        # One the Library shows under another number is listed once, by that number.
-        or v["version"] not in theirs and held.get(v["version"]) not in theirs.values()]
+        or v["version"] not in theirs and held.get(v["version"]) in unshown]
 
 
 def _sharer(repo: str):
