@@ -8,9 +8,10 @@ model reads the latest typed messages since the session's previous plan or
 visual and names the message that asked. That message grants one publication
 and is spent by it.
 
-Only the person's own typed words reach the model: the messages the app
-watched them key in (``visual_person_words``), never an agent's text or a
-pasted brindle delivery. A cancel revokes the matching grant and discards
+The only messages the model reads are the person's own typed words: those
+the app watched them key in (``visual_person_words``), never an agent's or a
+pasted brindle delivery. Where one is a deferred plan ask, the model is also
+given the start of the proposal, as data, to tell whether the ask is for it. A cancel revokes the matching grant and discards
 earlier candidate words. A picked message that negates the artifact grants nothing. A
 person message that comes in while the call is out (``visual_offers.take_turn``)
 voids its answer. A failed, late or unparseable answer refuses with an error
@@ -29,7 +30,7 @@ import time
 from concurrent.futures import Future
 from contextlib import contextmanager, suppress
 from contextvars import Context, copy_context
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any, Callable, Iterator, TextIO, TypeVar
 
@@ -65,6 +66,12 @@ For a planning doc, only an ask for a new one counts. "Make the plan for the sea
 only names what the plan is for. A message that goes on to say what the plan should be like, contain or do \
 ("make the plan for billing shorter", "make the plan for signup cover errors", "make the plan on the board \
 public") changes a plan that already exists, and does not count. Nor does an ask to share or build one."""
+
+# A deferred ask names what its plan is for, so it grants only the proposal that is for that.
+_ABOUT = """
+
+The plan about to be published begins: {about}. A message that names what its plan is for counts only if this \
+is that plan; if it is about something else, or you can't tell, the message does not count."""
 WHAT = {"plan": "a planning doc (a written plan) to be made", "visual": "a visual (a diagram, chart, mockup or "
         "other rendered page) to be shown"}
 PROMPT = """These are the latest messages a person typed to the AI supervisor running their coding session, \
@@ -166,9 +173,13 @@ class Turn:
     root: str
     number: int | None
     has_plans: bool = False     # the session has a plan that a message can be about
+    about: str = ""             # the proposal being judged, when a deferred ask could pay for it
 
     def note(self, kind: str) -> str:
-        return _NEW_PLAN if kind == "plan" and self.has_plans else ""
+        if kind != "plan":
+            return ""
+        return (_NEW_PLAN if self.has_plans else "") + (
+            _ABOUT.format(about=json.dumps(self.about)) if self.about else "")
 
 
 def _cache_dir(db_path: str) -> Path:
@@ -301,7 +312,7 @@ def recent_words(c, root: str):
 
     since = c.execute("SELECT MAX(created_at) FROM visuals WHERE root_id=?", (root,)).fetchone()[0] or 0
     return c.execute(
-        "SELECT id, words FROM visual_person_words WHERE root_id=? AND staged=0 AND words!='' "
+        "SELECT id, words, source FROM visual_person_words WHERE root_id=? AND staged=0 AND words!='' "
         "AND (source IS NULL AND created_at>? OR source='deferred:plan') AND created_at>? ORDER BY id DESC LIMIT ?",
         (root, since, time.time() - visual_offers.FOLD, RECENT)).fetchall()[::-1]
 
@@ -351,7 +362,8 @@ def _current_turn(c, root: str) -> int | None:
     return row[0] if row else None
 
 
-def grant_from_recent(db: DB, root: str, kind: str, *, ask: Ask | None = None) -> Callable[[Any], None] | None:
+def grant_from_recent(db: DB, root: str, kind: str, *, about: str = "",
+                      ask: Ask | None = None) -> Callable[[Any], None] | None:
     """Look for an ask the regexes missed in the person's latest typed messages, since the session's
     previous plan or visual. The call runs outside any transaction. Returns None, or what grants this one
     publication from the message the model found: the publisher runs it in the publishing transaction, so a
@@ -365,6 +377,9 @@ def grant_from_recent(db: DB, root: str, kind: str, *, ask: Ask | None = None) -
     with db.snapshot() as c:
         turn = read_turn(c, db.path, root)
         rows = recent_words(c, root)
+    # An answer prefetched as the person typed knew no proposal: a deferred ask is judged again, against this one.
+    if any(r["source"] == "deferred:plan" for r in rows):
+        turn = replace(turn, about=about)
     try:
         index = pick([r["words"] for r in rows], kind, turn=turn, ask=ask)
     except Unavailable as exc:

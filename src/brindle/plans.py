@@ -1676,7 +1676,8 @@ def propose(db: DB, caller: Agent | None, markdown: str, decisions: Any = None, 
         with plan_docs.revision_guard(db, plan_id) if plan_id else nullcontext():
             v = visuals.publish(db, caller, title, _page(title, markdown),
                                 visual_id=draft_row["id"] if fill else plan_id, kind="plan",
-                                extra=write if replica is None else write_draft)
+                                extra=write if replica is None else write_draft,
+                                about=f"{title}\n{lede}"[:300])
     except ServiceError as e:
         if e.code == "visual_request_required":
             if still_open := open_plans(db, root.id):
@@ -1775,21 +1776,6 @@ def draft_to_cancel(db: DB, root_id: str, until: float | None = None) -> dict | 
         return None
     return draft
 
-
-def cancel_draft(db: DB, root_id: str, draft: dict | None = None) -> None:
-    """Cancel ``draft`` (:func:`draft_to_cancel`), as picked when the person's message was taken.
-    A proposal that fills it before this gets there doesn't undo their cancel."""
-    if draft := draft or draft_to_cancel(db, root_id):
-        for _ in range(3):
-            current = get(db, draft["id"])
-            if current["state"] not in HOLDING:
-                return
-            try:
-                cancel(db, current["id"], current["rev"], person=True)
-                return
-            except ServiceError as e:
-                if e.code not in ("stale", "decided"):  # filled or closed while we read it: look again
-                    raise
 
 
 def read_draft(db: DB, caller: Agent | None, plan_id: str, *, hand_over: bool = True) -> dict:
@@ -2599,7 +2585,6 @@ def cancel(db: DB, plan_id: str, rev: Any, *, person: bool, caller: Agent | None
     supervisor decides each one, with start_now or cancel_task. One message
     to the supervisor names them."""
     from brindle import plan_docs
-    from brindle.pro import shared_docs
 
     visuals.require_enabled()
     p = get(db, plan_id)
@@ -2613,34 +2598,49 @@ def cancel(db: DB, plan_id: str, rev: Any, *, person: bool, caller: Agent | None
         raise ServiceError("stale", f"the plan has a newer revision (r{p['rev']}); read that one", 409, rev=p["rev"])
     if p["state"] not in HOLDING:
         raise ServiceError("decided", "this plan is already decided", 409)
+    with plan_docs.revision_guard(db, p["id"]), db.tx() as c:
+        queued = close_cancelled(c, p, person)
+    return announce_cancelled(db, p, queued, person)
+
+
+def close_cancelled(c, p: dict, person: bool) -> int:
+    """:func:`cancel`'s writes, in the caller's write transaction: a cancel typed in chat closes its
+    draft in the one that saves the message. Returns the message for :func:`announce_cancelled`."""
+    from brindle.pro import shared_docs
+
     root = p["root_id"]
     at = time.time()
-    with plan_docs.revision_guard(db, p["id"]), db.tx() as c:
-        held = _hold_for_supervisor(c, root, p["id"], at)
-        if not c.execute("UPDATE plans SET state=?, updated_at=? WHERE id=? AND rev=?"
-                         " AND state IN ('writing','open','redirected')",
-                         (CANCELLED, at, p["id"], p["rev"])).rowcount:
-            raise ServiceError("decided", "this plan is already decided", 409)
-        if p["state"] == WRITING:
-            # An outstanding offer would otherwise hold work again once the draft closes. Not a Yes
-            # whose own draft hasn't opened: this cancel is of another.
-            c.execute("UPDATE goal_doc_requests SET offer=? WHERE root_id=? AND (offer LIKE ? OR offer=?)"
-                      " AND NOT EXISTS (SELECT 1 FROM visual_plan_asks WHERE root_id=? AND used=0 AND offer=1)",
-                      (OFFER_DISMISSED, root, OFFER_OPEN + "%", OFFER_ACCEPTED, root))
-        row = c.execute("SELECT * FROM plan_shares WHERE plan_id=?", (p["id"],)).fetchone()
-        if row is not None:
-            notice = "Your held approval was withdrawn because the plan was cancelled."
-            if withdraw_signoffs(c, p["id"], notice):
-                c.execute("UPDATE plans SET approval_notice=? WHERE id=?", (notice, p["id"]))
-            if row["doc_id"] is not None:
-                from brindle.service.inbox import withdrawn_plan_changes_key
+    held = _hold_for_supervisor(c, root, p["id"], at)
+    if not c.execute("UPDATE plans SET state=?, updated_at=? WHERE id=? AND rev=?"
+                     " AND state IN ('writing','open','redirected')",
+                     (CANCELLED, at, p["id"], p["rev"])).rowcount:
+        raise ServiceError("decided", "this plan is already decided", 409)
+    if p["state"] == WRITING:
+        # An outstanding offer would otherwise hold work again once the draft closes. Not a Yes
+        # whose own draft hasn't opened: this cancel is of another.
+        c.execute("UPDATE goal_doc_requests SET offer=? WHERE root_id=? AND (offer LIKE ? OR offer=?)"
+                  " AND NOT EXISTS (SELECT 1 FROM visual_plan_asks WHERE root_id=? AND used=0 AND offer=1)",
+                  (OFFER_DISMISSED, root, OFFER_OPEN + "%", OFFER_ACCEPTED, root))
+    row = c.execute("SELECT * FROM plan_shares WHERE plan_id=?", (p["id"],)).fetchone()
+    if row is not None:
+        notice = "Your held approval was withdrawn because the plan was cancelled."
+        if withdraw_signoffs(c, p["id"], notice):
+            c.execute("UPDATE plans SET approval_notice=? WHERE id=?", (notice, p["id"]))
+        if row["doc_id"] is not None:
+            from brindle.service.inbox import withdrawn_plan_changes_key
 
-                c.execute("INSERT OR IGNORE INTO inbox_dismissed (key) VALUES (?)",
-                          (withdrawn_plan_changes_key(row["owner"], row["doc_id"]),))
-            shared_docs.drop_share(c, row)
-        sender_id = PERSON_SENDER if person else None
-        queued = _queue_message(c, root, _cancelled_message(p, held, person), plan_id=p["id"], sender_id=sender_id)
-    push_queued(db, root, queued, sender_id=sender_id)
+            c.execute("INSERT OR IGNORE INTO inbox_dismissed (key) VALUES (?)",
+                      (withdrawn_plan_changes_key(row["owner"], row["doc_id"]),))
+        shared_docs.drop_share(c, row)
+    return _queue_message(c, root, _cancelled_message(p, held, person), plan_id=p["id"],
+                          sender_id=PERSON_SENDER if person else None)
+
+
+def announce_cancelled(db: DB, p: dict, queued: int, person: bool) -> dict:
+    """After the transaction that cancelled ``p``."""
+    from brindle import plan_docs
+
+    push_queued(db, p["root_id"], queued, sender_id=PERSON_SENDER if person else None)
     p = get(db, p["id"])
     plan_docs._changed(db, p, p["rev"])
     return p

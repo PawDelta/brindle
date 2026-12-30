@@ -395,7 +395,7 @@ def publish(db: DB, caller: Agent | None, title: str, html: str, question: str |
             options: list[dict] | None = None, visual_id: str | None = None, kind: str = "visual",
             extra: Callable[[Any, str, int], None] | None = None, asked: str | None = None,
             choices: list[dict] | None = None, *, infer_intent: bool = True, question_ref: str | None = None,
-            grant: Callable[[Any], None] | None = None) -> dict:
+            grant: Callable[[Any], None] | None = None, about: str = "") -> dict:
     """Publish a new visual into ``caller``'s session, or (``visual_id``) a
     new revision of one of that session's visuals. A new revision is a new
     question: an answer to an earlier one is cleared. ``extra(c, id, rev)``
@@ -420,7 +420,7 @@ def publish(db: DB, caller: Agent | None, title: str, html: str, question: str |
         from brindle import intent
 
         root, _ = _session(db, caller)
-        grant = intent.grant_from_recent(db, root.id, kind) if caller.id == root.id else None
+        grant = intent.grant_from_recent(db, root.id, kind, about=about) if caller.id == root.id else None
         if grant is None:
             raise
     return _publish(*args, grant=grant)

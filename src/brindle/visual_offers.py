@@ -432,7 +432,7 @@ def person_spoke(db: DB, agent: Agent, text: str, *, expires_at: float | None = 
     ``launch``: the prompt the session starts with, which its CLI's prompt hook
     reports again. Each fresh ask for a plan opens a plan of its own; another
     report of a message already recorded (``_add_ask``) asks nothing."""
-    from brindle import model_choice, plans
+    from brindle import identity_lock, model_choice, plans
 
     visual_input_enabled = visuals.enabled()
     root, ws = visuals._session(db, agent)
@@ -453,7 +453,7 @@ def person_spoke(db: DB, agent: Agent, text: str, *, expires_at: float | None = 
             expires_at += time.monotonic() - started
     scope = request_intent(text) if visual_input_enabled else None
     closed_prompts = []
-    called_off = None
+    called_off = queued = None
     prefetch = None
     own_words = repeated = False
     with db.tx() as c:
@@ -536,6 +536,9 @@ def person_spoke(db: DB, agent: Agent, text: str, *, expires_at: float | None = 
                     # A Yes to the offer, called off before its draft opened, holds nothing any more.
                     c.execute("UPDATE goal_doc_requests SET offer=? WHERE root_id=? AND offer=?",
                               (plans.OFFER_DISMISSED, root.id, plans.OFFER_ACCEPTED))
+            # Closed with the message: an exit after this commit leaves no draft to fill.
+            if called_off and not identity_lock.locked_by(root.id):
+                queued = plans.close_cancelled(c, called_off, True)
             c.execute("DELETE FROM visual_person_words WHERE root_id=? AND created_at<=? "
                       "AND (source IS NULL OR source!=?)", (root.id, cutoff, f"grant:{spare}"))
         # A reply cut from a stopped delivery wasn't kept above: keep it for intent to read, whether
@@ -581,13 +584,11 @@ def person_spoke(db: DB, agent: Agent, text: str, *, expires_at: float | None = 
         bus.publish(db, "visual.dismissed", repo_root=ws.repo_root, root_id=root.id,
                     visual=visual_id, rev=rev, visual_rev=rev)
     bus.publish(db, "visual.offer_resolved", repo_root=ws.repo_root, root_id=root.id)
-    if not fold_only and (scope == "plan" or cancelled):
-        if cancelled:
-            if called_off:
-                plans.cancel_draft(db, root.id, called_off)
-        elif not repeated:
-            # The ask opens its plan at once, an empty draft the supervisor fills.
-            plans.begin(db, root.id, asked_at=message_at)
+    if queued:
+        plans.announce_cancelled(db, called_off, queued, True)
+    elif not fold_only and not cancelled and scope == "plan" and not repeated:
+        # The ask opens its plan at once, an empty draft the supervisor fills.
+        plans.begin(db, root.id, asked_at=message_at)
 
 
 def take_turn(c, root: str) -> int:

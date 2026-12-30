@@ -314,7 +314,7 @@ class _AfterCandidates:
 
     def execute(self, sql, *args):
         cursor = self._conn.execute(sql, *args)
-        if self._hook and sql.lstrip().startswith("SELECT id, words FROM visual_person_words"):
+        if self._hook and sql.lstrip().startswith("SELECT id, words, source FROM visual_person_words"):
             rows = cursor.fetchall()
             hook, self._hook = self._hook, None
             hook(self._conn)
@@ -534,19 +534,43 @@ def test_a_grant_stored_by_an_older_brindle_allows_only_what_was_unwritten(db, s
     assert (len(open_drafts(db)) > len(before)) is (left_by == "an unwritten ask")     # its draft, to name
 
 
-@pytest.mark.variant("a race: a proposal fills the draft after the person's cancel committed")
-def test_a_fill_after_the_cancel_does_not_undo_it(db, session, monkeypatch):
+@pytest.mark.variant("upgrade: asks recorded before they said whether they were a Yes")
+def test_an_ask_table_without_its_offer_column_still_records_asks(db, session):
+    from brindle import db as db_module
+
+    db.conn.execute("ALTER TABLE visual_plan_asks DROP COLUMN offer")
+    db_module._set_up.pop(db.path)      # as the upgraded brindle's first open
+    DB(db.path).conn.close()
+    say(db, session, "Make a planning doc.")
+    assert len(open_drafts(db)) == 1
+
+
+@pytest.mark.variant("an exit after the cancel was saved left its draft open to a proposal")
+def test_a_saved_cancel_has_already_closed_its_draft(db, session, monkeypatch):
     say(db, session, "Make a planning doc.")
     [billing] = open_drafts(db)
-    cancel = plans.cancel_draft
 
-    def after_a_fill(*args):
-        mcp_server.propose_plan(PLAN, plan_id=billing)
-        cancel(*args)
+    def gone(*args, **kwargs):      # the process exits right after the message's commit
+        raise SystemExit
 
-    monkeypatch.setattr(plans, "cancel_draft", after_a_fill)
-    say(db, session, "Never mind, cancel the plan.")
+    monkeypatch.setattr(bus, "publish", gone)
+    with pytest.raises(SystemExit):
+        say(db, session, "Never mind, cancel the plan.")
     assert plans.get(db, billing)["state"] == "cancelled"
+
+
+@pytest.mark.variant("an unrelated proposal spent the ask the person made for another plan")
+def test_a_deferred_ask_is_not_spent_on_an_unrelated_proposal(db, session, monkeypatch):
+    def judge(prompt, budget):      # says yes to any proposal it isn't told is about something else
+        return "0" if "Payroll" in prompt else "1"
+
+    monkeypatch.setattr(intent, "prefetch", lambda *args: [])
+    monkeypatch.setattr(intent, "_ask", judge)
+    say(db, session, "Make a planning doc for billing.", "Make the plan for search.")
+    with pytest.raises(ToolError):
+        mcp_server.propose_plan("# Payroll\n\n## Goal\n\nPay people.", plan_id="new")
+    mcp_server.propose_plan("# Search\n\n## Goal\n\nFind things.", plan_id="new")
+    assert len(plans.open_plans(db, "boss")) == 2
 
 
 @pytest.mark.variant("a race: an old deferred draft and a newer ask")

@@ -3721,6 +3721,8 @@ class DB:
             self.conn.execute("UPDATE visual_input_state SET observer=generation")
         if "invalidated_at" not in input_cols:
             self.conn.execute("ALTER TABLE visual_input_state ADD COLUMN invalidated_at REAL NOT NULL DEFAULT 0")
+        if "offer" not in {r["name"] for r in self.conn.execute("PRAGMA table_info(visual_plan_asks)")}:
+            self.conn.execute("ALTER TABLE visual_plan_asks ADD COLUMN offer INTEGER NOT NULL DEFAULT 0")
         self._migrate_visual_grants()
         self._migrate_plan_grants()
         visual_cols = {r["name"] for r in self.conn.execute("PRAGMA table_info(visuals)")}
