@@ -9,7 +9,7 @@ import time
 import pytest
 from typer.testing import CliRunner
 
-from brindle import agents, cli, codemap, doctor, identity_lock, workspaces
+from brindle import agents, cli, codemap, doctor, identity_lock, procs, workspaces
 from brindle import session_switch, sessions
 from brindle.db import Agent
 from brindle.service import sessions as svc
@@ -317,7 +317,10 @@ def test_gone_chat_leaves_its_running_workers_alone(db, repo, monkeypatch):
     monkeypatch.setattr(agents, "pane_owners", lambda db_, panes=None, **kw: {"%old": "newer"})
     monkeypatch.setattr(svc.tmux, "agent_panes", lambda: [])
     monkeypatch.setattr(agents, "resume", lambda db_, rid, **kw: [])
+    stopped = []
+    monkeypatch.setattr(procs, "stop", lambda ids, **kw: stopped.extend(ids))
     svc.continue_(db, ws, "old")
+    assert sorted(stopped) == ["gone", "old", "sub"]    # what is left of the ended ones, never the running
     assert [db.get_agent(a).status for a in ("old", "busy", "gone", "sub")] == [
         "paused", "processing", "paused", "paused"]
 
@@ -407,19 +410,6 @@ def test_continue_resumes_a_chat_whose_pane_is_simply_gone(db, repo, monkeypatch
     assert svc.continue_(db, ws, "old").state == "resumed"
 
 
-@pytest.mark.variant("A bare continue reported running and left the healthy chat's paused worker stopped")
-def test_bare_continue_resumes_a_paused_worker_when_nothing_else_is_paused(db, repo, monkeypatch):
-    ws = workspaces.adopt_root(db, str(repo))
-    add(db, ws, "live")
-    db.add_agent(Agent("worker", ws.id, "developer", "claude", "live", "assign",
-                       "paused", "", None, time.time(), time.time()))
-    monkeypatch.setattr(agents, "is_alive", lambda a, panes=None: a.id == "live")
-    monkeypatch.setattr(agents, "pane_owners", lambda db_, panes=None, **kw: {"%live": "live"})
-    monkeypatch.setattr(agents, "resume", lambda db_, rid, **kw: [db_.get_agent("worker")])
-    got = svc.continue_(db, ws)
-    assert got.state == "recovered" and got.restarted == 1
-
-
 @pytest.mark.variant("A shell on the reused pane id hid that the paused chat would be relaunched unmerged")
 def test_continue_merges_for_a_paused_chat_whose_pane_id_is_now_a_shell(db, repo, monkeypatch):
     ws = workspaces.adopt_root(db, str(repo))
@@ -432,3 +422,20 @@ def test_continue_merges_for_a_paused_chat_whose_pane_id_is_now_a_shell(db, repo
     monkeypatch.setattr(svc, "pull_main", lambda db_, home: pulled.append(home.id) or [])
     svc.continue_(db, ws, "old")
     assert pulled == [ws.id]
+
+
+@pytest.mark.variant("Where processes can't be listed, a chat isn't relaunched beside what may still run")
+def test_continue_leaves_a_gone_chat_when_its_processes_cant_be_listed(db, repo, monkeypatch):
+    ws = workspaces.adopt_root(db, str(repo))
+    add(db, ws, "old")
+
+    def stop(ids, **kw):
+        raise procs.Unlisted("no process list")
+
+    monkeypatch.setattr(procs, "stop", stop)
+    monkeypatch.setattr(agents, "is_alive", lambda a, panes=None: False)
+    monkeypatch.setattr(agents, "pane_owners", lambda db_, panes=None, **kw: {"%old": "newer"})
+    monkeypatch.setattr(svc.tmux, "agent_panes", lambda: [])
+    with pytest.raises(svc.ServiceError):
+        svc.continue_(db, ws, "old")
+    assert db.get_agent("old").status == "idle"

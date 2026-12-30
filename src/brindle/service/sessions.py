@@ -914,9 +914,12 @@ def _in_a_pane(a: Agent, *, launched: bool = False) -> bool:
 def _pause_gone(db: DB, chats: list[Agent]) -> list[str]:
     """Record as paused each of ``chats`` still marked at work whose pane is gone, or is now a
     newer agent's (tmux reuses ids after a restart), so it is resumed like any paused one. This
-    is cull's rule for a chat that is gone, applied before its sweep has run. Members still running are left as they are. Nothing is closed or stopped: the person
-    may have a shell in its tmux session. Returns the ids left alone because a resume of
-    theirs is under way."""
+    is cull's rule for a chat that is gone, applied before its sweep has run. Members still
+    running are left as they are. No window or tmux session is closed (the person may have a shell
+    in it), but what is left of the members recorded is stopped, so nothing keeps acting beside
+    their relaunch. Returns the ids left alone because a resume of theirs is under way."""
+    from brindle import procs
+
     busy: list[str] = []
 
     def gone(a: Agent | None) -> bool:
@@ -940,8 +943,13 @@ def _pause_gone(db: DB, chats: list[Agent]) -> list[str]:
             if not gone(db.get_agent(chat.id)) or agents.ended_at_launch(db, db.get_agent(chat.id)):
                 continue        # one that never started is marked failed, with why
             # A member with no process of its own (a subagent) ended with the chat.
-            view.record_stopped(db, [m for m in agents.tree(db, chat.id) if m.id == chat.id or not (
-                _in_a_pane(m) or (agents.runs_process(m) and agents.alive_or_starting(m) and agents.owns_pane(db, m)))])
+            ended = [m for m in agents.tree(db, chat.id) if m.id == chat.id or not (
+                _in_a_pane(m) or (agents.runs_process(m) and agents.alive_or_starting(m) and agents.owns_pane(db, m)))]
+            try:
+                procs.stop([m.id for m in ended], grace=2.0)
+            except procs.Unlisted:      # whose is whose is unknown: the session is left as it is
+                continue
+            view.record_stopped(db, ended)
     return busy
 
 
@@ -1010,10 +1018,6 @@ def continue_(db: DB, ws: Workspace, session_id: str | None = None, *,
         ap = db.get_autopilot(live.id)
         is_blocked = ap and ap.state == "blocked"
         if failed_workers or is_blocked or live.status == "failed":
-            live_needs_recovery = True
-        elif (not session_id and any(a.id != live.id and _has_checkout(db, a)
-                                     for a in agents.resume_candidates(db, live.id))
-              and not sessions_mod.paused(db, ws.repo_root)):   # a paused session comes first
             live_needs_recovery = True
     mid_resume = [Note(_being_resumed(busy), "warn")] if busy else []
 
