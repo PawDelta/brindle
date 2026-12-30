@@ -906,7 +906,8 @@ def _linked(db: DB, claim: dict, doc_id: str, remote_rev: int, local_rev: int, *
                 c.execute("INSERT INTO plan_library_saves (plan_id, owner, local_rev, local_version, accepted_version,"
                           " remote_rev) VALUES (?,?,?,?,?,?) ON CONFLICT (plan_id) DO UPDATE SET owner=excluded.owner,"
                           " local_rev=excluded.local_rev, local_version=excluded.local_version,"
-                          " accepted_version=excluded.accepted_version, remote_rev=excluded.remote_rev, refused_at=NULL",
+                          " accepted_version=excluded.accepted_version, remote_rev=excluded.remote_rev,"
+                          " claimed_at=NULL, refused_at=NULL",
                           (plan_id, claim["owner"], saved["local_rev"], saved["local_version"],
                            saved["accepted_version"], saved["remote_rev"]))
             # Written before there was anyone to read it: linked to no Library thread, so it is never sent.

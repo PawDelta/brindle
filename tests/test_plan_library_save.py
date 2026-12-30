@@ -604,6 +604,7 @@ def test_a_cancelled_plan_whose_lost_create_landed_shares_that_document(db, sess
     shared_docs.share(db, pid, {"kind": "group", "id": "t_1"}, now=later + shared_docs.CLAIM_FOR + 1)
     assert list(library.docs) == [doc_id]
     assert shared_docs.link(db, pid)["local_rev"] == 1
+    assert shared_docs._saved(db, pid)["claimed_at"] is None
 
 
 def test_the_pass_saves_every_plan_private_at_its_latest_version(db, session, library):
