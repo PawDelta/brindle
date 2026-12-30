@@ -1751,14 +1751,15 @@ describe("visuals", () => {
     ["marked shipped here only", "shipped", { move: ["shipped"] }, ["plan-move-back"]],
     ["marked shipped here and on the Library", "shipped", { move: ["approved"], moved: true }, ["move-approved"]],
     ["being updated by its session", "paused", { move: ["shipped"] }, []],
+    ["approved, and the Library offers a mark on an older version", "approved", { move: ["shipped"], behind: true }, ["plan-mark-shipped"]],
   ] as const;
   it.each([
     ...(["Library", "session"] as const).flatMap((from) => SHIP_CONTROLS.map((row) => [from, ...row] as const)),
     ["draft row", ...SHIP_CONTROLS[1]] as const,    // it asks the Library about the copy too
-  ])("a never-shared plan's Library copy, opened from the %s, has one shipped control: %s", async (from, _case, phase, library: { move: readonly string[]; moved?: boolean; team?: boolean }, controls) => {
+  ])("a never-shared plan's Library copy, opened from the %s, has one shipped control: %s", async (from, _case, phase, library: { move: readonly string[]; moved?: boolean; team?: boolean; behind?: boolean }, controls) => {
     const maya = { id: "u_maya", name: "Maya" };
     const plan: Plan = atPhase({ id: "v_own", session: "sup1", title: "Owned", rev: 3, state: "approved", markdown: "Owned", created_at: now, queued: 0,
-      lede: "", split: [], decisions: [], sections: [], library_doc: "doc_own" }, phase);
+      lede: "", split: [], decisions: [], sections: [], library_doc: "doc_own", library_behind: library.behind }, phase);
     const mine = { kind: "user", id: "u_maya" };
     const client = new FakeDaemon().client();
     const row: VisualDTO = { ...visual, id: plan.id, kind: "plan", title: plan.title, unread: false };

@@ -386,6 +386,10 @@ class NotEntitled(RuntimeError):
     """The local sign-in or configuration doesn't allow Library access."""
 
 
+class SignedOut(NotEntitled):
+    """Nobody is signed in."""
+
+
 class SignInUnconfirmed(NotEntitled):
     """A sign-in whose entitlement can't be confirmed now: in its offline grace, or past it and not yet
     renewed. Access is refused as for ``NotEntitled``, but the person hasn't signed out."""
@@ -423,7 +427,7 @@ def require_entitlement(store=None):
             raise SignInUnconfirmed("brindle couldn't read your sign-in. The Library is unavailable until it can.") from e
         if isinstance(e, license.LoginExpired):
             raise SignInUnconfirmed("Your brindle sign-in needs renewing. The Library is unavailable until it is.") from e
-        raise NotEntitled("You're not logged in to brindle. Sign in to use the Library.") from e
+        raise SignedOut("You're not logged in to brindle. Sign in to use the Library.") from e
     if FEATURE not in ent.features:
         raise NotEntitled("The Library is unavailable on your current plan.")
     if ent.in_grace:

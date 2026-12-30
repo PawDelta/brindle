@@ -1032,6 +1032,10 @@ export interface AnalysisDoc {
      the plan's latest version on this Mac (`latest_version` is the Library's count). */
   plan_phase?: Plan["phase"];
   plan_version?: number;
+  /* That copy isn't known to hold `plan_version`: the Library can't mark it shipped. */
+  copy_behind?: boolean;
+  /* A draft's row whose saved copy is shared, or isn't in this list: no shipped mark from the row. */
+  copy_unchecked?: boolean;
   /* The plan is kept on this device and has no server copy to put in a folder. */
   local_only?: boolean;
   /* The caller's effective grants, computed by the Library. */

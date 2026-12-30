@@ -269,12 +269,13 @@ export const sharedInLibrary = (d: Pick<AnalysisDoc, "scope" | "scopes"> & { sha
    Mac's, of a never-shared plan (undefined: the Library's alone; null: not read yet). No new mark anywhere while
    the plan is being updated here (a draft is open, or out for approval), which the Library can't see. The Library's own mark is undone there first; a
    mark made here is undone here; a new one is the Library's when it offers it, and never made here on a document
-   others read, as they wouldn't see it, or may read (`shared`: also one not read yet). `here`: the move this Mac offers, whose ownership block then offers none. */
-export function shipsHere<O extends PlanOwnershipDTO | null | undefined>(phase: string | null | undefined, ownership: O, shared: boolean): { here: "approved" | "shipped" | null; ownership: O } {
+   others read, as they wouldn't see it, or may read (`shared`: also one not read yet). `behind`: the
+   copy isn't this Mac's version yet, so the Library's mark would be refused: a new one is made here. `here`: the move this Mac offers, whose ownership block then offers none. */
+export function shipsHere<O extends PlanOwnershipDTO | null | undefined>(phase: string | null | undefined, ownership: O, shared: boolean, behind = false): { here: "approved" | "shipped" | null; ownership: O } {
   const settled = phase === "approved" || phase === "building";
   const here = ownership && ownershipState(ownership) === "shipped" ? null
     : phase === "shipped" ? "approved"
-    : settled && !shared && !ownership?.can?.move?.length ? "shipped" : null;
+    : settled && !shared && (behind || !ownership?.can?.move?.length) ? "shipped" : null;
   const move = here ? [] : (ownership?.can?.move ?? []).filter((to) => to !== "shipped" || phase === undefined || settled);
   return { here, ownership: ownership?.can?.move && move.length !== ownership.can.move.length ? { ...ownership, can: { ...ownership.can, move } } : ownership };
 }
@@ -624,7 +625,7 @@ const NO_ACTIONS = { take: false, assign: false, build: false, release: false, a
    Undo shipped to the Library (shipsHere), as a new mark is until the document is read, and again while it is
    read anew or when that failed for now. A copy the Library refuses for good (deleted, signed out) leaves both here.
    `shippedOnly`: a session's reader, which has only the Library's Mark and Undo shipped of all this. */
-export function ReaderOwnership({ client, docId, repo, readOnly = false, shippedOnly = false, onActive, onShips, localState, localPhase, onLastRelease }: {
+export function ReaderOwnership({ client, docId, repo, readOnly = false, shippedOnly = false, onActive, onShips, localState, localPhase, localBehind, onLastRelease }: {
   client: Partial<OwnershipClient & ViewerClient> & Pick<DaemonClient, "doc">;
   docId: string;
   repo?: string;
@@ -638,6 +639,8 @@ export function ReaderOwnership({ client, docId, repo, readOnly = false, shipped
   localState?: Plan["state"] | null;
   /* That copy's phase, while the plan was never shared; null until it is read. */
   localPhase?: Plan["phase"] | null;
+  /* The document isn't known to hold that copy's version yet (shipsHere). */
+  localBehind?: boolean;
   /* The plan's last release as this strip shows it: the reader's timeline names an admin's reason from it. */
   onLastRelease?(release: PlanLastReleaseDTO | null): void;
 }) {
@@ -660,7 +663,7 @@ export function ReaderOwnership({ client, docId, repo, readOnly = false, shipped
     return () => { live = false; };
     // Read again when the gate opens or the Library changes, not on every new `means`.
   }, [client, docId, repo, !!means, changes, planChanges]);
-  const { here, ownership } = shipsHere(localPhase, means?.effective(docId, recorded), !!read?.shared);
+  const { here, ownership } = shipsHere(localPhase, means?.effective(docId, recorded), !!read?.shared, localBehind);
   // Active only while this strip offers a Build itself (as OwnershipActions does): otherwise the reader keeps its own.
   const parts = means?.partsAvailable ? partsOf({ features: read?.features, ownership }) : null;
   const alone = localPhase !== undefined && gone === `${docId}|${asked}`;

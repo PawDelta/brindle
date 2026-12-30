@@ -175,6 +175,7 @@ it.each([
   ["shares the copy with teammates, who would never see a mark made here", block({ build: BUILD, moved: null, can: { ...NOTHING, move: [] } }),
     { plan_phase: "building", plan_version: 2, scope: { kind: "user", id: "u_priya" }, scopes: [{ kind: "user", id: "u_priya" }, { kind: "group", id: "g1" }] }, null],
   ["offers the mark on a plan already marked here: only the undo here", BUILDING, { plan_phase: "shipped", plan_version: 2 }, "ship-approved"],
+  ["offers a mark it would refuse, as the copy is an older version", BUILDING, { plan_phase: "building", plan_version: 2, copy_behind: true }, "ship-shipped"],
 ])("offers one way to mark a saved copy when the Library %s", async (_when, ownership, row, action) => {
   const d = daemon(ownership);
   d.client.docs.mockImplementation(async () => ({ docs: [{ ...docs[0], local_plan_id: "v_1", ...row } as AnalysisDoc] }));
@@ -218,4 +219,17 @@ it.each(["listing", "saved copy"])("offers no new mark from what it last read on
   await act(async () => {});
   expect(card()).toBeTruthy();
   expect(offered()).toBe(false);
+});
+
+it("offers no new mark on a draft's row whose saved copy may be shared", async () => {
+  const d = daemon(APPROVED);
+  let unchecked = false;
+  d.client.docs.mockImplementation(async () => ({ docs: [{ ...docs[0], local_plan_id: "v_1", latest_version: 2,
+    draft: { repo: "/r", session: "s", phase: "approved" }, copy_unchecked: unchecked } as AnalysisDoc] }));
+  render(<DocsView client={{ ...d.client, shipPlan: vi.fn() } as unknown as DocsClient & DaemonClient} queue={docQueue([])} />);
+  await waitFor(() => expect(card()?.querySelector("[data-action=ship-shipped]:not(:disabled)")).toBeTruthy());
+
+  unchecked = true;
+  act(() => libraryChanged());
+  await waitFor(() => expect(card().querySelector("[data-action=ship-shipped]")).toBeNull());
 });

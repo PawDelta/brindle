@@ -1561,8 +1561,9 @@ def _local_plan_drafts(db: DB, session: str | None, listed: set | None, shared_c
 def _with_plan_repos(db: DB, docs: list[dict], repo: str | None) -> list[dict]:
     """Place saved plans in the Library with their repo, a never-shared one's phase once it is approved
     (``plan_phase``; ``plan_version``: its latest version here, which Mark shipped names) and any delete
-    action, omitting empty closed drafts."""
+    action, omitting empty closed drafts. ``copy_behind``: the saved copy isn't that version yet."""
     from brindle import identity_lock, plans
+    from brindle.plan_ownership import copy_behind
     from brindle.pro import shared_docs
 
     if not docs:
@@ -1618,6 +1619,8 @@ def _with_plan_repos(db: DB, docs: list[dict], repo: str | None) -> list[dict]:
             d = dict(d, plan_repo=row["repo_root"])
             if row["shared_id"] is None and row["phase"] in (plans.V_APPROVED, plans.V_BUILDING, plans.V_SHIPPED):
                 d.update(plan_phase=row["phase"], plan_version=row["version"])
+                if copy_behind(db, row["id"]):
+                    d["copy_behind"] = True
             if (row["state"] == "approved" and row["retained"] and not row["sharing"] and not _listed_plan_shared(d)
                     and (d.get("scope") or {}).get("id", account) == account):
                 d["kept_plan_id"] = row["id"]
@@ -1782,6 +1785,10 @@ def analysis_docs(db: DB, request: Request) -> Any:
         docs = _with_plan_repos(db, docs, _repo(request))
     if drafts:
         # An open plan of this Mac's is one row, opened in its session: its private Library copy isn't a second.
+        # That copy may be shared, or be one this list couldn't show: its row makes no shipped mark (`copy_unchecked`).
+        for d in drafts:
+            if "private_copy" in d and (d["private_copy"] not in listed or d["private_copy"] in shared_copies):
+                d["copy_unchecked"] = True
         private = {d.pop("private_copy") for d in drafts if "private_copy" in d}
         docs = [d for d in docs if d.get("doc_id") not in private]
         # A shipped plan's own row says Shipped, so it stands for its saved copy too, unless that one is shared.
