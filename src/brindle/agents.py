@@ -6435,11 +6435,15 @@ def _partial_composer(agent: Agent, state: dict, stage: str, untouched: bool = F
     # A draft the CLI wrapped: a line break the person put there looks the
     # same, so only with proof that no key was pressed since it was typed.
     # A body has line breaks of its own, so there it's all of the text, spacing
-    # aside; a worker's composer is brindle's alone. A collapsed paste is neither.
+    # aside; a worker's composer is brindle's alone.
     if draft is None or not provider.wraps_draft:
         return False
     if stage == "lead":
         return _wrapped_length(draft, expected) == len(expected) and (untouched or _untouched(agent, state))
+    if agent.provider == "codex" and agent.mode != "interactive" and state.get("stage") == "body":
+        collapsed = _typed_text({**state, "body": f"[Pasted Content {len(state['body'])} chars]"})
+        if _squeezed(draft) == _squeezed(collapsed):
+            return True
     return (_squeezed(draft) == _squeezed(expected)
             and (untouched or agent.mode != "interactive" or _untouched(agent, state)))
 
@@ -10459,6 +10463,10 @@ def _claim_unread_reminder(db: DB, agent: Agent, *, repeat_autopilot: bool) -> s
     # either path can recover a lost notice once the interval has passed.
     if agent.provider == "codex":
         claimed = db.claim_notice(agent.id, require_queued=True)
+        if not claimed and pilot and ap.state == "running" and not db.pending_count(agent.id):
+            # A delivered arrival notice that did not get read cannot wake the
+            # session again. Use the existing rate-limited turn-end reminder.
+            claimed = db.claim_stop_reminder(agent.id)
     else:
         claimed = db.claim_stop_reminder(agent.id, repeat=pilot and repeat_autopilot)
     if not claimed:

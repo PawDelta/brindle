@@ -6200,7 +6200,7 @@ class DB:
         the batch). Separate from claim_notice: a notice that went out when
         the message arrived may have been lost, and the stop is the last chance
         to hand it over before the agent sits idle."""
-        with self.tx() as c:
+        with (nullcontext(self.conn) if self.conn.in_transaction else self.tx()) as c:
             rows = c.execute(
                 "SELECT * FROM inbox WHERE agent_id=? AND held=1 AND delivered_at IS NULL ORDER BY id",
                 (agent_id,),
