@@ -8292,13 +8292,25 @@ def _pending_review(workspace_id: str, request_key: str, sha: str | None,
     return None
 
 
+def _approved_reviewer(db: DB, ws: Workspace, sha: str, slot: str) -> str | None:
+    """The launched profile behind the standing approval in ``slot``, which
+    stays with the verdict after the reviewer's own row is deleted."""
+    from brindle import gates, pipeline
+
+    return next((r.reviewer_profile for r in reversed(gates.standing_reviews(db, ws.id, sha))
+                 if r.approved and r.reviewer_profile and r.review_slot is not None
+                 and pipeline._slot(r.review_slot, ws.repo_root) == slot), None)
+
+
 def _paired_reviewer(db: DB, ws: Workspace, sha: str, slot: str, report: float) -> str | None:
     """The reviewer in the other slot (``slot``) of a report's pair of reviews.
 
-    One launched for the current request counts over the profile that request
+    One that already approved the commit counts first. Otherwise, one launched for the current request counts over the profile that request
     queued, which can fall back at launch while its claim is still there. One
     that started before the request was queued is left from an earlier dispatch.
     A second review that is only queued doesn't count: it gives way to the primary."""
+    if approved := _approved_reviewer(db, ws, sha, slot):
+        return approved
     pending = _pending_review(ws.id, _review_request_key(None, slot, False, bool(slot)), None, report)
     held = db.review_claim(ws.id, sha, slot)
     launched = db.get_agent(held[0]) if held and held[0] else None

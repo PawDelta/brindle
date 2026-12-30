@@ -798,8 +798,11 @@ def _start_report_review(db: DB, cfg: RepoConfig, parent: Agent, worker: Agent, 
         first = second_reviewer = None
         approved_slots = set()
         if second:
-            approved_slots = _approved_review_slots(db, ws, gates.head(ws))
-            first = _first_review_profile(db, cfg, worker, ws, parent_id)
+            sha = gates.head(ws)
+            approved_slots = _approved_review_slots(db, ws, sha)
+            # An approval already given names its reviewer; a fresh pick can differ.
+            first = (agents._approved_reviewer(db, ws, sha, "")
+                     or _first_review_profile(db, cfg, worker, ws, parent_id))
             second_reviewer = agents._review_slot_profile(db, ws, cfg, second, parent_id=parent_id,
                                                          different_from=first)
         focus = FAST_PATH_REVIEW if fast_path(db, cfg, worker) else None
