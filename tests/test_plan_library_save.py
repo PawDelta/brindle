@@ -8,7 +8,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from brindle import plans
+from brindle import plan_docs, plans
 from brindle.approval_sources import PERSON_IN_APP
 from brindle.daemon import library_listings
 from brindle.db import Agent, Workspace
@@ -30,6 +30,20 @@ class Library:
         self.lookup_status = 200
         self.legacy = False
         self.conflict = False
+        self.lose_reply = False     # the next save lands, but its answer never arrives
+
+    def landed(self, answer: dict) -> tuple[int, dict]:
+        if self.lose_reply:
+            self.lose_reply = False
+            raise auth.TransportError("the connection closed before the answer")
+        return 200, answer
+
+    def view(self, doc: dict) -> dict:
+        active = doc.get("active") or []
+        return {**(doc["heads"][-1] if doc["heads"] else {}), "rev": len(doc["heads"]),
+                "latest_version": active[-1] if active else None,
+                "versions": [{"version": n, "rev": rev, "state": "asking" if n in active else "withdrawn"}
+                             for rev, n in enumerate(doc.get("versions", []), 1) if n is not None]}
 
     def __call__(self, method, path, body=None, *, client=None, store=None, expect=None):
         if self.down is not None:
@@ -42,7 +56,7 @@ class Library:
             self.docs[doc_id] = {"scope": body["scope"], "source": body["source"], "heads": [body["design"]],
                                  "scopes": [], "versions": [body["design"].get("plan_version")],
                                  "active": [body["design"]["plan_version"]] if "plan_version" in body["design"] else []}
-            return 200, {"id": doc_id, "version": 1}
+            return self.landed({"id": doc_id, "version": 1})
         if method == "GET" and path.startswith("/analysis-docs?"):
             listed = [{"doc_id": d, "source": doc["source"], "created_at": n} for n, (d, doc) in enumerate(self.docs.items())]
             return self.lookup_status, {"docs": listed} if self.lookup_status == 200 else {"error": "unavailable"}
@@ -58,14 +72,17 @@ class Library:
                     return 409, {"error": "stale_plan_version"}
                 if self.legacy:
                     return 422, {"error": "invalid_request", "fields": ["withdraw_plan_version"]}
+            if body["rev"] != len(doc["heads"]):
+                return 409, {"error": "stale", "rev": len(doc["heads"])}
+            if "withdraw_plan_version" in body:
                 doc["active"].pop()
             if number is not None:
                 doc.setdefault("active", []).append(number)
             doc["heads"].append({k: v for k, v in body.items() if k != "rev"})
             doc.setdefault("versions", []).append(number)
-            return 200, {"rev": len(doc["heads"]), "latest_version": doc["active"][-1] if doc.get("active") else None}
+            return self.landed(self.view(doc))
         if method == "GET" and path.endswith("/design"):
-            return 200, {"rev": len(doc["heads"])}
+            return 200, self.view(doc)
         if method == "POST" and path.endswith("/share"):
             doc["scopes"].append(body["scope"])
             return 200, {}
@@ -236,6 +253,65 @@ def test_withdrawn_local_approval_number_restores_earlier_text(db, session, libr
     assert shared_docs.save_owed(db, now=NOW + 3) == 0
     shared_docs.share(db, pid, {"kind": "group", "id": "t_1"}, now=NOW + 4)
     assert shared_docs.link(db, pid)["doc_id"] == saved
+
+
+@pytest.mark.variant("A create is found by lookup, a revision by its number, a withdrawal by the number that is gone.")
+@pytest.mark.parametrize("lost", ["create", "revision", "withdrawal"])
+def test_share_after_a_save_landed_but_its_reply_was_lost(db, session, library, lost):
+    pid = new_plan(db, "v_00000000000a", "First")
+    plans.ask_for_approval(db, pid, 1, approval=PERSON_IN_APP, now=NOW)
+    if lost != "create":
+        shared_docs.save_private(db, pid, now=NOW)
+        revise(db, pid, 2, "Second")
+        plans.ask_for_approval(db, pid, 2, approval=PERSON_IN_APP, now=NOW + 1)
+    if lost == "withdrawal":
+        shared_docs.save_private(db, pid, now=NOW + 1)
+        plans.withdraw_ask(db, pid, 2, by="person")
+    library.lose_reply = True
+    assert shared_docs.save_private(db, pid, now=NOW + 2) is None
+    [(saved, doc)] = library.docs.items()
+    heads = list(doc["heads"])
+
+    scope = {"kind": "group", "id": "t_1"}
+    shared_docs.share(db, pid, scope, now=NOW + 3 + shared_docs.CLAIM_FOR)
+
+    assert list(library.docs) == [saved] and doc["scopes"] == [scope]
+    assert doc["heads"] == heads                        # settled on what landed, not sent again
+    assert shared_docs.link(db, pid)["remote_rev"] == len(heads)
+    assert shared_docs._saved(db, pid)["accepted_version"] == (2 if lost == "revision" else 1)
+
+
+@pytest.mark.variant("The Library may have numbered a shared freeze as here, otherwise, or hold someone else's text.")
+@pytest.mark.parametrize("number,mapped,text", [(2, False, "Second"), (4, True, "Second"), (4, False, "Second"),
+                                                (4, True, "Edited there")])
+def test_saving_a_version_frozen_while_the_plan_was_shared(db, session, library, number, mapped, text):
+    pid = new_plan(db, "v_00000000000a", "First")
+    plans.ask_for_approval(db, pid, 1, approval=PERSON_IN_APP, now=NOW)
+    saved = shared_docs.save_private(db, pid, now=NOW)
+    shared_docs.share(db, pid, {"kind": "group", "id": "t_1"}, now=NOW)
+    doc = library.docs[saved]
+    revise(db, pid, 2, "Second")
+    frozen = shared_docs._content(plan_docs.revision(db, pid, 2))
+    frozen["sections"][0]["markdown"] = text
+    doc["heads"].append(frozen)
+    doc["versions"].append(number)
+    doc["active"].append(number)
+    plans.ask_for_approval(db, pid, 2, approval=PERSON_IN_APP, now=NOW + 1)
+    with db.tx() as c:
+        c.execute("UPDATE plan_versions SET library_rev=? WHERE plan_id=? AND version=2", (2 if mapped else None, pid))
+        shared_docs.drop_share(c, c.execute("SELECT * FROM plan_shares WHERE plan_id=?", (pid,)).fetchone())
+        c.execute("DELETE FROM plan_unshares")          # the pass took it back from the team
+
+    held = text == "Second" and (mapped or number == 2)
+    for at in (NOW + 2, NOW + 3):                       # a second try reads the head again: the same answer
+        assert shared_docs.save_private(db, pid, now=at) == (saved if held else None)
+    assert len(doc["heads"]) == 2 and library.text(saved) == text
+    if held:
+        assert shared_docs._saved(db, pid)["accepted_version"] == number
+        revise(db, pid, 3, "Third")
+        plans.ask_for_approval(db, pid, 3, approval=PERSON_IN_APP, now=NOW + 4)
+        assert shared_docs.save_private(db, pid, now=NOW + 5) == saved
+        assert doc["versions"] == [1, number, number + 1]
 
 
 @pytest.mark.variant("When V2 was never uploaded, withdrawing V3 restores V2 text while the Library holds V1.")
