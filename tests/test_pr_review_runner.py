@@ -5,7 +5,6 @@ import json
 import os
 import shlex
 import shutil
-import sys
 import threading
 import time
 from dataclasses import replace
@@ -373,52 +372,77 @@ def test_large_pr_test_inventory_fits_the_codex_launch(repo, review, tmp_path, m
     assert review("approve", head=head).approved
 
 
-def test_review_scratch_probe_leaves_pinned_checkout_pristine(db, repo, review, monkeypatch):
+def test_review_scratch_probe_leaves_pinned_checkout_pristine(db, repo, review, monkeypatch, capsys):
     fake_spawn = agents.spawn
     probes = []
-    head = _change(repo, "tests/conftest.py", """\
-from pathlib import Path
-
-import pytest
-
-
-@pytest.fixture
-def source():
-    return Path(__file__).parents[1] / 'on-pr'
-""")
 
     def run_probe(db, ws, profile, *, prompt, **kw):
         tree = Path(ws.path)
         directory = next((Path(part) for part in prompt.split("`")
                           if part.startswith(str(tree.parent) + os.sep)), None)
         assert directory is not None and not directory.is_relative_to(tree)
-        copy = directory / "checkout"
-        shutil.copytree(tree, copy, symlinks=True, ignore=shutil.ignore_patterns(".git"))
-        probe = copy / "tests" / "test_probe.py"
-        probe.write_text("def test_probe(source):\n    assert source.read_text() == 'on-pr'\n", encoding="utf-8")
-        probes.append((directory, probe))
-        result = spawn.action([sys.executable, "-m", "pytest", "-q", str(probe)], cwd=copy,
-                              env={**os.environ, "PYTEST_DISABLE_PLUGIN_AUTOLOAD": "1"}, no_terminal=True)
-        assert result.returncode == 0, result.stdout + result.stderr
-        assert git.head(tree) == head
+        probe = directory / "result.txt"
+        probe.write_text((tree / "on-pr").read_text())
+        probes.append(probe)
+        assert git.head(tree) == review.pin.head_sha
         assert not git.dirty_files(tree)
         assert not pr_review._ignored_files(tree)
         if len(probes) == 2:
-            shutil.rmtree(copy)
+            probe.unlink()
         return fake_spawn(db, ws, profile, prompt=prompt, **kw)
 
     monkeypatch.setattr(agents, "spawn", run_probe)
-    assert review("approve", head=head).approved
+    assert review("approve").approved
     assert _left_behind(db, repo, review.seen) == (None, False, False)
-    (retained_directory, retained_probe), = probes
-    assert retained_probe.is_file()
+    retained_probe, = probes
+    assert retained_probe.read_text() == "on-pr"
+    assert str(retained_probe.parent) in capsys.readouterr().err
 
-    assert review("approve", head=head).approved
+    assert review("approve").approved
     assert _left_behind(db, repo, review.seen) == (None, False, False)
-    _, (cleaned_directory, _) = probes
-    assert not cleaned_directory.parent.exists()
+    assert not probes[1].parent.parent.exists()
     assert retained_probe.is_file()
-    shutil.rmtree(retained_directory.parent)
+    shutil.rmtree(retained_probe.parent.parent)
+
+
+def test_incomplete_review_reports_retained_probe(db, repo, review, monkeypatch):
+    from test_merge_order import add
+
+    add(db, workspaces.adopt_root(db, str(repo)), "boss", "interactive", "supervisor")
+    db.update_agent("boss", headless=1)
+    monkeypatch.setattr(spawn, "orphan", lambda argv: pr_review.deliver(db, *argv[-2:]) or 0)
+    review.seen["mode"] = "silent"
+
+    def leave_probe(*args):
+        (Path(review.seen["ws"].path).parent / "probes" / "result.txt").write_text("partial")
+
+    monkeypatch.setattr(agents, "wait_for_result", leave_probe)
+    pr_review.launch("boss", review.pin)
+    scratch = Path(review.seen["ws"].path).parent
+    try:
+        assert _left_behind(db, repo, review.seen) == (None, False, False)
+        assert (scratch / "probes" / "result.txt").is_file()
+        assert str(scratch / "probes") in db.pop_pending("boss").body
+    finally:
+        shutil.rmtree(scratch)
+
+
+def test_retained_probe_scratch_reported_after_tree_removal(db, repo, review, monkeypatch, capsys):
+    fake_spawn = agents.spawn
+
+    def leave_file(db, ws, *args, **kw):
+        (Path(ws.path).parent / "result.txt").write_text("keep")
+        return fake_spawn(db, ws, *args, **kw)
+
+    monkeypatch.setattr(agents, "spawn", leave_file)
+    assert review("approve").approved
+    scratch = Path(review.seen["ws"].path).parent
+    try:
+        assert _left_behind(db, repo, review.seen) == (None, False, False)
+        assert (scratch / "result.txt").is_file()
+        assert str(scratch) in capsys.readouterr().err
+    finally:
+        shutil.rmtree(scratch)
 
 
 @pytest.mark.parametrize("mode", ["silent", "edits", pytest.param("crash", marks=pytest.mark.variant(

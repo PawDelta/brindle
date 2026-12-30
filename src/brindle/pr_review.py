@@ -144,6 +144,7 @@ def deliver(db: DB, caller_id: str, token: str) -> None:
     target = Target(**json.loads(request))
     revision = f"{target.base_sha}...{target.head_sha}"
     acquired = False
+    notes: list[str] = []
     try:
         # The CLI range lock covers all callers. Only duplicates for the same
         # recipient can safely rely on the other helper's notification.
@@ -161,7 +162,6 @@ def deliver(db: DB, caller_id: str, token: str) -> None:
                 raise RuntimeError("The supervisor checkout changed before review")
             if check_checkout(db, caller, here, ws, target.repo_alias) != target.repo_alias:
                 raise RuntimeError("The review attachment changed before review")
-            notes: list[str] = []
             verdict = run_reviewer(target, warn=notes.append)
             status = "approved" if verdict.approved else "changes requested"
             summary = "\n".join([verdict.summary or "", *notes])   # stderr goes nowhere in a detached helper
@@ -170,7 +170,8 @@ def deliver(db: DB, caller_id: str, token: str) -> None:
     except Exception as exc:
         if not acquired and isinstance(exc, BlockingIOError):
             return
-        gates.tell(db, caller_id, f"PR review incomplete for {revision}: {mask(str(exc))[:600]}")
+        summary = "\n".join([mask(str(exc))[:600], *notes])
+        gates.tell(db, caller_id, f"PR review incomplete for {revision}: {summary}")
 
 
 def run_reviewer(target: Target, warn: Callable[[str], None] | None = None) -> Review:
@@ -257,12 +258,16 @@ def _review(db: DB, target: Target, merge_base: str, owner: Path,
         ws = _workspace(db, target, scratch, excluded)
         ignored_before = _ignored_files(tree)
         rubric = resources.files("brindle").joinpath("pr_review.md").read_text(encoding="utf-8")
-        focus = (f"{rubric}\nUse `{probes}` for temporary probe scripts, test files, and outputs. "
-                 "Run probes that read from the pinned checkout and direct all generated files, including "
-                 "caches, to this directory. If a pytest probe needs repository fixtures, make a disposable "
-                 "copy of the materialized checkout here, omitting its `.git` link. Put the probe alongside "
-                 "the copied tests and run pytest from the copy so it discovers their `conftest.py` files. "
-                 "Remove the temporary files you created when finished.\n\n"
+        focus = (f"{rubric}\nPrefer read-only inspection and existing targeted tests. "
+                 f"Use `{probes}` for any permitted probe files, outputs and caches. "
+                 "Run one allowed command at a time. For existing pytest cases in the pinned checkout, "
+                 "use `python -m pytest -p no:cacheprovider` with a fresh `--basetemp` under that directory. "
+                 "Only if explicitly permitted, you can run a new pytest probe that needs repository "
+                 "fixtures by making a disposable copy of the materialized checkout in the probe directory "
+                 "without its `.git` link. Place the probe beside the copied tests that use those fixtures "
+                 "and run pytest from the copy so it discovers their `conftest.py` files. "
+                 "If a probe could dirty the pinned checkout, requires unavailable tools or "
+                 "permissions, or is denied, skip it and report the gap. Do not bypass restrictions.\n\n"
                  f"Review all commits with `git diff {target.base_sha}...{target.head_sha}` "
                  f"(merge base {merge_base}). Read applicable repository instructions from the "
                  f"base using git show {target.base_sha}:AGENTS.md where present.")
@@ -315,9 +320,12 @@ def _review(db: DB, target: Target, merge_base: str, owner: Path,
                 if retained:
                     note = f"PR review probe files retained at {retained}"
             except Exception as exc:
-                if verdict is None:
+                tree_retained = tree.exists()
+                if not tree_retained and scratch.exists():
+                    note = f"PR review scratch retained at {scratch}: {mask(str(exc))[:240]}"
+                elif verdict is None:
                     raise
-                if tree.exists():
+                elif tree_retained:
                     note = (f"PR review verdict recorded; checkout retained at {tree}: "
                             f"{mask(str(exc))[:240]}")
             if note:
