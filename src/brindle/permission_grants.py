@@ -116,12 +116,17 @@ def push_scopes(keys: list[str]) -> list[dict]:
     grant covers a push when it fits one of them), the remote form every
     remote."""
     pushes = [permissions.push_pattern(k) or ("*", "*", "*") for k in keys]
-    remotes = _join(remote for _, _, remote in pushes)
+    # A label names what the command said; an unknown part gets words, never its "?" marker.
+    said = [(src if src != UNKNOWN_REF else "an unnamed branch", dst if dst != UNKNOWN_REF else "an unnamed branch",
+             remote if remote != UNKNOWN_REF else "an unnamed remote") for src, dst, remote in pushes]
+    remotes = _join(remote for _, _, remote in said)
     if PUSH_LIST in remotes:
-        dests = _join(f"{dst} on {remote}" for _, dst, remote in pushes)
+        dests = _join(f"{dst} on {remote}" for _, dst, remote in said)
     else:
-        dests = _join(dst for _, dst, _ in pushes)
-    exact_label = "This push only · " + _join(f"{src} into {dst} on {remote}" for src, dst, remote in pushes)
+        dests = _join(dst for _, dst, _ in said)
+    unknown = any(UNKNOWN_REF in push for push in pushes)
+    exact_label = "This push only" + ("" if unknown else " · " + _join(
+        f"{src} into {dst} on {remote}" for src, dst, remote in said))
     return [_scope(EXACT, _join(keys), exact_label, "branch"),
             _scope(GENERAL, _join(f"*{PUSH_ARROW}{dst}{PUSH_AT}{remote}" for _, dst, remote in pushes),
                    f"Into {dests} from any branch on {remotes}", "destination"),
