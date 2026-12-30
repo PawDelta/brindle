@@ -109,6 +109,11 @@ it.each([true, false])("shows the frozen approval number with a local version li
   expect(screen.getByTestId("signoff-Maya")).toBeTruthy();
   // The press would approve the Version 6 read here, not the Version 4 on screen.
   expect((screen.getByTestId("plan-approve-build") as HTMLButtonElement).disabled).toBe(true);
+  // An older daemon sends neither number: nothing says the screen is behind, so the press stays open.
+  const { approvalNumber: _, ...older } = version;
+  await act(async () => daemon.setLiveState(plan.id, { version: older }));
+  await settle();
+  expect((screen.getByTestId("plan-approve-build") as HTMLButtonElement).disabled).toBe(false);
   await act(async () => daemon.setLiveState(plan.id, { version: { ...version, localVersion: 6 } }));
   await settle();
   expect((screen.getByTestId("plan-approve-build") as HTMLButtonElement).disabled).toBe(false);
