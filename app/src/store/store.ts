@@ -197,7 +197,7 @@ const accountKinds = new Set([
   "org_notice", "review_requested", "signed_off", "changes_requested", "plan_approved", "waiting_approval",
   "sent_work_request", "team_waits_unavailable",
   "shared_doc_comment", "signoff_progress", "shared_with_you", "access_requested",
-  "plan_taken", "plan_released", "plan_assigned", "plan_moved", "plan_admin_released", "plan_as_built",
+  "plan_taken", "plan_released", "plan_assigned", "plan_moved", "plan_admin_released", "plan_as_built", "plan_updated",
   "part_ready", "part_moved",
 ]);
 
