@@ -38803,6 +38803,14 @@
     },
     {
       "method": "GET",
+      "path": "/v1/coding-tools"
+    },
+    {
+      "method": "PATCH",
+      "path": "/v1/coding-tools/{tool}"
+    },
+    {
+      "method": "GET",
       "path": "/v1/config"
     },
     {

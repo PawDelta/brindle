@@ -4082,6 +4082,14 @@ def mcp(check: bool = typer.Option(False, "--check", hidden=True)) -> None:
 def hook(event: str, agent: Optional[str] = typer.Option(None, "--agent"),
          payload: Optional[str] = typer.Argument(None), *,
          launch_token: Annotated[str | None, typer.Option(hidden=True)] = None) -> None:
+    from brindle.coding_tools import SPECS
+
+    tool = max((spec for spec in SPECS if event.startswith(f"{spec.name}-")),
+               key=lambda spec: len(spec.name), default=None)
+    if tool is not None:
+        out = tool.hook_main(DB(), agent, event, sys.stdin.read()) if tool.hook_main else None
+        typer.echo(json.dumps(out or {}))
+        return
     if event in ("agy-pre-tool", "agy-pre-tool-strict"):
         # agy reads no answer as deny, so this always prints one (ask on any
         # failure; deny under agy_approvals "brindle", where ask would run it).

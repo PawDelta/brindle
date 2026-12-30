@@ -29,6 +29,8 @@
    Connect on a provider that is off turns it back on with the copy still
    found (POST /v1/providers/{p}/use-mine), no installer run. The rows and installs are the app's (store/providers), so a problem
    also reaches the sidebar's status line, which opens this section.
+   A declarative coding CLI's row (GET /v1/coding-tools) is set up there
+   instead of signed in to (CodingToolSetup.tsx).
    Each row also says how the provider connects (GET
    /v1/providers/{p}/connection; components/ProviderConnect): its own
    sign-in (Sign in, Sign out), an API key (••••last4, verified or rejected
@@ -72,8 +74,9 @@
    worktrees, each with Clean, and Clean all, asked before anything goes.
    Last, About: the app's version and its license files (About.tsx). */
 
-import { useCallback, useContext, useEffect, useId, useMemo, useRef, useState, type ReactNode } from "react";
-import type { ClaudePermissionMode, Config, DaemonClient, DebugState, DoctorCheck, KeyInfo, Meta, OpenCodePermissionMode, ProviderConnection, ProviderInstalled, UserSettings } from "../../api/client";
+import { Fragment, useCallback, useContext, useEffect, useId, useMemo, useRef, useState, type ReactNode } from "react";
+import type { ClaudePermissionMode, CodingToolChange, CodingToolDTO, Config, DaemonClient, DebugState, DoctorCheck, KeyInfo, Meta, OpenCodePermissionMode, ProviderConnection, ProviderInstalled, UserSettings } from "../../api/client";
+import { LOGIN_PROVIDERS } from "../../api/client";
 import { ProviderUpdatesSetting } from "./ProviderUpdatesSetting";
 import { debugState, setDebugLogging } from "../../api/debug";
 import { connected, factsOf, settingsNote, turnedOff } from "../../api/providers";
@@ -89,11 +92,12 @@ import { BrandMark } from "../../components/BrandMark";
 import { GithubConnectCard, GithubRepositories, useGithub } from "../../components/GithubConnect";
 import { PageHeader } from "../../components/PageHeader";
 import { ProgressCard } from "../../components/ProgressCard";
-import { ago, ApiKeyPaste, CLOUD_NAME, CloudSetup, KEYS, MethodChoice, MODEL_PROVIDERS, ModelProviderPicker, PROVIDER_KEYS, ReadyNote, RenewLogin, useLock, type Lock, type Method } from "../../components/ProviderConnect";
+import { ago, ApiKeyPaste, CLOUD_NAME, CloudSetup, KEYS, MethodChoice, MODEL_PROVIDERS, ModelProviderPicker, PROVIDER_KEYS, ReadyNote, RenewLogin, useLock, type Lock, type Method, keyTitle } from "../../components/ProviderConnect";
 import { ProviderSignIn } from "../../components/ProviderSignIn";
 import { ThemeToggle } from "../../components/ThemeToggle";
 import { Toggle } from "../../components/Toggle";
 import { About } from "./About";
+import { authChoices, authName, CodingToolSetup, toolChosen, useCodingTools } from "./CodingToolSetup";
 import { DocFormat } from "./DocFormat";
 import { DocSwitches } from "./DocSwitches";
 import { Storage } from "./Storage";
@@ -787,6 +791,7 @@ const firstModel = (keys: KeyInfo[] | null) => KEY_MODELS.find((m) => keys?.some
 const PROVIDER_KEY_NAMES = new Set(Object.values(PROVIDER_KEYS).flat());
 const otherKey = (k: KeyInfo) => !k.provider && !PROVIDER_KEY_NAMES.has(k.name);
 
+
 /* "40 min", "3h", "2d" until `ts` (seconds). */
 function until(ts: number, now = Date.now() / 1000): string {
   const m = Math.max(0, Math.round((ts - now) / 60));
@@ -942,7 +947,7 @@ const solid = "h-[30px] rounded-md border border-pass/40 bg-pass/12 px-3 text-[1
 const soft = "h-[30px] rounded-md bg-surface-2 px-3 text-[13px] font-medium text-ink-2 hover:text-ink focus-visible:outline-2 focus-visible:outline-ink disabled:opacity-45";
 const chevron = "grid size-7 place-items-center rounded-md text-ink-3 hover:bg-surface-2 hover:text-ink focus-visible:outline-2 focus-visible:outline-ink disabled:opacity-45";
 
-function ProviderRowView({ client, repo, connection, keys, onChanged, row, install, detectError, check, onInstall, onTurnOn, onDismiss, onRemove, onSignOut, onLookAgain }: {
+function ProviderRowView({ client, repo, connection, keys, onChanged, row, install, detectError, check, onInstall, onTurnOn, onDismiss, onRemove, onSignOut, onLookAgain, setup, onSetup }: {
   client: DaemonClient;
   repo: string | null;
   /* How it connects (GET /providers/{p}/connection: its readiness and the agents stopped on it); null until read, or from an engine without the route. */
@@ -962,10 +967,15 @@ function ProviderRowView({ client, repo, connection, keys, onChanged, row, insta
   onRemove(): Promise<void>;
   onSignOut(): Promise<void>;
   onLookAgain(): void;
+  /* A declarative coding CLI (GET /coding-tools): its sign-in type is chosen here, not signed in to. */
+  setup: CodingToolDTO | undefined;
+  onSetup(change: CodingToolChange): Promise<void>;
 }) {
   const f = factsOf(row);
   const state = rowState(row);
   const on = connected(row);
+  // Known without the setup read: brindle's login route refuses any other provider.
+  const signsIn = (LOGIN_PROVIDERS as readonly string[]).includes(row.provider);
   const [signing, setSigning] = useState(false);
   const [renewing, setRenewing] = useState(false);
   const [expanded, setExpanded] = useState(false);
@@ -1042,7 +1052,7 @@ function ProviderRowView({ client, repo, connection, keys, onChanged, row, insta
           )}
           <Health connection={connection} keyInfo={keyInfo} />
         </>
-      ) : managed ? null : auto ? (
+      ) : managed || !signsIn ? null : auto ? (
         <>
           <span className="block" data-testid="provider-auto">
             {canUseAutoKey ? `Uses your key if set, else ${f.name}'s own sign-in.` : SIGN_IN_HELP[state]}
@@ -1062,7 +1072,7 @@ function ProviderRowView({ client, repo, connection, keys, onChanged, row, insta
           {on ? (
             <>
               Found at <span className={mono}>{row.path}</span>
-              {row.version && <> · {row.version}</>}. {settingsNote(row)}
+              {row.version && <> · {row.version}</>}. {signsIn && settingsNote(row)}
             </>
           ) : turnedOff(row) && row.path ? (
             <>
@@ -1089,8 +1099,11 @@ function ProviderRowView({ client, repo, connection, keys, onChanged, row, insta
   const needsAttention = !!install || !!actionError || readyWarning || healthWarning;
   const panel = open || signing || renewing || needsAttention || changing || replacing;
   const autoKey = auto && canUseAutoKey && keyed;
-  const good = !readyWarning && !healthWarning && (viaKey || viaCloud || state === "signed_in" || ((autoKey || managed) && ready?.ok === true));
-  const statusText = managed ? "Managed by your organization"
+  const good = signsIn && !readyWarning && !healthWarning && (viaKey || viaCloud || state === "signed_in" || ((autoKey || managed) && ready?.ok === true));
+  // Something is left to do here: a coding CLI's choices, else a sign-in.
+  const todo = setup ? !toolChosen(setup) : signsIn && !good;
+  const statusText = setup ? (setup.auth ? authName(setup.auth) : "Not set up")
+    : managed ? "Managed by your organization"
     : viaKey || (autoKey && keyInfo) ? `API key ${keyInfo ? `••••${keyInfo.last4}` : "not stored"}`
     : viaCloud ? CLOUD_NAME[connection!.cloud!] ?? connection!.cloud!
     : good ? "Ready" : STATE_TEXT[state];
@@ -1100,14 +1113,14 @@ function ProviderRowView({ client, repo, connection, keys, onChanged, row, insta
       <div className="flex h-[52px] items-center gap-3">
         <BrandMark name={row.provider} />
         <h3 className="w-[120px] shrink-0 whitespace-nowrap text-sm font-medium">{f.name}</h3>
-        <p className="min-w-0 flex-1 truncate text-[13px] text-ink-3">{TOOL_DESCRIPTION[row.provider] ?? f.blurb}</p>
-        {on && (good || panel || method === "org") && <span className={`inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap text-xs font-medium ${good ? "text-pass" : "text-ink-3"}`} data-testid={viaKey || viaCloud ? "provider-method" : undefined}>{good && <span aria-hidden>✓</span>}{statusText}</span>}
+        <p className="min-w-0 flex-1 truncate text-[13px] text-ink-3">{setup ? authChoices(setup.allowed_auth) : TOOL_DESCRIPTION[row.provider] ?? f.blurb}</p>
+        {(setup || (signsIn && on && (good || panel || method === "org"))) && <span className={`inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap text-xs font-medium ${good ? "text-pass" : "text-ink-3"}`} data-testid={viaKey || viaCloud ? "provider-method" : undefined}>{good && <span aria-hidden>✓</span>}{statusText}</span>}
         <span className="flex shrink-0 justify-end gap-1">
           {!on && !install && (
             <button type="button" className={soft} aria-label={`${installAction} ${f.name}`} disabled={busy !== null} onClick={connectNow}>{busy === "connecting" ? "Connecting…" : installAction}</button>
           )}
-          {on && !good && !panel && !viaKey && !viaCloud ? (
-            <button type="button" className={solid} aria-label={`Sign in to ${f.name}`} aria-expanded={false} aria-controls={panelId} onClick={() => setOpen(true)}>Sign in</button>
+          {on && todo && !panel && !viaKey && !viaCloud ? (
+            <button type="button" className={solid} aria-label={setup ? `Set up ${f.name}` : `Sign in to ${f.name}`} aria-expanded={false} aria-controls={panelId} onClick={() => setOpen(true)}>{setup ? "Set up" : "Sign in"}</button>
           ) : (
             <button type="button" className={chevron} aria-label={`${panel ? "Close" : on ? "Change" : "Show details for"} ${f.name}`} aria-expanded={panel} aria-controls={panelId} disabled={signing || needsAttention || changing || replacing || locked || busy !== null} onClick={() => setOpen(!open)}>
               <svg aria-hidden width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" style={{ transform: panel ? "rotate(180deg)" : undefined }}><path d="m6 9 6 6 6-6" /></svg>
@@ -1118,7 +1131,8 @@ function ProviderRowView({ client, repo, connection, keys, onChanged, row, insta
       <div id={panelId} hidden={!panel}>
         <div className="flex flex-col items-start gap-2 pb-3 pl-9">
           <div className="flex w-full flex-wrap items-center gap-x-4 gap-y-2">
-            {on && !viaKey && !viaCloud && (row.signed_in !== true || signing) && <ProviderSignIn provider={row.provider} check={check} onActive={setSigning} details={false} />}
+            {setup && <CodingToolSetup tool={setup} onSave={onSetup} />}
+            {on && signsIn && !viaKey && !viaCloud && (row.signed_in !== true || signing) && <ProviderSignIn provider={row.provider} check={check} onActive={setSigning} details={false} />}
             {on && keyed && opencode && !changing && (
               <label className="flex items-center gap-s1 text-xs text-ink-2">
                 Model provider
@@ -1411,6 +1425,7 @@ export function SettingsScreen({ client, installCli, appUpdater, appUpdates, rel
   const fix = (f: Fix) => (f.kind === "update" ? update() : undefined);
   /* The provider rows, and the installs started from them (the app's: store/providers). */
   const providers = useProviders();
+  const coding = useCodingTools(client);
   /* A sign-in ended: the rows read again say whether the provider is signed in now. */
   const signedIn = (provider: string) => async () => (await providers.reload())?.find((r) => r.provider === provider)?.signed_in === true;
   // The page shows the providers as they are now, not as of the last minute's look.
@@ -1439,6 +1454,7 @@ export function SettingsScreen({ client, installCli, appUpdater, appUpdates, rel
   }, [rows, loadConnection]);
   /* A key no provider reads being set or replaced (its name). */
   const [otherEditing, setOtherEditing] = useState<string | null>(null);
+  const [addingKey, setAddingKey] = useState(false);
   const [otherError, setOtherError] = useState<string | null>(null);
   const removeOther = async (name: string) => {
     setOtherError(null);
@@ -1449,6 +1465,22 @@ export function SettingsScreen({ client, installCli, appUpdater, appUpdates, rel
       setOtherError(`Couldn't remove ${name}: ${message(e)}`);
     }
   };
+  const pasteOther = (name: string) => (
+    <ApiKeyPaste
+      key={name}
+      client={client}
+      provider={null}
+      expect={name}
+      keys={config?.keys ?? []}
+      repo={repo}
+      onSaved={() => {
+        setOtherEditing(null);
+        setAddingKey(false);
+        void loadConfig();
+      }}
+      onCancel={() => setOtherEditing(null)}
+    />
+  );
   /* A key the shell has and brindle doesn't, imported on request (POST /keys/{name}/import). */
   const [importError, setImportError] = useState<string | null>(null);
   const importShellKey = async (name: string) => {
@@ -1627,6 +1659,14 @@ export function SettingsScreen({ client, installCli, appUpdater, appUpdates, rel
         blurb="The agents brindle runs for you."
         testId="providers"
       >
+        {coding.error && (
+          <p className={`${notice} mx-s2 my-s1`} role="alert">
+            Couldn't read the coding tools' setup: {coding.error}{" "}
+            <button type="button" className={textAction} onClick={coding.reload}>
+              Try again
+            </button>
+          </p>
+        )}
         {providers.rows === null ? (
           <div className="flex items-center gap-s2 px-s2 py-s1 text-sm text-ink-3" data-testid="providers-loading">
             {providers.error ? (
@@ -1673,6 +1713,8 @@ export function SettingsScreen({ client, installCli, appUpdater, appUpdates, rel
                   onRemove={() => providers.remove(r.provider)}
                   onSignOut={() => providers.signOut(r.provider)}
                   onLookAgain={() => void providers.reload()}
+                  setup={coding.tools.find((t) => t.name === r.provider)}
+                  onSetup={(change) => coding.save(r.provider, change)}
                 />
               ))}
             </div>
@@ -1696,49 +1738,6 @@ export function SettingsScreen({ client, installCli, appUpdater, appUpdates, rel
             {importError}
           </p>
         )}
-        {/* Keys a profile names (api_key_env) that no provider reads: stored, replaced and removed here. */}
-        {config && config.keys.some(otherKey) && (
-          <Row label="Other keys" help={`Keys your profiles name that no provider reads. Stored ${keyPlace()}.`} wide testId="other-keys">
-            <ul className="flex w-full flex-col divide-y divide-line">
-              {config.keys.filter(otherKey).map((k) => (
-                <li key={k.name} className="flex flex-col gap-s1 py-1" data-testid={`other-key-${k.name}`} data-set={k.set}>
-                  <span className="flex flex-wrap items-center gap-s1 text-sm">
-                    <span className={mono}>{k.name}</span>
-                    <span className="text-xs text-ink-3">{k.set ? <span className={mono}>••••{k.last4}</span> : "not set"}</span>
-                    <span className="flex-1" />
-                    <button type="button" className={quiet} onClick={() => setOtherEditing(otherEditing === k.name ? null : k.name)}>
-                      {k.set ? "Replace" : "Set"}
-                    </button>
-                    {k.set && (
-                      <button type="button" className={quiet} onClick={() => void removeOther(k.name)}>
-                        Remove
-                      </button>
-                    )}
-                  </span>
-                  {otherEditing === k.name && (
-                    <ApiKeyPaste
-                      client={client}
-                      provider={null}
-                      expect={k.name}
-                      keys={config.keys}
-                      repo={repo}
-                      onSaved={() => {
-                        setOtherEditing(null);
-                        void loadConfig();
-                      }}
-                      onCancel={() => setOtherEditing(null)}
-                    />
-                  )}
-                </li>
-              ))}
-            </ul>
-            {otherError && (
-              <p className={notice} role="alert">
-                {otherError}
-              </p>
-            )}
-          </Row>
-        )}
       </Section>
 
       <LocalModels key={repo ?? ""} client={client} repo={repo ?? undefined} />
@@ -1746,6 +1745,65 @@ export function SettingsScreen({ client, installCli, appUpdater, appUpdates, rel
       <Section id="github" title="Code hosting" blurb="Private repositories, pull requests and CI results." testId="github">
         <GithubRow client={client} />
       </Section>
+
+      {/* Keys a profile names (api_key_env) that no provider reads: only the added ones are listed. */}
+      {config && config.keys.some(otherKey) && (
+        <Section id="model-keys" title="API keys" blurb={`For agents that use another model provider. Stored ${keyPlace()}.`} testId="other-keys">
+          <ul className="divide-y divide-line border-b border-line px-s2">
+            {config.keys.filter((k) => otherKey(k) && k.set).map((k) => (
+              <li key={k.name} data-testid={`other-key-${k.name}`} data-set={k.set}>
+                <div className="flex h-[52px] items-center gap-3">
+                  <BrandMark name={keyTitle(k.name)} />
+                  <span className="w-[120px] shrink-0 truncate text-sm font-medium">{keyTitle(k.name)}</span>
+                  <span className={`min-w-0 flex-1 truncate text-[13px] text-ink-3 ${mono}`}>{k.name}</span>
+                  <span className="inline-flex shrink-0 items-center gap-1.5 text-xs font-medium text-pass"><span aria-hidden>✓</span><span className={mono}>••••{k.last4}</span></span>
+                  <button type="button" className={textAction} onClick={() => setOtherEditing(otherEditing === k.name ? null : k.name)}>Replace</button>
+                  <button type="button" className={textAction} onClick={() => void removeOther(k.name)}>Remove</button>
+                </div>
+                {otherEditing === k.name && <div className="pb-3 pl-9">{pasteOther(k.name)}</div>}
+              </li>
+            ))}
+            {config.keys.some((k) => otherKey(k) && !k.set) && (
+              <li>
+                <button type="button" className="flex h-[52px] w-full items-center gap-3 text-left focus-visible:outline-2 focus-visible:outline-ink" aria-expanded={addingKey} onClick={() => { setAddingKey(!addingKey); setOtherEditing(null); }}>
+                  <span aria-hidden className="grid size-6 shrink-0 place-items-center text-lg text-ink-3">+</span>
+                  <span className="w-[120px] shrink-0 whitespace-nowrap text-sm font-medium">More providers</span>
+                  <span className="min-w-0 flex-1 truncate text-[13px] text-ink-3">{addingKey ? "Pick one to paste its key" : `${config.keys.filter((k) => otherKey(k) && !k.set).slice(0, 4).map((k) => keyTitle(k.name)).join(", ")} and others, with your own key`}</span>
+                  <span aria-hidden className="grid size-7 place-items-center text-ink-3">
+                    <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" style={{ transform: addingKey ? "rotate(180deg)" : undefined }}><path d="m6 9 6 6 6-6" /></svg>
+                  </span>
+                </button>
+                {addingKey && (
+                  <ul className="grid grid-cols-1 gap-x-s3 border-t border-line py-1 sm:grid-cols-2">
+                    {config.keys.filter((k) => otherKey(k) && !k.set).map((k, i, unset) => {
+                      /* The key box opens under the pair of rows that holds the picked one. */
+                      const picked = unset.findIndex((u) => u.name === otherEditing);
+                      const rowEnd = i % 2 === 1 || i === unset.length - 1;
+                      return (
+                        <Fragment key={k.name}>
+                          <li>
+                            <button type="button" data-testid={`other-key-${k.name}`} data-set={k.set} aria-expanded={otherEditing === k.name} className={`flex h-11 w-full items-center gap-3 rounded-md px-1 text-left hover:bg-surface-2 focus-visible:outline-2 focus-visible:outline-ink ${otherEditing === k.name ? "bg-surface-2" : ""}`} onClick={() => setOtherEditing(otherEditing === k.name ? null : k.name)}>
+                              <BrandMark name={keyTitle(k.name)} />
+                              <span className="min-w-0 flex-1 truncate text-sm">{keyTitle(k.name)}</span>
+                              <svg aria-hidden width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" className="text-ink-3" style={{ transform: otherEditing === k.name ? "rotate(90deg)" : undefined }}><path d="m9 6 6 6-6 6" /></svg>
+                            </button>
+                          </li>
+                          {rowEnd && picked >= 0 && picked >> 1 === i >> 1 && <li className="py-s1 pl-10 sm:col-span-2">{pasteOther(otherEditing!)}</li>}
+                        </Fragment>
+                      );
+                    })}
+                  </ul>
+                )}
+              </li>
+            )}
+          </ul>
+          {otherError && (
+            <p className={notice} role="alert">
+              {otherError}
+            </p>
+          )}
+        </Section>
+      )}
       </Pane>
 
       <Pane id="format" {...panes}>
