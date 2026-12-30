@@ -1,4 +1,4 @@
-import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { useEffect } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { DaemonClient, VisualDTO } from "../../../api/client";
@@ -30,17 +30,15 @@ describe("LinkedVisual", () => {
     const client = {
       linkedVisual: async () => ({ ...visual, repo: THEIRS }),
       markVisualRead: async () => visual,
-      docPolicy: async (repo?: string) => ({ export_destinations: repo === allows ? ["download", "google_docs"] : ["download"] }),
-      docExportConfig: async () => ({ google_client_id: "g", google_client_secret: null, microsoft_client_id: null }),
+      // Every repo allows a second destination, so the menu shows when its policy has been read.
+      docPolicy: async (repo?: string) => ({ export_destinations: ["download", repo === allows ? "google_docs" : "sharepoint"] }),
+      docExportConfig: async () => ({ google_client_id: "g", google_client_secret: null, microsoft_client_id: "m" }),
       exportDoc: vi.fn(),
       exportVisual: vi.fn(),
     } as unknown as DaemonClient;
     render(<LinkedVisual client={client} root="here" id="v_1" repo={MINE} back={() => undefined} source={{ visuals: [], loading: false } as never} />);
     fireEvent.click(await screen.findByTestId("visual-export"));
-    await screen.findByTestId("export-menu");
-    // Download is there at once; Drive only once the policy is read.
-    await waitFor(() => expect(!!screen.queryByText("Google Drive")).toBe(offered));
-    await new Promise((settled) => setTimeout(settled, 20));
+    await screen.findByText(offered ? "Google Drive" : "SharePoint");
     expect(!!screen.queryByText("Google Drive")).toBe(offered);
   });
 });

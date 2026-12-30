@@ -1740,10 +1740,12 @@ def begin(db: DB, root_id: str, asked_at: float | None = None) -> str | None:
     try:
         v = visuals.publish(db, root, "Plan", _page("Plan", "The supervisor is writing this plan."),
                             kind="plan", extra=write, infer_intent=False, grant=regrant)
-    except ServiceError as e:
-        if e.code == "exists":
+    except Exception as e:
+        if isinstance(e, ServiceError) and e.code == "exists":
             return None
-        log.warning("brindle: couldn't open a planning draft for %s (%s): %s", root_id, e.code, e.message)
+        with db.tx() as c:      # the ask stays spendable: the supervisor's proposal can still write it
+            regrant(c)
+        log.warning("brindle: couldn't open a planning draft for %s: %s", root_id, e)
         raise
     bus.publish_agent(db, "message.queued", root_id, message_id=queued[0], sender_id=None)
     bus.publish_agent(db, "autopilot.goal", root_id)
@@ -1752,10 +1754,10 @@ def begin(db: DB, root_id: str, asked_at: float | None = None) -> str | None:
 
 
 def cancel_draft(db: DB, root_id: str) -> None:
-    """Chat supplies no plan id. Another live plan can be the intended target."""
+    """Chat supplies no plan id. Another unapproved plan can be the intended target."""
     from brindle import sessions
 
-    live = sessions.live_plans(db, root_id)
+    live = sessions.live_plans(db, root_id, sessions.UNAPPROVED_PLAN_STATES)
     if len(live) == 1 and (draft := _row(db, live[0]))["state"] == WRITING:
         try:
             cancel(db, draft["id"], draft["rev"], person=True)

@@ -69,7 +69,7 @@ public") changes a plan that already exists, and does not count. Nor does an ask
 # The verbs that ask for a plan to be written, and where an undecided message (visual_offers.UNDECIDED)
 # names its plan.
 PLAN_VERBS = r"make|prepare|write|draft|create|put together|draw up|generate"
-_UNDECIDED_PLAN = re.compile(r"\b(?:" + PLAN_VERBS + r")\s+(?:(?:me|us)\s+)?(?:up\s+)?the\s+(?P<topic>(?:\w+\s+){0,2}?)"
+_UNDECIDED_PLAN = re.compile(r"\b(?:" + PLAN_VERBS + r")\s+(?:(?:me|us)\s+)?(?:up\s+)?(?:the|our|my)\s+(?P<topic>(?:\w+\s+){0,2}?)"
                              r"plan(?:ning)?(?:\s+doc(?:ument)?)?\b(?:\s+(?:for|about|on)\s+(?P<clause>[^.!?]*))?", re.I)
 # Words that say nothing about which plan is meant.
 _NO_SUBJECT = frozenset("a an and the this that it its my our your for about on of to in at by with from as is are be or "
@@ -406,7 +406,10 @@ def grant_from_recent(db: DB, root: str, kind: str, *, title: str = "",
         log.warning("intent check failed: %s", exc)
         if _current_turn(db.conn, root) != turn.number:
             return None
-        raise ServiceError("intent_unavailable", "couldn't confirm the person's ask in time; publish again", 503) from exc
+        again = ('; if it keeps failing, ask them to say "Create a new plan"'
+                 if kind == "plan" and turn.has_plans else "")
+        raise ServiceError("intent_unavailable", f"couldn't confirm the person's ask in time; publish again{again}",
+                           503) from exc
     if index is None or _current_turn(db.conn, root) != turn.number:
         return None
     undecided = rows[index]["source"] == visual_offers.UNDECIDED

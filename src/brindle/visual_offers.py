@@ -272,14 +272,16 @@ def _plan_scope(ask: re.Match[str]) -> str | None:
         return "plan"
     topic, rest = named["topic"].strip().lower(), ask.string[ask.end():]
     clause = re.match(r"\s+(?:for|about|on)\s+\S", rest, re.I)
-    if (named["article"].lower() != "the" or not (topic or clause)
+    if (named["article"].lower() not in ("the", "our", "my") or not (topic or clause)
             or topic in {"existing", "current", "previous", "approved"}):
         return None
     action = ask[0][:named.start()]
     # "Make the plan for the search feature" and "make the plan for billing shorter" differ only in
     # what their last words mean, which no pattern here can tell: the supervisor reads them in context.
-    # With no such clause, words after the name ("make the billing plan shorter") change that plan.
-    ends = re.match(r"(?:\s+(?:please|now|first))?\s*(?:[^\w\s]|$)", rest, re.I)
+    # With no such clause, words after the name ("make the billing plan shorter") change that plan,
+    # unless they only say when.
+    ends = re.match(r"(?:\s+(?:please|now|first|next|today|tonight|tomorrow))*\s*(?:[^\w\s]|$)"
+                    r"|\s+(?:before|after|when|once|then)\b", rest, re.I)
     return UNDECIDED if (clause or ends) and re.search(rf"\b(?:{intent.PLAN_VERBS})\b", action, re.I) else None
 
 

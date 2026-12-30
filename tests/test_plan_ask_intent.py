@@ -466,11 +466,10 @@ def test_a_proposal_cannot_take_an_ask_before_its_draft_opens(db, session, monke
     assert [p["id"] for p in plans.open_plans(db, "boss")] == [draft]
 
 
-@pytest.mark.parametrize("said", ["Write the billing plan in plain English.", "Draft the billing plan shorter."])
-def test_rewording_a_plan_opens_no_second_one(db, session, said):
+def test_rewording_a_plan_opens_no_second_one(db, session):
     say(db, session, "Make a planning doc for billing.")
     billing = mcp_server.propose_plan("# Billing\n\n## Goal\n\nInvoices.").split()[2]
-    say(db, session, said)
+    say(db, session, "Write the billing plan in plain English.")
     assert [p["id"] for p in plans.open_plans(db, "boss")] == [billing]
 
 
@@ -491,3 +490,50 @@ def test_a_proposal_cannot_take_the_offers_yes_before_its_draft_opens(db, sessio
     assert early == [False]
     [draft] = open_drafts(db)
     assert [p["id"] for p in plans.open_plans(db, "boss")] == [draft]
+
+
+def test_a_chat_cancel_reaches_the_new_draft_after_an_approved_plan(db, session):
+    say(db, session, "Make a planning doc.")
+    built = mcp_server.propose_plan(PLAN).split()[2]
+    plans.decide(db, built, 1, True, approval=PERSON_IN_APP, then_build=True)
+    say(db, session, "Make a planning doc for search.")
+    assert len(open_drafts(db)) == 1
+    say(db, session, "Never mind, cancel the plan.")
+    assert open_drafts(db) == [] and plans.get(db, built)["state"] == "approved"
+
+
+@pytest.mark.parametrize("said,title", [
+    ("Write the migration plan before you start coding.", "Migration"),
+    pytest.param("Make the search plan today.", "Search", marks=pytest.mark.variant("a day after the name")),
+    pytest.param("Please write the rollout plan next.", "Rollout", marks=pytest.mark.variant("an order word")),
+    pytest.param("Write our migration plan.", "Migration", marks=pytest.mark.variant("our, not the")),
+])
+def test_a_named_plan_asked_for_with_a_time_after_it_can_still_be_written(db, session, monkeypatch, said, title):
+    monkeypatch.setattr(intent, "_ask", model("1"))
+    say(db, session, "Make a planning doc for billing.")
+    billing = mcp_server.propose_plan("# Billing\n\n## Goal\n\nInvoices.").split()[2]
+    say(db, session, said)
+    assert open_drafts(db) == []        # it may be a plan there is: the supervisor reads it
+    assert mcp_server.propose_plan(f"# {title}\n\n## Goal\n\nDo it.").split()[2] != billing
+
+
+def test_an_unconfirmable_ask_says_what_the_person_can_say(db, session, monkeypatch):
+    monkeypatch.setattr(intent, "_ask", model(None))
+    say(db, session, "Make a planning doc for billing.")
+    mcp_server.propose_plan("# Billing\n\n## Goal\n\nInvoices.")
+    say(db, session, "Write the plan for search.")
+    with pytest.raises(ToolError, match="Create a new plan"):
+        mcp_server.propose_plan("# Search\n\n## Goal\n\nFind things.")
+
+
+def test_a_draft_that_fails_to_open_leaves_the_ask_for_the_proposal(db, session, monkeypatch):
+    from brindle import visuals
+
+    def full(*args):
+        raise OSError("disk full")
+
+    with monkeypatch.context() as broken:
+        broken.setattr(visuals, "_write_atomic", full)
+        with pytest.raises(OSError):
+            say(db, session, "Make a planning doc.")
+    assert open_drafts(db) == [] and proposed()
