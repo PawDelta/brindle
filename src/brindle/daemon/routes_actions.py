@@ -3215,7 +3215,7 @@ _LIBRARY_SIGN_IN_CODES = {"not_logged_in", "invalid_grant", "invalid_token", "re
 
 def upstream_error(e: BaseException) -> ServiceError:
     """Map Library failures to a safe message and a code the app can act on."""
-    from brindle.pro.analysis_docs import NotEntitled, Refused, temporary_refusal_status
+    from brindle.pro.analysis_docs import NotEntitled, Refused, SignedOut, SignInUnconfirmed, temporary_refusal_status
     from brindle.pro.auth import AuthError, TransportError
 
     if busy := _library_busy(e):
@@ -3223,7 +3223,9 @@ def upstream_error(e: BaseException) -> ServiceError:
     if network := network_error(e):
         return network
     if isinstance(e, NotEntitled):
-        return ServiceError("not_entitled", str(e), 402)
+        # `sign_in`: signing in may lift it, unlike a plan without the Library.
+        lifts = {"sign_in": True} if isinstance(e, (SignedOut, SignInUnconfirmed)) else {}
+        return ServiceError("not_entitled", str(e), 402, **lifts)
     if isinstance(e, (Refused, AuthError)):
         code = e.code if e.code and e.code.isidentifier() else None
         if isinstance(e, Refused):

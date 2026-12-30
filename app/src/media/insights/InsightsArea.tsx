@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
 import type { DaemonClient } from "../../api/client";
 import type { MediaAnalyticsDTO } from "../../api/schema";
-import { ScreenState, type LoadFailure } from "../ScreenState";
+import { LoadNotice, ScreenState, type LoadFailure } from "../ScreenState";
 import { type Range, AnalyticsView } from "./AnalyticsView";
 import { demoAnalytics } from "./analyticsFixture";
 import { PLATFORM_NAMES } from "../types";
@@ -10,7 +10,8 @@ import { usableRange } from "./analyticsData";
 /* The Insights page against the engine: a range and a network, and the analytics for them. Without a client (the
    demo) a made-up range stands in. */
 
-type Loaded = { client: DaemonClient; query: string; data: MediaAnalyticsDTO } | { client: DaemonClient; query: string; failure: LoadFailure };
+/* `data` outlives a later query's failure, so the range and network controls stay up to choose again. */
+type Loaded = { client: DaemonClient; query: string; data?: MediaAnalyticsDTO; failure?: LoadFailure };
 
 const pad = (n: number) => String(n).padStart(2, "0");
 const day = (d: Date) => `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
@@ -54,21 +55,24 @@ export function InsightsArea({ client, visit, onWentOut }: {
   useEffect(() => {
     if (!client || !ready) return;
     let live = true;
+    setLoaded((last) => last?.failure ? { client: last.client, query: "", data: last.data } : last);
     client.mediaAnalytics({ from, to, platform: platform === "all" ? undefined : platform }).then(
       (data) => {
         if (!live) return;
         setLoaded({ client, query, data });
         setSeen((last) => ({ client, ids: [...(last?.client === client ? last.ids : []), ...data.posts.map((post) => post.platform)] }));
       },
-      (error) => { if (live) setLoaded({ client, query, failure: { error } }); },
+      (error) => {
+        if (live) setLoaded((last) => ({ client, query, data: last?.client === client ? last.data : undefined, failure: { error } }));
+      },
     );
     return () => { live = false; };
   }, [client, again, from, to, platform, query, ready]);
 
   const held = client && loaded?.client === client ? loaded : undefined;
-  if (held && "failure" in held) {
-    return <ScreenState title="Insights" failure={held.failure} client={client}
-      onAgain={() => { setLoaded(undefined); setAgain((n) => n + 1); }} />;
+  const tryAgain = () => setAgain((n) => n + 1);
+  if (held?.failure && !held.data) {
+    return <ScreenState title="Insights" failure={held.failure} client={client} onAgain={tryAgain} />;
   }
   const data = client ? held?.data : ready ? demoAnalytics(from, to, platform) : demoAnalytics();
   if (!data) return <ScreenState title="Insights" loading />;
@@ -86,6 +90,8 @@ export function InsightsArea({ client, visit, onWentOut }: {
       onPlatform={setPlatform}
       networks={networks}
       pending={!ready || Boolean(held && held.query !== query)}
+      failed={ready && held?.failure && held.query === query
+        ? <LoadNotice failure={held.failure} client={client} onAgain={tryAgain} /> : undefined}
       onWentOut={onWentOut}
     />
   );

@@ -1031,8 +1031,16 @@ export interface AnalysisDoc {
   kept_plan_id?: string;
   /* Origin of a plan filed or shared from this Mac. */
   plan_repo?: string;
-  /* The phase of the never-shared plan of this Mac that this is the saved copy of, while it is building or shipped. */
+  /* The phase of the never-shared plan of this Mac that this is the saved copy of, once it is approved, and
+     the plan's latest version on this Mac (`latest_version` is the Library's count). */
   plan_phase?: Plan["phase"];
+  plan_version?: number;
+  /* The plan those two are of: of two copies of the document here, `local_plan_id` may name the other. */
+  shown_plan_id?: string;
+  /* That copy's Library revision holding `plan_version`; absent when it isn't known to hold it. */
+  copy_rev?: number;
+  /* A draft's row with a saved copy, which nothing reads for the row: no new shipped mark from it. */
+  copy_unchecked?: boolean;
   /* The plan is kept on this device and has no server copy to put in a folder. */
   local_only?: boolean;
   /* The caller's effective grants, computed by the Library. */
@@ -3457,7 +3465,7 @@ export class DaemonClient {
   }
 
   /* Mark this machine's plan shipped, or move it back, by its plan id (shared or not): the Inbox's
-     "Ready to ship?", and Undo shipped in the reader of a never-shared one.
+     "Ready to ship?", and a never-shared one's card and reader.
      `version`: the one the person was shown; refused when the plan has a newer one. */
   shipPlan(planId: string, to: "approved" | "shipped", version?: number | null) {
     return this.post<unknown>(`/plans/${encodeURIComponent(planId)}/ship`, { to, ...(version != null ? { version } : {}) });
@@ -4786,7 +4794,7 @@ export class DaemonClient {
     const body: unknown = await response.json().catch(() => undefined);
     if (label) libraryTiming(label, started, fetched - started, performance.now() - fetched, response.status);
     if (!response.ok) {
-      const got = body as { error?: { code?: string; message?: string; lane?: string; holder?: unknown; workers?: unknown[]; take_over?: unknown; ownership?: unknown; refused_changes?: DaemonError["refusedChanges"];
+      const got = body as { error?: { code?: string; message?: string; lane?: string; holder?: unknown; workers?: unknown[]; take_over?: unknown; sign_in?: unknown; ownership?: unknown; refused_changes?: DaemonError["refusedChanges"];
         unconfirmed_changes?: DaemonError["unconfirmedChanges"] }; conflict?: SessionConflict; preflight?: PreflightDTO | PreflightItemDTO[]; reasons?: string[]; repo?: string } | undefined;
       if (got?.conflict) throw new DaemonError("conflict", got.conflict.message, response.status, got.conflict);
       const err = got?.error;
@@ -4805,6 +4813,7 @@ export class DaemonClient {
       if (holder && typeof holder.id === "string") failure.holder = { id: holder.id, name: typeof holder.name === "string" ? holder.name : null };
       if (Array.isArray(err?.workers)) failure.workers = err.workers.filter((w): w is string => typeof w === "string");
       if (typeof err?.take_over === "string") failure.takeOver = err.take_over;
+      if (err?.sign_in === true || err?.code === "signed_out") failure.signIn = true;
       if (err?.ownership && typeof err.ownership === "object") failure.ownership = err.ownership as PlanOwnershipDTO;
       const conversation = (err as { conversation?: unknown } | undefined)?.conversation;
       if (conversation && typeof conversation === "object") failure.conversation = conversation as Record<string, unknown>;
