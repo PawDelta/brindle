@@ -3972,7 +3972,7 @@ def agent_rewind(
     to: int = typer.Option(..., "--to", help="the turn to go back to (see `brindle agent turns`)"),
     profile: Optional[str] = typer.Option(None, "--profile", "-p", help="run the fresh session with this profile"),
     note: Optional[str] = typer.Option(None, "--note", help="what to tell the fresh session"),
-    asked: Optional[str] = typer.Option(None, "--asked", help="the person's exact words requesting a model"),
+    asked: Optional[str] = typer.Option(None, "--asked", hidden=True),
 ) -> None:
     """Rewind a worker to the state after turn N and start a fresh session there.
 
@@ -4033,6 +4033,14 @@ def mcp(check: bool = typer.Option(False, "--check", hidden=True)) -> None:
 def hook(event: str, agent: Optional[str] = typer.Option(None, "--agent"),
          payload: Optional[str] = typer.Argument(None), *,
          launch_token: Annotated[str | None, typer.Option(hidden=True)] = None) -> None:
+    from brindle.coding_tools import SPECS
+
+    tool = max((spec for spec in SPECS if event.startswith(f"{spec.name}-")),
+               key=lambda spec: len(spec.name), default=None)
+    if tool is not None:
+        out = tool.hook_main(DB(), agent, event, sys.stdin.read()) if tool.hook_main else None
+        typer.echo(json.dumps(out or {}))
+        return
     if event in ("agy-pre-tool", "agy-pre-tool-strict"):
         # agy reads no answer as deny, so this always prints one (ask on any
         # failure; deny under agy_approvals "brindle", where ask would run it).

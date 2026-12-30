@@ -1647,6 +1647,20 @@ export interface UserSettings {
   definition_review?: "on" | "off" | null;
 }
 
+/* GET /coding-tools: one declarative coding CLI and what the person chose for it
+   (`auth` null: not set up). PATCH /coding-tools/{name} takes a CodingToolChange. */
+export interface CodingToolDTO {
+  name: string;
+  title: string;
+  allowed_auth: string[];
+  /* It asks to trust brindle's worktrees before it runs there. */
+  worktree_consent: boolean;
+  auth: string | null;
+  trust_worktree: boolean;
+}
+
+export type CodingToolChange = { auth?: string; trust_worktree?: boolean };
+
 /* GET and PUT /debug (staff-only debug logging, owner decision): whether
    this account is staff, and whether debug logs upload to brindle. Only
    staff may turn it on. */
@@ -3870,6 +3884,15 @@ export class DaemonClient {
 
   patchUserSettings(body: Partial<UserSettings>) {
     return this.patch<UserSettings>("/user-settings", body);
+  }
+
+  /* The declarative coding CLIs and the person's setup of each (routes_coding_tools.py). */
+  codingTools() {
+    return this.get<{ tools: CodingToolDTO[] }>("/coding-tools");
+  }
+
+  patchCodingTool(name: string, change: CodingToolChange) {
+    return this.patch<CodingToolDTO>(`/coding-tools/${encodeURIComponent(name)}`, change);
   }
 
   debug(appVersion?: string) {

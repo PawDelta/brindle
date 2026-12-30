@@ -1,5 +1,5 @@
 /* System notifications and the tray badge for the Inbox. An item whose key
-   wasn't in the previous snapshot is new. PR openings and decisions survive
+   wasn't in the previous snapshot is new. PR decisions survive
    push gaps and relaunches. The first owned read catches up on missed mentions and DMs. */
 
 import { invoke } from "@tauri-apps/api/core";
@@ -12,7 +12,7 @@ import { chatPrefs, subscribeInboxAttention, waitingCount } from "../../store/ap
 import type { ChatHere, ChatPostDTO } from "../../store/chat";
 import { chatAccountFresh, verifiedChatAccount } from "../../store/chatAccount";
 import type { AppStore } from "../../store/store";
-import { OWNERSHIP_KINDS, describeItem, isShelfOnly, itemKey, kindLabel, prDecision } from "./items";
+import { describeItem, isPlan, isShelfOnly, itemKey, kindLabel, prDecision } from "./items";
 import { activeRows, chatNotifies, chatPaused, partOf, type ChatPrefs } from "./queue";
 
 /* The reads an @here notification makes of its message. */
@@ -20,6 +20,17 @@ export type ChatReader = Pick<DaemonClient, "chatMessages" | "chatThread" | "cha
 
 /* The Inbox rows that are one message, which an @here may also be: they open it, and notify once. */
 const MESSAGE_KINDS = new Set(["chat_mention", "chat_direct", "chat_thread_reply"]);
+
+const STOPPED_WORK = new Set([
+  "permission", "question", "paused", "waiting", "credentials", "failed", "login", "setup",
+  "plan_paused", "provider_switch", "handover", "plan_offer", "review", "review_requested",
+  "changes_requested", "github_review", "access_requested", "pr_ready", "pr_failed", "merge_failed", "job_incident",
+]);
+
+// service/inbox._visual_items signals a choice in the reason. A ready visual can
+// become a choice under the same key, so only remember it once it asks.
+const needsAttention = (item: InboxItemDTO) => STOPPED_WORK.has(item.kind) || isPlan(item)
+  || (item.kind === "visual" && item.reason === "asks you to choose");
 
 /* One message of one membership: after leaving and rejoining, it may be said again. */
 const toldKey = (org: string, conv: string, membership: number | undefined, seq: number) => `${org}/${conv}/${membership ?? 0}/${seq}`;
@@ -29,7 +40,7 @@ const allowed = (item: InboxItemDTO, prefs: ChatPrefs) =>
   (prefs.notify === "all" || prefs.notify === "mentions") && chatNotifies(item, prefs);
 
 export interface InboxSink {
-  /* `link`: the page the notification is about (an opened PR), for a sink that can offer it as an action,
+  /* `link`: the page the notification is about (a PR to review), for a sink that can offer it as an action,
      or the chat message (a brindle://chat link) a click on it opens.
      `session`: the session (root id) whose item it is, for a sink whose click shows it. */
   notify(title: string, body: string, link?: string, session?: string, current?: () => boolean | Delivery, failed?: (reason: "denied" | "error") => void): void;
@@ -40,7 +51,6 @@ export interface InboxSink {
 type Delivery = { title: string; body: string; link?: string; session?: string; delivered: () => void };
 
 export const READY_TITLE = "Ready for a pull request";
-const PR_OPENED_HISTORY_KEY = "brindle.inbox.pr-opened-history";
 const PR_FAILURE_HISTORY_KEY = "brindle.inbox.pr-failure-history";
 
 function savedPrDecisions(): Set<string> {
@@ -108,7 +118,6 @@ export function watchInbox(store: AppStore, sink: InboxSink, client?: ChatReader
   let pendingMissed = false;
   // An actual delivery error leaves the old mark for the next launch; denial is handled.
   let markBlocked = false;
-  const seenPrs = loadPrHistory(PR_OPENED_HISTORY_KEY);
   const seenDecisions = savedPrDecisions();
   let last: InboxItemDTO[] | null = null;
   let counted: number | null = null;
@@ -125,7 +134,7 @@ export function watchInbox(store: AppStore, sink: InboxSink, client?: ChatReader
     const body = describe(item);
     const title = item.kind === "pr_ready" ? READY_TITLE : kindLabel(item);
     if (!item.chat) {
-      sink.notify(title, body, item.kind === "pr_opened" || item.kind === "github_review" ? item.url ?? undefined : undefined, item.root_id ?? undefined);
+      sink.notify(title, body, item.kind === "github_review" ? item.url ?? undefined : undefined, item.root_id ?? undefined);
       return;
     }
     // Permission and a failed native toast can each outlive this account or membership.
@@ -239,7 +248,7 @@ export function watchInbox(store: AppStore, sink: InboxSink, client?: ChatReader
     const prefs = chatPrefs(state);
     const canNotify = (item: InboxItemDTO) => {
       if (isShelfOnly(item)) return false;
-      if (!item.chat) return true;
+      if (!item.chat) return needsAttention(item);
       if (item.read === true && !item.chat.waiting) return false;
       if (!seenChat || !chat.on || !chat.org || chat.org !== item.chat.org || !chat.me?.sub) return false;
       return allowed(item, prefs);
@@ -247,20 +256,18 @@ export function watchInbox(store: AppStore, sink: InboxSink, client?: ChatReader
     const paused = chatPaused(prefs);
     if (inbox !== last) {
       last = inbox;
-      const keys = new Set(inbox.map(itemKey));
+      const keys = new Set(inbox.filter((item) => item.chat || needsAttention(item)).map(itemKey));
       for (const key of held.keys()) if (!keys.has(key)) held.delete(key);
       const account = state.chatInboxSynced && verifiedChatAccount(chat);
       const since = account ? recordChatRead(account.org, account.sub, !seenChat, false) : null;
       const active = new Set([...activeRows(inbox, "wait", null, prefs), ...activeRows(inbox, "team", null, prefs)].flatMap((row) => row.items));
-      let prsChanged = false;
       let decisionsChanged = false;
       for (const item of inbox) {
-        const opened = item.kind === "pr_opened" ? item.url : null;
         const failed = item.kind === "pr_failed";
         const ready = item.kind === "pr_ready";
         const token = prDecision(item);
         const legacyFailure = `legacy:${item.url ?? itemKey(item)}`;
-        if (opened && item.checks_state === "passed") {
+        if (item.kind === "pr_opened" && item.url && item.checks_state === "passed") {
           decisionsChanged = seenDecisions.delete(legacyFailure) || decisionsChanged;
         } else if (!token && !item.url && (failed || ready)) {
           const previous = itemKey({ ...item, kind: failed ? "pr_ready" : "pr_failed" });
@@ -271,7 +278,7 @@ export function watchInbox(store: AppStore, sink: InboxSink, client?: ChatReader
         // A legacy announcement covers the daemon's initial failure only.
         const alreadyAnnounced = hadLegacyFailure && token?.endsWith(":1");
         const decision = failed || ready ? (token ? `decision:${item.kind}:${token}` : legacyFailure) : null;
-        const isNew = decision ? !seenDecisions.has(decision) : opened ? !seenPrs.has(opened) : !seen?.has(itemKey(item));
+        const isNew = decision ? !seenDecisions.has(decision) : !seen?.has(itemKey(item));
         if (since !== null && item.chat && (item.kind === "chat_mention" || item.kind === "chat_direct")
           && (item.created_at ?? 0) > since && !item.read && active.has(item) && !prefs.muted?.has(item.chat.conv)
           && allowed(item, prefs)) {
@@ -280,19 +287,12 @@ export function watchInbox(store: AppStore, sink: InboxSink, client?: ChatReader
           if (item.chat && (paused || pendingMissed)) held.set(itemKey(item), "live");
           else raise(item);
         }
-        // A failure card also establishes that the PR is already open.
-        // Seed both histories on initial sync without announcing old items.
-        if ((opened || failed) && item.url && !seenPrs.has(item.url)) {
-          seenPrs.add(item.url);
-          prsChanged = true;
-        }
+        // Seed decision history on initial sync without announcing old items.
         if (decision && isNew) {
           seenDecisions.add(decision);
           decisionsChanged = true;
         }
       }
-      // An open PR can be absent from snapshots, so retain its URL even across a long gap.
-      if (prsChanged) savePrHistory(PR_OPENED_HISTORY_KEY, [...seenPrs]);
       if (decisionsChanged) savePrHistory(PR_FAILURE_HISTORY_KEY, [...seenDecisions]);
       seen = keys;
       // The first owned read establishes which chat keys were already waiting.
@@ -394,12 +394,8 @@ function describe(item: InboxItemDTO): string {
     return [[who, where].filter(Boolean).join(" in "), item.excerpt || item.reason].filter(Boolean).join(": ");
   }
   const who = item.agent_id ? `${item.agent_id}: ` : "";
-  // An opened PR says which one, and where (the notification's "Open on GitHub" is its link).
-  if (item.kind === "pr_opened") return `${who}${item.reason}${item.detail ? `: ${item.detail}` : ""}${item.url ? ` · ${item.url}` : ""}`;
-  if (item.kind === "signoff_progress") return `${describeItem(item)}${item.detail ? ` · ${item.detail}` : ""}`;
-  if (item.kind === "review_requested" || item.kind === "signed_off") return `${who}${item.detail || describeItem(item)}`;
-  // A plan changing hands: who did it, and which plan.
-  if (OWNERSHIP_KINDS.includes(item.kind)) return `${item.from_person?.name ? `${item.from_person.name}: ` : ""}${item.reason}${item.detail ? ` · ${item.detail}` : ""}`;
+  if (item.kind === "review_requested") return `${who}${item.detail || describeItem(item)}`;
+  if (["question", "paused", "waiting"].includes(item.kind) && item.detail) return `${who}${item.detail}`;
   return `${who}${item.reason}`;
 }
 

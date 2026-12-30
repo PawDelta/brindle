@@ -1456,6 +1456,8 @@ describe("App", () => {
   /* The Library over the page showing `testId`, then Esc: that page again, as it was. */
   const escBackTo = async (testId: string) => {
     const shown = await screen.findByTestId(testId);
+    // The page can be found as it is drawn, before the effects that listen for keys have run.
+    await act(async () => {});
     /* ⌘L: a visual fills the window, with no rail to click. Esc follows at once, before anything re-renders,
        so what was listening on the covered page is still ahead of the app's own Esc. */
     act(() => { fireEvent.keyDown(window, { key: "l", metaKey: true }); });

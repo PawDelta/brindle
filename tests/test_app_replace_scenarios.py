@@ -24,7 +24,7 @@ import subprocess
 import sys
 import time
 from concurrent.futures import ThreadPoolExecutor
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from types import SimpleNamespace
 from unittest import mock
@@ -34,6 +34,7 @@ import pytest
 import brindle
 from brindle import (antigravity, app_install, codex_hook, debuglog, login_shell_env, procs, providers, spawn, tmux,
                      upgrade, watch, workspaces)
+from brindle import providers_install
 from brindle.daemon import app as daemon_app
 from brindle.daemon import events, lifecycle, session_review
 from brindle.pro import warm_token
@@ -656,8 +657,16 @@ def _agent_commands(checkout: Path) -> dict[str, object]:
     ctx = providers.LaunchContext("w1", load_profile("developer"), "the task", cwd=str(checkout))
     built: dict[str, object] = {"mcp": providers.mcp_server_spec("w1"), "codex hook": codex_hook.hook_command()}
     for name, provider in providers.PROVIDERS.items():
+        launch = ctx
+        if isinstance(provider, providers.DeclarativeCodingCLI):
+            launch = replace(ctx, coding_mode="unattended", own_worktree=True, coding_env={
+                "GEMINI_API_KEY": "fake", "COPILOT_GITHUB_TOKEN": "fake", "HOME": str(checkout / "user-home"),
+                "ANTHROPIC_API_KEY": "fake", "OPENAI_API_KEY": "fake", "META_API_KEY": "fake",
+                "GOOSE_PROVIDER": "anthropic",
+                "GEMINI_CLI_SYSTEM_SETTINGS_PATH": str(checkout / "system.json"),
+            })
         try:
-            built[name] = provider.command(ctx)
+            built[name] = provider.command(launch)
         except RuntimeError:
             pass        # no command line of its own (native runs in `brindle _native`, subagent in the caller)
     return built
@@ -671,15 +680,24 @@ KNOWN_BYPASS_FILES: dict[str, str] = {}     # written files that still start a p
 
 @pytest.mark.variant("the incidents' hooks named the bundle's python; this checks every provider's real "
                      "launch at once, so a new hook or provider that names the bundle fails here")
-def test_no_agent_hook_or_server_starts_brindle_from_inside_the_app(app, tmp_path, monkeypatch):
+def test_no_agent_hook_or_server_starts_brindle_from_inside_the_app(app, repo, tmp_path, monkeypatch):
     """Hooks, the status line and MCP servers are run by the agents' CLIs at
     any time, a replacement included: each must name the launcher, which
     waits for a complete copy, never a path inside the app."""
     monkeypatch.setattr(sys, "executable", app.python)
     monkeypatch.setattr(antigravity, "tool_names", lambda: ["report_result"])    # listing them takes seconds
     script = app_install.launcher()
-    checkout = tmp_path / "checkout"
-    checkout.mkdir()
+    checkout = repo
+    methods = {"copilot": "individual_pat", "crush": "api_key", "gemini": "api_key",
+               "goose": "api_key", "kiro": "login"}
+    (app.home / "coding-tools.json").write_text(json.dumps(
+        {name: {"auth": auth, "trust_worktree": True} for name, auth in methods.items()}))
+    found = providers_install.found
+    monkeypatch.setattr(providers_install, "found",
+                        lambda name: f"/vendor/bin/{name}" if name in methods else found(name))
+    # Crush is refused past the releases brindle has checked.
+    monkeypatch.setattr(providers_install, "probe_version",
+                        lambda path: "1.2.1" if path.endswith("/crush") else "99.0.0")
     built = _agent_commands(checkout)
     text = json.dumps(built)
     assert app.path not in text
@@ -690,6 +708,10 @@ def test_no_agent_hook_or_server_starts_brindle_from_inside_the_app(app, tmp_pat
     commands = [h["command"] for groups in settings["hooks"].values() for g in groups for h in g["hooks"]]
     commands.append(settings["statusLine"]["command"])
     assert all(script in c for c in commands)
+    gemini = json.loads((checkout / ".gemini/settings.json").read_text())
+    assert gemini["mcpServers"]["brindle"]["command"] == script
+    assert all(script in hook["command"] for groups in gemini["hooks"].values()
+               for group in groups for hook in group["hooks"])
 
     written = [p for root in (app.home, checkout) for p in root.rglob("*") if p.is_file() and str(p) != script]
     assert any(script in p.read_text(errors="replace") for p in checkout.rglob("*") if p.is_file())  # agy's hooks

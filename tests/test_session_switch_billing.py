@@ -146,7 +146,9 @@ def test_a_profile_edit_after_the_preview_is_seen_at_the_claim(db, repo, setup, 
 def test_switch_checks_worker_billing_at_preview_claim_and_stop(db, repo, setup, world, monkeypatch,
                                                                pane_env_without_probes):
     _, launches, task, _ = setup
-    attached = workspaces.adopt_root(db, str(shutil.copytree(repo, repo.parent / "attached")))
+    # git's background maintenance can drop its lock file mid-copy.
+    attached = workspaces.adopt_root(db, str(shutil.copytree(
+        repo, repo.parent / "attached", ignore=shutil.ignore_patterns("*.lock"))))
     db.add_agent(replace(db.get_agent("w1"), id="attached-worker", workspace_id=attached.id))
     paid_repos = {attached.repo_root}
     profile_for = agents._profile_for

@@ -6,7 +6,7 @@
    The engine's rows say what is on this Mac: brindle uses a CLI it finds
    as-is, and the CLI keeps itself up to date. */
 
-import type { ProviderInstalled } from "./client";
+import { LOGIN_PROVIDERS, type ProviderInstalled } from "./client";
 import type { Install } from "./providersInstall";
 
 export interface ProviderFacts {
@@ -76,8 +76,10 @@ export const connected = (row: ProviderInstalled): boolean => row.state === "ins
 /* Taken out of brindle (DELETE /providers/{p}) but still on this Mac: Connect turns it back on. */
 export const turnedOff = (row: ProviderInstalled): boolean => row.state === "off";
 
-/* Signed in, as the engine confirms it. */
-export const signedIn = (row: ProviderInstalled): boolean => connected(row) && row.signed_in === true;
+/* Signed in, as the engine confirms it. A tool with no sign-in (a coding CLI set up in
+   Settings) never counts: its signed_in only says a key is in the environment. */
+export const signedIn = (row: ProviderInstalled): boolean =>
+  connected(row) && row.signed_in === true && (LOGIN_PROVIDERS as readonly string[]).includes(row.provider);
 
 /* Its sign-in is still to do: signed out, or not known to be signed in (null, "couldn't tell"). */
 export const unsigned = (row: ProviderInstalled): boolean => connected(row) && row.signed_in !== true;

@@ -104,7 +104,8 @@ export function itemControls({ item, actions, repo, onDone, onGo, onReview, onNa
   if (item.kind === "plan_offer") return <PlanOfferActions item={item} actions={actions} onDone={onDone} onGo={onGo} />;
   if (PROVIDER_SWITCH_KINDS.includes(item.kind)) return <ProviderSwitchActions item={item} actions={actions} onDone={onDone} />;
   if (item.kind === "handover" && item.choices?.length) return <HandoverActions item={item} actions={actions} onDone={onDone} />;
-  if (item.preflight?.kind === "consent") {
+  // A consent, or a key no sign-in replaces.
+  if (item.preflight?.kind === "consent" || item.preflight?.kind === "key") {
     return <Preflight preflight={preflightResult([item.preflight], item.preflight.provider)} onRefresh={onDone} />;
   }
   if (fixable(item)) return <SetupFix item={item} actions={actions} onDone={onDone} />;

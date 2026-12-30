@@ -955,14 +955,14 @@ def _npm_program(shim: Path) -> list[str] | None:
     return [node, str(target)] if node.lower().endswith(".exe") else None
 
 
-def in_console(argv: list[str]) -> int:
+def in_console(argv: list[str], *, env: dict[str, str] | None = None) -> int:
     """Run ``argv`` in this terminal to its end, for a process that has nothing
     else to do, and return its exit status (127: it didn't start). Ctrl-C
     reaches it by itself, and leaves this process waiting."""
     signal.signal(signal.SIGINT, lambda *_: None)
     try:
         program = (shutil.which(argv[0]) or argv[0]) if os.path.dirname(argv[0]) \
-            else find_program(argv[0], dict(os.environ))
+            else find_program(argv[0], dict(os.environ) if env is None else env)
     except FileNotFoundError as e:
         print(f"brindle: could not start {argv[0]}: {e.strerror}", file=sys.stderr)
         return 127
@@ -975,7 +975,7 @@ def in_console(argv: list[str]) -> int:
                   "program's own .exe", file=sys.stderr)
             return 127
     try:
-        return start([*command, *argv[1:]]).wait()
+        return start([*command, *argv[1:]], **({"env": env} if env is not None else {})).wait()
     except OSError as e:
         print(f"brindle: could not start {argv[0]}: {e.strerror}", file=sys.stderr)
         return 127

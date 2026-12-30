@@ -8,11 +8,13 @@ export interface ItemLinksProps {
   ctx: Pick<QueueContext, "goTo" | "repo" | "sessionTitle" | "onNavigate" | "openUrl"> & Partial<Pick<QueueContext, "review" | "sessionRoot">>;
   showDocument?: boolean;
   primary?: boolean;
+  /* The row spans several sessions: each link names its own. */
+  named?: boolean;
   onOpenDocument?(): void;
 }
 
 /** Context links at the start of an open row, using the screen's navigation. */
-export function ItemLinks({ item, ctx, showDocument = true, primary, onOpenDocument }: ItemLinksProps) {
+export function ItemLinks({ item, ctx, showDocument = true, primary, named, onOpenDocument }: ItemLinksProps) {
   const links: { target: string; label: string; open(): void; testId?: string }[] = [];
   const navigate = ctx.onNavigate;
   const openUrl = ctx.openUrl;
@@ -47,7 +49,8 @@ export function ItemLinks({ item, ctx, showDocument = true, primary, onOpenDocum
 
   if (go) {
     const open = opensVisual(item) ? ctx.goTo({ ...item, visual_id: null }) : go;
-    if (open) links.push({ target: "session", label: ctx.sessionTitle(item) ?? "Open session", testId: opensVisual(item) ? undefined : "open-session", open });
+    // The row's second line already names a single session.
+    if (open) links.push({ target: "session", label: (named && ctx.sessionTitle(item)) || "Open the session", testId: opensVisual(item) ? undefined : "open-session", open });
   }
 
   return links.length > 0 && (

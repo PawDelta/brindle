@@ -15,6 +15,7 @@ import re
 import secrets
 import shutil
 import threading
+from collections.abc import Iterable
 from pathlib import Path
 
 from brindle import pidctl, tmux
@@ -31,7 +32,8 @@ _opening = threading.Lock()
 
 
 def open_action(kind: str, command: list[str], cwd: str | None = None,
-                env: dict[str, str] | None = None, restart: bool = False, reuse: bool = True) -> dict:
+                env: dict[str, str] | None = None, restart: bool = False, reuse: bool = True,
+                unset: Iterable[str] = ()) -> dict:
     """Run ``command`` in a new window (named ``kind``: the action and what
     it acts on, e.g. "login codex") of the daemon's own tmux session
     (ACTION_SESSION) and return its ActionTerminalDTO: the id POST
@@ -42,7 +44,8 @@ def open_action(kind: str, command: list[str], cwd: str | None = None,
     new one starts. The person types into it there (a sign-in, a secret):
     nothing they type passes through the API. The pane stays after the
     command exits, so its last words can be read. ``reuse=False`` always opens
-    a new window (a shell tab: each "+" is its own)."""
+    a new window (a shell tab: each "+" is its own). ``unset``: variables the
+    command starts without, though the tmux server has them."""
     with _opening:      # find-or-create as one step: two presses at once start one
         for pane, name, alive, terminal_id in tmux.tagged_panes(ACTION_SESSION, ACTION_TAG):
             if reuse and alive and name == kind:
@@ -53,7 +56,7 @@ def open_action(kind: str, command: list[str], cwd: str | None = None,
         terminal_id = "t-" + secrets.token_hex(8)
         cwd = cwd or str(Path.home())
         tmux.ensure_session(ACTION_SESSION, cwd, {})
-        pane = tmux.new_window(ACTION_SESSION, kind, cwd, command, env or {}, tag=(ACTION_TAG, terminal_id))
+        pane = tmux.new_window(ACTION_SESSION, kind, cwd, command, env or {}, tag=(ACTION_TAG, terminal_id), deny=unset)
         return _action(terminal_id, True, pane)
 
 
