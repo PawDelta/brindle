@@ -906,44 +906,71 @@ def test_a_relay_version_recorded_meanwhile_is_never_overwritten(tmp_path, monke
         return other.export_updates(before)
 
     batch, meanwhile = typed("one "), update_version(typed("two "))
+    merge = live_docs.merge_versions
+    other = DB(file)
+    other.conn.execute(f"PRAGMA busy_timeout={NO_WAIT}")
+    tried, blocked = [], []
 
     def record():
-        live_docs._acked(DB(file), "doc1", meanwhile)
+        live_docs._acked(other, "doc1", meanwhile)
 
+    def merging(a, b):
+        if not tried:       # this side has read the version and not yet written it
+            tried.append(True)
+            try:
+                record()
+            except sqlite3.OperationalError:
+                blocked.append(True)        # this side holds the write lock
+        return merge(a, b)
+
+    monkeypatch.setattr(live_docs, "merge_versions", merging)
     if path == "ack":
-        merge = live_docs.merge_versions
-        other = DB(file)
-        other.conn.execute(f"PRAGMA busy_timeout={NO_WAIT}")
-        tried, blocked = [], []
-
-        def merging(a, b):
-            if not tried:       # this side has read the version and not yet written it
-                tried.append(True)
-                try:
-                    live_docs._acked(other, "doc1", meanwhile)
-                except sqlite3.OperationalError:
-                    blocked.append(True)        # this side holds the write lock
-            return merge(a, b)
-
-        monkeypatch.setattr(live_docs, "merge_versions", merging)
         live_docs._acked(db, "doc1", update_version(batch))
-        assert tried
-        if blocked:
-            record()        # the lock is free again: the other write goes in
+    elif path == "remote-batch":
+        live_docs._remote(db, "doc1", batch)
     else:
-        apply = DraftReplica.apply_remote
-
-        def applying(self, data):
-            got = apply(self, data)
-            record()
-            return got
-
-        monkeypatch.setattr(DraftReplica, "apply_remote", applying)
-        if path == "remote-batch":
-            live_docs._remote(db, "doc1", batch)
-        else:
-            relay.doc.import_(batch)
-            live_docs._take_state(db, "doc1", relay.snapshot(), [], [], False, [])
+        relay.doc.import_(batch)
+        live_docs._take_state(db, "doc1", relay.snapshot(), [], [], False, [])
+    assert tried
+    if blocked:
+        record()        # the lock is free again: the other write goes in
 
     held = live_docs._link(db, "doc1")["relay_version"]
     assert covers(held, update_version(batch)) and covers(held, meanwhile)
+
+
+def test_a_library_read_older_than_a_relay_batch_never_retypes_the_batch_as_an_edit_made_here(tmp_path, monkeypatch):
+    """A compacted snapshot read before the batch rebuilds the replica as soon as the batch's
+    import is stored: what the relay holds is recorded by then."""
+    relay = FakeRelay(Clock())
+    file = str(tmp_path / "a.db")
+    db = DB(file)
+    live_docs.refresh_draft(db, "doc1", relay.snapshot())
+    carol = SharedDoc.load(relay.snapshot())
+    before = carol.version()
+    carol.insert("body", 0, "Carol ")
+    batch = carol.export_updates(before)
+    relay.doc.get_text("lede").insert(0, "Newer ")    # what the replica here lacks
+    relay.doc.commit()
+    relay.compacted = True
+    older = relay.snapshot()                          # read before the relay takes carol's batch
+    relay.compacted = False
+    relay.doc.import_(batch)
+
+    tx, synced = db.tx, []
+
+    @contextlib.contextmanager
+    def then_a_sync():
+        with tx() as c:
+            yield c
+        if not synced:
+            synced.append(True)
+            live_docs.refresh_draft(DB(file), "doc1", older)
+
+    with monkeypatch.context() as m:
+        m.setattr(db, "tx", then_a_sync)
+        live_docs._remote(db, "doc1", batch)
+    live_docs.refresh_draft(db, "doc1", relay.snapshot())
+
+    assert synced and DraftReplica.open(db, "doc1").sections() == relay.sections()
+    assert not live_docs.unsent(db, "doc1")

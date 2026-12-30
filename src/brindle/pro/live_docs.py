@@ -263,8 +263,30 @@ def _standing(c: sqlite3.Connection, doc_id: str) -> tuple:
     return (*(draft or (None, None)), *((link["relay_version"], link["sent_version"]) if link else (None, None)))
 
 
+def _replaced(db: DB, doc_id: str, made: float | None) -> bool:
+    """Whether the replica ``made`` names (DraftReplica.made) has been rebuilt or retired since,
+    so that an answer asked for on it is of an earlier generation and is not taken. None: the
+    answer was asked for with no replica here, and names none."""
+    return made is not None and made != _made(db, doc_id)
+
+
+def _take_in(c: sqlite3.Connection, replica: plan_drafts.DraftReplica, data: bytes) -> bool:
+    """``data``, which the relay holds, into ``replica`` and into what the relay is known to hold
+    of it, in the caller's one write: a rebuild between the two would re-type the relay's own
+    letters as edits made here. What still waits on changes not received isn't in the replica,
+    so it is not recorded until it is. Returns whether ``data`` is in."""
+    waited = [r["data"] for r in c.execute(
+        "SELECT data FROM plan_draft_pending WHERE doc_id=? ORDER BY n", (replica.doc_id,))]
+    waiting = replica._stage(c, lambda d: d.import_updates(data), incoming=data)[3]
+    for got in (*waited, data):
+        if got not in waiting:
+            _merge_relay_version(c, replica.doc_id, update_version(got))
+    return data not in waiting
+
+
 def _rebuild(db: DB, doc_id: str, snapshot: bytes, peer: int | None, carry: bool,
-             supervisor: int | None = None, *, expected: tuple | None = None) -> plan_drafts.DraftReplica:
+             supervisor: int | None = None, *, expected: tuple | None = None,
+             since_made: float | None = None) -> plan_drafts.DraftReplica:
     """The replica becomes the relay's draft, written under ``peer`` (None:
     a reader's, which writes nothing) and the supervisor's under
     ``supervisor``; with ``carry``, what changed here since the base re-typed
@@ -275,8 +297,11 @@ def _rebuild(db: DB, doc_id: str, snapshot: bytes, peer: int | None, carry: bool
     the :func:`_standing` the caller chose to rebuild from; DraftGone if a
     join or another sync has changed it since. StaleSnapshot if the relay is
     recorded as holding what ``snapshot`` lacks: replacing the replica with it
-    would drop that."""
+    would drop that. ``since_made``: the replica ``snapshot`` was asked for on
+    (:func:`_replaced`); StaleSnapshot if it is no longer the one here."""
     def make(c: sqlite3.Connection, current: SharedDoc | None) -> SharedDoc:
+        if _replaced(db, doc_id, since_made):
+            raise StaleSnapshot(f"the draft replica of {doc_id} was replaced while a snapshot came in", "stale")
         if expected is not None and _standing(c, doc_id) != expected:
             raise plan_drafts.DraftGone(f"the draft replica of {doc_id} changed while a snapshot came in")
         head = _link(c, doc_id)
@@ -335,13 +360,16 @@ def _record_numbers(db: DB, doc_id: str, issued: list[int], claimed: list[int], 
 
 
 def _take_state(db: DB, doc_id: str, snapshot: bytes, issued: list[int], claimed: list[int],
-                rebase: bool, marks: list[str]) -> tuple[bool, bytes | None]:
+                rebase: bool, marks: list[str], made: float | None = None) -> tuple[bool, bytes | None]:
     """A join's answer: record the numbers it issued (:func:`_record_numbers`),
     then bring the replica up to the relay's draft, with the supervisor
     writing under its own relay number. Returns whether the replica was
     replaced (app windows on it must load it again) and, if not, the draft
     as it is now, for what the windows lack of it (the relay sends nobody
-    what it accepted while this machine was away)."""
+    what it accepted while this machine was away). ``made``: the replica here
+    when the join was sent; StaleSnapshot if it has been replaced since."""
+    if _replaced(db, doc_id, made):
+        raise StaleSnapshot(f"the draft replica of {doc_id} was replaced while joining", "stale")
     _record_numbers(db, doc_id, issued, claimed, marks)
     roles = _peers(db, doc_id)
     mine = next((n for n, r in roles.items() if r == "replica"), None)   # None: a reader, nothing to send
@@ -349,31 +377,33 @@ def _take_state(db: DB, doc_id: str, snapshot: bytes, issued: list[int], claimed
     replica, row = _replica(db, doc_id), _link(db, doc_id)
     if replica is None:
         # The first text here (a teammate's window waits on it, holding nothing): windows load it.
-        _rebuild(db, doc_id, snapshot, mine, carry=False, supervisor=theirs)
+        _rebuild(db, doc_id, snapshot, mine, carry=False, supervisor=theirs, since_made=made)
         return True, None
     stored = db.conn.execute("SELECT supervisor_peer FROM plan_drafts WHERE doc_id=?", (doc_id,)).fetchone()
     # A supervisor that wrote under an id of its own: its letters are re-typed under its relay number.
     other_supervisor = theirs is not None and stored["supervisor_peer"] not in (None, theirs)
-    if rebase or row is None or row["relay_version"] is None or (mine is not None and replica.peer_id != mine) \
-            or other_supervisor:
-        _rebuild(db, doc_id, snapshot, mine, carry=mine is not None, supervisor=theirs)
-        return True, None
-    try:
-        merged = replica.apply_remote(snapshot)     # False: compacted past what this replica holds
-    except (CrdtError, plan_drafts.DraftGone):      # unreadable on it, or replaced
-        merged = False
+    merged = False
+    if not (rebase or row is None or row["relay_version"] is None or (mine is not None and replica.peer_id != mine)
+            or other_supervisor):
+        try:
+            with db.tx() as c:
+                if _replaced(db, doc_id, made):
+                    raise StaleSnapshot(f"the draft replica of {doc_id} was replaced while joining", "stale")
+                replica = _replica(db, doc_id)
+                # False: compacted past what this replica holds
+                merged = replica is not None and _take_in(c, replica, snapshot)
+                if merged and theirs is not None:
+                    # From now on the supervisor writes under the number the relay issued it. Whatever it
+                    # wrote before under one of its own goes as unsent edits, refused and re-typed once.
+                    c.execute("UPDATE plan_drafts SET supervisor_peer=? WHERE doc_id=?", (theirs, doc_id))
+        except CrdtError:       # unreadable on it
+            merged = False
     if not merged:
-        _rebuild(db, doc_id, snapshot, mine, carry=mine is not None, supervisor=theirs)
+        _rebuild(db, doc_id, snapshot, mine, carry=mine is not None, supervisor=theirs, since_made=made)
         return True, None
-    with db.tx() as c:
-        _merge_relay_version(c, doc_id, update_version(snapshot))
-        if theirs is not None:
-            # From now on the supervisor writes under the number the relay issued it. Whatever it
-            # wrote before under one of its own goes as unsent edits, refused and re-typed once.
-            c.execute("UPDATE plan_drafts SET supervisor_peer=? WHERE doc_id=?", (theirs, doc_id))
     # All of it, not what this join added: a Library sync (refresh_draft) can have brought the rest in
     # while the link was down, which told the windows nothing. What a window holds already is a no-op there.
-    return False, replica.export_bootstrap()[0]
+    return False, _replica(db, doc_id).export_bootstrap()[0]
 
 
 def _join_numbers(db: DB, doc_id: str, in_use: set[int], wanted_windows: int,
@@ -407,8 +437,9 @@ def _missing_supervisor(db: DB, doc_id: str) -> bool:
     return "supervisor" not in _peers(db, doc_id).values()
 
 
-def _next_batch(db: DB, doc_id: str) -> tuple[bytes, bytes] | None:
-    """The unsent changes, and the version the relay holds once it took them:
+def _next_batch(db: DB, doc_id: str) -> tuple[bytes, bytes, float] | None:
+    """The unsent changes, the version the relay holds once it took them, and
+    which replica they are from. The version is
     recorded as sent in the same write, before they go, so no sync re-types
     them in between (:func:`refresh_draft`)."""
     with db.tx() as c:
@@ -417,21 +448,26 @@ def _next_batch(db: DB, doc_id: str) -> tuple[bytes, bytes] | None:
             return None
         version = replica.version()
         _note_sent(c, doc_id, version)
-        return replica.export_updates(row["relay_version"]), version
+        return replica.export_updates(row["relay_version"]), version, replica.made
 
 
-def _not_taken(db: DB, doc_id: str) -> None:
+def _not_taken(db: DB, doc_id: str, made: float | None = None) -> None:
     """The relay refused the last batch: it holds nothing of it."""
     with db.tx() as c:
-        _note_sent(c, doc_id, None)
+        if not _replaced(db, doc_id, made):
+            _note_sent(c, doc_id, None)
 
 
-def _acked(db: DB, doc_id: str, version: bytes) -> None:
+def _acked(db: DB, doc_id: str, version: bytes, made: float | None = None) -> bool:
+    """The relay holds ``version`` of the replica ``made``. False: that replica was replaced."""
     with db.tx() as c:
+        if _replaced(db, doc_id, made):
+            return False
         _merge_relay_version(c, doc_id, version)
+    return True
 
 
-def refresh_draft(db: DB, doc_id: str, snapshot: bytes) -> bool:
+def refresh_draft(db: DB, doc_id: str, snapshot: bytes, made: float | None = None) -> bool:
     """Bring this machine's replica up to the Library's ``snapshot`` of the
     draft, read outside a join, and make the first one from it. What the
     Library holds is recorded in the same write, so an edit made here is
@@ -440,10 +476,13 @@ def refresh_draft(db: DB, doc_id: str, snapshot: bytes) -> bool:
     under its own writer. A snapshot that can only replace the replica, and
     was read before the Library held what was last sent from here, is left
     out: re-typed, that would be there twice once the Library has it. The
-    next sync, or the next join, brings the draft in. Returns whether the
-    text here changed."""
+    next sync, or the next join, brings the draft in. ``made``: the replica
+    here when the snapshot was asked for; it is left out if that one has been
+    replaced or retired since. Returns whether the text here changed."""
     while True:
         with db.tx() as c:
+            if _replaced(db, doc_id, made):
+                return False
             standing, row, replica = _standing(c, doc_id), _link(c, doc_id), _replica(db, doc_id)
             before = None if replica is None else replica.sections()
             # Seeded here from the same words under other ids: importing would put them in twice.
@@ -477,17 +516,19 @@ def refresh_draft(db: DB, doc_id: str, snapshot: bytes) -> bool:
             return False    # read before changes already held here: the next sync brings the draft in
 
 
-def _remote(db: DB, doc_id: str, batch: bytes) -> None:
-    """Another writer's batch, which the relay holds: into the replica."""
-    replica, row = _replica(db, doc_id), _link(db, doc_id)
-    if replica is None or row is None:
-        return
-    replica.apply_remote(batch)
+def _remote(db: DB, doc_id: str, batch: bytes, made: float | None = None) -> bool:
+    """Another writer's batch, which the relay holds: into the replica. False:
+    the replica the connection joined on (``made``) was replaced."""
     with db.tx() as c:
-        _merge_relay_version(c, doc_id, update_version(batch))
+        if _replaced(db, doc_id, made):
+            return False
+        replica, row = _replica(db, doc_id), _link(c, doc_id)
+        if replica is not None and row is not None:
+            _take_in(c, replica, batch)
+    return True
 
 
-def _hold_offline(db: DB, doc_id: str) -> int:
+def _hold_offline(db: DB, doc_id: str, made: float | None = None) -> int:
     """The relay refused this replica's unsent edits as stale (typed offline
     under numbers retired when the author-offline lock lapsed). In one write:
     keep each edit, with the live text it was made against, in
@@ -495,6 +536,8 @@ def _hold_offline(db: DB, doc_id: str) -> int:
     join starts again from the relay's draft. Returns how many were kept."""
     kept = 0
     with db.tx() as c:
+        if _replaced(db, doc_id, made):
+            return 0        # the edits the relay refused went with that replica
         got = plan_drafts._read(c, doc_id)
         base = _base(got[1], _link(c, doc_id)) if got is not None else None
         if got is not None and base is not None:
@@ -700,6 +743,7 @@ class DocLink:
     version: dict | None = None     # the frozen version as windows are told it (_frozen_version)
     author_offline: Any = None
     blocked: bool = False       # a lock or freeze holds the outbox back
+    made: float | None = None   # the replica the connection joined on (DraftReplica.made)
     freezing: bool = False      # a Freeze or Reopen is being asked of the Library: hold the outbox (only it clears this)
     freeze_lock: asyncio.Lock = field(default_factory=asyncio.Lock)    # one Freeze or Reopen at a time
     reader: bool = False        # this account can't write in the doc
@@ -805,6 +849,7 @@ class DocLink:
         in_use = {w.peer for w in self.windows if w.peer is not None}
         waiting = sum(1 for w in self.windows if w.peer is None)
         claims, marks = await self.manager.work(_join_numbers, self.doc_id, in_use, waiting, self.reader)
+        asked_on = await self.manager.work(_made, self.doc_id)
         conn = await self.manager.transport.connect(self.doc_id)
         self.conn, self.inflight = conn, {}
         try:
@@ -835,11 +880,12 @@ class DocLink:
             return
         try:
             replaced, draft = await self.manager.work(_take_state, self.doc_id, _unb64(said.get("snapshot")),
-                                                      self.claimed, claims, self.rebase, marks)
+                                                      self.claimed, claims, self.rebase, marks, asked_on)
         except StaleSnapshot:
             await self.close()      # the draft moved on while the join's answer came in: join again
             raise
         self.rebase = False
+        self.made = await self.manager.work(_made, self.doc_id)
         await self.note_version()
         if replaced:
             await self._reload_windows()
@@ -878,7 +924,7 @@ class DocLink:
             if batch is None:
                 return
             n = next(self._ids)
-            self.inflight[n] = batch[1]
+            self.inflight[n] = batch[1:]
             await self._send({"type": "update", "id": n, "batch": _b64(batch[0])})
 
     async def handle(self, text: str) -> None:
@@ -887,15 +933,20 @@ class DocLink:
         kind = said.get("type")
         if kind == "ack":
             async with self.lock:
-                version = self.inflight.pop(said.get("id"), None)
-                if version is not None:
-                    await self.manager.work(_acked, self.doc_id, version)
+                sent = self.inflight.pop(said.get("id"), None)
+                current = sent is None or await self.manager.work(_acked, self.doc_id, *sent)
+            if not current:
+                await self.close()      # join again, on the replica there is now
+                return
             await self.flush()
         elif kind == "update":
             batch = _unb64(said.get("batch"))
             try:
                 async with self.lock:
-                    await self.manager.work(_remote, self.doc_id, batch)
+                    current = await self.manager.work(_remote, self.doc_id, batch, self.made)
+                if not current:
+                    await self.close()
+                    return
             except CrdtError as e:
                 # Built on history this machine's compacted replica left out: join again, from the relay's draft.
                 log.info("brindle: the live draft of %s is read again: %s", self.doc_id, e)
@@ -921,11 +972,14 @@ class DocLink:
 
     async def _refused(self, said: dict) -> None:
         error = said.get("error")
+        made = self.made
         async with self.lock:
-            if self.inflight.pop(said.get("id"), None) is not None:
-                await self.manager.work(_not_taken, self.doc_id)
+            sent = self.inflight.pop(said.get("id"), None)
+            if sent is not None:
+                made = sent[1]
+                await self.manager.work(_not_taken, self.doc_id, made)
         if error == "stale_offline":
-            kept = await self.manager.work(_hold_offline, self.doc_id)
+            kept = await self.manager.work(_hold_offline, self.doc_id, made)
             left = await self.manager.work(_file_offline, self.doc_id)
             log.info("brindle: %d edit(s) to %s typed offline go to the plan (%d not yet)", kept, self.doc_id, left)
             await self._reload_windows()

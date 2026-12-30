@@ -78,7 +78,7 @@ from typing import Any, Protocol
 from urllib.parse import urlencode
 from uuid import uuid4
 
-from brindle import doc_templates, plan_docs, plan_progress, plans, visuals
+from brindle import doc_templates, plan_docs, plan_drafts, plan_progress, plans, visuals
 from brindle.crdt import CrdtError
 from brindle.db import DB
 from brindle.plan_drafts import DraftReplica
@@ -803,6 +803,8 @@ def discard_library_draft(db: DB, plan_id: str, *, client=None, store=None) -> s
         doc_id = row["doc_id"]
         draft = review_policies.ask(db, p, "GET", _path(doc_id, "/draft"), document=False, client=client, store=store)
         if type(draft.get("frozen")) is int:
+            with db.tx() as c:
+                plan_drafts.retire(c, doc_id)   # discarded here: what was never sent goes with it
             return None         # frozen there: no draft open at the Library to take back
         if type(draft.get("rev")) is not int:
             raise ServiceError("upstream", "The Library didn't say which revision its draft is at.", 502)
@@ -818,6 +820,9 @@ def discard_library_draft(db: DB, plan_id: str, *, client=None, store=None) -> s
             latest = db.latest_plan_version(p["id"])
             frozen = latest["library_rev"] if latest is not None else None
         with db.tx() as c:
+            # The Library's draft is its version's text again, so the replica of the discarded one is
+            # retired with its outbox: never merged with what the Library holds now, or sent to it.
+            plan_drafts.retire(c, doc_id)
             # Its version is out for sign-off again, as it was before the draft: nothing is withdrawn.
             _set_draft_frozen(c, p["id"], frozen)
             if type(view.get("rev")) is int:
@@ -2639,14 +2644,15 @@ class _UnreadableSnapshot(RuntimeError):
     unsent = True
 
 
-def _take_snapshot(db: DB, doc_id: str, got: dict) -> bool:
+def _take_snapshot(db: DB, doc_id: str, got: dict, made: float | None = None) -> bool:
     """Bring this machine's replica up to the live draft the Library answered with (``got``, GET
     /design/draft's), making the first one from it: a draft's first state is the server's, so its
-    text is never seeded twice. Returns whether the text here changed."""
+    text is never seeded twice. ``made``: the replica here when the draft was asked for
+    (live_docs.refresh_draft). Returns whether the text here changed."""
     from brindle.pro import live_docs
 
     try:
-        return live_docs.refresh_draft(db, doc_id, base64.b64decode(got["snapshot"], validate=True))
+        return live_docs.refresh_draft(db, doc_id, base64.b64decode(got["snapshot"], validate=True), made)
     except (KeyError, TypeError, binascii.Error, CrdtError) as e:
         raise _UnreadableSnapshot("the Library's live draft can't be read here") from e
 
@@ -2661,15 +2667,18 @@ def _draft(db: DB, p: dict, share_: dict, view: dict, client, store) -> tuple[Dr
         return None, False
     here = db.conn.execute("SELECT 1 FROM plan_drafts WHERE doc_id=?", (doc_id,)).fetchone() is not None
     changed = False
+    from brindle.pro import live_docs
+
     if not here or draft.get("frozen") is None:
+        made = live_docs._made(db, doc_id)
         status, got = ad._call("GET", _path(doc_id, "/draft"), client=client, store=store)
         if status != 200:
             raise ad.Refused.from_response(
                 status, got, message=f"the Library's live draft can't be read ({got.get('error') or status})")
-        changed = _take_snapshot(db, doc_id, got)
+        changed = _take_snapshot(db, doc_id, got, made)
         if changed:
             plan_docs._changed(db, p, p["rev"])
-    return DraftReplica.open(db, doc_id), changed and here
+    return live_docs._replica(db, doc_id), changed and here     # None: discarded while it was read
 
 
 def _trade(replica: DraftReplica, live: DraftLink) -> bool:
@@ -2680,10 +2689,12 @@ def _trade(replica: DraftReplica, live: DraftLink) -> bool:
     before = replica.sections()
     theirs, version = live.pull(replica.doc_id, replica.version())
     if theirs:
-        replica.apply_remote(theirs)
+        with replica.db.tx() as c:
+            live_docs._take_in(c, replica, theirs)
+        replica.export_bootstrap()      # this holder reads what was just stored
     if replica.lacks(version):
         live.push(replica.doc_id, replica.export_updates(version))
-    live_docs._acked(replica.db, replica.doc_id, replica.version())
+    live_docs._acked(replica.db, replica.doc_id, replica.version(), replica.made)
     return replica.sections() != before
 
 
