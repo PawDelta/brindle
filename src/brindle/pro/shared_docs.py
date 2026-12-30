@@ -881,12 +881,14 @@ def _find(owner: str, p: dict, client, store, *, design: bool = True) -> str | N
     return min(hits, key=lambda d: d["created_at"])["doc_id"] if hits else None
 
 
-def _linked(db: DB, claim: dict, doc_id: str, remote_rev: int, local_rev: int) -> str:
+def _linked(db: DB, claim: dict, doc_id: str, remote_rev: int, local_rev: int, *, saved: dict | None = None) -> str:
     """Link the plan to ``doc_id`` under ``claim`` (the row its share claimed).
     A share elsewhere that already linked this same doc keeps its link and the
     revisions synced since. A claim that was given up, taken over, or replaced
     meanwhile (another account's, or a link to another doc) stops the share
-    here, before anything is granted on it."""
+    here, before anything is granted on it. ``saved``: the revision and approval
+    number the document holds (as a save's row keeps them), so no save sends that
+    number again."""
     plan_id = claim["plan_id"]
     with db.tx() as c:
         mine = c.execute("UPDATE plan_shares SET doc_id=?, remote_rev=?, local_rev=?, claimed_at=NULL"
@@ -894,6 +896,13 @@ def _linked(db: DB, claim: dict, doc_id: str, remote_rev: int, local_rev: int) -
                          (doc_id, remote_rev, local_rev, plan_id, claim["owner"], claim["claimed_at"])).rowcount
         if mine:
             c.execute("UPDATE plans SET library_doc_id=? WHERE id=?", (doc_id, plan_id))     # its one document
+            if saved is not None:
+                c.execute("INSERT INTO plan_library_saves (plan_id, owner, local_rev, local_version, accepted_version,"
+                          " remote_rev) VALUES (?,?,?,?,?,?) ON CONFLICT (plan_id) DO UPDATE SET owner=excluded.owner,"
+                          " local_rev=excluded.local_rev, local_version=excluded.local_version,"
+                          " accepted_version=excluded.accepted_version, remote_rev=excluded.remote_rev, refused_at=NULL",
+                          (plan_id, claim["owner"], saved["local_rev"], saved["local_version"],
+                           saved["accepted_version"], saved["remote_rev"]))
             # Written before there was anyone to read it: linked to no Library thread, so it is never sent.
             c.execute("INSERT OR IGNORE INTO plan_share_threads (plan_id, remote_id, local_id, status)"
                       " SELECT plan_id, -id, id, status FROM plan_threads WHERE plan_id=?", (plan_id,))
@@ -902,6 +911,20 @@ def _linked(db: DB, claim: dict, doc_id: str, remote_rev: int, local_rev: int) -
         if now is None or now["owner"] != claim["owner"] or now["doc_id"] != doc_id:
             raise RuntimeError("this plan's share changed while it was being saved: share it again")
     return doc_id
+
+
+def _acknowledged(db: DB, p: dict, cur: dict, doc_id: str, client, store) -> dict | None:
+    """What the document an interrupted create left holds of this plan, when its head is ``cur``'s
+    exact text (:func:`_held_save`): the revision, and the approval number the Library accepted for
+    it, so a later save doesn't send that number again. None for anything else."""
+    head = ad.api("GET", _path(doc_id), client=client, store=store)
+    version = db.conn.execute("SELECT MAX(version) FROM plan_versions WHERE plan_id=? AND rev=?",
+                              (p["id"], cur["rev"])).fetchone()[0]
+    held = _held_save(db, p["id"], cur, version, {"plan_version": version} if version is not None else {}, head)
+    if held is None:
+        return None
+    return {"local_rev": cur["rev"], "local_version": version, "accepted_version": held["accepted_version"],
+            "remote_rev": held["remote_rev"]}
 
 
 def _create(db: DB, p: dict, claim: dict, cur: dict, content: dict, resumed: bool | None, client, store,
@@ -931,7 +954,8 @@ def _create(db: DB, p: dict, claim: dict, cur: dict, content: dict, resumed: boo
     found = _find(owner, p, client, store) if resumed is not False else None
     if found is not None:
         _file_in_repo(found, folder, client, store)
-        return _linked(db, claim, found, FIRST_REVISION, claim["local_rev"])
+        return _linked(db, claim, found, FIRST_REVISION, claim["local_rev"],
+                       saved=_acknowledged(db, p, cur, found, client, store))
     if resumed is None:
         raise CreateInFlight("this plan is already being shared: its upload hasn't reached your Library yet")
     with db.tx() as c:
@@ -941,7 +965,9 @@ def _create(db: DB, p: dict, claim: dict, cur: dict, content: dict, resumed: boo
     status, made, body = _post_new(p, owner, cur, content, client, store, version)
     if status == 200:
         _file_in_repo(made["id"], folder, client, store)
-        return _linked(db, claim, made["id"], made["version"], cur["rev"])
+        return _linked(db, claim, made["id"], made["version"], cur["rev"],
+                       saved={"local_rev": cur["rev"], "local_version": version, "remote_rev": made["version"],
+                              "accepted_version": body["design"].get("plan_version")})
     if status < 500:
         with db.tx() as c:
             c.execute("DELETE FROM plan_shares WHERE plan_id=? AND doc_id IS NULL", (p["id"],))
@@ -1183,12 +1209,12 @@ def save_private(db: DB, plan_id: str, *, client=None, store=None, now: float | 
             _settle_save(db, plan_id, claim)
             return None
         if doc_id is None:
-            return _make(db, p, claim, cur, content, version, at, client, store)
+            return _make(db, p, claim, cur, content, version, at, client, store, sharing=sharing)
         with db.tx() as c:          # adopted: its head is read before the save is posted on it
             c.execute("UPDATE plans SET library_doc_id=? WHERE id=?", (doc_id, plan_id))
         claim = {**claim, "remote_rev": None}
     try:
-        return _post_saved(db, plan_id, doc_id, claim, cur, version, at, client, store)
+        return _post_saved(db, plan_id, doc_id, claim, cur, version, at, client, store, sharing=sharing)
     except ServiceError as e:
         if e.code != VERSION_CONFLICT or sharing:
             raise
@@ -1196,10 +1222,11 @@ def save_private(db: DB, plan_id: str, *, client=None, store=None, now: float | 
 
 
 def _make(db: DB, p: dict, claim: dict, cur: dict, content: dict, version: int | None, at: float,
-          client, store) -> str | None:
+          client, store, *, sharing: bool = False) -> str | None:
     """The plan's first save: its private document, made now. With no answer (or a server
     error) it may have landed, so the claim stays: once it is presumed dead, the next save
-    looks for the document before making another."""
+    looks for the document before making another. A refusal a share waits on (``sharing``) is
+    raised as the share's own refusal."""
     try:
         status, made, body = _post_new(p, claim["owner"], cur, content, client, store, version)
     except Exception:  # noqa: BLE001 - no answer: unknown
@@ -1213,6 +1240,8 @@ def _make(db: DB, p: dict, claim: dict, cur: dict, content: dict, version: int |
     if status < 500:
         log.info("brindle: the Library refused plan %s's save (HTTP %s)", p["id"], status)
         _settle_save(db, p["id"], claim, refused_at=at)
+        if sharing:
+            raise ad.Refused.from_response(status, made, body)
     return None
 
 
@@ -1289,7 +1318,7 @@ def _withdrawn_ask(db: DB, plan_id: str, claim: dict, head: dict | None) -> int 
 
 
 def _post_saved(db: DB, plan_id: str, doc_id: str, claim: dict, cur: dict, version: int | None, at: float,
-                client, store) -> str | None:
+                client, store, *, sharing: bool = False) -> str | None:
     """Post revision ``cur`` to the plan's private document as its new head, unless a save whose
     answer never came put it there. An ask withdrawn here since the last save is withdrawn there in
     the same request, whether an earlier version's text returns or a newer ask replaces it."""
@@ -1316,7 +1345,9 @@ def _post_saved(db: DB, plan_id: str, doc_id: str, claim: dict, cur: dict, versi
 
         withdraw = _withdrawn_ask(db, plan_id, claim, head)
         # The Library only accepts increasing numbers: an earlier version's text returns without one.
-        number = version if version is not None and version > (claim.get("local_version") or 0) else None
+        # A number the Library has already accepted (the row's) is never sent again.
+        known_number = max(claim.get("local_version") or 0, claim.get("accepted_version") or 0)
+        number = version if version is not None and version > known_number else None
         if head is not None:
             if _frozen_there(db, plan_id, version, head):
                 number = None
@@ -1361,6 +1392,8 @@ def _post_saved(db: DB, plan_id: str, doc_id: str, claim: dict, cur: dict, versi
     if conflict:
         raise ServiceError(VERSION_CONFLICT, f"Version {version} of this plan doesn't match the copy in your Library, "
                            f"which is already at Version {taken}.", 409)
+    if sharing and status != 409 and status < 500:
+        raise ad.Refused.from_response(status, resp, sent)     # a share waits on this save: its refusal is the share's
     return None
 
 
@@ -3178,6 +3211,12 @@ def drop_share(c, row) -> None:
     if row["doc_id"] is not None:
         c.execute("INSERT OR REPLACE INTO plan_unshares (doc_id, owner, created_at) VALUES (?,?,?)",
                   (row["doc_id"], row["owner"], time.time()))
+        # The save row follows the head the share left (its synced revision), so a later save never takes an
+        # older save's text for the head. Its approval number is kept as accepted, never sent again.
+        c.execute("UPDATE plan_library_saves SET local_rev=(SELECT local_rev FROM plan_shares WHERE plan_id=?1),"
+                  " remote_rev=(SELECT remote_rev FROM plan_shares WHERE plan_id=?1),"
+                  " local_version=(SELECT MAX(v.version) FROM plan_versions v WHERE v.plan_id=?1 AND v.rev="
+                  " (SELECT local_rev FROM plan_shares WHERE plan_id=?1)) WHERE plan_id=?1", (row["plan_id"],))
     c.execute("DELETE FROM plan_share_threads WHERE plan_id=?", (row["plan_id"],))
     c.execute("DELETE FROM plan_shares WHERE plan_id=?", (row["plan_id"],))
 

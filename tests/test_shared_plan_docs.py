@@ -2180,6 +2180,7 @@ def test_an_interrupted_share_or_send_keeps_one_document_and_one_revision(db, pa
     assert sd.share(db, pid, TEAM, now=now + sd.CLAIM_FOR + 1, **net)["doc_id"] == DOC
     assert len(sent(backend, "POST /analysis-docs")) == 2
     db.conn.execute("DELETE FROM plan_shares WHERE plan_id=?", (pid,))
+    db.conn.execute("DELETE FROM plan_library_saves WHERE plan_id=?", (pid,))   # its save row goes with the share
     lib.plan = None
 
     # A create that commits but whose answer is lost: the outcome is kept, and a second share leaves it alone.

@@ -492,6 +492,59 @@ def test_interrupted_share_keeps_the_next_local_approval_number(db, session, lib
     assert shared_docs.link(db, pid)["local_rev"] == 2
 
 
+@pytest.mark.variant("A permanent refusal of the save a share waits on is the share's own refusal, not an in-flight create.")
+def test_sharing_a_saved_plan_surfaces_a_permanent_refusal_not_in_flight(db, session, library, monkeypatch):
+    pid = new_plan(db, "v_00000000000a", "Draft")
+    shared_docs.save_private(db, pid, now=NOW)
+    revise(db, pid, 2, "<svg><rect/></svg>")
+    real = analysis_docs._call
+
+    def firewall(method, path, body=None, **kw):
+        # As pawdelta.com's firewall did: a 403 that names no error, on a body holding a drawing.
+        if method == "POST" and path.endswith("/design/revisions") and "<svg" in json.dumps(body):
+            return 403, {}
+        return real(method, path, body, **kw)
+
+    monkeypatch.setattr(analysis_docs, "_call", firewall)
+    with pytest.raises(analysis_docs.Refused) as refused:
+        shared_docs.share(db, pid, {"kind": "group", "id": "t_1"}, now=NOW + 1)
+    assert refused.value.status == 403
+
+
+@pytest.mark.parametrize("recovered", [False, True])
+@pytest.mark.variant("A version the Library already holds from a direct share is not resent after its share is dropped, "
+                     "whether the share's save row was kept or recovered from the document.")
+def test_a_version_shared_directly_is_not_resent_after_its_share_is_dropped(db, session, library, recovered):
+    pid = new_plan(db, "v_00000000000a", "First")
+    plans.ask_for_approval(db, pid, 1, approval=PERSON_IN_APP, now=NOW)
+    scope = {"kind": "group", "id": "t_1"}
+    shared_docs.share(db, pid, scope, now=NOW)
+    [doc_id] = library.docs
+    doc = library.docs[doc_id]
+    assert doc["versions"] == [1]
+    if recovered:
+        # The share's and its save's rows lost, with a claim an interrupted create left behind: the next share
+        # takes it over and finds the document, which it records as the Library's.
+        with db.tx() as c:
+            c.execute("DELETE FROM plan_shares WHERE plan_id=?", (pid,))
+            c.execute("DELETE FROM plan_library_saves WHERE plan_id=?", (pid,))
+            c.execute("INSERT INTO plan_shares (plan_id, owner, claimed_at) VALUES (?, 'me', ?)", (pid, NOW))
+        shared_docs.share(db, pid, scope, now=NOW + shared_docs.CLAIM_FOR + 1)
+        assert doc["versions"] == [1]
+    revise(db, pid, 2, "Later draft")
+    doc["heads"].append({**doc["heads"][-1], "sections": [{"id": "goal", "title": "Goal", "kind": "markdown",
+                                                          "markdown": "Later draft"}]})
+    doc["versions"].append(None)                    # the later draft, synced to the Library
+    with db.tx() as c:
+        c.execute("UPDATE plan_shares SET local_rev=2, remote_rev=2 WHERE plan_id=?", (pid,))   # as the sync left it
+        shared_docs.drop_share(c, c.execute("SELECT * FROM plan_shares WHERE plan_id=?", (pid,)).fetchone())
+        c.execute("DELETE FROM plan_unshares")
+
+    assert shared_docs.save_private(db, pid, now=NOW + 2) == doc_id
+    assert library.text(doc_id) == "First"
+    assert doc["versions"].count(1) == 1
+
+
 def test_the_pass_saves_every_plan_private_at_its_latest_version(db, session, library):
     drafting = new_plan(db, "v_00000000000a", "Presets per org.")
     asked = new_plan(db, "v_00000000000b", "Cache for an hour.")
