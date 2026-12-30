@@ -3765,6 +3765,7 @@ def local_setup_cmd() -> None:
     from brindle import local_setup
     from brindle.native import runtime
 
+    confirmed = {}
     if runtime.supported():
         try:
             spec = runtime.setup_model(local_setup.machine_memory_gb())
@@ -3777,7 +3778,8 @@ def local_setup_cmd() -> None:
                       else f"{spec.name} needs a {spec.size / 1e9:.0f} GB download the first time. Continue?")
             if not typer.confirm(prompt):
                 raise typer.Exit(1)
-    result = local_setup.setup_runtime(os.getcwd(), say=typer.echo)
+            confirmed = {"model": spec.name, "expected": choice}
+    result = local_setup.setup_runtime(os.getcwd(), say=typer.echo, **confirmed)
     if not result:
         typer.echo(f"✗ {result.reason}", err=True)
         raise typer.Exit(1)

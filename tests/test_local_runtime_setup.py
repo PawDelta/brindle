@@ -255,3 +255,21 @@ def test_context_probe_keeps_credential_failures_distinct(tmp_path, monkeypatch,
     with pytest.raises(client.CredentialError) as error:
         serve.llama_prompt_budget(32_000)
     assert error.value.status == status
+
+
+def test_cli_setup_loads_only_the_confirmed_selection(monkeypatch):
+    from typer.testing import CliRunner
+
+    from brindle import cli
+
+    spec = runtime.MODELS["qwen3.8-27b"]
+    choice = SimpleNamespace(weights=None)
+    calls = []
+    monkeypatch.setattr(runtime, "supported", lambda: True)
+    monkeypatch.setattr(runtime, "setup_model", lambda *a, **kw: spec)
+    monkeypatch.setattr(runtime, "selection", lambda name: choice)
+    monkeypatch.setattr(local_setup, "machine_memory_gb", lambda: 64)
+    monkeypatch.setattr(local_setup, "setup_runtime", lambda *a, **kw: calls.append(kw) or True)
+
+    assert CliRunner().invoke(cli.app, ["local", "setup"], input="y\n").exit_code == 0
+    assert calls[0]["model"] == spec.name and calls[0]["expected"] is choice
