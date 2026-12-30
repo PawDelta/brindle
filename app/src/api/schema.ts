@@ -3081,6 +3081,8 @@ export interface PlanDTO {
   gate?: PlanGateDTO | null;
   id: string;
   lede: string;
+  library_doc?: string | null;
+  library_rev?: number | null;
   live?: boolean;
   live_restore?: boolean;
   markdown: string;
@@ -4220,6 +4222,8 @@ export interface SharedDesignDTO {
   gate?: PlanGateDTO | null;
   id: string;
   lede: string;
+  library_doc?: string | null;
+  library_rev?: number | null;
   live?: boolean;
   live_restore?: boolean;
   markdown: string;

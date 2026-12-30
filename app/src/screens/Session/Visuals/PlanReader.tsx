@@ -329,14 +329,17 @@ export function ModePicker({ modes, current, allowed, onPick, draft }: { modes: 
   return draft ? <span className="inline-flex items-center gap-1.5">{group}{draft.node}</span> : group;
 }
 
-export function PlanReader({ client, visual, repo, onBack, asking, onChanged, backLabel, hideSidebar = false, work, initialShare, initialVersion, buildElsewhere, onPlanState, onArchived }: {
+export function PlanReader({ client, visual, repo, onBack, asking, onChanged, backLabel, hideSidebar = false, work, initialShare, initialVersion, buildElsewhere, shipElsewhere, onPlanState, onArchived }: {
   client: Client;
-  /* The plan's state as last read (a copy that changed hands reads `taken`), for the Library's ownership strip. */
-  onPlanState?(plan: string, state: Plan["state"]): void;
+  /* The plan's state as last read (a copy that changed hands reads `taken`), and its phase and saved copy while it
+     was never shared, for the Library's ownership strip. */
+  onPlanState?(plan: string, state: Plan["state"], phase?: Plan["phase"], libraryDoc?: string | null, libraryRev?: number | null): void;
   /* Whether an earlier version is on screen, for the same strip: it has no actions over one. */
   onArchived?(archived: boolean): void;
   /* The plan's Build is offered elsewhere on the page (the Library's ownership strip): no Build button of its own. */
   buildElsewhere?: boolean;
+  /* The Library marks this plan shipped, or undoes it, not this Mac: neither button of its own. */
+  shipElsewhere?: boolean;
   /* The design's work items, when it was opened from the Library. */
   work?: Work;
   initialShare?: boolean;
@@ -398,7 +401,10 @@ export function PlanReader({ client, visual, repo, onBack, asking, onChanged, ba
   const { doc: shown, error, writes } = useDoc(source, `${changed}|${updates}`);
   currentPlan.current = shown;
   const shownState = shown?.id === visual.id ? shown.state : null;
-  useEffect(() => { if (shownState) onPlanState?.(visual.id, shownState); }, [visual.id, shownState, onPlanState]);
+  const shownPhase = shown?.id === visual.id && !shown.shared ? shown.phase : undefined;
+  const libraryDoc = shown?.id === visual.id ? shown.library_doc : undefined;
+  const libraryRev = shown?.id === visual.id ? shown.library_rev : undefined;
+  useEffect(() => { if (shownState) onPlanState?.(visual.id, shownState, shownPhase, libraryDoc, libraryRev); }, [visual.id, shownState, shownPhase, libraryDoc, libraryRev, onPlanState]);
   // An earlier version, read-only (GET one version): picked in the reader, or opened from the Library.
   // The reply names its plan and version; one for a pick the reader has moved on from is dropped.
   const [viewing, setViewing] = useState<{ plan: string; version: number; doc: PlanVersion | null; error: string | null } | null>(
@@ -475,7 +481,7 @@ export function PlanReader({ client, visual, repo, onBack, asking, onChanged, ba
           ) : <p role="status" className="p-s3 text-sm text-ink-3">{`Opening Version ${viewed.version}…`}</p>}
         </>
       ) : shown ? (
-        <PlanDeliveryProvider key={shown.id} rev={shown.rev} items={shown.outbox ?? []}><DesignDoc source={source} author={{ client, buildElsewhere }} plan={viewed?.doc ? versionPlan(shown, viewed.doc) : shown} mode={current} writes={writes} work={work}
+        <PlanDeliveryProvider key={shown.id} rev={shown.rev} items={shown.outbox ?? []}><DesignDoc source={source} author={{ client, buildElsewhere, shipElsewhere }} plan={viewed?.doc ? versionPlan(shown, viewed.doc) : shown} mode={current} writes={writes} work={work}
           versions={{ shown: viewed?.doc ? { version: viewed.version, state: viewed.doc.state, readOnly: true } : currentVersion(shown), current: shown, onPick: pickVersion }}
           shareLink={planLinkTarget(client, shown.id, repo)} initialShare={initialShare}
           chrome={{ lead, title: visual.title, badges, actions, exportPlan, modes: MODES, allowed, onMode: setMode, onSession }}
@@ -595,7 +601,7 @@ export function DesignDoc({ source, author, teammate: receivedTeammate, plan: re
   /* The design's work items in the tracker, from the Library: the Tasks tab, the status line, "Create work item". */
   work?: Work;
   /* The doc's author, on this machine: sharing, the verdict and the build. */
-  author?: { client: Client; buildElsewhere?: boolean };
+  author?: { client: Client; buildElsewhere?: boolean; shipElsewhere?: boolean };
   teammate?: Teammate;
   plan: Plan;
   mode: Mode;
@@ -626,7 +632,7 @@ function DesignDocBody({ source, author, teammate: receivedTeammate, plan: recei
   shareLink?: ShareLinkTarget;
   initialShare: boolean;
   source: DocSource;
-  author?: { client: Client; buildElsewhere?: boolean };
+  author?: { client: Client; buildElsewhere?: boolean; shipElsewhere?: boolean };
   teammate?: Teammate;
   plan: Plan;
   mode: Mode;
@@ -723,7 +729,7 @@ function DesignDocBody({ source, author, teammate: receivedTeammate, plan: recei
   const threads = useMemo(() => plan.threads ?? [], [plan.threads]);
   const sharedFiles = useMemo(() => overlaps(plan), [plan]);
   const [picks, setPicks] = useState<Record<string, string>>({});
-  const [sending, setSending] = useState<"approve" | "changes" | "cancel" | "move-back" | Step | null>(null);
+  const [sending, setSending] = useState<"approve" | "changes" | "cancel" | "mark-shipped" | "move-back" | Step | null>(null);
   /* The plan whose discarded draft the Library (an older one) still holds open, until a new draft is started. */
   const [draftKeptThere, setDraftKeptThere] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
@@ -1824,23 +1830,30 @@ function DesignDocBody({ source, author, teammate: receivedTeammate, plan: recei
       discard={discardDraft && <LoadingButton className={button} busy={sending === "discard"} disabled={!!historical || busy} data-testid="plan-discard-draft"
         data-again="discard" onClick={() => void discardDraft()}>Discard draft</LoadingButton>} />
   );
-  // Marked shipped, never shared: moved back from here (a shared plan's is on its ownership strip).
-  const moveBack = async () => {
+  // Never shared: marked shipped, or moved back, from here (a shared plan's is on its ownership strip).
+  const ship = async (to: "approved" | "shipped") => {
     if (historical || readOnly || !client?.shipPlan) return;
-    failedControl.current = "move-back";
-    setSending("move-back");
+    const control = to === "shipped" ? "mark-shipped" : "move-back";
+    failedControl.current = control;
+    setSending(control);
     const now = await send(async () => {
-      await client.shipPlan!(receivedPlan.id, "approved");
+      await client.shipPlan!(receivedPlan.id, to, to === "shipped" ? receivedPlan.version?.version : undefined);
       return client.plan(receivedPlan.id);
     });
     if (alive.current) setSending(null);
     if (now) libraryChanged();    // the plan's card moves too
   };
-  const shippedBanner = builds && !teammate && !receivedPlan.shared && phase === "shipped" && client?.shipPlan && (
+  const shippable = builds && !teammate && !author?.shipElsewhere && !receivedPlan.shared && !!client?.shipPlan;
+  const shippedBanner = shippable && ["open", "approved", "closed"].includes(receivedPlan.state) && (phase === "approved" || phase === "building") ? (
+    <div className="font-sans text-[12.5px]">
+      <LoadingButton className={button} busy={sending === "mark-shipped"} disabled={!!historical || busy} data-testid="plan-mark-shipped"
+        data-again="mark-shipped" onClick={() => void ship("shipped")}>Mark shipped</LoadingButton>
+    </div>
+  ) : shippable && phase === "shipped" && (
     <div className="flex flex-wrap items-center gap-2 font-sans text-[12.5px] text-ink-2">
       <span>Marked shipped.</span>
       <LoadingButton className={button} busy={sending === "move-back"} disabled={!!historical || busy} data-testid="plan-move-back"
-        data-again="move-back" onClick={() => void moveBack()}>Undo shipped</LoadingButton>
+        data-again="move-back" onClick={() => void ship("approved")}>Undo shipped</LoadingButton>
     </div>
   );
   // An earlier version, read-only: what it is, and the way back to the current revision.
