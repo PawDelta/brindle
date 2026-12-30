@@ -9,7 +9,7 @@ export function OrgInvite({ client, org }: { client: { inviteOrgMember?: Invite 
   const [email, setEmail] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [result, setResult] = useState<Awaited<ReturnType<Invite>> | null>(null);
+  const [result, setResult] = useState<(Awaited<ReturnType<Invite>> & { to: string }) | null>(null);
   const sending = useRef(false);
 
   async function invite(event: FormEvent<HTMLFormElement>) {
@@ -19,7 +19,8 @@ export function OrgInvite({ client, org }: { client: { inviteOrgMember?: Invite 
     setBusy(true);
     setError(null);
     try {
-      setResult(await client.inviteOrgMember(org, email.trim()));
+      const to = email.trim();
+      setResult({ ...await client.inviteOrgMember(org, to), to });
       setEmail("");
     } catch (e) {
       setError(plainError(e));
@@ -39,9 +40,9 @@ export function OrgInvite({ client, org }: { client: { inviteOrgMember?: Invite 
       <button type="submit" className={main} disabled={busy || !email.trim()}>{busy ? "Sending…" : "Send invite"}</button>
     </div>
     {error && <p role="alert" className={notice}>{error}</p>}
-    {result && <p role="status" className="text-sm">{result.email_sent ? "Invitation emailed."
-      : result.join_url ? "Invitation created. Share the link below with your teammate."
-      : "Invitation created, but not emailed. Send your teammate the command below; it is shown once."}</p>}
+    {result && <p role="status" className="text-sm">{result.email_sent ? `Invitation emailed to ${result.to}.`
+      : result.join_url ? `Invitation for ${result.to} created. Share the link below with them.`
+      : `Invitation for ${result.to} created, but not emailed. Send them the command below; it is shown once.`}</p>}
     {result?.join_command && <label className="flex flex-col gap-1 text-sm">Join command
       <input className={field} readOnly value={result.join_command} onFocus={e => e.currentTarget.select()} />
     </label>}

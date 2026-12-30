@@ -3200,7 +3200,10 @@ def account_org_invite(db: DB, params: dict, body: Body) -> Any:
         if isinstance(e, auth.TransportError) or e.revoked or e.code == "not_logged_in":
             raise
         detail = str(e).removeprefix(f"{e.code}: ")
-        raise ServiceError(e.code, redact.mask(detail), getattr(e, "status", 400)) from e
+        # Only a refusal (4xx) passes through: any other status the server gave is not a success here.
+        status = getattr(e, "status", None)
+        http = 400 if status is None else status if 400 <= status < 500 else 502
+        raise ServiceError(e.code, redact.mask(detail), http) from e
     if not invite["invite_code"]:
         raise ServiceError("bad_response", "The account server did not confirm the invitation.", 502)
     if invite.get("email_sent") is True:

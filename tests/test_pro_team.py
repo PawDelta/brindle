@@ -738,6 +738,12 @@ def test_desktop_org_invite_checks_identity_and_preserves_backend_refusal(team, 
     team.routes[invite_path] = lambda form, headers: (200, {"invite_code": "code-1", "email": form["email"]})
     assert account_org_invite(None, {}, body)["join_command"] == "brindle account org join code-1"
 
+    # An unexpected non-refusal status is a failure, never a success the app would announce.
+    team.routes[invite_path] = lambda form, headers: (202, {})
+    with pytest.raises(ServiceError) as odd:
+        account_org_invite(None, {}, body)
+    assert odd.value.http_status == 502
+
 
 def test_org_policy_prints_every_role_override(team):
     login(team, team_claims())
