@@ -20,6 +20,7 @@ from brindle.service.errors import ServiceError
 from test_plan_take import DOC, KEY, VIEW, Crash, board  # noqa: F401 - board is a fixture
 from test_plan_taken import approved_shared_plan, library, mine, ownership  # noqa: F401 - library is a fixture
 from test_plans import AUTH, PLAN, TOKEN, _shared, session  # noqa: F401 - session is a fixture
+from plan_drafts import waiting_draft
 
 CARDS = [{"id": "schema", "title": "Schema"}, {"id": "ui", "title": "UI"}]
 
@@ -35,7 +36,7 @@ def supervisor(db, boss, agent_id: str) -> Agent:
 def written_plan(db, root: Agent, *, build: bool = False) -> str:
     """A never-shared plan approved (and, with ``build``, building) in ``root``'s session."""
     visual_offers.person_spoke(db, root, "Make a planning doc.")
-    pid = plans.propose(db, root, PLAN, split=CARDS)["id"]
+    pid = plans.propose(db, root, PLAN, split=CARDS, plan_id=waiting_draft(db))["id"]
     plans.decide(db, pid, 1, True, approval=PERSON_IN_APP)
     if build:
         plans.build(db, pid, 1, approval=PERSON_IN_APP)
@@ -96,6 +97,17 @@ def test_linking_a_plan_leaves_the_work_queued_behind_the_sessions_other_plan(db
     po.link_session(db, building, "other")
     plans.build(db, waiting, 1, approval=PERSON_IN_APP)
     assert started == ["second's work"]
+
+
+@pytest.mark.variant("the receiving session never proposed the plan, so adding milestones reopened the planning offer")
+def test_reconciling_a_linked_build_does_not_offer_to_plan_it_again(db, session):
+    boss, _ = session
+    supervisor(db, boss, "other")
+    db.add_autopilot("other")
+    pid = written_plan(db, boss)
+    po.link_session(db, pid, "other")
+    autopilot.set_goal(db, "other", "Build presets", [(f"Requirement {i}", "true", None) for i in range(5)])
+    assert plans.holding(db, "other") is None
 
 
 def test_cli_links_the_calling_session_through_the_daemon(db, session, monkeypatch):

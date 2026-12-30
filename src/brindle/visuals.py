@@ -376,6 +376,7 @@ def to_dto(db: DB, v: dict) -> dict:
         answer={k: answer[k] for k in ("option", "note", "at", "attachments", "picks") if k in answer} if answer else None,
         kept=v["kept_at"] is not None, unread=v["read_rev"] < v["rev"], created_at=v["created_at"],
         holding=plans.holding_count(db, v["root_id"], v["id"]) if v["kind"] == "plan" else 0,
+        repo=v["repo_root"],
     ).to_json()
 
 
@@ -393,7 +394,8 @@ def _session(db: DB, caller: Agent | None) -> tuple[Agent, Workspace]:
 def publish(db: DB, caller: Agent | None, title: str, html: str, question: str | None = None,
             options: list[dict] | None = None, visual_id: str | None = None, kind: str = "visual",
             extra: Callable[[Any, str, int], None] | None = None, asked: str | None = None,
-            choices: list[dict] | None = None, *, infer_intent: bool = True, question_ref: str | None = None) -> dict:
+            choices: list[dict] | None = None, *, infer_intent: bool = True, question_ref: str | None = None,
+            grant: Callable[[Any], None] | None = None, about: str = "") -> dict:
     """Publish a new visual into ``caller``'s session, or (``visual_id``) a
     new revision of one of that session's visuals. A new revision is a new
     question: an answer to an earlier one is cleared. ``extra(c, id, rev)``
@@ -407,7 +409,7 @@ def publish(db: DB, caller: Agent | None, title: str, html: str, question: str |
     Input handlers that open plan drafts use the grant they already recorded."""
     args = (db, caller, title, html, question, options, visual_id, kind, extra, asked, choices, question_ref)
     try:
-        return _publish(*args)
+        return _publish(*args, grant=grant)
     except ServiceError as e:
         if not infer_intent:
             raise
@@ -418,15 +420,17 @@ def publish(db: DB, caller: Agent | None, title: str, html: str, question: str |
         from brindle import intent
 
         root, _ = _session(db, caller)
-        if caller.id != root.id or not intent.grant_from_recent(db, root.id, kind):
+        grant = intent.grant_from_recent(db, root.id, kind, about=about) if caller.id == root.id else None
+        if grant is None:
             raise
-    return _publish(*args)
+    return _publish(*args, grant=grant)
 
 
 def _publish(db: DB, caller: Agent | None, title: str, html: str, question: str | None,
              options: list[dict] | None, visual_id: str | None, kind: str,
              extra: Callable[[Any, str, int], None] | None, asked: str | None,
-             choices: list[dict] | None, question_ref: str | None) -> dict:
+             choices: list[dict] | None, question_ref: str | None,
+             grant: Callable[[Any], None] | None = None) -> dict:
     from brindle import autopilot
 
     require_enabled()
@@ -500,6 +504,8 @@ def _publish(db: DB, caller: Agent | None, title: str, html: str, question: str 
                     continue
                 if previous_page == data:
                     return {**_decode(existing), "replayed": True}
+        if grant is not None:
+            grant(c)
         consented = visual_offers.authorize(
             c, root.id, kind, supervisor=supervisor, asked=asked,
             decision=bool(choices or (question and options)), visual_id=visual_id if same else None,
@@ -1504,6 +1510,42 @@ def hidden_kept_visuals(db: DB, visual_ids: list[str]) -> set[str]:
 def require_kept_visual_owner(db: DB, visual_id: str) -> None:
     if visual_id in hidden_kept_visuals(db, [visual_id]):
         raise ServiceError("not_found", "no such visual", 404)
+
+
+def _session_owner(db: DB, root_id: str | None) -> str | None:
+    """The account session ``root_id`` is recorded under; None when that isn't known.
+    A removed session's is kept (removed_session_accounts); one removed before that was kept is named
+    only by the plans it left."""
+    row = db.conn.execute("SELECT s.owner FROM agents a LEFT JOIN supervisor_accounts s ON s.agent_id=a.id"
+                          " WHERE a.id=?", (root_id,)).fetchone()
+    if row is not None:
+        return row["owner"]
+    row = db.conn.execute("SELECT owner FROM removed_session_accounts WHERE agent_id=?", (root_id,)).fetchone()
+    if row is not None:
+        return row["owner"]
+    owners = db.conn.execute("SELECT DISTINCT owner FROM plans WHERE root_id=? AND rev>0", (root_id,)).fetchall()
+    return owners[0]["owner"] if len(owners) == 1 else None
+
+
+def linked(db: DB, visual_id: str, source_root: str | None) -> dict:
+    """The visual a link in session ``source_root`` names, wherever on this machine it was published.
+    Both sessions must be recorded under the account signed in now, and neither locked to another
+    identity. Every refusal is the same 404, so it never says whether the visual exists."""
+    from brindle.pro import shared_docs
+
+    account = shared_docs.account()
+    try:
+        v = get(db, visual_id)
+        roots = (source_root, v["root_id"])
+        if account and all(_session_owner(db, root) == account for root in roots):
+            for root in roots:
+                _unlocked(root)
+            require_kept_visual_owner(db, visual_id)
+            return v
+    except ServiceError as e:
+        if e.http_status not in (403, 404):
+            raise
+    raise ServiceError("not_found", "this visual isn't available", 404)
 
 
 def _defer_unarchived(db: DB, visual_id: str) -> bool:

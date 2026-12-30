@@ -10,6 +10,7 @@ from pro_fixtures import backend, pro_env, signing_key  # noqa: F401
 from test_doc_templates import DESIGN
 from test_plans import AUTH, DECISIONS, TOKEN, asked, session  # noqa: F401
 from test_pro_remote_learning import login_as
+from plan_drafts import waiting_draft
 
 
 class Library:
@@ -94,7 +95,7 @@ def test_share_panel_proxies_preserve_other_people_on_failure_and_update_link_ac
     monkeypatch.setattr(doc_templates, "store", lambda: formats)
     boss, _ = session
     visual_offers.person_spoke(db, boss, "Make a planning doc.")
-    pid = plans.propose(db, boss, "# Design", DECISIONS)["id"]
+    pid = plans.propose(db, boss, "# Design", DECISIONS, plan_id=waiting_draft(db))["id"]
     with db.tx() as c:
         c.execute("INSERT INTO plan_shares (plan_id, doc_id, owner, local_rev, remote_rev) VALUES (?, 'doc_1', 'user_1', 1, 1)", (pid,))
     asked(db, pid)                  # out for approval: reviewers named on it are asked at once

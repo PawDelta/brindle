@@ -690,6 +690,7 @@ class VisualDTO(_DTO):
     unread: bool
     created_at: float
     holding: int = 0
+    repo: str | None = None    # the repo it was published in: whose export policy applies
 
 
 class PlanSectionDTO(_DTO):

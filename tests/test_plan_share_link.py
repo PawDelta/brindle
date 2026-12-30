@@ -13,6 +13,7 @@ from brindle.service.errors import ServiceError
 from pro_fixtures import backend, pro_env, signing_key  # noqa: F401 - fixtures
 from test_plans import AUTH, DECISIONS, TOKEN, session  # noqa: F401 - fixture
 from test_pro_remote_learning import login_as
+from plan_drafts import waiting_draft
 
 DOC = "doc_1"
 LINK = f"/analysis-docs/{DOC}/design/share-link"
@@ -130,7 +131,7 @@ def test_the_plan_reader_finds_its_link_by_plan_id_only_for_the_account_that_sha
     lib = Library(backend)
     visual_offers.person_spoke(db, boss, "Make a planning doc.")
     pid = plans.propose(db, boss, "# Cloud workers", DECISIONS,
-                        sections=[{"id": "summary", "title": "Summary", "markdown": "Workers run here."}])["id"]
+                        sections=[{"id": "summary", "title": "Summary", "markdown": "Workers run here."}], plan_id=waiting_draft(db))["id"]
     with db.tx() as c:
         c.execute("INSERT INTO plan_shares (plan_id, doc_id, owner) VALUES (?, ?, 'u_other')", (pid, DOC))
     route = f"/v1/plans/{pid}/share-link"

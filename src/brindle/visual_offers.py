@@ -27,6 +27,7 @@ MAX_KEPT_MESSAGES = 8   # per session
 MAX_KEPT_CHARS = 32000  # the most the app's input route accepts: a long message can end with an ask
 MARK_WINDOW = 15        # how long before its prompt was sent an Enter's report can stand for it
 SAID_AT_TICK = 0.001    # a transcript's send times are whole milliseconds, rounded down
+LAUNCH_ASK_MARK = "launch-ask"  # the ask for a plan a session was launched with, until its CLI's hook reports it too
 
 
 def _precise_windows_clock():
@@ -181,11 +182,36 @@ def _grant(c, root: str, scope: str = "visual") -> None:
               "ON CONFLICT(root_id, scope) DO UPDATE SET remaining=1", (root, scope))
 
 
+def _allow_plan(c, root: str) -> None:
+    """One planning doc for an ask plans.begin is opening, inside its transaction. Unlike _grant it
+    leaves the words linked to the ask, so spending the permission spends them too."""
+    c.execute("INSERT INTO visual_scoped_grants (root_id, remaining, explicit, scope) VALUES (?,1,0,'plan') "
+              "ON CONFLICT(root_id, scope) DO UPDATE SET remaining=1", (root,))
+
+
+def _add_ask(c, root: str, asked_at: float, *, offer: bool = False) -> bool:
+    """The person asked for a plan at ``asked_at`` (``offer``: by saying Yes to the offer to plan the
+    goal). False: that ask is already recorded."""
+    return c.execute("INSERT OR IGNORE INTO visual_plan_asks (root_id, asked_at, offer) VALUES (?,?,?)",
+                     (root, asked_at, int(offer))).rowcount == 1
+
+
+def unopened_asks(c, root: str) -> list[float]:
+    """When each plan ask still without its draft was made, oldest first."""
+    return [r[0] for r in c.execute("SELECT asked_at FROM visual_plan_asks WHERE root_id=? AND used=0 "
+                                    "ORDER BY asked_at", (root,))]
+
+
+def _claim_ask(c, root: str, asked_at: float) -> bool:
+    """Use the ask made at ``asked_at``, for its draft, unless it is used or called off."""
+    return c.execute("UPDATE visual_plan_asks SET used=1 WHERE root_id=? AND used=0 AND asked_at=?",
+                     (root, asked_at)).rowcount == 1
+
+
 def move_consent(c, old_root: str, new_root: str) -> None:
     """In the transaction that moves the session's unread mail in a provider
     switch: what the person agreed to be shown, and the words that can still
-    ask for it, go to the supervisor that will read the request. A plan's
-    grant goes with its plan (sessions._move_plans)."""
+    ask for it, go to the supervisor that will read the request."""
     adopt_visual_grants(c, old_root)
     if c.execute("SELECT 1 FROM visual_scoped_grants WHERE root_id=? AND scope='visual' AND remaining>0",
                  (old_root,)).fetchone():
@@ -193,8 +219,8 @@ def move_consent(c, old_root: str, new_root: str) -> None:
         _unlink(c, new_root, "grant:visual")
         c.execute("UPDATE OR REPLACE visual_scoped_grants SET root_id=? WHERE root_id=? AND scope='visual'",
                   (new_root, old_root))
-    c.execute("UPDATE visual_person_words SET root_id=? WHERE root_id=? AND source IS NOT 'grant:plan'",
-              (new_root, old_root))
+    c.execute("UPDATE visual_person_words SET root_id=? WHERE root_id=?", (new_root, old_root))
+    c.execute("UPDATE OR IGNORE visual_plan_asks SET root_id=? WHERE root_id=?", (new_root, old_root))
 
 
 # Conversational lead-ins before an ask: "ok then", "alright so", "hey, just".
@@ -246,6 +272,12 @@ _PLAN_REQUEST = re.compile(
     r"|plan\s+(?:it|this|that)(?:\s+please)?\W*$"
     r"|(?:(?:go|switch|move|get)\s+(?:in)?to|enter|start|use|open|turn on)\s+(?:the\s+)?plan(?:ning)?\s+(?:mode|view)\b"
     r"|plan(?:ning)?\s+(?:mode|view)(?:\s+(?:please|now|first))?\W*$))", re.I)
+# In a session that has plans, a plan ask opens one by itself only when it is a bare ask for a new one:
+# "a"/"another" plan and nothing after it. Anything more may be about a plan it has ("a plan for billing
+# that we approved"): brindle.intent reads the whole message when the supervisor publishes.
+_ANOTHER_PLAN = re.compile(r"\b(?:a|an|another)\s+(?:\w+\s+){0,2}?plan(?:ning)?(?:\s+doc(?:ument)?)?$", re.I)
+
+
 _CANCEL_LEAD = r"(?:(?:ok|okay|alright|so|then|fine|just|now|hey|oh|ah|hmm|well|actually|sorry|no|nope|wait|please)\W+)*"
 _CANCEL_ARTIFACT = (r"(?:visual(?:ization)?s?|diagrams?|charts?|mockups?|planning doc(?:ument)?s?|plan docs?|"
                     r"plan document|plan(?:ning)?\s+(?:mode|view)s?|plans?|request)\b")
@@ -300,22 +332,25 @@ def _cancels(text: str) -> bool:
     return bool(bare) and not any(_ASKS_AGAIN.match(c) for c in clauses[bare[-1] + 1:])
 
 
-def request_intent(text: str) -> str | None:
+def request_intent(text: str, *, existing_plan: bool = False) -> str | None:
     """What a sentence of the person's own message asks for ("visual" or "plan"), if one does.
 
     A recognized request authorizes one, whatever surrounds it: there is no
     second confirmation. Whether they really meant it now is the agent's to
     judge; an explicit cancel (``_cancels``) still takes it back.
+    ``existing_plan``: the session has plans, so only a bare ask for
+    another one (``_ANOTHER_PLAN``) counts as a plan ask.
     """
     scope = None
     for sentence in re.split(r"(?<=[.!?…])\s+|\n+", text.strip()):
         for start in _ask_starts(sentence):
             part = sentence[start:]
             match = _REQUEST.match(part)
-            if match:
-                scope = "plan" if (match["artifact"] or "").lower().startswith(("planning", "plan ")) else "visual"
-            elif _PLAN_REQUEST.match(part):
-                scope = "plan"
+            if match and not (match["artifact"] or "").lower().startswith(("planning", "plan ")):
+                scope = "visual"
+            elif plan := match or _PLAN_REQUEST.match(part):
+                if not existing_plan or (_ANOTHER_PLAN.search(plan[0]) and re.fullmatch(r"\W*", part[plan.end():])):
+                    scope = "plan"
             elif _SHOW_VISUALLY.fullmatch(part):
                 scope = "visual"
     return scope
@@ -379,7 +414,7 @@ def person_spoke(db: DB, agent: Agent, text: str, *, expires_at: float | None = 
                  observation: tuple[int, int] | None = None, submitted_at: float | None = None,
                  fold_only: bool = False, typed: bool = False, cli_prompt: bool = False,
                  said_at: float | None = None, mid_turn: bool = False, carries_delivery: bool = False,
-                 staged_only: bool = False, fold_visuals: bool = True) -> None:
+                 staged_only: bool = False, fold_visuals: bool = True, launch: bool = False) -> None:
     """Called only for authenticated person input, never for agent messages.
 
     ``typed``: the app watched the person key in all of ``text`` themselves.
@@ -390,11 +425,14 @@ def person_spoke(db: DB, agent: Agent, text: str, *, expires_at: float | None = 
     then ends only the words they typed before it. ``mid_turn``: the CLI took
     ``text`` into a turn still running, so it was sent before the agent had
     finished asking anything: it answers no offer. ``carries_delivery``: the
-    prompt holds a brindle delivery the person typed onto, words that aren't
-    theirs, so the app's mark for that Enter (see keep_typed) can't stand for it.
+    person typed onto a brindle delivery. Only their reply is passed here,
+    but the app's mark for that mixed Enter (see keep_typed) can't stand for it.
     ``staged_only``: a repeated report from a rollout only confirms an input
-    still staged, atomically, so concurrent hooks cannot renew its grant."""
-    from brindle import model_choice
+    still staged, atomically, so concurrent hooks cannot renew its grant.
+    ``launch``: the prompt the session starts with, which its CLI's prompt hook
+    reports again. Each fresh ask for a plan opens a plan of its own; another
+    report of a message already recorded (``_add_ask``) asks nothing."""
+    from brindle import identity_lock, model_choice, plans
 
     visual_input_enabled = visuals.enabled()
     root, ws = visuals._session(db, agent)
@@ -415,8 +453,9 @@ def person_spoke(db: DB, agent: Agent, text: str, *, expires_at: float | None = 
             expires_at += time.monotonic() - started
     scope = request_intent(text) if visual_input_enabled else None
     closed_prompts = []
+    called_off = queued = None
     prefetch = None
-    own_words = False
+    own_words = repeated = False
     with db.tx() as c:
         if (live := db.live_recipient_tx(c, root.id)) != root.id:
             root = db.get_agent(live)       # a provider switch moved the session, and this message with it
@@ -448,13 +487,18 @@ def person_spoke(db: DB, agent: Agent, text: str, *, expires_at: float | None = 
                       "generation=generation+1, invalidated_at=MAX(invalidated_at,excluded.invalidated_at)",
                       (root.id, wall_clock()))
         if visual_input_enabled and not fold_only:
-            turn = take_turn(c, root.id)   # a model call reading earlier messages sees it came in
+            take_turn(c, root.id)   # a model call reading earlier messages sees it came in
         if visual_input_enabled and not mid_turn:
             c.execute("UPDATE visual_offers SET state='answered', changed_at=? WHERE root_id=? AND state='open'",
                       (time.time(), root.id))
         if visual_input_enabled and fold_visuals:
             closed_prompts = visuals.answered_in_chat(c, root.id, message_at, text)
         cancelled = not fold_only and _cancels(text)
+        relaunched = False
+        if cli_prompt and said_at is None and (launched := db.mark(root.id, LAUNCH_ASK_MARK)) is not None:
+            # The first prompt the CLI's hook reports is the one the session was launched with.
+            relaunched = launched == _words(text)
+            db.set_mark(root.id, LAUNCH_ASK_MARK, None)
         if typed and not fold_only:
             own_words = cancelled or not visual_input_enabled or _keep_words(c, root.id, text) is None
         elif cli_prompt and not carries_delivery:
@@ -474,28 +518,67 @@ def person_spoke(db: DB, agent: Agent, text: str, *, expires_at: float | None = 
         if not visual_input_enabled:
             return
         if cancelled:
+            # What it can call off: asks made before it was sent, however late it is reported.
+            cutoff = time.time() if said_at is None else min(said_at, time.time())
+            until = max(cutoff, message_at) if said_at is None else cutoff
             adopt_visual_grants(c, root.id)
             names_plan = bool(re.search(r"\bplan|think\b", text, re.I))
             names_visual = bool(_NOT_THE_PLAN.search(text))
             spare = "visual" if names_plan and not names_visual else "plan" if names_visual and not names_plan else ""
-            cancels_plan = names_plan or (not spare and c.execute(
-                "SELECT 1 FROM visual_scoped_grants WHERE root_id=? AND scope='plan' AND remaining>0", (root.id,)
-            ).fetchone() is not None)
+            if names_plan or (not spare and _plan_wanted(c, root.id)):
+                called_off = plans.draft_to_cancel(db, root.id, until)      # picked under the same write lock
             c.execute("DELETE FROM visual_scoped_grants WHERE root_id=? AND scope!=?", (root.id, spare))
-            cutoff = time.time() if said_at is None else min(said_at, time.time())
+            # plans.begin opens nothing for an ask called off here.
+            if spare != "plan":
+                called = c.execute("UPDATE visual_plan_asks SET used=1 WHERE root_id=? AND used=0 "
+                                   "AND asked_at<=? RETURNING offer", (root.id, until)).fetchall()
+                if any(row["offer"] for row in called):
+                    # A Yes to the offer, called off before its draft opened, holds nothing any more.
+                    c.execute("UPDATE goal_doc_requests SET offer=? WHERE root_id=? AND offer=?",
+                              (plans.OFFER_DISMISSED, root.id, plans.OFFER_ACCEPTED))
+            # Closed with the message: an exit after this commit leaves no draft to fill.
+            if called_off and not identity_lock.locked_by(root.id):
+                queued = plans.close_cancelled(c, called_off, True)
             c.execute("DELETE FROM visual_person_words WHERE root_id=? AND created_at<=? "
                       "AND (source IS NULL OR source!=?)", (root.id, cutoff, f"grant:{spare}"))
+        # A reply cut from a stopped delivery wasn't kept above: keep it for intent to read, whether
+        # or not the wordings here recognize it.
+        if carries_delivery and not fold_only and not cancelled:
+            _keep_words(c, root.id, text, created_at=message_at)
         # Tie the words to what this message raises, so one spends the other.
         # A cancel in the same message wins over the request it calls off.
         if not fold_only and scope and not cancelled:
-            _grant(c, root.id, scope)
-            _link(c, root.id, text, f"grant:{scope}")
-        elif not fold_only and not cancelled and own_words:
+            # A replay is known by its recorded time: the draft it opened must not make it read as a change.
+            repeated = scope == "plan" and (relaunched or c.execute(
+                "SELECT 1 FROM visual_plan_asks WHERE root_id=? AND asked_at=?",
+                (root.id, message_at)).fetchone() is not None)
+            if scope == "plan" and not repeated and c.execute(
+                    "SELECT 1 FROM plans WHERE root_id=? LIMIT 1", (root.id,)).fetchone():
+                scope = request_intent(text, existing_plan=True)
+            if launch and scope == "plan":
+                db.set_mark(root.id, LAUNCH_ASK_MARK, _words(text))
+            if scope == "plan" and not repeated:    # recorded with the message: a restart keeps the ask
+                repeated = not _add_ask(c, root.id, message_at)
+            if scope is None:       # about a plan the session has: keep the words for intent to read
+                # Vouched or not: they read as a plan ask, so no publish_visual `asked` can spend them.
+                if not c.execute("SELECT 1 FROM visual_person_words WHERE root_id=? AND words=? AND staged=0",
+                                 (root.id, _words(text))).fetchone():
+                    _keep_words(c, root.id, text, created_at=message_at)
+                # Until it is spent, cancelled or expires: a plan or visual published meanwhile doesn't end it.
+                _link(c, root.id, text, "deferred:plan")
+            elif repeated:
+                c.execute("DELETE FROM visual_person_words WHERE root_id=? AND words=? AND staged=0 AND source IS NULL",
+                          (root.id, _words(text)))
+            else:
+                if scope != "plan":     # a plan ask is in visual_plan_asks
+                    _grant(c, root.id, scope)
+                _link(c, root.id, text, f"grant:{scope}")
+        if not fold_only and not cancelled and own_words and not repeated and scope is None:
             prefetch = intent.prefetch_kinds(text)
             if prefetch and not cli_prompt:
                 messages = intent.recent_words(c, root.id)
+            intent_turn = intent.read_turn(c, db.path, root.id)
     if prefetch:
-        intent_turn = intent.Turn(db.path, root.id, turn)
         if cli_prompt:
             intent.prefetch_from_hook(intent_turn, prefetch)
         else:
@@ -504,16 +587,11 @@ def person_spoke(db: DB, agent: Agent, text: str, *, expires_at: float | None = 
         bus.publish(db, "visual.dismissed", repo_root=ws.repo_root, root_id=root.id,
                     visual=visual_id, rev=rev, visual_rev=rev)
     bus.publish(db, "visual.offer_resolved", repo_root=ws.repo_root, root_id=root.id)
-    if not fold_only and (scope == "plan" or cancelled):
-        from brindle import plans
-
-        if cancelled:
-            if cancels_plan:
-                plans.cancel_draft(db, root.id)
-        else:
-            # The ask opens its plan at once, an empty draft the supervisor fills (or shows the
-            # session's open plan again).
-            plans.begin(db, root.id, asked_at=message_at)
+    if queued:
+        plans.announce_cancelled(db, called_off, queued, True)
+    elif not fold_only and not cancelled and scope == "plan" and not repeated:
+        # The ask opens its plan at once, an empty draft the supervisor fills.
+        plans.begin(db, root.id, asked_at=message_at)
 
 
 def take_turn(c, root: str) -> int:
@@ -741,17 +819,20 @@ def authorize(c, root: str, kind: str, *, supervisor: bool, asked: str | None = 
         if decision:
             return False
     if kind == "plan" and supervisor and visual_id and c.execute(
-            "SELECT 1 FROM plans WHERE id=? AND root_id=? AND state IN ('open','redirected')",
+            "SELECT 1 FROM plans WHERE id=? AND root_id=? AND state IN ('writing','open','redirected')",
             (visual_id, root)).fetchone():
-        # A revision of the supervisor's own open plan is not a new doc: it needs no fresh ask.
-        # It still spends one the person left for it (a Redirect, or asking again).
-        adopt_visual_grants(c, root)
-        if c.execute("UPDATE visual_scoped_grants SET remaining=remaining-1 WHERE root_id=? AND remaining>0 "
-                     "AND scope='plan'", (root,)).rowcount:
-            c.execute("DELETE FROM visual_person_words WHERE root_id=? AND source='grant:plan'", (root,))
+        # The supervisor's own unapproved plan, the empty draft an ask opened included, is not a new
+        # doc: it needs no ask, and leaves any made for another plan alone.
         return True
     consume(c, root, kind)
     return True
+
+
+def _plan_wanted(c, root: str) -> bool:
+    """Whether the person asked for a plan nobody has written yet: an unused ask or grant, or a draft."""
+    return c.execute("SELECT 1 FROM visual_scoped_grants WHERE root_id=:root AND remaining>0 AND scope='plan' UNION ALL "
+                     "SELECT 1 FROM plans WHERE root_id=:root AND state='writing' UNION ALL "
+                     "SELECT 1 FROM visual_plan_asks WHERE root_id=:root AND used=0", {"root": root}).fetchone() is not None
 
 
 def consume(c, root: str, kind: str = "visual") -> None:
@@ -759,8 +840,7 @@ def consume(c, root: str, kind: str = "visual") -> None:
     changed = c.execute("UPDATE visual_scoped_grants SET remaining=remaining-1 WHERE root_id=? AND remaining>0 "
                         "AND scope=?", (root, kind)).rowcount
     if not changed:
-        if kind == "visual" and c.execute("SELECT 1 FROM visual_scoped_grants WHERE root_id=? AND remaining>0 AND scope='plan'",
-                                          (root,)).fetchone():
+        if kind == "visual" and _plan_wanted(c, root):
             raise ServiceError("plan_requested", "the person asked for a plan, not a visual: call propose_plan "
                                "(their request is still unspent)", 409)
         if kind == "plan":

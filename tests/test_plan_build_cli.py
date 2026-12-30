@@ -9,6 +9,7 @@ from brindle import cli, mcp_server, visual_offers
 from brindle.daemon import holds, lifecycle, peer
 from brindle.daemon.app import build_app
 from test_plans import DECISIONS, ONE, PLAN, _shared, git_session, session  # noqa: F401 - fixtures
+from plan_drafts import waiting_draft
 
 TOKEN = "daemon-token"
 UNREAD_PID = 2 ** 30            # no process has it, so the real caller check can't read it
@@ -18,7 +19,7 @@ PERSON_PID = UNREAD_PID + 1     # a person's: what the real check says of this p
 @pytest.fixture
 def draft(db, session):
     visual_offers.person_spoke(db, session[0], "Make a planning doc.")
-    return mcp_server.propose_plan(PLAN, decisions=DECISIONS).split()[2]
+    return mcp_server.propose_plan(PLAN, decisions=DECISIONS, plan_id=waiting_draft(db)).split()[2]
 
 
 @pytest.fixture

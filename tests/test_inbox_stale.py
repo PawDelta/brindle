@@ -100,7 +100,8 @@ def test_opening_a_requested_draft_settles_the_plan_offer(db, repo, monkeypatch,
     assert not plans.open_offer_id(db.get_autopilot("r1").plan_offer)
     assert bus.tail(db, before, kinds=("autopilot.goal",))
     if not offered:
-        plans.cancel_draft(db, "r1")
+        draft = plans.draft_to_cancel(db, "r1")
+        plans.cancel(db, draft["id"], draft["rev"], person=True)
         assert db.open_plan_offer("r1", "Build the service", plans.OFFER_OPEN + "later-offer")
 
 

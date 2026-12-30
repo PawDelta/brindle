@@ -602,6 +602,8 @@ export interface VisualAnswer {
 }
 
 export interface VisualDTO {
+  /* The repo it was published in. */
+  repo?: string | null;
   choices?: { id: string; question: string; options: { id: string; label: string; detail?: string | null }[] }[] | null;
   inline_html?: string | null;
   id: string;
@@ -2988,6 +2990,10 @@ export class DaemonClient {
   async visuals(root: string): Promise<VisualDTO[]> {
     const got = await this.get<VisualDTO[] | { visuals?: VisualDTO[] }>(`${this.sessionPath(root)}/visuals`);
     return Array.isArray(got) ? got : (got.visuals ?? []);
+  }
+
+  linkedVisual(root: string, id: string): Promise<VisualDTO> {
+    return this.get<VisualDTO>(`/visuals/${encodeURIComponent(id)}/linked?session=${encodeURIComponent(root)}`);
   }
 
   /* One revision's page, as the engine serves it: the list leaves pages out. */

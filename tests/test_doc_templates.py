@@ -8,6 +8,7 @@ from brindle import doc_templates, mcp_server, plan_docs, plans, visual_offers
 from brindle.approval_sources import PERSON_IN_APP
 from brindle.service.errors import ServiceError
 from test_plans import session  # noqa: F401 - fixture
+from plan_drafts import waiting_draft
 
 DESIGN = {"id": "design", "name": "Design doc", "default": True, "sections": [
     {"title": "Summary", "kind": "text", "required": True, "hint": "What changes for the user."},
@@ -42,7 +43,7 @@ def _propose(db, boss, markdown="# Presets\n\n## Summary\n\nPresets per org.", p
             visual_offers._grant(c, boss.id, "plan")     # the revision a redirect asks for
     else:
         visual_offers.person_spoke(db, boss, "Make a planning doc.")
-    reply = mcp_server.propose_plan(markdown, plan_id=plan_id)
+    reply = mcp_server.propose_plan(markdown, plan_id=plan_id or waiting_draft(db))
     return reply.split()[2], reply
 
 
@@ -273,7 +274,7 @@ def test_custom_template_keeps_spine_ids_and_a_real_decision_target(db, session,
     option = [{"id": "a", "label": "A"}, {"id": "b", "label": "B"}]
     p = plans.propose(db, boss, "# T\n\n## Context\n\nWhy.\n\n## Audience\n\n## Proposed design\n\nHow.", [
         {"id": "d1", "title": "One", "options": option, "section": "context"},
-        {"id": "d2", "title": "Two", "options": option}])
+        {"id": "d2", "title": "Two", "options": option}], plan_id=waiting_draft(db))
     sections = plan_docs.revision(db, p["id"])["sections"]
     ids = [s["id"] for s in sections]
     assert ids == ["proposed-design", "context", "open-questions"]      # one target, never a duplicate

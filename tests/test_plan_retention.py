@@ -5,6 +5,7 @@ from test_identity_isolation import ACME, OTHER, who  # noqa: F401 - fixture
 from test_plan_library_save import library  # noqa: F401 - fixture
 from test_plan_retention_reader import reader
 from test_plans import session  # noqa: F401 - fixture
+from plan_drafts import waiting_draft
 
 
 def test_workspace_deletion_keeps_written_plans(db, session, tmp_path, who, library, monkeypatch):
@@ -15,7 +16,7 @@ def test_workspace_deletion_keeps_written_plans(db, session, tmp_path, who, libr
     page = visuals.page_path(str(tmp_path), boss.id, other["id"], other["rev"])
     assert page.is_file()
     visual_offers.person_spoke(db, boss, "Make a planning doc.")
-    pid = plans.propose(db, boss, "## Plan\n\nOriginal.")["id"]
+    pid = plans.propose(db, boss, "## Plan\n\nOriginal.", plan_id=waiting_draft(db))["id"]
     plans.propose(db, boss, "## Plan\n\nRevised.", plan_id=pid)
     db.conn.execute("UPDATE plans SET owner=NULL WHERE id=?", (pid,))  # legacy plan without an account binding
     thread = plan_docs.comment(db, pid, 2, {"kind": "section", "section": "s1"}, "Why?")
