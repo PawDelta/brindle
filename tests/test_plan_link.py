@@ -255,6 +255,14 @@ def test_a_never_shared_plan_ships_moves_back_and_a_link_clears_the_mark(db, ses
     assert "draft" in row() and row()["copy_unchecked"]
     saved.clear()
     assert row()["copy_unchecked"]
+    # A sign-in may still show the copy; someone whose plan has no Library has none to ask about.
+    listing = routes_read._own_docs
+    for lifts in ({"sign_in": True}, {}):
+        def no_library(*a, lifts=lifts, **k):
+            raise ServiceError("not_entitled", "no Library", 402, **lifts)
+        monkeypatch.setattr(routes_read, "_own_docs", no_library)
+        assert row().get("copy_unchecked", False) == bool(lifts)
+    monkeypatch.setattr(routes_read, "_own_docs", listing)
     del copy["shared_with"]
     saved.append(copy)
     db.conn.execute("UPDATE plans SET state='approved' WHERE id=?", (pid,))

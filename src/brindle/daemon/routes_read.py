@@ -1786,8 +1786,10 @@ def analysis_docs(db: DB, request: Request) -> Any:
     if drafts:
         # An open plan of this Mac's is one row, opened in its session: its private Library copy isn't a second.
         # That copy may be shared, or be one this list couldn't show: its row makes no shipped mark (`copy_unchecked`).
+        # Someone whose plan has no Library has no copy to ask about, unless signing in may bring it back.
+        no_library = error is not None and error.code == "not_entitled" and not error.extra.get("sign_in")
         for d in drafts:
-            if "private_copy" in d and (d["private_copy"] not in listed or d["private_copy"] in shared_copies):
+            if not no_library and "private_copy" in d and (d["private_copy"] not in listed or d["private_copy"] in shared_copies):
                 d["copy_unchecked"] = True
         private = {d.pop("private_copy") for d in drafts if "private_copy" in d}
         docs = [d for d in docs if d.get("doc_id") not in private]
