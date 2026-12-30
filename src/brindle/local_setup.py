@@ -535,8 +535,8 @@ def setup_runtime(
         return _fallback(model, "Could not download or verify the pinned llama.cpp engine", "engine", e)
     def recheck() -> None:      # the engine install and the lock take time
         try:
-            settings()
             serve._launch_policy(None if repo_root is None else str(repo_root), model, server.profiles)
+            settings()
             current = runtime.selection(model)
         except (OSError, ValueError) as e:
             raise _Withdrawn(str(e), getattr(e, "code", "changed")) from None

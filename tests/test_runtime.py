@@ -121,6 +121,11 @@ def test_model_rejects_wrong_digest_and_recovers(runtime_home, monkeypatch):
     bodies = iter((b"wrong", b"valid"))
     monkeypatch.setattr("urllib.request.urlopen", lambda *a, **kw: Response(next(bodies)))
 
+    def refused():
+        raise LookupError("no longer allowed")
+
+    with pytest.raises(LookupError):
+        runtime.ensure_model(spec.name, check=refused)     # nothing is fetched: both bodies are left
     with pytest.raises(RuntimeError):
         runtime.ensure_model(spec.name)
     assert not list(runtime_home.rglob("*.gguf"))

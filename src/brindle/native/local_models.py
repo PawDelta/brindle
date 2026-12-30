@@ -934,7 +934,7 @@ def start_download(repo_root: str | None, model: str, *, on_change: Callable[[Se
 
     spec = allow()
     return _start("download", spec.name, lambda progress: local_setup.download_model(
-        spec.name, say=lambda line: None, progress=progress), allow, on_change, background)
+        spec.name, say=lambda line: None, progress=progress, check=allow), allow, on_change, background)
 
 
 def _start(kind: str, model: str, run: Callable[[runtime.OnProgress], local_setup.SetupResult],
