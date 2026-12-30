@@ -232,7 +232,9 @@ def _frozen_version(db: DB, doc_id: str, frozen: Any, review: dict | None = None
     held = None if plan_id is None else db.conn.execute(
         "SELECT MAX(v.version) FROM plan_versions v LEFT JOIN plan_shares s ON s.plan_id=v.plan_id"
         " LEFT JOIN plan_share_revs m ON m.plan_id=v.plan_id AND m.doc_id=s.doc_id AND m.local_rev=v.rev"
-        " WHERE v.plan_id=? AND (v.library_rev=? OR m.remote_rev=?)", (plan_id, rev, rev)).fetchone()[0]
+        # Or the share's head: the same local text, frozen as a new revision, which a numbered link doesn't follow.
+        " WHERE v.plan_id=? AND (v.library_rev=? OR m.remote_rev=? OR (s.remote_rev=? AND s.local_rev=v.rev))",
+        (plan_id, rev, rev, rev)).fetchone()[0]
     return {"id": rev, "approvalNumber": number, "localVersion": held, "writers": writers, "signOffs": [s["sub"] for s in sign_offs],
             "optionalSignOffs": [s["sub"] for s in sign_offs if s.get("optional") is True],
             "snapshot": _b64(SharedDoc.new(sections).export_snapshot())}

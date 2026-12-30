@@ -489,6 +489,20 @@ def test_a_version_shared_as_its_document_is_made_opens_offline(db, session, lib
     assert plan_docs.version_dto(db, pid, 1)["sections"][0]["markdown"] == "First"
 
 
+@pytest.mark.variant("the numbered link stays at the old revision, so only the share's head names the freeze")
+def test_a_version_numbered_before_its_freeze_is_the_one_held_here(db, session, library, monkeypatch):
+    from brindle.pro import live_docs
+
+    monkeypatch.setattr(shared_docs, "signed_in", lambda store=None: library.account)
+    pid = new_plan(db, "v_00000000000a", "First")
+    plans.ask_for_approval(db, pid, 1, approval=PERSON_IN_APP, now=NOW)
+    shared_docs.share(db, pid, {"kind": "group", "id": "t_1"}, now=NOW)
+    with db.tx() as c:          # as the sync leaves a freeze of the same text: a new head, the same revision here
+        c.execute("UPDATE plan_shares SET remote_rev=2 WHERE plan_id=?", (pid,))
+
+    assert live_docs._frozen_version(db, shared_docs.link(db, pid)["doc_id"], 2)["localVersion"] == 1
+
+
 @pytest.mark.parametrize("last_save,reask", [
     pytest.param("answered", True, marks=pytest.mark.variant("the new number is higher, so nothing looked withdrawn")),
     pytest.param("lost", True, marks=pytest.mark.variant("the Library's number was never recorded here")),
