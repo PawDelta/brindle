@@ -1685,15 +1685,15 @@ describe("App", () => {
     expect(screen.queryByRole("region", { name: "Inbox" })).toBeNull();
     expect(within(screen.getByRole("list", { name: "Channels" })).getByRole("button", { name: /general/ }).getAttribute("aria-current")).toBeTruthy();
 
-    // Chat switched off for the team: its list only says so, beside the session and never beside the Inbox.
+    // Chat switched off for the team while the conversation was open.
     act(() => store.dispatch({ type: "chat_state", state: { on: false, why_off: "chat_off", org: "org_a", was_on: true, conversations: [] } }));
+    expect((await screen.findByTestId("channel-view")).getAttribute("data-state")).toBe("off");
     for (const over of [null, /^Library/]) {
       fireEvent.click(link(/^Inbox/));
       await screen.findByRole("region", { name: "Inbox" });
       if (over) fireEvent.click(link(over));
       fireEvent.click(link(/^Chat/));
-      await screen.findByRole("region", { name: "Session" });
-      expect(within(panel).getByTestId("chat-off")).toBeTruthy();
+      await screen.findByRole("region", { name: "Channels" });
       expect(screen.queryByRole("region", { name: "Inbox" })).toBeNull();
     }
   });
