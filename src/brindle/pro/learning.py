@@ -38,8 +38,12 @@ older one nothing at all; at that level a merge also carries ``handovers``
 and ``handed_from`` (the profile it took over from). To such a server a
 suggest also carries the routing goal's ``weights`` ({cost, speed,
 first_try}, after the org clamp; see :mod:`brindle.routing_goal`) when one is
-set, else ``BALANCED_WEIGHTS``. Never task text,
-file paths, repo paths, branch names, provider or model.
+set, else ``BALANCED_WEIGHTS``. At ``"signals": 3`` or higher, records can
+include the run's provider and model, and suggestions can describe each
+candidate's provider and model. Model IDs must be public IDs known to the
+catalog and fit the wire format. Unrecognized IDs are sent as "other" and
+missing model IDs are omitted.
+Task text, file paths, repo paths and branch names stay on the machine.
 
 ``repo_key`` and ``agent_ref`` are HMACs under the active org's learning key
 over the repo's identity (root commit, else normalized origin URL) and the
@@ -81,6 +85,8 @@ EVENTS = ("reported", "review", "escalated", "merged", "removed_unmerged", "verd
           "interrupted")
 PROFILE_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$")   # dots: dev.gpt-sol, review.gpt.low
 MAX_CANDIDATES = 16
+PROVIDER_RE = re.compile(r"^[a-z0-9_-]{1,32}$")
+MODEL_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.:-]{0,63}$")
 
 TERMINAL = ("merged", "removed_unmerged", "verdict", "no_verdict", "interrupted")
 WORKER_TERMINAL = ("merged", "removed_unmerged")
@@ -90,7 +96,7 @@ RECORD_KEYS = frozenset({"org_id", "key_id", "repo_key", "agent_ref", "profile",
                          "wall_seconds", "baseline_profile", "learned", "cost_rank",
                          "baseline_cost_rank", "parts", "files_declared", "cost_usd",
                          "review_cost_usd", "queue_seconds", "idle_seconds", "failure",
-                         "stalled", "cause", "handovers", "handed_from"})
+                         "stalled", "cause", "handovers", "handed_from", "provider", "model"})
 # Sent only to a server that said (``"signals": 1`` or more in a 200 reply) it
 # takes them: an older one rejects unknown keys.
 SIGNAL_KEYS = frozenset({"parts", "files_declared", "cost_usd", "review_cost_usd", "queue_seconds",
@@ -100,6 +106,7 @@ SIGNALS_VERSION = 1
 # or more; an older one hears nothing of a provider stop.
 STOP_KEYS = frozenset({"cause", "handovers", "handed_from"})
 STOP_SIGNALS = 2
+MODEL_SIGNALS = 3
 CAUSES = ("limit", "rate_limited", "signed_out", "provider_error", "not_installed")
 GOAL_KEYS = ("cost", "speed", "first_try")     # suggest's ``weights``, in TaskInfo.weights' order
 BALANCED_WEIGHTS = (0.45, 0.25, 0.30)          # what learning aims for when no routing goal is set
@@ -198,6 +205,24 @@ def ticket_size(task: TaskInfo) -> dict[str, int]:
     return {"parts": count_parts(task.task), "files_declared": _count(len(task.files), 50)}
 
 
+def _model_signal(provider: str | None, model: str | None) -> dict[str, str]:
+    from brindle import model_catalog
+    from brindle.providers import PROVIDERS
+
+    if (not isinstance(provider, str) or not PROVIDER_RE.fullmatch(provider)
+            or provider not in PROVIDERS):
+        return {}
+    if not isinstance(model, str) or not model:
+        return {"provider": provider}
+    with model_catalog.one_list():
+        # Only the canonical catalog key goes on the wire, including for
+        # aliases, dated IDs and models launched with an effort suffix.
+        public = model_catalog.normalize(model)
+        if public not in model_catalog.CATALOG or not MODEL_RE.fullmatch(public):
+            public = "other"
+    return {"provider": provider, "model": public}
+
+
 def record_payload(key: OrgKey, identity: str, task: TaskInfo, outcome: Outcome,
                    review_rounds: int = 0, escalations: int = 0, decision=None,
                    cost=None, signals: int = 0) -> dict | None:
@@ -208,7 +233,8 @@ def record_payload(key: OrgKey, identity: str, task: TaskInfo, outcome: Outcome,
     add the four coarse savings fields; without either they are omitted.
     ``signals`` is the level the server said it takes: ``SIGNAL_KEYS`` go
     from ``SIGNALS_VERSION``, an "interrupted" event and ``STOP_KEYS`` from
-    ``STOP_SIGNALS`` (below it an "interrupted" event is sent as nothing)."""
+    ``STOP_SIGNALS`` (below it an "interrupted" event is sent as nothing),
+    and provider/model from ``MODEL_SIGNALS``."""
     # TaskInfo.agent stays local until the server advertises support for it.
     # Build an explicit payload: older servers reject unknown keys.
     level = int(signals)
@@ -221,6 +247,8 @@ def record_payload(key: OrgKey, identity: str, task: TaskInfo, outcome: Outcome,
     if body is not None and level < STOP_SIGNALS:
         for k in STOP_KEYS:
             body.pop(k, None)
+    if body is not None and level >= MODEL_SIGNALS:
+        body.update(_model_signal(task.provider, task.model))
     return body
 
 
@@ -297,11 +325,12 @@ def _record_body(key: OrgKey, identity: str, task: TaskInfo, outcome: Outcome,
 
 
 def suggest_payload(key: OrgKey, identity: str, task: TaskInfo, candidates: list[str],
-                    cost=None, default: str | None = None, signals: bool = False) -> dict | None:
+                    cost=None, default: str | None = None, signals: int = 0) -> dict | None:
     """The exact body of ``POST /learning/suggest``, or None to send nothing.
     ``default`` is the profile brindle would use without learning (the first
     candidate when not given). The ticket-size counts and the routing goal's
-    ``weights`` (``BALANCED_WEIGHTS`` when none is set) go only with ``signals``."""
+    ``weights`` (``BALANCED_WEIGHTS`` when none is set) go from ``SIGNALS_VERSION``,
+    and candidate models from ``MODEL_SIGNALS``."""
     if not candidates or len(candidates) > MAX_CANDIDATES or len(set(candidates)) != len(candidates):
         return None
     if not all(isinstance(c, str) and PROFILE_RE.match(c) for c in candidates):
@@ -312,10 +341,24 @@ def suggest_payload(key: OrgKey, identity: str, task: TaskInfo, candidates: list
     body = {"org_id": key.org_id, "key_id": key.key_id,
             "repo_key": key.repo_key(identity), "weight": _weight(task),
             "features": one_hot(task), "candidates": list(candidates), "default": default}
-    if signals:
+    if signals >= SIGNALS_VERSION:
         body.update(ticket_size(task))
         weights = BALANCED_WEIGHTS if task.weights is None else task.weights
         body["weights"] = dict(zip(GOAL_KEYS, (round(float(w), 4) for w in weights)))
+    if signals >= MODEL_SIGNALS:
+        from brindle.profiles import load_profile
+
+        models = {}
+        for c in candidates:
+            try:
+                profile = load_profile(c, task.repo_root)
+            except Exception:  # noqa: BLE001 - omit metadata for an unreadable profile
+                continue
+            model = _model_signal(profile.provider, profile.model)
+            if "model" in model:
+                models[c] = model
+        if models:
+            body["models"] = models
     if cost is not None:
         costs = {}
         for c in candidates:
