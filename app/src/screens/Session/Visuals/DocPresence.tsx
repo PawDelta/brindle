@@ -35,7 +35,7 @@ function readFrozenTexts(encoded: string): Map<string, string> | null {
   }
 }
 
-export function DocPresence({ client, visual, isAuthor, name, onState, onCapability, onText, refreshes = 0, mode = "editing", stripHost, reviewers = [], onHistory, onNewDraft, asBuilt, approvalNumber }: {
+export function DocPresence({ client, visual, isAuthor, name, onState, onCapability, onText, refreshes = 0, mode = "editing", stripHost, reviewers = [], onHistory, onNewDraft, asBuilt, localDraft }: {
   client: LiveClient; visual: string; isAuthor: boolean; name: string;
   onState?(review: LiveReviewState | null): void;
   onCapability?(capability: LiveCapability): void;
@@ -50,8 +50,8 @@ export function DocPresence({ client, visual, isAuthor, name, onState, onCapabil
   reviewers?: string[];
   /* The plan's version was updated to match the code: its frozen text waits for no approval. */
   asBuilt?: boolean;
-  /* The desktop author's approval label, when the plan reader owns the version picker. */
-  approvalNumber?: number | null;
+  /* A new local draft can arrive before the live channel drops the last freeze. */
+  localDraft?: boolean;
   /* Show what the frozen version changed (the reader's History tab). */
   onHistory?(): void;
   /* The plan's author on this machine: start a new draft from the frozen version through the plan
@@ -174,11 +174,9 @@ export function DocPresence({ client, visual, isAuthor, name, onState, onCapabil
   // Who is here, by first name: "You, Dana and Maya".
   const here = ["You", ...new Set(peers.map((p) => personName(p.name).split(" ")[0]))];
   // A lock whose version hasn't come in yet reads as an empty one.
-  const lockedVersion = state?.version
-    ? { ...state.version, approvalNumber: approvalNumber === undefined ? state.version.approvalNumber : approvalNumber }
-    : { id: 0, writers: [], signOffs: [], snapshot: "" };
+  const lockedVersion = state?.version ?? { id: 0, writers: [], signOffs: [], snapshot: "" };
   const strip = state?.lock === "sign_off"
-    ? <LockStrip version={lockedVersion} localDraft={approvalNumber === null} author={author} writers={lockedVersion.writers} isAuthor={isAuthor} connected={connected} refused={refused} onReopen={reopen} onNewDraft={newDraft} onHistory={onHistory} asBuilt={asBuilt} />
+    ? <LockStrip version={lockedVersion} localDraft={localDraft} author={author} writers={lockedVersion.writers} isAuthor={isAuthor} connected={connected} refused={refused} onReopen={reopen} onNewDraft={newDraft} onHistory={onHistory} asBuilt={asBuilt} />
     : state?.lock === "author_offline"
       ? <OfflineStrip author={author} />
       : mode === "editing" || isAuthor || refused
