@@ -267,6 +267,10 @@ def _row(db: DB, plan_id: str, *, check_kept_owner: bool = False) -> dict:
         row = db.conn.execute("SELECT * FROM plans WHERE id=?", (plan_id,)).fetchone()
     if row is None:
         raise ServiceError("not_found", "no such plan", 404)
+    return _read_plan_row(db, row, check_kept_owner=check_kept_owner)
+
+
+def _read_plan_row(db: DB, row: Row, *, check_kept_owner: bool = False) -> dict:
     p = dict(row)
     # Older sessions may have closed before plans were closed with them. Present those
     # documents as closed too, without rewriting their contents or shared copies.
@@ -540,9 +544,9 @@ def restore_closed_after_failed_resume(db: DB, receipt: tuple[str, str, int, flo
 
 def open_plan(db: DB, root_id: str) -> dict | None:
     """Session ``root_id``'s plan the person hasn't approved yet, if any."""
-    row = db.conn.execute(f"SELECT id FROM plans WHERE root_id=? AND state IN ({','.join('?' * len(HOLDING))}) "
+    row = db.conn.execute(f"SELECT * FROM plans WHERE root_id=? AND state IN ({','.join('?' * len(HOLDING))}) "
                           "ORDER BY created_at LIMIT 1", (root_id, *HOLDING)).fetchone()
-    plan = _row(db, row["id"]) if row else None
+    plan = _read_plan_row(db, row) if row else None
     return plan if plan and plan["state"] in HOLDING else None
 
 
@@ -996,7 +1000,7 @@ def to_dto(db: DB, p: dict) -> dict:
     from brindle.service.dto import PlanDTO
 
     root = p["root_id"]
-    queued = _queued(db, root, holding(db, root)) if p["state"] in HOLDING else 0
+    queued = holding_count(db, root, p["id"]) if p["state"] in HOLDING or p["state"] == "approved" else 0
     paused = pause_notice(db, root)
     share = sharing(db, p)
     return PlanDTO(id=p["id"], session=p["root_id"], title=p["visual"]["title"], rev=p["rev"],

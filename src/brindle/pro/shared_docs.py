@@ -2633,6 +2633,12 @@ def _carry_over(db: DB, p: dict, share_: dict, view: dict, replica: DraftReplica
     return int(claimed)
 
 
+class _UnreadableSnapshot(RuntimeError):
+    """The draft read failed before this attempt could send a change."""
+
+    unsent = True
+
+
 def _take_snapshot(db: DB, doc_id: str, got: dict) -> bool:
     """Bring this machine's replica up to the live draft the Library answered with (``got``, GET
     /design/draft's), making the first one from it: a draft's first state is the server's, so its
@@ -2642,7 +2648,7 @@ def _take_snapshot(db: DB, doc_id: str, got: dict) -> bool:
     try:
         return live_docs.refresh_draft(db, doc_id, base64.b64decode(got["snapshot"], validate=True))
     except (KeyError, TypeError, binascii.Error, CrdtError) as e:
-        raise RuntimeError("the Library's live draft can't be read here") from e
+        raise _UnreadableSnapshot("the Library's live draft can't be read here") from e
 
 
 def _draft(db: DB, p: dict, share_: dict, view: dict, client, store) -> tuple[DraftReplica | None, bool]:

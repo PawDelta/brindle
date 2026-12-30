@@ -2517,6 +2517,8 @@ def test_an_accept_whose_library_reply_was_lost_is_finished_once_with_its_note(
     try:
         assert plan_revision_requests.current(after, "boss")["state"] == "accepting"
         assert plans.holding(after, "boss")["id"] == pid and messages(after)[told:] == []
+        asyncio.run(mcp_server.assign("developer", "build it", **work(after)))
+        assert plans.to_dto(after, plans.get(after, pid))["queued"] == 1
         with pytest.raises(ServiceError) as declined:
             answer(after, False)
         with pytest.raises(ServiceError) as unguarded:
@@ -2586,6 +2588,7 @@ def _answered_again(db, pid, asked):
 
 
 @pytest.mark.parametrize("stopped", [
+    pytest.param("unreadable", marks=pytest.mark.variant("a corrupt snapshot before opening must release queued work")),
     pytest.param("signed-out", marks=pytest.mark.variant("nothing was sent, yet the build stayed held with no way out")),
     pytest.param("document-gone", marks=pytest.mark.variant("a deleted document was waited on for good after a lost reply")),
     pytest.param("team-ended", marks=pytest.mark.variant(
@@ -2600,6 +2603,8 @@ def test_an_accept_the_library_can_no_longer_answer_never_leaves_the_build_held(
     with monkeypatch.context() as cut:
         if stopped == "signed-out":
             _no_sign_in(db, pid, backend, store)
+        elif stopped == "unreadable":
+            cut.setitem(backend.routes, f"GET {DESIGN}/draft", lambda f, h: (200, {"snapshot": "!"}))
         else:
             _lose_reply(backend, cut, f"POST {DESIGN}/draft")
         with pytest.raises(ServiceError) as refused:
@@ -2607,6 +2612,8 @@ def test_an_accept_the_library_can_no_longer_answer_never_leaves_the_build_held(
                                            approval=PERSON_IN_APP)
     assert refused.value.code == "library_refused"
 
+    if stopped == "unreadable":
+        return _answered_again(db, pid, asked)
     if stopped == "signed-out":
         assert len(backend.calls) == calls
         return _answered_again(db, pid, asked)

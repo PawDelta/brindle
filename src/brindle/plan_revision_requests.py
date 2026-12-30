@@ -160,7 +160,10 @@ def request(db: DB, caller: Agent | None, plan_id: str, version: Any, rev: Any, 
             raise ServiceError("stale", f"version {latest['version']} (r{p['rev']}) is building now; read the plan "
                                "again", 409, rev=p["rev"])
         expired = _expire(c, plan_id)
-        if _counting(c, "r.plan_id=?", plan_id) is not None:
+        previous = _counting(c, "r.plan_id=?", plan_id)
+        if previous is not None:
+            if previous["state"] == ACCEPTING:
+                raise ServiceError("already_requested", "the person accepted your request. Feedback is on its way.", 409)
             raise ServiceError("already_requested", "the person hasn't answered your last request to revise this "
                                "plan yet", 409)
         c.execute("INSERT INTO plan_revision_requests (id, plan_id, root_id, version, rev, reason, state, created_at,"
