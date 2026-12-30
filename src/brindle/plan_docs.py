@@ -379,15 +379,17 @@ def draft(db: DB, p: dict):
     """The live draft replica plan ``p`` is edited in, or None: only a shared
     plan whose Library document has a draft this machine holds, while its
     Team plan hasn't ended (a lapsed plan is a personal doc again), and only
-    once its current revision is the Library's, which the draft continues
-    (revisions made here before are carried over by shared_docs._carry_over)."""
+    while its current revision is the Library's or an unwritten draft opened
+    on it (local edits made before sync are carried over by shared_docs._carry_over)."""
     from brindle import plan_drafts
     from brindle.pro import shared_docs
 
     row = db.conn.execute("SELECT * FROM plan_shares WHERE plan_id=? AND doc_id IS NOT NULL",
                           (p["id"],)).fetchone()
-    if row is None or row["local_rev"] != p["rev"] or shared_docs.lapse_stands(row, p) or not db.conn.execute(
+    if row is None or shared_docs.lapse_stands(row, p) or not db.conn.execute(
             "SELECT 1 FROM plan_drafts WHERE doc_id=?", (row["doc_id"],)).fetchone():
+        return None
+    if row["local_rev"] != p["rev"] and not shared_docs._unwritten_draft(db, p, row):
         return None
     review = json.loads(row["review"] or "{}")
     # A confirmed closure archives the replica. Its text no longer overlays revision reads.

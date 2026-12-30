@@ -267,6 +267,10 @@ def _row(db: DB, plan_id: str, *, check_kept_owner: bool = False) -> dict:
         row = db.conn.execute("SELECT * FROM plans WHERE id=?", (plan_id,)).fetchone()
     if row is None:
         raise ServiceError("not_found", "no such plan", 404)
+    return _read_plan_row(db, row, check_kept_owner=check_kept_owner)
+
+
+def _read_plan_row(db: DB, row: Row, *, check_kept_owner: bool = False) -> dict:
     p = dict(row)
     # Older sessions may have closed before plans were closed with them. Present those
     # documents as closed too, without rewriting their contents or shared copies.
@@ -540,9 +544,9 @@ def restore_closed_after_failed_resume(db: DB, receipt: tuple[str, str, int, flo
 
 def open_plan(db: DB, root_id: str) -> dict | None:
     """Session ``root_id``'s plan the person hasn't approved yet, if any."""
-    row = db.conn.execute(f"SELECT id FROM plans WHERE root_id=? AND state IN ({','.join('?' * len(HOLDING))}) "
+    row = db.conn.execute(f"SELECT * FROM plans WHERE root_id=? AND state IN ({','.join('?' * len(HOLDING))}) "
                           "ORDER BY created_at LIMIT 1", (root_id, *HOLDING)).fetchone()
-    plan = _row(db, row["id"]) if row else None
+    plan = _read_plan_row(db, row) if row else None
     return plan if plan and plan["state"] in HOLDING else None
 
 
@@ -936,11 +940,16 @@ def holding(db: DB, root_id: str) -> dict | None:
     approval source (brindle.approval_sources) releases it, never because
     nobody can answer right now. A plan shared for review is held the same
     way; only the approval checks the sign-offs with the Library and closes
-    the review."""
+    the review. A building plan holds its work too once the person accepts
+    revising it, before its draft is known to be open."""
+    from brindle import plan_revision_requests
+
     if not root_id:
         return None
     enabled = visuals.enabled()
-    plan = open_plan(db, root_id) if enabled else None
+    # The accepted request first: once its draft opens, the plan itself is open.
+    revising = plan_revision_requests.unopened(db.conn, root_id=root_id) if enabled else None
+    plan = (open_plan(db, root_id) or (_row(db, revising) if revising else None)) if enabled else None
     # Read the delivery hold after the open plan. If approval committed while
     # reading the plan, the same transaction published its hold.
     if _approval_reply_held(db, root_id):
@@ -1011,7 +1020,7 @@ def to_dto(db: DB, p: dict) -> dict:
     from brindle.service.dto import PlanDTO
 
     root = p["root_id"]
-    queued = _queued(db, root, holding(db, root)) if p["state"] in HOLDING else 0
+    queued = holding_count(db, root, p["id"]) if p["state"] in HOLDING or p["state"] == "approved" else 0
     paused = pause_notice(db, root)
     share = sharing(db, p)
     return PlanDTO(id=p["id"], session=p["root_id"], title=p["visual"]["title"], rev=p["rev"],
@@ -1568,6 +1577,9 @@ def propose(db: DB, caller: Agent | None, markdown: str, decisions: Any = None, 
         if current["state"] == CLOSED:
             raise ServiceError("closed", "that plan closed with its session; propose a new plan instead", 409)
         if current["state"] not in HOLDING:
+            if current["state"] == "approved" and phase(db, plan_id) == P_BUILDING:
+                raise ServiceError("approved", "this version is building. Use request_plan_revision to ask "
+                                   "the person to open a draft for changes.", 409)
             raise ServiceError("approved", "that plan is approved; propose a new plan instead", 409)
     replaced = plan_docs.revision(db, plan_id) if plan_id else None
     previous = {s["id"]: s for s in replaced["sections"]} if replaced else {}
@@ -1990,9 +2002,9 @@ def _verdict_header(plan_id: str, approved: bool) -> str:
 
 def _message(p: dict, approved: bool, picks: dict, comments: list[dict], note: str | None, titles: dict,
              doc: list[str] = (), files: list[str] = (), drafting: bool = False, answers: dict | None = None,
-             teammates: dict[str, str] | None = None) -> str:
+             teammates: dict[str, str] | None = None, opening: list[str] = ()) -> str:
     header = f"{_verdict_header(p['id'], approved)}(r{p['rev']})."
-    lines = [header, *_pick_lines(p, picks, answers or {}, teammates or {})]
+    lines = [header, *opening, *_pick_lines(p, picks, answers or {}, teammates or {})]
     for c in comments:
         # A comment sent before can be on a section removed since: its id still says which.
         lines.append(f"On \"{titles.get(c['section'], c['section'])}\": {c['text']}")
@@ -2304,7 +2316,15 @@ def decide(db: DB, plan_id: str, rev: Any, approved: bool, picks: Any = None, co
     that answer left it (:func:`caught_up`): on a live doc, ``version`` (the
     frozen version on screen) approves the revision it came in as. A plan sent back before
     that nobody revised since (:func:`_unanswered`) keeps that feedback beside this verdict's."""
-    from brindle import agents, approval_sources, inbox_team, plan_answers, plan_docs, plan_followup
+    from brindle import (
+        agents,
+        approval_sources,
+        inbox_team,
+        plan_answers,
+        plan_docs,
+        plan_followup,
+        plan_revision_requests,
+    )
 
     visuals.require_enabled()
     if not isinstance(approval, approval_sources.Approval):
@@ -2387,6 +2407,8 @@ def decide(db: DB, plan_id: str, rev: Any, approved: bool, picks: Any = None, co
     drafting = not approved and plan_docs.draft(db, p) is not None
     held_for_signoffs = False
     earlier = None          # what it was sent back with before, still to be acted on
+    accepted: list[str] = []        # what the message says of the builder's own request to revise, if this answers it
+    own_note = note         # this verdict's own, without what an earlier one said
     approves = None         # the version this approval approves
     with plan_docs.revision_guard(db, p["id"]), db.tx() as c:
         if approved:
@@ -2451,6 +2473,8 @@ def decide(db: DB, plan_id: str, rev: Any, approved: bool, picks: Any = None, co
                 "UPDATE plans SET state=?, decision=?, updated_at=? WHERE id=? AND rev=? AND state='open'"
                 " AND NOT EXISTS (SELECT 1 FROM plan_versions WHERE plan_id=? AND rev=? AND state<>?)",
                 (state, record, at, p["id"], rev, p["id"], rev, V_ASKING)).rowcount == 1
+            if claimed:
+                accepted = plan_revision_requests.finish(c, p["id"], own_note)
         if claimed:
             # Comments don't advance the revision. Read them under the same write lock
             # that marks them sent and queues the supervisor's message.
@@ -2473,7 +2497,8 @@ def decide(db: DB, plan_id: str, rev: Any, approved: bool, picks: Any = None, co
                     refs = ", ".join(f"#{row['thread']}" for row in questions)
                     doc.append(f"Questions on {refs} are handled separately. Ask what to change if unclear.")
             text = _message(p, approved, picks, comments, note, titles, doc, [f["ref"] for f in files],
-                            drafting=drafting, answers=own, teammates=plan_docs.teammate_names(db, p["id"]))
+                            drafting=drafting, answers=own, teammates=plan_docs.teammate_names(db, p["id"]),
+                            opening=accepted)
             plan_docs.record_event(c, p["id"], f"verdict:{rev}", "sign_off" if approved else "changes",
                                    plan_docs.PERSON, at, rev=rev)
             plan_docs.mark_sent(c, threads, rev)
@@ -2506,6 +2531,8 @@ def decide(db: DB, plan_id: str, rev: Any, approved: bool, picks: Any = None, co
                     exc_info=True)
     bus.publish(db, "visual.answered", repo_root=p["visual"]["repo_root"], root_id=p["root_id"], visual=p["id"],
                 rev=rev, visual_rev=card_rev, option=state)
+    if accepted:
+        plan_revision_requests.finished(db, p["id"])
     if approved:
         # A plan has one Library entry: a shared plan's is its document, and so is an unshared one's
         # with the Library on brindle's servers, where the next pass saves the approved version to it.
@@ -3247,15 +3274,18 @@ def _mark_building(db: DB, c, p: dict, v: dict, at: float, *, sender_id: str | N
 
 
 def start_draft(db: DB, plan_id: str, *, author: str, rev: Any = None, on_screen_version: Any = NOT_SAID,
-                now: float | None = None) -> dict:
+                now: float | None = None, preserve_signoffs: bool = False) -> dict:
     """Open a new draft on the plan, from its latest version's text (an edit, a supervisor
     revision or a restore on a frozen version starts one). If that version is building,
     pause it (``paused``): its queued plan work waits, running workers are left running,
     and the person is told three ways (pause_notice). Returns ``{"draft_rev", "paused"}``.
     A draft already open (another window started one) is that draft: it is returned, never
     replaced by a second one. A caller that sends ``rev`` or ``on_screen_version``, what is
-    on its screen, is refused (``stale``) once the plan has moved past it."""
-    from brindle import plan_as_built, plan_docs
+    on its screen, is refused (``stale``) once the plan has moved past it.
+    An accepted request to revise the plan whose draft wasn't open yet takes this one,
+    whoever starts it (plan_revision_requests.opened). ``preserve_signoffs``, which one still waiting
+    for its draft also sets: see _library_draft."""
+    from brindle import plan_as_built, plan_docs, plan_revision_requests
 
     if author not in (plan_docs.PERSON, plan_docs.SUPERVISOR):
         raise ServiceError("invalid", "a draft is started by the person or the supervisor", 400)
@@ -3268,7 +3298,11 @@ def start_draft(db: DB, plan_id: str, *, author: str, rev: Any = None, on_screen
         _check_on_screen(p, rev)
         _check_version_on_screen(db.conn, p, on_screen_version)     # before the sync, which can record a freeze
         if not _draft_open(p, db.latest_plan_version(p["id"])) and p["state"] in ("open", "redirected", "approved"):
-            _library_draft(db, p, at)   # before anything here: refused or unreachable, no draft is started
+            # Before anything here: refused or unreachable, no draft is started.
+            # Whoever opens it, an accepted request still waiting for its draft takes this one
+            # (plan_revision_requests.opened), so its terms hold here too.
+            _library_draft(db, p, at, preserve_signoffs=preserve_signoffs
+                           or plan_revision_requests.unopened(db.conn, plan_id=p["id"]) is not None)
     with plan_docs.revision_guard(db, p["id"]), db.tx() as c:
         # Read again under the write lock: a draft started meanwhile is the one to keep.
         p = _row(db, p["id"])
@@ -3283,6 +3317,7 @@ def start_draft(db: DB, plan_id: str, *, author: str, rev: Any = None, on_screen
         paused = latest["state"] == V_BUILDING
         plan_docs.keep(c, plan_docs.revision(db, p["id"]))     # the version's own text, which the draft starts from
         rev = db.next_plan_rev(c, p["id"])
+        plan_revision_requests.opened(c, p["id"], rev)      # judged on the plan as it still is
         # The draft is the plans row's next revision, holding the version's text; it is stored as
         # a revision of its own (plan_docs.revision reads who opened it here) when it is first changed.
         plan_docs.record_event(c, p["id"], f"{plan_docs.DRAFT}:{rev}", plan_docs.DRAFT, author, at, rev=rev,
@@ -3321,14 +3356,34 @@ def _check_version_on_screen(c, p: dict, on_screen_version: Any) -> None:
         raise ServiceError("stale", "the plan's version has changed; read it again", 409, rev=p["rev"])
 
 
-def _library_draft(db: DB, p: dict, at: float) -> None:
+def _library_draft(db: DB, p: dict, at: float, *, preserve_signoffs: bool = False) -> None:
     """A shared plan's side of a new draft: the Library's live draft, frozen while its latest
     version is out for sign-off, opens for editing again (shared_docs.open_draft: a newer Library
     keeps the version and its sign-offs; an older one reopens it, as before). A failed call is
-    unknown, so nothing is started."""
-    from brindle.pro import shared_docs
+    unknown, so nothing is started. ``preserve_signoffs`` (an accepted request to revise, which the
+    daemon may finish later): an older Library is refused (``draft_unsupported``), and only the
+    account that shared the plan, by the one sign-in read here, opens it."""
+    from brindle.pro import analysis_docs, shared_docs
 
-    _in_library("open a new draft of this plan", lambda: shared_docs.open_draft(db, p["id"], now=at))
+    def opening() -> None:
+        client = store = None
+        share = shared_docs.link(db, p["id"]) if preserve_signoffs else None
+        if share is not None and share["doc_id"] is not None and not shared_docs.lapse_stands(share, p):
+            client, store = analysis_docs._session()
+            try:
+                ent = shared_docs._require_team(store)
+            except analysis_docs.NotEntitled:
+                # As a sync does: once the server confirms that Team has ended, this is a personal doc.
+                if shared_docs._note_ended(db, p, shared_docs._issued(client, store)):
+                    return
+                raise
+            try:
+                shared_docs._own(share, ent)
+            except RuntimeError as e:
+                raise ServiceError("not_sharer", str(e), 409) from e
+        shared_docs.open_draft(db, p["id"], client=client, store=store, now=at, preserve_signoffs=preserve_signoffs)
+
+    _in_library("open a new draft of this plan", opening)
 
 
 def _in_library(couldnt: str, call: Callable[[], Any]) -> Any:

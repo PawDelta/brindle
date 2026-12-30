@@ -10,12 +10,12 @@ from brindle.daemon import routes_read
 @pytest.fixture
 def pane_server(monkeypatch):
     server = f"{tmux.current_server()}-cache"
-    state = SimpleNamespace(now=100.0, reads=0, panes="$1\t%1\t0\t\t",
+    state = SimpleNamespace(now=100.0, reads=0, panes="@1\t%1\t0\t\t\t\t\t",
                             server=server, other=f"{server}-other")
 
     def read(argv, **kwargs):
         state.reads += 1
-        output = "$2\t%2\t0\t\t" if state.other in argv else state.panes
+        output = "@2\t%2\t0\t\t\t\t\t" if state.other in argv else state.panes
         return CompletedProcess(argv, 0, output, "")
 
     def close(argv, **kwargs):
@@ -35,23 +35,23 @@ def pane_server(monkeypatch):
 
 
 def test_pane_snapshot_expires_and_a_window_close_invalidates_it(pane_server):
-    assert watch.TmuxLook().take(pane_server.now) == {"$1": True, "%1": True}
-    assert watch.TmuxLook().take(pane_server.now) == {"$1": True, "%1": True}
+    assert watch.TmuxLook().take(pane_server.now) == {"@1": True, "%1": True}
+    assert watch.TmuxLook().take(pane_server.now) == {"@1": True, "%1": True}
     assert pane_server.reads == 1
 
-    assert tmux.shared_panes(pane_server.other) == {"$2": True, "%2": True}
-    assert tmux.shared_panes(pane_server.server) == {"$1": True, "%1": True}
+    assert tmux.shared_panes(pane_server.other) == {"@2": True, "%2": True}
+    assert tmux.shared_panes(pane_server.server) == {"@1": True, "%1": True}
     assert pane_server.reads == 2
 
-    pane_server.panes = "$1\t%1\t1\t0\t"
-    assert tmux.list_panes() == {"$1": False, "%1": False}
+    pane_server.panes = "@1\t%1\t1\t0\t\t\t\t"
+    assert tmux.list_panes() == {"@1": False, "%1": False}
     assert pane_server.reads == 3
 
     pane_server.now += 1.1
-    assert watch.TmuxLook().take(pane_server.now) == {"$1": False, "%1": False}
+    assert watch.TmuxLook().take(pane_server.now) == {"@1": False, "%1": False}
     assert pane_server.reads == 4
 
-    tmux.kill_window("$1")
+    tmux.kill_window("@1")
     assert watch.TmuxLook().take(pane_server.now) == {}
     assert watch.TmuxLook().take(pane_server.now) == {}
     assert pane_server.reads == 5
