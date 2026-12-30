@@ -478,6 +478,7 @@ def test_a_policy_change_stops_a_queued_setup_or_download(repo, machine, monkeyp
         assert (local_models.setup_job().code, ran) == ("policy", [])
 
 
+@pytest.mark.variant("Regression: a download that waited for its lock fetched a model no longer allowed")
 def test_a_download_asks_again_once_it_may_fetch(repo, machine, monkeypatch):
     """The wait for the download lock can be long: permission is taken away during it."""
     offer = local_models.runtime_status(str(repo)).offer
