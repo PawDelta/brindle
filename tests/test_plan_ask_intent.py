@@ -667,6 +667,16 @@ def test_a_proposal_names_the_ask_it_answers(db, session, monkeypatch):
     assert billing in str(refused.value) and plans.get(db, billing)["rev"] == 0
 
 
+@pytest.mark.variant("a qualified ask the app didn't vouch for was never kept for the classifier to read")
+def test_an_unvouched_qualified_ask_reaches_the_classifier(db, session, monkeypatch):
+    monkeypatch.setattr(intent, "prefetch", lambda *args: [])
+    monkeypatch.setattr(intent, "_ask", lambda prompt, budget: "1")
+    say(db, session, "Make a planning doc.")
+    visual_offers.person_spoke(db, session, "Make a planning doc for search.")     # native or web chat
+    mcp_server.propose_plan("# Search\n\n## Goal\n\nFind things.", plan_id="new")
+    assert len(plans.open_plans(db, "boss")) == 2
+
+
 @pytest.mark.variant("another plan published first ended a waiting ask the classifier still had to read")
 def test_a_qualified_ask_outlives_another_plans_draft(db, session, monkeypatch):
     monkeypatch.setattr(intent, "prefetch", lambda *args: [])

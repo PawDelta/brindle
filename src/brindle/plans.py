@@ -1481,8 +1481,10 @@ def propose(db: DB, caller: Agent | None, markdown: str, decisions: Any = None, 
     if plan_id is None:
         # An ask whose draft hasn't opened yet gets it now: a proposal answers an ask only by naming
         # its draft, never by spending whichever is left.
-        for asked_at in visual_offers.unopened_asks(db.conn, root.id):
-            begin(db, root.id, asked_at=asked_at)
+        asks = visual_offers.unopened_asks(db.conn, root.id)
+        opened = [vid for at in asks if (vid := begin(db, root.id, asked_at=at))]
+        if opened and separate:
+            raise _draft_waiting(opened)    # the person's ask is one of these: name it
     if not separate:
         drafts = db.conn.execute("SELECT id FROM plans WHERE root_id=? AND state=? AND id=COALESCE(?,id)"
                                  " ORDER BY created_at, rowid", (root.id, WRITING, plan_id)).fetchall()

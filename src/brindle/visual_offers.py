@@ -553,7 +553,11 @@ def person_spoke(db: DB, agent: Agent, text: str, *, expires_at: float | None = 
                 db.set_mark(root.id, LAUNCH_ASK_MARK, _words(text))
             if scope == "plan" and not repeated:    # recorded with the message: a restart keeps the ask
                 repeated = not _add_ask(c, root.id, message_at)
-            if scope is None:       # about a plan the session has: the words stay for intent to read
+            if scope is None:       # about a plan the session has: keep the words for intent to read
+                # Vouched or not: they read as a plan ask, so no publish_visual `asked` can spend them.
+                if not c.execute("SELECT 1 FROM visual_person_words WHERE root_id=? AND words=? AND staged=0",
+                                 (root.id, _words(text))).fetchone():
+                    _keep_words(c, root.id, text, created_at=message_at)
                 # Until it is spent, cancelled or expires: a plan or visual published meanwhile doesn't end it.
                 _link(c, root.id, text, "deferred:plan")
             elif repeated:
