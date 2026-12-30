@@ -13,7 +13,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from brindle import agents, airgap, git, pr_review, providers, tmux, workspaces
+from brindle import agents, airgap, git, pr_review, providers, spawn, tmux, workspaces
 from brindle.db import Agent
 
 SECRET = "ghp_" + "a1B2" * 9
@@ -93,12 +93,24 @@ def review(db, repo, tmp_path, monkeypatch):
     return run
 
 
-def test_supervisor_reviews_its_own_committed_range_through_mcp(db, repo, review, monkeypatch):
-    from brindle import cli, mcp_server, mcp_stdio, spawn
+@pytest.mark.parametrize("attached", [False, True], ids=["own", "attached_repo"])
+def test_supervisor_reviews_committed_range_through_mcp(db, repo, review, monkeypatch, tmp_path, attached):
+    from brindle import cli, mcp_server, mcp_stdio, repos, spawn
     from test_merge_order import add
 
-    ws = workspaces.adopt_root(db, str(repo))
+    home = shutil.copytree(repo, tmp_path / "home") if attached else repo
+    ws = workspaces.adopt_root(db, str(home))
     add(db, ws, "boss", "interactive", "supervisor")
+    params = {"base": review.pin.base_sha}
+    if attached:
+        (home / "lib").mkdir()
+        monkeypatch.chdir(home)
+        monkeypatch.setattr(repos, "entitled", lambda: True)
+        repos.attach(db, "boss", str(repo), "lib")
+        checkout = repos.target_workspace(db, "boss", str(repo))
+        git.run(["merge", "--ff-only", review.pin.head_sha], checkout.path)
+        params["repo"] = "lib"
+        review.pin = replace(review.pin, head_sha=_change(checkout.path, "unpublished"))
     monkeypatch.setenv("BRINDLE_AGENT_ID", "boss")
     review.seen["mode"] = "approve"
     db.update_agent("boss", headless=1)
@@ -127,7 +139,7 @@ def test_supervisor_reviews_its_own_committed_range_through_mcp(db, repo, review
 
     def call(rid):
         ctx = SimpleNamespace(request_context=SimpleNamespace(request_id=rid))
-        result = asyncio.run(mcp_server.mcp.call_tool("review_pr", {"base": review.pin.base_sha}, ctx))
+        result = asyncio.run(mcp_server.mcp.call_tool("review_pr", params, ctx))
         return json.loads(result.content[0].text)
 
     receipt = call(701)
@@ -139,7 +151,7 @@ def test_supervisor_reviews_its_own_committed_range_through_mcp(db, repo, review
         # A reload can now serve the next request even with a reviewer in flight.
         mcp_stdio.drain_settlements(limit_seconds=1)
         assert not mcp_stdio.has_pending_settlements()
-        assert helpers and started.wait(10)
+        assert helpers and started.wait(10), db.pop_pending("boss")
         assert call(702) == receipt
         mcp_stdio._settle(702, True)
         mcp_stdio.drain_settlements()
@@ -155,6 +167,28 @@ def test_supervisor_reviews_its_own_committed_range_through_mcp(db, repo, review
     assert "on-pr" in message.body and review.pin.head_sha in message.body
     assert db.pop_pending("boss") is None
     assert _left_behind(db, repo, review.seen) == (None, False, False)
+
+    if attached:
+        assert "unpublished" in review.seen["files"]
+
+        def expect_refusal(rid):
+            review.seen.pop("ws", None)
+            mcp_stdio._settle(rid, True)
+            mcp_stdio.drain_settlements()
+            helpers[-1].join()
+            assert "ws" not in review.seen
+            assert review.pin.head_sha in db.pop_pending("boss").body
+
+        assert call(703) == receipt
+        git.run(["switch", "--detach"], checkout.path)
+        expect_refusal(703)
+        git.run(["switch", checkout.branch], checkout.path)
+        assert call(704) == receipt
+        repos.detach(db, "boss", "lib")
+        expect_refusal(704)
+        params["repo"] = str(repo)
+        with pytest.raises(mcp_server.ToolError):
+            call(705)
 
     add(db, ws, "child", "assign", parent="boss")
     monkeypatch.setenv("BRINDLE_AGENT_ID", "child")
@@ -224,22 +258,28 @@ def test_review_reports_verdict_and_cleans_ignored_cache(db, repo, review, monke
 
 
 @pytest.mark.variant("a race: a file written after the first look was deleted with the checkout")
-def test_review_preserves_ignored_file_created_during_head_check(db, repo, review, monkeypatch):
+def test_review_preserves_ignored_file_created_during_head_check(db, repo, review, monkeypatch, capsys):
     (Path(repo) / ".git" / "info" / "exclude").write_text(".late\n")
     real_head = git.head
 
     def head(path):
         if review.seen.get("ws") and str(path) == review.seen["ws"].path:
             (Path(path) / ".late").write_text("keep")
+            (Path(path).parent / "probes" / "result.txt").write_text("keep")
         return real_head(path)
 
     monkeypatch.setattr(git, "head", head)
     assert review("approve").approved
     ws, listed, present = _left_behind(db, repo, review.seen)
     assert ws is not None and listed and present
-    assert (Path(ws.path) / ".late").read_text() == "keep"
-    git.run(["worktree", "remove", "--force", ws.path], repo)
-    shutil.rmtree(Path(ws.path).parent)
+    scratch = Path(ws.path).parent
+    try:
+        assert (Path(ws.path) / ".late").read_text() == "keep"
+        assert (scratch / "probes" / "result.txt").read_text() == "keep"
+        assert str(scratch / "probes") in capsys.readouterr().err
+    finally:
+        git.run(["worktree", "remove", "--force", ws.path], repo)
+        shutil.rmtree(scratch)
 
 
 def _left_behind(db, repo, seen):
@@ -338,6 +378,80 @@ def test_large_pr_test_inventory_fits_the_codex_launch(repo, review, tmp_path, m
 
     monkeypatch.setattr(agents, "spawn", build_launch)
     assert review("approve", head=head).approved
+
+
+@pytest.mark.variant("A successful review with retained probes must allow another review of the same commits")
+def test_review_scratch_probe_leaves_pinned_checkout_pristine(db, repo, review, monkeypatch, capsys):
+    fake_spawn = agents.spawn
+    probes = []
+
+    def run_probe(db, ws, profile, *, prompt, **kw):
+        tree = Path(ws.path)
+        directory = next((Path(part) for part in prompt.split("`")
+                          if part.startswith(str(tree.parent) + os.sep)), None)
+        assert directory is not None and not directory.is_relative_to(tree)
+        probe = directory / "result.txt"
+        probe.write_text((tree / "on-pr").read_text())
+        probes.append(probe)
+        assert git.head(tree) == review.pin.head_sha
+        assert not git.dirty_files(tree)
+        assert not pr_review._ignored_files(tree)
+        if len(probes) == 2:
+            probe.unlink()
+        return fake_spawn(db, ws, profile, prompt=prompt, **kw)
+
+    monkeypatch.setattr(agents, "spawn", run_probe)
+    assert review("approve").approved
+    assert _left_behind(db, repo, review.seen) == (None, False, False)
+    retained_probe, = probes
+    assert retained_probe.read_text() == "on-pr"
+    assert str(retained_probe.parent) in capsys.readouterr().err
+
+    assert review("approve").approved
+    assert _left_behind(db, repo, review.seen) == (None, False, False)
+    assert not probes[1].parent.parent.exists()
+    assert retained_probe.is_file()
+    shutil.rmtree(retained_probe.parent.parent)
+
+
+def test_incomplete_review_reports_retained_probe(db, repo, review, monkeypatch):
+    from test_merge_order import add
+
+    add(db, workspaces.adopt_root(db, str(repo)), "boss", "interactive", "supervisor")
+    db.update_agent("boss", headless=1)
+    monkeypatch.setattr(spawn, "orphan", lambda argv: pr_review.deliver(db, *argv[-2:]) or 0)
+    review.seen["mode"] = "silent"
+
+    def leave_probe(*args):
+        (Path(review.seen["ws"].path).parent / "probes" / "result.txt").write_text("partial")
+
+    monkeypatch.setattr(agents, "wait_for_result", leave_probe)
+    pr_review.launch("boss", review.pin)
+    scratch = Path(review.seen["ws"].path).parent
+    try:
+        assert _left_behind(db, repo, review.seen) == (None, False, False)
+        assert (scratch / "probes" / "result.txt").is_file()
+        assert str(scratch / "probes") in db.pop_pending("boss").body
+    finally:
+        shutil.rmtree(scratch)
+
+
+def test_retained_probe_scratch_reported_after_tree_removal(db, repo, review, monkeypatch, capsys):
+    fake_spawn = agents.spawn
+
+    def leave_file(db, ws, *args, **kw):
+        (Path(ws.path).parent / "result.txt").write_text("keep")
+        return fake_spawn(db, ws, *args, **kw)
+
+    monkeypatch.setattr(agents, "spawn", leave_file)
+    assert review("approve").approved
+    scratch = Path(review.seen["ws"].path).parent
+    try:
+        assert _left_behind(db, repo, review.seen) == (None, False, False)
+        assert (scratch / "result.txt").is_file()
+        assert str(scratch) in capsys.readouterr().err
+    finally:
+        shutil.rmtree(scratch)
 
 
 @pytest.mark.parametrize("mode", ["silent", "edits", pytest.param("crash", marks=pytest.mark.variant(
