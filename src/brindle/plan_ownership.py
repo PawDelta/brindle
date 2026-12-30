@@ -827,11 +827,11 @@ def library_numbered(c, plan_id: str, versions: Any = None) -> bool:
 def _history(c, plan_id: str, versions: Any = None) -> tuple[bool, dict[int, int], set[int]]:
     """``(library_numbered, {version: revision} the Library lists, the versions only this copy has)``.
 
-    The Library numbers the plan when its text came from there (imported or recovered), it is or was
-    with another holder, or the Library lists a version this copy lacks or has another text for (its
-    author approved one on another computer). In that last case a version held here keeps its number and
-    text, which nothing else can show, unless the Library lists that text or that number: a number both
-    have is the Library's. ``versions``: the Library's list as just read, else as the last sync kept it."""
+    The Library numbers the plan once it names a version of it, or when the plan's text came from there
+    (imported or recovered) or it is or was with another holder. A version only this copy has is one
+    whose text and number the Library doesn't name, numbered below the Library's latest: a number both
+    have is the Library's, and one above would pass for the plan's latest version. ``versions``: the
+    Library's list as just read, else as the last sync kept it."""
     from brindle.pro import shared_docs
 
     p = c.execute("SELECT s.review, p.origin IS NOT NULL OR p.state=? OR EXISTS"
@@ -845,13 +845,13 @@ def _history(c, plan_id: str, versions: Any = None) -> tuple[bool, dict[int, int
         versions = _loads(p["review"]).get("versions")
     rows = [v for v in (versions if isinstance(versions, list) else [])
             if isinstance(v, dict) and type(v.get("version")) is int and type(v.get("rev")) is int]
-    live = [v for v in rows if v.get("state") != shared_docs.WITHDRAWN]
-    listed = {v["version"]: v["rev"] for v in live}
+    listed = {v["version"]: v["rev"] for v in rows if v.get("state") != shared_docs.WITHDRAWN}
     if p["theirs"]:
         return True, listed, set()
-    held, known = _held_versions(c, plan_id), {v["rev"] for v in rows}
-    return (any(rev not in held.values() or held.get(version, rev) != rev for version, rev in listed.items()), listed,
-            {version for version, rev in held.items() if rev not in known and version not in listed})
+    known = {v["rev"] for v in rows}
+    return bool(rows), listed, {
+        version for version, rev in _held_versions(c, plan_id).items()
+        if rev not in known and version not in listed and (not listed or version < max(listed))}
 
 
 def shown_versions(c, plan_id: str, local: list[dict], versions: Any = None) -> list[dict] | None:
@@ -892,8 +892,9 @@ def library_version(db, p: dict, version: int, held: dict | None) -> dict | None
     have been approved on another computer since.
 
     A number the Library lists is only ever that version's own text: anything else is refused, never
-    replaced by a local version of the same number. It is asked for the account and org that shared the
-    plan, while the document stands for this copy and that account wasn't refused, before and after."""
+    replaced by a local version of the same number. One withdrawn there isn't opened. It is asked for
+    the account and org that shared the plan, while the document stands for this copy and that account
+    wasn't refused, before and after."""
     from brindle.pro import shared_docs
 
     share = db.conn.execute("SELECT doc_id, review FROM plan_shares WHERE plan_id=? AND doc_id IS NOT NULL",
@@ -911,6 +912,12 @@ def library_version(db, p: dict, version: int, held: dict | None) -> dict | None
         return {v["rev"]: v for v in numbers(view)
                 if v["version"] == version and v.get("state") != shared_docs.WITHDRAWN}
 
+    def withdrawn(view: dict) -> bool:
+        """Whether the text held here as this version was withdrawn, and not asked for again since."""
+        row = shared_docs.library_version(numbers(view), held_rev)
+        return row is not None and row.get("state") == shared_docs.WITHDRAWN
+
+    missing = ServiceError("not_found", f"this plan has no version {version}", 404)
     kept = _loads(share["review"])
     known, held_rev = set(listed(kept)), _held_versions(db.conn, p["id"]).get(version)
     if held is not None:
@@ -918,9 +925,10 @@ def library_version(db, p: dict, version: int, held: dict | None) -> dict | None
         # passed by. With no list from it, a version frozen there is taken to have its number.
         highest = max((v["version"] for v in numbers(kept)), default=None)
         free = held["library_rev"] is not None if highest is None else version <= highest
+        if not known and withdrawn(kept):
+            raise missing
         if known == {held_rev} or not known and free:
             return None
-    missing = ServiceError("not_found", f"this plan has no version {version}", 404)
     unreadable = ServiceError("unreadable", f"the Library's version {version} can't be read here", 422)
     client, store, ent = _sharer(p["visual"]["repo_root"])
 
@@ -932,10 +940,9 @@ def library_version(db, p: dict, version: int, held: dict | None) -> dict | None
     require_bound()
     view = _read_design(share["doc_id"], client=client, store=store)
     rows = listed(view)
-    if held is not None and (set(rows) == {held_rev} or not rows and not known):
+    if held is not None and (set(rows) == {held_rev} or not rows and not known and not withdrawn(view)):
         return None
-    if not rows or not (library_numbered(db.conn, p["id"])
-                        or library_numbered(db.conn, p["id"], view.get("versions"))):
+    if not rows:
         raise missing
     if len(rows) > 1:
         raise unreadable
