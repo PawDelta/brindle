@@ -834,7 +834,13 @@ def test_the_relay_socket_signs_in_sends_text_frames_and_closes_cleanly(monkeypa
     asyncio.run(run())
 
 
-@pytest.mark.parametrize("path", ["ack", "remote-batch", "join-state"])
+@pytest.mark.parametrize("path", [
+    pytest.param("ack", marks=pytest.mark.variant(
+        "two acknowledgements could both read the old version and overwrite each other")),
+    pytest.param("remote-batch", marks=pytest.mark.variant(
+        "applying a remote batch could overwrite an acknowledgement recorded during the import")),
+    "join-state",
+])
 def test_a_relay_version_recorded_meanwhile_is_never_overwritten(tmp_path, monkeypatch, path):
     """Another holder records what the relay took while this one is between reading the
     stored version and writing it: both stay recorded."""
