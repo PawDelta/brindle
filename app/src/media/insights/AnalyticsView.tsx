@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useState, type ReactNode } from "react";
 import type { MediaAnalyticsDTO, MediaAnalyticsPostDTO as Post } from "../../api/schema";
 import { PlatformMark } from "../parts";
 import { LIVE_POST_LINK } from "../PostLinks";
@@ -156,7 +156,7 @@ function rowsFor(posts: Post[], dimension: Dimension, sort: Sort) {
   });
 }
 
-export function AnalyticsView({ data, range, onRange, platform, onPlatform, networks, pending, onWentOut }: {
+export function AnalyticsView({ data, range, onRange, platform, onPlatform, networks, pending, failed, onWentOut }: {
   data: MediaAnalyticsDTO;
   range: Range;
   onRange(range: Range): void;
@@ -164,6 +164,8 @@ export function AnalyticsView({ data, range, onRange, platform, onPlatform, netw
   onPlatform(platform: string): void;
   networks: Platform[];
   pending?: boolean;
+  /* Shown in place of the results when this selection didn't load. */
+  failed?: ReactNode;
   onWentOut?(): void;
 }) {
   const [dimension, setDimension] = useState<Dimension>("post");
@@ -227,8 +229,8 @@ export function AnalyticsView({ data, range, onRange, platform, onPlatform, netw
               {([["posts", "Posts", "One row a post, every metric"], ["table", "Table", "The rows and totals shown below"]] as const).map(([kind, label, description]) => (
                 <div className="an-export-row" key={kind}>
                   <span><strong>{label}</strong>{description}</span>
-                  <button className="an-button" type="button" disabled={pending} aria-label={`Download ${label} CSV`} onClick={() => exportView(kind, "csv")}>CSV</button>
-                  <button className="an-button" type="button" disabled={pending} aria-label={`Download ${label} Excel`} onClick={() => exportView(kind, "xlsx")}>Excel</button>
+                  <button className="an-button" type="button" disabled={pending || !!failed} aria-label={`Download ${label} CSV`} onClick={() => exportView(kind, "csv")}>CSV</button>
+                  <button className="an-button" type="button" disabled={pending || !!failed} aria-label={`Download ${label} Excel`} onClick={() => exportView(kind, "xlsx")}>Excel</button>
                 </div>
               ))}
               {exportFailed && <p role="alert">Couldn’t download the file. Try again.</p>}
@@ -250,7 +252,7 @@ export function AnalyticsView({ data, range, onRange, platform, onPlatform, netw
         <label>From <input type="date" value={range.from} onChange={(event) => onRange({ ...range, from: event.target.value })} /></label>
         <label>To <input type="date" value={range.to} onChange={(event) => onRange({ ...range, to: event.target.value })} /></label>
       </div>}
-      {pending ? <p className="an-scope" role="status">{"from" in range && !usableRange(range.from, range.to) ? "Choose a date range of up to 366 days." : "Loading analytics…"}</p> : <>
+      {failed ? failed : pending ? <p className="an-scope" role="status">{"from" in range && !usableRange(range.from, range.to) ? "Choose a date range of up to 366 days." : "Loading analytics…"}</p> : <>
         <p className="an-scope">{dateSpan(data.start, data.end)}, against the {days} days before ({date(data.priorStart)} to {date(data.priorEnd)}) · {current.length} posts</p>
         <div className="an-seg" role="group" aria-label="Chart metric">
           {METRICS.map(([key, label]) => <button type="button" key={key} aria-pressed={metric === key} onClick={() => setMetric(key)}>{label}</button>)}

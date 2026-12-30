@@ -45,22 +45,31 @@ export function ScreenState({ title, failure, loading, onAgain, client, lead, ch
   title: string; failure?: LoadFailure; loading?: boolean; onAgain?(): void; client?: DaemonClient | null;
   lead?: ReactNode; children?: ReactNode;
 }) {
-  const signedOut = failure && isEncoreSignedOut(failure.error);
   return (
     <div className="flex min-h-0 min-w-0 flex-1 flex-col">
       <div className={PAGE_HEAD}>{lead}<PageHeader title={title} /></div>
       <div className="px-10 pt-2">
-        <div data-empty data-screen-state role={failure ? "alert" : loading ? "status" : undefined} className={`${EMPTY} flex flex-wrap items-center gap-3`}>
-          {signedOut && client ? (
-            <RenewSignIn key={title} client={client} />
-          ) : (
-            <>
-              <div>{failure ? "This didn't load." : children ?? (loading ? "Loading…" : undefined)}</div>
-              {failure && onAgain && <button type="button" className={button} onClick={onAgain}>Try again</button>}
-            </>
-          )}
-        </div>
+        <LoadNotice key={title} failure={failure} loading={loading} onAgain={onAgain} client={client}>{children}</LoadNotice>
       </div>
+    </div>
+  );
+}
+
+/* The box itself, for a screen that keeps its own controls around it. */
+export function LoadNotice({ failure, loading, onAgain, client, children }: {
+  failure?: LoadFailure; loading?: boolean; onAgain?(): void; client?: DaemonClient | null; children?: ReactNode;
+}) {
+  const signedOut = failure && isEncoreSignedOut(failure.error);
+  return (
+    <div data-empty data-screen-state role={failure ? "alert" : loading ? "status" : undefined} className={`${EMPTY} flex flex-wrap items-center gap-3`}>
+      {signedOut && client ? (
+        <RenewSignIn client={client} />
+      ) : (
+        <>
+          <div>{failure ? "This didn't load." : children ?? (loading ? "Loading…" : undefined)}</div>
+          {failure && onAgain && <button type="button" className={button} onClick={onAgain}>Try again</button>}
+        </>
+      )}
     </div>
   );
 }

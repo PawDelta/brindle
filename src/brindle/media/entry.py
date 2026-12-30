@@ -184,11 +184,17 @@ def unposted_items(store: MediaStore, clock: Clock) -> dict:
     events = drafts._events(store)
     rows = store.conn.execute(
         drafts._SOURCE_ITEMS + f" AND NOT {drafts.ITEM_USED} "
-        "ORDER BY COALESCE(i.published_at, i.fetched_at) DESC, i.rowid LIMIT 5"
+        "ORDER BY COALESCE(i.published_at, i.fetched_at) DESC, i.rowid"
     )
-    items = []
-    for row in rows:
+    # Five items, newest first: ones that can be drafted from take the places, blocked ones fill what is left.
+    ready, blocked = [], []
+    for position, row in enumerate(rows):
         evidence = drafts._evidence(row, events, clock.now())
+        (ready if evidence.can_quote() else blocked).append((position, row, evidence))
+        if len(ready) == 5:
+            break
+    items = []
+    for _, row, evidence in sorted(ready + blocked[:5 - len(ready)], key=lambda found: found[0]):
         name = store.conn.execute('SELECT name FROM media_sources WHERE id = ?', (row['source_id'],)).fetchone()[0]
         items.append({'id': row['id'], 'sourceId': row['source_id'], 'sourceName': name,
                       'title': rules.redact(row['title'], evidence.decision.exclusions) or 'Untitled',
