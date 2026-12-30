@@ -843,8 +843,7 @@ def _history(c, plan_id: str, versions: Any = None) -> tuple[bool, dict[int, int
         return False, {}, set()
     if versions is None:
         versions = _loads(p["review"]).get("versions")
-    rows = [v for v in (versions if isinstance(versions, list) else [])
-            if isinstance(v, dict) and type(v.get("version")) is int and type(v.get("rev")) is int]
+    rows = shared_docs.numbered_versions(versions)
     listed = {v["version"]: v["rev"] for v in rows if v.get("state") != shared_docs.WITHDRAWN}
     if p["theirs"]:
         return True, listed, set()
@@ -905,9 +904,7 @@ def library_version(db, p: dict, version: int, held: dict | None) -> dict | None
         return None
 
     def numbers(view: dict) -> list[dict]:
-        rows = view.get("versions")
-        return [v for v in (rows if isinstance(rows, list) else [])
-                if isinstance(v, dict) and type(v.get("version")) is int and type(v.get("rev")) is int]
+        return shared_docs.numbered_versions(view.get("versions"))
 
     def listed(view: dict) -> dict[int, dict]:
         """The rows that name this version, by revision."""

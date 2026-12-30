@@ -585,6 +585,12 @@ def _remember(db: DB, plan_id: str, view: dict, *, connection=None) -> bool:
         return changed
 
 
+def numbered_versions(versions: Any) -> list[dict]:
+    """Library approval numbers paired with revisions, including withdrawn numbers that stay reserved."""
+    return [v for v in (versions if isinstance(versions, list) else [])
+            if isinstance(v, dict) and type(v.get("version")) is int and type(v.get("rev")) is int]
+
+
 def library_version(versions: Any, rev: Any) -> dict | None:
     """The newest Library version of revision ``rev``, including a retained withdrawn ask.
 
@@ -3219,9 +3225,8 @@ def _delivered_number(c, row) -> int:
     listed = json.loads(row["review"] or "{}").get("versions")
     made = {(r["version"], r["library_rev"]) for r in c.execute(
         "SELECT version, library_rev FROM plan_versions WHERE plan_id=? AND library_rev IS NOT NULL", (row["plan_id"],))}
-    return max((v["version"] for v in (listed if isinstance(listed, list) else [])
-                if isinstance(v, dict) and type(v.get("version")) is int and v.get("state") != WITHDRAWN
-                and (v["version"], v.get("rev")) in made), default=0)
+    return max((v["version"] for v in numbered_versions(listed)
+                if v.get("state") != WITHDRAWN and (v["version"], v["rev"]) in made), default=0)
 
 
 def drop_share(c, row) -> None:
