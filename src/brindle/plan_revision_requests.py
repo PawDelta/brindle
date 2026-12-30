@@ -232,36 +232,54 @@ def opened(c: Connection, plan_id: str, draft_rev: int) -> None:
 def _open_draft(db: DB, asked: Row, note: str | None = None, *, answered: bool) -> None:
     """Accepting's first step: record the answer, then open the draft. ``answered``: the person is
     pressing Accept, with ``note``; otherwise only an answer already recorded is carried on. Each attempt
-    stamps the row, so one that learns the draft isn't open can't undo a later attempt."""
-    request_id, plan_id, at, first = asked["id"], asked["plan_id"], time.time(), False
+    stamps the row, so one that learns the draft isn't open can't undo a later attempt, and counts itself
+    ``unsure`` until it shows that it opened nothing."""
+    request_id, plan_id, at, counted = asked["id"], asked["plan_id"], time.time(), False
     try:
         with plan_docs.revision_guard(db, plan_id):
             with db.tx() as c:
                 if answered:
-                    first = c.execute("UPDATE plan_revision_requests SET state=?, note=?, changed_at=?"
-                                      f" WHERE id=? AND state=? AND id IN {_COUNTING_IDS}",
-                                      (ACCEPTING, note, at, request_id, OPEN)).rowcount == 1
-                if not first and not c.execute(
-                        "UPDATE plan_revision_requests SET changed_at=? WHERE id=? AND state=? AND draft_rev IS NULL"
-                        f" AND id IN {_COUNTING_IDS}", (at, request_id, ACCEPTING)).rowcount:
+                    c.execute("UPDATE plan_revision_requests SET state=?, note=?"
+                              f" WHERE id=? AND state=? AND id IN {_COUNTING_IDS}",
+                              (ACCEPTING, note, request_id, OPEN))
+                if not c.execute(
+                        "UPDATE plan_revision_requests SET changed_at=?, unsure=unsure+1 WHERE id=? AND state=?"
+                        f" AND draft_rev IS NULL AND id IN {_COUNTING_IDS}", (at, request_id, ACCEPTING)).rowcount:
                     raise _stale()
+            counted = True
             plans.start_draft(db, plan_id, author=plan_docs.PERSON, rev=asked["rev"],
                               on_screen_version=asked["version"], preserve_signoffs=True)
     except ServiceError as e:
         # Another press, or another window's draft, got there first: this one finishes it with the first note.
         if _stored(db, request_id)["draft_rev"] is not None:
             return
-        if _never_opened(e, first):
-            _ask_again(db, asked, at)
+        if counted:
+            _attempt_failed(db, asked, at, e)
         _publish(db, "requested", plan_id, request_id)      # accepted, or back to be answered: read it again
         raise
+
+
+def _attempt_failed(db: DB, asked: Row, at: float, e: ServiceError) -> None:
+    """Record what attempt ``at``'s failure shows, before trying to put the request back: a plan busy
+    now is put back by a later attempt, which must still know that no earlier one opened the draft.
+    A refusal that shows no draft is open clears every attempt (while ``at`` is still the latest);
+    having sent nothing clears only this one."""
+    closed = _never_opened(e, first=False)
+    if not (closed or _never_opened(e, first=True)):
+        return
+    with db.tx() as c:
+        row = c.execute("UPDATE plan_revision_requests SET unsure=CASE WHEN ? AND changed_at=? THEN 0"
+                        " ELSE unsure-1 END WHERE id=? AND state=? AND draft_rev IS NULL RETURNING unsure",
+                        (closed, at, asked["id"], ACCEPTING)).fetchall()
+    if row and row[0]["unsure"] == 0:
+        _ask_again(db, asked, at)
 
 
 def _never_opened(e: ServiceError, first: bool) -> bool:
     """Whether a failed attempt shows that the Library's draft isn't open. shared_docs.open_draft reads the
     draft and finds it frozen before it refuses or posts, so its own refusals and a 4xx to the post show
-    it. So does the Library's own ``not_found``: a document that is gone has no draft. ``first``: no earlier
-    attempt can have opened it, so it is enough that this one sent no post, as when the sign-in or its
+    it. So does the Library's own ``not_found``: a document that is gone has no draft. ``first``: ask only
+    about this attempt, for which it is enough that it sent no post, as when the sign-in or its
     entitlement stopped it (analysis_docs.require_entitlement raises before anything is sent)."""
     from brindle.pro import analysis_docs, auth
 

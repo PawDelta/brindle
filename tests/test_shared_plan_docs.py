@@ -2596,6 +2596,8 @@ def _answered_again(db, pid, asked):
     pytest.param("unreadable", marks=pytest.mark.variant("a corrupt snapshot before opening must release queued work")),
     pytest.param("signed-out", marks=pytest.mark.variant("nothing was sent, yet the build stayed held with no way out")),
     pytest.param("document-gone", marks=pytest.mark.variant("a deleted document was waited on for good after a lost reply")),
+    pytest.param("signed-out-while-synced", marks=pytest.mark.variant(
+        "that nothing was sent was forgotten when a sync held the plan, so the build stayed held for good")),
     pytest.param("team-ended", marks=pytest.mark.variant(
         "a lost reply, then no Team plan: nothing else ever records that for a building plan, so it stayed held")),
 ])
@@ -2606,16 +2608,21 @@ def test_an_accept_the_library_can_no_longer_answer_never_leaves_the_build_held(
     pid, _, _, asked = _asked_to_revise(db, parts, backend, monkeypatch, newer=True)
     store, told, calls = parts[2]["store"], len(messages(db)), len(backend.calls)
     with monkeypatch.context() as cut:
-        if stopped == "signed-out":
+        if stopped.startswith("signed-out"):
             _no_sign_in(db, pid, backend, store)
         elif stopped == "unreadable":
             cut.setitem(backend.routes, f"GET {DESIGN}/draft", lambda f, h: (200, {"snapshot": "!"}))
         else:
             _lose_reply(backend, cut, f"POST {DESIGN}/draft")
-        with pytest.raises(ServiceError) as refused:
+        synced = plan_docs.revision_guard(db, pid) if stopped == "signed-out-while-synced" else contextlib.nullcontext()
+        with synced, pytest.raises(ServiceError) as refused:
             plan_revision_requests.resolve(db, "boss", asked["id"], 1, asked["rev"], True, "Use a relay.",
                                            approval=PERSON_IN_APP)
     assert refused.value.code == "library_refused"
+    if stopped == "signed-out-while-synced":
+        assert plans.holding(db, "boss")["id"] == pid        # it couldn't be put back under the sync
+        assert plan_revision_requests.recover(db) == 0
+        return _answered_again(db, pid, asked)
 
     if stopped == "unreadable":
         return _answered_again(db, pid, asked)

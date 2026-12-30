@@ -1702,6 +1702,7 @@ CREATE TABLE IF NOT EXISTS plan_revision_requests (
     state TEXT NOT NULL,           -- open | accepting | accepted | declined | expired
     draft_rev INTEGER,             -- the draft accepting it opened; NULL while accepting: not known to be open yet
     note TEXT,                     -- the person's feedback, kept with their answer before the Library is asked
+    unsure INTEGER NOT NULL DEFAULT 0,  -- attempts that may have opened the Library's draft: none shown not to
     created_at REAL NOT NULL,
     changed_at REAL NOT NULL
 );
@@ -3772,6 +3773,8 @@ class DB:
             self.conn.execute("ALTER TABLE plan_drafts ADD COLUMN supervisor_peer INTEGER")
         if "sent_version" not in {r["name"] for r in self.conn.execute("PRAGMA table_info(live_docs)")}:
             self.conn.execute("ALTER TABLE live_docs ADD COLUMN sent_version BLOB")
+        if "unsure" not in {r["name"] for r in self.conn.execute("PRAGMA table_info(plan_revision_requests)")}:
+            self.conn.execute("ALTER TABLE plan_revision_requests ADD COLUMN unsure INTEGER NOT NULL DEFAULT 0")
         review_cols = {r["name"] for r in self.conn.execute("PRAGMA table_info(reviews)")}
         for col, kind in (("review_slot", "TEXT"), ("reviewer_created_at", "REAL")):
             if col not in review_cols:
