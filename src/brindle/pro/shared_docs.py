@@ -911,10 +911,11 @@ def _linked(db: DB, claim: dict, doc_id: str, remote_rev: int, local_rev: int, *
                           (plan_id, claim["owner"], saved["local_rev"], saved["local_version"],
                            saved["accepted_version"], saved["remote_rev"]))
                 _record_sent(c, plan_id, saved.get("sent_version"))
-                if saved.get("sent_version") is not None:
-                    # The link the share's trigger made has no number: this create gave the revision one.
+                number = saved.get("sent_version") or saved.get("number")
+                if number is not None:
+                    # The link the share's trigger made has no number: the document holds the revision under one.
                     c.execute("UPDATE plan_share_revs SET version=? WHERE plan_id=? AND doc_id=? AND local_rev=?",
-                              (saved["sent_version"], plan_id, doc_id, saved["local_rev"]))
+                              (number, plan_id, doc_id, saved["local_rev"]))
             # Written before there was anyone to read it: linked to no Library thread, so it is never sent.
             c.execute("INSERT OR IGNORE INTO plan_share_threads (plan_id, remote_id, local_id, status)"
                       " SELECT plan_id, -id, id, status FROM plan_threads WHERE plan_id=?", (plan_id,))
@@ -936,7 +937,7 @@ def _acknowledged(db: DB, p: dict, cur: dict, doc_id: str, client, store) -> dic
     if held is None:
         return None
     return {"local_rev": cur["rev"], "local_version": version, "accepted_version": held["accepted_version"],
-            "remote_rev": held["remote_rev"]}
+            "remote_rev": held["remote_rev"], "number": version if held["number"] == version else None}
 
 
 def _create(db: DB, p: dict, claim: dict, cur: dict, content: dict, resumed: bool | None, client, store,

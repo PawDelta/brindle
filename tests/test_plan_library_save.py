@@ -479,11 +479,20 @@ def test_an_ask_another_computer_made_is_not_withdrawn(db, session, library, rea
     assert not any("withdraw_plan_version" in head for head in doc["heads"])
 
 
-@pytest.mark.variant("no private save ran first, so only the create itself can number the revision link")
-def test_a_version_shared_as_its_document_is_made_opens_offline(db, session, library):
+@pytest.mark.parametrize("lost", [
+    pytest.param(False, marks=pytest.mark.variant("no private save ran first: only the create can number the link")),
+    pytest.param(True, marks=pytest.mark.variant("the create is found again: no answered write to number the link")),
+])
+def test_a_version_shared_as_its_document_is_made_opens_offline(db, session, library, lost):
     pid = new_plan(db, "v_00000000000a", "First")
     plans.ask_for_approval(db, pid, 1, approval=PERSON_IN_APP, now=NOW)
-    shared_docs.share(db, pid, {"kind": "group", "id": "t_1"}, now=NOW)
+    scope, at = {"kind": "group", "id": "t_1"}, NOW
+    if lost:
+        library.lose_reply = True
+        with pytest.raises(auth.TransportError):
+            shared_docs.share(db, pid, scope, now=at)
+        at += 1 + shared_docs.CLAIM_FOR
+    shared_docs.share(db, pid, scope, now=at)
     library.down = auth.TransportError("no route to the Library")
 
     assert plan_docs.version_dto(db, pid, 1)["sections"][0]["markdown"] == "First"

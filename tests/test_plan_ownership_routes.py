@@ -224,6 +224,8 @@ def test_mixed_history_lists_opens_and_counts_both_computers_versions(db, sessio
         assert opened["version"] == 4 and"The teammate's seventh." not in opened["markdown"]
         assert library_plan.reads == []
         assert "The teammate's seventh." in app.get(f"/v1/plans/{pid}/versions/7").json()["markdown"]
+        if asked_again:     # its text is asked for again as 10: the withdrawn 9 still opens nothing
+            assert app.get(f"/v1/plans/{pid}/versions/9").status_code == 404
 
 
 @pytest.mark.parametrize("newest, opens", [
