@@ -341,9 +341,7 @@ def test_large_pr_test_inventory_fits_the_codex_launch(repo, review, tmp_path, m
     assert review("approve", head=head).approved
 
 
-@pytest.mark.parametrize("keep_probe", [False, pytest.param(True, marks=pytest.mark.variant(
-    "A leftover probe is preserved without keeping the checkout or blocking another review"))])
-def test_review_scratch_probe_leaves_pinned_checkout_pristine(db, repo, review, monkeypatch, keep_probe):
+def test_review_scratch_probe_leaves_pinned_checkout_pristine(db, repo, review, monkeypatch):
     fake_spawn = agents.spawn
     probes = []
     head = _change(repo, "tests/conftest.py", """\
@@ -373,23 +371,22 @@ def source():
         assert git.head(tree) == head
         assert not git.dirty_files(tree)
         assert not pr_review._ignored_files(tree)
-        if not keep_probe:
+        if len(probes) == 2:
             shutil.rmtree(copy)
         return fake_spawn(db, ws, profile, prompt=prompt, **kw)
 
     monkeypatch.setattr(agents, "spawn", run_probe)
     assert review("approve", head=head).approved
     assert _left_behind(db, repo, review.seen) == (None, False, False)
-    (directory, probe), = probes
-    if keep_probe:
-        assert probe.is_file()
-        assert review("approve", head=head).approved
-        assert _left_behind(db, repo, review.seen) == (None, False, False)
-        assert probes[1][0] != directory
-        for saved_directory, _ in probes:
-            shutil.rmtree(saved_directory.parent)
-    else:
-        assert not directory.parent.exists()
+    (retained_directory, retained_probe), = probes
+    assert retained_probe.is_file()
+
+    assert review("approve", head=head).approved
+    assert _left_behind(db, repo, review.seen) == (None, False, False)
+    _, (cleaned_directory, _) = probes
+    assert not cleaned_directory.parent.exists()
+    assert retained_probe.is_file()
+    shutil.rmtree(retained_directory.parent)
 
 
 @pytest.mark.parametrize("mode", ["silent", "edits", pytest.param("crash", marks=pytest.mark.variant(
