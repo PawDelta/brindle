@@ -119,6 +119,7 @@ def doc_of(db, pid: str) -> str | None:
     return db.conn.execute("SELECT library_doc_id FROM plans WHERE id=?", (pid,)).fetchone()[0]
 
 
+@pytest.mark.variant("Private save and direct share select the number separately. Both must save V10 at r11 as V10.")
 @pytest.mark.parametrize("direct_share", [False, True])
 def test_first_save_keeps_local_approval_number(db, session, library, direct_share):
     pid = new_plan(db, "v_00000000000a", "Draft")
@@ -155,6 +156,7 @@ def test_older_library_still_saves_without_local_approval_number(db, session, li
     assert shared_docs.save_owed(db, now=NOW + 4) == 0
 
 
+@pytest.mark.variant("Freezing an already saved draft changes only its approval number, so a revision-only check skips it.")
 def test_draft_then_local_approval_number_on_the_same_revision(db, session, library):
     pid = new_plan(db, "v_00000000000a", "Draft")
     doc = library.docs[shared_docs.save_private(db, pid, now=NOW)]
