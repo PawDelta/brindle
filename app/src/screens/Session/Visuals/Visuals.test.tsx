@@ -1754,7 +1754,9 @@ describe("visuals", () => {
     ["approved, and the Library offers a mark on an older version", "approved", { move: ["shipped"], behind: true }, ["plan-mark-shipped"]],
   ] as const;
   it.each([
-    ...(["Library", "session"] as const).flatMap((from) => SHIP_CONTROLS.map((row) => [from, ...row] as const)),
+    ...SHIP_CONTROLS.map((row) => ["Library", ...row] as const),
+    // The session's reader has its own wiring: whether the Library offers a mark, has one, or would refuse it.
+    ...[0, 1, 4, 6].map((i) => ["session", ...SHIP_CONTROLS[i]!] as const),
     ["draft row", ...SHIP_CONTROLS[1]] as const,    // it asks the Library about the copy too
   ])("a never-shared plan's Library copy, opened from the %s, has one shipped control: %s", async (from, _case, phase, library: { move: readonly string[]; moved?: boolean; team?: boolean; behind?: boolean }, controls) => {
     const maya = { id: "u_maya", name: "Maya" };
