@@ -36,14 +36,14 @@ export function PlanArchiveAction({ doc, client }: { doc: AnalysisDoc; client?: 
 }
 
 /* Mark shipped (the version the row shows), or Undo shipped, on this Mac: where PlanOwnership.shipsHere says so. */
-export function PlanShipAction({ doc, client, to }: { doc: AnalysisDoc; client: PlanArchiveClient; to: "approved" | "shipped" }) {
+export function PlanShipAction({ doc, client, to, refreshing }: { doc: AnalysisDoc; client: PlanArchiveClient; to: "approved" | "shipped"; /* What the row shows is being read again: no new mark on it yet. */ refreshing?: boolean }) {
   const version = to === "shipped" ? (doc.draft ? doc.latest_version : doc.plan_version) : undefined;
-  return <CardAction name={`ship-${to}`} label={to === "shipped" ? "Mark shipped" : "Undo shipped"} call={() => client.shipPlan!(doc.local_plan_id!, to, version)}
+  return <CardAction name={`ship-${to}`} label={to === "shipped" ? "Mark shipped" : "Undo shipped"} disabled={to === "shipped" && refreshing} call={() => client.shipPlan!(doc.local_plan_id!, to, version)}
     failed={to === "shipped" ? "Could not mark the plan shipped." : "Could not undo shipped."} />;
 }
 
 /* A quiet button on a row or card that changes the plan, then has the Library read again. */
-function CardAction({ name, label, call, failed }: { name?: string; label: string; call: () => Promise<unknown>; failed: string }) {
+function CardAction({ name, label, call, failed, disabled }: { name?: string; label: string; call: () => Promise<unknown>; failed: string; disabled?: boolean }) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -62,7 +62,7 @@ function CardAction({ name, label, call, failed }: { name?: string; label: strin
   }
 
   return <>
-    <button type="button" data-action={name} className={`${quiet} relative z-1 !px-2 !py-0.5 text-xs`} disabled={busy} onClick={() => void change()}>
+    <button type="button" data-action={name} className={`${quiet} relative z-1 !px-2 !py-0.5 text-xs`} disabled={busy || disabled} onClick={() => void change()}>
       {label}
     </button>
     {error && <span role="alert" className="text-xs text-fail">{error}</span>}

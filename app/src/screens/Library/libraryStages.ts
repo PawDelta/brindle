@@ -21,7 +21,7 @@ export type DesignReview = NonNullable<AnalysisDocDetail["design"]>;
 export type DesignRecord = Pick<AnalysisDocDetail, "design" | "tasks" | "threads" | "decisions" | "verdict" | "work_item" | "can_edit" | "can_comment">
   & Partial<Pick<AnalysisDocDetail, "shared_with" | "plan_phase" | "as_built">>
   /* A never-shared plan being built or marked shipped, from its listed draft (it has no detail) or saved copy. */
-  & { local?: "building" | "shipped" };
+  & { local?: "building" | "shipped"; /* Its last read failed for now: this is what the one before said. */ stale?: boolean };
 /* The five stages a design reaches, in order: the board's columns. */
 export type DesignStage = Exclude<LibraryStage, "needs-you">;
 export const BOARD_STAGES: { id: DesignStage; label: string }[] = [

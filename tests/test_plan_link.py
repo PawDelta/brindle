@@ -8,7 +8,7 @@ import pytest
 from starlette.testclient import TestClient
 from typer.testing import CliRunner
 
-from brindle import autopilot, cli, mcp_server, plan_docs, plans, repos, sessions, visual_offers, visuals
+from brindle import autopilot, cli, identity_lock, mcp_server, plan_docs, plans, repos, sessions, visual_offers, visuals
 from brindle import plan_ownership as po
 from brindle.approval_sources import PERSON_IN_APP
 from brindle.daemon import holds, peer, routes_read
@@ -380,10 +380,18 @@ def test_a_private_library_copy_leaves_a_plan_unshared(db, session):
     assert plans.get(db, pid)["root_id"] == boss.id
 
 
+def saved_plan(db, root: Agent) -> str:
+    """A never-shared plan whose private Library copy holds its approved version, as revision 7 there."""
+    pid = written_plan(db, root)
+    db.conn.execute("UPDATE plans SET library_doc_id='doc_private' WHERE id=?", (pid,))
+    db.conn.execute("INSERT INTO plan_library_saves (plan_id, owner, local_rev, remote_rev) VALUES (?,'u_maya',?,7)",
+                    (pid, db.latest_plan_version(pid)["rev"]))
+    return pid
+
+
 @pytest.mark.variant("the Library takes the mark on a never-shared plan's saved copy: the plan here has no share to follow it")
 def test_a_mark_the_library_takes_on_a_private_copy_is_put_on_the_plan_here(db, session, monkeypatch):
-    pid = written_plan(db, session[0])
-    db.conn.execute("UPDATE plans SET library_doc_id='doc_private' WHERE id=?", (pid,))
+    pid = saved_plan(db, session[0])
     marks = {"shipped": {"stage": "shipped", "by": {"id": "u_maya", "name": "Maya"}, "at": 5}, "approved": None}
     monkeypatch.setattr(po, "_server", lambda action, doc_id, body, **kw: {**ownership("take"), "moved": marks[body["to"]]})
 
@@ -422,17 +430,67 @@ def test_a_mark_the_library_takes_on_a_private_copy_is_put_on_the_plan_here(db, 
     assert po.is_shipped(db, pid)
 
 
+@pytest.mark.parametrize("shared", [
+    pytest.param(False, id="saved-copy", marks=pytest.mark.variant(
+        "the copy will hold the new version, so the Library's mark on it is taken back too")),
+    pytest.param(True, id="shared", marks=pytest.mark.variant("a shared plan's mark follows another path here")),
+])
+def test_a_version_approved_while_the_library_answers_is_not_the_one_marked(db, session, monkeypatch, shared):
+    pid = saved_plan(db, session[0])
+    if shared:
+        _shared(db, pid, {})
+    doc_id = db.conn.execute("SELECT doc_id FROM plan_shares").fetchone()[0] if shared else "doc_private"
+    library = []
+
+    def server(action, doc, body, **kw):
+        library.append(body["to"])
+        if body["to"] == "shipped":
+            with db.tx() as c:
+                c.execute("INSERT INTO plan_versions (plan_id, version, rev, state, asked_by, asked_at, approved_at)"
+                          " SELECT plan_id, 2, rev+1, state, asked_by, asked_at, approved_at FROM plan_versions"
+                          " WHERE plan_id=?", (pid,))
+        mark = {"stage": body["to"], "by": {"id": "u_maya", "name": "Maya"}, "at": 100}
+        return {"moved": mark if body["to"] == "shipped" else None, "last_move": mark}
+
+    monkeypatch.setattr(po, "_server", server)
+    if shared:
+        po.move(db, doc_id, "shipped")
+    else:
+        refused(po.CONFLICT, lambda: po.move(db, doc_id, "shipped", rev=7))
+        assert library[-1] == "approved"
+    assert db.latest_plan_version(pid)["version"] == 2 and not po.is_shipped(db, pid)
+
+
+@pytest.mark.variant("undoing the copy's mark never reached the checks a mark made here has")
+@pytest.mark.parametrize("undo", [lambda db, pid: po.ship(db, pid, "approved"),
+                                  lambda db, pid: po.move(db, "doc_private", "approved")], ids=["plan", "copy"])
+def test_a_locked_sessions_plan_keeps_its_mark_there_and_here(db, session, monkeypatch, undo):
+    pid = saved_plan(db, session[0])
+    block = {**ownership("take"), "moved": {"stage": "shipped", "by": {"id": "u_maya", "name": "Maya"}, "at": 5}}
+    asked = []
+    monkeypatch.setattr(po, "_server", lambda action, doc_id, body, **kw: asked.append(body["to"]) or block)
+    monkeypatch.setattr(po, "_read_design", lambda doc_id, **kw: {"ownership": block})
+    po.move(db, "doc_private", "shipped", rev=7)
+    monkeypatch.setattr(identity_lock, "locked_by", lambda agent_id: "another@example.com")
+    refused("locked", lambda: undo(db, pid))
+    monkeypatch.setattr(identity_lock, "locked_by", lambda agent_id: None)
+    monkeypatch.setattr(visuals, "enabled", lambda: False)
+    refused("not_enabled", lambda: undo(db, pid))
+    assert asked == ["shipped"] and po.is_shipped(db, pid)
+
+
 @pytest.mark.variant("the Library can't see a draft open on a never-shared plan, so it would ship the version it replaces")
 def test_a_saved_copy_is_not_marked_shipped_while_its_plan_is_being_updated(db, session, monkeypatch):
-    pid = written_plan(db, session[0])
-    db.conn.execute("UPDATE plans SET library_doc_id='doc_private' WHERE id=?", (pid,))
+    pid = saved_plan(db, session[0])
     asked = []
     monkeypatch.setattr(po, "_server", lambda *a, **kw: asked.append(a) or ownership("take"))
     rev = db.latest_plan_version(pid)["rev"]
-    db.conn.execute("INSERT INTO plan_library_saves (plan_id, owner, local_rev, remote_rev) VALUES (?,'u_maya',?,7)",
-                    (pid, rev - 1))
+    db.conn.execute("UPDATE plan_library_saves SET local_rev=? WHERE plan_id=?", (rev - 1, pid))
     refused(po.NOT_SYNCED, lambda: po.move(db, "doc_private", "shipped", rev=7))    # the copy is an older version
+    refused(po.NOT_SYNCED, lambda: po.move(db, "doc_private", "shipped"))           # also when the request names none
     db.conn.execute("UPDATE plan_library_saves SET remote_rev=NULL WHERE plan_id=?", (pid,))    # the newer one's save was refused
+    refused(po.NOT_SYNCED, lambda: po.move(db, "doc_private", "shipped", rev=7))
+    db.conn.execute("DELETE FROM plan_library_saves")       # nothing says which version the copy holds
     refused(po.NOT_SYNCED, lambda: po.move(db, "doc_private", "shipped", rev=7))
     assert not asked
     plans.start_draft(db, pid, author=plan_docs.PERSON)

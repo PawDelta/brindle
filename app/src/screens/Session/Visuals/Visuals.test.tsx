@@ -1744,7 +1744,7 @@ describe("visuals", () => {
     expect(screen.getByTestId("plan-build")).toBeTruthy();
   });
 
-  describe.each(["Library", "session"])("opened from the %s", (from) => it.each([
+  describe.each(["Library", "session", "draft row"])("opened from the %s", (from) => it.each([
     ["approved, and the Library offers no mark", "approved", { move: [] }, ["plan-mark-shipped"]],
     ["approved, and the Library offers the mark", "approved", { move: ["shipped"] }, ["move-shipped"]],
     ["approved, and shared with a team from the Library", "approved", { move: [], team: true }, []],
@@ -1757,7 +1757,9 @@ describe("visuals", () => {
       lede: "", split: [], decisions: [], sections: [], library_doc: "doc_own" }, phase);
     const mine = { kind: "user", id: "u_maya" };
     const client = new FakeDaemon().client();
-    vi.spyOn(client, "libraryDesignPlan").mockResolvedValue({ ...visual, id: plan.id, kind: "plan", title: plan.title, unread: false });
+    const row: VisualDTO = { ...visual, id: plan.id, kind: "plan", title: plan.title, unread: false };
+    vi.spyOn(client, "libraryDesignPlan").mockResolvedValue(row);
+    vi.spyOn(client, "visuals").mockResolvedValue([row]);
     vi.spyOn(client, "plan").mockResolvedValue(plan);
     vi.spyOn(client, "designWorkItems").mockResolvedValue({ items: [], epic: null, connected: {}, done: 0, total: 0 });
     vi.spyOn(client, "meta").mockResolvedValue({ api_version: "1.1" } as Awaited<ReturnType<DaemonClient["meta"]>>);
@@ -1768,6 +1770,7 @@ describe("visuals", () => {
         last_release: null, awaiting_owner_sync: false, moved: library.moved ? { stage: "shipped", by: maya, at: 2 } : null,
         can: { take: false, assign: true, build: false, release: true, admin_release: false, move: library.move } } } } as unknown as Awaited<ReturnType<DaemonClient["doc"]>>);
     render(from === "Library" ? <LibraryDesign client={client} docId="doc_own" onBack={() => {}} />
+      : from === "draft row" ? <LibraryDesign client={client} docId={plan.id} draft={{ repo: REPO, session: plan.session }} onBack={() => {}} />
       : <VisualReader client={client} visual={{ ...visual, id: plan.id, kind: "plan", title: plan.title }} onBack={() => {}} onAnswered={() => {}} />);
     await screen.findByTestId("plan-doc");
     await waitFor(() => expect(client.doc).toHaveBeenCalled());
@@ -1797,6 +1800,10 @@ describe("visuals", () => {
     await waitFor(() => expect(screen.queryByTestId("plan-mark-shipped")).toBeNull());
     await act(async () => {});
     expect(screen.queryByTestId("plan-mark-shipped")).toBeNull();
+
+    doc.mockRejectedValue(new DaemonError("not_found", "deleted", 404));    // no copy left: this Mac's mark is the only one
+    act(() => libraryChanged());
+    await screen.findByTestId("plan-mark-shipped");
   });
 
   it("an archived version of the author's shipped plan says who has it and offers no action on the live plan", async () => {

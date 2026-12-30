@@ -323,6 +323,8 @@ export const localCardIds = (docs: AnalysisDoc[]) => new Set(docs.filter((d) => 
 
 type LibraryBoardProps = { docs: AnalysisDoc[]; queue: Queue; records: Map<string, DesignRecord>; folderOf(id: string): { label: string; private: boolean } | undefined; onOpen(id: string): void;
   questionSource?: LibraryDocs;
+  /* The plans or their records are from before the Library last changed: being read again, or that failed. */
+  refreshing?: boolean;
   unavailable?: { id: string; title: string }[];
   taskClient?: TaskClient;
   taskRepo?(id: string): string | undefined;
@@ -363,7 +365,7 @@ const NO_INBOX: InboxItemDTO[] = [];
 const noStore = () => () => undefined;
 const BOTH = ["assignee", "sender"] as const;
 
-function Board({ docs, unavailable, localIds, queue, records: read, questionSource, folderOf, onOpen, archiveClient, ownership: means, ask, takes, order: ordering, channel, card: focus, part: focusPart, proposals: proposing, chat,
+function Board({ docs, refreshing, unavailable, localIds, queue, records: read, questionSource, folderOf, onOpen, archiveClient, ownership: means, ask, takes, order: ordering, channel, card: focus, part: focusPart, proposals: proposing, chat,
   taskClient, taskRepo, taskDraftState, onOpenTaskLink, refresh }: LibraryBoardProps & { chat: LibraryChat | null }) {
   const records = useMemo(() => withApplied(read, means), [read, means]);
   const who = useWho();
@@ -383,10 +385,10 @@ function Board({ docs, unavailable, localIds, queue, records: read, questionSour
   }, [focus]);
   const owned = (d: AnalysisDoc) => {
     const record = records.get(d.id);
-    const unread = !d.draft && !(record && "design" in record);    // its Library copy isn't read yet, or couldn't be
+    const unread = !d.draft && (!(record && "design" in record) || record.stale);    // its Library copy isn't read yet, or couldn't be
     const { here, ownership } = shipsHere(ownPhase(d, archiveClient), record?.design?.ownership, unread || sharedInLibrary(d));
     const archive = here || archiveCall(d, archiveClient)
-      ? <span className="inline-flex flex-wrap items-center gap-1.5">{here && <PlanShipAction doc={d} client={archiveClient!} to={here} />}<PlanArchiveAction doc={d} client={archiveClient} /></span> : undefined;
+      ? <span className="inline-flex flex-wrap items-center gap-1.5">{here && <PlanShipAction doc={d} client={archiveClient!} to={here} refreshing={refreshing} />}<PlanArchiveAction doc={d} client={archiveClient} /></span> : undefined;
     if (!means || !ownership) return { footer: archive };
     // Only an approved, building or shipped plan has an owner to show; any other keeps the actions `can` allows.
     const stage = stageOf(d.id, queue, record);

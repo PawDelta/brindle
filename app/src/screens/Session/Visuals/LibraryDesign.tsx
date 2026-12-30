@@ -16,7 +16,7 @@ import { PlanReader } from "./PlanReader";
 import { SharedDesignReader } from "./SharedDesignReader";
 import { sharedPlanUnavailable } from "./docSource";
 import { appReaderClient } from "./readerClient";
-import { VisualReader } from "./VisualReader";
+import { SessionPlan, VisualReader } from "./VisualReader";
 import { VisualLinkContext } from "./link";
 import { useWork } from "./WorkPanel";
 
@@ -109,8 +109,10 @@ export function LibraryDesign({ client, docId, title, repo, draft, localPlan, in
   }, [client, docId, draftSession, localOnly, fromWorkRequest]);
   if (whose.kind === "author") {
     if (linked?.doc === docId) return <LinkedVisual key={`${docId}:${linked.id}`} client={client} root={whose.visual.session} id={linked.id} repo={draft?.repo ?? repo} back={() => setLinked(null)} />;
+    // A draft's row stands for its saved copy too, which its reader asks the Library about.
+    const Reader = localOnly ? SessionPlan : PlanReader;
     const reader = <VisualLinkContext.Provider value={(id) => setLinked({ doc: docId, id })}>
-      <PlanReader key={version?.version ?? "current"} client={appReaderClient(client)} buildElsewhere={ownedHere && !localOnly} shipElsewhere={shippedThere && !localOnly} onPlanState={onPlanState} onArchived={onArchived} visual={whose.visual} repo={draft?.repo ?? repo} onBack={onBack} backLabel={backLabel} hideSidebar={hideSidebar} work={work} initialShare={initialShare} initialVersion={version?.version} onChanged={(visual) => setLoaded({ id: docId, whose: { kind: "author", visual } })} />
+      <Reader key={version?.version ?? "current"} client={appReaderClient(client)} buildElsewhere={ownedHere && !localOnly} shipElsewhere={shippedThere} onPlanState={onPlanState} onArchived={onArchived} visual={whose.visual} repo={draft?.repo ?? repo} onBack={onBack} backLabel={backLabel} hideSidebar={hideSidebar} work={work} initialShare={initialShare} initialVersion={version?.version} onChanged={(visual) => setLoaded({ id: docId, whose: { kind: "author", visual } })} />
     </VisualLinkContext.Provider>;
     // A plan shared from here that the Library of the org signed in now doesn't list: the author still
     // has it, and the prompt (shown only while they're in another org) switches back to the org it was shared under.

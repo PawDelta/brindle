@@ -6,6 +6,8 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { DaemonError, type AnalysisDoc, type DaemonClient } from "../../api/client";
 import type { PlanOwnershipDTO, PlanOwnershipReplyDTO } from "../../api/schema";
 import { libraryChanged } from "../../store/libraryReader";
+import { createAppStore } from "../../store/store";
+import { StoreContext } from "../../store/useStore";
 import { DocsView, type DocsClient } from "../Knowledge/DocsView";
 import { docQueue } from "./libraryStages";
 import buildReply from "../../../../tests/fixtures/plan_ownership/local/build.reply.json";
@@ -192,4 +194,28 @@ it("offers no new mark on a saved copy the Library couldn't be asked about", asy
 
   expect(card()).toBeTruthy();
   expect(card().querySelector("[data-action=ship-shipped]")).toBeNull();
+});
+
+it.each(["listing", "saved copy"])("offers no new mark from what it last read once the %s can't be read again", async (failing) => {
+  const d = daemon(block({ build: BUILD, moved: null, can: { ...NOTHING, move: [] } }));
+  d.client.docs.mockImplementation(async () => ({ docs: [{ ...docs[0], local_plan_id: "v_1", plan_phase: "building", plan_version: 2 } as AnalysisDoc] }));
+  const store = createAppStore();
+  render(<StoreContext.Provider value={store}>
+    <DocsView client={{ ...d.client, shipPlan: vi.fn() } as unknown as DocsClient & DaemonClient} queue={docQueue([])} designReader={() => null} />
+  </StoreContext.Provider>);
+  const offered = () => !!card()?.querySelector("[data-action=ship-shipped]:not(:disabled)");
+  await waitFor(() => expect(offered()).toBe(true));
+
+  // Asked again and not answered yet: it may have been shared, or marked in the Library, since.
+  let fail = (_: Error) => {};
+  const pending = new Promise<never>((_, reject) => { fail = reject; });
+  if (failing === "listing") d.client.docs.mockReturnValue(pending);
+  else d.client.doc.mockReturnValue(pending);
+  act(() => libraryChanged());
+  expect(card()).toBeTruthy();
+  expect(offered()).toBe(false);
+  await act(async () => fail(new DaemonError("unavailable", "offline", 503)));
+  await act(async () => {});
+  expect(card()).toBeTruthy();
+  expect(offered()).toBe(false);
 });

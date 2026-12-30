@@ -42,7 +42,7 @@ export function useLibraryRecords(client: Parameters<typeof loadRecords>[0] | nu
       const last = previous?.rows;
       const unavailable = (id: string) => {
         const old = last?.get(id);
-        if (old) rows.set(id, { ...old, key: "" });
+        if (old) rows.set(id, { ...old, key: "", record: { ...old.record, stale: true } });
       };
       for (const [id, record] of changed.length ? await loadRecords(client, changed, repo, generation, unavailable) : []) {
         rows.set(id, { key: keys.get(id)!, record, readAt });

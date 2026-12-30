@@ -150,9 +150,9 @@ export function ReaderChrome({ title, source, missing, meta, actions, onBack, ba
   );
 }
 
-/* A session's plan. A never-shared one may have a saved copy in the Library, shared or marked shipped there:
+/* A session's plan, or a draft opened from the Library. A never-shared one may have a saved copy in the Library, shared or marked shipped there:
    the Library is asked first, and offers its own Mark or Undo shipped where the mark is its to keep. */
-function SessionPlan(props: Parameters<typeof PlanReader>[0]) {
+export function SessionPlan(props: Parameters<typeof PlanReader>[0]) {
   const { client, visual, repo } = props;
   const [local, setLocal] = useState<{ plan: string; phase?: Plan["phase"]; doc?: string | null } | null>(null);
   const onPlanState = useCallback((plan: string, _state: Plan["state"], phase?: Plan["phase"], doc?: string | null) => setLocal({ plan, phase, doc }), []);
