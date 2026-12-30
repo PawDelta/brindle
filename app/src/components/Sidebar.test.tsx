@@ -96,16 +96,11 @@ describe("Sidebar", () => {
     await waitFor(() => expect(screen.queryByTestId("session-lock")).toBeNull());
   });
 
-  it.each([["held here before", true, 1], ["never used here", false, 0]] as const)("says where channels would be that Team chat is off: %s", async (_case, was_on, shown) => {
-    const state = { on: false, why_off: "chat_off", org: "team", was_on, conversations: [] };
-    const { store, navigate } = mount({ chat: { state, messages: {}, threads: {}, pending: [], members: {}, people: [] } });
+  it("hides the Chat entry when the organization loses its Team chat entitlement", async () => {
+    const state = { on: false, why_off: "entitlement_required", org: "team", was_on: true, conversations: [] };
+    const { store } = mount({ chat: { state, messages: {}, threads: {}, pending: [], members: {}, people: [] } });
     await act(async () => store.dispatch({ type: "chat_state", state }));
-    const off = screen.queryAllByTestId("chat-off");
-    expect(off).toHaveLength(shown);
-    if (!shown) return;
-    fireEvent.click(place("chat"));
-    fireEvent.click(within(off[0]).getByRole("button"));
-    expect(navigate).toHaveBeenCalledWith({ screen: "settings", tab: "organization" });
+    expect(place("chat")).toBeNull();
   });
 
   it("a place's name leaves the list it opened in view until the pointer comes back", async () => {

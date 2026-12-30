@@ -20,10 +20,13 @@ export function chatServed(chat: Pick<ChatState, "on" | "link">): boolean {
   return chat.on && chat.link !== "unavailable";
 }
 
-/* Whether Chat is one of the sidebar's places. Wider than `chatServed`: a server without Team chat still lists
-   the conversations this machine holds, and one turned off for the organization says so where they were. */
-export function chatListed(chat: Pick<ChatState, "on" | "link" | "order" | "convs" | "whyOff" | "wasOn">): boolean {
-  return chat.on ? chat.link !== "unavailable" || chat.order.some((c) => chat.convs[c]) : chat.whyOff === "chat_off" && !!chat.wasOn;
+export function chatOffForOrg(chat: Pick<ChatState, "on" | "whyOff" | "org">): boolean {
+  return !chat.on && chat.whyOff === "chat_off" && !!chat.org;
+}
+
+/* Chat can show cached conversations on older servers or setup guidance when turned off for the organization. */
+export function chatListed(chat: Pick<ChatState, "on" | "link" | "order" | "convs" | "whyOff" | "org">): boolean {
+  return chat.on ? chat.link !== "unavailable" || chat.order.some((c) => chat.convs[c]) : chatOffForOrg(chat);
 }
 
 /* The verified account now, or null while chat is off or the daemon has not yet said who is signed in. */
