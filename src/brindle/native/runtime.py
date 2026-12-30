@@ -550,6 +550,14 @@ def engine_path() -> Path | None:
     return _installed_engine(root / _ENGINE_ARCHIVE, root / _ENGINE_RELEASE)
 
 
+def model_file_id(path: Path) -> str | None:
+    """The stable id an org admin allows the person's own GGUF by: ``gguf-`` and
+    the file's sha256, from the verified-digest record only (None until it has
+    one; never a hash of the whole file on a policy check). Stub: see
+    design/org-local-models.md, "Model ids admins allow"."""
+    raise NotImplementedError("org local-model kinds: design/org-local-models.md")
+
+
 def model_path(name: str) -> Path | None:
     """The verified first file of model ``name``, or None."""
     spec = MODELS.get(name)

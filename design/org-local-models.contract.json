@@ -1,0 +1,148 @@
+{
+  "about": "design/org-local-models.md. `classify`: the kind the engine gives a native profile (team_policy.native_kind). `policies`: lists the website stores in allowed_providers / allowed_models (null: any), and for each check whether the engine allows it (Access.allows_native). An engine reads only these two lists; roles and members narrow them on the website before they reach it.",
+  "kinds": ["brindle-local", "local-server", "hosted-api"],
+  "classify": [
+    {"api": "openai", "base_url": "http://127.0.0.1:11535/v1", "kind": "brindle-local", "why": "reserved port of qwen3.8-27b"},
+    {"api": "openai", "base_url": "http://localhost:11538/v1", "kind": "brindle-local", "why": "reserved port of custom-gguf"},
+    {"api": "openai", "base_url": "http://127.0.0.1:11434/v1", "kind": "local-server", "why": "Ollama"},
+    {"api": "openai", "base_url": "http://localhost:1234/v1", "kind": "local-server", "why": "LM Studio"},
+    {"api": "openai", "base_url": "http://127.0.0.1:8080/v1", "kind": "local-server", "why": "llama.cpp's own server"},
+    {"api": "openai", "base_url": "http://192.168.1.20:11434/v1", "kind": "local-server", "why": "another machine"},
+    {"api": "openai", "base_url": "http://gpu-box.lan:8000/v1", "kind": "local-server", "why": "another machine, by name"},
+    {"api": "openai", "base_url": "http://127.0.0.1:11535/v1?x=1", "kind": "local-server", "why": "not is_llama: a query string"},
+    {"api": "openai", "base_url": "https://openrouter.ai/api/v1", "kind": "hosted-api", "why": "a known hosted API"},
+    {"api": "anthropic", "base_url": "https://api.anthropic.com", "kind": "hosted-api", "why": "a known hosted API"},
+    {"api": "openai", "base_url": null, "kind": "hosted-api", "why": "no base_url: the API's own host"},
+    {"api": "bedrock", "base_url": null, "kind": "hosted-api", "why": "cloud.CLOUD_APIS"},
+    {"api": "vertex", "base_url": "https://us-east5-aiplatform.googleapis.com", "kind": "hosted-api", "why": "cloud.CLOUD_APIS, whatever the URL"}
+  ],
+  "policies": [
+    {
+      "name": "no org list: everything",
+      "allowed_providers": null, "allowed_models": null,
+      "checks": [
+        {"kind": "brindle-local", "model": "qwen3.8-27b", "allowed": true},
+        {"kind": "local-server", "model": "qwen3-coder:30b", "allowed": true},
+        {"kind": "hosted-api", "model": "z-ai/glm-4.6", "allowed": true}
+      ]
+    },
+    {
+      "name": "stored native: all three kinds, as today",
+      "allowed_providers": ["claude", "native"], "allowed_models": null,
+      "checks": [
+        {"kind": "brindle-local", "model": "qwen3.8-27b", "allowed": true},
+        {"kind": "brindle-local", "model": "custom-gguf", "file_id": "gguf-e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855", "allowed": true},
+        {"kind": "local-server", "model": "qwen3-coder:30b", "allowed": true},
+        {"kind": "hosted-api", "model": "z-ai/glm-4.6", "allowed": true}
+      ]
+    },
+    {
+      "name": "stored ollama: own servers only",
+      "allowed_providers": ["claude", "ollama"], "allowed_models": null,
+      "checks": [
+        {"kind": "local-server", "model": "llama3.3:70b", "allowed": true},
+        {"kind": "brindle-local", "model": "qwen3.8-27b", "allowed": false},
+        {"kind": "hosted-api", "model": "z-ai/glm-4.6", "allowed": false}
+      ]
+    },
+    {
+      "name": "no native at all: hosted refused, as today",
+      "allowed_providers": ["claude", "codex"], "allowed_models": null,
+      "checks": [
+        {"kind": "hosted-api", "model": "z-ai/glm-4.6", "allowed": false},
+        {"kind": "brindle-local", "model": "qwen3.8-27b", "allowed": false},
+        {"kind": "local-server", "model": "qwen3-coder:30b", "allowed": false}
+      ]
+    },
+    {
+      "name": "brindle's runtime on, own servers off",
+      "allowed_providers": ["claude", "brindle-local", "hosted-api"], "allowed_models": null,
+      "checks": [
+        {"kind": "brindle-local", "model": "qwen3.5-4b", "allowed": true},
+        {"kind": "local-server", "model": "qwen3-coder:30b", "allowed": false},
+        {"kind": "hosted-api", "model": "moonshotai/kimi-k2", "allowed": true}
+      ]
+    },
+    {
+      "name": "own servers on, brindle's runtime off",
+      "allowed_providers": ["local-server"], "allowed_models": null,
+      "checks": [
+        {"kind": "local-server", "model": "qwen3-coder:30b", "allowed": true},
+        {"kind": "brindle-local", "model": "qwen3.8-27b", "allowed": false},
+        {"kind": "hosted-api", "model": "z-ai/glm-4.6", "allowed": false}
+      ]
+    },
+    {
+      "name": "empty list: nothing",
+      "allowed_providers": [], "allowed_models": null,
+      "checks": [
+        {"kind": "brindle-local", "model": "qwen3.8-27b", "allowed": false},
+        {"kind": "local-server", "model": "qwen3-coder:30b", "allowed": false},
+        {"kind": "hosted-api", "model": "z-ai/glm-4.6", "allowed": false}
+      ]
+    },
+    {
+      "name": "catalog models by name",
+      "allowed_providers": ["brindle-local"], "allowed_models": ["qwen3.8-27b", "qwen3.5-4b"],
+      "checks": [
+        {"kind": "brindle-local", "model": "qwen3.8-27b", "allowed": true},
+        {"kind": "brindle-local", "model": "qwen4-35b", "allowed": false},
+        {"kind": "brindle-local", "model": "custom-gguf", "file_id": "gguf-e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855", "allowed": false}
+      ]
+    },
+    {
+      "name": "custom-gguf: any file of the person's own",
+      "allowed_providers": ["brindle-local"], "allowed_models": ["custom-gguf"],
+      "checks": [
+        {"kind": "brindle-local", "model": "custom-gguf", "file_id": "gguf-e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855", "allowed": true},
+        {"kind": "brindle-local", "model": "custom-gguf", "file_id": null, "allowed": true},
+        {"kind": "brindle-local", "model": "qwen3.8-27b", "allowed": false}
+      ]
+    },
+    {
+      "name": "one own GGUF by its id",
+      "allowed_providers": ["brindle-local"], "allowed_models": ["gguf-e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"],
+      "checks": [
+        {"kind": "brindle-local", "model": "custom-gguf", "file_id": "gguf-e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855", "allowed": true},
+        {"kind": "brindle-local", "model": "custom-gguf", "file_id": "gguf-0000000000000000000000000000000000000000000000000000000000000000", "allowed": false},
+        {"kind": "brindle-local", "model": "custom-gguf", "file_id": null, "allowed": false, "why": "an id not yet known is unknown, never a match"}
+      ]
+    },
+    {
+      "name": "own-server models by the name the server reports",
+      "allowed_providers": ["local-server"], "allowed_models": ["qwen3-coder:30b", "qwen/qwen3-coder-30b"],
+      "checks": [
+        {"kind": "local-server", "model": "qwen3-coder:30b", "allowed": true},
+        {"kind": "local-server", "model": "qwen/qwen3-coder-30b", "allowed": true},
+        {"kind": "local-server", "model": "qwen3-coder:latest", "allowed": false},
+        {"kind": "local-server", "model": null, "allowed": false}
+      ]
+    },
+    {
+      "name": "a GGUF id never covers a server's model; names aren't scoped by kind",
+      "allowed_providers": ["brindle-local", "local-server"], "allowed_models": ["qwen3.8-27b", "gguf-e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"],
+      "checks": [
+        {"kind": "local-server", "model": "gguf-e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855", "allowed": false},
+        {"kind": "brindle-local", "model": "custom-gguf", "file_id": "gguf-e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855", "allowed": true},
+        {"kind": "local-server", "model": "qwen3.8-27b", "allowed": true, "why": "a server's model name is the server's: an admin who lists it and own servers allows it from them"}
+      ]
+    },
+    {
+      "name": "hosted key models: allowed_models as today",
+      "allowed_providers": ["native"], "allowed_models": ["z-ai/glm-4.6"],
+      "checks": [
+        {"kind": "hosted-api", "model": "z-ai/glm-4.6", "allowed": true},
+        {"kind": "hosted-api", "model": "moonshotai/kimi-k2", "allowed": false},
+        {"kind": "brindle-local", "model": "qwen3.8-27b", "allowed": false}
+      ]
+    }
+  ],
+  "older_engine": {
+    "about": "An engine without this design reads only provider `native`. Given a list with only the new slugs it refuses every native model, local and hosted: deny by default. The website must not count on an old engine honouring brindle-local, local-server or hosted-api.",
+    "cases": [
+      {"allowed_providers": ["claude", "brindle-local"], "native_allowed": false},
+      {"allowed_providers": ["local-server", "hosted-api"], "native_allowed": false},
+      {"allowed_providers": ["native"], "native_allowed": true}
+    ]
+  }
+}

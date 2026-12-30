@@ -1332,6 +1332,34 @@ CLI_NAMES = {"claude": "Claude Code", "codex": "Codex", "antigravity": "Google A
 # has no CLI to install or sign in to (so it isn't one of CLI_NAMES's rows).
 PROVIDER_NAMES = {**CLI_NAMES, "native": "brindle's own loop"}
 
+# The three kinds of model brindle's own loop (provider ``native``) runs, each
+# its own slug in ``allowed_providers`` (design/org-local-models.md). A stored
+# ``native`` still allows all three; a stored ``ollama`` allows OWN_SERVER.
+LOCAL_RUNTIME = "brindle-local"     # brindle's llama-server on its reserved ports
+OWN_SERVER = "local-server"         # the person's own server: Ollama, LM Studio, llama.cpp, another machine
+HOSTED_API = "hosted-api"           # a hosted API with a key or a cloud sign-in
+NATIVE_KINDS = (LOCAL_RUNTIME, OWN_SERVER, HOSTED_API)
+
+
+def native_kind(api: str | None, base_url: str | None) -> str:
+    """Which of NATIVE_KINDS a native profile with ``api`` and ``base_url`` is.
+    Stub: see design/org-local-models.md, "Classifying a native profile"."""
+    raise NotImplementedError("org local-model kinds: design/org-local-models.md")
+
+
+def kind_allowed(allowed_providers: tuple[str, ...] | None, kind: str) -> bool:
+    """Whether ``allowed_providers`` (None: any) lets a native model of ``kind`` run.
+    Stub: see design/org-local-models.md, "Compatibility"."""
+    raise NotImplementedError("org local-model kinds: design/org-local-models.md")
+
+
+def local_model_allowed(allowed_models: tuple[str, ...] | None, kind: str, model: str | None,
+                        file_id: str | None = None) -> bool:
+    """Whether ``allowed_models`` (None: any) lets ``model`` of ``kind`` run;
+    ``file_id``: the person's own GGUF's id when ``model`` is the custom one.
+    Stub: see design/org-local-models.md, "Model ids admins allow"."""
+    raise NotImplementedError("org local-model kinds: design/org-local-models.md")
+
 
 def model_refusal(org_id: str, allowed_models: tuple[str, ...] | None, got: str, *,
                   who: str, fix: str = "set `model` in the profile", store=None, client=None) -> str:
@@ -1518,6 +1546,12 @@ class Access:
         provider, model and profile tests."""
         return (bool(provider) and self.allows(provider) and self.allows_run(provider, model)
                 and (self.allowed_profiles is None or _listed(profile, self.allowed_profiles, self.repo_root)))
+
+    def allows_native(self, kind: str, model: str | None, file_id: str | None = None) -> bool:
+        """Whether a native worker on ``model`` of ``kind`` (one of NATIVE_KINDS) may
+        start: the one test every local-model path asks (design/org-local-models.md).
+        Stub."""
+        raise NotImplementedError("org local-model kinds: design/org-local-models.md")
 
     def clis(self) -> list[str]:
         """The CLIs to offer: every supervisor CLI when nothing narrows the
