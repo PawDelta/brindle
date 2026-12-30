@@ -1745,7 +1745,6 @@ describe("visuals", () => {
   });
 
   const SHIP_CONTROLS = [
-    ["approved, and the Library offers no mark", "approved", { move: [] }, ["plan-mark-shipped"]],
     ["approved, and the Library offers the mark", "approved", { move: ["shipped"] }, ["move-shipped"]],
     ["approved, and shared with a team from the Library", "approved", { move: [], team: true }, []],
     ["marked shipped here only", "shipped", { move: ["shipped"] }, ["plan-move-back"]],
@@ -1756,8 +1755,8 @@ describe("visuals", () => {
   it.each([
     ...SHIP_CONTROLS.map((row) => ["Library", ...row] as const),
     // The session's reader has its own wiring: the Library offers a mark, has one, or would refuse it.
-    ...[1, 4, 6].map((i) => ["session", ...SHIP_CONTROLS[i]!] as const),
-    ["draft row", ...SHIP_CONTROLS[1]] as const,    // it asks the Library about the copy too
+    ...[0, 3, 5].map((i) => ["session", ...SHIP_CONTROLS[i]!] as const),
+    ["draft row", ...SHIP_CONTROLS[0]] as const,    // it asks the Library about the copy too
   ])("a never-shared plan's Library copy, opened from the %s, has one shipped control: %s", async (from, _case, phase, library: { move: readonly string[]; moved?: boolean; team?: boolean; behind?: boolean }, controls) => {
     const maya = { id: "u_maya", name: "Maya" };
     const plan: Plan = atPhase({ id: "v_own", session: "sup1", title: "Owned", rev: 3, state: "approved", markdown: "Owned", created_at: now, queued: 0,

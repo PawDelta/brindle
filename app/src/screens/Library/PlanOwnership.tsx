@@ -270,8 +270,8 @@ export const sharedInLibrary = (d: Pick<AnalysisDoc, "scope" | "scopes"> & { sha
    the plan is being updated here (a draft is open, or out for approval), which the Library can't see. The Library's own mark is undone there first; a
    mark made here is undone here; a new one is the Library's when it offers it, and never made here on a document
    others read, as they wouldn't see it, or may read (`shared`: also one not read yet). `behind`: the
-   copy as read isn't the revision saved from here (`savedHere`), so the Library's mark would be refused: a new one
-   is made here. `here`: the move this Mac offers, whose ownership block then offers none. */
+   copy as read isn't the revision saved from here (`savedHere`), so the Library's mark would be refused: it isn't
+   offered, and a new one is made here if it can be. `here`: the move this Mac offers, whose ownership block then offers none. */
 export const behindHere = (read?: number | null, savedHere?: number | null) => savedHere == null || read !== savedHere;
 
 export function shipsHere<O extends PlanOwnershipDTO | null | undefined>(phase: string | null | undefined, ownership: O, shared: boolean, behind = false): { here: "approved" | "shipped" | null; ownership: O } {
@@ -279,7 +279,7 @@ export function shipsHere<O extends PlanOwnershipDTO | null | undefined>(phase: 
   const here = ownership && ownershipState(ownership) === "shipped" ? null
     : phase === "shipped" ? "approved"
     : settled && !shared && (behind || !ownership?.can?.move?.length) ? "shipped" : null;
-  const move = here ? [] : (ownership?.can?.move ?? []).filter((to) => to !== "shipped" || phase === undefined || settled);
+  const move = here ? [] : (ownership?.can?.move ?? []).filter((to) => to !== "shipped" || phase === undefined || (settled && !behind));
   return { here, ownership: ownership?.can?.move && move.length !== ownership.can.move.length ? { ...ownership, can: { ...ownership.can, move } } : ownership };
 }
 

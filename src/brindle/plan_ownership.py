@@ -2863,8 +2863,9 @@ def ship(db, ref: str, to: str, *, version: int | None = None, client=None, stor
             if copy := _copy_marked_shipped(db, pid, client=client, store=store):
                 # And the mark here with it, under an open draft too.
                 _move_private(db, pid, copy, to, client=client, store=store)
-        if to == COLUMN_SHIPPED or is_shipped(db, pid):
-            _ship_here(db, pid, to, version)
+                if not is_shipped(db, pid):
+                    return {"plan_id": pid, "phase": plans.phase(db, pid), "ownership": None}
+        _ship_here(db, pid, to, version)
     return {"plan_id": pid, "phase": plans.phase(db, pid), "ownership": None}
 
 

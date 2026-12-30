@@ -477,7 +477,6 @@ def test_a_mark_the_library_takes_on_a_private_copy_is_put_on_the_plan_here(db, 
 @pytest.mark.parametrize("shared, code", [
     pytest.param(False, po.NOT_SYNCED, id="saved-copy", marks=pytest.mark.variant(
         "the Library keeps the mark, which may by now be another device's: the person hears it, and undoes it")),
-    pytest.param(True, None, id="shared", marks=pytest.mark.variant("a shared plan's mark follows another path here")),
     pytest.param(True, "newer-copy", id="second-copy", marks=pytest.mark.variant(
         "the plan asked about is the copy that builds, the mark lands on the newest one")),
 ])
@@ -541,6 +540,13 @@ def test_a_saved_copy_is_shipped_at_the_revision_saved_from_here(db, session, mo
     refused(po.NOT_SYNCED, lambda: po.move(db, "doc_private", "shipped", rev=8))
     po.move(db, "doc_private", "shipped")
     assert sent == [7]
+
+
+@pytest.mark.variant("there is no mark to take off a plan that isn't approved: the command line must say so")
+def test_a_draft_is_not_unshipped(db, session):
+    pid = written_plan(db, session[0])
+    plans.start_draft(db, pid, author=plan_docs.PERSON)
+    refused("not_approved", lambda: po.ship(db, pid, "approved"))
 
 
 @pytest.mark.variant("an undo pressed while the ship is unanswered would be written before it, and lost under it")

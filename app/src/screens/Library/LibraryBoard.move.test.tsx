@@ -174,6 +174,8 @@ it.each([
   ["offers the mark", BUILDING, { plan_phase: "building", plan_version: 2 }, "move-shipped"],
   ["shares the copy with teammates, who would never see a mark made here", block({ build: BUILD, moved: null, can: { ...NOTHING, move: [] } }),
     { plan_phase: "building", plan_version: 2, scope: { kind: "user", id: "u_priya" }, scopes: [{ kind: "user", id: "u_priya" }, { kind: "group", id: "g1" }] }, null],
+  ["offers a mark it would refuse on a copy teammates read, so neither is offered", BUILDING,
+    { plan_phase: "building", plan_version: 2, copy_rev: 2, scopes: [{ kind: "group", id: "g1" }] }, null],
   ["offers the mark on a plan already marked here: only the undo here", BUILDING, { plan_phase: "shipped", plan_version: 2 }, "ship-approved"],
   ["offers a mark it would refuse, as the copy doesn't hold this version", BUILDING, { plan_phase: "building", plan_version: 2, copy_rev: undefined }, "ship-shipped"],
   ["offers a mark it would refuse, as the copy has a revision not saved from here", BUILDING, { plan_phase: "building", plan_version: 2, copy_rev: 2 }, "ship-shipped"],
