@@ -1640,13 +1640,11 @@ function DesignDocBody({ source, author, teammate: receivedTeammate, plan: recei
   // a suggestion's new text, or the Markdown view while Editing live.
   const typing = !locked && (mode === "editing" || (mode === "suggesting" && draft?.kind === "suggest"));
   const markdownState = locked ? "locked" : mode === "editing" && live ? "editing" : "viewing";
-  // A live freeze can precede the plan refresh. For a different revision use
-  // the daemon's number, resolved against the exact frozen Library revision.
-  const localApprovalNumber = frozen && frozen.id !== receivedPlan.rev ? null : versions?.shown.version;
   const draftOnScreen = versions?.shown.state === "draft"
     && (!!versions.current.versions?.length || receivedPlan.phase === "draft" || receivedPlan.phase === "paused");
-  const approvalNumber = draftOnScreen ? null : localApprovalNumber
-    ?? frozen?.approvalNumber ?? (!frozen && plan.version?.rev === plan.rev ? plan.version.version : null);
+  // A live freeze carries its own approval number for the Library revision.
+  const approvalNumber = draftOnScreen ? null : frozen ? frozen.approvalNumber
+    : versions?.shown.version ?? (plan.version?.rev === plan.rev ? plan.version.version : null);
   const versionLabel = draftOnScreen || approvalNumber != null
     ? versionName({ version: approvalNumber }) : `rev ${frozen?.id ?? plan.rev}`;
   // Freeze, reopen and sign-off can add timeline entries within a revision.
@@ -1997,7 +1995,7 @@ function DesignDocBody({ source, author, teammate: receivedTeammate, plan: recei
     <Suspense fallback={null}>
       <DocPresence client={docLive} visual={plan.id} isAuthor={!!author || (teammate?.author === "person" && !!host?.openInApp)} name={myName} onState={setLiveReview} onCapability={setLiveCapability} onText={setLiveTexts} refreshes={refreshes}
         mode={mode} stripHost={stripHost} reviewers={reviewerNames} asBuilt={!!receivedPlan.version?.as_built}
-        approvalNumber={draftOnScreen ? null : localApprovalNumber ?? undefined}
+        localDraft={draftOnScreen}
         onHistory={source.history ? () => setHistoryOpen(true) : undefined}
         onNewDraft={startDraft ? (draftsOnEdit ? null : () => void startDraft()) : undefined} />
     </Suspense>

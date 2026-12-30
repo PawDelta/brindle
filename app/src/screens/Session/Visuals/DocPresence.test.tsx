@@ -82,7 +82,7 @@ it("preserves HTTP review and build controls when the document has no live text"
   expect(within(unsigned.container).queryByTestId("plan-sign-off")).toBeNull();
 });
 
-it.each([true, false])("uses the desktop approval number for a live freeze with a local version list: %s", async (hasVersions) => {
+it.each([true, false])("shows the frozen approval number with a local version list: %s", async (hasVersions) => {
   const daemon = new FakeDaemon();
   const live = daemon.client();
   const visual: VisualDTO = { id: "approval-plan", session: "boss", title: "Review", by: "supervisor", kind: "plan", rev: 7, kept: false, unread: false, created_at: 1 };
@@ -104,8 +104,8 @@ it.each([true, false])("uses the desktop approval number for a live freeze with 
   const view = render(read(visual));
   await settle();
   expect(screen.getByTestId("plan-version").dataset.version).toBe("6");
-  expect(screen.getByTestId("doc-version").dataset.version).toBe("6");
-  expect(within(screen.getByTestId("plan-signoffs")).getByRole("heading").firstElementChild?.textContent).toMatch(/\b6\b/);
+  expect(screen.getByTestId("doc-version").dataset.version).toBe("4");
+  expect(within(screen.getByTestId("plan-signoffs")).getByRole("heading").firstElementChild?.textContent).toMatch(/\b4\b/);
   expect(screen.getByTestId("signoff-Maya")).toBeTruthy();
   // A newer freeze may arrive before the local plan refresh.
   await act(async () => daemon.setLiveState(plan.id, { version: { ...version, id: 8, approvalNumber: 7 } }));
