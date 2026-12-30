@@ -36,3 +36,19 @@ it("says a plan already shared view-only can't be commented on, and changes it t
   expect(within(screen.getByTestId("share-scope-group-platform")).getByRole("button", { name: /can do$/ }).textContent).toBe("Can comment");
   expect(screen.queryAllByRole("note")).toHaveLength(0);
 });
+
+it("keeps a grant changed since the panel read it: the shortcut only ever raises View", async () => {
+  const state: ShareAccess = { shared: true, kept_here: null, scopes: [{ kind: "group", id: "platform", access: "view" }],
+    people: [{ sub: "sam", name: null, access: "view", sign_off: null }] };
+  const change = vi.fn(async () => base);
+  const shareScope = vi.fn(async () => base);
+  const target = { members: async () => ({ people: [] }), access: async () => structuredClone(state), change, shareScope } as unknown as SharePeopleTarget;
+  await act(async () => render(<SharePanel plan={base} target={target} nameOf={(s) => s} onBusy={() => {}} owned visible onClose={() => {}}
+    writes={{ begin: () => true, end: () => {} }} />));
+  // Someone else gives both Edit after this panel read View.
+  state.people[0].access = "edit";
+  state.scopes[0].access = "edit";
+  const buttons = ["sam", "A team"].map((who) => screen.getByRole("button", { name: `Allow ${who} to comment` }));
+  await act(async () => buttons.forEach((b) => fireEvent.click(b)));
+  expect([change.mock.calls.length, shareScope.mock.calls.length]).toEqual([0, 0]);
+});

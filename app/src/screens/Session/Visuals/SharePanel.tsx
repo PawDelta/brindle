@@ -441,7 +441,8 @@ export function SharePanel({ plan, target, nameOf, writes, onBusy, visible, onCl
         {pending ? !busy[key] && level && <span className="st">{CAN[level]}</span> : target && (level || r) ? <button className="sel" aria-haspopup="menu" aria-expanded={menu === key} aria-label={`What ${p.name} can do`} disabled={busy[key]?.state === "saving"} onClick={() => setMenu(menu === key ? null : key)}>{level ? CAN[level] : "Reviewer"}<ShareChevron /></button>
           : level && <span className="st">{CAN[level]}</span>}
       </div>
-      {level === "view" && !(p.signOff ?? r) && <ViewOnly who={firstWord(p.name)} onAllow={target && !pending && !busy[key] ? () => run(personWork(p.sub, "Couldn't change", (t) => t.change(p.sub, "comment"))) : undefined} />}
+      {level === "view" && !(p.signOff ?? r) && <ViewOnly who={firstWord(p.name)} onAllow={target && !pending && !busy[key] ? () => run(personWork(p.sub, "Couldn't change", async (t) =>
+        (await t.access()).people.find((x) => x.sub === p.sub)?.access === "view" ? t.change(p.sub, "comment") : plan)) : undefined} />}
       {/* A reviewer the Library's access list doesn't carry (or couldn't be read for) can still be
           removed, or no longer asked to approve: what they can do is the only thing left unknown. */}
       {menu === key && target && (level || r) && !pending && <div className="menu" role="menu" data-testid={`share-menu-${p.sub}`}>
@@ -466,7 +467,9 @@ export function SharePanel({ plan, target, nameOf, writes, onBusy, visible, onCl
         {target ? <button className="sel" aria-haspopup="menu" aria-expanded={menu === key} aria-label={`What ${name} can do`} disabled={busy[key]?.state === "saving"} onClick={() => setMenu(menu === key ? null : key)}>{CAN[level]}<ShareChevron /></button>
           : <span className="st">{CAN[level]}</span>}
       </div>
-      {s.access === "view" && <ViewOnly who={name} onAllow={target?.shareScope && !busy[key] ? () => shareScope(s, "comment", true) : undefined} />}
+      {s.access === "view" && <ViewOnly who={name} onAllow={target?.shareScope && !busy[key] ? () => run(scopeWork(s, "Couldn't change", async (t) =>
+        (await t.access()).scopes.find((x) => x.kind === s.kind && x.id === s.id)?.access === "view"
+          ? t.shareScope!({ kind: s.kind, id: s.id }, "comment", true, false) : plan)) : undefined} />}
       {menu === key && <div className="menu" role="menu" data-testid={`share-menu-${s.kind}-${s.id}`}>
         {target?.shareScope && <><div className="ml">{name} can</div>
           <AccessOptions level={level} onSelect={(next) => level !== next && shareScope(s, next, true)} /></>}
