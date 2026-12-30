@@ -127,7 +127,8 @@ def _delivers(db, pane, message):
 
 
 @pytest.mark.parametrize("status, footer", [
-    pytest.param("idle", FOOTER, id="idle"),
+    pytest.param("idle", FOOTER, id="idle", marks=pytest.mark.variant(
+        "Approval text above a recovered idle composer must not strand its message")),
     pytest.param("processing", WRAPPED_FOOTER, id="mid-turn", marks=pytest.mark.variant(
         "mid-turn, a status line that wraps is recognized only with the capture's colours")),
 ])

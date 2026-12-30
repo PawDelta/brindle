@@ -245,7 +245,16 @@ def test_a_message_drawn_as_the_running_turn_is_delivered(db, pane):  # noqa: F8
 
 
 @pytest.mark.variant("a sent message called back into the composer reads like one never sent")
-def test_a_sent_message_called_back_by_the_person_is_not_sent_twice(db, pane, rollout):  # noqa: F811
+@pytest.mark.parametrize("earlier_unrecorded", [
+    False,
+    pytest.param(True, marks=pytest.mark.variant(
+        "An identical earlier delivery without a rollout record makes the recalled draft ambiguous")),
+])
+def test_a_sent_message_called_back_by_the_person_is_not_sent_twice(db, pane, rollout,
+                                                                   earlier_unrecorded):  # noqa: F811
+    if earlier_unrecorded:
+        earlier = db.enqueue("c1", "next step", None)
+        db.mark_delivered(earlier)
     _stuck(db, pane)
     rollout(pane.draft)
     pane.typed_at += 300   # they pressed Return, then Up
