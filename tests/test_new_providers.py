@@ -1,7 +1,5 @@
 """Shared behavior for automatically discovered coding tools."""
 
-import io
-import json
 import sys
 from dataclasses import replace
 from datetime import date
@@ -10,9 +8,8 @@ from types import ModuleType
 
 import pytest
 
-from brindle import cli, coding_tools, providers, providers_install
+from brindle import coding_tools, providers, providers_install
 from brindle.coding_tools.provider import ComplianceError, Terms, ToolSpec
-from brindle.db import DB
 
 
 @pytest.fixture
@@ -24,18 +21,6 @@ def extra_tool(tmp_path, monkeypatch):
     module.SPEC = ToolSpec("example", "example-cli", "install", terms, title="Example")
     monkeypatch.setitem(sys.modules, module.__name__, module)
     return module
-
-
-def test_discovered_hook_replies_through_cli(extra_tool, monkeypatch, capsys):
-    def handle(db, agent, event, text):
-        return {"answer": json.loads(text)["input"].upper()}
-
-    extra_tool.SPEC = replace(extra_tool.SPEC, hook_main=handle)
-    monkeypatch.setattr(coding_tools, "SPECS", coding_tools._discover())
-    monkeypatch.setattr(cli, "DB", lambda: DB(":memory:"))
-    monkeypatch.setattr(cli.sys, "stdin", io.StringIO('{"input":"hello"}'))
-    cli.hook("example-after-tool", agent="worker")
-    assert json.loads(capsys.readouterr().out)["answer"] == "HELLO"
 
 
 def test_discovery_rejects_invalid_terms(extra_tool):

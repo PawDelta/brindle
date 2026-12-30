@@ -637,6 +637,7 @@ def pane_sign_in():
         yield
 
 
+@pytest.mark.variant("Guards the test setup itself, which line coverage can't see")
 def test_the_suite_ignores_the_panes_github_sign_in(pane_sign_in):
     """A test run from a brindle pane must not reach the person's own GitHub connection."""
     assert "_github-credential" not in os.environ.get("GIT_CONFIG_PARAMETERS", "")

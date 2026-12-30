@@ -134,6 +134,7 @@ def test_crush_pane_keeps_only_the_chosen_credentials():
     assert "AWS_SHARED_CREDENTIALS_FILE" in crush.SPEC.environment("cloud", env, ())[2]
 
 
+@pytest.mark.variant("Crush's keys are denied only through its own list, unlike Copilot's token")
 def test_crush_pane_drops_its_own_keys_when_the_org_denies_personal_ones(launch, tmp_path, monkeypatch):
     ws = Workspace("ws", str(tmp_path), "worker", "root", "main", None, str(tmp_path), None, "pane", 0)
     agent = Agent("agent", ws.id, "crush", "crush", None, "assign", "starting", "", None, 0)
