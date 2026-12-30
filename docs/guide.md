@@ -64,6 +64,56 @@ Moved to https://getbrindle.io/docs/providers/
 
 Moved to https://getbrindle.io/docs/providers/
 
+## Other coding tools
+
+Gemini CLI, GitHub Copilot, Kiro, Goose and Crush run as workers only: Brindle refuses to start them as a chat, because it can't type messages into their input box yet. Only one agent per tool can be active at a time. Choose each tool's auth and consent in the app (Settings > Workers & providers > Coding tools) or in `coding-tools.json` in your Brindle home:
+
+- GitHub Copilot: `{"copilot": {"auth": "individual_pat", "trust_worktree": true}}`, for individual plans only, with your own fine-grained token in `COPILOT_GITHUB_TOKEN`.
+- Kiro: `{"kiro": {"auth": "login", "trust_worktree": true}}`, using your own sign-in. A `KIRO_API_KEY` isn't passed through.
+- Goose: `{"goose": {"auth": "api_key", "trust_worktree": true}}` (also `cloud` or `local`), with `GOOSE_PROVIDER` set in your environment.
+
+## Gemini CLI
+
+Install the official Gemini CLI with `npm install -g @google/gemini-cli` or through Brindle's provider installer. Brindle requires a stable release at or above 0.74.1.
+
+In the agent profile, set `provider: gemini`. Choose your auth type and consent in the app (Settings > Workers & providers > Coding tools), or record them in `coding-tools.json` in your Brindle home (normally `~/.brindle`):
+
+```json
+{"gemini": {"auth": "api_key", "trust_worktree": true}}
+```
+
+- `api_key` uses `GEMINI_API_KEY` from the pane environment.
+- `cloud` uses Vertex AI. Provide `GOOGLE_API_KEY` for express mode, or application default credentials with `GOOGLE_CLOUD_PROJECT` and `GOOGLE_CLOUD_LOCATION`.
+
+`trust_worktree` defaults to false. Setting it to true lets Brindle trust only the individual worktree it created for the agent. The trust entry lives inside that worktree with the Brindle auth, hooks, and MCP configuration. A tracked `.gemini/settings.json` prevents Brindle from generating those local settings.
+
+Brindle limits active Gemini agents to one per Brindle home because it cannot identify accounts behind Vertex application default credentials. Gemini can ask for approval before calling Brindle MCP tools, including `report_result`, so an unattended worker can pause for you. Restarting a Gemini agent starts a fresh conversation. Launch refuses when system auth conflicts. Brindle masks other auth choices before Gemini loads dotenv.
+
+## Crush
+
+Install [Crush](https://github.com/charmbracelet/crush) with `npm install -g @charmland/crush@1.2` or through Brindle's provider installer. Brindle requires a stable 1.2.x release from 1.2.1 (newer ones aren't checked yet) and doesn't bundle it ([license](https://github.com/charmbracelet/crush/blob/main/LICENSE.md)).
+
+Set `provider: crush` in the agent profile, and choose an auth type and consent in the app or in `coding-tools.json`:
+
+```json
+{"crush": {"auth": "api_key", "trust_worktree": true}}
+```
+
+- `api_key` uses a pay-as-you-go provider key from the pane environment, such as `ANTHROPIC_API_KEY`, `OPENAI_API_KEY` or `HYPER_API_KEY`. Coding-plan keys aren't passed through.
+- `cloud` uses Bedrock, Vertex AI (`VERTEXAI_PROJECT` and `VERTEXAI_LOCATION`) or Azure OpenAI credentials from the pane environment.
+- `local` uses the providers in your global `crush.json`, such as Ollama or LM Studio.
+
+A profile's `model` is written as `provider/model`. Each launch keeps its config and data in the worktree's ignored `.brindle-crush/` folder, so logins stored by `crush login` aren't used and the Copilot provider is disabled. Don't sign in inside the pane: those are subscription logins. `trust_worktree` also covers the repository's own Crush config, including its hooks.
+
+Brindle checks the key names in the Crush config files that get merged (never the values) and refuses a launch when:
+
+- a provider has an `oauth` or `auth` entry, or doesn't match your auth type (`api_key` on a `local` provider, or a Bedrock, Vertex or Azure entry outside `cloud`)
+- `permissions.allowed_tools` or `permissions.safe_commands` is set, or a custom tool or one of its actions sets `skip_permission`
+- there's a `crushrc` or a `*.sh` plugin, which Brindle can't check
+- a file can't be parsed as JSON
+
+Crush asks before tool calls, including Brindle's `report_result`, so an unattended worker can pause for you. Queued messages are typed into a worker's pane after a turn ends. Restarting a Crush agent starts a fresh conversation.
+
 ## How it works
 
 Moved to https://getbrindle.io/docs/overview/

@@ -127,7 +127,17 @@ export const KEYS: Record<string, KeyFacts> = {
   GEMINI_API_KEY: { maker: "Gemini", billing: "Billed per use to your Google AI Studio project.", page: "https://aistudio.google.com/apikey", console: "Google AI Studio" },
   OPENROUTER_API_KEY: { maker: "OpenRouter", billing: "Billed per use to your OpenRouter credits.", page: "https://openrouter.ai/keys", console: "OpenRouter" },
 };
-const factsOfKey = (name: string): KeyFacts => KEYS[name] ?? { maker: name, billing: "Billed per use to the account the key belongs to.", page: "", console: "its provider" };
+/* The provider behind a key's variable name, as people know it; a profile's own name is shown in words. */
+const KEY_TITLES: Record<string, string> = {
+  AI_GATEWAY: "AI Gateway", DEEPINFRA: "DeepInfra", DEEPSEEK: "DeepSeek", FIREWORKS: "Fireworks",
+  SALAD_CLOUD: "SaladCloud", TOGETHER: "Together AI", VENICE: "Venice", XAI: "xAI",
+  LLAMA: "llama.cpp", LM_API_TOKEN: "LM Studio",
+};
+export const keyTitle = (name: string) => {
+  const stem = name.replace(/_API_KEY$/, "");
+  return KEY_TITLES[stem] ?? stem.split("_").map((w) => w.charAt(0) + w.slice(1).toLowerCase()).join(" ");
+};
+const factsOfKey = (name: string): KeyFacts => KEYS[name] ?? { maker: keyTitle(name), billing: "Billed per use to the account the key belongs to.", page: "", console: "its provider" };
 
 /* The keys each provider reads, the first the one a paste goes to. */
 export const PROVIDER_KEYS: Record<string, string[]> = {

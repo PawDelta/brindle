@@ -1,6 +1,6 @@
 import { reportFunnelStep } from "../../api/activePing";
 import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
-import type { DaemonClient, KeyInfo, ProviderConnection, ProviderInstalled } from "../../api/client";
+import { LOGIN_PROVIDERS, type DaemonClient, type KeyInfo, type ProviderConnection, type ProviderInstalled } from "../../api/client";
 import type { OpenUrl, PickFolder } from "../../api/open";
 import { plain } from "../../api/wording";
 import { machine } from "../../lib/platform";
@@ -397,10 +397,13 @@ function InstallCard({ row, install, openUrl, onRetry, onSkip }: { row: Provider
 
 /* ---- The flow. ---- */
 
+/* Setup offers only the tools it can sign in to; the others are set up in Settings. */
+const signsIn = (row: ProviderInstalled) => (LOGIN_PROVIDERS as readonly string[]).includes(row.provider);
+
 export function Onboarding({ client, providers, openUrl, pickFolder, onDone }: OnboardingProps) {
   const [step, setStep] = useState<Step>("loading");
-  const [rows, setRows] = useState(providers);
-  const [picks, setPicks] = useState(() => providers.filter(connected).map((r) => r.provider));
+  const [rows, setRows] = useState(() => providers.filter(signsIn));
+  const [picks, setPicks] = useState(() => providers.filter((r) => signsIn(r) && connected(r)).map((r) => r.provider));
   const [open, setOpen] = useState<string[]>([]);
   const [skipped, setSkipped] = useState<string[]>([]);
   const [active, setActive] = useState<Record<string, boolean>>({});
@@ -423,7 +426,7 @@ export function Onboarding({ client, providers, openUrl, pickFolder, onDone }: O
   const reload = useCallback(async () => {
     const at = ++reads.current;
     try {
-      const got = await client.providersInstalled();
+      const got = (await client.providersInstalled()).filter(signsIn);
       if (at >= applied.current.at) {
         applied.current = { at, rows: got };
         setRows(got);
