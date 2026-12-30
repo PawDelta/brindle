@@ -161,7 +161,7 @@ def test_migration_gives_existing_plans_their_versions(tmp_path):
                   " ON CONFLICT (plan_id, doc_id, local_rev) DO UPDATE SET remote_rev=excluded.remote_rev; END")
         c.execute("CREATE TRIGGER plan_share_revs_delete AFTER DELETE ON plan_shares BEGIN"
                   " DELETE FROM plan_share_revs WHERE plan_id=OLD.plan_id; END")
-        add =("INSERT INTO plans (id, root_id, rev, markdown, decisions, split, state, decision, created_at,"
+        add = ("INSERT INTO plans (id, root_id, rev, markdown, decisions, split, state, decision, created_at,"
                " updated_at) VALUES (?, 'boss', ?, '', '[]', '[]', ?, ?, 1, 9)")
         c.execute(add, ("built", 3, "approved", json.dumps({"rev": 3, "at": 5})))
         c.execute(add, ("frozen", 4, "open", None))

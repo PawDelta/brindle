@@ -363,6 +363,7 @@ def test_a_version_frozen_under_a_later_shared_draft_is_shared_again(db, session
 @pytest.mark.parametrize("history", [
     pytest.param("saved", marks=pytest.mark.variant("each answered save knows the Library revision of its version")),
     pytest.param("reply lost", marks=pytest.mark.variant("a save settled from the head must be known like an answered one")),
+    pytest.param("intermediate reply lost", marks=pytest.mark.variant("an intermediate numbered save remains known when a later ask is saved")),
     pytest.param("restored", marks=pytest.mark.variant("version 1's text is also a later head, which has no number")),
     pytest.param("shared again", marks=pytest.mark.variant("ending the first share must not forget the document's history")),
 ])
@@ -375,7 +376,13 @@ def test_the_authors_own_versions_open_offline_after_sharing(db, session, librar
     saved = shared_docs.save_private(db, pid, now=at)
     revise(db, pid, 2, "Second")
     plans.ask_for_approval(db, pid, 2, approval=PERSON_IN_APP, now=at)
-    assert shared_docs.save_private(db, pid, now=at + 1) == saved
+    library.lose_reply = history == "intermediate reply lost"
+    assert shared_docs.save_private(db, pid, now=at + 1) == (None if history == "intermediate reply lost" else saved)
+    if history == "intermediate reply lost":
+        revise(db, pid, 3, "Third")
+        plans.ask_for_approval(db, pid, 3, approval=PERSON_IN_APP, now=at + 2)
+        at += shared_docs.CLAIM_FOR + 1
+        assert shared_docs.save_private(db, pid, now=at + 1) == saved
     if history == "restored":
         plans.withdraw_ask(db, pid, 2, by="person")
     scope = {"kind": "group", "id": "t_1"}
@@ -391,9 +398,11 @@ def test_the_authors_own_versions_open_offline_after_sharing(db, session, librar
         if kept is not None:
             with db.tx() as c:
                 c.execute("UPDATE plan_shares SET review=json_set(review, '$.versions', json(?))", (json.dumps(kept),))
-        opened = plan_docs.version_dto(db, pid, 1)
-        assert opened["sections"][0]["markdown"] == "First"
-        assert (opened["asked_by"], opened["asked_at"]) == ("person", NOW)
+        number = 2 if history == "intermediate reply lost" else 1
+        opened = plan_docs.version_dto(db, pid, number)
+        assert opened["sections"][0]["markdown"] == ("Second" if number == 2 else "First")
+        assert (opened["asked_by"], opened["asked_at"]) == (
+            "person", at - shared_docs.CLAIM_FOR - 1 if number == 2 else NOW)
 
 
 @pytest.mark.parametrize("last_save,reask", [

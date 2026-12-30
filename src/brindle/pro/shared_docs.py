@@ -1041,7 +1041,7 @@ def _claim_save(db: DB, plan_id: str, owner: str, now: float) -> dict | None:
 
 def _settle_save(db: DB, plan_id: str, claim: dict, *, doc_id: str | None = None, local_rev: Any = ...,
                  local_version: int | None = None, accepted_version: int | None = None, number: Any = None,
-                 remote_rev: Any = ..., refused_at: float | None = None) -> None:
+                 remote_rev: Any = ..., refused_at: float | None = None, previous: tuple | None = None) -> None:
     """End the save ``claim`` holds, keeping what it learned. A claim taken over since keeps the row.
     ``number``: the Library's approval number for ``remote_rev`` itself. ``accepted_version`` is its
     latest, which an earlier revision can hold."""
@@ -1058,6 +1058,13 @@ def _settle_save(db: DB, plan_id: str, claim: dict, *, doc_id: str | None = None
                           plan_id, claim["claimed_at"])).rowcount
         if mine and doc_id is not None:
             c.execute("UPDATE plans SET library_doc_id=? WHERE id=?", (doc_id, plan_id))
+        if mine and previous is not None:
+            previous_doc, previous_local, previous_remote, previous_number = previous
+            c.execute("INSERT INTO plan_share_revs (plan_id, doc_id, local_rev, remote_rev, version)"
+                      " SELECT id, library_doc_id, ?, ?, ? FROM plans WHERE id=? AND library_doc_id=?"
+                      " ON CONFLICT (plan_id, doc_id, local_rev) DO UPDATE SET remote_rev=excluded.remote_rev,"
+                      " version=excluded.version", (previous_local, previous_remote, previous_number,
+                                                   plan_id, previous_doc))
         if mine and local_rev is not ... and type(remote_rev) is int:
             # A version's own numbered revision stays its link when its text is saved again without one.
             c.execute("INSERT INTO plan_share_revs (plan_id, doc_id, local_rev, remote_rev, version)"
@@ -1287,11 +1294,22 @@ def _post_saved(db: DB, plan_id: str, doc_id: str, claim: dict, cur: dict, versi
     answer never came put it there. An ask withdrawn here since the last save is withdrawn there in
     the same request, whether an earlier version's text returns or a newer ask replaces it."""
     # A claim taken over is a save that died: it may have moved the head.
-    base, head, held = None if claim["resumed"] else claim["remote_rev"], None, None
+    base, head, held, previous = None if claim["resumed"] else claim["remote_rev"], None, None, None
     try:
         if base is None:
             head = ad.api("GET", _path(doc_id), client=client, store=store)
             base = head.get("rev")
+            # The lost answer may belong to an earlier ask than the one now being saved.
+            # Keep its link only if this document's numbered head is the exact local version.
+            latest = head.get("latest_version")
+            if type(latest) is int:
+                row = db.conn.execute("SELECT rev FROM plan_versions WHERE plan_id=? AND version=?",
+                                      (plan_id, latest)).fetchone()
+                if row is not None:
+                    prior = plan_docs.revision(db, plan_id, row["rev"])
+                    match = _held_save(db, plan_id, prior, latest, {"plan_version": latest}, head)
+                    if match is not None and match["number"] == latest:
+                        previous = (doc_id, row["rev"], match["remote_rev"], latest)
 
         def write(body: dict) -> tuple[int, dict]:
             return ad._call("POST", _path(doc_id, "/revisions"), {"rev": base, **body}, client=client, store=store)
@@ -1308,16 +1326,16 @@ def _post_saved(db: DB, plan_id: str, doc_id: str, claim: dict, cur: dict, versi
             status, resp, sent = _write_design(write, _content(cur), client, number, withdraw=withdraw)
     except Exception:  # noqa: BLE001 - offline, or no answer: it may have landed, so the next pass reads the head
         log.info("brindle: couldn't save plan %s to the Library", plan_id, exc_info=True)
-        _settle_save(db, plan_id, claim, remote_rev=None)
+        _settle_save(db, plan_id, claim, remote_rev=None, previous=previous)
         return None
     if held is not None:
-        _settle_save(db, plan_id, claim, local_rev=cur["rev"], local_version=version, **held)
+        _settle_save(db, plan_id, claim, local_rev=cur["rev"], local_version=version, previous=previous, **held)
         return doc_id
     if status == 200:
         latest = sent.get("plan_version", resp.get("latest_version"))
         _settle_save(db, plan_id, claim, local_rev=cur["rev"], local_version=version,
                      accepted_version=latest if type(latest) is int else None, number=sent.get("plan_version"),
-                     remote_rev=resp.get("rev"))
+                     remote_rev=resp.get("rev"), previous=previous)
         return doc_id
     taken, frozen = 0, False
     if status == 409:
@@ -1325,11 +1343,11 @@ def _post_saved(db: DB, plan_id: str, doc_id: str, claim: dict, cur: dict, versi
             view = ad.api("GET", _path(doc_id), client=client, store=store)
         except Exception:  # noqa: BLE001 - what the head holds is unknown: owed, and the next pass looks again
             log.info("brindle: couldn't read plan %s's Library head", plan_id, exc_info=True)
-            _settle_save(db, plan_id, claim, remote_rev=None)
+            _settle_save(db, plan_id, claim, remote_rev=None, previous=previous)
             return None
         held = _held_save(db, plan_id, cur, version, sent, view)
         if held is not None:
-            _settle_save(db, plan_id, claim, local_rev=cur["rev"], local_version=version, **held)
+            _settle_save(db, plan_id, claim, local_rev=cur["rev"], local_version=version, previous=previous, **held)
             return doc_id
         rows, frozen = view.get("versions"), _frozen_there(db, plan_id, version, view)
         taken = max((v["version"] for v in (rows if isinstance(rows, list) else [])
@@ -1339,10 +1357,10 @@ def _post_saved(db: DB, plan_id: str, doc_id: str, claim: dict, cur: dict, versi
     # cannot be fixed by changing the base revision.
     conflict = not frozen and sent.get("plan_version", taken + 1) <= taken
     stale_head = status == 409 and not conflict and (frozen or resp.get("error") != "stale_plan_version")
-    _settle_save(db, plan_id, claim, remote_rev=None, refused_at=None if stale_head else at)
+    _settle_save(db, plan_id, claim, remote_rev=None, refused_at=None if stale_head else at, previous=previous)
     if conflict:
         raise ServiceError(VERSION_CONFLICT, f"Version {version} of this plan doesn't match the copy in your Library, "
-                           f"which is already at Version {taken}. The plan wasn't shared.", 409)
+                           f"which is already at Version {taken}.", 409)
     return None
 
 
