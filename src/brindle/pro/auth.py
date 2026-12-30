@@ -472,7 +472,9 @@ class UrllibTransport:
     def request(self, method: str, url: str, form: dict | None,
                 headers: dict) -> tuple[int, dict]:
         check_url(url)
-        hdrs = {"Accept": "application/json", "User-Agent": USER_AGENT, **headers}
+        # X-Brindle-Plans: this brindle has Mark shipped, so the Library mustn't ship its plans by itself
+        hdrs = {"Accept": "application/json", "User-Agent": USER_AGENT, "X-Brindle-Plans": "ship-by-hand",
+                **headers}
         data = None
         if isinstance(form, RawBody):
             data = form.data

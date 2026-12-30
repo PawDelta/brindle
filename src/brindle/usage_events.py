@@ -492,8 +492,10 @@ def _flush_locked(app: bool) -> tuple[dict, str, list[str]] | None:
         return None
     path = active_ping._state_path()
     state = config._read_json(path)
-    # Nor right after the notice, or beside a forget request (going or just gone).
-    if not active_ping._notice_current(state) or active_ping._quiet_locked(state, app):
+    # Nor right after the notice, or beside a forget request (going or just gone),
+    # nor while the staff answer is still to be looked for.
+    if (not active_ping._notice_current(state) or active_ping._quiet_locked(state, app)
+            or active_ping._staff_pending(state)):
         return None
 
     allowed: dict[str, bool] = {}
