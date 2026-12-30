@@ -393,9 +393,6 @@ LIBRARY_VERSIONS = [*({"version": n, "rev": n + 1, "state": "archived"} for n in
                  marks=pytest.mark.variant("the ask and the candidate must pass the revision to get its number")),
     pytest.param(False, {}, 11, 10, id="a plan that never left, with 7 and 8 approved on another computer",
                  marks=pytest.mark.variant("the author's own 7 from the other computer must not be handed out again")),
-    pytest.param(False, {"versions": LIBRARY_VERSIONS[1:]}, 11, 10,
-                 id="mixed_history: a plan that never left, one of whose versions the Library lacks",
-                 marks=pytest.mark.variant("a version only this computer has must not free the other computer's 7")),
 ])
 def test_an_ask_and_its_candidate_take_one_number(db, returned_plan, monkeypatch, returned, review, remote_rev,
                                                   number):

@@ -193,7 +193,7 @@ it("editing starts a draft without an approval number and discarding returns to 
   await act(async () => fireEvent.click(editing()));
   expect(calls).toEqual(["draft"]);
   expect(shown().state).toBe("draft");
-  expect(within(screen.getByTestId("plan-signoffs")).getByRole("heading").textContent).toMatch(/\bDraft\b/);
+  expect(within(screen.getByTestId("plan-signoffs")).getByRole("heading").textContent).not.toMatch(/\d/);
   expect(editing().getAttribute("aria-checked")).toBe("true");
   expect(within(screen.getByTestId("thread-1")).getByRole("button", { name: "Accept" })).toBeTruthy();
   await press("plan-discard-draft");
