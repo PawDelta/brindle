@@ -565,6 +565,8 @@ def test_a_version_shared_directly_is_not_resent_after_its_share_is_dropped(db, 
     assert doc["versions"].count(2) == (1 if approved_while_shared else 0)
 
 
+@pytest.mark.variant("A share saves its owed latest version when the plan's agent was removed: the same save path, "
+                     "but with no agent row for the background guard to find.")
 def test_a_share_saves_the_owed_latest_version_after_its_agent_is_removed(db, session, library):
     pid = new_plan(db, "v_00000000000a", "First")
     assert shared_docs.save_private(db, pid, now=NOW)
