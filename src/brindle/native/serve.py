@@ -406,8 +406,8 @@ def start_llama(server: Server, *, context_tokens: int, parallel: int,
                 expected: runtime.Selection | None = None,
                 authorize: Callable[[], object] | None = None) -> subprocess.Popen | None:
     """Claim the runtime port and load the selected model, or reuse its server.
-    ``authorize`` raises if a server may no longer be launched: it is asked last,
-    once every wait and check before the launch is over."""
+    ``authorize`` raises if a server may no longer be launched: it is asked before
+    anything is written for the launch, and last right before the process starts."""
     from brindle.local_setup import endpoint_memory_problem
     from brindle.native import runner
 
@@ -461,6 +461,7 @@ def start_llama(server: Server, *, context_tokens: int, parallel: int,
             env={key: value for key, value in os.environ.items() if not key.startswith("LLAMA_ARG_")},
             stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
             start_new_session=True,
+            check=authorize,     # again: the scan above and the wait for room both take time
         )
         try:
             _record_started(host, proc.pid, memory=choice.size + context * CONTEXT_BYTES_PER_TOKEN,

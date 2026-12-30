@@ -475,10 +475,12 @@ def test_a_policy_change_stops_a_queued_setup_or_download(repo, machine, monkeyp
 @pytest.mark.parametrize("during", [
     pytest.param("download", marks=pytest.mark.variant("the recheck must judge the confirmed model, not the default")),
     pytest.param("launch", marks=pytest.mark.variant("the recheck must come after the launch's locks and checks")),
+    "admission",
 ])
 def test_a_policy_change_during_setup_stops_the_launch(repo, machine, monkeypatch, during):
     """``download``: the default moves to an allowed model of the person's own while the confirmed one is
-    refused. ``launch``: the refusal lands once the launch holds its locks and has passed its checks."""
+    refused. ``launch``: the refusal lands once the launch holds its locks and has passed its checks.
+    ``admission``: while the start waits for room, the last wait there is."""
     offer = local_models.runtime_status(str(repo)).offer
     weights = repo / "mine.gguf"
     weights.write_bytes(b"weights")
@@ -501,7 +503,20 @@ def test_a_policy_change_during_setup_stops_the_launch(repo, machine, monkeypatc
     monkeypatch.setattr(runtime, "ensure_model", download)
     monkeypatch.setattr(runtime, "engine_path", engine_path)
     monkeypatch.setattr(runtime, "model_path", lambda name: repo / "model.gguf")
-    monkeypatch.setattr(serve.spawn, "start", lambda *args, **kwargs: pytest.fail("launched a refused model"))
+    admit, popen = serve.spawn._admit, serve.spawn.subprocess.Popen
+
+    def admitted(end, deadline, skip, what, *args, **kwargs):
+        if during == "admission" and "llama-server" in what:
+            denied.append(offer.model)
+        admit(end, deadline, skip, what, *args, **kwargs)
+
+    def child(argv, *args, **kwargs):
+        if "llama-server" in str(argv[0]):
+            pytest.fail("launched a refused model")
+        return popen(argv, *args, **kwargs)
+
+    monkeypatch.setattr(serve.spawn, "_admit", admitted)
+    monkeypatch.setattr(serve.spawn.subprocess, "Popen", child)
 
     local_models.start_setup(str(repo), offer.id, background=queued.append)
     queued.pop()()
