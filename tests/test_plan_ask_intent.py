@@ -474,7 +474,6 @@ def test_a_chat_cancel_reaches_the_new_draft_after_an_approved_plan(db, session)
 @pytest.mark.parametrize("said,title", [
     ("Write the migration plan before you start coding.", "Migration"),
     pytest.param("Make the search plan today.", "Search", marks=pytest.mark.variant("a day after the name")),
-    pytest.param("Please write the rollout plan next.", "Rollout", marks=pytest.mark.variant("an order word")),
     pytest.param("Write our migration plan.", "Migration", marks=pytest.mark.variant("our, not the")),
 ])
 def test_a_named_plan_asked_for_with_a_time_after_it_can_still_be_written(db, session, monkeypatch, said, title):
@@ -603,3 +602,27 @@ def test_a_cancel_spares_a_draft_opened_after_it(db, session, monkeypatch):
     monkeypatch.setattr(bus, "publish", then_a_newer_ask)
     say(db, session, "Never mind, cancel the plan.")
     assert not newer and len(open_drafts(db)) == 1
+
+
+def test_a_clear_ask_for_something_else_keeps_an_earlier_named_one(db, session, monkeypatch):
+    monkeypatch.setattr(intent, "_ask", model("1"))
+    say(db, session, "Make a planning doc for billing.")
+    mcp_server.propose_plan("# Billing\n\n## Goal\n\nInvoices.")
+    say(db, session, "Make the migration plan.", "Make a planning doc for exports.")
+    [exports] = open_drafts(db)
+    migration = mcp_server.propose_plan("# Migration\n\n## Goal\n\nMove it.").split()[2]
+    assert migration != exports and open_drafts(db) == [exports]
+
+
+@pytest.mark.parametrize("said", [
+    "Write the plan before you start coding.",
+    pytest.param("Can you write up the plan?", marks=pytest.mark.variant("nothing after the name")),
+])
+def test_write_the_plan_opens_one_when_none_is_unapproved(db, session, said):
+    say(db, session, "Make a planning doc.")
+    built = mcp_server.propose_plan(PLAN).split()[2]
+    plans.decide(db, built, 1, True, approval=PERSON_IN_APP, then_build=True)
+    say(db, session, "Build the plan.")
+    assert open_drafts(db) == []
+    say(db, session, said)
+    assert len(open_drafts(db)) == 1

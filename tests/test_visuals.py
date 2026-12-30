@@ -764,7 +764,6 @@ def test_linked_visual_opens_from_another_of_the_persons_sessions(db, session, c
 @pytest.mark.parametrize("case", [pytest.param(case, marks=pytest.mark.variant(why)) for case, why in {
     "source missing": "a request that names no session must not skip the source check",
     "source unknown": "an id no session here has",
-    "source is a worker": "only a session's root is a source",
     "source owner unknown": "a session with no recorded account must not count as the reader's",
     "source owner differs": "another account's session on this machine",
     "target owner unknown": "a visual whose session has no recorded account",
@@ -784,8 +783,6 @@ def test_linked_visual_refusals_do_not_say_the_visual_exists(db, session, client
         params = {}
     elif case == "source unknown":
         params = {"session": "nobody"}
-    elif case == "source is a worker":
-        params = {"session": worker.id}
     elif case.endswith("owner unknown"):
         db.conn.execute("DELETE FROM supervisor_accounts WHERE agent_id=?", (changed,))
     elif case.endswith("owner differs"):

@@ -348,6 +348,20 @@ def settle_undecided(c, root: str, title: str) -> None:
             c.execute("DELETE FROM visual_person_words WHERE id=?", (row["id"],))
 
 
+def settle_for_clear_ask(c, root: str, text: str) -> None:
+    """A clear plan ask answers what was left undecided before it: all of it when it names no subject
+    ("Create a new plan"), else only what names the same one."""
+    from brindle import visual_offers
+
+    named = re.search(r"\b(?:a|an|another|my|our|the)\s+(?P<topic>(?:\w+\s+){0,2}?)plan(?:ning)?(?:\s+doc(?:ument)?)?\b"
+                      r"(?:\s+(?:for|about|on)\s+(?P<clause>[^.!?]*))?", text, re.I)
+    subject = " ".join(_subject_words(f"{named['topic']} {named['clause'] or ''}")) if named else ""
+    if subject:
+        settle_undecided(c, root, subject)
+    else:
+        c.execute("DELETE FROM visual_person_words WHERE root_id=? AND source=?", (root, visual_offers.UNDECIDED))
+
+
 def prefetch(turn: Turn, messages: list[str], kinds: list[str]) -> list[Future[int | None]]:
     if turn.path == ":memory:" or not any(_ARTIFACT.search(message) for message in messages):
         return []

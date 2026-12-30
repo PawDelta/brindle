@@ -273,13 +273,14 @@ PLAN_CANCEL_MARK = "plan_cancelled_at"
 FAILED_PLAN = "failed_plan"
 
 
-def _plan_scope(ask: re.Match[str]) -> str | None:
+def _plan_scope(ask: re.Match[str], standing: bool = True) -> str | None:
     """What a plan ask means in a session that has plans: "plan" (a new one),
-    None (it is about one the session has) or ``UNDECIDED``."""
+    None (it is about one the session has) or ``UNDECIDED``. ``standing``: one of them
+    is unapproved, so words about "the plan" may change it."""
     if re.search(r"\bplan(?:ning)?\s+view\b", ask[0], re.I):
         return None
     named = _DEFINITE_PLAN.search(ask[0])
-    if not named:
+    if not named or not standing and re.search(rf"\b(?:{intent.PLAN_VERBS})\b", ask[0][:named.start()], re.I):
         return "plan"
     topic, rest = named["topic"].strip().lower(), ask.string[ask.end():]
     clause = re.match(r"\s+(?:for|about|on)\s+\S", rest, re.I)
@@ -350,7 +351,7 @@ def _cancels(text: str) -> bool:
     return bool(bare) and not any(_ASKS_AGAIN.match(c) for c in clauses[bare[-1] + 1:])
 
 
-def request_intent(text: str, *, existing_plan: bool = False) -> str | None:
+def request_intent(text: str, *, existing_plan: bool = False, standing: bool = True) -> str | None:
     """What a sentence of the person's own message asks for ("visual" or "plan"), if one does.
 
     A recognized request authorizes one, whatever surrounds it: there is no
@@ -368,7 +369,7 @@ def request_intent(text: str, *, existing_plan: bool = False) -> str | None:
             if match and not (match["artifact"] or "").lower().startswith(("planning", "plan ")):
                 scope = "visual"
             elif plan := match or _PLAN_REQUEST.match(part):
-                asks = _plan_scope(plan) if existing_plan else "plan"
+                asks = _plan_scope(plan, standing) if existing_plan else "plan"
                 if asks == "plan" or scope is None:
                     scope = asks
             elif _SHOW_VISUALLY.fullmatch(part):
@@ -452,7 +453,7 @@ def person_spoke(db: DB, agent: Agent, text: str, *, expires_at: float | None = 
     ``launch``: the prompt the session starts with, which its CLI's prompt hook
     reports again. Each fresh ask for a plan opens a plan of its own; another
     report of a message that has one (plans.already_asked) grants nothing."""
-    from brindle import model_choice, plans
+    from brindle import model_choice, plans, sessions
 
     visual_input_enabled = visuals.enabled()
     root, ws = visuals._session(db, agent)
@@ -548,7 +549,8 @@ def person_spoke(db: DB, agent: Agent, text: str, *, expires_at: float | None = 
                     "SELECT 1 FROM plans WHERE root_id=? LIMIT 1", (root.id,)).fetchone():
                 # Like an echo, a reference must leave neither a draft nor words
                 # that a later proposal can spend as a fresh request.
-                scope = request_intent(text, existing_plan=True)
+                scope = request_intent(text, existing_plan=True,
+                                       standing=bool(sessions.live_plans(db, root.id, sessions.UNAPPROVED_PLAN_STATES)))
                 repeated = scope is None
             if launch and scope == "plan":
                 db.set_mark(root.id, LAUNCH_ASK_MARK, _words(text))
@@ -567,8 +569,8 @@ def person_spoke(db: DB, agent: Agent, text: str, *, expires_at: float | None = 
             else:
                 if scope != "plan":     # a plan ask grants nothing yet: plans.begin does
                     _grant(c, root.id, scope)
-                else:                   # a clear ask settles what was left undecided before it
-                    c.execute("DELETE FROM visual_person_words WHERE root_id=? AND source=?", (root.id, UNDECIDED))
+                else:
+                    intent.settle_for_clear_ask(c, root.id, text)
                 _link(c, root.id, text, f"grant:{scope}")
         if not fold_only and not cancelled and own_words and not repeated and scope in (None, UNDECIDED):
             prefetch = intent.prefetch_kinds(text)
