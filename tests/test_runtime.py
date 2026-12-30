@@ -228,3 +228,14 @@ def test_small_mac(runtime_home, repo, monkeypatch):
     assert "3 GB" in prompts[0]
     server, = [s for s in serve.local_servers(str(repo)) if serve.is_llama(s.host)]
     assert server.models == ["qwen3.5-4b"]
+
+
+@pytest.mark.variant("Regression: an invalid config file must not break listing profiles")
+def test_profiles_still_list_when_the_config_is_broken(repo, monkeypatch):
+    from brindle import profiles
+
+    monkeypatch.setattr(runtime, "supported", lambda: True)
+    (repo / ".brindle").mkdir(exist_ok=True)
+    (repo / ".brindle" / "config.json").write_text("{", encoding="utf-8")
+
+    assert "developer" in profiles.profile_names(str(repo))

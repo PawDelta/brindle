@@ -554,7 +554,12 @@ _OTHERS_PORTS = (1234, 8080)     # LM Studio's and llama.cpp's own: never Ollama
 
 
 def _ollamas(server: Server) -> bool:
-    return urlparse(server.host).port not in _OTHERS_PORTS
+    """Whether brindle may start ``ollama serve`` there. A server saved in the app
+    may be anyone's, so only Ollama's own port is; a hand-written profile also
+    keeps any other port but those of the servers brindle knows."""
+    port = urlparse(server.host).port
+    saved = any(name.split(".", 1)[-1].startswith("local-") for name in server.profiles)
+    return port == 11434 or not (saved or port in _OTHERS_PORTS)
 
 
 def needed(repo_root: str | None, cfg: RepoConfig) -> list[Server]:

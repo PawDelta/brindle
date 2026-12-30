@@ -213,7 +213,15 @@ def supported() -> bool:
 
 
 def active_profiles(repo_root: str | None) -> frozenset[str]:
-    """Profiles for the models configured on the managed servers."""
+    """Profiles for the models configured on the managed servers. None while the
+    settings can't be read: listing profiles must still work."""
+    try:
+        return _configured_profiles(repo_root)
+    except (OSError, ValueError):
+        return frozenset()
+
+
+def _configured_profiles(repo_root: str | None) -> frozenset[str]:
     from brindle.config import load_repo_config, user_config_path, user_settings
     from brindle.local_setup import machine_memory_gb
     from brindle.worker_models import RUNTIME, TIERS, find

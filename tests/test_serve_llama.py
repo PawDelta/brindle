@@ -439,7 +439,8 @@ def test_another_servers_port_is_never_handed_to_ollama(monkeypatch):
     from brindle.config import RepoConfig
 
     monkeypatch.setattr(serve, "local_servers", lambda root: [
-        serve.Server(f"http://127.0.0.1:{port}", models=["m"]) for port in (1234, 8080)])
+        serve.Server(f"http://127.0.0.1:{port}", models=["m"]) for port in (1234, 8080)]
+        + [serve.Server("http://127.0.0.1:8000", models=["m"], profiles=["dev.local-m-8000"])])
     monkeypatch.setattr(serve, "ollama_available", lambda: True)
     monkeypatch.setattr(serve, "reachable", lambda *args, **kwargs: False)
     monkeypatch.setattr(serve, "start_ollama", lambda *args, **kwargs: pytest.fail("took another server's port"))
