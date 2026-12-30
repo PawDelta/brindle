@@ -148,7 +148,8 @@ def test_another_turns_input_never_settles_a_message(db, pane, rollout, said, ag
 
 
 @pytest.mark.parametrize("stopped_at, both, delivered, typed_again", [
-    pytest.param("lead", False, True, True, id="after-the-lead"),
+    pytest.param("lead", False, True, True, id="after-the-lead", marks=pytest.mark.variant(
+        "the second's body was never written: counted delivered, it would be lost")),
     pytest.param("body", False, False, False, id="after-the-body", marks=pytest.mark.variant(
         "the second could have been sent by hand, so it isn't typed again either")),
     pytest.param("enter", False, False, False, id="enter-ignored", marks=pytest.mark.variant(
