@@ -327,6 +327,7 @@ def test_gone_chat_leaves_its_running_workers_alone(db, repo, monkeypatch):
         "paused", "processing", "paused", "paused"]
 
 
+@pytest.mark.variant("The row read before the lock is stale: settling from it pauses a chat just relaunched")
 def test_gone_chat_is_read_again_once_a_resume_under_way_ends(db, repo, monkeypatch):
     ws = workspaces.adopt_root(db, str(repo))
     add(db, ws, "old")
