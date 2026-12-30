@@ -39,8 +39,8 @@ from pathlib import Path
 from urllib.parse import urlsplit
 
 from brindle import (
-    agents, airgap, config, filelock, local_setup, model_availability, private_file, profiles, providers, spawn,
-    tmux, worker_models,
+    agents, airgap, config, filelock, local_setup, model_availability, model_names, private_file, profiles, providers,
+    spawn, tmux, worker_models,
 )
 from brindle.native import client, manage, route, runtime, serve
 from brindle.pro import team_policy
@@ -407,16 +407,6 @@ def save_model(url: str, model: str, sizes: Iterable[str], *, repo_root: str | N
     return SavedModel(name, base, model, _sizes(name), kept[0].context_tokens if kept else None)
 
 
-def _names(settings: object, profile: str) -> bool:
-    """Whether ``settings`` name ``profile`` anywhere. The name is unlike any other word,
-    so wherever it stands whole it is a choice: a rule, a backup, a list, an agent's own model."""
-    if isinstance(settings, dict):
-        return any(_names(part, profile) for entry in settings.items() for part in entry)
-    if isinstance(settings, list):
-        return any(_names(part, profile) for part in settings)
-    return settings == profile
-
-
 def forget_model(name: str, repo_root: str | None = None, *, repos: Iterable[str] = ()) -> None:
     """Undo :func:`save_model`: its routing preferences, then its profile. Refused,
     with nothing changed, once the person edited either or built an agent on it.
@@ -431,7 +421,7 @@ def forget_model(name: str, repo_root: str | None = None, *, repos: Iterable[str
         if isinstance(rules, dict):
             dropped = {size: rule for size, rule in rules.items() if rule == {"always": name}}
             kept = {size: rule for size, rule in rules.items() if size not in dropped}
-        if _names({**_settings(), "routing_rules": kept}, name):
+        if model_names.named_in_config({**_settings(), "routing_rules": kept}, name):
             raise ServiceError("still_routed", "Your settings still name this model. Change that in Agents first.", 409)
         return config.KEEP_SETTING if kept == rules else kept or config.DROP_SETTING
 
@@ -455,7 +445,7 @@ def forget_model(name: str, repo_root: str | None = None, *, repos: Iterable[str
             if None in layers:
                 raise ServiceError("settings", f"Could not read the settings of {Path(root).name}, "
                                                "which may name this model.", 409)
-            if _names(layers, name):
+            if any(model_names.named_in_config(layer, name) for layer in layers if layer):
                 raise ServiceError("still_routed", f"The settings of {Path(root).name} still name this model. "
                                                    "Change that first.", 409)
         _update("routing_rules", drop)

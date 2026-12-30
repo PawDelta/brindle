@@ -360,13 +360,16 @@ def test_a_model_is_removed_with_no_project_open(repo, db, monkeypatch):
     child.write_text(f"---\nname: mine\nextends: {name}\n---\n", encoding="utf-8")
     assert remove() == (409, "extended")        # by an agent of a project that isn't open
     child.unlink()
-    config.set_repo(repo, "routing_rules", {"heavy": {"always": name}})
-    assert remove() == (409, "still_routed")    # by that project's own rule, which no agent extends
     settings = config.scope_paths(repo)["repo"]
+    for key, value in (("routing_rules", {"heavy": {"always": name}}), ("second_review", {"heavy": name})):
+        config.set_repo(repo, key, value)
+        assert remove() == (409, "still_routed")    # by that project's own choice, which no agent extends
+        settings.unlink()
     settings.write_text("{", encoding="utf-8")
     assert remove() == (409, "settings")        # unreadable: it may name the model
     settings.unlink()
-    # Another agent whose name only begins with this one's is no reference to it, here or in the person's own.
+    # No reference to it: another agent whose name begins with this one's, or the name where no profile is chosen.
+    config.set_repo(repo, "services", [{"name": "db", "image": "db", "env": {"LABEL": name}}])
     config.set_repo(repo, "routing_rules", {"heavy": {"always": f"{name}-backup"}})
     config.set_user("agent_models", {"qa": {"heavy": [f"{name}-backup"]}})
     assert remove() == (409, "conflict")        # the plan's governance log can't be kept
