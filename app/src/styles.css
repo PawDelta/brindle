@@ -633,6 +633,23 @@ body {
 .iq-cmd { display: grid; grid-template-columns: 6px 28px minmax(0, 1fr); column-gap: 12px; margin-left: calc(-1 * var(--row-indent)); font: 400 12.5px/1.6 var(--mono); color: var(--ink); }
 .iq-cmd::before { content: "$"; grid-column: 2; grid-row: 1; justify-self: center; color: var(--ink-3); }
 .iq-cmd > * { grid-column: 3; overflow-wrap: anywhere; white-space: pre-wrap; }
+.iq-who { color: var(--sap); }
+/* A closed row cuts a long session name, never what it wants. */
+.iq-item:not(.open) .iq-t:has(.iq-who) { display: flex; }
+.iq-item:not(.open) .iq-who { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.iq-push { flex: none; white-space: pre; }
+/* A permission's answers are two buttons side by side, not the question list's lines. */
+.iq-answers.iq-decide { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin: 8px 0 0; }
+.iq-decide .iq-answer { display: inline-flex; width: auto; gap: 10px; min-height: 34px; padding: 0 16px; border: 1px solid var(--line-strong); border-radius: var(--r-ctl); font-weight: 600; font-size: 13px; }
+.iq-decide .iq-answer kbd, .iq-decide .iq-answer:is(:hover, :focus-visible) kbd { border: 0; padding: 0; opacity: .65; color: inherit; }
+.iq-decide .iq-answer:focus-visible { outline: 2px solid var(--ink); outline-offset: 2px; }
+.iq-decide .iq-go, .iq-decide .iq-go:hover, .iq-decide .iq-go:active { border-color: var(--ink); background: var(--ink); color: var(--canvas); }
+.iq-decide .iq-go:hover { opacity: .9; }
+.iq-decide .iq-more { padding: 0 10px; }
+/* ▾ is part of Allow, so Allow and Deny stay a pair. */
+.iq-decide:has(.iq-go) .iq-split { margin-left: -8px; }
+.iq-decide:has(.iq-split) .iq-go { border-radius: var(--r-ctl) 0 0 var(--r-ctl); }
+.iq-decide:has(.iq-go) .iq-split .iq-more { border-color: var(--ink); border-left-color: color-mix(in srgb, var(--canvas) 30%, transparent); border-radius: 0 var(--r-ctl) var(--r-ctl) 0; background: var(--ink); color: var(--canvas); }
 /* A loading button's wrapper takes its whole line, so answers stay one per line. */
 .iq-answers > span { display: flex; }
 .iq-answer { display: grid; grid-template-columns: 6px 28px minmax(0, 1fr); column-gap: 12px; align-items: center; width: 100%; min-height: 30px; padding: 0 10px 0 0; border: 0; border-radius: var(--r); background: none; color: var(--ink); font: 500 13.5px/1.4 var(--sans); text-align: left; cursor: pointer; }

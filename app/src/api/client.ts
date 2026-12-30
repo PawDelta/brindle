@@ -611,6 +611,8 @@ export interface VisualAnswer {
 }
 
 export interface VisualDTO {
+  /* The repo it was published in. */
+  repo?: string | null;
   choices?: { id: string; question: string; options: { id: string; label: string; detail?: string | null }[] }[] | null;
   inline_html?: string | null;
   id: string;
@@ -2999,6 +3001,10 @@ export class DaemonClient {
     return Array.isArray(got) ? got : (got.visuals ?? []);
   }
 
+  linkedVisual(root: string, id: string): Promise<VisualDTO> {
+    return this.get<VisualDTO>(`/visuals/${encodeURIComponent(id)}/linked?session=${encodeURIComponent(root)}`);
+  }
+
   /* One revision's page, as the engine serves it: the list leaves pages out. */
   visualPage(id: string, rev: number): Promise<string> {
     return this.pageHtml(`/visuals/${encodeURIComponent(id)}/r/${rev}`);
@@ -4154,12 +4160,22 @@ export class DaemonClient {
     return this.put<AgentsDoctorDTO>(`/agents/doctor?${params}`, finding);
   }
 
-  sessionTokenSaving(root: string) {
+  // A different session may open before a global change settles.
+  private savingWrite?: Promise<unknown>;
+
+  async sessionTokenSaving(root: string) {
+    if (this.savingWrite) await this.savingWrite.catch(() => {});
     return this.get<SessionTokenSavingDTO>(`/sessions/${encodeURIComponent(root)}/token-saving`);
   }
 
-  putSessionTokenSaving(root: string, enabled: boolean) {
-    return this.put<SessionTokenSavingDTO>(`/sessions/${encodeURIComponent(root)}/token-saving`, { enabled });
+  async putSessionTokenSaving(root: string, setting: { enabled: boolean } | { manual: boolean }) {
+    const write = this.put<SessionTokenSavingDTO>(`/sessions/${encodeURIComponent(root)}/token-saving`, setting);
+    this.savingWrite = write;
+    try {
+      return await write;
+    } finally {
+      if (this.savingWrite === write) this.savingWrite = undefined;
+    }
   }
 
   /* What routing aims for in the repo, with the preview at that point. */

@@ -23,6 +23,7 @@ from test_plan_take import DOC, KEY, VIEW
 from test_plan_taken import GIT, approved_shared_plan, checkout, launch  # noqa: F401 - checkout is a fixture
 from test_plans import AUTH, TOKEN, _shared, messages, session  # noqa: F401 - session is a fixture
 from test_routes_chat import signed_in
+from plan_drafts import waiting_draft
 
 SPLIT = [{"id": "schema", "title": "Schema"}, {"id": "api", "title": "API", "after": ["schema"]},
          {"id": "docs", "title": "Docs"}]
@@ -487,7 +488,7 @@ def externally_approved_plan(db, boss, library):
     library.review = {"ready": True, "reviewers": [{"sub": "u_jon", "required": True}], "policy_reviewers": [],
                       "sign_offs": [{"sub": "u_jon", "rev": 1, "at": 5.0}]}
     visual_offers.person_spoke(db, boss, "Make a planning doc.")
-    pid = plans.propose(db, boss, "# Search plan", split=SPLIT)["id"]
+    pid = plans.propose(db, boss, "# Search plan", split=SPLIT, plan_id=waiting_draft(db))["id"]
     _shared(db, pid, {"rev": 1, **library.review})
     db.conn.execute("UPDATE plan_versions SET library_rev=1 WHERE plan_id=?", (pid,))
     return pid

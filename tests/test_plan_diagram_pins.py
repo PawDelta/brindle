@@ -9,6 +9,7 @@ import pytest
 from brindle import plan_docs, plans, visual_offers
 from brindle.service.errors import ServiceError
 from test_plans import session  # noqa: F401 - fixture
+from plan_drafts import waiting_draft
 
 SECTIONS = [
     {"id": "summary", "title": "Summary", "markdown": "One page."},
@@ -19,7 +20,7 @@ SECTIONS = [
 
 def _plan(db, boss):
     visual_offers.person_spoke(db, boss, "Make a planning doc.")
-    return plans.propose(db, boss, "# Cloud workers\n\nOne page.", sections=SECTIONS)["id"]
+    return plans.propose(db, boss, "# Cloud workers\n\nOne page.", sections=SECTIONS, plan_id=waiting_draft(db))["id"]
 
 
 def _anchors(db, pid):

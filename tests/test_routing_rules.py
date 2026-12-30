@@ -6,7 +6,7 @@ import pytest
 
 from brindle import agents, autopilot, cascade, learning
 from brindle.config import RepoConfig, load_repo_config
-from brindle.db import Workspace
+from brindle.db import Agent, Workspace
 from brindle.routing_rules import validate_rule
 from test_unrunnable_skip import account, free_codex  # noqa: F401 - account fixture
 
@@ -75,6 +75,94 @@ def test_agent_pin_precedes_always_only_while_runnable(brindle_home, tmp_path):
         blocked[expected] = "busy"
 
 
+def test_manual_saving_routes_automatic_reviews_and_preview(db, tmp_path, monkeypatch):
+    from brindle.service.routing import RoutingPolicy, RoutingPreview
+
+    repo = str(tmp_path)
+    ws = Workspace("ws", repo, "feat", "branch", "feat", "main", repo, None, "", 0)
+    cfg = RepoConfig(routing_rules={}, review_sizing=False, skip_unrunnable=False)
+    claude, other = "review.claude-sonnet.high", "review.gpt"
+    available = {claude, other}
+
+    def check(name, *args, **kwargs):
+        if name not in available:
+            raise agents.AgentError("offline")
+
+    monkeypatch.setattr(agents, "_reviewer_can_run", check)
+    preview = RoutingPreview(db, cfg, RoutingPolicy.load(repo), None)
+    preview.availability = lambda name: None if name in available else "offline"
+    db.set_manual_token_saving(True)
+    assert agents._review_choice(db, ws, None, cfg) == (other, None)
+    row = preview.picks(saving=False)[0]["reviewer"]
+    assert (row.pick, row.fallback, row.source) == (other, claude, "saving")
+    assert agents._review_choice(db, ws, claude, cfg)[0] == claude
+    cfg.routing_rules["reviewer"] = {"always": claude}
+    assert agents._review_choice(db, ws, None, cfg)[0] == preview.picks(saving=False)[0]["reviewer"].pick == claude
+    cfg.routing_rules["reviewer"] = {"avoid": [other]}
+    assert preview.picks(saving=False)[0]["reviewer"].pick == claude
+    cfg.routing_rules.clear()
+    cfg.reviewer = "review.claude-sonnet.low"
+    available.add(cfg.reviewer)
+    assert agents._review_choice(db, ws, None, cfg)[0] == cfg.reviewer
+    assert preview.picks(saving=False)[0]["reviewer"].pick == cfg.reviewer
+    available.remove(cfg.reviewer)
+    cfg.reviewer = claude
+    available.remove(other)
+    assert agents._review_choice(db, ws, None, cfg)[0] == claude
+
+    # A repository pin protects its cheaper small-review choice too.
+    settings = tmp_path / ".brindle" / "config.json"
+    settings.parent.mkdir(exist_ok=True)
+    settings.write_text(json.dumps({"reviewer": claude}))
+    available.update({other, "review.claude-sonnet.low"})
+    cfg = load_repo_config(repo)
+    preview = RoutingPreview(db, cfg, RoutingPolicy.load(repo), None)
+    preview.availability = lambda name: None if name in available else "offline"
+    monkeypatch.setattr("brindle.review_scope.small_branch", lambda *_: True)
+    assert agents._review_choice(db, ws, None, cfg)[0] == "review.claude-sonnet.low"
+    assert preview.picks(saving=False)[0]["reviewer"].pick == claude
+
+    # Sizing a non-Claude review can introduce a Claude profile the owner never chose.
+    db.add_workspace(ws)
+    db.add_agent(Agent("w", ws.id, "developer", "codex", None, "assign", "done", "", None, 0))
+    settings.write_text(json.dumps({"reviewer": other}))
+    cfg = load_repo_config(repo)
+    assert agents._review_choice(db, ws, None, cfg)[0] == other
+    available.remove(other)
+    assert agents._review_choice(db, ws, None, cfg)[0] == "review.claude-sonnet.low"
+
+
+@pytest.mark.variant("a user-selected default reviewer has the same priority as a repository selection")
+def test_manual_saving_respects_user_reviewer(db, tmp_path, monkeypatch):
+    from brindle import config
+
+    repo = str(tmp_path)
+    ws = Workspace("ws", repo, "feat", "branch", "feat", "main", repo, None, "", 0)
+    config.set_user("reviewer", "review.claude-sonnet.high")
+    cfg = load_repo_config(repo)
+    db.set_manual_token_saving(True)
+    monkeypatch.setattr(agents, "_reviewer_can_run", lambda *args, **kwargs: None)
+    assert agents._review_choice(db, ws, None, cfg)[0] == cfg.reviewer
+
+
+@pytest.mark.variant("an offline review_profile must not pin the unchosen default Claude fallback")
+def test_manual_saving_offline_review_profile_does_not_pin_default(db, tmp_path, monkeypatch):
+    repo = str(tmp_path)
+    ws = Workspace("ws", repo, "feat", "branch", "feat", "main", repo, None, "", 0)
+    settings = tmp_path / ".brindle" / "config.json"
+    settings.parent.mkdir(exist_ok=True)
+    settings.write_text(json.dumps({"review_profile": "review.gpt"}))
+    cfg = load_repo_config(repo)
+
+    def check(name, *args, **kwargs):
+        if name not in {"review.claude-sonnet.high", "review.gemini"}:
+            raise agents.AgentError("offline")
+
+    monkeypatch.setattr(agents, "_reviewer_can_run", check)
+    db.set_manual_token_saving(True)
+    assert agents._review_choice(db, ws, None, cfg)[0] == "review.gemini"
+
+
 @pytest.mark.variant("a Codex Free reviewer pin must fall back to Sonnet even when its CLI is installed")
 def test_free_codex_reviewer_pin_uses_scenario_fallback(account, tmp_path, db, monkeypatch):
     scenario = SCENARIOS / "unavailable-reviewer"
@@ -115,8 +203,10 @@ def test_upgrade_migrates_locked_list_and_preserves_reviewer_pin(brindle_home, t
 
 
 @pytest.mark.variant("every model of a locked list runs before one that was never on it")
-def test_upgrade_keeps_a_locked_lists_later_backups(brindle_home, tmp_path):
-    names = ["dev.claude-opus", "developer", "dev.claude-sonnet", "dev.claude-haiku"]
+def test_upgrade_keeps_a_locked_lists_later_backups(db, tmp_path):
+    from brindle.service.routing import RoutingPolicy, RoutingPreview
+
+    names = ["dev.claude-opus", "dev.gpt", "dev.claude-sonnet", "dev.claude-haiku"]
     directory = tmp_path / ".brindle"
     directory.mkdir()
     (directory / "config.json").write_text(json.dumps({"routing": {"medium": names}, "routing_locked": {"medium": True}}))
@@ -124,6 +214,21 @@ def test_upgrade_keeps_a_locked_lists_later_backups(brindle_home, tmp_path):
     order = cascade.workers(cfg, str(tmp_path), "medium",
                             availability=lambda n: "busy" if n in names[:2] else None).order
     assert order[:2] == names[2:] and len(order) > 2
+    db.set_manual_token_saving(True)
+    preview = RoutingPreview(db, cfg, RoutingPolicy.load(str(tmp_path)), None)
+    preview.availability = lambda name: "busy" if name == names[0] else None
+    row = preview.picks(saving=False)[0]["medium"]
+    assert (row.pick, row.fallback) == (names[1], names[2])
+
+    # With only the first choice pinned, preview the same automatic backup
+    # that will take over when that choice becomes unavailable.
+    cfg.routing_rules["medium"] = {"always": names[1]}
+    preview.availability = lambda name: None
+    row = preview.picks(saving=False)[0]["medium"]
+    preview.availability = lambda name: "busy" if name == names[1] else None
+    replacement = preview.picks(saving=False)[0]["medium"].pick
+    assert replacement and not replacement.startswith("dev.claude")
+    assert (row.pick, row.fallback) == (names[1], replacement)
 
 
 @pytest.mark.variant("removed and over-ceiling pins must be skipped with a reason rather than silently dropped")

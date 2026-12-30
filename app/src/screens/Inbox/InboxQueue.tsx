@@ -139,7 +139,19 @@ function decisionCount(item: InboxItemDTO) {
 
 const promptRow = (row: Row) => ["question", "waiting", "paused"].includes(row.kind);
 
-function titleOf(row: Row): string {
+/* A held push is headed by who wants it, its one session; the command under it says what. */
+function pushOf(row: Row, ctx: QueueContext): string | null {
+  const item = row.items[0];
+  if (row.kind !== "permission" || !item.item_key || item.title == null) return null;
+  const sessions = linkedSessions(row.items, ctx).map(ctx.sessionTitle).filter(Boolean);
+  return sessions.length === 1 ? sessions[0] as string : null;
+}
+
+const PUSH_WORDS = " wants to push";
+
+function titleOf(row: Row, ctx?: QueueContext): string {
+  const push = ctx && pushOf(row, ctx);
+  if (push) return push + PUSH_WORDS;
   if (promptRow(row)) return titleText(row);
   return inboxLine(titleText(row)) || kindLabel(row.items[0]);
 }
@@ -315,12 +327,17 @@ const mergedOf = (item: InboxItemDTO) => item.total != null
   && <span data-merged={item.merged ?? 0} data-total={item.total}>{item.merged ?? 0} of {item.total} merged</span>;
 
 /* Line 2: the session, what it is about, and what is waiting (orange only while something is stopped). */
-function metaOf(row: Row, ctx: QueueContext): ReactNode[] {
+function metaOf(row: Row, ctx: QueueContext, open: boolean): ReactNode[] {
   const item = row.items[0];
   if (OWNERSHIP_KINDS.includes(row.kind)) return ownershipMeta(item);
   const sessions = row.part === "team" || row.kind === "org_notice" || row.kind === "review_requested" ? []
     : linkedSessions(row.items, ctx).map(ctx.sessionTitle).filter(Boolean);
-  return [sessions.length > 0 && <b>{sessions.join(", ")}</b>, ...aboutOf(row, ctx), waitingOf(row, ctx)];
+  // A push's headline already names its session. Under another permission's title a bare name reads as more of it.
+  const label = row.kind === "permission" ? (sessions.length > 1 ? "Sessions: " : "Session: ") : "";
+  // A closed push row says what it pushes; open, its card does.
+  const command = !open && row.kind === "permission" && item.item_key && item.title;
+  return [command && <code className="font-mono">{command}</code>,
+    sessions.length > 0 && !pushOf(row, ctx) && <>{label}<b>{sessions.join(", ")}</b></>, ...aboutOf(row, ctx), waitingOf(row, ctx)];
 }
 
 function waitingOf(row: Row, ctx: QueueContext): ReactNode {
@@ -732,7 +749,7 @@ export function InboxQueue({ items, synced, fresh, actions, client, refresh, ctx
 
   const done = (row: Row) => {
     if (row.items.some((i) => actions.busy.has(itemKey(i)))) return;
-    const title = titleOf(row);
+    const title = titleOf(row, ctx);
     if (row.kind === "permission") {
       // Hidden here only: the request is neither answered nor dismissed, so Put back still finds it.
       clearRow(row);
@@ -774,7 +791,7 @@ export function InboxQueue({ items, synced, fresh, actions, client, refresh, ctx
     })) return;
     supersede(row.key);
     setAside(row, until, sig);
-    settle(row, { what: "Set aside", text: titleOf(row), where: ctx.sessionTitle(row.items[0]) ?? ctx.repoName(row.items[0]) ?? "", back: true });
+    settle(row, { what: "Set aside", text: titleOf(row, ctx), where: ctx.sessionTitle(row.items[0]) ?? ctx.repoName(row.items[0]) ?? "", back: true });
   };
 
   const back = (key: string) => {
@@ -1145,7 +1162,8 @@ function linkedSessions(items: InboxItemDTO[], ctx: QueueContext) {
 
 function QueueRow(props: RowProps & { stacked: boolean }) {
   const { row, stacked, open, menu, isNew, ctx, actions, onToggle } = props;
-  const title = titleOf(row);
+  const title = titleOf(row, ctx);
+  const push = pushOf(row, ctx);
   const age = Date.now() - Math.min(...row.items.map((i) => seenAt(i)));
   const note = row.items.map((i) => actions.notes[itemKey(i)]).find(Boolean);
   const agent = row.items[0];
@@ -1169,8 +1187,8 @@ function QueueRow(props: RowProps & { stacked: boolean }) {
           onToggle();
         }}>
           {row.part === "team" && unread(row) && <span className="sr-only">Unread </span>}
-          <div className="iq-t" data-field="title" title={title}>{title}</div>
-          <div className="iq-m">{joined(metaOf(row, ctx))}</div>
+          <div className="iq-t" data-field="title" title={title}>{push ? <><span className="iq-who">{push}</span><span className="iq-push">{PUSH_WORDS}</span></> : title}</div>
+          <div className="iq-m">{joined(metaOf(row, ctx, open))}</div>
         </div>
         <div className="iq-end">
           {open && <div className="iq-acts iq-triage" onClick={(event) => event.stopPropagation()}

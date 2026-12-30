@@ -690,6 +690,7 @@ class VisualDTO(_DTO):
     unread: bool
     created_at: float
     holding: int = 0
+    repo: str | None = None    # the repo it was published in: whose export policy applies
 
 
 class PlanSectionDTO(_DTO):
@@ -1845,8 +1846,11 @@ class RoutingRuleUpdateDTO(_DTO):
 
 
 class SessionTokenSavingDTO(_DTO):
+    """``manual``: the person's own switch, the same for every session; ``enabled``
+    and ``low`` are this session's."""
     enabled: bool
     low: bool
+    manual: bool = False
 
 
 class AgentDoctorFindingDTO(_DTO):

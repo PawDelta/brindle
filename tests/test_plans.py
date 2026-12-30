@@ -7,6 +7,7 @@ import json
 import multiprocessing
 import sqlite3
 import time
+from contextlib import nullcontext
 from types import SimpleNamespace
 from unittest.mock import patch
 
@@ -22,6 +23,7 @@ from brindle.db import DB, PERSON_SENDER, Agent, Workspace
 from brindle.service.errors import ServiceError
 from pro_fixtures import backend, fixed_identity, pro_env, signing_key  # noqa: F401 - fixtures
 from test_pro_remote_learning import login_as
+from plan_drafts import waiting_draft
 
 TOKEN = "t" * 43
 AUTH = {"Authorization": f"Bearer {TOKEN}"}
@@ -148,7 +150,7 @@ def test_plan_board_links_dispatch_and_reads_recorded_checks(db, session, monkey
     pid = mcp_server.propose_plan(PLAN, split=[
         {"id": "schema", "title": "Schema", "test": check},
         {"id": "ui", "title": "UI", "test": "npx vitest run presets"},
-    ]).split()[2]
+    ], plan_id=waiting_draft(db)).split()[2]
     with monkeypatch.context() as transport:
         transport.setattr(mcp_server._Request, "answer", mcp_server._Request.cancel)
         asyncio.run(mcp_server.assign("developer", "schema", plan_worker=f"{pid}:schema"))
@@ -262,7 +264,7 @@ def test_approved_plan_goes_to_the_library(db, session, tmp_path, monkeypatch, b
     visual_offers.person_spoke(db, boss, "Make a planning doc.")
     split = [{"id": "w1", "title": "Schema", "files": ["src/brindle/db.py"], "test": "tests/test_x.py::test_a"},
              {"id": "w2", "title": "UI", "after": ["w1"]}]
-    pid = mcp_server.propose_plan(PLAN, DECISIONS, split).split()[2]
+    pid = mcp_server.propose_plan(PLAN, DECISIONS, split, plan_id=waiting_draft(db)).split()[2]
     with pytest.raises(ServiceError) as bad:        # a list isn't an option: refused, not a crash
         plans.decide(db, pid, 1, False, picks={"d1": ["repo"]}, approval=PERSON_IN_APP)
     assert bad.value.code == "invalid"
@@ -287,7 +289,7 @@ def test_assign_queues_behind_open_plan_until_the_person_approves(db, session, m
                                           DECISIONS[0]["options"][1]]}]
     out = mcp_server.propose_plan(PLAN, cards, [{"id": "w1", "title": "Schema", "files": ["src/brindle/db.py"],
                                                  "test": "tests/test_presets.py::test_schema"}],
-                                  ask="Admins set presets once for their whole org.")
+                                  ask="Admins set presets once for their whole org.", plan_id=waiting_draft(db))
     pid = out.split()[2]
     assert plans.sections(PLAN)[1][0]["title"] == "Goal" and len(plans.sections(PLAN)[1]) == 2
 
@@ -566,7 +568,7 @@ def test_answered_plan_offer_is_not_asked_again_as_the_goal_grows(how, db, sessi
         plans.answer_offer(db, "boss", offer.request_id, how == "approved")
         assert offers() == []
     if how != "declined":
-        pid = mcp_server.propose_plan(PLAN).split()[2]
+        pid = mcp_server.propose_plan(PLAN, plan_id=waiting_draft(db)).split()[2]
         plans.decide(db, pid, 1, True, approval=PERSON_IN_APP, then_build=True)
 
     mcp_server.set_goal("Organization-wide presets and their admin screens", items(8))
@@ -598,7 +600,7 @@ def test_plan_offer_without_app(db, session, monkeypatch):
 def test_a_failed_verdict_leaves_nothing_behind_and_a_failed_push_loses_nothing(db, session, monkeypatch):
     boss, started = session
     visual_offers.person_spoke(db, boss, "Make a planning doc.")
-    pid = mcp_server.propose_plan(PLAN, DECISIONS).split()[2]
+    pid = mcp_server.propose_plan(PLAN, DECISIONS, plan_id=waiting_draft(db)).split()[2]
     asyncio.run(mcp_server.assign("developer", "build the preset schema", **work(db)))
     before = messages(db)
     redirect ={"comments": [{"section": "s1", "text": "Repo file first."}], "approval": PERSON_IN_APP}
@@ -622,7 +624,7 @@ def test_a_failed_verdict_leaves_nothing_behind_and_a_failed_push_loses_nothing(
         raise agents.AgentError("not running")
     monkeypatch.setattr(agents, "flush", unreachable)
     assert plans.decide(db, pid, 1, False, **redirect)["state"] == "redirected"
-    assert plans.get(db, pid)["visual"]["answer"]["option"] == "redirect" and grants() == [1]
+    assert plans.get(db, pid)["visual"]["answer"]["option"] == "redirect" and grants() == [0]
     [verdict] = messages(db)[len(before):]
     assert "Repo file first." in verdict
     with pytest.raises(ServiceError, match="already decided"):
@@ -641,7 +643,7 @@ def test_a_failed_verdict_leaves_nothing_behind_and_a_failed_push_loses_nothing(
 
 def test_an_empty_redirect_lands_and_says_nothing_was_written(db, session):
     visual_offers.person_spoke(db, session[0], "Make a planning doc.")
-    pid = mcp_server.propose_plan(PLAN, DECISIONS).split()[2]
+    pid = mcp_server.propose_plan(PLAN, DECISIONS, plan_id=waiting_draft(db)).split()[2]
     before = messages(db)
 
     assert plans.decide(db, pid, 1, False, approval=PERSON_IN_APP)["state"] == "redirected"
@@ -656,7 +658,7 @@ def test_design_doc_round_trip_comment_reply_and_next_revision(db, session):
     visual_offers.person_spoke(db, boss, "Make a planning doc.")
     sections = [{"id": "goal", "title": "Goal", "markdown": "Presets per org."},
                 {"id": "flow", "title": "Flow", "kind": "mermaid", "markdown": "graph TD; A-->B"}]
-    pid = mcp_server.propose_plan("# Org presets", DECISIONS, sections=sections).split()[2]
+    pid = mcp_server.propose_plan("# Org presets", DECISIONS, sections=sections, plan_id=waiting_draft(db)).split()[2]
     assert [s["kind"] for s in plan_docs.revision(db, pid)["sections"]][:2] == ["markdown", "mermaid"]
 
     before = messages(db)
@@ -700,7 +702,7 @@ def test_edits_revise_the_named_section_and_keep_the_rest(db, session):
     visual_offers.person_spoke(db, boss, "Make a planning doc.")
     sections = [{"id": "goals", "title": "Goals", "markdown": "Presets per org."},
                 {"id": "risks", "title": "Risks", "markdown": "Few."}]
-    pid = mcp_server.propose_plan("# Org presets", DECISIONS, sections=sections).split()[2]
+    pid = mcp_server.propose_plan("# Org presets", DECISIONS, sections=sections, plan_id=waiting_draft(db)).split()[2]
     before = plan_docs.revision(db, pid)
 
     reply = mcp_server.propose_plan(
@@ -729,7 +731,7 @@ def test_an_edit_missing_what_its_op_needs_is_refused_and_the_plan_stays(db, ses
     visual_offers.person_spoke(db, boss, "Make a planning doc.")
     sections = [{"id": "goals", "title": "Goals", "markdown": "Presets per org."},
                 {"id": "risks", "title": "Risks", "markdown": "Few."}]
-    pid = plans.propose(db, boss, "# Org presets", DECISIONS, sections=sections)["id"]
+    pid = plans.propose(db, boss, "# Org presets", DECISIONS, sections=sections, plan_id=waiting_draft(db))["id"]
     before = plan_docs.revision(db, pid), visuals.get(db, pid)["title"]
 
     with pytest.raises(ServiceError) as refused:
@@ -757,7 +759,7 @@ def test_an_edit_keeps_the_plans_title_unless_it_gives_one(db, session, lede, ti
     boss, _ = session
     visual_offers.person_spoke(db, boss, "Make a planning doc.")
     pid = plans.propose(db, boss, lede, title=title,
-                        sections=[{"id": "goals", "title": "Goals", "markdown": "Presets per org."}])["id"]
+                        sections=[{"id": "goals", "title": "Goals", "markdown": "Presets per org."}], plan_id=waiting_draft(db))["id"]
 
     plans.edit(db, boss, pid, [edit])
 
@@ -771,7 +773,7 @@ def test_a_section_edit_never_overwrites_a_revision_published_after_its_read(db,
     visual_offers.person_spoke(db, boss, "Make a planning doc.")
     sections = [{"id": "goals", "title": "Goals", "markdown": "Presets per org."},
                 {"id": "risks", "title": "Risks", "markdown": "Few."}]
-    pid = plans.propose(db, boss, "# Org presets", sections=sections)["id"]
+    pid = plans.propose(db, boss, "# Org presets", sections=sections, plan_id=waiting_draft(db))["id"]
     apply = plans._apply_edits
 
     def another_edit_lands(*args):
@@ -794,7 +796,7 @@ def test_an_edit_with_an_empty_ask_clears_the_plans_ask(db, session):
     boss, _ = session
     visual_offers.person_spoke(db, boss, "Make a planning doc.")
     pid = plans.propose(db, boss, "# Org presets", ask="Admins set presets once.",
-                        sections=[{"id": "goals", "title": "Goals", "markdown": "Presets per org."}])["id"]
+                        sections=[{"id": "goals", "title": "Goals", "markdown": "Presets per org."}], plan_id=waiting_draft(db))["id"]
 
     plans.edit(db, boss, pid, [{"op": "replace", "id": "goals", "markdown": "Presets for every org."}], ask="")
 
@@ -814,7 +816,7 @@ def test_a_plan_within_the_markdown_limit_is_published_however_much_its_page_esc
     count = plans.MAX_MARKDOWN // plan_docs.MAX_SECTION - 1
     sections = [{"id": f"s{n}", "title": f"Part {n}", "markdown": body} for n in range(count)]
 
-    p = plans.propose(db, boss, "# Org presets", title="Presets", sections=sections)
+    p = plans.propose(db, boss, "# Org presets", title="Presets", sections=sections, plan_id=waiting_draft(db))
 
     assert [s["markdown"] for s in plan_docs.revision(db, p["id"])["sections"]][:count] == [body] * count
 
@@ -912,7 +914,7 @@ def test_required_reviewers_gate(db, session, library, monkeypatch, review, loca
 
     boss, started = session
     visual_offers.person_spoke(db, boss, "Make a planning doc.")
-    pid = mcp_server.propose_plan(PLAN).split()[2]
+    pid = mcp_server.propose_plan(PLAN, plan_id=waiting_draft(db)).split()[2]
     _shared(db, pid, review, local_rev=local_rev)
     if teammate:
         plan_docs.comment(db, pid, 1, {"kind": "section", "section": "s1"}, "Not like this.",
@@ -947,7 +949,7 @@ def test_required_reviewers_gate(db, session, library, monkeypatch, review, loca
 def test_required_reviewers_request_changes_blocks_and_building_closes_the_review(db, session, library):
     boss, started = session
     visual_offers.person_spoke(db, boss, "Make a planning doc.")
-    pid = mcp_server.propose_plan(PLAN).split()[2]
+    pid = mcp_server.propose_plan(PLAN, plan_id=waiting_draft(db)).split()[2]
     _shared(db, pid, {"rev": 1, "reviewers": ONE, "sign_offs": _signed_off("a")})
     asyncio.run(mcp_server.assign("developer", "queued before it was blocked", **work(db)))
 
@@ -980,7 +982,7 @@ def test_required_reviewers_request_changes_blocks_and_building_closes_the_revie
 def test_required_reviewers_approval_needs_the_library(db, session, library, monkeypatch, reviewers):
     boss, _ = session
     visual_offers.person_spoke(db, boss, "Make a planning doc.")
-    pid = mcp_server.propose_plan(PLAN).split()[2]
+    pid = mcp_server.propose_plan(PLAN, plan_id=waiting_draft(db)).split()[2]
     _shared(db, pid, {"rev": 1, "reviewers": reviewers, "sign_offs": _signed_off("a")})
 
     def offline(db_, plan_id):
@@ -1003,7 +1005,7 @@ def outage(db, session, monkeypatch):
 
     boss, _ = session
     visual_offers.person_spoke(db, boss, "Make a planning doc.")
-    pid = mcp_server.propose_plan(PLAN).split()[2]
+    pid = mcp_server.propose_plan(PLAN, plan_id=waiting_draft(db)).split()[2]
     _shared(db, pid, NO_REVIEW)
     shared_docs._remember(db, pid, NO_REVIEW)
     asyncio.run(mcp_server.assign("developer", "build it", **work(db)))
@@ -1162,7 +1164,7 @@ def test_shared_doc_inbox_cards_follow_the_review_and_clear_when_acted_on(db, se
 
     boss, _ = session
     visual_offers.person_spoke(db, boss, "Make a planning doc.")
-    pid = mcp_server.propose_plan(PLAN).split()[2]
+    pid = mcp_server.propose_plan(PLAN, plan_id=waiting_draft(db)).split()[2]
     me = {"sub": "me"}
     monkeypatch.setattr(inbox, "_my_sub", lambda: me["sub"])
     kinds = lambda: [(i.kind, i.doc) for i in inbox._review_items(db, None)]  # noqa: E731
@@ -1218,7 +1220,7 @@ def test_sent_back_plan_leaves_the_author_inbox_until_revised(db, session, monke
     monkeypatch.setattr(inbox, "_my_identity", lambda *_: ("me", None))
     monkeypatch.setitem(review_queue._seen, "me", [{"doc_id": "other-plan", "title": "Another plan"}])
     visual_offers.person_spoke(db, boss, "Make a planning doc.")
-    plan_id = plans.propose(db, boss, PLAN)["id"]
+    plan_id = plans.propose(db, boss, PLAN, plan_id=waiting_draft(db))["id"]
     _shared(db, plan_id, {"rev": 1, "reviewers": ONE, "sign_offs": []})
 
     def cards():
@@ -1246,7 +1248,8 @@ def test_plan_revision_sidebar_rejects_partial_owner(db, session, tmp_path, monk
     boss, _ = session
     monkeypatch.setattr(agents, "flush", lambda db, agent_id: None)
     visual_offers.person_spoke(db, boss, "Make a planning doc.")
-    plan_id = plans.propose(db, boss, PLAN)["id"]
+    plan_id = plans.open_plan(db, boss.id)["id"]
+    plans.propose(db, boss, PLAN, plan_id=plan_id)
     plans.decide(db, plan_id, 1, False, note="Explain the rollout.", approval=PERSON_IN_APP)
     listing = "@1\t%1\t0\t\t\tboss\t\t1\n"
     monkeypatch.setattr(tmux, "_tmux", lambda *a, **kw: SimpleNamespace(returncode=0, stdout=listing))
@@ -1283,7 +1286,7 @@ def test_plan_is_ready_when_the_person_asks_and_the_first_proposal_fills_it(db, 
         plans.decide(db, pid, 0, True, approval=PERSON_IN_APP)     # nothing to approve yet
     assert e.value.code == "writing"
 
-    assert mcp_server.propose_plan(PLAN).split()[2] == pid      # the same plan, now its first revision
+    assert mcp_server.propose_plan(PLAN, plan_id=waiting_draft(db)).split()[2] == pid      # the same plan, now its first revision
     filled = plans.get(db, pid)
     assert (filled["state"], filled["rev"]) == ("open", 1) and filled["sections"]
     [proposal_notice] = [item for item in inbox.items(db, None, snapshot_rows=[]) if item.visual_id == pid]
@@ -1292,21 +1295,316 @@ def test_plan_is_ready_when_the_person_asks_and_the_first_proposal_fills_it(db, 
     assert started == ["anything"]
 
 
-def test_asking_again_shows_the_open_plan_and_makes_no_second(db, session):
+def test_existing_plan_reference(db, session):
     boss, _ = session
-    visual_offers.person_spoke(db, boss, "Make a planning doc.")
-    pid = mcp_server.propose_plan(PLAN).split()[2]
-    with pytest.raises(ToolError, match="still open"):
-        mcp_server.propose_plan(PLAN)                   # one plan per session
-    shown = []
-    from brindle import bus
-    real = bus.publish
-    with patch.object(bus, "publish", lambda db_, kind, **kw: (shown.append((kind, kw.get("visual"))), real(db_, kind, **kw))[1]):
-        visual_offers.person_spoke(db, boss, "Make a new planning doc.")
-    assert ("plan.requested", pid) in shown           # the same plan is put in front of the person
-    assert db.conn.execute("SELECT COUNT(*) FROM plans WHERE root_id='boss'").fetchone()[0] == 1
-    assert mcp_server.propose_plan(PLAN + "\n\nRevised.", plan_id=pid).split()[2] == pid
-    assert plans.get(db, pid)["rev"] == 2
+    visual_offers.person_spoke(db, boss, "Build the plan.", typed=True)
+    first = mcp_server.propose_plan(PLAN, plan_id=waiting_draft(db)).split()[2]
+    for text in ("Make the plan shorter.", "Make this plan simpler.", "Build the plan.",
+                 "Build the approved plan.", "Make the first plan shorter.", "Make the billing plan shorter.",
+                 "Write the billing plan in plain English.",
+                 "Build our billing plan.", "Can you do the other plan now?", "I want you to build the whole plan.",
+                 "Open the plan view.", "Show me the planning doc.", "Make the new plan shorter.",
+                 "Write the plan for billing.", "Enter plan mode.", "Plan this out.",
+                 "Build a plan we already approved.", "Show me a planning doc you already wrote.",
+                 "Build a plan for billing that we already approved."):
+        visual_offers.person_spoke(db, boss, text, typed=True)
+        assert [p["id"] for p in plans.open_plans(db, boss.id)] == [first], text
+        assert not visual_offers._plan_wanted(db.conn, boss.id), text
+
+    plans.cancel(db, first, 1, person=True)
+    visual_offers.person_spoke(db, boss, "Make a plan.", typed=True)
+    [draft] = plans.open_plans(db, boss.id)
+    assert mcp_server.propose_plan(PLAN, plan_id=draft["id"]).split()[2] == draft["id"]
+    plans.decide(db, draft["id"], 1, True, approval=PERSON_IN_APP, then_build=True)
+    # With only approved plans, a change to one still opens nothing.
+    for text in ("Make the billing plan shorter.", "Build the plan.", "Write the plan."):
+        visual_offers.person_spoke(db, boss, text, typed=True)
+        assert not plans.open_plans(db, boss.id), text
+        assert not visual_offers._plan_wanted(db.conn, boss.id), text
+
+    for count, text in enumerate(("Write another plan.", "Create another planning doc.",
+                                  "Write a migration plan.", "Make another plan.", "Make a new planning doc.",
+                                  "I need a new plan."), start=1):
+        visual_offers.person_spoke(db, boss, text, typed=True)
+        assert len(plans.open_plans(db, boss.id)) == count, text
+        mcp_server.propose_plan(PLAN, plan_id=waiting_draft(db))
+        assert not visual_offers._plan_wanted(db.conn, boss.id)
+
+
+@pytest.mark.parametrize("answer,made", [
+    pytest.param("1", True, marks=pytest.mark.variant("a new plan named like the one there is")),
+    pytest.param("0", False, marks=pytest.mark.variant("judged a change to the plan there is")),
+])
+def test_words_about_the_plan_are_left_to_the_classifier(db, session, monkeypatch, answer, made):
+    from brindle import intent
+
+    prompts = []
+    monkeypatch.setattr(intent, "prefetch", lambda *args: [])
+    monkeypatch.setattr(intent, "_ask", lambda prompt, budget: prompts.append(prompt) or answer)
+    boss, _ = session
+    visual_offers.person_spoke(db, boss, "Make a planning doc.", typed=True)
+    first = mcp_server.propose_plan(PLAN, plan_id=waiting_draft(db)).split()[2]
+    visual_offers.person_spoke(db, boss, "Make the plan for search.", typed=True)
+    assert [p["id"] for p in plans.open_plans(db, boss.id)] == [first]     # no draft by itself
+    try:
+        mcp_server.propose_plan("# Search\n\n## Goal\n\nFind things.")
+    except ToolError:
+        pass
+    assert len(plans.open_plans(db, boss.id)) == (2 if made else 1)
+    assert len(prompts) == 1
+
+
+@pytest.mark.parametrize("then", [
+    pytest.param("restart", marks=pytest.mark.variant("the process exits between the Yes and its draft")),
+    pytest.param("opens", marks=pytest.mark.variant("the draft opens: it uses the Yes")),
+    pytest.param("proposed first", marks=pytest.mark.variant("a proposal uses the Yes before the draft opens")),
+])
+def test_yes_to_the_offer_allows_one_plan_from_the_moment_it_commits(db, session, monkeypatch, then):
+    boss, _ = session
+    db.add_autopilot(boss.id)
+    db.update_autopilot(boss.id, goal="Billing")
+    assert db.open_plan_offer(boss.id, "Billing", plans.OFFER_OPEN + "billing")
+    begin = plans.begin
+
+    def between(*args, **kwargs):
+        if then == "restart":
+            raise SystemExit    # the process is gone between the answer's commit and the draft's
+        if then == "proposed first":
+            monkeypatch.setattr(plans, "begin", begin)
+            with pytest.raises(ToolError):      # it opens the Yes's draft, to be named
+                mcp_server.propose_plan(PLAN)
+        return begin(*args, **kwargs)
+
+    monkeypatch.setattr(plans, "begin", between)
+    with pytest.raises(SystemExit) if then == "restart" else nullcontext():
+        plans.answer_offer(db, boss.id, "billing", True)
+    if then == "restart":
+        monkeypatch.setattr(plans, "begin", begin)
+        with pytest.raises(ToolError):
+            mcp_server.propose_plan(PLAN)
+    mcp_server.propose_plan(PLAN, plan_id=waiting_draft(db))
+    [plan] = plans.open_plans(db, boss.id)
+    assert (plan["state"], plan["rev"]) == ("open", 1)
+    with pytest.raises(ToolError):
+        mcp_server.propose_plan("# Unasked\n\n## Goal\n\nNobody asked.", plan_id="new")
+
+
+@pytest.mark.variant("several open plans: each is revised and cancelled on its own")
+def test_session_creates_multiple_plans(db, session):
+    """Each fresh ask makes a plan of its own beside the open ones: revised by its id, holding its own work."""
+    boss, started = session
+    split = [{"id": "schema", "title": "Schema", "test": "true"}]
+    state = lambda pid: (lambda p: (p["state"], p["rev"]))(plans.get(db, pid))  # noqa: E731
+    ids = lambda: [r["id"] for r in db.conn.execute(  # noqa: E731
+        "SELECT id FROM plans WHERE root_id='boss' AND state IN ('writing','open') ORDER BY rowid")]
+
+    asked = time.time()
+    visual_offers.person_spoke(db, boss, "Make a planning doc.", said_at=asked)
+    first = mcp_server.propose_plan(PLAN, split=split, plan_id=waiting_draft(db)).split()[2]
+    with pytest.raises(ToolError, match=first):
+        mcp_server.propose_plan("# Unasked\n\n## Goal\n\nNobody asked.")
+    # Two more asks reach brindle together, both sent before either has its plan.
+    sent = asked + 1
+    visual_offers.person_spoke(db, boss, "Make another planning doc.", said_at=sent)
+    visual_offers.person_spoke(db, boss, "Cancel the plan for org presets.")
+    assert len(ids()) == 2  # The only empty draft belongs to search.
+    visual_offers.person_spoke(db, boss, "Write another plan.", said_at=sent + 1)
+    second, third = ids()[1:]
+    visual_offers.person_spoke(db, boss, "Cancel the plan for search.")
+    assert ids() == [first, second, third]  # no way to identify a named draft among several being written
+    assert mcp_server.propose_plan("# Billing\n\n## Goal\n\nInvoices.", split=split, plan_id=third).split()[2] == third
+    assert [state(pid) for pid in (first, second, third)] == [("open", 1), ("writing", 0), ("open", 1)]
+    # Revising one spends nothing another plan needs, and changes no other.
+    mcp_server.propose_plan(PLAN + "\n\nRevised.", split=split, plan_id=first)
+    assert mcp_server.propose_plan("# Search\n\n## Goal\n\nFind things.", split=split, plan_id=waiting_draft(db)).split()[2] == second
+    assert [state(pid) for pid in (first, second, third)] == [("open", 2), ("open", 1), ("open", 1)]
+
+    # The same messages reported again open nothing and leave no request to spend.
+    for text, at in (("Make a planning doc.", asked), ("Make a planning doc.", sent), ("Write another plan.", sent + 1)):
+        visual_offers.person_spoke(db, boss, text, said_at=at)
+    assert ids() == [first, second, third]
+    with pytest.raises(ToolError, match=first):
+        mcp_server.propose_plan("# Unasked\n\n## Goal\n\nNobody asked.")
+
+    for pid, task in ((first, "presets"), (third, "invoices")):
+        goal = work(db) if pid == third else {}
+        assert f"behind plan {pid}" in asyncio.run(
+            mcp_server.assign("developer", task, plan_worker=f"{pid}:schema", **goal))
+    # Work for the session's goal waits while any plan is open.
+    assert "behind plans" in asyncio.run(mcp_server.assign("developer", "the goal's own", **work(db)))
+    assert [plans.holding_count(db, "boss", pid) for pid in (first, second, third)] == [2, 1, 2]
+    # Building one plan starts its work alone; cancelling another holds only that plan's for the supervisor.
+    plans.decide(db, third, 1, True, approval=PERSON_IN_APP, then_build=True)
+    assert started == ["invoices"] and ids() == [first, second]
+    plans.cancel(db, first, 2, person=True)
+    held = {t.task_text for t in db.list_tasks() if db.cancelled_hold(t.id)}
+    assert held == {"presets"} and started == ["invoices"]
+    assert plans.holding_count(db, "boss", second) == 1     # the goal's own, not what the cancelled plan left
+    plans.decide(db, second, 1, True, approval=PERSON_IN_APP, then_build=True)
+    assert started == ["invoices", "the goal's own"]
+
+
+@pytest.mark.parametrize("offer", [
+    pytest.param(False, marks=pytest.mark.variant(
+        "a multiline chat ask already opened its plan in send_message before OpenCode echoed it")),
+    pytest.param(True, marks=pytest.mark.variant(
+        "the generated Yes answer also contains a planning request")),
+])
+def test_plan_delivery_echo(db, session, offer):
+    boss, _ = session
+    db.update_agent(boss.id, provider="opencode")
+    db.add_autopilot(boss.id)
+    if offer:
+        db.update_autopilot(boss.id, goal="Billing")
+        assert db.open_plan_offer(boss.id, "Billing", plans.OFFER_OPEN + "billing")
+        plans.answer_offer(db, boss.id, "billing", True)
+    else:
+        agents.send_message(db, boss.id, "Hello there.\nMake a planning doc for billing.", person=True)
+    mail, = db.conn.execute("SELECT id, body FROM inbox WHERE agent_id=? AND sender_id=?", (boss.id, PERSON_SENDER))
+    db.mark_delivered(mail["id"])
+    db.update_autopilot(boss.id, state="blocked")
+    original, = plans.open_plans(db, boss.id)
+    agents.handle_hook(db, boss.id, "prompt-submit", {"prompt": agents.text_delivery(mail["body"], PERSON_SENDER)})
+    assert plans.open_plans(db, boss.id) == [original]
+    assert db.get_autopilot(boss.id).state == "running"
+
+
+@pytest.mark.variant("an ask plain enough to open its draft at once, appended to a stopped delivery")
+def test_stopped_delivery_keeps_the_appended_plan_ask(db, session):
+    boss, _ = session
+    agents.send_message(db, boss.id, "Make a planning doc for billing.", person=True)
+    mail, = db.conn.execute("SELECT id, body FROM inbox WHERE sender_id=?", (PERSON_SENDER,))
+    db.record_pane_delivery(mail["id"], boss.id, json.dumps({
+        "message_id": mail["id"], "stage": "body", "stopped": True, "body": mail["body"], "lead": agents.PERSON_LEAD}))
+    prompt = agents.text_delivery(mail["body"], PERSON_SENDER) + "\nWrite another plan."
+    agents.handle_hook(db, boss.id, "prompt-submit", {"prompt": prompt})
+    assert len(plans.open_plans(db, boss.id)) == 2
+
+
+@pytest.mark.parametrize("reply", [
+    pytest.param("Make the plan for search.", marks=pytest.mark.variant("an appended ask about a plan it has")),
+    pytest.param("ok so lets test the plan, please make a test one",
+                 marks=pytest.mark.variant("an appended ask the first pass doesn't recognize at all")),
+])
+def test_stopped_delivery_keeps_words_for_the_classifier(db, session, monkeypatch, reply):
+    from brindle import intent
+
+    monkeypatch.setattr(intent, "prefetch", lambda *args: [])
+    monkeypatch.setattr(intent, "prefetch_from_hook", lambda *args: None)
+    monkeypatch.setattr(intent, "_ask", lambda prompt, budget: "1")
+    boss, _ = session
+    agents.send_message(db, boss.id, "Make a planning doc for billing.", person=True)
+    mail, = db.conn.execute("SELECT id, body FROM inbox WHERE sender_id=?", (PERSON_SENDER,))
+    db.record_pane_delivery(mail["id"], boss.id, json.dumps({
+        "message_id": mail["id"], "stage": "body", "stopped": True, "body": mail["body"], "lead": agents.PERSON_LEAD}))
+    prompt = agents.text_delivery(mail["body"], PERSON_SENDER) + "\n" + reply
+    agents.handle_hook(db, boss.id, "prompt-submit", {"prompt": prompt})
+    mcp_server.propose_plan("# Search\n\n## Goal\n\nFind things.", plan_id="new")
+    assert len(plans.open_plans(db, boss.id)) == 2
+
+
+@pytest.mark.variant("cancelled between the Yes and its draft: the accepted offer held work for good")
+def test_a_cancel_before_the_yes_draft_opens_releases_the_hold(db, session, monkeypatch):
+    boss, _ = session
+    db.add_autopilot(boss.id)
+    db.update_autopilot(boss.id, goal="Billing")
+    assert db.open_plan_offer(boss.id, "Billing", plans.OFFER_OPEN + "billing")
+    begin = plans.begin
+
+    def after_a_cancel(*args, **kwargs):
+        visual_offers.person_spoke(db, boss, "Never mind, cancel the plan.", typed=True)
+        return begin(*args, **kwargs)
+
+    monkeypatch.setattr(plans, "begin", after_a_cancel)
+    plans.answer_offer(db, boss.id, "billing", True)
+    assert plans.open_plans(db, boss.id) == [] and plans.holding(db, boss.id) is None
+
+
+@pytest.mark.parametrize("opened", [
+    pytest.param(False, marks=pytest.mark.variant("a cancel sent before the Yes, read back late, dismissed the Yes")),
+    pytest.param(True, marks=pytest.mark.variant("cancelling an older draft dismissed a newer Yes")),
+])
+def test_an_older_cancel_leaves_a_newer_yes(db, session, monkeypatch, opened):
+    boss, _ = session
+    db.add_autopilot(boss.id)
+    db.update_autopilot(boss.id, goal="Billing")
+    none = lambda *args, **kwargs: None    # the draft isn't open yet  # noqa: E731
+    if not opened:
+        monkeypatch.setattr(plans, "begin", none)
+    visual_offers.person_spoke(db, boss, "Make a planning doc.", typed=True)
+    monkeypatch.setattr(plans, "begin", none)
+    sent = visual_offers.wall_clock()
+    assert db.open_plan_offer(boss.id, "Billing", plans.OFFER_OPEN + "billing")
+    plans.answer_offer(db, boss.id, "billing", True)
+    visual_offers.person_spoke(db, boss, "Never mind, cancel the plan.", typed=True, said_at=sent)
+    assert db.get_autopilot(boss.id).plan_offer == plans.OFFER_ACCEPTED
+
+
+@pytest.mark.variant("upgrade: a Yes whose draft never opened could not be called off any more")
+def test_a_cancel_releases_a_yes_stored_by_an_older_brindle(db, session):
+    from brindle import db as db_module
+
+    boss, _ = session
+    db.add_autopilot(boss.id)
+    db.update_autopilot(boss.id, goal="Billing")
+    assert db.open_plan_offer(boss.id, "Billing", plans.OFFER_ACCEPTED)
+    db.conn.execute("INSERT INTO visual_scoped_grants VALUES (?,1,0,'plan')", (boss.id,))
+    db_module._set_up.pop(db.path)      # as the upgraded brindle's first open
+    DB(db.path).conn.close()
+    visual_offers.person_spoke(db, boss, "Never mind, cancel the plan.", typed=True)
+    assert db.get_autopilot(boss.id).plan_offer == plans.OFFER_DISMISSED
+
+
+@pytest.mark.variant("the prompt a session starts with is reported again by its CLI's hook: one ask made two plans")
+def test_the_launch_prompts_second_report_opens_no_second_plan(db, repo, monkeypatch):
+    from brindle import workspaces
+    from brindle.service import sessions
+
+    monkeypatch.setenv("BRINDLE_VISUALS", "1")
+    monkeypatch.setattr(agents, "_launch", lambda *args, **kwargs: None)
+    boss = sessions.launch(db, workspaces.adopt_root(db, str(repo)), provider="claude",
+                           prompt="Make a planning doc.").agent
+    plans.propose(db, boss, PLAN, plan_id=waiting_draft(db))
+    count = lambda: db.conn.execute("SELECT COUNT(*) FROM plans").fetchone()[0]  # noqa: E731
+
+    agents.handle_hook(db, boss.id, "prompt-submit", {"prompt": "Make a planning doc."})
+    assert count() == 1
+    agents.handle_hook(db, boss.id, "prompt-submit", {"prompt": "Make a planning doc."})     # typed again: a new ask
+    assert count() == 2
+
+
+@pytest.mark.variant("an ask reported late dated its draft before an older close: Continue reopened both")
+def test_continue_reopens_only_what_the_last_close_closed(db, session):
+    boss, _ = session
+    sent = time.time()
+    visual_offers.person_spoke(db, boss, "Make a planning doc.", said_at=sent - 1)
+    [old] = plans.open_plans(db, boss.id)
+    plans.close_with_session(db, "boss")        # left behind: the session goes on
+    visual_offers.person_spoke(db, boss, "Make another plan.", said_at=sent)
+    [new] = plans.open_plans(db, boss.id)
+    plans.close_with_session(db, "boss")
+
+    plans.reopen_with_session(db, "boss")
+
+    assert [p["id"] for p in plans.open_plans(db, boss.id)] == [new["id"]] != [old["id"]]
+
+
+@pytest.mark.variant("continuing a session reopened only its newest plan and lost the others")
+def test_a_continued_session_gets_all_its_open_plans_back(db, session):
+    boss, _ = session
+    made = []
+    for text in ("Make a planning doc.", "Write another plan.", "Write another plan."):
+        visual_offers.person_spoke(db, boss, text)
+        made.append(mcp_server.propose_plan(PLAN, plan_id=waiting_draft(db)).split()[2])
+    plans.decide(db, made[2], 1, True, approval=PERSON_IN_APP, then_build=True)
+    states = lambda: [plans.get(db, pid)["state"] for pid in made]  # noqa: E731
+
+    plans.close_with_session(db, "boss")
+    assert states() == ["closed", "closed", "approved"]
+    receipt = plans.reopen_with_session(db, "boss")
+    assert states() == ["open", "open", "approved"]
+    plans.restore_closed_after_failed_resume(db, receipt)
+    assert states() == ["closed", "closed", "approved"]
 
 
 def test_only_the_person_decides_and_only_when_they_asked(db, session, monkeypatch):
@@ -1316,7 +1614,7 @@ def test_only_the_person_decides_and_only_when_they_asked(db, session, monkeypat
     with pytest.raises(ToolError, match="ask for one"):
         mcp_server.propose_plan(PLAN)                    # nobody asked for a plan
     visual_offers.person_spoke(db, boss, "Make a planning doc.")
-    pid = mcp_server.propose_plan(PLAN).split()[2]
+    pid = mcp_server.propose_plan(PLAN, plan_id=waiting_draft(db)).split()[2]
 
     before = messages(db)
     assert mcp_server.approve_plan(pid).startswith("Not decided")

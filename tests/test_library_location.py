@@ -17,6 +17,7 @@ from pro_fixtures import BASE, backend, claims, pro_env, sign, signing_key  # no
 from test_daemon_actions import _send
 from test_daemon_api import AUTH, _get
 from test_plans import session  # noqa: F401 - fixture
+from plan_drafts import waiting_draft
 
 MINE = "GET /analysis-docs?scope_kind=user&scope_id=user_1"
 SHARED = [{"kind": "user", "id": "user_1"}, {"kind": "group", "id": "team_1"}]
@@ -56,7 +57,7 @@ def test_local_mode_approval_is_listed_and_nothing_is_sent(db, session, remote, 
     remote.routes["GET /analysis-docs?session=another&scope_kind=user&scope_id=user_1"] = [(200, {"docs": []})]
     boss, _ = session
     visual_offers.person_spoke(db, boss, "Make a planning doc.")
-    p = plans.propose(db, boss, "# Cache plan\n\n## Summary\n\nShorten the TTL.")
+    p = plans.propose(db, boss, "# Cache plan\n\n## Summary\n\nShorten the TTL.", plan_id=waiting_draft(db))
     repo = p["visual"]["repo_root"]
     up = ad.AnalysisDocs(repo, identity=lambda: "a" * 40, start_thread=False)
     monkeypatch.setitem(ad._instances, repo, up)
@@ -133,7 +134,7 @@ def test_listing_refused_for_now_keeps_the_shared_plan_listed_never_a_draft(db, 
     remote.routes[org] = [refused, (200, {"docs": [shared_doc]}), refused]
     boss, _ = session
     visual_offers.person_spoke(db, boss, "Make a planning doc.")
-    p = plans.propose(db, boss, "# Index cleanup\n\n## Summary\n\nDrop the old index.")
+    p = plans.propose(db, boss, "# Index cleanup\n\n## Summary\n\nDrop the old index.", plan_id=waiting_draft(db))
     with db.tx() as c:
         c.execute("INSERT INTO plan_shares (plan_id, doc_id, owner, org_id) VALUES (?, ?, ?, ?)",
                   (p["id"], "shared", "user_1", "org_1"))
@@ -1133,7 +1134,7 @@ def test_picker_account_never_lists_another_accounts_library(db, session, remote
     pin = "expected_org=org_1&expected_sub=user_1"
     boss, _ = session
     visual_offers.person_spoke(db, boss, "Make a planning doc.")
-    plans.propose(db, boss, "# Index cleanup\n\n## Summary\n\nDrop the old index.")
+    plans.propose(db, boss, "# Index cleanup\n\n## Summary\n\nDrop the old index.", plan_id=waiting_draft(db))
     remote.routes["GET /analysis-docs/scopes"] = [(200, {"scopes": SHARED[:1]})]
     remote.routes[MINE] = [(200, {"docs": [{"doc_id": "mine"}]})]
     code, body = _get(path, AUTH, pin)

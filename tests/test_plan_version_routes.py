@@ -11,6 +11,7 @@ from brindle import mcp_server, plans, visual_offers
 from brindle.approval_sources import PERSON_IN_APP
 from brindle.daemon.app import build_app
 from test_plans import AUTH, PLAN, TOKEN, messages, session, work  # noqa: F401 - fixtures
+from plan_drafts import waiting_draft
 
 
 @pytest.fixture
@@ -24,7 +25,7 @@ def pid(db, session):
     """A plan the supervisor proposed: an open draft at r1, no version yet."""
     boss, _ = session
     visual_offers.person_spoke(db, boss, "Make a planning doc.")
-    return mcp_server.propose_plan(PLAN).split()[2]
+    return mcp_server.propose_plan(PLAN, plan_id=waiting_draft(db)).split()[2]
 
 
 def ask(db, pid, rev=1):

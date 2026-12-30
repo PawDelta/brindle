@@ -44,7 +44,7 @@ import { SessionDiffEditor } from "./SessionDiffEditor";
 import { agentIds, sessionTree, sessionWork, since, type AgentNode } from "./tree";
 import { useContinue, type Recovery } from "./useContinue";
 import { VisualLinkContext } from "./Visuals/link";
-import { VisualReader } from "./Visuals/VisualReader";
+import { LinkedVisual } from "./Visuals/LinkedVisual";
 import { VisualsButton } from "./Visuals/VisualsButton";
 import { OfferChip } from "./Visuals/OfferChip";
 import { PlanRevisionRequest } from "./Visuals/PlanRevisionRequest";
@@ -502,15 +502,15 @@ export function SessionScreen({ client, root, repo, launched, refresh, store, ag
           Open, it stays through readiness being read again (an edit here, a sweep): it says so quietly instead. */}
       {shownSheet?.kind === "review" && <ReviewSheet key={root} client={client} root={root} readiness={readiness} state={changes} onClose={closeSheet} openUrl={openUrl} />}
       {visualId && (
-        <VisualReader
+        <LinkedVisual
+          key={JSON.stringify([root, visualId])}
+          root={root}
+          id={visualId}
           client={client}
           repo={repo}
-          visual={visuals.visuals?.find((v) => v.id === visualId) ?? null}
-          loading={visuals.visuals === null}
+          source={visuals}
           asking={asking}
-          onBack={closeSheet}
-          onAnswered={visuals.put}
-          onRead={visuals.read}
+          back={closeSheet}
         />
       )}
     </section>
@@ -596,8 +596,14 @@ function SessionBar({ client, root, repo, node, sessionProvider, alive, sessionS
       <TokenSavingSwitch
         client={client}
         root={root}
-        onChanged={(enabled) => setNotice({
-          text: (enabled ? "Saving quota for new assignments in this session." : "Using normal model selection in this session until you turn saving on or the quota resets.")
+        onChanged={(scope, enabled) => setNotice({
+          text: (scope === "manual"
+            ? enabled
+              ? "Saving Claude quota for new assignments in all sessions."
+              : "Manual Claude saving is off for all sessions. Automatic saving still applies where enabled when quota runs low."
+            : enabled
+              ? "Automatic saving is on for this session."
+              : "Automatic saving is off for this session until you turn it on or quota resets.")
             + (node && !isBrindle ? " This worker keeps its current model." : ""),
           failed: false,
         })}

@@ -172,19 +172,21 @@ def worktree_retention_guard(db: DB, workspace_id: str, *, defer_closed: bool = 
 
 
 def paused(db: DB, repo_root: str, panes: tmux.PaneSnapshot | None = None,
-           owners: dict[str, str] | None = None, *, include_moved: bool = False) -> list[Session]:
+           owners: dict[str, str] | None = None, *, include_moved: bool = False,
+           also: set[str] = frozenset()) -> list[Session]:
     """Paused sessions that still own their work in ``repo_root``, newest first. A
     "failed" chat whose pane is still running isn't one: that status also
     marks a live chat (a brief whose delivery wasn't confirmed, an auth error
     on one turn), and dropping it (see enforce) would close it mid-session.
     ``panes`` and ``owners``: a snapshot and its pane_owners to read instead
-    of asking tmux (both or neither). Retention includes moved sessions."""
+    of asking tmux (both or neither). Retention includes moved sessions.
+    ``also``: chats to list though not recorded as paused (service.sessions' gone ones)."""
     out = []
     if panes is None or owners is None:
         panes = owners = None
     for ws in db.find_workspaces(repo_root):
         for a in db.list_agents(ws.id):
-            if not _paused_chat(a) or (not include_moved and db.mark(a.id, TRANSFERRED_TO)):
+            if not (_paused_chat(a) or a.id in also) or (not include_moved and db.mark(a.id, TRANSFERRED_TO)):
                 continue
             if a.status == "failed":
                 if panes is None:
@@ -292,8 +294,8 @@ def handover_source(prompt: str) -> str | None:
 # person, sent back, or approved (its versions build, and a new draft can start on
 # it). Superseded, cancelled and closed plans are history and stay where they were.
 LIVE_PLAN_STATES = ("writing", "open", "redirected", "approved")
-# Of those, the plan the person hasn't approved yet (plans.HOLDING): a session has at
-# most one, the one its queued work waits on. Approved plans pile up, one per approval.
+# Of those, the plans the person hasn't approved yet (plans.HOLDING), which the session's queued
+# work waits on. Approved plans pile up, one per approval.
 UNAPPROVED_PLAN_STATES = ("writing", "open", "redirected")
 
 
@@ -308,8 +310,8 @@ def live_plans(db: DB, root_id: str, states: tuple[str, ...] = LIVE_PLAN_STATES)
 
 
 def plans_clash(db: DB, old_root_id: str, new_root_id: str) -> list[str]:
-    """``new_root_id``'s unapproved plan if ``old_root_id`` has one too: taking
-    the old session's plans over would give it two. Empty otherwise."""
+    """``new_root_id``'s unapproved plans if ``old_root_id`` has one too: a takeover
+    never mixes two sessions' unapproved plans. Empty otherwise."""
     if not live_plans(db, old_root_id, UNAPPROVED_PLAN_STATES):
         return []
     return live_plans(db, new_root_id, UNAPPROVED_PLAN_STATES)
@@ -353,13 +355,12 @@ def _move_plans(c, old_root_id: str, new_root_id: str, *, plan_id: str | None = 
                 repo_root: str | None = None) -> list[tuple[str, str]]:
     """Move session ``old_root_id``'s live plans to ``new_root_id``, in the
     caller's transaction: the plan rows and their visuals (what revising and
-    withdrawing check), the grant a draft or a Redirect left for its next
-    revision, and brindle's undelivered notices about them. Everything else
+    withdrawing check) and brindle's undelivered notices about them. Everything else
     a plan has (revisions, versions, threads, shares, holds, history) is keyed
     by the plan's id and goes with it. If the goal was planned there, the
     new session's offer to plan it first is settled too, as a proposal
-    settles it. Moves nothing if both sessions have an unapproved plan: one
-    session never holds two. Returns each moved plan's (id, repo_root),
+    settles it. Moves nothing if both sessions have an unapproved plan: a move
+    never mixes them. Returns each moved plan's (id, repo_root),
     whose pages the caller moves with :func:`_move_pages`. Finding a specific
     ``plan_id`` moves just that plan and reopens it if it closed with its session."""
     from brindle import plans
@@ -395,12 +396,6 @@ def _move_plans(c, old_root_id: str, new_root_id: str, *, plan_id: str | None = 
                   "OR offer=?)", (old_offer["offer"], new_root_id, plans.OFFER_OPEN + "%", plans.OFFER_ACCEPTED))
     for moved_id, _repo in moved:
         _move_plan(c, moved_id, old_root_id, new_root_id, repo_root=repo_root)
-    # The one revision a draft or a Redirect allows: the new supervisor writes it now.
-    if (plan_id is None or moves_draft) and c.execute(
-            "UPDATE OR IGNORE visual_scoped_grants SET root_id=? WHERE root_id=? AND scope='plan'",
-            (new_root_id, old_root_id)).rowcount:
-        c.execute("UPDATE visual_person_words SET root_id=? WHERE root_id=? AND source='grant:plan'",
-                  (new_root_id, old_root_id))
     return moved
 
 
@@ -619,7 +614,7 @@ def _handover_to(db: DB, old_root_id: str, dest: Workspace, note: str | None, *,
                f"(\"{goal_line(db, new)}\"), so a new supervisor was started instead")
         new = None
     # Likewise an unapproved plan of its own when the session has one: the session's plans
-    # move with it, and one supervisor never holds two (that plan is the one its work waits on).
+    # move with it, and a takeover never mixes them with unapproved ones its own work waits on.
     theirs = plans_clash(db, old_root_id, new.id) if new else []
     if theirs:
         why = (f"{new.id} is live in {dest.id} with an unapproved plan of its own ({', '.join(theirs)}), "
@@ -1107,6 +1102,11 @@ def drop_expired(db: DB, root: Agent, ws: Workspace, now: float) -> bool | None:
                 or (not closed and age <= retention_seconds())):
             return False
         if (closed or current.status == "failed") and _session_running(db, tree if closed else (current,)):
+            return False
+        # A worker can be left at work under a paused chat (service.sessions._relaunch).
+        # "failed" also marks a live agent (an auth error on one turn), so its pane is asked too.
+        working = [a for a in tree[1:] if a.status not in ("paused", "done")]
+        if not closed and working and _session_running(db, working):
             return False
         session = Session(current, ws, tree, [])
         removed = _forget(db, session)

@@ -4152,12 +4152,16 @@ export interface SessionDTO {
   workspace_id: string;
 }
 /**
+ * ``manual``: the person's own switch, the same for every session; ``enabled``
+ * and ``low`` are this session's.
+ *
  * This interface was referenced by `ApiSchema`'s JSON-Schema
  * via the `definition` "SessionTokenSavingDTO".
  */
 export interface SessionTokenSavingDTO {
   enabled: boolean;
   low: boolean;
+  manual?: boolean;
 }
 /**
  * This interface was referenced by `ApiSchema`'s JSON-Schema
@@ -4297,6 +4301,7 @@ export interface VisualDTO {
   kind: "visual" | "plan";
   options?: VisualOptionDTO[] | null;
   question?: string | null;
+  repo?: string | null;
   rev: number;
   session: string;
   title: string;

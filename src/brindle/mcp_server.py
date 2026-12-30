@@ -397,7 +397,10 @@ def propose_plan(markdown: str = "", decisions: list[PlanDecision] | None = None
                  sections: list[PlanSection] | None = None, base: str | None = None,
                  edits: list[PlanEdit] | None = None) -> str:
     """Supervisors: show the person a design doc, ONLY when they explicitly
-    asked for one (never on your own because a request is large). Pass
+    asked for one (never on your own because a request is large). Each ask
+    is a plan of its own, even while earlier ones are open. Pass plan_id to
+    fill the draft its message names or to change an earlier plan. While a
+    draft waits plan_id is required: plan_id="new" makes a separate plan. Pass
     `sections` (each markdown, mermaid or svg; the person comments, suggests
     edits and confirms decisions on them) and then `markdown` is only the
     title and lede; or pass the whole doc as `markdown`, one ## heading per
@@ -412,7 +415,8 @@ def propose_plan(markdown: str = "", decisions: list[PlanDecision] | None = None
     it is for plan_worker linking and the board only, the person never sees
     it. brindle renders the doc itself. While it's open, only the plan's
     own work waits: an assign linked with plan_worker (or to a goal
-    milestone) is queued and starts once the person approves (a shared
+    milestone without a card, which waits behind every open plan) is queued and starts once
+    the person approves (a shared
     plan's, once its required reviewers sign off too). Other work needs
     assign's outside_plan reason: it starts at once and the person sees it
     under "Running alongside this plan"; an assign with neither is refused.
@@ -596,7 +600,6 @@ def _plan_state(db: DB, p: dict) -> dict:
     versions = db.plan_versions(p["id"])
     latest = versions[-1] if versions else None
     gate = plans.gate(db, p)
-    notice = plans.pause_notice(db, p["root_id"])
     share = shared_docs.link(db, p["id"])
     library = None
     if share is not None:
@@ -613,7 +616,7 @@ def _plan_state(db: DB, p: dict) -> dict:
             "versions": [{"version": v["version"], "rev": v["rev"], "state": v["state"]} for v in versions],
             "gate": None if gate is None else {k: gate.get(k) for k in ("state", "reason", "required", "signed",
                                                                          "waiting_on")},
-            "paused": notice if notice and notice["plan_id"] == p["id"] else None,
+            "paused": plans.pause_notice(db, p["root_id"], p["id"]),
             "direct_completions": plans.direct_completions(db, p["id"]), "library": library}
 
 
@@ -1130,9 +1133,10 @@ class _Request:
         return (self.plan_scope(db, caller, plan_worker, milestone, outside_plan)
                 or self.link_plan(db, caller, plan_worker))
 
-    def behind_plan(self, db: DB, caller: Agent) -> str | None:
-        """What a task that passed ``plan_check`` queues behind: the plan's own work (or
-        anything, behind an offer to plan first). None: no plan holds it."""
+    def behind_plan(self, db: DB, caller: Agent, milestone: str | None) -> str | None:
+        """What a task that passed ``plan_check`` queues behind: the plan its ``plan_worker`` names,
+        every open plan if it serves only a goal ``milestone`` (or anything, behind an offer to plan
+        first). None: no plan holds it."""
         from brindle import plans
 
         plan = plans.holding(db, autopilot.root_of(db, caller.id))
@@ -1141,14 +1145,18 @@ class _Request:
         if plan.get("approval_reply"):
             return "until the plan approval response finishes"
         if "id" in plan:
-            return f"behind plan {plan['id']}: it starts when the person approves the plan"
+            waits = [p["id"] for p in plans.open_plans(db, plan["root_id"])
+                     if (self.plan_worker[0] == p["id"] if self.plan_worker else milestone is not None)]
+            if len(waits) > 1:
+                return f"behind plans {', '.join(waits)}: it starts once the person has approved them all"
+            return f"behind plan {waits[0]}: it starts when the person approves the plan" if waits else None
         return ("behind brindle's offer to plan this goal first: it starts once the person chooses "
                 "not to, or approves the plan")
 
     def plan_scope(self, db: DB, caller: Agent, plan_worker: str | None, milestone: str | None,
                    outside_plan: str | None) -> str | None:
-        """While the session's plan is open, every assign says how it relates to it: the
-        plan's own work (``plan_worker`` naming this plan, or a goal ``milestone``) waits for the person's
+        """While a plan of the session is open, every assign says how it relates to it: the
+        plan's own work (``plan_worker`` naming an open plan, or a goal ``milestone``) waits for the person's
         approval and is refused while required reviewers keep the build gate shut; other work
         (``outside_plan``, a reason) starts at once and is listed in the plan's reader. None
         when it may go on; else the refusal. An offer to plan first, which has no plan to
@@ -1160,10 +1168,19 @@ class _Request:
             plan = plan["plan"]
         if plan is None or "id" not in plan:
             return None
-        # A link to another (older) plan of the session isn't this plan's work: it keeps that
-        # board link and, like any other work, needs the outside_plan reason.
-        linked_here = (plan_worker or "").partition(":")[0].strip() == plan["id"]
-        if linked_here or milestone is not None:
+        # link_plan validates the card and its ownership before enqueue. Only an active
+        # build can proceed on its own approval while another plan is open.
+        linked = (plan_worker or "").partition(":")[0].strip()
+        if any(p["id"] == linked for p in plans.open_plans(db, plan["root_id"])):
+            return tasks.build_gate_refusal(db, caller.id, linked)
+        if linked and not (outside_plan or "").strip():
+            if db.conn.execute(
+                "SELECT 1 FROM plans p JOIN plan_versions v ON v.plan_id=p.id AND v.rev=p.rev"
+                " WHERE p.root_id=? AND p.id=? AND p.state='approved' AND v.state=?",
+                (plan["root_id"], linked, plans.V_BUILDING),
+            ).fetchone():
+                return None
+        if milestone is not None and not linked:
             return tasks.build_gate_refusal(db, caller.id)
         reason = " ".join((outside_plan or "").split())[:MAX_OUTSIDE_PLAN]
         if not reason:
@@ -1562,7 +1579,7 @@ async def handoff(
             # A plan-held handoff is still refused or queued by an overlap, as below.
             return tasks.dry_run_text(db, ws, profile, why, files, depends_on,
                                       load_repo_config(ws.repo_root).overlap, caller.id, refused=refused,
-                                      behind=req.behind_plan(db, caller), overlap_first=True)
+                                      behind=req.behind_plan(db, caller, ms_title), overlap_first=True)
         if refused:
             return refused
         repeated = _room_duplicate(db, caller, ws, task, branch)
@@ -1773,7 +1790,7 @@ async def assign(
         if dry_run:
             return tasks.dry_run_text(db, ws, profile, why, files, depends_on,
                                       load_repo_config(ws.repo_root).overlap, caller.id, refused=refused,
-                                      behind=req.behind_plan(db, caller))
+                                      behind=req.behind_plan(db, caller, ms_title))
         if refused:
             return refused
         if fast and ms_title is None and caller and (ap := db.get_autopilot(autopilot.root_of(db, caller.id))) and ap.goal:
@@ -1798,7 +1815,7 @@ async def assign(
             return _remind_goal(db, caller,
                                 f"Queued task {t.id} until {', '.join(unmet)} merge{'s' if len(unmet) == 1 else ''}."
                                 + "".join(f"\nrouting: {w}" for w in why), fast=fast)
-        behind = req.behind_plan(db, caller)
+        behind = req.behind_plan(db, caller, ms_title)
         if behind:
             # Queued and released like any other (start=True): its start finds
             # the plan holding it, so an approval landing before the release
@@ -2898,13 +2915,15 @@ async def check_milestone(milestone: int | None = None) -> str:
 
 
 @mcp.tool()
-async def review_pr(number: int | None = None, base: str | None = None) -> dict:
-    """Review the committed diff in this supervisor's checkout with the configured PR reviewer.
+async def review_pr(number: int | None = None, base: str | None = None, repo: str | None = None) -> dict:
+    """Review this supervisor's checkout or its session worktree in an attached repo (alias or path).
     Equivalent to brindle review pr [NUMBER] [--base REF]. Omit number for local HEAD.
     Returns a receipt with the pinned base and head. Wait for the verdict and findings
     by message. A receipt alone never approves a change.
     """
-    from brindle import paths, pr_review
+    from dataclasses import replace
+
+    from brindle import pr_review
     from brindle.redact import mask
 
     def resolve():
@@ -2918,11 +2937,10 @@ async def review_pr(number: int | None = None, base: str | None = None) -> dict:
         if number is not None and number < 1:
             raise ToolError("PR numbers must be positive.")
         try:
-            if not paths.same(git.toplevel(ws.path), ws.path) or not paths.same(
-                git.main_repo_root(ws.path), ws.repo_root
-            ):
-                raise ToolError("Review incomplete: the session checkout has changed.")
-            return caller.id, pr_review.resolve_target(ws.path, number, base)
+            at = _target(db, caller, ws, repo)
+            alias = pr_review.check_checkout(db, caller, ws, at, repo)
+            target = pr_review.resolve_target(at.path, number, base)
+            return caller.id, replace(target, repo_alias=alias, workspace_id=at.id, session_workspace_id=ws.id)
         except (OSError, RuntimeError, ValueError) as exc:
             raise ToolError(mask(str(exc))) from None
 

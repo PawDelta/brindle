@@ -14,7 +14,7 @@ from pathlib import Path
 import pytest
 
 from brindle import permission_grants as grants
-from brindle import permissions
+from brindle import git, permissions
 from brindle.config import set_local
 from brindle.daemon.holds import HOLDS
 from brindle.db import Agent
@@ -184,7 +184,9 @@ def test_bare_push_offers_only_its_eligible_scope_and_lifetime():
     assert set(offered.modes) == {"once", "deny"}
     assert set(offered.scopes[0].modes) == {"once", "deny"}
     assert offered.general.value == "exact"
-    assert offered.save_reason == "This push doesn't name its branch, so it can only be allowed once."
+    # An unknown remote or branch is never printed as a "?" where a name belongs.
+    assert "?" not in offered.title.removesuffix("?") + "".join(s.label for s in offered.scopes)
+    assert offered.save_reason =="This push doesn't name its branch, so it can only be allowed once."
     for scope in pending.ask.scopes:
         for mode in ("session", "timed", "forever"):
             why = grants.eligible(pending, scope, mode, 5 if mode == "timed" else None)
