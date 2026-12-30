@@ -103,6 +103,8 @@ def test_supervisor_reviews_committed_range_through_mcp(db, repo, review, monkey
     add(db, ws, "boss", "interactive", "supervisor")
     params = {"base": review.pin.base_sha}
     if attached:
+        (home / "lib").mkdir()
+        monkeypatch.chdir(home)
         monkeypatch.setattr(repos, "entitled", lambda: True)
         repos.attach(db, "boss", str(repo), "lib")
         checkout = repos.target_workspace(db, "boss", str(repo))
