@@ -548,7 +548,10 @@ def person_spoke(db: DB, agent: Agent, text: str, *, expires_at: float | None = 
         # Tie the words to what this message raises, so one spends the other.
         # A cancel in the same message wins over the request it calls off.
         if not fold_only and scope and not cancelled:
-            repeated = scope == "plan" and relaunched
+            # A replay is known by its recorded time: the draft it opened must not make it read as a change.
+            repeated = scope == "plan" and (relaunched or c.execute(
+                "SELECT 1 FROM visual_plan_asks WHERE root_id=? AND asked_at=?",
+                (root.id, message_at)).fetchone() is not None)
             if scope == "plan" and not repeated and c.execute(
                     "SELECT 1 FROM plans WHERE root_id=? LIMIT 1", (root.id,)).fetchone():
                 scope = request_intent(text, existing_plan=True)

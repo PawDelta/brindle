@@ -712,7 +712,21 @@ def test_filling_an_older_draft_keeps_a_yes_without_its_draft(db, session, monke
         with pytest.raises(OSError):
             plans.answer_offer(db, "boss", "billing", True)
     mcp_server.propose_plan(PLAN, plan_id=older)
-    assert db.get_autopilot("boss").plan_offer == plans.OFFER_ACCEPTED
+    # What task admission asks: work outside the older plan still waits on the Yes.
+    assert plans.holding(db, "boss", "another-task") == {"offer": plans.OFFER_ACCEPTED}
+
+
+@pytest.mark.variant("a replayed ask naming its subject was kept as a second, deferred ask")
+def test_a_replayed_qualified_ask_allows_no_second_plan(db, session, monkeypatch):
+    monkeypatch.setattr(intent, "prefetch", lambda *args: [])
+    monkeypatch.setattr(intent, "_ask", model("1"))
+    asked = time.time()
+    for _ in range(2):
+        visual_offers.person_spoke(db, session, "Make a planning doc for billing.", said_at=asked)
+    [billing] = open_drafts(db)
+    mcp_server.propose_plan(PLAN, plan_id=billing)
+    with pytest.raises(ToolError):
+        mcp_server.propose_plan("# Billing again\n\n## Goal\n\nInvoices.", plan_id="new")
 
 
 @pytest.mark.variant("a proposal that named no ask spent the newest one, whichever it was about")

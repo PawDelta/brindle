@@ -923,6 +923,7 @@ def holding(db: DB, root_id: str, task_id: str | None = None) -> dict | None:
     anything: the oldest plan the person hasn't approved yet (for a task, the oldest
     whose own work it is: ``_PLAN_WORK``) or, before one is proposed, brindle's
     offer to plan the goal first, unanswered or accepted (``{"offer": state}``).
+    A Yes whose draft hasn't opened also holds the tasks no open plan does.
     During an approval's response write, ``{"approval_reply": True, "plan": plan}``
     briefly holds the session queue. Otherwise, None while the visuals
     capability is off. An app that is closed,
@@ -939,8 +940,13 @@ def holding(db: DB, root_id: str, task_id: str | None = None) -> dict | None:
     # reading them, the same transaction published its hold.
     if _approval_reply_held(db, root_id):
         return {"approval_reply": True, "plan": next(iter(waiting), None)}
-    if waiting or not enabled:
-        return next((p for p in waiting if task_id is None or is_plan_work(db, task_id, p["id"])), None)
+    if not enabled:
+        return None
+    if waiting:
+        held = next((p for p in waiting if task_id is None or is_plan_work(db, task_id, p["id"])), None)
+        if held or not db.conn.execute("SELECT 1 FROM visual_plan_asks WHERE root_id=? AND used=0 AND offer=1",
+                                       (root_id,)).fetchone():
+            return held
     row = db.conn.execute("SELECT offer FROM goal_doc_requests WHERE root_id=? AND (offer LIKE ? OR offer=?)",
                           (root_id, OFFER_OPEN + "%", OFFER_ACCEPTED)).fetchone()
     return {"offer": row["offer"]} if row else None
