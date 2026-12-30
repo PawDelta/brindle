@@ -92,6 +92,11 @@ class DraftReplica:
         self._seq = seq
         self._made = made       # which replica of the doc this is: :func:`rebuild` makes a new one
 
+    @property
+    def made(self) -> float:
+        """Which replica of the doc this holder reads: :func:`rebuild` makes a new one."""
+        return self._made
+
     def _same(self, row: sqlite3.Row) -> bool:
         return row["peer_id"] == self.peer_id and row["created_at"] == self._made
 

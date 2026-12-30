@@ -398,6 +398,11 @@ def _join_numbers(db: DB, doc_id: str, in_use: set[int], wanted_windows: int,
     return claims, [MARK] * min(windows_short, MAX_REGISTER, room)
 
 
+def _made(db: DB, doc_id: str) -> float | None:
+    replica = _replica(db, doc_id)
+    return None if replica is None else replica.made
+
+
 def _missing_supervisor(db: DB, doc_id: str) -> bool:
     return "supervisor" not in _peers(db, doc_id).values()
 
@@ -660,6 +665,7 @@ class Lease:
     doc_id: str
     sink: Sink
     peer: int | None = None
+    made: float | None = None       # which replica the window was sent (DraftReplica.made), once it was
 
 
 def _b64(data: bytes) -> str:
@@ -756,8 +762,8 @@ class DocLink:
             except Exception:  # noqa: BLE001 - a window that went away is dropped when its socket ends
                 log.debug("brindle: a live window didn't take a frame", exc_info=True)
 
-    async def _reload_windows(self) -> None:
-        for w in tuple(self.windows):
+    async def _reload_windows(self, windows: list[Lease] | None = None) -> None:
+        for w in tuple(self.windows) if windows is None else windows:
             try:
                 await w.sink.close(RELOAD)
             except Exception:  # noqa: BLE001
@@ -1190,7 +1196,13 @@ class Manager:
 
     async def sweep(self) -> None:
         """File edits typed offline that aren't on their plan yet, and start a
-        link for every doc whose replica holds unsent edits."""
+        link for every doc whose replica holds unsent edits. Windows still on a
+        replica that a Library sync has since replaced (:func:`refresh_draft`,
+        in whichever process synced) load the new one."""
+        for link in tuple(self.links.values()):
+            if link.windows:
+                now = await self.work(_made, link.doc_id)
+                await link._reload_windows([w for w in link.windows if w.made not in (None, now)])
         for doc_id in await self.work(docs_with_offline):
             await self.work(_file_offline, doc_id)
         if not await self.available():

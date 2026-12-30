@@ -196,6 +196,8 @@ async def visual_live(socket: WebSocket) -> None:
                 raise ServiceError("not_found", "no live text for this plan here", 404)
             for update in await work(bootstrap):
                 await socket.send_json({"update": base64.b64encode(update).decode("ascii")})
+            if lease is not None and replica is not None:
+                lease.made = replica.made
             for section, presence in room.presence.items():
                 await socket.send_json({"section": section, "awareness": base64.b64encode(presence.encode()).decode("ascii")})
             room.clients.add(socket)

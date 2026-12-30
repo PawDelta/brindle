@@ -550,6 +550,27 @@ def test_a_join_answer_older_than_a_library_sync_never_takes_back_what_the_sync_
     asyncio.run(run())
 
 
+def test_an_editor_left_open_is_reloaded_when_a_library_sync_replaces_its_draft(tmp_path):
+    async def run():
+        relay = FakeRelay(Clock())
+        a = Machine(relay, tmp_path / "a.db", "alice")
+        live_docs.refresh_draft(a.db(), "doc1", relay.snapshot())
+        window = Window()
+        lease = await a.manager.open_window("doc1", window)
+        lease.made = a.replica().made       # as the local socket does with the snapshot it sends
+        await a.manager.sweep()
+        assert window.closed is None
+        a.replica().insert("body", 5, " here")
+        relay.doc.get_text("body").insert(0, "One ")
+        relay.doc.commit()
+        relay.compacted = True
+        live_docs.refresh_draft(a.db(), "doc1", relay.snapshot())
+        await a.manager.sweep()
+        assert window.closed == live_docs.RELOAD
+
+    asyncio.run(run())
+
+
 def test_an_older_review_read_answering_last_never_takes_back_a_newer_sign_off(tmp_path):
     """Two refreshes of a frozen version overlap: the first one's Library read
     is answered last, without the sign-off the second one already showed. The
