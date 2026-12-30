@@ -956,8 +956,9 @@ def _create(db: DB, p: dict, claim: dict, cur: dict, content: dict, resumed: boo
     found = _find(owner, p, client, store) if resumed is not False or unsettled else None
     if found is not None:
         _file_in_repo(found, folder, client, store)
-        return _linked(db, claim, found, FIRST_REVISION, claim["local_rev"],
-                       saved=_acknowledged(db, p, cur, found, client, store))
+        saved = _acknowledged(db, p, cur, found, client, store)
+        return _linked(db, claim, found, saved["remote_rev"] if saved else FIRST_REVISION,
+                       saved["local_rev"] if saved else claim["local_rev"], saved=saved)
     if resumed is None:
         raise CreateInFlight("this plan is already being shared: its upload hasn't reached your Library yet")
     with db.tx() as c:
@@ -1210,7 +1211,9 @@ def save_private(db: DB, plan_id: str, *, client=None, store=None, now: float | 
             doc_id = _find(account.sub, p, client, store, design=False)
         except Exception:  # noqa: BLE001 - offline or refused: owed, and the next pass looks again
             log.info("brindle: couldn't look for plan %s in the Library", plan_id, exc_info=True)
-            _settle_save(db, plan_id, claim)
+            # A failed lookup cannot rule out a create whose reply was lost.
+            if not claim["resumed"]:
+                _settle_save(db, plan_id, claim)
             return None
         if doc_id is None:
             return _make(db, p, claim, cur, content, version, at, client, store, sharing=sharing)

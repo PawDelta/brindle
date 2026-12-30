@@ -583,10 +583,15 @@ def test_a_cancelled_plan_whose_lost_create_landed_shares_that_document(db, sess
     library.lose_reply = True          # the create lands, but its answer never arrives
     assert shared_docs.save_private(db, pid, now=NOW) is None
     [doc_id] = library.docs
+    later = NOW + shared_docs.CLAIM_FOR + 1
+    library.down = auth.TransportError("offline")
+    assert shared_docs.save_private(db, pid, now=later) is None
+    library.down = None
     with db.tx() as c:
         c.execute("UPDATE plans SET state='cancelled' WHERE id=?", (pid,))
-    shared_docs.share(db, pid, {"kind": "group", "id": "t_1"}, now=NOW + shared_docs.CLAIM_FOR + 1)
+    shared_docs.share(db, pid, {"kind": "group", "id": "t_1"}, now=later + shared_docs.CLAIM_FOR + 1)
     assert list(library.docs) == [doc_id]
+    assert shared_docs.link(db, pid)["local_rev"] == 1
 
 
 def test_the_pass_saves_every_plan_private_at_its_latest_version(db, session, library):
