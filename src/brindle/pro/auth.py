@@ -1990,7 +1990,9 @@ def create_invite(client: Client, store, org_id: str, email: str, role: str = "m
     status, body = authed(client, store, "POST", f"/orgs/{urllib.parse.quote(org_id, safe='')}/invites",
                           JSONBody({"email": email, "role": role}))
     if status != 200:
-        raise _error(status, body)
+        error = _error(status, body)
+        error.status = status  # for a caller that answers with the server's refusal status
+        raise error
     invite: dict[str, str | bool] = {
         k: _sanitize(body.get(k, ""), 320) for k in ("invite_code", "org_id", "email", "role")
     }

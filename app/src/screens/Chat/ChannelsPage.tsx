@@ -3,8 +3,9 @@ import type { ChatOpenChannelDTO, DaemonClient } from "../../api/client";
 import { button } from "../../components/ui";
 import type { Route } from "../../routes";
 import type { ChatConvDTO } from "../../store/chat";
-import { chatAccountFresh, chatCreationFresh, type ChatAccount } from "../../store/chatAccount";
+import { chatAccountFresh, chatCreationFresh, chatOffForOrg, type ChatAccount } from "../../store/chatAccount";
 import { useAppState, useStore } from "../../store/useStore";
+import { ChatSetupPrompt } from "./ChatSetupPrompt";
 
 /* A channel name as the server keeps it: lower case, words joined by dashes. */
 const channelName = (text: string) => text.trim().toLowerCase().replace(/^#/, "").replace(/[^a-z0-9_-]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 80);
@@ -18,11 +19,13 @@ const action = `${button} shrink-0 focus-visible:outline-ink`;
 
 export function ChannelsPage({ client, navigate }: ChannelsPageProps): ReactElement {
   const on = useAppState((s) => s.chat.on);
+  const offForOrg = useAppState((s) => chatOffForOrg(s.chat));
   const org = useAppState((s) => s.chat.org);
   const sub = useAppState((s) => s.chat.me?.sub);
   const gen = useAppState((s) => s.chat.gen);
   const account = useMemo(() => on && org && sub ? { org, sub, gen } : null, [on, org, sub, gen]);
   if (account) return <Directory key={JSON.stringify(account)} client={client} navigate={navigate} account={account} />;
+  if (offForOrg) return <Page><ChatSetupPrompt navigate={navigate} /></Page>;
   return <Page><p role="status" className="text-sm text-ink-3">{on ? "Loading channels…" : "Team chat is off."}</p></Page>;
 }
 
