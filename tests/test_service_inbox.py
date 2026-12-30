@@ -294,7 +294,7 @@ def _two_asking(db, root, worker, mp):
                        "interactive", "idle", "@3", None, time.time()))
     for r in (root, "r2"):
         db.add_autopilot(r)
-        db.update_autopilot(r, state="blocked")
+        db.update_autopilot(r, state="blocked", question="Which target?", note="Which target?")
 
 
 def _login(db, root, worker, mp):
@@ -310,7 +310,7 @@ def _notice(db, root, worker, mp):
 @pytest.mark.parametrize("kind, setup, expected", [
     # Live: a Codex worker whose brief wasn't delivered read "Codex needs a sign-in", signed in or not.
     ("failed", _worker(provider="codex", status="failed", failed_why="delivery"), [("w1", None)]),
-    ("question", _two_asking, [("r1", None), ("r2", None)]),
+    ("question", _two_asking, [("r1", "Which target?"), ("r2", "Which target?")]),
     pytest.param("proposed_checks", _locked_checks, [],
                  marks=pytest.mark.variant("Check proposals locked to another identity must not appear as answerable inbox items")),
     ("login", _login, [("r1", "aws sso login")]),
@@ -331,6 +331,245 @@ def test_items_has_a_row_for_each_kind(db, repo, monkeypatch, tmp_path, kind, se
     assert all(i.action.path == "/v1/providers/claude/login" for i in got if kind == "credentials")
     assert all(i.action is None for i in got if kind == "failed")
     assert all((i.fix, i.action.path) == ("codex_hook_trust", "/v1/setup/codex-hook") for i in got if kind == "setup")
+
+
+def _session(db, repo, *workers):
+    """r1 on autopilot, with ``workers`` as (id, provider)."""
+    ws = workspaces.create(db, str(repo), "feat/paused").workspace
+    db.add_agent(Agent("r1", ws.id, "supervisor", "claude", None, "interactive", "idle", "@1", None, 1))
+    for name, provider in workers:
+        db.add_agent(Agent(name, ws.id, "developer", provider, "r1", "assign", "idle", "@2", None, 1))
+    db.add_autopilot("r1")
+
+    def cards(*kinds):
+        return [i for i in inbox.items(db, str(repo), panes={"@1": True, "@2": True}) if i.kind in kinds]
+    return cards
+
+
+@pytest.mark.parametrize("question, prompt", [
+    pytest.param("Which database should we use for the cache?", "Which database?",
+                 marks=pytest.mark.variant("an abbreviated menu cannot hide or settle a differently worded question")),
+    pytest.param("We need to choose a cache store.\nWhich database?", "We need to choose a cache store.\nWhich database?",
+                 marks=pytest.mark.variant("a menu flattens the line breaks of the question it settles")),
+])
+def test_question_context_supervisor_menu(db, repo, monkeypatch, question, prompt):
+    from brindle import autopilot, tmux
+
+    cards = _session(db, repo)
+    monkeypatch.setattr(tmux, "capture", lambda *args, **kwargs:
+                        f"{prompt}\n\n❯ 1. Redis\n  2. SQLite\n\nEnter to select · ↑/↓ to navigate · Esc to cancel")
+    monkeypatch.setattr(tmux, "send_keys", lambda *args, **kwargs: None)
+    autopilot.need_user(db, "r1", question, ask=True)
+    db.set_status("r1", "waiting")
+    shown = cards("question")
+    [menu] = [card for card in shown if card.choices]
+    assert [card.detail for card in shown if not card.choices] == ([] if prompt == question else [question])
+    if prompt == question:
+        # Reopening the same question leaves the pane unchanged but invalidates the old card.
+        autopilot.answered(db, "r1")
+        autopilot.need_user(db, "r1", question, ask=True)
+        with pytest.raises(inbox.ServiceError) as stale:
+            inbox.choose_answer(db, "r1", menu.request_id, choice="1")
+        assert stale.value.code == "conflict"
+        assert db.get_autopilot("r1").question == question
+        [menu] = cards("question")
+    inbox.choose_answer(db, "r1", menu.request_id, choice="1")
+    # Different words alone don't authorize clearing a potentially unrelated question.
+    assert db.get_autopilot("r1").question == (None if prompt == question else question)
+
+
+def test_question_context_follows_the_asking_worker(db, repo, monkeypatch):
+    from brindle import agents, autopilot, tmux, worker_prompts
+
+    _session(db, repo, ("w1", "claude"), ("w2", "claude"))
+    ws = db.get_workspace(db.get_agent("r1").workspace_id)
+
+    def cards(kind):
+        rows = [{"id": ws.id, "branch": ws.branch, "agents": [
+            {"id": a.id, "status": a.status} for a in db.list_agents(ws.id)]}]
+        return [i for i in inbox.items(db, str(repo), snapshot_rows=rows) if i.kind == kind]
+
+    db.update_agent("r1", name="Release")
+    db.update_autopilot("r1", goal="Ship the cache\nDetails of the release")
+    db.update_agent("w1", task="Choose storage\nLong implementation brief")
+    prompt = "Which database?"
+    monkeypatch.setattr(agents, "send_message", lambda *args, **kwargs: None)
+    monkeypatch.setattr(worker_prompts, "_supervisor", lambda *args: None)
+    monkeypatch.setattr(tmux, "capture", lambda *args, **kwargs:
+                        f"{prompt}\n\n❯ 1. Redis\n  2. SQLite\n  3. Type something.\n\nEnter to select · ↑/↓ to navigate · Esc to cancel")
+    autopilot.need_user(db, "r1", prompt, ask=True, asked_by="w1")
+    db.set_status("w1", "waiting")
+    [menu] = cards("question")
+    assert menu.choices and menu.agent_id == "w1"
+    assert (menu.worker_name, menu.worker_task) == ("developer", "Choose storage")
+    # Another worker raising the same decision doesn't take it over.
+    autopilot.need_user(db, "r1", prompt, ask=True, asked_by="w2")
+    assert cards("question") == [menu]
+    question = "Release constraints. " * 26 + "Which region?"
+    autopilot.need_user(db, "r1", question, ask=True, asked_by="w1")
+    [other] = [i for i in cards("question") if not i.choices]
+    assert other.detail == question
+    assert (other.session_title, other.session_repo, other.session_goal) == ("Release", str(repo), "Ship the cache")
+    assert (other.agent_id, other.worker_name, other.worker_task) == ("r1", "developer", "Choose storage")
+
+    # A provider without a selectable Claude menu leaves its question on a waiting card.
+    db.update_agent("w1", provider="codex")
+    prompt = question.replace("region", "cluster")
+    [waiting] = cards("waiting")
+    assert prompt in waiting.detail
+    assert waiting.worker_task == "Choose storage"
+    prompt = question
+    assert not cards("waiting")
+    [active] = cards("question")
+    assert active.request_id == other.request_id
+    # A supervisor's own terminal doesn't go through worker prompt routing.
+    db.set_status("w1", "idle")
+    db.update_agent("r1", provider="codex")
+    db.set_status("r1", "waiting")
+    prompt = "Before we deploy in both\nregions, which database?"
+    [waiting] = cards("waiting")
+    assert " ".join(prompt.split()) in waiting.detail
+    autopilot.need_user(db, "r1", prompt, ask=True)
+    assert not cards("waiting")
+
+
+def test_brindle_pause_says_why_and_stays_until_released(db, repo):
+    from brindle import autopilot
+    from brindle.service.errors import ServiceError
+
+    cards = _session(db, repo)
+    autopilot.need_user(db, "r1", "Which target?", ask=True)
+    assert [(i.kind, i.detail) for i in cards("paused", "question")] == [("question", "Which target?")]
+    # brindle stops the session while the question is still open: both wait.
+    db.update_autopilot("r1", note="The completion audit ran 3 times")
+    assert {(i.kind, i.detail) for i in cards("paused", "question")} == {
+        ("question", "Which target?"), ("paused", "The completion audit ran 3 times")}
+    autopilot.need_user(db, "r1", "Over budget: $5 of $5 spent")
+    [card] = cards("paused", "question")
+    assert (card.kind, card.detail, card.inbox_group) == ("paused", "Over budget: $5 of $5 spent", inbox_team.NEEDS_YOU)
+    with pytest.raises(ServiceError):
+        inbox.dismiss_item(db, card.to_json())
+    assert cards("paused") == [card]
+    autopilot.user_spoke(db, db.get_agent("r1"))
+    assert cards("paused", "question") == []
+    # Its own agent failing: the generic failure card doesn't stand in for the reason.
+    db.update_agent("r1", failed_why="model")
+    db.set_status("r1", "failed")
+    autopilot.need_user(db, "r1", "The model needs attention for agent r1")
+    assert {(i.kind, i.detail) for i in cards("paused", "failed")} >= {("paused", "The model needs attention for agent r1")}
+    assert len(cards("paused", "failed")) == 2
+
+
+def test_one_credentials_card_per_provider(db, repo, monkeypatch):
+    from brindle import autopilot
+
+    clock = [100.0]
+    monkeypatch.setattr("brindle.db.time", SimpleNamespace(time=lambda: clock[0]))
+    cards = _session(db, repo, ("w1", "claude"), ("w2", "claude"), ("w3", "codex"))
+
+    def fail(name):
+        clock[0] += 1
+        db.update_agent(name, failed_why="auth")
+        db.set_status(name, "failed")
+
+    def shown():
+        return sorted((i.kind, i.agent_id) for i in cards("credentials", "paused"))
+
+    for name in ("w1", "w2", "w3"):
+        fail(name)
+    assert shown() == [("credentials", "w2"), ("credentials", "w3")]
+    # The session's own failure also pauses it, and the pause has its own card.
+    fail("r1")
+    autopilot.need_user(db, "r1", "Credentials need attention for agent r1: 401")
+    assert shown() == [("credentials", "r1"), ("credentials", "w3"), ("paused", "r1")]
+    # Done settles every agent the card stood for, but not the session's pause.
+    inbox.dismiss_item(db, next(i for i in cards("credentials") if i.agent_id == "r1").to_json())
+    assert shown() == [("credentials", "w3"), ("paused", "r1")]
+    db.set_status("w1", "processing")
+    fail("w1")
+    assert shown() == [("credentials", "w1"), ("credentials", "w3"), ("paused", "r1")]
+
+
+def test_credentials_cards_are_kept_apart_by_route(db, repo, tmp_path, monkeypatch):
+    """One provider, but no one sign-in recovers them all: each profile's own key, and one name's key per repo.
+    Each card carries its own route's repair, never a sign-in for a key and never the key."""
+    from brindle import agents
+
+    for name in ("ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "CLAUDE_CODE_OAUTH_TOKEN", "CLAUDE_CODE_USE_BEDROCK"):
+        monkeypatch.delenv(name, raising=False)
+    other = tmp_path / "other"
+
+    def profile(root, name, *lines, provider="claude"):
+        path = root / ".brindle" / "agents" / f"{name}.md"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text("\n".join(["---", f"name: {name}", f"provider: {provider}", *lines, "---", "Work."]))
+
+    profile(repo, "keyed", "auth: api_key", "env.ANTHROPIC_API_KEY: key-one")
+    profile(repo, "keyed-too", "auth: api_key", "env.ANTHROPIC_API_KEY: key-two")
+    profile(other, "keyed", "auth: api_key", "env.ANTHROPIC_API_KEY: key-three")
+    profile(repo, "saved", "auth: api_key")     # `brindle keys`' own
+    for ws, root in (("here", repo), ("there", other)):
+        db.add_workspace(Workspace(ws, str(root), ws, "root", ws, "main", str(root), None, "s", 1))
+    for at, (name, ws, of) in enumerate([("login", "here", "developer"), ("a", "here", "keyed"), ("a2", "here", "keyed"),
+                                         ("b", "here", "keyed-too"), ("c", "there", "keyed"), ("d", "here", "saved"),
+                                         # Their profiles can't be read: nothing says one sign-in answers both.
+                                         ("lost", "here", "gone"), ("lost2", "here", "gone")], start=100):
+        db.add_agent(Agent(name, ws, of, "claude", None, "assign", "failed", "@2", None, 1))
+        db.update_agent(name, failed_why="auth", status_since=at)
+    # On brindle's own Claude login: the person's own, which "login" uses, is another.
+    db.add_agent(Agent("isolated", "here", "developer", "claude", None, "assign", "failed", "@2", None, 1,
+                       config_home=str(tmp_path / "claude-home")))
+    db.update_agent("isolated", failed_why="auth", status_since=99)
+
+    def cards():
+        rows = [{"id": ws.id, "branch": ws.branch, "agents": [{"id": a.id, "status": a.status, "failed_why": a.failed_why}
+                 for a in db.list_agents(ws.id)]} for ws in db.find_workspaces()]
+        return {i.agent_id: i for i in inbox.items(db, None, snapshot_rows=rows) if i.kind == "credentials"}
+
+    left = {"isolated", "login", "a2", "b", "c", "d", "lost", "lost2"}
+    shown = cards()
+    assert set(shown) == left
+    for name, of in (("a2", "keyed"), ("b", "keyed-too"), ("c", "keyed"), ("d", "saved")):
+        repair = shown[name].preflight
+        assert shown[name].action is None and (repair.kind, repair.id) == ("key", "key.ANTHROPIC_API_KEY")
+        assert of in repair.title and "key-" not in json.dumps(shown[name].to_json())
+        # brindle can replace only the key it stores: the profile's own wins over that one.
+        assert (repair.action and repair.action.path) == ("/v1/keys/ANTHROPIC_API_KEY" if name == "d" else None)
+    for name in ("login", "isolated"):
+        assert shown[name].preflight.action.path == shown[name].action.path == "/v1/providers/claude/login"
+        assert shown[name].preflight.action.body == {"repo": str(repo), "profile": "developer", "agent": name}
+    # Claude's cloud setting in brindle's environment: Claude runs on that login, Codex still on its own key.
+    profile(repo, "codex-keyed", "env.OPENAI_API_KEY: key-four", provider="codex")
+    db.add_agent(Agent("codex", "here", "codex-keyed", "codex", None, "assign", "failed", "@2", None, 1))
+    db.update_agent("codex", failed_why="auth", status_since=1)
+    # Signed in with ChatGPT, an interactive pane runs on that, not on the key beside it: sign in again.
+    (tmp_path / "codex-own").mkdir()
+    (tmp_path / "codex-own" / "auth.json").write_text(json.dumps({"auth_mode": "chatgpt"}))
+    with monkeypatch.context() as chatgpt:
+        chatgpt.setenv("CODEX_HOME", str(tmp_path / "codex-own"))
+        assert cards()["codex"].preflight.kind == "signin"
+    with monkeypatch.context() as cloud:
+        cloud.setenv("CLAUDE_CODE_USE_BEDROCK", "1")
+        shown = cards()
+        assert (shown["codex"].preflight.kind, shown["codex"].preflight.id) == ("key", "key.OPENAI_API_KEY")
+        assert shown["a2"].preflight.kind == "signin"
+    # Claude Code's own managed settings strip the profile's key at launch: replacing it would repair nothing.
+    # They say nothing of an agent still on Codex, whose profile was moved to Claude after it failed.
+    settings = tmp_path / "managed-settings.json"
+    settings.write_text(json.dumps({"apiKeyHelper": "/bin/true"}))
+    profile(repo, "codex-keyed", "env.OPENAI_API_KEY: key-four")
+    with monkeypatch.context() as org:
+        org.setenv("BRINDLE_CLAUDE_MANAGED_SETTINGS", str(settings))
+        assert agents.launch_identity(db.get_agent("a2"), db.get_workspace("here"))[0]["ANTHROPIC_API_KEY"] == ""
+        shown = cards()
+        assert shown["a2"].preflight.kind == "signin"
+        assert (shown["codex"].preflight.kind, shown["codex"].preflight.id) == ("key", "key.OPENAI_API_KEY")
+    left.add("codex")
+    # Each settles its own route only ("a2" with the older failure on its key), whatever failed before it.
+    for name in ("lost2", "c", "a2"):
+        inbox.dismiss_item(db, cards()[name].to_json())
+        left.remove(name)
+        assert set(cards()) == left
 
 
 @pytest.mark.variant("catches a dismiss that approves or answers the permission ask or plan it hides")
@@ -430,6 +669,13 @@ def test_dismissal_only_hides_the_current_occurrence(db, repo, kind, monkeypatch
         restarted.conn.close()
 
 
+@pytest.mark.variant("presentation fields added later must not revive a dismissed card")
+def test_dismissal_key_ignores_presentation_fields(db):
+    before = InboxItemDTO(kind="visual", reason="visual is ready", visual_id="v_1", root_id="r1")
+    after = before.model_copy(update={"visual_has_choice": False, "held_tasks": 2})
+    assert inbox._dismiss_key(after) == inbox._dismiss_key(before)
+
+
 @pytest.mark.variant("progress on a dismissed version stays hidden, a new version doesn't")
 def test_dismissing_waiting_approval_hides_only_the_version_shown(db, monkeypatch):
     waiting = WaitingApprovalDTO(plan="v_audit", version=1, waiting_on=[PersonDTO(sub="ana")], approved_by=[])
@@ -523,7 +769,7 @@ def test_choice_visual_is_the_sessions_only_prompt(db, repo, monkeypatch):
     monkeypatch.setattr(agents, "send_message", lambda *args, **kwargs: None)
     ws = workspaces.create(db, str(repo), "feat/choice").workspace
     now = time.time()
-    root = Agent("r1", ws.id, "supervisor", "codex", None, "interactive", "processing", "@1", None, now)
+    root = Agent("r1", ws.id, "supervisor", "claude", None, "interactive", "processing", "@1", None, now)
     db.add_agent(root)
     db.add_agent(Agent("r2", ws.id, "supervisor", "codex", None, "interactive", "waiting", "@2", None, now))
     db.add_autopilot(root.id)
@@ -538,6 +784,11 @@ def test_choice_visual_is_the_sessions_only_prompt(db, repo, monkeypatch):
                              question_ref=ref)
     db.update_agent(root.id, status="waiting")
     visuals.mark_read(db, visual["id"], visual["rev"])
+
+    with monkeypatch.context() as pane:
+        pane.setattr(inbox, "_pane_question", lambda a: inbox.prompt_answer.QuestionMenu(
+            "Which release flow?", [("1", "Tag first"), ("2", "Gate on CI")], None) if a.id == root.id else None)
+        assert sorted(i.kind for i in cards() if i.root_id == root.id) == ["login", "visual"]
 
     pending = cards()
     # The visual replaces the bound question. The pane started waiting separately.
@@ -1214,6 +1465,36 @@ def test_merge_failure_waits_for_supervisor_and_survives_a_hidden_session(db, tm
     monkeypatch.setattr(view, "KnownGit", lambda *args, **kwargs: lambda ws: view.GitCounts(ahead=0))
     monkeypatch.setattr(agents, "is_alive", lambda *args, **kwargs: False)
     assert cards([]) == []
+
+
+def test_failed_review_start_waits_for_the_supervisor(db, repo, monkeypatch):
+    """The supervisor is told to review the branch itself; the person hears once it can't or doesn't."""
+    from brindle import agents, gates, pipeline
+
+    home = workspaces.adopt_root(db, str(repo))
+    work = workspaces.create(db, str(repo), "feat/review").workspace
+    db.add_agent(Agent("boss", home.id, "supervisor", "claude", None, "interactive", "processing", "@1", None, 1))
+    db.add_agent(Agent("worker", work.id, "developer", "claude", "boss", "assign", "idle", "", "Implemented", 1))
+    db.update_agent("worker", pipeline="reviewing", reviewing_since=5.0)
+    monkeypatch.setattr(agents, "is_alive", lambda a, *args, **kwargs: a.id == "boss")
+    monkeypatch.setattr(agents, "owns_pane", lambda *args, **kwargs: True)
+    monkeypatch.setattr(agents, "_notify_supervisor", lambda *args: None)
+    now = [time.time()]
+    monkeypatch.setattr(pipeline.time, "time", lambda: now[0])
+    pipeline.review_start_failed(db, work, 5.0, "every reviewer is signed out")
+    assert db.pending_count("boss") == 1
+
+    def state(**kw):
+        return pipeline.review_state(db, work, head_reader=lambda: gates.head(work), **kw)
+
+    waiting = state()       # what the supervisor and the merge gates read
+    assert waiting.startswith("needs you:")
+    assert state(for_person=True) == pipeline.MERGE_WITH_SUPERVISOR
+    db.set_status("boss", "paused")
+    assert state(for_person=True) == waiting
+    db.set_status("boss", "processing")
+    now[0] += pipeline.MERGE_NOTICE_GRACE
+    assert state(for_person=True) == waiting
 
 
 @pytest.mark.parametrize("mode, owns", [

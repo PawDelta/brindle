@@ -379,7 +379,7 @@ class _OrgCommands:
                   + (f" (changed {_when(got['updated_at'])})" if got["updated_at"] else "")
                   + ".")
         self._say("When on, this org's coarse learning records (task kind, size, weight, profile, "
-                  "cost, outcome),")
+                  "cost, outcome, and provider and public model ID when available),")
         self._say("the same ones already sent for hosted learning, under this org's own hashes, "
                   "are pooled")
         self._say("only with the other orgs in the same company, never with other companies. "

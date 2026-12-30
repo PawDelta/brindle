@@ -65,6 +65,7 @@ export const Brindle = async ({ client }) => {
   let error = null
   let aborted = false   // the turn was cancelled: no provider error, and no evidence of a provider call
   let limitedUntil = null   // when the usage limit in `error` lifts, in seconds, if OpenCode knows
+  let upstream = null   // the provider OpenCode's latest model call went to
   const send =(event, payload) => new Promise((resolve) => {
     try {
       let out = ""
@@ -118,6 +119,7 @@ export const Brindle = async ({ client }) => {
       error = null
       aborted = false
       limitedUntil = null
+      upstream = null
       const prompt = (output.parts || []).filter((p) => p.type === "text").map((p) => p.text).join("\\n")
       await send("opencode-prompt", { session_id: input.sessionID, prompt })
     },
@@ -144,6 +146,10 @@ export const Brindle = async ({ client }) => {
       }
       if (event.type === "session.created" && p.info && p.info.parentID) {
         children.add(p.info.id)
+        return
+      }
+      if (event.type === "message.updated") {
+        if (p.info?.role === "assistant" && mine(p.info.sessionID)) upstream = p.info.providerID ?? null
         return
       }
       // At a usage limit OpenCode holds the turn open until the limit lifts, hours or days later, and
@@ -184,10 +190,11 @@ export const Brindle = async ({ client }) => {
         if (e.name === "MessageAbortedError") aborted = true
         else error = [e.name, e.data && e.data.message].filter(Boolean).join(": ") || "error"
       } else if (event.type === "session.idle") {
-        const payload = { session_id: p.sessionID, error, aborted, limited_until: limitedUntil }
+        const payload = { session_id: p.sessionID, error, aborted, limited_until: limitedUntil, upstream }
         error = null
         aborted = false
         limitedUntil = null
+        upstream = null
         await send("opencode-stop", payload)
       }
     },
@@ -547,8 +554,10 @@ def handle_hook(db, agent_id: str, event: str, payload: dict) -> None:
 
         if login_pause.expired_hook(db, agent, str(payload.get("error") or "")):
             return
+        upstream = payload.get("upstream")
         antigravity.end_turn(db, agent, base, str(payload.get("error") or ""), provider="opencode",
-                             aborted=payload.get("aborted") is True, limited_until=payload.get("limited_until"))
+                             aborted=payload.get("aborted") is True, limited_until=payload.get("limited_until"),
+                             upstream=upstream if isinstance(upstream, str) else None)
 
 
 def pre_tool(db, agent_id: str, payload: dict) -> str:

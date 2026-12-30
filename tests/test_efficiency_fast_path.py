@@ -152,7 +152,7 @@ def test_fast_path_routing_never_falls_through_to_a_heavy_worker(db, repo, sessi
 def test_fast_path_refuses_big_or_open_ended_work(db, repo, session, kw):
     session(fast_path=True)
     if "agent_profile" in kw:
-        asked = "Use Opus for this work"
+        asked = "Use Opus"
         visual_offers.person_spoke(db, db.get_agent("boss"), asked, typed=True)
         kw = {**kw, "asked": asked}
         preview = asyncio.run(mcp_server.assign(task="Fix the typo", dry_run=True, **kw))
