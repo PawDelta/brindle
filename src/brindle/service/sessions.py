@@ -933,7 +933,8 @@ class _LeftAlone(Exception):
     """A gone chat that can't be settled just now; the message says why."""
 
 
-def _check_can_relaunch(db: DB, root_id: str, recovery_env: dict[str, str], ended: list[Agent]) -> None:
+def _check_can_relaunch(db: DB, root_id: str, recovery_env: dict[str, str], ended: list[Agent],
+                        spared: set[str]) -> None:
     """Refuse what a resume would refuse, before anything is stopped or merged for it.
     ``ended``: members about to be recorded as paused, so about to be relaunched too."""
     from brindle import identity_lock
@@ -944,7 +945,8 @@ def _check_can_relaunch(db: DB, root_id: str, recovery_env: dict[str, str], ende
                            "is gone.", 409)
     reported = [m for m in ended if m.status == "done" or (m.mode != "interactive" and m.result is not None)]
     for a in agents.resume_candidates(db, root_id) + [m for m in ended if m not in reported]:
-        identity_lock.ensure(a)
+        if a.id not in spared:
+            identity_lock.ensure(a)
 
 
 def _relaunch(db: DB, root_id: str, recovery_env: dict[str, str],
@@ -975,11 +977,11 @@ def _relaunch(db: DB, root_id: str, recovery_env: dict[str, str],
         spared = {m.id for m in agents.tree(db, root_id)[1:]
                   if m.status != "paused" and _working(db, m)} if gone or root.status == "paused" else set()
         ended = []
-        # One that never started is marked failed, with why, rather than paused.
-        if gone and not agents.ended_at_launch(db, root):
+        if gone:
             # A member with no process of its own (a subagent) ended with the chat.
-            ended = [m for m in agents.tree(db, root_id) if m.id == root_id or not _working(db, m)]
-        _check_can_relaunch(db, root_id, recovery_env, ended)
+            ended = [m for m in agents.tree(db, root_id)
+                     if m.id == root_id or (m.id not in spared and not _working(db, m))]
+        _check_can_relaunch(db, root_id, recovery_env, ended, spared)
         if ended:
             try:
                 procs.stop([m.id for m in ended], grace=2.0)
@@ -987,6 +989,9 @@ def _relaunch(db: DB, root_id: str, recovery_env: dict[str, str],
                 log.warning("brindle: couldn't check what session %s left running", root_id, exc_info=True)
                 raise _LeftAlone(f"Session {root_id} was left as it is: its old processes couldn't be "
                                  "checked just now; try again.") from None
+            # Preserve a failed launch's diagnosis without pausing its live workers.
+            if agents.ended_at_launch(db, root, pause_workers=False):
+                ended = [m for m in ended if m.id != root_id]
             view.record_stopped(db, ended)
         notes = before_merge()
         root = db.get_agent(root_id)

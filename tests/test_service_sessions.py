@@ -529,6 +529,7 @@ def test_continue_of_a_paused_session_reports_a_worker_that_would_not_restart(db
 def test_continue_stops_nothing_for_a_gone_chat_whose_relaunch_is_refused(db, repo, monkeypatch):
     ws = workspaces.adopt_root(db, str(repo))
     add(db, ws, "old")
+    db.set_mark("old", agents.LAUNCHED_MARK, "1")
     stopped = []
 
     def ensure(a, fresh=False):
@@ -583,14 +584,23 @@ def test_continue_does_not_relaunch_a_failed_worker_still_in_its_pane(db, repo, 
     db.update_agent("old", created_at=1)
     db.add_agent(Agent("busy", ws.id, "developer", "claude", "old", "assign",
                        "failed", "%busy", None, 1.0, 1.0))
+    if chat_status == "idle":
+        db.set_mark("old", agents.LAUNCHED_MARK, "1")
+    else:
+        monkeypatch.setattr(identity_lock, "locked_by", lambda aid, **kw: "other" if aid == "busy" else None)
     launched, stopped, closed = [], [], []
     monkeypatch.setattr(agents, "is_alive", lambda a, panes=None: a.id == "busy")
-    monkeypatch.setattr(agents, "pane_owners", lambda db_, panes=None, **kw: {"%busy": "busy"})
+    monkeypatch.setattr(agents, "pane_owners", lambda db_, panes=None, **kw: {"%busy": "busy", "%old": "newer"})
     monkeypatch.setattr(svc.tmux, "agent_panes", lambda: [])
     monkeypatch.setattr(agents.tmux, "kill_window", lambda target, **kw: closed.append(target))
     monkeypatch.setattr(agents, "settle_panes", lambda db_, group, **kw: set())
-    monkeypatch.setattr(agents, "_launch", lambda db_, a, ws_, **kw: launched.append(a.id))
-    monkeypatch.setattr(procs, "stop", lambda ids, **kw: stopped.extend(ids))
+
+    def launch(db_, a, ws_, **kw):
+        launched.append(a.id)
+        db_.set_status(a.id, "idle")
+
+    monkeypatch.setattr(agents, "_launch", launch)
+    monkeypatch.setattr(procs, "stop", lambda ids, *args, **kw: stopped.extend(ids))
     monkeypatch.setattr(svc, "pull_main", lambda db_, home: [])
     got = svc.continue_(db, ws, "old")
     assert launched == ["old"] and "busy" not in stopped and closed == []

@@ -5105,13 +5105,14 @@ def ended(db: DB, agent_id: str) -> None:
     _exit_step("ended.paused")
 
 
-def ended_at_launch(db: DB, agent: Agent) -> bool:
+def ended_at_launch(db: DB, agent: Agent, *, pause_workers: bool = True) -> bool:
     """A session's chat whose CLI never came up on its last launch (LAUNCHED_MARK
     with no CLI_STARTED_MARK since) is failed, with ``failed_why`` "launch:
     <the last thing its pane said>", and not paused: a pause closes the pane,
     and the session view could then say neither why nor show what it left.
     Whatever it started (a resumed session's workers) is paused, each on its
-    own (pause_worker), so nothing runs on with no chat.
+    own (pause_worker), so nothing runs on with no chat. A locked resume
+    handles the workers itself, keeping those still running.
 
     Returns True while the chat stays so (marked now, or by an earlier call:
     the sweep and _ended then leave it, and its pane, alone); False for a
@@ -5130,6 +5131,8 @@ def ended_at_launch(db: DB, agent: Agent) -> bool:
     now = db.get_agent(agent.id)      # as it is now: this call's claim, an earlier one, or neither
     if now is None or not failed_at_launch(db, now):
         return False
+    if not pause_workers:
+        return True
     for worker in tree(db, agent.id)[1:]:
         if worker.status not in ("paused", "done") and worker.dismissed_at is None:
             if finished_reporting(worker):      # as pause leaves one that had reported: not to be relaunched
