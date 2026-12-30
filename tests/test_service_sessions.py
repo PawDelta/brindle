@@ -451,3 +451,88 @@ def test_continue_leaves_a_gone_chat_it_cannot_check_and_says_so(db, repo, monke
     got = svc.continue_(db, ws)
     assert got.root.id == "waiting" and [n.tone for n in got.notes] == ["warn"]
     assert db.get_agent("old").status == "idle"
+
+
+@pytest.mark.variant("cull skips paused chats, so one paused but not relaunched left its workers running for good")
+def test_continue_settles_only_the_gone_chat_it_resumes(db, repo, monkeypatch):
+    ws = workspaces.adopt_root(db, str(repo))
+    add(db, ws, "older", since=1)
+    add(db, ws, "newer_one", since=2)
+    db.update_agent("older", created_at=1)
+    db.update_agent("newer_one", created_at=2)
+    db.add_agent(Agent("busy", ws.id, "developer", "claude", "older", "assign",
+                       "processing", "%busy", None, 1.0, 1.0))
+    monkeypatch.setattr(agents, "is_alive", lambda a, panes=None: a.id == "busy")
+    monkeypatch.setattr(agents, "pane_owners", lambda db_, panes=None, **kw: {"%busy": "busy"})
+    monkeypatch.setattr(svc.tmux, "agent_panes", lambda: [])
+    monkeypatch.setattr(agents, "resume", lambda db_, rid, **kw: [])
+    stopped = []
+    monkeypatch.setattr(procs, "stop", lambda ids, **kw: stopped.extend(ids))
+    got = svc.continue_(db, ws)
+    assert got.root.id == "newer_one" and stopped == ["newer_one"]
+    assert [s.root.id for s in got.others] == ["older"]
+    assert db.get_agent("older").status == "idle"     # still cull's to pause, with its workers
+
+
+@pytest.mark.parametrize("session_id", [
+    pytest.param("held", marks=pytest.mark.variant("A paused chat: main was merged, then the lock waited for")),
+    pytest.param("near", marks=pytest.mark.variant("A failed live chat takes the other path to the merge")),
+])
+def test_continue_merges_nothing_under_a_chat_another_resume_brought_back(db, repo, monkeypatch, session_id):
+    ws = workspaces.adopt_root(db, str(repo))
+    aid, status = {"held": ("held", "paused"), "near": ("nearby", "failed")}[session_id]
+    add(db, ws, aid, status=status)
+    back, pulled = [], []
+
+    @contextlib.contextmanager
+    def resume_lock(root_id, **kw):
+        db.update_agent(root_id, status="idle")    # the resume waited for relaunched it
+        back.append(root_id)
+        yield
+
+    monkeypatch.setattr(agents, "resume_lock", resume_lock)
+    monkeypatch.setattr(agents, "is_alive", lambda a, panes=None: bool(back) or a.status == "failed")
+    monkeypatch.setattr(agents, "pane_owners", lambda db_, panes=None, **kw: {f"%{aid}": aid})
+    monkeypatch.setattr(svc.tmux, "agent_panes", lambda: [])
+    monkeypatch.setattr(agents, "resume", lambda *a, **kw: [])
+    monkeypatch.setattr(svc, "pull_main", lambda db_, home: pulled.append(home.id) or [])
+    svc.continue_(db, ws, session_id)
+    assert back and pulled == []
+
+
+@pytest.mark.variant("Resuming a paused session said nothing about a worker that failed to launch")
+def test_continue_of_a_paused_session_reports_a_worker_that_would_not_restart(db, repo, monkeypatch):
+    ws = workspaces.adopt_root(db, str(repo))
+    add(db, ws, "held", status="paused")
+    db.add_agent(Agent("worker", ws.id, "developer", "claude", "held", "assign",
+                       "paused", "%worker", None, time.time(), time.time()))
+
+    def resume(db_, rid, **kw):
+        db_.update_agent("worker", status="failed")
+        return [db_.get_agent(rid)]
+
+    monkeypatch.setattr(agents, "is_alive", lambda a, panes=None: False)
+    monkeypatch.setattr(svc.tmux, "agent_panes", lambda: [])
+    monkeypatch.setattr(agents, "resume", resume)
+    got = svc.continue_(db, ws, "held")
+    assert got.state == "resumed"
+    assert [n.tone for n in got.notes] == ["warn"] and "worker" in got.notes[0].text
+
+
+@pytest.mark.variant("Refused only after the chat was stopped and paused would leave its workers running")
+def test_continue_stops_nothing_for_a_gone_chat_whose_relaunch_is_refused(db, repo, monkeypatch):
+    ws = workspaces.adopt_root(db, str(repo))
+    add(db, ws, "old")
+    stopped = []
+
+    def ensure(a, fresh=False):
+        raise agents.AgentError("another identity")
+
+    monkeypatch.setattr(identity_lock, "ensure", ensure)
+    monkeypatch.setattr(procs, "stop", lambda ids, **kw: stopped.extend(ids))
+    monkeypatch.setattr(agents, "is_alive", lambda a, panes=None: False)
+    monkeypatch.setattr(agents, "pane_owners", lambda db_, panes=None, **kw: {"%old": "newer"})
+    monkeypatch.setattr(svc.tmux, "agent_panes", lambda: [])
+    with pytest.raises(agents.AgentError):
+        svc.continue_(db, ws, "old")
+    assert stopped == [] and db.get_agent("old").status == "idle"

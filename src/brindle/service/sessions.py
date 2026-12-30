@@ -912,61 +912,88 @@ def _in_a_pane(a: Agent, *, launched: bool = False) -> bool:
     return any(p.agent == a.id and p.alive and (p.launched or not launched) for p in tmux.agent_panes())
 
 
-def _pause_gone(db: DB, chats: list[Agent]) -> list[str]:
-    """Record as paused each of ``chats`` still marked at work whose pane is gone, or is now a
-    newer agent's (tmux reuses ids after a restart), so it is resumed like any paused one. This
-    is cull's rule for a chat that is gone, applied before its sweep has run. Members still
-    running are left as they are. No window or tmux session is closed (the person may have a shell
-    in it), but what is left of the members recorded is stopped, so nothing keeps acting beside
-    their relaunch. Returns, for each chat left alone, the sentence that says why."""
-    from brindle import procs
-
-    left: list[str] = []
-
-    def gone(a: Agent | None) -> bool:
-        if not (a and a.status not in ("paused", "failed", "done") and a.dismissed_at is None
-                and a.tmux_window and agents.runs_process(a) and agents.same_server(a)):
+def _gone(db: DB, a: Agent | None) -> bool:
+    """Whether chat ``a``, still marked at work, has lost its pane or had it taken by a newer
+    agent (tmux reuses ids after a restart): cull's rule for a chat that is gone."""
+    if not (a and a.status not in ("paused", "failed", "done") and a.dismissed_at is None
+            and a.tmux_window and agents.runs_process(a) and agents.same_server(a)):
+        return False
+    if agents.owns_pane(db, a):     # a pane merely not alive may be one still being launched
+        if agents.is_alive(a) or time.time() - max(a.created_at, a.status_since or 0) <= agents.LAUNCH_GRACE:
             return False
-        if agents.owns_pane(db, a):     # a pane merely not alive may be one still being launched
-            if agents.is_alive(a) or time.time() - max(a.created_at, a.status_since or 0) <= agents.LAUNCH_GRACE:
-                return False
-        return not _in_a_pane(a)        # else it runs in another pane than the one recorded
-
-    for chat in chats:
-        if not gone(chat):
-            continue
-        with ExitStack() as lock:
-            try:    # a resume under way may be relaunching it: that one is its business, not this one's
-                lock.enter_context(agents.resume_lock(chat.id, wait=False))
-            except BlockingIOError:
-                left.append(f"Session {chat.id} is still being resumed elsewhere; try again once that finishes.")
-                continue
-            if not gone(db.get_agent(chat.id)) or agents.ended_at_launch(db, db.get_agent(chat.id)):
-                continue        # one that never started is marked failed, with why
-            # A member with no process of its own (a subagent) ended with the chat.
-            ended = [m for m in agents.tree(db, chat.id) if m.id == chat.id or not (
-                _in_a_pane(m) or (agents.runs_process(m) and agents.alive_or_starting(m) and agents.owns_pane(db, m)))]
-            try:
-                procs.stop([m.id for m in ended], grace=2.0)
-            except (spawn.Busy, subprocess.TimeoutExpired, OSError):    # includes procs.Unlisted
-                log.warning("brindle: couldn't check what session %s left running", chat.id, exc_info=True)
-                left.append(f"Session {chat.id} was left as it is: its old processes couldn't be checked "
-                            "just now; try again.")
-                continue
-            view.record_stopped(db, ended)
-    return left
+    return not _in_a_pane(a)        # else it runs in another pane than the one recorded
 
 
-def _check_can_relaunch(db: DB, root_id: str, recovery_env: dict[str, str]) -> None:
-    """Refuse what a resume would refuse, before anything is merged for it."""
+class _LeftAlone(Exception):
+    """A gone chat that can't be settled just now; the message says why."""
+
+
+def _check_can_relaunch(db: DB, root_id: str, recovery_env: dict[str, str], ended: list[Agent]) -> None:
+    """Refuse what a resume would refuse, before anything is stopped or merged for it.
+    ``ended``: members about to be recorded as paused, so about to be relaunched too."""
     from brindle import identity_lock
 
     if agents.preset_missing(db, root_id):
         agents.resume(db, root_id, recovery_env=recovery_env)     # launches nothing: it stops the session
         raise ServiceError("conflict", f"Session {root_id} can't be continued: its permission preset "
                            "is gone.", 409)
-    for a in agents.resume_candidates(db, root_id):
+    reported = [m for m in ended if m.status == "done" or (m.mode != "interactive" and m.result is not None)]
+    for a in agents.resume_candidates(db, root_id) + [m for m in ended if m not in reported]:
         identity_lock.ensure(a)
+
+
+def _relaunch(db: DB, root_id: str, recovery_env: dict[str, str],
+              before_merge: Callable[[], list[Note]] = list) -> tuple[list[Agent], list[str], list[Note]]:
+    """Resume session ``root_id``, holding its resume lock throughout, so what is read here
+    still holds when main is merged and agents are launched. Returns what was relaunched,
+    what failed to, and the notes.
+
+    A chat that is gone is first recorded as paused, as cull would, but members still running
+    are left as they are. No window or tmux session is closed (the person may have a shell in
+    it); what is left of the members recorded is stopped, so nothing keeps acting beside their
+    relaunch. _LeftAlone if that can't be done."""
+    from brindle import procs
+
+    with ExitStack() as lock:
+        try:    # don't wait to settle a gone chat: a resume under way is relaunching it
+            lock.enter_context(agents.resume_lock(root_id, wait=not _gone(db, db.get_agent(root_id))))
+        except BlockingIOError:
+            raise _LeftAlone(f"Session {root_id} is still being resumed elsewhere; "
+                             "try again once that finishes.") from None
+        root = db.get_agent(root_id)
+        ended = []
+        # One that never started is marked failed, with why, rather than paused.
+        if _gone(db, root) and not agents.ended_at_launch(db, root):
+            # A member with no process of its own (a subagent) ended with the chat.
+            ended = [m for m in agents.tree(db, root_id) if m.id == root_id or not (
+                _in_a_pane(m) or (agents.runs_process(m) and agents.alive_or_starting(m) and agents.owns_pane(db, m)))]
+        _check_can_relaunch(db, root_id, recovery_env, ended)
+        if ended:
+            try:
+                procs.stop([m.id for m in ended], grace=2.0)
+            except (spawn.Busy, subprocess.TimeoutExpired, OSError):    # includes procs.Unlisted
+                log.warning("brindle: couldn't check what session %s left running", root_id, exc_info=True)
+                raise _LeftAlone(f"Session {root_id} was left as it is: its old processes couldn't be "
+                                 "checked just now; try again.") from None
+            view.record_stopped(db, ended)
+        notes = before_merge()
+        root = db.get_agent(root_id)
+        home = db.get_workspace(root.workspace_id)
+        # A healthy chat must not have main merged under it: only one this resume relaunches.
+        if home and (root.status == "failed"
+                     or (root.status == "paused" and not _in_a_pane(root, launched=True))):
+            notes += pull_main(db, home)
+        tried = {a.id for a in agents.resume_candidates(db, root_id)}
+        resumed = agents.resume(db, root_id, recovery_env=recovery_env)
+        clear_credentials_block(db, root_id)
+        # A worker that fails to launch is only marked failed, so it isn't in ``resumed``.
+        # One whose checkout is gone can't be relaunched, so it isn't named.
+        failed = [a.id for a in agents.tree(db, root_id)
+                  if a.id in tried and a.status == "failed" and _has_checkout(db, a)]
+        if failed:
+            notes.append(Note(f"! Couldn't restart {', '.join(failed)}; "
+                              f"run `brindle continue {root_id}` to try again.", "warn"))
+        return resumed, failed, notes
 
 
 def continue_(db: DB, ws: Workspace, session_id: str | None = None, *,
@@ -985,13 +1012,6 @@ def continue_(db: DB, ws: Workspace, session_id: str | None = None, *,
         match = next((a for a in named if a.id == session_id), named[0] if len(named) == 1 else None)
         if match:
             session_switch.check_ready_to_resume(db, match.id)
-
-    left = _pause_gone(db, [a for home in db.find_workspaces(ws.repo_root) for a in db.list_agents(home.id)
-                         if a.parent_id is None and a.mode == "interactive" and a.id.startswith(session_id or "")])
-    if session_id and left:     # not "no such session": it is the one asked for
-        raise ServiceError("conflict", " ".join(left), 409)
-    if match:
-        match = db.get_agent(match.id)
 
     def running(a: Agent) -> bool:
         return agents.is_alive(a) and agents.owns_pane(db, a)
@@ -1019,65 +1039,54 @@ def continue_(db: DB, ws: Workspace, session_id: str | None = None, *,
         is_blocked = ap and ap.state == "blocked"
         if failed_workers or is_blocked or live.status == "failed":
             live_needs_recovery = True
-    skipped = [Note(why, "warn") for why in left]
 
     recovery_env = {k: os.environ[k] for k in keystore.known_names() if k in os.environ and os.environ[k] and not secrets.is_job_secret(k)}
 
     if live and (live.id.startswith(session_id) if session_id else live_needs_recovery):
         session_switch.check_ready_to_resume(db, live.id)
-        _check_can_relaunch(db, live.id, recovery_env)
-        home = db.get_workspace(live.workspace_id)
-        # A healthy chat must not have main merged under it: only one this resume relaunches.
-        notes = list(skipped)
-        if home and (live.status == "failed"
-                     or (live.status == "paused" and not _in_a_pane(live, launched=True))):
-            notes += pull_main(db, home)
-        tried = {a.id for a in agents.resume_candidates(db, live.id)}
-        resumed = agents.resume(db, live.id, recovery_env=recovery_env)
-        clear_credentials_block(db, live.id)
-        # A worker that fails to launch is only marked failed, so it isn't in ``resumed``.
-        # One whose checkout is gone can't be relaunched, so it isn't named.
-        failed = [a.id for a in agents.tree(db, live.id)
-                  if a.id in tried and a.status == "failed" and _has_checkout(db, a)]
-        if failed:
-            notes.append(Note(f"! Couldn't restart {', '.join(failed)}; "
-                              f"run `brindle continue {live.id}` to try again.", "warn"))
+        resumed, failed, notes = _relaunch(db, live.id, recovery_env)
         state = "running" if not live_needs_recovery and not resumed and not failed else "recovered"
-        return Continued(state, db.get_agent(live.id) or live, home or ws, len(resumed), notes=notes)
+        return Continued(state, db.get_agent(live.id) or live, db.get_workspace(live.workspace_id) or ws,
+                         len(resumed), notes=notes)
 
-    available = sessions_mod.paused(db, ws.repo_root)
-    if not available:
-        if live:
-            # Not restarted here (they may be held on purpose), so say how.
-            paused = [a.id for a in agents.resume_candidates(db, live.id)
-                      if a.id != live.id and a.status == "paused" and a.dismissed_at is None and _has_checkout(db, a)
-                      and a.mode != "review"]     # an old round's reviewer holds no work to restart
-            if paused:
-                skipped.append(Note(f"Still paused: {', '.join(paused)}. `brindle continue {live.id}` restarts "
-                                    "them."))
-            return Continued("running", live, ws, notes=skipped)
-        if left:
-            raise ServiceError("conflict", " ".join(left), 409)
-        raise ServiceError("not_found", NO_PAUSED, 404)
-    if session_id:
-        matches = [s for s in available if s.root.id.startswith(session_id)]
-        if len(matches) != 1:
+    # A gone chat is offered like a paused one, ahead of them (it was at work last), but
+    # recorded as paused only if it is the one resumed: the rest are cull's.
+    gone = {a.id for home in db.find_workspaces(ws.repo_root) for a in db.list_agents(home.id)
+            if a.parent_id is None and a.mode == "interactive" and _gone(db, a)}
+    available = sorted(sessions_mod.paused(db, ws.repo_root, also=gone), key=lambda s: s.root.id not in gone)
+    order = available
+    if session_id and available:
+        order = [s for s in available if s.root.id.startswith(session_id)]
+        if len(order) != 1:
             raise ServiceError("not_found", f"no single paused session matches {session_id!r}. Available:\n  "
                                + "\n  ".join(describe(s) for s in available), 404)
-        chosen = matches[0]
     elif len(available) > 1 and ask:
         return Conflict("paused", "Paused sessions:", PAUSED_CHOICES, available)
-    else:
-        chosen = available[0]
-    session_switch.check_ready_to_resume(db, chosen.root.id)
-    _check_can_relaunch(db, chosen.root.id, recovery_env)
-    others = [s for s in available if s.root.id != chosen.root.id]
-    notes = skipped + pause_transferred(db, ws)
-    notes += pull_main(db, chosen.workspace)
-    resumed = agents.resume(db, chosen.root.id, recovery_env=recovery_env)
-    clear_credentials_block(db, chosen.root.id)
-    return Continued("resumed", db.get_agent(chosen.root.id) or chosen.root, chosen.workspace,
-                     len(resumed), chosen, others, notes)
+    left: dict[str, str] = {}     # gone chats that couldn't be settled: why
+    for chosen in order:
+        session_switch.check_ready_to_resume(db, chosen.root.id)
+        try:
+            resumed, _, notes = _relaunch(db, chosen.root.id, recovery_env,
+                                          before_merge=lambda: pause_transferred(db, ws))
+        except _LeftAlone as why:
+            left[chosen.root.id] = str(why)
+            continue
+        others = [s for s in available if s.root.id != chosen.root.id and s.root.id not in left]
+        return Continued("resumed", db.get_agent(chosen.root.id) or chosen.root, chosen.workspace,
+                         len(resumed), chosen, others, [Note(why, "warn") for why in left.values()] + notes)
+
+    if left and (session_id or not live):     # not "no such session": there is one, and why it was left
+        raise ServiceError("conflict", " ".join(left.values()), 409)
+    if not live:
+        raise ServiceError("not_found", NO_PAUSED, 404)
+    skipped = [Note(why, "warn") for why in left.values()]
+    # Not restarted here (they may be held on purpose), so say how.
+    paused = [a.id for a in agents.resume_candidates(db, live.id)
+              if a.id != live.id and a.status == "paused" and a.dismissed_at is None and _has_checkout(db, a)
+              and a.mode != "review"]     # an old round's reviewer holds no work to restart
+    if paused:
+        skipped.append(Note(f"Still paused: {', '.join(paused)}. `brindle continue {live.id}` restarts them."))
+    return Continued("running", live, ws, notes=skipped)
 
 
 # -- hand over and list --------------------------------------------------------
