@@ -568,6 +568,34 @@ def test_opencode_login_repairs_only_the_upstream_it_changed(db, repo, monkeypat
     assert state() == provider_health.OK
 
 
+@pytest.mark.parametrize("configured, chosen", [
+    pytest.param("anthropic/sonnet", False, id="refused-upstream"),
+    pytest.param(None, False, marks=pytest.mark.variant("OpenCode's config couldn't be read"), id="unknown"),
+    pytest.param("openai/gpt-5", True, marks=pytest.mark.variant("another upstream is configured"), id="healthy"),
+])
+def test_an_unpinned_opencode_launch_is_judged_by_its_configured_model(db, repo, monkeypatch, no_pane,
+                                                                       configured, chosen):
+    """MODEL in the environment isn't what OpenCode launches on."""
+    from brindle import opencode
+
+    profile = repo / ".brindle" / "agents" / "open-worker.md"
+    profile.parent.mkdir(parents=True, exist_ok=True)
+    profile.write_text("---\nname: open-worker\nprovider: opencode\n---\nWork.\n")
+    (repo / ".brindle" / "config.json").write_text('{"supervisor_profile": "open-worker"}')
+    ws = Workspace("ws-unpinned", str(repo), "main", "main", "main", "main", str(repo), 20000, "tmux-un", 0)
+    db.add_workspace(ws)
+    monkeypatch.setenv("MODEL", "google/other")
+    monkeypatch.setattr(agents, "_inherited_environment", lambda _: dict(os.environ))
+    monkeypatch.setattr(agents, "unusable", lambda *a, **k: None)
+    monkeypatch.setattr(opencode, "configured_model", lambda cwd, env: configured)
+    worker = agents.spawn(db, ws, "open-worker", mode="assign")
+    agents._record_credential_launch(db, worker, ws, None)
+    agents._keep_off_failed_route(db, worker, is_auth=True, upstream="anthropic")
+
+    choice = agents.supervisor_choice(str(repo))
+    assert (choice is not None and choice.name == "open-worker") is chosen
+
+
 def test_an_opencode_refusal_holds_only_its_own_upstream_while_it_lasts(tmp_path):
     """The route's newest refusal kept every upstream on it refused."""
     from brindle import provider_health
