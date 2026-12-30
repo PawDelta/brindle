@@ -646,13 +646,15 @@ def _latest_version(c, plan_id: str) -> dict | None:
 
 def _next_version(c, plan_id: str, library_rev: int | None = None, versions: list | None = None) -> int:
     """Plan ``plan_id``'s next version number, read on the caller's write transaction: above every
-    live and withdrawn one here. Where the Library numbers the plan (``library_numbered``, or the
-    caller passes its view's ``versions``), it is the number listed for the exact ``library_rev``,
-    unless that one was withdrawn or is used here; else above every number listed, withdrawn too."""
+    live and withdrawn one here, and the number the Library gave its private copy. Where the
+    Library numbers the plan (``library_numbered``, or the caller passes its view's ``versions``),
+    it is the number listed for the exact ``library_rev``, unless that one was withdrawn or is
+    used here; else above every number listed, withdrawn too."""
     local = c.execute(
         "SELECT 1 + MAX(COALESCE((SELECT MAX(version) FROM plan_versions WHERE plan_id=?), 0),"
-        " COALESCE((SELECT version FROM plan_version_watermarks WHERE plan_id=?), 0))",
-        (plan_id, plan_id)).fetchone()[0]
+        " COALESCE((SELECT version FROM plan_version_watermarks WHERE plan_id=?), 0),"
+        " COALESCE((SELECT accepted_version FROM plan_library_saves WHERE plan_id=?), 0))",
+        (plan_id, plan_id, plan_id)).fetchone()[0]
     from brindle import plan_ownership
     from brindle.pro import shared_docs
 
