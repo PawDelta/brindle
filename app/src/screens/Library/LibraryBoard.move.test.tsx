@@ -200,6 +200,28 @@ it("offers no new mark on a saved copy the Library couldn't be asked about", asy
   expect(card().querySelector("[data-action=ship-shipped]")).toBeNull();
 });
 
+it.each(["listing", "saved copy"])("keeps the Library's Mark shipped off what it last read while the %s can't be read again", async (failing) => {
+  const d = daemon(BUILDING);
+  d.client.docs.mockImplementation(async () => ({ docs: [{ ...docs[0], local_plan_id: "v_1", plan_phase: "building", plan_version: 2, copy_rev: 3 } as AnalysisDoc] }));
+  const store = createAppStore();
+  render(<StoreContext.Provider value={store}>
+    <DocsView client={{ ...d.client, shipPlan: vi.fn() } as unknown as DocsClient & DaemonClient} queue={docQueue([])} designReader={() => null} />
+  </StoreContext.Provider>);
+  const offered = () => !!card()?.querySelector("[data-action=move-shipped]:not(:disabled)");
+  await waitFor(() => expect(offered()).toBe(true));
+
+  let fail = (_: Error) => {};
+  const pending = new Promise<never>((_, reject) => { fail = reject; });
+  if (failing === "listing") d.client.docs.mockReturnValue(pending);
+  else d.client.doc.mockReturnValue(pending);
+  act(() => libraryChanged());
+  expect(offered()).toBe(false);
+  await act(async () => fail(new DaemonError("unavailable", "offline", 503)));
+  await act(async () => {});
+  expect(card()).toBeTruthy();
+  expect(offered()).toBe(false);
+});
+
 it.each(["listing", "saved copy"])("offers no new mark from what it last read once the %s can't be read again", async (failing) => {
   const d = daemon(block({ build: BUILD, moved: null, can: { ...NOTHING, move: [] } }));
   d.client.docs.mockImplementation(async () => ({ docs: [{ ...docs[0], local_plan_id: "v_1", plan_phase: "building", plan_version: 2 } as AnalysisDoc] }));

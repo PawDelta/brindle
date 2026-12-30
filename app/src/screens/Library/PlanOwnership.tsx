@@ -408,7 +408,7 @@ export const buildLabel = (parts: PlanPartsDTO | null | undefined, viewer: Viewe
 
 /* The actions the server allows this viewer, each as the mock places them, and, on an approved or
    building plan, the line that says why it offers nothing. One request at a time per plan. */
-export function OwnershipActions({ docId, ownership, parts, rev, asBuilt = false, means, approved, tasks, panelAsk }: {
+export function OwnershipActions({ docId, ownership, parts, rev, asBuilt = false, means, approved, tasks, panelAsk, stale }: {
   docId: string;
   ownership: PlanOwnershipDTO;
   /* The plan's parts (partsOf), where they can be shared out: Build then takes those nobody has. */
@@ -423,6 +423,8 @@ export function OwnershipActions({ docId, ownership, parts, rev, asBuilt = false
   /* The plan is approved, building or shipped: its status lines show. Otherwise only its actions. */
   approved: boolean;
   panelAsk?: ReactNode;
+  /* The block is from an earlier read, being read again or that failed: no new mark on it. */
+  stale?: boolean;
 }) {
   const who = useWho();
   const { client, viewer, repo } = means;
@@ -503,8 +505,8 @@ export function OwnershipActions({ docId, ownership, parts, rev, asBuilt = false
   };
 
   const disabled = busy !== null;
-  const btn = (action: Action, label: string, onClick: () => void, primary = false, name: string = action) => (
-    <button type="button" data-action={name} data-busy={busy === action || undefined} disabled={disabled} className={primary ? main : button} onClick={onClick}>{label}</button>
+  const btn = (action: Action, label: string, onClick: () => void, primary = false, name: string = action, held = false) => (
+    <button type="button" data-action={name} data-busy={busy === action || undefined} disabled={disabled || held} className={primary ? main : button} onClick={onClick}>{label}</button>
   );
   const owner = ownership.owner;
   const lastRelease = ownership.last_release;
@@ -586,7 +588,7 @@ export function OwnershipActions({ docId, ownership, parts, rev, asBuilt = false
       {lines.map((l) => <span key={l.state} data-state={l.state} className="basis-full">{l.text}</span>)}
       {can.take && btn("take", "Take it", take, true)}
       {!asBuilt && (free || (can.build && buildRev != null)) && btn("build", buildLabel(free, viewer), build, mine || !can.take)}
-      {movable.includes("shipped") && btn("move", "Mark shipped", () => move("shipped"), false, "move-shipped")}
+      {movable.includes("shipped") && btn("move", "Mark shipped", () => move("shipped"), false, "move-shipped", stale)}
       {movable.includes("approved") && btn("move", "Undo shipped", () => move("approved"), false, "move-approved")}
       {panelAsk}
       {can.release && btn("release", "Release", () => release())}
@@ -684,12 +686,13 @@ export function ReaderOwnership({ client, docId, repo, readOnly = false, shipped
   const { viewer } = means;
   const approved = showsOwner(read.stage);
   const request = means.request(docId);
+  const stale = read.asked !== asked;
   if (shippedOnly) {
     const move = ownership.can?.move ?? [];
     if (readOnly || (!move.length && !request.busy && !request.refused)) return null;
     return (
       <div data-testid="plan-ownership" data-state={ownershipState(ownership)} className="border-b border-line px-s3 py-2 text-xs text-ink-2">
-        <OwnershipActions key={docId} docId={docId} ownership={{ ...ownership, can: { ...NO_ACTIONS, move } }} rev={read.rev} means={means} approved={false} />
+        <OwnershipActions key={docId} docId={docId} ownership={{ ...ownership, can: { ...NO_ACTIONS, move } }} rev={read.rev} means={means} approved={false} stale={stale} />
       </div>
     );
   }
@@ -718,7 +721,7 @@ export function ReaderOwnership({ client, docId, repo, readOnly = false, shipped
           <ShippedBy ownership={ownership} viewer={viewer} />
         </>
       )}
-      {footer && <OwnershipActions key={docId} docId={docId} ownership={ownership} parts={parts} rev={read.rev} asBuilt={read.asBuilt} means={means} approved={approved} tasks={read.tasks} />}
+      {footer && <OwnershipActions key={docId} docId={docId} ownership={ownership} parts={parts} rev={read.rev} asBuilt={read.asBuilt} means={means} approved={approved} tasks={read.tasks} stale={stale} />}
     </div>
   );
 }

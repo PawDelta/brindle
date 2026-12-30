@@ -36,9 +36,9 @@ export function PlanArchiveAction({ doc, client }: { doc: AnalysisDoc; client?: 
 }
 
 /* Mark shipped (the version the row shows), or Undo shipped, on this Mac: where PlanOwnership.shipsHere says so. */
-export function PlanShipAction({ doc, client, to, refreshing }: { doc: AnalysisDoc; client: PlanArchiveClient; to: "approved" | "shipped"; /* What the row shows is being read again: no new mark on it yet. */ refreshing?: boolean }) {
+export function PlanShipAction({ doc, client, to, stale }: { doc: AnalysisDoc; client: PlanArchiveClient; to: "approved" | "shipped"; /* What the row shows is from an earlier read: no new mark on it. */ stale?: boolean }) {
   const version = to === "shipped" ? (doc.draft ? doc.latest_version : doc.plan_version) : undefined;
-  return <CardAction name={`ship-${to}`} label={to === "shipped" ? "Mark shipped" : "Undo shipped"} disabled={to === "shipped" && refreshing} call={() => client.shipPlan!(doc.shown_plan_id ?? doc.local_plan_id!, to, version)}
+  return <CardAction name={`ship-${to}`} label={to === "shipped" ? "Mark shipped" : "Undo shipped"} disabled={to === "shipped" && stale} call={() => client.shipPlan!(doc.shown_plan_id ?? doc.local_plan_id!, to, version)}
     failed={to === "shipped" ? "Could not mark the plan shipped." : "Could not undo shipped."} />;
 }
 

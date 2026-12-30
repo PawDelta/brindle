@@ -13,7 +13,7 @@ from brindle import plan_ownership as po
 from brindle.approval_sources import PERSON_IN_APP
 from brindle.daemon import holds, peer, routes_read
 from brindle.daemon.app import build_app
-from brindle.db import GOAL_REACHED_MARK, Agent, Workspace
+from brindle.db import DB, GOAL_REACHED_MARK, Agent, Workspace
 from brindle.pro import analysis_docs as ad
 from brindle.service import inbox
 from brindle.service.errors import ServiceError
@@ -534,12 +534,63 @@ def test_a_draft_started_while_the_library_answers_is_not_marked_shipped(db, ses
 
 @pytest.mark.variant("the Library may hold a revision this Mac never saved, which the mark would then be for")
 def test_a_saved_copy_is_shipped_at_the_revision_saved_from_here(db, session, monkeypatch):
-    saved_plan(db, session[0])
-    sent = []
-    monkeypatch.setattr(po, "_server", lambda action, doc, body, **kw: sent.append(body["rev"]) or ownership("take"))
+    pid = saved_plan(db, session[0])
+    library = {"head": 7, "shipped": None}
+    mark = {"stage": "shipped", "by": {"id": "u_maya", "name": "Maya"}, "at": 5}
+
+    def server(action, doc, body, **kw):
+        if body["rev"] != library["head"]:
+            raise ServiceError(po.CONFLICT, "not the newest revision", 409)
+        library["shipped"] = body["rev"]
+        return {**ownership("take"), "moved": mark, "last_move": mark}
+
+    monkeypatch.setattr(po, "_server", server)
     refused(po.NOT_SYNCED, lambda: po.move(db, "doc_private", "shipped", rev=8))
+    assert library["shipped"] is None and not po.is_shipped(db, pid)
     po.move(db, "doc_private", "shipped")
-    assert sent == [7]
+    assert library["shipped"] == 7 and po.is_shipped(db, pid)
+
+
+@pytest.mark.variant("another process changes the plan between two of the reads made before the Library is asked")
+@pytest.mark.parametrize("after, change", [
+    ("_require_approved", lambda db, pid: plans.start_draft(db, pid, author=plan_docs.PERSON)),
+    ("saved_rev", lambda db, pid: db.conn.execute(
+        "INSERT INTO plan_versions (plan_id, version, rev, state, asked_by, asked_at, approved_at)"
+        " SELECT plan_id, 2, rev, state, asked_by, asked_at, approved_at FROM plan_versions WHERE plan_id=?", (pid,))),
+], ids=["draft-opened", "version-approved"])
+def test_a_mark_is_checked_against_one_moment_of_the_plan(db, session, monkeypatch, after, change):
+    pid = saved_plan(db, session[0])
+    mark = {"stage": "shipped", "by": {"id": "u_maya", "name": "Maya"}, "at": 5}
+    monkeypatch.setattr(po, "_server", lambda *a, **kw: {**ownership("take"), "moved": mark, "last_move": mark})
+    real = getattr(po, after)
+
+    def then_changed(*a, **kw):
+        got = real(*a, **kw)
+        monkeypatch.setattr(po, after, real)
+        change(DB(db.path), pid)
+        return got
+
+    monkeypatch.setattr(po, after, then_changed)
+    refused(po.NOT_SYNCED, lambda: po.move(db, "doc_private", "shipped", rev=7))
+    assert not po.is_shipped(db, pid)
+
+
+@pytest.mark.variant("a copy linking the document while the Library answers was never checked for the mark")
+def test_a_copy_linked_while_the_library_answers_is_not_marked_shipped(db, session, monkeypatch):
+    pid = saved_plan(db, session[0])
+    _shared(db, pid, {})
+    doc_id = db.conn.execute("SELECT doc_id FROM plan_shares").fetchone()[0]
+    newer = written_plan(db, supervisor(db, session[0], "other"))
+    mark = {"stage": "shipped", "by": {"id": "u_maya", "name": "Maya"}, "at": 100}
+
+    def server(action, doc, body, **kw):
+        _shared(db, newer, {})
+        db.conn.execute("UPDATE plans SET library_doc_id=?, created_at=? WHERE id=?", (doc_id, time.time(), newer))
+        return {"moved": mark, "last_move": mark}
+
+    monkeypatch.setattr(po, "_server", server)
+    po.move(db, doc_id, "shipped")
+    assert not po.is_shipped(db, newer)
 
 
 @pytest.mark.variant("there is no mark to take off a plan that isn't approved: the command line must say so")

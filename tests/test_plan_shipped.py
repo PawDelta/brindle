@@ -160,17 +160,24 @@ def test_a_plan_shared_while_it_is_marked_shipped_is_not_marked_here_alone(db, b
 @pytest.mark.parametrize("version", [1, None], ids=["reminder", "command line, which names no version"])
 def test_a_version_the_library_does_not_have_is_not_shipped(db, building, monkeypatch, version):
     _shared(db, building, {}, local_rev=0)
-    sent = []
-    monkeypatch.setattr(po, "_server", lambda action, doc, body, **kw: sent.append(body["rev"]) or moved("shipped", 100))
+    library = {"head": 4, "shipped": None}
+
+    def server(action, doc, body, **kw):
+        if body["rev"] != library["head"]:
+            raise ServiceError(po.CONFLICT, "not the newest revision", 409)
+        library["shipped"] = body["rev"]
+        return moved("shipped", 100)
+
+    monkeypatch.setattr(po, "_server", server)
     with pytest.raises(ServiceError) as refused:
         po.ship(db, building, "shipped", version=version)
     assert refused.value.code == po.CONFLICT
-    assert plans.phase(db, building) == "building"
+    assert plans.phase(db, building) == "building" and library["shipped"] is None
     # Approved before it was shared, so the version itself never names a revision: the share does, once synced.
     _shared(db, building, {}, remote_rev=4)
     assert db.latest_plan_version(building)["library_rev"] is None
     po.ship(db, building, "shipped", version=version)
-    assert sent == [4] and po.is_shipped(db, building)
+    assert library["shipped"] == 4 and po.is_shipped(db, building)
 
 
 @pytest.mark.variant("An approved final audit must not ship a plan whose cards are still queued.")

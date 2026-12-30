@@ -388,9 +388,10 @@ function Board({ docs, refreshing, unavailable, localIds, queue, records: read, 
     const unread = d.draft ? !!d.copy_unchecked : !(record && "design" in record) || !!record.stale;    // its Library copy isn't read yet, or couldn't be
     // Shared by either read's word: the listing may be the last one kept, from before it was shared.
     const shared = unread || sharedInLibrary(d) || (!!record && sharedInLibrary(record));
+    const stale = refreshing || !!record?.stale;     // no new mark from either button on what was read before
     const { here, ownership } = shipsHere(ownPhase(d, archiveClient), record?.design?.ownership, shared, behindHere(record?.design?.rev, d.copy_rev));
     const archive = here || archiveCall(d, archiveClient)
-      ? <span className="inline-flex flex-wrap items-center gap-1.5">{here && <PlanShipAction doc={d} client={archiveClient!} to={here} refreshing={refreshing} />}<PlanArchiveAction doc={d} client={archiveClient} /></span> : undefined;
+      ? <span className="inline-flex flex-wrap items-center gap-1.5">{here && <PlanShipAction doc={d} client={archiveClient!} to={here} stale={stale} />}<PlanArchiveAction doc={d} client={archiveClient} /></span> : undefined;
     if (!means || !ownership) return { footer: archive };
     // Only an approved, building or shipped plan has an owner to show; any other keeps the actions `can` allows.
     const stage = stageOf(d.id, queue, record);
@@ -399,7 +400,7 @@ function Board({ docs, refreshing, unavailable, localIds, queue, records: read, 
       owner: approved ? <><OwnerLine ownership={ownership} viewer={means.viewer} /><ShippedBy ownership={ownership} viewer={means.viewer} /></> : undefined,
       mine: approved && isMine(ownership, means.viewer),
       footer: needsFooter(ownership, stage, means.request(d.id))
-        ? <><OwnershipActions key={d.id} docId={d.id} ownership={ownership} parts={partsOf(record?.design)} rev={record?.design?.rev} asBuilt={isAsBuilt(record)} means={means} approved={approved} tasks={record?.tasks} />{archive}</> : archive,
+        ? <><OwnershipActions key={d.id} docId={d.id} ownership={ownership} parts={partsOf(record?.design)} rev={record?.design?.rev} asBuilt={isAsBuilt(record)} means={means} approved={approved} tasks={record?.tasks} stale={stale} />{archive}</> : archive,
     };
   };
   const parts = (d: AnalysisDoc) => {

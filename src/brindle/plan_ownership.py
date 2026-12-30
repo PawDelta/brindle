@@ -810,8 +810,9 @@ def _content(view: dict) -> dict:
 
 
 def _apply(db, doc_id: str, block: dict, *, asked: dict[str, int] | None = None, client=None, store=None) -> None:
-    """The block, on the local copy of the plan that links ``doc_id``, if there is one (``asked``: the
-    version of each copy here that a new Shipped mark is for); and an
+    """The block, on the local copy of the plan that links ``doc_id``, if there is one (``asked``: of a
+    move, the version of each copy here that a new Shipped mark is for, none for a copy it doesn't name,
+    one linked since it was asked; None for an ownership read, whose mark is for the latest); and an
     import of a build this account holds resumed if its supervisor was made (``resume_import``,
     which never starts one)."""
     row = db.conn.execute("SELECT id FROM plans WHERE library_doc_id=? ORDER BY created_at DESC LIMIT 1",
@@ -819,7 +820,7 @@ def _apply(db, doc_id: str, block: dict, *, asked: dict[str, int] | None = None,
     if row is not None:
         from brindle import plan_parts
 
-        apply_ownership(db, row["id"], block, version=(asked or {}).get(row["id"]))
+        apply_ownership(db, row["id"], block, version=None if asked is None else asked.get(row["id"], 0))
         plan_parts.settle_now(db, row["id"], client=client, store=store)
     resume_import(db, doc_id, block, client=client, store=store)
 
@@ -2747,15 +2748,16 @@ def _move_private(db, plan_id: str, doc_id: str, to: str, expected: str | None =
     can't see that it is being updated here or has a newer version, so a mark is checked here."""
     from brindle import bus, plan_docs, plans
 
-    _require_open_here(db, plan_id)
-    if to == COLUMN_SHIPPED:
-        _require_approved(db, plans._row(db, plan_id))
-        # The revision saved from here, never one the Library got some other way.
-        saved = saved_rev(db, plan_id)
-        if saved is None or rev not in (None, saved):
-            raise ServiceError(NOT_SYNCED, _NOT_SYNCED, 409)
-        rev = saved
-    was = _mark_state(db, plan_id)
+    with db.snapshot():     # what is checked, the revision sent and what is compared after are of one moment
+        _require_open_here(db, plan_id)
+        if to == COLUMN_SHIPPED:
+            _require_approved(db, plans._row(db, plan_id))
+            # The revision saved from here, never one the Library got some other way.
+            saved = saved_rev(db, plan_id)
+            if saved is None or rev not in (None, saved):
+                raise ServiceError(NOT_SYNCED, _NOT_SYNCED, 409)
+            rev = saved
+        was = _mark_state(db, plan_id)
     block = _server(MOVE, doc_id, {"to": to, "expected": expected, "rev": rev}, client=client, store=store)
     try:
         with plan_docs.revision_guard(db, plan_id), db.tx() as c:
@@ -2773,7 +2775,7 @@ def _move_private(db, plan_id: str, doc_id: str, to: str, expected: str | None =
         # Never put back from here: the mark there may by now be a newer one, set elsewhere.
         raise ServiceError(NOT_SYNCED, _STILL_MARKED if to == COLUMN_SHIPPED else _UNDONE_THERE, 409) from e
     if shared:      # shared while the Library answered: its ownership block is followed as any shared plan's
-        _apply(db, doc_id, block, asked={plan_id: was[3][0]} if was[3] else None, client=client, store=store)
+        _apply(db, doc_id, block, asked={plan_id: was[3][0]} if was[3] else {}, client=client, store=store)
         if to == COLUMN_APPROVED:
             _drop_own_mark(db, plan_id)
     p = plans._row(db, plan_id)

@@ -1817,6 +1817,28 @@ describe("visuals", () => {
     await screen.findByTestId("plan-mark-shipped");
   });
 
+  it("keeps the Library's Mark shipped off what the reader last read once it can't be read again", async () => {
+    const maya = { id: "u_maya", name: "Maya" };
+    const plan: Plan = atPhase({ id: "v_own", session: "sup1", title: "Owned", rev: 3, state: "approved", markdown: "Owned", created_at: now, queued: 0,
+      lede: "", split: [], decisions: [], sections: [], library_doc: "doc_own", library_rev: 3 }, "approved");
+    const client = new FakeDaemon().client();
+    vi.spyOn(client, "plan").mockResolvedValue(plan);
+    vi.spyOn(client, "meta").mockResolvedValue({ api_version: "1.1" } as Awaited<ReturnType<DaemonClient["meta"]>>);
+    vi.spyOn(client, "account").mockResolvedValue({ signed_in: true, subject: "u_maya", org_id: "org_1" } as Awaited<ReturnType<DaemonClient["account"]>>);
+    const doc = vi.spyOn(client, "doc").mockResolvedValue({ id: "doc_own", title: "Owned", updated_at: 1, files: [], mentions: [], shared_with: [],
+      design: { rev: 3, ready: true, sign_offs: [], ownership: { author: maya, owner: { ...maya, member: true, since: 1 }, assigned: null, build: null,
+        last_release: null, awaiting_owner_sync: false, moved: null,
+        can: { take: false, assign: true, build: false, release: true, admin_release: false, move: ["shipped"] } } } } as unknown as Awaited<ReturnType<DaemonClient["doc"]>>);
+    render(<VisualReader client={client} visual={{ ...visual, id: plan.id, kind: "plan", title: plan.title }} onBack={() => {}} onAnswered={() => {}} />);
+    const offered = () => !!document.querySelector("[data-action=move-shipped]:not(:disabled)");
+    await waitFor(() => expect(offered()).toBe(true));
+
+    doc.mockRejectedValue(new DaemonError("unavailable", "offline", 503));
+    act(() => libraryChanged());
+    await act(async () => {});
+    expect(offered()).toBe(false);
+  });
+
   it("an archived version of the author's shipped plan says who has it and offers no action on the live plan", async () => {
     const plan: Plan = atPhase({ id: "v_own", session: "sup1", title: "Owned", rev: 3, state: "approved", markdown: "Owned", created_at: now, queued: 0,
       lede: "", split: [], decisions: [], sections: [] }, "shipped");
