@@ -2809,18 +2809,26 @@ def _start_if_ready(db: DB, t: Task, dep_ref: str, check_room: bool = True) -> b
             new_ws = db.get_workspace(new_worker.workspace_id)
             started = db.get_task(t.id)
             waiting = started.waiting if started else None
+            dependencies = _loads(t.depends_on)
+            process_worker = agents.runs_process(new_worker)
+            warnings = [*([overlap] if overlap else []), *_launch_warnings(new_worker, new_ws)]
+            if process_worker and not (waiting or dependencies or warnings):
+                caller = db.get_agent(t.caller_id)
+                if caller and caller.provider == "codex" and caller.mode == "interactive" and not caller.headless:
+                    # The task.started event already shows this ordinary launch.
+                    return True
             if waiting == CLAUDE_CONSENT_WAIT:
                 text = f"Started {new_worker.id} for task {t.id} after Claude Code consent."
             elif waiting:
                 text = f"Started {new_worker.id} for task {t.id} (was waiting for room: {waiting})."
-            elif _loads(t.depends_on):
+            elif dependencies:
                 text = f"Started {new_worker.id} (was waiting on {dep_ref})."
             else:   # just queued by assign/handoff, which replied with the task id
                 text = (f"Started worker {new_worker.id} ({new_worker.profile}) for task {t.id}"
                         + (f" in workspace {new_ws.id} on branch {new_ws.branch}." if new_ws else "."))
-            if not agents.runs_process(new_worker) and new_ws:   # the caller's own Agent tool runs it
+            if not process_worker and new_ws:   # the caller's own Agent tool runs it
                 text = f"Task {t.id} is ready.\n\n{agents.subagent_brief(new_worker, new_ws)}"
-            for warning in [*([overlap] if overlap else []), *_launch_warnings(new_worker, new_ws)]:
+            for warning in warnings:
                 text += f"\nWarning: {warning}"
             agents.send_message(db, t.caller_id, text, sender_id=None)
         except agents.AgentError:
