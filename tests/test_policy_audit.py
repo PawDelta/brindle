@@ -228,3 +228,30 @@ def test_unset_codex_supervisor_preflight_checks_its_own_fallback(db, repo, monk
     org_policy[0] = replace(org_policy[0], allowed_models=("gpt-6.2-astra",))
     boss = Agent("boss", ws.id, profile.name, "codex", None, "interactive", "starting", "", None, 1)
     assert agents.model_problem(profile.name, ws, agent=boss, profile=profile, m=None) is None
+
+
+@pytest.mark.parametrize("allowed, chosen", [
+    (("gpt-6.2-sol", "gpt-6.1-terra"), "backup-codex"),   # the lead's Astra launch is refused: the backup runs
+    (("gpt-6.2-astra",), "boss-codex"),                    # Astra alone: the unset lead is eligible
+])
+def test_supervisor_choice_judges_an_unset_lead_by_its_own_fallback(repo, monkeypatch, org_policy,
+                                                                    real_codex_default_model, allowed, chosen):
+    import json
+    from io import StringIO
+    from brindle import provider_health
+
+    agent_dir = repo / ".brindle" / "agents"
+    agent_dir.mkdir(parents=True, exist_ok=True)
+    (agent_dir / "boss-codex.md").write_text("---\nname: boss-codex\nprovider: codex\n---\n")
+    (agent_dir / "backup-codex.md").write_text("---\nname: backup-codex\nprovider: codex\nmodel: gpt-6.1-terra\n---\n")
+    (repo / ".brindle" / "config.json").write_text(json.dumps(
+        {"supervisor_profile": "boss-codex", "supervisor_fallbacks": ["backup-codex"], "routing_locked": {"supervisor": True}}))
+    monkeypatch.delenv("CODEX_MODEL", raising=False)
+    monkeypatch.setattr(agents, "unusable", lambda *a: None)
+    monkeypatch.setattr(provider_health, "check", lambda *a, **kw: SimpleNamespace(ok=True, reason=None))
+    messages = [{"id": 1, "result": {}}, {"id": 2, "result": {"config": {}}}]
+    monkeypatch.setattr(codex_hook.spawn, "start", lambda *a, **kw: SimpleNamespace(
+        stdin=StringIO(), stdout=StringIO("\n".join(map(json.dumps, messages))), kill=lambda: None, wait=lambda **kw: None))
+    org_policy[0] = replace(org_policy[0], allowed_models=allowed)
+    monkeypatch.setattr(ProPolicy, "policy", lambda self: org_policy[0])   # routing reads its own ProPolicy
+    assert agents.supervisor_choice(str(repo)).name == chosen

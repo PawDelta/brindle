@@ -1927,8 +1927,12 @@ def supervisor_choice(repo_root: str):
             resolved = routing_model(p, repo_root)
         if resolved != p.model:
             p = replace(p, model=resolved)
+        # Judged by the model its launch would run: unset, the supervisor's own fallback, not a worker's.
+        judged = p if p.model or not policy.applies or policy.access.allowed_models is None else replace(
+            p, model=routing_default_model(p, repo_root, supervisor=True))
         with _launch_step("profile_supervisor_routing_policy_s"):
-            why = policy.refusal(p, loaded_profile=True)
+            why = policy.refusal(judged, loaded_profile=True,
+                                 resolved=None if judged is p or not judged.model else (judged.provider, judged.model))
         if not why:
             with _launch_step("profile_supervisor_routing_account_s"):
                 why = _shared_supervisor_account(p)
@@ -1936,7 +1940,7 @@ def supervisor_choice(repo_root: str):
             return why
         with _launch_step("profile_supervisor_routing_health_s"):
             ws = Workspace("preflight", repo_root, "preflight", "root", "", None, repo_root, None, "", 0.0)
-            health = provider_health.check(p.provider, model=effective_profile_model(p, repo_root) or None,
+            health = provider_health.check(p.provider, model=effective_profile_model(judged, repo_root) or None,
                                            profile=name, repo_root=repo_root, env=p.env, auth=p.auth, installed=False,
                                            credential=lambda: launch_credential(name, p.provider, ws))
         return None if health.ok else health.reason
@@ -2800,11 +2804,12 @@ def routing_model(profile, repo_root: str, *, cwd: str | None = None,
 
 
 def routing_default_model(profile, repo_root: str, *, cwd: str | None = None,
-                          env: dict[str, str] | None = None) -> str | None:
-    """``routing_model`` for a profile that leaves its model unset."""
+                          env: dict[str, str] | None = None, supervisor: bool = False) -> str | None:
+    """``routing_model`` for a profile that leaves its model unset; ``supervisor``: as a
+    supervisor's launch resolves it (its own fallback, providers.default_launch_model)."""
     ws = _preview_workspace(repo_root, cwd)
     return providers.default_launch_model(profile, ws.path, env=env, repo_root=ws.repo_root,
-                                          upgrade=_version_upgrade(profile, ws, effective=env))
+                                          upgrade=_version_upgrade(profile, ws, effective=env), supervisor=supervisor)
 
 
 def _claude_launch_model(profile, ws: Workspace, *, agent: Agent | None = None, m=_UNREAD,

@@ -230,18 +230,21 @@ class RoutingPolicy:
         provider, model = self._fields(profile)
         return provider, self.access.route_model(provider, model)
 
-    def refusal(self, profile, *, loaded_profile: bool = False) -> str | None:
+    def refusal(self, profile, *, loaded_profile: bool = False,
+                resolved: tuple[str, str | None] | None = None) -> str | None:
         """Why the org won't let a worker run on ``profile`` (a Profile), or None.
 
         ``loaded_profile`` means the caller just loaded it by name from this
         policy's library, so its provider is already known. Only resolve the
         default model of such a profile when the org restricts models.
+        ``resolved``: the (provider, model) it runs, when the caller knows better than its name.
         """
         if not self.applies:
             return None
         if self.access.error:
             return self.access.error
-        provider, model = ((profile.provider, None) if loaded_profile and self.access.allowed_models is None
+        provider, model = (resolved if resolved
+                           else (profile.provider, None) if loaded_profile and self.access.allowed_models is None
                            else self._fields(profile.name))
         if why := self.policy_refusal(profile, provider, model):
             return why
