@@ -18,6 +18,7 @@ from brindle.pro import license, shared_docs, shared_reader
 from brindle.service.errors import ServiceError
 from test_plan_taken import ownership
 from test_plans import DECISIONS, PLAN, session  # noqa: F401 - session is a fixture
+from plan_drafts import waiting_draft
 
 FIXTURES = Path(__file__).parent / "fixtures" / "plan_ownership"
 DOC = "doc_plan1"
@@ -475,7 +476,7 @@ def test_build_pressed_while_the_builder_revises_the_imported_plan_hands_back_th
 def test_board_build_of_a_live_plan_written_here_claims_nothing(db, board, session):
     boss, _ = session
     visual_offers.person_spoke(db, boss, "Make a planning doc.")
-    pid = plans.propose(db, boss, PLAN, DECISIONS)["id"]
+    pid = plans.propose(db, boss, PLAN, DECISIONS, plan_id=waiting_draft(db))["id"]
     db.conn.execute("UPDATE plans SET library_doc_id=? WHERE id=?", (DOC, pid))     # it is shared
     with pytest.raises(ServiceError) as e:
         po.build_from_board(db, DOC, 3)

@@ -20,6 +20,7 @@ from brindle.service import inbox, sessions
 from brindle.service.errors import ServiceError
 from test_plan_versions import library  # noqa: F401 - a fixture
 from test_plans import AUTH, PLAN, TOKEN, session, work  # noqa: F401 - session is a fixture
+from plan_drafts import waiting_draft
 
 
 @pytest.fixture
@@ -33,7 +34,7 @@ def proposed(db, tmp_path, monkeypatch):
     root = Agent("boss", ws.id, "supervisor", "claude", None, "interactive", "idle", "%1", None, now)
     db.add_agent(root)
     visual_offers.person_spoke(db, root, "Make a planning doc.")
-    return plans.propose(db, root, "# Test plan\n\n## Goal\n\nKeep the document readable.")["id"]
+    return plans.propose(db, root, "# Test plan\n\n## Goal\n\nKeep the document readable.", plan_id=waiting_draft(db))["id"]
 
 
 @pytest.mark.variant("regression: a closed session's plan card must leave the Inbox")
@@ -81,7 +82,7 @@ def test_closing_session_holds_its_plans_queued_work_for_the_supervisor(db, sess
     monkeypatch.setattr(tmux, "list_panes", lambda: tmux.PaneSnapshot())
     monkeypatch.setattr(procs, "stop", lambda *args, **kwargs: None)
     visual_offers.person_spoke(db, boss, "Make a planning doc.")
-    pid = mcp_server.propose_plan(PLAN).split()[2]
+    pid = mcp_server.propose_plan(PLAN, plan_id=waiting_draft(db)).split()[2]
     assert "behind plan" in asyncio.run(mcp_server.assign("developer", "build the preset schema", **work(db)))
     [task] = db.list_tasks(state="pending")
 
@@ -99,7 +100,7 @@ def test_a_sweep_during_session_close_never_sees_dismissal_without_holds(db, ses
     monkeypatch.setattr(agents, "is_alive", lambda agent, panes=None: False)   # its pane is gone: it stays idle
     monkeypatch.setattr(procs, "stop", lambda *args, **kwargs: None)
     visual_offers.person_spoke(db, boss, "Make a planning doc.")
-    mcp_server.propose_plan(PLAN)
+    mcp_server.propose_plan(PLAN, plan_id=waiting_draft(db))
     asyncio.run(mcp_server.assign("developer", "build the preset schema", **work(db)))
     close, swept = plans.close_with_session, []
 
@@ -142,7 +143,7 @@ def worktree_session(db, repo, monkeypatch):
     root = Agent("boss", ws.id, "supervisor", "claude", None, "interactive", "idle", "%1", None, now)
     db.add_agent(root)
     visual_offers.person_spoke(db, root, "Make a planning doc.")
-    return root, plans.propose(db, root, "# Test plan\n\n## Goal\n\nKeep the draft.")["id"]
+    return root, plans.propose(db, root, "# Test plan\n\n## Goal\n\nKeep the draft.", plan_id=waiting_draft(db))["id"]
 
 
 @pytest.mark.parametrize("worktree", [
@@ -183,7 +184,7 @@ def test_continuing_a_closed_session_reopens_its_draft_plan(db, session, monkeyp
     if state == "writing":
         pid = plans.begin(db, boss.id)
     else:
-        pid = mcp_server.propose_plan(PLAN).split()[2]
+        pid = mcp_server.propose_plan(PLAN, plan_id=waiting_draft(db)).split()[2]
     if state == "redirected":
         plans.decide(db, pid, 1, False, note="Shorter, please.", approval=PERSON_IN_APP)
     asyncio.run(mcp_server.assign("developer", "build the preset schema", **work(db)))
@@ -206,7 +207,7 @@ def test_failed_resume_keeps_session_plan_closed(db, session, monkeypatch):
     monkeypatch.setattr(procs, "stop", lambda *args, **kwargs: None)
 
     visual_offers.person_spoke(db, boss, "Make a planning doc.")
-    pid = mcp_server.propose_plan(PLAN).split()[2]
+    pid = mcp_server.propose_plan(PLAN, plan_id=waiting_draft(db)).split()[2]
 
     assert view._stopped_root(db, db.get_agent(boss.id), set(), time.time() + 3600)
     sessions.close_session(db, boss.id)
@@ -234,7 +235,7 @@ def test_cancelled_resume_keeps_session_plan_closed(db, session, monkeypatch):
     monkeypatch.setattr(procs, "stop", lambda *args, **kwargs: None)
 
     visual_offers.person_spoke(db, boss, "Make a planning doc.")
-    pid = mcp_server.propose_plan(PLAN).split()[2]
+    pid = mcp_server.propose_plan(PLAN, plan_id=waiting_draft(db)).split()[2]
 
     assert view._stopped_root(db, db.get_agent(boss.id), set(), time.time() + 3600)
     sessions.close_session(db, boss.id)
@@ -363,7 +364,7 @@ def test_send_back_on_a_running_sessions_older_closed_plan(db, worktree_session,
     db.conn.execute("UPDATE plans SET state='closed' WHERE id=?", (pid,))
     db.conn.commit()
     visual_offers.person_spoke(db, root, "Make a planning doc.")
-    other = plans.propose(db, root, "# Newer plan\n\n## Goal\n\nSomething else.")["id"]
+    other = plans.propose(db, root, "# Newer plan\n\n## Goal\n\nSomething else.", plan_id=waiting_draft(db))["id"]
     if newer == "approved":
         plans.decide(db, other, 1, True, approval=PERSON_IN_APP, then_build=True)
     with TestClient(build_app(TOKEN), headers=AUTH) as client:
@@ -383,7 +384,7 @@ def test_two_closed_plans_of_one_session_sent_back_at_once(db, worktree_session,
         db.conn.execute("UPDATE plans SET state='closed' WHERE id=?", (made[-1],))
         db.conn.commit()
         visual_offers.person_spoke(db, root, "Make a planning doc.")
-        made.append(plans.propose(db, root, f"# {title} plan\n\n## Goal\n\nSomething else.")["id"])
+        made.append(plans.propose(db, root, f"# {title} plan\n\n## Goal\n\nSomething else.", plan_id=waiting_draft(db))["id"])
     _, other, newest = made
     plans.decide(db, newest, 1, True, approval=PERSON_IN_APP, then_build=True)
     met, refused = threading.Event(), []        # met: the second is through, or waits for the first

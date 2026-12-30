@@ -6,13 +6,14 @@ import pytest
 
 from brindle import plans, visual_offers
 from test_plans import DECISIONS, session  # noqa: F401 - fixture
+from plan_drafts import waiting_draft
 
 SPLIT = [{"id": "w1", "title": "Build it", "files": ["a.py"], "test": "uv run pytest a"}]
 
 
 def _propose(db, boss, sections, decisions=None):
     visual_offers.person_spoke(db, boss, "Make a planning doc.")
-    p = plans.propose(db, boss, "# Title\n\nLede.", decisions, SPLIT, sections=sections)
+    p = plans.propose(db, boss, "# Title\n\nLede.", decisions, SPLIT, sections=sections, plan_id=waiting_draft(db))
     return plans.to_dto(db, plans.get(db, p["id"]))
 
 
@@ -42,7 +43,7 @@ def test_markdown_only_proposal_maps_headings_to_the_spine(db, session, body, fi
     boss, _ = session
     visual_offers.person_spoke(db, boss, "Make a planning doc.")
     p = plans.propose(db, boss, f"# T\n\nLede.\n\n{body}",
-                      [{**DECISIONS[0], "section": "context"}, {**DECISIONS[0], "id": "d2"}])
+                      [{**DECISIONS[0], "section": "context"}, {**DECISIONS[0], "id": "d2"}], plan_id=waiting_draft(db))
     dto = plans.to_dto(db, plans.get(db, p["id"]))
     ids = [s["id"] for s in dto["sections"]]
     assert ids == [*first, "context", "goals", "proposed-design", "alternatives", "risks", "rollout",

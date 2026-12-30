@@ -398,8 +398,9 @@ def propose_plan(markdown: str = "", decisions: list[PlanDecision] | None = None
                  edits: list[PlanEdit] | None = None) -> str:
     """Supervisors: show the person a design doc, ONLY when they explicitly
     asked for one (never on your own because a request is large). Each ask
-    is a plan of its own, even while earlier ones are open: its message names
-    the plan_id to fill; to change an earlier plan pass that plan's id. Pass
+    is a plan of its own, even while earlier ones are open. Pass plan_id to
+    fill the draft its message names or to change an earlier plan. While a
+    draft waits plan_id is required: plan_id="new" makes a separate plan. Pass
     `sections` (each markdown, mermaid or svg; the person comments, suggests
     edits and confirms decisions on them) and then `markdown` is only the
     title and lede; or pass the whole doc as `markdown`, one ## heading per

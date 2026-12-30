@@ -7,6 +7,7 @@ from brindle import plan_docs, plans, visual_offers
 from brindle.daemon.app import build_app
 from brindle.pro import live_docs, shared_docs
 from test_plans import AUTH, DECISIONS, TOKEN, session  # noqa: F401
+from plan_drafts import waiting_draft
 
 
 @pytest.fixture(autouse=True)
@@ -21,7 +22,7 @@ def test_timeline_and_revision_changes_through_daemon(db, session):
     pid = plans.propose(db, boss, "# Design", DECISIONS, sections=[
         {"id": "summary", "title": "Summary", "markdown": "The old text."},
         {"id": "removed", "title": "Removed", "markdown": "Keep in history."},
-    ])["id"]
+    ], plan_id=waiting_draft(db))["id"]
     plan_docs.edit(db, pid, 1, "summary", 4, "old", "new")
     with db.tx() as c:
         c.execute("INSERT INTO plan_shares (plan_id, owner, doc_id, remote_rev, local_rev) VALUES (?,?,?,?,?)",
@@ -92,7 +93,7 @@ def test_relay_records_confirmed_actions_and_not_refusals(db, session, monkeypat
 
     boss, _ = session
     visual_offers.person_spoke(db, boss, "Make a planning doc.")
-    pid = plans.propose(db, boss, "# Design", sections=[{"title": "Summary", "markdown": "Text"}])["id"]
+    pid = plans.propose(db, boss, "# Design", sections=[{"title": "Summary", "markdown": "Text"}], plan_id=waiting_draft(db))["id"]
     with db.tx() as c:
         c.execute("INSERT INTO plan_shares (plan_id, owner, doc_id, remote_rev, local_rev) VALUES (?,?,?,?,?)",
                   (pid, "owner", "shared-doc", 5, 1))
@@ -144,13 +145,13 @@ def test_relay_updates_reach_the_live_reimport_not_an_older_retained_share(db, s
     boss, _ = session
     sections = [{"id": "body", "title": "Body", "markdown": "World"}]
     visual_offers.person_spoke(db, boss, "Make a planning doc.")
-    retained = plans.propose(db, boss, "# Design", sections=sections)["id"]
+    retained = plans.propose(db, boss, "# Design", sections=sections, plan_id=waiting_draft(db))["id"]
     db.delete_agent(boss.id)                                  # the session goes; its plan is retained
     again = Agent("boss2", boss.workspace_id, "supervisor", "claude", None, "interactive", "idle", "%2", None,
                   time.time(), headless=1)
     db.add_agent(again)
     visual_offers.person_spoke(db, again, "Make a planning doc.")
-    live = plans.propose(db, again, "# Design", sections=sections)["id"]
+    live = plans.propose(db, again, "# Design", sections=sections, plan_id=waiting_draft(db))["id"]
     with db.tx() as c:
         for pid in (retained, live):
             c.execute("INSERT INTO plan_shares (plan_id, owner, doc_id, remote_rev, local_rev) VALUES (?,?,?,?,?)",
@@ -185,7 +186,7 @@ def test_live_join_and_reconcile_archive_remote_freeze_and_reopen_without_sync(d
     boss, _ = session
     visual_offers.person_spoke(db, boss, "Make a planning doc.")
     pid = plans.propose(db, boss, REVISION["lede"], sections=[
-        {"id": "body", "title": "Body", "markdown": REVISION["body"]}])["id"]
+        {"id": "body", "title": "Body", "markdown": REVISION["body"]}], plan_id=waiting_draft(db))["id"]
     with db.tx() as c:
         c.execute("INSERT INTO plan_shares (plan_id, owner, doc_id, remote_rev, local_rev) VALUES (?,?,?,?,?)",
                   (pid, "owner", "doc1", 8, 1))

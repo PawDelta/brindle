@@ -19,6 +19,7 @@ from brindle.service.errors import ServiceError
 from test_plan_take import DOC, KEY, VIEW, Crash, board  # noqa: F401 - board is a fixture
 from test_plan_taken import approved_shared_plan, library, mine, ownership  # noqa: F401 - library is a fixture
 from test_plans import AUTH, PLAN, TOKEN, _shared, session  # noqa: F401 - session is a fixture
+from plan_drafts import waiting_draft
 
 CARDS = [{"id": "schema", "title": "Schema"}, {"id": "ui", "title": "UI"}]
 
@@ -34,7 +35,7 @@ def supervisor(db, boss, agent_id: str) -> Agent:
 def written_plan(db, root: Agent, *, build: bool = False) -> str:
     """A never-shared plan approved (and, with ``build``, building) in ``root``'s session."""
     visual_offers.person_spoke(db, root, "Make a planning doc.")
-    pid = plans.propose(db, root, PLAN, split=CARDS)["id"]
+    pid = plans.propose(db, root, PLAN, split=CARDS, plan_id=waiting_draft(db))["id"]
     plans.decide(db, pid, 1, True, approval=PERSON_IN_APP)
     if build:
         plans.build(db, pid, 1, approval=PERSON_IN_APP)

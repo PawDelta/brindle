@@ -10,6 +10,7 @@ import pytest
 from brindle import agents, autopilot, mcp_server, plans, sessions, tasks, visual_offers, visuals
 from brindle.db import PERSON_SENDER, Agent, Workspace
 from test_plans import PLAN, session  # noqa: F401 - fixture
+from plan_drafts import waiting_draft
 
 
 def _dest(db, tmp_path) -> Workspace:
@@ -49,7 +50,7 @@ def _asked(db, root) -> None:
 def test_requeue_after_handover_leaves_cancelled_plan_history_in_place(db, session, tmp_path, monkeypatch):
     boss, _ = session
     _asked(db, boss)
-    pid = plans.propose(db, boss, PLAN, split=[{"id": "schema", "title": "Schema", "test": "true"}])["id"]
+    pid = plans.propose(db, boss, PLAN, split=[{"id": "schema", "title": "Schema", "test": "true"}], plan_id=waiting_draft(db))["id"]
     asyncio.run(mcp_server.assign("developer", "schema", plan_worker=f"{pid}:schema"))
     [old] = db.list_tasks()
     plans.cancel(db, pid, 1, person=True)
@@ -76,7 +77,7 @@ def test_after_handover_the_new_supervisor_can_revise_the_plan(db, session, tmp_
     if declined:
         plans.answer_offer(db, "boss", plans.open_offer_id(db.get_autopilot("boss").plan_offer), False)
     _asked(db, boss)
-    pid = plans.propose(db, boss, PLAN)["id"]
+    pid = plans.propose(db, boss, PLAN, plan_id=waiting_draft(db))["id"]
     answer = db.get_autopilot("boss").plan_offer
     # Old plan mail predates plan_messages. Current mail has an explicit link,
     # even when its body does not name the plan.
@@ -117,11 +118,11 @@ def test_a_live_supervisor_takes_the_session_over_unless_both_have_an_open_plan(
         db, session, tmp_path, monkeypatch, their_plan):
     boss, _ = session
     _asked(db, boss)
-    pid = plans.propose(db, boss, PLAN)["id"]
+    pid = plans.propose(db, boss, PLAN, plan_id=waiting_draft(db))["id"]
     dest = _dest(db, tmp_path)
     there = _supervisor(db, dest, "there")
     _asked(db, there)
-    theirs = plans.propose(db, there, PLAN)["id"]
+    theirs = plans.propose(db, there, PLAN, plan_id=waiting_draft(db))["id"]
     if their_plan == "approved":
         with db.tx() as c:
             c.execute("UPDATE plans SET state='approved' WHERE id=?", (theirs,))

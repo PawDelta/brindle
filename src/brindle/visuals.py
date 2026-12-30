@@ -420,7 +420,7 @@ def publish(db: DB, caller: Agent | None, title: str, html: str, question: str |
         from brindle import intent
 
         root, _ = _session(db, caller)
-        grant = intent.grant_from_recent(db, root.id, kind, title=title) if caller.id == root.id else None
+        grant = intent.grant_from_recent(db, root.id, kind) if caller.id == root.id else None
         if grant is None:
             raise
     return _publish(*args, grant=grant)

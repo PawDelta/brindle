@@ -395,7 +395,7 @@ def _move_plans(c, old_root_id: str, new_root_id: str, *, plan_id: str | None = 
                   "OR offer=?)", (old_offer["offer"], new_root_id, plans.OFFER_OPEN + "%", plans.OFFER_ACCEPTED))
     for moved_id, _repo in moved:
         _move_plan(c, moved_id, old_root_id, new_root_id, repo_root=repo_root)
-    # The one revision a draft allows: the new supervisor writes it now.
+    # An unspent ask for a plan: the new supervisor writes it.
     if (plan_id is None or moves_draft) and c.execute(
             "UPDATE OR IGNORE visual_scoped_grants SET root_id=? WHERE root_id=? AND scope='plan'",
             (new_root_id, old_root_id)).rowcount:

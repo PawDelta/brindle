@@ -12,11 +12,12 @@ from brindle.daemon import holds, routes_read
 from brindle.daemon.app import build_app
 from brindle.db import DB
 from test_plans import AUTH, PLAN, TOKEN, messages, session, work  # noqa: F401 - session fixture
+from plan_drafts import waiting_draft
 
 
 def _plan_with_task(db, boss):
     visual_offers.person_spoke(db, boss, "Make a planning doc.")
-    pid = mcp_server.propose_plan(PLAN).split()[2]
+    pid = mcp_server.propose_plan(PLAN, plan_id=waiting_draft(db)).split()[2]
     asyncio.run(mcp_server.assign("developer", "build the preset schema", **work(db)))
     [task] = db.list_tasks(state="pending")
     return pid, task

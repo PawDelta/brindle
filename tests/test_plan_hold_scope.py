@@ -15,6 +15,7 @@ from brindle import mcp_server, plans, tasks, visual_offers
 from brindle.approval_sources import PERSON_IN_APP
 from brindle.daemon.app import build_app
 from test_plans import AUTH, ONE, PLAN, TOKEN, _shared, library, messages, session  # noqa: F401 - fixtures
+from plan_drafts import waiting_draft
 
 SPLIT = [{"id": "schema", "title": "Schema", "test": "uv run pytest tests/test_presets.py -q"}]
 HOTFIX = "fix the failing release build"
@@ -22,7 +23,7 @@ HOTFIX = "fix the failing release build"
 
 def _open_plan(db, boss) -> str:
     visual_offers.person_spoke(db, boss, "Make a planning doc.")
-    return mcp_server.propose_plan(PLAN, split=SPLIT).split()[2]
+    return mcp_server.propose_plan(PLAN, split=SPLIT, plan_id=waiting_draft(db)).split()[2]
 
 
 @pytest.mark.variant("unrelated work held behind an open plan: the owner's reported stall")

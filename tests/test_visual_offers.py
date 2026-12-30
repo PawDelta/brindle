@@ -5,12 +5,13 @@ from datetime import datetime, timezone
 import pytest
 from starlette.testclient import TestClient
 
-from brindle import agents, config, intent, mcp_server, visual_offers as offers, visuals
+from brindle import agents, config, intent, mcp_server, plans, visual_offers as offers, visuals
 from brindle.daemon.app import build_app
 from brindle.daemon.events import Feed
 from brindle.db import DB, Agent, Workspace
 from brindle.mcp_server import ToolError
 from brindle.service.errors import ServiceError
+from plan_drafts import waiting_draft
 
 
 def terminal_input(client, root):
@@ -182,7 +183,7 @@ def test_accept_and_explicit_ask_allow_one_publish(db, session):
         with pytest.raises(ServiceError):
             visuals.publish(db, worker, "Unrequested", "<p>no</p>")
         agents.handle_hook(db, boss.id, "prompt-submit", {"prompt": "Create a planning doc for this change"})
-        visuals.publish(db, worker, "Plan", "<p>plan</p>", kind="plan")
+        assert waiting_draft(db)      # the ask opened its plan
         assert client.patch("/v1/user-settings", json={"visuals_enabled": "off"}).status_code == 200
         assert any(e["kind"] == "visual.offers_setting" for e in feed.events())
 
@@ -281,7 +282,10 @@ def test_complete_request_intent(db, session, text, scope):
         with pytest.raises(ServiceError):
             visuals.publish(db, boss, "Unrequested", "<p>no</p>")
         return
-    visuals.publish(db, boss, "Requested", "<p>yes</p>", kind=scope)
+    if scope == "plan":
+        assert waiting_draft(db)      # the ask opened its plan, which is all it allows
+    else:
+        visuals.publish(db, boss, "Requested", "<p>yes</p>", kind=scope)
     with pytest.raises(ServiceError):
         visuals.publish(db, boss, "Again", "<p>no</p>", kind=scope)
 
@@ -456,7 +460,7 @@ def test_visual_ask_preserves_the_unspent_plan_ask(db, session, monkeypatch, cas
         monkeypatch.setattr(intent, "_ask", lambda prompt, budget: "1")
     offers.person_spoke(db, boss, text, typed=True)
     visuals.publish(db, boss, "Visual", "<p>Visual</p>", asked=None if case == "model" else text)
-    visuals.publish(db, boss, "Plan", "<p>Plan</p>", kind="plan")
+    plans.propose(db, boss, "# Plan\n\nOne page.", plan_id=waiting_draft(db))
     with pytest.raises(ServiceError) as refused:
         visuals.publish(db, boss, "Another visual", "<p>Visual</p>", asked=text)
     assert refused.value.code == "visual_request_required"
@@ -847,7 +851,7 @@ def test_plan_ask_is_not_spent_on_a_visual(db, session):
     with pytest.raises(ServiceError) as err:
         visuals.publish(db, boss, "Wrong", "<p>no</p>", asked=said)
     assert err.value.code == "plan_requested"
-    assert visuals.publish(db, boss, "Plan", "<p>yes</p>", kind="plan")["rev"] == 1
+    assert visuals.publish(db, boss, "Plan", "<p>yes</p>", kind="plan", visual_id=waiting_draft(db))["rev"] == 2
 
 
 @pytest.mark.variant("a bypass attempt: a worker or a plan can't spend the person's quote")

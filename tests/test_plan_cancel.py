@@ -11,6 +11,7 @@ from brindle import bus, mcp_server, plans, tasks, visual_offers
 from brindle.daemon.app import build_app
 from brindle.db import PERSON_SENDER
 from test_plans import AUTH, ONE, PLAN, TOKEN, _shared, work, messages, session, library  # noqa: F401 - fixtures
+from plan_drafts import waiting_draft
 
 
 @pytest.mark.parametrize("how", [
@@ -22,7 +23,7 @@ from test_plans import AUTH, ONE, PLAN, TOKEN, _shared, work, messages, session,
 def test_cancelled_plan_keeps_its_held_tasks_queued_and_names_them(how, db, session, monkeypatch):
     boss, started = session
     visual_offers.person_spoke(db, boss, "Make a planning doc.")
-    pid = mcp_server.propose_plan(PLAN).split()[2]
+    pid = mcp_server.propose_plan(PLAN, plan_id=waiting_draft(db)).split()[2]
     asyncio.run(mcp_server.assign("developer", "build the schema", branch="feat/schema", **work(db)))
     [held] = db.list_tasks(state="pending")
     assert started == [] and tasks.plan_holds(db, held)
@@ -57,7 +58,7 @@ def test_cancel_between_an_assign_queuing_and_its_reply_holds_that_task_too(db, 
     is held, not started, and the supervisor's message names it."""
     boss, started = session
     visual_offers.person_spoke(db, boss, "Make a planning doc.")
-    pid = mcp_server.propose_plan(PLAN).split()[2]
+    pid = mcp_server.propose_plan(PLAN, plan_id=waiting_draft(db)).split()[2]
     release = mcp_server._Request.answer
 
     def cancel_then_release(self):
@@ -75,7 +76,7 @@ def test_cancel_between_an_assign_queuing_and_its_reply_holds_that_task_too(db, 
 def test_start_now_starts_the_held_task_and_cancel_task_gives_up_the_other(db, session, monkeypatch):
     boss, started = session
     visual_offers.person_spoke(db, boss, "Make a planning doc.")
-    pid = mcp_server.propose_plan(PLAN).split()[2]
+    pid = mcp_server.propose_plan(PLAN, plan_id=waiting_draft(db)).split()[2]
     asyncio.run(mcp_server.assign("developer", "build the schema", **work(db)))
     asyncio.run(mcp_server.assign("developer", "build the UI", **work(db)))
     keep, drop = sorted(db.list_tasks(state="pending"), key=lambda t: t.created_at)
@@ -97,7 +98,7 @@ def test_start_now_starts_the_held_task_and_cancel_task_gives_up_the_other(db, s
 def test_shared_plan_cancels_without_its_review_and_is_unshared(review, refused, db, session, library, monkeypatch):
     boss, _ = session
     visual_offers.person_spoke(db, boss, "Make a planning doc.")
-    pid = mcp_server.propose_plan(PLAN).split()[2]
+    pid = mcp_server.propose_plan(PLAN, plan_id=waiting_draft(db)).split()[2]
     _shared(db, pid, review)
     if refused:
         with db.tx() as c:

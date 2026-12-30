@@ -8,6 +8,7 @@ from brindle import plan_ownership as po
 from brindle.approval_sources import PERSON_IN_APP
 from brindle.service.errors import ServiceError
 from test_plans import PLAN, _shared, git_session, session  # noqa: F401 - fixtures
+from plan_drafts import waiting_draft
 
 
 @pytest.fixture
@@ -17,7 +18,7 @@ def building(db, session):
     pid = mcp_server.propose_plan(PLAN, split=[
         {"id": "one", "title": "First", "test": "check one"},
         {"id": "two", "title": "Second", "test": "check two"},
-    ]).split()[2]
+    ], plan_id=waiting_draft(db)).split()[2]
     plans.decide(db, pid, 1, True, approval=PERSON_IN_APP, then_build=True)
     db.add_autopilot(boss.id, enabled=False)
     return pid
@@ -120,7 +121,7 @@ def test_progress_stays_the_running_builds_when_an_unbuilt_version_is_shipped(db
 def test_a_shipped_plan_never_built_takes_no_completion(db, git_session):
     boss = git_session[0]
     visual_offers.person_spoke(db, boss, "Make a planning doc.")
-    pid = mcp_server.propose_plan(PLAN, split=[{"id": "one", "title": "First", "test": "check one"}]).split()[2]
+    pid = mcp_server.propose_plan(PLAN, split=[{"id": "one", "title": "First", "test": "check one"}], plan_id=waiting_draft(db)).split()[2]
     plans.decide(db, pid, 1, True, approval=PERSON_IN_APP, then_build=False)
     po.ship(db, pid, "shipped")
     with pytest.raises(ServiceError) as refused:
@@ -248,7 +249,7 @@ def test_milestone_work_goes_to_the_new_plan_not_the_finished_one(db, building, 
     for task in db.list_tasks():
         db.update_task(task.id, state="merged")
     visual_offers.person_spoke(db, session[0], "Make another planning doc.")
-    newer = mcp_server.propose_plan(PLAN, split=[{"id": "one", "title": "First", "test": "check one"}]).split()[2]
+    newer = mcp_server.propose_plan(PLAN, split=[{"id": "one", "title": "First", "test": "check one"}], plan_id=waiting_draft(db)).split()[2]
     if queued_first:
         assign_card("new work")
     plans.decide(db, newer, 1, True, approval=PERSON_IN_APP, then_build=True)
@@ -279,7 +280,7 @@ def test_removed_worker_does_not_hold_a_finished_card(db, building, assign_card)
 def test_milestone_work_queued_before_building_shows_on_board(db, session, monkeypatch, paused):
     boss, _ = session
     visual_offers.person_spoke(db, boss, "Make a planning doc.")
-    pid = mcp_server.propose_plan(PLAN, split=[{"id": "one", "title": "First", "test": "check one"}]).split()[2]
+    pid = mcp_server.propose_plan(PLAN, split=[{"id": "one", "title": "First", "test": "check one"}], plan_id=waiting_draft(db)).split()[2]
     db.add_autopilot(boss.id, enabled=False)
     db.set_milestones(boss.id, [("First", "check one", None)])
     monkeypatch.setattr(tasks, "start_in_background", lambda task_id: None)
@@ -368,7 +369,7 @@ def test_a_mark_made_before_sharing_comes_off_with_the_librarys_answer(db, sessi
     """The Library never had the mark, so its answer records no move back."""
     boss, _ = session
     visual_offers.person_spoke(db, boss, "Make a planning doc.")
-    pid = plans.propose(db, boss, PLAN)["id"]
+    pid = plans.propose(db, boss, PLAN, plan_id=waiting_draft(db))["id"]
     plans.decide(db, pid, 1, True, approval=PERSON_IN_APP)
     po.ship(db, pid, "shipped")
     _shared(db, pid, {"rev": 1, "reviewers": [], "sign_offs": []})

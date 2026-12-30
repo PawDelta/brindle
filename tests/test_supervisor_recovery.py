@@ -4,6 +4,7 @@ from brindle import mcp_server, plan_progress, plans, visual_offers
 from brindle.approval_sources import PERSON_IN_APP
 from brindle.supervisor_recovery import complete_plan_card
 from test_plans import PLAN, git_session, session  # noqa: F401 - fixtures
+from plan_drafts import waiting_draft
 
 
 def test_direct_plan_card(db, git_session):
@@ -15,7 +16,7 @@ def test_direct_plan_card(db, git_session):
     visual_offers.person_spoke(db, boss, "Make a planning doc.")
     pid = mcp_server.propose_plan(PLAN, split=[
         {"id": "schema", "title": "Schema", "test": "python -m pytest tests/test_schema.py"},
-    ]).split()[2]
+    ], plan_id=waiting_draft(db)).split()[2]
     plans.decide(db, pid, 1, True, approval=PERSON_IN_APP, then_build=True)
     summary = "Added the presets schema."
     complete_plan_card(pid, "schema", 1, summary)

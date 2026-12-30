@@ -16,6 +16,7 @@ from brindle.pro import auth, credentials, shared_docs, shared_reader
 from pro_fixtures import backend, fixed_identity, pro_env, signing_key  # noqa: F401 - fixtures
 from test_plans import AUTH, TOKEN, session  # noqa: F401 - fixture
 from test_shared_plan_docs import BASE, DESIGN, DOC, TEAM, parts  # noqa: F401 - fixture
+from plan_drafts import waiting_draft
 
 
 @pytest.mark.variant("server calls for sharing a plan with the channel and Library open")
@@ -191,7 +192,7 @@ def test_first_share_pulls_and_sends_before_invalidating_the_library(parts, back
 def test_plan_dto_looks_up_the_draft_once_when_no_replica_exists(db, session):
     boss, _ = session
     visual_offers.person_spoke(db, boss, "Make a planning doc.")
-    plan = plans.propose(db, boss, "# Cloud workers", [])
+    plan = plans.propose(db, boss, "# Cloud workers", [], plan_id=waiting_draft(db))
     statements = []
     db.conn.set_trace_callback(statements.append)
     try:

@@ -5,15 +5,14 @@ types, and grants a planning doc or a visual then. A wording it misses can
 start classification in the background. If publication needs a grant,
 :func:`grant_from_recent` uses that answer or runs the check on demand. The
 model reads the latest typed messages since the session's previous plan or
-visual (and any still undecided, see ``visual_offers``) and names the message that asked. That message grants one publication
+visual and names the message that asked. That message grants one publication
 and is spent by it.
 
-Only the person's own words reach the model: the messages the app watched
-them key in (``visual_person_words``) and, however it was reported, a message
-of theirs that ``visual_offers`` left undecided between a new plan and a change
-to one; never an agent's text or a pasted brindle delivery. A cancel revokes
-the matching grant and discards earlier candidate words. A picked message
-that negates the artifact grants nothing. A person message that comes in while the call is out (``visual_offers.take_turn``)
+Only the person's own typed words reach the model: the messages the app
+watched them key in (``visual_person_words``), never an agent's text or a
+pasted brindle delivery. A cancel revokes the matching grant and discards
+earlier candidate words. A picked message that negates the artifact grants nothing. A
+person message that comes in while the call is out (``visual_offers.take_turn``)
 voids its answer. A failed, late or unparseable answer refuses with an error
 distinct from a negative answer. The input and publishing processes share
 answers and in-flight checks for the same messages and artifact kind.
@@ -66,15 +65,6 @@ For a planning doc, only an ask for a new one counts. "Make the plan for the sea
 only names what the plan is for. A message that goes on to say what the plan should be like, contain or do \
 ("make the plan for billing shorter", "make the plan for signup cover errors", "make the plan on the board \
 public") changes a plan that already exists, and does not count. Nor does an ask to share or build one."""
-# The verbs that ask for a plan to be written, and where an undecided message (visual_offers.UNDECIDED)
-# names its plan.
-PLAN_VERBS = r"make|prepare|write|draft|create|put together|draw up|generate"
-_UNDECIDED_PLAN = re.compile(r"\b(?:" + PLAN_VERBS + r")\s+(?:(?:me|us)\s+)?(?:up\s+)?(?:the|our|my)\s+(?P<topic>(?:\w+\s+){0,2}?)"
-                             r"plan(?:ning)?(?:\s+doc(?:ument)?)?\b(?:\s+(?:for|about|on)\s+(?P<clause>[^.!?]*))?", re.I)
-# Words that say nothing about which plan is meant.
-_NO_SUBJECT = frozenset("a an and the this that it its my our your for about on of to in at by with from as is are be or "
-                        "i me we us you can could would please now first then make prepare new plan plans planning doc "
-                        "docs document feature".split())
 WHAT = {"plan": "a planning doc (a written plan) to be made", "visual": "a visual (a diagram, chart, mockup or "
         "other rendered page) to be shown"}
 PROMPT = """These are the latest messages a person typed to the AI supervisor running their coding session, \
@@ -311,55 +301,9 @@ def recent_words(c, root: str):
 
     since = c.execute("SELECT MAX(created_at) FROM visuals WHERE root_id=?", (root,)).fetchone()[0] or 0
     return c.execute(
-        "SELECT id, words, source FROM visual_person_words WHERE root_id=? AND staged=0 AND words!='' "
-        # An undecided message is deleted once used, so a later publication doesn't end it.
-        "AND (source=? OR (source IS NULL AND created_at>?)) AND created_at>? ORDER BY id DESC LIMIT ?",
-        (root, visual_offers.UNDECIDED, since, time.time() - visual_offers.FOLD, RECENT)).fetchall()[::-1]
-
-
-def _subject_words(text: str) -> list[str]:
-    return [w for w in re.findall(r"\w{2,}", text.casefold()) if w not in _NO_SUBJECT]
-
-
-def names_subject(words: str, title: str) -> bool:
-    """Whether a plan's title names the subject of an undecided message, in any form of its words ("migration",
-    "migrating"). Any word before "plan" and the first after for/about/on are the subject. A later word may be
-    the rest of it ("for user authentication") or the change asked for ("for billing shorter"), so a title
-    without the subject's first words has to be made up wholly of words the message said."""
-    titled = _subject_words(title)
-
-    def among(word: str, said: list[str]) -> bool:
-        return any(word == w or len(os.path.commonprefix((word, w))) >= max(4, min(len(word), len(w)) - 2) for w in said)
-
-    for ask in _UNDECIDED_PLAN.finditer(words):
-        topic, clause = _subject_words(ask["topic"]), _subject_words(ask["clause"] or "")
-        if any(among(w, topic + clause[:1]) for w in titled) or (titled and all(among(w, topic + clause) for w in titled)):
-            return True
-    return False
-
-
-def settle_undecided(c, root: str, title: str) -> None:
-    """A plan titled ``title`` was written: every undecided message naming its subject is answered."""
-    from brindle import visual_offers
-
-    for row in c.execute("SELECT id, words FROM visual_person_words WHERE root_id=? AND source=?",
-                         (root, visual_offers.UNDECIDED)).fetchall():
-        if names_subject(row["words"], title):
-            c.execute("DELETE FROM visual_person_words WHERE id=?", (row["id"],))
-
-
-def settle_for_clear_ask(c, root: str, text: str) -> None:
-    """A clear plan ask answers what was left undecided before it: all of it when it names no subject
-    ("Create a new plan"), else only what names the same one."""
-    from brindle import visual_offers
-
-    named = re.search(r"\b(?:a|an|another|my|our|the)\s+(?P<topic>(?:\w+\s+){0,2}?)plan(?:ning)?(?:\s+doc(?:ument)?)?\b"
-                      r"(?:\s+(?:for|about|on)\s+(?P<clause>[^.!?]*))?", text, re.I)
-    subject = " ".join(_subject_words(f"{named['topic']} {named['clause'] or ''}")) if named else ""
-    if subject:
-        settle_undecided(c, root, subject)
-    else:
-        c.execute("DELETE FROM visual_person_words WHERE root_id=? AND source=?", (root, visual_offers.UNDECIDED))
+        "SELECT id, words FROM visual_person_words WHERE root_id=? AND staged=0 AND words!='' AND source IS NULL "
+        "AND created_at>? AND created_at>? ORDER BY id DESC LIMIT ?",
+        (root, since, time.time() - visual_offers.FOLD, RECENT)).fetchall()[::-1]
 
 
 def prefetch(turn: Turn, messages: list[str], kinds: list[str]) -> list[Future[int | None]]:
@@ -407,15 +351,11 @@ def _current_turn(c, root: str) -> int | None:
     return row[0] if row else None
 
 
-def grant_from_recent(db: DB, root: str, kind: str, *, title: str = "",
-                      ask: Ask | None = None) -> Callable[[Any], None] | None:
+def grant_from_recent(db: DB, root: str, kind: str, *, ask: Ask | None = None) -> Callable[[Any], None] | None:
     """Look for an ask the regexes missed in the person's latest typed messages, since the session's
     previous plan or visual. The call runs outside any transaction. Returns None, or what grants this one
     publication from the message the model found: the publisher runs it in the publishing transaction, so a
-    publication that fails leaves the message unspent and no permission behind.
-
-    A message that also fits a change to a plan the session has (``visual_offers.UNDECIDED``) backs only
-    a plan whose ``title`` names its subject: the model can misread it, and that must not let any plan in."""
+    publication that fails leaves the message unspent and no permission behind."""
     from brindle import visual_offers
 
     if kind not in WHAT:
@@ -424,8 +364,7 @@ def grant_from_recent(db: DB, root: str, kind: str, *, title: str = "",
     # both missing from the call and a newer turn, so the answer is refused.
     with db.snapshot() as c:
         turn = read_turn(c, db.path, root)
-        rows = [r for r in recent_words(c, root) if r["source"] != visual_offers.UNDECIDED
-                or (kind == "plan" and names_subject(r["words"], title))]
+        rows = recent_words(c, root)
     try:
         index = pick([r["words"] for r in rows], kind, turn=turn, ask=ask)
     except Unavailable as exc:
@@ -438,7 +377,6 @@ def grant_from_recent(db: DB, root: str, kind: str, *, title: str = "",
                            503) from exc
     if index is None or _current_turn(db.conn, root) != turn.number:
         return None
-    undecided = rows[index]["source"] == visual_offers.UNDECIDED
     row_id = rows[index]["id"]
 
     def grant(c) -> None:
@@ -448,10 +386,7 @@ def grant_from_recent(db: DB, root: str, kind: str, *, title: str = "",
             raise ServiceError("visual_request_required", "the person's messages changed while they were "
                                "checked: publish again", 403)
         visual_offers._grant(c, root, kind)
-        if undecided:       # spent now: untied from its grant later, it would pass for typed words that name no subject
-            settle_undecided(c, root, title)
-        else:
-            # Tied to the grant, the message is spent with it: it grants no second plan.
-            c.execute("UPDATE visual_person_words SET source=? WHERE id=?", (f"grant:{kind}", row_id))
+        # Tied to the grant, the message is spent with it: it grants no second plan.
+        c.execute("UPDATE visual_person_words SET source=? WHERE id=?", (f"grant:{kind}", row_id))
 
     return grant
