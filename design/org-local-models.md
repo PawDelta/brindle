@@ -1,8 +1,10 @@
 # Org policy for local models: brindle's runtime and members' own servers
 
 Status: design, with engine stubs and failing (strict xfail) tests. Contract:
-[`org-local-models.contract.json`](org-local-models.contract.json), run by
-`tests/test_org_local_models.py::test_contract`.
+[`org-local-models.contract.json`](org-local-models.contract.json). It is the
+only copy of the policy cases: `tests/test_org_local_models.py` runs each
+once (`test_contract_classify`, `test_contract`, `test_contract_website_edit`,
+and the older-engine rows), and each row's `why` names the bug it catches.
 
 ## Context
 
@@ -73,14 +75,21 @@ model name.
 
 ### The decision
 
-`Access.allows_native(kind, model, file_id=None)` (stub) is the one test every
-path asks:
+`Access.allows_native(profile, kind, model, file_id=None)` (stub) is the one
+test every native path asks:
 
 ```
-kind_allowed(allowed_providers, kind)
+not error
+and kind_allowed(allowed_providers, kind)
 and local_model_allowed(allowed_models, kind, model, file_id)
-and (allowed_profiles test, as today)
+and (allowed_profiles is None or (profile and _listed(profile, allowed_profiles, repo_root)))
 ```
+
+The profile test is the one `allows_profile` and `check_assign` apply today,
+moved inside so no path can forget it. A path with no profile (the report,
+Settings lists of raw server models) passes `None`, which a profile list
+refuses. `Access.allows_profile(profile, "native", model)` becomes a call to
+`allows_native` with the kind and file id resolved from that profile.
 
 `kind_allowed(allowed, kind)`: `allowed is None`, or `kind in allowed`, or
 `"native" in allowed`, or (`kind == "local-server"` and `"ollama" in allowed`).
@@ -103,10 +112,15 @@ Nothing else; an unknown kind is refused.
   update brindle to get them. `test_only_new_slugs_refuse_native_on_a_provider_only_check`
   pins this for the new engine too: any path that still asks the provider-only
   `refusal("native")` keeps refusing.
-- Website migration: when an admin flips one local switch on a list that has
-  `native`, the website replaces `native` with the three slugs and removes the
-  one switched off. It never writes `native` alongside a new slug that is
-  switched off, since `native` would allow it again.
+- Website migration, on edit only (a stored list is never rewritten unasked):
+  when an admin flips any provider switch on a list with a legacy alias, the
+  website first expands both aliases (`native` → `brindle-local`,
+  `local-server`, `hosted-api`; `ollama` → `local-server`), then applies the
+  switch, and stores neither alias again. Expanding `ollama` matters as much
+  as `native`: a kept `ollama` would still grant own servers after the admin
+  turned them off. The result decides the switched kind as the switch says
+  and every other kind as before; `website_edits` in the contract has the
+  examples and `test_contract_website_edit` checks both properties.
 
 ### Model ids admins allow
 
@@ -118,12 +132,11 @@ Nothing else; an unknown kind is refused.
 - brindle local, the person's own GGUF (`model == "custom-gguf"`): allowed by
   `custom-gguf` (any file of the person's own) or by its file id,
   `gguf-<sha256 of the file>` (69 characters, fits the website's model-id
-  pattern, no `:` so the website doesn't infer `ollama`). `runtime.model_file_id`
-  (stub) reads the id only from the verified-digest record setup keeps
-  (`runtime._matches`'s cache); a policy check never hashes a multi-gigabyte
-  file. An id not yet known is unknown and never matches a `gguf-` grant
-  (deny by default). `selection()`'s `brindle-<hash>` alias is not used: it
-  includes the file's path and stat, so it changes with every copy.
+  pattern, no `:` so the website doesn't infer `ollama`). An id not yet known
+  is unknown and never matches a `gguf-` grant (deny by default).
+  `selection()`'s `brindle-<hash>` alias is not used: it includes the file's
+  path and stat, so it changes with every copy. How the id comes to be known
+  is below.
 - own server: by the name the server reports (`qwen3-coder:30b` from Ollama,
   `qwen/qwen3-coder-30b` from LM Studio), exactly. No tag defaulting
   (`:latest`) and no normalisation across servers. No model → refused.
@@ -133,6 +146,36 @@ Nothing else; an unknown kind is refused.
   allows a server that serves a model of that name. The kind switch is the
   gate; a name is the server's claim.
 - hosted API: `model_allowed` exactly as today.
+
+### Identifying the person's own GGUF
+
+Today a custom GGUF is explicitly unverified: brindle has no digest for it,
+and `runtime._matches` only records a match against a digest it already
+knows (the pinned catalog files). Setup and download (`local_setup` lines
+491-547) authorize before doing anything, so an id can't come from setup:
+under a `gguf-`-only grant, setup would be refused before it could learn it.
+So identifying is a step of its own:
+
+- `runtime.register_model_file(path, progress)` (stub) hashes the file and
+  writes `{path, fingerprint, sha256}` (the `_fingerprint` of `lstat`: device,
+  inode, mode, size, mtime, ctime) to a private record under the runtime
+  folder, through a temp file in that folder. It reads the file only, so it
+  needs no grant: identifying a file allows nothing. Settings starts it as a
+  cancellable background job, like a download, when the person chooses a
+  GGUF (`local_runtime_model_path`), and shows the id for the person to give
+  their admin.
+- `runtime.model_file_id(path)` (stub) returns `gguf-<sha256>` only while the
+  record's path and fingerprint match the file now; any change (replaced in
+  place, touched, moved) gives None until it is identified again.
+- Binding to the launch: `runtime.Selection` gains `file_id`, filled by
+  `selection()` from `model_file_id`. The existing `expected` comparisons
+  (`start_llama`, `local_setup`'s `recheck`, `_launch_policy` in
+  `launch_guard`) then refuse a launch whose file changed after the policy
+  check, and `_launch_policy` passes `choice.file_id` to `allows_native`.
+- Tests: `test_registered_gguf_is_named_by_its_digest_until_the_file_changes`
+  (an unidentified file has no id, the registered one has its digest, a
+  rewrite invalidates it); the contract's "one own GGUF by its id" rows cover
+  the decision for a known id, another id and no id.
 
 ### The available_models report
 
@@ -148,7 +191,7 @@ Nothing else; an unknown kind is refused.
 ```
 
 - `brindle-local`: catalog models whose files are verified (`runtime.model_path`
-  not None), sorted, then the own GGUF's file id if setup has recorded it.
+  not None), sorted, then the own GGUF's `model_file_id` if it has been identified.
   Reported only where `runtime.supported()`.
 - `local-server`: the union of model ids from Ollama on 11434 and every saved
   server (`local_models.saved_servers`), sorted, through the same id filter
@@ -165,15 +208,29 @@ engines.
 
 ## Engine paths that must apply the guard
 
-Each must ask `Access.allows_native` with the kind from the profile, and stop
-asking `refusal("native")` / `allows_profile(..., "native", ...)` alone:
+Each must ask `Access.allows_native` with the profile, the kind and (for
+`custom-gguf`) the file id, and stop asking `refusal("native")`,
+`allows_run("native", ...)`, `model_allowed(...)` on the raw name or
+`allows_profile(..., "native", ...)` alone. Any of those left in place breaks
+the new switches: a provider-only check refuses a worker admitted on a
+`local-server`-only list, and a raw model-name check refuses `custom-gguf`
+admitted by a `gguf-` grant.
+
+The kind is always classified from the **effective endpoint**: the profile as
+it will launch (`agents._profile_for`, then `runner.endpoint_for(profile)`),
+not the profile's name or a recorded pick. That includes launching onto a
+llama-server that is already running: `start_llama` returns early when the
+server is present, without running `launch_guard`, so the runner's admission
+check below is the one that covers reuse.
 
 | Path | Where | Kind |
 |---|---|---|
-| assign / handoff admission | `ProPolicy.check_assign` (`AssignInfo.kind`, from `policy._profile_fields`) | from the profile |
+| assign / handoff admission | `ProPolicy.check_assign` (`AssignInfo.kind` and `file_id`, from `policy._profile_fields`, which also returns the profile's `api` and `base_url`) | from the profile |
+| native runner admission | `runner._run_native` → `agents._check_launch_model` (`agents.py:2876`): for provider `native`, its model and provider checks become `allows_native` on `endpoint_for(profile)` | from the effective endpoint; covers a reused server |
+| routing policy | `service.routing.RoutingPolicy.policy_refusal` (and `refusal`, which calls it): its `acc.refusal(provider)` and `acc.allows_run` checks become `allows_native` when provider is `native`, kind from the profile's frozen fields (a native supervisor's recorded route is judged on those, as today) | from the profile |
 | profile check shared by pickers | `Access.allows_profile` → `allows_native` when provider is `native` | from the profile |
-| runtime setup and download | `local_models._allowed` (`start_setup`, `start_download`, `turn_on_routing` via `_offered`) | `brindle-local`, with `model_file_id` for `custom-gguf` |
-| launch admission | `serve._launch_policy` (in `start_llama`'s `launch_guard`) | `brindle-local` |
+| runtime setup and download | `local_models._allowed` (`start_setup`, `start_download`, `turn_on_routing` via `_offered`) and `local_setup`'s `recheck` | `brindle-local`, with `Selection.file_id` for `custom-gguf` |
+| launch admission | `serve._launch_policy` (in `start_llama`'s `launch_guard`), with `choice.file_id` | `brindle-local` |
 | own server save | `local_models.save_model` | from the saved base_url (`local-server`, or `brindle-local` if it is a reserved port) |
 | worker picker and Settings lists | `worker_models.allowed` / `offered` (RUNTIME, LOCAL, KEY picks), `runtime_status`, `runtime_models`, `saved_models` | from each pick's profile |
 | routing availability | `worker_models.ready` and the size routing that falls back (`local_fallback`): a refused kind is never a fallback target | from the profile |

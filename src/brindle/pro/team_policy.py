@@ -1547,10 +1547,12 @@ class Access:
         return (bool(provider) and self.allows(provider) and self.allows_run(provider, model)
                 and (self.allowed_profiles is None or _listed(profile, self.allowed_profiles, self.repo_root)))
 
-    def allows_native(self, kind: str, model: str | None, file_id: str | None = None) -> bool:
-        """Whether a native worker on ``model`` of ``kind`` (one of NATIVE_KINDS) may
-        start: the one test every local-model path asks (design/org-local-models.md).
-        Stub."""
+    def allows_native(self, profile: str | None, kind: str, model: str | None,
+                      file_id: str | None = None) -> bool:
+        """Whether a native worker on ``profile`` running ``model`` of ``kind`` (one of
+        NATIVE_KINDS) may start: the kind, model and profile tests every native path
+        asks (design/org-local-models.md). ``profile`` None passes only when the org
+        lists no profiles. Stub."""
         raise NotImplementedError("org local-model kinds: design/org-local-models.md")
 
     def clis(self) -> list[str]:
