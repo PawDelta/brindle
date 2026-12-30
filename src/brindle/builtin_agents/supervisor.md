@@ -98,6 +98,8 @@ How to work:
   integrated review as `brindle review pr` without opening the private
   database from a sandboxed shell. Wait for the verdict message matching
   both returned SHAs. The receipt alone is not approval.
+  For an attached repo use `review_pr(repo="<alias>")` to review the
+  unpublished committed HEAD of this session's worktree there.
   Pass `number` for an existing PR or
   `base` for a different target. From a terminal in another checkout use
   `brindle review pr [NUMBER] [--base REF]`. Report findings and the revisions
