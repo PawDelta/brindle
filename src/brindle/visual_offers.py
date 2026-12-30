@@ -403,6 +403,16 @@ def person_spoke(db: DB, agent: Agent, text: str, *, expires_at: float | None = 
     message_at = said_at if said_at is not None else submitted_at
     if message_at is None:
         message_at = time.time()
+    words = None
+    if not fold_only and (typed or (cli_prompt and not carries_delivery)):
+        if expires_at is not None and time.time() >= expires_at:
+            raise ServiceError("stale", "this input observation expired", 409)
+        started = time.monotonic() if expires_at is not None else 0.0
+        words = model_choice.prepare_person_words(text, message_at)
+        if expires_at is not None:
+            # The identity probe runs outside the write lock. Count time
+            # spent waiting for the transaction against the input deadline.
+            expires_at += time.monotonic() - started
     scope = request_intent(text) if visual_input_enabled else None
     closed_prompts = []
     prefetch = None
@@ -458,7 +468,7 @@ def person_spoke(db: DB, agent: Agent, text: str, *, expires_at: float | None = 
             c.execute("UPDATE visual_person_words SET source='pasted' WHERE root_id=? "
                       "AND staged=1 AND words='' AND created_at<=?", (root.id, message_at))
         if own_words and not fold_only:
-            model_choice.note_person_words(c, root.id, text, message_at)
+            model_choice.note_person_words(c, root.id, words)
         if cancelled:
             c.execute("DELETE FROM visual_person_words WHERE root_id=? AND words=?", (root.id, _words(text)))
         if not visual_input_enabled:

@@ -18,11 +18,14 @@ import re
 import subprocess
 import time
 import uuid
+from contextlib import nullcontext
+from functools import cache, partial
 from pathlib import Path
 
 from brindle import bus, spawn
 from brindle.db import Agent, DB, Workspace
 from brindle.pro.orgkey import GIT_TIMEOUT, normalize_remote
+from brindle.redact import REDACTED
 
 # An intent event announces (or replaces) what a session will change and makes
 # it live; a pause event marks that session's intent paused.
@@ -40,19 +43,27 @@ CLASH = "clash"
 # A coordinator event records one of its actions, a wake or an undo
 # (brindle.coordinator); no projection reads it.
 COORDINATOR = "coordinator"
+# An answer event keeps a need_user question with the person's answer; no
+# projection reads it (related_answers does, for answer_reuse). Not a decision:
+# it binds no worker's brief and is never shared to the Library.
+ANSWER = "answer"
 
 
 def repo_key(repo_root: str | Path, *, budget: float = GIT_TIMEOUT) -> str:
     """``host/owner/repo`` of the origin remote, else the repo's absolute path."""
+    return (known_repo_key(repo_root, budget=budget) if budget > 0 else None) or str(Path(repo_root).resolve())
+
+
+def known_repo_key(repo_root: str | Path, *, budget: float = GIT_TIMEOUT) -> str | None:
+    """:func:`repo_key`, but None when git couldn't say whether there is a remote."""
     root = str(Path(repo_root).resolve())
-    if budget <= 0:
-        return root
     try:
         r = spawn.read(["git", "-C", root, "config", "--get", "remote.origin.url"], timeout=budget)
-        url = r.stdout if r.returncode == 0 else ""
     except (OSError, subprocess.SubprocessError):
-        url = ""
-    return normalize_remote(url) or root
+        return None
+    if r.returncode not in (0, 1):    # 1: no such setting
+        return None
+    return normalize_remote(r.stdout if r.returncode == 0 else "") or root
 
 
 def repo_key_from_config(root: Path, entries: str) -> str:
@@ -635,6 +646,243 @@ def replay_chunks(db: DB, task_id: str) -> str:
         found = kb._chunks_where(db, row["repo_key"], "c.id = ?", [item_id]) if row else []
         hits += [h for h in found if kb.content_hash(h["text"]) == digest]
     return _chunks_block(hits)[0]
+
+
+# -- the person's answers ---------------------------------------------------------
+
+ANSWER_CHARS = 10_000    # a question or an answer longer than this is cut, and so never reused
+# How alike two questions' words are (cosine) for the model to be asked
+# whether they are the same question. Low: it only decides what is read.
+RELATED = 0.3
+# Questions whose answer could let an agent destroy something, reach outside
+# this machine or touch security. Wide on purpose: a false match only asks.
+_PERSON_ONLY = re.compile(r"""\b(?:
+    delet|remov|drop(?:ped|ping)?\b|wip(?:e|ing)|eras|purg|destr[ou]|overwrit|discard|truncat|reset|revert|forc(?:e|ing)|prun|
+    uninstall|clean(?:ing)?[ -]?up|get(?:ting)?\ rid|kill|abandon|roll(?:ing)?[ -]?back|irrevers|rm\b|
+    push|publish|post(?:s|ed|ing)?\b|send|sent\b|e-?mail|announc|merg|deploy|releas|ship|shar(?:e|ing)|upload|submit|
+    (?:open|creat|clos|rais)\w*\ (?:\w+\ ){0,2}(?:prs?\b|pull\ request|issue)|invit|pay(?:s|ing|ment|ments)?\b|buy|purchas|spend|charg|refund|billing|subscri|prod(?:uction)?\b|public|
+    secret|passw|passphrase|credential|rotat|(?:api|auth|bearer|refresh|github)[ -]token|(?:api|ssh|signing|private|access)[ -]key|log[ -]?in\b|sign(?:ing)?[ -]?in\b|
+    permission|access|authori[sz]|authent|oauth|grant|allow|approv|bypass|disabl|sandbox|secur|certificate|encrypt|
+    sudo|admin|expos|vulnerab|firewall|
+    # Leave given or asked for outside a question: "Say if you still want me to", an option "go ahead".
+    ok(?:ay)?\ (?:to|if|with|for)\b|if\ you\ (?:\w+\ )?(?:want|like)\ me\ to\b|(?<!\w\ )(?:go\ ahead|proceed)\b
+)""", re.I | re.X)
+# The questions that ask for a preference or a fact. Any other form ("Is it ...?", "Should I ...?",
+# "Format it?") can ask leave in more ways than could be listed, so it isn't one.
+_CHOICE = re.compile(r"\W*(?:(?:at|by|for|from|in|on|to|under|with)\s+)?(?:which|what|where|how)\b"
+                     r"(?!\s+(?:about|if)\b)", re.I)
+# ... unless a yes-or-no question comes with it, with or without its question mark: a clause that
+# starts with one of these verbs ("Which is full, and should I format it?").
+_VERB_FIRST = (r"\s*(?:(?:and|or|so|then|also|now|still|maybe|perhaps|please)\s+)*"
+               r"(?:should|shall|may|might|must|can|could|will|would|am|is|are|was|were|do|does|did|have|has)(?:n['’]t)?\b")
+_CLAUSE = r"(?:[^\w\s'’]|\b(?:and|or|so|then)\b)"
+_YES_NO_TOO = re.compile(_CLAUSE + _VERB_FIRST, re.I)
+# Outside a question a clause can start so and ask nothing ("SQLite: is one file"), unless its subject follows.
+_YES_NO = re.compile(rf"^\W*{_VERB_FIRST}|{_CLAUSE}{_VERB_FIRST}\s+(?:I|we|you|it|this|that|they)\b"
+                     r"|\b(?:want|like)\s+me\s+to\b", re.I)
+# Words that give leave, wherever they stand in an answer and whatever the question looked like: no
+# Which, What, Where or How is answered so. Wide on purpose, as above; "sure" and "fine" only where a
+# clause starts, since "SQLite is fine" is a preference.
+_ASSENT = re.compile(r"""\b(?:yes|yep|yeah|yup|ok(?:ay)?|go[\s-]+ahead|do\s+(?:it|so|that)|please\s+do|approv\w*|
+    confirm\w*|proceed|permission|feel\s+free|you\s+(?:can|may))\b
+    |(?:^|\n|[^\w\s'"‘’“”]|\b(?:and|but|so|then|also|just|say|well|oh|that['’]s)\b)\s*(?:sure|fine)\b""", re.I | re.X)
+# A label named, not leave given: "the Yes option", "the 'OK' button".
+_LABEL = re.compile(r"""\bthe\s+["'‘“]?\w+["'’”]?\s+(?:option|label|button)\b""", re.I)
+
+
+def is_choice(question: str) -> bool:
+    """Whether ``question`` clearly asks only for a preference or a fact: it
+    opens with, and has no other question than, Which, What, Where or How, and
+    names nothing destructive, outward-facing or security-related. No earlier
+    answer settles any other."""
+    for n, sentence in enumerate(re.split(r"(?<=[.?!])\s+|\n+", question.strip())):
+        if n == 0 or "?" in sentence:
+            if not _CHOICE.match(sentence) or _YES_NO_TOO.search(sentence):
+                return False
+        elif _YES_NO.search(sentence):
+            return False
+    return not _PERSON_ONLY.search(question)
+
+
+def kept_text(text: str) -> tuple[str, bool]:
+    """What is kept of a question or an answer, secrets redacted, and whether
+    that is all of it: hidden text and the like is left out (kb._safe_text),
+    and so is what is past ANSWER_CHARS. What is missing could be what limits
+    the rest ("only for the demo")."""
+    from brindle import kb
+
+    # Redacted before it is cut: a cut can take off the prefix a secret is known by.
+    safe = kb._safe_text(text) or ""
+    whole = bool(safe) and len(safe) <= ANSWER_CHARS and not any(reason for _, reason in kb.scan_document(text))
+    return safe[:ANSWER_CHARS], whole
+
+
+def account_principal() -> str | None:
+    """The brindle account signed in now, as ``org/subject``; ``""`` when
+    nobody is (signed out, or never signed in); None when it can't be told (the
+    store can't be read, what it holds doesn't verify, or the sign-in changed
+    while it was read), which matches no answer. Read from the store itself:
+    another process may have signed in since a cached read."""
+    from brindle import keystore
+    from brindle.pro import auth, credentials, license
+
+    generation = auth.signin_generation_or_none()
+    try:
+        with keystore.uncached_reading():
+            creds = credentials.default_store().load() or {}
+        if not (creds.get("entitlement") or creds.get("refresh_token")):
+            account = ""
+        else:
+            # An entitlement awaiting renewal still says whose sign-in this is.
+            ent = license.verify(creds.get("entitlement") or "", issuer=auth.base_url(creds.get("base_url")),
+                                 grace=license.MAX_GRACE)
+            account = f"{ent.org_id}/{ent.sub}" if ent.sub else None
+    except Exception:  # noqa: BLE001 - unknown is not signed out
+        return None
+    return account if generation is not None and auth.signin_generation_or_none() == generation else None
+
+
+def signin_now() -> list | None:
+    """The sign-in now, as ``[generation, account]``: kept with a question, so
+    that account_since can say whether the sign-in was replaced after it."""
+    from brindle.pro import auth
+
+    generation, account = auth.signin_generation_or_none(), account_principal()
+    return None if generation is None or account is None else [generation, account]
+
+
+def account_since(then: list | None) -> str | None:
+    """The account that has been signed in ever since ``then`` (signin_now),
+    or None when it can't be told that nothing replaced that sign-in."""
+    return then[1] if then and then == signin_now() else None
+
+
+def remember_answer(db: DB, repo_key: str | None, question: str, answer: str, *, session: str | None = None,
+                    choice: bool = False, whole: bool = False, airgap: bool = True,
+                    replied_as: str | None = ..., said_at: float | None = None) -> None:
+    """Keep the person's ``answer`` to ``question`` for ``repo_key``, secrets
+    redacted. None: the repo couldn't be told when it was asked, and what git
+    says of that checkout later is no evidence of it, so the answer is never
+    reused and counts as newer than any repo's older one.
+    ``airgap`` defaults to True, keeping the answer out of all judging unless the
+    asker's air gap was known to be off throughout.
+    ``choice``: the asker declared it only a preference or a fact;
+    any other answer, or one that says yes, may be leave for one action, so it
+    is never reused. Nor is one not kept whole (kept_text), which still
+    replaces an older one.
+    The delivery
+    opts in with ``whole=True`` when the text represents all of the answer.
+    It is kept as the account signed in now (account_principal). ``replied_as``:
+    the account known to have given it, where that was earlier or brindle didn't
+    see it given; None, or a different one now, leaves it unknown whose it is.
+    ``said_at``: when they gave it, where it is kept later: the newest answer is
+    the one they gave last, not the one acknowledged last."""
+    from brindle import attachments, signin_pause
+
+    whole = whole and not attachments.has_reference(answer)
+    if not whole:
+        answer = ""
+    (asked, all_asked), (said, all_said) = kept_text(question), kept_text(answer)
+    if asked:
+        owner = signin_pause.recorded_identity(session) if session else None
+        account = account_principal()
+        if replied_as is not ... and replied_as != account:
+            account = None
+        if _ASSENT.search(_LABEL.sub("", answer)) or (owner is None and signin_pause._read_state() is None):
+            choice = False    # leave for an action, or whose it is can't be told
+        # The answer is kept in the same step that settles its question.
+        with (nullcontext(db.conn) if db.conn.in_transaction else db.tx()) as c:
+            _write(c, repo_key or "", ANSWER, {"question": asked, "answer": said, "whole": whole and all_asked and all_said,
+                                               "choice": choice, "owner": owner,
+                                               "account": account, "airgap": airgap},
+                   session=session, ts=said_at)
+
+
+def related_answers(db: DB, repo_key: str, question: str) -> list[dict]:
+    """The person's answers, in any repo, to questions worded like ``question``:
+    newest first, as ``{question, answer, ts, here, repo, usable,
+    earlier}``. ``here``: given in ``repo_key``. Only the newest answer to one
+    same question in one repo counts; ``earlier`` has the different ones it
+    replaced there. One that may be leave for an action, isn't known to be
+    whole, or whose session is on record as someone else's by now isn't
+    ``usable``: it can only replace an older answer. Those given under an identity are left
+    out unless that identity is verified to be the one signed in now.
+
+    Only the answers of the brindle account signed in now (or, signed out,
+    those given signed out) are returned; none when that account can't be told.
+    One whose account or repo isn't known could be this person's newer answer, so it is
+    left out and leaves every older one not ``usable``. So is one unless its air
+    gap was known to be off. Hiding that history also prevents establishing a
+    consistent preference across repos."""
+    from brindle import attachments, company_identity, identity_lock, inbox_related, signin_pause
+
+    def terms(text: str) -> tuple[set[str], set[str]]:
+        # The first line asks; the context below it differs from session to session.
+        return inbox_related._terms(text), inbox_related._terms(text.strip().partition("\n")[0])
+
+    def alike(a: set[str], b: set[str]) -> float:
+        shared = len(a & b)
+        return shared / (len(a) * len(b)) ** 0.5 if shared >= 2 else 0.0
+
+    if (account := account_principal()) is None:
+        return []
+    superseded = False
+    hidden = False
+    asked, words = terms(question), question.split()
+    locked = cache(partial(identity_lock.locked_owner, fresh=True))
+    records_readable = signin_pause._read_state() is not None
+    found: dict[tuple, dict] = {}
+    for row in db.conn.execute("SELECT repo_key, payload, session, ts FROM kb_events WHERE kind = ?"
+                               " ORDER BY ts DESC, rowid DESC", (ANSWER,)):
+        past = json.loads(row["payload"])
+        same = past["question"].split()
+        if same != words and max(map(alike, asked, terms(past["question"]))) < RELATED:
+            continue
+        # None: it couldn't be told, or the row is from before it was noted.
+        if past.get("account") != account:
+            superseded = superseded or past.get("account") is None
+            continue
+        # Whose it was when it was given decides: the session's record can have been given to
+        # whoever signed in next (signin_pause.adopt), or forgotten with the session.
+        owner, recorded = past["owner"], row["session"] and signin_pause.recorded_identity(row["session"])
+        if locked(owner or recorded):
+            continue
+        # "": it couldn't be told. An earlier build kept such a row under its checkout's path, marked.
+        repo = "" if past.get("unresolved") else row["repo_key"]
+        # In its own repo too: an air gap that has since been lifted doesn't publish what was said under it.
+        if not repo or past.get("airgap") is not False:
+            hidden = superseded = True
+            continue
+        has_reference = attachments.has_reference(past["answer"])
+        said = "" if has_reference else past["answer"]
+        if newer := found.get((repo, *same)):
+            if said not in (newer["answer"], *newer["earlier"]):
+                newer["earlier"].append(said)
+            continue
+        found[(repo, *same)] = {
+            "question": past["question"], "answer": said, "ts": row["ts"],
+            "here": repo == repo_key, "repo": repo, "earlier": [],
+            # Rows from before "whole" was noted may have been cut. A masked secret is part of the answer
+            # that is gone, whether masked here or before it got here (DB.enqueue).
+            "usable": (not superseded and past["choice"] and past.get("whole") is True and not has_reference
+                       and REDACTED not in past["answer"]
+                       and is_choice(past["question"]) and records_readable
+                       and (not recorded or company_identity.matches(owner, recorded)))}
+    if hidden:
+        # Even a newer answer may have varied. It can only hold where it was given.
+        for answer in found.values():
+            if not answer["here"]:
+                answer["usable"] = False
+    return list(found.values())
+
+
+def answer_line(a: dict) -> str:
+    """One of related_answers, its words quoted so none reads as brindle's own."""
+    def q(text: str) -> str:
+        return json.dumps(text, ensure_ascii=False)
+
+    return (f"- {time.strftime('%Y-%m-%d', time.localtime(a['ts']))}{'' if a['here'] else ', in another repo'}: "
+            f"asked {q(a['question'])}, they answered {q(a['answer'])}")
 
 
 def export_markdown(db: DB, repo_key: str) -> str:

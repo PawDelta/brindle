@@ -22,7 +22,7 @@ import threading
 import time
 import uuid
 from collections.abc import Callable
-from contextlib import AbstractContextManager, ExitStack, contextmanager, suppress
+from contextlib import AbstractContextManager, ExitStack, contextmanager, nullcontext, suppress
 from contextvars import ContextVar, copy_context
 from dataclasses import dataclass, field, fields, replace
 from datetime import datetime
@@ -30,7 +30,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 from brindle import bus, cloud_credential, company_identity, company_login, debuglog, git, keystore, knowledge, pane_auth, providers, secrets, tmux, upgrade, workspaces
-from brindle import airgap, config, engineering, filelock, model_catalog, model_names, profiles, redact, session_switch
+from brindle import airgap, coding_tools, config, engineering, filelock, model_catalog, model_names, profiles, redact, session_switch
 from brindle import spawn as processes   # this module's own spawn() starts an agent
 from brindle.assembler import DECISIONS, DOCUMENT_CHUNKS, OTHER_SESSIONS, TASK_AND_RULES, Block, assemble
 from brindle.config import RepoConfig
@@ -1933,8 +1933,10 @@ def supervisor_choice(repo_root: str):
         if why:
             return why
         with _launch_step("profile_supervisor_routing_health_s"):
+            ws = Workspace("preflight", repo_root, "preflight", "root", "", None, repo_root, None, "", 0.0)
             health = provider_health.check(p.provider, model=effective_profile_model(p, repo_root) or None,
-                                           profile=name, repo_root=repo_root, env=p.env, auth=p.auth, installed=False)
+                                           profile=name, repo_root=repo_root, env=p.env, auth=p.auth, installed=False,
+                                           credential=lambda: launch_credential(name, p.provider, ws))
         return None if health.ok else health.reason
 
     pinned = bool(cfg.routing_locked.get("supervisor"))
@@ -2364,12 +2366,14 @@ def _open_window(db: DB, agent: Agent, ws: Workspace, name: str, argv: list[str]
     previous_window, previous_server = agent.tmux_window, agent.tmux_server
     review = agent.mode == "review"
     previous_startup = db.mark(agent.id, _REVIEW_STARTUP_FAILURE) if review else None
+    previous_credentials = db.mark(agent.id, _CREDENTIAL_LAUNCH)
     stage = "pane registration"
     try:
         env, credentials, allow, deny, org_env = _window_environment(agent, ws, m)
         agent_env, enforce = _agent_env_policy(ws)
-        # The pane's scrub and its report read the session's names from one ask.
+        # The credential record, the pane's scrub and its report read the session's environment from one ask.
         with secrets.org_key(org_env), tmux.inherited_names_once():
+            _record_credential_launch(db, agent, ws, m)     # before the CLI can run and fail
             target = tmux.new_window(ws.tmux_session, name, ws.path, argv, env,
                                      tag=(AGENT_TAG, agent.id),
                                      keep=credentials,
@@ -2383,6 +2387,8 @@ def _open_window(db: DB, agent: Agent, ws: Workspace, name: str, argv: list[str]
                 db.set_mark(agent.id, _REVIEW_STARTUP_FAILURE, _review_startup_record(target, server))
             _record_env_drops(agent, ws, env, credentials, allow, deny, agent_env, enforce)
         agent.__dict__.pop("_pane_environment", None)
+        agent.__dict__.pop("_stored_launch_keys", None)
+        agent.__dict__.pop("_launch_guarded", None)
         agent.__dict__.pop("_switch_pane_environment", None)
         # The pane id only means anything on the server that issued it (a
         # resumed agent may come back on a different one), so record both.
@@ -2420,8 +2426,10 @@ def _open_window(db: DB, agent: Agent, ws: Workspace, name: str, argv: list[str]
             tmux.open_gate(gate)
     except Exception:
         if target is None:
+            db.set_mark(agent.id, _CREDENTIAL_LAUNCH, previous_credentials)
             raise
         if gate and stage == "pane registration" and tmux.discard_gated_launch(target):
+            db.set_mark(agent.id, _CREDENTIAL_LAUNCH, previous_credentials)
             agent.__dict__.pop("_opening_pane", None)
             if review:
                 db.set_mark(agent.id, _REVIEW_STARTUP_FAILURE, previous_startup)
@@ -2532,6 +2540,7 @@ def _window_environment(agent: Agent, ws: Workspace, m=_UNREAD):
                if k in credentials and k not in no_stored}
     stored = keystore.pane_keys(credentials - no_stored, {**env, **org_env}) if keystore.prompts_allowed() else {}
     env = {**stored, **carried, **env, **org_env}
+    agent._stored_launch_keys, agent._launch_guarded = stored, guarded
     # The proxy and certificate settings the daemon read from the person's login
     # shell (it starts without them), only where the pane wouldn't have one anyway.
     # Claude Code's client key is kept past the scrub; `deny` still takes it out.
@@ -2560,6 +2569,107 @@ def _effective_window_env(agent: Agent, ws: Workspace, m=_UNREAD) -> dict[str, s
                                    deny=secrets.pane_deny(deny, env), agent_env=agent_env,
                                    enforce=enforce)
     return {k: v for k, v in {**inherited, **env}.items() if k not in unset}
+
+
+_CREDENTIAL_LAUNCH = "credential-launch"
+
+
+def launched_credential_route(db: DB, agent: Agent) -> str | None:
+    launch = db.mark(agent.id, _CREDENTIAL_LAUNCH)
+    return json.loads(launch)[0] if launch else None
+
+
+def _effective_credential(db: DB | None, agent: Agent, profile, env: dict[str, str]) -> tuple[dict[str, str], bool]:
+    """What ``agent``'s CLI signs in with under its effective pane ``env``: the
+    credential variables it uses, fingerprinted, and whether it falls back to
+    the CLI's own login."""
+    from brindle import cloud_login, provider_health
+
+    provider = agent.provider
+    names, cli_login = (), False
+    cloud = provider in ("claude", "opencode") and cloud_login.provider_from_env(env)
+    identity = tuple(sorted(cloud_login.IDENTITY_ENV)) if cloud else ()
+    if provider == "claude" and cloud:
+        names = identity
+    elif provider == "claude" and not providers.claude_org_managed():
+        names = tuple(name for name in ("ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_API_KEY", "CLAUDE_CODE_OAUTH_TOKEN")
+                      if env.get(name))[:1]
+        cli_login = not names
+    elif provider == "codex":
+        candidates = ("CODEX_API_KEY",) if agent.headless else pane_auth.API_KEYS[provider]
+        names = tuple(name for name in candidates if env.get(name))[:1]
+        if names and not agent.headless and providers.codex_chatgpt_login(env):
+            names = ()
+        cli_login = not names
+    elif provider == "antigravity" and providers.agy_uses_gemini_key():
+        names = ("GEMINI_API_KEY",)
+    elif provider == "antigravity":
+        cli_login = True
+    elif provider == "opencode":
+        names = (*secrets.OPENCODE_CREDENTIALS, profile.api_key_env, *identity)
+        cli_login = not cloud
+    elif provider == "native":
+        from brindle.native import supervisor
+
+        fields = supervisor._recorded(db, agent) if db is not None else None
+        key = fields.get("api_key_env") if fields is not None else profile.api_key_env
+        names = (key,) if key else ()
+    elif spec := next((s for s in coding_tools.SPECS if s.name == provider), None):
+        # ``env`` is already the pane's, scrubbed to the tool's chosen way of signing in.
+        cloud_names = sorted(cloud_login.IDENTITY_ENV) if spec.terms and "cloud" in spec.terms.allowed_auth else ()
+        names = (*spec.auth_env, *spec.personal_keys, profile.api_key_env, *cloud_names)
+        cli_login = not spec.auth_env     # a tool that takes no key signs in itself
+    return {name: provider_health.key_fingerprint(env[name]) for name in names if env.get(name)}, cli_login
+
+
+def _record_credential_launch(db: DB, agent: Agent, ws: Workspace, m) -> None:
+    from brindle import provider_health
+
+    profile = getattr(agent, "_launch_guarded", _UNREAD)
+    if profile is _UNREAD:
+        profile = _guarded_profile(agent, ws)
+    if profile is None:
+        db.set_mark(agent.id, _CREDENTIAL_LAUNCH, None)
+        return
+    env = _effective_window_env(agent, ws, m)
+    keys, cli_login = _effective_credential(db, agent, profile, env)
+    stored = getattr(agent, "_stored_launch_keys", {})
+    stored_keys = {name: found for name, found in keys.items()
+                   if name in stored and env.get(name) == stored[name]}
+    home = provider_health.credential_home(agent.provider, env, agent.config_home)
+    login_home = home if cli_login and profile.auth not in ("api_key", "cloud") else None
+    base = provider_health.credential_route(agent.provider, profile.env, profile.auth, agent.config_home)
+    route = provider_health.credential_route(agent.provider, profile.env, profile.auth, agent.config_home, keys, home)
+    db.set_mark(agent.id, _CREDENTIAL_LAUNCH, json.dumps([route, stored_keys, login_home, base]))
+
+
+def sign_in_environment(agent: Agent, ws: Workspace) -> dict[str, str]:
+    """The whole environment ``agent``'s pane would have if it launched now."""
+    from brindle import provider_homes
+
+    with (provider_homes.using(agent.provider, agent.config_home) if agent.config_home is not None
+          else nullcontext()), reading_launch_environment(join=True):
+        return _effective_window_env(agent, ws)
+
+
+def launch_credential(profile_name: str, provider: str, ws: Workspace, *, agent: Agent | None = None,
+                      parent_id: str | None = None, role: str | None = None,
+                      config_home: str | None = None) -> tuple[dict[str, str], str | None, dict[str, str], str]:
+    """The profile env and auth, credential (fingerprints) and CLI home a
+    launch of ``profile_name`` would resolve, for routing's check of a refused
+    one. ``parent_id``: who
+    would start it (their session's stored credentials); ``role``: the agent
+    doing the task. ``agent``: the launch candidate itself, over both."""
+    from brindle import provider_health
+
+    who = agent or Agent("preflight", ws.id, profile_name, provider, parent_id, "assign", "starting", "",
+                         None, time.time(), agent=role, config_home=config_home)
+    profile = _guarded_profile(who, ws)
+    if profile is None:
+        raise AgentError(f"no profile {profile_name!r}")
+    env = sign_in_environment(who, ws)
+    return (profile.env, profile.auth, _effective_credential(None, who, profile, env)[0],
+            provider_health.credential_home(provider, env, who.config_home))
 
 
 def _switch_billing_environment(agent: Agent, ws: Workspace, m, *, pin: bool = False) -> dict[str, str]:
@@ -3104,8 +3214,12 @@ def credentials_session(agent: Agent) -> str | None:
 
 
 def consent_identity(db: DB, repo: str, profile: str, provider: str, session: str | None) -> dict[str, str]:
-    """The environment a consent's launch signs in with, rebuilt from what
-    its action names: ``repo``, ``profile``, and ``session`` (a recorded root
+    """The environment a consent's launch signs in with (consent_launch)."""
+    return launch_identity(*consent_launch(db, repo, profile, provider, session))[0]
+
+
+def consent_launch(db: DB, repo: str, profile: str, provider: str, session: str | None) -> tuple[Agent, Workspace]:
+    """The launch a consent is for, rebuilt from what its action names: ``repo``, ``profile``, and ``session`` (a recorded root
     session whose stored credentials it gets; ``repo`` is its own repo or one
     attached to it, as a worker's launch there would be)."""
     from brindle import repos
@@ -3123,9 +3237,8 @@ def consent_identity(db: DB, repo: str, profile: str, provider: str, session: st
         if target is None:
             raise AgentError(f"no session {session!r} in {repo}")
         ws, parent = repos.target_workspace(db, session, target), root.id
-    who = Agent("", ws.id, profile, provider, parent, "assign" if parent else "interactive", "starting", "",
-                None, 0.0)
-    return launch_identity(who, ws)[0]
+    return Agent("", ws.id, profile, provider, parent, "assign" if parent else "interactive", "starting", "",
+                 None, 0.0), ws
 
 
 class _SharedChecks:
@@ -5366,11 +5479,12 @@ def send_message(db: DB, to_id: str, body: str, sender_id: str | None = None,
                  reported_at: float | None = None,
                  receipt: Callable[[str], None] | None = None,
                  dispatch: Callable[[], AbstractContextManager] | None = None,
-                 typed: bool = False) -> str:
+                 typed: bool = False, answer_complete: bool = False) -> str:
     """Deliver now if the agent is idle; otherwise queue until it is.
     Returns ``"delivered"`` or ``"queued"``. ``person`` marks a message from
     the person running brindle, which is always pushed. ``typed``: the app
-    watched them key in all of it (see visual_offers.person_spoke). ``reported_at``: the
+    watched them key in all of it (see visual_offers.person_spoke).
+    ``answer_complete``: the body is their entire input for native answer capture. ``reported_at``: the
     message is worker ``sender_id``'s report, or carries it, made then; a
     drawn lead credits its answer to that worker (db.enqueue). ``receipt``
     (a person's or a remote teammate's message only): told ``"sent"`` in the same transaction as the
@@ -5388,9 +5502,11 @@ def send_message(db: DB, to_id: str, body: str, sender_id: str | None = None,
 
         # One transaction: the runner can claim the message as soon as it is
         # visible, and a send that fails grants nothing.
+        words = model_choice.prepare_person_words(body, time.time())
         with db.tx() as c:
-            model_choice.note_person_words(c, db.live_recipient_tx(c, agent.id), body, time.time())
-            return send_message(db, agent.id, body, person=True, fold_visuals=fold_visuals)
+            model_choice.note_person_words(c, db.live_recipient_tx(c, agent.id), words)
+            return send_message(db, agent.id, body, person=True, fold_visuals=fold_visuals,
+                                answer_complete=answer_complete)
     if person:
         _note_person_message(db, agent, body, fold_visuals=fold_visuals, typed=typed)
     elif sender_id and sender_id != agent.id and agent.mode == "interactive" and agent.parent_id is None:
@@ -5422,13 +5538,14 @@ def send_message(db: DB, to_id: str, body: str, sender_id: str | None = None,
                          condensed=agent.mode == "interactive" and not person
                          and agent.provider != "shell", person=person, fold_visuals=fold_visuals,
                          reported_at=reported_at, receipt=receipt if person or remote else None,
+                         answer_complete=person and answer_complete,
                          **({"dispatch": dispatch} if dispatch is not None else {}))
 
 
 def send_answer(db: DB, root_id: str, text: str, *workers: str | None, fold_visuals: bool = True,
                 typed: bool = False) -> str:
     """Queue the session's and its asking workers' copies together before dispatch."""
-    from brindle import antigravity, identity_lock
+    from brindle import antigravity, identity_lock, model_choice
     from brindle.service.errors import ServiceError
 
     root_id = db.live_recipient(root_id)
@@ -5447,12 +5564,11 @@ def send_answer(db: DB, root_id: str, text: str, *workers: str | None, fold_visu
     identity_lock.ensure(root)
     _ensure_message_recipient(db, root)
     _note_person_message(db, root, text, fold_visuals=fold_visuals, typed=typed)
+    words = model_choice.prepare_person_words(text, time.time()) if _typed_to_native(db, root, typed) else None
     queued = []
     with db.tx() as c:
-        if _typed_to_native(db, root, typed):
-            from brindle import model_choice
-
-            model_choice.note_person_words(c, db.live_recipient_tx(c, root.id), text, time.time())
+        if words is not None:
+            model_choice.note_person_words(c, db.live_recipient_tx(c, root.id), words)
         for recipient in [root, *recipients]:
             body = antigravity.format_delivered_message(text) if recipient.provider == "antigravity" else text
             message_id = db.enqueue(recipient.id, body, PERSON_SENDER,
@@ -5590,7 +5706,8 @@ def _send_message(db: DB, agent: Agent, body: str, sender_id: str | None,
                   condensed: bool = False, notice: bool = False, person: bool = False,
                   fold_visuals: bool = True, reported_at: float | None = None,
                   receipt: Callable[[str], None] | None = None,
-                  dispatch: Callable[[], AbstractContextManager] | None = None) -> str:
+                  dispatch: Callable[[], AbstractContextManager] | None = None,
+                  answer_complete: bool = False) -> str:
     if _remote_to_shell(agent, sender_id):
         raise RemoteShellDelivery("Team chat cannot deliver messages to a shell.")
     _ensure_message_recipient(db, agent)
@@ -5612,7 +5729,7 @@ def _send_message(db: DB, agent: Agent, body: str, sender_id: str | None,
         # supervisor reads ``fold_visuals`` back when it claims the message.
         with _receipted(db, receipt, dispatch):
             db.enqueue(agent.id, text, sender_id, reported_at=reported_at,
-                       fold_visuals=fold_visuals or not person)
+                       fold_visuals=fold_visuals or not person, answer_complete=answer_complete)
         return "delivered" if agent.status == "idle" and not db.queue_held(agent.id) else "queued"
     if not provider.uses_hooks and not _between_supervisors(db, agent):
         def pasting() -> Callable[[], None]:
@@ -7750,7 +7867,7 @@ def default_review_profile(cfg: RepoConfig, worker: Agent | None, db: DB | None 
         weight = worker.weight
     pick, _ = learning.choose_why(db, cfg, repo_root, task, candidates=candidates,
                                   default=candidates[0], files=list(files) or None,
-                                  weight=weight)
+                                  weight=weight, **({"agent_id": worker.id} if worker else {}))
     return pick or candidates[0]
 
 
@@ -7990,7 +8107,8 @@ def _review_choice(db: DB, ws: Workspace, profile: str | None,
         if name in errors:
             return str(errors[name])
         try:
-            _reviewer_can_run(name, ws, cfg, **({"launch": launches[name]} if name in launches else {}))
+            _reviewer_can_run(name, ws, cfg, **({"launch": launches[name]} if name in launches else {}),
+                              **({"parent_id": parent_id} if parent_id else {}))
         except AgentError as e:
             errors[name] = e
             return str(e)
@@ -8030,11 +8148,13 @@ def _review_choice(db: DB, ws: Workspace, profile: str | None,
     return name, " ".join(notes) or None
 
 
-def _reviewer_can_run(name: str, ws: Workspace, cfg: RepoConfig, *, launch: ReviewLaunch | None = None) -> None:
+def _reviewer_can_run(name: str, ws: Workspace, cfg: RepoConfig, *, launch: ReviewLaunch | None = None,
+                      parent_id: str | None = None) -> None:
     """Raises ``AgentError`` if reviewer profile ``name`` doesn't exist, its
     provider can't run an agent here (with the profile's own environment),
     can't take work now (``provider_health``: limited, refused, ...) or
     policy refuses it."""
+    from brindle import provider_homes
     from brindle.profiles import ProfileError, compose
 
     if cfg.routing_rules and name in cfg.routing_rules.get("reviewer", {}).get("avoid", []):
@@ -8050,7 +8170,9 @@ def _reviewer_can_run(name: str, ws: Workspace, cfg: RepoConfig, *, launch: Revi
 
     if why := memory_problem(chosen):
         raise AgentError(f"reviewer profile {name!r} can't run: {why}")
-    if why := unusable(chosen.provider, chosen.env):
+    with (provider_homes.using(chosen.provider, launch.config_home) if launch else nullcontext()):
+        why = unusable(chosen.provider, chosen.env)
+    if why:
         raise AgentError(
             f"reviewer profile {name!r} can't run: {why}. "
             "Fix that, or set review_profile (or pass profile) to a different reviewer"
@@ -8060,9 +8182,15 @@ def _reviewer_can_run(name: str, ws: Workspace, cfg: RepoConfig, *, launch: Revi
     from brindle.autopilot import effective_profile_model
 
     model = launch.model if launch else effective_profile_model(chosen, ws.repo_root) or None
+    candidate = Agent("preflight", ws.id, name, chosen.provider, None, "review", "starting", "", None,
+                      time.time(), task="code review", agent="reviewer",
+                      config_home=launch.config_home if launch else None)
+    reviewing = replace(candidate, parent_id=parent_id)     # its session's stored credentials
     health = provider_health.check(chosen.provider, model=model,
                                    profile=name,
-                                   repo_root=ws.repo_root, env=chosen.env, auth=chosen.auth, installed=False)
+                                   repo_root=ws.repo_root, env=chosen.env, auth=chosen.auth, installed=False,
+                                   config_home=candidate.config_home,
+                                   credential=lambda: launch_credential(name, chosen.provider, ws, agent=reviewing))
     if not health.ok:
         from brindle import limit_report
 
@@ -8070,12 +8198,7 @@ def _reviewer_can_run(name: str, ws: Workspace, cfg: RepoConfig, *, launch: Revi
         if health.state in (provider_health.CLOSING, provider_health.LIMITED, provider_health.RATE_LIMITED):
             raise _ReviewerQuotaError(message)
         raise AgentError(message)
-    candidate = Agent("preflight", ws.id, name, chosen.provider, None, "review", "starting", "", None,
-                      time.time(), task="code review", agent="reviewer",
-                      config_home=launch.config_home if launch else None)
     if cfg.skip_unrunnable and chosen.provider in ("codex", "antigravity"):
-        from brindle import provider_homes
-
         if launch is None:
             candidate.config_home = provider_homes.decide(chosen.provider)
         with provider_homes.using(chosen.provider, candidate.config_home), reading_launch_environment():
@@ -10357,18 +10480,50 @@ def _note_health(record, provider: str | None, *args, **kwargs) -> None:
         log.exception("brindle: couldn't record provider health")
 
 
+def _keep_off_failed_route(db: DB, agent: Agent, is_auth: bool, upstream: str | None = None) -> None:
+    """``agent`` stopped on refused credentials or a refused model: routing
+    skips that route for a while, so its supervisor's next assignment goes
+    elsewhere. The CLI's own status can still say it is signed in.
+    ``upstream``: which of OpenCode's providers refused, if known. Never fails
+    the hook."""
+    from brindle import limit_report, model_access, provider_health
+
+    ws = db.get_workspace(agent.workspace_id)
+    try:
+        if is_auth:
+            if launch := db.mark(agent.id, _CREDENTIAL_LAUNCH):
+                # A mark with no ``base`` was written before launches recorded their credential.
+                route, stored_keys, login_home, *base = json.loads(launch)
+                provider_health.record_credentials_refused(agent.provider, route=route, base=next(iter(base), None),
+                                                           stored_keys=stored_keys, login_home=login_home,
+                                                           upstream=upstream)
+                return
+            profile = limit_report._agent_route_profile(agent, ws)
+            if profile is not None:
+                provider_health.record_credentials_refused(agent.provider, env=profile.env, auth=profile.auth,
+                                                           config_home=agent.config_home, upstream=upstream)
+            return
+        # As a launch that failed on its model is recorded: by what it launched with.
+        launched = db.conn.execute("SELECT fingerprint FROM launch_health WHERE agent_id=?", (agent.id,)).fetchone()
+        if ws is not None and launched is not None:
+            model_access.refuse(agent.profile, model_access.LAUNCH_MODEL, repo_root=ws.repo_root,
+                                fp=launched["fingerprint"])
+    except Exception:  # noqa: BLE001 - routing only loses a hint
+        log.exception("brindle: couldn't record %s's refused route", agent.id)
+
+
 # In a "stop" payload brindle builds itself (antigravity.end_turn): the person
 # cancelled the turn, so its end is no evidence of a provider call.
 TURN_ABORTED = "brindle_turn_aborted"
 
 
-def turn_succeeded(db: DB, agent: Agent) -> None:
+def turn_succeeded(db: DB, agent: Agent, upstream: str | None = None) -> None:
     """``agent``'s turn ended without a provider error: a run of provider
     errors (provider_health's erroring) is broken, and a limit recorded on
     its route before the turn began is lifted (``quota.note_success``).
     ``agent`` is its row as the turn ended, before the turn end changes it.
     Every provider's turn-end path calls this, including ones that skip the
-    Stop hook."""
+    Stop hook. ``upstream``: which of OpenCode's providers it ran on, if known."""
     from brindle import provider_health, quota
 
     _note_health(provider_health.record_success, agent.provider)
@@ -10376,15 +10531,25 @@ def turn_succeeded(db: DB, agent: Agent) -> None:
         # When the turn began isn't known: it proves nothing about a limit.
         return
     try:
-        if not quota.recorded_limit(agent.provider):
+        limited = quota.recorded_limit(agent.provider)
+        # A supervisor can still run on a login that new agents are refused with.
+        refused = bool(agent.parent_id) and provider_health.credentials_refused(agent.provider)
+        if not limited and not refused:
             return
         from brindle import limit_report
 
         ws = db.get_workspace(agent.workspace_id)
         repo_root = ws.repo_root if ws else None
         profile = limit_report._agent_route_profile(agent, ws)
+        route = launched_credential_route(db, agent) if refused else None
+        if refused and (route or profile is not None):
+            provider_health.credentials_worked(agent.provider, began_at=agent.status_since, route=route,
+                                               env=profile.env if profile else None, auth=profile.auth if profile else None,
+                                               config_home=agent.config_home, upstream=upstream)
         if profile is None:
             return  # An unreadable profile proves nothing about a recorded route.
+        if not limited:
+            return
         # status_since: when it last went into "processing", no earlier than
         # the turn began (a permission prompt in between moves it later, past
         # the model calls that resumed the turn).
@@ -10597,7 +10762,9 @@ def _handle_hook(db: DB, agent_id: str, event: str, payload: dict) -> dict | Non
                 active_ping.note_supervisor_prompt(db, agent)
             from brindle import autopilot as pilot
 
-            pilot.user_spoke(db, agent)
+            # A prompt carrying brindle's delivery isn't all the person's words.
+            pilot.user_spoke(db, agent, prompt,
+                             complete=not carries_delivery and isinstance(payload.get("prompt"), str))
             from brindle import visual_offers
 
             # A prompt carrying brindle's delivery isn't all the person's words: it answers no visual.
@@ -10853,6 +11020,8 @@ def _handle_hook(db: DB, agent_id: str, event: str, payload: dict) -> dict | Non
         elif not is_auth and not is_model:
             _note_health(provider_health.record_error, agent.provider)
         if is_auth or is_model:
+            # Before anyone hears of the failure: whoever assigns next must see the route out.
+            _keep_off_failed_route(db, agent, is_auth, payload.get("upstream"))
             if is_auth:
                 from brindle import limit_report
 
@@ -10894,10 +11063,11 @@ def _handle_hook(db: DB, agent_id: str, event: str, payload: dict) -> dict | Non
                         db.enqueue(agent.parent_id, msg, "brindle")
                     except Exception:
                         pass
-            root_id = pilot.root_of(db, agent_id)
-            if db.get_autopilot(root_id):
+            # A worker's or reviewer's failure is its supervisor's to handle: only
+            # the session's own agent failing stops the session.
+            if pilot.root_of(db, agent_id) == agent_id and db.get_autopilot(agent_id):
                 what = "Credentials need" if is_auth else "The model needs"
-                pilot.need_user(db, root_id, f"{what} attention for agent {agent_id}: {err_desc}")
+                pilot.need_user(db, agent_id, f"{what} attention for agent {agent_id}: {err_desc}")
         else:
             db.set_status(agent_id, "idle")
             db.clear_permission_requests(agent_id)

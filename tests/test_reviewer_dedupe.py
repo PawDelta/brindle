@@ -10,7 +10,6 @@ import time
 from pathlib import Path
 
 import pytest
-import typer
 
 from conftest import sh
 from brindle import agents, cli, gates, launch_health, mcp_server, pipeline, tmux, visual_offers, workspaces
@@ -164,7 +163,7 @@ def test_second_request_for_the_same_commit_reuses_the_running_reviewer(db, ws, 
     visual_offers.person_spoke(db, boss, "Use reviewer-codex", typed=True)
 
     def ask(profile):
-        asyncio.run(mcp_server.request_review(ws.id, profile=profile, asked=profile and f"Use {profile}"))
+        asyncio.run(mcp_server.request_review(ws.id, profile=profile))
 
     def request(profile=None, abandon=False):
         before = len(queued)
@@ -175,8 +174,14 @@ def test_second_request_for_the_same_commit_reuses_the_running_reviewer(db, ws, 
             ask(profile)
             before += 1
             assert len(queued) == before + 1
-            with pytest.raises(typer.Exit):   # its claim is gone, so the agent's model needs asking for again
+            def stale_check(*args, **kwargs):
+                pytest.fail("the superseded review request ran checks")
+
+            with monkeypatch.context() as patch:
+                patch.setattr(gates, "check_summary", stale_check)
+                started_count = len(started)
                 run_helper(ws, stale)
+                assert len(started) == started_count
             assert agents._review_requested(ws.id, profile, queued[-1][-1])
         for argv in queued[before:]:
             cancellations = []

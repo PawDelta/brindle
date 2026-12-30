@@ -13,7 +13,7 @@ it("opens the originating session from the question's context links", () => {
     review: () => undefined, repo: () => null, sessionTitle: () => "Invites",
   }} />);
 
-  fireEvent.click(screen.getByRole("button", { name: /Invites/ }));
+  fireEvent.click(screen.getByRole("button", { name: /session/ }));
 
   expect(opened).toEqual([question.agent_id]);
 });
@@ -50,7 +50,7 @@ it("links to the PR and session changes ahead of the session when all three exis
   expect(screen.getAllByRole("button")).toHaveLength(3);
   fireEvent.click(screen.getByRole("button", { name: /GitHub/ }));
   fireEvent.click(screen.getByRole("button", { name: /Session changes/ }));
-  fireEvent.click(screen.getByRole("button", { name: "Invites" }));
+  fireEvent.click(screen.getByRole("button", { name: "Open the session" }));
   expect(sessions).toEqual(["worker"]);
   expect(urls).toEqual([url]);
   expect(routes).toEqual([{ screen: "session", root: "root", repo: "/repo", sheet: { kind: "changes" } }]);

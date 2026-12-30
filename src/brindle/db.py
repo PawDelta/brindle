@@ -58,6 +58,19 @@ CREATE TABLE IF NOT EXISTS kept_visual_versions (
 );
 """
 
+_REPO_MODEL_GRANTS_SCHEMA = """
+CREATE TABLE IF NOT EXISTS repo_model_grants (
+    repo_root TEXT NOT NULL,
+    profile TEXT NOT NULL,
+    owner TEXT NOT NULL,
+    granted INTEGER NOT NULL,
+    said_at REAL NOT NULL,
+    -- '' for every session of repo_root; else the one session it was said in, with repo_root ''.
+    root_id TEXT NOT NULL DEFAULT '',
+    PRIMARY KEY (repo_root, root_id, profile, owner)
+);
+"""
+
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS workspaces (
     id TEXT PRIMARY KEY,
@@ -154,6 +167,10 @@ CREATE TABLE IF NOT EXISTS inbox (
     held INTEGER,                  -- 1: a pull-mode message, read with read_messages instead of being delivered
     noticed_at REAL,               -- when a "new messages" notice covering it went out
     supervisor_context INTEGER     -- authenticated before a handover changed the recipient's ancestry
+);
+-- The messages whose sender knows the body carries all of the person's answer.
+CREATE TABLE IF NOT EXISTS inbox_answer_complete (
+    message_id INTEGER PRIMARY KEY REFERENCES inbox(id) ON DELETE CASCADE
 );
 -- A worker's report to its supervisor, or the pipeline's merge note that carries it: that worker
 -- as it was then, kept because merging removes its worktree, and the worker's row with it,
@@ -1512,6 +1529,7 @@ CREATE TABLE IF NOT EXISTS visual_person_turns (
     root_id TEXT PRIMARY KEY REFERENCES agents(id) ON DELETE CASCADE,
     turn INTEGER NOT NULL
 );
+-- v0.6.24 still expects this table when sharing the database.
 CREATE TABLE IF NOT EXISTS person_model_grants (
     root_id TEXT NOT NULL REFERENCES agents(id) ON DELETE CASCADE,
     profile TEXT NOT NULL,
@@ -1519,6 +1537,7 @@ CREATE TABLE IF NOT EXISTS person_model_grants (
     said_at REAL NOT NULL,
     PRIMARY KEY (root_id, profile)
 );
+""" + _REPO_MODEL_GRANTS_SCHEMA + """
 CREATE TABLE IF NOT EXISTS agent_milestone_profiles (
     root_id TEXT NOT NULL REFERENCES agents(id) ON DELETE CASCADE,
     title TEXT NOT NULL,
@@ -3578,6 +3597,12 @@ class DB:
 
     def _migrate(self) -> None:
         """Bring databases created by older versions up to the current schema."""
+        if "root_id" not in {r["name"] for r in self.conn.execute("PRAGMA table_info(repo_model_grants)")}:
+            with self.tx() as c:
+                # An older grant doesn't say whether it was for every session, so it is asked for again.
+                if "root_id" not in {r["name"] for r in c.execute("PRAGMA table_info(repo_model_grants)")}:
+                    c.execute("DROP TABLE IF EXISTS repo_model_grants")
+                    c.execute(_REPO_MODEL_GRANTS_SCHEMA)
         self._migrate_agent_waits()
         question_columns = {"answer": "TEXT", "reply_after": "INTEGER", "message_id": "INTEGER",
                             "waiting_prompt": "TEXT"}
@@ -5462,7 +5487,7 @@ class DB:
     def enqueue(self, agent_id: str, body: str, sender_id: str | None,
                 notice: bool = False, *, reported_at: float | None = None,
                 fold_visuals: bool = True, relaunch_notice: str | None = None,
-                generated_startup: bool = False) -> int:
+                generated_startup: bool = False, answer_complete: bool = False) -> int:
         """Queue ``body`` for delivery. ``notice``: it is a pull-mode "new
         messages" notice (noticed_at set), dropped once those are read (read_held).
         ``reported_at``: it is worker ``sender_id``'s report, or carries it, made
@@ -5479,6 +5504,8 @@ class DB:
                 (agent_id, sender_id, mask(body), now, now if notice else None),
             )
             message_id = int(cur.lastrowid)
+            if answer_complete:
+                c.execute("INSERT INTO inbox_answer_complete (message_id) VALUES (?)", (message_id,))
             if reported_at is not None:
                 self._record_worker(c, message_id, sender_id, reported_at)
             if not fold_visuals:
@@ -6094,6 +6121,11 @@ class DB:
         """Whether the person's message ``message_id`` may close their open visual prompts."""
         return self.conn.execute("SELECT 1 FROM inbox_unfolded WHERE message_id=?",
                                  (message_id,)).fetchone() is None
+
+    def message_answer_complete(self, message_id: int) -> bool:
+        """Whether message ``message_id`` was sent as all of the person's answer."""
+        return self.conn.execute("SELECT 1 FROM inbox_answer_complete WHERE message_id=?",
+                                 (message_id,)).fetchone() is not None
 
     def message_worker(self, message_id: int) -> tuple[str, str, float] | None:
         """If ``message_id`` is a worker's report, or carries it: that worker's profile, branch

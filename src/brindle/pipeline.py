@@ -706,8 +706,9 @@ def review_state(db: DB, ws: Workspace, *, head_reader=None, for_person: bool = 
     ``reviewer running (id)``, nothing at work on a branch in review, the
     latest verdict and its commit (with the merge's own checks, once
     approved), or an unresolved merge failure. Person-facing attention views
-    defer a merge failure while the notified supervisor can act. Merge gates and
-    supervisor diagnostics still read the underlying failure.
+    defer a merge failure, or a review that couldn't start, while the notified
+    supervisor can act. Merge gates and supervisor diagnostics still read the
+    underlying failure.
     None when the branch has no worker, is merged, or has not been through review."""
     worker = piped_worker(db, ws)
     if worker is None:
@@ -735,6 +736,8 @@ def review_state(db: DB, ws: Workspace, *, head_reader=None, for_person: bool = 
         if a.review_sha == sha:
             return "needs you: " + a.failed_why.removeprefix("review: ")
     if not worker.pipeline and escalation == f"review-start:{sha}":
+        if for_person and _supervisor_handling_merge(db, worker, time.time() if now is None else now, panes):
+            return MERGE_WITH_SUPERVISOR
         return "needs you: No reviewer could start. Check your sign-in or review settings."
     checks = gates.checks_state(ws)
     if worker.pipeline == "sync_wait":
@@ -856,6 +859,8 @@ def _report_fallback(db: DB, worker: Agent, ws: Workspace, result: str, row) -> 
             sha = gates.head(ws)
         except git.GitError:
             sha = None
+        # The message is stored already: the branch is the supervisor's to review (review_state).
+        db.set_mark(worker.id, MERGE_NOTICE, json.dumps([db.live_recipient(parent.id), time.time()]))
         _escalate(db, ws, worker, review_sha=sha)
         agents._notify_supervisor(db, parent)
 
@@ -1308,7 +1313,7 @@ def _other_provider_reviewers(db: DB, cfg: RepoConfig, reviewer: Agent, ws: Work
 
     def why_not(name: str) -> str | None:
         try:
-            agents._reviewer_can_run(name, ws, cfg)
+            agents._reviewer_can_run(name, ws, cfg, parent_id=worker.parent_id if worker else None)
         except agents.AgentError as exc:
             return str(exc)
         return None
@@ -2248,7 +2253,8 @@ def _resolve_conflict(db: DB, worker: Agent, ws: Workspace, cfg: RepoConfig,
     if agents.is_alive(worker):
         # A pane can remain alive while its configured profile cannot run.
         # Queuing it more instructions would leave the conflict unattended.
-        problem = autopilot._unavailable(worker.profile, cfg, ws.repo_root)
+        problem = autopilot._unavailable(worker.profile, cfg, ws.repo_root, caller=worker.parent_id,
+                                         role=worker.agent)
         if problem:
             _conflict_needs_you(db, worker, ws, files, report, problem)
             return
@@ -2272,7 +2278,7 @@ def _resolve_conflict(db: DB, worker: Agent, ws: Workspace, cfg: RepoConfig,
         pin = session_switch.routing_pin(db, worker.id)
         if not cascade.on_provider([profile], ws.repo_root, pin):
             raise agents.AgentError(f"cannot use {profile!r}: session is pinned to {pin}")
-        problem = autopilot._unavailable(profile, cfg, ws.repo_root)
+        problem = autopilot._unavailable(profile, cfg, ws.repo_root, caller=parent_id)
         if problem:
             raise agents.AgentError(problem)
         resolver, _ws = agents.delegate(db, parent, ws, profile, task, "assign", isolate=False,

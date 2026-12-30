@@ -52,7 +52,8 @@ import { useLibraryChanges } from "../store/libraryReader";
 import { docQueue, stageCounts } from "../screens/Library/libraryStages";
 import { ProfilePhotoSheet } from "./ProfilePhoto";
 import { AccountAvatar, SettingsRail } from "./SettingsRail";
-import { pruneAside, pruneShown, seenKey } from "../screens/Inbox/items";
+import { pruneShown, seenKey } from "../screens/Inbox/items";
+import { forgetAnswered } from "../screens/Inbox/queue";
 import { goalPhase, SessionGoal, useGoal } from "../screens/Session/GoalPanel";
 import { useSessionPrivacy } from "../screens/Session/privacy";
 import { UNKNOWN } from "../screens/Session/review";
@@ -782,7 +783,7 @@ function InboxPlace({ route, on, onOpen }: Pick<SidebarProps, "route"> & { on: b
   useEffect(() => {
     if (!synced) return;
     pruneShown(inbox.map(seenKey));
-    pruneAside(inbox.map(seenKey));
+    forgetAnswered(inbox);
   }, [inbox, synced]);
   const last = useRef(total);
   const [pulse, setPulse] = useState(0);

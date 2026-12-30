@@ -12649,6 +12649,18 @@
           ],
           "default": null
         },
+        "held_tasks": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Held Tasks"
+        },
         "inbox_group": {
           "anyOf": [
             {
@@ -12676,6 +12688,18 @@
         "kind": {
           "title": "Kind",
           "type": "string"
+        },
+        "limited_until": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Limited Until"
         },
         "media_offer": {
           "anyOf": [
@@ -12927,6 +12951,18 @@
           "default": null,
           "title": "Section"
         },
+        "session_goal": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Session Goal"
+        },
         "session_repo": {
           "anyOf": [
             {
@@ -13087,6 +13123,18 @@
           "default": null,
           "title": "Url"
         },
+        "visual_has_choice": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Visual Has Choice"
+        },
         "visual_id": {
           "anyOf": [
             {
@@ -13137,6 +13185,30 @@
             }
           ],
           "default": null
+        },
+        "worker_name": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Worker Name"
+        },
+        "worker_task": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Worker Task"
         },
         "workspace_id": {
           "anyOf": [

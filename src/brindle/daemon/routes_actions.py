@@ -18,6 +18,7 @@ import asyncio
 import contextlib
 import dataclasses
 import functools
+import hashlib
 import inspect
 import io
 import json
@@ -4007,10 +4008,29 @@ def export_docs(db: DB, params: dict, body: Body) -> Any:
 # PUT /v1/keys/{name} (write-only), or a code they pasted to a terminal's input.
 
 
+def _signing_in_agent(db: DB, provider: str, agent_id: str) -> tuple:
+    """The agent an Inbox credentials card's sign-in is for, as its next launch
+    would run: ``(agent, workspace, profile, identity, home)``. ``home`` is the
+    config home its CLI signs in with: its profile's, else the one stored on it
+    (None: not decided yet). The sign-in and its check both take it from here."""
+    from brindle import provider_homes
+
+    agent = _agent(db, agent_id)
+    if agent.provider != provider:
+        raise ServiceError("conflict", f"{agent_id} doesn't run on {provider} any more", 409)
+    ws = _workspace(db, agent.workspace_id)
+    profile = agents._guarded_profile(agent, ws)
+    if profile is None:      # unknown, not ready
+        raise ServiceError("not_found", f"no profile {agent.profile!r}", 404)
+    identity = agents.launch_identity(agent, ws, profile)
+    return agent, ws, profile, identity, identity[0].get(provider_homes.VARIABLE.get(provider, ""), agent.config_home)
+
+
 def provider_login(db: DB, params: dict, body: Body) -> Any:
     """The provider CLI's own sign-in (``claude auth login``, ``codex login``, ...).
     ``method``: how to sign in, where the CLI has a flag for it (see
-    picker.LOGIN_METHODS); its own default otherwise."""
+    picker.LOGIN_METHODS); its own default otherwise. ``agent``: sign in for
+    that agent (an Inbox credentials card's), in the config home it keeps."""
     from brindle import cloud_login, company_login, picker, providers
     from brindle.config import brindle_home
     from brindle.pro.team_policy import CLI_NAMES
@@ -4027,8 +4047,16 @@ def provider_login(db: DB, params: dict, body: Body) -> Any:
         raise ServiceError("invalid", "repo and profile must be supplied together")
     # "Try again" in the app: end the sign-in still running and start a fresh one.
     restart = _get(body, "restart", bool, False)
-    identity = agents.consent_identity(db, repo, profile, provider, _get(body, "session")) if repo else (
-        company_login.stored_env() if provider == "claude" else {})
+    agent_id, home, launch = _get(body, "agent"), None, None
+    if agent_id is not None:
+        agent, ws, _, (identity, _, _), home = _signing_in_agent(db, provider, agent_id)
+        launch = agent, ws
+    elif repo:
+        identity = agents.consent_identity(db, repo, profile, provider, _get(body, "session"))
+        if provider == "opencode":
+            launch = agents.consent_launch(db, repo, profile, provider, _get(body, "session"))
+    else:
+        identity = company_login.stored_env() if provider == "claude" else {}
     if ((provider == "claude" and not providers.claude_org_managed()) or
             (provider == "opencode" and identity.get("BRINDLE_CLOUD_ROUTE"))):
         route = cloud_login.provider_from_env({**os.environ, **identity})
@@ -4047,10 +4075,28 @@ def provider_login(db: DB, params: dict, body: Body) -> Any:
     from brindle import provider_homes
 
     browser = picker._wsl_browser_env()      # WSL with no Linux browser: open it in Windows'
-    # The CLI signs in to brindle's config home for it, which brindle uses from then on.
-    env = {**provider_homes.login_env(provider), **({"BROWSER": browser["BROWSER"]} if browser else {})}
-    return terminal.open_action(f"login {provider}", picker._login_command(provider, method), env=env,
-                                restart=restart)
+    # OpenCode keeps its sign-in in its data folder: that and its config home as the launch's environment has them.
+    data: dict[str, str] = {}
+    if provider == "opencode" and launch is not None:
+        effective = agents.sign_in_environment(*launch)
+        home = effective.get("OPENCODE_CONFIG_DIR", home)
+        data = {name: effective[name] for name in ("XDG_DATA_HOME", "HOME") if effective.get(name)}
+    # The CLI signs in to brindle's config home for it, which brindle uses from then on; an
+    # agent's sign-in goes to the home it keeps, in a terminal of its own when that is another.
+    own = provider_homes.home(provider)
+    kind = f"login {provider}"
+    if home is not None and own is not None and home != str(own):
+        kind += f" {hashlib.sha256(home.encode()).hexdigest()[:8]}"
+    env = {**provider_homes.login_env(provider, home), "BRINDLE_HOME": str(brindle_home()),
+           **data, **({"BROWSER": browser["BROWSER"]} if browser else {})}
+    if moved := {name: value for name, value in data.items() if value != os.environ.get(name)}:
+        kind += f" {hashlib.sha256(json.dumps(moved, sort_keys=True).encode()).hexdigest()[:8]}"
+    # The person's own home with no variable naming it: one the tmux server still has would send the login elsewhere.
+    unset = [name for name in (provider_homes.VARIABLE.get(provider),) if name and name not in env]
+    if data and "XDG_DATA_HOME" not in data:
+        unset.append("XDG_DATA_HOME")
+    return terminal.open_action(kind, picker.login_terminal_command(provider, method),
+                                env=env, restart=restart, unset=unset)
 
 
 def profile_preflight(db: DB, params: dict, body: Body) -> Any:
@@ -4058,12 +4104,21 @@ def profile_preflight(db: DB, params: dict, body: Body) -> Any:
 
     Unlike the read-only GET probe, this may run the configured cloud CLI.
     The POST uses the same profile and session resolution as sign-in.
+    ``agent``: that agent's own next launch instead, in the config home its
+    sign-in went to (see provider_login).
     """
+    from brindle import provider_homes
+
     provider = params["provider"]
     if provider not in preflight.PROVIDERS:
         raise ServiceError("invalid", "unknown provider")
     repo, profile = _get(body, "repo", required=True), _get(body, "profile", required=True)
-    session = _get(body, "session")
+    session, agent_id = _get(body, "session"), _get(body, "agent")
+    if agent_id is not None:
+        agent, ws, found, identity, home = _signing_in_agent(db, provider, agent_id)
+        provider_homes.confirm_login(provider)
+        with provider_homes.using(provider, provider_homes.decide(provider) if home is None else home):
+            return [i.to_json() for i in agents.launch_blockers(agent, ws, found, identity=identity)]
     identity = agents.consent_identity(db, repo, profile, provider, session)
     launch = {"repo": repo, "profile": profile, **({"session": session} if session else {})}
     return [i.to_json() for i in preflight.check(provider, repo, env=identity, launch=launch)]

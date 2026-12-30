@@ -84,7 +84,7 @@ def _home_env(provider: str | None, login: bool = False) -> dict[str, str] | Non
     return {**os.environ, **extra} if extra else None
 
 
-def run_cmd(argv: list[str], timeout: float = CHECK_TIMEOUT, interactive: bool = False,
+def run_cmd(argv: list[str], timeout: float | None = CHECK_TIMEOUT, interactive: bool = False,
             cwd: str | None = None, env=None, stdin: str | None = None):
     """Run ``argv`` (no shell) with a timeout; (returncode, stdout+stderr). A
     login command is ``interactive``: it keeps the terminal. A command that
