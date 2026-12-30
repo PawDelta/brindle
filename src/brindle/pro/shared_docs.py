@@ -1061,6 +1061,11 @@ def _claim_save(db: DB, plan_id: str, owner: str, now: float, *, sharing: bool =
                          (plan_id,)).fetchone():
             return None
         row = c.execute("SELECT * FROM plan_library_saves WHERE plan_id=?", (plan_id,)).fetchone()
+        # A previously saved plan without a document was explicitly removed from the Library.
+        # Only a new share may create its replacement, even if deletion raced the background pass.
+        if row is not None and row["local_rev"] is not None and not sharing and c.execute(
+                "SELECT 1 FROM plans WHERE id=? AND library_doc_id IS NULL", (plan_id,)).fetchone():
+            return None
         if row is None:
             c.execute("INSERT INTO plan_library_saves (plan_id, owner, claimed_at) VALUES (?,?,?)",
                       (plan_id, owner, now))
@@ -1440,6 +1445,7 @@ def save_owed(db: DB, *, client=None, store=None, now: float | None = None) -> i
         " sh.doc_id AS shared FROM plans p JOIN agents a ON a.id=p.root_id"
         " LEFT JOIN plan_library_saves s ON s.plan_id=p.id LEFT JOIN plan_shares sh ON sh.plan_id=p.id"
         f" WHERE p.state IN ({','.join('?' * len(SAVED_STATES))})"
+        " AND (sh.doc_id IS NOT NULL OR p.library_doc_id IS NOT NULL OR s.local_rev IS NULL)"
         # A document whose teams still read it until the pass unshares it waits: nothing goes in before.
         " AND NOT EXISTS (SELECT 1 FROM plan_unshares u WHERE u.doc_id=p.library_doc_id)"
         " ORDER BY p.created_at", SAVED_STATES).fetchall()
@@ -3310,6 +3316,9 @@ def release_deleted(db: DB, doc_ids: list[str]) -> list[str]:
                              (share_["plan_id"], *ids)).rowcount
             if gone:
                 c.execute("DELETE FROM plan_share_threads WHERE plan_id=?", (share_["plan_id"],))
+                # Leave the save record so the background pass won't recreate a deleted document.
+                c.execute(f"UPDATE plans SET library_doc_id=NULL WHERE id=? AND library_doc_id IN ({','.join('?' * len(ids))})",
+                          (share_["plan_id"], *ids))
         if gone:
             p = plans.get(db, share_["plan_id"])
             plan_docs._changed(db, p, p["rev"])

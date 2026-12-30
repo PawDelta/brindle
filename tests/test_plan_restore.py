@@ -460,7 +460,9 @@ def test_live_restore_names_the_librarys_revision_not_the_local_number(db, parts
     # Sharing it again makes a new Library document that reuses the numbers: the old links don't match it.
     old = shared_docs.link(db, pid)
     assert (shared_docs.library_rev(db, {**old, "local_rev": 0}, 3), old["doc_id"]) == (2, DOC)
-    db.conn.execute("DELETE FROM plan_shares WHERE plan_id=?", (pid,))
+    assert shared_docs.release_deleted(db, [DOC]) == [pid]
+    assert shared_docs.save_owed(db, **net) == 0
+    assert shared_docs.link(db, pid) is None
     library.draft = None
     again = "doc_2"
     for key, route in list(backend.routes.items()):     # the new document answers as the first did
