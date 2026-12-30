@@ -1,0 +1,282 @@
+"""When a message typed into Codex counts as delivered.
+
+tmux accepting Enter is no receipt, and neither is a finished turn whose input
+reads like the message. As in test_codex_pane_recovery, the real dispatch runs
+against a composer that draws what Codex draws: only tmux itself is faked.
+"""
+import json
+import os
+import time
+from datetime import datetime, timezone
+from pathlib import Path
+
+import pytest
+
+from brindle import agents, tmux
+from brindle.db import Agent
+from test_codex_pane_recovery import FOOTER, LEAD, Killed, Pane, pane  # noqa: F401 - pane is a fixture
+
+SESSION = "0199c0de-0000-7000-8000-000000000001"
+
+
+@pytest.fixture(autouse=True)
+def one_look(monkeypatch):
+    """The composer is read once after Enter instead of for some seconds."""
+    monkeypatch.setattr(agents, "ENTER_TAKEN_WITHIN", 0.0, raising=False)
+
+
+@pytest.fixture
+def rollout(db, pane):  # noqa: F811
+    """Codex's own record of the session: ``rollout(text, ago)`` adds an input it took in."""
+    folder = Path(os.environ["CODEX_HOME"]) / "sessions" / "2026" / "12" / "30"
+    folder.mkdir(parents=True)
+    path = folder / f"rollout-2026-12-30T00-00-00-{SESSION}.jsonl"
+    path.write_text(json.dumps({"type": "session_meta", "payload": {"id": SESSION}}) + "\n")
+    db.update_agent("c1", session_ref=SESSION)
+
+    def took(text, ago=0.0):
+        stamp = datetime.fromtimestamp(time.time() - ago, timezone.utc).isoformat()
+        with path.open("a") as f:
+            f.write(json.dumps({"timestamp": stamp, "type": "event_msg",
+                                "payload": {"type": "user_message", "message": text}}) + "\n")
+    return took
+
+
+def _turn_ends(db, *inputs):
+    agents.handle_hook(db, "c1", "codex-notify", {
+        "type": "agent-turn-complete", "thread-id": SESSION, "input-messages": list(inputs)})
+
+
+def _stuck(db, pane, body="next step"):  # noqa: F811
+    """A message whose Enter tmux took and Codex didn't."""
+    message = db.enqueue("c1", body, None)
+    pane.ignores_enter = True
+    agents.flush(db, "c1")
+    pane.ignores_enter = False
+    return message
+
+
+def _person_empties(pane):  # noqa: F811
+    pane.draft, pane.typed_at = "", pane.typed_at + 300
+
+
+@pytest.mark.variant("the reported bug, through send_message: its sender must not be told it was delivered")
+def test_a_peer_message_left_in_the_composer_is_not_delivered(db, pane, monkeypatch):  # noqa: F811
+    monkeypatch.setattr(agents, "is_alive", lambda *a, **k: True)
+    boss = db.get_agent("c1")
+    db.add_agent(Agent("peer", boss.workspace_id, "supervisor", "codex", None, "interactive", "idle", "@1", None,
+                       time.time()))
+    pane.ignores_enter = True
+    status = agents.send_message(db, "c1", "The branch is ready", sender_id="peer")
+    draft = pane.draft
+    assert "The branch is ready" in draft and pane.submitted == []
+    assert status == "queued" and db.pending_count("c1") == 1
+    # Still whole and nobody touched it: only its Enter is pressed again.
+    pane.ignores_enter = False
+    assert agents.flush(db, "c1") is True
+    assert pane.submitted == [draft] and pane.draft == "" and db.pending_count("c1") == 0
+
+
+@pytest.mark.parametrize("status", [
+    pytest.param("idle", marks=pytest.mark.variant("a second message with the same words waits for its own turn")),
+    pytest.param("processing", marks=pytest.mark.variant("a mid-turn send Codex queued is accepted too")),
+])
+def test_a_message_codex_takes_is_delivered_once_and_the_queue_goes_on(db, pane, rollout, status):  # noqa: F811
+    db.set_status("c1", status)
+    first, second = db.enqueue("c1", "next step", None), db.enqueue("c1", "next step", None)
+    assert agents.flush(db, "c1") is True
+    assert db.message_delivered(first) and not db.message_delivered(second)
+    rollout(LEAD + "next step")
+    _turn_ends(db, LEAD + "next step")
+    assert db.message_delivered(second) and pane.submitted == [LEAD + "next step"] * 2
+
+
+@pytest.mark.parametrize("how, delivered", [
+    pytest.param("sent", True, id="sent", marks=pytest.mark.variant(
+        "the person's own Return is a delivery once Codex has recorded it")),
+    pytest.param("sent with a reply", True, id="sent-with-a-reply", marks=pytest.mark.variant(
+        "the person's words typed onto it went in with the message")),
+    pytest.param("sent, unrecorded", False, id="unrecorded", marks=pytest.mark.variant(
+        "with no rollout to read, sent and cleared look alike: neither counted nor typed again")),
+    pytest.param("cleared", False, id="cleared", marks=pytest.mark.variant(
+        "an emptied composer alone is no receipt once the person pressed a key")),
+])
+def test_a_stuck_message_the_person_sends_or_clears_is_never_typed_again(db, pane, rollout, how, delivered):  # noqa: F811
+    message = _stuck(db, pane)
+    sent = pane.draft + (" and tell me" if "reply" in how else "")
+    _person_empties(pane)
+    if how == "sent, unrecorded":
+        for f in Path(os.environ["CODEX_HOME"]).rglob("rollout-*"):
+            f.unlink()
+    elif how != "cleared":
+        rollout(sent)
+    _turn_ends(db, *([] if how == "cleared" else [sent]))
+    assert db.message_delivered(message) is delivered
+    assert pane.submitted == [] and db.pending_count("c1") == 0
+    following = db.enqueue("c1", "the one after", None)
+    assert agents.flush(db, "c1") is True
+    assert pane.submitted == [LEAD + "the one after"] and db.message_delivered(following)
+
+
+@pytest.mark.parametrize("said, ago", [
+    pytest.param(LEAD + "next step", 60.0, id="repeated", marks=pytest.mark.variant(
+        "the same words, taken in before this message was typed")),
+    pytest.param("Is the next step clear?", 0.0, id="similar", marks=pytest.mark.variant(
+        "a new input that only shares the message's words is another message")),
+    pytest.param(LEAD + "next step, then stop", 0.0, id="longer", marks=pytest.mark.variant(
+        "an earlier brindle message, taken in late, that starts the same way")),
+    pytest.param("What is this? " + LEAD + "next step", 0.0, id="quoted", marks=pytest.mark.variant(
+        "a new input that quotes the whole message is not the message going in")),
+])
+@pytest.mark.parametrize("draft", [
+    "left",
+    pytest.param("cleared", marks=pytest.mark.variant("without the draft only the inputs are left to go by")),
+])
+def test_another_turns_input_never_settles_a_message(db, pane, rollout, said, ago, draft):  # noqa: F811
+    if "then stop" in said:
+        db.mark_delivered(db.enqueue("c1", "next step, then stop", None))
+    message = _stuck(db, pane)
+    rollout(said, ago)
+    if draft == "cleared":
+        _person_empties(pane)
+    else:
+        pane.typed_at += 300   # a key pressed since: the draft is no longer brindle's to submit
+        pane.draft += "?"
+    _turn_ends(db, said)
+    assert not db.message_delivered(message)
+    assert pane.submitted == [] and db.pending_count("c1") == (draft == "left")
+
+
+@pytest.mark.parametrize("stopped_at, both, delivered, typed_again", [
+    pytest.param("lead", False, True, True, id="after-the-lead", marks=pytest.mark.variant(
+        "the second's body was never written: counted delivered, it would be lost")),
+    pytest.param("body", False, False, False, id="after-the-body", marks=pytest.mark.variant(
+        "the second could have been sent by hand, so it isn't typed again either")),
+    pytest.param("enter", False, False, False, id="enter-ignored", marks=pytest.mark.variant(
+        "brindle's Enter doesn't make the first one's record the second's")),
+    pytest.param("enter", True, True, False, id="both-recorded", marks=pytest.mark.variant(
+        "a record for each of them is a receipt for the second")),
+])
+def test_an_earlier_message_with_the_same_words_taken_in_late_is_not_this_one(  # noqa: F811
+        db, pane, rollout, stopped_at, both, delivered, typed_again):
+    db.set_status("c1", "processing")
+    first = db.enqueue("c1", "next step", None)
+    assert agents.flush(db, "c1") is True and db.message_delivered(first)   # Codex holds it for its turn
+    if stopped_at == "enter":
+        second = _stuck(db, pane)
+    else:
+        second = db.enqueue("c1", "next step", None)
+        pane.after[stopped_at] = lambda: setattr(pane, "typed_at", pane.typed_at + 100)
+        agents.flush(db, "c1")
+    assert pane.draft and not db.message_delivered(second)
+    for _ in range(1 + both):
+        rollout(LEAD + "next step")
+    _person_empties(pane)
+    _turn_ends(db, LEAD + "next step")
+    assert db.message_delivered(second) is delivered and db.pending_count("c1") == 0
+    assert pane.submitted == [LEAD + "next step"] * (1 + typed_again)
+
+
+@pytest.mark.parametrize("working", [
+    True, pytest.param(False, marks=pytest.mark.variant("no hook would end a turn that isn't running"))])
+def test_a_message_taken_in_late_marks_the_turn_it_started(db, pane, working):  # noqa: F811
+    message = _stuck(db, pane)
+    pane.draft = ""   # with no key pressed: brindle's Enter, acted on late
+    pane.transcript = "Done.\n\n• Working (3s • esc to interrupt)\n\n" if working else "Press esc to interrupt.\n\n"
+    assert agents.flush(db, "c1") is True and db.message_delivered(message)
+    assert db.get_agent("c1").status == ("processing" if working else "idle")
+
+
+@pytest.mark.parametrize("stale", [
+    pytest.param(True, id="stale-notify"),
+    pytest.param(False, id="no-notify", marks=pytest.mark.variant("the notify must make no difference")),
+])
+@pytest.mark.parametrize("written, recorded, typed_again", [
+    pytest.param("lead", False, True, id="lead", marks=pytest.mark.variant(
+        "its body never written, the message can't have gone in and must not be lost")),
+    pytest.param("body", False, False, id="body", marks=pytest.mark.variant(
+        "the whole message was there to send, and nothing says whether it was")),
+    pytest.param("body", True, True, id="body-recorded", marks=pytest.mark.variant(
+        "Codex's record of the session shows it never went in")),
+])
+def test_what_was_written_decides_a_cleared_message_not_an_old_notify(  # noqa: F811
+        db, pane, rollout, written, recorded, typed_again, stale):
+    message = db.enqueue("c1", "next step", None)
+
+    def person_types():   # which stops the delivery there
+        pane.draft, pane.typed_at = pane.draft + "?", pane.typed_at + 100
+
+    pane.after[written] = person_types
+    agents.flush(db, "c1")
+    assert pane.draft and pane.submitted == [] and not db.message_delivered(message)
+    if not recorded:
+        for f in Path(os.environ["CODEX_HOME"]).rglob("rollout-*"):
+            f.unlink()
+    if stale:
+        _turn_ends(db, "an old question", LEAD + "next step")
+    _person_empties(pane)
+    agents.flush(db, "c1")
+    assert pane.submitted == [LEAD + "next step"] * typed_again
+    assert db.message_delivered(message) is typed_again and db.pending_count("c1") == 0
+
+
+@pytest.mark.variant("the message must not be typed again when its process ended between Enter and recording it")
+def test_a_process_ending_right_after_enter_never_replays_the_message(db, pane, monkeypatch):  # noqa: F811
+    message = db.enqueue("c1", "next step", None)
+
+    def stop():
+        raise Killed
+
+    pane.after["enter"] = stop
+    with monkeypatch.context() as dying:
+        dying.setattr(db, "requeue_claimed", lambda *a: None)
+        with pytest.raises(Killed):
+            agents.flush(db, "c1")
+    agents.flush(db, "c1")
+    assert pane.submitted == [LEAD + "next step"] and db.message_delivered(message)
+
+
+@pytest.mark.variant("while it works Codex can draw the message, its turn below it, where the composer was")
+def test_a_message_drawn_as_the_running_turn_is_delivered(db, pane):  # noqa: F811
+    message = db.enqueue("c1", "next step", None)
+    pane.after["enter"] = lambda: setattr(
+        pane, "dialog", f"› {LEAD}next step\n\n• Working (3s • esc to interrupt)\n\n{FOOTER}")
+    assert agents.flush(db, "c1") is True and db.message_delivered(message)
+
+
+@pytest.mark.variant("a sent message called back into the composer reads like one never sent")
+def test_a_sent_message_called_back_by_the_person_is_not_sent_twice(db, pane, rollout):  # noqa: F811
+    _stuck(db, pane)
+    rollout(pane.draft)
+    pane.typed_at += 300   # they pressed Return, then Up
+    assert agents.flush(db, "c1") is False and pane.submitted == []
+
+
+@pytest.mark.variant("a worker's composer that has not drawn the message yet looks like one that let it go")
+def test_a_composer_yet_to_draw_the_message_is_no_receipt(db, pane, monkeypatch):  # noqa: F811
+    db.update_agent("c1", mode="assign")
+    monkeypatch.setattr(agents, "LEAD_DRAWN_WITHIN", 0.0)
+    monkeypatch.setattr(tmux, "capture", Pane().capture)
+    message = _stuck(db, pane)
+    assert pane.draft == LEAD + "next step" and not db.message_delivered(message)
+
+
+@pytest.mark.parametrize("mode, body, marker, touched, pressed", [
+    pytest.param("interactive", "one two three four five\nsix seven", None, False, True, id="wrapped",
+                 marks=pytest.mark.variant("Codex breaks the draft into indented rows; no key was pressed since")),
+    pytest.param("interactive", "one two three four five\nsix seven", None, True, False, id="wrapped-touched",
+                 marks=pytest.mark.variant("a row break may be the person's own once they pressed a key")),
+    pytest.param("assign", "one two three four five\nsix seven", None, True, True, id="wrapped-worker",
+                 marks=pytest.mark.variant("nobody watches a worker's pane, so no key can vouch for its draft")),
+    pytest.param("interactive", "one two three", LEAD + "[Pasted Content 1300 chars]", False, False, id="marker",
+                 marks=pytest.mark.variant("a collapsed paste doesn't show what Enter would send")),
+])
+def test_enter_is_pressed_again_only_on_a_draft_proven_whole(db, pane, mode, body, marker, touched, pressed):  # noqa: F811
+    db.update_agent("c1", mode=mode)
+    pane.width = 48
+    pane.after["body"] = lambda: setattr(pane, "marker", marker)
+    message = _stuck(db, pane, body)
+    assert not db.message_delivered(message)
+    pane.typed_at += 300 if touched else 0
+    assert agents.flush(db, "c1") is pressed
+    assert len(pane.submitted) == pressed and db.message_delivered(message) is pressed

@@ -85,6 +85,7 @@ def test_plan_session_delivery_when_codex_hides_shortcuts_after_lead(db, ws, mon
         sent.append(body)
         progress("body")
         authorize()
+        screen = CODEX_EMPTY_PANE
         progress("submitted")
 
     monkeypatch.setattr(tmux, "capture", lambda *a, **k: screen)

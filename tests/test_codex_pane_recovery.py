@@ -39,6 +39,7 @@ class Pane:
         self.submitted, self.after = [], {}
         self.typed_at = float(int(time.time()) - 600)   # a client shows the pane, idle since before any delivery
         self.back = 0                                   # how far the cursor was moved back from the draft's end
+        self.ignores_enter, self.marker = False, None   # tmux takes the key, Codex doesn't; how it draws a large paste
 
     def _tmux(self, name, *args, input=None, authorize=None, **kwargs):
         if authorize is not None:
@@ -48,8 +49,10 @@ class Pane:
         elif name == "paste-buffer":
             self._wrote("body", self.buffer)
         elif name == "send-keys" and args[-1] == "Enter":
-            self.submitted.append(self.draft)
-            self.draft = ""
+            if not self.ignores_enter:
+                self.submitted.append(self.draft)
+                self.draft = ""
+            self.after.pop("enter", lambda: None)()
         elif name == "send-keys" and "-l" in args:
             self._wrote("lead", args[-1])
         elif name == "send-keys" and args[-1] == "C-u":
@@ -67,7 +70,8 @@ class Pane:
         self.after.pop(what, lambda: None)()
 
     def _rows(self):
-        return [row for line in self.draft.split("\n") for row in textwrap.wrap(line, self.width - 2) or [""]]
+        draft = self.marker or self.draft
+        return [row for line in draft.split("\n") for row in textwrap.wrap(line, self.width - 2) or [""]]
 
     def capture(self, *args, escapes=False, **kwargs):
         return self._screen() if escapes else SGR.sub("", self._screen())
