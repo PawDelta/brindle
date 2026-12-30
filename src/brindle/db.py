@@ -3734,9 +3734,11 @@ class DB:
                     c.execute("ALTER TABLE plan_library_saves ADD COLUMN accepted_version INTEGER")
                 if "local_version" not in save_cols:
                     c.execute("ALTER TABLE plan_library_saves ADD COLUMN local_version INTEGER")
-                    c.execute("UPDATE plan_library_saves SET local_version=("
-                              "SELECT MAX(version) FROM plan_versions v WHERE v.plan_id=plan_library_saves.plan_id"
-                              " AND v.rev=plan_library_saves.local_rev)")
+                    c.execute(
+                        "UPDATE plan_library_saves SET local_version=("
+                        "SELECT MAX(version) FROM plan_versions v"
+                        " WHERE v.plan_id=plan_library_saves.plan_id AND v.rev=plan_library_saves.local_rev)"
+                    )
         if "reviewers_at_draft" not in {r["name"] for r in self.conn.execute("PRAGMA table_info(plan_shares)")}:
             self.conn.execute("ALTER TABLE plan_shares ADD COLUMN reviewers_at_draft TEXT")
         if "supervisor_peer" not in {r["name"] for r in self.conn.execute("PRAGMA table_info(plan_drafts)")}:

@@ -1088,6 +1088,19 @@ def saves_approval(db: DB, plan_id: str) -> bool:
         return False
 
 
+def _release_interrupted_share(db: DB, plan_id: str, owner: str, doc_id: str, at: float) -> bool:
+    """Only a known private copy rules out an unanswered create. Keep live claims."""
+    with _creating_lock:
+        if plan_id in _creating:
+            return False
+        with db.tx() as c:
+            saved = _saved(db, plan_id)
+            if not saved or saved["owner"] != owner or saved["library_doc_id"] != doc_id:
+                return False
+            return c.execute("DELETE FROM plan_shares WHERE plan_id=? AND owner=? AND doc_id IS NULL"
+                             " AND claimed_at<?", (plan_id, owner, at - CLAIM_FOR)).rowcount == 1
+
+
 def save_private(db: DB, plan_id: str, *, client=None, store=None, now: float | None = None,
                  account=None) -> str | None:
     """Save the plan's latest version (its draft before the first) to its one Library document
@@ -1105,13 +1118,19 @@ def save_private(db: DB, plan_id: str, *, client=None, store=None, now: float | 
         raise ServiceError("not_found", "no such plan", 404)
     doc_id = doc_id[0]
     share_ = link(db, plan_id)
-    if share_ is not None:
-        if share_["doc_id"] is None:
-            return None             # a share's create is under way: the document it makes is the plan's one
+    if share_ is not None and share_["doc_id"] is not None:
         if doc_id != share_["doc_id"]:
             with db.tx() as c:
                 c.execute("UPDATE plans SET library_doc_id=? WHERE id=?", (share_["doc_id"], plan_id))
         return share_["doc_id"]
+    if share_ is not None:
+        if doc_id is None or share_["claimed_at"] is None or share_["claimed_at"] >= at - CLAIM_FOR:
+            return None
+        if account is None:
+            client, store = ad._session(client, store)
+            account = _uploading_account(client, store)
+        if account is None or not _release_interrupted_share(db, plan_id, account.sub, doc_id, at):
+            return None
     if doc_id is not None and db.conn.execute("SELECT 1 FROM plan_unshares WHERE doc_id=?", (doc_id,)).fetchone():
         return None                 # its teams still read it until the pass unshares it: nothing goes in before
     want, version = _save_target(db, plan_id)
@@ -1192,8 +1211,8 @@ def _post_saved(db: DB, plan_id: str, doc_id: str, claim: dict, cur: dict, versi
         return None
     if status == 200:
         accepted = sent.get("plan_version")
-        if "withdraw_plan_version" in sent and resp.get("latest_version") == version:
-            accepted = version
+        if "withdraw_plan_version" in sent:
+            accepted = resp.get("latest_version")
         _settle_save(db, plan_id, claim, local_rev=cur["rev"], local_version=version,
                      accepted_version=accepted, remote_rev=resp.get("rev"))
         return doc_id
@@ -1272,7 +1291,7 @@ def ensure_doc(db: DB, p: dict, team: str | None, folder: Any, *, client, store,
     cur = plan_docs.revision(db, p["id"])
     content = _content(cur)          # a plan the API would refuse takes no claim
     kept = _saved(db, p["id"])
-    if kept and kept["owner"] == ent.sub and kept["library_doc_id"] and not link(db, p["id"]):
+    if kept and kept["owner"] == ent.sub and kept["library_doc_id"] and not (link(db, p["id"]) or {}).get("doc_id"):
         if db.conn.execute("SELECT 1 FROM plan_unshares WHERE doc_id=?", (kept["library_doc_id"],)).fetchone():
             raise CreateInFlight("this plan is still being unshared")
         if save_private(db, p["id"], client=client, store=store, now=now, account=ent) is None:

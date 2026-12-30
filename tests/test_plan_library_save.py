@@ -238,21 +238,53 @@ def test_withdrawn_local_approval_number_restores_earlier_text(db, session, libr
     assert shared_docs.link(db, pid)["doc_id"] == saved
 
 
-def test_interrupted_share_keeps_the_next_local_approval_number(db, session, library, monkeypatch):
+@pytest.mark.variant("When V2 was never uploaded, withdrawing V3 restores V2 text while the Library holds V1.")
+def test_withdrawal_across_an_unsaved_local_approval_number(db, session, library):
+    pid = new_plan(db, "v_00000000000a", "First")
+    plans.ask_for_approval(db, pid, 1, approval=PERSON_IN_APP, now=NOW)
+    saved = shared_docs.save_private(db, pid, now=NOW)
+    for rev in (2, 3):
+        revise(db, pid, rev, f"Proposal {rev}")
+        plans.ask_for_approval(db, pid, rev, approval=PERSON_IN_APP, now=NOW + rev)
+    assert shared_docs.save_private(db, pid, now=NOW + 4) == saved
+    plans.withdraw_ask(db, pid, 3, by="person")
+    assert shared_docs.save_private(db, pid, now=NOW + 5) == saved
+    assert library.text(saved) == "Proposal 2"
+    assert shared_docs._saved(db, pid)["accepted_version"] == 1
+
+
+@pytest.mark.variant("Filing errors release immediately. Both save paths must wait for expiry after process death.")
+@pytest.mark.parametrize("recovery", ["exception", "share", "background"])
+def test_interrupted_share_keeps_the_next_local_approval_number(db, session, library, monkeypatch, recovery):
     pid = new_plan(db, "v_00000000000a", "Draft")
     saved = shared_docs.save_private(db, pid, now=NOW)
     scope = {"kind": "group", "id": "t_1"}
 
+    class ProcessExit(BaseException):
+        pass
+
+    failure = OSError if recovery == "exception" else ProcessExit
+
     def unavailable(*args):
-        raise OSError()
+        # Even after expiry an active filing in this process still owns the claim.
+        assert shared_docs.save_private(db, pid, now=NOW + 2 + shared_docs.CLAIM_FOR) is None
+        raise failure()
 
     with monkeypatch.context() as patch:
         patch.setattr(shared_docs, "_file_in_repo", unavailable)
-        with pytest.raises(OSError):
+        with pytest.raises(failure):
             shared_docs.share(db, pid, scope, now=NOW + 1)
     revise(db, pid, 2, "Updated")
     plans.ask_for_approval(db, pid, 2, approval=PERSON_IN_APP, now=NOW + 2)
-    shared_docs.share(db, pid, scope, now=NOW + 3)
+    at = NOW + 3
+    if recovery != "exception":
+        with pytest.raises(shared_docs.CreateInFlight):
+            shared_docs.share(db, pid, scope, now=at)
+        assert shared_docs.save_owed(db, now=at) == 0
+        at += shared_docs.CLAIM_FOR
+        if recovery == "background":
+            assert shared_docs.save_owed(db, now=at) == 1
+    shared_docs.share(db, pid, scope, now=at)
     assert library.text(saved) == "Updated"
     assert library.docs[saved]["versions"] == [None, 1]
     assert shared_docs.link(db, pid)["local_rev"] == 2
