@@ -96,10 +96,12 @@ describe("Sidebar", () => {
     await waitFor(() => expect(screen.queryByTestId("session-lock")).toBeNull());
   });
 
-  it("hides the Chat entry when the organization loses its Team chat entitlement", async () => {
-    const state = { on: false, why_off: "entitlement_required", org: "team", was_on: true, conversations: [] };
-    const { store } = mount({ chat: { state, messages: {}, threads: {}, pending: [], members: {}, people: [] } });
-    await act(async () => store.dispatch({ type: "chat_state", state }));
+  it("lists Chat for an organization that has it switched off, and drops it when the entitlement goes", async () => {
+    const off = { on: false, why_off: "chat_off", org: "team", was_on: false, conversations: [] };
+    const { store } = mount({ chat: { state: off, messages: {}, threads: {}, pending: [], members: {}, people: [] } });
+    await act(async () => store.dispatch({ type: "chat_state", state: off }));
+    expect(place("chat")).toBeTruthy();
+    await act(async () => store.dispatch({ type: "chat_state", state: { ...off, why_off: "entitlement_required" } }));
     expect(place("chat")).toBeNull();
   });
 
