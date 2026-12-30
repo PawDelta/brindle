@@ -163,6 +163,7 @@ CODEX_NARROW_PANE = (EMPTY + FOOTER_34 + "\x1b[39m  \x1b[1m←\x1b[0m for agents
                      "\x1b[38;2;196;167;103m1\x1b[39m · \x1b[1mf2\n")
 
 
+@pytest.mark.variant("A combined queue and interrupt hint must not strand a mid-turn message after the lead is typed")
 def test_midturn_delivery_finishes_after_codex_draws_combined_hints(db, ws, monkeypatch):
     agent = codex_agent(db, ws)
     message_body = "Continue with the next step"
@@ -246,7 +247,9 @@ def test_codex_turn_complete_reminds_supervisor_of_unread_mail(db, ws, monkeypat
     db.add_autopilot("c1")
     db.update_autopilot("c1", goal="Ship it")
     held = db.enqueue_held("c1", "Peer update", "peer")
-    assert db.claim_notice("c1")  # The arrival notice has already gone out.
+    claimed = db.claim_notice("c1")
+    assert claimed
+    db.mark_delivered(db.enqueue("c1", agents.unread_notice(db, claimed), None, notice=True))
     monkeypatch.setattr(agents, "pulls_messages", REAL_PULLS)
     monkeypatch.setattr(agents, "is_alive", lambda a, *_: True)
     monkeypatch.setattr(quota, "refresh_codex", lambda: False)
@@ -263,6 +266,9 @@ def test_codex_turn_complete_reminds_supervisor_of_unread_mail(db, ws, monkeypat
     assert db.pending_count("c1") == 0
     pasted.clear()
 
+    agents.handle_hook(db, "c1", "codex-notify", event)
+    assert not pasted
+    now += db.NOTICE_TTL + 1
     agents.handle_hook(db, "c1", "codex-notify", event)
     assert len(pasted) == 1
     assert "read_messages" in pasted[0]

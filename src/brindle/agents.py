@@ -5514,6 +5514,8 @@ def send_message(db: DB, to_id: str, body: str, sender_id: str | None = None,
     if not person and not remote and runs_process(agent) and is_alive(agent) and pulls_messages(db, agent):
         # Keep the message unread and deliver only a notice, once for everything unread.
         db.enqueue_held(agent.id, body, sender_id)
+        if agent.provider == "codex":
+            return _send_codex_notice(db, agent)
         claimed = db.claim_notice(agent.id)
         if claimed is None:
             return "queued"
@@ -5617,6 +5619,21 @@ def _message_text(db: DB, agent: Agent, body: str, sender_id: str | None, *,
         from brindle.antigravity import format_delivered_message
         text = format_delivered_message(text)
     return text
+
+
+def _send_codex_notice(db: DB, agent: Agent) -> str:
+    """Turn end can recover a missing notice, so never expose a live claim
+    without its queued row. As in _send_message, hand over after commit."""
+    _ensure_message_recipient(db, agent)
+    with nullcontext() if db.conn.in_transaction else db.tx():
+        claimed = db.claim_notice(agent.id)
+        if not claimed:
+            return "queued"
+        text = unread_notice(db, claimed)
+        message_id = db.enqueue(agent.id, text, None, notice=True)
+    if db.conn.in_transaction:
+        return "queued"
+    return _try_hand_over(db, agent, message_id, text, None)
 
 
 def send_system_message_once(db: DB, to_id: str, body: str, claim: Callable[[], bool], *,
@@ -7129,6 +7146,11 @@ def _notify_report(db: DB, parent: Agent) -> None:
 
     try:
         if _holds_for(db, parent):
+            if parent.provider == "codex":
+                if is_alive(parent):
+                    identity_lock.ensure(get(db, parent.id))
+                    _send_codex_notice(db, parent)
+                return
             claimed = db.claim_notice(parent.id) if is_alive(parent) else None
             if claimed is not None:
                 try:
@@ -10135,8 +10157,12 @@ def _claim_unread_reminder(db: DB, agent: Agent, *, repeat_autopilot: bool) -> s
     ap = db.get_autopilot(agent.id)
     # Use the autopilot wording in Codex only when a goal is configured.
     pilot = ap is not None and ap.enabled and (agent.provider != "codex" or bool(ap.goal))
-    # The arrival notice may have been lost. Claim a separate turn-end reminder.
-    claimed = db.claim_stop_reminder(agent.id, repeat=pilot and repeat_autopilot)
+    # A typed Codex reminder starts another turn. Share the arrival claim so
+    # either path can recover a lost notice once the interval has passed.
+    if agent.provider == "codex":
+        claimed = db.claim_notice(agent.id, require_queued=True)
+    else:
+        claimed = db.claim_stop_reminder(agent.id, repeat=pilot and repeat_autopilot)
     if not claimed:
         return None
     if pilot:
@@ -10961,11 +10987,12 @@ def _handle_hook(db: DB, agent_id: str, event: str, payload: dict) -> dict | Non
                 if not chat.queue_snapshot(db, agent_id):
                     # Each typed reminder starts a turn, so enforce the interval
                     # even when the supervisor is driving a goal.
-                    reminder = _claim_unread_reminder(db, agent, repeat_autopilot=False)
-                if reminder:
-                    # Flush sends the notice directly, without adding another held message.
-                    db.enqueue(agent_id, reminder, None, notice=True)
-                elif decision := pilot.on_stop(db, agent, payload):
+                    with db.tx() if agent.provider == "codex" else nullcontext():
+                        reminder = _claim_unread_reminder(db, agent, repeat_autopilot=False)
+                        if reminder:
+                            # Flush sends the notice directly, without adding another held message.
+                            db.enqueue(agent_id, reminder, None, notice=True)
+                if not reminder and (decision := pilot.on_stop(db, agent, payload)):
                     try:
                         send_message(db, agent_id, decision["reason"])
                     except AgentError:

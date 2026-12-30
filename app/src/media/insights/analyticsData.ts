@@ -19,16 +19,16 @@ export const DIMENSIONS = [
 export type Dimension = (typeof DIMENSIONS)[number][0];
 
 /* The clock time written in a timestamp, without converting it from the engine's zone to this machine's. */
-const wall = (at: string) => new Date(at.slice(0, 19));
+const wall = (at: string) => new Date(`${at.slice(0, 19)}Z`);      // read with the UTC accessors only
 
 export function groupKey(post: Post, dimension: string): string {
   const at = wall(post.sentAt);
   switch (dimension) {
     case "network": return post.platform;
     case "format": return post.format;
-    case "weekday": return ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"][at.getDay()];
+    case "weekday": return ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"][at.getUTCDay()];
     case "time of day": {
-      const hour = at.getHours();
+      const hour = at.getUTCHours();
       if (hour < 5 || hour >= 21) return "Night";
       if (hour < 12) return "Morning";
       return hour < 17 ? "Afternoon" : "Evening";
@@ -68,7 +68,7 @@ export function measure(posts: Post[]) {
 
 export function calendarDay(at: string): number {
   const date = wall(at);
-  return Date.UTC(date.getFullYear(), date.getMonth(), date.getDate());
+  return Date.UTC(date.getUTCFullYear(), date.getUTCMonth(), date.getUTCDate());
 }
 
 export function periodChange(metric: Metric, now: number | null, before: number | null): number | null {

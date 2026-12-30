@@ -16,7 +16,7 @@ import { PlanReader } from "./PlanReader";
 import { SharedDesignReader } from "./SharedDesignReader";
 import { sharedPlanUnavailable } from "./docSource";
 import { appReaderClient } from "./readerClient";
-import { VisualReader } from "./VisualReader";
+import { SessionPlan, VisualReader } from "./VisualReader";
 import { VisualLinkContext } from "./link";
 import { useWork } from "./WorkPanel";
 
@@ -70,9 +70,10 @@ export function LibraryDesign({ client, docId, title, repo, draft, localPlan, in
   // Who owns a shared approved plan, with the board's actions on it; a local draft has none. While
   // that strip offers a Build, it is the plan's only one: the author's reader hides its own button.
   const [ownedHere, setOwnedHere] = useState(false);
+  const [shippedThere, setShippedThere] = useState(true);     // the same of its Mark and Undo shipped, until it is read
   // The author's own copy's state, as its reader last read it: a copy that changed hands is `taken`.
-  const [local, setLocal] = useState<{ plan: string; state: Plan["state"] } | null>(null);
-  const onPlanState = useCallback((plan: string, state: Plan["state"]) => setLocal((had) => (had?.plan === plan && had.state === state ? had : { plan, state })), []);
+  const [local, setLocal] = useState<{ plan: string; state: Plan["state"]; phase?: Plan["phase"]; rev?: number | null } | null>(null);
+  const onPlanState = useCallback((plan: string, state: Plan["state"], phase?: Plan["phase"], _doc?: string | null, rev?: number | null) => setLocal((had) => (had?.plan === plan && had.state === state && had.phase === phase && had.rev === rev ? had : { plan, state, phase, rev })), []);
   const [lastRelease, setLastRelease] = useState<PlanLastReleaseDTO | null>(null);
   const authorPlan = whose.kind === "author" ? whose.visual.id : null;
   // The author's reader changes versions itself, so it says which is on screen; `version` is only where it opens.
@@ -81,8 +82,8 @@ export function LibraryDesign({ client, docId, title, repo, draft, localPlan, in
   const archived = whose.kind === "author" && (shownVersion?.doc === docId ? shownVersion.archived : !!version);
   const owned = (reader: ReactNode) => localOnly ? reader : (
     <div className="flex min-h-0 min-w-0 flex-1 flex-col">
-      <ReaderOwnership client={client} docId={docId} repo={repo} readOnly={archived} onActive={setOwnedHere} onLastRelease={setLastRelease}
-        localState={local && local.plan === authorPlan ? local.state : undefined} />
+      <ReaderOwnership client={client} docId={docId} repo={repo} readOnly={archived} onActive={setOwnedHere} onShips={setShippedThere} onLastRelease={setLastRelease}
+        localState={local && local.plan === authorPlan ? local.state : undefined} localPhase={!authorPlan ? undefined : local?.plan === authorPlan ? local.phase : null} localRev={local?.plan === authorPlan ? local?.rev : undefined} />
       <LastRelease.Provider value={lastRelease}>{reader}</LastRelease.Provider>
     </div>
   );
@@ -108,8 +109,13 @@ export function LibraryDesign({ client, docId, title, repo, draft, localPlan, in
   }, [client, docId, draftSession, localOnly, fromWorkRequest]);
   if (whose.kind === "author") {
     if (linked?.doc === docId) return <LinkedVisual key={`${docId}:${linked.id}`} client={client} root={whose.visual.session} id={linked.id} repo={draft?.repo ?? repo} back={() => setLinked(null)} />;
+    const plan = { client: appReaderClient(client), visual: whose.visual, repo: draft?.repo ?? repo, onBack, backLabel, hideSidebar, work, initialShare, initialVersion: version?.version,
+      onChanged: (visual: VisualDTO) => setLoaded({ id: docId, whose: { kind: "author", visual } }) };
+    const key = version?.version ?? "current";
     const reader = <VisualLinkContext.Provider value={(id) => setLinked({ doc: docId, id })}>
-      <PlanReader key={version?.version ?? "current"} client={appReaderClient(client)} buildElsewhere={ownedHere && !localOnly} onPlanState={onPlanState} onArchived={onArchived} visual={whose.visual} repo={draft?.repo ?? repo} onBack={onBack} backLabel={backLabel} hideSidebar={hideSidebar} work={work} initialShare={initialShare} initialVersion={version?.version} onChanged={(visual) => setLoaded({ id: docId, whose: { kind: "author", visual } })} />
+      {/* A draft's row stands for its saved copy too, which its reader asks the Library about. */}
+      {localOnly ? <SessionPlan key={key} {...plan} />
+        : <PlanReader key={key} {...plan} buildElsewhere={ownedHere} shipElsewhere={shippedThere} onPlanState={onPlanState} onArchived={onArchived} />}
     </VisualLinkContext.Provider>;
     // A plan shared from here that the Library of the org signed in now doesn't list: the author still
     // has it, and the prompt (shown only while they're in another org) switches back to the org it was shared under.
