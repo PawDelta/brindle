@@ -475,7 +475,7 @@ def test_a_policy_change_stops_a_queued_setup_or_download(repo, machine, monkeyp
 @pytest.mark.parametrize("during", [
     pytest.param("download", marks=pytest.mark.variant("the recheck must judge the confirmed model, not the default")),
     pytest.param("launch", marks=pytest.mark.variant("the recheck must come after the launch's locks and checks")),
-    "admission",
+    pytest.param("admission", marks=pytest.mark.variant("a policy revoked while process admission waits must stop the spawn")),
     pytest.param("selection", marks=pytest.mark.variant("a flag edit while admission waits must invalidate the confirmed launch")),
     pytest.param("disabled", marks=pytest.mark.variant("a runtime disabled during admission must retain its refusal code")),
 ])
