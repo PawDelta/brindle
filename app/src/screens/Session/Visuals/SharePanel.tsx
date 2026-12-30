@@ -441,7 +441,7 @@ export function SharePanel({ plan, target, nameOf, writes, onBusy, visible, onCl
         {pending ? !busy[key] && level && <span className="st">{CAN[level]}</span> : target && (level || r) ? <button className="sel" aria-haspopup="menu" aria-expanded={menu === key} aria-label={`What ${p.name} can do`} disabled={busy[key]?.state === "saving"} onClick={() => setMenu(menu === key ? null : key)}>{level ? CAN[level] : "Reviewer"}<ShareChevron /></button>
           : level && <span className="st">{CAN[level]}</span>}
       </div>
-      {level === "view" && <ViewOnly who={firstWord(p.name)} onAllow={target && !pending && !busy[key] ? () => run(personWork(p.sub, "Couldn't change", (t) => t.change(p.sub, "comment"))) : undefined} />}
+      {level === "view" && !(p.signOff ?? r) && <ViewOnly who={firstWord(p.name)} onAllow={target && !pending && !busy[key] ? () => run(personWork(p.sub, "Couldn't change", (t) => t.change(p.sub, "comment"))) : undefined} />}
       {/* A reviewer the Library's access list doesn't carry (or couldn't be read for) can still be
           removed, or no longer asked to approve: what they can do is the only thing left unknown. */}
       {menu === key && target && (level || r) && !pending && <div className="menu" role="menu" data-testid={`share-menu-${p.sub}`}>
@@ -466,7 +466,7 @@ export function SharePanel({ plan, target, nameOf, writes, onBusy, visible, onCl
         {target ? <button className="sel" aria-haspopup="menu" aria-expanded={menu === key} aria-label={`What ${name} can do`} disabled={busy[key]?.state === "saving"} onClick={() => setMenu(menu === key ? null : key)}>{CAN[level]}<ShareChevron /></button>
           : <span className="st">{CAN[level]}</span>}
       </div>
-      {level === "view" && <ViewOnly who={name} onAllow={target?.shareScope && !busy[key] ? () => shareScope(s, "comment", true) : undefined} />}
+      {s.access === "view" && <ViewOnly who={name} onAllow={target?.shareScope && !busy[key] ? () => shareScope(s, "comment", true) : undefined} />}
       {menu === key && <div className="menu" role="menu" data-testid={`share-menu-${s.kind}-${s.id}`}>
         {target?.shareScope && <><div className="ml">{name} can</div>
           <AccessOptions level={level} onSelect={(next) => level !== next && shareScope(s, next, true)} /></>}
@@ -517,7 +517,7 @@ export function SharePanel({ plan, target, nameOf, writes, onBusy, visible, onCl
         <div className="menu add" role="group" aria-label={`What ${firstWord(adding.name)} can do`}>
           <div className="ml">{firstWord(adding.name)} can</div>
           <AccessOptions level={adding.access} onSelect={(next) => setAdding({ ...adding, access: next })} />
-          {adding.access === "view" && <ViewOnly who={firstWord(adding.name)} onAllow={() => setAdding({ ...adding, access: "comment" })} />}
+          {adding.access === "view" && !adding.signOff && <ViewOnly who={firstWord(adding.name)} onAllow={() => setAdding({ ...adding, access: "comment" })} />}
           <button className="mi box sep" role="menuitemcheckbox" aria-checked={adding.signOff} onClick={() => setAdding({ ...adding, signOff: !adding.signOff })}>
             <i className={`bx ${adding.signOff ? "on" : ""}`} aria-hidden>{adding.signOff && <ShareCheck />}</i><span className="grow">Must approve<span className="mx"> · the build waits for {firstWord(adding.name)}</span></span></button>
           {!listed && <p className="hint up">{access?.kept_here === false ? "Adding them shares this plan: it is saved to your Library on brindle servers." : `Adding them shares this plan: it is uploaded from this ${machine()} to brindle servers. Your other plans stay here.`}</p>}

@@ -21,7 +21,7 @@ function setup(invite: (email: string) => Promise<Response>) {
 
 async function fillInvite() {
   const form = await screen.findByRole("form", { name: "Invite a teammate" });
-  const email = within(form).getByRole<HTMLInputElement>("textbox");
+  const email = within(form).getByRole<HTMLInputElement>("textbox", { name: "Email address" });
   fireEvent.change(email, { target: { value: "teammate@example.com" } });
   return { form, email };
 }
@@ -46,12 +46,17 @@ it("sends a Team admin's invitation once while delivery is pending", async () =>
 
 it("shows the server's refusal and keeps the address available to correct", async () => {
   const reason = "All seats are filled. Add a seat to invite a teammate.";
-  setup(async () => Response.json({ error: { code: "no_seats", message: reason } }, { status: 403 }));
+  let calls = 0;
+  setup(async () => calls++ === 0 ? Response.json({ email_sent: false, join_command: "brindle account org join c1" })
+    : Response.json({ error: { code: "no_seats", message: reason } }, { status: 403 }));
   const { form, email } = await fillInvite();
+  await act(async () => fireEvent.submit(form));
+  await fillInvite();
   fireEvent.submit(form);
   expect((await within(form).findByRole("alert")).textContent).toBe(reason);
   expect(email.value).toBe("teammate@example.com");
   expect(email.disabled).toBe(false);
+  expect(within(form).getByRole<HTMLInputElement>("textbox", { name: "Join command" }).value).toBe("brindle account org join c1");
 });
 
 it("shows a shareable link if the invitation was created but email failed", async () => {

@@ -18,7 +18,6 @@ export function OrgInvite({ client, org }: { client: { inviteOrgMember?: Invite 
     sending.current = true;
     setBusy(true);
     setError(null);
-    setResult(null);
     try {
       setResult(await client.inviteOrgMember(org, email.trim()));
       setEmail("");

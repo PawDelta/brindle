@@ -12,8 +12,8 @@ const base: Plan = { id: "p1", rev: 1, title: "Design", state: "open", decisions
 
 it("says a plan already shared view-only can't be commented on, and changes it to comment in one click", async () => {
   // As the agent's share_plan leaves it: a team, and a person, who may only view.
-  const state: ShareAccess = { shared: true, kept_here: null, scopes: [{ kind: "group", id: "platform", access: "view" }],
-    people: [{ sub: "sam", name: null, access: "view", sign_off: null }] };
+  const state: ShareAccess = { shared: true, kept_here: null, scopes: [{ kind: "group", id: "platform", access: "view" }, { kind: "group", id: "unknown" }],
+    people: [{ sub: "sam", name: null, access: "view", sign_off: null }, { sub: "lee", name: null, access: "view", sign_off: "required" }] };
   const change = vi.fn(async (_sub: string, access) => { state.people[0].access = access; return base; });
   const shareScope = vi.fn(async (_scope, access) => { state.scopes[0].access = access; return base; });
   const target = { members: async () => ({ people: [] }), access: async () => structuredClone(state), change, shareScope } as unknown as SharePeopleTarget;
@@ -23,6 +23,8 @@ it("says a plan already shared view-only can't be commented on, and changes it t
       writes={{ begin: () => true, end: (p) => setPlan({ ...(p ?? base) }) }} />;
   }
   await act(async () => render(<Reader />));
+  // Not for a signer, nor a team whose level is unknown.
+  expect(screen.queryAllByRole("note")).toHaveLength(2);
   for (const who of ["sam", "A team"]) {
     const button = screen.getByRole("button", { name: `Allow ${who} to comment` });
     expect(button.closest("[role=note]")).toBeTruthy();
