@@ -811,7 +811,6 @@ function ChatGroups({ route, navigate }: Pick<SidebarProps, "route" | "navigate"
   const store = useStore();
   const on = useAppState((s) => s.chat.on);
   const unavailable = useAppState((s) => s.chat.link === "unavailable");
-  const offForOrg = useAppState((s) => !s.chat.on && s.chat.whyOff === "chat_off" && !!s.chat.wasOn);
   const gen = useAppState((s) => s.chat.gen);
   const org = useAppState((s) => s.chat.org);
   const sub = useAppState((s) => s.chat.me?.sub);
@@ -829,13 +828,6 @@ function ChatGroups({ route, navigate }: Pick<SidebarProps, "route" | "navigate"
     return () => { activeSheet.current = null; };
   }, [creating]);
   const rows = order.map((c) => convs[c]).filter((r) => r !== undefined);
-  // Turned off for the organization: said where the channels would be.
-  if (offForOrg) return (
-    <div className="shrink-0" data-testid="chat-off">
-      <p className="px-2 pb-2.5 text-xs text-ink-3">Team chat is off. Channels and direct messages are hidden for everyone.{" "}
-        <button type="button" className="text-ink underline underline-offset-2" onClick={() => navigate({ screen: "settings", tab: "organization" })}>Settings</button></p>
-    </div>
-  );
   // A server with no Team chat: only what this machine already holds is listed, and nothing can be made.
   if (!on || (unavailable && rows.length === 0)) return null;
   const channels = rows.filter((r) => r.type === "channel");
@@ -1031,10 +1023,7 @@ export function Sidebar({ route, navigate, refresh, openUrl, onBackFromSettings,
   const showPanel = (next: List) => (e: ReactMouseEvent<HTMLButtonElement>) => {
     opener.current = e.currentTarget;
     const from = placeOf(swapped ? under.current : route);
-    // With Team chat off its list only says so: there is no page to open. It shows beside the page, or
-    // beside the session's from the Inbox, which stands alone.
-    const off = next === "chat" && !chatOn;
-    if (from === next || (off && from !== "inbox")) {
+    if (from === next) {
       setPlace(next);
       setPanel(next);
       if (swapped) {
@@ -1043,7 +1032,7 @@ export function Sidebar({ route, navigate, refresh, openUrl, onBackFromSettings,
       } else setPeek(narrow && !(peek && place === next));
       return;
     }
-    const to = pageOf(off ? "sessions" : next);
+    const to = pageOf(next);
     asked.current = { list: next, to };
     navigate(to);
   };
@@ -1070,6 +1059,7 @@ export function Sidebar({ route, navigate, refresh, openUrl, onBackFromSettings,
   const convs = useAppState((s) => s.chat.convs);
   const store = useStore();
   const pageOf = (next: List): Route => {
+    if (next === "chat" && !chatOn) return { screen: "channels" };
     const last = lastPages.current[next];
     const there = last && pageThere(last, convs, (ref) => all.some((r) => r.session.id === ref.root && r.repo === ref.repo));
     if (there) return last;

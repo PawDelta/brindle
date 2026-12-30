@@ -706,6 +706,45 @@ def test_org_invite_email(team, email_sent):
     assert invite_code in cli
 
 
+def test_desktop_org_invite_checks_identity_and_preserves_backend_refusal(team, monkeypatch):
+    from brindle.daemon.routes_actions import account_org_invite
+    from brindle.service.errors import ServiceError
+
+    entitlement = team_claims(role="admin")
+    login(team, entitlement)
+    monkeypatch.setattr(auth, "UrllibTransport", lambda: team)
+    invite_path = f"POST /orgs/{ORG}/invites"
+    invited = []
+
+    def invite(form, headers):
+        assert team._bearer(headers)
+        invited.append(form["email"])
+        return 403, {"error": "no_seats", "error_description": "All seats are filled."}
+
+    team.routes[invite_path] = invite
+    body = {"org_id": ORG, "actor_sub": entitlement["sub"], "email": "teammate@example.com"}
+    with pytest.raises(ServiceError) as stale:
+        account_org_invite(None, {}, {**body, "actor_sub": "previous-admin"})
+    assert stale.value.http_status == 409
+    assert not invited
+
+    with pytest.raises(ServiceError) as refused:
+        account_org_invite(None, {}, body)
+    assert (refused.value.code, refused.value.http_status) == ("no_seats", 403)
+    assert refused.value.message == "All seats are filled."
+    assert invited == [body["email"]]
+
+    # Nothing emailed and no link: the one-time code must reach the person.
+    team.routes[invite_path] = lambda form, headers: (200, {"invite_code": "code-1", "email": form["email"]})
+    assert account_org_invite(None, {}, body)["join_command"] == "brindle account org join code-1"
+
+    # An unexpected non-refusal status is a failure, never a success the app would announce.
+    team.routes[invite_path] = lambda form, headers: (202, {})
+    with pytest.raises(ServiceError) as odd:
+        account_org_invite(None, {}, body)
+    assert odd.value.http_status == 502
+
+
 def test_org_policy_prints_every_role_override(team):
     login(team, team_claims())
     grants = {"allow": True, "kinds": ["bash", "write"], "overridable": ["env"], "max_minutes": 60, "max_uses": 5}

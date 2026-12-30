@@ -3852,6 +3852,12 @@ export class DaemonClient {
     return this.get<OrgSettings>("/org-settings");
   }
 
+  inviteOrgMember(state: Pick<OrgSettings, "org_id" | "actor_sub">, email: string) {
+    return this.post<{ email_sent: boolean; join_url?: string | null; join_command?: string }>("/account/org-invite", {
+      org_id: state.org_id, actor_sub: state.actor_sub, email,
+    });
+  }
+
   diskPolicy() {
     return this.get<{ org_id: string; actor_sub: string; version: number; agent_disk_policy: DiskPolicy | null }>("/org-settings", { disk: 1 });
   }
