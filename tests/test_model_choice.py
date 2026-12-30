@@ -108,10 +108,11 @@ def test_standing_model_choice_requires_withdrawal(db, repo, boss, text, distinc
 
 @pytest.mark.variant("a grant given under one identity must not apply after the sign-in changes")
 def test_standing_model_choice_after_identity_change(db, repo, boss, monkeypatch, distinct_clock):
-    from brindle import model_choice
+    from brindle import model_choice, providers
 
     current = signin_pause.Check("ok", ident="claude org first")
     monkeypatch.setattr(signin_pause, "check", lambda provider, cache=False: (current, False))
+    monkeypatch.setattr(providers, "unusable", lambda *args: None)   # the fallback's CLI needn't be installed
     profile = "dev.claude-fable"
     fallback = "dev.gpt-sol"
     repo_config(repo, routing={tier: [profile, fallback] for tier in ("heavy", "advanced")})
