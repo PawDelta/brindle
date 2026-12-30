@@ -2581,6 +2581,7 @@ def test_an_accept_an_older_library_cannot_keep_sign_offs_for_is_the_persons_to_
     _answered_again(db, pid, asked)
 
 
+@pytest.mark.variant("an edit made before recovery reopened the version on an older Library, withdrawing its sign-offs")
 def test_a_draft_started_while_an_accept_is_unfinished_keeps_the_versions_sign_offs(db, parts, backend, monkeypatch):
     from brindle import plan_revision_requests
 

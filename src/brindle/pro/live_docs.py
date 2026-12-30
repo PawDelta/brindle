@@ -267,7 +267,10 @@ def _replaced(db: DB, doc_id: str, made: float | None) -> bool:
     """Whether the replica ``made`` names (DraftReplica.made) has been rebuilt or retired since,
     so that an answer asked for on it is of an earlier generation and is not taken. None: the
     answer was asked for with no replica here, and names none."""
-    return made is not None and made != _made(db, doc_id)
+    if made is None:
+        return False
+    row = db.conn.execute("SELECT created_at FROM plan_drafts WHERE doc_id=?", (doc_id,)).fetchone()
+    return row is None or row["created_at"] != made
 
 
 def _take_in(c: sqlite3.Connection, replica: plan_drafts.DraftReplica, data: bytes) -> bool:
@@ -753,7 +756,7 @@ class DocLink:
     reader: bool = False        # this account can't write in the doc
     rebase: bool = False        # the next join rebuilds the replica from the relay's draft
     claimed: list[int] = field(default_factory=list)
-    inflight: dict[int, bytes] = field(default_factory=dict)
+    inflight: dict[int, tuple[bytes, float]] = field(default_factory=dict)
     task: asyncio.Task | None = None
     lock: asyncio.Lock = field(default_factory=asyncio.Lock)
     _ids: Any = field(default_factory=lambda: itertools.count(1))
@@ -1153,6 +1156,8 @@ class Manager:
             try:
                 if link.conn is None:
                     await asyncio.wait_for(link.connect(), DRAIN_FOR)
+                return True
+            except StaleSnapshot:       # the relay answered: the draft moved on meanwhile, so drive() joins again
                 return True
             except Exception:  # noqa: BLE001 - live capability is optional; HTTP remains available
                 self._unsupported.add(doc_id)

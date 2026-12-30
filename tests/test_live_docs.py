@@ -522,7 +522,13 @@ def test_a_window_edit_racing_the_first_join_is_carried_onto_the_relays_draft(tm
     asyncio.run(run())
 
 
-def test_a_join_answer_older_than_a_library_sync_never_takes_back_what_the_sync_brought(tmp_path, monkeypatch):
+@pytest.mark.parametrize("joined_by", [
+    pytest.param("connect", marks=pytest.mark.variant("a join's older answer took back what a sync had brought in")),
+    pytest.param("probe", marks=pytest.mark.variant(
+        "a probe overtaken by a sync marked the relay unavailable until the daemon restarted")),
+])
+def test_a_join_answer_older_than_a_library_sync_never_takes_back_what_the_sync_brought(
+        tmp_path, monkeypatch, joined_by):
     async def run():
         relay = FakeRelay(Clock(), author="bob")
         a = Machine(relay, tmp_path / "a.db", "alice")
@@ -539,8 +545,11 @@ def test_a_join_answer_older_than_a_library_sync_never_takes_back_what_the_sync_
             return take(db, *args)
 
         monkeypatch.setattr(live_docs, "_take_state", late)
-        with contextlib.suppress(live_docs.RelayError):
-            await a.link.connect()
+        if joined_by == "probe":
+            assert await a.manager.prepare("doc1")
+        else:
+            with contextlib.suppress(live_docs.RelayError):
+                await a.link.connect()
         assert synced and a.sections()["body"] == "Theirs World"
         if a.link.conn is None:     # as its task does
             await a.link.connect()
