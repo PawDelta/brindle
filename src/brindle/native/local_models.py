@@ -902,9 +902,13 @@ def start_setup(repo_root: str | None, offer_id: str, *, model: str | None = Non
         return job
     pick, choice = _confirmed(repo_root, offer_id, model)
     # None: only the person's own settings, never a repo's.
+
+    def allow() -> object:      # the confirmed model, whatever the default is by now
+        return _offered(repo_root, pick.model)
+
     return _start("setup", pick.model or "", lambda progress: local_setup.setup_runtime(
-        None, model=model, say=lambda line: None, expected=choice, progress=progress),
-        lambda: _offered(repo_root, model), on_change, background)
+        None, model=model, say=lambda line: None, expected=choice, progress=progress, authorize=allow),
+        allow, on_change, background)
 
 
 def start_download(repo_root: str | None, model: str, *, on_change: Callable[[SetupJob], None] | None = None,
@@ -961,15 +965,10 @@ def _start(kind: str, model: str, run: Callable[[runtime.OnProgress], local_setu
             keep(state=state, **outcome)
         tell()
 
-    def guarded(p: runtime.Progress) -> None:
-        if p.phase == "launch":
-            allow()
-        report(p)
-
     def work() -> None:
         try:
             allow()     # the job was queued: what was allowed then must still be
-            result = run(guarded)
+            result = run(report)
         except _Cancelled:
             finish("failed")
             return

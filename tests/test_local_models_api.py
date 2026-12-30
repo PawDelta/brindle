@@ -470,8 +470,42 @@ def test_a_policy_change_stops_a_queued_setup_or_download(repo, machine, monkeyp
         refuse()                                        # while it is queued
         job()
         assert (local_models.setup_job().code, ran) == ("policy", [])
-    run(local_models.start_setup, offer.id)()
-    assert (local_models.setup_job().code, ran) == ("policy", ["side effects"])
+
+
+@pytest.mark.parametrize("during", [
+    pytest.param("download", marks=pytest.mark.variant("the recheck must judge the confirmed model, not the default")),
+    pytest.param("launch", marks=pytest.mark.variant("the recheck must come after the launch's locks and checks")),
+])
+def test_a_policy_change_during_setup_stops_the_launch(repo, machine, monkeypatch, during):
+    """``download``: the default moves to an allowed model of the person's own while the confirmed one is
+    refused. ``launch``: the refusal lands once the launch holds its locks and has passed its checks."""
+    offer = local_models.runtime_status(str(repo)).offer
+    weights = repo / "mine.gguf"
+    weights.write_bytes(b"weights")
+    denied, queued = [], []
+    monkeypatch.setattr(worker_models, "allowed", lambda access, pick, root: pick.model not in denied)
+    monkeypatch.setattr(runner, "llama_status", lambda *args: (False, None))
+    monkeypatch.setattr(local_setup, "endpoint_memory_problem", lambda *args, **kwargs: None)
+
+    def download(*args, **kwargs):
+        if during == "download":
+            config.set_user("local_runtime_model_path", str(weights))
+            denied.append(offer.model)
+
+    def engine_path():
+        if during == "launch":
+            denied.append(offer.model)
+        return repo / "llama-server"
+
+    monkeypatch.setattr(runtime, "ensure_engine", lambda *args, **kwargs: None)
+    monkeypatch.setattr(runtime, "ensure_model", download)
+    monkeypatch.setattr(runtime, "engine_path", engine_path)
+    monkeypatch.setattr(runtime, "model_path", lambda name: repo / "model.gguf")
+    monkeypatch.setattr(serve.spawn, "start", lambda *args, **kwargs: pytest.fail("launched a refused model"))
+
+    local_models.start_setup(str(repo), offer.id, background=queued.append)
+    queued.pop()()
+    assert local_models.setup_job().code == "policy"
 
 
 def _small(monkeypatch):
@@ -653,8 +687,14 @@ def test_a_running_model_is_reported_and_stopped_only_once_unused(repo, db, mach
                                                         encoding="utf-8")
     db.add_agent(Agent("local001", "ws000001", "mine", "native", None, "assign", "working", "", None,
                        time.time()))
+    assert runner.run_native(db, "local001", exit_when_idle=True) == 0
+    db.set_status("local001", "working")
+    # Edited under the running worker: it goes on using the server it started with.
+    (config.user_profiles_dir() / "mine.md").write_text(
+        "---\nname: mine\nprovider: native\nbase_url: https://models.example/v1\nmodel: other\n---\n",
+        encoding="utf-8")
 
-    facts ={m.name: (m.running, m.starting, m.memory, m.agents) for m in local_models.runtime_models(db)}
+    facts = {m.name: (m.running, m.starting, m.memory, m.agents) for m in local_models.runtime_models(db)}
     assert facts == {used: (True, False, 5000, 1), loading: (True, True, None, 0),
                      runtime.LARGE_MODEL: (False, False, 0, 0)}
 
@@ -675,7 +715,10 @@ def test_a_running_model_is_reported_and_stopped_only_once_unused(repo, db, mach
                            time.time()))
         assert refused(local_models.stop_model, db, used) == "unreadable" and serve.stop_unused(db) == []
         assert swept == [pids[loading]]
-    db.set_status("gone0001", "done")
+        db.set_status("gone0001", "done")
+        # So is a runner that started and left no record of its server.
+        db.set_mark("local001", serve.ENDPOINT_MARK, None)
+        assert refused(local_models.stop_model, db, used) == "unreadable" and serve.stop_unused(db) == []
     db.set_status("local001", "done")
     assert local_models.stop_model(db, used) and stopped == [pids[used]]
     assert not local_models.stop_model(db, used)
