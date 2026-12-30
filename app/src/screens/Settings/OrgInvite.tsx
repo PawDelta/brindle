@@ -34,7 +34,7 @@ export function OrgInvite({ client, org }: { client: { inviteOrgMember?: Invite 
     <h2 className={h2}>Invite a teammate</h2>
     <div className="flex flex-wrap items-end gap-s1">
       <label className="flex flex-col gap-1 text-sm">Email address
-        <input className={field} type="email" autoComplete="off" required disabled={busy}
+        <input className={`${field} w-72 max-w-full`} type="email" autoComplete="off" required disabled={busy}
           value={email} onChange={e => setEmail(e.target.value)} />
       </label>
       <button type="submit" className={main} disabled={busy || !email.trim()}>{busy ? "Sending…" : "Send invite"}</button>

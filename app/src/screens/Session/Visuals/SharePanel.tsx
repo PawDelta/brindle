@@ -60,7 +60,7 @@ function AccessOptions({ level, onSelect }: { level: ShareAccessLevel; onSelect(
 /* View access, said where it is shown or chosen: it silently rules out comments and sign-off. */
 function ViewOnly({ who, onAllow }: { who: string; onAllow?: () => void }) {
   return <div className="msg view-only" role="note"><span className="grow">View only: {who} can't comment or approve.</span>
-    {onAllow && <button className="sp-btn s" aria-label={`Let ${who} comment`} onClick={onAllow}>Allow comments</button>}</div>;
+    {onAllow && <button className="sp-btn s" onClick={onAllow}>Let {who} comment</button>}</div>;
 }
 
 export function ShareChevron() {
