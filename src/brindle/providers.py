@@ -3513,9 +3513,11 @@ class Codex(Provider):
     FOOTER = re.compile(r"^[ \t]*(?:(?:← for agents · )?\? for shortcuts|\d+% context left)")
     MODEL_PATH = re.compile(r"^[ \t]*[^·\n]+ · (?:~/|/|[A-Za-z]:[\\/])")
     WARNING_ROW = re.compile(r"^\s*⚠\s+\d+ warnings? · f2 to view\s*$")
-    # A narrow pane wraps model · path · title, and the hint row under them
-    # loses "? for shortcuts" or changes altogether.
-    HINT_ROW = re.compile(r"^  (?:← for agents|tab to queue message)(?=\s*(?:⚠|$))")
+    # A narrow pane wraps model · path · title. The hint row can shorten the
+    # queue label or combine it with the interrupt hint and other indicators.
+    HINT_ROW = re.compile(
+        r"^  (?:← for agents|tab to queue(?: message)?|esc(?: twice)? to interrupt)"
+        r"(?= *(?:[·|⚠]|$))", re.IGNORECASE)
     # Codex draws the model and the path in two different 256 or true colours
     # with a plain " · " between them, and colours every row the line wraps
     # onto. A themed draft is coloured too, but in one colour.
