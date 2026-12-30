@@ -123,8 +123,11 @@ STAFF = "staff"
 # signed_in field), for the sign-in the marker names: never read by the send.
 SIGNED_IN = "signed_in"
 # A key earlier releases kept (a send that found no staff answer waited an
-# hour): no send waits on the staff answer now, so a claim drops it.
+# hour): a claim drops it.
 UNKNOWN_AT = "staff_unknown_at"
+# active-ping.json: the sign-in mark whose staff answer a trigger already
+# looked for (_ask_staff): answered or not, its sends no longer wait.
+STAFF_ASKED = "staff_asked"
 # Seconds a trigger waits for the refresh lock to learn the staff answer
 # (learn_staff): a command isn't held up behind another process's refresh.
 LEARN_WAIT = 2.0
@@ -2226,6 +2229,75 @@ def _kept_signed_in(state: dict) -> bool | None:
     return kept["value"] if mark is not None and kept.get("signin") == mark else None
 
 
+def _staff_pending(state: dict) -> bool:
+    """Whether a send now could report a staff member as not staff, so it
+    waits, claiming nothing: signed in (or a sign-in was made here and whether
+    one is stored isn't known), with no staff answer for it, and none looked
+    for yet (_ask_staff). Signed out, or never signed in, never waits; nor
+    does a marker that can't be read, which no answer could be tied to."""
+    from brindle.pro import auth
+
+    signed_in, mark = _kept_signed_in(state), _signin_mark()
+    if mark is None or signed_in is False or (signed_in and _kept_staff(state) is not None):
+        return False
+    if state.get(STAFF_ASKED) == mark:
+        return False    # looked for, and there is none: sent as not staff
+    return signed_in is True or auth.signin_marker().exists()
+
+
+def _staff_ask_path() -> Path:
+    """The lock that makes one trigger's staff lookup at a time, in any
+    process; not the state's lock, which nothing holds on the network."""
+    return _state_path().with_name("staff-ask.lock")
+
+
+def _ask_staff(app: bool) -> bool:
+    """A trigger's process, before its send's random while: for a sign-in
+    whose sends wait on the staff answer (_staff_pending), look for it once,
+    asking ``/me`` if none is kept (debuglog.staff). The send itself never
+    asks. However the lookup ends, the sends then go. True when a lookup was
+    under way just now, here or in another trigger."""
+    from brindle import debuglog
+
+    try:
+        path = _state_path()
+
+        def waiting() -> bool:
+            state = config._read_json(path)
+            return _notice_current(state) and _may_send(app) and _staff_pending(state)
+
+        if not waiting():
+            return False
+        learn_staff()       # an answer already kept needs no /me
+        if not waiting():
+            return False
+        with filelock.locked(_staff_ask_path()):
+            if not waiting():       # another trigger looked meanwhile
+                return True
+            mark = _signin_mark()
+            try:
+                debuglog.staff()    # keeps an answer where the send reads it (remember_staff)
+            finally:
+                with _locked(path, blocking=True, until=time.monotonic() + LOCK_WAIT):
+                    state = config._read_json(path)
+                    if mark == _signin_mark():
+                        config._replace_json(path, {**state, STAFF_ASKED: mark})
+        return True
+    except Exception:  # noqa: BLE001 - the send waits; the next trigger looks again
+        return False
+
+
+def _wait_after_lookup(app: bool, daemon: bool) -> None:
+    """A trigger's random while before its send, with the staff lookup ahead
+    of it. A lookup that could only be made after the wait (the notice
+    accepted during it, a new sign-in) gets a while of its own, so the send
+    never goes right beside the call."""
+    _ask_staff(daemon)
+    _wait_to_send(app)
+    if _ask_staff(daemon):
+        _wait_to_send(app)
+
+
 def _record_locked(path: Path, state: dict, *, opted_in: bool = False) -> None:
     """Write the current notice as seen, and with ``opted_in`` the person's
     opt-in with it, holding the state's lock."""
@@ -2717,10 +2789,13 @@ def _close(client: http.client.HTTPConnection) -> None:
             cutoff.close()
 
 
-def _request(client: http.client.HTTPConnection, path: str, body: dict) -> None:
+def _request(client: http.client.HTTPConnection, path: str, body: dict, *, writing=None) -> None:
     """Write a request on an open connection, within what is left of the
-    request's deadline (and cut at it: _Cutoff)."""
+    request's deadline (and cut at it: _Cutoff). ``writing`` is called once
+    nothing is left that could fail with the request unwritten."""
     _bound(client)
+    if writing is not None:
+        writing()
     client.request("POST", path, json.dumps(body),
                    {"Content-Type": "application/json", "User-Agent": "brindle",
                     **_proxy_headers.get(id(client), {})})
@@ -3058,6 +3133,7 @@ def send_if_due(*, app: bool = False, version: str | None = None, count_activity
     except Exception:
         pass
     try:
+        _resolve_signin()
         if app:
             send_funnel()
         usage_events.flush(app=daemon)
@@ -3066,7 +3142,8 @@ def send_if_due(*, app: bool = False, version: str | None = None, count_activity
 
 
 DEFERRED = "deferred"
-DEFERRALS = 3   # how many times one trigger's ping may be held back and claimed again
+CHANGED = "changed"     # the sign-in's staff answer is still to be looked for
+DEFERRALS = 3  # how many times one trigger's ping may be held back and claimed again
 
 
 def _dispatch_activity(path: Path, *, app: bool, version: str | None = None,
@@ -3074,10 +3151,29 @@ def _dispatch_activity(path: Path, *, app: bool, version: str | None = None,
     # A trigger leaves another process or thread's in-flight send alone.
     with _locked(path.with_name("active-ping-send.json")):
         for _ in range(DEFERRALS):
-            if _send_claimed(path, app=app, version=version, prompt=prompt) != DEFERRED:
+            _resolve_signin()
+            outcome = _send_claimed(path, app=app, version=version, prompt=prompt)
+            if outcome == DEFERRED:
+                _wait_for_forget_dispatch()
+                _wait_out_quiet(app)
+            elif outcome != CHANGED:
                 break
-            _wait_for_forget_dispatch()
-            _wait_out_quiet(app)
+
+
+def _resolve_signin() -> None:
+    """Before a send that would wait on the staff answer (_staff_pending): a
+    sign-out, or a sign-in whose answer is kept, made since the trigger
+    looked, is read from disk (learn_staff), with no call."""
+    if _staff_pending(config._read_json(_state_path())):
+        learn_staff()
+
+
+def _give_back(state: dict, key: str, prior: object) -> None:
+    """Undo a day's claim in ``state``: ``prior`` is what was there before it."""
+    if isinstance(prior, str):
+        state[key] = prior
+    else:
+        state.pop(key, None)
 
 
 def _send_claimed(path: Path, *, app: bool, version: str | None = None,
@@ -3085,11 +3181,16 @@ def _send_claimed(path: Path, *, app: bool, version: str | None = None,
     """Claim the day's ping and send it. DEFERRED when a forget request went
     a moment ago or is going (_quiet_locked), at the claim or at the last
     check before the write: the day is given back, for the caller to claim
-    again once that is past. "sent" when the request was written."""
+    again once that is past. It is given back too when the send fails before
+    the request could be written (the lookup, the connection, TLS, a lock),
+    for a later run. CHANGED, with nothing claimed, while the staff answer
+    for the sign-in is still to be looked for (_staff_pending). "sent" when
+    the request was written."""
     # What is guaranteed: the send itself makes no call with the account's
     # tokens and never reads the credentials; the staff answer is the one a
     # command or the app's session kept (learn_staff, and debuglog.remember_staff
-    # on /me). It goes out a random while after its trigger (APP_DELAY,
+    # on /me; _resolve_signin reads a sign-in change made since, between
+    # claims). It goes out a random while after its trigger (APP_DELAY,
     # CLI_DELAY), so not right beside the account calls the app's launch or the
     # command made; another process's account call can still land near it by chance.
     from brindle.pro import auth
@@ -3126,12 +3227,15 @@ def _send_claimed(path: Path, *, app: bool, version: str | None = None,
         activity_day = prompt.day if prompt is not None else claimed_day
         if activity_day > claimed_day or not _due(state, activity_day, surface):
             return None
+        if _staff_pending(state):
+            return CHANGED
         if _quiet_locked(state, app):
             return DEFERRED
         _prepare(state, claimed_day)
         install = _ensure_install(state, claimed_day)
         # Reserve the date before sending. A transport failure can occur
-        # after receipt, so another trigger must leave this day claimed.
+        # after receipt, so once the request may have been written another
+        # trigger must leave this day claimed.
         prior = state.get(last_sent)
         state[last_sent] = claimed_day
         state.pop(UNKNOWN_AT, None)
@@ -3141,14 +3245,22 @@ def _send_claimed(path: Path, *, app: bool, version: str | None = None,
         config._replace_json(path, state)
     if not allowed():
         return None
-    client, target = _connect(base=base)
-    until = _deadlines.get(id(client))
+    client = None
+    written = False     # the request may have reached the server
+    reserved, first = claimed_day, False    # what to give back if it never does
+
+    def writing() -> None:
+        nonlocal written
+        written = True
+
     try:
+        client, target = _connect(base=base)
+        until = _deadlines.get(id(client))
         _snapshot_repos(daemon, fresh=True, extra=prompt_repo_allows)
         # From the last check to the answer, the dispatch lock: a disable
         # made meanwhile waits for this request (at most its deadline), and
         # one made before the check sends nothing. Its lock waits end at the
-        # request's deadline too (TimeoutError: not sent, the day stays claimed).
+        # request's deadline too (TimeoutError: not sent, the day given back).
         with _locked(_dispatch_path(), blocking=True, until=until):
             with auth.refresh_lock(max(0.0, until - time.monotonic()) if until is not None else auth.LOCK_TIMEOUT):
                 with _locked(path, blocking=True, until=until):
@@ -3159,40 +3271,51 @@ def _send_claimed(path: Path, *, app: bool, version: str | None = None,
                     # dispatch would go right beside (one going now, or one that
                     # went a moment ago: the day is given back, and the caller
                     # claims it again later). The staff answer and signed_in
-                    # are the ones kept for the sign-in in place now; with none,
-                    # the ping goes without them (an unknown answer is never
-                    # staff, and never holds a send).
+                    # are the ones kept for the sign-in in place now: one
+                    # replaced since the claim gives the day back until its
+                    # answer was looked for (_staff_pending).
                     if not allowed():
                         return None
                     state = config._read_json(path)
                     if state.get("install") != install or state.get(last_sent) != claimed_day:
                         return None
-                    if _quiet_locked(state, app):
-                        if isinstance(prior, str):
-                            state[last_sent] = prior
-                        else:
-                            state.pop(last_sent, None)
+                    quiet, pending = _quiet_locked(state, app), _staff_pending(state)
+                    if quiet or pending:
+                        _give_back(state, last_sent, prior)
                         config._replace_json(path, state)
-                        return DEFERRED
+                        return DEFERRED if quiet else CHANGED
                     # Connecting can cross midnight. Advance the reservation
                     # before writing so today's activity cannot send twice.
                     write_day = max(claimed_day, _today())
+                    new_first_day = "first_day" not in state
                     state[last_sent] = write_day
                     state.setdefault("first_day", write_day)
                     body = _ping_body(state, install, surface, version, _kept_staff(state) is True, write_day)
                     # A forget request (not forced) waits a while after this ping.
                     state[FORGET_AFTER] = max(_now() + _delay(app), _mark(state, FORGET_AFTER) or 0.0)
                     config._replace_json(path, state)
+                    reserved, first = write_day, new_first_day      # only now on disk
                     utc_day = _utc_today()
                     gap = _days_between(_rolling_counted(state).get(base), utc_day)
                     body["since"] = min(SINCE_MAX, gap) if gap is not None and gap >= 0 else SINCE_MAX
                 # Written before a sign-in change can land (the staff answer is
                 # still that sign-in's), within its deadline, with the state's
                 # lock let go: a count or a sign-in read doesn't wait on it.
-                _request(client, target, body)
+                _request(client, target, body, writing=writing)
             status, counted = _answer(client, header=ROLLING_COUNTED_HEADER)
+    except Exception:
+        if not written:
+            with _locked(path, blocking=True, until=time.monotonic() + LOCK_WAIT):
+                state = config._read_json(path)
+                if state.get("install") == install and state.get(last_sent) == reserved:
+                    _give_back(state, last_sent, prior)
+                    if first:       # nor was this the install's first send
+                        state.pop("first_day", None)
+                    config._replace_json(path, state)
+        raise
     finally:
-        _close(client)
+        if client is not None:
+            _close(client)
     if isinstance(status, int) and 200 <= status < 300:
         # The server knows this id now: its usage batches may go (pinged).
         with _locked(path, blocking=True):
@@ -3380,7 +3503,10 @@ def send_later(*, app: bool = False, version: str | None = None, count_activity:
     surface's NOT_BEFORE, which send_if_due waits out and every claim and
     write checks, is the schedule then, sooner or later, never right after
     the notice."""
-    _wait_to_send(app)
+    if count_activity:
+        _wait_after_lookup(app, app)
+    else:
+        _wait_to_send(app)
     send_if_due(app=app, version=version, count_activity=count_activity)
 
 
@@ -3398,7 +3524,7 @@ def _send_prompt_later(prompt: _PromptActivity) -> None:
             return
         sync_account()
         learn_staff()
-        _wait_to_send(False)
+        _wait_after_lookup(False, daemon)
         if _prompt_still_marked(prompt):
             send_if_due(prompt=prompt)
     except Exception:  # noqa: BLE001 - best effort, like other activity sends
@@ -3568,7 +3694,7 @@ def send_funnel(*, blocking: bool = False) -> int:
             if not _may_send_locked(True):
                 return 0
             state = config._read_json(path)
-            if not _notice_current(state) or _quiet_locked(state, True):
+            if not _notice_current(state) or _quiet_locked(state, True) or _staff_pending(state):
                 return 0
             today = _today()
             _prepare(state, today)

@@ -213,6 +213,7 @@ def ping(tmp_path, monkeypatch):
             active_ping.sync_account()
             if count_activity:
                 active_ping.learn_staff()
+                active_ping._ask_staff(False)
             active_ping.send_if_due(count_activity=count_activity)
 
         jobs.append(send)
@@ -1931,29 +1932,28 @@ def _sent(ping):
     pytest.param((503, {}), marks=pytest.mark.variant(
         "an account backend outage must leave telemetry unmarked without holding the anonymous ping")),
     pytest.param((403, {}), marks=pytest.mark.variant("a refusal other than 401 isn't a non-staff answer"))])
-def test_the_ping_never_asks_the_account_and_uses_the_answer_kept_from_ordinary_use(ping, account, reply):
-    """No call with the account's tokens goes out at send time: with no
-    answer kept for this sign-in the ping goes without staff (an unknown
-    answer never holds a send). The app's ordinary staff check keeps /me's
-    answer for the later sends; a failed one keeps nothing, so it never
-    marks the install staff."""
+def test_a_sign_in_with_no_kept_answer_is_looked_up_once_and_never_holds_the_ping_after(ping, account, reply):
+    """Signed in with no answer kept: the trigger asks /me once, before its
+    send, and the send uses what was kept. An ask that gives no answer keeps
+    nothing: the ping still goes, without staff, and no later trigger asks
+    again for this sign-in, even an hour on."""
     account.sign_in("s1")
     account.me["reply"] = reply
     ping.command()
     ping.drain()
-    assert (account.asked, _sent(ping)) == ([], [{}])
+    first = [{"staff": True}] if reply[0] == 200 else [{}]
+    assert (account.asked, _sent(ping)) == (["me"], first)
     # Whether a sign-in is stored is kept apart from the staff answer, by the trigger.
     assert json.loads(ping.requests[0][3])["signed_in"] is True
 
-    ping.app.get("/v1/debug")       # Settings and the app's launch ask whether the account is staff
-    assert account.asked == ["me"]
+    account.now.t += debuglog.STAFF_BACKOFF_S + 1
     ping.clock.day += timedelta(days=1)
     ping.command()
     ping.app.post("/v1/active-ping/send")
     ping.drain()
     assert account.asked == ["me"]
     # The command line's day, then the app's.
-    assert _sent(ping)[1:] == ([{"staff": True}] * 2 if reply[0] == 200 else [{}] * 2)
+    assert _sent(ping)[1:] == first * 2
     assert ping.requests[1][4] == HEADERS
 
 
@@ -1970,6 +1970,7 @@ def test_the_ping_never_asks_the_account_and_uses_the_answer_kept_from_ordinary_
 def test_a_kept_staff_answer_counts_only_for_its_own_sign_in(ping, account, change, when):
     account.sign_in("s1")
     ping.app.get("/v1/debug")
+    account.me["reply"] = (200, {"staff": False})       # what another account's own ask hears
     if when == "while its send waits":
         ping.command()      # its helper waits; the answer is kept for s1
     if change == "signed out":
@@ -1981,7 +1982,7 @@ def test_a_kept_staff_answer_counts_only_for_its_own_sign_in(ping, account, chan
     if when == "before the trigger":
         ping.command()
     ping.drain()
-    # Not known for the sign-in now: the ping goes without staff, never with s1's answer.
+    # The ping goes by the sign-in there now, never with s1's answer.
     assert _sent(ping) == [{"staff": True} if change == "token refreshed" else {}]
 
 
@@ -2278,8 +2279,8 @@ def test_a_send_waits_out_a_sign_in_change_half_made(ping, account, monkeypatch)
     """A queued send that comes while another account's sign-in is being put
     in place (as a login does under the refresh lock: its credentials saved,
     the marker not yet replaced) waits for the change, and then never sends
-    the old sign-in's answers (staff, signed_in) for the new one: it goes
-    without them."""
+    the old sign-in's answers (staff, signed_in) for the new one: nobody has
+    looked for the new one's yet, so nothing goes."""
     account.sign_in("s1")
     ping.app.get("/v1/debug")       # s1 is staff
     # The command's helper keeps s1's answers as it starts; its send comes a while later.
@@ -2309,8 +2310,7 @@ def test_a_send_waits_out_a_sign_in_change_half_made(ping, account, monkeypatch)
         reached.wait()
         auth._note_signin()
     sender.join()
-    [(*_, body, _)] = ping.requests
-    assert not {"staff", "signed_in"} & set(json.loads(body))
+    assert ping.requests == []
 
 
 def _marker_stuck():
@@ -2335,6 +2335,7 @@ def test_a_sign_in_change_however_it_ends_never_leaves_the_old_answer_for_anothe
     for anyone else."""
     account.sign_in("s1")
     ping.app.get("/v1/debug")       # s1 is staff: kept for the send
+    account.me["reply"] = (200, {"staff": False})       # s2's own ask hears it isn't
     ping.command()                  # its send is queued
     client = auth.Client(None, transport=account.transport)
     if change == "login refused":
@@ -2493,6 +2494,7 @@ def test_the_sends_network_waits_hold_up_no_sign_in_change(ping, account, during
             os.close(probe)
         auth.logout(None, account.store)
         signed_out.append(True)
+        del ping.hooks[during]      # one logout: the claim made anew connects again
 
     ping.hooks[during] = logout
     ping.drain()
