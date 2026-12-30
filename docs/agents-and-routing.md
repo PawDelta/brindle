@@ -261,6 +261,9 @@ Commit local edits first so the review includes them.
 The default base is the last fetched remote default branch when available.
 Fetch before reviewing if that reference may be stale. A numbered review
 uses GitHub's published commits and leaves your current branch in place.
+It instructs the reviewer to inspect the PR statically and skip running its
+code. For runtime verification, use a trusted local checkout and follow
+your sandbox permissions.
 For unpublished work on an existing PR, use the local command with
 `--base` pointing at the PR's target.
 

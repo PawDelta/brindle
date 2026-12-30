@@ -258,22 +258,28 @@ def test_review_reports_verdict_and_cleans_ignored_cache(db, repo, review, monke
 
 
 @pytest.mark.variant("a race: a file written after the first look was deleted with the checkout")
-def test_review_preserves_ignored_file_created_during_head_check(db, repo, review, monkeypatch):
+def test_review_preserves_ignored_file_created_during_head_check(db, repo, review, monkeypatch, capsys):
     (Path(repo) / ".git" / "info" / "exclude").write_text(".late\n")
     real_head = git.head
 
     def head(path):
         if review.seen.get("ws") and str(path) == review.seen["ws"].path:
             (Path(path) / ".late").write_text("keep")
+            (Path(path).parent / "probes" / "result.txt").write_text("keep")
         return real_head(path)
 
     monkeypatch.setattr(git, "head", head)
     assert review("approve").approved
     ws, listed, present = _left_behind(db, repo, review.seen)
     assert ws is not None and listed and present
-    assert (Path(ws.path) / ".late").read_text() == "keep"
-    git.run(["worktree", "remove", "--force", ws.path], repo)
-    shutil.rmtree(Path(ws.path).parent)
+    scratch = Path(ws.path).parent
+    try:
+        assert (Path(ws.path) / ".late").read_text() == "keep"
+        assert (scratch / "probes" / "result.txt").read_text() == "keep"
+        assert str(scratch / "probes") in capsys.readouterr().err
+    finally:
+        git.run(["worktree", "remove", "--force", ws.path], repo)
+        shutil.rmtree(scratch)
 
 
 def _left_behind(db, repo, seen):

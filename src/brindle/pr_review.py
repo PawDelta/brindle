@@ -258,15 +258,20 @@ def _review(db: DB, target: Target, merge_base: str, owner: Path,
         ws = _workspace(db, target, scratch, excluded)
         ignored_before = _ignored_files(tree)
         rubric = resources.files("brindle").joinpath("pr_review.md").read_text(encoding="utf-8")
-        focus = (f"{rubric}\nUse the pinned checkout for read-only inspection. "
-                 f"Use `{probes}` for any permitted probe files, outputs and caches. "
-                 "When permitted, make a disposable copy of the materialized checkout in the probe "
-                 "directory without its `.git` link and run tests from the copy. Put new pytest probes "
-                 "beside the copied tests so pytest discovers their `conftest.py` files. A copy keeps the "
-                 "pinned checkout clean. Run only code allowed by your sandbox and repo trust policy. "
-                 "When permitted, remove the disposable copy you created once tests have finished. "
-                 "If a probe could dirty the pinned checkout, requires unavailable tools or "
-                 "permissions, or is denied, skip it and report the gap. Do not bypass restrictions.\n\n"
+        if target.description:
+            verification = ("Inspect this numbered PR statically. Read source and tests as text. "
+                            "Do not execute code from its head or any copy of it, including tests, "
+                            "fixtures, build scripts and package installs. Report what you could not verify.")
+        else:
+            verification = (f"Use `{probes}` for any permitted probe files, outputs and caches. "
+                            "When permitted, make a disposable copy of the materialized checkout in the probe "
+                            "directory without its `.git` link and run tests from the copy. Put new pytest probes "
+                            "beside the copied tests so pytest discovers their `conftest.py` files. A copy keeps "
+                            "the pinned checkout clean. Run only code allowed by your sandbox. When permitted, "
+                            "remove the disposable copy you created once tests have finished. If a probe could "
+                            "dirty the pinned checkout, requires unavailable tools or permissions, or is denied, "
+                            "skip it and report the gap. Do not bypass restrictions.")
+        focus = (f"{rubric}\nUse the pinned checkout for read-only inspection. {verification}\n\n"
                  f"Review all commits with `git diff {target.base_sha}...{target.head_sha}` "
                  f"(merge base {merge_base}). Read applicable repository instructions from the "
                  f"base using git show {target.base_sha}:AGENTS.md where present.")
@@ -322,16 +327,19 @@ def _review(db: DB, target: Target, merge_base: str, owner: Path,
                 tree_retained = tree.exists()
                 if not tree_retained and scratch.exists():
                     note = f"PR review scratch retained at {scratch}: {mask(str(exc))[:240]}"
-                elif verdict is None:
-                    raise
                 elif tree_retained:
-                    note = (f"PR review verdict recorded; checkout retained at {tree}: "
-                            f"{mask(str(exc))[:240]}")
-            if note:
-                if warn:
-                    warn(note)
-                else:
-                    print(note, file=sys.stderr)
+                    prefix = "PR review verdict recorded; checkout" if verdict is not None else "PR review checkout"
+                    note = f"{prefix} retained at {tree}: {mask(str(exc))[:240]}"
+                    if probes.exists():
+                        note += f"\nPR review probe directory retained at {probes}"
+                if verdict is None and (tree_retained or note is None):
+                    raise
+            finally:
+                if note:
+                    if warn:
+                        warn(note)
+                    else:
+                        print(note, file=sys.stderr)
 
 
 def _other_panes(ws: Workspace, reviewer: Agent | None) -> list[tmux.PaneInfo]:
