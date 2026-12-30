@@ -41,5 +41,20 @@ def test_codex_arrival_and_turn_end_share_one_notice(db, repo, monkeypatch):
     assert [m.body for m in db.read_held("boss")] == ["Report", "Needs a decision"]
 
     turn_end()
-    agents.send_message(db, "boss", "New batch", sender_id="worker")
+    # Reports are stored before their separate handover.
+    db.enqueue_held("boss", "New batch", "worker")
+    agents._notify_supervisor(db, db.get_agent("boss"))
     assert len(pasted) == 4
+    turn_end()
+    assert len(pasted) == 4
+    db.read_held("boss")
+
+    # The sender exited after claiming, before queuing. Even a delivered
+    # notice from the previous batch at the same instant cannot cover this one.
+    lost = db.enqueue_held("boss", "Still waiting", "worker")
+    assert db.claim_notice("boss")
+    turn_end()
+    assert len(pasted) == 5
+    turn_end()
+    assert len(pasted) == 5
+    assert [m.id for m in db.read_held("boss")] == [lost]
