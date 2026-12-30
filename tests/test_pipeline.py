@@ -190,7 +190,7 @@ def test_reviewer_dead_of_provider_failure_moves_to_another_provider(db, repo, m
         "OpenAI Codex\nError: account/read failed during TUI bootstrap: "
         "workspace routing discovery failed (code -32603)\n"))
 
-    def can_run(name, ws_, cfg):
+    def can_run(name, ws_, cfg, **kwargs):
         provider = load_profile(name, ws_.repo_root).provider
         if provider == "codex" or not other_provider:
             raise agents.AgentError(f"reviewer profile {name!r} can't run now: {provider} isn't signed in")

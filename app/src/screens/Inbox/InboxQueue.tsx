@@ -15,11 +15,13 @@
    the day's lines live under Done today, folded away.
 
    Read state is the person's (the Library keeps it, POST /v1/inbox/read):
-   an unread team row has a dot and a bolder title, and opening it, or Done,
+   an unread team row has a bolder title, and opening it, or Done,
    marks it read on every machine. */
 
 import { useEffect, useLayoutEffect, useMemo, useReducer, useRef, useState, type FormEvent, type ReactNode, type RefObject } from "react";
 import type { DaemonClient, LibraryPerson } from "../../api/client";
+import { providerLabel } from "../../api/providers";
+import { isNotice, offerOf, offerTargets, resetLine } from "../../components/ProviderSwitch/ProviderSwitch";
 import { CHAT_CHANGED } from "../../api/events";
 import type { OpenUrl } from "../../api/open";
 import type { InboxItemDTO, PersonDTO, PlanThreadDTO, SharedDesignDTO } from "../../api/schema";
@@ -32,9 +34,9 @@ import type { Route } from "../../routes";
 import { libraryChanged } from "../../store/libraryReader";
 import { displayName, teammateSub } from "../Session/Visuals/PlanCards";
 import { isBrindleAuthor } from "../Session/Visuals/Mentions";
-import { describeItem, inboxLine, isPlan, itemDecision, itemKey, kindLabel, opensVisual, seenAt, seenKey, OWNERSHIP_KINDS, PLAN_CARD_KINDS, REVIEW_KINDS } from "./items";
+import { describeItem, dismissible, inboxLine, isPlan, itemDecision, itemKey, kindLabel, loginProvider, opensVisual, permissionLine, seenAt, seenKey, OWNERSHIP_KINDS, PLAN_CARD_KINDS, REVIEW_KINDS } from "./items";
 import {
-  TABS, TABS_FROM, activeRows, ageOf, clearRow, isChatOnly, isOwnNextStep, isStopped, laterRows, laterTimes, onTriage, putBack, recordDone, rowSig, setAside, signoffSig,
+  TABS, TABS_FROM, activeRows, ageOf, clearRow, clearedSig, isChatOnly, isDocToReview, isNoticeRow, isOwnNextStep, isStopped, laterRows, laterTimes, onTriage, putBack, recordDone, rowSig, setAside, signoffSig,
   teamKeys, triageState, unread, type DoneEntry, type Part, type Row,
 } from "./queue";
 import { MediaBatch } from "./MediaBatch";
@@ -43,6 +45,7 @@ import { ItemActionLink, ItemLinks } from "./ItemLinks";
 import { RelatedInfo } from "./RelatedInfo";
 import { useInboxDraft, type InboxPlace } from "./inboxDrafts";
 import { menuQuestion, QuestionMenu } from "./QuestionMenu";
+import { InboxPreview } from "./InboxPreview";
 import { InboxReviewSheet, OpenPr, itemControls, itemDetail } from "./rowActions";
 import type { InboxActions } from "./useInboxActions";
 import { chatPrefs } from "../../store/appUpdates";
@@ -70,6 +73,8 @@ export interface QueueContext {
   openUrl?: OpenUrl;
   /* Agents at work, and the sessions they are in, for the calm and all-clear lines. */
   working: { agents: number; sessions: number };
+  /* What an opened permission row holds: the answers and their context (PermissionAsks.tsx). */
+  permission(row: Row): ReactNode;
 }
 
 export interface InboxQueueProps {
@@ -85,14 +90,12 @@ export interface InboxQueueProps {
   workRequest?: string;
   place: InboxPlace;
   scrollRef: RefObject<HTMLDivElement | null>;
-  /* What else waits on the person, drawn first in Needs you (permission requests), and how many. */
-  waitingExtra?: ReactNode;
-  waitingExtraCount?: number;
-  showPermissions?: boolean;
+  /* The permission row (its key) the header's notice asked for: opened, focused, and kept under any tab. */
+  visit?: { card: string } | null;
 }
 
 /* An agent's own wait: a square braid, its age orange past half an hour. */
-const AGENT_KINDS = ["question", "waiting", "handover", "provider_switch", "provider_switch_back", "plan_offer", "idle_stopped", "failed", "review", "merge_failed", "plan", "plan_paused", "visual", "proposed_checks", "sync_conflict"];
+const AGENT_KINDS = ["permission", "question","paused", "waiting", "handover", "provider_switch", "provider_switch_back", "plan_offer", "idle_stopped", "failed", "review", "merge_failed", "plan", "plan_paused", "visual", "proposed_checks", "sync_conflict"];
 const PR_KINDS = ["pr_ready", "pr_failed", "pr_opened"];
 const INLINE_MIN_WIDTH = 680;
 
@@ -134,20 +137,94 @@ function decisionCount(item: InboxItemDTO) {
   return item.decision_count != null && <span data-decision-count={item.decision_count}>{item.decision_count} {item.decision_count === 1 ? "decision" : "decisions"}</span>;
 }
 
+const promptRow = (row: Row) => ["question", "waiting", "paused"].includes(row.kind);
+
 function titleOf(row: Row): string {
-  return inboxLine(titleText(row), row.kind === "question" ? 72 : undefined) || kindLabel(row.items[0]);
+  if (promptRow(row)) return titleText(row);
+  return inboxLine(titleText(row)) || kindLabel(row.items[0]);
 }
 
+const windowPrompt = (item: InboxItemDTO) => !!item.permission?.terminal || !item.permission?.choices?.length;
+const CLOUDS: Record<string, string> = { aws: "AWS", gcloud: "Google Cloud", az: "Azure" };
+const pushToMain =(code: string | null) => /^git push( [\w.-]+)? (main|master)$/.test(code ?? "");
+
+/* Line 1: what the person is asked. */
 function titleText(row: Row): string {
   const item = row.items[0];
   const n = row.items.length;
+  const detail = item.detail?.trim();
+  const from = item.from_person ? personName(item.from_person) : null;
+  const who = item.worker_name || "agent";
   switch (row.kind) {
     case "question":
-      return item.detail?.trim() || describeItem(item);
+      return detail || describeItem(item);
+    case "waiting":
+      return `Answer the ${who}'s prompt`;
+    case "paused":
+      return detail || describeItem(item);
+    case "permission": {
+      // A held group arrives with the daemon's own question as its detail.
+      if (item.item_key) return detail || "Allow this request?";
+      if (windowPrompt(item)) return `Answer the ${who}'s prompt`;
+      const line = permissionLine(item);
+      // Only a command that is just that push: anything more is named in full.
+      if (pushToMain(line.code)) return "Allow a push to main?";
+      return line.code ? `Allow ${line.code}?` : line.lead ?? `Allow ${line.whole}?`;
+    }
+    case "credentials":
+      return item.preflight?.kind === "key" ? item.preflight.title : `Sign in to ${providerLabel(loginProvider(item))} again`;
+    // Its detail is the command that signs in again, which names the cloud.
+    case "login": {
+      const cli = /\b(aws|gcloud|az)\b/.exec(detail ?? "")?.[1];
+      return `Sign in to ${cli ? CLOUDS[cli] : "your cloud"} again`;
+    }
+    case "failed":
+      return `Restart the ${who}`;
+    case "provider_switch":
+    case "provider_switch_back": {
+      if (isNotice(item)) return describeItem(item);
+      const offer = offerOf(item);
+      return `Move this work ${offer.kind === "back" ? "back " : ""}to ${offerTargets(offer)}?`;
+    }
+    case "setup":
+      return item.fix === "codex_hook_trust" ? "Let Codex trust brindle's hook" : describeItem(item);
+    case "review":
+      return item.title ? `Review the ${item.title} branch` : describeItem(item);
+    case "merge_failed":
+      return !item.title ? describeItem(item)
+        : /conflict/i.test(item.reason) ? `Fix the conflict in the ${item.title} branch` : `Fix the failed merge of the ${item.title} branch`;
+    case "plan_offer":
+      return "Plan this before building?";
+    case "plan_paused":
+      return "Approve the new draft to resume";
+    case "job_incident":
+      return item.title ? `Check the failing ${inboxLine(item.title, 60)}` : "Check the failing job";
+    case "proposed_checks":
+      return "Pick which checks brindle runs";
+    case "sync_conflict":
+      return "Sync the session branch with GitHub";
+    case "idle_stopped":
+      return "An idle worker was stopped";
     case "plan_ship_ready":
-      return item.title || "Plan";
+      return item.title ? `Ship ${item.title}?` : "Ready to ship?";
     case "review_requested":
-      return n > 1 ? `${n} plans from ${personName(item.from_person)}` : item.detail ? `Approve ${item.detail}` : "Approve plan";
+      return n > 1 ? `${n} plans from ${personName(item.from_person)}` : item.detail ? `Approve ${from ? `${from}'s ` : ""}${item.detail}` : "Approve plan";
+    case "changes_requested":
+      return from ? `${from} wants changes to your plan` : item.detail || "Plan";
+    case "signed_off":
+    case "signoff_progress":
+      return from ? `${from} signed off on ${item.detail || "a plan"}` : item.detail || "Plan";
+    case "shared_doc_comment":
+      return `${names(people(row)) || "A teammate"} commented on ${item.detail || "a plan"}`;
+    case "plan_taken":
+      return from ? `${from} took ${item.detail || "your plan"}` : item.detail || "Plan";
+    case "plan_released":
+      return from ? `${from} released ${item.detail || "a plan"}` : item.detail || "Plan";
+    case "plan_assigned":
+    case "part_ready":
+      return `Start your part of ${item.detail || "a plan"}`;
+    case "access_requested":
+      return from ? `Give ${from} access to ${item.detail || "a plan"}?` : item.detail || "Plan";
     case "org_notice":
       return n > 1 ? `${n} notices from your ${item.detail || "admin"}` : item.reason;
     case "media_batch":
@@ -156,30 +233,21 @@ function titleText(row: Row): string {
     case "media_hosting_interest":
     case "media_post_blocked":
       return item.reason;
-    case "signoff_progress":
     case "shared_with_you":
-    case "access_requested":
-    case "shared_doc_comment":
-    case "changes_requested":
-    case "signed_off":
-    case "plan_taken":
-    case "plan_released":
-    case "plan_assigned":
     case "plan_moved":
     case "plan_admin_released":
     case "plan_as_built":
     case "plan_updated":
-    case "part_ready":
     case "part_moved":
       return item.detail || "Plan";
     case "pr_ready":
-      return item.detail?.trim() ? `Open the PR for ${item.detail.trim()}` : describeItem(item);
+      return detail ? `Open the pull request for ${detail}` : describeItem(item);
     case "pr_failed":
-      return describeItem(item);
+      return item.title ? `Fix the pull request for ${item.title}` : "Fix the pull request";
     case "pr_opened":
-      return item.detail?.trim() || item.reason;
+      return detail ? `Pull request opened for ${detail}` : item.reason;
     case "github_review":
-      return item.detail?.trim() || item.reason;
+      return item.from_name ? `Review ${item.from_name}'s pull request` : detail || item.reason;
     default:
       return opensVisual(item) && item.detail ? item.detail : describeItem(item);
   }
@@ -246,21 +314,48 @@ function ownershipMeta(item: InboxItemDTO): ReactNode[] {
 const mergedOf = (item: InboxItemDTO) => item.total != null
   && <span data-merged={item.merged ?? 0} data-total={item.total}>{item.merged ?? 0} of {item.total} merged</span>;
 
+/* Line 2: the session, what it is about, and what is waiting (orange only while something is stopped). */
 function metaOf(row: Row, ctx: QueueContext): ReactNode[] {
   const item = row.items[0];
   if (OWNERSHIP_KINDS.includes(row.kind)) return ownershipMeta(item);
-  const who = ctx.who(item);
-  const session = ctx.sessionTitle(item);
+  const sessions = row.part === "team" || row.kind === "org_notice" || row.kind === "review_requested" ? []
+    : linkedSessions(row.items, ctx).map(ctx.sessionTitle).filter(Boolean);
+  return [sessions.length > 0 && <b>{sessions.join(", ")}</b>, ...aboutOf(row, ctx), waitingOf(row, ctx)];
+}
+
+function waitingOf(row: Row, ctx: QueueContext): ReactNode {
+  if (row.part !== "wait") return null;
+  if (isOwnNextStep(row)) return "ready when you are";
+  if (!row.items.some(isStopped)) return null;
+  const agents = new Set(row.items.map((i) => i.agent_id)).size;
+  const held = Math.max(0, ...row.items.map((i) => i.held_tasks ?? 0));
+  const who = ctx.who(row.items[0]);
+  const text = row.kind === "paused" ? "everything is paused"
+    : row.kind === "login" ? "work is paused"
+    : held > 1 ? `${held} ${row.kind === "permission" ? "workers" : "tasks"} are waiting`
+    : agents > 1 ? `${agents} workers are waiting`
+    // A role takes "the" (the developer); brindle and a branch's name don't.
+    : row.items[0].worker_name ? `the ${who} is waiting` : who ? `${who} is waiting` : "waiting for you";
+  return <span className="iq-wait">{text}</span>;
+}
+
+function aboutOf(row: Row, ctx: QueueContext): ReactNode[] {
+  const item = row.items[0];
   const branch = ctx.branch(item);
   switch (row.kind) {
     case "question":
-      if (menuQuestion(item)) return [<span className="iq-stopped-meta"><b title={session ?? who ?? undefined}>{session ?? who ?? "An agent"}</b>
-        <span className="iq-wait">stopped until you answer</span></span>];
-      return [<><b>{who ?? "An agent"}</b> asks</>, branch && <span className="mono">{branch}</span>, <span className="iq-wait">paused until you answer</span>];
+    case "paused":
+      return [];
     case "waiting":
-      return [<><b>{who ?? "An agent"}</b> waits at its prompt</>, branch && <span className="mono">{branch}</span>, <span className="iq-wait">paused until you answer</span>];
+      return [item.detail && inboxLine(item.detail, 80)];
+    case "permission": {
+      if (item.item_key) return [row.items.length > 1 && `${row.items.length} requests`];
+      const line = permissionLine(item);
+      // A window's prompt is shown by its command where it names one.
+      return [windowPrompt(item) ? inboxLine(/^\$ .*/m.exec(line.whole)?.[0] ?? line.whole, 80) : pushToMain(line.code) && line.code];
+    }
     case "review_requested":
-      return [<><b>{personName(item.from_person)}</b> needs your approval</>, ...(row.items.length > 1
+      return [<b>{personName(item.from_person)}</b>, ...(row.items.length > 1
         ? row.items.map((i) => <>{i.detail || "Plan"} {decisionCount(i)}</>) : [decisionCount(item)])];
     case "shared_with_you":
       return [<><b>{personName(item.from_person)}</b> shared this plan with you</>];
@@ -298,23 +393,45 @@ function metaOf(row: Row, ctx: QueueContext): ReactNode[] {
       return [item.checks_state === "running" ? <b>Preparing PR</b> : <><b>PR ready</b> to open</>, ...prFacts(item)];
     case "pr_opened":
     case "pr_failed":
-      return [row.kind === "pr_opened" && <b>{item.reason}</b>, ctx.repoName(item), ...prFacts(item)];
+      return [row.kind === "pr_opened" ? <b>{item.reason}</b> : describeItem(item), ctx.repoName(item), ...prFacts(item)];
     case "github_review":
       return [item.from_name ? <><b>{item.from_name}</b> asked for your review</> : <b>{item.reason}</b>, item.repository];
     case "changes_requested":
     case "signed_off":
-      return [item.from_person ? <><b>{personName(item.from_person)}</b> · {kindLabel(item).toLowerCase()}</> : kindLabel(item),
-        item.kind === "changes_requested" && item.excerpt && `“${item.excerpt}”`];
+      return [item.detail, item.kind === "changes_requested" && item.excerpt && `“${item.excerpt}”`];
     case "setup":
-      return ["brindle on this computer", kindLabel(item)];
+      // What stops working without it.
+      return item.fix === "codex_hook_trust" ? [item.reason] : ["brindle on this computer", kindLabel(item)];
+    // The sessions say it all.
+    case "credentials":
+    case "login":
+    case "plan_paused":
+      return [];
+    case "provider_switch":
+    case "provider_switch_back": {
+      if (isNotice(item)) return [];
+      const offer = offerOf(item);
+      return [offer.kind === "back" ? `${offerTargets(offer)} has quota again` : resetLine(offer)];
+    }
     case "org_blocked":
       return ["set by your organization"];
+    case "plan_offer":
+      return [item.plan_offer && `${item.plan_offer.workers} workers`];
+    case "failed":
+    case "merge_failed":
+    case "job_incident":
+      return [inboxLine(item.detail || item.reason, 80)];
+    case "idle_stopped":
+    case "sync_conflict":
+      return [];
+    case "proposed_checks":
+      return [ctx.repoName(item)];
     default:
-      return [who && <b>{who}</b>, branch && branch !== who && <span className="mono">{branch}</span>, kindLabel(item)];
+      return [branch && <span className="mono">{branch}</span>, kindLabel(item)];
   }
 }
 
-export function InboxQueue({ items, synced, fresh, actions, client, refresh, ctx, workRequest, place, scrollRef, waitingExtra, waitingExtraCount = 0, showPermissions }: InboxQueueProps) {
+export function InboxQueue({ items, synced, fresh, actions, client, refresh, ctx, workRequest, place, scrollRef, visit }: InboxQueueProps) {
   const store = useStore();
   const chat = useAppState((s) => s.chat);
   const { org, me, gen, on } = chat;
@@ -413,6 +530,8 @@ export function InboxQueue({ items, synced, fresh, actions, client, refresh, ctx
   const [lines, setLines] = useState<Line[]>([]);
   const [menu, setMenu] = useState<string | null>(null);
   const [allDone, setAllDone] = useState(false);
+  const [allDocs, setAllDocs] = useState(false);
+  const [allReady, setAllReady] = useState(false);
   const [teamExpanded, setTeamExpanded] = useState(place.teamExpanded);
   const [threadsExpanded, setThreadsExpanded] = useState(place.threadsExpanded);
   const container = useRef<HTMLDivElement>(null);
@@ -429,7 +548,7 @@ export function InboxQueue({ items, synced, fresh, actions, client, refresh, ctx
     observer.observe(node);
     return () => observer.disconnect();
   }, [synced]);
-  const total = pageItems.length + waitingExtraCount;
+  const total = pageItems.length;
   const hasMedia = pageItems.some((item) => item.product === "media");
   const tabs = total > TABS_FROM || hasMedia;
   const activeTab = tab === "media" && !hasMedia ? "all" : tab;
@@ -459,16 +578,34 @@ export function InboxQueue({ items, synced, fresh, actions, client, refresh, ctx
   }
   const [hint, setHint] = useState(() => !chatHintDismissed());
   const namedRequest = (row: Row) => !!workRequest && row.kind === "chat_work_request" && row.items[0].chat?.request === workRequest;
-  const byKind = (row: Row) => !kinds || kinds.includes(row.kind);
+  const byKind = (row: Row) => !kinds || kinds.includes(row.kind) || row.key === visit?.card;
   const waitRows = activeRows(queueItems, "wait", settledRows, prefs).filter(byKind).map(withNames);
   const teamRows = activeRows(queueItems, "team", settledRows, prefs).filter(byKind).map(withNames);
+  // A pending answer keeps the position captured when it was sent, even if
+  // the feed temporarily drops its item and its first-seen timestamp is lost.
+  for (const { item, before, after } of actions.sending) {
+    const at = waitRows.findIndex((row) => row.items.some((source) => itemKey(source) === itemKey(item)));
+    if (at < 0) continue;
+    const [row] = waitRows.splice(at, 1);
+    const contains = (candidate: Row, key: string) => candidate.items.some((source) => itemKey(source) === key);
+    const following = after.find((key) => waitRows.some((candidate) => contains(candidate, key)));
+    const previous = before.find((key) => waitRows.some((candidate) => contains(candidate, key)));
+    const destination = following ? waitRows.findIndex((candidate) => contains(candidate, following))
+      : previous ? waitRows.findIndex((candidate) => contains(candidate, previous)) + 1 : Math.min(at, waitRows.length);
+    waitRows.splice(destination, 0, row);
+  }
   const anyChat = [...waitRows, ...teamRows].some((r) => r.items.some((i) => i.chat));
-  const waitingRows = waitRows.filter((row) => sectionOf(row) === "wait");
-  const newsRows = teamRows.filter((row) => sectionOf(row) === "team");
+  // A switch-back row is news only once the switch is done; a live offer still asks.
+  const fyi = [...waitRows, ...teamRows].filter(isNoticeRow);
+  const docs = waitRows.filter(isDocToReview)
+    .sort((a, b) => seenAt(b.items[0]) - seenAt(a.items[0]));
+  const waitingRows = waitRows.filter((row) => sectionOf(row) === "wait" && !docs.includes(row) && !fyi.includes(row));
+  const newsRows = teamRows.filter((row) => sectionOf(row) === "team" && !fyi.includes(row));
   const threadRows = newsRows.filter((row) => row.kind === "chat_thread_reply");
   const otherNews = newsRows.filter((row) => row.kind !== "chat_thread_reply");
   const ownRows = [...waitRows, ...teamRows].filter((row) => sectionOf(row) === "own");
-  const order = [...waitingRows, ...ownRows, ...(teamExpanded ? otherNews : []), ...(threadsExpanded ? threadRows : [])];
+  const visibleOwn = allReady ? ownRows : ownRows.slice(0, Math.max(0, 9 - waitingRows.length));
+  const order = [...waitingRows, ...visibleOwn, ...(teamExpanded ? otherNews : []), ...(threadsExpanded ? threadRows : []), ...(allDone ? fyi : [])];
   const visibleOrder = useRef(order);
   useLayoutEffect(() => { visibleOrder.current = order; }, [order]);
   useLayoutEffect(() => {
@@ -476,13 +613,30 @@ export function InboxQueue({ items, synced, fresh, actions, client, refresh, ctx
     const row = [...(container.current?.querySelectorAll<HTMLElement>("[data-open][data-key]") ?? [])]
       .find((node) => node.dataset.key === keyboardFocus.current);
     keyboardFocus.current = undefined;
-    row?.querySelector<HTMLElement>("[data-testid=row-summary]")?.focus();
+    row?.querySelector<HTMLElement>("[data-row-trigger]")?.focus();
   }, [openKey]);
   useLayoutEffect(() => {
     place.teamExpanded = teamExpanded;
     place.threadsExpanded = threadsExpanded;
   }, [place, teamExpanded, threadsExpanded]);
-  const extraHere = showPermissions || !kinds || kinds.includes("permission");
+  // The row open before a visit stays open through it (its editor keeps its place), and takes the keys back after.
+  const beforeVisit = useRef<string | null | undefined>(undefined);
+  useLayoutEffect(() => {
+    if (visit) {
+      if (beforeVisit.current === undefined) beforeVisit.current = openKey ?? null;
+      setOpenKey(visit.card);
+    } else if (beforeVisit.current !== undefined) {
+      setOpenKey(beforeVisit.current);
+      beforeVisit.current = undefined;
+    }
+  }, [visit]);
+  useLayoutEffect(() => {
+    if (!visit || openKey !== visit.card) return;
+    const card = [...(container.current?.querySelectorAll<HTMLElement>("[data-open][data-key]") ?? [])]
+      .find((node) => node.dataset.key === visit.card)?.querySelector<HTMLElement>("[data-testid=permission-card]");
+    card?.focus({ preventScroll: true });
+    card?.scrollIntoView?.({ block: "nearest" });
+  }, [visit, openKey]);
   // A row that is back drops its line.
   const rowKeys = new Set(order.map((r) => r.key));
   const drawnLines = lines.filter((l) => l.partial || !rowKeys.has(l.key));
@@ -559,7 +713,7 @@ export function InboxQueue({ items, synced, fresh, actions, client, refresh, ctx
     const done: DoneEntry = { ...entry, key, at: Date.now() };
     recordDone(done);
     setLines((ls) => [...ls.filter((l) => l.key !== key), {
-      key, place, sig: rowSig(row), part: sectionOf(row), entry: done, meta, after, partial,
+      key, place, sig: clearedSig(row), part: sectionOf(row), entry: done, meta, after, partial,
     }]);
     if (!replaced) setOpenKey((k) => (k === place ? next : k));
     setMenu((key) => key === place ? null : key);
@@ -578,6 +732,12 @@ export function InboxQueue({ items, synced, fresh, actions, client, refresh, ctx
   const done = (row: Row) => {
     if (row.items.some((i) => actions.busy.has(itemKey(i)))) return;
     const title = titleOf(row);
+    if (row.kind === "permission") {
+      // Hidden here only: the request is neither answered nor dismissed, so Put back still finds it.
+      clearRow(row);
+      settle(row, { what: "Done", text: title, where: ctx.sessionTitle(row.items[0]) ?? "", back: true });
+      return;
+    }
     if (row.part === "team" && row.kind !== "media_hosting_interest") {
       if (pending.current.has(row.key)) return;
       const token = {};
@@ -588,7 +748,7 @@ export function InboxQueue({ items, synced, fresh, actions, client, refresh, ctx
         if (pending.current.get(row.key) !== token) return;
         supersede(row.key);
         if (!ok) return;
-        clearRow(row.key, rowSig(row));
+        clearRow(row);
         settle(row, { what: "Done", text: title, where: "", back: true });
       });
       return;
@@ -650,14 +810,24 @@ export function InboxQueue({ items, synced, fresh, actions, client, refresh, ctx
     }
     const target = e.target as HTMLElement | null;
     if (target && (target.matches?.("input:not([type=radio]), textarea, select") || target.isContentEditable || target.closest?.(".inbox-shelf"))) return;
+    const key = e.key.toLowerCase();
+    const rowAction = ["1", "2", "3", "e", "h", "enter"].includes(key);
+    if (rowAction && target instanceof HTMLElement && target !== document.body && !container.current.contains(target)) return;
     // Enter on a focused control is that control's own (Later opens its menu); only elsewhere is it the open row's action.
     if (e.key === "Enter" && target?.closest?.("button, a, summary, input, [role=menuitem], [role=tab]")) return;
     const at = order.findIndex((r) => rowPlace(r) === openKey);
     const row = at >= 0 ? order[at] : undefined;
+    const focusedRow = target?.closest?.<HTMLElement>('[data-testid="inbox-row"], [data-testid="chat-row"]');
+    if (rowAction && focusedRow && (!row || focusedRow.dataset.key !== row.key)) return;
+    if (rowAction && !focusedRow && target?.closest?.('button, a, summary, [role="button"], [role="tab"], [role="menuitem"]')) return;
     const openRowElement = () => [...(container.current?.querySelectorAll<HTMLElement>("[data-open][data-key]") ?? [])]
       .find((node) => node.dataset.key === row?.key);
-    const key = e.key.toLowerCase();
-    if (key === "j" || key === "k") {
+    if (["1", "2", "3"].includes(key) && row) {
+      if (e.repeat) return;
+      const answer = openRowElement()?.querySelector<HTMLButtonElement>(`[data-answer-key="${key}"]:enabled`);
+      if (!answer) return;
+      answer.click();
+    } else if (key === "j" || key === "k") {
       const next = order[at < 0 ? 0 : Math.min(Math.max(at + (key === "j" ? 1 : -1), 0), order.length - 1)];
       if (next && rowPlace(next) !== openKey) {
         keyboardFocus.current = next.key;
@@ -675,7 +845,12 @@ export function InboxQueue({ items, synced, fresh, actions, client, refresh, ctx
       const el = openRowElement();
       const box = el?.querySelector("textarea");
       if (box) box.focus();
-      else el?.querySelector<HTMLElement>("[data-primary], [data-primary-wrap] button")?.click();
+      else {
+        // A row with nothing of its own to do opens its session.
+        (el?.querySelector<HTMLElement>("[data-primary], [data-primary-wrap] button")
+          ?? (el?.querySelector(".iq-acts:not(.iq-triage) button, .iq-answers button") ? null
+            : el?.querySelector<HTMLElement>("[data-testid=open-session]")))?.click();
+      }
     } else {
       return;
     }
@@ -688,7 +863,7 @@ export function InboxQueue({ items, synced, fresh, actions, client, refresh, ctx
   }, []);
 
   /* New to the person: a team row the Library says is unread; any other row this page hasn't shown before. */
-  const isNew = (row: Row) => (teamKeys(row).length > 0 ? unread(row) : row.items.some((i) => fresh.has(seenKey(i))));
+  const isNew = (row: Row) => (teamKeys(row).length > 0 && row.kind !== "permission" ? unread(row) :row.items.some((i) => fresh.has(seenKey(i))));
   const chatRow = (row: Row) => (
     <ChatRows key={row.key} row={row} client={client} stacked={stacked} open={openKey === rowPlace(row)}
       sessionTitle={ctx.sessionTitle(row.items[0])} openSession={ctx.goTo(row.items[0])}
@@ -696,9 +871,9 @@ export function InboxQueue({ items, synced, fresh, actions, client, refresh, ctx
   );
 
   /* Rows and the grey lines of rows acted on, each line where its row stood. */
-  const withLines = (rows: Row[], part: Section) => {
+  const withLines = (rows: Row[], part: Section, includeLines = true) => {
     const out: ({ row: Row } | { line: Line })[] = rows.map((row) => ({ row }));
-    for (const l of [...drawnLines].reverse().filter((x) => x.part === part)) {
+    for (const l of includeLines ? [...drawnLines].reverse().filter((x) => x.part === part) : []) {
       const at = l.after ? out.findIndex((x) => ("row" in x ? rowPlace(x.row) : x.line.place) === l.after) : -1;
       if (at < 0) out.push({ line: l });
       else out.splice(at, 0, { line: l });
@@ -722,7 +897,7 @@ export function InboxQueue({ items, synced, fresh, actions, client, refresh, ctx
         : x.row.items[0].chat
         ? chatRow(x.row)
         : <QueueRow key={rowPlace(x.row)}
-          row={x.row} stacked={stacked} open={openKey === rowPlace(x.row)} menu={menu === rowPlace(x.row) && !rowSending(x.row, actions)} isNew={isNew(x.row)}
+          row={x.row} stacked={stacked} open={openKey === rowPlace(x.row) || beforeVisit.current === rowPlace(x.row)} menu={menu === rowPlace(x.row) && !rowSending(x.row, actions)} isNew={isNew(x.row)}
           ctx={ctx} actions={actions} client={client} refresh={refresh} onToggle={() => toggle(x.row)} onDone={canDone(x.row) ? () => done(x.row) : undefined} doing={doing.has(x.row.key)}
           onLater={() => setMenu((m) => (m === rowPlace(x.row) ? null : rowPlace(x.row)))} onLaterAt={(at, sig) => later(x.row, at, sig)}
           settle={(entry, meta, replied) => settle(x.row, entry, meta, replied)}
@@ -735,11 +910,10 @@ export function InboxQueue({ items, synced, fresh, actions, client, refresh, ctx
       : <DoneLine key={`line:${x.line.key}`} line={x.line} onBack={() => back(x.line.key)} />));
   };
 
-  const waitCount = waitingRows.length + (extraHere ? waitingExtraCount : 0);
+  const waitCount = waitingRows.length + ownRows.length;
   const newTeam = otherNews.filter(isNew);
   const unreadTeam = newsRows.filter(unread);
 
-  const ownLines = drawnLines.some((l) => l.part === "own");
   const teamLines = drawnLines.some((l) => l.part === "team");
   const hasTeamFold = otherNews.length > 0 || teamLines;
   const markAllRead = unreadTeam.length > 0 && waitCount === 0
@@ -747,7 +921,7 @@ export function InboxQueue({ items, synced, fresh, actions, client, refresh, ctx
     : null;
   const deferred = laterRows(queueItems, prefs).filter(({ row }) => byKind(row));
   const doneToday = triageState().done.filter((d) => !drawnLines.some((l) => l.key === d.key && l.entry.what === d.what));
-  const clear = synced && waitCount === 0 && teamRows.length === 0 && ownRows.length === 0 && drawnLines.length === 0;
+  const clear = synced && waitCount === 0 && docs.length === 0 && teamRows.length === 0 && ownRows.length === 0 && drawnLines.length === 0;
 
   if (!synced) {
     return (
@@ -772,7 +946,7 @@ export function InboxQueue({ items, synced, fresh, actions, client, refresh, ctx
         <div className="iq-tabs" role="tablist" aria-label="Kinds" data-testid="inbox-tabs">
           <button type="button" role="tab" aria-selected={activeTab === "all"} onClick={() => setTab("all")}>All <i>{total}</i></button>
           {TABS.map((t) => {
-            const n = pageItems.filter((i) => t.kinds.includes(i.kind)).length + (t.key === "permissions" ? waitingExtraCount : 0);
+            const n = pageItems.filter((i) => t.kinds.includes(i.kind)).length;
             return n > 0 && <button key={t.key} type="button" role="tab" aria-selected={activeTab === t.key} onClick={() => setTab(t.key)}>{t.label} <i>{n}</i></button>;
           })}
         </div>
@@ -794,11 +968,8 @@ export function InboxQueue({ items, synced, fresh, actions, client, refresh, ctx
         {clear ? (
           <>
             <div className="iq-clear" data-testid="all-clear">
-              <b><CheckIcon />All clear</b>
-              <span>
-                Nothing needs you, and there is nothing new from the team.
-                {ctx.working.agents > 0 ? ` ${ctx.working.agents} agent${ctx.working.agents === 1 ? " is" : "s are"} working in ${ctx.working.sessions} session${ctx.working.sessions === 1 ? "" : "s"}; what` : " What"} needs you shows up here and on the sidebar's Inbox.
-              </span>
+              <b>Nothing needs you</b>
+              {ctx.working.sessions > 0 && <span>{ctx.working.sessions} session{ctx.working.sessions === 1 ? " is" : "s are"} still working.</span>}
             </div>
             <OrgSwitchPrompt client={client} surface="inbox" className="mt-s2 pr-[10px]" refresh={refresh}
               onOpenAccount={ctx.onNavigate && (() => ctx.onNavigate?.({ screen: "account" }))} />
@@ -807,21 +978,46 @@ export function InboxQueue({ items, synced, fresh, actions, client, refresh, ctx
           <>
             <section aria-label="Needs you" data-testid="inbox-waiting">
               <h2 className="iq-sec-h">Needs you <span className="n" data-testid="waiting-count">{waitCount}</span></h2>
-              {extraHere && waitingExtra}
               {waitCount === 0 && !drawnLines.some((l) => l.part === "wait") && (
                 <div className="iq-calm" data-testid="inbox-calm"><CheckIcon />Nothing needs you right now.{ctx.working.agents > 0 && <span>{ctx.working.agents} agent{ctx.working.agents === 1 ? " is" : "s are"} working.</span>}</div>
               )}
               {withLines(waitingRows, "wait")}
+              {withLines(visibleOwn, "own")}
+              {visibleOwn.length < ownRows.length && <button type="button" className="iq-link" onClick={() => setAllReady(true)}>
+                <span>{ownRows.length - visibleOwn.length} more, ready when you are</span>
+              </button>}
             </section>
-            {(ownRows.length > 0 || ownLines) && (
-              <section aria-label="Your work" data-testid="inbox-own">
-                <h2 className="iq-sec-h text-[13px]">Your work {ownRows.length > 0 && <span className="text-ink-3">{ownRows.length}</span>}</h2>
-                {withLines(ownRows, "own")}
-              </section>
-            )}
           </>
         )}
-        <LaterRows entries={deferred} onBack={back} />
+        {docs.length > 0 && <section aria-label="Docs to review">
+          <h2 className="iq-sec-h">Docs to review <span className="text-ink-3">{docs.length}</span><span className="aside">newest first</span></h2>
+          <div className="iq-docs">
+            {(allDocs ? docs : docs.slice(0, 8)).map((row) => {
+              const item = row.items[0];
+              const open = ctx.goTo(item);
+              const note = actions.notes[itemKey(item)];
+              return <div key={row.key} className="iq-doc" data-testid="inbox-row" data-kind={row.kind}>
+                <button type="button" className="iq-doc-open" disabled={!open} onClick={open}>
+                  {item.visual_id && item.visual_rev != null
+                    ? <InboxPreview client={client} id={item.visual_id} rev={item.visual_rev} />
+                    : <span className="iq-doc-art" aria-hidden="true"><FileIcon /></span>}
+                  <span className="iq-t">{item.detail || kindLabel(item)}</span>
+                  <span className="iq-m"><span>Design{ctx.sessionTitle(item) && ` · ${ctx.sessionTitle(item)}`}</span> <span>{ageOf(Date.now() - seenAt(item))}</span></span>
+                </button>
+                <div className="iq-doc-actions">
+                  <button type="button" className="btn btn-quiet text-xs" disabled={actions.busy.has(itemKey(item))} onClick={() => done(row)}>Done</button>
+                  <button type="button" className="btn btn-quiet text-xs" disabled={actions.busy.has(itemKey(item))}
+                    onClick={() => setMenu((current) => current === rowPlace(row) ? null : rowPlace(row))}>Later</button>
+                  {menu === rowPlace(row) && <LaterMenu row={row} onPick={(at, sig) => later(row, at, sig)} />}
+                </div>
+                {note && <p role={note.failed ? "alert" : "status"}>{note.text}</p>}
+              </div>;
+            })}
+          </div>
+          {docs.length > 8 && <button type="button" className="iq-link" onClick={() => setAllDocs((shown) => !shown)}>
+            <span>{allDocs ? "Show fewer" : `Show all ${docs.length}`}</span>
+          </button>}
+        </section>}
         {hasTeamFold && (
           <section aria-label="From the team" data-testid="inbox-team">
             <h2 className="iq-sec-h">
@@ -845,9 +1041,11 @@ export function InboxQueue({ items, synced, fresh, actions, client, refresh, ctx
             {threadRows.length > 0 && <div data-testid="inbox-threads">{threadRows.map(chatRow)}</div>}
           </QuietThreads>
         )}
-        {doneToday.length > 0 && (
+        <LaterRows entries={deferred} onBack={back} />
+        {(doneToday.length > 0 || fyi.length > 0) && (
           <details className="iq-fold" open={allDone} onToggle={(e) => setAllDone((e.target as HTMLDetailsElement).open)} data-testid="done-today">
-            <summary><ChevronRightIcon /><b>Done today</b> {doneToday.length}<span className="aside">{summaryOf(doneToday)}</span></summary>
+            <summary><ChevronRightIcon /><b>Done today</b> {doneToday.length + fyi.length}<span className="aside">{summaryOf(doneToday)}</span></summary>
+            {withLines(fyi, "wait", false)}
             {doneToday.map((d) => (
               <div key={`${d.key}:${d.what}:${d.at}`} className="iq-dl" data-testid="done-entry" data-key={d.key} data-what={d.what}>
                 <CheckIcon /><span className="what"><b>{d.what}</b> {quoted(d) ? `“${d.text}”` : `· ${d.text}`}</span><span>{d.where}</span>
@@ -882,7 +1080,7 @@ function LaterRows({ entries, onBack }: { entries: ReturnType<typeof laterRows>;
 
 /* An offer is answered with Allow or Keep asking, either of which dismisses it: no Done of its own. */
 const canDone = (row: Row) => row.kind !== "org_notice" && row.kind !== "media_batch" && row.kind !== "media_offer"
-  && !row.items.some((item) => item.preflight?.kind === "consent");
+  && row.items.every(dismissible) && !row.items.some((item) => item.preflight?.kind === "consent");
 
 const quoted = (d: DoneEntry) => d.what === "Answered" || d.what === "Replied";
 
@@ -951,29 +1149,36 @@ function QueueRow(props: RowProps & { stacked: boolean }) {
   const note = row.items.map((i) => actions.notes[itemKey(i)]).find(Boolean);
   const agent = row.items[0];
   const root = ctx.sessionRoot(agent);
-  const isRoot = !!agent.agent_id && agent.agent_id === root;
+  const isRoot = !agent.worker_name && !!agent.agent_id && agent.agent_id === root;
   const read = row.part === "team" && !unread(row) && row.items.some((i) => i.read === true);
   return (
     <div className={`iq-item${isNew ? " new" : ""}${read ? " read" : ""}${open ? " open" : ""}${menu ? " hov" : ""}`} data-testid="inbox-row" data-kind={row.kind} data-key={row.key}
       data-part={row.part} data-layout={stacked ? "stacked" : "inline"} data-open={open || undefined} data-new={isNew || undefined} data-read={read || undefined} aria-label={title}>
       <div className="iq-r" data-testid="row-summary" data-waiting-plan={agent.visual_kind === "plan" ? agent.visual_id : undefined}
-        role="button" tabIndex={0} aria-expanded={open} onClick={onToggle}
+        onClick={onToggle}>
+        <span className="iq-u">
+          {row.items.some(isStopped) && <StateMark mark="needs" shape="dot" label="Needs you" />}
+        </span>
+        <Avatar row={row} isRoot={isRoot} />
+        <div className="iq-tx" data-row-trigger role="button" tabIndex={0} aria-expanded={open}
         onKeyDown={(event) => {
           if (event.key !== "Enter" && event.key !== " ") return;
           if (event.key === "Enter" && open) return;
           event.preventDefault();
           onToggle();
         }}>
-        <span className="iq-u">
-          {row.part === "wait" ? <StateMark mark={sectionOf(row) === "own" ? "waiting" : "needs"} shape="dot" label={sectionOf(row) === "own" ? "Your work" : "Needs you"} /> : isNew && <StateMark mark="waiting" label="Unread" />}
-        </span>
-        <Avatar row={row} isRoot={isRoot} />
-        <div className="iq-tx">
+          {row.part === "team" && unread(row) && <span className="sr-only">Unread </span>}
           <div className="iq-t" data-field="title" title={title}>{title}</div>
-          <div className="iq-m">{joined([...metaOf(row, ctx), ...(!menuQuestion(agent)
-            ? linkedSessions(row.items, ctx).map(ctx.sessionTitle) : [])])}</div>
+          <div className="iq-m">{joined(metaOf(row, ctx))}</div>
         </div>
         <div className="iq-end">
+          {open && <div className="iq-acts iq-triage" onClick={(event) => event.stopPropagation()}
+            onKeyDown={(event) => { if (event.key === " " || event.key === "Enter") event.stopPropagation(); }}>
+            {props.onDone && <button type="button" className="btn btn-quiet text-xs" data-testid="row-done"
+              data-action={row.kind === "plan_ship_ready" ? "not-yet" : undefined}
+              disabled={props.doing || row.items.some((i) => actions.busy.has(itemKey(i)))} onClick={props.onDone}>{row.kind === "plan_ship_ready" ? "Not yet" : "Done"} <Kbd k="E" /></button>}
+            <LaterControl {...props} />
+          </div>}
           <span className="iq-age">{ageOf(age)}</span>
         </div>
       </div>
@@ -1083,10 +1288,9 @@ function goOf({ row, ctx, actions, settle, markRead, refresh, client }: RowProps
       if (!opensVisual(item)) return null;
       if (isPlan(item) || PLAN_CARD_KINDS.includes(item.kind)) return ctx.goTo(item) ? null : btn("Open plan", undefined);
       return btn("Open visual", ctx.goTo(item));
-    case "org_blocked":
-      return null;
     default:
-      return ctx.goTo(item) ? btn("Open session", ctx.goTo(item)) : null;
+      // Its way to the session is the row's text link (ItemLinks).
+      return null;
   }
 }
 
@@ -1104,27 +1308,25 @@ function RowBody(props: RowProps & { title: string }) {
     } : undefined;
   const primaryLink = OWNERSHIP_KINDS.includes(row.kind) || ["doc", "signed_off", "changes_requested"].includes(row.kind)
     || (opensVisual(item) && (isPlan(item) || PLAN_CARD_KINDS.includes(row.kind)));
+  const sessions = linkedSessions(row.items, ctx);
   return (
     <div className="iq-body" data-testid="row-body">
-      <ItemLinks item={item} ctx={ctx} primary={primaryLink} showDocument={row.kind !== "org_notice" && row.kind !== "review_requested"} onOpenDocument={planLink} />
-      {linkedSessions(row.items, ctx).filter((i) => ctx.sessionRoot(i) !== ctx.sessionRoot(item))
-        .map((i) => <ItemLinks key={ctx.sessionRoot(i)} item={i} ctx={ctx} showDocument={false} />)}
+      {row.kind === "permission" ? ctx.permission(row) : <>
+      {row.kind === "question" && itemDetail(item, titleOf(row))}
+      <ItemLinks item={item} ctx={ctx} named={sessions.length > 1} primary={primaryLink} showDocument={row.kind !== "org_notice" && row.kind !== "review_requested"} onOpenDocument={planLink} />
+      {sessions.filter((i) => ctx.sessionRoot(i) !== ctx.sessionRoot(item))
+        .map((i) => <ItemLinks key={ctx.sessionRoot(i)} item={i} ctx={ctx} named showDocument={false} />)}
       {row.kind === "question" && <RelatedInfo results={row.items[0].related ?? undefined} onNavigate={ctx.onNavigate} />}
       <RowContents {...props} />
+      </>}
     </div>
   );
 }
 
 function RowContents(props: RowProps & { title: string }) {
-  const { row, ctx, actions, refresh, onDone, settle, markRead, title } = props;
+  const { row, ctx, actions, refresh, settle, markRead, title } = props;
   const item = row.items[0];
-  const triage = (
-    <>
-      {onDone && <button type="button" className="btn btn-quiet text-xs" data-testid="row-done"
-        disabled={props.doing || row.items.some((i) => actions.busy.has(itemKey(i)))} onClick={onDone}>Done <Kbd k="E" /></button>}
-      <LaterControl {...props} />
-    </>
-  );
+  const triage = null;
   const go = ctx.goTo(item);
   const nav = ctx.onNavigate;
 
@@ -1245,11 +1447,11 @@ function RowContents(props: RowProps & { title: string }) {
   return (
     <>
       {detail && <div className="text-[13px] leading-[1.55] text-ink-2">{detail}</div>}
-      <div className="iq-acts">
+      {(controls || primary) && <div className="iq-acts">
         {controls}
         {primary && <span data-primary-wrap>{primary}</span>}
         {triage}
-      </div>
+      </div>}
     </>
   );
 }
@@ -1257,7 +1459,7 @@ function RowContents(props: RowProps & { title: string }) {
 /* "Ready to ship?": what was done against the plan, Mark shipped (the plan is marked, the row settles) and
    Not yet (the Inbox's dismiss, which brings it back once more of the plan merges). */
 function ShipReady(props: RowProps & { title: string }) {
-  const { row, client, actions, refresh, onDone, doing, settle, title } = props;
+  const { row, client, actions, refresh, doing, settle, title } = props;
   const item = row.items[0];
   const ship = () => {
     const plan = item.plan_id;
@@ -1280,9 +1482,6 @@ function ShipReady(props: RowProps & { title: string }) {
       )}
       <div className="iq-acts">
         <button type="button" className="btn btn-primary text-xs" data-primary data-action="ship" disabled={busy || !item.plan_id} onClick={ship}>Mark shipped <Kbd k="⏎" /></button>
-        {onDone && <button type="button" className="btn btn-quiet text-xs" data-action="not-yet" disabled={busy} onClick={onDone}>Not yet <Kbd k="E" /></button>}
-        <span className="grow" />
-        <LaterControl {...props} />
       </div>
     </>
   );
@@ -1295,14 +1494,14 @@ function AnswerBox({ row, ctx, actions, settle, triage }: RowProps & { triage: R
   const item = row.items[0];
   const menu = menuQuestion(item);
   const who = ctx.who(item) ?? "agent";
-  const isRoot = !!item.agent_id && item.agent_id === ctx.sessionRoot(item);
-  return <>{itemDetail(item, titleOf(row))}<QuestionMenu key={`${itemKey(item)}:${itemDecision(item)}`} item={item} actions={actions} triage={triage}
+  const isRoot = !item.worker_name && !!item.agent_id && item.agent_id === ctx.sessionRoot(item);
+  return <QuestionMenu key={`${itemKey(item)}:${itemDecision(item)}`} item={item} actions={actions} triage={triage}
     draftKey={{ item: itemKey(item), revision: itemDecision(item), owner: actions.draftOwner }}
     placeholder={`Answer ${isRoot ? "brindle" : `the ${who}`}…`}
     onAnswered={(text) => {
       const where = menu ? null : ctx.sessionTitle(item);
       settle({ what: "Answered", text, where: where ?? "", back: false }, [`${who} is working again`, where].filter(Boolean).join(" · "));
-    }} /></>;
+    }} />;
 }
 
 /* A design's comment threads, read from the Library when the row opens (the inbox row carries only the newest

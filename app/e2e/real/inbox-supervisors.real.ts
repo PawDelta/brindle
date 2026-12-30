@@ -454,6 +454,13 @@ const paneText = async (agent: string) => (await drive<{ text: string }>("pane",
 
 // Its Inbox card: brindle asks to allow pushes into main.
 const permissionCard = (p: Page) => p.getByTestId("permission-card").filter({ hasText: /pushes into main/ });
+// The card is the body of its row in the queue: open the row to see it.
+const permissionRow = (p: Page) => p.locator('[data-testid="inbox-row"][data-kind="permission"]');
+async function openPermission(p: Page) {
+  await expect(permissionRow(p)).toHaveCount(1);
+  if (!(await permissionCard(p).count())) await permissionRow(p).getByTestId("row-summary").click();
+  await expect(permissionCard(p)).toHaveCount(1);
+}
 
 step(5, "UC-24, UC-25 [permission, inbox, transcript] a session waiting on its owner's yes has its request in the owner's Inbox and nowhere on the member's screen: no Active work, no transcript, no answer buttons", async () => {
   const { conv } = await migration();
@@ -461,30 +468,28 @@ step(5, "UC-24, UC-25 [permission, inbox, transcript] a session waiting on its o
   await expect(member.getByTestId("channel-header")).toBeVisible();
   await absent(member, "active-work-toggle", "read-only-surface", "permission-card");
   const owner = await toInbox("owner");
-  await expect(permissionCard(owner)).toHaveCount(1);
+  await openPermission(owner);
   await toInbox("member");
   await expect(permissionCard(member)).toHaveCount(0);
   await expect(member.locator('[data-kind="permission"]').filter({ hasText: HELD })).toHaveCount(0);
 });
 
-step(5, "UC-24 [permission, inbox] the owner's Inbox card for the request has Deny, Allow once and Allow; Later sets it aside still counted and answerable; Allow once lets the session go on", async () => {
+step(5, "UC-24 [permission, inbox] the owner's Inbox card for the request has Deny, Allow once and Allow; Later moves it to Later, still answerable once brought back; Allow once lets the session go on", async () => {
   const { conv, agent } = await migration();
   const owner = await toInbox("owner");
-  const card = permissionCard(owner);
-  await expect(card).toHaveCount(1);
+  await openPermission(owner);
   // Allow (keep the approval) shows where the org's policy lets members keep one, as the driver set it.
-  for (const name of ["Deny", "Allow once", "Allow"]) await expect(card.getByRole("button", { name, exact: true })).toHaveCount(1);
-  const before = Number(await owner.getByTestId("waiting-count").textContent());
-  // The quiet control that sets it aside.
-  await card.getByRole("button", { name: "Later" }).click();
+  for (const name of ["Deny", "Allow once", "Allow"]) await expect(permissionCard(owner).getByRole("button", { name, exact: true })).toHaveCount(1);
+  await permissionRow(owner).getByTestId("row-later").click();
+  await owner.getByTestId("later-menu").getByRole("menuitem").first().click();
   // Away and back (in the app: a reload would drop the app's link to the daemon, which holds the request
-  // only while an app is there to answer it): still counted, still there, still answerable.
+  // only while an app is there to answer it): still under Later.
   await toConv("owner", conv);
   await toInbox("owner");
-  await expect(owner.getByTestId("waiting-count")).toHaveText(String(before));
-  await expect(permissionCard(owner)).toHaveCount(1);
-  // Set aside, the card offers Answer now, which brings the answers back.
-  await permissionCard(owner).getByRole("button", { name: "Answer now" }).click();
+  await expect(permissionRow(owner)).toHaveCount(0);
+  await owner.getByTestId("inbox-later").locator("summary").click();
+  await owner.getByTestId("inbox-later").getByRole("button", { name: "Bring back" }).click();
+  await openPermission(owner);
   await permissionCard(owner).getByRole("button", { name: "Allow once", exact: true }).click();
   await expect(permissionCard(owner)).toHaveCount(0);
   await expect.poll(() => paneText(agent)).toContain("Pushed the migration to main.");

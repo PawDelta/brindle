@@ -458,6 +458,22 @@ def test_lift_evidence_a_cancelled_opencode_prompt_lifts_no_limit(db, repo, heal
     assert health.limit("opencode", None).state == "limited"
 
 
+@pytest.mark.variant("the plugin's JavaScript, which coverage doesn't see, names the upstream whose call failed")
+def test_a_refused_opencode_turn_records_the_upstream_that_refused_it(db, repo, health, monkeypatch):
+    _opencode_turn(db, repo, monkeypatch, """
+      const answer = (sessionID, providerID) => hooks.event({event: {type: 'message.updated', properties: {
+        info: {id: 'm', sessionID, role: 'assistant', providerID, modelID: 'x'}}}});
+      await hooks.event({event: {type: 'session.created', properties: {info: {id: 'child', parentID: 's'}}}});
+      await answer('s', 'anthropic');
+      await answer('child', 'openai');
+      await hooks.event({event: {type: 'session.error', properties: {
+        sessionID: 's', error: {name: 'APIError', data: {message: '401 Unauthorized'}}}}});
+      await hooks.event({event: {type: 'session.idle', properties: {sessionID: 's'}}});""")
+
+    (refusal,) = health._refusals(health._load()["opencode"]).values()
+    assert list(refusal["upstreams"]) == ["anthropic"]
+
+
 @pytest.mark.variant("the fix is in the OpenCode plugin's JavaScript, which coverage doesn't see: a worker held at its "
                      "limit looked busy for hours (2026-12-26)")
 def test_an_opencode_turn_held_at_a_usage_limit_ends_and_records_it(db, repo, health, monkeypatch):

@@ -188,5 +188,8 @@ describe("createAppStore", () => {
     await Promise.resolve();
     expect(store.getState().appUpdate?.pending).toBe("0.7.0");
     expect(waitingCount(store.getState())).toBe(1);
+    // A notice the Inbox files under Done today is not waiting: it stays out of the count.
+    store.dispatch({ type: "snapshot", workspaces: [], inbox: [{ ...waiting, kind: "pr_opened", item_key: "pr:notice:1" }] });
+    expect(waitingCount(store.getState())).toBe(1);
   });
 });
