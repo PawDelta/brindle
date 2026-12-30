@@ -122,13 +122,26 @@ def test_second_review_fills_its_slot_with_an_available_model(db, repo, branch, 
     assert not pipeline.second_review_pending(db, cfg, worker, ws)
 
 
-@pytest.mark.variant("secondary checks can finish before a primary reviewer row records the saving choice")
-def test_manual_saving_second_helper_finishes_first(db, repo, branch, monkeypatch):
-    ws, started, available, _ = branch
+@pytest.mark.parametrize("order,second,expected", [
+    pytest.param("second-first", "dev.claude-opus", ("review.gpt", "dev.claude-opus"), marks=pytest.mark.variant(
+        "secondary checks can finish before a primary reviewer row records the saving choice")),
+    pytest.param("primary-falls-back-first", "dev.claude-opus", ("dev.claude-opus", "review.claude-sonnet.high"),
+                 marks=pytest.mark.variant(
+        "the queued primary claim can outlive the launch of a different primary reviewer")),
+    pytest.param("primary-falls-back-last", "review.gemini", ("dev.claude-opus", "review.gemini"),
+                 marks=pytest.mark.variant(
+        "a primary falling back after the second launched must repeat neither its model nor the writer's")),
+])
+def test_manual_saving_second_helper_finishes_first(db, repo, branch, order, second, expected, monkeypatch):
+    ws, started, available, dead = branch
     available.add("codex")
-    second = "review.claude-sonnet.high"
+    if second == "review.gemini":
+        available.add("antigravity")
     config(repo, second_review={"heavy": second}, review_sizing=False, checks=["checks"])
     cfg = workspaces.config_for(db, ws)
+    # An earlier dispatch's dead primary on this commit says nothing about the queued one.
+    stale = agents.request_review(db, db.get_agent("boss"), ws, second, slot="")
+    dead.add(stale.id)
     db.set_manual_token_saving(True)
     queued = []
     monkeypatch.setattr(agents, "_detach", queued.append)
@@ -138,10 +151,32 @@ def test_manual_saving_second_helper_finishes_first(db, repo, branch, monkeypatc
     worker = db.get_agent("writer")
     pipeline._start_review(db, cfg, db.get_agent("boss"), worker, ws, worker.result, worker.reviewing_since)
     primary, secondary = queued
-    for helper in (secondary, primary):
+
+    def run(helper):
         result = CliRunner().invoke(cli.app, helper[helper.index("_review-after-checks"):])
         assert result.exit_code == 0, result.output
-    assert {db.review_slot(a.id): a.profile for a in started} == {second: second, "": "review.gpt"}
+
+    if order == "primary-falls-back-first":
+        available.remove("codex")
+        request = agents.request_review
+
+        def launch(*args, **kw):
+            reviewer = request(*args, **kw)
+            if not kw["second"]:
+                # The primary has launched, but its helper hasn't cleared its claim yet.
+                assert agents._review_pending(ws.id, "", None, worker.reviewing_since, profile="review.gpt")
+                run(secondary)
+            return reviewer
+
+        monkeypatch.setattr(agents, "request_review", launch)
+        run(primary)
+    else:
+        run(secondary)
+        if order == "primary-falls-back-last":
+            available.remove("codex")
+        run(primary)
+    chosen = {db.review_slot(a.id): a.profile for a in started if a is not stale}
+    assert (chosen[""], chosen[second]) == expected
 
 
 def test_dead_reviewer_can_restart_on_another_claude_model(db, branch, repo, monkeypatch):
