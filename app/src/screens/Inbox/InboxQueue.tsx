@@ -237,6 +237,7 @@ function titleText(row: Row): string {
     case "plan_moved":
     case "plan_admin_released":
     case "plan_as_built":
+    case "plan_updated":
     case "part_moved":
       return item.detail || "Plan";
     case "pr_ready":
@@ -298,6 +299,7 @@ const OWNERSHIP_DID: Record<string, string> = {
   plan_moved: "moved it to",
   plan_admin_released: "released it as an admin",
   plan_as_built: "updated it to match the code",
+  plan_updated: "updated the plan",
   part_ready: "finished what a part was waiting on, so it can start",
   part_moved: "moved your part",
 };

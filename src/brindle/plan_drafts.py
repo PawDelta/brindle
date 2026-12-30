@@ -92,6 +92,11 @@ class DraftReplica:
         self._seq = seq
         self._made = made       # which replica of the doc this is: :func:`rebuild` makes a new one
 
+    @property
+    def made(self) -> float:
+        """Which replica of the doc this holder reads: :func:`rebuild` makes a new one."""
+        return self._made
+
     def _same(self, row: sqlite3.Row) -> bool:
         return row["peer_id"] == self.peer_id and row["created_at"] == self._made
 
@@ -437,14 +442,22 @@ def retype(doc: SharedDoc, base: dict[str, str], ours: dict[str, str],
         doc.set_peer_id(own)
 
 
+def retire(c: sqlite3.Connection, doc_id: str) -> bool:
+    """End this generation of the replica, in the caller's transaction: its
+    state, held-back updates, and its link to the relay with the outbox and
+    the numbers it held. An old holder gets :class:`DraftGone`; a replica made
+    later is a new generation, under new numbers. Edits already refused by the
+    relay and kept for filing on the plan (``live_doc_offline``) stay."""
+    c.execute("DELETE FROM live_docs WHERE doc_id=?", (doc_id,))
+    c.execute("DELETE FROM live_doc_peers WHERE doc_id=?", (doc_id,))
+    c.execute("DELETE FROM plan_draft_retired WHERE doc_id=?", (doc_id,))
+    return c.execute("DELETE FROM plan_drafts WHERE doc_id=?", (doc_id,)).rowcount > 0
+
+
 def drop(db: DB, doc_id: str) -> bool:
     """Delete this machine's replica of ``doc_id`` (access was cut, or the
     doc stopped being shared), with any updates it held back. A replica made
     later writes under a new id."""
     with db.tx() as c:
-        # Its link to the relay goes with it: its unsent edits (the outbox) and the numbers it held.
-        c.execute("DELETE FROM live_docs WHERE doc_id=?", (doc_id,))
-        c.execute("DELETE FROM live_doc_peers WHERE doc_id=?", (doc_id,))
         c.execute("DELETE FROM live_doc_offline WHERE doc_id=?", (doc_id,))
-        c.execute("DELETE FROM plan_draft_retired WHERE doc_id=?", (doc_id,))
-        return c.execute("DELETE FROM plan_drafts WHERE doc_id=?", (doc_id,)).rowcount > 0
+        return retire(c, doc_id)
