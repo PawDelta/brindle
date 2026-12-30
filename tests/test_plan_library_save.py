@@ -170,8 +170,11 @@ def test_first_save_keeps_local_approval_number(db, session, library, direct_sha
         assert doc["versions"] == [10, 11]
 
 
-@pytest.mark.variant("Rejected numbers must leave decision sections intact and never trigger a withdrawal.")
-def test_older_library_still_saves_without_local_approval_number(db, session, library):
+@pytest.mark.parametrize("upgraded", [
+    False,
+    pytest.param(True, marks=pytest.mark.variant("a share after upgrade must deliver the previously refused number")),
+])
+def test_older_library_still_saves_without_local_approval_number(db, session, library, upgraded):
     library.legacy = True
     pid = new_plan(db, "v_00000000000a", "Draft")
     for rev in (2, 3):
@@ -185,6 +188,11 @@ def test_older_library_still_saves_without_local_approval_number(db, session, li
     assert [head["sections"][0]["markdown"] for head in doc["heads"]] == ["Proposal 2", "Proposal 3"]
     assert all(head["decisions"][0]["section"] == "goal" for head in doc["heads"])
     assert shared_docs.save_owed(db, now=NOW + 4) == 0
+    if upgraded:
+        library.legacy = False
+        shared_docs.share(db, pid, {"kind": "group", "id": "t_1"}, now=NOW + 5)
+        assert doc["active"] == [2]
+        return
     plans.withdraw_ask(db, pid, 2, by="person")
     assert shared_docs.save_owed(db, now=NOW + 5) == 1
     shared_docs.share(db, pid, {"kind": "group", "id": "t_1"}, now=NOW + 6)

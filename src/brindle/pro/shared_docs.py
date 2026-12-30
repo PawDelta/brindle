@@ -1195,8 +1195,14 @@ def save_private(db: DB, plan_id: str, *, client=None, store=None, now: float | 
     if doc_id is not None and db.conn.execute("SELECT 1 FROM plan_unshares WHERE doc_id=?", (doc_id,)).fetchone():
         return None                 # its teams still read it until the pass unshares it: nothing goes in before
     want, version = _save_target(db, plan_id)
-    if want is None or (doc_id is not None and _holds_target(_saved(db, plan_id), (want, version))):
+    if want is None:
         return doc_id
+    saved = _saved(db, plan_id) if doc_id is not None else None
+    if _holds_target(saved, (want, version)):
+        # Background saves accept a legacy text-only copy. Before sharing, offer its number
+        # again so an upgraded Library can count from the author's last approval.
+        if not sharing or (version or 0) <= (saved["accepted_version"] or 0):
+            return doc_id
     cur = plan_docs.revision(db, plan_id, want)
     try:
         content = _content(cur)
@@ -1359,7 +1365,9 @@ def _post_saved(db: DB, plan_id: str, doc_id: str, claim: dict, cur: dict, versi
         withdraw = _withdrawn_ask(db, plan_id, claim, head)
         # The Library only accepts increasing numbers: an earlier version's text returns without one.
         # A number the Library has already accepted (the row's) is never sent again.
-        known_number = max(claim.get("local_version") or 0, claim.get("accepted_version") or 0)
+        known_number = claim.get("accepted_version") or 0
+        if not sharing or version != claim.get("local_version"):
+            known_number = max(claim.get("local_version") or 0, known_number)
         number = version if version is not None and version > known_number else None
         if head is not None:
             if _frozen_there(db, plan_id, version, head):
