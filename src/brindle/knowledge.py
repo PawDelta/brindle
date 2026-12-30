@@ -759,7 +759,7 @@ def account_since(then: list | None) -> str | None:
 
 def remember_answer(db: DB, repo_key: str | None, question: str, answer: str, *, session: str | None = None,
                     choice: bool = False, whole: bool = False, airgap: bool = True,
-                    replied_as: str | None = ...) -> None:
+                    replied_as: str | None = ..., said_at: float | None = None) -> None:
     """Keep the person's ``answer`` to ``question`` for ``repo_key``, secrets
     redacted. None: the repo couldn't be told when it was asked, and what git
     says of that checkout later is no evidence of it, so the answer is never
@@ -774,7 +774,9 @@ def remember_answer(db: DB, repo_key: str | None, question: str, answer: str, *,
     opts in with ``whole=True`` when the text represents all of the answer.
     It is kept as the account signed in now (account_principal). ``replied_as``:
     the account known to have given it, where that was earlier or brindle didn't
-    see it given; None, or a different one now, leaves it unknown whose it is."""
+    see it given; None, or a different one now, leaves it unknown whose it is.
+    ``said_at``: when they gave it, where it is kept later: the newest answer is
+    the one they gave last, not the one acknowledged last."""
     from brindle import attachments, signin_pause
 
     whole = whole and not attachments.has_reference(answer)
@@ -793,7 +795,7 @@ def remember_answer(db: DB, repo_key: str | None, question: str, answer: str, *,
             _write(c, repo_key or "", ANSWER, {"question": asked, "answer": said, "whole": whole and all_asked and all_said,
                                                "choice": choice, "owner": owner,
                                                "account": account, "airgap": airgap},
-                   session=session)
+                   session=session, ts=said_at)
 
 
 def related_answers(db: DB, repo_key: str, question: str) -> list[dict]:

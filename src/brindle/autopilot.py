@@ -2029,13 +2029,13 @@ def _answer_airgap(db: DB, memory: dict) -> bool:
 
 
 def _remember_answer(db: DB, root_id: str, question: str | None, answer: str | None, memory: dict,
-                     *, complete: bool = False, replied_as: str | None = ...) -> None:
+                     *, complete: bool = False, replied_as: str | None = ..., said_at: float | None = None) -> None:
     """Keep ``answer`` (None: there was none; empty: what it was isn't known,
     which still replaces an older one) for the repo the question was asked in."""
     if question and answer is not None:
         knowledge.remember_answer(db, memory.get("asked_in"), question, answer, session=root_id,
                                   choice=bool(memory.get("choice")), whole=complete,
-                                  airgap=_answer_airgap(db, memory), replied_as=replied_as)
+                                  airgap=_answer_airgap(db, memory), replied_as=replied_as, said_at=said_at)
 
 
 def _question_asker_live(db: DB, root_id: str, asked_by: str | None) -> bool:
@@ -2258,7 +2258,7 @@ def answered(db: DB, root_id: str, *, asked_by: str | None = None, answer: str =
             complete = (replied.get("complete") is True
                         and replied.get("owner") == signin_pause.recorded_identity(root_id))
             _remember_answer(db, root_id, replied["question"], words, memory, complete=complete,
-                             replied_as=replied.get("account"))
+                             replied_as=replied.get("account"), said_at=replied.get("at"))
             DB.set_mark_tx(db.conn, root_id, _REPLIED_QUESTION, None)
         if question or asked_by in (None, root_id):
             _release_answered_question(db, root_id)
@@ -2341,7 +2341,7 @@ def settle_question(db: DB, root_id: str, occurrence: str, *, dismissed: bool = 
 
             _remember_answer(db, root_id, replied["question"], answer, replied["memory"],
                              complete=complete and replied.get("owner") == signin_pause.recorded_identity(root_id),
-                             replied_as=replied.get("account"))
+                             replied_as=replied.get("account"), said_at=replied.get("at"))
             DB.set_mark_tx(db.conn, root_id, _REPLIED_QUESTION, None)
 
 
@@ -2386,6 +2386,7 @@ def user_spoke(db: DB, agent: Agent, words: str | None = None, *, complete: bool
             said = f"{replied['words']}\n{safe}".strip()
             replied["complete"] = replied.get("complete") is True and whole and len(said) <= knowledge.ANSWER_CHARS
             replied["words"] = said if replied["complete"] else ""
+            replied["at"] = time.time()
             DB.set_mark_tx(db.conn, agent.id, _REPLIED_QUESTION, json.dumps(replied))
 
 

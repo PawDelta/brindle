@@ -568,6 +568,24 @@ def test_opencode_login_repairs_only_the_upstream_it_changed(db, repo, monkeypat
     assert state() == provider_health.OK
 
 
+def test_an_opencode_refusal_holds_only_its_own_upstream_while_it_lasts(tmp_path):
+    """The route's newest refusal kept every upstream on it refused."""
+    from brindle import provider_health
+
+    home, span = str(tmp_path), provider_health.REFUSED_SECONDS
+    for upstream, at in (("anthropic", 1000.0), ("openai", 1000.0 + span / 2)):
+        provider_health.record_credentials_refused("opencode", config_home=home, upstream=upstream, now=at)
+
+    def state(upstream, after):
+        return provider_health.check("opencode", model=f"{upstream}/m", config_home=home,
+                                     installed=False, now=1000.0 + after).state
+
+    assert state("google", 1) == provider_health.OK
+    assert state("anthropic", 1) == provider_health.REFUSED
+    assert state("anthropic", span + 1) == provider_health.OK
+    assert state("openai", span + 1) == provider_health.REFUSED
+
+
 def test_paused_session_continue_clears_credential_block_and_resumes_autopilot_drive(db, repo, monkeypatch, no_pane):
     from brindle import cli, workspaces, sessions
     ws = Workspace("ws-paused-rec", str(repo), "main", "main", "main", "main", str(repo), 20000, "tmux-pr", 0)
