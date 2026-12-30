@@ -17,6 +17,7 @@ import { tokenCount } from "../../screens/Session/Native/Header";
 import { useProviders } from "../../store/providers";
 import { UsageContext, weeklyReading, type WeeklyReading } from "../../store/usage";
 import { useDismiss } from "../../media/useDismiss";
+import { useNarrowMenuStyle } from "../../screens/Session/AgentMenu";
 import { LeafIcon } from "../icons";
 import { TIP } from "../ui";
 
@@ -75,10 +76,12 @@ function boundWindow(own: ShownProvider | undefined, live: ProviderUsage | undef
 const boundWords = (bound: Bound, now: number) => `${bound.name} resets ${when(bound.resetsAt, now)}`;
 
 /* The reading's accessible name: each provider's name, status and % used, the window the reading is about
-   when that isn't the weekly one, then where a click goes. Resets are the hover's, its description. */
-const usageLabel = (shown: ShownProvider[], bound: Bound | null, menu = false) => [
+   when that isn't the weekly one, whether Save capacity is on, then where a click goes. Resets are the
+   hover's, its description. */
+const usageLabel = (shown: ShownProvider[], bound: Bound | null, menu = false, saving = false) => [
   ...shown.map((s) => `${providerName(s.provider)} ${STATUS_LABEL[s.status]}${s.used != null ? `, ${Math.round(s.used)}% used` : ""}`),
   ...(bound?.used != null ? [`${bound.name} ${Math.round(bound.used)}% used`] : []),
+  ...(saving ? ["Saving capacity"] : []),
   menu ? "Usage and saving" : "Open Account Usage",
 ].join(". ");
 
@@ -240,7 +243,7 @@ export function SessionUsage({ repo, root, agent, sessionProvider = agent?.provi
   if (state === "none" && root == null) return null;
   return (
     <UsageButton shown={shown} bound={boundWindow(own, live)} root={root} provider={own?.provider ?? shown[0]?.provider ?? provider}
-      state={state} tone={said ? tone : undefined} onOpen={onOpen} menu={menu}>
+      state={state} tone={said ? tone : undefined} onOpen={onOpen} menu={menu} saving={saving}>
       {saving && <span className="flex-none text-pass" data-testid="usage-saving" title="Saving capacity"><LeafIcon size={13} /></span>}
       {said ? (
         <>
@@ -261,7 +264,7 @@ export function SessionUsage({ repo, root, agent, sessionProvider = agent?.provi
   );
 }
 
-function UsageButton({ shown, bound, root, provider, state, tone, onOpen, menu, children }: {
+function UsageButton({ shown, bound, root, provider, state, tone, onOpen, menu, saving, children }: {
   shown: ShownProvider[];
   bound: Bound | null;
   root?: string;
@@ -270,6 +273,7 @@ function UsageButton({ shown, bound, root, provider, state, tone, onOpen, menu, 
   tone?: Tone;
   onOpen?(): void;
   menu?: ReactNode;
+  saving?: boolean;
   children: ReactNode;
 }) {
   const tipId = useId();
@@ -278,9 +282,11 @@ function UsageButton({ shown, bound, root, provider, state, tone, onOpen, menu, 
   const [open, setOpen] = useState(false);
   const here = useRef<HTMLDivElement>(null);
   useDismiss(open, () => setOpen(false), here);
+  // A wrapped header can put the meter near the pane's left edge: keep the menu inside it (AgentMenu's).
+  const narrow = useNarrowMenuStyle(here, open);
   // A session's tokens are a tip of their own, so the button has one even with no plan reading.
   const tipped = shown.length > 0 || root != null;
-  const label = state === "reading" || state === "details" ? usageLabel(shown, bound, !!menu) : undefined;
+  const label = state === "reading" || state === "details" ? usageLabel(shown, bound, !!menu, saving) : undefined;
   const reading = (
     <button
       type="button"
@@ -311,7 +317,7 @@ function UsageButton({ shown, bound, root, provider, state, tone, onOpen, menu, 
     <div ref={here} className="relative flex-none">
       {reading}
       {/* A dialog only while open: a closed one would still hold focus off the terminal (SessionScreen). */}
-      <div role={open ? "dialog" : undefined} aria-label={open ? "Usage and saving" : undefined} hidden={!open} data-testid="usage-menu"
+      <div role={open ? "dialog" : undefined} aria-label={open ? "Usage and saving" : undefined} hidden={!open} data-testid="usage-menu" style={narrow}
         className="absolute right-0 top-full z-20 mt-1.5 w-[280px] rounded-[14px] border border-line-strong bg-[var(--popover)] p-1.5 shadow-[var(--popover-shadow)]">
         {menu}
         <div className="mx-1 my-1 h-px bg-line" />
