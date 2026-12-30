@@ -443,6 +443,86 @@ def test_setup_runs_once_in_the_background_and_reports_bytes(repo, machine, monk
     assert local_models.setup_job().state == "done" and "routing_light" not in config.user_settings()
 
 
+def test_a_policy_change_stops_a_queued_setup_or_download(repo, machine, monkeypatch):
+    offer = local_models.runtime_status(str(repo)).offer
+    ran, queued = [], []
+
+    def refuse():
+        monkeypatch.setattr(team_policy, "access", lambda root: team_policy.Access(error="can't read the policy"))
+
+    def work(*args, progress, **kwargs):
+        ran.append("side effects")
+        refuse()                                        # while it downloads
+        progress(runtime.Progress("launch"))
+        ran.append("launched")
+        return local_setup._ready("m")
+
+    monkeypatch.setattr(local_setup, "setup_runtime", work)
+    monkeypatch.setattr(local_setup, "download_model", work)
+
+    def run(start, *args):
+        monkeypatch.setattr(team_policy, "access", lambda root: team_policy.Access())
+        start(str(repo), *args, background=queued.append)
+        return queued.pop()
+
+    for start, arg in ((local_models.start_setup, offer.id), (local_models.start_download, offer.model)):
+        job = run(start, arg)
+        refuse()                                        # while it is queued
+        job()
+        assert (local_models.setup_job().code, ran) == ("policy", [])
+
+
+@pytest.mark.parametrize("during", [
+    pytest.param("download", marks=pytest.mark.variant("the recheck must judge the confirmed model, not the default")),
+    pytest.param("launch", marks=pytest.mark.variant("the recheck must come after the launch's locks and checks")),
+    "admission",
+])
+def test_a_policy_change_during_setup_stops_the_launch(repo, machine, monkeypatch, during):
+    """``download``: the default moves to an allowed model of the person's own while the confirmed one is
+    refused. ``launch``: the refusal lands once the launch holds its locks and has passed its checks.
+    ``admission``: while the start waits for room, the last wait there is."""
+    offer = local_models.runtime_status(str(repo)).offer
+    weights = repo / "mine.gguf"
+    weights.write_bytes(b"weights")
+    denied, queued = [], []
+    monkeypatch.setattr(worker_models, "allowed", lambda access, pick, root: pick.model not in denied)
+    monkeypatch.setattr(runner, "llama_status", lambda *args: (False, None))
+    monkeypatch.setattr(local_setup, "endpoint_memory_problem", lambda *args, **kwargs: None)
+
+    def download(*args, **kwargs):
+        if during == "download":
+            config.set_user("local_runtime_model_path", str(weights))
+            denied.append(offer.model)
+
+    def engine_path():
+        if during == "launch":
+            denied.append(offer.model)
+        return repo / "llama-server"
+
+    monkeypatch.setattr(runtime, "ensure_engine", lambda *args, **kwargs: None)
+    monkeypatch.setattr(runtime, "ensure_model", download)
+    monkeypatch.setattr(runtime, "engine_path", engine_path)
+    monkeypatch.setattr(runtime, "model_path", lambda name: repo / "model.gguf")
+    admit, popen = serve.spawn._admit, serve.spawn.subprocess.Popen
+
+    def admitted(end, deadline, skip, what, *args, **kwargs):
+        if during == "admission" and "llama-server" in what:
+            denied.append(offer.model)
+        admit(end, deadline, skip, what, *args, **kwargs)
+
+    def child(argv, *args, **kwargs):
+        if "llama-server" in str(argv[0]):
+            pytest.fail("launched a refused model")
+        return popen(argv, *args, **kwargs)
+
+    monkeypatch.setattr(serve.spawn, "_admit", admitted)
+    monkeypatch.setattr(serve.spawn.subprocess, "Popen", child)
+
+    local_models.start_setup(str(repo), offer.id, background=queued.append)
+    queued.pop()()
+    assert local_models.setup_job().code == "policy"
+
+
 def _small(monkeypatch):
     monkeypatch.setattr(local_setup, "machine_memory_gb", lambda: 4)
 
@@ -616,8 +696,18 @@ def test_a_running_model_is_reported_and_stopped_only_once_unused(repo, db, mach
     monkeypatch.setattr("brindle.tmux.list_panes", lambda: {})
     db.add_workspace(Workspace("ws000001", str(repo), "proj", "root", "main", None, str(repo), None,
                                "brindle-test-proj", time.time()))
-    db.add_agent(Agent("local001", "ws000001", f"dev.{used}", "native", None, "assign", "working", "", None,
+    # A profile of the person's own on the built-in one holds that model too.
+    config.user_profiles_dir().mkdir(parents=True, exist_ok=True)
+    (config.user_profiles_dir() / "mine.md").write_text(f"---\nname: mine\nextends: dev.{used}\n---\n",
+                                                        encoding="utf-8")
+    db.add_agent(Agent("local001", "ws000001", "mine", "native", None, "assign", "working", "", None,
                        time.time()))
+    assert runner.run_native(db, "local001", exit_when_idle=True) == 0
+    db.set_status("local001", "working")
+    # Edited under the running worker: it goes on using the server it started with.
+    (config.user_profiles_dir() / "mine.md").write_text(
+        "---\nname: mine\nprovider: native\nbase_url: https://models.example/v1\nmodel: other\n---\n",
+        encoding="utf-8")
 
     facts = {m.name: (m.running, m.starting, m.memory, m.agents) for m in local_models.runtime_models(db)}
     assert facts == {used: (True, False, 5000, 1), loading: (True, True, None, 0),
@@ -630,6 +720,20 @@ def test_a_running_model_is_reported_and_stopped_only_once_unused(repo, db, mach
     with pytest.raises(ServiceError) as caught:
         local_models.stop_model(db, used)
     assert (caught.value.code, stopped) == ("in_use", [])
+    swept = []
+    with monkeypatch.context() as sweep:     # the automatic sweep spares it too
+        sweep.setattr(serve, "_stop_group", lambda pid, birth, grace: swept.append(pid) and False)
+        serve.stop_unused(db)
+        assert swept == [pids[loading]]
+        # A running agent whose profile can't be read: which server it uses is unknown.
+        db.add_agent(Agent("gone0001", "ws000001", "no-such", "native", None, "assign", "working", "", None,
+                           time.time()))
+        assert refused(local_models.stop_model, db, used) == "unreadable" and serve.stop_unused(db) == []
+        assert swept == [pids[loading]]
+        db.set_status("gone0001", "done")
+        # So is a runner that started and left no record of its server.
+        db.set_mark("local001", serve.ENDPOINT_MARK, None)
+        assert refused(local_models.stop_model, db, used) == "unreadable" and serve.stop_unused(db) == []
     db.set_status("local001", "done")
     assert local_models.stop_model(db, used) and stopped == [pids[used]]
     assert not local_models.stop_model(db, used)

@@ -403,8 +403,11 @@ def llama_server_present(host: str, answered: bool) -> bool:
 
 
 def start_llama(server: Server, *, context_tokens: int, parallel: int,
-                expected: runtime.Selection | None = None) -> subprocess.Popen | None:
-    """Claim the runtime port and load the selected model, or reuse its server."""
+                expected: runtime.Selection | None = None,
+                authorize: Callable[[], object] | None = None) -> subprocess.Popen | None:
+    """Claim the runtime port and load the selected model, or reuse its server.
+    ``authorize`` raises if a server may no longer be launched: it is asked before
+    anything is written for the launch, and last right before the process starts."""
     from brindle.local_setup import endpoint_memory_problem
     from brindle.native import runner
 
@@ -440,6 +443,8 @@ def start_llama(server: Server, *, context_tokens: int, parallel: int,
         key_path = _llama_key_path()
         if runtime.selection(model) != choice:
             raise ValueError("the local runtime selection changed before launch")
+        if authorize is not None:
+            authorize()
         key_path.parent.mkdir(parents=True, exist_ok=True)
         # Rotate between groups of servers. A live peer still uses the current key.
         if not any(_live_llama_records(_record_data(strict=True))):
@@ -456,6 +461,7 @@ def start_llama(server: Server, *, context_tokens: int, parallel: int,
             env={key: value for key, value in os.environ.items() if not key.startswith("LLAMA_ARG_")},
             stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
             start_new_session=True,
+            check=authorize,     # again: the scan above and the wait for room both take time
         )
         try:
             _record_started(host, proc.pid, memory=choice.size + context * CONTEXT_BYTES_PER_TOKEN,
@@ -716,23 +722,52 @@ def _running(agent, panes, now: float) -> bool:
         agents.is_alive(agent, panes) or now - agent.created_at < START_GRACE)
 
 
-def _on_managed_model(agent) -> str | None:
-    """The managed model a native agent's own profile runs it on."""
-    if agent.provider == "native" and agent.profile in runtime.PROFILES:
-        return agent.profile.split(".", 1)[1]
-    return None
-
-
 class HostsUnknown(ValueError):
     """Which hosts the running sessions use can't be told."""
 
 
+# agent_marks kind: the local hosts a native runner sends requests to, one a line
+# (empty: none). Its profile may be edited, or overridden, after it chose them.
+ENDPOINT_MARK = "native-endpoint"
+
+
+def record_endpoint(db, agent_id: str, base_url: str, *, keep: bool = False) -> None:
+    """Record where a native runner sends requests; ``keep``: as well as where it did."""
+    hosts = set((db.mark(agent_id, ENDPOINT_MARK) or "").split()) if keep else set()
+    if is_local(base_url):
+        hosts.add(_host(base_url))
+    db.set_mark(agent_id, ENDPOINT_MARK, "\n".join(sorted(hosts)))
+
+
+def _agent_hosts(db, agent) -> set[str]:
+    """The local hosts a native agent sends requests to: what its runner recorded,
+    or before it has started, what its launch profile (or recorded route) says.
+    Raises HostsUnknown."""
+    from brindle import agents
+    from brindle.native import supervisor
+
+    recorded = db.mark(agent.id, ENDPOINT_MARK)
+    if recorded is not None:
+        return set(recorded.split())
+    if agent.transcript_path:      # it started, and its profile may not be what it read
+        raise HostsUnknown(f"could not tell which server agent {agent.id} uses")
+    try:
+        profile = agents._base_launch_profile(agent, db.get_workspace(agent.workspace_id))
+        profile = supervisor.recorded_route(db, agent, profile) or profile
+        base = profile.base_url or ""
+        if is_llama(base):     # the port goes by the model, whatever the URL says
+            base = llama_base_url(profile.model)
+        return {_host(base)} if is_local(base) else set()
+    except Exception:  # noqa: BLE001 - whatever stops the lookup, the use is unknown
+        raise HostsUnknown(f"could not read the profile of agent {agent.id}") from None
+
+
 def _host_users(db) -> dict[str, set[str]]:
     """Each local host some running brindle session uses, with the agents that
-    hold it: a native agent on a managed model, and each session root (a chat)
-    for the hosts its repo's native profiles point at. Running: not paused or
-    done, and its window alive or too new to have one. Raises HostsUnknown, or
-    TmuxError, when that can't be told."""
+    hold it: a native agent for the hosts it sends requests to, and each
+    session root (a chat) for the hosts its repo's native profiles point at.
+    Running: not paused or done, and its window alive or too new to have one.
+    Raises HostsUnknown, or TmuxError, when that can't be told."""
     from brindle import tmux
 
     panes = tmux.list_panes()
@@ -740,8 +775,9 @@ def _host_users(db) -> dict[str, set[str]]:
     users: dict[str, set[str]] = {}
     chats: dict[str, set[str]] = {}     # repo -> the session roots in it
     for a in db.list_agents():
-        if (model := _on_managed_model(a)) and _running(a, panes, now):
-            users.setdefault(_host(llama_base_url(model)), set()).add(a.id)
+        if a.provider == "native" and _running(a, panes, now):
+            for host in _agent_hosts(db, a):
+                users.setdefault(host, set()).add(a.id)
         if a.mode == "interactive" and not a.parent_id and _running(a, panes, now):
             ws = db.get_workspace(a.workspace_id)
             if ws:

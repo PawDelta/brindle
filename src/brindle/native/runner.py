@@ -567,6 +567,7 @@ def _run_native(db: DB, agent_id: str, resume: str | None, poll: float,
 
     transcript = brindle_home() / "native" / f"{agent_id}.jsonl"
     saved = conversation_path(agent_id)
+    serve.record_endpoint(db, agent_id, endpoint.base_url)    # before transcript_path says it started
     db.update_agent(agent_id, transcript_path=str(transcript), session_ref=str(saved))
 
     # _profile_for already cleared the scopes if guardrails isn't entitled.
@@ -608,6 +609,8 @@ def _run_native(db: DB, agent_id: str, resume: str | None, poll: float,
 
     def on_refusal() -> Endpoint | None:
         local = refusal_fallback(endpoint, ws.repo_root)
+        if local:
+            serve.record_endpoint(db, agent_id, local.base_url, keep=True)
         log(f"{endpoint.model} refused; retrying on the local {local.model}, which keeps the conversation"
             if local else f"{endpoint.model} refused, and no local model is served to retry on")
         return local

@@ -435,11 +435,13 @@ def setup_runtime(
     say: Callable[[str], None] = print,
     progress: runtime.OnProgress | None = None,
     expected: runtime.Selection | None = None,
+    authorize: Callable[[], object] | None = None,
 ) -> SetupResult:
     """Install and start brindle's managed runtime, without saving a routing pick.
     ``model``: the built-in model the person chose, else the one for this machine.
     ``progress`` gets each phase and the bytes of each file. ``expected``: what the
-    person confirmed; anything else selected by now is refused before a download."""
+    person confirmed; anything else selected by now is refused before a download.
+    ``authorize``: as in ``serve.start_llama``."""
     import tarfile
 
     from brindle.native import runner
@@ -521,7 +523,8 @@ def setup_runtime(
     try:
         with filelock.locked(serve.llama_setup_lock(), shared=True):
             context, parallel = settings()
-            proc = serve.start_llama(server, context_tokens=context, parallel=parallel, expected=choice)
+            proc = serve.start_llama(server, context_tokens=context, parallel=parallel, expected=choice,
+                                     authorize=authorize)
             if serve.wait_reachable(server, serve.WARM_TIMEOUT, proc=proc, expected=choice):
                 if runtime.selection(model) != choice:
                     return _fallback(model, changed, "changed")

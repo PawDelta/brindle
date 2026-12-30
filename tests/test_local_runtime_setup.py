@@ -257,19 +257,31 @@ def test_context_probe_keeps_credential_failures_distinct(tmp_path, monkeypatch,
     assert error.value.status == status
 
 
-def test_cli_setup_loads_only_the_confirmed_selection(monkeypatch):
+def test_cli_setup_loads_only_the_confirmed_selection(repo, monkeypatch):
     from typer.testing import CliRunner
 
     from brindle import cli
 
-    spec = runtime.MODELS["qwen3.8-27b"]
-    choice = SimpleNamespace(weights=None)
-    calls = []
+    monkeypatch.chdir(repo)
     monkeypatch.setattr(runtime, "supported", lambda: True)
-    monkeypatch.setattr(runtime, "setup_model", lambda *a, **kw: spec)
-    monkeypatch.setattr(runtime, "selection", lambda name: choice)
     monkeypatch.setattr(local_setup, "machine_memory_gb", lambda: 64)
-    monkeypatch.setattr(local_setup, "setup_runtime", lambda *a, **kw: calls.append(kw) or True)
+    monkeypatch.setattr(local_setup, "endpoint_memory_problem", lambda *args, **kwargs: None)
+    monkeypatch.setattr(runner, "llama_status", lambda *args: (False, None))
+    touched = []
+    monkeypatch.setattr(runtime, "ensure_engine", lambda *args, **kw: touched.append("engine"))
+    monkeypatch.setattr(runtime, "ensure_model", lambda *args, **kw: touched.append("download"))
+    monkeypatch.setattr(serve, "start_llama", lambda *args, **kw: touched.append("launch"))
+    monkeypatch.setattr(serve, "wait_reachable", lambda *args, **kw: True)
 
-    assert CliRunner().invoke(cli.app, ["local", "setup"], input="y\n").exit_code == 0
-    assert calls[0]["model"] == spec.name and calls[0]["expected"] is choice
+    def change_then_yes(*args, **kwargs):
+        set_user("local_runtime_extra", {"threads": 3})     # edited while the person was reading the question
+        return True
+
+    monkeypatch.setattr(cli.typer, "confirm", change_then_yes)
+    results = []
+    setup = local_setup.setup_runtime
+    monkeypatch.setattr(local_setup, "setup_runtime",
+                        lambda *args, **kw: results.append(setup(*args, **kw)) or results[-1])
+
+    assert CliRunner().invoke(cli.app, ["local", "setup"]).exit_code == 1
+    assert [result.code for result in results] == ["changed"] and touched == []

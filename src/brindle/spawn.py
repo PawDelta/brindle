@@ -810,7 +810,7 @@ def check_refusal(command: str) -> str | None:
 
 
 def start(argv: list[str] | str, *, write: bool = True, until: float | None = None,
-          **popen: Any) -> subprocess.Popen:
+          check: Callable[[], object] | None = None, **popen: Any) -> subprocess.Popen:
     """Start a process the caller looks after itself (a helper that outlives
     it, a server, a child it talks to over pipes) and return its Popen.
 
@@ -825,7 +825,8 @@ def start(argv: list[str] | str, *, write: bool = True, until: float | None = No
     doesn't, and the caller bounds how long it runs (see :func:`left`).
     ``until`` (``time.monotonic()``): the caller's own budget, which ends
     the wait for room too: past it (or the deadline, whichever is sooner)
-    the start is refused with Busy, never made late.
+    the start is refused with Busy, never made late. ``check`` is called once
+    there is room, right before the process starts; if it raises, none does.
 
     It isn't counted in running() once started, and it runs at normal
     priority: it may outlive the request, and whatever it starts (a worker's
@@ -841,6 +842,8 @@ def start(argv: list[str] | str, *, write: bool = True, until: float | None = No
     else:
         _admit(time.monotonic() + ACTION_WAIT, None, False, _name(argv), start_anyway=True)
     try:
+        if check is not None:
+            check()
         proc = subprocess.Popen(argv, **popen)
         if pidctl.WINDOWS and isinstance(proc.stdin, io.TextIOWrapper):
             proc.stdin.reconfigure(errors="strict")    # see _encoding: only output is replaced
