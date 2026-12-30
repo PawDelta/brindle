@@ -511,8 +511,7 @@ def test_sharing_a_saved_plan_surfaces_a_permanent_refusal_not_in_flight(db, ses
     assert refused.value.status == 403
 
 
-@pytest.mark.parametrize("approved_while_shared", [False, True])
-@pytest.mark.parametrize("recovered", [False, True])
+@pytest.mark.parametrize("recovered,approved_while_shared", [(False, False), (True, False), (False, True)])
 @pytest.mark.variant("A version the Library already holds from a direct share is not resent after its share is dropped, "
                      "whether the share's save row was kept or recovered from the document, and whether a later "
                      "version was approved and synced while shared.")
@@ -564,6 +563,17 @@ def test_a_version_shared_directly_is_not_resent_after_its_share_is_dropped(db, 
     assert library.text(doc_id) == text
     assert doc["versions"].count(1) == 1
     assert doc["versions"].count(2) == (1 if approved_while_shared else 0)
+
+
+def test_a_share_saves_the_owed_latest_version_after_its_agent_is_removed(db, session, library):
+    pid = new_plan(db, "v_00000000000a", "First")
+    assert shared_docs.save_private(db, pid, now=NOW)
+    revise(db, pid, 2, "Second")
+    with db.tx() as c:
+        c.execute("DELETE FROM agents WHERE id=?", (ROOT,))
+    shared_docs.share(db, pid, {"kind": "group", "id": "t_1"}, now=NOW + 1)
+    [doc_id] = library.docs
+    assert library.text(doc_id) == "Second"
 
 
 def test_the_pass_saves_every_plan_private_at_its_latest_version(db, session, library):

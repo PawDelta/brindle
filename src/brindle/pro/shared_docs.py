@@ -1037,14 +1037,16 @@ def _holds_target(save: Any, target: tuple[int | None, int | None]) -> bool:
             and (save["local_rev"], save["local_version"]) == target)
 
 
-def _claim_save(db: DB, plan_id: str, owner: str, now: float) -> dict | None:
+def _claim_save(db: DB, plan_id: str, owner: str, now: float, *, sharing: bool = False) -> dict | None:
     """Claim the plan's private save for ``owner``: its save row with ``resumed`` (a claim
     taken over from a save presumed dead, whose create may have landed). None while
     another save holds it (it is respected, never doubled), or when another account's
-    Library holds the plan's document."""
+    Library holds the plan's document. The background pass only saves plans whose workspace
+    still exists; a share saves its plan whatever became of the workspace (``sharing``)."""
     with db.tx() as c:
         # A workspace can disappear or a share can claim the plan after selection.
-        if not c.execute("SELECT 1 FROM plans p JOIN agents a ON a.id=p.root_id WHERE p.id=?"
+        guard = "" if sharing else " JOIN agents a ON a.id=p.root_id"
+        if not c.execute(f"SELECT 1 FROM plans p{guard} WHERE p.id=?"
                          " AND NOT EXISTS (SELECT 1 FROM plan_shares WHERE plan_id=p.id)",
                          (plan_id,)).fetchone():
             return None
@@ -1196,7 +1198,7 @@ def save_private(db: DB, plan_id: str, *, client=None, store=None, now: float | 
         account = _uploading_account(client, store)
         if account is None:
             return None
-    claim = _claim_save(db, plan_id, account.sub, at)
+    claim = _claim_save(db, plan_id, account.sub, at, sharing=sharing)
     if claim is None:
         return None
     p = plans.get(db, plan_id)
@@ -1470,7 +1472,8 @@ def ensure_doc(db: DB, p: dict, team: str | None, folder: Any, *, client, store,
             and (kept["library_doc_id"] or (pending is None and kept["claimed_at"] is not None))):
         if db.conn.execute("SELECT 1 FROM plan_unshares WHERE doc_id=?", (kept["library_doc_id"],)).fetchone():
             raise CreateInFlight("this plan is still being unshared")
-        if save_private(db, p["id"], client=client, store=store, now=now, account=ent, sharing=True) is None:
+        if (save_private(db, p["id"], client=client, store=store, now=now, account=ent, sharing=True) is None
+                and _save_target(db, p["id"])[0] is not None):   # nothing to save: a cancelled plan's create
             if link(db, p["id"]) is not None:       # another share holds the plan, so no save was tried
                 raise CreateInFlight("this plan is already being shared")
             raise CreateInFlight("the latest plan has not reached your Library yet")
