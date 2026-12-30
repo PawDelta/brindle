@@ -14,6 +14,7 @@ import contextlib
 import contextvars
 import logging
 import os
+import subprocess
 import threading
 import time
 from concurrent.futures import Future
@@ -917,10 +918,10 @@ def _pause_gone(db: DB, chats: list[Agent]) -> list[str]:
     is cull's rule for a chat that is gone, applied before its sweep has run. Members still
     running are left as they are. No window or tmux session is closed (the person may have a shell
     in it), but what is left of the members recorded is stopped, so nothing keeps acting beside
-    their relaunch. Returns the ids left alone because a resume of theirs is under way."""
+    their relaunch. Returns, for each chat left alone, the sentence that says why."""
     from brindle import procs
 
-    busy: list[str] = []
+    left: list[str] = []
 
     def gone(a: Agent | None) -> bool:
         if not (a and a.status not in ("paused", "failed", "done") and a.dismissed_at is None
@@ -938,7 +939,7 @@ def _pause_gone(db: DB, chats: list[Agent]) -> list[str]:
             try:    # a resume under way may be relaunching it: that one is its business, not this one's
                 lock.enter_context(agents.resume_lock(chat.id, wait=False))
             except BlockingIOError:
-                busy.append(chat.id)
+                left.append(f"Session {chat.id} is still being resumed elsewhere; try again once that finishes.")
                 continue
             if not gone(db.get_agent(chat.id)) or agents.ended_at_launch(db, db.get_agent(chat.id)):
                 continue        # one that never started is marked failed, with why
@@ -947,14 +948,12 @@ def _pause_gone(db: DB, chats: list[Agent]) -> list[str]:
                 _in_a_pane(m) or (agents.runs_process(m) and agents.alive_or_starting(m) and agents.owns_pane(db, m)))]
             try:
                 procs.stop([m.id for m in ended], grace=2.0)
-            except procs.Unlisted:      # whose is whose is unknown: the session is left as it is
+            except (spawn.Busy, subprocess.TimeoutExpired, OSError):    # includes procs.Unlisted
+                left.append(f"Session {chat.id} was left as it is: its old processes couldn't be checked "
+                            "just now; try again.")
                 continue
             view.record_stopped(db, ended)
-    return busy
-
-
-def _being_resumed(ids: list[str]) -> str:
-    return f"Session {', '.join(ids)} is still being resumed elsewhere; try again once that finishes."
+    return left
 
 
 def _check_can_relaunch(db: DB, root_id: str, recovery_env: dict[str, str]) -> None:
@@ -986,10 +985,10 @@ def continue_(db: DB, ws: Workspace, session_id: str | None = None, *,
         if match:
             session_switch.check_ready_to_resume(db, match.id)
 
-    busy = _pause_gone(db, [a for home in db.find_workspaces(ws.repo_root) for a in db.list_agents(home.id)
+    left = _pause_gone(db, [a for home in db.find_workspaces(ws.repo_root) for a in db.list_agents(home.id)
                          if a.parent_id is None and a.mode == "interactive" and a.id.startswith(session_id or "")])
-    if session_id and busy:     # not "no such session": it is the one asked for, mid-resume
-        raise ServiceError("conflict", _being_resumed(busy), 409)
+    if session_id and left:     # not "no such session": it is the one asked for
+        raise ServiceError("conflict", " ".join(left), 409)
     if match:
         match = db.get_agent(match.id)
 
@@ -1019,7 +1018,7 @@ def continue_(db: DB, ws: Workspace, session_id: str | None = None, *,
         is_blocked = ap and ap.state == "blocked"
         if failed_workers or is_blocked or live.status == "failed":
             live_needs_recovery = True
-    mid_resume = [Note(_being_resumed(busy), "warn")] if busy else []
+    skipped = [Note(why, "warn") for why in left]
 
     recovery_env = {k: os.environ[k] for k in keystore.known_names() if k in os.environ and os.environ[k] and not secrets.is_job_secret(k)}
 
@@ -1028,7 +1027,7 @@ def continue_(db: DB, ws: Workspace, session_id: str | None = None, *,
         _check_can_relaunch(db, live.id, recovery_env)
         home = db.get_workspace(live.workspace_id)
         # A healthy chat must not have main merged under it: only one this resume relaunches.
-        notes = list(mid_resume)
+        notes = list(skipped)
         if home and (live.status == "failed"
                      or (live.status == "paused" and not _in_a_pane(live, launched=True))):
             notes += pull_main(db, home)
@@ -1048,9 +1047,15 @@ def continue_(db: DB, ws: Workspace, session_id: str | None = None, *,
     available = sessions_mod.paused(db, ws.repo_root)
     if not available:
         if live:
-            return Continued("running", live, ws, notes=mid_resume)
-        if busy:
-            raise ServiceError("conflict", _being_resumed(busy), 409)
+            # Not restarted here (they may be held on purpose), so say how.
+            paused = [a.id for a in agents.resume_candidates(db, live.id)
+                      if a.id != live.id and a.status == "paused" and a.dismissed_at is None and _has_checkout(db, a)]
+            if paused:
+                skipped.append(Note(f"Still paused: {', '.join(paused)}. `brindle continue {live.id}` restarts "
+                                    "them."))
+            return Continued("running", live, ws, notes=skipped)
+        if left:
+            raise ServiceError("conflict", " ".join(left), 409)
         raise ServiceError("not_found", NO_PAUSED, 404)
     if session_id:
         matches = [s for s in available if s.root.id.startswith(session_id)]
@@ -1065,7 +1070,7 @@ def continue_(db: DB, ws: Workspace, session_id: str | None = None, *,
     session_switch.check_ready_to_resume(db, chosen.root.id)
     _check_can_relaunch(db, chosen.root.id, recovery_env)
     others = [s for s in available if s.root.id != chosen.root.id]
-    notes = mid_resume + pause_transferred(db, ws)
+    notes = skipped + pause_transferred(db, ws)
     notes += pull_main(db, chosen.workspace)
     resumed = agents.resume(db, chosen.root.id, recovery_env=recovery_env)
     clear_credentials_block(db, chosen.root.id)

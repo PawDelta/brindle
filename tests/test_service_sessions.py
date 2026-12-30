@@ -4,6 +4,7 @@ caller answers, and the answer is what the next call does."""
 import contextlib
 import dataclasses
 import shutil
+import subprocess
 import time
 
 import pytest
@@ -424,18 +425,28 @@ def test_continue_merges_for_a_paused_chat_whose_pane_id_is_now_a_shell(db, repo
     assert pulled == [ws.id]
 
 
-@pytest.mark.variant("Where processes can't be listed, a chat isn't relaunched beside what may still run")
-def test_continue_leaves_a_gone_chat_when_its_processes_cant_be_listed(db, repo, monkeypatch):
+@pytest.mark.parametrize("error", [
+    pytest.param(procs.Unlisted("no process list"), marks=pytest.mark.variant(
+        "Where processes can't be listed, a chat isn't relaunched beside what may still run")),
+    pytest.param(subprocess.TimeoutExpired("ps", 30), marks=pytest.mark.variant(
+        "A loaded machine's slow ps used to end the whole command with a traceback")),
+])
+def test_continue_leaves_a_gone_chat_it_cannot_check_and_says_so(db, repo, monkeypatch, error):
     ws = workspaces.adopt_root(db, str(repo))
     add(db, ws, "old")
+    add(db, ws, "waiting", status="paused")
 
     def stop(ids, **kw):
-        raise procs.Unlisted("no process list")
+        raise error
 
     monkeypatch.setattr(procs, "stop", stop)
     monkeypatch.setattr(agents, "is_alive", lambda a, panes=None: False)
     monkeypatch.setattr(agents, "pane_owners", lambda db_, panes=None, **kw: {"%old": "newer"})
     monkeypatch.setattr(svc.tmux, "agent_panes", lambda: [])
-    with pytest.raises(svc.ServiceError):
+    monkeypatch.setattr(agents, "resume", lambda db_, rid, **kw: [])
+    with pytest.raises(svc.ServiceError) as refused:
         svc.continue_(db, ws, "old")
+    assert refused.value.code == "conflict"
+    got = svc.continue_(db, ws)
+    assert got.root.id == "waiting" and [n.tone for n in got.notes] == ["warn"]
     assert db.get_agent("old").status == "idle"
