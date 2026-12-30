@@ -374,9 +374,12 @@ def grant_from_recent(db: DB, root: str, kind: str, *, about: str = "",
         return None
     # The turn and the messages it counts are read together: a message that comes in after is
     # both missing from the call and a newer turn, so the answer is refused.
+    def candidates(c):      # a deferred ask was for a plan: it can't pay for anything else
+        return [r for r in recent_words(c, root) if kind == "plan" or r["source"] != "deferred:plan"]
+
     with db.snapshot() as c:
         turn = read_turn(c, db.path, root)
-        rows = recent_words(c, root)
+        rows = candidates(c)
     # An answer prefetched as the person typed knew no proposal: a deferred ask is judged again, against this one.
     if any(r["source"] == "deferred:plan" for r in rows):
         turn = replace(turn, about=about)
@@ -397,7 +400,7 @@ def grant_from_recent(db: DB, root: str, kind: str, *, about: str = "",
     def grant(c) -> None:
         # Stale if the person wrote again (their newer word counts), or the message was cancelled, spent or
         # expired. Refusing here rolls the publication back before it can spend another permission.
-        if _current_turn(c, root) != turn.number or not any(r["id"] == row_id for r in recent_words(c, root)):
+        if _current_turn(c, root) != turn.number or not any(r["id"] == row_id for r in candidates(c)):
             raise ServiceError("visual_request_required", "the person's messages changed while they were "
                                "checked: publish again", 403)
         visual_offers._grant(c, root, kind)

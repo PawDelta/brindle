@@ -665,12 +665,54 @@ def test_a_cancel_spares_a_draft_opened_after_it(db, session, monkeypatch):
     assert not newer and len(open_drafts(db)) == 1
 
 
-@pytest.mark.variant("an older cancel, read back from a transcript, reaches a draft asked for after it")
-def test_a_late_reported_cancel_leaves_a_newer_draft(db, session):
+@pytest.mark.parametrize("had_one", [
+    pytest.param(False, marks=pytest.mark.variant(
+        "an older cancel, read back from a transcript, reaches a draft asked for after it")),
+    pytest.param(True, marks=pytest.mark.variant(
+        "a newer draft stopped a late cancel reaching the one it was sent about")),
+])
+def test_a_late_reported_cancel_leaves_a_newer_draft(db, session, had_one):
     sent = time.time() - 5
-    say(db, session, "Make a planning doc.")
+    if had_one:
+        visual_offers.person_spoke(db, session, "Make a planning doc.", typed=True, said_at=sent - 5)
+    older = open_drafts(db)
+    say(db, session, "Make another planning doc.")
+    [newer] = [d for d in open_drafts(db) if d not in older]
     visual_offers.person_spoke(db, session, "Never mind, cancel the plan.", typed=True, said_at=sent)
-    assert len(open_drafts(db)) == 1
+    assert open_drafts(db) == [newer]
+
+
+@pytest.mark.variant("a visual the classifier allowed spent the ask the person made for a plan")
+def test_a_deferred_plan_ask_allows_no_visual(db, session, monkeypatch):
+    from brindle import visuals
+    from brindle.service.errors import ServiceError
+
+    monkeypatch.setattr(intent, "prefetch", lambda *args: [])
+    monkeypatch.setattr(intent, "_ask", model("1"))
+    say(db, session, "Make a planning doc for billing.", "Make the plan for search.")
+    with pytest.raises(ServiceError):
+        visuals.publish(db, session, "Search", "<p>Search</p>")
+
+
+@pytest.mark.variant("filling an older draft released the hold of a Yes whose own draft never opened")
+def test_filling_an_older_draft_keeps_a_yes_without_its_draft(db, session, monkeypatch):
+    from brindle import visuals
+
+    db.add_autopilot("boss")
+    db.update_autopilot("boss", goal="Billing")
+    say(db, session, "Make a planning doc.")
+    [older] = open_drafts(db)
+    assert db.open_plan_offer("boss", "Billing", plans.OFFER_OPEN + "billing")
+
+    def full(*args):
+        raise OSError("disk full")
+
+    with monkeypatch.context() as broken:
+        broken.setattr(visuals, "_write_atomic", full)
+        with pytest.raises(OSError):
+            plans.answer_offer(db, "boss", "billing", True)
+    mcp_server.propose_plan(PLAN, plan_id=older)
+    assert db.get_autopilot("boss").plan_offer == plans.OFFER_ACCEPTED
 
 
 @pytest.mark.variant("a proposal that named no ask spent the newest one, whichever it was about")

@@ -988,14 +988,14 @@ def is_plan_work(db: DB, task_id: str, plan_id: str) -> bool:
 
 
 def holding_count(db: DB, root_id: str, plan_id: str) -> int:
-    """Queued tasks plan ``plan_id`` holds for session ``root_id``, with those an ended plan left
-    for the supervisor to decide: 0 unless it is one of the :func:`open_plans`."""
+    """Queued tasks plan ``plan_id`` holds for session ``root_id``: 0 unless it is one of the
+    :func:`open_plans`. What an ended plan left for the supervisor to decide waits on no plan."""
     if not visuals.enabled() or all(p["id"] != plan_id for p in open_plans(db, root_id)):
         return 0
     return db.conn.execute(
         _SESSION_CALLERS +
         "SELECT COUNT(*) FROM tasks t WHERE t.state='pending' AND t.caller_id IN (SELECT id FROM callers)"
-        f" AND ({_CANCELLED_HOLD} OR {_PLAN_WORK})",
+        f" AND NOT {_CANCELLED_HOLD} AND {_PLAN_WORK}",
         (root_id, plan_id),
     ).fetchone()[0]
 
@@ -1706,15 +1706,17 @@ def settle_plan_offer(c, root_id: str, *, drafted: bool = False) -> int:
     The plan itself replaces the offer to plan first: an open one too (the person asked
     for a plan in their own words), and with no offer before it, so growing the goal
     later never offers to plan what already has a plan. ``drafted``: the plan is only
-    an empty draft, which settles an open offer and nothing else."""
+    an empty draft, which settles an open offer and nothing else. A Yes whose own draft hasn't
+    opened keeps its hold: this plan is another."""
     if drafted:
         return c.execute("UPDATE goal_doc_requests SET offer=? WHERE root_id=? AND offer LIKE ?",
                          (OFFER_PLANNED, root_id, OFFER_OPEN + "%")).rowcount
     c.execute("INSERT OR IGNORE INTO goal_doc_requests (root_id, requested) "
               "SELECT root_id, 0 FROM autopilot WHERE root_id=?", (root_id,))
     return c.execute(
-        "UPDATE goal_doc_requests SET offer=? WHERE root_id=? AND (offer IS NULL OR offer LIKE ? OR offer=?)",
-        (OFFER_PLANNED, root_id, OFFER_OPEN + "%", OFFER_ACCEPTED)).rowcount
+        "UPDATE goal_doc_requests SET offer=? WHERE root_id=? AND (offer IS NULL OR offer LIKE ? OR (offer=?"
+        " AND NOT EXISTS (SELECT 1 FROM visual_plan_asks WHERE root_id=? AND used=0 AND offer=1)))",
+        (OFFER_PLANNED, root_id, OFFER_OPEN + "%", OFFER_ACCEPTED, root_id)).rowcount
 
 
 def begin(db: DB, root_id: str, asked_at: float | None = None) -> str | None:
@@ -1767,14 +1769,12 @@ def begin(db: DB, root_id: str, asked_at: float | None = None) -> str | None:
 def draft_to_cancel(db: DB, root_id: str, until: float | None = None) -> dict | None:
     """The draft a cancel in chat calls off. Chat supplies no plan id, so only the session's one
     unapproved plan, still being written: another could be the intended target. ``until``: when the
-    cancel was sent; a draft asked for after that isn't what it called off."""
+    cancel was sent; a plan asked for after that isn't one it could have meant."""
     from brindle import sessions
 
-    live = sessions.live_plans(db, root_id, sessions.UNAPPROVED_PLAN_STATES)
-    draft = _row(db, live[0]) if len(live) == 1 else None
-    if draft is None or draft["state"] != WRITING or (until is not None and draft["created_at"] > until):
-        return None
-    return draft
+    live = [_row(db, pid) for pid in sessions.live_plans(db, root_id, sessions.UNAPPROVED_PLAN_STATES)]
+    sent = [p for p in live if until is None or p["created_at"] <= until]
+    return sent[0] if len(sent) == 1 and sent[0]["state"] == WRITING else None
 
 
 

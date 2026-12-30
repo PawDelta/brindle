@@ -1325,7 +1325,7 @@ def test_words_about_the_plan_are_left_to_the_classifier(db, session, monkeypatc
 
 
 @pytest.mark.parametrize("then", [
-    "restart",
+    pytest.param("restart", marks=pytest.mark.variant("the process exits between the Yes and its draft")),
     pytest.param("opens", marks=pytest.mark.variant("the draft opens: it uses the Yes")),
     pytest.param("proposed first", marks=pytest.mark.variant("a proposal uses the Yes before the draft opens")),
 ])
@@ -1409,6 +1409,7 @@ def test_session_creates_multiple_plans(db, session):
     plans.cancel(db, first, 2, person=True)
     held = {t.task_text for t in db.list_tasks() if db.cancelled_hold(t.id)}
     assert held == {"presets"} and started == ["invoices"]
+    assert plans.holding_count(db, "boss", second) == 1     # the goal's own, not what the cancelled plan left
     plans.decide(db, second, 1, True, approval=PERSON_IN_APP, then_build=True)
     assert started == ["invoices", "the goal's own"]
 
