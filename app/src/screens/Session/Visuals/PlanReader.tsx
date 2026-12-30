@@ -670,7 +670,10 @@ function DesignDocBody({ source, author, teammate: receivedTeammate, plan: recei
   // While the text is live it reads as everyone has typed it (DocPresence keeps it), not as the
   // revision: Done editing, and a Reopen, show the live text, never the older revision's.
   const [liveTexts, setLiveTexts] = useState<Map<string, string> | null>(null);
-  const shownTexts = frozenTexts ?? (liveText && !locked ? liveTexts : null);
+  // A new draft read here replaces the last freeze, which the relay may not have dropped yet.
+  const draftOnScreen = versions?.shown.state === "draft"
+    && (!!versions.current.versions?.length || receivedPlan.phase === "draft" || receivedPlan.phase === "paused");
+  const shownTexts = draftOnScreen ? null : frozenTexts ?? (liveText && !locked ? liveTexts : null);
   // Counts this person's changes to the review while a version is frozen: each asks the live
   // channel for the version again, so its sign-offs are the Library's now.
   const [refreshes, setRefreshes] = useState(0);
@@ -1640,8 +1643,6 @@ function DesignDocBody({ source, author, teammate: receivedTeammate, plan: recei
   // a suggestion's new text, or the Markdown view while Editing live.
   const typing = !locked && (mode === "editing" || (mode === "suggesting" && draft?.kind === "suggest"));
   const markdownState = locked ? "locked" : mode === "editing" && live ? "editing" : "viewing";
-  const draftOnScreen = versions?.shown.state === "draft"
-    && (!!versions.current.versions?.length || receivedPlan.phase === "draft" || receivedPlan.phase === "paused");
   // A live freeze carries its own approval number for the Library revision.
   const approvalNumber = draftOnScreen ? null : frozen ? frozen.approvalNumber
     : versions?.shown.version ?? (plan.version?.rev === plan.rev ? plan.version.version : null);
@@ -1776,9 +1777,13 @@ function DesignDocBody({ source, author, teammate: receivedTeammate, plan: recei
   const unsentBlocks = unsent && !!step && step !== "ask";
   const approving = step === "approve" || step === "approve-build";
   const gateShut = !!gate && gate.state !== "ready" && gate.state !== "closed";
+  // The text and number on screen are the live freeze's, the press is for the version read here: one or
+  // the other is behind until both name the same version.
+  const behind = !draftOnScreen && !!frozen && frozen.approvalNumber !== latestVersion;
   const stepSentence = unsentBlocks ? `Send what you wrote back, or resolve it, before ${step === "approve" ? "approving" : "building"}.`
     : step === "ask" ? "Ask for approval when the draft is ready."
     : step && gateShut ? gateWhy || summary
+    : step && behind ? "Waiting for the version on screen to reach this plan."
     : step === "approve" ? `${versionName({ version: approvalNumber ?? latestVersion })} needs your approval.`
     : step === "approve-build" ? "Ready to approve and build."
     : step === "build" ? "Ready to build." : "";
@@ -1786,7 +1791,7 @@ function DesignDocBody({ source, author, teammate: receivedTeammate, plan: recei
   const buildSentence = holding ? <>{queuedSentence} {withdraw}</> : stepSentence;
   // The blocked step's reason, kept beside the decision link so the person can still reach it.
   const unsentReason = unsentBlocks ? <span data-unsent="" className="text-[13px] text-ink">{stepSentence}</span> : null;
-  const stepBlocked = !!historical || busy || unsentBlocks || (step === "approve" && (reviewBlocked || gateShut))
+  const stepBlocked = !!historical || busy || unsentBlocks || (step !== "ask" && behind) || (step === "approve" && (reviewBlocked || gateShut))
     || (step === "approve-build" && phase === "asking" && reviewBlocked) || (step === "build" && gateShut);
   // A decision with no pick yet: the button says how many there are and goes to the first.
   const picking = approving && !!next && !holding && !stepBlocked;

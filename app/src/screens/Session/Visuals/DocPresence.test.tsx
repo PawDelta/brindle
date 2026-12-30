@@ -107,13 +107,19 @@ it.each([true, false])("shows the frozen approval number with a local version li
   expect(screen.getByTestId("doc-version").dataset.version).toBe("4");
   expect(within(screen.getByTestId("plan-signoffs")).getByRole("heading").firstElementChild?.textContent).toMatch(/\b4\b/);
   expect(screen.getByTestId("signoff-Maya")).toBeTruthy();
+  // The press would approve the Version 6 read here, not the Version 4 on screen.
+  expect((screen.getByTestId("plan-approve-build") as HTMLButtonElement).disabled).toBe(true);
+  await act(async () => daemon.setLiveState(plan.id, { version: { ...version, approvalNumber: 6 } }));
+  await settle();
+  expect((screen.getByTestId("plan-approve-build") as HTMLButtonElement).disabled).toBe(false);
   // A newer freeze may arrive before the local plan refresh.
   await act(async () => daemon.setLiveState(plan.id, { version: { ...version, id: 8, approvalNumber: 7 } }));
   await settle();
   expect(screen.getByTestId("doc-version").dataset.version).toBe("7");
   expect(within(screen.getByTestId("plan-signoffs")).getByRole("heading").firstElementChild?.textContent).toMatch(/\b7\b/);
+  expect((screen.getByTestId("plan-approve-build") as HTMLButtonElement).disabled).toBe(true);
   // The local read can report a new draft before the live channel drops the last freeze.
-  current = { ...atPhase({ ...plan, rev: 8, gate: null, live: true }, "draft"), version: plan.version,
+  current = { ...atPhase({ ...plan, rev: 8, gate: null, live: true, lede: "Redrafted" }, "draft"), version: plan.version,
     draft_reviewers: [{ sub: "Lee", required: true }] };
   await act(async () => view.rerender(read({ ...visual, rev: 8 })));
   await settle();
@@ -121,6 +127,8 @@ it.each([true, false])("shows the frozen approval number with a local version li
   expect(screen.getByTestId("doc-version").dataset.version).toBeUndefined();
   expect(screen.queryByTestId("signoff-Maya")).toBeNull();
   expect(screen.getByTestId("signoff-Lee").dataset.state).toBe("waiting");
+  // The new draft's text, not the last freeze's.
+  expect(document.getElementById("plan-lede")?.textContent ?? document.body.textContent).toContain("Redrafted");
 });
 
 it("keeps two readers present without section editors and removes a departing reader", async () => {

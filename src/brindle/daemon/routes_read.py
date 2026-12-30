@@ -1578,6 +1578,7 @@ def _with_plan_repos(db: DB, docs: list[dict], repo: str | None, *, versions: An
         " FROM plan_versions WHERE plan_id=p.id) AS local_versions,"
         " (SELECT state FROM plan_versions pv WHERE pv.plan_id=p.id ORDER BY version DESC LIMIT 1) AS phase,"
         " json_extract(s.review, '$.latest_version') AS library_latest,"
+        " json_extract(s.review, '$.versions') AS library_versions,"
         " s.plan_id IS NOT NULL OR EXISTS (SELECT 1 FROM plan_unshares u WHERE u.doc_id=p.library_doc_id) AS sharing"
         " FROM plans p"
         " JOIN visuals v ON v.id=p.id LEFT JOIN plan_shares s ON s.plan_id=p.id"
@@ -1627,8 +1628,10 @@ def _with_plan_repos(db: DB, docs: list[dict], repo: str | None, *, versions: An
                 # the plan reader even before the separate design detail read arrives.
                 d["kind"] = "design"
                 # An older Library names no versions: then the author's own are all there is.
+                # A history of only withdrawn versions names no latest, and still says which numbers are gone.
+                rows_there = versions if versions is not None else json.loads(row["library_versions"] or "[]")
                 named = (d.get("latest_version") or row["library_latest"] or row["origin"] is not None
-                         or row["state"] == plan_ownership.TAKEN)
+                         or row["state"] == plan_ownership.TAKEN or shared_docs.numbered_versions(rows_there))
                 own = json.loads(row["local_versions"])
                 if own and named:
                     own = plan_ownership.shown_versions(db.conn, row["id"], own, versions)

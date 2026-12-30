@@ -298,6 +298,16 @@ def test_a_number_the_library_withdrew_never_shows_the_local_text(db, session, l
     assert ([v["version"] for v in rows], opened.status_code) == ([8, 6, 5, 4], 404)
 
 
+@pytest.mark.variant("every version withdrawn there leaves no latest to name, and listed this copy's numbers again")
+def test_a_history_of_only_withdrawn_versions_lists_none_of_them(db, session, library_plan):
+    approved_at_six(db, session[0])
+    withdrawn = [{"version": n, "rev": n + 1, "state": "withdrawn"} for n in (5, 6)]
+    with db.tx() as c:
+        c.execute("UPDATE plan_shares SET review=json_set(review, '$.versions', json(?), '$.latest_version', NULL)",
+                  (json.dumps(withdrawn),))
+    assert local_numbers(db, None) == []
+
+
 @pytest.mark.variant("After ownership returns, adopting version 8 must not let local versions 8 and 6 hide Library version 7")
 def test_a_returned_plan_lists_the_versions_approved_while_it_was_away(db, returned_plan):
     """Issue #858: the local 6 masked 8, and once the plan's build adopted 8 the local 8, 6 still hid 7."""

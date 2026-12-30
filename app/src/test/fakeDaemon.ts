@@ -4093,7 +4093,7 @@ export class FakeDaemon {
       }
       if (said.freeze && !live.state.lock) this.setLiveState(from.visual, {
         lock: "sign_off",
-        version: { id: live.nextVersion++, writers: [...live.writers], signOffs: [], snapshot: toBase64(live.doc.export({ mode: "snapshot" })) },
+        version: { id: live.nextVersion++, approvalNumber: live.review?.plan.version?.version ?? null, writers: [...live.writers], signOffs: [], snapshot: toBase64(live.doc.export({ mode: "snapshot" })) },
       });
       else if (said.reopen && live.state.lock === "sign_off") this.setLiveState(from.visual, { lock: null, version: null });
       return;

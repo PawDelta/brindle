@@ -109,8 +109,11 @@ export function versionLine(doc: AnalysisDoc, record?: DesignRecord | null): Ver
   const builder = ownership?.build?.by?.id;
   const handedOff = author && owner && owner !== author;
   const builtByOther = author && builder && builder !== author;
-  if (doc.local_versions?.length && (latest === null || (!handedOff && !builtByOther))) {
-    const [current, ...earlier] = doc.local_versions;
+  const own = doc.local_versions?.filter(v => !withdrawn.has(v.version)) ?? [];
+  // A detail past the number this row was listed with is past the row's local numbers too.
+  const outdated = shown !== undefined && listNumber !== undefined && shown > listNumber && shown > (own[0]?.version ?? 0);
+  if (own.length && !outdated && (latest === null || (!handedOff && !builtByOther))) {
+    const [current, ...earlier] = own;
     return { latest: current.version, newerPending: false, archived: earlier.map(v => ({ ...v, state: "archived" })) };
   }
   const archived = versions.filter(v => latest !== null && v.version < latest && v.state !== "withdrawn");

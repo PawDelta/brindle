@@ -446,6 +446,39 @@ def test_the_authors_own_versions_open_offline_after_sharing(db, session, librar
             "person", at - shared_docs.CLAIM_FOR - 1 if number == 2 else NOW)
 
 
+def another_computer_asks(doc: dict, number: int, text: str) -> None:
+    """The same account's other computer publishes ``text`` as version ``number`` of ``doc``."""
+    doc["heads"].append({**doc["heads"][-1], "sections": [{"id": "goal", "title": "Goal", "kind": "markdown",
+                                                          "markdown": text}]})
+    doc["versions"].append(number)
+    doc["active"].append(number)
+
+
+@pytest.mark.parametrize("read_back", [
+    pytest.param("after", marks=pytest.mark.variant("the head is first read once the ask is withdrawn here")),
+    pytest.param("before", marks=pytest.mark.variant("the matching head is read while the ask stands, then withdrawn")),
+])
+def test_an_ask_another_computer_made_is_not_withdrawn(db, session, library, read_back):
+    pid = new_plan(db, "v_00000000000a", "First")
+    plans.ask_for_approval(db, pid, 1, approval=PERSON_IN_APP, now=NOW)
+    saved = shared_docs.save_private(db, pid, now=NOW)
+    revise(db, pid, 2, "Second")
+    plans.ask_for_approval(db, pid, 2, approval=PERSON_IN_APP, now=NOW + 1)
+    library.down = auth.TransportError("offline")           # this computer's write never lands
+    assert shared_docs.save_private(db, pid, now=NOW + 1) is None
+    library.down = None
+    doc = library.docs[saved]
+    another_computer_asks(doc, 2, "Second")
+
+    if read_back == "before":
+        assert shared_docs.save_private(db, pid, now=NOW + 2) == saved
+    plans.withdraw_ask(db, pid, 2, by="person")
+    shared_docs.save_private(db, pid, now=NOW + 3)
+
+    assert doc["active"] == [1, 2]
+    assert not any("withdraw_plan_version" in head for head in doc["heads"])
+
+
 @pytest.mark.parametrize("last_save,reask", [
     pytest.param("answered", True, marks=pytest.mark.variant("the new number is higher, so nothing looked withdrawn")),
     pytest.param("lost", True, marks=pytest.mark.variant("the Library's number was never recorded here")),
@@ -476,8 +509,10 @@ def test_an_ask_withdrawn_before_the_next_save_is_withdrawn_in_the_library(db, s
     at = NOW + 3 + shared_docs.CLAIM_FOR
     assert [shared_docs.save_owed(db, now=at + n) for n in range(3)] == [0, 1, 0]
 
-    assert doc["active"] == ([1, 3] if reask else [1])
-    assert len(doc["heads"]) == 3 and doc["heads"][-1]["withdraw_plan_version"] == 2
+    # Only an answered write proves the Library's Version 2 is this computer's to withdraw.
+    proven = last_save == "answered"
+    assert doc["active"] == ([1] if proven else [1, 2]) + ([3] if reask else [])
+    assert len(doc["heads"]) == 3 and doc["heads"][-1].get("withdraw_plan_version") == (2 if proven else None)
     assert library.text(saved) == ("Second" if reask else "First")
 
 
@@ -552,12 +587,15 @@ def test_sharing_a_saved_plan_surfaces_a_permanent_refusal_not_in_flight(db, ses
     assert refused.value.status == 403
 
 
-@pytest.mark.parametrize("recovered,approved_while_shared", [(False, False), (True, False), (False, True)])
+@pytest.mark.parametrize("recovered,approved_while_shared,library_number", [
+    (False, False, 2), (True, False, 2), (False, True, 2),
+    pytest.param(False, True, 3, marks=pytest.mark.variant("the Library froze this copy's Version 2 as its own 3")),
+])
 @pytest.mark.variant("A version the Library already holds from a direct share is not resent after its share is dropped, "
                      "whether the share's save row was kept or recovered from the document, and whether a later "
                      "version was approved and synced while shared.")
 def test_a_version_shared_directly_is_not_resent_after_its_share_is_dropped(db, session, library, recovered,
-                                                                          approved_while_shared):
+                                                                          approved_while_shared, library_number):
     pid = new_plan(db, "v_00000000000a", "First")
     plans.ask_for_approval(db, pid, 1, approval=PERSON_IN_APP, now=NOW)
     scope = {"kind": "group", "id": "t_1"}
@@ -583,12 +621,13 @@ def test_a_version_shared_directly_is_not_resent_after_its_share_is_dropped(db, 
         revise(db, pid, 2, "Second")
         plans.ask_for_approval(db, pid, 2, approval=PERSON_IN_APP, now=NOW + 1)
         doc["heads"].append({**doc["heads"][-1], "sections": section("Second")})
-        doc["versions"].append(2)
-        doc["active"].append(2)
+        doc["versions"].append(library_number)
+        doc["active"].append(library_number)
         with db.tx() as c:   # the freeze stamped the version, and the Library's answer lists it as not withdrawn
             c.execute("UPDATE plan_versions SET library_rev=2 WHERE plan_id=? AND version=2", (pid,))
             review = json.loads(c.execute("SELECT review FROM plan_shares WHERE plan_id=?", (pid,)).fetchone()["review"])
-            review["versions"] = [*review.get("versions", []), {"version": 2, "rev": 2, "state": "approved"}]
+            review["versions"] = [*review.get("versions", []),
+                                  {"version": library_number, "rev": 2, "state": "approved"}]
             c.execute("UPDATE plan_shares SET review=? WHERE plan_id=?", (json.dumps(review, sort_keys=True), pid))
         text, draft_rev = "Second", 3
     revise(db, pid, draft_rev, "Later draft")
@@ -603,7 +642,7 @@ def test_a_version_shared_directly_is_not_resent_after_its_share_is_dropped(db, 
     assert shared_docs.save_private(db, pid, now=NOW + 2) == doc_id
     assert library.text(doc_id) == text
     assert doc["versions"].count(1) == 1
-    assert doc["versions"].count(2) == (1 if approved_while_shared else 0)
+    assert doc["versions"].count(library_number) == (1 if approved_while_shared else 0)
 
 
 @pytest.mark.variant("A share saves its owed latest version when the plan's agent was removed: the same save path, "

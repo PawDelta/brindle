@@ -187,8 +187,10 @@ def test_migration_gives_existing_plans_their_versions(tmp_path):
     assert versions("built") == [(1, 3, "building", 5, 5, None)]
     assert versions("frozen") == [(1, 4, "asking", 9, None, 2)]
     assert versions("writing") == []
-    assert dict(db.conn.execute("SELECT plan_id, local_version FROM plan_library_saves")) == {
-        "built": 1, "writing": None}
+    # The saved text stands, but no old save sent its version's number: that one is still to be saved.
+    assert [tuple(r) for r in db.conn.execute(
+        "SELECT plan_id, local_rev, remote_rev, local_version FROM plan_library_saves ORDER BY plan_id")] == [
+        ("built", 3, 1, None), ("writing", 1, 1, None)]
     assert versions("reviewed") == [(1, 2, "asking", 9, None, 1)]     # its pending sign-offs still count
     assert db.conn.execute("SELECT library_doc_id FROM plans WHERE id='frozen'").fetchone()[0] == "doc1"
     # A process running the old schema can reinstall its trigger after the column migration.
