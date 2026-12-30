@@ -3748,10 +3748,12 @@ class DB:
             with self.tx() as c:
                 if "version" not in {r["name"] for r in c.execute("PRAGMA table_info(plan_share_revs)")}:
                     c.execute("ALTER TABLE plan_share_revs ADD COLUMN version INTEGER")
-                    for name in ("insert", "update", "delete"):     # a share's end keeps the rows now
+                    for name in ("insert", "update"):
                         c.execute(f"DROP TRIGGER IF EXISTS plan_share_revs_{name}")
                     for stmt in _PLAN_SHARE_REVS_TRIGGERS:
                         c.execute(stmt)
+        # Older processes can recreate this trigger even after the version column exists.
+        self.conn.execute("DROP TRIGGER IF EXISTS plan_share_revs_delete")
         if "reviewers_at_draft" not in {r["name"] for r in self.conn.execute("PRAGMA table_info(plan_shares)")}:
             self.conn.execute("ALTER TABLE plan_shares ADD COLUMN reviewers_at_draft TEXT")
         if "supervisor_peer" not in {r["name"] for r in self.conn.execute("PRAGMA table_info(plan_drafts)")}:

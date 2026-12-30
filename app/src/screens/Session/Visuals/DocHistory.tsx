@@ -125,7 +125,7 @@ export function historyEvents(entries: DocHistoryEntry[], choiceOf?: (decision: 
       : e.kind === "passed" || e.kind === "released" ? ""
       : e.kind === "revision" ? ""
       : e.kind === "freeze" ? "sent for approval"
-      : e.kind === "reopen" ? `reopened version ${e.version} · approvals withdrawn`
+      : e.kind === "reopen" ? "reopened the draft · approvals withdrawn"
       : e.kind === "sign_off" ? "approved"
       : e.kind === "pick" ? `picked ${(e.decision && e.option && choiceOf?.(e.decision, e.option)) || "an option"}${e.after_approval ? " after approving" : ""}`
       : "requested changes",

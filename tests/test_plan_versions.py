@@ -191,6 +191,11 @@ def test_migration_gives_existing_plans_their_versions(tmp_path):
         "built": 1, "writing": None}
     assert versions("reviewed") == [(1, 2, "asking", 9, None, 1)]     # its pending sign-offs still count
     assert db.conn.execute("SELECT library_doc_id FROM plans WHERE id='frozen'").fetchone()[0] == "doc1"
+    # A process running the old schema can reinstall its trigger after the column migration.
+    db.conn.execute("CREATE TRIGGER plan_share_revs_delete AFTER DELETE ON plan_shares BEGIN"
+                    " DELETE FROM plan_share_revs WHERE plan_id=OLD.plan_id; END")
+    db.conn.close()
+    db = DB(path)
     # A version's numbered Library revision outlasts a later link of its text and the share itself.
     with db.tx() as c:
         c.execute("UPDATE plan_share_revs SET version=1 WHERE plan_id='frozen'")
