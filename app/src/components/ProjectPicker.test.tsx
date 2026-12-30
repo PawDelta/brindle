@@ -173,6 +173,26 @@ describe("ProjectPicker", () => {
     expect(screen.getAllByRole("region", { name: "Connect GitHub" })).toHaveLength(1);
   });
 
+  it("the form's Connect GitHub pressed while a Retry runs still lets the sign-in clone again", async () => {
+    const daemon = new FakeDaemon();
+    daemon.privateRepos = [URL];
+    setup(daemon, null, false, "rows");
+    fireEvent.click(screen.getByRole("button", { name: /Clone a repository/ }));
+    clone();
+    const failed = await screen.findByTestId("clone-failed");
+    fireEvent.click(within(failed).getByRole("button", { name: "Connect GitHub" }));
+    await screen.findByRole("region", { name: "Connect GitHub" });
+    fireEvent.click(within(failed).getByRole("button", { name: "Retry" }));
+    fireEvent.click(within(screen.getByText(/A private GitHub repo/)).getByRole("button", { name: "Connect GitHub" }));
+    await screen.findByTestId("clone-failed");
+    fireEvent.click(await screen.findByRole("button", { name: "an access token" }));
+    fireEvent.change(screen.getByLabelText("GitHub token"), { target: { value: "github_pat_ok" } });
+    fireEvent.click(screen.getByRole("button", { name: "Save token" }));
+    const next = await screen.findByRole("button", { name: "Continue" });
+    await act(async () => { fireEvent.click(next); });
+    expect(daemon.clones).toHaveLength(3);
+  });
+
   it("an unused recovery card doesn't come back for a different clone that fails", async () => {
     const daemon = new FakeDaemon();
     const other = "https://github.com/sam/other.git";

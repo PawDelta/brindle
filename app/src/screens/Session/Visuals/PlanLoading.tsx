@@ -30,9 +30,9 @@ export function PlanningDocFrame({ setHost, folded, loading, children }: {
 
 const placeholder = "block rounded bg-surface-2";
 
-export function PlanFooterRow({ status, children }: { status: ReactNode; children?: ReactNode }) {
+export function PlanFooterRow({ status, children, stacked = false }: { status: ReactNode; children?: ReactNode; stacked?: boolean }) {
   return (
-    <div className="grid w-full min-w-0 grid-cols-[minmax(0,1fr)] items-center gap-x-4 gap-y-1 @min-[460px]/plan-footer:grid-cols-[minmax(0,1fr)_auto]">
+    <div className={`grid w-full min-w-0 grid-cols-[minmax(0,1fr)] items-center gap-x-4 gap-y-1 ${stacked ? "" : "@min-[460px]/plan-footer:grid-cols-[minmax(0,1fr)_auto]"}`}>
       <div className="flex h-5 min-w-0 items-center [&>*]:min-w-0 @min-[460px]/plan-footer:justify-end">{status}</div>
       <div className="flex min-h-7 items-center justify-end gap-2">{children}</div>
     </div>
