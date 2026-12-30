@@ -908,7 +908,8 @@ def start_setup(repo_root: str | None, offer_id: str, *, model: str | None = Non
         return _offered(repo_root, pick.model)
 
     return _start("setup", pick.model or "", lambda progress: local_setup.setup_runtime(
-        None, model=model, say=lambda line: None, expected=choice, progress=progress, authorize=allow),
+        repo_root, model=model, say=lambda line: None, expected=choice, progress=progress, user_only=True,
+        authorize=allow),
         allow, on_change, background)
 
 

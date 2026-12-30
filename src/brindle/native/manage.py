@@ -10,7 +10,7 @@ import tarfile
 from collections.abc import Callable, Iterator
 from contextlib import ExitStack, contextmanager
 from dataclasses import dataclass
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 
 from brindle import check_share, config, filelock, procs, safe_dir
 from brindle.native import runtime, serve
@@ -83,24 +83,98 @@ def _model_dirs() -> dict[str, Path]:
             for name, spec in runtime.MODELS.items()}
 
 
-def _engine_members(root: safe_dir.Dir, archive: Path) -> list[tuple[Path, tarfile.TarInfo]]:
+def _engine_members(root: safe_dir.Dir, archive: Path) -> tuple[list[tuple[Path, tarfile.TarInfo, bool]], os.stat_result | None]:
     info = _info(root, archive)
     if info is None or not stat.S_ISREG(info.st_mode):
-        return []
+        return [], None
     fd = root.open(archive.name, os.O_RDONLY | _NONBLOCK)
     with os.fdopen(fd, "rb") as source:
         if runtime._fingerprint(os.fstat(fd)) != runtime._fingerprint(info):
             raise OSError("Runtime archive changed")
         if hashlib.file_digest(source, "sha256").hexdigest() != runtime._ENGINE_SHA256:
-            return []
+            return [], None
         source.seek(0)
         with tarfile.open(fileobj=source, mode="r:gz") as bundle:
             members = [(Path(runtime._ENGINE_RELEASE) / member.name, member)
-                       for member in bundle if not member.isdir()
-                       and not Path(member.name).is_absolute() and ".." not in Path(member.name).parts]
+                       for member in bundle if (member.isfile() or member.issym() or member.islnk())
+                       and not Path(member.name).is_absolute() and ".." not in Path(member.name).parts
+                       and member.name not in ("", ".")]
+            by_path = {path: member for path, member in members}
+            matched = {path: _matches_engine_member(root, bundle, path, member)
+                       for path, member in members}
+
+            def verified(path: Path, trail: frozenset[Path] = frozenset()) -> bool:
+                if path in trail or path not in by_path or not matched.get(path, False):
+                    return False
+                member = by_path[path]
+                if member.issym():
+                    target = _symlink_target(path, member.linkname)
+                    return target is not None and verified(target, trail | {path})
+                if member.islnk():
+                    target = Path(runtime._ENGINE_RELEASE, *PurePosixPath(member.linkname).parts)
+                    return verified(target, trail | {path})
+                return member.isfile()
+
+            checked = [(path, member, verified(path)) for path, member in members]
         if runtime._fingerprint(os.fstat(fd)) != runtime._fingerprint(info):
             raise OSError("Runtime archive changed")
-        return members
+        return checked, info
+
+
+def _symlink_target(path: Path, linkname: str) -> Path | None:
+    target = PurePosixPath(linkname)
+    if target.is_absolute():
+        return None
+    parts = list(path.relative_to(runtime._ENGINE_RELEASE).parent.parts)
+    for part in target.parts:
+        if part in ("", "."):
+            continue
+        if part == "..":
+            if not parts:
+                return None
+            parts.pop()
+        else:
+            parts.append(part)
+    return Path(runtime._ENGINE_RELEASE, *parts)
+
+
+def _matches_engine_member(root: safe_dir.Dir, bundle: tarfile.TarFile,
+                           path: Path, member: tarfile.TarInfo) -> bool:
+    """Only count an extracted path that still matches its pinned archive entry."""
+    try:
+        info = _info(root, path)
+        if info is None:
+            return False
+        if member.issym():
+            if not stat.S_ISLNK(info.st_mode):
+                return False
+            target = _symlink_target(path, member.linkname)
+            if target is None:
+                return False
+            bundle.getmember(target.relative_to(runtime._ENGINE_RELEASE).as_posix())
+            return os.readlink(runtime._root() / path) == member.linkname
+        if member.islnk():
+            target = Path(runtime._ENGINE_RELEASE) / member.linkname
+            target_member = bundle.getmember(member.linkname)
+            target_info = _info(root, target)
+            if target_info is None or not stat.S_ISREG(target_info.st_mode) or not target_member.isfile():
+                return False
+            path_info = _info(root, path)
+            return (path_info is not None and stat.S_ISREG(path_info.st_mode)
+                    and (path_info.st_dev, path_info.st_ino) == (target_info.st_dev, target_info.st_ino))
+        if not member.isfile() or not stat.S_ISREG(info.st_mode) or info.st_size != member.size:
+            return False
+        extracted = bundle.extractfile(member)
+        if extracted is None:
+            return False
+        with extracted, _folder(root, path.parent) as folder:
+            fd = folder.open(path.name, os.O_RDONLY | _NONBLOCK)
+            with os.fdopen(fd, "rb") as installed:
+                if runtime._fingerprint(os.fstat(fd)) != runtime._fingerprint(info):
+                    raise OSError("Runtime file changed")
+                return hashlib.file_digest(installed, "sha256").digest() == hashlib.file_digest(extracted, "sha256").digest()
+    except (FileNotFoundError, KeyError):
+        return False
 
 
 def _inventory(root: safe_dir.Dir, models: dict[str, Path]) -> tuple[_FILES, bool, dict[str, bool]]:
@@ -119,13 +193,11 @@ def _inventory(root: safe_dir.Dir, models: dict[str, Path]) -> tuple[_FILES, boo
         return add(path)
 
     archive = Path(runtime._ENGINE_ARCHIVE)
-    members = _engine_members(root, archive)
+    members, archive_info = _engine_members(root, archive)
     present = {}
-    for path, member in members:
-        info = add(path, link=member.issym())
-        present[path] = info is not None and (
-            stat.S_ISLNK(info.st_mode) if member.issym() else info.st_size == member.size or member.islnk()
-        )
+    for path, member, valid in members:
+        info = add(path, link=member.issym()) if valid else None
+        present[path] = info is not None
     engine = all(present.values()) and any(
         path.name == "llama-server" and files[path].st_mode & 0o111 for path in present if present[path]
     )
@@ -137,7 +209,13 @@ def _inventory(root: safe_dir.Dir, models: dict[str, Path]) -> tuple[_FILES, boo
         sizes = [download(folder / shard.name, shard.sha256) for shard in shards]
         installed[name] = all(info is not None and info.st_size == shard.size
                               for info, shard in zip(sizes, shards))
-    download(archive, runtime._ENGINE_SHA256)
+    if archive_info is not None:
+        with os.fdopen(root.open(archive.name, os.O_RDONLY | _NONBLOCK), "rb") as source:
+            if runtime._fingerprint(os.fstat(source.fileno())) != runtime._fingerprint(archive_info):
+                raise OSError("Runtime archive changed")
+            files[archive] = archive_info
+    add(archive.with_name(f"{archive.name}.{runtime._ENGINE_SHA256}.part"))
+    add(archive.with_name(f".{archive.name}.verified"))
     return files, engine, installed
 
 

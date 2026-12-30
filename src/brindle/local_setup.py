@@ -435,13 +435,15 @@ def setup_runtime(
     say: Callable[[str], None] = print,
     progress: runtime.OnProgress | None = None,
     expected: runtime.Selection | None = None,
+    user_only: bool = False,
     authorize: Callable[[], object] | None = None,
 ) -> SetupResult:
     """Install and start brindle's managed runtime, without saving a routing pick.
     ``model``: the built-in model the person chose, else the one for this machine.
     ``progress`` gets each phase and the bytes of each file. ``expected``: what the
     person confirmed; anything else selected by now is refused before a download.
-    ``authorize``: as in ``serve.start_llama``."""
+    The selected model, custom files and flags are checked again by the server
+    immediately before process admission."""
     import tarfile
 
     from brindle.native import runner
@@ -455,7 +457,7 @@ def setup_runtime(
         return _fallback(preferred, "The local runtime requires macOS on Apple Silicon", "unsupported")
 
     def settings() -> tuple[int, int]:
-        cfg = config.load_repo_config(repo_root or ".", user_only=repo_root is None)
+        cfg = config.load_repo_config(repo_root or ".", user_only=user_only or repo_root is None)
         if not cfg.local_models or cfg.local_runtime is False:
             raise ValueError("The local runtime is disabled in settings")
         return serve.llama_settings(cfg, DEFAULT_CONTEXT_TOKENS)
@@ -479,6 +481,8 @@ def setup_runtime(
         return _fallback(model, "Could not read the user runtime settings", "settings")
     if expected is not None and choice != expected:
         return _fallback(model, changed, "changed")
+    if authorize is not None:
+        authorize()  # preserve early caller refusal before any downloads
     if choice.unverified:
         say("User-supplied GGUF model and adapter files are unverified.")
     answered, served = runner.llama_status(replace(server.endpoint, model=choice.alias), serve.PROBE_SECONDS)
@@ -523,8 +527,8 @@ def setup_runtime(
     try:
         with filelock.locked(serve.llama_setup_lock(), shared=True):
             context, parallel = settings()
-            proc = serve.start_llama(server, context_tokens=context, parallel=parallel, expected=choice,
-                                     authorize=authorize)
+            proc = serve.start_llama(server, context_tokens=context, parallel=parallel,
+                                     repo_root=None if repo_root is None else str(repo_root), expected=choice)
             if serve.wait_reachable(server, serve.WARM_TIMEOUT, proc=proc, expected=choice):
                 if runtime.selection(model) != choice:
                     return _fallback(model, changed, "changed")
@@ -533,7 +537,7 @@ def setup_runtime(
         # start_llama checks memory again under its lock, and raises what it found.
         if e.args and isinstance(e.args[0], MemoryShortage):
             return _fallback(model, e.args[0], "memory")
-        return _fallback(model, str(e), "launch")
+        return _fallback(model, str(e), getattr(e, "code", "launch"))
     except (OSError, RuntimeError, subprocess.SubprocessError):
         return _fallback(model, "Could not start llama-server", "launch")
     if proc is not None and (status := proc.poll()) is not None:

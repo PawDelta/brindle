@@ -110,6 +110,23 @@ it("allows an own file when no built-in model fits", async () => {
   await waitFor(() => expect(started).toBe(true));
 });
 
+it("keeps an assigned custom model visible so its task can be unassigned while runtime is disabled", async () => {
+  let assigned = ["light"];
+  const client = {
+    localRuntime: async () => ({ refusal: { code: "disabled", reason: "Turned off" }, engine: false }),
+    localRuntimeModels: async () => ({ models: [{ name: "custom-gguf", installed: false, on_disk: 0, running: false, sizes: ["light"], assigned }] }),
+    localRuntimeSettings: async () => ({ model_path: null }),
+    localServers: async () => ({ servers: [] }), savedLocalServers: async () => ({ servers: [] }), savedLocalModels: async () => ({ models: [] }), localSetupJob: async () => ({ job: null }),
+    turnOffLocalRouting: async (size: string) => { assigned = assigned.filter((item) => item !== size); return { saved: true }; },
+  } as unknown as DaemonClient;
+  render(<StoreContext.Provider value={createAppStore()}><LocalModels client={client} /></StoreContext.Provider>);
+  fireEvent.click(await screen.findByRole("button", { name: "Set up" }));
+  const item = document.querySelector('[data-model="custom-gguf"]');
+  expect(item).toBeTruthy();
+  fireEvent.click(within(item as HTMLElement).getByLabelText("light"));
+  await waitFor(() => expect(assigned).toEqual([]));
+});
+
 it("starts with the offer loaded for the model", async () => {
   let offer = "offer-1";
   let submitted = "";

@@ -134,7 +134,7 @@ def test_llama_admits_two_models_without_spending_loaded_weights_as_cache(repo, 
     first, second = servers
     def launch(server):
         context = 8192 if server is first else 4096
-        return serve.start_llama(server, context_tokens=context, parallel=1)
+        return serve.start_llama(server, context_tokens=context, parallel=1, repo_root=None)
 
     launch(first)
     original_key = serve.llama_key()
@@ -188,7 +188,7 @@ def test_llama_refuses_launch_beside_a_server_with_unknown_memory(repo, monkeypa
     monkeypatch.setattr(serve.spawn, "start", unexpected_launch)
     candidate = serve.Server(serve.llama_base_url().removesuffix("/v1"), models=[runtime.PREFERRED_MODEL])
     with pytest.raises(ValueError):
-        serve.start_llama(candidate, context_tokens=4096, parallel=1)
+        serve.start_llama(candidate, context_tokens=4096, parallel=1, repo_root=None)
     assert serve.started_servers() == {host: 4242}
 
 
@@ -268,13 +268,86 @@ def test_llama_rejects_a_different_served_alias_without_replacing_the_server(tmp
     monkeypatch.setattr(serve.spawn, "start", lambda *args, **kw: launches.append(args))
     base = serve.llama_base_url()
     server = serve.Server(base.removesuffix("/v1"), models=["tiny"])
-    assert serve.start_llama(server, context_tokens=4096, parallel=1) is None
+    assert serve.start_llama(server, context_tokens=4096, parallel=1, repo_root=None) is None
     loading = False
     with pytest.raises(ValueError):
-        serve.start_llama(server, context_tokens=4096, parallel=1)
+        serve.start_llama(server, context_tokens=4096, parallel=1, repo_root=None)
     with pytest.raises(client.ClientError):
         Client(client.Endpoint(base, "tiny"))._post({})
     assert not launches and not sent
+
+
+@pytest.mark.variant("a direct caller must check its actual profile when no runtime catalog pick exists")
+def test_llama_launch_checks_actual_non_catalog_profile(tmp_path, monkeypatch):
+    from brindle.pro import team_policy
+
+    monkeypatch.setenv("BRINDLE_HOME", str(tmp_path))
+    monkeypatch.setattr(runner, "llama_status", lambda *args: (False, None))
+    monkeypatch.setattr(local_setup, "endpoint_memory_problem", lambda *args, **kwargs: None)
+    monkeypatch.setattr(runtime, "engine_path", lambda: tmp_path / "llama-server")
+    monkeypatch.setattr(runtime, "model_path", lambda name: tmp_path / "tiny.gguf")
+    monkeypatch.setattr(team_policy, "access", lambda root: team_policy.Access(allowed_profiles=("dev.tiny",)))
+    launches = []
+    monkeypatch.setattr(serve.spawn, "start", lambda *args, **kwargs: launches.append(args))
+    monkeypatch.setitem(runtime.MODELS, "tiny", runtime.ModelSpec(
+        "tiny", "repo", "rev", (runtime.ModelFile("tiny.gguf", "sha", 2**30),), 0))
+
+    server = serve.Server(serve.llama_base_url("tiny").removesuffix("/v1"), models=["tiny"],
+                          profiles=["review.tiny"])
+    with pytest.raises(ValueError, match="organization's policy"):
+        serve.start_llama(server, context_tokens=4096, parallel=1, repo_root=None)
+    assert not launches
+
+
+@pytest.mark.variant("detached ensure must apply the same current policy guard as foreground setup")
+def test_detached_ensure_refuses_policy_change_at_launch(tmp_path, monkeypatch):
+    from brindle.config import RepoConfig
+    from brindle.pro import team_policy
+
+    model = runtime.PREFERRED_MODEL
+    monkeypatch.setenv("BRINDLE_HOME", str(tmp_path))
+    monkeypatch.setattr(serve, "local_servers", lambda root: [
+        serve.Server(serve.llama_base_url(model).removesuffix("/v1"), models=[model])])
+    monkeypatch.setattr(serve, "ollama_available", lambda: False)
+    monkeypatch.setattr(runner, "llama_status", lambda *args: (False, None))
+    monkeypatch.setattr(local_setup, "endpoint_memory_problem", lambda *args, **kwargs: None)
+    monkeypatch.setattr(runtime, "engine_path", lambda: tmp_path / "llama-server")
+    monkeypatch.setattr(runtime, "model_path", lambda name: tmp_path / f"{name}.gguf")
+    monkeypatch.setattr(team_policy, "access", lambda root: team_policy.Access(error="policy unavailable"))
+    launches = []
+    monkeypatch.setattr(serve.spawn, "start", lambda *args, **kwargs: launches.append(args))
+
+    lines = serve.ensure(None, RepoConfig())
+    assert not launches
+    assert any("policy unavailable" in line for line in lines)
+
+
+@pytest.mark.variant("a developer profile may start when the same server also has a denied review profile")
+def test_detached_ensure_allows_any_policy_allowed_server_profile(tmp_path, monkeypatch):
+    from brindle.config import RepoConfig
+    from brindle.pro import team_policy
+
+    model = runtime.PREFERRED_MODEL
+    server = serve.Server(serve.llama_base_url(model).removesuffix("/v1"), models=[model],
+                          profiles=[f"dev.{model}", f"review.{model}"])
+    monkeypatch.setenv("BRINDLE_HOME", str(tmp_path))
+    monkeypatch.setattr(serve, "local_servers", lambda root: [server])
+    monkeypatch.setattr(serve, "ollama_available", lambda: False)
+    monkeypatch.setattr(runner, "llama_status", lambda *args: (False, None))
+    monkeypatch.setattr(local_setup, "endpoint_memory_problem", lambda *args, **kwargs: None)
+    monkeypatch.setattr(runtime, "engine_path", lambda: tmp_path / "llama-server")
+    monkeypatch.setattr(runtime, "model_path", lambda name: tmp_path / f"{name}.gguf")
+    monkeypatch.setattr(team_policy, "access", lambda root: team_policy.Access(
+        allowed_profiles=(f"dev.{model}",)))
+    launches = []
+    monkeypatch.setattr(serve.spawn, "start", lambda *args, **kwargs: launches.append(args)
+                        or SimpleNamespace(pid=4242, poll=lambda: None))
+    monkeypatch.setattr(serve, "_record_started", lambda *args, **kwargs: None)
+    monkeypatch.setattr(serve, "wait_reachable", lambda *args, **kwargs: True)
+
+    lines = serve.ensure(str(tmp_path), RepoConfig())
+    assert launches
+    assert any("started llama-server" in line for line in lines)
 
 
 def test_llama_sends_the_request_after_the_model_finishes_loading(tmp_path, monkeypatch):

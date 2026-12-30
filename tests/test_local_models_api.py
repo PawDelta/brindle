@@ -476,6 +476,8 @@ def test_a_policy_change_stops_a_queued_setup_or_download(repo, machine, monkeyp
     pytest.param("download", marks=pytest.mark.variant("the recheck must judge the confirmed model, not the default")),
     pytest.param("launch", marks=pytest.mark.variant("the recheck must come after the launch's locks and checks")),
     "admission",
+    pytest.param("selection", marks=pytest.mark.variant("a flag edit while admission waits must invalidate the confirmed launch")),
+    pytest.param("disabled", marks=pytest.mark.variant("a runtime disabled during admission must retain its refusal code")),
 ])
 def test_a_policy_change_during_setup_stops_the_launch(repo, machine, monkeypatch, during):
     """``download``: the default moves to an allowed model of the person's own while the confirmed one is
@@ -485,18 +487,21 @@ def test_a_policy_change_during_setup_stops_the_launch(repo, machine, monkeypatc
     weights = repo / "mine.gguf"
     weights.write_bytes(b"weights")
     denied, queued = [], []
-    monkeypatch.setattr(worker_models, "allowed", lambda access, pick, root: pick.model not in denied)
+    policy = team_policy.Access()
+    monkeypatch.setattr(team_policy, "access", lambda root: policy)
     monkeypatch.setattr(runner, "llama_status", lambda *args: (False, None))
     monkeypatch.setattr(local_setup, "endpoint_memory_problem", lambda *args, **kwargs: None)
 
     def download(*args, **kwargs):
+        nonlocal policy
         if during == "download":
             config.set_user("local_runtime_model_path", str(weights))
-            denied.append(offer.model)
+            policy = team_policy.Access(allowed_profiles=())
 
     def engine_path():
+        nonlocal policy
         if during == "launch":
-            denied.append(offer.model)
+            policy = team_policy.Access(allowed_profiles=())
         return repo / "llama-server"
 
     monkeypatch.setattr(runtime, "ensure_engine", lambda *args, **kwargs: None)
@@ -506,8 +511,14 @@ def test_a_policy_change_during_setup_stops_the_launch(repo, machine, monkeypatc
     admit, popen = serve.spawn._admit, serve.spawn.subprocess.Popen
 
     def admitted(end, deadline, skip, what, *args, **kwargs):
-        if during == "admission" and "llama-server" in what:
-            denied.append(offer.model)
+        nonlocal policy
+        if "llama-server" in what:
+            if during == "admission":
+                policy = team_policy.Access(allowed_profiles=())
+            elif during == "selection":
+                config.set_user("local_runtime_extra", {"threads": 3})
+            elif during == "disabled":
+                config.set_user("local_runtime", False)
         admit(end, deadline, skip, what, *args, **kwargs)
 
     def child(argv, *args, **kwargs):
@@ -520,7 +531,8 @@ def test_a_policy_change_during_setup_stops_the_launch(repo, machine, monkeypatc
 
     local_models.start_setup(str(repo), offer.id, background=queued.append)
     queued.pop()()
-    assert local_models.setup_job().code == "policy"
+    expected_code = {"selection": "changed", "disabled": "disabled"}.get(during, "policy")
+    assert local_models.setup_job().code == expected_code
 
 
 def _small(monkeypatch):
