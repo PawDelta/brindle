@@ -575,16 +575,6 @@ def check(provider: str, *, model: str | None = None, profile: str | None = None
     now = _clock() if now is None else now
     for route, record in _applying_refusals(provider, env, auth, config_home, credential).items():
         refused_at = _refused_at(record)
-        if provider == "opencode":
-            # Each upstream's refusal runs out by itself, and one of another upstream doesn't
-            # hold a model that names its own.
-            from brindle import opencode
-
-            named = opencode.model_arg(model)   # as the launch names it: a bare alias has an upstream too
-            upstream = named.partition("/")[0] if named and "/" in named else None
-            refused_at = max((at for name, (at, _) in _upstreams(record).items()
-                              if now < at + REFUSED_SECONDS and (upstream is None or name in ("", upstream))),
-                             default=None)
         if refused_at is None or now >= refused_at + REFUSED_SECONDS:
             continue
         changed = isinstance(record, dict) and (_stored_key_changed(record) or (

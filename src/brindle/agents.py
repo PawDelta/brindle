@@ -1879,21 +1879,6 @@ def _guarded_profile(agent: Agent, ws: Workspace | None, load=None):
         return None
 
 
-def health_model(profile, ws: Workspace, model: str | None) -> str | None:
-    """The model whose upstream a health check may match an OpenCode refusal
-    against: the one the launch will pass. ``model``: the caller's, right for a
-    profile that names its model. One that doesn't launches on OpenCode's own
-    configured model, whatever its environment says; where that can't be told,
-    None, so a refusal of any upstream counts."""
-    from brindle import opencode, provider_health
-
-    if profile.provider != "opencode" or profile.model:
-        return model
-    if not provider_health.credentials_refused("opencode"):
-        return model     # nothing to match it against: spare the read of OpenCode's config
-    return opencode.configured_model(ws.path, {**os.environ, **profile.env})
-
-
 @reading_license()
 @reading_profiles()
 def supervisor_choice(repo_root: str):
@@ -1940,9 +1925,7 @@ def supervisor_choice(repo_root: str):
             return why
         with _launch_step("profile_supervisor_routing_health_s"):
             ws = Workspace("preflight", repo_root, "preflight", "root", "", None, repo_root, None, "", 0.0)
-            health = provider_health.check(p.provider,
-                                           model=health_model(loaded[name], ws,
-                                                              effective_profile_model(p, repo_root) or None),
+            health = provider_health.check(p.provider, model=effective_profile_model(p, repo_root) or None,
                                            profile=name, repo_root=repo_root, env=p.env, auth=p.auth, installed=False,
                                            credential=lambda: launch_credential(name, p.provider, ws))
         return None if health.ok else health.reason
@@ -8119,8 +8102,7 @@ def _reviewer_can_run(name: str, ws: Workspace, cfg: RepoConfig, *, launch: Revi
 
     from brindle.autopilot import effective_profile_model
 
-    model = launch.model if launch else health_model(chosen, ws,
-                                                     effective_profile_model(chosen, ws.repo_root) or None)
+    model = launch.model if launch else effective_profile_model(chosen, ws.repo_root) or None
     candidate = Agent("preflight", ws.id, name, chosen.provider, None, "review", "starting", "", None,
                       time.time(), task="code review", agent="reviewer",
                       config_home=launch.config_home if launch else None)
