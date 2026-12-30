@@ -431,14 +431,24 @@ def test_an_owned_answer_needs_its_identity_verified(db, repo, monkeypatch, sess
     assert mcp_server.need_user(RELATED, choice=True).startswith("Noted")
 
 
-def test_a_reply_acknowledged_late_stays_older_than_an_answer_given_after_it(db, repo, monkeypatch, session, judge):
-    boss = session("boss")
+@pytest.mark.parametrize("how", [
+    pytest.param("claude", id="hook"),
+    pytest.param("native", marks=pytest.mark.variant("a native reply waits in a queue before its runner takes it"),
+                 id="queued"),
+])
+def test_a_reply_acknowledged_late_stays_older_than_an_answer_given_after_it(db, repo, monkeypatch, session, judge, how):
+    boss = session("boss", how)
     ticks = itertools.count(time.time())
     monkeypatch.setattr(time, "time", lambda: next(ticks))   # a coarse clock could tie the two
     key = knowledge.repo_key(repo)
     mcp_server.need_user(QUESTION, choice=True)
-    agents.handle_hook(db, boss.id, "prompt-submit", {"prompt": "SQLite"})
+    if how == "native":
+        supervisor.queue_person_message(db, boss.id, "SQLite", answer_complete=True)
+    else:
+        agents.handle_hook(db, boss.id, "prompt-submit", {"prompt": "SQLite"})
     knowledge.remember_answer(db, key, QUESTION, "Redis", choice=True, whole=True, airgap=False)   # given elsewhere
+    if how == "native":
+        assert supervisor.take_turn_input(db, boss.id).person
     mcp_server.need_user(answered=True)
     [kept] = knowledge.related_answers(db, key, QUESTION)
     assert kept["answer"] == "Redis"

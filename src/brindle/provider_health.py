@@ -578,7 +578,10 @@ def check(provider: str, *, model: str | None = None, profile: str | None = None
         if provider == "opencode":
             # Each upstream's refusal runs out by itself, and one of another upstream doesn't
             # hold a model that names its own.
-            upstream = model.partition("/")[0] if model and "/" in model else None
+            from brindle import opencode
+
+            named = opencode.model_arg(model)   # as the launch names it: a bare alias has an upstream too
+            upstream = named.partition("/")[0] if named and "/" in named else None
             refused_at = max((at for name, (at, _) in _upstreams(record).items()
                               if now < at + REFUSED_SECONDS and (upstream is None or name in ("", upstream))),
                              default=None)

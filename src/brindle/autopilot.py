@@ -2345,7 +2345,8 @@ def settle_question(db: DB, root_id: str, occurrence: str, *, dismissed: bool = 
             DB.set_mark_tx(db.conn, root_id, _REPLIED_QUESTION, None)
 
 
-def user_spoke(db: DB, agent: Agent, words: str | None = None, *, complete: bool = False) -> None:
+def user_spoke(db: DB, agent: Agent, words: str | None = None, *, complete: bool = False,
+               said_at: float | None = None) -> None:
     """The user typed into the supervisor's chat: whatever blocked autopilot
     is theirs to have answered, so it may drive again. That includes the
     supervisor's open question: the user has replied and the conversation has
@@ -2354,7 +2355,8 @@ def user_spoke(db: DB, agent: Agent, words: str | None = None, *, complete: bool
     (#209): brindle can't always tell the user from whatever else woke the
     chat. ``words``: what they typed, when brindle has exactly that. Whether it
     answered the question is the agent's to say, so it waits for ``answered``,
-    secrets redacted. Complete means the delivery represents the whole input."""
+    secrets redacted. Complete means the delivery represents the whole input.
+    ``said_at``: when they sent it, where it waited in a queue."""
     from brindle import attachments, session_sync, signin_pause
 
     if agent.parent_id is None:
@@ -2386,7 +2388,7 @@ def user_spoke(db: DB, agent: Agent, words: str | None = None, *, complete: bool
             said = f"{replied['words']}\n{safe}".strip()
             replied["complete"] = replied.get("complete") is True and whole and len(said) <= knowledge.ANSWER_CHARS
             replied["words"] = said if replied["complete"] else ""
-            replied["at"] = time.time()
+            replied["at"] = said_at if said_at is not None else time.time()
             DB.set_mark_tx(db.conn, agent.id, _REPLIED_QUESTION, json.dumps(replied))
 
 

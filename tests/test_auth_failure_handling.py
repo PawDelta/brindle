@@ -576,14 +576,15 @@ def test_an_opencode_refusal_holds_only_its_own_upstream_while_it_lasts(tmp_path
     for upstream, at in (("anthropic", 1000.0), ("openai", 1000.0 + span / 2)):
         provider_health.record_credentials_refused("opencode", config_home=home, upstream=upstream, now=at)
 
-    def state(upstream, after):
-        return provider_health.check("opencode", model=f"{upstream}/m", config_home=home,
+    def state(model, after):
+        return provider_health.check("opencode", model=model, config_home=home,
                                      installed=False, now=1000.0 + after).state
 
-    assert state("google", 1) == provider_health.OK
-    assert state("anthropic", 1) == provider_health.REFUSED
-    assert state("anthropic", span + 1) == provider_health.OK
-    assert state("openai", span + 1) == provider_health.REFUSED
+    assert state("google/m", 1) == provider_health.OK
+    assert state("anthropic/m", 1) == provider_health.REFUSED
+    assert state("anthropic/m", span + 1) == provider_health.OK
+    assert state("sonnet", span + 1) == provider_health.OK   # launches as anthropic/sonnet
+    assert state("openai/m", span + 1) == provider_health.REFUSED
 
 
 def test_paused_session_continue_clears_credential_block_and_resumes_autopilot_drive(db, repo, monkeypatch, no_pane):

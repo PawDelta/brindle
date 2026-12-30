@@ -171,7 +171,8 @@ def take_turn_input(db: DB, agent_id: str, *, mid_turn: bool = False) -> TurnInp
         if agent is not None:
             from brindle import autopilot, visual_offers
 
-            autopilot.user_spoke(db, agent, msg.body, complete=db.message_answer_complete(msg.id))
+            autopilot.user_spoke(db, agent, msg.body, complete=db.message_answer_complete(msg.id),
+                                 said_at=msg.created_at)
             visual_offers.person_spoke(db, agent, msg.body, said_at=msg.created_at, mid_turn=mid_turn,
                                        fold_visuals=db.message_folds(msg.id))
     sender = _sender(db, msg.sender_id)
