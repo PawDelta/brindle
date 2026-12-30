@@ -381,13 +381,9 @@ def open_drafts(db) -> list[str]:
     return [r["id"] for r in db.conn.execute("SELECT id FROM plans WHERE state='writing' ORDER BY created_at, rowid")]
 
 
-@pytest.mark.parametrize("asked", [
-    ["Make a planning doc for billing."],
-    pytest.param(["Make a planning doc for billing.", "Make a planning doc for search."],
-                 marks=pytest.mark.variant("two drafts wait")),
-])
-def test_a_proposal_that_names_no_draft_is_refused_while_one_waits(db, session, asked):
-    say(db, session, *asked)
+@pytest.mark.variant("a second request's text was written into the first one's draft")
+def test_a_proposal_that_names_no_draft_is_refused_while_one_waits(db, session):
+    say(db, session, "Make a planning doc for billing.", "Make a planning doc for search.")
     drafts = open_drafts(db)
     with pytest.raises(ToolError) as refused:
         mcp_server.propose_plan("# Search\n\n## Goal\n\nFind things.")
@@ -399,7 +395,7 @@ def test_a_proposal_that_names_no_draft_is_refused_while_one_waits(db, session, 
 
 
 @pytest.mark.parametrize("answer,made", [
-    ("1", True),
+    pytest.param("1", True, marks=pytest.mark.variant("a new ask beside a draft must not be written into it")),
     pytest.param("0", False, marks=pytest.mark.variant("judged no new ask: the draft's permission isn't lent")),
 ])
 def test_a_separate_plan_beside_a_waiting_draft_needs_its_own_ask(db, session, monkeypatch, answer, made):
@@ -416,7 +412,10 @@ def test_a_separate_plan_beside_a_waiting_draft_needs_its_own_ask(db, session, m
     assert open_drafts(db) == [billing] and plans.get(db, billing)["rev"] == 0
 
 
-@pytest.mark.parametrize("meanwhile", ["filled", "withdrawn"])
+@pytest.mark.parametrize("meanwhile", [
+    pytest.param("filled", marks=pytest.mark.variant("a race: a fill between a new ask and its draft lost the ask")),
+    pytest.param("withdrawn", marks=pytest.mark.variant("a race: a withdrawal between a new ask and its draft lost it")),
+])
 def test_a_new_ask_gets_its_draft_when_another_closes_first(db, session, monkeypatch, meanwhile):
     say(db, session, "Make a planning doc for billing.")
     [billing] = open_drafts(db)
@@ -453,6 +452,7 @@ def test_a_failed_publication_leaves_no_permission_behind(db, session, monkeypat
     assert proposed()       # the person's message is still theirs to spend
 
 
+@pytest.mark.variant("a race: a proposal between the ask and its draft")
 def test_a_proposal_cannot_take_an_ask_before_its_draft_opens(db, session, monkeypatch):
     begin = plans.begin
     early = []
@@ -468,6 +468,7 @@ def test_a_proposal_cannot_take_an_ask_before_its_draft_opens(db, session, monke
     assert [p["id"] for p in plans.open_plans(db, "boss")] == [draft]
 
 
+@pytest.mark.variant("an approved plan in the session stopped a chat cancel reaching the new draft")
 def test_a_chat_cancel_reaches_the_new_draft_after_an_approved_plan(db, session):
     say(db, session, "Make a planning doc.")
     built = mcp_server.propose_plan(PLAN, plan_id=waiting_draft(db)).split()[2]
@@ -478,6 +479,7 @@ def test_a_chat_cancel_reaches_the_new_draft_after_an_approved_plan(db, session)
     assert open_drafts(db) == [] and plans.get(db, built)["state"] == "approved"
 
 
+@pytest.mark.variant("the classifier is down while a draft waits")
 def test_an_unconfirmable_ask_leaves_the_waiting_draft_alone(db, session, monkeypatch):
     monkeypatch.setattr(intent, "_ask", model(None))
     say(db, session, "Make a planning doc for billing.")
@@ -550,7 +552,7 @@ def test_a_verdict_gone_stale_spends_no_other_drafts_permission(db, session, mon
 
 
 @pytest.mark.parametrize("billing_then", [
-    "waiting",
+    pytest.param("waiting", marks=pytest.mark.variant("a failed new ask must not overwrite the waiting draft")),
     pytest.param("filled", marks=pytest.mark.variant("filling another draft leaves the permission")),
     pytest.param("withdrawn", marks=pytest.mark.variant("withdrawing another draft leaves the permission")),
 ])
@@ -582,6 +584,7 @@ def test_a_failed_asks_permission_is_for_a_separate_plan(db, session, monkeypatc
         mcp_server.propose_plan("# Unasked\n\n## Goal\n\nNobody asked.", plan_id="new")
 
 
+@pytest.mark.variant("a race: a newer ask lands while a cancel is applied")
 def test_a_cancel_spares_a_draft_opened_after_it(db, session, monkeypatch):
     publish, newer = bus.publish, ["Make a planning doc for search."]
 

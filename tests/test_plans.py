@@ -1300,7 +1300,7 @@ def test_existing_plan_reference(db, session):
 
 
 @pytest.mark.parametrize("answer,made", [
-    ("1", True),
+    pytest.param("1", True, marks=pytest.mark.variant("a new plan named like the one there is")),
     pytest.param("0", False, marks=pytest.mark.variant("judged a change to the plan there is")),
 ])
 def test_words_about_the_plan_are_left_to_the_classifier(db, session, monkeypatch, answer, made):
