@@ -19,9 +19,9 @@ import type { ChatConvDTO, ChatOrderDTO } from "../../store/chat";
 export type DesignReview = NonNullable<AnalysisDocDetail["design"]>;
 /* What the Library reads from a design's detail. */
 export type DesignRecord = Pick<AnalysisDocDetail, "design" | "tasks" | "threads" | "decisions" | "verdict" | "work_item" | "can_edit" | "can_comment">
-  & Partial<Pick<AnalysisDocDetail, "shared_with" | "plan_phase" | "as_built">>
+  & Partial<Pick<AnalysisDocDetail, "scope" | "shared_with" | "plan_phase" | "as_built">>
   /* A never-shared plan being built or marked shipped, from its listed draft (it has no detail) or saved copy. */
-  & { local?: "building" | "shipped" };
+  & { local?: "building" | "shipped"; /* Its last read failed for now: this is what the one before said. */ stale?: boolean };
 /* The five stages a design reaches, in order: the board's columns. */
 export type DesignStage = Exclude<LibraryStage, "needs-you">;
 export const BOARD_STAGES: { id: DesignStage; label: string }[] = [
@@ -198,7 +198,7 @@ export async function loadRecords(client: Pick<DaemonClient, "doc"> & Partial<Pi
     return rest;
   };
   const [got, work] = await Promise.all([
-    Promise.all(saved.map((d) => readDoc(d.id).then(async (x): Promise<DesignRecord> => ({ design: await design(x), tasks: x.tasks, plan_phase: x.plan_phase, as_built: x.as_built, threads: x.threads, decisions: x.decisions, verdict: x.verdict, work_item: x.work_item, can_edit: x.can_edit, can_comment: x.can_comment, shared_with: x.shared_with }), (error) => {
+    Promise.all(saved.map((d) => readDoc(d.id).then(async (x): Promise<DesignRecord> => ({ design: await design(x), tasks: x.tasks, plan_phase: x.plan_phase, as_built: x.as_built, threads: x.threads, decisions: x.decisions, verdict: x.verdict, work_item: x.work_item, can_edit: x.can_edit, can_comment: x.can_comment, scope: x.scope, shared_with: x.shared_with }), (error) => {
       if (temporaryPlanReadFailure(error)) unavailable?.(d.id);
       return null;
     }))),

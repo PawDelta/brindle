@@ -1560,9 +1560,12 @@ def _local_plan_drafts(db: DB, session: str | None, listed: set | None, shared_c
 
 
 def _with_plan_repos(db: DB, docs: list[dict], repo: str | None) -> list[dict]:
-    """Place saved plans in the Library with their repo, a never-shared one's phase while it is building or
-    shipped (``plan_phase``) and any delete action, omitting empty closed drafts."""
+    """Place saved plans in the Library with their repo, a never-shared one's phase once it is approved
+    (``plan_phase``; ``plan_version``: its latest version here, which Mark shipped names) and any delete
+    action, omitting empty closed drafts. ``copy_rev``: the saved copy's Library revision holding that version,
+    absent when it isn't known to hold it."""
     from brindle import identity_lock, plans
+    from brindle.plan_ownership import saved_rev
     from brindle.pro import shared_docs
 
     if not docs:
@@ -1574,6 +1577,7 @@ def _with_plan_repos(db: DB, docs: list[dict], repo: str | None) -> list[dict]:
         "SELECT p.id, p.root_id, p.state, p.rev, v.repo_root, s.doc_id AS shared_id, s.owner, s.access_refused,"
         " p.library_doc_id, p.rev>0 AND a.id IS NULL AS retained,"
         " (SELECT state FROM plan_versions pv WHERE pv.plan_id=p.id ORDER BY version DESC LIMIT 1) AS phase,"
+        " (SELECT MAX(version) FROM plan_versions pv WHERE pv.plan_id=p.id) AS version,"
         " s.plan_id IS NOT NULL OR EXISTS (SELECT 1 FROM plan_unshares u WHERE u.doc_id=p.library_doc_id) AS sharing"
         " FROM plans p"
         " JOIN visuals v ON v.id=p.id LEFT JOIN plan_shares s ON s.plan_id=p.id"
@@ -1615,8 +1619,11 @@ def _with_plan_repos(db: DB, docs: list[dict], repo: str | None) -> list[dict]:
             row = origin
         if row and not identity_lock.locked_by(row["root_id"]):
             d = dict(d, plan_repo=row["repo_root"])
-            if row["shared_id"] is None and row["phase"] in (plans.V_BUILDING, plans.V_SHIPPED):
-                d["plan_phase"] = row["phase"]
+            if row["shared_id"] is None and row["phase"] in (plans.V_APPROVED, plans.V_BUILDING, plans.V_SHIPPED):
+                # `shown_plan_id`: of two copies here, the one whose phase and version the row shows.
+                d.update(shown_plan_id=row["id"], plan_phase=row["phase"], plan_version=row["version"])
+                if (rev := saved_rev(db, row["id"])) is not None:
+                    d["copy_rev"] = rev
             if (row["state"] == "approved" and row["retained"] and not row["sharing"] and not _listed_plan_shared(d)
                     and (d.get("scope") or {}).get("id", account) == account):
                 d["kept_plan_id"] = row["id"]
@@ -1781,6 +1788,13 @@ def analysis_docs(db: DB, request: Request) -> Any:
         docs = _with_plan_repos(db, docs, _repo(request))
     if drafts:
         # An open plan of this Mac's is one row, opened in its session: its private Library copy isn't a second.
+        # Nothing reads that copy for the row, which may be shared or marked there: it makes no new shipped mark
+        # (`copy_unchecked`); the plan's reader, which does read it, can.
+        # Someone whose plan has no Library has no copy to ask about, unless signing in may bring it back.
+        no_library = error is not None and error.code == "not_entitled" and not error.extra.get("sign_in")
+        for d in drafts:
+            if not no_library and "private_copy" in d:
+                d["copy_unchecked"] = True
         private = {d.pop("private_copy") for d in drafts if "private_copy" in d}
         docs = [d for d in docs if d.get("doc_id") not in private]
         # A shipped plan's own row says Shipped, so it stands for its saved copy too, unless that one is shared.

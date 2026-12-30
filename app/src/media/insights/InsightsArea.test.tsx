@@ -122,6 +122,8 @@ it("does not show the previous range while a newer selection is pending", async 
   fireEvent.click(screen.getByRole("button", { name: "7 days" }));
   fireEvent.click(screen.getByRole("button", { name: "90 days" }));
   expect(screen.queryByRole("table")).toBeNull();
+  fireEvent.click(screen.getByText("Export", { selector: "summary" }));
+  expect(screen.queryByRole("button", { name: "Download Posts CSV" })).toBeNull();
   await act(async () => { resolveFirst(daemon.mediaAnalytics); });
   expect(screen.queryByRole("table")).toBeNull();
   await act(async () => { resolveSecond({ ...daemon.mediaAnalytics, posts: [], takeaways: [] }); });
@@ -198,4 +200,34 @@ it("keeps a disconnected account's network offered after filtering to another", 
   fireEvent.click(networks.getByRole("button", { name: "X" }));
   await act(async () => {});
   expect(networks.getByRole("button", { name: "Instagram" })).toBeTruthy();
+});
+
+it("keeps the range and network controls when a filtered query fails", async () => {
+  const daemon = new FakeDaemon();
+  const client = daemon.client() as DaemonClient;
+  vi.spyOn(client, "mediaAnalytics")
+    .mockResolvedValueOnce(daemon.mediaAnalytics)
+    .mockRejectedValueOnce(new Error("too much"))
+    .mockResolvedValue(daemon.mediaAnalytics);
+  render(<InsightsArea client={client} />);
+  await act(async () => {});
+
+  fireEvent.click(screen.getByRole("button", { name: "90 days" }));
+  await act(async () => {});
+  expect(screen.getByRole("alert")).toBeTruthy();
+  expect(screen.queryByText("Export", { selector: "summary" })).toBeNull();
+  expect(screen.queryByRole("table")).toBeNull();
+  expect(screen.getByRole("group", { name: "Network" })).toBeTruthy();
+  fireEvent.click(screen.getByRole("button", { name: "30 days" }));
+  await act(async () => {});
+  expect(screen.queryByRole("alert")).toBeNull();
+  expect(screen.getByRole("table")).toBeTruthy();
+  expect(screen.getByText("Export", { selector: "summary" })).toBeTruthy();
+});
+
+it("keeps a post on its written day when this machine's clocks skip it", () => {
+  vi.stubEnv("TZ", "Pacific/Apia");     // went from 29 to 31 December 2011
+  const post = { sentAt: "2011-12-30T09:00:00+00:00" } as MediaAnalyticsDTO["posts"][number];
+  expect([groupKey(post, "weekday"), groupKey(post, "time of day")]).toEqual(["Fri", "Morning"]);
+  vi.unstubAllEnvs();
 });

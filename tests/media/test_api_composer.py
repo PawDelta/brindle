@@ -83,6 +83,24 @@ def test_unposted_source_items_are_listed_and_drafted_one_at_a_time(api, monkeyp
     assert api('GET', '/v1/media/composer/unposted').json()['items'] == []
 
 
+def test_unposted_items_that_can_be_drafted_are_not_crowded_out_by_blocked_ones(api):
+    with closing(MediaStore()) as store:
+        store.set_switch(True)
+        for source, rule in (("open", None), ("held", {"text": "Background only", "mode": "background_only"})):
+            store.conn.execute("INSERT INTO media_sources (id, kind, name, config_json, visibility, rule_json, created_at) "
+                               "VALUES (?, 'website', ?, '{}', 'public', ?, '2026-01-01')",
+                               (source, source, rule and json.dumps(rule)))
+        held = [(f"held{n}", "held", f"2026-02-0{n}") for n in range(1, 7)]
+        for item, source, fetched in [("older", "open", "2026-01-01"), *held]:
+            store.conn.execute("INSERT INTO media_source_items (id, source_id, external_id, kind, title, text, "
+                               "visibility, fetched_at) VALUES (?, ?, ?, 'page', ?, 'text', 'public', ?)",
+                               (item, source, item, item, fetched))
+        store.conn.commit()
+    items = api("GET", "/v1/media/composer/unposted").json()["items"]
+    assert [item["id"] for item in items] == ["held6", "held5", "held4", "held3", "older"]
+    assert [bool(item["reason"]) for item in items] == [True, True, True, True, False]
+
+
 def test_networks_answer_from_the_engine_table_so_a_new_network_needs_no_app_change(api, monkeypatch):
     rules = networks.NetworkRules(
         77, networks.MediaNeed.REQUIRED, frozenset({networks.MediaKind.VIDEO}), name="Xtra",
