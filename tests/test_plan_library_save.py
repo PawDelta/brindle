@@ -636,6 +636,17 @@ def test_a_cancelled_plan_whose_lost_create_landed_shares_that_document(db, sess
     assert shared_docs._saved(db, pid)["claimed_at"] is None
 
 
+def test_deleting_a_share_from_before_private_saves_keeps_it_out_of_the_library(db, session, library):
+    pid = new_plan(db, "v_00000000000a", "First")
+    shared_docs.share(db, pid, {"kind": "group", "id": "t_1"}, now=NOW)
+    [doc_id] = library.docs
+    db.conn.execute("DELETE FROM plan_library_saves WHERE plan_id=?", (pid,))
+    del library.docs[doc_id]
+    assert shared_docs.release_deleted(db, [doc_id]) == [pid]
+    assert shared_docs.save_owed(db, now=NOW + 1) == 0
+    assert not library.docs
+
+
 def test_the_pass_saves_every_plan_private_at_its_latest_version(db, session, library):
     drafting = new_plan(db, "v_00000000000a", "Presets per org.")
     asked = new_plan(db, "v_00000000000b", "Cache for an hour.")

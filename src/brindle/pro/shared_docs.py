@@ -3312,13 +3312,18 @@ def release_deleted(db: DB, doc_ids: list[str]) -> list[str]:
     released = []
     for share_ in open_shares_of(db, ids):
         with db.tx() as c:
-            gone = c.execute(f"DELETE FROM plan_shares WHERE plan_id=? AND doc_id IN ({','.join('?' * len(ids))})",
-                             (share_["plan_id"], *ids)).rowcount
+            gone = c.execute(f"DELETE FROM plan_shares WHERE plan_id=? AND doc_id IN ({','.join('?' * len(ids))})"
+                             " RETURNING plan_id, doc_id, owner, local_rev", (share_["plan_id"], *ids)).fetchone()
             if gone:
-                c.execute("DELETE FROM plan_share_threads WHERE plan_id=?", (share_["plan_id"],))
-                # Leave the save record so the background pass won't recreate a deleted document.
-                c.execute(f"UPDATE plans SET library_doc_id=NULL WHERE id=? AND library_doc_id IN ({','.join('?' * len(ids))})",
-                          (share_["plan_id"], *ids))
+                c.execute("DELETE FROM plan_share_threads WHERE plan_id=?", (gone["plan_id"],))
+                # A saved revision without a document prevents automatic recreation. Older direct
+                # shares have no save record, so keep that revision from the share itself.
+                if c.execute("UPDATE plans SET library_doc_id=NULL WHERE id=?"
+                             " AND (library_doc_id=? OR library_doc_id IS NULL)",
+                             (gone["plan_id"], gone["doc_id"])).rowcount:
+                    c.execute("INSERT INTO plan_library_saves (plan_id, owner, local_rev) VALUES (?,?,?)"
+                              " ON CONFLICT(plan_id) DO UPDATE SET local_rev=COALESCE(local_rev, excluded.local_rev)",
+                              (gone["plan_id"], gone["owner"], gone["local_rev"]))
         if gone:
             p = plans.get(db, share_["plan_id"])
             plan_docs._changed(db, p, p["rev"])
