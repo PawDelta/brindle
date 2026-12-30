@@ -363,8 +363,8 @@ def test_a_cancel_calls_off_the_plan_it_finds_standing(db, session, cancel, clos
 def test_only_typed_person_words_reach_the_model(db, session, monkeypatch):
     fake = model("1")
     monkeypatch.setattr(intent, "_ask", fake)
-    visual_offers.person_spoke(db, session, "[worker] the plan doc is ready to build", cli_prompt=True,
-                               carries_delivery=True)
+    agents.handle_hook(db, "boss", "prompt-submit",
+                       {"prompt": agents.text_delivery("the plan doc is ready to build", "worker")})
     say(db, session, "ok so lets test the plan, please make a test one")
     assert proposed() and "worker" not in fake.calls[0] and "test one" in fake.calls[0]
 
@@ -453,18 +453,18 @@ def test_a_failed_publication_leaves_no_permission_behind(db, session, monkeypat
 
 
 @pytest.mark.variant("a race: a proposal between the ask and its draft")
-def test_a_proposal_before_the_draft_opens_uses_that_ask(db, session, monkeypatch):
+def test_a_proposal_before_the_draft_opens_is_told_to_name_it(db, session, monkeypatch):
     begin = plans.begin
-    early = []
 
     def after_a_proposal(*args, **kwargs):     # the supervisor proposes while the ask's draft is being opened
-        early.append(proposed())
+        monkeypatch.setattr(plans, "begin", begin)
+        with pytest.raises(ToolError):
+            mcp_server.propose_plan(PLAN)
         return begin(*args, **kwargs)
 
     monkeypatch.setattr(plans, "begin", after_a_proposal)
     say(db, session, "Make a planning doc.")
-    assert early == [True] and open_drafts(db) == []      # one ask, one plan
-    assert len(plans.open_plans(db, "boss")) == 1
+    assert len(open_drafts(db)) == 1      # one ask, one draft, opened once
 
 
 @pytest.mark.variant("an approved plan in the session stopped a chat cancel reaching the new draft")
@@ -502,27 +502,14 @@ def test_a_restart_before_the_draft_opens_keeps_each_ask(db, session, monkeypatc
             with pytest.raises(SystemExit):
                 say(db, session, text)
     assert open_drafts(db) == []
-    assert proposed()
-    mcp_server.propose_plan("# Search\n\n## Goal\n\nFind things.", plan_id="new")
+    with pytest.raises(ToolError):      # opens each ask's draft, to be named
+        mcp_server.propose_plan(PLAN)
+    drafts = open_drafts(db)
+    assert len(drafts) == 2
+    for draft in drafts:
+        mcp_server.propose_plan(PLAN, plan_id=draft)
     with pytest.raises(ToolError):      # once each
         mcp_server.propose_plan("# Unasked\n\n## Goal\n\nNobody asked.", plan_id="new")
-
-
-@pytest.mark.variant("a later ask's draft used up the permission a failed one had left")
-def test_a_later_draft_leaves_a_failed_asks_permission(db, session, monkeypatch):
-    from brindle import visuals
-
-    def full(*args):
-        raise OSError("disk full")
-
-    with monkeypatch.context() as broken:
-        broken.setattr(visuals, "_write_atomic", full)
-        with pytest.raises(OSError):
-            say(db, session, "Make a planning doc for billing.")
-    say(db, session, "Make another planning doc.")
-    [search] = open_drafts(db)
-    assert mcp_server.propose_plan(PLAN, plan_id="new").split()[2] != search
-    assert open_drafts(db) == [search]
 
 
 @pytest.mark.parametrize("left_by", [
@@ -539,14 +526,12 @@ def test_a_grant_stored_by_an_older_brindle_allows_only_what_was_unwritten(db, s
         pid = mcp_server.propose_plan(PLAN, plan_id=waiting_draft(db)).split()[2]
         plans.decide(db, pid, 1, False, approval=PERSON_IN_APP)
     db.conn.execute("INSERT OR REPLACE INTO visual_scoped_grants VALUES ('boss',1,0,'plan')")
+    before = open_drafts(db)
     db_module._set_up.pop(db.path)      # as the upgraded brindle's first open
     DB(db.path).conn.close()
-    allowed = True
-    try:
+    with pytest.raises(ToolError):
         mcp_server.propose_plan("# Other\n\n## Goal\n\nSomething else.", plan_id="new")
-    except ToolError:
-        allowed = False
-    assert allowed is (left_by == "an unwritten ask")
+    assert (len(open_drafts(db)) > len(before)) is (left_by == "an unwritten ask")     # its draft, to name
 
 
 @pytest.mark.variant("a race: a proposal fills the draft after the person's cancel committed")
@@ -583,7 +568,7 @@ def test_a_draft_opening_while_a_proposal_is_written_is_not_passed_by(db, sessio
 
     def another_ask(**kwargs):      # after the proposal saw no draft, before it writes
         plans.begin(db, "boss")
-        visual_offers._add_ask(db.conn, "boss", time.time())     # and leaves the proposal a permission
+        visual_offers._grant(db.conn, "boss", "plan")            # and leaves the proposal a permission
         return resolve(**kwargs)
 
     monkeypatch.setattr(doc_templates, "resolve", another_ask)
@@ -612,10 +597,10 @@ def test_a_verdict_gone_stale_spends_no_other_drafts_permission(db, session, mon
 
 @pytest.mark.parametrize("billing_then", [
     pytest.param("waiting", marks=pytest.mark.variant("a failed new ask must not overwrite the waiting draft")),
-    pytest.param("filled", marks=pytest.mark.variant("filling another draft leaves the permission")),
-    pytest.param("withdrawn", marks=pytest.mark.variant("withdrawing another draft leaves the permission")),
+    pytest.param("filled", marks=pytest.mark.variant("filling another draft leaves the ask")),
+    pytest.param("withdrawn", marks=pytest.mark.variant("withdrawing another draft leaves the ask")),
 ])
-def test_a_failed_asks_permission_is_for_a_separate_plan(db, session, monkeypatch, billing_then):
+def test_a_failed_asks_draft_opens_at_the_next_proposal(db, session, monkeypatch, billing_then):
     from brindle import visuals
 
     say(db, session, "Make a planning doc for billing.")
@@ -633,12 +618,11 @@ def test_a_failed_asks_permission_is_for_a_separate_plan(db, session, monkeypatc
         mcp_server.propose_plan(PLAN, plan_id=billing)
     elif billing_then == "withdrawn":
         mcp_server.withdraw_plan(plan_id=billing)
-    else:
-        with pytest.raises(ToolError):      # no id: it can't be written into billing
-            mcp_server.propose_plan(search)
-        assert plans.get(db, billing)["rev"] == 0
-    assert mcp_server.propose_plan(search, plan_id="new").split()[2] != billing
-    assert (billing in open_drafts(db)) is (billing_then == "waiting")
+    with pytest.raises(ToolError):
+        mcp_server.propose_plan(search, plan_id="new")
+    [opened] = [d for d in open_drafts(db) if d != billing]
+    assert mcp_server.propose_plan(search, plan_id=opened).split()[2] == opened
+    assert open_drafts(db) == ([billing] if billing_then == "waiting" else [])
     with pytest.raises(ToolError):      # once only
         mcp_server.propose_plan("# Unasked\n\n## Goal\n\nNobody asked.", plan_id="new")
 
@@ -665,8 +649,8 @@ def test_a_late_reported_cancel_leaves_a_newer_draft(db, session):
     assert len(open_drafts(db)) == 1
 
 
-@pytest.mark.variant("a failed ask was used up by a proposal for the newer one, which then got a second draft")
-def test_a_proposal_ahead_of_a_new_asks_draft_uses_that_ask(db, session, monkeypatch):
+@pytest.mark.variant("a proposal that named no ask spent the newest one, whichever it was about")
+def test_a_proposal_names_the_ask_it_answers(db, session, monkeypatch):
     from brindle import visuals
 
     def full(*args):
@@ -676,16 +660,11 @@ def test_a_proposal_ahead_of_a_new_asks_draft_uses_that_ask(db, session, monkeyp
         broken.setattr(visuals, "_write_atomic", full)
         with pytest.raises(OSError):
             say(db, session, "Make a planning doc for billing.")
-    begin = plans.begin
-
-    def after_a_proposal(*args, **kwargs):
+    with pytest.raises(ToolError) as refused:
         mcp_server.propose_plan("# Search\n\n## Goal\n\nFind things.")
-        return begin(*args, **kwargs)
-
-    monkeypatch.setattr(plans, "begin", after_a_proposal)
-    say(db, session, "Make a new planning doc.")
-    assert open_drafts(db) == []        # no second draft for search
-    assert mcp_server.propose_plan(PLAN).split()[0]      # billing's ask is still there
+    assert refused.value.__cause__.code == "draft_waiting"
+    [billing] = open_drafts(db)     # the ask has its draft now, for a proposal to name
+    assert billing in str(refused.value) and plans.get(db, billing)["rev"] == 0
 
 
 @pytest.mark.variant("another plan published first ended a waiting ask the classifier still had to read")

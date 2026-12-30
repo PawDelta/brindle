@@ -1340,14 +1340,19 @@ def test_yes_to_the_offer_allows_one_plan_from_the_moment_it_commits(db, session
         if then == "restart":
             raise SystemExit    # the process is gone between the answer's commit and the draft's
         if then == "proposed first":
-            mcp_server.propose_plan(PLAN)
+            monkeypatch.setattr(plans, "begin", begin)
+            with pytest.raises(ToolError):      # it opens the Yes's draft, to be named
+                mcp_server.propose_plan(PLAN)
         return begin(*args, **kwargs)
 
     monkeypatch.setattr(plans, "begin", between)
     with pytest.raises(SystemExit) if then == "restart" else nullcontext():
         plans.answer_offer(db, boss.id, "billing", True)
-    if then != "proposed first":
-        mcp_server.propose_plan(PLAN, plan_id=waiting_draft(db))
+    if then == "restart":
+        monkeypatch.setattr(plans, "begin", begin)
+        with pytest.raises(ToolError):
+            mcp_server.propose_plan(PLAN)
+    mcp_server.propose_plan(PLAN, plan_id=waiting_draft(db))
     [plan] = plans.open_plans(db, boss.id)
     assert (plan["state"], plan["rev"]) == ("open", 1)
     with pytest.raises(ToolError):
@@ -1445,8 +1450,12 @@ def test_stopped_delivery_keeps_the_appended_plan_ask(db, session):
     assert len(plans.open_plans(db, boss.id)) == 2
 
 
-@pytest.mark.variant("a stopped delivery's appended ask that the classifier has to read")
-def test_stopped_delivery_keeps_words_for_the_classifier(db, session, monkeypatch):
+@pytest.mark.parametrize("reply", [
+    pytest.param("Make the plan for search.", marks=pytest.mark.variant("an appended ask about a plan it has")),
+    pytest.param("ok so lets test the plan, please make a test one",
+                 marks=pytest.mark.variant("an appended ask the first pass doesn't recognize at all")),
+])
+def test_stopped_delivery_keeps_words_for_the_classifier(db, session, monkeypatch, reply):
     from brindle import intent
 
     monkeypatch.setattr(intent, "prefetch", lambda *args: [])
@@ -1457,7 +1466,7 @@ def test_stopped_delivery_keeps_words_for_the_classifier(db, session, monkeypatc
     mail, = db.conn.execute("SELECT id, body FROM inbox WHERE sender_id=?", (PERSON_SENDER,))
     db.record_pane_delivery(mail["id"], boss.id, json.dumps({
         "message_id": mail["id"], "stage": "body", "stopped": True, "body": mail["body"], "lead": agents.PERSON_LEAD}))
-    prompt = agents.text_delivery(mail["body"], PERSON_SENDER) + "\nMake the plan for search."
+    prompt = agents.text_delivery(mail["body"], PERSON_SENDER) + "\n" + reply
     agents.handle_hook(db, boss.id, "prompt-submit", {"prompt": prompt})
     mcp_server.propose_plan("# Search\n\n## Goal\n\nFind things.", plan_id="new")
     assert len(plans.open_plans(db, boss.id)) == 2
@@ -1478,6 +1487,20 @@ def test_a_cancel_before_the_yes_draft_opens_releases_the_hold(db, session, monk
     monkeypatch.setattr(plans, "begin", after_a_cancel)
     plans.answer_offer(db, boss.id, "billing", True)
     assert plans.open_plans(db, boss.id) == [] and plans.holding(db, boss.id) is None
+
+
+@pytest.mark.variant("a cancel sent before the Yes, read back late, dismissed the Yes")
+def test_an_older_cancel_leaves_a_newer_yes(db, session, monkeypatch):
+    boss, _ = session
+    db.add_autopilot(boss.id)
+    db.update_autopilot(boss.id, goal="Billing")
+    monkeypatch.setattr(plans, "begin", lambda *args, **kwargs: None)    # neither ask's draft is open yet
+    visual_offers.person_spoke(db, boss, "Make a planning doc.", typed=True)
+    sent = visual_offers.wall_clock()
+    assert db.open_plan_offer(boss.id, "Billing", plans.OFFER_OPEN + "billing")
+    plans.answer_offer(db, boss.id, "billing", True)
+    visual_offers.person_spoke(db, boss, "Never mind, cancel the plan.", typed=True, said_at=sent)
+    assert db.get_autopilot(boss.id).plan_offer == plans.OFFER_ACCEPTED
 
 
 @pytest.mark.variant("the prompt a session starts with is reported again by its CLI's hook: one ask made two plans")

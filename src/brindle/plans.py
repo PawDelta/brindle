@@ -1478,6 +1478,11 @@ def propose(db: DB, caller: Agent | None, markdown: str, decisions: Any = None, 
     if separate:
         plan_id = None
     draft_row = None
+    if plan_id is None:
+        # An ask whose draft hasn't opened yet gets it now: a proposal answers an ask only by naming
+        # its draft, never by spending whichever is left.
+        for asked_at in visual_offers.unopened_asks(db.conn, root.id):
+            begin(db, root.id, asked_at=asked_at)
     if not separate:
         drafts = db.conn.execute("SELECT id FROM plans WHERE root_id=? AND state=? AND id=COALESCE(?,id)"
                                  " ORDER BY created_at, rowid", (root.id, WRITING, plan_id)).fetchall()
@@ -2771,7 +2776,7 @@ def answer_offer(db: DB, root_id: str, offer_id: Any, accept: bool) -> None:
                              OFFER_OPEN + offer_id)).rowcount == 1
         if claimed:
             if accept:      # commits with the answer: a restart before the draft opens strands nothing
-                visual_offers._add_ask(c, root_id, answered_at)
+                visual_offers._add_ask(c, root_id, answered_at, offer=True)
             queued = _queue_message(c, root_id, told, plan_id=None, sender_id=PERSON_SENDER)
     if not claimed:
         raise ServiceError("stale", "this offer is no longer open", 409)

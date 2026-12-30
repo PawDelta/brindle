@@ -189,17 +189,22 @@ def _allow_plan(c, root: str) -> None:
               "ON CONFLICT(root_id, scope) DO UPDATE SET remaining=1", (root,))
 
 
-def _add_ask(c, root: str, asked_at: float) -> bool:
-    """The person asked for a plan at ``asked_at``. False: that ask is already recorded."""
-    return c.execute("INSERT OR IGNORE INTO visual_plan_asks (root_id, asked_at) VALUES (?,?)",
-                     (root, asked_at)).rowcount == 1
+def _add_ask(c, root: str, asked_at: float, *, offer: bool = False) -> bool:
+    """The person asked for a plan at ``asked_at`` (``offer``: by saying Yes to the offer to plan the
+    goal). False: that ask is already recorded."""
+    return c.execute("INSERT OR IGNORE INTO visual_plan_asks (root_id, asked_at, offer) VALUES (?,?,?)",
+                     (root, asked_at, int(offer))).rowcount == 1
 
 
-def _claim_ask(c, root: str, asked_at: float | None = None) -> bool:
-    """Use the session's newest unused ask (or the one made at ``asked_at``), if there is one. A
-    proposal that gets here before a new ask's draft is taken to answer that ask."""
-    return c.execute("UPDATE visual_plan_asks SET used=1 WHERE rowid=(SELECT rowid FROM visual_plan_asks "
-                     "WHERE root_id=? AND used=0 AND asked_at=COALESCE(?,asked_at) ORDER BY asked_at DESC LIMIT 1)",
+def unopened_asks(c, root: str) -> list[float]:
+    """When each plan ask still without its draft was made, oldest first."""
+    return [r[0] for r in c.execute("SELECT asked_at FROM visual_plan_asks WHERE root_id=? AND used=0 "
+                                    "ORDER BY asked_at", (root,))]
+
+
+def _claim_ask(c, root: str, asked_at: float) -> bool:
+    """Use the ask made at ``asked_at``, for its draft, unless it is used or called off."""
+    return c.execute("UPDATE visual_plan_asks SET used=1 WHERE root_id=? AND used=0 AND asked_at=?",
                      (root, asked_at)).rowcount == 1
 
 
@@ -524,14 +529,19 @@ def person_spoke(db: DB, agent: Agent, text: str, *, expires_at: float | None = 
                 called_off = plans.draft_to_cancel(db, root.id, until)      # picked under the same write lock
             c.execute("DELETE FROM visual_scoped_grants WHERE root_id=? AND scope!=?", (root.id, spare))
             # plans.begin opens nothing for an ask called off here.
-            if spare != "plan" and c.execute("UPDATE visual_plan_asks SET used=1 WHERE root_id=? AND used=0 "
-                                             "AND asked_at<=?", (root.id, until)).rowcount:
-                # A Yes to the offer whose draft never opened holds nothing any more.
-                c.execute("UPDATE goal_doc_requests SET offer=? WHERE root_id=? AND offer=? AND NOT EXISTS "
-                          "(SELECT 1 FROM plans WHERE root_id=? AND state IN ('writing','open','redirected'))",
-                          (plans.OFFER_DISMISSED, root.id, plans.OFFER_ACCEPTED, root.id))
+            if spare != "plan":
+                called = c.execute("UPDATE visual_plan_asks SET used=1 WHERE root_id=? AND used=0 "
+                                   "AND asked_at<=? RETURNING offer", (root.id, until)).fetchall()
+                if any(row["offer"] for row in called):
+                    # A Yes to the offer, called off before its draft opened, holds nothing any more.
+                    c.execute("UPDATE goal_doc_requests SET offer=? WHERE root_id=? AND offer=?",
+                              (plans.OFFER_DISMISSED, root.id, plans.OFFER_ACCEPTED))
             c.execute("DELETE FROM visual_person_words WHERE root_id=? AND created_at<=? "
                       "AND (source IS NULL OR source!=?)", (root.id, cutoff, f"grant:{spare}"))
+        # A reply cut from a stopped delivery wasn't kept above: keep it for intent to read, whether
+        # or not the wordings here recognize it.
+        if carries_delivery and not fold_only and not cancelled:
+            _keep_words(c, root.id, text, created_at=message_at)
         # Tie the words to what this message raises, so one spends the other.
         # A cancel in the same message wins over the request it calls off.
         if not fold_only and scope and not cancelled:
@@ -544,8 +554,6 @@ def person_spoke(db: DB, agent: Agent, text: str, *, expires_at: float | None = 
             if scope == "plan" and not repeated:    # recorded with the message: a restart keeps the ask
                 repeated = not _add_ask(c, root.id, message_at)
             if scope is None:       # about a plan the session has: the words stay for intent to read
-                if carries_delivery:    # their reply alone, cut from a stopped delivery: not kept above
-                    _keep_words(c, root.id, text, created_at=message_at)
                 # Until it is spent, cancelled or expires: a plan or visual published meanwhile doesn't end it.
                 _link(c, root.id, text, "deferred:plan")
             elif repeated:
@@ -823,7 +831,7 @@ def consume(c, root: str, kind: str = "visual") -> None:
     adopt_visual_grants(c, root)
     changed = c.execute("UPDATE visual_scoped_grants SET remaining=remaining-1 WHERE root_id=? AND remaining>0 "
                         "AND scope=?", (root, kind)).rowcount
-    if not changed and not (kind == "plan" and _claim_ask(c, root)):
+    if not changed:
         if kind == "visual" and _plan_wanted(c, root):
             raise ServiceError("plan_requested", "the person asked for a plan, not a visual: call propose_plan "
                                "(their request is still unspent)", 409)

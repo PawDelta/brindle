@@ -1544,6 +1544,7 @@ CREATE TABLE IF NOT EXISTS visual_plan_asks (
     root_id TEXT NOT NULL REFERENCES agents(id) ON DELETE CASCADE,
     asked_at REAL NOT NULL,
     used INTEGER NOT NULL DEFAULT 0,
+    offer INTEGER NOT NULL DEFAULT 0,   -- 1: a Yes to the offer to plan the goal
     PRIMARY KEY (root_id, asked_at)
 );
 -- What the person typed lately, for publish_visual's `asked` to be checked
