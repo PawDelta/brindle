@@ -55,7 +55,8 @@ def coordination(db, monkeypatch):
 
 
 @pytest.mark.parametrize("warning", [
-    pytest.param(None, id="routine"),
+    pytest.param(None, id="routine", marks=pytest.mark.variant(
+        "An ordinary Codex launch publishes its task event without sending a wake-up message")),
     pytest.param("Needs attention", id="with-warning", marks=pytest.mark.variant(
         "A launch warning must still reach the supervisor")),
 ])
