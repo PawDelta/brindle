@@ -247,7 +247,13 @@ Your choices are never overridden. To keep a choice fixed:
 ## Review a whole pull request
 
 Type `/pr-review` in supervisor chat to ask for findings without changing
-or publishing anything. From a terminal in the repository, use
+or publishing anything. For a companion repository attached to the session,
+include its alias in the request. The supervisor uses `review_pr(repo="alias")`
+to review the committed HEAD in the session's worktree for that repository,
+including commits you have yet to push. Wait for the verdict after Brindle
+acknowledges the request.
+
+From a terminal outside the agent sandbox, use
 `brindle review pr` for the current branch, `brindle review pr --base origin/main`
 to choose the target, or `brindle review pr 123` to inspect a published PR.
 Commit local edits first so the review includes them.
@@ -255,12 +261,18 @@ Commit local edits first so the review includes them.
 The default base is the last fetched remote default branch when available.
 Fetch before reviewing if that reference may be stale. A numbered review
 uses GitHub's published commits and leaves your current branch in place.
+It instructs the reviewer to inspect the PR statically and skip running its
+code. For runtime verification, use a trusted local checkout and follow
+your sandbox permissions.
 For unpublished work on an existing PR, use the local command with
 `--base` pointing at the PR's target.
 
 Brindle uses the repository's configured reviewer and gives it the shared
 whole-PR instructions and a temporary checkout. The command
 returns 0 for approval, 1 for findings and 2 if the review could not finish.
+
+Brindle reports the location of any probe files it retains. Once the review
+has ended, you can remove retained probes when you no longer need them.
 
 The supervisor also runs this review before opening a PR or pushing an
 update. One reviewer traces the integrated change through its callers,

@@ -328,7 +328,7 @@ def test_j6_work_moves_once_a_plan_is_at_its_limit(record, db):
         j.read_usage(claude=97)
         late, _ = j.page_load()
         assert late["saving"] == ["claude"] and moved(late)
-        assert j.call("GET", "/v1/sessions/session/token-saving") == {"enabled": True, "low": True}
+        assert j.call("GET", "/v1/sessions/session/token-saving") == {"enabled": True, "low": True, "manual": False}
 
 
 @pytest.mark.variant("a session opt-out must survive pause and resume, leave other sessions saving, and expire at reset")
@@ -350,29 +350,29 @@ def test_j7_token_saving_is_off_for_one_session_until_the_reset(record, db, repo
         j.session(db, "session")
         j.session(db, "other")
         # Both plans are forecast to run out, but neither is at its limit: no switch.
-        assert j.call("GET", path) == {"enabled": True, "low": False}
+        assert j.call("GET", path) == {"enabled": True, "low": False, "manual": False}
         early = new_task("session")
         j.read_usage(codex=97)     # the plan its usual model runs on
         saving = new_task("session")
         assert j.page_load()[0]["saving"] == ["codex"]
-        assert j.call("GET", path) == {"enabled": True, "low": True}
-        assert j.call("PUT", path, {"enabled": False}) == {"enabled": False, "low": True}
+        assert j.call("GET", path) == {"enabled": True, "low": True, "manual": False}
+        assert j.call("PUT", path, {"enabled": False}) == {"enabled": False, "low": True, "manual": False}
         normal = new_task("session")
         assert early == normal     # saving was on, but a forecast alone moves nothing
         assert states(j.page_load()[0])["claude"] == "shortfall"
-        assert j.call("GET", path) == {"enabled": False, "low": True}
-        assert j.call("GET", other) == {"enabled": True, "low": True}
+        assert j.call("GET", path) == {"enabled": False, "low": True, "manual": False}
+        assert j.call("GET", other) == {"enabled": True, "low": True, "manual": False}
         assert new_task("other") == saving != normal
         assert j.call("POST", "/v1/sessions/session/pause", {}) == {"paused": ["session"]}
         assert j.call("POST", "/v1/sessions/session/continue", {})["state"] == "resumed"
-        assert j.call("GET", path) == {"enabled": False, "low": True} and new_task("session") == normal
+        assert j.call("GET", path) == {"enabled": False, "low": True, "manual": False} and new_task("session") == normal
         j.read_usage(later=600, claude=77, codex=98)
         assert states(j.page_load()[0])["claude"] == "shortfall"
-        assert j.call("GET", path) == {"enabled": False, "low": True} and new_task("session") == normal
+        assert j.call("GET", path) == {"enabled": False, "low": True, "manual": False} and new_task("session") == normal
         # A day into the fresh weeks, both plans are on track.
         j.read_usage(later=4 * 86400, claude=5, codex=5)
         assert states(j.page_load()[0]) == {"claude": "on_track", "codex": "on_track"}
-        assert j.call("GET", path) == {"enabled": True, "low": False}
+        assert j.call("GET", path) == {"enabled": True, "low": False, "manual": False}
 
 
 @pytest.fixture
