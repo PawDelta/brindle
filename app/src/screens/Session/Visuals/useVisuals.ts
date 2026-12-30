@@ -8,6 +8,7 @@ import type { VisualsClient } from "./client";
 export interface Visuals {
   /* null until read, and while the engine has no visuals (an older one: the route is missing). */
   visuals: VisualDTO[] | null;
+  loading: boolean;
   /* The list isn't read yet, but this session had docs when it was last read, or a read failed and may
      be tried again: the way in can show at once. */
   expected: boolean;
@@ -116,7 +117,8 @@ export function useVisuals(client: VisualsClient, root: string): Visuals {
   const visuals = got?.session === session ? got.visuals : null;
   const hinted = useMemo(() => !!known && readHadDocs().includes(known), [known, got]);
   const missed = failed?.session === session ? failed : null;
-  return { visuals, expected: !visuals && (hinted || !!missed), failed: !!missed && !missed.reading, reload, put, read };
+  const loading = got?.session !== session && (!missed || missed.reading);
+  return { visuals, loading, expected: !visuals && (hinted || !!missed), failed: !!missed && !missed.reading, reload, put, read };
 }
 
 /* Open: still asks the person (or asks nothing and isn't answered). Decided: answered. */

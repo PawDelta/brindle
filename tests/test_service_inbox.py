@@ -14,6 +14,7 @@ from brindle.pro import auth, review_queue, status as org_status
 from brindle.service import inbox
 from brindle.service.dto import InboxItemDTO, PersonDTO, WaitingApprovalDTO
 from test_plans import asked
+from plan_drafts import waiting_draft
 
 _REAL_SIGNIN_CHECK = signin_pause.check
 
@@ -877,7 +878,7 @@ def inbox_plan(db, tmp_path, monkeypatch):
     db.add_agent(root)
     visual_offers.person_spoke(db, root, "Make a planning doc.")
     markdown = "# Rollout\n\n## Schedule\n\nStart with one team."
-    plan_id = plans.propose(db, root, markdown)["id"]
+    plan_id = plans.propose(db, root, markdown, plan_id=waiting_draft(db))["id"]
     return root, markdown, plan_id
 
 

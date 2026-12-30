@@ -29,6 +29,7 @@ from brindle.service.errors import ServiceError
 from pro_fixtures import BASE as BASE_URL, backend, claims, fixed_identity, pro_env, sign, signing_key  # noqa: F401
 from test_plans import AUTH, DECISIONS, TOKEN, asked, messages, session, work  # noqa: F401 - fixture
 from test_pro_remote_learning import login_as
+from plan_drafts import waiting_draft
 
 DOC = "doc_1"
 BASE = f"/analysis-docs/{DOC}"
@@ -237,7 +238,7 @@ def parts(db, session, tmp_path, backend):
     login_as(backend, store, features=TEAM_LOGIN)
     visual_offers.person_spoke(db, boss, "Make a planning doc.")
     pid = plans.propose(db, boss, "# Cloud workers", [{**DECISIONS[0], "section": "summary"}],
-                        sections=[{"id": "summary", "title": "Summary", "markdown": SUMMARY}])["id"]
+                        sections=[{"id": "summary", "title": "Summary", "markdown": SUMMARY}], plan_id=waiting_draft(db))["id"]
     return pid, Library(backend), {"client": auth.Client(None, backend), "store": store}
 
 
@@ -372,7 +373,7 @@ def test_library_visual_answer_uses_live_reimport_after_session_cleanup(db, part
     live = dataclasses.replace(boss, id="new-boss", created_at=time.time())
     db.add_agent(live)
     visual_offers.person_spoke(db, live, "Make a planning doc.")
-    imported = plans.propose(db, live, "# Reimported plan")["id"]
+    imported = plans.propose(db, live, "# Reimported plan", plan_id=waiting_draft(db))["id"]
     db.conn.execute("INSERT INTO plan_shares (plan_id, owner, org_id, doc_id, remote_rev, local_rev)"
                     " VALUES (?,?,?,?,?,?)", (imported, share["owner"], share["org_id"], DOC, 1, 1))
     asked = "Show me the worker diagram"
@@ -1423,7 +1424,7 @@ def test_a_point_pin_on_a_figure_reaches_the_library_with_its_drawing_digest(db,
     sections = [{"id": "summary", "title": "Summary", "markdown": SUMMARY},
                 {"id": "flow", "title": "Flow", "kind": "mermaid", "markdown": flow}]
     decisions = [{**DECISIONS[0], "section": "summary"}]
-    pid = plans.propose(db, boss, "# Cloud workers", decisions, sections=sections)["id"]
+    pid = plans.propose(db, boss, "# Cloud workers", decisions, sections=sections, plan_id=waiting_draft(db))["id"]
     net = {"client": auth.Client(None, backend), "store": store}
     lib = Library(backend)
     if legacy:
@@ -1874,7 +1875,7 @@ def test_lapsed_plan_becomes_a_personal_doc(db, parts, session, backend, monkeyp
         boss2 = dataclasses.replace(boss, id="boss2", tmux_window="%2")
         db.add_agent(boss2)
         visual_offers.person_spoke(db, boss2, "Make a planning doc.")
-        other = plans.propose(db, boss2, "# Other", DECISIONS, sections=[{"id": "s", "title": "S", "markdown": "T"}])["id"]
+        other = plans.propose(db, boss2, "# Other", DECISIONS, sections=[{"id": "s", "title": "S", "markdown": "T"}], plan_id=waiting_draft(db))["id"]
         db.conn.execute("INSERT INTO plan_shares (plan_id, doc_id, owner, org_id, remote_rev, local_rev)"
                         " VALUES (?, 'doc_2', 'user_1', 'org_1', 1, 1)", (other,))
         monkeypatch.setattr(identity_lock, "locked_by", lambda a: "another identity" if a == "boss2" else None)
@@ -2740,7 +2741,7 @@ def test_a_plan_with_no_sections_is_refused_before_anything_is_created(db, sessi
     store = credentials.FileStore(tmp_path / "pro")
     login_as(backend, store, features=TEAM_LOGIN)
     visual_offers.person_spoke(db, boss, "Make a planning doc.")
-    pid = plans.propose(db, boss, "# Just a title\n\nNo headings.")["id"]
+    pid = plans.propose(db, boss, "# Just a title\n\nNo headings.", plan_id=waiting_draft(db))["id"]
     with db.tx() as c:      # a free-form plan from before the spine, with no ## headings
         c.execute("UPDATE plan_revisions SET sections='[]' WHERE plan_id=?", (pid,))
     Library(backend)
@@ -2769,7 +2770,7 @@ def test_decision_section_round_trips_to_reader_and_falls_back_for_older_servers
     db.add_agent(boss2)
     visual_offers.person_spoke(db, boss2, "Make another planning doc.")
     other = plans.propose(db, boss2, "# Older server", [{**DECISIONS[0], "section": "summary"}],
-                          sections=[{"id": "summary", "title": "Summary", "markdown": SUMMARY}])["id"]
+                          sections=[{"id": "summary", "title": "Summary", "markdown": SUMMARY}], plan_id=waiting_draft(db))["id"]
     lib.reject_section = {"error": "invalid_request", "fields": ["lede"]}
     creates_before = len(sent(backend, "POST /analysis-docs"))
     with pytest.raises(RuntimeError, match="invalid_request"):

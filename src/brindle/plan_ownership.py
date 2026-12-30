@@ -550,6 +550,8 @@ def import_plan(db, doc_id: str, view: dict, ownership: dict, *, root_id: str, o
                 review["parts"] = ownership["parts"]
             c.execute("UPDATE plan_shares SET review=? WHERE plan_id=?", (json.dumps(review, sort_keys=True), vid))
             follow_mark(db, c, vid, held, review, now)
+            if not link:
+                plans.settle_plan_offer(c, root_id)
             queued = _queue_linked(db, c, vid, root_id, ownership) if link else None
             if link:    # as _attach does
                 plans._link_queued_milestones(db, c, root_id)
@@ -948,7 +950,7 @@ def _stop_builder(db, root_id: str) -> None:
 
 
 def _brief_text(db, p: dict, doc_id: str, block: dict) -> str:
-    from brindle import plan_parts
+    from brindle import plan_parts, plans
 
     last = block.get("last_release") or {}
     done = [w for w in last.get("done") or [] if isinstance(w, str)]
@@ -962,7 +964,8 @@ def _brief_text(db, p: dict, doc_id: str, block: dict) -> str:
         branches = [b for b in branches if b["worker"] in todo]
     lines = [f"You are building plan {p['id']} (\"{_title_of(db, p)}\"), written by {author} and approved in the "
              f"Library (document {doc_id}); the person pressed Build on the board, so this machine builds it.",
-             "It was written against an earlier commit: update your base branch first.",
+             plans.build_instructions(p["id"]),
+             "It was written against an earlier commit: update your base branch before implementation.",
              "Assign each worker of its split as a linked task, plan_worker=\"" + p["id"] + ":<worker id>\": "
              + (", ".join(todo) if todo else "none is left") + "."]
     if mine is not None:
@@ -3096,8 +3099,9 @@ def _queue_linked(db, c, plan_id: str, root_id: str, block: dict | None, feedbac
     Build would tell it of the person's picks and comments, when the link starts the build."""
     from brindle import plan_as_built, plans, redact
 
-    text = (f"Plan {plan_id} is now linked to this session: you are building it. Read it with read_plan, and link "
-            f"each task to its card with plan_worker={plan_id}:<card>.")
+    plans.settle_plan_offer(c, root_id)
+    text = (f"Plan {plan_id} is now linked to this session: you are building it. {plans.build_instructions(plan_id)} "
+            f"Link each task to its card with plan_worker={plan_id}:<card>.")
     done = _done(db, plan_id, block)
     if done:
         text += " Already merged: " + ", ".join(done) + "."

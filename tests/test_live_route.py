@@ -16,6 +16,7 @@ from brindle.daemon.app import build_app
 from brindle.daemon.auth import FIRST_FRAME_TIMEOUT
 from brindle.plan_drafts import DraftReplica
 from test_plans import TOKEN, session  # noqa: F401 - fixture
+from plan_drafts import waiting_draft
 
 
 @pytest.fixture
@@ -28,7 +29,7 @@ def live_doc(db, session, monkeypatch):
     pid = plans.propose(db, boss, "# Design\n\nHello", sections=[
         {"id": "body", "title": "Body", "markdown": "World"},
         {"id": "picture", "title": "Picture", "kind": "mermaid", "markdown": "graph LR; A-->B"},
-    ])["id"]
+    ], plan_id=waiting_draft(db))["id"]
     with db.tx() as c:
         c.execute("INSERT INTO plan_shares (plan_id, doc_id, owner) VALUES (?, ?, ?)", (pid, "doc1", "owner"))
     return pid

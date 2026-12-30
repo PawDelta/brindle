@@ -398,9 +398,10 @@ def team(signing_key, tmp_path, monkeypatch):  # noqa: F811
 
 def propose(person, title: str) -> str:
     visual_offers.person_spoke(person.db, person.boss, "Make a planning doc.")
+    [draft] = person.db.conn.execute("SELECT id FROM plans WHERE state='writing'").fetchall()
     return plans.propose(person.db, person.boss, f"# {title}", [{**DECISION, "section": "summary"}],
                          sections=[{"id": "summary", "title": "Summary",
-                                    "markdown": "Workers run on a machine the customer controls."}])["id"]
+                                    "markdown": "Workers run on a machine the customer controls."}], plan_id=draft["id"])["id"]
 
 
 def ok(response, step: str) -> dict:

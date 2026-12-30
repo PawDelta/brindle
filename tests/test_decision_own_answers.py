@@ -17,6 +17,7 @@ from brindle.pro import shared_docs as sd
 from pro_fixtures import backend, claims, fixed_identity, pro_env, sign, signing_key  # noqa: F401
 from test_plans import AUTH, DECISIONS, TOKEN, asked, messages, session, work  # noqa: F401 - fixture
 from test_shared_plan_docs import DESIGN, TEAM, Library, parts  # noqa: F401 - fixture
+from plan_drafts import waiting_draft
 
 TEXT = "only on federal holidays"
 
@@ -89,7 +90,7 @@ def _add(pid, text=TEXT):
 def _plan(db, session):
     boss, _ = session
     visual_offers.person_spoke(db, boss, "Make a planning doc.")
-    return plans.propose(db, boss, "# Cloud workers\n\n## Summary\n\nWorkers.", DECISIONS)["id"]
+    return plans.propose(db, boss, "# Cloud workers\n\n## Summary\n\nWorkers.", DECISIONS, plan_id=waiting_draft(db))["id"]
 
 
 @pytest.mark.variant("an own answer must persist across a reopen, not just in memory")

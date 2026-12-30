@@ -50,7 +50,7 @@ export function ReaderChrome({ title, source, missing, meta, actions, onBack, ba
   title: string;
   source: VisualSource | null;
   /* What shows with no source: still loading, or gone (the default). */
-  missing?: string;
+  missing?: ReactNode;
   /* The line in the border's corner: id, revision, who published it. */
   meta: ReactNode;
   actions?: ReactNode;
@@ -170,7 +170,7 @@ export function SessionPlan(props: Omit<Parameters<typeof PlanReader>[0], "shipE
   );
 }
 
-export function VisualReader({ client, visual, loading, onBack, asking, onAnswered, onRead, Frame, repo }: {
+export function VisualReader({ client, visual, loading, missing, onBack, asking, onAnswered, onRead, Frame, repo }: {
   repo?: string;
   /* The engine marked this revision read. */
   onRead?(id: string, rev: number): void;
@@ -179,6 +179,7 @@ export function VisualReader({ client, visual, loading, onBack, asking, onAnswer
   visual: VisualDTO | null;
   /* The session's visuals aren't read yet. */
   loading?: boolean;
+  missing?: ReactNode;
   onBack(): void;
   asking?: boolean;
   /* The engine's row after an answer or a Keep, ahead of the bus. */
@@ -227,7 +228,7 @@ export function VisualReader({ client, visual, loading, onBack, asking, onAnswer
     <ReaderChrome
       title={visual?.title ?? "Doc"}
       source={source}
-      missing={loading ? "Loading…" : undefined}
+      missing={loading ? "Loading…" : missing}
       meta={visual && <>{visual.id} · r{visual.rev} · <VisualAuthor visual={visual} /></>}
       onBack={onBack}
       asking={asking}

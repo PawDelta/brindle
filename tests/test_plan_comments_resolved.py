@@ -7,13 +7,14 @@ from starlette.testclient import TestClient
 from brindle import plan_docs, plans, visual_offers
 from brindle.daemon.app import build_app
 from test_plans import AUTH, TOKEN, session, work  # noqa: F401 - fixtures
+from plan_drafts import waiting_draft
 
 
 @pytest.mark.variant("reopening must clear who resolved the thread and when")
 def test_resolve_records_the_person_and_time_and_reopen_clears_both(db, session, monkeypatch):
     boss, _ = session
     visual_offers.person_spoke(db, boss, "Make a planning doc.")
-    pid = plans.propose(db, boss, "# Draft\n\n## Context\n\nAn event outbox.")["id"]
+    pid = plans.propose(db, boss, "# Draft\n\n## Context\n\nAn event outbox.", plan_id=waiting_draft(db))["id"]
     tid = plan_docs.comment(db, pid, 1, {"kind": "section", "section": "context"}, "Check retention.")
     plans.reply(db, boss, pid, tid, "Retention is seven days.")
     at = 1234.5
