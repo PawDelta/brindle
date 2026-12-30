@@ -224,6 +224,8 @@ def test_mixed_history_lists_opens_and_counts_both_computers_versions(db, sessio
         assert opened["version"] == 4 and"The teammate's seventh." not in opened["markdown"]
         assert library_plan.reads == []
         assert "The teammate's seventh." in app.get(f"/v1/plans/{pid}/versions/7").json()["markdown"]
+        if asked_again:     # its text is asked for again as 10: the withdrawn 9 still opens nothing
+            assert app.get(f"/v1/plans/{pid}/versions/9").status_code == 404
 
 
 @pytest.mark.parametrize("newest, opens", [
@@ -296,6 +298,29 @@ def test_a_number_the_library_withdrew_never_shows_the_local_text(db, session, l
         rows = app.get("/v1/analysis-docs/doc").json()["local_versions"]
         opened = app.get(f"/v1/plans/{pid}/versions/7")
     assert ([v["version"] for v in rows], opened.status_code) == ([8, 6, 5, 4], 404)
+
+
+@pytest.mark.variant("every version withdrawn there leaves no latest to name, and listed this copy's numbers again")
+def test_a_history_of_only_withdrawn_versions_lists_none_of_them(db, session, library_plan):
+    approved_at_six(db, session[0])
+    withdrawn = [{"version": n, "rev": n + 1, "state": "withdrawn"} for n in (5, 6)]
+    with db.tx() as c:
+        c.execute("UPDATE plan_shares SET review=json_set(review, '$.versions', json(?), '$.latest_version', NULL)",
+                  (json.dumps(withdrawn),))
+    assert local_numbers(db, None) == []
+
+
+@pytest.mark.variant("the same account switched to another org reads that org's Library, not this share's")
+def test_another_org_of_the_account_is_shown_no_local_numbers(db, session, library_plan, monkeypatch):
+    from brindle.pro import license
+
+    pid = approved_at_six(db, session[0])
+    with db.tx() as c:
+        c.execute("UPDATE plan_shares SET org_id='org_1' WHERE plan_id=?", (pid,))
+    monkeypatch.setattr(license, "current", lambda **kw: SimpleNamespace(sub="me", org_id="org_2"))
+    assert local_numbers(db) == []
+    with TestClient(build_app(TOKEN), headers=AUTH) as app:
+        assert "local_versions" not in app.get("/v1/analysis-docs/doc").json()
 
 
 @pytest.mark.variant("After ownership returns, adopting version 8 must not let local versions 8 and 6 hide Library version 7")

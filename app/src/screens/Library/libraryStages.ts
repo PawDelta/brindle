@@ -20,6 +20,7 @@ export type DesignReview = NonNullable<AnalysisDocDetail["design"]>;
 /* What the Library reads from a design's detail. */
 export type DesignRecord = Pick<AnalysisDocDetail, "design" | "tasks" | "threads" | "decisions" | "verdict" | "work_item" | "can_edit" | "can_comment">
   & Partial<Pick<AnalysisDocDetail, "scope" | "shared_with" | "plan_phase" | "as_built">>
+  & { local_versions?: AnalysisDoc["local_versions"] | null }
   /* A never-shared plan being built or marked shipped, from its listed draft (it has no detail) or saved copy. */
   & { local?: "building" | "shipped"; /* Its last read failed for now: this is what the one before said. */ stale?: boolean };
 /* The five stages a design reaches, in order: the board's columns. */
@@ -109,21 +110,23 @@ export function versionLine(doc: AnalysisDoc, record?: DesignRecord | null): Ver
   const builder = ownership?.build?.by?.id;
   const handedOff = author && owner && owner !== author;
   const builtByOther = author && builder && builder !== author;
-  if (doc.local_versions?.length && (latest === null || (!handedOff && !builtByOther))) {
-    const [current, ...earlier] = doc.local_versions;
+  // A read detail has the newer word on local numbers, "none" (null) too: the list's can be from a cache.
+  const local = record?.local_versions === undefined ? doc.local_versions : record.local_versions;
+  if (local?.length && (latest === null || (!handedOff && !builtByOther))) {
+    const [current, ...earlier] = local;
     return { latest: current.version, newerPending: false, archived: earlier.map(v => ({ ...v, state: "archived" })) };
   }
   const archived = versions.filter(v => latest !== null && v.version < latest && v.state !== "withdrawn");
   // A build claim alone leaves the author's local-only archives readable. The daemon's
   // merged list can predate this detail, so require the same Library numbers and revisions.
-  if (builtByOther && !handedOff && latest !== null && !newerPending && doc.local_versions?.[0]?.version === latest) {
-    const merged = new Map(doc.local_versions.map(v => [v.version, v.rev]));
+  if (builtByOther && !handedOff && latest !== null && !newerPending && local?.[0]?.version === latest) {
+    const merged = new Map(local!.map(v => [v.version, v.rev]));
     const matches = versions.every(v => v.state === "withdrawn"
       ? !merged.has(v.version) : merged.get(v.version) === v.rev);
     if (matches && versions.some(v => v.version === latest)) {
       // Local-only rows use this machine's revisions, which can coincide with Library revisions.
       const numbers = new Set(versions.map(v => v.version));
-      for (const v of doc.local_versions) {
+      for (const v of local!) {
         if (v.version < latest && !numbers.has(v.version)) archived.push({ ...v, state: "archived" });
       }
     }
@@ -135,8 +138,10 @@ export function versionLine(doc: AnalysisDoc, record?: DesignRecord | null): Ver
    document that is not a plan stays as it is. Order is kept. */
 export function latestRows(docs: AnalysisDoc[], records: ReadonlyMap<string, DesignRecord> = new Map()): AnalysisDoc[] {
   // Compare Library copies by their Library numbers. A local number labels the winning row.
-  const version = ({ local_versions, ...doc }: AnalysisDoc) =>
-    versionLine(doc, records.get(doc.id)).latest ?? local_versions?.[0]?.version ?? 0;
+  const version = ({ local_versions, ...doc }: AnalysisDoc) => {
+    const record = records.get(doc.id);
+    return versionLine(doc, record && { ...record, local_versions: null }).latest ?? local_versions?.[0]?.version ?? 0;
+  };
   const changed = (d: AnalysisDoc) => d.updated_at ?? d.created_at ?? 0;
   const best = new Map<string, AnalysisDoc>();
   for (const d of docs) {
@@ -220,7 +225,12 @@ export async function loadRecords(client: Pick<DaemonClient, "doc"> & Partial<Pi
     return rest;
   };
   const [got, work] = await Promise.all([
-    Promise.all(saved.map((d) => readDoc(d.id).then(async (x): Promise<DesignRecord> => ({ design: await design(x), tasks: x.tasks, plan_phase: x.plan_phase, as_built: x.as_built, threads: x.threads, decisions: x.decisions, verdict: x.verdict, work_item: x.work_item, can_edit: x.can_edit, can_comment: x.can_comment, scope: x.scope, shared_with: x.shared_with }), (error) => {
+    Promise.all(saved.map((d) => readDoc(d.id).then(async (x): Promise<DesignRecord> => ({
+      design: await design(x), tasks: x.tasks, plan_phase: x.plan_phase, as_built: x.as_built,
+      threads: x.threads, decisions: x.decisions, verdict: x.verdict, work_item: x.work_item,
+      can_edit: x.can_edit, can_comment: x.can_comment, scope: x.scope, shared_with: x.shared_with,
+      local_versions: x.local_versions ?? null,
+    }), (error) => {
       if (temporaryPlanReadFailure(error)) unavailable?.(d.id);
       return null;
     }))),

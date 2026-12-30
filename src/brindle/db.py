@@ -1766,6 +1766,14 @@ CREATE TABLE IF NOT EXISTS plan_library_saves (
     claimed_at REAL,               -- a save under way; one older than CLAIM_FOR is presumed dead
     refused_at REAL                -- the Library refused the last save: the pass waits before the next
 );
+-- Approval numbers an answered write from this machine gave a plan's Library document: the only proof a
+-- number is this copy's to withdraw (shared_docs._withdrawn_ask).
+CREATE TABLE IF NOT EXISTS plan_library_sent (
+    plan_id TEXT NOT NULL REFERENCES plans(id) ON DELETE CASCADE,
+    doc_id TEXT NOT NULL,
+    version INTEGER NOT NULL,
+    PRIMARY KEY (plan_id, doc_id, version)
+);
 -- The progress this machine published for a plan it builds (brindle.plan_progress): for the build
 -- claim ``claim`` (the server's build.at), the body the Library last accepted and the last one tried.
 -- A publish that didn't land is owed and sent again at the next event; a stale-claim refusal stops
@@ -3757,18 +3765,13 @@ class DB:
         self.migrate_reviewed_drafts()     # after the versions it gives frozen plans
         save_cols = {r["name"] for r in self.conn.execute("PRAGMA table_info(plan_library_saves)")}
         if not {"local_version", "accepted_version"} <= save_cols:
-            # Preserve settled saves on upgrade. A draft frozen later will still be owed.
+            # Preserve the saved revision on upgrade. Its number was never sent, so one is still owed.
             with self.tx() as c:
                 save_cols = {r["name"] for r in c.execute("PRAGMA table_info(plan_library_saves)")}
                 if "accepted_version" not in save_cols:
                     c.execute("ALTER TABLE plan_library_saves ADD COLUMN accepted_version INTEGER")
                 if "local_version" not in save_cols:
                     c.execute("ALTER TABLE plan_library_saves ADD COLUMN local_version INTEGER")
-                    c.execute(
-                        "UPDATE plan_library_saves SET local_version=("
-                        "SELECT MAX(version) FROM plan_versions v"
-                        " WHERE v.plan_id=plan_library_saves.plan_id AND v.rev=plan_library_saves.local_rev)"
-                    )
         if "version" not in {r["name"] for r in self.conn.execute("PRAGMA table_info(plan_share_revs)")}:
             with self.tx() as c:
                 if "version" not in {r["name"] for r in c.execute("PRAGMA table_info(plan_share_revs)")}:

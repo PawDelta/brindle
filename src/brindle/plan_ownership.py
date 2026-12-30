@@ -918,7 +918,8 @@ def library_version(db, p: dict, version: int, held: dict | None) -> dict | None
         text held here as it was, and not asked for again since."""
         row = shared_docs.library_version(numbers(view), held_rev)
         return (row is not None and row.get("state") == shared_docs.WITHDRAWN
-                or any(v["version"] == version and v["rev"] != held_rev for v in numbers(view)))
+                or any(v["version"] == version and (v["rev"] != held_rev or v.get("state") == shared_docs.WITHDRAWN)
+                       for v in numbers(view)))
 
     missing = ServiceError("not_found", f"this plan has no version {version}", 404)
     kept = _loads(share["review"])

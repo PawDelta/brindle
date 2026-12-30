@@ -18,7 +18,7 @@ function read(extra: Partial<Plan> = {}, reviewer = false, hold?: Promise<void>,
   const daemon = new FakeDaemon();
   const doc = daemon.seedLive(plan.id, { context: "Notes" }, { plan, author: "sam", me: reviewer ? "alice" : "sam" });
   const signOffs = plan.gate?.reviewers?.flatMap(r => r.sub && r.status === "signed_off" ? [r.sub] : []) ?? [];
-  daemon.setLiveState(plan.id, { lock: "sign_off", version: { id: plan.rev, snapshot: toBase64(doc.export({ mode: "snapshot" })), writers: [], signOffs } });
+  daemon.setLiveState(plan.id, { lock: "sign_off", version: { id: plan.rev, approvalNumber: plan.version?.version, snapshot: toBase64(doc.export({ mode: "snapshot" })), writers: [], signOffs } });
   const client = daemon.client();
   if (hold) {
     const approve = client.approvePlanVersion.bind(client);

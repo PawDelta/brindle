@@ -107,13 +107,31 @@ it.each([true, false])("shows the frozen approval number with a local version li
   expect(screen.getByTestId("doc-version").dataset.version).toBe("4");
   expect(within(screen.getByTestId("plan-signoffs")).getByRole("heading").firstElementChild?.textContent).toMatch(/\b4\b/);
   expect(screen.getByTestId("signoff-Maya")).toBeTruthy();
+  // The press would approve the Version 6 read here, not the Version 4 on screen.
+  expect((screen.getByTestId("plan-approve-build") as HTMLButtonElement).disabled).toBe(true);
+  // An older daemon sends neither number: nothing says the screen is behind, so the press stays open.
+  const { approvalNumber: _, ...older } = version;
+  await act(async () => daemon.setLiveState(plan.id, { version: older }));
+  await settle();
+  expect((screen.getByTestId("plan-approve-build") as HTMLButtonElement).disabled).toBe(false);
+  await act(async () => daemon.setLiveState(plan.id, { version: { ...version, localVersion: 6 } }));
+  await settle();
+  expect((screen.getByTestId("plan-approve-build") as HTMLButtonElement).disabled).toBe(false);
   // A newer freeze may arrive before the local plan refresh.
-  await act(async () => daemon.setLiveState(plan.id, { version: { ...version, id: 8, approvalNumber: 7 } }));
+  await act(async () => daemon.setLiveState(plan.id, { version: { ...version, id: 8, approvalNumber: 7, localVersion: null } }));
   await settle();
   expect(screen.getByTestId("doc-version").dataset.version).toBe("7");
   expect(within(screen.getByTestId("plan-signoffs")).getByRole("heading").firstElementChild?.textContent).toMatch(/\b7\b/);
+  expect((screen.getByTestId("plan-approve-build") as HTMLButtonElement).disabled).toBe(true);
+  // The sync then records that freeze here as Version 7, which the daemon says only when asked again.
+  daemon.liveState(plan.id).version!.localVersion = 7;
+  const synced = atPhase(plan, "asking", 7);
+  current = hasVersions ? synced : { ...synced, versions: undefined };
+  await act(async () => view.rerender(read({ ...visual, answer: { at: 2 } as VisualDTO["answer"] })));
+  await settle();
+  expect((screen.getByTestId("plan-approve-build") as HTMLButtonElement).disabled).toBe(false);
   // The local read can report a new draft before the live channel drops the last freeze.
-  current = { ...atPhase({ ...plan, rev: 8, gate: null, live: true }, "draft"), version: plan.version,
+  current = { ...atPhase({ ...plan, rev: 8, gate: null, live: true, lede: "Redrafted" }, "draft"), version: plan.version,
     draft_reviewers: [{ sub: "Lee", required: true }] };
   await act(async () => view.rerender(read({ ...visual, rev: 8 })));
   await settle();
@@ -121,6 +139,16 @@ it.each([true, false])("shows the frozen approval number with a local version li
   expect(screen.getByTestId("doc-version").dataset.version).toBeUndefined();
   expect(screen.queryByTestId("signoff-Maya")).toBeNull();
   expect(screen.getByTestId("signoff-Lee").dataset.state).toBe("waiting");
+  // The new draft's text, not the last freeze's.
+  expect(view.container.textContent).toContain("Redrafted");
+  // Unlocked, the draft reads as others type it, without another read of the plan.
+  await act(async () => daemon.setLiveState(plan.id, { lock: null, version: null }));
+  render(<DocEditor client={live} visual={plan.id} section="lede" name="Bo" label="Bo's text" />);
+  await settle();
+  const bo = editor("Bo's text");
+  await act(async () => bo.dispatch({ changes: { from: bo.state.doc.length, insert: " together" } }));
+  await settle();
+  expect(view.container.textContent).toContain("Text together");
 });
 
 it("keeps two readers present without section editors and removes a departing reader", async () => {

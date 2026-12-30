@@ -2092,6 +2092,8 @@ export interface LiveDocState {
     /* The frozen Library revision used by review requests, and its approval number when known. */
     id: number;
     approvalNumber?: number | null;
+    /* This computer's own number for the version it holds at that revision, null when it holds none. */
+    localVersion?: number | null;
     writers: string[];
     signOffs: string[];
     /* Signers whose approval is optional, when sent by the daemon. */
