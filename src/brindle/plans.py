@@ -2619,9 +2619,11 @@ def cancel(db: DB, plan_id: str, rev: Any, *, person: bool, caller: Agent | None
                          (CANCELLED, at, p["id"], p["rev"])).rowcount:
             raise ServiceError("decided", "this plan is already decided", 409)
         if p["state"] == WRITING:
-            # An outstanding offer would otherwise hold work again once the draft closes.
-            c.execute("UPDATE goal_doc_requests SET offer=? WHERE root_id=? AND (offer LIKE ? OR offer=?)",
-                      (OFFER_DISMISSED, root, OFFER_OPEN + "%", OFFER_ACCEPTED))
+            # An outstanding offer would otherwise hold work again once the draft closes. Not a Yes
+            # whose own draft hasn't opened: this cancel is of another.
+            c.execute("UPDATE goal_doc_requests SET offer=? WHERE root_id=? AND (offer LIKE ? OR offer=?)"
+                      " AND NOT EXISTS (SELECT 1 FROM visual_plan_asks WHERE root_id=? AND used=0 AND offer=1)",
+                      (OFFER_DISMISSED, root, OFFER_OPEN + "%", OFFER_ACCEPTED, root))
         row = c.execute("SELECT * FROM plan_shares WHERE plan_id=?", (p["id"],)).fetchone()
         if row is not None:
             notice = "Your held approval was withdrawn because the plan was cancelled."

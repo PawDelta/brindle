@@ -1489,18 +1489,39 @@ def test_a_cancel_before_the_yes_draft_opens_releases_the_hold(db, session, monk
     assert plans.open_plans(db, boss.id) == [] and plans.holding(db, boss.id) is None
 
 
-@pytest.mark.variant("a cancel sent before the Yes, read back late, dismissed the Yes")
-def test_an_older_cancel_leaves_a_newer_yes(db, session, monkeypatch):
+@pytest.mark.parametrize("opened", [
+    pytest.param(False, marks=pytest.mark.variant("a cancel sent before the Yes, read back late, dismissed the Yes")),
+    pytest.param(True, marks=pytest.mark.variant("cancelling an older draft dismissed a newer Yes")),
+])
+def test_an_older_cancel_leaves_a_newer_yes(db, session, monkeypatch, opened):
     boss, _ = session
     db.add_autopilot(boss.id)
     db.update_autopilot(boss.id, goal="Billing")
-    monkeypatch.setattr(plans, "begin", lambda *args, **kwargs: None)    # neither ask's draft is open yet
+    none = lambda *args, **kwargs: None    # the draft isn't open yet  # noqa: E731
+    if not opened:
+        monkeypatch.setattr(plans, "begin", none)
     visual_offers.person_spoke(db, boss, "Make a planning doc.", typed=True)
+    monkeypatch.setattr(plans, "begin", none)
     sent = visual_offers.wall_clock()
     assert db.open_plan_offer(boss.id, "Billing", plans.OFFER_OPEN + "billing")
     plans.answer_offer(db, boss.id, "billing", True)
     visual_offers.person_spoke(db, boss, "Never mind, cancel the plan.", typed=True, said_at=sent)
     assert db.get_autopilot(boss.id).plan_offer == plans.OFFER_ACCEPTED
+
+
+@pytest.mark.variant("upgrade: a Yes whose draft never opened could not be called off any more")
+def test_a_cancel_releases_a_yes_stored_by_an_older_brindle(db, session):
+    from brindle import db as db_module
+
+    boss, _ = session
+    db.add_autopilot(boss.id)
+    db.update_autopilot(boss.id, goal="Billing")
+    assert db.open_plan_offer(boss.id, "Billing", plans.OFFER_ACCEPTED)
+    db.conn.execute("INSERT INTO visual_scoped_grants VALUES (?,1,0,'plan')", (boss.id,))
+    db_module._set_up.pop(db.path)      # as the upgraded brindle's first open
+    DB(db.path).conn.close()
+    visual_offers.person_spoke(db, boss, "Never mind, cancel the plan.", typed=True)
+    assert db.get_autopilot(boss.id).plan_offer == plans.OFFER_DISMISSED
 
 
 @pytest.mark.variant("the prompt a session starts with is reported again by its CLI's hook: one ask made two plans")

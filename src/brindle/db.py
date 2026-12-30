@@ -4073,7 +4073,8 @@ class DB:
         if self.conn.execute(stored + " LIMIT 1").fetchone() is None:
             return
         with self.tx() as c:
-            c.execute("INSERT OR IGNORE INTO visual_plan_asks (root_id, asked_at) SELECT root_id, ? "
+            c.execute("INSERT OR IGNORE INTO visual_plan_asks (root_id, asked_at, offer) SELECT root_id, ?, "
+                      "root_id IN (SELECT root_id FROM goal_doc_requests WHERE offer='plan:accepted') "
                       "FROM visual_scoped_grants WHERE scope='plan' AND remaining>0 AND root_id NOT IN "
                       "(SELECT root_id FROM plans WHERE state IN ('writing','open','redirected'))", (time.time(),))
             c.execute("DELETE FROM visual_scoped_grants WHERE scope='plan'")
