@@ -949,6 +949,7 @@ def _pause_gone(db: DB, chats: list[Agent]) -> list[str]:
             try:
                 procs.stop([m.id for m in ended], grace=2.0)
             except (spawn.Busy, subprocess.TimeoutExpired, OSError):    # includes procs.Unlisted
+                log.warning("brindle: couldn't check what session %s left running", chat.id, exc_info=True)
                 left.append(f"Session {chat.id} was left as it is: its old processes couldn't be checked "
                             "just now; try again.")
                 continue
@@ -1049,7 +1050,8 @@ def continue_(db: DB, ws: Workspace, session_id: str | None = None, *,
         if live:
             # Not restarted here (they may be held on purpose), so say how.
             paused = [a.id for a in agents.resume_candidates(db, live.id)
-                      if a.id != live.id and a.status == "paused" and a.dismissed_at is None and _has_checkout(db, a)]
+                      if a.id != live.id and a.status == "paused" and a.dismissed_at is None and _has_checkout(db, a)
+                      and a.mode != "review"]     # an old round's reviewer holds no work to restart
             if paused:
                 skipped.append(Note(f"Still paused: {', '.join(paused)}. `brindle continue {live.id}` restarts "
                                     "them."))
