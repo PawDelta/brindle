@@ -264,6 +264,9 @@ def test_codex_turn_complete_reminds_supervisor_of_unread_mail(db, ws, monkeypat
     pasted.clear()
 
     agents.handle_hook(db, "c1", "codex-notify", event)
+    assert not pasted
+    now += db.NOTICE_TTL + 1
+    agents.handle_hook(db, "c1", "codex-notify", event)
     assert len(pasted) == 1
     assert "read_messages" in pasted[0]
     assert [m.id for m in db.unread("c1")] == [held]

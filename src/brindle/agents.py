@@ -9988,8 +9988,12 @@ def _claim_unread_reminder(db: DB, agent: Agent, *, repeat_autopilot: bool) -> s
     ap = db.get_autopilot(agent.id)
     # Use the autopilot wording in Codex only when a goal is configured.
     pilot = ap is not None and ap.enabled and (agent.provider != "codex" or bool(ap.goal))
-    # The arrival notice may have been lost. Claim a separate turn-end reminder.
-    claimed = db.claim_stop_reminder(agent.id, repeat=pilot and repeat_autopilot)
+    # A typed Codex reminder starts another turn. Share the arrival claim so
+    # either path can recover a lost notice once the interval has passed.
+    if agent.provider == "codex":
+        claimed = db.claim_notice(agent.id)
+    else:
+        claimed = db.claim_stop_reminder(agent.id, repeat=pilot and repeat_autopilot)
     if not claimed:
         return None
     if pilot:
