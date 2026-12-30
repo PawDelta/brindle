@@ -385,6 +385,7 @@ def test_an_old_paused_session_with_a_working_worker_is_kept(db, repo, monkeypat
     assert db.get_agent("busy")
 
 
+@pytest.mark.variant("A closed agent a switch's resume skips was reported as failing to restart")
 def test_continue_does_not_report_an_agent_it_never_tried_to_restart(db, repo, monkeypatch):
     ws = workspaces.adopt_root(db, str(repo))
     add(db, ws, "live")
