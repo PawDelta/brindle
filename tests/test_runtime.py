@@ -241,6 +241,7 @@ def test_profiles_still_list_when_the_config_is_broken(repo, monkeypatch):
     assert "developer" in profiles.profile_names(str(repo))
 
 
+@pytest.mark.variant("Regression: Ollama being off skipped every other local server and sent work to a hosted model")
 def test_routing_checks_only_the_picked_local_server(repo, monkeypatch):
     from dataclasses import replace
 
