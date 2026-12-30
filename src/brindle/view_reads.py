@@ -14,7 +14,7 @@ from pathlib import Path
 
 from brindle import paths, usage
 from brindle.chat import _QUEUE as chat_queue
-from brindle.db import DB, Agent, AgentWait, Autopilot, Review, SessionRepo, Workspace, _load, _REVIEW_ROWS
+from brindle.db import DB, Agent, AgentWait, Autopilot, Review, SessionRepo, Workspace, _load
 
 
 _BATCHED_MARKS = (chat_queue, "pipeline-escalated")
@@ -132,7 +132,7 @@ class ViewReads(DB):
     def _reviews(self):
         rows = defaultdict(list)
         for r in self.conn.execute(
-                _REVIEW_ROWS + " WHERE id IN (SELECT MAX(id) FROM reviews "
+                "SELECT * FROM reviews WHERE id IN (SELECT MAX(id) FROM reviews "
                 "GROUP BY workspace_id, sha, reviewer_id) ORDER BY id"):
             review = _load(Review, r)
             rows[review.workspace_id].append(review)

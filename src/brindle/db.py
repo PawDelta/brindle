@@ -521,13 +521,6 @@ CREATE TABLE IF NOT EXISTS reviews (
 );
 -- The sidebar reads each workspace's latest review on every refresh (last_review).
 CREATE INDEX IF NOT EXISTS reviews_workspace_id ON reviews(workspace_id, id);
--- Owned by the verdict, so deleting its reviewer preserves the snapshot.
-CREATE TABLE IF NOT EXISTS review_identities (
-    review_id INTEGER PRIMARY KEY REFERENCES reviews(id) ON DELETE CASCADE,
-    reviewer_profile TEXT,
-    reviewer_model TEXT,
-    reviewer_provider TEXT
-);
 -- The commit a workspace's branch was merged into its base at, so a repeated
 -- merge of the same commit is a no-op (see pipeline.merge).
 CREATE TABLE IF NOT EXISTS merges (
@@ -2792,9 +2785,6 @@ class Review:
     created_at: float
     review_slot: str | None = None
     reviewer_created_at: float | None = None
-    reviewer_profile: str | None = None
-    reviewer_model: str | None = None
-    reviewer_provider: str | None = None
 
 
 @dataclass
@@ -3038,9 +3028,6 @@ def _load(cls, row):
     names = {f.name for f in fields(cls)}
     return cls(**{k: row[k] for k in row.keys() if k in names})
 
-
-_REVIEW_ROWS = ("SELECT r.*, i.reviewer_profile, i.reviewer_model, i.reviewer_provider "
-                "FROM reviews r LEFT JOIN review_identities i ON i.review_id=r.id")
 
 # Tasks as everything but this module's own writes should read them: an
 # interrupted launch (task_interruptions) is stored as 'starting'.
@@ -3835,7 +3822,6 @@ class DB:
                 "UPDATE reviews SET review_slot=(SELECT review_slot FROM agents WHERE id=reviewer_id), "
                 "reviewer_created_at=(SELECT created_at FROM agents WHERE id=reviewer_id)"
             )
-        self._move_review_identities(review_cols)
         task_cols = {r["name"] for r in self.conn.execute("PRAGMA table_info(tasks)")}
         if "plan_first" not in task_cols:
             self.conn.execute("ALTER TABLE tasks ADD COLUMN plan_first INTEGER")
@@ -4108,41 +4094,6 @@ class DB:
         EXISTS takes the write lock even when there is nothing to create, so every
         open would queue behind every other."""
         return self.conn.execute("SELECT 1 FROM sqlite_master WHERE name=?", (name,)).fetchone() is not None
-
-    def _move_review_identities(self, review_cols: set[str]) -> None:
-        """Install the snapshot trigger with the backfill so even older writers
-        capture identity atomically. Its presence marks the backfill complete."""
-        sources = {"reviewer_profile": "a.profile", "reviewer_model": "m.model",
-                   "reviewer_provider": "a.provider"}
-
-        def installed() -> bool:
-            return self.conn.execute("SELECT 1 FROM sqlite_master WHERE type='trigger' "
-                                     "AND name='review_identity_on_insert'").fetchone() is not None
-
-        if not sources.keys() & review_cols and installed():
-            return
-        with self.tx() as c:
-            legacy = sources.keys() & {r["name"] for r in c.execute("PRAGMA table_info(reviews)")}
-            if not legacy and installed():
-                return
-            # Development builds stored some or all of these on reviews.
-            # Prefer the saved values even if the agent changed or disappeared.
-            values = ", ".join(f"COALESCE(r.{col}, {src})" if col in legacy else src
-                               for col, src in sources.items())
-            c.execute("INSERT OR IGNORE INTO review_identities "
-                      "(review_id, reviewer_profile, reviewer_model, reviewer_provider) "
-                      f"SELECT r.id, {values} FROM reviews r LEFT JOIN agents a ON a.id=r.reviewer_id "
-                      "LEFT JOIN agent_launch_models m ON m.agent_id=r.reviewer_id")
-            for col in legacy:
-                c.execute(f"ALTER TABLE reviews DROP COLUMN {col}")
-            c.execute("""CREATE TRIGGER IF NOT EXISTS review_identity_on_insert AFTER INSERT ON reviews
-                         BEGIN
-                             INSERT INTO review_identities
-                                 (review_id, reviewer_profile, reviewer_model, reviewer_provider)
-                             SELECT NEW.id, a.profile, m.model, a.provider FROM agents a
-                             LEFT JOIN agent_launch_models m ON m.agent_id=a.id
-                             WHERE a.id=NEW.reviewer_id;
-                         END""")
 
     def _move_session_repo_branches(self) -> None:
         """A development build kept the branch on session_repos itself: copy
@@ -7687,8 +7638,7 @@ class DB:
     def add_review(self, workspace_id: str, sha: str, reviewer_id: str | None,
                    approved: bool, summary: str) -> None:
         """Save the verdict and its review slot/start time together, so agent
-        cleanup cannot change which earlier verdicts it supersedes, nor hide
-        which reviewer the other slot must differ from.
+        cleanup cannot change which earlier verdicts it supersedes.
         Missing reviewers leave the supersession metadata unknown."""
         with self.tx() as c:
             reviewer = c.execute("SELECT review_slot, created_at FROM agents WHERE id=?",
@@ -7703,7 +7653,7 @@ class DB:
 
     def latest_review(self, workspace_id: str, sha: str) -> Review | None:
         row = self.conn.execute(
-            _REVIEW_ROWS + " WHERE workspace_id=? AND sha=? ORDER BY id DESC LIMIT 1",
+            "SELECT * FROM reviews WHERE workspace_id=? AND sha=? ORDER BY id DESC LIMIT 1",
             (workspace_id, sha),
         ).fetchone()
         return _load(Review, row) if row else None
@@ -7711,7 +7661,7 @@ class DB:
     def reviews_at(self, workspace_id: str, sha: str) -> list[Review]:
         """Each reviewer's latest review of ``sha``, oldest first."""
         rows = self.conn.execute(
-            _REVIEW_ROWS + " WHERE workspace_id=? AND sha=? ORDER BY id", (workspace_id, sha),
+            "SELECT * FROM reviews WHERE workspace_id=? AND sha=? ORDER BY id", (workspace_id, sha),
         ).fetchall()
         latest: dict[str | None, Review] = {}
         for row in rows:
@@ -7724,7 +7674,7 @@ class DB:
         """The most recent review of ``workspace_id`` at any sha, for incremental
         re-review: compare its sha against the current HEAD to see what's new."""
         row = self.conn.execute(
-            _REVIEW_ROWS + " WHERE workspace_id=? ORDER BY id DESC LIMIT 1",
+            "SELECT * FROM reviews WHERE workspace_id=? ORDER BY id DESC LIMIT 1",
             (workspace_id,),
         ).fetchone()
         return _load(Review, row) if row else None
@@ -7771,7 +7721,7 @@ class DB:
     def workspace_reviews(self, workspace_id: str) -> list[Review]:
         """Every review of ``workspace_id``, oldest first."""
         rows = self.conn.execute(
-            _REVIEW_ROWS + " WHERE workspace_id=? ORDER BY id", (workspace_id,))
+            "SELECT * FROM reviews WHERE workspace_id=? ORDER BY id", (workspace_id,))
         return [_load(Review, r) for r in rows]
 
     # -- merges --------------------------------------------------------------

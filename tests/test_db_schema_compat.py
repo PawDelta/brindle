@@ -10,7 +10,6 @@ import pytest
 from brindle import db as db_module
 from brindle import filelock, paths
 from brindle.db import DB, Task, Workspace, _columns
-from brindle.view_reads import ViewReads
 
 # Columns of every table v0.5.12's schema and migrations declare (frozen from
 # `git show v0.5.12:src/brindle/db.py`). A released brindle refuses its MCP
@@ -78,39 +77,6 @@ def _open_as_older_engine(path, monkeypatch):
     with monkeypatch.context() as patch:
         patch.setattr(filelock, "locked", lambda path: nullcontext())
         DB(path).conn.close()
-
-
-def test_review_identity_survives_upgrade_and_older_writes(tmp_path):
-    path = tmp_path / "state.db"
-    db = DB(path)
-    db.add_workspace(Workspace("ws", "/repo", "w", "worktree", "feat", "main",
-                               "/repo/w", None, "s", time.time()))
-    db.conn.execute("INSERT INTO agents (id, workspace_id, profile, provider, mode, status, "
-                    "tmux_window, created_at) VALUES ('r','ws','p','claude','review','idle','',1)")
-    db.record_agent_launch_model("r", "first")
-    db.conn.execute("DROP TRIGGER IF EXISTS review_identity_on_insert")
-    db.conn.execute("DROP TABLE IF EXISTS review_identities")
-    insert = ("INSERT INTO reviews (workspace_id, sha, reviewer_id, approved, created_at) "
-              "VALUES ('ws', ?, 'r', 1, 2)")
-    db.conn.execute(insert, ("old",))
-    for col in ("reviewer_profile", "reviewer_model", "reviewer_provider"):
-        if col not in _columns(db.conn)["reviews"]:
-            db.conn.execute(f"ALTER TABLE reviews ADD COLUMN {col} TEXT")
-    db.conn.execute("INSERT INTO reviews (workspace_id, sha, reviewer_id, approved, created_at, "
-                    "reviewer_profile, reviewer_model, reviewer_provider) "
-                    "VALUES ('ws','dev','gone',1,3,'saved','prior','codex')")
-    db.conn.close()
-
-    db = DB(path)
-    db.record_agent_launch_model("r", "second")
-    db.conn.execute(insert, ("new",))
-    db.conn.execute("DELETE FROM agents WHERE id='r'")
-    assert [(r.reviewer_profile, r.reviewer_model, r.reviewer_provider)
-            for r in db.workspace_reviews("ws")] == [
-        ("p", "first", "claude"), ("saved", "prior", "codex"), ("p", "second", "claude")]
-    assert ViewReads(db).last_review("ws").reviewer_model == "second"
-    assert db.latest_review("ws", "dev").reviewer_model == "prior"
-    assert set(V0_5_12["reviews"].split()) == _columns(db.conn)["reviews"]
 
 
 @pytest.mark.parametrize("interleaved", [True])

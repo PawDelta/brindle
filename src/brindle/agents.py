@@ -8462,15 +8462,9 @@ def _pending_review(workspace_id: str, request_key: str, sha: str | None,
 
 
 def _slot_reviewer(db: DB, ws: Workspace, sha: str, slot: str) -> ReviewIdentity | None:
-    """What holds the review slot ``slot`` of ``sha``: the standing approval's
-    reviewer, which stays with the verdict after it is deleted, else one still
-    at work. A queued or dead reviewer holds nothing."""
-    from brindle import gates, pipeline
+    """The reviewer still working in this slot on this commit."""
+    from brindle import pipeline
 
-    for r in reversed(gates.standing_reviews(db, ws.id, sha)):
-        if (r.approved and r.reviewer_profile and r.review_slot is not None
-                and pipeline._slot(r.review_slot, ws.repo_root) == slot):
-            return ReviewIdentity(r.reviewer_profile, r.reviewer_provider, r.reviewer_model)
     for a in sorted(db.list_agents(ws.id), key=lambda a: a.created_at, reverse=True):
         if (a.mode == "review" and a.result is None and a.review_sha == sha and a.review_slot is not None
                 and pipeline._slot(a.review_slot, ws.repo_root) == slot

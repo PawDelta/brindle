@@ -803,7 +803,7 @@ def _start_report_review(db: DB, cfg: RepoConfig, parent: Agent, worker: Agent, 
         approved_slots = set()
         if second:
             approved_slots = _approved_review_slots(db, ws, gates.head(ws))
-            # A primary that approved or is at work counts; else the one about to start.
+            # Pair with the live primary when available, otherwise use the current choice.
             held = agents._slot_reviewer(db, ws, gates.head(ws), "") or agents.ReviewIdentity(
                 _first_review_profile(db, cfg, worker, ws, parent_id))
             first = held.profile
