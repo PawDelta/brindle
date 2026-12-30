@@ -322,7 +322,7 @@ def test_unowned_llama_listener_never_receives_credentials_or_prompt(tmp_path, m
     assert calls[0].get_header("Authorization") is None and calls[0].data is None
 
 
-@pytest.mark.variant("A transiently unavailable owned server must keep the request retry path")
+@pytest.mark.variant("An owned server that is briefly unavailable must allow a later request attempt")
 def test_llama_retries_when_owned_server_is_down(tmp_path, monkeypatch):
     monkeypatch.setenv("BRINDLE_HOME", str(tmp_path))
     monkeypatch.setattr("brindle.procs.birth_of", lambda pid, **kw: "born")
