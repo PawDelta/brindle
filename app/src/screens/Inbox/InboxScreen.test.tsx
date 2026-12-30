@@ -72,8 +72,14 @@ const opened = async (kind: string) => {
 const done = (kind: string) => fireEvent.click(within(openRow(kind)).getByTestId("row-done"));
 /* Permission requests are rows of the queue too: the `at`th one, or the one asking `title`, opened. */
 const permissionRows = () => [...document.querySelectorAll<HTMLElement>('[data-testid="inbox-row"][data-kind="permission"]')];
-const permissionCard = async (which: number | string = 0) => {
-  const find = () => (typeof which === "number" ? permissionRows()[which] : permissionRows().find((r) => r.getAttribute("aria-label") === which));
+/* A held push's row is headed by its session, not by the engine's title. */
+const PUSH_ROW = / wants to push/;
+const asksFor = (row: HTMLElement, which: string | RegExp) => {
+  const label = row.getAttribute("aria-label") ?? "";
+  return typeof which === "string" ? label === which : which.test(label);
+};
+const permissionCard = async (which: number | string | RegExp = 0) => {
+  const find = () => (typeof which === "number" ? permissionRows()[which] : permissionRows().find((r) => asksFor(r, which)));
   await waitFor(() => expect(find()).toBeTruthy());
   expandRow(find()!);
   return within(find()!).findByTestId("permission-card");
@@ -148,7 +154,7 @@ describe("inbox", () => {
     if (kind === "storage") vi.spyOn(client, "storage").mockResolvedValue({ worktrees: [], categories: [], reclaimable: 10 * 1024 ** 3, free_bytes: null, low_disk: null, dead_branches: [] });
     const { store, sync } = mount(daemon, client, { appUpdates: {} as AppUpdates });
     if (kind.startsWith("update-")) act(() => store.dispatch({ type: "app_update", status: { version: "0.6.2", automatic: true, available: null, pending: kind === "update-pending" ? "0.6.3" : null, updated: kind === "update-updated" ? "0.6.2" : null, later: false, checking: false, last_checked: null } }));
-    if (kind.startsWith("permission")) await permissionCard(kind === "permission-group" ? pushes.title : 0);
+    if (kind.startsWith("permission")) await permissionCard(kind === "permission-group" ? PUSH_ROW : 0);
     const target = kind === "storage" ? await screen.findByTestId("storage-nudge")
       : kind.startsWith("update-") ? await screen.findByTestId("app-update-card")
       : await opened(kind.startsWith("permission") ? "permission" : kind);
@@ -163,7 +169,7 @@ describe("inbox", () => {
     const daemon = new FakeDaemon({ sessions: [session], workspaces: [root, worker], inbox: [permission], asks: group ? [pushes] : [] });
     const { sync, unmount, view } = mount(daemon);
     // The group's row by name: until the groups load, its hold stands as a row of its own.
-    const held = () => permissionCard(group ? pushes.title : 0);
+    const held = () => permissionCard(group ? PUSH_ROW : 0);
     await held();
     fireEvent.click(within(permissionRows()[0]).getByTestId("row-later"));
     fireEvent.click(within(screen.getByTestId("later-menu")).getAllByRole("menuitem")[0]);
@@ -173,7 +179,7 @@ describe("inbox", () => {
     const later = await screen.findByTestId("inbox-later");
     expect(permissionRows()).toEqual([]);
     fireEvent.click(within(later).getByRole("button", { name: "Bring back" }));
-    expect(within(await held()).getByRole("button", { name: "Allow once" })).toBeTruthy();
+    expect(within(await held()).getByRole("button", { name: "Allow" })).toBeTruthy();
     expect(posts(daemon)).toEqual([]);
     sync.stop();
   });
@@ -183,7 +189,7 @@ describe("inbox", () => {
       permission: { ...permission.permission!, request_id: pushes.items[request].request_id } });
     const daemon = new FakeDaemon({ sessions: [session], workspaces: [root, worker], inbox: [held(0), held(1)], asks: [pushes] });
     const { sync } = mount(daemon);
-    await permissionCard(pushes.title);
+    await permissionCard(PUSH_ROW);
     fireEvent.click(within(permissionRows()[0]).getByTestId("row-later"));
     fireEvent.click(within(screen.getByTestId("later-menu")).getAllByRole("menuitem")[0]);
     // The sidebar's reconciliation, on what the feed lists.
@@ -192,7 +198,7 @@ describe("inbox", () => {
     daemon.data.asks = [{ ...pushes, items: [...pushes.items, ask("w1", "req-3", "push", "release → main @ origin", 1, "d-push-default")] }];
     daemon.data.inbox = [...daemon.data.inbox, { ...held(0), permission: { ...permission.permission!, request_id: "req-3" } }];
     await act(async () => sync.refresh());
-    const shown = await permissionCard(pushes.title);
+    const shown = await permissionCard(PUSH_ROW);
     for (const exact of ["fix/login", "chore/ci", "release"]) expect(shown.textContent).toContain(exact);
     expect(screen.queryByTestId("inbox-later")).toBeNull();
     sync.stop();
@@ -910,13 +916,13 @@ agent_id: "sup1", workspace_id: "proj", root_id: "sup1", request_id: "sw1" };
     expect(posts(daemon).map((r) => r.path)).toEqual(["/setup/codex-hook", "/setup/codex-hook"]);
   });
 
-  it("one permission row per source: a held request (Allow once, Deny, Allow ▾, details collapsed, answered by key) and an agent-window prompt (a way to the window)", async () => {
+  it("one permission row per source: a held request (Allow, Deny, Allow ▾, details collapsed, answered by key) and an agent-window prompt (a way to the window)", async () => {
     const daemon = new FakeDaemon({ repos: [{ repo_root: REPO, name: "proj" }], sessions: [session], workspaces: [root, worker], inbox: [permission, permissionInTerminal], asks: [pushes] });
     const { onOpen } = mount(daemon);
     // The prompt only the agent's window can take: no decision, the way to that window instead.
-    await permissionCard(pushes.title);
+    await permissionCard(PUSH_ROW);
     expect(permissionRows()).toHaveLength(2);
-    const other = permissionRows().findIndex((r) => r.getAttribute("aria-label") !== pushes.title);
+    const other = permissionRows().findIndex((r) => !asksFor(r, PUSH_ROW));
     const prompt = await permissionCard(other);
     expect(prompt.dataset.source).toBe("window");
     expect(within(prompt).queryByRole("group", { name: "Decision" })).toBeNull();
@@ -925,41 +931,64 @@ agent_id: "sup1", workspace_id: "proj", root_id: "sup1", request_id: "sw1" };
     expect(onOpen).toHaveBeenLastCalledWith("sup1", REPO, "sup1");
 
     // The held row: the three actions, and the requests under collapsed details.
-    const held = await permissionCard(pushes.title);
+    const held = await permissionCard(PUSH_ROW);
     expect(held.dataset.source).toBe("hook");
-    expect([...held.querySelectorAll<HTMLElement>("[data-answer-key]")].map((b) => b.dataset.answerKey)).toEqual(["1", "2", "3"]);
+    expect([...held.querySelectorAll<HTMLElement>("[data-answer-key]")].map((b) => b.dataset.answerKey)).toEqual(["1", "3", "2"]);
     expect(held.querySelector("details")!.open).toBe(false);
 
     fireEvent.keyDown(held, { key: "1" });
     await waitFor(() => expect(posts(daemon).find((r) => r.path === "/permissions/asks/decide")?.body).toEqual({ key: pushes.key, scope: "general", mode: "once" }));
   });
 
-  it("a bare push offers only Allow once and Deny, explains why, and translates a stale refusal", async () => {
+  it("two pushes from one session are told apart in the list, and a once-only rule still says why", async () => {
+    const reason = "Your rule only lets this be approved once.";
+    const push = (key: string, request: string, exact: string): AskGroupDTO => ({
+      ...pushes, key, modes: ["once", "deny"], save_reason: reason,
+      items: [{ ...pushes.items[0], request_id: request, summary: `git push origin HEAD:${key}`, exact }],
+    });
+    const asks = [push("main", "req-1", "? → main @ origin"), push("release", "req-2", "? → release @ origin")];
+    mount(new FakeDaemon({ sessions: [session], workspaces: [root, worker], inbox: [permission], asks }));
+    const held = await permissionCard(PUSH_ROW);
+    for (const [row, command] of [[0, "HEAD:main"], [1, "HEAD:release"]] as const) {
+      if (!permissionRows()[row].hasAttribute("data-open")) expect(permissionRows()[row].textContent).toContain(command);
+    }
+    expect(permissionRows()).toHaveLength(2);
+    expect(within(held.querySelector("details")!).getByText(reason)).toBeTruthy();
+  });
+
+  it("a bare push is headed by its session, offers only Allow and Deny, and translates a stale refusal", async () => {
     const reason = "This push doesn't name its branch, so it can only be allowed once.";
     const exact = { ...pushes.scopes[0], pattern: "? → ? @ ?", modes: ["once", "deny"] };
     const bare: AskGroupDTO = {
       ...pushes, general: exact, scopes: [exact], modes: ["once", "deny"], limits: null,
-      save_reason: reason, items: [{ ...pushes.items[0], summary: "git push", exact: exact.pattern }],
+      save_reason: reason, rule: null, items: [{ ...pushes.items[0], summary: "git push", exact: exact.pattern }],
     };
     const daemon = new FakeDaemon({ sessions: [session], workspaces: [root, worker], inbox: [permission], asks: [bare] });
     const client = daemon.client();
     vi.spyOn(client, "decidePermissionAsks").mockRejectedValue(new Error("nothing in this scope can be approved: pushes outside this scope"));
-    mount(daemon, client);
-    const held = await permissionCard(bare.title);
+    const { onOpenRule } = mount(daemon, client);
+    const held = await permissionCard(PUSH_ROW);
     expect(within(within(held).getByRole("group", { name: "Decision" })).getAllByRole("button").map((b) => b.dataset.answerKey)).toEqual(["1", "2"]);
-    expect(within(held).getByText(reason)).toBeTruthy();
-    fireEvent.click(within(held).getByRole("button", { name: "Allow once" }));
+    // A push with no rule can still be given one, from Details.
+    fireEvent.click(within(held.querySelector("details")!).getByRole("button", { name: "Add a rule", hidden: true }));
+    expect(onOpenRule).toHaveBeenCalledWith(undefined);
+    // Nothing explains what brindle doesn't know: the headline is the session and the push.
+    expect(within(held).queryByText(reason)).toBeNull();
+    expect(permissionRows()[0].getAttribute("aria-label")).toBe("Untitled session · sup1 wants to push");
+    // The request shows the command that was held, not its unknown names.
+    expect(within(held).getByRole("list", { name: "Requests" }).querySelector("code")?.textContent).toBe("git push");
+    fireEvent.click(within(held).getByRole("button", { name: "Allow" }));
     const refusal = await screen.findByRole("alert");
     expect(refusal.textContent).not.toContain("nothing in this scope can be approved");
     expect(refusal.textContent).not.toContain("pushes outside this scope");
-    expect(refusal.textContent).toContain("Allow once");
+    expect(refusal.textContent).toContain("Allow");
   });
 
   it.each([
     ["the groups entry's reason", null, "the shell/unchecked baseline is ask"],
     ["the engine's d-shell-syntax rule", "d-shell-syntax", "shell syntax cannot be checked safely"],
-  ])("unchecked commands opt-in: the ask (%s) offers only Deny and Allow once, and a link to the Settings row", async (_, rule, reason) => {
-    const unchecked: AskGroupDTO = { ...pushes, key: "k-unchecked", title: "Allow this unchecked command?", modes: ["once", "deny"], rule, items: pushes.items.map((a) => ({ ...a, rule, reason })) };
+  ])("unchecked commands opt-in: the ask (%s) offers only Deny and Allow, and a link to the Settings row", async (_, rule, reason) => {
+    const unchecked: AskGroupDTO = { ...pushes, kind: "bash", key: "k-unchecked", title: "Allow this unchecked command?", modes: ["once", "deny"], rule, items: pushes.items.map((a) => ({ ...a, rule, reason })) };
     const daemon = new FakeDaemon({ repos: [{ repo_root: REPO, name: "proj" }], sessions: [session], workspaces: [root, worker], inbox: [permission], asks: [unchecked] });
     const { onOpenRule } = mount(daemon);
     const held = await permissionCard("Allow this unchecked command?");
@@ -988,8 +1017,8 @@ agent_id: "sup1", workspace_id: "proj", root_id: "sup1", request_id: "sw1" };
     for (const command of ["npx playwright install chromium", "uv run alembic upgrade head"])
       expect(permissionRows().some((r) => r.textContent?.includes(command))).toBe(true);
     const held = await permissionCard(permissionRows().findIndex((r) => r.textContent?.includes("playwright")));
-    // Allow only opens the menu: no choice is sent, least of all Allow always.
-    fireEvent.click(within(held).getByRole("button", { name: "Allow" }));
+    // The menu only opens: no choice is sent, least of all Allow always.
+    fireEvent.click(within(held).getByRole("button", { name: "More ways to allow" }));
     expect(within(held).getByRole("menuitem", { name: /Allow always/ })).toBeTruthy();
     expect(posts(daemon)).toEqual([]);
     // The engine refuses (the request is gone): its reason is on the card.
@@ -1004,7 +1033,7 @@ agent_id: "sup1", workspace_id: "proj", root_id: "sup1", request_id: "sw1" };
     let settle!: (got: AskDecisionDTO) => void;
     const decide = vi.spyOn(client, "decidePermissionAsks").mockImplementation(() => new Promise<AskDecisionDTO>((resolve) => (settle = resolve)));
     mount(daemon, client);
-    const item = await permissionCard(pushes.title);
+    const item = await permissionCard(PUSH_ROW);
     fireEvent.click(within(item).getByRole("button", { name: "More ways to allow" }));
     fireEvent.click(within(item).getByRole("menuitem", { name: /^For 30 minutes/ }));
     const submit = within(item).getByRole("button", { name: /^Allow for 30 minutes/ });
@@ -1016,8 +1045,8 @@ agent_id: "sup1", workspace_id: "proj", root_id: "sup1", request_id: "sw1" };
     expect(decide).toHaveBeenCalledTimes(1);
     // Once the first is answered, the next decision goes out.
     await act(async () => settle({ mode: "timed", scope: pushes.general, resumed: [] }));
-    await waitFor(() => expect(within(item).getByRole("button", { name: "Allow once" })).toHaveProperty("disabled", false));
-    fireEvent.click(within(item).getByRole("button", { name: "Allow once" }));
+    await waitFor(() => expect(within(item).getByRole("button", { name: "Allow" })).toHaveProperty("disabled", false));
+    fireEvent.click(within(item).getByRole("button", { name: "Allow" }));
     expect(decide).toHaveBeenCalledTimes(2);
   });
 
@@ -1058,7 +1087,7 @@ agent_id: "sup1", workspace_id: "proj", root_id: "sup1", request_id: "sw1" };
     expect(within(item).queryByRole("button", { name: /rule/ })).toBeNull();
     fireEvent.click(within(item).getByRole("button", { name: "More ways to allow" }));
     expect(within(item).getAllByRole("menuitem")).toHaveLength(1);   // a timed approval, its only save
-    expect(within(item).getByRole("button", { name: "Allow once" })).toBeTruthy();
+    expect(within(item).getByRole("button", { name: "Allow" })).toBeTruthy();
     // A Block: one quiet row, however many requests it stopped, with nothing to answer.
     expect(document.querySelectorAll('[data-kind="org_blocked"]')).toHaveLength(1);
     expect(within(card("org_blocked")).queryByTestId("row-go")).toBeNull();
