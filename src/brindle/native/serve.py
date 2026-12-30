@@ -201,9 +201,21 @@ def llama_get(path: str, timeout: float, *, base_url: str | None = None):
     if not is_llama(base):
         raise ValueError("Expected a reserved loopback endpoint")
     request = urllib.request.Request(_host(base) + path, headers={"Accept": "application/json"})
-    if key := llama_credentials("openai"):
+    if key := (llama_credentials("openai") if llama_owned(base) else None):
         request.add_unredirected_header("Authorization", f"Bearer {key}")
     return _opener(loopback=True).open(request, timeout=timeout)
+
+
+def llama_owned(base_url: str) -> bool:
+    """Whether brindle's recorded, birth-verified process owns this llama port."""
+    from brindle import procs
+
+    host = _host(base_url)
+    try:
+        record = _records(strict=True).get(host)
+        return bool(record and record[1] and procs.birth_of(record[0], steady=True) == record[1])
+    except (OSError, ValueError, subprocess.SubprocessError, spawn.Busy):
+        return False
 
 
 def llama_credentials(api: str) -> str | None:
@@ -408,6 +420,8 @@ def start_llama(server: Server, *, context_tokens: int, parallel: int,
         if expected is not None and choice != expected:
             raise ValueError("the local runtime selection changed before launch")
         answered, served = runner.llama_status(Endpoint(base, choice.alias), PROBE_SECONDS)
+        if answered and not llama_owned(base):
+            raise ValueError("unowned llama-server on the reserved port; refusing to send credentials or reuse it")
         if served is False:
             raise ValueError(f"the running llama-server does not serve the selected configuration for {model}")
         if llama_server_present(host, answered):

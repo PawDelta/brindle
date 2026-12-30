@@ -127,6 +127,24 @@ def test_model_rejects_wrong_digest_and_recovers(runtime_home, monkeypatch):
     assert runtime.ensure_model(spec.name).read_bytes() == b"valid"
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason="The runtime only installs on macOS arm64")
+def test_airgap_blocks_missing_model_but_keeps_verified_cache(runtime_home, monkeypatch):
+    item = runtime.ModelFile("model.gguf", _sha(b"valid"), 5)
+    spec = runtime.ModelSpec("test-model", "test/model", "pinned", (item,), 32)
+    monkeypatch.setitem(runtime.MODELS, spec.name, spec)
+    monkeypatch.setenv("BRINDLE_AIRGAP", "1")
+    calls = []
+    monkeypatch.setattr("urllib.request.urlopen", lambda *a, **kw: calls.append(a))
+
+    result = local_setup.download_model(spec.name)
+    assert not result and "air-gap" in result.reason
+    assert not calls
+    path = runtime._model_dir(spec) / item.name
+    path.write_bytes(b"valid")
+    assert runtime.ensure_model(spec.name) == path
+    assert not calls
+
+
 def test_unsupported_platform_skips_install(runtime_home, monkeypatch):
     monkeypatch.setattr("platform.machine", lambda: "x86_64")
     with pytest.raises(RuntimeError):

@@ -274,6 +274,8 @@ def test_llama_rejects_a_different_served_alias_without_replacing_the_server(tmp
 
 def test_llama_sends_the_request_after_the_model_finishes_loading(tmp_path, monkeypatch):
     monkeypatch.setenv("BRINDLE_HOME", str(tmp_path))
+    monkeypatch.setattr("brindle.procs.birth_of", lambda pid, **kw: "born")
+    serve.record_started(serve.llama_base_url().removesuffix("/v1"), 4242)
     calls = []
     backoffs = []
 
@@ -291,3 +293,17 @@ def test_llama_sends_the_request_after_the_model_finishes_loading(tmp_path, monk
     assert reply.text == "ready"
     assert calls == ["GET", "GET", "POST"]
     assert backoffs
+
+
+def test_unowned_llama_listener_never_receives_credentials_or_prompt(tmp_path, monkeypatch):
+    monkeypatch.setenv("BRINDLE_HOME", str(tmp_path))
+    monkeypatch.setattr("brindle.procs.birth_of", lambda pid, **kw: "not-recorded")
+    calls = []
+    monkeypatch.setattr(serve, "llama_key", lambda: "a" * 64)
+    monkeypatch.setattr(client, "_opener", lambda **kw: SimpleNamespace(
+        open=lambda request, **opts: calls.append(request)))
+    endpoint = client.Endpoint(serve.llama_base_url(), "tiny")
+
+    with pytest.raises(client.ClientError, match="unowned"):
+        Client(endpoint)._post({"prompt": "private prompt"})
+    assert calls == []
