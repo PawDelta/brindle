@@ -348,7 +348,8 @@ def reachable(server: Server, timeout: float = PROBE_SECONDS, *, require_model: 
 
     if require_model:
         if is_llama(server.host):
-            return _selected_llama_status(server.endpoint, timeout)[1] is True
+            return (llama_owned(server.host)
+                    and _selected_llama_status(server.endpoint, timeout)[1] is True)
         return runner.llama_status(server.endpoint, timeout)[1] is True
     ok, _ = runner.probe(server.endpoint, timeout=timeout)
     return ok
