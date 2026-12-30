@@ -174,6 +174,7 @@ def test_a_recovered_draft_keeps_the_library_history_and_numbers(db, session, li
         assert "The teammate's seventh." in app.get(f"/v1/plans/{pid}/versions/7").json()["markdown"]
 
 
+@pytest.mark.variant("the same author approving on another computer has no handoff event to signal new Library numbers")
 def test_a_version_approved_on_another_computer_is_listed_and_opens(db, session, library_plan):
     """Issue #858: this computer's 6, 5 hid the author's own 7 and 8, on a plan that never changed hands."""
     pid = approved_at_six(db, session[0])
@@ -311,6 +312,7 @@ def test_a_returned_plan_lists_the_versions_approved_while_it_was_away(db, retur
     assert local_numbers(db) == []
 
 
+@pytest.mark.variant("on return from a teammate a Library-only approval must open as archived and withdrawn numbers must stay unavailable")
 def test_a_version_only_the_library_has_opens_read_only(db, returned_plan):
     pid, reads = returned_plan.id, returned_plan.reads
     with TestClient(build_app(TOKEN), headers=AUTH) as app:

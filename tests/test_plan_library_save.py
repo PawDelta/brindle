@@ -174,7 +174,7 @@ def test_first_save_keeps_local_approval_number(db, session, library, direct_sha
 
 
 @pytest.mark.parametrize("upgraded", [
-    False,
+    pytest.param(False, marks=pytest.mark.variant("a Library still on the old protocol must allow offline private history after sharing")),
     pytest.param(True, marks=pytest.mark.variant("a share after upgrade must deliver the previously refused number")),
 ])
 def test_older_library_still_saves_without_local_approval_number(db, session, library, upgraded):
@@ -636,6 +636,7 @@ def test_a_cancelled_plan_whose_lost_create_landed_shares_that_document(db, sess
     assert shared_docs._saved(db, pid)["claimed_at"] is None
 
 
+@pytest.mark.variant("older direct shares have no save row, so deletion must prevent the first background upload")
 def test_deleting_a_share_from_before_private_saves_keeps_it_out_of_the_library(db, session, library):
     pid = new_plan(db, "v_00000000000a", "First")
     shared_docs.share(db, pid, {"kind": "group", "id": "t_1"}, now=NOW)
