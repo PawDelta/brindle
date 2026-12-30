@@ -442,6 +442,7 @@ def test_an_app_chat_brings_back_the_managed_server(tmp_path, monkeypatch):
     assert started.wait(5)
 
 
+@pytest.mark.variant("Regression: ollama serve was started on a saved or well-known port of another model server")
 def test_another_servers_port_is_never_handed_to_ollama(monkeypatch):
     from brindle.config import RepoConfig
 
