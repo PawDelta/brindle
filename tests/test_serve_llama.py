@@ -295,6 +295,7 @@ def test_llama_sends_the_request_after_the_model_finishes_loading(tmp_path, monk
     assert backoffs
 
 
+@pytest.mark.variant("A reserved listener without a matching recorded PID must not receive credentials or prompts")
 def test_unowned_llama_listener_never_receives_credentials_or_prompt(tmp_path, monkeypatch):
     monkeypatch.setenv("BRINDLE_HOME", str(tmp_path))
     monkeypatch.setattr("brindle.procs.birth_of", lambda pid, **kw: "not-recorded")
