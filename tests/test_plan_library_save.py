@@ -534,6 +534,7 @@ def test_a_version_shared_directly_is_not_resent_after_its_share_is_dropped(db, 
             c.execute("INSERT INTO plan_shares (plan_id, owner, claimed_at) VALUES (?, 'me', ?)", (pid, NOW))
         shared_docs.share(db, pid, scope, now=NOW + shared_docs.CLAIM_FOR + 1)
         assert doc["versions"] == [1]
+
     def section(text: str) -> list[dict]:
         return [{"id": "goal", "title": "Goal", "kind": "markdown", "markdown": text}]
 
