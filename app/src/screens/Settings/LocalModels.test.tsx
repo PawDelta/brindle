@@ -250,10 +250,14 @@ it("does not overwrite another window's model assignment with an older draft", a
   expect(sizes).toEqual(["heavy"]);
 });
 
-it("does not take a task another window gave away while a draft claimed it, though Settings reloaded since", async () => {
+it.each([
+  { change: "gave it to another model", had: [] as string[], now: { two: ["light"] } as Record<string, string[]>, then: null },
+  { change: "removed the model that had it, before another task was ticked", had: ["light"], now: {} as Record<string, string[]>, then: "medium" },
+])("refuses a draft's claim to a task once another window $change, though Settings reloaded since", async ({ had, now, then }) => {
   const url = "http://127.0.0.1:11434/v1";
   const store = createAppStore();
-  let models = ["one", "two"].map((model) => ({ base_url: url, model, profile: model, sizes: [] as string[], context_tokens: null }));
+  const saved = (model: string, sizes: string[]) => ({ base_url: url, model, profile: model, sizes, context_tokens: null });
+  let models = [saved("one", []), saved("two", had)];
   let reads = 0;
   const holders = (list: { profile: string; sizes: string[] }[], size: string) => list.filter((m) => m.sizes.includes(size)).map((m) => m.profile).join();
   const client = {
@@ -270,14 +274,16 @@ it("does not take a task another window gave away while a draft claimed it, thou
   fireEvent.click(await screen.findByRole("button", { name: "Manage" }));
   const light = () => screen.getAllByLabelText("light") as HTMLInputElement[];
   fireEvent.click(light()[0]);
-  models = models.map((m) => ({ ...m, sizes: m.model === "two" ? ["light"] : [] }));
+  models = [saved("one", []), ...Object.entries(now).map(([model, sizes]) => saved(model, sizes))];
+  const owner = holders(models, "light");
   const before = reads;
   act(() => store.dispatch({ type: "stream", message: { type: "event", id: 1, ts: 0, kind: "local_models.job", repo_root: null, root_id: null, agent_id: null, workspace_id: null, task_id: null, payload: { job: { id: "j", kind: "download", model: "example", state: "done", phase: "install" } } } }));
   await waitFor(() => expect(reads).toBeGreaterThan(before));
-  await waitFor(() => expect(light()[1].checked).toBe(true));
+  await waitFor(() => expect(light()[1].checked).toBe(owner === "two"));
+  if (then) fireEvent.click(screen.getAllByLabelText(then)[0]);
   fireEvent.click(screen.getAllByRole("button", { name: "Use" })[0]);
   expect(await screen.findByRole("alert")).toBeTruthy();
-  expect(holders(models, "light")).toBe("two");
+  expect(holders(models, "light")).toBe(owner);
   // Ticking it again, with the new owner on screen, is a choice to take it.
   await waitFor(() => expect(screen.getAllByRole("button", { name: "Use" })[0].hasAttribute("disabled")).toBe(false));
   fireEvent.click(light()[0]);

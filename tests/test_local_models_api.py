@@ -366,6 +366,9 @@ def test_a_model_is_removed_with_no_project_open(repo, db, monkeypatch):
     settings.write_text("{", encoding="utf-8")
     assert remove() == (409, "settings")        # unreadable: it may name the model
     settings.unlink()
+    # Another agent whose name only begins with this one's is no reference to it, here or in the person's own.
+    config.set_repo(repo, "routing_rules", {"heavy": {"always": f"{name}-backup"}})
+    config.set_user("agent_models", {"qa": {"heavy": [f"{name}-backup"]}})
     assert remove() == (409, "conflict")        # the plan's governance log can't be kept
     assert config.user_settings()["routing_rules"] == rules and local_models.saved_models()
     ent.features = {"audit"}

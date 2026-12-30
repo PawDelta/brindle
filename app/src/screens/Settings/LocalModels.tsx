@@ -263,24 +263,25 @@ function ServerRow({ client, server, saved, repo, reload, remote = false }: { cl
   </RuntimeRow>;
 }
 
+const TASKS = ["light", "medium", "heavy", "advanced"];
+
 function ExternalModel({ client, server, name, all, repo, busy, act, onTest }: { client: DaemonClient; server: LocalServerDTO; name: string; all: LocalSavedModelDTO[]; repo?: string; busy: boolean; act: (fn: () => Promise<unknown>) => Promise<void>; onTest: () => void }) {
   const saved = all.find((m) => m.base_url === server.base_url && m.model === name);
   const [context, setContext] = useState(saved?.context_tokens ? String(saved.context_tokens) : "");
   const [sizes, setSizes] = useState<string[]>(saved?.sizes ?? []);
   const base = useRef(saved);
-  // Who had each task when the draft began, or when that task was last ticked here: a later reload isn't the person's choice.
-  const others = all.filter((m) => m !== saved);
-  const seen = useRef(others);
+  // For each task, the models as they were when the draft began or that task was last ticked here:
+  // a later reload isn't the person's choice.
+  const seen = useRef(TASKS.map(() => all));
   const pick = (size: string, on: boolean) => {
-    const before = seen.current;
-    seen.current = others.map((m) => ({ ...m, sizes: ["light", "medium", "heavy", "advanced"].filter((s) => (s === size ? m : before.find((b) => b.profile === m.profile))?.sizes.includes(s)) }));
+    seen.current = seen.current.map((list, i) => TASKS[i] === size ? all : list);
     setSizes(on ? [...sizes, size] : sizes.filter((s) => s !== size));
   };
   useEffect(() => {
     if (busy) return;
     const original = base.current;
     if (context === (original?.context_tokens ? String(original.context_tokens) : "") && JSON.stringify([...sizes].sort()) === JSON.stringify([...(original?.sizes ?? [])].sort())) {
-      seen.current = all.filter((m) => m !== saved);
+      seen.current = TASKS.map(() => all);
       if (JSON.stringify(saved ?? null) === JSON.stringify(original ?? null)) return;
       setContext(saved?.context_tokens ? String(saved.context_tokens) : "");
       setSizes(saved?.sizes ?? []);
@@ -288,11 +289,14 @@ function ExternalModel({ client, server, name, all, repo, busy, act, onTest }: {
     }
   }, [all, saved, context, sizes, busy]);
   const save = () => act(async () => {
-    const expected = [...seen.current, ...(base.current ? [base.current] : [])];
+    const others = new Map<string, LocalSavedModelDTO>();
+    TASKS.forEach((size, i) => seen.current[i].filter((m) => m.sizes.includes(size) && (m.base_url !== server.base_url || m.model !== name))
+      .forEach((m) => others.set(m.profile, { ...m, sizes: [...(others.get(m.profile)?.sizes ?? []), size] })));
+    const expected = [...others.values(), ...(base.current ? [base.current] : [])];
     base.current = await client.saveLocalModel({ url: server.base_url, model: name, sizes, repo, confirmed: true, expected, ...(context ? { context_tokens: Number(context) } : {}) });
   });
   return <div className="flex flex-col gap-1 border-t border-line py-s1"><div className="flex flex-wrap items-center gap-s1"><span className="flex-1 text-sm">{name}</span><button className={quiet} disabled={busy} onClick={onTest}>Test tool calling</button>{saved && <button className={quiet} disabled={busy} onClick={() => void act(() => client.forgetLocalModel(saved.profile, repo))}>Remove</button>}</div>
-    <div className="flex flex-wrap items-center gap-s1 text-xs text-ink-2"><label>Context size <input className={`${field} w-24`} type="number" min="1" value={context} onChange={(e) => setContext(e.target.value)} /></label><span>Tasks:</span>{["light", "medium", "heavy", "advanced"].map((size) => <label key={size} className="flex items-center gap-1"><input type="checkbox" checked={sizes.includes(size)} onChange={(e) => pick(size, e.target.checked)} />{size}</label>)}<button className={button} disabled={busy || (saved?.context_tokens != null && !context)} onClick={() => void save()}>Use</button>{saved?.context_tokens != null && !context && <span>Enter a context size to save this model.</span>}</div>
+    <div className="flex flex-wrap items-center gap-s1 text-xs text-ink-2"><label>Context size <input className={`${field} w-24`} type="number" min="1" value={context} onChange={(e) => setContext(e.target.value)} /></label><span>Tasks:</span>{TASKS.map((size) => <label key={size} className="flex items-center gap-1"><input type="checkbox" checked={sizes.includes(size)} onChange={(e) => pick(size, e.target.checked)} />{size}</label>)}<button className={button} disabled={busy || (saved?.context_tokens != null && !context)} onClick={() => void save()}>Use</button>{saved?.context_tokens != null && !context && <span>Enter a context size to save this model.</span>}</div>
   </div>;
 }
 
