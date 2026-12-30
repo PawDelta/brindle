@@ -832,6 +832,7 @@ def items(db: DB, repo_root: str | None, panes: dict[str, bool] | None = None,
                        or i.waiting_approval is None or i.waiting_approval.needs != "revision"]
         visual_items, visual_questions = _visual_items(db, repo_root, waiting_plans)
     all_items = (out + _merge_failure_items(db, repo_root, panes) + _job_items(db, repo_root) + _idle_items(db, repo_root)
+                 + _local_model_items(db)
                  + _doc_items(db, repo_root, shown) + review_items
                  # One card per provider limit: sessions to switch and workers'
                  # handovers (brindle.handover) on it alike.
@@ -1421,6 +1422,18 @@ def _idle_items(db: DB, repo_root: str | None) -> list[InboxItemDTO]:
         out.append(InboxItemDTO(kind="idle_stopped", reason="stopped while idle; `brindle continue` resumes it",
                                 detail=detail, agent_id=a.id, workspace_id=ws.id, root_id=a.id))
     return out
+
+
+def _local_model_items(db: DB) -> list[InboxItemDTO]:
+    """A large local model left running (brindle.native.serve.long_running):
+    one row per server run. The words never change, so it is announced once."""
+    from brindle.native import serve
+
+    return [InboxItemDTO(
+        kind="local_model_running", reason="Local model still running", request_id=occurrence,
+        detail=f"{model} has been running for hours and holds about {memory / 1024**3:.0f} GB of memory. "
+               "If you're done with it, stop it in Settings › Workers & providers.")
+        for occurrence, model, memory in serve.long_running(db)]
 
 
 def _waiting_approval_items(db: DB, repo_root: str | None, owner: str | None, *,

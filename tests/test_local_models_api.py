@@ -783,6 +783,12 @@ def test_a_chat_routed_to_a_model_holds_it_and_unknown_use_stops_nothing(repo, d
         with monkeypatch.context() as broken:
             broken.setattr(target, name, fails)
             assert agents_on() is None and refused(local_models.stop_model, db, model) == "unreadable"
+    settings = repo / ".brindle" / "config.json"
+    settings.parent.mkdir(exist_ok=True)
+    good = settings.read_text() if settings.exists() else "{}"
+    settings.write_text("{")                # listing profiles shrugs this off; use must not
+    assert agents_on() is None and serve.stop_unused(db) == []
+    settings.write_text(good)
     monkeypatch.setattr(serve, "local_servers", unreadable)
     assert serve.stop_unused(db) == []
     assert stopped == [] and serve.started_servers()

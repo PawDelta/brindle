@@ -382,6 +382,7 @@ function aboutOf(row: Row, ctx: QueueContext): ReactNode[] {
     case "org_notice":
       return row.items.length > 1 ? row.items.map((i) => <>{i.reason}{i.from_name && <span data-notice-sender> · {i.from_name}</span>}</>) : [<>From <b>your {item.detail || "admin"}</b></>, item.from_name && <span data-notice-sender>{item.from_name}</span>];
     case "provider_update":
+    case "local_model_running":
       return [item.detail];
     case "media_digest":
     case "media_hosting_interest":

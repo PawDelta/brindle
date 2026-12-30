@@ -4129,9 +4129,9 @@ def pause(db: DB, root_id: str, *, stop_procs: bool = True,
     agents paused.
     Without ``stop_procs``, processes Claude Code's daemon hosts are left for
     a detached cull (see brindle.cull), which stops those of paused agents,
-    rather than waiting here for them to exit. The Ollama server brindle
-    started is stopped too once no other running session uses it (see
-    brindle.native.serve.stop_unused); ``stop_local_models=False`` when
+    rather than waiting here for them to exit. A local model server brindle
+    started is stopped too when this pause leaves it with no running session
+    (see brindle.native.serve.stop_unused); ``stop_local_models=False`` when
     another session is about to start and would only start it again.
 
     Records every status first and closes windows last: this can run inside
@@ -4147,6 +4147,7 @@ def pause(db: DB, root_id: str, *, stop_procs: bool = True,
     left to the next cull, which stops paused agents' processes."""
     owners = pane_owners(db)    # first: a tmux server that doesn't answer stops the pause before anything changes
     _exit_step("pause.owners")
+    held = _held_local_models(db)
     closing = _record_pause(db, root_id)
     windows = closing.windows(db, owners)
     last, taken = _closed_last(closing, windows)
@@ -4199,7 +4200,7 @@ def pause(db: DB, root_id: str, *, stop_procs: bool = True,
         if closing.closes(session, tmux.windows(session)):
             tmux.kill_session(session)
     if stop_local_models:
-        _stop_local_models(db)
+        _stop_local_models(db, held)
     _paused(db, closing)
     _exit_step("pause.noted")
     if last:
@@ -4374,11 +4375,22 @@ def close_paused(db: DB, closings: list[Closing]) -> None:
         _paused(db, c, keys.get(c.repo_root) if c.repo_root else None)
 
 
-def _stop_local_models(db: DB) -> None:
+def _held_local_models(db: DB) -> set[str]:
     from brindle.native import serve
 
     try:
-        lines = serve.stop_unused(db)
+        return serve.held_hosts(db)
+    except Exception:  # noqa: BLE001 -- unknown: the pause frees nothing
+        return set()
+
+
+def _stop_local_models(db: DB, held: set[str] | None = None) -> None:
+    """Free what the pause left unused: of ``held``, the servers in use before it;
+    None (the app quitting, every session with it): any."""
+    from brindle.native import serve
+
+    try:
+        lines = serve.stop_unused(db, only=held)
         if lines:
             with open(serve.log_path(), "a", encoding="utf-8") as f:
                 f.writelines(f"== brindle: {line}\n" for line in lines)
