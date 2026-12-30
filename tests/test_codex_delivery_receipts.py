@@ -60,6 +60,7 @@ def _person_empties(pane):  # noqa: F811
     pane.draft, pane.typed_at = "", pane.typed_at + 300
 
 
+@pytest.mark.variant("the reported bug, through send_message: its sender must not be told it was delivered")
 def test_a_peer_message_left_in_the_composer_is_not_delivered(db, pane, monkeypatch):  # noqa: F811
     monkeypatch.setattr(agents, "is_alive", lambda *a, **k: True)
     boss = db.get_agent("c1")
@@ -77,7 +78,7 @@ def test_a_peer_message_left_in_the_composer_is_not_delivered(db, pane, monkeypa
 
 
 @pytest.mark.parametrize("status", [
-    "idle",
+    pytest.param("idle", marks=pytest.mark.variant("a second message with the same words waits for its own turn")),
     pytest.param("processing", marks=pytest.mark.variant("a mid-turn send Codex queued is accepted too")),
 ])
 def test_a_message_codex_takes_is_delivered_once_and_the_queue_goes_on(db, pane, rollout, status):  # noqa: F811
@@ -91,7 +92,8 @@ def test_a_message_codex_takes_is_delivered_once_and_the_queue_goes_on(db, pane,
 
 
 @pytest.mark.parametrize("how, delivered", [
-    pytest.param("sent", True, id="sent"),
+    pytest.param("sent", True, id="sent", marks=pytest.mark.variant(
+        "the person's own Return is a delivery once Codex has recorded it")),
     pytest.param("sent with a reply", True, id="sent-with-a-reply", marks=pytest.mark.variant(
         "the person's words typed onto it went in with the message")),
     pytest.param("sent, unrecorded", False, id="unrecorded", marks=pytest.mark.variant(
@@ -117,7 +119,8 @@ def test_a_stuck_message_the_person_sends_or_clears_is_never_typed_again(db, pan
 
 
 @pytest.mark.parametrize("said, ago", [
-    pytest.param(LEAD + "next step", 60.0, id="repeated"),
+    pytest.param(LEAD + "next step", 60.0, id="repeated", marks=pytest.mark.variant(
+        "the same words, taken in before this message was typed")),
     pytest.param("Is the next step clear?", 0.0, id="similar", marks=pytest.mark.variant(
         "a new input that only shares the message's words is another message")),
     pytest.param(LEAD + "next step, then stop", 0.0, id="longer", marks=pytest.mark.variant(
@@ -149,7 +152,8 @@ def test_another_turns_input_never_settles_a_message(db, pane, rollout, said, ag
     pytest.param(False, id="no-notify", marks=pytest.mark.variant("the notify must make no difference")),
 ])
 @pytest.mark.parametrize("written, recorded, typed_again", [
-    pytest.param("lead", False, True, id="lead"),
+    pytest.param("lead", False, True, id="lead", marks=pytest.mark.variant(
+        "its body never written, the message can't have gone in and must not be lost")),
     pytest.param("body", False, False, id="body", marks=pytest.mark.variant(
         "the whole message was there to send, and nothing says whether it was")),
     pytest.param("body", True, True, id="body-recorded", marks=pytest.mark.variant(
