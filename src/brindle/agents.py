@@ -5891,6 +5891,13 @@ def screen_status(db: DB, agent: Agent, samples: int = 2, gap: float = 0.7, *, d
             db.set_status(agent.id, "waiting", only_if=agent.status)
             return "waiting"
         state = "busy" if prompt_answer.pane_busy(screen) else provider.screen_state(screen)
+        if state == "waiting" and provider.styled_input_ready:
+            # Only the colours may show that a composer is back below an answered prompt.
+            try:
+                state = provider.screen_state(tmux.capture(agent.tmux_window, lines=40, escapes=True,
+                                                           server=server_of(agent)))
+            except tmux.TmuxError:
+                return None
         if agent.status == "idle" and state == "busy" and not provider.busy_in_footer(screen):
             state = None
         seen.add(state)
@@ -6183,16 +6190,34 @@ def _paste_message(db: DB, agent: Agent, text: str, lead: str | None,
     def owned():
         # Not if a hook has said the person sent the composer (acknowledged)
         # or a turn began from it since: Enter, or more text, is never brindle's then.
+        # Nor once its message is gone: a notice read meanwhile is obsolete.
         saved = db.mark(agent.id, "pane-delivery")
         if saved is None:
             return not recorded[0]
         mark = json.loads(saved)
         return (mark.get("message_id") == message_id and mark.get("stage") != "submitted"
-                and not mark.get("turn_started"))
+                and not mark.get("turn_started") and db.pane_delivery_holds(agent.id))
 
     def progress(stage):
         state["stage"] = stage
         record()
+
+    def first_write():
+        # Noted before it: a process that ends between typing the lead and
+        # recording it leaves text only this says is brindle's. Not where the
+        # composer can't be read back, as nothing could ever finish it there.
+        read = _composer_screen(agent)
+        if read is None or read[0].composer_text(read[1]) is None:
+            return None
+        record(writing=True)
+
+        def unwritten():
+            try:
+                record(writing=False)
+            except _PasteBlocked:
+                pass   # its mark is gone already
+
+        return unwritten
 
     recorded = [resume is not None]
     baseline = [_INPUT_UNREAD]
@@ -6204,8 +6229,15 @@ def _paste_message(db: DB, agent: Agent, text: str, lead: str | None,
     options = {"progress": progress, "resume": resume} if message_id is not None else {}
     if before_write is not None:
         options["before_write"] = before_write
-    tmux.paste(agent.tmux_window, text, lead=lead, server=server,
-               authorize=authorize, **options)
+    elif message_id is not None and resume is None:
+        options["before_write"] = first_write
+    try:
+        tmux.paste(agent.tmux_window, text, lead=lead, server=server,
+                   authorize=authorize, **options)
+    except _PasteBlocked:
+        if message_id is not None and db.get_message(agent.id, message_id) is None:
+            _erase_retired(db, agent, state, drawing=True)
+        raise
     if message_id is not None and resume is None:
         db.mark_delivered(message_id)
         db.set_mark(agent.id, "pane-delivery", None)
@@ -6215,7 +6247,8 @@ def _partial_composer(agent: Agent, state: dict, stage: str) -> bool:
     """Match the complete known draft, never a substring or transcript echo.
 
     An unsupported, collapsed or changed composer is left to the person.
-    Capturing joined lines preserves text across terminal-width wrapping.
+    Capturing joined lines preserves text across terminal-width wrapping;
+    a CLI's own wrapping is ``_as_drawn``'s.
     """
     provider = get_provider(agent.provider)
     screen = tmux.capture(agent.tmux_window, lines=200, escapes=True, server=server_of(agent))
@@ -6225,7 +6258,13 @@ def _partial_composer(agent: Agent, state: dict, stage: str) -> bool:
     expected = (state["lead"].replace("\n", " ") + " ") if state["lead"] else ""
     if stage == "body":
         expected += state["body"]
-    return draft == expected.rstrip()
+    return draft is not None and _as_drawn(provider, draft) == _as_drawn(provider, expected.rstrip())
+
+
+def _as_drawn(provider: Provider, text: str) -> str:
+    """``text`` as a composer's draft is compared: without its whitespace for
+    a CLI that wraps drafts itself, whose rows can't be told from the text's."""
+    return "".join(text.split()) if provider.wraps_draft else text
 
 
 # How long a CLI may take to draw the lead brindle has just typed: agy shows
@@ -6244,9 +6283,59 @@ def _lead_drawn(agent: Agent, state: dict) -> bool:
     while not _partial_composer(agent, state, "lead"):
         screen = tmux.capture(agent.tmux_window, lines=200, escapes=True, server=server_of(agent))
         draft = provider.composer_text(screen)
-        drawing = provider.paste_blocked(screen, True) is None or (draft is not None and lead.startswith(draft))
+        drawing = provider.paste_blocked(screen, True) is None or (
+            draft is not None and _as_drawn(provider, lead).startswith(_as_drawn(provider, draft)))
         if not drawing or time.monotonic() >= end:
             return False
+    return True
+
+
+def _erase_retired(db: DB, agent: Agent, state: dict, *, drawing: bool = False) -> bool:
+    """Finish a delivery whose message is gone (a notice read while brindle
+    was typing it: db.read_held). In Codex its text is still in the composer,
+    where it would hold back every later message: taken out, never submitted,
+    and only while the composer holds exactly that and no key was pressed
+    lately. Text the person added makes it theirs, and the mark stays until
+    they send or clear it. Returns whether the mark was retired, so that the
+    queue can go on. ``drawing``: the lead was typed only a moment ago."""
+    from brindle import identity_lock
+
+    provider = get_provider(agent.provider)
+    key, lead, stage = provider.erase_line_key, state.get("lead"), state.get("stage")
+    where = (state.get("pane"), state.get("server"), state.get("provider"))
+
+    def left() -> bool:
+        """Whether the composer may still hold it (or can't be read past a dialog)."""
+        screen = tmux.capture(agent.tmux_window, lines=200, escapes=True, server=server_of(agent))
+        if provider.paste_blocked(screen, True) is None:
+            return False
+        draft = provider.composer_text(screen)
+        return draft is None or _as_drawn(provider, draft).startswith(_as_drawn(provider, lead))
+
+    def authorize() -> None:
+        fresh = get(db, agent.id)
+        identity_lock.ensure(fresh)
+        if ((fresh.tmux_window, server_of(fresh), fresh.provider) != where or not _pane_reachable(db, fresh)
+                or not (_partial_composer(fresh, state, "lead")
+                        or ("\n" not in state["body"] and _partial_composer(fresh, state, "body")))
+                or _typed_lately(fresh, since=baseline)):
+            raise _PasteBlocked
+
+    if (key and lead and stage != "submitted" and (stage or state.get("writing"))
+            and (agent.tmux_window, server_of(agent), agent.provider) == where):
+        try:
+            baseline = _pane_input(agent)
+            if drawing and stage != "body":
+                _lead_drawn(agent, state)
+            if left():
+                tmux.send_keys(agent.tmux_window, key, server=server_of(agent), authorize=authorize)
+                end = time.monotonic() + LEAD_DRAWN_WITHIN
+                while left():
+                    if time.monotonic() >= end:
+                        return False
+        except (_PasteBlocked, AgentError, tmux.TmuxError):
+            return False   # looked at again by the next flush
+    db.set_mark(agent.id, "pane-delivery", None)
     return True
 
 
@@ -6274,8 +6363,7 @@ def _resume_pane_delivery(db: DB, agent: Agent, saved: str) -> bool:
     row = db.conn.execute("SELECT * FROM inbox WHERE id=? AND agent_id=?",
                           (state["message_id"], agent.id)).fetchone()
     if row is None:
-        db.set_mark(agent.id, "pane-delivery", None)
-        return False
+        return _erase_retired(db, agent, state) and _flush_messages(db, agent.id)
     if state["stage"] != "submitted" and _remote_to_shell(agent, row["sender_id"]):
         db.retain_unresolved(row["id"], agent.id)
         return False
@@ -6296,7 +6384,9 @@ def _resume_pane_delivery(db: DB, agent: Agent, saved: str) -> bool:
         return False  # another session's pane by now: neither its composer nor its keys are this delivery's
     if state["stage"] != "submitted":
         stage = "body" if _partial_composer(agent, state, "body") else "lead"
-        if stage == "lead" and (state["stage"] != "lead" or not _partial_composer(agent, state, "lead")):
+        # No stage recorded either: whoever typed the lead ended before saying so.
+        led = state["stage"] == "lead" or (state["stage"] is None and state["lead"])
+        if stage == "lead" and not (led and _partial_composer(agent, state, "lead")):
             if not _composer_settled(agent):
                 return False  # the person's text and this delivery's are still there: theirs to send or clear
             if state["stage"] != "lead":
@@ -6668,7 +6758,8 @@ def _flush_midturn(db: DB, agent_id: str, any_mode: bool = False) -> bool:
             or not get_provider(agent.provider).types_midturn):
         return False
     try:
-        screen = tmux.capture(agent.tmux_window, lines=40, server=server_of(agent))
+        screen = tmux.capture(agent.tmux_window, lines=40, server=server_of(agent),
+                              escapes=get_provider(agent.provider).styled_input_ready)
     except tmux.TmuxError:
         return False
     if get_provider(agent.provider).screen_state(screen) == "waiting" or _paste_blocked(agent):

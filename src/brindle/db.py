@@ -5882,13 +5882,20 @@ class DB:
         return _deliveries_in_flight(self.conn, agent_id)
 
     @staticmethod
-    def _drop_unwritten_pane_mark(c: sqlite3.Connection, agent_id: str, message_id: int) -> None:
+    def _pane_written(state: dict) -> bool:
+        """Whether a pane delivery's mark says something of it may be in the
+        composer: a recorded stage, or a first write begun whose outcome was
+        never recorded ("writing", set just before it: agents._paste_message)."""
+        return state.get("stage") is not None or bool(state.get("writing"))
+
+    @classmethod
+    def _drop_unwritten_pane_mark(cls, c: sqlite3.Connection, agent_id: str, message_id: int) -> None:
         """A claim given up before its first write has nothing left to resume."""
         row = c.execute("SELECT value FROM agent_marks WHERE agent_id=? AND kind='pane-delivery'",
                         (agent_id,)).fetchone()
         if row is not None:
             state = json.loads(row["value"])
-            if state.get("message_id") == message_id and state.get("stage") is None:
+            if state.get("message_id") == message_id and not cls._pane_written(state):
                 c.execute("DELETE FROM agent_marks WHERE agent_id=? AND kind='pane-delivery'", (agent_id,))
 
     @classmethod
@@ -6205,7 +6212,14 @@ class DB:
             if _pane_delivery_message(c, agent_id) is None:
                 # Its message is gone (a notice just dropped, typed as far as
                 # its lead): nothing is left to resume, and the queue moves on.
-                c.execute("DELETE FROM agent_marks WHERE agent_id=? AND kind='pane-delivery'", (agent_id,))
+                # In Codex what was typed is still in the composer, and only the
+                # mark says it is brindle's to take out (agents._erase_retired).
+                # Without its message the mark holds nothing back meanwhile.
+                saved = c.execute("SELECT value FROM agent_marks WHERE agent_id=? AND kind='pane-delivery'",
+                                  (agent_id,)).fetchone()
+                state = json.loads(saved["value"]) if saved else {}
+                if state.get("provider") != "codex" or not self._pane_written(state):
+                    c.execute("DELETE FROM agent_marks WHERE agent_id=? AND kind='pane-delivery'", (agent_id,))
             return [_load(Message, r) for r in rows]
 
     def message_delivered(self, message_id: int) -> bool:
