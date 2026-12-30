@@ -178,7 +178,13 @@ export function PlanAsBuilt({ plan, client, busy, actionsHost, run }: PlanAsBuil
 
   // Nothing is approved or sent back before its changes are on screen.
   const unread = !read?.changes;
-  const actions = wanted && !read?.failed && (
+  // A failed read takes the actions' place, so its Try again is wherever they are.
+  const actions = wanted && (read?.failed ? (
+    <div role="alert" className="flex min-w-0 flex-wrap items-center justify-end gap-2 text-fail">
+      <p className="m-0">{read.failed}</p>
+      <button type="button" className={`${button} text-xs`} data-testid="plan-as-built-reread" onClick={() => setTries((n) => n + 1)}>Try again</button>
+    </div>
+  ) : (
     <div className="flex min-w-0 flex-wrap items-center justify-end gap-2">
       <input type="text" className={`${field} w-[220px] min-w-0`} aria-label="What to write differently" placeholder="What to write differently" disabled={unread}
         data-testid="plan-as-built-note" value={note} onChange={(e) => setRewrite({ rev: rev!, text: e.target.value })} />
@@ -191,7 +197,7 @@ export function PlanAsBuilt({ plan, client, busy, actionsHost, run }: PlanAsBuil
         Approve as the current plan
       </LoadingButton>
     </div>
-  );
+  ));
 
   return (
     <section aria-label="Check the plan against the code" className="grid min-w-0 gap-2 font-sans text-[12.5px] leading-normal text-ink-2 [overflow-wrap:anywhere]"
@@ -225,12 +231,6 @@ export function PlanAsBuilt({ plan, client, busy, actionsHost, run }: PlanAsBuil
       )}
       {state === "proposed" && compared?.commit_sha && <p className="m-0">Checked against commit <code>{compared.commit_sha.slice(0, 7)}</code>.</p>}
       {wanted && !read && <p role="status" className="m-0 text-ink-3">Reading the changes…</p>}
-      {read?.failed && (
-        <div role="alert" className="grid justify-items-start gap-1 text-fail">
-          <p className="m-0">{read.failed}</p>
-          <button type="button" className={`${button} text-xs`} data-testid="plan-as-built-reread" onClick={() => setTries((n) => n + 1)}>Try again</button>
-        </div>
-      )}
       {read?.changes && (
         <div data-testid="plan-as-built-changes" data-rev={rev}>
           <DocHistoryComparison key={read.changes.revision.rev} comparison={read.changes} preview />

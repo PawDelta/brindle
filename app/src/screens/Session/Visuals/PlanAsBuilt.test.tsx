@@ -139,10 +139,12 @@ describe("simpler flow", () => {
       expect(returned).toBe(true);
     };
     await checkBack();
+    // A failed read is said in the bar, with its Try again, not up in the page where it can be scrolled away.
     await act(async () => read.fail(new Error("unavailable")));
-    expect(buttons()).toEqual(back);
+    expect(footer.queryByRole("alert")).not.toBeNull();
+    expect(approve()).toBeNull();
     await checkBack();
-    await press(screen.getByTestId("plan-as-built-reread"));
+    await press(footer.getByTestId("plan-as-built-reread"));
     expect(approve()?.disabled).toBe(true);
     await checkBack();
     const loading = buttons();
