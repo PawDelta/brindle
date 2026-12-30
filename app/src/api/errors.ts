@@ -45,6 +45,8 @@ export class DaemonError extends Error {
   /* Set on a plan ownership 409 "release_running" whose earlier release or assign can't be told to have
      ended: its record's token, which a press sends back (`take_over`) to take that record over. */
   takeOver?: string;
+  /* Set on a Library refusal that a sign-in may lift (signed out, or one to renew): it says nothing of the document. */
+  signIn?: boolean;
   /* Set on a plan ownership 409 "conflict" whose request named an owner who no longer has the plan: its block now. */
   ownership?: PlanOwnershipDTO;
   /* Set on a Team chat 409 "conflict" (a rename or links that lost to another member's change): the
