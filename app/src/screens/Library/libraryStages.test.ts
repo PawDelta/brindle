@@ -192,6 +192,25 @@ it("shows the active approval number and keeps earlier versions archived, newest
   });
 });
 
+it("a teammate building the author's plan keeps local-only archives alongside Library versions", () => {
+  const ownership = owned("claimed");
+  ownership.build.by = { id: "u_builder", name: "Lee" };
+  const record: DesignRecord = { design: { ownership, latest_version: 4, versions: [
+    { version: 2, rev: 3, state: "archived" }, { version: 4, rev: 6, state: "approved" },
+  ] } };
+  const doc = { ...ofPlan("p", "v_p", 1), latest_version: 4,
+    local_versions: [{ version: 4, rev: 6 }, { version: 2, rev: 3 }, { version: 1, rev: 1 }] };
+  expect(versionLine(doc, record).archived.map(v => v.version)).toEqual([2, 1]);
+  // The list predates the Library's new approval.
+  expect(versionLine({ ...doc, local_versions: doc.local_versions.slice(1) }, record))
+    .toMatchObject({ latest: 4, archived: [{ version: 2, rev: 3 }] });
+  // Matching numbers alone don't establish that this is the same history.
+  const stale = doc.local_versions.map(v => v.version === 2 ? { ...v, rev: 2 } : v);
+  expect(versionLine({ ...doc, local_versions: stale }, record).archived).toEqual([
+    { version: 2, rev: 3, state: "archived" },
+  ]);
+});
+
 it("the sidebar groups folders by the repo each was made for, newest first, and folders of an unknown repo by their scope", () => {
   const groups = [
     { scope: ME, folders: [{ id: "rel", name: "Releases", visibility: "private", repo: "/src/brindle" }, { id: "fld_default", name: "Designs", visibility: "private", repo: null }] },

@@ -103,17 +103,31 @@ export function versionLine(doc: AnalysisDoc, record?: DesignRecord | null): Ver
   const listed = listNumber !== undefined && !withdrawn.has(listNumber) ? listNumber : undefined;
   const latest = shown ?? listed ?? null;
   const newerPending = shown !== undefined && listed !== undefined && listed > shown;
-  const archived = versions
-    .filter((v) => latest !== null && v.version < latest && v.state !== "withdrawn")
-    .sort((a, b) => b.version - a.version);
   const ownership = record?.design?.ownership;
-  const holder = ownership?.build?.by?.id ?? ownership?.owner?.id;
-  const heldByOther = !!(ownership?.author?.id && holder && holder !== ownership.author.id);
-  if (doc.local_versions?.length && !(heldByOther && latest !== null)) {
+  const author = ownership?.author?.id;
+  const owner = ownership?.owner?.id;
+  const builder = ownership?.build?.by?.id;
+  const handedOff = author && owner && owner !== author;
+  const builtByOther = author && builder && builder !== author;
+  if (doc.local_versions?.length && (latest === null || (!handedOff && !builtByOther))) {
     const [current, ...earlier] = doc.local_versions;
     return { latest: current.version, newerPending: false, archived: earlier.map(v => ({ ...v, state: "archived" })) };
   }
-  return { latest, newerPending, archived };
+  const archived = versions.filter(v => latest !== null && v.version < latest && v.state !== "withdrawn");
+  // A build claim alone leaves the author's local-only archives readable. The daemon's
+  // merged list can predate this detail, so require the same Library numbers and revisions.
+  if (builtByOther && !handedOff && latest !== null && !newerPending && doc.local_versions?.[0]?.version === latest) {
+    const merged = new Map(doc.local_versions.map(v => [v.version, v.rev]));
+    const matches = versions.every(v => v.state === "withdrawn"
+      ? !merged.has(v.version) : merged.get(v.version) === v.rev);
+    if (matches && versions.some(v => v.version === latest)) {
+      const revisions = new Set(versions.map(v => v.rev));
+      for (const v of doc.local_versions) {
+        if (v.version < latest && !revisions.has(v.rev)) archived.push({ ...v, state: "archived" });
+      }
+    }
+  }
+  return { latest, newerPending, archived: archived.sort((a, b) => b.version - a.version) };
 }
 
 /* The plan's documents collapsed to one, the one at its latest version (the newest when tied); a
