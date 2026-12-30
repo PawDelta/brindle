@@ -374,6 +374,7 @@ def test_large_pr_test_inventory_fits_the_codex_launch(repo, review, tmp_path, m
     assert review("approve", head=head).approved
 
 
+@pytest.mark.variant("A successful review with retained probes must allow another review of the same commits")
 def test_review_scratch_probe_leaves_pinned_checkout_pristine(db, repo, review, monkeypatch, capsys):
     fake_spawn = agents.spawn
     probes = []
