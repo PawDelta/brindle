@@ -247,7 +247,13 @@ Your choices are never overridden. To keep a choice fixed:
 ## Review a whole pull request
 
 Type `/pr-review` in supervisor chat to ask for findings without changing
-or publishing anything. From a terminal in the repository, use
+or publishing anything. For a companion repository attached to the session,
+include its alias in the request. The supervisor uses `review_pr(repo="alias")`
+to review the committed HEAD in the session's worktree for that repository,
+including commits you have yet to push. Wait for the verdict after Brindle
+acknowledges the request.
+
+From a terminal outside the agent sandbox, use
 `brindle review pr` for the current branch, `brindle review pr --base origin/main`
 to choose the target, or `brindle review pr 123` to inspect a published PR.
 Commit local edits first so the review includes them.
