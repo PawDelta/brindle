@@ -1717,6 +1717,8 @@ CREATE TABLE IF NOT EXISTS plan_library_saves (
     plan_id TEXT PRIMARY KEY REFERENCES plans(id) ON DELETE CASCADE,
     owner TEXT NOT NULL,           -- the account whose Library holds the document
     local_rev INTEGER,             -- the plan revision the document holds; NULL: none yet
+    local_version INTEGER,         -- approval number saved with local_rev; NULL for a draft
+    accepted_version INTEGER,      -- number confirmed by the Library, unknown on older servers
     remote_rev INTEGER,            -- the Library revision holding it; NULL: unknown (read the head)
     claimed_at REAL,               -- a save under way; one older than CLAIM_FOR is presumed dead
     refused_at REAL                -- the Library refused the last save: the pass waits before the next
@@ -3723,6 +3725,20 @@ class DB:
         if "tip" not in {r[1] for r in self.conn.execute("PRAGMA table_info(retained_plan_refs)")}:
             self.conn.execute("ALTER TABLE retained_plan_refs ADD COLUMN tip TEXT")
         self.migrate_reviewed_drafts()     # after the versions it gives frozen plans
+        save_cols = {r["name"] for r in self.conn.execute("PRAGMA table_info(plan_library_saves)")}
+        if not {"local_version", "accepted_version"} <= save_cols:
+            # Preserve settled saves on upgrade. A draft frozen later will still be owed.
+            with self.tx() as c:
+                save_cols = {r["name"] for r in c.execute("PRAGMA table_info(plan_library_saves)")}
+                if "accepted_version" not in save_cols:
+                    c.execute("ALTER TABLE plan_library_saves ADD COLUMN accepted_version INTEGER")
+                if "local_version" not in save_cols:
+                    c.execute("ALTER TABLE plan_library_saves ADD COLUMN local_version INTEGER")
+                    c.execute(
+                        "UPDATE plan_library_saves SET local_version=("
+                        "SELECT MAX(version) FROM plan_versions v"
+                        " WHERE v.plan_id=plan_library_saves.plan_id AND v.rev=plan_library_saves.local_rev)"
+                    )
         if "reviewers_at_draft" not in {r["name"] for r in self.conn.execute("PRAGMA table_info(plan_shares)")}:
             self.conn.execute("ALTER TABLE plan_shares ADD COLUMN reviewers_at_draft TEXT")
         if "supervisor_peer" not in {r["name"] for r in self.conn.execute("PRAGMA table_info(plan_drafts)")}:

@@ -150,12 +150,16 @@ def test_migration_gives_existing_plans_their_versions(tmp_path):
         c.execute("ALTER TABLE plans DROP COLUMN library_doc_id")
         c.execute("ALTER TABLE plan_revisions DROP COLUMN discarded_at")
         c.execute("ALTER TABLE plan_shares DROP COLUMN reviewers_wanted")
+        c.execute("ALTER TABLE plan_library_saves DROP COLUMN local_version")
+        c.execute("ALTER TABLE plan_library_saves DROP COLUMN accepted_version")
         add = ("INSERT INTO plans (id, root_id, rev, markdown, decisions, split, state, decision, created_at,"
                " updated_at) VALUES (?, 'boss', ?, '', '[]', '[]', ?, ?, 1, 9)")
         c.execute(add, ("built", 3, "approved", json.dumps({"rev": 3, "at": 5})))
         c.execute(add, ("frozen", 4, "open", None))
         c.execute(add, ("writing", 1, "open", None))
         c.execute(add, ("reviewed", 2, "open", None))
+        c.execute("INSERT INTO plan_library_saves (plan_id, owner, local_rev, remote_rev)"
+                  " VALUES ('built', 'me', 3, 1), ('writing', 'me', 1, 1)")
         # The frozen plan's local r4 is the Library's r2.
         c.execute("INSERT INTO plan_shares (plan_id, doc_id, owner, remote_rev, local_rev, review)"
                   " VALUES ('frozen', 'doc1', 'me', 2, 4, ?)", (json.dumps({"draft": {"frozen": 2}}),))
@@ -174,6 +178,8 @@ def test_migration_gives_existing_plans_their_versions(tmp_path):
     assert versions("built") == [(1, 3, "building", 5, 5, None)]
     assert versions("frozen") == [(1, 4, "asking", 9, None, 2)]
     assert versions("writing") == []
+    assert dict(db.conn.execute("SELECT plan_id, local_version FROM plan_library_saves")) == {
+        "built": 1, "writing": None}
     assert versions("reviewed") == [(1, 2, "asking", 9, None, 1)]     # its pending sign-offs still count
     assert db.conn.execute("SELECT library_doc_id FROM plans WHERE id='frozen'").fetchone()[0] == "doc1"
     db.conn.close()
