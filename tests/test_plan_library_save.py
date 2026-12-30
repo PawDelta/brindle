@@ -150,6 +150,7 @@ def test_first_save_keeps_local_approval_number(db, session, library, direct_sha
         assert doc["versions"] == [10, 11]
 
 
+@pytest.mark.variant("Rejected numbers must leave decision sections intact and never trigger a withdrawal.")
 def test_older_library_still_saves_without_local_approval_number(db, session, library):
     library.legacy = True
     pid = new_plan(db, "v_00000000000a", "Draft")
