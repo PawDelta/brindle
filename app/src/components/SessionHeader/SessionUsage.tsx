@@ -3,10 +3,9 @@
    and Agents use. Quiet while there is room; near a limit it names the window that is filling, and at a
    limit says so in red. A second provider joins it only when that one is running low or at its limit.
    Hover or focus keeps the full plan details available, even when the session has no inline reading: when
-   each window resets, and the session's tokens so far. A click opens Account › Usage, or, given a `menu`
-   (the session's Save capacity switches), a small menu with it and a way on to Account › Usage. */
+   each window resets, and the session's tokens so far. A click opens Account › Usage. */
 
-import { useContext, useEffect, useId, useRef, useState, type ReactNode } from "react";
+import { useContext, useEffect, useId, useState, type ReactNode } from "react";
 import type { ProviderUsage, Usage } from "../../api/client";
 import { DaemonContext } from "../../api/context";
 import { connected } from "../../api/providers";
@@ -16,8 +15,6 @@ import { fullest, nowSeconds, planWindows, providerName, when, WARN } from "../.
 import { tokenCount } from "../../screens/Session/Native/Header";
 import { useProviders } from "../../store/providers";
 import { UsageContext, weeklyReading, type WeeklyReading } from "../../store/usage";
-import { useDismiss } from "../../media/useDismiss";
-import { LeafIcon } from "../icons";
 import { TIP } from "../ui";
 
 /* A provider's status, from the same read Agents uses: on track, running low (token saving is on for it:
@@ -76,10 +73,10 @@ const boundWords = (bound: Bound, now: number) => `${bound.name} resets ${when(b
 
 /* The reading's accessible name: each provider's name, status and % used, the window the reading is about
    when that isn't the weekly one, then where a click goes. Resets are the hover's, its description. */
-const usageLabel = (shown: ShownProvider[], bound: Bound | null, menu = false) => [
+const usageLabel = (shown: ShownProvider[], bound: Bound | null) => [
   ...shown.map((s) => `${providerName(s.provider)} ${STATUS_LABEL[s.status]}${s.used != null ? `, ${Math.round(s.used)}% used` : ""}`),
   ...(bound?.used != null ? [`${bound.name} ${Math.round(bound.used)}% used`] : []),
-  menu ? "Usage and saving" : "Open Account Usage",
+  "Open Account Usage",
 ].join(". ");
 
 /* The run-out of the window that governs the forecast (not an overage-buffered window that doesn't bind). */
@@ -214,7 +211,7 @@ function reading(own: ShownProvider, live: ProviderUsage | undefined, now: numbe
   return { text: percent, used: own.used };
 }
 
-export function SessionUsage({ repo, root, agent, sessionProvider = agent?.provider, onOpen, menu, saving }: {
+export function SessionUsage({ repo, root, agent, sessionProvider = agent?.provider, onOpen }: {
   repo: string;
   /* The session's root agent, whose tokens the hover counts. */
   root?: string;
@@ -224,10 +221,6 @@ export function SessionUsage({ repo, root, agent, sessionProvider = agent?.provi
   sessionProvider?: string;
   /* To Account › Usage. */
   onOpen?(): void;
-  /* Controls a click shows above the way to Account › Usage. */
-  menu?: ReactNode;
-  /* Save capacity is on: a leaf before the reading. */
-  saving?: boolean;
 }) {
   // Requests that go by a route of their own (an API key, a cloud account, a model on this machine) spend no plan.
   const provider = agent && !agent.route ? agent.provider : undefined;
@@ -240,8 +233,7 @@ export function SessionUsage({ repo, root, agent, sessionProvider = agent?.provi
   if (state === "none" && root == null) return null;
   return (
     <UsageButton shown={shown} bound={boundWindow(own, live)} root={root} provider={own?.provider ?? shown[0]?.provider ?? provider}
-      state={state} tone={said ? tone : undefined} onOpen={onOpen} menu={menu}>
-      {saving && <span className="flex-none text-pass" data-testid="usage-saving" title="Saving capacity"><LeafIcon size={13} /></span>}
+      state={state} tone={said ? tone : undefined} onOpen={onOpen}>
       {said ? (
         <>
           {said.used != null && (
@@ -261,7 +253,7 @@ export function SessionUsage({ repo, root, agent, sessionProvider = agent?.provi
   );
 }
 
-function UsageButton({ shown, bound, root, provider, state, tone, onOpen, menu, children }: {
+function UsageButton({ shown, bound, root, provider, state, tone, onOpen, children }: {
   shown: ShownProvider[];
   bound: Bound | null;
   root?: string;
@@ -269,57 +261,32 @@ function UsageButton({ shown, bound, root, provider, state, tone, onOpen, menu, 
   state: "reading" | "checking" | "failed" | "details" | "none";
   tone?: Tone;
   onOpen?(): void;
-  menu?: ReactNode;
   children: ReactNode;
 }) {
   const tipId = useId();
   const [hovered, setHovered] = useState(false);
   const [focused, setFocused] = useState(false);
-  const [open, setOpen] = useState(false);
-  const here = useRef<HTMLDivElement>(null);
-  useDismiss(open, () => setOpen(false), here);
   // A session's tokens are a tip of their own, so the button has one even with no plan reading.
   const tipped = shown.length > 0 || root != null;
-  const label = state === "reading" || state === "details" ? usageLabel(shown, bound, !!menu) : undefined;
-  const reading = (
+  return (
     <button
       type="button"
       className={`relative inline-flex h-7 flex-none items-center gap-2 whitespace-nowrap rounded-md px-2 text-[12.5px] tabular-nums hover:bg-surface-2 focus-visible:outline-2 focus-visible:outline-ink ${tone ? TONE_TEXT[tone] : "text-ink-3"}`}
-      aria-label={label}
+      aria-label={state === "reading" || state === "details" ? usageLabel(shown, bound) : undefined}
       aria-describedby={tipped ? tipId : undefined}
-      aria-haspopup={menu ? "dialog" : undefined}
-      aria-expanded={menu ? open : undefined}
-      title={tipped ? undefined : menu ? "Usage and saving" : "Open Account Usage"}
+      title={tipped ? undefined : "Open Account Usage"}
       data-testid="session-usage"
       data-provider={provider}
       data-state={state}
       data-tone={tone}
-      onClick={menu ? () => setOpen((o) => !o) : onOpen}
+      onClick={onOpen}
       onMouseEnter={() => setHovered(true)}
       onMouseLeave={() => setHovered(false)}
       onFocus={() => setFocused(true)}
       onBlur={() => setFocused(false)}
     >
       {children}
-      {menu && <span aria-hidden className="text-[10px] text-ink-3">▾</span>}
-      {tipped && <UsageTip id={tipId} shown={shown} bound={bound} root={root} open={!open && (hovered || focused)} />}
+      {tipped && <UsageTip id={tipId} shown={shown} bound={bound} root={root} open={hovered || focused} />}
     </button>
-  );
-  if (!menu) return reading;
-  // Kept mounted while closed, so the switches keep reading their state for the leaf.
-  return (
-    <div ref={here} className="relative flex-none">
-      {reading}
-      {/* A dialog only while open: a closed one would still hold focus off the terminal (SessionScreen). */}
-      <div role={open ? "dialog" : undefined} aria-label={open ? "Usage and saving" : undefined} hidden={!open} data-testid="usage-menu"
-        className="absolute right-0 top-full z-20 mt-1.5 w-[280px] rounded-[14px] border border-line-strong bg-[var(--popover)] p-1.5 shadow-[var(--popover-shadow)]">
-        {menu}
-        <div className="mx-1 my-1 h-px bg-line" />
-        <button type="button" data-testid="usage-details" onClick={() => { setOpen(false); onOpen?.(); }}
-          className="flex w-full items-center rounded-[10px] px-2.5 py-2 text-left text-[13px] text-ink-2 outline-none hover:bg-surface-2 hover:text-ink focus-visible:bg-surface-2">
-          Usage details
-        </button>
-      </div>
-    </div>
   );
 }

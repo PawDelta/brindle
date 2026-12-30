@@ -1927,26 +1927,16 @@ def supervisor_choice(repo_root: str):
             resolved = routing_model(p, repo_root)
         if resolved != p.model:
             p = replace(p, model=resolved)
-        ws = Workspace("preflight", repo_root, "preflight", "root", "", None, repo_root, None, "", 0.0)
-        judged = p
-        if not p.model:
-            # Policy and health judge the model the launch would run (supervisor_default_model),
-            # never a worker's default.
-            with _launch_step("profile_supervisor_routing_default_s"):
-                model = _shared(lambda: ("supervisor_default", name, repo_root),
-                                lambda: supervisor_default_model(p, repo_root))
-            if model:
-                judged = replace(p, model=model)
         with _launch_step("profile_supervisor_routing_policy_s"):
-            why = policy.refusal(judged, loaded_profile=True,
-                                 resolved=None if judged is p else (judged.provider, judged.model))
+            why = policy.refusal(p, loaded_profile=True)
         if not why:
             with _launch_step("profile_supervisor_routing_account_s"):
                 why = _shared_supervisor_account(p)
         if why:
             return why
         with _launch_step("profile_supervisor_routing_health_s"):
-            health = provider_health.check(p.provider, model=effective_profile_model(judged, repo_root) or None,
+            ws = Workspace("preflight", repo_root, "preflight", "root", "", None, repo_root, None, "", 0.0)
+            health = provider_health.check(p.provider, model=effective_profile_model(p, repo_root) or None,
                                            profile=name, repo_root=repo_root, env=p.env, auth=p.auth, installed=False,
                                            credential=lambda: launch_credential(name, p.provider, ws))
         return None if health.ok else health.reason
@@ -2810,31 +2800,11 @@ def routing_model(profile, repo_root: str, *, cwd: str | None = None,
 
 
 def routing_default_model(profile, repo_root: str, *, cwd: str | None = None,
-                          env: dict[str, str] | None = None, supervisor: bool = False) -> str | None:
-    """``routing_model`` for a profile that leaves its model unset; ``supervisor``: as a
-    supervisor's launch resolves it (its own fallback, providers.default_launch_model)."""
+                          env: dict[str, str] | None = None) -> str | None:
+    """``routing_model`` for a profile that leaves its model unset."""
     ws = _preview_workspace(repo_root, cwd)
     return providers.default_launch_model(profile, ws.path, env=env, repo_root=ws.repo_root,
-                                          upgrade=_version_upgrade(profile, ws, effective=env), supervisor=supervisor)
-
-
-def supervisor_default_model(profile, repo_root: str) -> str | None:
-    """The model an unpinned supervisor ``profile`` launches on, in the launch's order
-    (workspace_default_model): a managed route's model first, then the supervisor's
-    fallback. Without the launch's window environment, which asks supervisor_choice."""
-    from dataclasses import replace
-
-    from brindle.pro import managed_models
-
-    m = _shared_managed(repo_root)
-    if m is not None:
-        profile = managed_models.apply_profile(m, profile)
-        if profile.model and not (profile.provider == "claude" and profile.model in CLAUDE_FLOATING_ALIASES):
-            return profile.model
-    model = profile.model or routing_default_model(profile, repo_root, supervisor=True)
-    if profile.provider == "claude" and model in CLAUDE_FLOATING_ALIASES:
-        return routing_model(replace(profile, model=model), repo_root)
-    return model
+                                          upgrade=_version_upgrade(profile, ws, effective=env))
 
 
 def _claude_launch_model(profile, ws: Workspace, *, agent: Agent | None = None, m=_UNREAD,
@@ -2854,11 +2824,29 @@ def _with_default_model(profile, ws: Workspace, agent: Agent, m=_UNREAD):
     profile = replace(profile, provider=agent.provider)
     with _launch_step("profile_env_s"):
         effective = _effective_window_env(agent, ws, m)
+    supervisor = agent.parent_id is None and agent.mode == "interactive"
     model = providers.default_launch_model(
         profile, ws.path, env=effective, repo_root=ws.repo_root,
         upgrade=_version_upgrade(profile, ws, agent=agent, m=m, effective=effective),
-        supervisor=agent.parent_id is None and agent.mode == "interactive")
+        heavy=_heavy_can_run(profile, ws.repo_root) if supervisor else None)
     return replace(profile, model=model)
+
+
+def _heavy_can_run(profile, repo_root: str) -> Callable[[str], bool]:
+    """Whether a supervisor's heavy fallback (providers.default_launch_model) can run: the org's
+    policy allows the model and it isn't at a limit. Anything unsure keeps the everyday one."""
+    from brindle import provider_health
+    from brindle.service.routing import RoutingPolicy
+
+    def can(model: str) -> bool:
+        try:
+            if RoutingPolicy.load(repo_root).policy_refusal(profile, profile.provider, model):
+                return False
+            return provider_health.check(profile.provider, model=model, profile=profile.name, repo_root=repo_root,
+                                         env=profile.env, auth=profile.auth, installed=False).ok
+        except Exception:  # noqa: BLE001 - an unknown answer is a no: the everyday model is the known one
+            return False
+    return can
 
 
 def workspace_default_model(profile, ws: Workspace, mode: str, parent_id: str | None) -> str | None:
@@ -2977,11 +2965,6 @@ def model_problem(profile_name: str, ws: Workspace, *, agent: Agent | None = Non
     if profile.provider == "codex" and not profile.model:
         from brindle import policy
         from brindle.config import load_repo_config
-
-        if not resolved and agent.parent_id is None and agent.mode == "interactive":
-            # A supervisor's fallback isn't a worker's: judge the model this launch would run.
-            if model := _with_default_model(profile, ws, agent, m).model:
-                resolved = ("codex", model)
 
         decision = policy.check_launch(load_repo_config(ws.repo_root), ws, agent, effective,
                                        **({"resolved": resolved} if resolved else {}))

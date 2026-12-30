@@ -555,7 +555,6 @@ function SessionBar({ client, root, repo, node, sessionProvider, alive, sessionS
 }) {
   const [busy, setBusy] = useState(false);
   const [notice, setNotice] = useState<Notice>(null);
-  const [saving, setSaving] = useState(false);
   // The last agent shown: the ⋯ menu stays mounted on it when the tree empties under a running action.
   const last = useRef<AgentNode | null>(null);
   if (node) last.current = node;
@@ -593,15 +592,15 @@ function SessionBar({ client, root, repo, node, sessionProvider, alive, sessionS
         </button>
       )}
       {practice}
-      <SessionUsage repo={repo} root={root} agent={node?.agent} sessionProvider={sessionProvider} onOpen={onUsage} saving={saving} menu={<TokenSavingSwitch
+      <SessionUsage repo={repo} root={root} agent={node?.agent} sessionProvider={sessionProvider} onOpen={onUsage} />
+      <TokenSavingSwitch
         client={client}
         root={root}
-        onSaving={setSaving}
         onChanged={(scope, enabled) => setNotice({
           text: (scope === "manual"
             ? enabled
-              ? "Saving capacity on new assignments in all sessions."
-              : "Save capacity is off for all sessions. Sessions set to save when quota is low still do."
+              ? "Saving Claude quota for new assignments in all sessions."
+              : "Manual Claude saving is off for all sessions. Automatic saving still applies where enabled when quota runs low."
             : enabled
               ? "Automatic saving is on for this session."
               : "Automatic saving is off for this session until you turn it on or quota resets.")
@@ -609,7 +608,7 @@ function SessionBar({ client, root, repo, node, sessionProvider, alive, sessionS
           failed: false,
         })}
         onFailed={(e) => setNotice(failure(e))}
-      />} />
+      />
       {paused ? (
         <LoadingButton className={main} data-session-start={root} busy={recovery.busy} disabled={recovery.busy} onClick={() => recovery.resume()}>
           Continue
