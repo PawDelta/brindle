@@ -480,6 +480,8 @@ def setup_runtime(
     if choice.unverified:
         say("User-supplied GGUF model and adapter files are unverified.")
     answered, served = runner.llama_status(replace(server.endpoint, model=choice.alias), serve.PROBE_SECONDS)
+    if answered and not serve.llama_owned(server.host):
+        return _fallback(model, "unowned llama-server on the reserved port; refusing to use it", "other_server")
     if served is True:
         try:
             if runtime.selection(model) != choice:

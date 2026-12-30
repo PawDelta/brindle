@@ -1,5 +1,8 @@
 # Local models in Workers & providers: what the screen needs from the API
 
+> Historical design notes. The implementation has since shipped; statements below
+> describe the proposed API and UI at the time this document was written.
+
 The mock is `direction.html`; its preview box (bottom left) steps through every state.
 The functions are in `src/brindle/native/local_models.py`. No daemon route calls them on
 this branch, and the app's Settings screen has no local models section yet.

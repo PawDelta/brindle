@@ -327,7 +327,7 @@ _PROGRESS_SECONDS = 0.5
 
 class DownloadError(RuntimeError):
     """A download that stopped. ``cause``: interrupted (the part is kept), checksum
-    (the part is discarded) or disk_full, with the bytes ``free`` and ``needed``."""
+    (the part is discarded), disk_full or airgap, with the bytes ``free`` and ``needed``."""
 
     def __init__(self, message: str, cause: str, *, free: int | None = None, needed: int | None = None):
         super().__init__(message)
@@ -426,6 +426,12 @@ def _download(url: str, dest: Path, sha256: str, say: Callable[[str], None],
         progress(Progress("install", dest.name))
         private_file.replace(part, dest)
         return
+    from brindle import airgap
+
+    try:
+        airgap.guard(url, f"runtime download for {dest.name}")
+    except airgap.AirGapError as exc:
+        raise DownloadError(str(exc), "airgap") from None
     offset = part.stat().st_size if part.exists() else 0
     stale = size is not None and offset >= size
     offset = 0 if stale else offset

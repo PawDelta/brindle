@@ -613,7 +613,9 @@ class Client:
             key = auth.removeprefix("Bearer ")
             try:
                 if llama:
-                    _, served = runner.llama_status(wire, serve.PROBE_SECONDS)
+                    answered, served = runner.llama_status(wire, serve.PROBE_SECONDS)
+                    if answered and not serve.llama_owned(self.endpoint.base_url):
+                        raise ClientError("unowned llama-server on the reserved port; refusing to send credentials or prompts")
                     if served is False:
                         raise ClientError(f"the running llama-server does not serve {self.endpoint.model}")
                     if served is None:
@@ -624,6 +626,8 @@ class Client:
                         raise ClientError("could not resolve the local runtime selection") from None
                     if current_alias != wire.model:
                         raise ClientError("the local runtime selection changed before the request")
+                if llama and not serve.llama_owned(self.endpoint.base_url):
+                    raise ClientError("unowned llama-server on the reserved port; refusing to send credentials or prompts")
                 opener = _opener(loopback=True) if llama else _opener()
                 with opener.open(req, timeout=self.endpoint.timeout) as resp:
                     if read is not None:
