@@ -5,6 +5,7 @@ handled in turn so each test is one deterministic run."""
 
 import asyncio
 import base64
+import contextlib
 import json
 import secrets
 import sqlite3
@@ -521,6 +522,34 @@ def test_a_window_edit_racing_the_first_join_is_carried_onto_the_relays_draft(tm
     asyncio.run(run())
 
 
+def test_a_join_answer_older_than_a_library_sync_never_takes_back_what_the_sync_brought(tmp_path, monkeypatch):
+    async def run():
+        relay = FakeRelay(Clock(), author="bob")
+        a = Machine(relay, tmp_path / "a.db", "alice")
+        live_docs.refresh_draft(a.db(), "doc1", relay.snapshot())     # the join will replace this replica
+        take = live_docs._take_state
+        synced = []
+
+        def late(db, *args):
+            if not synced:      # the join's answer is in hand: a teammate types, and a sync brings it in
+                synced.append(True)
+                relay.doc.get_text("body").insert(0, "Theirs ")
+                relay.doc.commit()
+                live_docs.refresh_draft(a.db(), "doc1", relay.snapshot())
+            return take(db, *args)
+
+        monkeypatch.setattr(live_docs, "_take_state", late)
+        with contextlib.suppress(live_docs.RelayError):
+            await a.link.connect()
+        assert synced and a.sections()["body"] == "Theirs World"
+        if a.link.conn is None:     # as its task does
+            await a.link.connect()
+        await settle(a.link)
+        assert a.sections() == relay.sections() and not live_docs.unsent(a.db(), "doc1")
+
+    asyncio.run(run())
+
+
 def test_an_older_review_read_answering_last_never_takes_back_a_newer_sign_off(tmp_path):
     """Two refreshes of a frozen version overlap: the first one's Library read
     is answered last, without the sign-off the second one already showed. The
@@ -860,20 +889,26 @@ def test_a_relay_version_recorded_meanwhile_is_never_overwritten(tmp_path, monke
     def record():
         live_docs._acked(DB(file), "doc1", meanwhile)
 
-    others: list[threading.Thread] = []
     if path == "ack":
         merge = live_docs.merge_versions
+        other = DB(file)
+        other.conn.execute(f"PRAGMA busy_timeout={NO_WAIT}")
+        tried, blocked = [], []
 
         def merging(a, b):
-            if not others:
-                others.append(threading.Thread(target=record))
-                others[0].start()
-                others[0].join(0.5)         # it waits here when this side holds the write lock
+            if not tried:       # this side has read the version and not yet written it
+                tried.append(True)
+                try:
+                    live_docs._acked(other, "doc1", meanwhile)
+                except sqlite3.OperationalError:
+                    blocked.append(True)        # this side holds the write lock
             return merge(a, b)
 
         monkeypatch.setattr(live_docs, "merge_versions", merging)
         live_docs._acked(db, "doc1", update_version(batch))
-        others[0].join()
+        assert tried
+        if blocked:
+            record()        # the lock is free again: the other write goes in
     else:
         apply = DraftReplica.apply_remote
 

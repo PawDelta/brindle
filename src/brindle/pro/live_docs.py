@@ -100,6 +100,11 @@ class RelayError(RuntimeError):
         self.code = code
 
 
+class StaleSnapshot(RelayError):
+    """A snapshot of the draft lacks changes already recorded as the relay's
+    (it was read before them): it can't replace the replica."""
+
+
 # -- what this machine keeps (sync; one DB connection, the manager's thread) ------------------------
 
 
@@ -268,10 +273,16 @@ def _rebuild(db: DB, doc_id: str, snapshot: bytes, peer: int | None, carry: bool
     commits meanwhile lands before (and is carried) or after (and is
     re-typed onto the new replica: DraftReplica.apply_remote). ``expected``:
     the :func:`_standing` the caller chose to rebuild from; DraftGone if a
-    join or another sync has changed it since."""
+    join or another sync has changed it since. StaleSnapshot if the relay is
+    recorded as holding what ``snapshot`` lacks: replacing the replica with it
+    would drop that."""
     def make(c: sqlite3.Connection, current: SharedDoc | None) -> SharedDoc:
         if expected is not None and _standing(c, doc_id) != expected:
             raise plan_drafts.DraftGone(f"the draft replica of {doc_id} changed while a snapshot came in")
+        head = _link(c, doc_id)
+        if current is not None and head is not None and head["relay_version"] is not None \
+                and not covers(update_version(snapshot), head["relay_version"]):
+            raise StaleSnapshot(f"the snapshot of {doc_id} is older than what the relay holds", "stale")
         doc = SharedDoc.load(snapshot)
         if peer is not None:
             # The number's earlier changes are the relay's, all in the snapshot: only now may it write.
@@ -457,6 +468,8 @@ def refresh_draft(db: DB, doc_id: str, snapshot: bytes) -> bool:
                             expected=standing).sections() != before
         except plan_drafts.DraftGone:
             continue        # a join or another sync got there first: look again
+        except StaleSnapshot:
+            return False    # read before changes already held here: the next sync brings the draft in
 
 
 def _remote(db: DB, doc_id: str, batch: bytes) -> None:
@@ -814,8 +827,12 @@ class DocLink:
         if not take:
             await self.manager.work(_record_numbers, self.doc_id, self.claimed, claims, marks)
             return
-        replaced, draft = await self.manager.work(_take_state, self.doc_id, _unb64(said.get("snapshot")),
-                                                  self.claimed, claims, self.rebase, marks)
+        try:
+            replaced, draft = await self.manager.work(_take_state, self.doc_id, _unb64(said.get("snapshot")),
+                                                      self.claimed, claims, self.rebase, marks)
+        except StaleSnapshot:
+            await self.close()      # the draft moved on while the join's answer came in: join again
+            raise
         self.rebase = False
         await self.note_version()
         if replaced:
