@@ -416,6 +416,7 @@ def test_llama_retries_when_owned_server_is_down(tmp_path, monkeypatch):
     assert calls == ["GET", "GET", "POST"]
 
 
+@pytest.mark.variant("Regression: without the app's launch starting it, assigned tasks silently went to a hosted model")
 def test_an_app_chat_brings_back_the_managed_server(tmp_path, monkeypatch):
     import threading
 
