@@ -268,6 +268,9 @@ Brindle uses the repository's configured reviewer and gives it the shared
 whole-PR instructions and a temporary checkout. The command
 returns 0 for approval, 1 for findings and 2 if the review could not finish.
 
+Brindle reports the location of any probe files it retains. Once the review
+has ended, you can remove retained probes when you no longer need them.
+
 The supervisor also runs this review before opening a PR or pushing an
 update. One reviewer traces the integrated change through its callers,
 checks repository rules, and looks for conflicting settings, changes in

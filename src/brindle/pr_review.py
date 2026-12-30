@@ -258,14 +258,11 @@ def _review(db: DB, target: Target, merge_base: str, owner: Path,
         ws = _workspace(db, target, scratch, excluded)
         ignored_before = _ignored_files(tree)
         rubric = resources.files("brindle").joinpath("pr_review.md").read_text(encoding="utf-8")
-        focus = (f"{rubric}\nPrefer read-only inspection and existing targeted tests. "
+        focus = (f"{rubric}\nUse the pinned checkout for read-only inspection. "
                  f"Use `{probes}` for any permitted probe files, outputs and caches. "
-                 "Run one allowed command at a time. For existing pytest cases in the pinned checkout, "
-                 "use `python -m pytest -p no:cacheprovider` with a fresh `--basetemp` under that directory. "
-                 "Only if explicitly permitted, you can run a new pytest probe that needs repository "
-                 "fixtures by making a disposable copy of the materialized checkout in the probe directory "
-                 "without its `.git` link. Place the probe beside the copied tests that use those fixtures "
-                 "and run pytest from the copy so it discovers their `conftest.py` files. "
+                 "When permitted, make a disposable copy of the materialized checkout in the probe "
+                 "directory without its `.git` link and run tests from the copy. Put new pytest probes "
+                 "beside the copied tests so pytest discovers their `conftest.py` files. "
                  "If a probe could dirty the pinned checkout, requires unavailable tools or "
                  "permissions, or is denied, skip it and report the gap. Do not bypass restrictions.\n\n"
                  f"Review all commits with `git diff {target.base_sha}...{target.head_sha}` "
