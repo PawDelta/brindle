@@ -232,7 +232,10 @@ def _review(db: DB, target: Target, merge_base: str, owner: Path,
         rubric = resources.files("brindle").joinpath("pr_review.md").read_text(encoding="utf-8")
         focus = (f"{rubric}\nUse `{probes}` for temporary probe scripts, test files, and outputs. "
                  "Run probes that read from the pinned checkout and direct all generated files, including "
-                 "caches, to this directory. Remove your temporary files when finished.\n\n"
+                 "caches, to this directory. If a pytest probe needs repository fixtures, make a disposable "
+                 "copy of the materialized checkout here, omitting its `.git` link. Put the probe alongside "
+                 "the copied tests and run pytest from the copy so it discovers their `conftest.py` files. "
+                 "Remove the temporary files you created when finished.\n\n"
                  f"Review all commits with `git diff {target.base_sha}...{target.head_sha}` "
                  f"(merge base {merge_base}). Read applicable repository instructions from the "
                  f"base using git show {target.base_sha}:AGENTS.md where present.")
