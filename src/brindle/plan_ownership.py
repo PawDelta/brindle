@@ -820,13 +820,18 @@ def _held_versions(c, plan_id: str) -> dict[int, int | None]:
 
 def library_numbered(c, plan_id: str, versions: Any = None) -> bool:
     """Whether the Library's approval numbers and history are plan ``plan_id``'s, over this copy's own:
-    the one answer for numbering a version, listing them and opening one.
+    the one answer for numbering a version, listing them and opening one (``_history``)."""
+    return _history(c, plan_id, versions)[0]
 
-    They are when the text came from the Library (imported or recovered), the plan is or was with
-    another holder, or the Library lists a version this copy lacks (its author approved one on another
-    computer). In that last case the copy's own stand while it holds an earlier version the Library
-    doesn't list, which only they can show. ``versions``: the Library's list as just read, else as the
-    last sync kept it."""
+
+def _history(c, plan_id: str, versions: Any = None) -> tuple[bool, dict[int, int], set[int]]:
+    """``(library_numbered, {version: revision} the Library lists, the versions only this copy has)``.
+
+    The Library numbers the plan when its text came from there (imported or recovered), it is or was
+    with another holder, or the Library lists a version this copy lacks (its author approved one on
+    another computer). In that last case a version held here that the Library doesn't list keeps its
+    number and text, which nothing else can show. ``versions``: the Library's list as just read, else
+    as the last sync kept it."""
     from brindle.pro import shared_docs
 
     p = c.execute("SELECT s.review, p.origin IS NOT NULL OR p.state=? OR EXISTS"
@@ -834,17 +839,38 @@ def library_numbered(c, plan_id: str, versions: Any = None) -> bool:
                   " (SELECT 1 FROM plan_revisions r WHERE r.plan_id=p.id AND r.rev=1 AND r.source=?) AS theirs"
                   " FROM plans p LEFT JOIN plan_shares s ON s.plan_id=p.id WHERE p.id=?",
                   (TAKEN, RETURNED, IMPORT, plan_id)).fetchone()
-    if p is None or p["theirs"]:
-        return p is not None
+    if p is None:
+        return False, {}, set()
     if versions is None:
         versions = _loads(p["review"]).get("versions")
     rows = [v for v in (versions if isinstance(versions, list) else [])
             if isinstance(v, dict) and type(v.get("version")) is int and type(v.get("rev")) is int]
+    live = [v for v in rows if v.get("state") != shared_docs.WITHDRAWN]
+    listed = {v["version"]: v["rev"] for v in live}
+    if p["theirs"]:
+        return True, listed, set()
     held, known = _held_versions(c, plan_id), {v["rev"] for v in rows}
-    if not {v["rev"] for v in rows if v.get("state") != shared_docs.WITHDRAWN} - set(held.values()):
-        return False
-    newest = max(v["version"] for v in rows)
-    return all(rev in known or version > newest for version, rev in held.items())
+    return (bool({v["rev"] for v in live} - set(held.values())), listed,
+            {version for version, rev in held.items() if rev not in known})
+
+
+def shown_versions(c, plan_id: str, local: list[dict], versions: Any = None) -> list[dict] | None:
+    """The ``{version, rev}`` rows to list for plan ``plan_id`` over the Library's own list, or None
+    when that list is whole. ``local``: this copy's rows, all there is to show unless
+    ``library_numbered``. A copy with versions of its own gets both computers' in one list, each number
+    once, as ``library_version`` opens it: this copy's where only it has that version, else the
+    Library's (``rev`` is then the Library's)."""
+    numbered, listed, own = _history(c, plan_id, versions)
+    if not numbered:
+        return local
+    if not own:
+        return None
+    theirs = {version: rev for version, rev in listed.items() if version not in own}
+    held = _held_versions(c, plan_id)
+    return [{"version": version, "rev": rev} for version, rev in theirs.items()] + [
+        v for v in local if v["version"] in own
+        # One the Library shows under another number is listed once, by that number.
+        or v["version"] not in theirs and held.get(v["version"]) not in theirs.values()]
 
 
 def _sharer(repo: str):
@@ -876,8 +902,10 @@ def library_version(db, p: dict, version: int, held: dict | None) -> dict | None
 
     share = db.conn.execute("SELECT doc_id, review FROM plan_shares WHERE plan_id=? AND doc_id IS NOT NULL",
                             (p["id"],)).fetchone()
-    numbered = share is not None and library_numbered(db.conn, p["id"])
-    if share is None or held is not None and not numbered:
+    if share is None:
+        return None
+    numbered, _, own = _history(db.conn, p["id"])
+    if held is not None and (not numbered or version in own):
         return None
 
     def listed(view: dict) -> dict[int, dict]:
