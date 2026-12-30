@@ -187,6 +187,10 @@ def test_older_library_still_saves_without_local_approval_number(db, session, li
     assert shared_docs.save_owed(db, now=NOW + 4) == 0
     plans.withdraw_ask(db, pid, 2, by="person")
     assert shared_docs.save_owed(db, now=NOW + 5) == 1
+    shared_docs.share(db, pid, {"kind": "group", "id": "t_1"}, now=NOW + 6)
+    shared_docs._remember(db, pid, {"rev": 3, "reviewers": [], "policy_reviewers": []})
+    library.down = auth.TransportError("offline")
+    assert plan_docs.version_dto(db, pid, 1)["sections"][0]["markdown"] == "Proposal 2"
 
 
 @pytest.mark.variant("Freezing an already saved draft changes only its approval number, so a revision-only check skips it.")

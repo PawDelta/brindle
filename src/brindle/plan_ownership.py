@@ -890,7 +890,8 @@ def library_version(db, p: dict, version: int, held: dict | None) -> dict | None
     version: ``{rev, state, title}`` and its text (``_content``). None when ``held`` answers for it. One
     this copy doesn't hold, or numbered above all the last sync knew of (all of them, if it kept no list),
     is asked for: that number may have been approved on another computer since. Not one a private save
-    from here gave the Library under that number.
+    from here gave the Library under that number, or a privately numbered version after a complete
+    sync with a Library that does not support version numbers.
 
     A number the Library lists is only ever that version's own text: anything else is refused, never
     replaced by a local version of the same number. One withdrawn there isn't opened. It is asked for
@@ -924,6 +925,14 @@ def library_version(db, p: dict, version: int, held: dict | None) -> dict | None
     kept = _loads(share["review"])
     known, held_rev = set(listed(kept)), _held_versions(db.conn, p["id"]).get(version)
     if held is not None:
+        from brindle import plans
+
+        # A freeze after the last sync may already have a different number in the Library.
+        # Only a private ask can rely on an older Library's complete, unnumbered response.
+        if (held["library_rev"] is None and not any(k in kept for k in shared_docs.VERSION_KEYS)
+                and type(kept.get("rev")) is int
+                and plans._review_rows(kept) is not None and not library_numbered(db.conn, p["id"])):
+            return None
         # The Library counts on from its highest number, withdrawn ones too, so it never gives out one it
         # passed by. With no list kept, it is asked: text frozen there may have another number.
         passed = version <= max((v["version"] for v in numbers(kept)), default=0)
