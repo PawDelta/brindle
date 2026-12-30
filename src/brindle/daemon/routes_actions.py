@@ -3200,12 +3200,15 @@ def account_org_invite(db: DB, params: dict, body: Body) -> Any:
         if isinstance(e, auth.TransportError) or e.revoked or e.code == "not_logged_in":
             raise
         detail = str(e).removeprefix(f"{e.code}: ")
-        raise ServiceError(e.code, redact.mask(detail)) from e
+        raise ServiceError(e.code, redact.mask(detail), getattr(e, "status", 400)) from e
     if not invite["invite_code"]:
         raise ServiceError("bad_response", "The account server did not confirm the invitation.", 502)
     if invite.get("email_sent") is True:
         return {"email_sent": True}
-    return {"email_sent": False, "join_url": invite.get("join_url") or None}
+    if url := invite.get("join_url"):
+        return {"email_sent": False, "join_url": url}
+    # No email and no link: the code, shown this once, is the only way in.
+    return {"email_sent": False, "join_command": f"brindle account org join {invite['invite_code']}"}
 
 
 # -- library: brindle Pro, proxied (the reads are in routes_read) ----

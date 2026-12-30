@@ -3853,7 +3853,7 @@ export class DaemonClient {
   }
 
   inviteOrgMember(state: Pick<OrgSettings, "org_id" | "actor_sub">, email: string) {
-    return this.post<{ email_sent: boolean; join_url?: string | null }>("/account/org-invite", {
+    return this.post<{ email_sent: boolean; join_url?: string | null; join_command?: string }>("/account/org-invite", {
       org_id: state.org_id, actor_sub: state.actor_sub, email,
     });
   }

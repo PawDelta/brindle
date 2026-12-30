@@ -42,7 +42,10 @@ export function OrgInvite({ client, org }: { client: { inviteOrgMember?: Invite 
     {error && <p role="alert" className={notice}>{error}</p>}
     {result && <p role="status" className="text-sm">{result.email_sent ? "Invitation emailed."
       : result.join_url ? "Invitation created. Share the link below with your teammate."
-      : "Invitation created. Email delivery could not be confirmed."}</p>}
+      : "Invitation created, but not emailed. Send your teammate the command below; it is shown once."}</p>}
+    {result?.join_command && <label className="flex flex-col gap-1 text-sm">Join command
+      <input className={field} readOnly value={result.join_command} onFocus={e => e.currentTarget.select()} />
+    </label>}
     {result && !result.email_sent && result.join_url && <label className="flex flex-col gap-1 text-sm">Invitation link
       <input className={field} readOnly value={result.join_url} onFocus={e => e.currentTarget.select()} />
     </label>}

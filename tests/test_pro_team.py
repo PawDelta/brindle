@@ -730,9 +730,13 @@ def test_desktop_org_invite_checks_identity_and_preserves_backend_refusal(team, 
 
     with pytest.raises(ServiceError) as refused:
         account_org_invite(None, {}, body)
-    assert refused.value.code == "no_seats"
+    assert (refused.value.code, refused.value.http_status) == ("no_seats", 403)
     assert refused.value.message == "All seats are filled."
     assert invited == [body["email"]]
+
+    # Nothing emailed and no link: the one-time code must reach the person.
+    team.routes[invite_path] = lambda form, headers: (200, {"invite_code": "code-1", "email": form["email"]})
+    assert account_org_invite(None, {}, body)["join_command"] == "brindle account org join code-1"
 
 
 def test_org_policy_prints_every_role_override(team):
