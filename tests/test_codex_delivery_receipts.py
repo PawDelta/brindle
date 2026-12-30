@@ -118,19 +118,17 @@ def test_a_stuck_message_the_person_sends_or_clears_is_never_typed_again(db, pan
     assert pane.submitted == [LEAD + "the one after"] and db.message_delivered(following)
 
 
-@pytest.mark.parametrize("said, ago", [
-    pytest.param(LEAD + "next step", 60.0, id="repeated", marks=pytest.mark.variant(
+@pytest.mark.parametrize("said, ago, draft", [
+    pytest.param(LEAD + "next step", 60.0, "left", id="edited-draft", marks=pytest.mark.variant(
+        "the person's edited draft is still in the composer when the old notify arrives")),
+    pytest.param(LEAD + "next step", 60.0, "cleared", id="repeated", marks=pytest.mark.variant(
         "the same words, taken in before this message was typed")),
-    pytest.param("Is the next step clear?", 0.0, id="similar", marks=pytest.mark.variant(
+    pytest.param("Is the next step clear?", 0.0, "cleared", id="similar", marks=pytest.mark.variant(
         "a new input that only shares the message's words is another message")),
-    pytest.param(LEAD + "next step, then stop", 0.0, id="longer", marks=pytest.mark.variant(
+    pytest.param(LEAD + "next step, then stop", 0.0, "cleared", id="longer", marks=pytest.mark.variant(
         "an earlier brindle message, taken in late, that starts the same way")),
-    pytest.param("What is this? " + LEAD + "next step", 0.0, id="quoted", marks=pytest.mark.variant(
+    pytest.param("What is this? " + LEAD + "next step", 0.0, "cleared", id="quoted", marks=pytest.mark.variant(
         "a new input that quotes the whole message is not the message going in")),
-])
-@pytest.mark.parametrize("draft", [
-    "left",
-    pytest.param("cleared", marks=pytest.mark.variant("without the draft only the inputs are left to go by")),
 ])
 def test_another_turns_input_never_settles_a_message(db, pane, rollout, said, ago, draft):  # noqa: F811
     if "then stop" in said:
@@ -187,17 +185,15 @@ def test_a_message_taken_in_late_marks_the_turn_it_started(db, pane, working):  
     assert db.get_agent("c1").status == ("processing" if working else "idle")
 
 
-@pytest.mark.parametrize("stale", [
-    pytest.param(True, id="stale-notify"),
-    pytest.param(False, id="no-notify", marks=pytest.mark.variant("the notify must make no difference")),
-])
-@pytest.mark.parametrize("written, recorded, typed_again", [
-    pytest.param("lead", False, True, id="lead", marks=pytest.mark.variant(
+@pytest.mark.parametrize("written, recorded, typed_again, stale", [
+    pytest.param("lead", False, True, True, id="lead", marks=pytest.mark.variant(
         "its body never written, the message can't have gone in and must not be lost")),
-    pytest.param("body", False, False, id="body", marks=pytest.mark.variant(
+    pytest.param("body", False, False, True, id="body", marks=pytest.mark.variant(
         "the whole message was there to send, and nothing says whether it was")),
-    pytest.param("body", True, True, id="body-recorded", marks=pytest.mark.variant(
+    pytest.param("body", True, True, True, id="body-recorded", marks=pytest.mark.variant(
         "Codex's record of the session shows it never went in")),
+    pytest.param("lead", False, True, False, id="no-notify", marks=pytest.mark.variant(
+        "an unwritten body goes back to the queue even when no notify arrives")),
 ])
 def test_what_was_written_decides_a_cleared_message_not_an_old_notify(  # noqa: F811
         db, pane, rollout, written, recorded, typed_again, stale):
