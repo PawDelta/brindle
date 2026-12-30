@@ -1341,8 +1341,10 @@ HOSTED_API = "hosted-api"           # a hosted API with a key or a cloud sign-in
 NATIVE_KINDS = (LOCAL_RUNTIME, OWN_SERVER, HOSTED_API)
 
 
-def native_kind(api: str | None, base_url: str | None) -> str:
-    """Which of NATIVE_KINDS a native profile with ``api`` and ``base_url`` is.
+def native_kind(api: str | None, base_url: str | None, managed_endpoint: str | None = None) -> str:
+    """Which of NATIVE_KINDS a native profile with ``api`` and ``base_url`` is, as
+    launched (after managed_models.apply_profile). ``managed_endpoint``: the
+    endpoint the org's managed routing gives native profiles, which is hosted.
     Stub: see design/org-local-models.md, "Classifying a native profile"."""
     raise NotImplementedError("org local-model kinds: design/org-local-models.md")
 

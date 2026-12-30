@@ -11,6 +11,7 @@
     {"api": "openai", "base_url": "https://openrouter.ai/api/v1", "kind": "hosted-api", "why": "a known hosted host, OpenAI API"},
     {"api": "anthropic", "base_url": "https://api.anthropic.com", "kind": "hosted-api", "why": "a known hosted host, Anthropic API"},
     {"api": "openai", "base_url": null, "kind": "hosted-api", "why": "no base_url means the API's own host"},
+    {"api": "openai", "base_url": "https://gw.corp.example/v1/", "managed_endpoint": "https://gw.corp.example/v1", "kind": "hosted-api", "why": "the org's managed endpoint is hosted, though its host isn't on the hosted list"},
     {"api": "bedrock", "base_url": "http://127.0.0.1:11535/v1", "kind": "hosted-api", "why": "a cloud API wins over a reserved-port URL"},
     {"api": "vertex", "base_url": "http://192.168.1.20:8080", "kind": "hosted-api", "why": "a cloud API wins over a URL that would be an own server"}
   ],

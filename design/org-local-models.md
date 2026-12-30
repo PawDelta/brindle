@@ -52,8 +52,16 @@ The slugs fit the website's provider pattern (`^[a-z0-9][a-z0-9_-]{0,31}$`).
 
 ### Classifying a native profile
 
-`team_policy.native_kind(api, base_url)` (stub) decides, in this order:
+`team_policy.native_kind(api, base_url, managed_endpoint=None)` (stub) decides,
+in this order:
 
+0. `managed_endpoint` given and `base_url` equal to it (trailing `/` ignored)
+   → `hosted-api`. This is the endpoint the org's own managed routing gives
+   every native profile (`managed_models.apply_profile`: `m.codex.base_url`
+   under `agent_setup`, else `m.config.endpoint`, e.g. Azure or a gateway).
+   The org chose it, so it is hosted whatever its host, and it stays under
+   "managed routing as now": turning own servers off never blocks it, and the
+   own-server switch never allows it.
 1. `api` in `cloud.CLOUD_APIS` → `hosted-api`, whatever the URL.
 2. `serve.is_llama(base_url)` → `brindle-local`. This is exactly the test the
    runtime uses to claim its ports, so a URL with a query, a user name or
@@ -69,9 +77,18 @@ https host therefore needs `local-server` (or `native`) to run. That is a
 change only for policies that use the new slugs; a stored `native` keeps
 allowing it.
 
-The kind comes from the profile file (`policy._profile_fields` gains the
-profile's `api` and `base_url`; `AssignInfo` gains `kind`), never from the
-model name.
+Every path classifies the same thing: the profile **as launched**, that is
+`managed_models.apply_profile(current(repo_root), profile)`, with
+`managed_endpoint` the endpoint that applied. One helper does it,
+`team_policy.profile_kind(profile, repo_root)` (implemented with the stubs
+above, not a stub of its own yet): it loads the managed routing once (as
+`access()` already does), applies it, and calls `native_kind`. `Access`
+carries `managed_endpoint` so a path holding an `Access` classifies without
+reloading. `policy._profile_fields` returns the kind from this helper and
+`AssignInfo` gains `kind`, so `check_assign`, the pickers, routing and the
+runner (which already launches the managed-applied profile from
+`agents._profile_for`) can't disagree: a worker admitted as `hosted-api` is
+judged `hosted-api` at launch. The kind never comes from the model name.
 
 ### The decision
 
@@ -157,9 +174,14 @@ under a `gguf-`-only grant, setup would be refused before it could learn it.
 So identifying is a step of its own:
 
 - `runtime.register_model_file(path, progress)` (stub) hashes the file and
-  writes `{path, fingerprint, sha256}` (the `_fingerprint` of `lstat`: device,
-  inode, mode, size, mtime, ctime) to a private record under the runtime
-  folder, through a temp file in that folder. It reads the file only, so it
+  writes `{path, fingerprint, sha256}` (the `_fingerprint`: device, inode,
+  mode, size, mtime, ctime) to a private record under the runtime folder. It
+  follows `_matches`: open with `private_file.open_no_link`, take the
+  fingerprint from `fstat` before hashing, and record only if `lstat` gives
+  the same fingerprint afterwards (a file changed while hashed gets no id);
+  the record is read and written with `_read_record` / `_write_record`, so
+  through a temp file in its folder, and is POSIX-only like them (the runtime
+  runs only on Apple Silicon macOS). It reads the file only, so it
   needs no grant: identifying a file allows nothing. Settings starts it as a
   cancellable background job, like a download, when the person chooses a
   GGUF (`local_runtime_model_path`), and shows the id for the person to give
@@ -259,8 +281,13 @@ Refusal text names the switch: "org X doesn't allow brindle's local runtime" /
 - `HOSTED_HOSTS` drift: a new hosted pick whose host isn't listed would be
   classified `local-server`. Mitigation: derive the list from `worker_models`
   KEY picks, and a test that every KEY pick classifies `hosted-api`.
-- An own GGUF replaced in place keeps its old id until setup re-verifies it;
-  `model_file_id` must read the record only when its file fingerprint matches.
+- An own GGUF replaced or touched in place loses its id (its fingerprint no
+  longer matches the record) until the person identifies it again, so a
+  `gguf-`-only grant refuses it meanwhile. Settings says so and offers to
+  identify it; setup itself never identifies.
+- Managed routing gives every native profile its endpoint, so under it all
+  native workers are `hosted-api`, brindle's runtime included. That matches
+  today, where managed routing already replaces a native profile's base_url.
 
 ## Rollout
 
