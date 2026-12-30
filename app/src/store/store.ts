@@ -573,6 +573,8 @@ function applyEvent(state: AppState, e: BusEvent): AppState {
     }
     case "session.changed":
       return state;
+    case "local_models.job":
+      return state;     // download progress: the snapshot holds nothing of it
     case "chat.changed":
       return state;     // the chat slice's (reduceChat): the snapshot holds no chat
     case "job.progress":

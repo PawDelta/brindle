@@ -41,6 +41,14 @@ NO_PAUSED = "no paused sessions here. Run `brindle` to start a fresh one."
 log = logging.getLogger(__name__)
 
 
+def _start_local_models(repo_root: str) -> None:
+    """brindle's own model server for a chat started or continued from the app:
+    an unused one was stopped, and only this brings it back."""
+    from brindle.native import serve
+
+    serve.start_managed_in_background(repo_root)
+
+
 @dataclass(frozen=True)
 class Note:
     text: str
@@ -523,6 +531,7 @@ def launch(db: DB, ws: Workspace, *, provider: str | None = None, prompt: str | 
                      **({"on_row": row_made} if preset is not None or on_row is not None or on_created is not None else {}),
                      **({"route": route, "carried": carried} if route is not None else {}), **restricted,
                      **({"defer_launch": True, "launched": launched} if defer else {}))
+    _start_local_models(ws.repo_root)
     if defer is None and ready is not None:
         ready.window = time.time()      # launched before answering
     return Started(a, ws, True)
@@ -1007,6 +1016,8 @@ def _relaunch(db: DB, root_id: str, recovery_env: dict[str, str],
         only = {a.id for a in agents.tree(db, root_id)} - spared if spared else None
         resumed = agents.resume(db, root_id, only=only, recovery_env=recovery_env)
         clear_credentials_block(db, root_id)
+        if home:
+            _start_local_models(home.repo_root)
         # A worker that fails to launch is only marked failed, so it isn't in ``resumed``.
         # One whose checkout is gone can't be relaunched, so it isn't named.
         failed = [a.id for a in agents.tree(db, root_id)

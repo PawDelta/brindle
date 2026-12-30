@@ -27,6 +27,18 @@ export async function openLocalPath(path: string): Promise<void> {
   await invoke("open_local_path", { path });
 }
 
+/* The native file picker: the file's absolute path, or null when cancelled.
+   As pickFolder, only the app has one. `extensions` narrows it, without dots. */
+export type PickFile = (title: string, extensions?: string[]) => Promise<string | null>;
+
+export const pickFile: PickFile | undefined = isTauri()
+  ? async (title, extensions) => {
+      const filters = extensions && [{ name: extensions.join(", "), extensions }];
+      const picked = await open({ directory: false, multiple: false, title, filters });
+      return typeof picked === "string" ? picked : null;
+    }
+  : undefined;
+
 export const pickFolder: PickFolder | undefined = isTauri()
   ? async (title) => {
       const picked = await open({ directory: true, multiple: false, title });

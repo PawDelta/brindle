@@ -25,6 +25,7 @@ const STOPPED_WORK = new Set([
   "permission", "question", "paused", "waiting", "credentials", "failed", "login", "setup",
   "plan_paused", "provider_switch", "handover", "plan_offer", "review", "review_requested",
   "changes_requested", "github_review", "access_requested", "pr_ready", "pr_failed", "merge_failed", "job_incident",
+  "local_model_running",
 ]);
 
 // service/inbox._visual_items signals a choice in the reason. A ready visual can
@@ -395,7 +396,7 @@ function describe(item: InboxItemDTO): string {
   }
   const who = item.agent_id ? `${item.agent_id}: ` : "";
   if (item.kind === "review_requested") return `${who}${item.detail || describeItem(item)}`;
-  if (["question", "paused", "waiting"].includes(item.kind) && item.detail) return `${who}${item.detail}`;
+  if (["question", "paused", "waiting", "local_model_running"].includes(item.kind) && item.detail) return `${who}${item.detail}`;
   return `${who}${item.reason}`;
 }
 

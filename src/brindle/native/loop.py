@@ -81,12 +81,14 @@ class NativeAgent:
                  on_text: Callable[[str], None] | None = None,
                  app: Callable[[str, str, dict, bool], asks.Pending | None] | None = None,
                  allowed: Callable[[], list[str]] | None = None,
+                 prompt_budget: Callable[[], int] | None = None,
                  agent_id: str | None = None):
         self.client = client
         self.toolbox = toolbox
         self.permissions = permissions
         self.system_prompt = system_prompt
         self.config = config or LoopConfig()
+        self._prompt_budget = prompt_budget
         self.transcript = Path(transcript) if transcript else None
         # The transcript's events (brindle.native.events): what the app follows live.
         self.events = EventLog(self.transcript) if self.transcript else None
@@ -500,7 +502,7 @@ class NativeAgent:
         return (len(self.system_prompt) + sum(_size(m) for m in self.messages)) // 4
 
     def _fit_context(self) -> None:
-        budget = self.config.context_tokens
+        budget = self._prompt_budget() if self._prompt_budget is not None else self.config.context_tokens
         if self.estimated_tokens() <= budget:
             return
         # 1. Old tool results are the bulk, and the model has acted on them.

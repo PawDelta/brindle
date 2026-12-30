@@ -183,7 +183,6 @@ def _after_detach(ws: Workspace) -> None:
     if tmux.has_session(ws.tmux_session):
         typer.echo("Detached; everything is still running. Run `brindle` here to reopen.")
         return
-    agents._stop_local_models(DB())  # the Ollama brindle started, if nothing else uses it
     typer.echo("brindle session paused: nothing is running, and all work is saved.")
     typer.echo("  `brindle continue` picks it up where you left off; `brindle` starts fresh.")
     if scratch.is_scratch(ws.path) and not scratch.transferred_to(ws.path):
@@ -641,7 +640,9 @@ def _local_models_detached(repo_root: str) -> None:
     if not pending:
         return
     who = ", ".join(sorted({n for s in pending for n in s.profiles}))
-    typer.echo(f"  local models: starting ollama in the background for {who} (log: {serve.log_path()})")
+    actions = {"checking llama-server" if serve.is_llama(s.host) else "starting ollama" for s in pending}
+    typer.echo(f"  local models: {' and '.join(sorted(actions))} in the background "
+               f"for {who} (log: {serve.log_path()})")
     subprocess.Popen([*brindle_invocation(), "_local-models", "--repo", repo_root], start_new_session=True,
                      stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 
@@ -3740,6 +3741,72 @@ def push(workspace: Optional[str] = typer.Argument(None)) -> None:
     typer.echo(f"✓ pushed {ws.branch}")
 
 
+local_app = typer.Typer(no_args_is_help=True, help="Brindle's local model runtime (Apple Silicon Macs).")
+app.add_typer(local_app, name="local")
+
+
+@local_app.command("status")
+def local_status() -> None:
+    """Show what is downloaded, the disk it uses and whether the server is running."""
+    from brindle.native import manage
+
+    if not manage.status(typer.echo):
+        raise typer.Exit(1)
+
+
+@local_app.command("remove")
+def local_remove() -> None:
+    """Delete the downloaded engine and models, after asking."""
+    from brindle.native import manage
+
+    if not manage.remove(typer.echo, typer.confirm):
+        raise typer.Exit(1)
+
+
+@local_app.command("setup")
+def local_setup_cmd() -> None:
+    """Download what is missing and start the local model, after asking."""
+    from brindle import local_setup
+    from brindle.native import runtime
+
+    from brindle.native import local_models
+    from brindle.service.errors import ServiceError
+
+    confirmed = {}
+    if runtime.supported():
+        try:
+            spec = runtime.setup_model(local_setup.machine_memory_gb())
+            choice = runtime.selection(spec.name) if spec else None
+        except (OSError, ValueError) as exc:
+            typer.echo(f"✗ Could not resolve the local runtime selection ({exc}).", err=True)
+            raise typer.Exit(1) from exc
+        if choice:
+            root = os.getcwd()
+
+            def allow():   # the org's policy and the person's settings, as the app applies them
+                return local_models._allowed(root, spec.name, lambda memory: runtime.setup_model(memory, spec.name))
+
+            try:
+                allow()
+            except ServiceError as exc:
+                typer.echo(f"✗ {exc.message}", err=True)
+                raise typer.Exit(1) from exc
+            prompt = ("The local runtime will load your unverified GGUF model. Continue?" if choice.weights is not None
+                      else f"{spec.name} needs a {spec.size / 1e9:.0f} GB download the first time. Continue?")
+            if not typer.confirm(prompt):
+                raise typer.Exit(1)
+            confirmed = {"model": spec.name, "expected": choice, "authorize": allow}
+    try:
+        result = local_setup.setup_runtime(os.getcwd(), say=typer.echo, **confirmed)
+    except ServiceError as exc:
+        typer.echo(f"✗ {exc.message}", err=True)
+        raise typer.Exit(1) from exc
+    if not result:
+        typer.echo(f"✗ {result.reason}", err=True)
+        raise typer.Exit(1)
+    typer.echo("✓ The local model is ready.")
+
+
 review_app = typer.Typer(no_args_is_help=True, help="Review integrated changes without publishing.")
 app.add_typer(review_app, name="review")
 
@@ -4372,7 +4439,7 @@ def sidebar_follow_cmd(session: str) -> None:
 
 @app.command("_local-models", hidden=True)
 def local_models_cmd(repo: Optional[str] = typer.Option(None, "--repo")) -> None:
-    """Start Ollama for the native profiles and load their models (detached
+    """Start local servers for the native profiles and load their models (detached
     from `brindle`; what happened goes to ~/.brindle/ollama.log)."""
     from brindle.config import RepoConfig, load_repo_config
     from brindle.native import serve

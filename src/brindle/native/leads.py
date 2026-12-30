@@ -164,6 +164,10 @@ def _runs(p: profiles.Profile, repo_root: str | None, *, local_has, cloud_ready)
         return False
     if api in cloud.CLOUD_APIS:
         return cloud_ready(api)
+    if serve.is_llama(ep.base_url):
+        # brindle's own runtime, which may serve a custom model under another name.
+        return serve.reachable(serve.Server(serve._host(ep.base_url), [ep.model]),
+                               timeout=LOCAL_LOOK, require_model=True)
     if serve.is_local(ep.base_url):
         builtin = (profiles.profile_source(p.name, repo_root) or "").startswith("built-in profile")
         if builtin and not serve.ollama_available():
