@@ -46,7 +46,7 @@ export interface SharePeopleTarget {
 type Answer = Plan & { invite?: ShareQueued };
 
 const LEVELS: { id: ShareAccessLevel; name: string; hint: string }[] = [
-  { id: "view", name: "View", hint: "read only: no comments or approval" },
+  { id: "view", name: "View", hint: "read only, unless they must approve" },
   { id: "comment", name: "Comment", hint: "comment on it" },
   { id: "edit", name: "Edit", hint: "write in the draft" },
 ];
