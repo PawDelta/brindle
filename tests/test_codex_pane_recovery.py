@@ -223,6 +223,8 @@ def test_a_retired_lead_the_person_may_have_edited_is_never_erased(db, pane, mon
         "a line break the person put in the lead, which draws like a wrapped row")),
     pytest.param(None, LEAD, id="unwritten", marks=pytest.mark.variant(
         "a claim that never began writing is no evidence the text is brindle's")),
+    pytest.param(None, LEAD + "next step", id="unwritten-body", marks=pytest.mark.variant(
+        "nor is the whole message there: only its Enter is left to press")),
 ])
 def test_a_draft_that_may_not_be_brindles_is_never_submitted(db, pane, stage, draft):
     message = db.enqueue("c1", "next step", None)

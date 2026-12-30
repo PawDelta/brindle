@@ -6437,9 +6437,11 @@ def _resume_pane_delivery(db: DB, agent: Agent, saved: str) -> bool:
     if not _pane_reachable(db, agent):
         return False  # another session's pane by now: neither its composer nor its keys are this delivery's
     if state["stage"] != "submitted":
-        stage = "body" if _partial_composer(agent, state, "body") else "lead"
-        # No stage recorded either, once writing began: whoever typed the lead ended before saying so.
-        led = state["stage"] == "lead" or (state["stage"] is None and state.get("writing") and state["lead"])
+        # With no stage recorded, text there is brindle's only once its writing
+        # began: whoever typed it ended before saying so.
+        wrote = state["stage"] is not None or state.get("writing")
+        stage = "body" if wrote and _partial_composer(agent, state, "body") else "lead"
+        led = wrote and state["stage"] in ("lead", None) and state["lead"]
         if stage == "lead" and not (led and _partial_composer(agent, state, "lead")):
             if not _composer_settled(agent):
                 return False  # the person's text and this delivery's are still there: theirs to send or clear
