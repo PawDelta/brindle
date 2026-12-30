@@ -711,10 +711,12 @@ def _queue_resolver(db: DB, ws: Workspace, d: Drift, files: list[str]) -> None:
         return
     brief = f"merge {d.ref} into the session branch and resolve the conflict in {', '.join(files)}"
     try:
-        profile, _ = autopilot.choose_profile(db, roots[-1].id, ws.repo_root, task=brief, files=files)
+        decision: dict = {}
+        profile, _ = autopilot.choose_profile(db, roots[-1].id, ws.repo_root, task=brief, files=files,
+                                              decision=decision)
         task = tasks.enqueue(db, roots[-1], ws, profile, f"{brief}\n\n{_RESOLVER_MARK}{d.sha}.",
                              "assign", isolate=True, branch=None, done_when=None, files=files,
-                             depends_on=None, plan_first=False, unanswered=True)
+                             depends_on=None, plan_first=False, unanswered=True, agent=decision.get("agent"))
     except (agents.AgentError, autopilot.AutopilotError) as e:
         log.warning("brindle: couldn't queue sync resolver for %s: %s", ws.branch, e)
         return

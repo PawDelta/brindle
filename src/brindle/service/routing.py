@@ -378,7 +378,8 @@ class RoutingPreview:
             resolved=self.policy._model_fields(name) if self.policy._model_fields else None,
         )
 
-    def _reviewer(self, cfg: config.RepoConfig, availability, *, learned: str | None = None
+    def _reviewer(self, cfg: config.RepoConfig, availability, *, learned: str | None = None,
+                  decision: dict | None = None
                   ) -> tuple[cascade.Result, list[str]]:
         ws = self.workspace or Workspace("preflight", self.repo, "preflight", "root", "", None,
                                          self.repo, None, "", 0.0)
@@ -396,11 +397,15 @@ class RoutingPreview:
                              lead=lead, pinned=candidates.locked)
         if rule or candidates.pins:
             result.order = routing_rules.apply_rule("reviewer", rule, result.order, pins=candidates.pins)
-            result.preferred = result.first in routing_rules.preferences(rule, candidates.pins)
+            result.explicit = set(routing_rules.preferences(rule, candidates.pins))
         if lead in result.order and not result.preferred:
             # Initial reviews use the first configured candidate when it can run.
             result.order.remove(lead)
             result.order.insert(0, lead)
+        if decision is not None:
+            original = result.first
+            result.order.sort(key=candidates.deferred.__contains__)
+            decision["token_saving"] = original != result.first
         return result, candidates.pins
 
     def validate(self, size: str, rule: routing_rules.RoutingRule, *, undo: bool = False) -> None:
@@ -456,7 +461,8 @@ class RoutingPreview:
                     if candidate != baseline:
                         reviewer_learned = candidate
                 learned_picks[size] = reviewer_learned
-                result, pins = self._reviewer(self.cfg, self.availability, learned=reviewer_learned)
+                result, pins = self._reviewer(self.cfg, self.availability, learned=reviewer_learned,
+                                              decision=decision)
                 pick = result.first
                 learned = pick is not None and pick == reviewer_learned and not result.preferred
                 if pins and (reason := dict(result.skipped).get(pins[0])) and not isinstance(reason, autopilot._QuotaWait):

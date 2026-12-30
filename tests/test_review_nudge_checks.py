@@ -18,7 +18,6 @@ def restarted_review(db, tmp_path, monkeypatch):
     cfg = RepoConfig(pipeline=True, checks=["check"])
     monkeypatch.setattr(cull, "load_repo_config", lambda root: cfg)
     monkeypatch.setattr(pipeline, "load_repo_config", lambda root, **kw: cfg)
-    monkeypatch.setattr(agents, "_review_choice", lambda *args, **kw: ("reviewer", None))
     sent = []
     monkeypatch.setattr(agents, "send_message", lambda db, to, body, **kw: sent.append(body))
     return ws, sent, 10 + cull.UNPICKED_AFTER + 1
@@ -32,7 +31,7 @@ def test_restarted_review_only_nudges_when_idle(db, restarted_review):
     with pipeline.review_run(ws.id):
         cull.note_reported_stuck(db, now, {})
         assert not sent
-    agents._review_request_file(ws.id, "reviewer").write_text("request\nnew\n10\n10")
+    agents._review_request_file(ws.id, "").write_text("request\nnew\n10\n10")
     with gates.marker("review-request", "request"):
         cull.note_reported_stuck(db, now, {})
         assert not sent

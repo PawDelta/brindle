@@ -172,19 +172,21 @@ def worktree_retention_guard(db: DB, workspace_id: str, *, defer_closed: bool = 
 
 
 def paused(db: DB, repo_root: str, panes: tmux.PaneSnapshot | None = None,
-           owners: dict[str, str] | None = None, *, include_moved: bool = False) -> list[Session]:
+           owners: dict[str, str] | None = None, *, include_moved: bool = False,
+           also: set[str] = frozenset()) -> list[Session]:
     """Paused sessions that still own their work in ``repo_root``, newest first. A
     "failed" chat whose pane is still running isn't one: that status also
     marks a live chat (a brief whose delivery wasn't confirmed, an auth error
     on one turn), and dropping it (see enforce) would close it mid-session.
     ``panes`` and ``owners``: a snapshot and its pane_owners to read instead
-    of asking tmux (both or neither). Retention includes moved sessions."""
+    of asking tmux (both or neither). Retention includes moved sessions.
+    ``also``: chats to list though not recorded as paused (service.sessions' gone ones)."""
     out = []
     if panes is None or owners is None:
         panes = owners = None
     for ws in db.find_workspaces(repo_root):
         for a in db.list_agents(ws.id):
-            if not _paused_chat(a) or (not include_moved and db.mark(a.id, TRANSFERRED_TO)):
+            if not (_paused_chat(a) or a.id in also) or (not include_moved and db.mark(a.id, TRANSFERRED_TO)):
                 continue
             if a.status == "failed":
                 if panes is None:
@@ -1107,6 +1109,11 @@ def drop_expired(db: DB, root: Agent, ws: Workspace, now: float) -> bool | None:
                 or (not closed and age <= retention_seconds())):
             return False
         if (closed or current.status == "failed") and _session_running(db, tree if closed else (current,)):
+            return False
+        # A worker can be left at work under a paused chat (service.sessions._relaunch).
+        # "failed" also marks a live agent (an auth error on one turn), so its pane is asked too.
+        working = [a for a in tree[1:] if a.status not in ("paused", "done")]
+        if not closed and working and _session_running(db, working):
             return False
         session = Session(current, ws, tree, [])
         removed = _forget(db, session)

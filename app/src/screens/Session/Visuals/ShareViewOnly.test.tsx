@@ -1,0 +1,36 @@
+import { useState } from "react";
+import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
+import { afterEach, expect, it, vi } from "vitest";
+import type { Plan, ShareAccess } from "../../../api/client";
+import { SharePanel, type SharePeopleTarget } from "./SharePanel";
+
+afterEach(cleanup);
+
+const base: Plan = { id: "p1", rev: 1, title: "Design", state: "open", decisions: [], split: [], sections: [],
+  session: "boss", created_at: 1, lede: "", markdown: "", queued: 0, shared: true,
+  gate: { state: "ready", required: 0, signed: 0, waiting_on: [], reviewers: [] } };
+
+it("says a plan already shared view-only can't be commented on, and changes it to comment in one click", async () => {
+  // As the agent's share_plan leaves it: a team, and a person, who may only view.
+  const state: ShareAccess = { shared: true, kept_here: null, scopes: [{ kind: "group", id: "platform", access: "view" }],
+    people: [{ sub: "sam", name: null, access: "view", sign_off: null }] };
+  const change = vi.fn(async (_sub: string, access) => { state.people[0].access = access; return base; });
+  const shareScope = vi.fn(async (_scope, access) => { state.scopes[0].access = access; return base; });
+  const target = { members: async () => ({ people: [] }), access: async () => structuredClone(state), change, shareScope } as unknown as SharePeopleTarget;
+  function Reader() {
+    const [plan, setPlan] = useState(base);
+    return <SharePanel plan={plan} target={target} nameOf={(s) => s} onBusy={() => {}} owned visible onClose={() => {}}
+      writes={{ begin: () => true, end: (p) => setPlan({ ...(p ?? base) }) }} />;
+  }
+  await act(async () => render(<Reader />));
+  for (const who of ["sam", "A team"]) {
+    const button = screen.getByRole("button", { name: `Let ${who} comment` });
+    expect(button.closest("[role=note]")).toBeTruthy();
+    await act(async () => fireEvent.click(button));
+    expect(screen.queryByRole("button", { name: `Let ${who} comment` })).toBeNull();
+  }
+  expect([change.mock.calls.length, shareScope.mock.calls.length]).toEqual([1, 1]);
+  expect(screen.getByTestId("share-person-sam").dataset.access).toBe("comment");
+  expect(within(screen.getByTestId("share-scope-group-platform")).getByRole("button", { name: /can do$/ }).textContent).toBe("Can comment");
+  expect(screen.queryAllByRole("note")).toHaveLength(0);
+});

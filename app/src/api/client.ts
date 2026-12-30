@@ -4151,12 +4151,22 @@ export class DaemonClient {
     return this.put<AgentsDoctorDTO>(`/agents/doctor?${params}`, finding);
   }
 
-  sessionTokenSaving(root: string) {
+  // A different session may open before a global change settles.
+  private savingWrite?: Promise<unknown>;
+
+  async sessionTokenSaving(root: string) {
+    if (this.savingWrite) await this.savingWrite.catch(() => {});
     return this.get<SessionTokenSavingDTO>(`/sessions/${encodeURIComponent(root)}/token-saving`);
   }
 
-  putSessionTokenSaving(root: string, enabled: boolean) {
-    return this.put<SessionTokenSavingDTO>(`/sessions/${encodeURIComponent(root)}/token-saving`, { enabled });
+  async putSessionTokenSaving(root: string, setting: { enabled: boolean } | { manual: boolean }) {
+    const write = this.put<SessionTokenSavingDTO>(`/sessions/${encodeURIComponent(root)}/token-saving`, setting);
+    this.savingWrite = write;
+    try {
+      return await write;
+    } finally {
+      if (this.savingWrite === write) this.savingWrite = undefined;
+    }
   }
 
   /* What routing aims for in the repo, with the preview at that point. */
