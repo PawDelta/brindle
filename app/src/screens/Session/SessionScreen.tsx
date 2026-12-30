@@ -47,6 +47,7 @@ import { VisualLinkContext } from "./Visuals/link";
 import { LinkedVisual } from "./Visuals/LinkedVisual";
 import { VisualsButton } from "./Visuals/VisualsButton";
 import { OfferChip } from "./Visuals/OfferChip";
+import { PlanRevisionRequest } from "./Visuals/PlanRevisionRequest";
 import { PracticeActions, PracticeSteps, usePractice } from "./PracticeRun";
 import { useRepoChannels } from "../Chat/useRepoChannels";
 import { useVisuals } from "./Visuals/useVisuals";
@@ -403,6 +404,7 @@ export function SessionScreen({ client, root, repo, launched, refresh, store, ag
         raw={drawnAgent ? { shown: raw, toggle: () => setRawFor(raw ? null : drawnAgent.id) } : undefined}
       />
       {practice && !showChanges && <PracticeSteps step={practice.step} done={practice.done} />}
+      <PlanRevisionRequest client={client} root={root} />
       {pausedUnder && (
         <div role="status" className="flex items-center gap-s2 border-b border-line px-s2 py-1 text-sm text-ink-2">
           <span>This session was paused</span>
@@ -594,8 +596,14 @@ function SessionBar({ client, root, repo, node, sessionProvider, alive, sessionS
       <TokenSavingSwitch
         client={client}
         root={root}
-        onChanged={(enabled) => setNotice({
-          text: (enabled ? "Saving quota for new assignments in this session." : "Using normal model selection in this session until you turn saving on or the quota resets.")
+        onChanged={(scope, enabled) => setNotice({
+          text: (scope === "manual"
+            ? enabled
+              ? "Saving Claude quota for new assignments in all sessions."
+              : "Manual Claude saving is off for all sessions. Automatic saving still applies where enabled when quota runs low."
+            : enabled
+              ? "Automatic saving is on for this session."
+              : "Automatic saving is off for this session until you turn it on or quota resets.")
             + (node && !isBrindle ? " This worker keeps its current model." : ""),
           failed: false,
         })}

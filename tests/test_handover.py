@@ -125,6 +125,24 @@ def test_with_a_note_a_fresh_worker_starts_on_the_tables_pick_led_by_the_note(db
     assert old.status == "rewound" and old.dismissed_at is not None
 
 
+@pytest.mark.variant("regression: a handover's cascade never asked about manual token saving, so it moved work to Claude")
+def test_manual_saving_hands_over_to_claude_only_by_choice(db, setup, repo):
+    from brindle import handover
+
+    ws, spawned, _, _ = setup
+    db.update_agent("w1", profile="dev.gpt", provider="codex", agent="qa")
+    db.set_manual_token_saving(True)
+    config = repo / ".brindle" / "config.json"
+    settings = json.loads(config.read_text())
+    config.write_text(json.dumps({**settings, "routing_rules": {"medium": {"always": "dev.claude-sonnet"}}}))
+    assert handover.replacement(db, db.get_agent("w1"), ws, ["dev.gpt"]) == "dev.claude-sonnet"
+
+    config.write_text(json.dumps(settings))
+    out_of("codex")
+    cut_off(db, "w1")
+    assert [s["profile"] for s in spawned] == ["dev.gemini"]
+
+
 def test_without_a_note_the_brief_is_built_from_the_snapshot_and_worktree(db, setup, repo, tmp_path):
     from brindle import rewind
 

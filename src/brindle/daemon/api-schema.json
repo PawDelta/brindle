@@ -33358,6 +33358,7 @@
       "type": "object"
     },
     "SessionTokenSavingDTO": {
+      "description": "``manual``: the person's own switch, the same for every session; ``enabled``\nand ``low`` are this session's.",
       "properties": {
         "enabled": {
           "title": "Enabled",
@@ -33365,6 +33366,11 @@
         },
         "low": {
           "title": "Low",
+          "type": "boolean"
+        },
+        "manual": {
+          "default": false,
+          "title": "Manual",
           "type": "boolean"
         }
       },
@@ -38937,6 +38943,14 @@
     {
       "method": "POST",
       "path": "/v1/sessions/attached"
+    },
+    {
+      "method": "GET",
+      "path": "/v1/sessions/{id:path}/plan-revision-request"
+    },
+    {
+      "method": "POST",
+      "path": "/v1/sessions/{id:path}/plan-revision-request"
     },
     {
       "method": "POST",

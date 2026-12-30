@@ -178,8 +178,12 @@ def resolve(db: DB, root_id: str, own_repo_root: str, ref: str | None) -> str:
     if not ref or not ref.strip():
         return own_repo_root
     ref = ref.strip()
+    found = resolve_attached(db, root_id, ref)
+    if found is not None:
+        require_entitled()
+        return found.repo_root
     own_real = os.path.realpath(own_repo_root)
-    if ref == default_alias(own_repo_root) and ref not in {a.alias for a in attached(db, root_id)}:
+    if ref == default_alias(own_repo_root):
         return own_repo_root
     expanded = os.path.abspath(os.path.expanduser(ref))
     if os.path.isdir(expanded):
@@ -188,13 +192,9 @@ def resolve(db: DB, root_id: str, own_repo_root: str, ref: str | None) -> str:
                 return own_repo_root
         except git.GitError:
             pass
-    found = resolve_attached(db, root_id, ref)
-    if found is None:
-        aliases = ", ".join(a.alias for a in attached(db, root_id)) or "none"
-        raise RepoError(f"no repo {ref!r} in this session (attached: {aliases}); "
-                        "the user attaches one with `brindle repo add <path> [--name alias]`")
-    require_entitled()
-    return found.repo_root
+    aliases = ", ".join(a.alias for a in attached(db, root_id)) or "none"
+    raise RepoError(f"no repo {ref!r} in this session (attached: {aliases}); "
+                    "the user attaches one with `brindle repo add <path> [--name alias]`")
 
 
 def session_branch(db: DB, root_id: str, repo_root: str) -> str | None:

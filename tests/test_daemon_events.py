@@ -150,8 +150,8 @@ def _readiness_slow_gh_is_parallel_and_bounded(db, monkeypatch, caplog):
         assert spawn.current() is not None
         started.append(args)
         raise spawn.Busy("read stopped")
-    monkeypatch.setattr(spawn, "read", slow)
-    monkeypatch.setattr(workspaces.shutil, "which", lambda *a: "gh")
+    monkeypatch.setattr(workspaces.github_prs, "read", slow)
+    monkeypatch.setattr(workspaces.github_prs, "available", lambda cwd: True)
     monkeypatch.setattr(spawn, "room", lambda: 2)
     monkeypatch.setattr(review, "_merge_polled", {})
     review.ReadinessWatch().sweep(db)
@@ -269,8 +269,8 @@ def _readiness_deferred_prs_get_a_turn(db, monkeypatch, queued):
             raise spawn.Busy("deadline passed before gh started")
         seen.append(argv[3])
         return workspaces.subprocess.CompletedProcess(argv, 0, "OPEN", "")
-    monkeypatch.setattr(spawn, "read", read)
-    monkeypatch.setattr(workspaces.shutil, "which", lambda *a: "gh")
+    monkeypatch.setattr(workspaces.github_prs, "read", read)
+    monkeypatch.setattr(workspaces.github_prs, "available", lambda cwd: True)
     monkeypatch.setattr(review._merge_pool, "submit", submit)
     monkeypatch.setattr(review, "wait", end_round)
     monkeypatch.setattr(review, "_merge_checks", {})
@@ -298,6 +298,48 @@ def _merge_poll_soon_after_boot(db, monkeypatch):
     monkeypatch.setattr(review, "_merge_order", {})
     review.poll_merged(db)
     assert asked == ["https://github.com/o/r/pull/0"]
+
+
+@pytest.mark.parametrize("broken", [
+    pytest.param("@2\t%2", id="short-row",
+                 marks=pytest.mark.variant("A two-field row crashes the parser before it can read pane_dead")),
+    pytest.param("@1\t%1\t\t\t\ts\t\t1\n", id="missing-liveness",
+                 marks=pytest.mark.variant("An empty pane_dead field falsely reports a live session as gone")),
+    pytest.param("\t%1\t1\t0\t\ts\t\t1\n", id="missing-window-id",
+                 marks=pytest.mark.variant("A full-width row without its window is believed about its pane")),
+    pytest.param("@1\t\t0\t\t\ts\t\t1\n", id="missing-pane-id",
+                 marks=pytest.mark.variant("A full-width row without its pane leaves a live session unlisted, so gone")),
+    pytest.param("1\t%1\t1\t0\t\ts\t\t1\n", id="malformed-window-id",
+                 marks=pytest.mark.variant("A window id that isn't one is no better than a missing one")),
+    pytest.param("@1\t%1x\t0\t\t\ts\t\t1\n", id="malformed-pane-id",
+                 marks=pytest.mark.variant("Text after a pane id lists another pane, so the live session is gone")),
+    pytest.param("@1\t%\uff11\t0\t\t\ts\t\t1\n", id="non-ascii-pane-id",
+                 marks=pytest.mark.variant("A digit that isn't 0-9 passes as a number but names no pane of tmux's")),
+    pytest.param("@\uff11\t%1\t1\t0\t\ts\t\t1\n", id="non-ascii-window-id",
+                 marks=pytest.mark.variant("The window id is matched on its own, so it can take such a digit alone")),
+])
+def test_plan_update_survives_incomplete_pane_listing(db, monkeypatch, broken):
+    from types import SimpleNamespace
+
+    from brindle import tmux
+    from brindle.daemon.events import Feed, LIVENESS_SECONDS
+    from brindle.db import Agent, Workspace
+
+    db.add_workspace(Workspace("w", "/repo", "root", "root", "main", "main", "/repo", None, "root", 0))
+    db.add_agent(Agent("s", "w", "supervisor", "codex", None, "interactive", "idle", "%1", None, 0))
+    listing = "@1\t%1\t0\t\t\ts\t\t1\n"
+    monkeypatch.setattr(tmux, "_tmux", lambda *a, **kw: SimpleNamespace(returncode=0, stdout=listing))
+    feed = Feed(db, panes=tmux.list_panes, git_status=lambda *a, **kw: {})
+    assert any(m.get("agents") == {"s": True} for m in feed.tick(0))
+
+    bus.publish(db, "visual.plan_changed", repo_root="/repo", root_id="s", visual="v", rev=2)
+    listing = broken
+    messages = feed.tick(LIVENESS_SECONDS)
+    assert any(m.get("kind") == "visual.plan_changed" for m in messages)
+    assert not any(m["type"] == "liveness" for m in messages)
+
+    listing = "@1\t%1\t1\t0\t\ts\t\t2\n"
+    assert any(m.get("agents") == {"s": False} for m in feed.tick(2 * LIVENESS_SECONDS))
 
 
 @pytest.mark.variant("The app must hear that recording changed even when no agent did")

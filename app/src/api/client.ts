@@ -1637,6 +1637,21 @@ export interface VisualOffer {
   expires_at: number;
 }
 
+/* A builder's request to revise the plan version it is building (brindle.plan_revision_requests).
+   "accepting": the person accepted, and the builder hasn't been sent their feedback yet. */
+export interface RevisionRequest {
+  id: string;
+  plan_id: string;
+  title: string;
+  version: number;
+  rev: number;
+  reason: string;
+  state: "open" | "accepting";
+  /** The note kept with an Accept, still here if the request came back to be answered again. */
+  note: string | null;
+  requested_at: number;
+}
+
 export interface UserSettings {
   paused_session_retention?: "7" | "30" | "forever";
   provider_cli_updates?: ProviderUpdateMode;
@@ -3032,6 +3047,17 @@ export class DaemonClient {
     return this.post<{ accepted: boolean }>(`${this.sessionPath(root)}/visual-offer`, { offer, accept });
   }
 
+  planRevisionRequest(root: string) {
+    return this.get<RevisionRequest | null>(`${this.sessionPath(root)}/plan-revision-request`);
+  }
+
+  /* The person's answer to the request on screen; a plan that has moved on makes this a 409. */
+  resolvePlanRevisionRequest(root: string, asked: RevisionRequest, accept: boolean, note: string) {
+    return this.post<{ accepted: boolean; plan_id: string; version: number; draft_rev: number | null }>(
+      `${this.sessionPath(root)}/plan-revision-request`,
+      { request: asked.id, version: asked.version, rev: asked.rev, accept, ...(note ? { note } : {}) });
+  }
+
   /* The person's answer to the revision on screen; a newer revision makes this a 409. */
   answerVisual(id: string, rev: number, option: string | undefined, note: string, attachments?: string[], picks?: Record<string, string>) {
     return this.postInbox<VisualDTO>(`/visuals/${encodeURIComponent(id)}/answer`, { rev, option, note, ...(attachments?.length ? { attachments } : {}), ...(picks ? { picks } : {}) });
@@ -4125,12 +4151,22 @@ export class DaemonClient {
     return this.put<AgentsDoctorDTO>(`/agents/doctor?${params}`, finding);
   }
 
-  sessionTokenSaving(root: string) {
+  // A different session may open before a global change settles.
+  private savingWrite?: Promise<unknown>;
+
+  async sessionTokenSaving(root: string) {
+    if (this.savingWrite) await this.savingWrite.catch(() => {});
     return this.get<SessionTokenSavingDTO>(`/sessions/${encodeURIComponent(root)}/token-saving`);
   }
 
-  putSessionTokenSaving(root: string, enabled: boolean) {
-    return this.put<SessionTokenSavingDTO>(`/sessions/${encodeURIComponent(root)}/token-saving`, { enabled });
+  async putSessionTokenSaving(root: string, setting: { enabled: boolean } | { manual: boolean }) {
+    const write = this.put<SessionTokenSavingDTO>(`/sessions/${encodeURIComponent(root)}/token-saving`, setting);
+    this.savingWrite = write;
+    try {
+      return await write;
+    } finally {
+      if (this.savingWrite === write) this.savingWrite = undefined;
+    }
   }
 
   /* What routing aims for in the repo, with the preview at that point. */

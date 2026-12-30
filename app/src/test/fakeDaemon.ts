@@ -920,7 +920,8 @@ const BODIES: [method: string, path: RegExp, body: Check][] = [
     acknowledged: isFlag, agent: nullable(isText), alternatives: isStrings, fallback: recordOf(nullable(isText)),
     model: isText, reason: isText, sizes: isStrings,
   }, ["acknowledged", "agent", "alternatives", "fallback", "model", "reason", "sizes"])],
-  ["PUT", /^\/v1\/sessions\/[^/]+\/token-saving$/, shaped<{ enabled: boolean }>({ enabled: isFlag }, ["enabled"])],
+  ["PUT", /^\/v1\/sessions\/[^/]+\/token-saving$/, (v) =>
+    isRecord(v) && Object.keys(v).length === 1 && (isFlag(v.manual) || isFlag(v.enabled))],
   ["POST", /^\/v1\/sessions\/[^/]+\/provider-switch$/, shaped<{ offer: string; accept?: boolean; always?: boolean; workers?: string }>(
     { offer: isName, accept: isFlag, always: isFlag, workers: isText }, ["offer"])],
   ["POST", /^\/v1\/sessions\/[^/]+\/(?:pause|continue)$/, shaped<object>({})],
@@ -951,6 +952,8 @@ export class FakeDaemon {
   private migrationDismissed = false;
   /* Each session's token saving, by root agent id; unset: on, and nothing running low. */
   tokenSaving = new Map<string, { enabled: boolean; low: boolean }>();
+  manualSaving: boolean | undefined = false; // undefined simulates a legacy daemon
+  holdSaving?: Promise<void>;
 
   async loadScenario(name: string): Promise<void> {
     const replies = new Map<string, unknown>();
@@ -4280,8 +4283,13 @@ export class FakeDaemon {
     const saving = path.match(/^\/sessions\/([^/]+)\/token-saving$/);
     if (saving) {
       const state = this.tokenSaving.get(saving[1]) ?? { enabled: true, low: false };
-      if (method === "PUT") this.tokenSaving.set(saving[1], { ...state, enabled: (body as { enabled: boolean }).enabled });
-      return json(this.tokenSaving.get(saving[1]) ?? state);
+      if (method === "PUT") {
+        if (this.holdSaving) await this.holdSaving;
+        const change = body as { enabled: boolean } | { manual: boolean };
+        if ("manual" in change) this.manualSaving = change.manual;
+        else this.tokenSaving.set(saving[1], { ...state, enabled: change.enabled });
+      }
+      return json({ ...(this.tokenSaving.get(saving[1]) ?? state), manual: this.manualSaving });
     }
     // Either answer to a provider-switch offer takes its card off the Inbox for good.
     if (method === "POST" && /^\/sessions\/[^/]+\/provider-switch$/.test(path)) {

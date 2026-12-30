@@ -1846,8 +1846,11 @@ class RoutingRuleUpdateDTO(_DTO):
 
 
 class SessionTokenSavingDTO(_DTO):
+    """``manual``: the person's own switch, the same for every session; ``enabled``
+    and ``low`` are this session's."""
     enabled: bool
     low: bool
+    manual: bool = False
 
 
 class AgentDoctorFindingDTO(_DTO):

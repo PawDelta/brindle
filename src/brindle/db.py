@@ -26,7 +26,7 @@ from pathlib import Path
 from typing import Callable, Iterator
 
 from brindle import bus, filelock, paths
-from brindle.config import db_path
+from brindle.config import db_path, set_user, user_settings
 from brindle.milestone_carry import after_push_marks, restore_after_push_marks
 from brindle.redact import mask
 
@@ -1700,6 +1700,24 @@ CREATE TABLE IF NOT EXISTS plan_versions (
     as_built_by TEXT,              -- the session (root agent id) that wrote its text
     PRIMARY KEY (plan_id, version)
 );
+-- A builder's request to revise the version it is building (brindle.plan_revision_requests): only the
+-- person answers it, and the plan is unchanged until they accept.
+CREATE TABLE IF NOT EXISTS plan_revision_requests (
+    id TEXT PRIMARY KEY,
+    plan_id TEXT NOT NULL REFERENCES plans(id) ON DELETE CASCADE,
+    root_id TEXT NOT NULL,         -- the session that asked; an open request ends if the plan moves to another
+    version INTEGER NOT NULL,      -- the plan_versions row building when it asked
+    rev INTEGER NOT NULL,          -- plans.rev then: an open request ends once the plan moves past either
+    reason TEXT NOT NULL,          -- the builder's words, shown to the person
+    state TEXT NOT NULL,           -- open | accepting | accepted | declined | expired
+    draft_rev INTEGER,             -- the draft accepting it opened; NULL while accepting: not known to be open yet
+    note TEXT,                     -- the person's feedback, kept with their answer before the Library is asked
+    unsure INTEGER NOT NULL DEFAULT 0,  -- attempts that may have opened the Library's draft: none shown not to
+    created_at REAL NOT NULL,
+    changed_at REAL NOT NULL
+);
+CREATE UNIQUE INDEX IF NOT EXISTS plan_revision_requests_open ON plan_revision_requests(plan_id)
+    WHERE state IN ('open', 'accepting');
 -- "Compare with the code" (brindle.plan_as_built): one version's comparison, and whose turn it is.
 CREATE TABLE IF NOT EXISTS plan_comparisons (
     plan_id TEXT NOT NULL REFERENCES plans(id) ON DELETE CASCADE,
@@ -2050,6 +2068,7 @@ CREATE TABLE IF NOT EXISTS live_docs (
     relay_version BLOB,            -- a Loro version vector; NULL until the first join
     seed TEXT,                     -- JSON {section: text}, until the first join
     seed_version BLOB,             -- the replica's version once seeded (who changed what since), likewise
+    sent_version BLOB,             -- the replica's version as last sent: the relay may hold it, acknowledged or not
     updated_at REAL NOT NULL
 );
 -- Replica numbers the relay issued to this account for a doc: the replica's
@@ -3773,6 +3792,10 @@ class DB:
             self.conn.execute("ALTER TABLE plan_shares ADD COLUMN reviewers_at_draft TEXT")
         if "supervisor_peer" not in {r["name"] for r in self.conn.execute("PRAGMA table_info(plan_drafts)")}:
             self.conn.execute("ALTER TABLE plan_drafts ADD COLUMN supervisor_peer INTEGER")
+        if "sent_version" not in {r["name"] for r in self.conn.execute("PRAGMA table_info(live_docs)")}:
+            self.conn.execute("ALTER TABLE live_docs ADD COLUMN sent_version BLOB")
+        if "unsure" not in {r["name"] for r in self.conn.execute("PRAGMA table_info(plan_revision_requests)")}:
+            self.conn.execute("ALTER TABLE plan_revision_requests ADD COLUMN unsure INTEGER NOT NULL DEFAULT 0")
         review_cols = {r["name"] for r in self.conn.execute("PRAGMA table_info(reviews)")}
         for col, kind in (("review_slot", "TEXT"), ("reviewer_created_at", "REAL")):
             if col not in review_cols:
@@ -4696,6 +4719,14 @@ class DB:
                     "AND mode='interactive' AND status!='done' AND dismissed_at IS NULL",
                     ((provider, scope, reset, root_id) for provider, scope, reset in cycles),
                 )
+
+    def manual_token_saving(self) -> bool:
+        """Whether the person switched token saving on by hand: one switch for
+        every session and repo, on until switched off. Kept with their settings."""
+        return user_settings().get("manual_token_saving") is True
+
+    def set_manual_token_saving(self, on: bool) -> None:
+        set_user("manual_token_saving", on)
 
     def get_session_credentials(self, session_id: str) -> dict[str, str]:
         rows = self.conn.execute(
