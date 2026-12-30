@@ -24,8 +24,11 @@ from pathlib import Path
 from typing import Any
 
 from brindle import filelock, pidctl, private_file, provider_homes, spawn
+from brindle.coding_tools import SPECS
+from brindle.coding_tools.provider import CodingProvider, ComplianceError
 
-PROVIDERS = ("claude", "codex", "opencode", "antigravity")
+CODING_TOOLS = {spec.name: spec for spec in SPECS}
+PROVIDERS = ("claude", "codex", "opencode", "antigravity", *CODING_TOOLS)
 NAMES = {"claude": "Claude Code", "codex": "Codex", "opencode": "OpenCode", "antigravity": "Antigravity"}
 CLI = {"claude": "claude", "codex": "codex", "opencode": "opencode", "antigravity": "agy"}
 # Claude Code and Antigravity ship their own automatic updaters.
@@ -52,6 +55,11 @@ STANDARD = {
 
 INSTALL_TIMEOUT = 900
 VERSION_PROBE_TIMEOUT = 10
+
+NAMES.update({spec.name: spec.title for spec in SPECS})
+CLI.update({spec.name: spec.binary for spec in SPECS})
+OFFICIAL.update({spec.name: spec.install for spec in SPECS})
+STANDARD.update({spec.name: spec.standard_paths for spec in SPECS})
 
 
 class InstallError(Exception):
@@ -108,6 +116,8 @@ def probe_version(path: str) -> str | None:
     if key not in _VERSIONS:
         try:
             out = spawn.read([path, "--version"], timeout=VERSION_PROBE_TIMEOUT)
+            if out.returncode != 0:
+                return None     # a failed run vouches for no version; ask again next time
             m = re.search(r"\d+\.\d+\.\d+[\w.+-]*", out.stdout + out.stderr)
             _VERSIONS[key] = m.group(0) if m else None
         except (OSError, subprocess.TimeoutExpired):
@@ -125,6 +135,8 @@ def signed_in(provider: str) -> bool | None:
     """
     from brindle import providers
 
+    if spec := CODING_TOOLS.get(provider):
+        return CodingProvider(spec).signed_in(os.environ)
     pending = provider_homes.confirm_login(provider)
     if pending is not None:
         return pending
@@ -303,6 +315,11 @@ def install(provider: str, progress: Callable[[str], None], *,
     if update is not None:
         path, version = update
         return _install_update(provider, path, version, progress)
+    if spec := CODING_TOOLS.get(provider):
+        try:
+            CodingProvider(spec).check_terms()
+        except ComplianceError as exc:
+            raise InstallError(str(exc)) from exc
     with update_gate(provider):
         _run_installer(provider, OFFICIAL[provider], progress)
         if not detect(provider):

@@ -120,11 +120,11 @@ def _binary(provider: str) -> str:
 def turned_off(provider: str) -> Item | None:
     """The item that stops every launch on ``provider`` while the person has
     it turned off in brindle (DELETE /v1/providers/{provider}), or None."""
-    from brindle import doctor, providers_install
+    from brindle import providers_install
 
     if provider not in providers_install.PROVIDERS or not providers_install.turned_off(provider):
         return None
-    name = doctor.CLI_INSTALL[provider][0]
+    name = providers_install.NAMES[provider]
     return Item("off", f"{provider}.off", provider, f"Turn {name} back on",
                 f"{name} is turned off in brindle, so nothing runs on it: pick an install of it "
                 "(or install it) in brindle's provider settings to turn it back on")
