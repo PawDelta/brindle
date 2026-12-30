@@ -14,7 +14,7 @@ from dataclasses import asdict, dataclass
 from importlib import resources
 from pathlib import Path
 
-from brindle import agents, airgap, disk, filelock, git, paths, private_file, tmux, workspaces
+from brindle import agents, airgap, disk, filelock, git, paths, private_file, repos, tmux, workspaces
 from brindle.build_caches import repo_cache_dir
 from brindle.config import load_repo_config
 from brindle.db import Agent, DB, Review, Workspace
@@ -34,6 +34,29 @@ class Target:
     base_sha: str
     head_sha: str
     description: str = ""
+    repo_alias: str | None = None
+    workspace_id: str | None = None
+    session_workspace_id: str | None = None
+
+
+def check_checkout(db: DB, caller: Agent, here: Workspace, ws: Workspace, repo: str | None) -> str | None:
+    """Validate the live checkout and return its attachment alias, if any."""
+    attached = None
+    if ws.id != here.id:
+        attached = repos.resolve_attached(db, caller.id, repo.strip()) if repo else None
+        if not attached or not paths.same(attached.repo_root, ws.repo_root):
+            raise RuntimeError("The review repository is no longer attached")
+        repos.require_entitled()
+        if attached.branch:
+            if ws.branch != attached.branch or git.current_branch(ws.path) != attached.branch:
+                raise RuntimeError("The attached session branch changed before review")
+        elif not paths.same(ws.path, ws.repo_root):
+            raise RuntimeError("The attached checkout changed before review")
+    if not paths.same(git.toplevel(ws.path), ws.path) or not paths.same(
+        git.main_repo_root(ws.path), ws.repo_root
+    ):
+        raise RuntimeError("The session checkout has changed")
+    return attached.alias if attached else None
 
 
 def _commit(root: str, ref: str) -> str:
@@ -128,11 +151,15 @@ def deliver(db: DB, caller_id: str, token: str) -> None:
         with filelock.locked(lock, blocking=False):
             acquired = True
             caller = db.get_agent(caller_id)
-            ws = db.get_workspace(caller.workspace_id) if caller else None
-            if not ws or not paths.same(ws.path, target.repo_root) or not paths.same(
-                ws.repo_root, git.main_repo_root(ws.path)
-            ):
+            if not caller or caller.parent_id is not None or caller.mode != "interactive":
+                raise RuntimeError("The review supervisor is unavailable")
+            here = db.get_workspace(caller.workspace_id)
+            ws = db.get_workspace(target.workspace_id) if target.workspace_id else here
+            if (not here or not ws or not paths.same(ws.path, target.repo_root)
+                    or (target.session_workspace_id and here.id != target.session_workspace_id)):
                 raise RuntimeError("The supervisor checkout changed before review")
+            if check_checkout(db, caller, here, ws, target.repo_alias) != target.repo_alias:
+                raise RuntimeError("The review attachment changed before review")
             notes: list[str] = []
             verdict = run_reviewer(target, warn=notes.append)
             status = "approved" if verdict.approved else "changes requested"
