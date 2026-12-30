@@ -24,10 +24,10 @@ it("says a plan already shared view-only can't be commented on, and changes it t
   }
   await act(async () => render(<Reader />));
   for (const who of ["sam", "A team"]) {
-    const button = screen.getByRole("button", { name: `Let ${who} comment` });
+    const button = screen.getByRole("button", { name: `Give ${who} comment access` });
     expect(button.closest("[role=note]")).toBeTruthy();
     await act(async () => fireEvent.click(button));
-    expect(screen.queryByRole("button", { name: `Let ${who} comment` })).toBeNull();
+    expect(screen.queryByRole("button", { name: `Give ${who} comment access` })).toBeNull();
   }
   expect([change.mock.calls.length, shareScope.mock.calls.length]).toEqual([1, 1]);
   expect(screen.getByTestId("share-person-sam").dataset.access).toBe("comment");
