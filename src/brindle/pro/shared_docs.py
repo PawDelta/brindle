@@ -1402,6 +1402,15 @@ def _post_saved(db: DB, plan_id: str, doc_id: str, claim: dict, cur: dict, versi
         if held is not None:
             _settle_save(db, plan_id, claim, local_rev=cur["rev"], local_version=version, previous=previous, **held)
             return doc_id
+        if resp.get("error") in ("live_draft", "frozen"):
+            _settle_save(db, plan_id, claim, remote_rev=None, refused_at=at, previous=previous)
+            if sharing:
+                draft = "frozen draft" if resp["error"] == "frozen" else "live draft"
+                raise ServiceError(resp["error"], f"The Library has a {draft}. Your newer edits are kept on this "
+                                   "computer, but weren't saved "
+                                   "to the Library or shared. Contact support@pawdelta.com to resolve the "
+                                   "Library draft before sharing this plan.", 409)
+            return None
         rows, frozen = view.get("versions"), _frozen_there(db, plan_id, version, view)
         taken = max((v["version"] for v in (rows if isinstance(rows, list) else [])
                      if isinstance(v, dict) and type(v.get("version")) is int), default=0)

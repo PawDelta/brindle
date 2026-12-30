@@ -31,6 +31,7 @@ class Library:
         self.lookup_status = 200
         self.legacy = False
         self.conflict = False
+        self.draft_refusal = None
         self.lose_reply: bool | BaseException = False   # the next save lands, but its answer never arrives
 
     def landed(self, answer: dict) -> tuple[int, dict]:
@@ -65,6 +66,8 @@ class Library:
             return self.lookup_status, {"docs": listed} if self.lookup_status == 200 else {"error": "unavailable"}
         doc = self.docs[path.split("/")[2]]
         if method == "POST" and path.endswith("/design/revisions"):
+            if self.draft_refusal:
+                return 409, {"error": self.draft_refusal}
             number = body.get("plan_version")
             if self.conflict or (number is not None and number <= max(filter(None, doc.get("versions", [])), default=0)):
                 return 409, {"error": "stale_plan_version"}
@@ -370,6 +373,32 @@ def test_a_version_frozen_under_a_later_shared_draft_is_shared_again(db, session
     shared_docs.share(db, pid, scope, now=NOW + 4)
     assert library.text(saved) == "Second"
     assert (doc["versions"], doc["active"]) == ([1, 2, None, None], [1, 2])
+
+
+@pytest.mark.parametrize("refusal", [pytest.param(
+    "live_draft", marks=pytest.mark.variant("A live draft must surface its own conflict on reshare.")), pytest.param(
+    "frozen", marks=pytest.mark.variant("A frozen draft has its own actionable conflict."))])
+def test_reshare_preserves_edits_when_library_refuses_a_live_draft(db, session, library, refusal):
+    pid = new_plan(db, "v_00000000000a", "First")
+    saved = shared_docs.save_private(db, pid, now=NOW)
+    scope = {"kind": "group", "id": "t_1"}
+    shared_docs.share(db, pid, scope, now=NOW)
+    with db.tx() as c:
+        shared_docs.drop_share(c, c.execute("SELECT * FROM plan_shares WHERE plan_id=?", (pid,)).fetchone())
+    revise(db, pid, 2, "Edited")
+    library.draft_refusal = refusal
+    with pytest.raises(shared_docs.CreateInFlight):
+        shared_docs.share(db, pid, scope, now=NOW + 1)
+    assert library.text(saved) == "First"
+    with db.tx() as c:
+        c.execute("DELETE FROM plan_unshares")
+    library.docs[saved]["scopes"].clear()
+    with pytest.raises(ServiceError) as conflict:
+        shared_docs.share(db, pid, scope, now=NOW + 2)
+    assert (conflict.value.code, conflict.value.http_status) == (refusal, 409)
+    assert plan_docs.revision(db, pid)["sections"][0]["markdown"] == "Edited"
+    assert library.text(saved) == "First" and library.docs[saved]["scopes"] == []
+    assert shared_docs.link(db, pid) is None
 
 
 @pytest.mark.parametrize("history", [
