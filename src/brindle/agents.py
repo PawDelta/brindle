@@ -6328,28 +6328,56 @@ def _taken_in(db: DB, agent: Agent, state: dict, unpressed: Callable[[], bool]) 
     return not (shown.startswith(lead) or lead.startswith(shown)) and bool(_recorded_input(db, agent, state))
 
 
+def _claim_working(db: DB, agent: Agent) -> None:
+    """Mark an idle Codex processing if its "Working" row is right above the
+    composer: a turn no hook announced. Claimed before the look, so that the
+    end of that turn, which can come at any time, is never overwritten."""
+    if (claim := db.claim_idle(agent.id)) is None:
+        return
+    working = False
+    try:
+        if (read := _composer_screen(agent)) is not None:
+            provider, screen = read
+            rows = provider.ANSI_SGR.sub("", screen).splitlines()
+            prompt = max((i for i, row in enumerate(rows) if provider.INPUT_LINE.match(row)), default=0)
+            above = [row for row in rows[:prompt] if row.strip()]
+            working = bool(above and re.fullmatch(r"• Working \([^\n]*[Ee]sc to interrupt\)\s*", above[-1]))
+    finally:
+        if not working:
+            db.unclaim_idle(agent.id, claim)
+
+
 def _recorded_input(db: DB, agent: Agent, state: dict) -> bool | None:
     """Whether Codex's rollout has this delivery among the inputs it took in
     since brindle began typing it: exactly, or with what the person typed
     onto its end before sending it. Not another brindle message that contains it.
-    None if that can't be told: no rollout to read, or an input that has all of
-    it further in, as a quote of it would."""
+    None if that can't be told: no rollout to read, an input that has all of
+    it further in, as a quote of it would, or one that can be an earlier
+    message with the same words, which Codex records only when it takes it in."""
+    if state.get("stage") is None or (state["stage"] == "lead" and state.get("stopped")):
+        return False   # its body was never written
     path, since = _codex_rollout(db, agent.id), state.get("typed_at")
-    said = _codex_inputs_since(path, since) if path is not None and since is not None else None
-    if said is None:
+    if path is None or since is None:
         return None
     typed = " ".join(_typed_text(state).split())
-    said = [" ".join(text.split()) for text in said]
-    if typed in said:
+    others, twins = set(), []   # brindle's other messages with its body; when those that read the same were sent
+    for r in db.conn.execute("SELECT sender_id, body, created_at, delivered_at, held FROM inbox WHERE agent_id=? "
+                             "AND id<>? AND instr(body, ?)>0", (agent.id, state["message_id"], state["body"])):
+        text = " ".join(_typed_text({"lead": message_lead(db, agent, r["sender_id"]), "body": r["body"]}).split())
+        others.add(text)
+        if text == typed and (r["held"] == 2 or (r["delivered_at"] is not None and r["held"] != 1)):
+            twins.append(r["created_at"])
+    inputs = _codex_inputs_since(path, min([since, *twins]))
+    if inputs is None:
+        return None
+    said = [(at, text) for at, raw in inputs if typed in (text := " ".join(raw.split()))]
+    if any(text != typed for _, text in said):
+        touched = not _untouched(agent, state)   # else nobody typed anything onto it
+        said = [(at, text) for at, text in said if text == typed or (touched and text not in others)]
+    its = [at for at, text in said if text.startswith(typed)]
+    if any(at >= since for at in its) and len(its) > len(twins):
         return True
-    said = [text for text in said if typed in text]
-    if not said or _untouched(agent, state):
-        return False
-    others = {" ".join(_typed_text({"lead": message_lead(db, agent, r["sender_id"]), "body": r["body"]}).split())
-              for r in db.conn.execute("SELECT sender_id, body FROM inbox WHERE agent_id=? AND id<>? "
-                                       "AND instr(body, ?)>0", (agent.id, state["message_id"], state["body"]))}
-    said = [text for text in said if text not in others]
-    return any(text.startswith(typed) for text in said) or (None if said else False)
+    return None if any(at >= since for at, _ in said) else False
 
 
 def _codex_rollout(db: DB, agent_id: str) -> Path | None:
@@ -6577,6 +6605,7 @@ def _resume_pane_delivery(db: DB, agent: Agent, saved: str) -> bool:
                 # with its turn still running, the queue goes on.
                 db.mark_delivered(row["id"])
                 db.set_mark(agent.id, "pane-delivery", None)
+                _claim_working(db, agent)
                 _flush_messages(db, agent.id)
                 return True
             if not _composer_settled(agent):
@@ -10515,9 +10544,9 @@ def _codex_input(entry: dict) -> str | None:
     return text if isinstance(text, str) else None
 
 
-def _codex_inputs_since(path: Path, since: float) -> list[str] | None:
+def _codex_inputs_since(path: Path, since: float) -> list[tuple[float, str]] | None:
     """Every input the rollout at ``path`` says Codex took in at or after
-    ``since``, newest first; None if nothing in it can be read."""
+    ``since``, and when, newest first; None if nothing in it can be read."""
     texts = None
     for entry in _entries_newest_first(path):
         texts = texts or []
@@ -10525,7 +10554,7 @@ def _codex_inputs_since(path: Path, since: float) -> list[str] | None:
         if at is not None and at < since:
             break
         if at is not None and (text := _codex_input(entry)) is not None:
-            texts.append(text)
+            texts.append((at, text))
     return texts
 
 
