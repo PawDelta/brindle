@@ -175,7 +175,8 @@ def test_relay_updates_reach_the_live_reimport_not_an_older_retained_share(db, s
     signed_in["sub"] = "owner"
     shared_docs.remember_live_state(db, "shared-doc", 5, "dana", 40)
     author_version = live_docs._frozen_version(db, "shared-doc", 5, review)
-    assert (author_version["id"], author_version["approvalNumber"]) == (5, 4)
+    assert (author_version["id"], author_version["approvalNumber"]) == (5, 6)
+    assert live_docs._frozen_version(db, "shared-doc", 5)["approvalNumber"] == 4
     shared_docs.record_freeze(db, "shared-doc", 5, True, 42)
     assert live_docs._file_offline(db, "shared-doc") == 0
     assert actions(retained) == []
