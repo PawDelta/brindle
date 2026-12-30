@@ -1432,6 +1432,7 @@ def test_plan_delivery_echo(db, session, offer):
     assert db.get_autopilot(boss.id).state == "running"
 
 
+@pytest.mark.variant("an ask plain enough to open its draft at once, appended to a stopped delivery")
 def test_stopped_delivery_keeps_the_appended_plan_ask(db, session):
     boss, _ = session
     agents.send_message(db, boss.id, "Make a planning doc for billing.", person=True)
