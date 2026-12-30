@@ -446,9 +446,18 @@ def test_continue_leaves_a_gone_chat_it_cannot_check_and_says_so(db, repo, monke
     def stop(ids, **kw):
         raise error
 
+    live = isinstance(error, subprocess.TimeoutExpired)
+
+    @contextlib.contextmanager
+    def resume_lock(root_id, **kw):
+        nonlocal live
+        live = False  # the named chat can disappear while continue waits for the lock
+        yield
+
+    monkeypatch.setattr(agents, "resume_lock", resume_lock)
     monkeypatch.setattr(procs, "stop", stop)
-    monkeypatch.setattr(agents, "is_alive", lambda a, panes=None: False)
-    monkeypatch.setattr(agents, "pane_owners", lambda db_, panes=None, **kw: {"%old": "newer"})
+    monkeypatch.setattr(agents, "is_alive", lambda a, panes=None: live and a.id == "old")
+    monkeypatch.setattr(agents, "pane_owners", lambda db_, panes=None, **kw: {"%old": "old" if live else "newer"})
     monkeypatch.setattr(svc.tmux, "agent_panes", lambda: [])
     monkeypatch.setattr(agents, "resume", lambda db_, rid, **kw: [])
     with pytest.raises(svc.ServiceError) as refused:

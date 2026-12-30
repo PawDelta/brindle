@@ -929,8 +929,11 @@ def _working(db: DB, a: Agent) -> bool:
     return _in_a_pane(a) or (agents.runs_process(a) and agents.alive_or_starting(a) and agents.owns_pane(db, a))
 
 
-class _LeftAlone(Exception):
+class _LeftAlone(ServiceError):
     """A gone chat that can't be settled just now; the message says why."""
+
+    def __init__(self, message: str):
+        super().__init__("conflict", message, 409)
 
 
 def _check_can_relaunch(db: DB, root_id: str, recovery_env: dict[str, str], ended: list[Agent],
