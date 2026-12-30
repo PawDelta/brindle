@@ -1098,6 +1098,9 @@ class Provider:
     # The key that erases the composer's line up to the cursor, for a CLI whose
     # retired delivery brindle takes back out (agents._erase_retired).
     erase_line_key: str | None = None
+    # Whether pressing Enter on a delivery isn't its receipt yet: no hook says a
+    # prompt went in, so brindle looks for it leaving the composer (agents._taken_in).
+    confirms_enter = False
     # False for providers whose work happens outside brindle (see Subagent):
     # no process, no tmux window; the caller records the result itself.
     launches_process = True
@@ -3509,6 +3512,7 @@ class Codex(Provider):
     types_midturn = True
     wraps_draft = True
     erase_line_key = "C-u"   # does nothing in an empty composer, unlike Ctrl-C
+    confirms_enter = True
     # The MCP connection alone can take 120s under load. The launch observer
     # must not abandon readiness before that connection has had its budget.
     STARTUP_SECONDS = 150

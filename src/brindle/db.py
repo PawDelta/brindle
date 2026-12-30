@@ -5792,7 +5792,7 @@ class DB:
             if state.get("stage") == "submitted":
                 c.execute("UPDATE inbox SET delivered_at=? WHERE id=? AND agent_id=?",
                           (time.time(), state.get("message_id"), agent_id))
-            elif state.get("turn_started"):
+            elif state.get("turn_started") or state.get("entered"):
                 c.execute("UPDATE inbox SET held=2, delivered_at=NULL WHERE id=? AND agent_id=?",
                           (state.get("message_id"), agent_id))
         return True

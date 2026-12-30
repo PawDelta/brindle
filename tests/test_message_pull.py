@@ -301,6 +301,8 @@ def test_a_delivery_into_the_new_window_survives_its_opening(db, pane, boss, mon
     ("lead", {}, ["m", "n"], True),   # never sent: back in the queue, the same row
     ("submitted", {}, ["n"], True),
     ("body", {"turn_started": True}, ["n"], False),   # may have gone in: kept unresolved
+    pytest.param("body", {"entered": True}, ["n"], False, marks=pytest.mark.variant(
+        "Enter pressed and never confirmed must not be typed into the new window")),
 ])
 def test_a_delivery_into_a_pane_since_replaced_doesnt_hold_the_queue(db, pane, boss, monkeypatch, stage, fields,
                                                                      typed, delivered):
