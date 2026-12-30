@@ -257,3 +257,19 @@ def test_routing_checks_only_the_picked_local_server(repo, monkeypatch):
     assert autopilot._unavailable(picked.name, cfg, str(repo), profile=picked) is None
     up = {"http://127.0.0.1:11434"}
     assert autopilot._unavailable(picked.name, cfg, str(repo), profile=picked)
+    # A hosted pick's key may be only in the keystore: nothing local to be down.
+    monkeypatch.delenv("BRINDLE_TEST_KEY", raising=False)
+    hosted = replace(picked, base_url="https://example.invalid/v1", api_key_env="BRINDLE_TEST_KEY")
+    assert autopilot._unavailable(hosted.name, cfg, str(repo), profile=hosted) is None
+
+
+def test_a_new_session_offers_the_runtime_without_ollama(repo, monkeypatch):
+    from brindle.native import leads
+
+    monkeypatch.setattr(serve, "ollama_available", lambda: False)
+    asked = []
+    monkeypatch.setattr(serve, "reachable", lambda server, **kw: asked.append((server.host, kw)) or True)
+    llama = profiles.load_profile(runtime.DEVELOPER_PROFILE, str(repo))
+    assert leads._runs(llama, str(repo), local_has=lambda *args: False, cloud_ready=lambda api: False)
+    (_, how), = asked
+    assert how["require_model"]

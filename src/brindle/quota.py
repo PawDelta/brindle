@@ -667,17 +667,21 @@ def native_down(repo_root: str | None, profile=None) -> bool:
     """A native profile is down when its own local server isn't answering, the
     provider as a whole only when none of its local servers is: the built-in
     Ollama profiles are always listed, running or not."""
+    from dataclasses import replace
+
     from brindle.native import runner, serve
 
     if profile is None:
         servers = serve.local_servers(repo_root)
         return bool(servers) and not any(serve.reachable(s) for s in servers)
+    base = profile.base_url or ""
+    if not (serve.is_llama(base) or serve.is_local(base)):
+        return False    # hosted: nothing here to probe
     try:
-        endpoint = runner.endpoint_for(profile)
+        # Only the address is needed; a key may be stored rather than in this process's environment.
+        endpoint = runner.endpoint_for(replace(profile, api_key_env=None))
     except ValueError:
         return True
-    if not serve.is_local(endpoint.base_url):
-        return False
     return not serve.reachable(serve.Server(serve._host(endpoint.base_url), [endpoint.model]))
 
 

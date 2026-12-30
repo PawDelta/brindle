@@ -904,9 +904,8 @@ def long_running(db, now: float | None = None) -> list[tuple[str, str, int]]:
         return []
     now = time.time() if now is None else now
     ports = {urlparse(llama_base_url(model)).port: model for model in runtime.MODEL_PORTS}
-    records = _record_data()
     found, used = [], None
-    for host, entry in records.items():
+    for host, entry in _record_data().items():
         if not is_llama(host) or not isinstance(entry, dict):
             continue
         memory, at, birth, pid = (entry.get(k) for k in ("memory", "at", "birth", "pid"))
@@ -922,7 +921,10 @@ def long_running(db, now: float | None = None) -> list[tuple[str, str, int]]:
                 if host in used:
                     continue
                 with filelock.locked(_server_lock(), blocking=False):
-                    _save_started(_records(), launch=(host, {"noticed": True}))
+                    records = _records()
+                    if records.get(host) != (pid, birth):
+                        continue    # stopped or replaced since it was read
+                    _save_started(records, launch=(host, {"noticed": True}))
         except (OSError, subprocess.SubprocessError, spawn.Busy, HostsUnknown, tmux.TmuxError):
             continue
         found.append((f"{host}:{pid}:{birth}", ports[urlparse(host).port], memory))

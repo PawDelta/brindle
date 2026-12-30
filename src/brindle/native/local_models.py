@@ -1052,8 +1052,8 @@ def turn_on_routing(repo_root: str | None, offer_id: str, *, model: str | None =
 
 def turn_off_routing(size: str = "light", *, model: str | None = None) -> None:
     """Forget the runtime's pick for this size, and only that; with ``model``, only
-    while it is that model's. A running server stays up until brindle's own cleanup
-    finds it unused."""
+    while it is that model's. A running server stays up until a pause leaves it
+    unused or the person stops it."""
     if size not in config.WEIGHTS:
         raise ServiceError("invalid", f"Unknown task size {size!r}; use {', '.join(config.WEIGHTS)}")
     key = f"routing_{size}"

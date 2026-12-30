@@ -357,3 +357,13 @@ def test_a_large_model_left_running_is_listed_once_old_and_unused(db, monkeypatc
     first, = inbox._local_model_items(db)
     used.add(host)                                  # used again: the same row, not a new one
     assert inbox._local_model_items(db) == [first]
+
+    serve._record_started(host, 4343, memory=6 * 1024**3, alias="a")
+
+    def stopped_meanwhile(db):
+        serve.pids_path().unlink()
+        return set()
+
+    monkeypatch.setattr(serve, "hosts_in_use", stopped_meanwhile)
+    monkeypatch.setattr(serve.time, "time", lambda: later + serve.NOTICE_SECONDS)
+    assert serve.long_running(db) == []             # gone between the read and the mark

@@ -340,8 +340,8 @@ export const itemKey = (item: InboxItemDTO) => {
     id = item.plan_id ?? id;
   } else if (item.kind === "org_blocked") {
     id = item.reason;
-  } else if (isSentWork(item)) {
-    id = item.request_id;
+  } else if (isSentWork(item) || item.kind === "local_model_running") {
+    id = item.request_id ?? "";
   } else if (isWaitingApproval(item)) {
     id = JSON.stringify([item.root_id, item.waiting_approval?.plan ?? item.doc]);
   } else if ((TEAM_ROW_KINDS.includes(item.kind) || item.chat || item.kind === "permission") && item.item_key) {
