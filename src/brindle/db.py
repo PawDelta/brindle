@@ -58,6 +58,30 @@ CREATE TABLE IF NOT EXISTS kept_visual_versions (
 );
 """
 
+_PLAN_SHARE_REVS_TRIGGERS = (
+    """CREATE TRIGGER IF NOT EXISTS plan_share_revs_insert AFTER INSERT ON plan_shares
+WHEN NEW.doc_id IS NOT NULL AND NEW.remote_rev > 0 AND NEW.local_rev > 0
+BEGIN
+    INSERT INTO plan_share_revs (plan_id, doc_id, local_rev, remote_rev)
+    VALUES (NEW.plan_id, NEW.doc_id, NEW.local_rev, NEW.remote_rev)
+    ON CONFLICT (plan_id, doc_id, local_rev) DO UPDATE SET remote_rev = excluded.remote_rev
+     WHERE plan_share_revs.version IS NULL;
+END""",
+    """CREATE TRIGGER IF NOT EXISTS plan_share_revs_update AFTER UPDATE OF doc_id, remote_rev, local_rev ON plan_shares
+BEGIN
+    DELETE FROM plan_share_revs WHERE plan_id = OLD.plan_id AND doc_id IS NOT NEW.doc_id;
+    INSERT INTO plan_share_revs (plan_id, doc_id, local_rev, remote_rev)
+    SELECT OLD.plan_id, OLD.doc_id, OLD.local_rev, OLD.remote_rev
+     WHERE OLD.doc_id IS NOT NULL AND OLD.doc_id IS NEW.doc_id AND OLD.remote_rev > 0 AND OLD.local_rev > 0
+    ON CONFLICT (plan_id, doc_id, local_rev) DO NOTHING;
+    INSERT INTO plan_share_revs (plan_id, doc_id, local_rev, remote_rev)
+    SELECT NEW.plan_id, NEW.doc_id, NEW.local_rev, NEW.remote_rev
+     WHERE NEW.doc_id IS NOT NULL AND NEW.remote_rev > 0 AND NEW.local_rev > 0
+    ON CONFLICT (plan_id, doc_id, local_rev) DO UPDATE SET remote_rev = excluded.remote_rev
+     WHERE plan_share_revs.version IS NULL;
+END""",
+)
+
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS workspaces (
     id TEXT PRIMARY KEY,
@@ -1889,42 +1913,23 @@ CREATE TABLE IF NOT EXISTS plan_shares (
     -- the draft puts it back, so nobody named only on that draft is asked (plans.discard_draft).
     reviewers_at_draft TEXT
 );
--- Which Library revision holds each local revision of a shared plan, as the share's
--- (local_rev, remote_rev) link had it whenever publish, import or restore set it: the two
--- numberings differ (a plan shared at its local r2 is the Library's r1). Scoped to the
--- Library document, and dropped with the share, so a re-share never matches an old row. The
--- triggers keep it whatever writes the link, the pair a change leaves behind included; the
--- newest link wins for a local revision. Shares from before the table get their current pair.
+-- Which Library revision holds each local revision of a plan: as a private save recorded it
+-- (shared_docs._settle_save), and as the share's (local_rev, remote_rev) link had it whenever
+-- publish, import or restore set it. The two numberings differ (a plan shared at its local r2 is
+-- the Library's r1). Scoped to the Library document, whose revisions never change, so it outlasts
+-- a share of it, and a link to another document drops it. The triggers keep it whatever writes
+-- the link, the pair a change leaves behind included; the newest link wins for a local revision,
+-- except over the revision numbered as this copy's version. Shares from before the table get
+-- their current pair.
 CREATE TABLE IF NOT EXISTS plan_share_revs (
     plan_id TEXT NOT NULL REFERENCES plans(id) ON DELETE CASCADE,
     doc_id TEXT NOT NULL,
     local_rev INTEGER NOT NULL,
     remote_rev INTEGER NOT NULL,
+    version INTEGER,               -- the approval number the Library confirmed for it, the same as here; else NULL
     PRIMARY KEY (plan_id, doc_id, local_rev)
 );
-CREATE TRIGGER IF NOT EXISTS plan_share_revs_insert AFTER INSERT ON plan_shares
-WHEN NEW.doc_id IS NOT NULL AND NEW.remote_rev > 0 AND NEW.local_rev > 0
-BEGIN
-    INSERT INTO plan_share_revs (plan_id, doc_id, local_rev, remote_rev)
-    VALUES (NEW.plan_id, NEW.doc_id, NEW.local_rev, NEW.remote_rev)
-    ON CONFLICT (plan_id, doc_id, local_rev) DO UPDATE SET remote_rev = excluded.remote_rev;
-END;
-CREATE TRIGGER IF NOT EXISTS plan_share_revs_update AFTER UPDATE OF doc_id, remote_rev, local_rev ON plan_shares
-BEGIN
-    DELETE FROM plan_share_revs WHERE plan_id = OLD.plan_id AND doc_id IS NOT NEW.doc_id;
-    INSERT INTO plan_share_revs (plan_id, doc_id, local_rev, remote_rev)
-    SELECT OLD.plan_id, OLD.doc_id, OLD.local_rev, OLD.remote_rev
-     WHERE OLD.doc_id IS NOT NULL AND OLD.doc_id IS NEW.doc_id AND OLD.remote_rev > 0 AND OLD.local_rev > 0
-    ON CONFLICT (plan_id, doc_id, local_rev) DO NOTHING;
-    INSERT INTO plan_share_revs (plan_id, doc_id, local_rev, remote_rev)
-    SELECT NEW.plan_id, NEW.doc_id, NEW.local_rev, NEW.remote_rev
-     WHERE NEW.doc_id IS NOT NULL AND NEW.remote_rev > 0 AND NEW.local_rev > 0
-    ON CONFLICT (plan_id, doc_id, local_rev) DO UPDATE SET remote_rev = excluded.remote_rev;
-END;
-CREATE TRIGGER IF NOT EXISTS plan_share_revs_delete AFTER DELETE ON plan_shares
-BEGIN
-    DELETE FROM plan_share_revs WHERE plan_id = OLD.plan_id;
-END;
+""" + ";\n".join(_PLAN_SHARE_REVS_TRIGGERS) + """;
 INSERT OR IGNORE INTO plan_share_revs (plan_id, doc_id, local_rev, remote_rev)
 SELECT plan_id, doc_id, local_rev, remote_rev FROM plan_shares
  WHERE doc_id IS NOT NULL AND remote_rev > 0 AND local_rev > 0;
@@ -3739,6 +3744,14 @@ class DB:
                         "SELECT MAX(version) FROM plan_versions v"
                         " WHERE v.plan_id=plan_library_saves.plan_id AND v.rev=plan_library_saves.local_rev)"
                     )
+        if "version" not in {r["name"] for r in self.conn.execute("PRAGMA table_info(plan_share_revs)")}:
+            with self.tx() as c:
+                if "version" not in {r["name"] for r in c.execute("PRAGMA table_info(plan_share_revs)")}:
+                    c.execute("ALTER TABLE plan_share_revs ADD COLUMN version INTEGER")
+                    for name in ("insert", "update", "delete"):     # a share's end keeps the rows now
+                        c.execute(f"DROP TRIGGER IF EXISTS plan_share_revs_{name}")
+                    for stmt in _PLAN_SHARE_REVS_TRIGGERS:
+                        c.execute(stmt)
         if "reviewers_at_draft" not in {r["name"] for r in self.conn.execute("PRAGMA table_info(plan_shares)")}:
             self.conn.execute("ALTER TABLE plan_shares ADD COLUMN reviewers_at_draft TEXT")
         if "supervisor_peer" not in {r["name"] for r in self.conn.execute("PRAGMA table_info(plan_drafts)")}:

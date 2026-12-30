@@ -13,6 +13,7 @@ from brindle.approval_sources import PERSON_IN_APP
 from brindle.daemon import library_listings
 from brindle.db import Agent, Workspace
 from brindle.pro import analysis_docs, auth, local_library, shared_docs
+from brindle.service.errors import ServiceError
 
 ROOT = "boss"
 REPO = "/repo"
@@ -30,11 +31,13 @@ class Library:
         self.lookup_status = 200
         self.legacy = False
         self.conflict = False
-        self.lose_reply = False     # the next save lands, but its answer never arrives
+        self.lose_reply: bool | BaseException = False   # the next save lands, but its answer never arrives
 
     def landed(self, answer: dict) -> tuple[int, dict]:
-        if self.lose_reply:
-            self.lose_reply = False
+        lost, self.lose_reply = self.lose_reply, False
+        if isinstance(lost, BaseException):
+            raise lost
+        if lost:
             raise auth.TransportError("the connection closed before the answer")
         return 200, answer
 
@@ -45,7 +48,7 @@ class Library:
                 "versions": [{"version": n, "rev": rev, "state": "asking" if n in active else "withdrawn"}
                              for rev, n in enumerate(doc.get("versions", []), 1) if n is not None]}
 
-    def __call__(self, method, path, body=None, *, client=None, store=None, expect=None):
+    def __call__(self, method, path, body=None, *, client=None, store=None, expect=None, keys=None):
         if self.down is not None:
             raise self.down
         self.calls.append((method, path.split("?")[0]))
@@ -251,7 +254,15 @@ def test_withdrawn_local_approval_number_restores_earlier_text(db, session, libr
     assert library.docs[saved]["versions"] == [1, 2, None]
     assert library.docs[saved]["active"] == ([1, 2] if legacy else [1])
     assert shared_docs.save_owed(db, now=NOW + 3) == 0
-    shared_docs.share(db, pid, {"kind": "group", "id": "t_1"}, now=NOW + 4)
+    if legacy:                      # a withdrawal and a new number in one save are both refused: the text still lands
+        for n in (3, 4):
+            rev = db.conn.execute("SELECT rev FROM plans WHERE id=?", (pid,)).fetchone()[0]
+            assert plans.ask_for_approval(db, pid, rev, approval=PERSON_IN_APP, now=NOW + n)["version"] == n
+            assert shared_docs.save_owed(db, now=NOW + n) == 1
+            if n == 3:
+                plans.withdraw_ask(db, pid, 3, by="person")
+        assert library.text(saved) == "Second" and library.docs[saved]["active"] == [1, 2]
+    shared_docs.share(db, pid, {"kind": "group", "id": "t_1"}, now=NOW + 5)
     assert shared_docs.link(db, pid)["doc_id"] == saved
 
 
@@ -306,12 +317,118 @@ def test_saving_a_version_frozen_while_the_plan_was_shared(db, session, library,
     for at in (NOW + 2, NOW + 3):                       # a second try reads the head again: the same answer
         assert shared_docs.save_private(db, pid, now=at) == (saved if held else None)
     assert len(doc["heads"]) == 2 and library.text(saved) == text
+    if not held:
+        with pytest.raises(ServiceError) as conflict:       # waiting can't settle it: not reported as under way
+            shared_docs.share(db, pid, {"kind": "group", "id": "t_1"}, now=NOW + 4)
+        assert (conflict.value.code, conflict.value.http_status) == ("version_conflict", 409)
+        assert shared_docs.link(db, pid) is None
     if held:
         assert shared_docs._saved(db, pid)["accepted_version"] == number
         revise(db, pid, 3, "Third")
         plans.ask_for_approval(db, pid, 3, approval=PERSON_IN_APP, now=NOW + 4)
         assert shared_docs.save_private(db, pid, now=NOW + 5) == saved
-        assert doc["versions"] == [1, number, number + 1]
+        assert doc["versions"] == doc["active"] == [1, number, number + 1]     # 2 still stands here: not withdrawn
+        if number != 2:                 # its text is known, but the Library's own 2 could be another
+            shared_docs.share(db, pid, {"kind": "group", "id": "t_1"}, now=NOW + 6)
+            library.down = auth.TransportError("no route to the Library")
+            with pytest.raises(ServiceError):
+                plan_docs.version_dto(db, pid, 2)
+
+
+@pytest.mark.variant("The Library's 2 is this plan's own 2 under a later draft: no conflict, and its number isn't sent again.")
+def test_a_version_frozen_under_a_later_shared_draft_is_shared_again(db, session, library):
+    pid = new_plan(db, "v_00000000000a", "First")
+    plans.ask_for_approval(db, pid, 1, approval=PERSON_IN_APP, now=NOW)
+    saved = shared_docs.save_private(db, pid, now=NOW)
+    scope = {"kind": "group", "id": "t_1"}
+    shared_docs.share(db, pid, scope, now=NOW)
+    doc = library.docs[saved]
+    revise(db, pid, 2, "Second")
+    plans.ask_for_approval(db, pid, 2, approval=PERSON_IN_APP, now=NOW + 1)
+    frozen = shared_docs._content(plan_docs.revision(db, pid, 2))
+    doc["heads"] += [frozen, {**frozen, "sections": [{**frozen["sections"][0], "markdown": "Later draft"}]}]
+    doc["versions"] += [2, None]
+    doc["active"].append(2)
+    with db.tx() as c:
+        c.execute("UPDATE plan_versions SET library_rev=2 WHERE plan_id=? AND version=2", (pid,))
+        shared_docs.drop_share(c, c.execute("SELECT * FROM plan_shares WHERE plan_id=?", (pid,)).fetchone())
+        c.execute("DELETE FROM plan_unshares")
+
+    assert [shared_docs.save_owed(db, now=NOW + n) for n in (2, 3)] == [0, 1]      # the head moved: read, then saved
+    shared_docs.share(db, pid, scope, now=NOW + 4)
+    assert library.text(saved) == "Second"
+    assert (doc["versions"], doc["active"]) == ([1, 2, None, None], [1, 2])
+
+
+@pytest.mark.parametrize("history", [
+    pytest.param("saved", marks=pytest.mark.variant("each answered save knows the Library revision of its version")),
+    pytest.param("reply lost", marks=pytest.mark.variant("a save settled from the head must be known like an answered one")),
+    pytest.param("restored", marks=pytest.mark.variant("version 1's text is also a later head, which has no number")),
+    pytest.param("shared again", marks=pytest.mark.variant("ending the first share must not forget the document's history")),
+])
+def test_the_authors_own_versions_open_offline_after_sharing(db, session, library, history):
+    pid = new_plan(db, "v_00000000000a", "First")
+    plans.ask_for_approval(db, pid, 1, approval=PERSON_IN_APP, now=NOW)
+    library.lose_reply = history == "reply lost"
+    shared_docs.save_private(db, pid, now=NOW)
+    at = NOW + 1 + shared_docs.CLAIM_FOR
+    saved = shared_docs.save_private(db, pid, now=at)
+    revise(db, pid, 2, "Second")
+    plans.ask_for_approval(db, pid, 2, approval=PERSON_IN_APP, now=at)
+    assert shared_docs.save_private(db, pid, now=at + 1) == saved
+    if history == "restored":
+        plans.withdraw_ask(db, pid, 2, by="person")
+    scope = {"kind": "group", "id": "t_1"}
+    shared_docs.share(db, pid, scope, now=at + 2)
+    if history == "shared again":
+        with db.tx() as c:
+            shared_docs.drop_share(c, c.execute("SELECT * FROM plan_shares WHERE plan_id=?", (pid,)).fetchone())
+            c.execute("DELETE FROM plan_unshares")
+        shared_docs.share(db, pid, scope, now=at + 3)
+
+    library.down = auth.TransportError("no route to the Library")
+    for kept in (None, library.view(library.docs[saved])["versions"]):      # before and after the first sync
+        if kept is not None:
+            with db.tx() as c:
+                c.execute("UPDATE plan_shares SET review=json_set(review, '$.versions', json(?))", (json.dumps(kept),))
+        opened = plan_docs.version_dto(db, pid, 1)
+        assert opened["sections"][0]["markdown"] == "First"
+        assert (opened["asked_by"], opened["asked_at"]) == ("person", NOW)
+
+
+@pytest.mark.parametrize("last_save,reask", [
+    pytest.param("answered", True, marks=pytest.mark.variant("the new number is higher, so nothing looked withdrawn")),
+    pytest.param("lost", True, marks=pytest.mark.variant("the Library's number was never recorded here")),
+    pytest.param("lost", False, marks=pytest.mark.variant("the version to save is the one last recorded: nothing was owed")),
+    pytest.param("died", False, marks=pytest.mark.variant("a dead save's claim must not pass for a finished save")),
+])
+def test_an_ask_withdrawn_before_the_next_save_is_withdrawn_in_the_library(db, session, library, last_save, reask):
+    pid = new_plan(db, "v_00000000000a", "First")
+    plans.ask_for_approval(db, pid, 1, approval=PERSON_IN_APP, now=NOW)
+    saved = shared_docs.save_private(db, pid, now=NOW)
+    revise(db, pid, 2, "Second")
+    plans.ask_for_approval(db, pid, 2, approval=PERSON_IN_APP, now=NOW + 1)
+    if last_save == "died":
+        library.lose_reply = SystemExit()
+        with pytest.raises(SystemExit):
+            shared_docs.save_private(db, pid, now=NOW + 1)
+    else:
+        library.lose_reply = last_save == "lost"
+        shared_docs.save_private(db, pid, now=NOW + 1)
+    doc = library.docs[saved]
+    assert doc["active"] == [1, 2]
+    rev = plans.withdraw_ask(db, pid, 2, by="person")["rev"]
+    if reask:
+        assert plans.ask_for_approval(db, pid, rev, approval=PERSON_IN_APP, now=NOW + 2)["version"] == 3
+
+    # The next save's own answer is lost too: it is settled from the head, not sent twice.
+    library.lose_reply = True
+    at = NOW + 3 + shared_docs.CLAIM_FOR
+    assert [shared_docs.save_owed(db, now=at + n) for n in range(3)] == [0, 1, 0]
+
+    assert doc["active"] == ([1, 3] if reask else [1])
+    assert len(doc["heads"]) == 3 and doc["heads"][-1]["withdraw_plan_version"] == 2
+    assert library.text(saved) == ("Second" if reask else "First")
 
 
 @pytest.mark.variant("When V2 was never uploaded, withdrawing V3 restores V2 text while the Library holds V1.")
