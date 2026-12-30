@@ -998,8 +998,8 @@ def to_dto(db: DB, p: dict) -> dict:
                    state=p["state"], ask=p.get("ask"), markdown=p["markdown"], split=[],
                    verdict=p["decision"], queued=queued, shared=share["shared"],
                    library_doc=None if share["shared"] else p["library_doc_id"],
-                   library_behind=(not share["shared"] and p["library_doc_id"] is not None
-                                   and plan_ownership.copy_behind(db, p["id"])),
+                   library_rev=(plan_ownership.saved_rev(db, p["id"])
+                                if not share["shared"] and p["library_doc_id"] is not None else None),
                    draft_reviewers=share["draft_reviewers"], live=share["live"], live_restore=share["live_restore"],
                    created_at=p["created_at"], updated_at=p["updated_at"],
                    gate=gate(db, p) if share["shared"] else None,

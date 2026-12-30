@@ -20338,11 +20338,6 @@
           "title": "Lede",
           "type": "string"
         },
-        "library_behind": {
-          "default": false,
-          "title": "Library Behind",
-          "type": "boolean"
-        },
         "library_doc": {
           "anyOf": [
             {
@@ -20354,6 +20349,18 @@
           ],
           "default": null,
           "title": "Library Doc"
+        },
+        "library_rev": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Library Rev"
         },
         "live": {
           "default": false,
@@ -26806,11 +26813,6 @@
               "title": "Lede",
               "type": "string"
             },
-            "library_behind": {
-              "default": false,
-              "title": "Library Behind",
-              "type": "boolean"
-            },
             "library_doc": {
               "anyOf": [
                 {
@@ -26822,6 +26824,18 @@
               ],
               "default": null,
               "title": "Library Doc"
+            },
+            "library_rev": {
+              "anyOf": [
+                {
+                  "type": "integer"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "title": "Library Rev"
             },
             "live": {
               "default": false,
@@ -35265,11 +35279,6 @@
           "title": "Lede",
           "type": "string"
         },
-        "library_behind": {
-          "default": false,
-          "title": "Library Behind",
-          "type": "boolean"
-        },
         "library_doc": {
           "anyOf": [
             {
@@ -35281,6 +35290,18 @@
           ],
           "default": null,
           "title": "Library Doc"
+        },
+        "library_rev": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Library Rev"
         },
         "live": {
           "default": false,

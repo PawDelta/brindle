@@ -151,7 +151,7 @@ it("offers no move, and no empty footer, when the viewer may not move the card",
 
 it.each([
   ["its own row", (phase: "building" | "shipped") => ({ latest_version: 2, draft: { repo: "/r", session: "s", phase } })],
-  ["its saved copy's row", (phase: "building" | "shipped") => ({ latest_version: 5, plan_version: 2, plan_phase: phase })],
+  ["its saved copy's row", (phase: "building" | "shipped") => ({ latest_version: 5, plan_version: 2, plan_phase: phase, copy_rev: 3 })],
 ])("marks a never-shared plan shipped, and moves it back, from %s", async (_row, row) => {
   let phase: "building" | "shipped" = "building";
   const d = daemon(block({ moved: null, can: { ...NOTHING, move: [] } }));
@@ -175,10 +175,11 @@ it.each([
   ["shares the copy with teammates, who would never see a mark made here", block({ build: BUILD, moved: null, can: { ...NOTHING, move: [] } }),
     { plan_phase: "building", plan_version: 2, scope: { kind: "user", id: "u_priya" }, scopes: [{ kind: "user", id: "u_priya" }, { kind: "group", id: "g1" }] }, null],
   ["offers the mark on a plan already marked here: only the undo here", BUILDING, { plan_phase: "shipped", plan_version: 2 }, "ship-approved"],
-  ["offers a mark it would refuse, as the copy is an older version", BUILDING, { plan_phase: "building", plan_version: 2, copy_behind: true }, "ship-shipped"],
+  ["offers a mark it would refuse, as the copy doesn't hold this version", BUILDING, { plan_phase: "building", plan_version: 2, copy_rev: undefined }, "ship-shipped"],
+  ["offers a mark it would refuse, as the copy has a revision not saved from here", BUILDING, { plan_phase: "building", plan_version: 2, copy_rev: 2 }, "ship-shipped"],
 ])("offers one way to mark a saved copy when the Library %s", async (_when, ownership, row, action) => {
   const d = daemon(ownership);
-  d.client.docs.mockImplementation(async () => ({ docs: [{ ...docs[0], local_plan_id: "v_1", ...row } as AnalysisDoc] }));
+  d.client.docs.mockImplementation(async () => ({ docs: [{ ...docs[0], local_plan_id: "v_1", copy_rev: 3, ...row } as AnalysisDoc] }));
   await board({ ...d, docsClient: { ...d.client, shipPlan: vi.fn() } as unknown as DocsClient & DaemonClient });
 
   const offered = [...card().querySelectorAll("[data-action^=move-], [data-action^=ship-]")].map((b) => b.getAttribute("data-action"));
@@ -235,13 +236,15 @@ it("offers no new mark on a saved copy the listing shows as private once reading
 
 it("marks the plan whose version a saved copy's row shows, not another copy of it here", async () => {
   const d = daemon(block({ moved: null, can: { ...NOTHING, move: [] } }));
-  d.client.docs.mockImplementation(async () => ({ docs: [{ ...docs[0], local_plan_id: "v_1", shown_plan_id: "v_2", plan_phase: "building", plan_version: 2 } as AnalysisDoc] }));
-  const shipPlan = vi.fn(async () => {});
+  const here: Record<string, "building" | "shipped"> = { v_1: "building", v_2: "building" };
+  d.client.docs.mockImplementation(async () => ({ docs: [{ ...docs[0], local_plan_id: "v_1", shown_plan_id: "v_2", plan_phase: here.v_2, plan_version: 2, copy_rev: 3 } as AnalysisDoc] }));
+  const shipPlan = vi.fn(async (id: string) => { here[id] = "shipped"; });
   render(<DocsView client={{ ...d.client, shipPlan } as unknown as DocsClient & DaemonClient} queue={docQueue([])} />);
   await waitFor(() => expect(card()?.querySelector("[data-action=ship-shipped]:not(:disabled)")).toBeTruthy());
 
   press("ship-shipped");
-  await waitFor(() => expect(shipPlan).toHaveBeenCalledWith("v_2", "shipped", 2));
+  await waitFor(() => expect(column()).toBe("shipped"));
+  expect(here).toEqual({ v_1: "building", v_2: "shipped" });
 });
 
 it("offers no new mark on a draft's row whose saved copy may be shared", async () => {

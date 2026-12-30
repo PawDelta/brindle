@@ -1761,7 +1761,7 @@ describe("visuals", () => {
   ])("a never-shared plan's Library copy, opened from the %s, has one shipped control: %s", async (from, _case, phase, library: { move: readonly string[]; moved?: boolean; team?: boolean; behind?: boolean }, controls) => {
     const maya = { id: "u_maya", name: "Maya" };
     const plan: Plan = atPhase({ id: "v_own", session: "sup1", title: "Owned", rev: 3, state: "approved", markdown: "Owned", created_at: now, queued: 0,
-      lede: "", split: [], decisions: [], sections: [], library_doc: "doc_own", library_behind: library.behind }, phase);
+      lede: "", split: [], decisions: [], sections: [], library_doc: "doc_own", library_rev: library.behind ? 2 : 3 }, phase);
     const mine = { kind: "user", id: "u_maya" };
     const client = new FakeDaemon().client();
     const row: VisualDTO = { ...visual, id: plan.id, kind: "plan", title: plan.title, unread: false };
@@ -1790,7 +1790,7 @@ describe("visuals", () => {
   it("makes no new shipped mark here once the Library's copy can't be read again", async () => {
     const maya = { id: "u_maya", name: "Maya" };
     const plan: Plan = atPhase({ id: "v_own", session: "sup1", title: "Owned", rev: 3, state: "approved", markdown: "Owned", created_at: now, queued: 0,
-      lede: "", split: [], decisions: [], sections: [], library_doc: "doc_own" }, "approved");
+      lede: "", split: [], decisions: [], sections: [], library_doc: "doc_own", library_rev: 3 }, "approved");
     const client = new FakeDaemon().client();
     vi.spyOn(client, "plan").mockResolvedValue(plan);
     vi.spyOn(client, "meta").mockResolvedValue({ api_version: "1.1" } as Awaited<ReturnType<DaemonClient["meta"]>>);

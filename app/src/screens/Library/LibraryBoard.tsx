@@ -24,7 +24,7 @@ import { applyMove, asksTeammate, BOARD_STAGES, cardMove, changedAgo, isAsBuilt,
 import { archiveCall, Face, ownPhase, PlanArchiveAction, PlanShipAction, SignOffs, VersionTag, WorkItem, type PlanArchiveClient } from "./parts";
 import { ProposalCard } from "./ProposalCard";
 import { useLibraryChat, type LibraryChat } from "./useLibraryChat";
-import { isMine, nameOf, needsFooter, OwnerLine, OwnershipActions, partsOf, sharedInLibrary, ShippedBy, shipsHere, showsOwner, type Ownership } from "./PlanOwnership";
+import { behindHere, isMine, nameOf, needsFooter, OwnerLine, OwnershipActions, partsOf, sharedInLibrary, ShippedBy, shipsHere, showsOwner, type Ownership } from "./PlanOwnership";
 import { BoardTaskWindow, type TaskClient, type TaskDraft } from "./BoardTaskWindow";
 import { givenName, useWho } from "./people";
 
@@ -388,7 +388,7 @@ function Board({ docs, refreshing, unavailable, localIds, queue, records: read, 
     const unread = d.draft ? !!d.copy_unchecked : !(record && "design" in record) || !!record.stale;    // its Library copy isn't read yet, or couldn't be
     // Shared by either read's word: the listing may be the last one kept, from before it was shared.
     const shared = unread || sharedInLibrary(d) || (!!record && sharedInLibrary(record));
-    const { here, ownership } = shipsHere(ownPhase(d, archiveClient), record?.design?.ownership, shared, d.copy_behind);
+    const { here, ownership } = shipsHere(ownPhase(d, archiveClient), record?.design?.ownership, shared, behindHere(record?.design?.rev, d.copy_rev));
     const archive = here || archiveCall(d, archiveClient)
       ? <span className="inline-flex flex-wrap items-center gap-1.5">{here && <PlanShipAction doc={d} client={archiveClient!} to={here} refreshing={refreshing} />}<PlanArchiveAction doc={d} client={archiveClient} /></span> : undefined;
     if (!means || !ownership) return { footer: archive };

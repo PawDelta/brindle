@@ -333,7 +333,7 @@ export function PlanReader({ client, visual, repo, onBack, asking, onChanged, ba
   client: Client;
   /* The plan's state as last read (a copy that changed hands reads `taken`), and its phase and saved copy while it
      was never shared, for the Library's ownership strip. */
-  onPlanState?(plan: string, state: Plan["state"], phase?: Plan["phase"], libraryDoc?: string | null, libraryBehind?: boolean): void;
+  onPlanState?(plan: string, state: Plan["state"], phase?: Plan["phase"], libraryDoc?: string | null, libraryRev?: number | null): void;
   /* Whether an earlier version is on screen, for the same strip: it has no actions over one. */
   onArchived?(archived: boolean): void;
   /* The plan's Build is offered elsewhere on the page (the Library's ownership strip): no Build button of its own. */
@@ -403,8 +403,8 @@ export function PlanReader({ client, visual, repo, onBack, asking, onChanged, ba
   const shownState = shown?.id === visual.id ? shown.state : null;
   const shownPhase = shown?.id === visual.id && !shown.shared ? shown.phase : undefined;
   const libraryDoc = shown?.id === visual.id ? shown.library_doc : undefined;
-  const libraryBehind = shown?.id === visual.id && !!shown.library_behind;
-  useEffect(() => { if (shownState) onPlanState?.(visual.id, shownState, shownPhase, libraryDoc, libraryBehind); }, [visual.id, shownState, shownPhase, libraryDoc, libraryBehind, onPlanState]);
+  const libraryRev = shown?.id === visual.id ? shown.library_rev : undefined;
+  useEffect(() => { if (shownState) onPlanState?.(visual.id, shownState, shownPhase, libraryDoc, libraryRev); }, [visual.id, shownState, shownPhase, libraryDoc, libraryRev, onPlanState]);
   // An earlier version, read-only (GET one version): picked in the reader, or opened from the Library.
   // The reply names its plan and version; one for a pick the reader has moved on from is dropped.
   const [viewing, setViewing] = useState<{ plan: string; version: number; doc: PlanVersion | null; error: string | null } | null>(

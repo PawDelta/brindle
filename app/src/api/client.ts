@@ -1034,8 +1034,8 @@ export interface AnalysisDoc {
   plan_version?: number;
   /* The plan those two are of: of two copies of the document here, `local_plan_id` may name the other. */
   shown_plan_id?: string;
-  /* That copy isn't known to hold `plan_version`: the Library can't mark it shipped. */
-  copy_behind?: boolean;
+  /* That copy's Library revision holding `plan_version`; absent when it isn't known to hold it. */
+  copy_rev?: number;
   /* A draft's row with a saved copy, which nothing reads for the row: no new shipped mark from it. */
   copy_unchecked?: boolean;
   /* The plan is kept on this device and has no server copy to put in a folder. */

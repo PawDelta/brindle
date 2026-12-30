@@ -154,8 +154,8 @@ export function ReaderChrome({ title, source, missing, meta, actions, onBack, ba
    the Library is asked first, and offers its own Mark or Undo shipped where the mark is its to keep. */
 export function SessionPlan(props: Omit<Parameters<typeof PlanReader>[0], "shipElsewhere" | "onPlanState" | "onArchived">) {
   const { client, visual, repo } = props;
-  const [local, setLocal] = useState<{ plan: string; phase?: Plan["phase"]; doc?: string | null; behind?: boolean } | null>(null);
-  const onPlanState = useCallback((plan: string, _state: Plan["state"], phase?: Plan["phase"], doc?: string | null, behind?: boolean) => setLocal({ plan, phase, doc, behind }), []);
+  const [local, setLocal] = useState<{ plan: string; phase?: Plan["phase"]; doc?: string | null; rev?: number | null } | null>(null);
+  const onPlanState = useCallback((plan: string, _state: Plan["state"], phase?: Plan["phase"], doc?: string | null, rev?: number | null) => setLocal({ plan, phase, doc, rev }), []);
   const [archived, setArchived] = useState(false);
   const mine = local?.plan === visual.id ? local : null;
   const doc = mine?.doc ?? null;
@@ -164,7 +164,7 @@ export function SessionPlan(props: Omit<Parameters<typeof PlanReader>[0], "shipE
   const shipElsewhere = !mine || (!!doc && (asked?.doc === doc ? asked.ships : mine.phase !== "shipped"));
   return (
     <div className="flex min-h-0 min-w-0 flex-1 flex-col">
-      {doc && <ReaderOwnership client={client as unknown as DaemonClient} docId={doc} repo={repo} readOnly={archived} shippedOnly onShips={onShips} localPhase={mine?.phase} localBehind={mine?.behind} />}
+      {doc && <ReaderOwnership client={client as unknown as DaemonClient} docId={doc} repo={repo} readOnly={archived} shippedOnly onShips={onShips} localPhase={mine?.phase} localRev={mine?.rev} />}
       <PlanReader {...props} shipElsewhere={shipElsewhere} onPlanState={onPlanState} onArchived={setArchived} />
     </div>
   );

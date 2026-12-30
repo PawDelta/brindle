@@ -270,7 +270,10 @@ export const sharedInLibrary = (d: Pick<AnalysisDoc, "scope" | "scopes"> & { sha
    the plan is being updated here (a draft is open, or out for approval), which the Library can't see. The Library's own mark is undone there first; a
    mark made here is undone here; a new one is the Library's when it offers it, and never made here on a document
    others read, as they wouldn't see it, or may read (`shared`: also one not read yet). `behind`: the
-   copy isn't this Mac's version yet, so the Library's mark would be refused: a new one is made here. `here`: the move this Mac offers, whose ownership block then offers none. */
+   copy as read isn't the revision saved from here (`savedHere`), so the Library's mark would be refused: a new one
+   is made here. `here`: the move this Mac offers, whose ownership block then offers none. */
+export const behindHere = (read?: number | null, savedHere?: number | null) => savedHere == null || read !== savedHere;
+
 export function shipsHere<O extends PlanOwnershipDTO | null | undefined>(phase: string | null | undefined, ownership: O, shared: boolean, behind = false): { here: "approved" | "shipped" | null; ownership: O } {
   const settled = phase === "approved" || phase === "building";
   const here = ownership && ownershipState(ownership) === "shipped" ? null
@@ -625,7 +628,7 @@ const NO_ACTIONS = { take: false, assign: false, build: false, release: false, a
    Undo shipped to the Library (shipsHere), as a new mark is until the document is read, and again while it is
    read anew or when that failed for now. A copy the Library refuses for good (deleted, say) leaves both here.
    `shippedOnly`: a session's reader, which has only the Library's Mark and Undo shipped of all this. */
-export function ReaderOwnership({ client, docId, repo, readOnly = false, shippedOnly = false, onActive, onShips, localState, localPhase, localBehind, onLastRelease }: {
+export function ReaderOwnership({ client, docId, repo, readOnly = false, shippedOnly = false, onActive, onShips, localState, localPhase, localRev, onLastRelease }: {
   client: Partial<OwnershipClient & ViewerClient> & Pick<DaemonClient, "doc">;
   docId: string;
   repo?: string;
@@ -639,8 +642,8 @@ export function ReaderOwnership({ client, docId, repo, readOnly = false, shipped
   localState?: Plan["state"] | null;
   /* That copy's phase, while the plan was never shared; null until it is read. */
   localPhase?: Plan["phase"] | null;
-  /* The document isn't known to hold that copy's version yet (shipsHere). */
-  localBehind?: boolean;
+  /* The document's revision holding that copy's version, as saved from here (shipsHere). */
+  localRev?: number | null;
   /* The plan's last release as this strip shows it: the reader's timeline names an admin's reason from it. */
   onLastRelease?(release: PlanLastReleaseDTO | null): void;
 }) {
@@ -663,7 +666,7 @@ export function ReaderOwnership({ client, docId, repo, readOnly = false, shipped
     return () => { live = false; };
     // Read again when the gate opens or the Library changes, not on every new `means`.
   }, [client, docId, repo, !!means, changes, planChanges]);
-  const { here, ownership } = shipsHere(localPhase, means?.effective(docId, recorded), !!read?.shared, localBehind);
+  const { here, ownership } = shipsHere(localPhase, means?.effective(docId, recorded), !!read?.shared, behindHere(read?.rev, localRev));
   // Active only while this strip offers a Build itself (as OwnershipActions does): otherwise the reader keeps its own.
   const parts = means?.partsAvailable ? partsOf({ features: read?.features, ownership }) : null;
   const alone = localPhase !== undefined && gone === `${docId}|${asked}`;
