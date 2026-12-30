@@ -6206,10 +6206,11 @@ def _paste_message(db: DB, agent: Agent, text: str, lead: str | None,
         # Noted before it: a process that ends between typing the lead and
         # recording it leaves text only this says is brindle's. Not where the
         # composer can't be read back, as nothing could ever finish it there.
+        # With the pane's input as it was, to tell later whether a key was pressed.
         read = _composer_screen(agent)
         if read is None or read[0].composer_text(read[1]) is None:
             return None
-        record(writing=True)
+        record(writing=True, **({} if baseline[0] is _INPUT_UNREAD else {"input": baseline[0]}))
 
         def unwritten():
             try:
@@ -6220,6 +6221,8 @@ def _paste_message(db: DB, agent: Agent, text: str, lead: str | None,
         return unwritten
 
     recorded = [resume is not None]
+    if resume is not None and (saved := db.mark(agent.id, "pane-delivery")) is not None:
+        state["input"] = json.loads(saved).get("input")   # as it was when this delivery was first typed
     baseline = [_INPUT_UNREAD]
     authorize(write=False)   # the caller's last look just read the screen; note the input it saw
     if resume is not None and message_id is not None:
@@ -6236,19 +6239,19 @@ def _paste_message(db: DB, agent: Agent, text: str, lead: str | None,
                    authorize=authorize, **options)
     except _PasteBlocked:
         if message_id is not None and db.get_message(agent.id, message_id) is None:
-            _erase_retired(db, agent, state, drawing=True)
+            _erase_retired(db, agent, state, drawing=resume is None)
         raise
     if message_id is not None and resume is None:
         db.mark_delivered(message_id)
         db.set_mark(agent.id, "pane-delivery", None)
 
 
-def _partial_composer(agent: Agent, state: dict, stage: str) -> bool:
+def _partial_composer(agent: Agent, state: dict, stage: str, untouched: bool = False) -> bool:
     """Match the complete known draft, never a substring or transcript echo.
 
     An unsupported, collapsed or changed composer is left to the person.
-    Capturing joined lines preserves text across terminal-width wrapping;
-    a CLI's own wrapping is ``_as_drawn``'s.
+    Capturing joined lines preserves text across terminal-width wrapping.
+    ``untouched``: the caller itself checks that no key was pressed meanwhile.
     """
     provider = get_provider(agent.provider)
     screen = tmux.capture(agent.tmux_window, lines=200, escapes=True, server=server_of(agent))
@@ -6258,13 +6261,37 @@ def _partial_composer(agent: Agent, state: dict, stage: str) -> bool:
     expected = (state["lead"].replace("\n", " ") + " ") if state["lead"] else ""
     if stage == "body":
         expected += state["body"]
-    return draft is not None and _as_drawn(provider, draft) == _as_drawn(provider, expected.rstrip())
+    if draft == expected.rstrip():
+        return True
+    # A lead the CLI wrapped: a line break the person put there looks the
+    # same, so only with proof that no key was pressed since it was typed.
+    return (stage == "lead" and provider.wraps_draft and draft is not None
+            and _wrapped_length(draft, expected.rstrip()) == len(expected.rstrip())
+            and (untouched or _untouched(agent, state)))
 
 
-def _as_drawn(provider: Provider, text: str) -> str:
-    """``text`` as a composer's draft is compared: without its whitespace for
-    a CLI that wraps drafts itself, whose rows can't be told from the text's."""
-    return "".join(text.split()) if provider.wraps_draft else text
+def _wrapped_length(draft: str, text: str) -> int | None:
+    """How much of the single line ``text`` the composer's ``draft`` shows, as
+    a CLI that wraps drafts itself draws it: each further row indented by two
+    spaces, broken at one space or inside a word. None if any of it differs."""
+    at = 0
+    for i, row in enumerate(draft.split("\n")):
+        if i:
+            if not row.startswith("  "):
+                return None
+            row, at = row[2:], at + (text[at:at + 1] == " ")
+        row = row.rstrip()
+        if not row or not text.startswith(row, at):
+            return None
+        at += len(row)
+    return at
+
+
+def _untouched(agent: Agent, state: dict) -> bool:
+    """Whether the pane's input is still what it was when brindle began typing
+    this delivery (kept in its mark). Never when no client shows the pane: one
+    that typed and has gone since leaves nothing to tell."""
+    return state.get("input") is not None and _pane_input(agent) == state["input"]
 
 
 # How long a CLI may take to draw the lead brindle has just typed: agy shows
@@ -6276,28 +6303,55 @@ def _lead_drawn(agent: Agent, state: dict) -> bool:
     """``_partial_composer`` for the lead just typed, once the CLI has drawn
     it. A composer still empty, or holding only the start of the lead, is
     drawing it and is read again (each read a capture) for up to
-    LEAD_DRAWN_WITHIN; anything else in it is someone else's text."""
+    LEAD_DRAWN_WITHIN; anything else in it is someone else's text. The
+    caller checks the pane's input next, for keys pressed meanwhile."""
     provider = get_provider(agent.provider)
     lead = state["lead"].replace("\n", " ").rstrip() if state["lead"] else ""
     end = time.monotonic() + LEAD_DRAWN_WITHIN
-    while not _partial_composer(agent, state, "lead"):
+    while not _partial_composer(agent, state, "lead", untouched=True):
         screen = tmux.capture(agent.tmux_window, lines=200, escapes=True, server=server_of(agent))
         draft = provider.composer_text(screen)
         drawing = provider.paste_blocked(screen, True) is None or (
-            draft is not None and _as_drawn(provider, lead).startswith(_as_drawn(provider, draft)))
+            draft is not None and (lead.startswith(draft)
+                                   or (provider.wraps_draft and _wrapped_length(draft, lead) is not None)))
         if not drawing or time.monotonic() >= end:
             return False
     return True
+
+
+def _draft_is_whole(agent: Agent, state: dict) -> bool:
+    """Whether the composer shows exactly the one line brindle typed, its lead
+    or its lead and body, with the cursor right behind it: a space or a line
+    break added at its end shows only there, and erasing from anywhere else
+    would leave part of it."""
+    from brindle import prompt_answer
+
+    provider, server = get_provider(agent.provider), server_of(agent)
+    screen = tmux.capture(agent.tmux_window, lines=0, escapes=True, server=server, join=False)
+    at = tmux.cursor(agent.tmux_window, server=server)
+    draft = provider.composer_text(screen)
+    if at is None or draft is None or provider.paste_blocked(screen, False) or provider.screen_state(screen) == "waiting":
+        return False
+    rows = prompt_answer.plain(screen).splitlines()
+    last = provider._draft_bounds(screen, rows)[0] + draft.count("\n")
+    lead = state["lead"].replace("\n", " ") + " "
+    for text in (lead, lead + state["body"]):
+        shown = text.rstrip()
+        if "\n" not in text and (draft == shown or _wrapped_length(draft, shown) == len(shown)):
+            return at == (len(rows[last].rstrip()) + len(text) - len(shown), last)
+    return False
 
 
 def _erase_retired(db: DB, agent: Agent, state: dict, *, drawing: bool = False) -> bool:
     """Finish a delivery whose message is gone (a notice read while brindle
     was typing it: db.read_held). In Codex its text is still in the composer,
     where it would hold back every later message: taken out, never submitted,
-    and only while the composer holds exactly that and no key was pressed
-    lately. Text the person added makes it theirs, and the mark stays until
-    they send or clear it. Returns whether the mark was retired, so that the
-    queue can go on. ``drawing``: the lead was typed only a moment ago."""
+    and only while it is provably still brindle's (``_draft_is_whole``, and no
+    key pressed since brindle began typing it). Any other draft may be the
+    person's, and the mark stays until they send or clear it. Returns whether
+    the mark was retired, so that the queue can go on. ``drawing``: this
+    process typed the lead only a moment ago, so that no client showing the
+    pane, then as now, is proof enough that nobody has typed."""
     from brindle import identity_lock
 
     provider = get_provider(agent.provider)
@@ -6305,26 +6359,26 @@ def _erase_retired(db: DB, agent: Agent, state: dict, *, drawing: bool = False) 
     where = (state.get("pane"), state.get("server"), state.get("provider"))
 
     def left() -> bool:
-        """Whether the composer may still hold it (or can't be read past a dialog)."""
+        """Whether the composer may still hold it, edited or not (or can't be read past a dialog)."""
         screen = tmux.capture(agent.tmux_window, lines=200, escapes=True, server=server_of(agent))
         if provider.paste_blocked(screen, True) is None:
             return False
         draft = provider.composer_text(screen)
-        return draft is None or _as_drawn(provider, draft).startswith(_as_drawn(provider, lead))
+        return draft is None or "".join(draft.split()).startswith("".join(lead.split()))
+
+    def unseen() -> bool:
+        return drawing and "input" in state and state["input"] is None and _pane_input(agent) is None
 
     def authorize() -> None:
         fresh = get(db, agent.id)
         identity_lock.ensure(fresh)
         if ((fresh.tmux_window, server_of(fresh), fresh.provider) != where or not _pane_reachable(db, fresh)
-                or not (_partial_composer(fresh, state, "lead")
-                        or ("\n" not in state["body"] and _partial_composer(fresh, state, "body")))
-                or _typed_lately(fresh, since=baseline)):
+                or not _draft_is_whole(fresh, state) or not (_untouched(fresh, state) or unseen())):
             raise _PasteBlocked
 
     if (key and lead and stage != "submitted" and (stage or state.get("writing"))
             and (agent.tmux_window, server_of(agent), agent.provider) == where):
         try:
-            baseline = _pane_input(agent)
             if drawing and stage != "body":
                 _lead_drawn(agent, state)
             if left():
@@ -6384,8 +6438,8 @@ def _resume_pane_delivery(db: DB, agent: Agent, saved: str) -> bool:
         return False  # another session's pane by now: neither its composer nor its keys are this delivery's
     if state["stage"] != "submitted":
         stage = "body" if _partial_composer(agent, state, "body") else "lead"
-        # No stage recorded either: whoever typed the lead ended before saying so.
-        led = state["stage"] == "lead" or (state["stage"] is None and state["lead"])
+        # No stage recorded either, once writing began: whoever typed the lead ended before saying so.
+        led = state["stage"] == "lead" or (state["stage"] is None and state.get("writing") and state["lead"])
         if stage == "lead" and not (led and _partial_composer(agent, state, "lead")):
             if not _composer_settled(agent):
                 return False  # the person's text and this delivery's are still there: theirs to send or clear

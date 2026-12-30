@@ -7,6 +7,7 @@ import json
 import re
 import textwrap
 import time
+from types import SimpleNamespace
 
 import pytest
 
@@ -36,7 +37,8 @@ class Pane:
         self.transcript, self.footer, self.width = "Done.\n\n", FOOTER, 200
         self.draft, self.buffer, self.dialog = "", "", ""
         self.submitted, self.after = [], {}
-        self.typed_at = None
+        self.typed_at = float(int(time.time()) - 600)   # a client shows the pane, idle since before any delivery
+        self.back = 0                                   # how far the cursor was moved back from the draft's end
 
     def _tmux(self, name, *args, input=None, authorize=None, **kwargs):
         if authorize is not None:
@@ -52,23 +54,31 @@ class Pane:
             self._wrote("lead", args[-1])
         elif name == "send-keys" and args[-1] == "C-u":
             self.draft = self.draft[:self.draft.rfind("\n") + 1]
+        elif name == "display-message":
+            rows = SGR.sub("", self._screen()).splitlines()
+            prompt = max(i for i, row in enumerate(rows) if row.startswith("›"))
+            space = len(self.draft) - len(self.draft.rstrip(" "))
+            x = 2 + len(self._rows()[-1]) + space - self.back
+            return SimpleNamespace(stdout=f"{x}\t{prompt + len(self._rows()) - 1}\n", returncode=0)
 
     def _wrote(self, what, text):
         assert not self.dialog, "keys typed into an approval would answer it"
         self.draft += text
         self.after.pop(what, lambda: None)()
 
+    def _rows(self):
+        return [row for line in self.draft.split("\n") for row in textwrap.wrap(line, self.width - 2) or [""]]
+
     def capture(self, *args, escapes=False, **kwargs):
+        return self._screen() if escapes else SGR.sub("", self._screen())
+
+    def _screen(self):
         if self.dialog:
-            screen = self.transcript + self.dialog
-        elif self.draft:
-            rows = [row for line in self.draft.split("\n")
-                    for row in textwrap.wrap(line, self.width - 2) or [""]]
-            screen = f"{self.transcript}\x1b[1m›\x1b[0m " + "\n  ".join(rows) + "\n\n" + self.footer
-        else:
-            screen = (f"{self.transcript}\x1b[1m›\x1b[0m \x1b[2mAsk Codex to do anything\x1b[0m\n\n{self.footer}"
-                      "  \x1b[1m←\x1b[0m for agents · \x1b[1m?\x1b[0m for shortcuts\n")
-        return screen if escapes else SGR.sub("", screen)
+            return self.transcript + self.dialog
+        if self.draft:
+            return f"{self.transcript}\x1b[1m›\x1b[0m " + "\n  ".join(self._rows()) + "\n\n" + self.footer
+        return (f"{self.transcript}\x1b[1m›\x1b[0m \x1b[2mAsk Codex to do anything\x1b[0m\n\n{self.footer}"
+                "  \x1b[1m←\x1b[0m for agents · \x1b[1m?\x1b[0m for shortcuts\n")
 
 
 @pytest.fixture
@@ -91,8 +101,25 @@ def _notice(db):
     return db.enqueue("c1", "brindle (12:00:00): 1 new message (from w1). Call read_messages.", None, notice=True)
 
 
-def _mark(db):
-    return json.loads(db.mark("c1", "pane-delivery") or "null")
+def _die_after_the_lead(db, pane, monkeypatch, cleanup=False):
+    """The delivering process ends with its lead typed and unrecorded."""
+    def stop():
+        raise Killed
+
+    pane.after["lead"] = stop
+    with monkeypatch.context() as dying:
+        if not cleanup:
+            dying.setattr(db, "requeue_claimed", lambda *a: None)
+        with pytest.raises(Killed):
+            agents.flush(db, "c1")
+    assert pane.draft == LEAD
+
+
+def _delivers(db, pane, message):
+    """The next flush puts ``message`` in whole, once."""
+    assert agents.flush(db, "c1") is True
+    assert pane.submitted == [LEAD + "next step"] and pane.draft == ""
+    assert db.message_delivered(message) and db.mark("c1", "pane-delivery") is None
 
 
 @pytest.mark.parametrize("status, footer", [
@@ -119,8 +146,7 @@ def test_a_live_approval_after_the_lead_takes_no_keys(db, pane):
     assert agents.flush(db, "c1") is False
     assert pane.submitted == [] and pane.draft == LEAD
     pane.dialog = ""
-    assert agents.flush(db, "c1") is True
-    assert pane.submitted == [LEAD + "next step"] and db.message_delivered(message)
+    _delivers(db, pane, message)
 
 
 @pytest.mark.parametrize("cleanup", [
@@ -131,24 +157,12 @@ def test_a_live_approval_after_the_lead_takes_no_keys(db, pane):
 ])
 def test_a_lead_typed_but_never_recorded_is_finished_once(db, pane, monkeypatch, cleanup):
     message = db.enqueue("c1", "next step", None)
-
-    def stop():
-        raise Killed
-
-    pane.after["lead"] = stop
-    with monkeypatch.context() as dying:
-        if not cleanup:
-            dying.setattr(db, "requeue_claimed", lambda *a: None)
-        with pytest.raises(Killed):
-            agents.flush(db, "c1")
-    assert pane.draft == LEAD and not db.message_delivered(message)
-
+    _die_after_the_lead(db, pane, monkeypatch, cleanup)
     pane.draft += "wait"   # the person typed onto it: theirs, neither sent nor erased
     assert agents.flush(db, "c1") is False
     assert pane.draft == LEAD + "wait" and pane.submitted == []
     pane.draft = LEAD
-    assert agents.flush(db, "c1") is True
-    assert pane.submitted == [LEAD + "next step"] and db.message_delivered(message)
+    _delivers(db, pane, message)
 
 
 @pytest.mark.parametrize("when", [
@@ -161,36 +175,66 @@ def test_a_notice_read_while_it_is_typed_leaves_the_composer_empty(db, pane, whe
     pane.after[when] = lambda: read.extend(db.read_held("c1"))
     agents.flush(db, "c1")
     assert [m.body for m in read] == ["Peer update"]
-    assert pane.submitted == [] and pane.draft == "" and _mark(db) is None
-
-    message = db.enqueue("c1", "next step", None)
-    assert agents.flush(db, "c1") is True
-    assert pane.submitted == [LEAD + "next step"] and db.message_delivered(message)
+    assert pane.submitted == [] and pane.draft == "" and db.mark("c1", "pane-delivery") is None
+    _delivers(db, pane, db.enqueue("c1", "next step", None))
 
 
-@pytest.mark.variant("the lead of a notice read after its delivery stopped is erased only while it is exactly that")
-def test_a_stopped_notice_read_later_never_erases_the_persons_text(db, pane):
+@pytest.mark.parametrize("width", [
+    pytest.param(200, id="wide", marks=pytest.mark.variant("the process that typed it is gone: a later flush erases it")),
+    pytest.param(24, id="wrapped", marks=pytest.mark.variant("a lead Codex wrapped is recognized by its last row's cursor")),
+])
+def test_a_notice_read_after_its_process_died_is_erased(db, pane, monkeypatch, width):
+    pane.width = width
     _notice(db)
-    pane.after["lead"] = lambda: setattr(pane, "typed_at", time.time())   # a key pressed as the lead went in
-    assert agents.flush(db, "c1") is False
-    assert _mark(db)["stage"] == "lead"
+    _die_after_the_lead(db, pane, monkeypatch)
+    db.read_held("c1")
+    _delivers(db, pane, db.enqueue("c1", "next step", None))
+
+
+@pytest.mark.parametrize("draft, back, typed", [
+    pytest.param(LEAD.replace("this message", "this  message"), 0, "same", id="space", marks=pytest.mark.variant(
+        "a space added inside the lead makes the draft the person's")),
+    pytest.param(LEAD + "\n", 0, "same", id="newline-after", marks=pytest.mark.variant(
+        "only the cursor shows a trailing newline")),
+    pytest.param(LEAD, 5, "same", id="cursor", marks=pytest.mark.variant(
+        "Ctrl-U from a moved cursor would erase only part of it")),
+    pytest.param(LEAD.replace("this message", "this\nmessage"), 0, "later", id="line-break", marks=pytest.mark.variant(
+        "a line break added at a space draws like a wrapped row: only the key press tells")),
+    pytest.param(LEAD, 0, "detached", id="detached", marks=pytest.mark.variant(
+        "nobody attached now says nothing of who was")),
+])
+def test_a_retired_lead_the_person_may_have_edited_is_never_erased(db, pane, monkeypatch, draft, back, typed):
+    _notice(db)
+    _die_after_the_lead(db, pane, monkeypatch)
     db.read_held("c1")
     message = db.enqueue("c1", "next step", None)
-
-    assert agents.flush(db, "c1") is False   # they pressed a key just now
-    assert pane.draft == LEAD
-    pane.typed_at = time.time() - 60
-    pane.draft = LEAD + "my own words"
+    pane.draft, pane.back = draft, back
+    pane.typed_at = {"same": pane.typed_at, "later": pane.typed_at + 300, "detached": None}[typed]
     assert agents.flush(db, "c1") is False
-    assert pane.draft == LEAD + "my own words" and pane.submitted == []
-    pane.draft = LEAD
-    assert agents.flush(db, "c1") is True
-    assert pane.submitted == [LEAD + "next step"] and db.message_delivered(message)
+    assert pane.draft == draft and pane.submitted == []
+    pane.draft, pane.back = "", 0   # the person cleared it
+    _delivers(db, pane, message)
+
+
+@pytest.mark.parametrize("stage, draft", [
+    pytest.param("body", LEAD + "next\nstep", id="body", marks=pytest.mark.variant(
+        "a line break the person put in the body")),
+    pytest.param("lead", LEAD.replace("this message", "this\nmessage"), id="lead", marks=pytest.mark.variant(
+        "a line break the person put in the lead, which draws like a wrapped row")),
+    pytest.param(None, LEAD, id="unwritten", marks=pytest.mark.variant(
+        "a claim that never began writing is no evidence the text is brindle's")),
+])
+def test_a_draft_that_may_not_be_brindles_is_never_submitted(db, pane, stage, draft):
+    message = db.enqueue("c1", "next step", None)
+    db.record_pane_delivery(message, "c1", json.dumps(
+        {"message_id": message, "pane": "@0", "server": agents.server_of(db.get_agent("c1")), "provider": "codex",
+         "body": "next step", "lead": LEAD.strip(), "stage": stage, "input": pane.typed_at}))
+    pane.draft, pane.typed_at = draft, pane.typed_at + 300
+    assert agents.flush(db, "c1") is False
+    assert pane.draft == draft and pane.submitted == [] and not db.message_delivered(message)
 
 
 @pytest.mark.variant("Codex wraps the lead itself in a narrow pane, which read as someone else's text")
 def test_a_lead_wrapped_by_a_narrow_pane_is_still_brindles(db, pane):
     pane.width, pane.footer = 24, WRAPPED_FOOTER
-    message = db.enqueue("c1", "next step", None)
-    assert agents.flush(db, "c1") is True
-    assert pane.submitted == [LEAD + "next step"] and db.message_delivered(message)
+    _delivers(db, pane, db.enqueue("c1", "next step", None))

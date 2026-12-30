@@ -1233,6 +1233,13 @@ def pane_input(pane: str, server: object = _THIS_SERVER) -> float | None:
     return max(times) if times else None
 
 
+def cursor(pane: str, server: object = _THIS_SERVER) -> tuple[int, int] | None:
+    """The column and row of ``pane``'s cursor on its visible screen, or None
+    when tmux doesn't say. ``server`` as for capture."""
+    at = _tmux("display-message", "-p", "-t", pane, "#{cursor_x}\t#{cursor_y}", server=server).stdout.split()
+    return (int(at[0]), int(at[1])) if len(at) == 2 and all(n.isdigit() for n in at) else None
+
+
 def current_session() -> str | None:
     """The tmux session this process runs in (from its pane), or None."""
     pane = DIALECT.own_pane()
