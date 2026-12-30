@@ -2677,15 +2677,20 @@ def _drop_own_mark(db, plan_id: str) -> None:
 
 def _mark_private_copy(db, plan_id: str, block: dict, version: int) -> bool:
     """The Library's new Shipped mark on a never-shared plan's saved copy, put on ``version`` of the plan
-    here too: ``apply_ownership`` follows the mark of a shared plan only. False when a newer version was
-    approved here meanwhile, which stays unmarked."""
-    from brindle import plan_docs
+    here too: ``apply_ownership`` follows the mark of a shared plan only. False, leaving it unmarked, when
+    the plan changed while the Library answered: a newer version, a draft opened, or cancelled."""
+    from brindle import plan_docs, plans
 
     with plan_docs.revision_guard(db, plan_id), db.tx() as c:
         if not _never_shared(db, plan_id):
             return True         # shared meanwhile: apply_ownership's
+        try:
+            if _require_approved(db, plans._row(db, plan_id))["version"] != version:
+                return False
+        except ServiceError:
+            return False
         follow_mark(db, c, plan_id, {}, block, time.time(), version=version)
-        return db.latest_plan_version(plan_id)["version"] == version
+        return True
 
 
 def _never_shared(db, plan_id: str) -> bool:
@@ -2705,16 +2710,24 @@ _NOT_SYNCED = ("The Library doesn't have this version of the plan yet, so it was
                " it has synced.")
 
 
-_STILL_MARKED = ("A newer version of this plan was approved meanwhile, so it isn't marked shipped here, but the Library"
-                 " still shows it as shipped. Use Undo shipped there.")
+_STILL_MARKED = ("This plan changed while it was being marked, so it isn't marked shipped here, but the Library still"
+                 " shows it as shipped. Use Undo shipped there.")
+
+
+def _saved_rev(db, plan_id: str) -> int | None:
+    """The Library's revision of never-shared plan ``plan_id``'s latest version, as saved from here; None
+    when its saved copy isn't known to hold that version (older, or not saved from here)."""
+    latest = db.latest_plan_version(plan_id)
+    saved = db.conn.execute("SELECT local_rev, remote_rev FROM plan_library_saves WHERE plan_id=?",
+                            (plan_id,)).fetchone()
+    if latest is None or saved is None or saved["local_rev"] != latest["rev"]:
+        return None
+    return saved["remote_rev"]
 
 
 def copy_behind(db, plan_id: str) -> bool:
-    """Whether never-shared plan ``plan_id``'s saved copy isn't known to hold its latest version (older, or
-    not saved from here): the Library's mark there would be for another one."""
-    latest = db.latest_plan_version(plan_id)
-    saved = db.conn.execute("SELECT local_rev FROM plan_library_saves WHERE plan_id=?", (plan_id,)).fetchone()
-    return latest is not None and (saved is None or saved["local_rev"] != latest["rev"])
+    """Whether the Library can't be asked to mark never-shared plan ``plan_id``'s saved copy (``_saved_rev``)."""
+    return db.latest_plan_version(plan_id) is not None and _saved_rev(db, plan_id) is None
 
 
 def _copy_marked_shipped(db, plan_id: str, *, client=None, store=None) -> str | None:
@@ -2753,8 +2766,11 @@ def move(db, doc_id: str, to: str, expected: str | None = None, *, rev: int | No
     if private and to == COLUMN_SHIPPED:
         # A saved copy, whose Library can't see that the plan is being updated here or has a newer version.
         checked = {pid: _require_approved(db, plans._row(db, pid))["version"], **(checked or {})}
-        if copy_behind(db, pid):
+        # The revision saved from here, never one the Library got some other way.
+        saved = _saved_rev(db, pid)
+        if saved is None or rev not in (None, saved):
             raise ServiceError(NOT_SYNCED, _NOT_SYNCED, 409)
+        rev = saved
     # Every copy here of the document: the block goes on the newest, which may not be the one asked about.
     asked = {r["id"]: r["version"] for r in db.conn.execute(
         "SELECT p.id, MAX(v.version) AS version FROM plans p JOIN plan_versions v ON v.plan_id=p.id"
@@ -2767,13 +2783,8 @@ def move(db, doc_id: str, to: str, expected: str | None = None, *, rev: int | No
         if to == COLUMN_APPROVED:
             _drop_own_mark(db, pid)
         elif pid in asked and not _mark_private_copy(db, pid, block, asked[pid]):
-            # The copy holds the newer version next, and would show it as shipped: its mark comes off.
-            try:
-                _server(MOVE, doc_id, {"to": COLUMN_APPROVED, "expected": COLUMN_SHIPPED, "rev": None},
-                        client=client, store=store)
-            except ServiceError as e:
-                raise ServiceError(NOT_SYNCED, _STILL_MARKED, 409) from e
-            _refuse_newer_version(db, pid, asked[pid])
+            # Not taken back from here: the mark there may by now be a newer one, set elsewhere.
+            raise ServiceError(NOT_SYNCED, _STILL_MARKED, 409)
         p = plans._row(db, pid)
         bus.publish_agent(db, "visual.plan_changed", p["root_id"], visual=pid, rev=p["rev"])
     return _reply(block)

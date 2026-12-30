@@ -221,6 +221,29 @@ it.each(["listing", "saved copy"])("offers no new mark from what it last read on
   expect(offered()).toBe(false);
 });
 
+it("offers no new mark on a saved copy the listing shows as private once reading it says it is shared", async () => {
+  const d = daemon(block({ build: BUILD, moved: null, can: { ...NOTHING, move: [] } }));
+  d.client.docs.mockImplementation(async () => ({ docs: [{ ...docs[0], local_plan_id: "v_1", plan_phase: "building", plan_version: 2 } as AnalysisDoc] }));
+  const detail = d.client.doc.getMockImplementation()!;
+  d.client.doc.mockImplementation(async (...args) => ({ ...(await detail(...args)), shared_with: [{ kind: "group", id: "g1" }] as never[] }));
+  render(<DocsView client={{ ...d.client, shipPlan: vi.fn() } as unknown as DocsClient & DaemonClient} queue={docQueue([])} />);
+  await waitFor(() => expect(column()).toBe("building"));
+  await act(async () => {});
+
+  expect(card().querySelector("[data-action=ship-shipped]")).toBeNull();
+});
+
+it("marks the plan whose version a saved copy's row shows, not another copy of it here", async () => {
+  const d = daemon(block({ moved: null, can: { ...NOTHING, move: [] } }));
+  d.client.docs.mockImplementation(async () => ({ docs: [{ ...docs[0], local_plan_id: "v_1", shown_plan_id: "v_2", plan_phase: "building", plan_version: 2 } as AnalysisDoc] }));
+  const shipPlan = vi.fn(async () => {});
+  render(<DocsView client={{ ...d.client, shipPlan } as unknown as DocsClient & DaemonClient} queue={docQueue([])} />);
+  await waitFor(() => expect(card()?.querySelector("[data-action=ship-shipped]:not(:disabled)")).toBeTruthy());
+
+  press("ship-shipped");
+  await waitFor(() => expect(shipPlan).toHaveBeenCalledWith("v_2", "shipped", 2));
+});
+
 it("offers no new mark on a draft's row whose saved copy may be shared", async () => {
   const d = daemon(APPROVED);
   let unchecked = false;

@@ -1618,7 +1618,8 @@ def _with_plan_repos(db: DB, docs: list[dict], repo: str | None) -> list[dict]:
         if row and not identity_lock.locked_by(row["root_id"]):
             d = dict(d, plan_repo=row["repo_root"])
             if row["shared_id"] is None and row["phase"] in (plans.V_APPROVED, plans.V_BUILDING, plans.V_SHIPPED):
-                d.update(plan_phase=row["phase"], plan_version=row["version"])
+                # `shown_plan_id`: of two copies here, the one whose phase and version the row shows.
+                d.update(shown_plan_id=row["id"], plan_phase=row["phase"], plan_version=row["version"])
                 if copy_behind(db, row["id"]):
                     d["copy_behind"] = True
             if (row["state"] == "approved" and row["retained"] and not row["sharing"] and not _listed_plan_shared(d)
@@ -1785,11 +1786,12 @@ def analysis_docs(db: DB, request: Request) -> Any:
         docs = _with_plan_repos(db, docs, _repo(request))
     if drafts:
         # An open plan of this Mac's is one row, opened in its session: its private Library copy isn't a second.
-        # That copy may be shared, or be one this list couldn't show: its row makes no shipped mark (`copy_unchecked`).
+        # Nothing reads that copy for the row, which may be shared or marked there: it makes no new shipped mark
+        # (`copy_unchecked`); the plan's reader, which does read it, can.
         # Someone whose plan has no Library has no copy to ask about, unless signing in may bring it back.
         no_library = error is not None and error.code == "not_entitled" and not error.extra.get("sign_in")
         for d in drafts:
-            if not no_library and "private_copy" in d and (d["private_copy"] not in listed or d["private_copy"] in shared_copies):
+            if not no_library and "private_copy" in d:
                 d["copy_unchecked"] = True
         private = {d.pop("private_copy") for d in drafts if "private_copy" in d}
         docs = [d for d in docs if d.get("doc_id") not in private]

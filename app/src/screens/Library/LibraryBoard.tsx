@@ -386,7 +386,9 @@ function Board({ docs, refreshing, unavailable, localIds, queue, records: read, 
   const owned = (d: AnalysisDoc) => {
     const record = records.get(d.id);
     const unread = d.draft ? !!d.copy_unchecked : !(record && "design" in record) || !!record.stale;    // its Library copy isn't read yet, or couldn't be
-    const { here, ownership } = shipsHere(ownPhase(d, archiveClient), record?.design?.ownership, unread || sharedInLibrary(d), d.copy_behind);
+    // Shared by either read's word: the listing may be the last one kept, from before it was shared.
+    const shared = unread || sharedInLibrary(d) || (!!record && sharedInLibrary(record));
+    const { here, ownership } = shipsHere(ownPhase(d, archiveClient), record?.design?.ownership, shared, d.copy_behind);
     const archive = here || archiveCall(d, archiveClient)
       ? <span className="inline-flex flex-wrap items-center gap-1.5">{here && <PlanShipAction doc={d} client={archiveClient!} to={here} refreshing={refreshing} />}<PlanArchiveAction doc={d} client={archiveClient} /></span> : undefined;
     if (!means || !ownership) return { footer: archive };
