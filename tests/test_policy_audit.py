@@ -255,3 +255,36 @@ def test_supervisor_choice_judges_an_unset_lead_by_its_own_fallback(repo, monkey
     org_policy[0] = replace(org_policy[0], allowed_models=allowed)
     monkeypatch.setattr(ProPolicy, "policy", lambda self: org_policy[0])   # routing reads its own ProPolicy
     assert agents.supervisor_choice(str(repo)).name == chosen
+
+
+@pytest.mark.parametrize("case, chosen", [
+    ("opus_capped", "backup-claude"),     # health sees the lead's Opus at its cap: the backup runs
+    ("managed_allowed", "boss-claude"),   # an allowlisted managed model wins over the Opus fallback
+])
+def test_supervisor_choice_judges_an_unset_claude_lead_by_its_launch_model(repo, monkeypatch, org_policy, case, chosen):
+    import json
+    from brindle import provider_health
+    from brindle.pro import managed_models
+
+    agent_dir = repo / ".brindle" / "agents"
+    agent_dir.mkdir(parents=True, exist_ok=True)
+    (agent_dir / "boss-claude.md").write_text("---\nname: boss-claude\nprovider: claude\n---\n")
+    (agent_dir / "backup-claude.md").write_text("---\nname: backup-claude\nprovider: claude\nmodel: claude-haiku-5-5\n---\n")
+    (repo / ".brindle" / "config.json").write_text(json.dumps(
+        {"supervisor_profile": "boss-claude", "supervisor_fallbacks": ["backup-claude"], "routing_locked": {"supervisor": True}}))
+    for key in ("ANTHROPIC_MODEL", "CLAUDE_CONFIG_DIR"):
+        monkeypatch.delenv(key, raising=False)
+    monkeypatch.setattr(providers, "claude_config_dir", lambda: str(repo / "no-claude-config"))
+    monkeypatch.setattr(providers, "claude_launch_model", lambda alias, *a, **k: alias)
+    monkeypatch.setattr(agents, "unusable", lambda *a: None)
+    monkeypatch.setattr(provider_health, "check", lambda provider, *, model=None, **kw: SimpleNamespace(
+        ok=not (model or "").startswith("claude-opus"), reason="Opus is at its limit"))
+    if case == "managed_allowed":
+        managed = managed_models.Managed("org", None, True)
+        monkeypatch.setattr(agents, "_shared_managed", lambda repo_root: managed)
+        monkeypatch.setattr(managed_models, "current", lambda *a: managed)
+        monkeypatch.setattr(managed_models, "apply_profile", lambda m, p: p if p.model else replace(p, model="claude-sonnet-5-6"))
+        monkeypatch.setattr(managed_models, "refusal", lambda *a: None)
+        org_policy[0] = replace(org_policy[0], allowed_models=("claude-sonnet-5-6",))
+        monkeypatch.setattr(ProPolicy, "policy", lambda self: org_policy[0])
+    assert agents.supervisor_choice(str(repo)).name == chosen
