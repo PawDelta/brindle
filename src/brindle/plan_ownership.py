@@ -2838,6 +2838,17 @@ def _refuse_newer_version(db, plan_id: str | None, version: int | None) -> dict 
     return latest
 
 
+def _library_rev(db, plan_id: str, v: dict) -> int | None:
+    """The Library's revision holding version ``v`` of shared plan ``plan_id``: the one it was approved at, or,
+    approved before it was shared or synced, the one its text was synced as. None when it has neither."""
+    from brindle.pro import shared_docs
+
+    if v["library_rev"] is not None:
+        return v["library_rev"]
+    share = db.conn.execute("SELECT * FROM plan_shares WHERE plan_id=?", (plan_id,)).fetchone()
+    return shared_docs.library_rev(db, share, v["rev"]) if share is not None else None
+
+
 def ship(db, ref: str, to: str, *, version: int | None = None, client=None, store=None) -> dict:
     """``PlanShipReplyDTO``'s fields: ``ref``'s plan marked shipped or moved back. A shared plan
     goes through the Library (``move``); a never-shared one is this machine's person's alone, but
@@ -2853,7 +2864,7 @@ def ship(db, ref: str, to: str, *, version: int | None = None, client=None, stor
         # The Library refuses it when it has a version newer than this one, synced here or not.
         named = version is not None or (to == COLUMN_SHIPPED and latest is not None
                                         and plans._row(db, pid)["state"] != TAKEN)     # that copy isn't the plan now
-        rev = latest["library_rev"] if named else None
+        rev = _library_rev(db, pid, latest) if named else None
         if named and rev is None:       # without it the Library would ship whichever version it has
             raise ServiceError(CONFLICT, _NOT_SYNCED, 409)
         checked = {pid: latest["version"]} if latest else None
