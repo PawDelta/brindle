@@ -54,7 +54,7 @@ import urllib.request
 from concurrent.futures import Future, TimeoutError as FutureTimeout
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Callable, Literal, Mapping, TYPE_CHECKING
+from typing import Callable, Iterable, Literal, Mapping, TYPE_CHECKING
 
 if TYPE_CHECKING:
     from brindle.profiles import Profile
@@ -280,6 +280,17 @@ def reportable_models(signed_in: list[str]) -> dict[str, list[str]] | None:
         if not catalog.complete or catalog.models:
             empty_snapshot = False
     return report if report or empty_snapshot else None
+
+
+def local_report(downloaded: Iterable[str], own_file_id: str | None,
+                 servers: Iterable[Catalog | None]) -> dict[str, list[str]] | None:
+    """The ``brindle-local`` and ``local-server`` entries of the available_models
+    report. ``downloaded``: brindle's catalog models whose files are verified;
+    ``own_file_id``: the person's own GGUF's id (runtime.model_file_id), if known;
+    ``servers``: each own server's catalog (Ollama on 11434 and every saved
+    server), None for one that couldn't be listed. None when inconclusive.
+    Stub: see design/org-local-models.md, "The available_models report"."""
+    raise NotImplementedError("org local-model report: design/org-local-models.md")
 
 
 def provisioning_context(provider: str, cwd: str, env: Mapping[str, str]) -> str:

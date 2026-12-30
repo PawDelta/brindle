@@ -550,6 +550,22 @@ def engine_path() -> Path | None:
     return _installed_engine(root / _ENGINE_ARCHIVE, root / _ENGINE_RELEASE)
 
 
+def register_model_file(path: Path, progress: OnProgress | None = None) -> str:
+    """Hash the person's own GGUF at ``path`` and record its sha256 with the file's
+    fingerprint, so :func:`model_file_id` can name it; returns that id. Reads the
+    file only: no grant is needed to identify it. Stub: see
+    design/org-local-models.md, "Identifying the person's own GGUF"."""
+    raise NotImplementedError("org local-model kinds: design/org-local-models.md")
+
+
+def model_file_id(path: Path) -> str | None:
+    """The stable id an org admin allows the person's own GGUF by: ``gguf-`` and
+    its sha256, from :func:`register_model_file`'s record while the file's
+    fingerprint still matches it; None otherwise (never a hash of the whole
+    file on a policy check). Stub: see design/org-local-models.md."""
+    raise NotImplementedError("org local-model kinds: design/org-local-models.md")
+
+
 def model_path(name: str) -> Path | None:
     """The verified first file of model ``name``, or None."""
     spec = MODELS.get(name)
