@@ -4,7 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import App from "../../App";
 import { createAppStore } from "../../store/store";
 import { DaemonClient } from "../../api/client";
-import { BASE_URL, FakeDaemon, TOKEN, flush, freshProviders } from "../../test/fakeDaemon";
+import { BASE_URL, FakeDaemon, TOKEN, flush, freshProviders, providerRow } from "../../test/fakeDaemon";
 import { ONBOARDED_KEY } from "../../api/providers";
 import { DaemonContext } from "../../api/context";
 import { SessionsProvider } from "../../store/sessions";
@@ -311,11 +311,13 @@ describe("Onboarding", () => {
   });
 
   it("onboarding uses a CLI found on this Mac as-is: it says where it was found, installs nothing, and asks only for its sign-in", async () => {
-    const daemon = new FakeDaemon({ account: SIGNED_IN, providers: freshProviders({ codex: { path: "/opt/homebrew/bin/codex", version: "0.46.0", signed_in: false } }) });
+    const daemon = new FakeDaemon({ account: SIGNED_IN, providers: [...freshProviders({ codex: { path: "/opt/homebrew/bin/codex", version: "0.46.0", signed_in: false } }), providerRow("goose", { path: "/opt/homebrew/bin/goose", signed_in: true })] });
     launch(daemon);
 
     await step("connect");
     expect(screen.getByRole("checkbox", { name: /Codex/ }).getAttribute("aria-checked")).toBe("true");
+    // A tool setup can't sign in to is left for Settings.
+    expect(screen.queryByRole("checkbox", { name: /goose/i })).toBeNull();
     fireEvent.click(screen.getByRole("button", { name: "Continue" }));
     await step("provider-signin");
     const codex = screen.getByTestId("onb-tool-codex");
