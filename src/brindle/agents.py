@@ -30,7 +30,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 from brindle import bus, cloud_credential, company_identity, company_login, debuglog, git, keystore, knowledge, pane_auth, providers, secrets, tmux, upgrade, workspaces
-from brindle import airgap, config, engineering, filelock, model_catalog, model_names, profiles, redact, session_switch
+from brindle import airgap, coding_tools, config, engineering, filelock, model_catalog, model_names, profiles, redact, session_switch
 from brindle import spawn as processes   # this module's own spawn() starts an agent
 from brindle.assembler import DECISIONS, DOCUMENT_CHUNKS, OTHER_SESSIONS, TASK_AND_RULES, Block, assemble
 from brindle.config import RepoConfig
@@ -2501,8 +2501,16 @@ def _window_environment(agent: Agent, ws: Workspace, m=_UNREAD):
     from brindle.pro import managed_models
 
     org_managed = agent.provider == "claude" and bool(providers.claude_org_managed())
-    deny = pane_auth.deny_names(agent.provider, guarded.auth if guarded is not None else "auto",
-                                m, org_managed)
+    auth = guarded.auth if guarded is not None else "auto"
+    adapter = providers.PROVIDERS.get(agent.provider)
+    coding_env = adapter.spec.environment if isinstance(adapter, providers.DeclarativeCodingCLI) else None
+    deny = pane_auth.deny_names(agent.provider, "auto" if coding_env else auth, m, org_managed)
+    if coding_env:
+        if m is not None and m.denied_keys:
+            deny = (*deny, *adapter.spec.personal_keys)
+        agent._coding_setup = adapter.user_setup()
+        env, deny, selected_credentials = coding_env(agent._coding_setup[0], env, deny)
+        credentials |= selected_credentials
     try:
         org_env = managed_models.org_key_env(m, agent.provider)
     except managed_models.ManagedUnavailable as e:
@@ -2597,6 +2605,11 @@ def _effective_credential(db: DB | None, agent: Agent, profile, env: dict[str, s
         fields = supervisor._recorded(db, agent) if db is not None else None
         key = fields.get("api_key_env") if fields is not None else profile.api_key_env
         names = (key,) if key else ()
+    elif spec := next((s for s in coding_tools.SPECS if s.name == provider), None):
+        # ``env`` is already the pane's, scrubbed to the tool's chosen way of signing in.
+        cloud_names = sorted(cloud_login.IDENTITY_ENV) if spec.terms and "cloud" in spec.terms.allowed_auth else ()
+        names = (*spec.auth_env, *spec.personal_keys, profile.api_key_env, *cloud_names)
+        cli_login = not spec.auth_env     # a tool that takes no key signs in itself
     return {name: provider_health.key_fingerprint(env[name]) for name in names if env.get(name)}, cli_login
 
 
@@ -3496,9 +3509,14 @@ def _launch_checked(db: DB, agent: Agent, ws: Workspace, *, prompt: str | None,
             agent.config_home = provider_homes.decide(agent.provider)
         if agent.config_home is not None:
             db.update_agent(agent.id, config_home=agent.config_home)
-    with update_gate(agent.provider), provider_homes.using(agent.provider, agent.config_home), ExitStack() as hold:
+    with (update_gate(agent.provider), provider_homes.using(agent.provider, agent.config_home),
+          ExitStack() as launch, ExitStack() as hold):
         from brindle.tasks import session_queue_lock
 
+        if isinstance(providers.PROVIDERS.get(agent.provider), providers.DeclarativeCodingCLI):
+            from brindle import pipeline
+
+            launch.enter_context(pipeline._reentrant_lock(f"coding-launch-{agent.provider}"))
         owner = root_of(db, agent.id)
         hold.enter_context(session_queue_lock(db, owner))
         approved = db.mark(agent.id, session_switch.LAUNCH_BILLING)
@@ -3640,7 +3658,7 @@ def _launch_resolved(db: DB, agent: Agent, ws: Workspace, *, prompt: str | None,
             wait_notice = None
         if wait_notice:
             prompt = f"{prompt}\n\n{wait_notice}" if prompt else f"{wait_notice} Continue with the next step."
-    if agent.headless:
+    if agent.headless and not isinstance(provider, providers.DeclarativeCodingCLI):
         _launch_headless(db, agent, ws, prompt=prompt, resume=resume, watch_pane=watch_pane, m=m,
                          prompt_sender=prompt_sender, wait_notice=wait_notice)
         return
@@ -3698,6 +3716,25 @@ def _launch_resolved(db: DB, agent: Agent, ws: Workspace, *, prompt: str | None,
             context = LaunchContext(agent.id, profile, prompt, resume=resume, cwd=ws.path,
                                     mode=agent.mode, plan_first=bool(agent.plan_first), mcp_recovery=mcp_recovery,
                                     chrome_chosen=chrome_chosen, resolved_model=model, launch_token=launch_token)
+            if isinstance(provider, providers.DeclarativeCodingCLI):
+                if agent.headless:
+                    context.coding_mode = "headless"
+                elif agent.mode == "interactive":
+                    context.coding_mode = ("unattended" if agent.parent_id or db.get_autopilot(agent.id)
+                                           else "attended")
+                elif agent.mode in (*REPORTING_MODES, "doc_question", "coordinator"):
+                    context.coding_mode = "unattended"
+                context.own_worktree = (ws.kind == "worktree" and providers._in_worktree(ws.path)
+                                        and os.path.realpath(ws.path) != os.path.realpath(ws.repo_root))
+                context.coding_env = _effective_window_env(agent, ws, m)
+                context.coding_setup = getattr(agent, "_coding_setup", None)
+                # One only recorded (no window yet) counts when it came first: a later one is
+                # waiting for this launch, and counting it would refuse them both.
+                if any(other.id != agent.id and other.provider == agent.provider and other.status != "done"
+                       and not finished_reporting(other) and alive_or_starting(other)
+                       and (is_alive(other) or (other.created_at, other.id) < (agent.created_at, agent.id))
+                       for other in db.list_agents()):
+                    raise AgentError("this coding CLI already has an active Brindle agent")
             argv = provider.command(context)
             # Past Windows' command line, a shorter prompt that reads the history
             # back is preferred to the task file the command fell back on.
@@ -3723,7 +3760,7 @@ def _launch_resolved(db: DB, agent: Agent, ws: Workspace, *, prompt: str | None,
                         prompt, argv = compact, compact_argv
                     else:
                         db.set_mark(agent.id, session_switch.WORKER_INSTRUCTION_HISTORY, history)
-    except (providers.ClaudeTooOld, providers.CodexSandboxRefused) as e:
+    except (providers.ClaudeTooOld, providers.CodexSandboxRefused, providers.ComplianceError) as e:
         raise AgentError(str(e)) from e
     from brindle import wake
 
@@ -10406,10 +10443,14 @@ def turn_succeeded(db: DB, agent: Agent, upstream: str | None = None) -> None:
         log.exception("brindle: couldn't check %s's turn against a recorded limit", agent.id)
 
 
+# Detached turn-end notifications that cannot block the stop (Codex notify, Crush TurnEnd).
+TURN_NOTIFY = ("codex-notify", "turn-notify")
+
+
 def handle_hook(db: DB, agent_id: str, event: str, payload: dict) -> dict | None:
     """Called from ``brindle _hook <event>`` inside the agent's own process tree.
     Returns JSON for Claude Code to read on stdout, or None."""
-    turn_end = event == "stop" or (event == "codex-notify" and payload.get("type") == "agent-turn-complete")
+    turn_end = event == "stop" or (event in TURN_NOTIFY and payload.get("type") == "agent-turn-complete")
     before = db.get_agent(agent_id) if turn_end else None
     out = _handle_hook(db, agent_id, event, payload)
     if before is not None and out is None:
@@ -10476,7 +10517,7 @@ def _handle_hook(db: DB, agent_id: str, event: str, payload: dict) -> dict | Non
     from brindle import prompt_answer
 
     prompt_answer.settled(db, agent)
-    if event in ("pre-tool", "tool-done", "stop", "codex-notify"):
+    if event in ("pre-tool", "tool-done", "stop", *TURN_NOTIFY):
         from brindle import launch_health
         launch_health.accepted(db, agent)
     if event == "codex-permission-request":
@@ -10728,22 +10769,25 @@ def _handle_hook(db: DB, agent_id: str, event: str, payload: dict) -> dict | Non
         # (report_result) still block the stop.
         return _stop_decision(db, agent, payload, waiter=wake.enabled(agent), ended_at=ended_at,
                               permission_pending=permission_pending)
-    elif event == "codex-notify":
-        # Codex's notify command runs when a turn completes; it can't block the
-        # stop, so a queued message is typed into the pane instead.
+    elif event in TURN_NOTIFY:
+        # Codex's notify command (or another tool's detached turn-end hook) runs when a turn
+        # completes; it can't block the stop, so a queued message is typed into the pane instead.
         from brindle import quota
 
         ended_at = time.time()
-        thread = payload.get("thread-id")
-        if isinstance(thread, str) and thread and thread != agent.session_ref:
-            db.update_agent(agent_id, session_ref=thread)   # names its rollout (brindle.usage)
-        try:
-            quota.refresh_codex()
-        except OSError:
-            pass
+        if event == "codex-notify":
+            thread = payload.get("thread-id")
+            if isinstance(thread, str) and thread and thread != agent.session_ref:
+                db.update_agent(agent_id, session_ref=thread)   # names its rollout (brindle.usage)
+            try:
+                quota.refresh_codex()
+            except OSError:
+                pass
         if payload.get("type") == "agent-turn-complete":
             _record_turn_usage(db, agent)
-            turn_succeeded(db, agent)
+            if payload.get(TURN_ABORTED) is not True:
+                turn_succeeded(db, agent)
+            db.clear_permission_requests(agent_id, keep_terminal=True)   # as for Stop
             inputs = payload.get("input-messages")
             if isinstance(inputs, list):
                 prompt = "\n".join(str(m) for m in inputs)
@@ -10755,9 +10799,10 @@ def _handle_hook(db: DB, agent_id: str, event: str, payload: dict) -> dict | Non
                 _acknowledge_submitted(db, agent_id, prompt)
             if agent.dismissed_at is not None:
                 return None
-            db.set_status(agent_id, "idle", only_if=agent.status)
+            # Snapshot before going idle lets a sender start the next turn.
             snapshot_turn(db, agent)
             analysis_docs_turn(db, agent)
+            db.set_status(agent_id, "idle", only_if=agent.status)
             if agent.mode in ("doc_question", "interactive"):
                 from brindle.pro import doc_questions
 

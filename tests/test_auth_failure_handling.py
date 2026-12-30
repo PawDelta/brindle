@@ -4,6 +4,8 @@ import json
 import os
 import sys
 import time
+from types import SimpleNamespace
+
 import pytest
 
 from brindle import agents, autopilot, private_file, prompt_answer
@@ -501,6 +503,19 @@ def test_opencode_login_repairs_a_pane_with_unrelated_cloud_settings(db, repo, m
     picker.run_provider_login("opencode", run=complete_login,
                               env={**os.environ, "OPENCODE_CONFIG_DIR": home, "XDG_DATA_HOME": str(repo / "data")})
     assert provider_health.check("opencode", installed=False, config_home=home).ok
+
+
+@pytest.mark.parametrize("provider, env, used, own_login", [
+    pytest.param("gemini", {"GEMINI_API_KEY": "k1"}, {"GEMINI_API_KEY"}, False, id="key"),
+    pytest.param("gemini", {"GOOGLE_CLOUD_PROJECT": "p"}, {"GOOGLE_CLOUD_PROJECT"}, False,
+                 marks=pytest.mark.variant("a cloud tool's account is named by variables that aren't keys"), id="cloud"),
+    pytest.param("kiro", {}, set(), True, marks=pytest.mark.variant("a tool that signs in itself"), id="login"),
+])
+def test_a_coding_tools_refusal_is_filed_under_the_credential_it_uses(provider, env, used, own_login):
+    """A replaced key has to give another route, or the refusal outlives it."""
+    keys, cli_login = agents._effective_credential(
+        None, SimpleNamespace(provider=provider), SimpleNamespace(api_key_env=None), env)
+    assert (set(keys), cli_login) == (used, own_login)
 
 
 def test_opencode_login_repairs_only_the_upstream_it_changed(db, repo, monkeypatch, no_pane):

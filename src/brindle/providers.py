@@ -26,6 +26,8 @@ from dataclasses import dataclass, replace
 from pathlib import Path
 
 from brindle import chat_storage, codemap, entry, pidctl, tmux
+from brindle.coding_tools import SPECS
+from brindle.coding_tools.provider import CodingProvider, ComplianceError
 from brindle.config import brindle_home, linked_main, worktree_root, worktrees_dir
 from brindle.profiles import Profile
 
@@ -136,6 +138,10 @@ class LaunchContext:
     chrome_chosen: bool | None = None  # claude_chrome_chosen of the pane's environment, where it's known
     resolved_model: str | None = None  # Claude model already checked in the launch context
     launch_token: str | None = None  # fences Claude's mail hooks to this process launch
+    coding_mode: str | None = None
+    own_worktree: bool = False
+    coding_env: Mapping[str, str] | None = None
+    coding_setup: tuple[str | None, bool] | None = None
 
 
 def _uv_cache_env(ctx: LaunchContext) -> dict[str, str]:
@@ -3433,6 +3439,8 @@ def unusable(provider: str, env: dict[str, str] | None = None) -> str | None:
 
     if providers_install.turned_off(provider):
         return f"{provider} is turned off in brindle"
+    if provider in providers_install.CODING_TOOLS:
+        return None if providers_install.found(provider) else f"{provider} isn't installed"
     binary = {"claude": claude_binary, "codex": codex_binary,
               "antigravity": antigravity.binary, "opencode": opencode.binary}.get(provider)
     if binary:
@@ -4073,8 +4081,27 @@ class Subagent(Provider):
         raise RuntimeError("the subagent provider doesn't launch a process")
 
 
+class DeclarativeCodingCLI(CodingProvider, Provider):
+    uses_hooks = True
+
+    def __init__(self, spec):
+        super().__init__(spec)
+        if spec.ready_screen:
+            self.prompt_after_ready = True
+            self.announces_start = False
+
+    def input_ready(self, screen: str) -> bool:
+        ready = self.spec.ready_screen
+        return bool(ready and ready.search("\n".join(screen.rstrip().splitlines()[-10:])))
+
+    def after_launch(self, target: str) -> bool:
+        # OpenCode's wait for an input box, for a tool that names its own.
+        return OpenCode.after_launch(self, target) if self.spec.ready_screen else True
+
+
 PROVIDERS: dict[str, Provider] = {
-    p.name: p for p in (ClaudeCode(), Codex(), Antigravity(), OpenCode(), Native(), Shell(), Subagent())
+    p.name: p for p in (ClaudeCode(), Codex(), Antigravity(), OpenCode(), Native(), Shell(), Subagent(),
+                        *(DeclarativeCodingCLI(spec) for spec in SPECS))
 }
 
 

@@ -908,7 +908,8 @@ def brindle_home(tmp_path, monkeypatch, ambient_brindle_env):
     # so a slow or stuck one (a stale pyenv rehash lock waits 60s) would fail
     # tests that give the shell a few seconds.
     monkeypatch.setenv("SHELL", "/bin/sh")
-    for k in ("GIT_DIR", "GIT_WORK_TREE", "BRINDLE_AGENT_ID"):
+    # A brindle pane signs git in through GIT_CONFIG_PARAMETERS: the tests must not see that connection.
+    for k in ("GIT_DIR", "GIT_WORK_TREE", "BRINDLE_AGENT_ID", "GIT_CONFIG_PARAMETERS"):
         monkeypatch.delenv(k, raising=False)
     monkeypatch.setenv("GIT_AUTHOR_NAME", "t")
     monkeypatch.setenv("GIT_AUTHOR_EMAIL", "t@example.com")
