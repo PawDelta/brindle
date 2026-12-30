@@ -578,6 +578,17 @@ def test_a_share_saves_the_owed_latest_version_after_its_agent_is_removed(db, se
     assert library.text(doc_id) == "Second"
 
 
+def test_a_cancelled_plan_whose_lost_create_landed_shares_that_document(db, session, library):
+    pid = new_plan(db, "v_00000000000a", "First")
+    library.lose_reply = True          # the create lands, but its answer never arrives
+    assert shared_docs.save_private(db, pid, now=NOW) is None
+    [doc_id] = library.docs
+    with db.tx() as c:
+        c.execute("UPDATE plans SET state='cancelled' WHERE id=?", (pid,))
+    shared_docs.share(db, pid, {"kind": "group", "id": "t_1"}, now=NOW + shared_docs.CLAIM_FOR + 1)
+    assert list(library.docs) == [doc_id]
+
+
 def test_the_pass_saves_every_plan_private_at_its_latest_version(db, session, library):
     drafting = new_plan(db, "v_00000000000a", "Presets per org.")
     asked = new_plan(db, "v_00000000000b", "Cache for an hour.")

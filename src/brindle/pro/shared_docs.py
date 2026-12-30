@@ -951,7 +951,9 @@ def _create(db: DB, p: dict, claim: dict, cur: dict, content: dict, resumed: boo
                     c.execute("DELETE FROM plan_shares WHERE plan_id=? AND owner=? AND claimed_at=? AND doc_id IS NULL",
                               (p["id"], owner, claim["claimed_at"]))
             raise
-    found = _find(owner, p, client, store) if resumed is not False else None
+    # A private save whose create's answer never came (its claim still set) may have made the document.
+    unsettled = kept is not None and kept["owner"] == owner and kept["claimed_at"] is not None
+    found = _find(owner, p, client, store) if resumed is not False or unsettled else None
     if found is not None:
         _file_in_repo(found, folder, client, store)
         return _linked(db, claim, found, FIRST_REVISION, claim["local_rev"],
