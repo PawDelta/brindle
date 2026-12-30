@@ -2581,6 +2581,22 @@ def test_an_accept_an_older_library_cannot_keep_sign_offs_for_is_the_persons_to_
     _answered_again(db, pid, asked)
 
 
+def test_a_draft_started_while_an_accept_is_unfinished_keeps_the_versions_sign_offs(db, parts, backend, monkeypatch):
+    from brindle import plan_revision_requests
+
+    pid, lib, signed, asked = _asked_to_revise(db, parts, backend, monkeypatch, newer=False)
+    with monkeypatch.context() as cut:
+        _lose_reply(backend, cut, f"POST {DESIGN}/draft")
+        with pytest.raises(ServiceError):
+            plan_revision_requests.resolve(db, "boss", asked["id"], 1, asked["rev"], True, "Use a relay.",
+                                           approval=PERSON_IN_APP)
+    # The person edits before recovery runs: the older Library's reopen would withdraw what the accept must keep.
+    with pytest.raises(ServiceError) as refused:
+        plans.start_draft(db, pid, author=plan_docs.PERSON)
+    assert refused.value.code == "draft_unsupported"
+    assert lib.sign_offs == signed and lib.frozen == lib.rev and not sent(backend, f"POST {DESIGN}/reopen")
+
+
 def _answered_again(db, pid, asked):
     """The accepted request is back with its note, the build goes on, and the person can decline."""
     from brindle import plan_revision_requests

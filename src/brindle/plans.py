@@ -3259,7 +3259,8 @@ def start_draft(db: DB, plan_id: str, *, author: str, rev: Any = None, on_screen
     replaced by a second one. A caller that sends ``rev`` or ``on_screen_version``, what is
     on its screen, is refused (``stale``) once the plan has moved past it.
     An accepted request to revise the plan whose draft wasn't open yet takes this one,
-    whoever starts it (plan_revision_requests.opened). ``preserve_signoffs``: see _library_draft."""
+    whoever starts it (plan_revision_requests.opened). ``preserve_signoffs``, which one still waiting
+    for its draft also sets: see _library_draft."""
     from brindle import plan_as_built, plan_docs, plan_revision_requests
 
     if author not in (plan_docs.PERSON, plan_docs.SUPERVISOR):
@@ -3274,7 +3275,10 @@ def start_draft(db: DB, plan_id: str, *, author: str, rev: Any = None, on_screen
         _check_version_on_screen(db.conn, p, on_screen_version)     # before the sync, which can record a freeze
         if not _draft_open(p, db.latest_plan_version(p["id"])) and p["state"] in ("open", "redirected", "approved"):
             # Before anything here: refused or unreachable, no draft is started.
-            _library_draft(db, p, at, preserve_signoffs=preserve_signoffs)
+            # Whoever opens it, an accepted request still waiting for its draft takes this one
+            # (plan_revision_requests.opened), so its terms hold here too.
+            _library_draft(db, p, at, preserve_signoffs=preserve_signoffs
+                           or plan_revision_requests.unopened(db.conn, plan_id=p["id"]) is not None)
     with plan_docs.revision_guard(db, p["id"]), db.tx() as c:
         # Read again under the write lock: a draft started meanwhile is the one to keep.
         p = _row(db, p["id"])

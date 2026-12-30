@@ -571,6 +571,28 @@ def test_an_editor_left_open_is_reloaded_when_a_library_sync_replaces_its_draft(
     asyncio.run(run())
 
 
+def test_unsent_edits_on_a_draft_replaced_under_a_live_connection_wait_for_another_join(tmp_path):
+    async def run():
+        relay = FakeRelay(Clock())
+        a = Machine(relay, tmp_path / "a.db", "alice")
+        await a.link.connect()
+        await settle(a.link)
+        a.replica().insert("body", 5, " here")
+        relay.doc.get_text("body").insert(0, "One ")
+        relay.doc.commit()
+        relay.compacted = True
+        live_docs.refresh_draft(a.db(), "doc1", relay.snapshot())    # rebuilds, under a number nobody registered
+        await a.manager.changed("doc1")
+        await settle(a.link)
+        if a.link.conn is None:     # as its task does
+            await a.link.connect()
+            await settle(a.link)
+        assert relay.refusals == []
+        assert a.sections() == relay.sections() and relay.sections()["body"] == "One World here"
+
+    asyncio.run(run())
+
+
 def test_an_older_review_read_answering_last_never_takes_back_a_newer_sign_off(tmp_path):
     """Two refreshes of a frozen version overlap: the first one's Library read
     is answered last, without the sign-off the second one already showed. The

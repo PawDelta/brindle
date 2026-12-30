@@ -437,12 +437,16 @@ def _missing_supervisor(db: DB, doc_id: str) -> bool:
     return "supervisor" not in _peers(db, doc_id).values()
 
 
-def _next_batch(db: DB, doc_id: str) -> tuple[bytes, bytes, float] | None:
+def _next_batch(db: DB, doc_id: str, joined: float | None = None) -> tuple[bytes, bytes, float] | bool | None:
     """The unsent changes, the version the relay holds once it took them, and
     which replica they are from. The version is
     recorded as sent in the same write, before they go, so no sync re-types
-    them in between (:func:`refresh_draft`)."""
+    them in between (:func:`refresh_draft`). False: the replica the connection
+    joined on (``joined``) was replaced, so what is here now goes after another
+    join, which registers its number."""
     with db.tx() as c:
+        if _replaced(db, doc_id, joined):
+            return False
         replica, row = _replica(db, doc_id), _link(c, doc_id)
         if replica is None or row is None or row["relay_version"] is None or replica.holds(row["relay_version"]):
             return None
@@ -919,8 +923,11 @@ class DocLink:
             if self.conn is None or self.inflight or self.blocked or self.freezing or self.reader:
                 self._unsent = await self.manager.work(unsent, self.doc_id)
                 return
-            batch = await self.manager.work(_next_batch, self.doc_id)
+            batch = await self.manager.work(_next_batch, self.doc_id, self.made)
             self._unsent = batch is not None
+            if batch is False:
+                await self.close()
+                return
             if batch is None:
                 return
             n = next(self._ids)
